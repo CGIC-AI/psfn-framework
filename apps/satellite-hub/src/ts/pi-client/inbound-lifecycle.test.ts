@@ -88,6 +88,37 @@ test("Pi relay client rejects a malformed frame, reconnects, and completes fresh
   }
 });
 
+test("Pi realtime diagnostics never emit attacker-controlled Hub error text", async () => {
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const sentinel = "UPSTREAM_ERROR_PRIVATE_SENTINEL";
+  const observed: string[] = [];
+  const originalError = globalThis.console.error;
+  globalThis.console.error = (...values: unknown[]) => { observed.push(values.map(String).join(" ")); };
+  const delivered = Promise.withResolvers<void>();
+  server.on("connection", socket => {
+    socket.once("message", () => {
+      socket.send(JSON.stringify({ type: "error-event", data: { message: sentinel } }));
+      delivered.resolve();
+    });
+  });
+  const client = new PiRealtimeClient(piConfig(`ws://127.0.0.1:${address.port}/`, true));
+  client.start();
+  try {
+    await withTimeout(delivered.promise, 1_000);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.ok(observed.join("\n").includes('"event":"Hub error:"'));
+    assert.doesNotMatch(observed.join("\n"), /UPSTREAM_ERROR_PRIVATE_SENTINEL/u);
+  } finally {
+    client.stop();
+    globalThis.console.error = originalError;
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   return await Promise.race([
     promise,

@@ -59,6 +59,11 @@ interface ProviderTask {
   settlement: Promise<unknown>;
 }
 
+interface RequestLifecycle {
+  signal: AbortSignal;
+  close(): void;
+}
+
 export class PiClientApiServer {
   private micMuted = false;
   private readonly httpServer: http.Server;
@@ -162,21 +167,23 @@ export class PiClientApiServer {
     const authorized = this.authorize(request);
     if (this.inflightRequests >= this.limits.maxInflightRequests) throw new PiControlRequestError(429);
     this.inflightRequests += 1;
+    const lifecycle = observeRequestLifecycle(request, response);
     try {
       if (url.pathname === "/mic") {
         await this.handleMicRequest(request, response, authorized);
         return;
       }
       if (url.pathname === "/v1/audio/transcriptions") {
-        await this.handleTranscriptionsRequest(request, response, authorized);
+        await this.handleTranscriptionsRequest(request, response, authorized, lifecycle.signal);
         return;
       }
       if (url.pathname === "/v1/audio/speech") {
-        await this.handleSpeechRequest(request, response, authorized);
+        await this.handleSpeechRequest(request, response, authorized, lifecycle.signal);
         return;
       }
       this.respondJson(response, 404, { error: "Not found." }, authorized);
     } finally {
+      lifecycle.close();
       this.inflightRequests -= 1;
     }
   }
@@ -251,6 +258,7 @@ export class PiClientApiServer {
     request: http.IncomingMessage,
     response: http.ServerResponse,
     authorized: AuthorizedRequest,
+    requestSignal: AbortSignal,
   ): Promise<void> {
     if (request.method !== "POST") {
       response.setHeader("Allow", ["POST", "OPTIONS"]);
@@ -277,7 +285,7 @@ export class PiClientApiServer {
         mimeType: file.type || "audio/wav",
         ...(promptValue ? { prompt: promptValue } : {}),
         ...(languageValue ? { language: languageValue } : {}),
-      }, signal));
+      }, signal), requestSignal);
       const text = result.text.trim();
       if (Buffer.byteLength(text, "utf8") > this.limits.maxTranscriptBytes
         || Buffer.byteLength(result.provider, "utf8") > this.limits.maxMetadataBytes) {
@@ -294,6 +302,7 @@ export class PiClientApiServer {
     request: http.IncomingMessage,
     response: http.ServerResponse,
     authorized: AuthorizedRequest,
+    requestSignal: AbortSignal,
   ): Promise<void> {
     if (request.method !== "POST") {
       response.setHeader("Allow", ["POST", "OPTIONS"]);
@@ -311,7 +320,7 @@ export class PiClientApiServer {
       const result = await this.runProvider(signal => this.relayClient.synthesizeSpeech(input, {
         ...(voice ? { voice } : {}),
         ...(model ? { model } : {}),
-      }, signal));
+      }, signal), requestSignal);
       if (result.audio.byteLength > this.limits.maxReturnedAudioBytes
         || Buffer.byteLength(result.mimeType, "utf8") > this.limits.maxMetadataBytes
         || !/^audio\/[a-z0-9][a-z0-9!#$&^_.+-]{0,127}$/iu.test(result.mimeType)) {
@@ -324,14 +333,21 @@ export class PiClientApiServer {
     }
   }
 
-  private async runProvider<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  private async runProvider<T>(
+    operation: (signal: AbortSignal) => Promise<T>,
+    requestSignal: AbortSignal,
+  ): Promise<T> {
     if (this.providerOperations >= this.limits.maxProviderOperations) throw new PiControlRequestError(429);
     this.providerOperations += 1;
     const controller = new AbortController();
+    const abortForRequest = (): void => controller.abort();
+    if (requestSignal.aborted) controller.abort();
+    else requestSignal.addEventListener("abort", abortForRequest, { once: true });
     const settlement = Promise.resolve().then(() => operation(controller.signal));
     const task: ProviderTask = { controller, settlement };
     this.providerTasks.add(task);
     void settlement.finally(() => {
+      requestSignal.removeEventListener("abort", abortForRequest);
       this.providerTasks.delete(task);
       this.providerOperations -= 1;
     }).catch(() => undefined);
@@ -407,6 +423,33 @@ export class PiClientApiServer {
     response.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     response.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
   }
+}
+
+function observeRequestLifecycle(
+  request: http.IncomingMessage,
+  response: http.ServerResponse,
+): RequestLifecycle {
+  const controller = new AbortController();
+  let closed = false;
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    request.off("aborted", abort);
+    response.off("close", onResponseClose);
+    response.off("finish", close);
+  };
+  const abort = (): void => {
+    controller.abort();
+    close();
+  };
+  const onResponseClose = (): void => {
+    if (!response.writableFinished) abort();
+    else close();
+  };
+  request.once("aborted", abort);
+  response.once("close", onResponseClose);
+  response.once("finish", close);
+  return { signal: controller.signal, close };
 }
 
 async function readJsonBody(

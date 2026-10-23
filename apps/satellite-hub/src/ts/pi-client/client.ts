@@ -246,7 +246,7 @@ export class PiRealtimeClient {
         await this.detectInterrupt();
         return;
       case "error-event":
-        console.error("Hub error:", message.data.message);
+        console.error("Hub error:");
         return;
       default:
         return;

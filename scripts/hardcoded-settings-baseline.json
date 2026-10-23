@@ -1,6 +1,677 @@
 {
-  "$comment": "Inventory of hardcoded tuning/policy values in src/ that are intentionally code-owned or acknowledged migration debt (NOT owned by the settings contract). Generated + reviewed baseline for scripts/verify-hardcoded-settings.mjs. The gate fails when a NEW matching value appears that is not listed here, or when a listed value disappears. The gate keys on file + name identity; \"value\" is informational only. Entries discovered by the extended scanner carry a \"form\" and require a non-empty review \"note\"; the updater preserves notes but never invents justification. Regenerate with: npm run verify:hardcoded-settings -- --update (review the diff, and add a one-line \"note\" justifying why each deliberate refusal stays code-owned). To retire a constant from code, migrate it to an owned setting instead of baselining it.",
+  "$comment": "Inventory of hardcoded tuning/policy values in root and Satellite Hub production source that are intentionally code-owned or acknowledged migration debt (NOT owned by the settings contract). Generated + reviewed baseline for scripts/verify-hardcoded-settings.mjs. The gate fails when a NEW matching value appears that is not listed here, or when a listed value disappears. The gate keys on file + name identity; \"value\" is informational only. Entries discovered by the extended scanner carry a \"form\" and require a non-empty review \"note\"; the updater preserves notes but never invents justification. Regenerate with: npm run verify:hardcoded-settings -- --update (review the diff, and add a one-line \"note\" justifying why each deliberate refusal stays code-owned). To retire a constant from code, migrate it to an owned setting instead of baselining it.",
   "entries": [
+    {
+      "file": "apps/satellite-hub/src/ts/device-studio-app/main.ts",
+      "name": "renderFrameLane.$call:math-clamp:Math.max.arg0#1",
+      "value": "4",
+      "form": "math-clamp",
+      "note": "Device Studio owns this minimum four-pixel event-lane height so sparse frame history remains visible without becoming a runtime setting."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/device-studio-app/main.ts",
+      "name": "renderFrameLane.$call:math-clamp:Math.min.arg0#1",
+      "value": "96",
+      "form": "math-clamp",
+      "note": "Device Studio owns this 96-pixel event-lane ceiling so dense frame history cannot monopolize the preview canvas."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/device-studio-app/stackchan-three-preview.ts",
+      "name": "StackChanThreePreview.render.$call:math-clamp:Math.min.arg0#1",
+      "value": "2",
+      "form": "math-clamp",
+      "note": "Device Studio owns the device-pixel-ratio ceiling of two to bound WebGL render-buffer memory on high-DPI displays."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/device-studio/transport.ts",
+      "name": "DEFAULT_MAX_LOG_ENTRIES",
+      "value": "250",
+      "note": "Device Studio owns this in-memory diagnostic-log retention bound so long preview sessions cannot grow browser memory without limit."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/device-studio/transport.ts",
+      "name": "DEFAULT_MOCK_STEP_DELAY_MS",
+      "value": "0",
+      "note": "Device Studio owns zero-delay mock steps so deterministic fixture playback remains immediate unless a caller explicitly supplies a presentation delay."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/companion-bridge.ts",
+      "name": "reconnectDelayMs.$call:math-clamp:Math.min.arg1#1",
+      "value": "16",
+      "form": "math-clamp",
+      "note": "The companion bridge owns this exponential-backoff exponent ceiling to prevent numeric overflow while retaining its configured maximum delay."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/deepgram-live.ts",
+      "name": "DeepgramRealtimeSession.start.$call:timer:setInterval.arg1#1",
+      "value": "8000",
+      "form": "timer",
+      "note": "The Deepgram wire adapter owns the eight-second keepalive cadence required to keep an otherwise idle live transcription socket open."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-adapter.ts",
+      "name": "MAX_EIDOVERSE_CONTEXT_NOTES",
+      "value": "12",
+      "note": "The Eidoverse adapter owns this twelve-note prompt-context ceiling to bound world-derived context injected into one turn."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-body-runner.ts",
+      "name": "DEFAULT_BODY_MAX_PENDING_NOTES",
+      "value": "4",
+      "note": "The Eidoverse body runner owns this four-note queue ceiling so asynchronous movement outcomes cannot accumulate without bound."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-body-runner.ts",
+      "name": "DEFAULT_BODY_WALK_TIMEOUT_MS",
+      "value": "95_000",
+      "note": "The Eidoverse body runner owns this 95-second walk deadline because it brackets the door protocol operation rather than operator tuning."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-body-runner.ts",
+      "name": "EIDOVERSE_MAX_CLIMB_ALTITUDE_M",
+      "value": "500",
+      "note": "The Eidoverse body runner owns the 500-metre climb refusal ceiling as a fixed physical safety boundary."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-body-runner.ts",
+      "name": "parseEidoverseBodyAction.$call:truncation:slice.arg1#1",
+      "value": "4000",
+      "form": "truncation",
+      "note": "The Eidoverse action parser owns this 4,000-character argument ceiling to bound untrusted world-action payload text before parsing."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcp.ts",
+      "name": "DEFAULT_PENDING_PINGS_POLL_INTERVAL_MS",
+      "value": "2_000",
+      "note": "The Eidoverse MCP compatibility adapter owns the two-second pending-ping poll cadence used by its fixed legacy transport contract."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcp.ts",
+      "name": "DEFAULT_RECONNECT_MAX_ATTEMPTS",
+      "value": "3",
+      "note": "The Eidoverse MCP compatibility adapter owns a three-attempt reconnect budget so a broken door cannot retry indefinitely."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcp.ts",
+      "name": "DEFAULT_RECONNECT_MAX_MS",
+      "value": "5_000",
+      "note": "The Eidoverse MCP compatibility adapter owns the five-second reconnect-delay ceiling to cap recovery latency."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcp.ts",
+      "name": "DEFAULT_REQUEST_TIMEOUT_MS",
+      "value": "10_000",
+      "note": "The Eidoverse MCP compatibility adapter owns the ten-second request deadline to bound each door operation."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcp.ts",
+      "name": "EIDOVERSE_SAY_MAX_TEXT_LENGTH",
+      "value": "4_000",
+      "note": "The Eidoverse say adapter owns this 4,000-character protocol ceiling so companion speech cannot exceed the door payload budget."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-client.ts",
+      "name": "DOOR_TOOL_DESCRIPTION_MAX",
+      "value": "160",
+      "note": "The MCPL door client owns this 160-character tool-description ceiling to bound door-authored prompt context."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-client.ts",
+      "name": "DOOR_TOOL_LIST_MAX",
+      "value": "64",
+      "note": "The MCPL door client owns this 64-tool list ceiling to bound door-authored capability context and memory."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-client.ts",
+      "name": "EidoverseMcplClient.listClips.$call:truncation:slice.arg1#1",
+      "value": "200",
+      "form": "truncation",
+      "note": "The MCPL door client owns this 200-clip response ceiling to bound untrusted door inventory materialization."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-config.ts",
+      "name": "DEFAULT_HANDSHAKE_TIMEOUT_MS",
+      "value": "10_000",
+      "note": "The MCPL transport owns the ten-second handshake deadline so an incomplete door negotiation cannot retain a socket indefinitely."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-config.ts",
+      "name": "DEFAULT_RECONNECT_MAX_ATTEMPTS",
+      "value": "3",
+      "note": "The MCPL transport owns a three-attempt reconnect budget so a failed door cannot retry without bound."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-config.ts",
+      "name": "DEFAULT_RECONNECT_MAX_MS",
+      "value": "5_000",
+      "note": "The MCPL transport owns the five-second reconnect-delay ceiling to bound recovery latency."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-config.ts",
+      "name": "DEFAULT_REQUEST_TIMEOUT_MS",
+      "value": "10_000",
+      "note": "The MCPL transport owns the ten-second request deadline to bound every door RPC."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-config.ts",
+      "name": "DEFAULT_WAKE_QUEUE_LIMIT",
+      "value": "4",
+      "note": "The MCPL wake adapter owns this four-event queue ceiling so unsolicited door wake notifications remain bounded."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-snapshot.ts",
+      "name": "DEFAULT_SNAPSHOT_MAX_BYTES",
+      "value": "4_000_000",
+      "note": "The Eidoverse snapshot boundary owns this four-million-byte image ceiling to prevent unbounded door image allocation."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-snapshot.ts",
+      "name": "DEFAULT_SNAPSHOT_TIMEOUT_MS",
+      "value": "4_000",
+      "note": "The Eidoverse snapshot boundary owns this four-second capture deadline so a stalled door cannot retain the request."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/home-assistant/client.ts",
+      "name": "HomeAssistantClient.close.$call:timer:setTimeout.arg1#1",
+      "value": "1_000",
+      "form": "timer",
+      "note": "The Home Assistant client owns this one-second shutdown drain so process termination remains finite when the socket does not close."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/home-assistant/client.ts",
+      "name": "MAX_WS_PAYLOAD_BYTES",
+      "value": "2 * 1024 * 1024",
+      "note": "The Home Assistant WebSocket adapter owns this two-MiB frame ceiling to bound untrusted upstream allocation."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/home-assistant/client.ts",
+      "name": "reconnectDelay.$call:math-clamp:Math.min.arg1#1",
+      "value": "8",
+      "form": "math-clamp",
+      "note": "The Home Assistant client owns this exponential-backoff exponent ceiling to prevent overflow while respecting its configured maximum delay."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/home-assistant/control-server.ts",
+      "name": "MAX_ENTITY_IDS",
+      "value": "50",
+      "note": "The Home Assistant control boundary owns this 50-entity batch ceiling to bound authorization checks and upstream work per request."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/home-assistant/control-server.ts",
+      "name": "MAX_IDEMPOTENCY_ENTRIES",
+      "value": "1_024",
+      "note": "The Home Assistant control boundary owns this 1,024-entry replay cache ceiling to bound retained idempotency state."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/home-assistant/control-server.ts",
+      "name": "MAX_MOVE_WAIT_MS",
+      "value": "30_000",
+      "note": "The Home Assistant control boundary owns this 30-second movement wait ceiling so callers cannot hold a request indefinitely."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/psfn-model.ts",
+      "name": "agentBusyRetryDelayMs.$call:math-clamp:Math.min.arg0#1",
+      "value": "5_000",
+      "form": "math-clamp",
+      "note": "The PSFN model adapter owns this five-second agent-busy retry-delay ceiling to keep bounded retry budgets responsive."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/psfn-model.ts",
+      "name": "DEFAULT_PSFN_AGENT_BUSY_MAX_RETRIES",
+      "value": "12",
+      "note": "The PSFN model adapter owns this twelve-retry compatibility budget for transient agent-busy responses within the absolute deadline."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/psfn-model.ts",
+      "name": "MAX_REPLY_ATTEMPTS",
+      "value": "2",
+      "note": "The PSFN model adapter owns this two-attempt reply ceiling so empty/transient provider responses cannot multiply work without bound."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.audioSpeechRmsThreshold",
+      "value": "25",
+      "form": "object-member",
+      "note": "The Hub transport owns this PCM speech-detection floor as a fixed protocol-level noise guard for admitted audio."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.authenticationTimeoutMs",
+      "value": "5_000",
+      "form": "object-member",
+      "note": "The Hub transport owns this five-second authentication deadline so unauthenticated sockets cannot linger."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.httpBodyTimeoutMs",
+      "value": "10_000",
+      "form": "object-member",
+      "note": "The Hub HTTP transport owns this ten-second body deadline to close slow uploads."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.idleTimeoutMs",
+      "value": "30_000",
+      "form": "object-member",
+      "note": "The Hub WebSocket transport owns this 30-second idle deadline to reclaim silent peers."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxAudioBytes",
+      "value": "4 * 1024 * 1024",
+      "form": "object-member",
+      "note": "The Hub transport owns this four-MiB per-turn audio ceiling to bound decoded PCM retention."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxAudioDurationMs",
+      "value": "120_000",
+      "form": "object-member",
+      "note": "The Hub transport owns this two-minute audio-duration ceiling to bound provider work per turn."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxAuthenticatedConnections",
+      "value": "64",
+      "form": "object-member",
+      "note": "The Hub transport owns this 64-socket authenticated connection ceiling to bound fleet resource use."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxBufferedBytes",
+      "value": "1024 * 1024",
+      "form": "object-member",
+      "note": "The Hub socket writer owns this one-MiB buffered-output ceiling to fail closed under backpressure."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxFrameBytes",
+      "value": "256 * 1024",
+      "form": "object-member",
+      "note": "The Hub WebSocket transport owns this 256-KiB frame ceiling to bound allocation before message parsing."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxHttpBodyBytes",
+      "value": "64 * 1024",
+      "form": "object-member",
+      "note": "The Hub HTTP boundary owns this 64-KiB generic request-body ceiling to reject oversized control payloads."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxHttpConnections",
+      "value": "32",
+      "form": "object-member",
+      "note": "The Hub HTTP listener owns this 32-connection ceiling to bound socket retention."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxHttpRequests",
+      "value": "8",
+      "form": "object-member",
+      "note": "The Hub HTTP listener owns this eight-request concurrency ceiling to bound admitted work."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxPendingNegotiations",
+      "value": "128",
+      "form": "object-member",
+      "note": "The Hub transport owns this 128-socket negotiation ceiling to bound pre-authentication state."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxProviderOperations",
+      "value": "8",
+      "form": "object-member",
+      "note": "The Hub owns this eight-operation provider concurrency ceiling so admitted clients cannot fan out unbounded upstream work."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxQueuedBytes",
+      "value": "1024 * 1024",
+      "form": "object-member",
+      "note": "The Hub socket writer owns this one-MiB queued-output ceiling to bound unsent payload retention."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxQueuedMessages",
+      "value": "32",
+      "form": "object-member",
+      "note": "The Hub socket writer owns this 32-message queue ceiling to bound unsent message retention."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxSessionHistoryBytes",
+      "value": "4 * 1024 * 1024",
+      "form": "object-member",
+      "note": "The Hub session store owns this four-MiB serialized-history ceiling to bound one restored session."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxSessionHistoryMessageBytes",
+      "value": "1024 * 1024",
+      "form": "object-member",
+      "note": "The Hub session store owns this one-MiB per-message history ceiling to reject a single oversized record."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxSessionHistoryTotalBytes",
+      "value": "16 * 1024 * 1024",
+      "form": "object-member",
+      "note": "The Hub session store owns this 16-MiB aggregate history ceiling to bound process-wide restoration state."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxSessionIdBytes",
+      "value": "256",
+      "form": "object-member",
+      "note": "The Hub session boundary owns this 256-byte identifier ceiling to bound attacker-controlled map keys."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxSessions",
+      "value": "128",
+      "form": "object-member",
+      "note": "The Hub session store owns this 128-session ceiling to bound retained conversation state."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxUnauthenticatedConnections",
+      "value": "8",
+      "form": "object-member",
+      "note": "The Hub transport owns this eight-socket unauthenticated ceiling to resist handshake exhaustion."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxVisionBodyBytes",
+      "value": "4 * 1024 * 1024 + 64 * 1024",
+      "form": "object-member",
+      "note": "The Hub vision HTTP boundary owns this file-plus-envelope body ceiling so multipart overhead stays bounded."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxVisionFileBytes",
+      "value": "4 * 1024 * 1024",
+      "form": "object-member",
+      "note": "The Hub vision boundary owns this four-MiB decoded image ceiling before provider dispatch."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.providerTimeoutMs",
+      "value": "30_000",
+      "form": "object-member",
+      "note": "The Hub owns this 30-second provider deadline to bound admitted upstream operations."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/voxta-facade.ts",
+      "name": "SIGNALR_KEEPALIVE_INTERVAL_MS",
+      "value": "15_000",
+      "note": "The Voxta SignalR adapter owns this fifteen-second keepalive interval as part of its upstream transport contract."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/voxta-facade.ts",
+      "name": "VoxtaConnection.requestVisionCapture.$call:math-clamp:Math.max.arg0#1",
+      "value": "100",
+      "form": "math-clamp",
+      "note": "The Voxta vision adapter owns this 100-millisecond minimum timeout to avoid a zero-spin capture loop while honoring tighter remaining deadlines."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/alsa-volume.ts",
+      "name": "AlsaVolumeController.setPercent.$call:math-clamp:Math.min.arg0#1",
+      "value": "100",
+      "form": "math-clamp",
+      "note": "The Pi ALSA adapter owns the 100-percent hardware-volume ceiling so computed ducking values cannot exceed the mixer range."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/client.ts",
+      "name": "PiRealtimeClient.constructor.$call:timer:setTimeout.arg1#1",
+      "value": "1000",
+      "form": "timer",
+      "note": "The Pi realtime client owns this one-second capture restart delay to avoid a tight respawn loop after an input-process exit."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/client.ts",
+      "name": "PiRealtimeClient.handleChunk.$call:math-clamp:Math.max.arg0#1",
+      "value": "140",
+      "form": "math-clamp",
+      "note": "The Pi realtime detector owns this 140-millisecond interrupt debounce floor so voice activity cannot trigger a rapid interrupt loop."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/client.ts",
+      "name": "PiRealtimeClient.scheduleReconnect.$call:timer:setTimeout.arg1#1",
+      "value": "2000",
+      "form": "timer",
+      "note": "The Pi realtime transport owns this two-second reconnect delay to bound reconnect churn after a failed Hub socket."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/client.ts",
+      "name": "PLAYBACK_CAPTURE_COOLDOWN_MS",
+      "value": "0",
+      "note": "The Pi audio owner deliberately uses no post-playback capture cooldown; echo suppression is enforced by playback ownership instead."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.bodyTimeoutMs",
+      "value": "10_000",
+      "form": "object-member",
+      "note": "The Pi loopback control server owns this ten-second body deadline to close slowloris uploads before provider dispatch."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxConnections",
+      "value": "16",
+      "form": "object-member",
+      "note": "The Pi loopback control server owns this 16-socket ceiling to bound connection retention."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxDecodedAudioBytes",
+      "value": "1_048_576",
+      "form": "object-member",
+      "note": "The Pi control STT boundary owns this one-MiB decoded-audio ceiling before relay dispatch."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxHeaderBytes",
+      "value": "16_384",
+      "form": "object-member",
+      "note": "The Pi loopback control server owns this 16-KiB aggregate header ceiling to bound parser allocation."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxHeaders",
+      "value": "32",
+      "form": "object-member",
+      "note": "The Pi loopback control server owns this 32-header ceiling to bound header parsing work."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxInflightRequests",
+      "value": "8",
+      "form": "object-member",
+      "note": "The Pi loopback control server owns this eight-request concurrency ceiling to bound admitted HTTP work."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxJsonBodyBytes",
+      "value": "65_536",
+      "form": "object-member",
+      "note": "The Pi control boundary owns this 64-KiB JSON body ceiling before parsing and TTS dispatch."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxMetadataBytes",
+      "value": "1_024",
+      "form": "object-member",
+      "note": "The Pi control boundary owns this one-KiB metadata ceiling for provider names, MIME types, voices, models, prompts, and languages."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxMultipartBodyBytes",
+      "value": "2_097_152",
+      "form": "object-member",
+      "note": "The Pi control STT boundary owns this two-MiB multipart wire ceiling before form decoding."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxProviderOperations",
+      "value": "4",
+      "form": "object-member",
+      "note": "The Pi control boundary owns this four-operation provider cap; ownership remains charged until underlying settlement."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxReturnedAudioBytes",
+      "value": "8_388_608",
+      "form": "object-member",
+      "note": "The Pi control TTS boundary owns this eight-MiB returned-audio ceiling before writing an HTTP response."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxTranscriptBytes",
+      "value": "65_536",
+      "form": "object-member",
+      "note": "The Pi control STT boundary owns this 64-KiB transcript ceiling before serializing a response."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxTtsTextBytes",
+      "value": "16_384",
+      "form": "object-member",
+      "note": "The Pi control TTS boundary owns this 16-KiB normalized-text ceiling before relay dispatch."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.providerTimeoutMs",
+      "value": "30_000",
+      "form": "object-member",
+      "note": "The Pi control boundary owns this 30-second provider deadline and abort trigger."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.shutdownTimeoutMs",
+      "value": "1_000",
+      "form": "object-member",
+      "note": "The Pi control server owns this one-second shutdown-drain ceiling so cancellation-ignoring providers cannot block process exit."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "HubOpenAiRelayClient.scheduleReconnect.$call:timer:setTimeout.arg1#1",
+      "value": "2000",
+      "form": "timer",
+      "note": "The Pi relay transport owns this two-second reconnect delay to bound reconnect churn after a failed Hub socket."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxMetadataBytes",
+      "value": "1024",
+      "form": "object-member",
+      "note": "The Pi relay client owns this one-KiB metadata ceiling for provider, MIME, prompt, language, voice, and model fields."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxPendingRequests",
+      "value": "8",
+      "form": "object-member",
+      "note": "The Pi relay client owns this eight-request pending-map ceiling to bound request correlation state."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxReadyWaiters",
+      "value": "128",
+      "form": "object-member",
+      "note": "The Pi relay client owns this 128-waiter readiness ceiling to bound callers retained during reconnect."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxSttAudioBytes",
+      "value": "128 * 1024",
+      "form": "object-member",
+      "note": "The Pi relay client owns this 128-KiB PCM request ceiling so base64 framing stays below the Hub frame limit."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxTranscriptBytes",
+      "value": "64 * 1024",
+      "form": "object-member",
+      "note": "The Pi relay client owns this 64-KiB transcript ceiling before accepting an upstream result."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxTtsAudioBytes",
+      "value": "512 * 1024",
+      "form": "object-member",
+      "note": "The Pi relay client owns this 512-KiB aggregate synthesized-audio ceiling across all chunks."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxTtsChunkBytes",
+      "value": "128 * 1024",
+      "form": "object-member",
+      "note": "The Pi relay client owns this 128-KiB decoded chunk ceiling before retaining upstream audio."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxTtsChunks",
+      "value": "32",
+      "form": "object-member",
+      "note": "The Pi relay client owns this 32-chunk ceiling to bound array and framing overhead independently of byte size."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxTtsTextBytes",
+      "value": "16 * 1024",
+      "form": "object-member",
+      "note": "The Pi relay client owns this 16-KiB normalized TTS text ceiling before WebSocket serialization."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "RELAY_REQUEST_LIMIT_ERROR",
+      "value": "\"Relay request exceeds resource limit\"",
+      "form": "string",
+      "note": "The Pi relay boundary owns this fixed content-free diagnostic for locally rejected oversized requests."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "RELAY_RESPONSE_LIMIT_ERROR",
+      "value": "\"Relay response exceeds resource limit\"",
+      "form": "string",
+      "note": "The Pi relay boundary owns this fixed content-free diagnostic for oversized or over-segmented upstream responses."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/shared/env.ts",
+      "name": "MAX_NODE_TIMER_MS",
+      "value": "2_147_483_647",
+      "note": "Satellite Hub configuration validation owns Node timer maximum 2,147,483,647 as a platform invariant, not operator tuning."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/shared/private-artifacts.ts",
+      "name": "startPrivateArtifactRetention.$call:timer:setInterval.arg1#1",
+      "value": "60_000",
+      "form": "timer",
+      "note": "Private artifact retention owns this one-minute cleanup cadence to expire bounded local artifacts without per-request scans."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/shared/text.ts",
+      "name": "SPOKEN_SEGMENT_FLUSH_OPTIONS.hardLimit",
+      "value": "220",
+      "form": "object-member",
+      "note": "Spoken-text segmentation owns this 220-character hard ceiling so an unpunctuated model stream cannot retain or emit an unbounded segment."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/shared/text.ts",
+      "name": "SPOKEN_SEGMENT_FLUSH_OPTIONS.softLimit",
+      "value": "140",
+      "form": "object-member",
+      "note": "Spoken-text segmentation owns this 140-character soft target to select natural flush points before the hard safety ceiling."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/shared/upstream-response.ts",
+      "name": "Utf8ByteBudget.bytes",
+      "value": "0",
+      "form": "class-field",
+      "note": "The shared upstream byte-budget counter owns zero as its structural initial state; the caller-supplied ceiling remains the policy input."
+    },
     {
       "file": "src/app/agent/control-plane.ts",
       "name": "buildAgentControlPlane.createNotifyDispatcher.arg0.defaultBudgetChannel",
@@ -1401,14 +2072,14 @@
     },
     {
       "file": "src/boundary/gateway/server/work-budget.ts",
-      "name": "GatewayRpcWorkBudget.retainedCount",
+      "name": "GatewayRpcWorkBudget.retainedBytes",
       "value": "0",
       "form": "class-field",
       "note": "Code-owned Gateway RPC resource admission invariant (psfn-framework-zbbxj.12): finite work/output ceilings and zero-charge counter initialization cannot be widened by peers or runtime settings."
     },
     {
       "file": "src/boundary/gateway/server/work-budget.ts",
-      "name": "GatewayRpcWorkBudget.retainedBytes",
+      "name": "GatewayRpcWorkBudget.retainedCount",
       "value": "0",
       "form": "class-field",
       "note": "Code-owned Gateway RPC resource admission invariant (psfn-framework-zbbxj.12): finite work/output ceilings and zero-charge counter initialization cannot be widened by peers or runtime settings."

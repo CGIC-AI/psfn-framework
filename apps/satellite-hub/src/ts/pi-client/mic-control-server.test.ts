@@ -251,6 +251,72 @@ test("Pi control bounds multipart decoding and provider results with fresh recov
   }
 });
 
+test("Pi control aborts signal-aware provider work when the real client socket disconnects and recovers", async () => {
+  const relay = new DisconnectAwareRelay();
+  const server = await startServer(relay, testLimits({
+    maxProviderOperations: 1,
+    providerTimeoutMs: 2_000,
+  }));
+  const port = serverPort(server);
+  const authority = `127.0.0.1:${port}`;
+  try {
+    const socket = await openProviderRequest(port, authority);
+    await waitFor(() => relay.calls === 1 && relay.active === 1);
+    const disconnectedAt = Date.now();
+    socket.destroy();
+
+    await waitFor(() => relay.aborts === 1 && relay.active === 0);
+    assert.ok(Date.now() - disconnectedAt < 500);
+    assert.equal(relay.settlements, 1);
+
+    const recovered = await httpRequest(port, "/v1/audio/speech", {
+      method: "POST",
+      headers: { Host: authority, Authorization: bearer(), "Content-Type": "application/json" },
+      body: JSON.stringify({ input: "fresh" }),
+    });
+    assert.equal(recovered.status, 200);
+    assert.equal(recovered.body, "audio");
+    assert.equal(relay.calls, 2);
+  } finally {
+    await server.close();
+  }
+});
+
+test("Pi control retains provider admission after disconnect when cancellation is ignored", async () => {
+  const relay = new BlockingRelay();
+  const server = await startServer(relay, testLimits({
+    maxProviderOperations: 1,
+    providerTimeoutMs: 2_000,
+  }));
+  const port = serverPort(server);
+  const authority = `127.0.0.1:${port}`;
+  const options = {
+    method: "POST",
+    headers: { Host: authority, Authorization: bearer(), "Content-Type": "application/json" },
+    body: JSON.stringify({ input: "bounded" }),
+  };
+  try {
+    const socket = await openProviderRequest(port, authority);
+    await waitFor(() => relay.calls === 1 && relay.active === 1);
+    socket.destroy();
+
+    const rejected = await httpRequest(port, "/v1/audio/speech", options);
+    assert.equal(rejected.status, 429);
+    assert.equal(relay.calls, 1);
+    assert.equal(relay.active, 1);
+
+    relay.releaseAll();
+    await waitFor(() => relay.active === 0);
+    const recoveredPromise = httpRequest(port, "/v1/audio/speech", options);
+    await waitFor(() => relay.calls === 2);
+    relay.releaseAll();
+    assert.equal((await recoveredPromise).status, 200);
+  } finally {
+    relay.releaseAll();
+    await server.close();
+  }
+});
+
 test("Pi control caps provider concurrency during a 200-request flood and drains shutdown", async () => {
   const relay = new BlockingRelay();
   const limits = testLimits({
@@ -355,8 +421,42 @@ class BlockingRelay {
   }
 }
 
+class DisconnectAwareRelay {
+  calls = 0;
+  active = 0;
+  aborts = 0;
+  settlements = 0;
+
+  asClient(): HubOpenAiRelayClient {
+    return this as unknown as HubOpenAiRelayClient;
+  }
+
+  async synthesizeSpeech(
+    _input: string,
+    _options: unknown,
+    signal?: AbortSignal,
+  ): Promise<{ audio: Buffer; mimeType: string }> {
+    this.calls += 1;
+    if (this.calls > 1) return { audio: Buffer.from("audio"), mimeType: "audio/mpeg" };
+    this.active += 1;
+    try {
+      await new Promise<void>((_resolve, reject) => {
+        const onAbort = (): void => {
+          this.aborts += 1;
+          reject(new Error("aborted"));
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+      throw new Error("unreachable");
+    } finally {
+      this.active -= 1;
+      this.settlements += 1;
+    }
+  }
+}
+
 async function startServer(
-  relay: FakeRelay | BlockingRelay,
+  relay: { asClient(): HubOpenAiRelayClient },
   limits: Readonly<PiControlResourceLimits>,
 ): Promise<PiClientApiServer> {
   const server = new PiClientApiServer(
@@ -422,6 +522,32 @@ async function rawRequest(port: number, request: string): Promise<string> {
     socket.on("data", chunk => { response += chunk; });
     socket.on("end", () => resolve(response));
     socket.on("error", reject);
+  });
+}
+
+async function openProviderRequest(port: number, authority: string): Promise<net.Socket> {
+  const body = JSON.stringify({ input: "disconnect" });
+  const socket = net.createConnection({ host: "127.0.0.1", port });
+  socket.on("error", () => undefined);
+  await onceConnected(socket);
+  socket.write([
+    "POST /v1/audio/speech HTTP/1.1",
+    `Host: ${authority}`,
+    `Authorization: ${bearer()}`,
+    "Content-Type: application/json",
+    `Content-Length: ${Buffer.byteLength(body)}`,
+    "Connection: keep-alive",
+    "",
+    body,
+  ].join("\r\n"));
+  return socket;
+}
+
+async function onceConnected(socket: net.Socket): Promise<void> {
+  if (!socket.connecting) return;
+  await new Promise<void>((resolve, reject) => {
+    socket.once("connect", resolve);
+    socket.once("error", reject);
   });
 }
 

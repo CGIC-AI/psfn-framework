@@ -110,6 +110,38 @@ describe('Hardcoded-settings repository gate', () => {
     expect(result.stderr).toContain('Migrate it to an owned setting');
   });
 
+  it('fails on an unreviewed Satellite Hub production security ceiling', () => {
+    const root = makeFixture();
+    writeSource(
+      root,
+      'apps/satellite-hub/src/ts/hub/unreviewed.ts',
+      'export const UNREVIEWED_SESSION_MAX_BYTES = 131_072;\n',
+    );
+    writeBaseline(root, []);
+
+    const result = run(root);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('new hardcoded tuning/policy constant');
+    expect(result.stderr).toContain(
+      'apps/satellite-hub/src/ts/hub/unreviewed.ts:1 UNREVIEWED_SESSION_MAX_BYTES = 131_072',
+    );
+  });
+
+  it('excludes Satellite Hub test support while retaining its production subtree', () => {
+    const root = makeFixture();
+    writeSource(
+      root,
+      'apps/satellite-hub/src/ts/test-support/fixture.ts',
+      'export const FIXTURE_RETRY_LIMIT = 99;\n',
+    );
+    writeBaseline(root, []);
+
+    const result = run(root);
+
+    expect(result.status, result.stderr).toBe(0);
+  });
+
   it('fails on a stale baseline entry whose constant no longer exists', () => {
     const root = makeFixture();
     writeSource(root, 'src/policy.ts', 'export const REQUEST_TIMEOUT_MS = 5_000;\n');

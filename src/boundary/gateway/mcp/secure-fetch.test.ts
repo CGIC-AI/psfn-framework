@@ -151,7 +151,7 @@ describe('MCP secure fetch', () => {
     try {
       for (let index = 0; index < addresses.length; index += 1) {
         await controller.fetch('https://mcp.example.com/mcp');
-        expect(dispatched.filter(dispatcher => !dispatcher.closed)).toHaveLength(1);
+        expect(dispatched.filter(dispatcher => !dispatcher.destroyed)).toHaveLength(1);
       }
       expect(new Set(dispatched).size).toBe(addresses.length);
     } finally {
@@ -163,11 +163,17 @@ describe('MCP secure fetch', () => {
   it('holds DNS rotation at one current and one draining pinned connection', async () => {
     const destinations: string[] = [];
     const responses = new Set<ServerResponse>();
+    let markFirstSocketClosed!: () => void;
+    const firstSocketClosed = new Promise<void>(resolve => {
+      markFirstSocketClosed = resolve;
+    });
     const server = createServer({
       cert: LOOPBACK_TLS_CERTIFICATE,
       key: LOOPBACK_TLS_PRIVATE_KEY,
     }, (request, response) => {
-      destinations.push(request.socket.localAddress ?? 'missing');
+      const destination = request.socket.localAddress ?? 'missing';
+      destinations.push(destination);
+      if (destination === '127.0.0.1') request.socket.once('close', markFirstSocketClosed);
       responses.add(response);
       response.once('close', () => responses.delete(response));
       response.writeHead(200, { 'content-type': 'application/json' });
@@ -187,7 +193,7 @@ describe('MCP secure fetch', () => {
         tlsCa: LOOPBACK_TLS_CERTIFICATE,
       }],
       dnsResolver: async () => ({ address: addresses[resolution++]!, family: 4 }),
-      connectTimeoutMs: 5_000,
+      connectTimeoutMs: 40,
       requestTimeoutMs: 30_000,
       maxResponseBytes: 1_048_576,
     });
@@ -206,9 +212,16 @@ describe('MCP secure fetch', () => {
       await settleIo();
       expect(destinations).toEqual(['127.0.0.1', '127.0.0.2']);
 
-      await cancelBody(first);
-      third = await thirdRequest;
+      const thirdOutcome = await Promise.race([
+        thirdRequest,
+        new Promise<'timed-out'>(resolve => setTimeout(() => resolve('timed-out'), 250)),
+      ]);
+      expect(thirdOutcome).not.toBe('timed-out');
+      if (thirdOutcome === 'timed-out') throw new Error('DNS rotation did not settle');
+      third = thirdOutcome;
       expect(destinations).toEqual(addresses);
+      await firstSocketClosed;
+      expect(responses.size).toBe(2);
     } finally {
       await Promise.allSettled([cancelBody(first), cancelBody(second), cancelBody(third)]);
       for (const response of responses) response.end('false}');
@@ -216,6 +229,86 @@ describe('MCP secure fetch', () => {
       const repeatedClose = controller.close();
       expect(repeatedClose).toBe(firstClose);
       await firstClose;
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
+  it('force-closes an unread response within the transport shutdown deadline', async () => {
+    let requestCount = 0;
+    let markFirstSocketClosed!: () => void;
+    const firstSocketClosed = new Promise<void>(resolve => {
+      markFirstSocketClosed = resolve;
+    });
+    const responses = new Set<ServerResponse>();
+    const server = createServer({
+      cert: LOOPBACK_TLS_CERTIFICATE,
+      key: LOOPBACK_TLS_PRIVATE_KEY,
+    }, (request, response) => {
+      requestCount += 1;
+      if (requestCount > 1) {
+        response.writeHead(200, {
+          connection: 'close',
+          'content-type': 'application/json',
+        });
+        response.end('{"recovered":true}');
+        return;
+      }
+      responses.add(response);
+      response.once('close', () => responses.delete(response));
+      request.socket.once('close', markFirstSocketClosed);
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.write('{"pending":');
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = (server.address() as AddressInfo).port;
+    const target = `https://localhost:${port}/mcp`;
+    const createController = () => createMcpSecureFetchController({
+      targets: [{
+        url: target,
+        allowInternalNetwork: true,
+        tlsCa: LOOPBACK_TLS_CERTIFICATE,
+      }],
+      dnsResolver: resolver('127.0.0.1'),
+      connectTimeoutMs: 40,
+      requestTimeoutMs: 5_000,
+      maxResponseBytes: 1_048_576,
+    });
+    const controller = createController();
+    let unread: Response | undefined;
+    let closePromise: Promise<void> | undefined;
+    const closeState = { settled: false };
+    let recoveredController: ReturnType<typeof createController> | undefined;
+
+    try {
+      unread = await controller.fetch(target);
+      closePromise = controller.close();
+      void closePromise.then(
+        () => { closeState.settled = true; },
+        () => { closeState.settled = true; },
+      );
+      expect(controller.close()).toBe(closePromise);
+      const closeOutcome = await Promise.race([
+        closePromise.then(() => 'closed' as const),
+        new Promise<'timed-out'>(resolve => setTimeout(() => resolve('timed-out'), 250)),
+      ]);
+      expect(closeOutcome).toBe('closed');
+      await firstSocketClosed;
+
+      recoveredController = createController();
+      const recovered = await recoveredController.fetch(target);
+      await expect(recovered.json()).resolves.toEqual({ recovered: true });
+      await recoveredController.close();
+    } finally {
+      if (!closeState.settled) await cancelBody(unread).catch(() => undefined);
+      for (const response of responses) response.end('false}');
+      await Promise.allSettled([
+        closePromise ?? controller.close(),
+        recoveredController?.close() ?? Promise.resolve(),
+      ]);
+      server.closeAllConnections();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }
   });

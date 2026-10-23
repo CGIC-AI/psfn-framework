@@ -47,18 +47,64 @@ interface TargetState {
   retirementFailures: unknown[];
 }
 
-async function closeDispatcher(agent: Agent): Promise<unknown[]> {
+type Settlement = 'fulfilled' | 'rejected' | 'timed-out';
+
+async function settleWithin(operation: Promise<unknown>, timeoutMs: number): Promise<Settlement> {
+  let timeout: NodeJS.Timeout | undefined;
+  const settled = operation.then(
+    () => 'fulfilled' as const,
+    () => 'rejected' as const,
+  );
+  const deadline = new Promise<'timed-out'>(resolve => {
+    timeout = setTimeout(() => resolve('timed-out'), timeoutMs);
+    timeout.unref();
+  });
   try {
-    await agent.close();
-    return [];
-  } catch (closeError) {
-    try {
-      await agent.destroy();
-      return [closeError];
-    } catch (destroyError) {
-      return [closeError, destroyError];
-    }
+    return await Promise.race([settled, deadline]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
   }
+}
+
+function dispatcherIsIdle(agent: Agent): boolean {
+  return Object.values(agent.stats).every(stats => stats.size === 0);
+}
+
+async function waitForDispatcherIdle(agent: Agent, timeoutMs: number): Promise<boolean> {
+  if (dispatcherIsIdle(agent)) return true;
+  return new Promise(resolve => {
+    let settled = false;
+    let timeout: NodeJS.Timeout;
+    const finish = (idle: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      agent.off('drain', onDrain);
+      resolve(idle);
+    };
+    const onDrain = (): void => {
+      if (dispatcherIsIdle(agent)) finish(true);
+    };
+    agent.on('drain', onDrain);
+    timeout = setTimeout(() => finish(false), timeoutMs);
+    timeout.unref();
+    if (dispatcherIsIdle(agent)) finish(true);
+  });
+}
+
+async function closeDispatcher(agent: Agent, timeoutMs: number): Promise<unknown[]> {
+  // Undici Agent.close() clears its child-dispatcher registry before waiting,
+  // which makes a later Agent.destroy() unable to abort an unread response.
+  // Drain without accepting new controller work, then destroy the retained
+  // children. A deadline switches that final destroy from quiet to aborting.
+  const idle = await waitForDispatcherIdle(agent, timeoutMs);
+  const forced = await settleWithin(Promise.resolve().then(() => idle
+    ? agent.destroy()
+    : agent.destroy(new Error('MCP TLS dispatcher shutdown deadline exceeded'))), timeoutMs);
+  if (forced !== 'fulfilled') {
+    return [new Error('MCP TLS dispatcher forced destroy failed')];
+  }
+  return [];
 }
 
 export function createMcpSecureFetchController(options: {
@@ -80,12 +126,16 @@ export function createMcpSecureFetchController(options: {
   }
   const networkFetch: McpNetworkFetch = options.networkFetch
     ?? (undiciFetch as unknown as McpNetworkFetch);
+  const dispatcherCloseTimeoutMs = Math.min(
+    options.connectTimeoutMs,
+    options.requestTimeoutMs,
+  );
   let closed = false;
   let closePromise: Promise<void> | undefined;
 
   const beginRetirement = (state: TargetState, agent: Agent): void => {
     let retirement: DispatcherRetirement;
-    const completion = closeDispatcher(agent).then(failures => {
+    const completion = closeDispatcher(agent, dispatcherCloseTimeoutMs).then(failures => {
       state.retirementFailures.push(...failures);
       if (state.retiring === retirement) state.retiring = undefined;
     });
@@ -171,7 +221,7 @@ export function createMcpSecureFetchController(options: {
           if (state.current) {
             const { agent } = state.current;
             state.current = undefined;
-            completions.push(closeDispatcher(agent).then(failures => {
+            completions.push(closeDispatcher(agent, dispatcherCloseTimeoutMs).then(failures => {
               state.retirementFailures.push(...failures);
             }));
           }

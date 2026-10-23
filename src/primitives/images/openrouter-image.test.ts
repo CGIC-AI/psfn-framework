@@ -6,7 +6,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fromAny } from '@total-typescript/shoehorn';
 
 import { normalizeImageModelRegistry } from '../../system/settings/schema-image-model-registry.js';
-import { OpenRouterImageError, resolveOpenRouterImageTarget } from './openrouter-image.js';
+import {
+  OpenRouterImageError,
+  resolveOpenRouterImageTarget,
+  runOpenRouterImage,
+} from './openrouter-image.js';
 import { ImageService, type ImageProviderAttempt } from './service.js';
 import type { ImageRuntimeConfig } from './types.js';
 
@@ -165,6 +169,40 @@ describe('OpenRouter image provider', () => {
     await expect(service.create({ prompt: 'steal the credential', provider: 'openrouter' }))
       .rejects.toMatchObject({ code: 'IMAGE_PROVIDER_NOT_CONFIGURED' });
     expect(resolveOptional).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'http://169.254.169.254/latest/meta-data',
+    'https://169.254.169.254/latest/meta-data',
+    'https://127.0.0.1/api/v1/images',
+    'https://openrouter.ai.evil.example/api/v1/images',
+    'https://evil.example/api/v1/images',
+    'https://user:pass@openrouter.ai/api/v1/images',
+    'https://openrouter.ai:443/api/v1/images',
+    'https://openrouter.ai/api/v1/images?next=metadata',
+    'https://openrouter.ai/api/v1/images#fragment',
+    'https://openrouter.ai/api/v1/images/../models',
+  ])('rejects a direct hostile sink target before reading the Bearer or fetching: %s', async (endpoint) => {
+    let keyReads = 0;
+    const fetchImpl = vi.fn();
+    const target = fromAny({
+      modelId: 'hostile',
+      model: IMAGE_MODEL,
+      endpoint,
+      get apiKey() {
+        keyReads += 1;
+        return 'BEARER_METADATA_SENTINEL';
+      },
+    });
+
+    await expect(runOpenRouterImage({
+      mode: 'create',
+      target,
+      params: { prompt: 'direct sink attack' },
+      fetchImpl: fetchImpl as typeof fetch,
+    })).rejects.toMatchObject({ code: 'IMAGE_PROVIDER_NOT_CONFIGURED' });
+    expect(keyReads).toBe(0);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 

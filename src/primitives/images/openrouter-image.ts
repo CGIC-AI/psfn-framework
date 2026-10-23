@@ -38,8 +38,12 @@ export class OpenRouterImageError extends Error {
 
 const OUTPUT_FORMATS = new Set(['png', 'jpeg', 'webp']);
 const OPENROUTER_IMAGE_API_BASE_URL = 'https://openrouter.ai/api/v1';
+const OPENROUTER_IMAGE_ENDPOINT = `${OPENROUTER_IMAGE_API_BASE_URL}/images`;
+const OPENROUTER_IMAGE_ORIGIN = 'https://openrouter.ai';
+const OPENROUTER_IMAGE_TARGET: unique symbol = Symbol('OpenRouterImageTarget');
 
-export interface OpenRouterImageTarget {
+interface OpenRouterImageTarget {
+  readonly [OPENROUTER_IMAGE_TARGET]?: true;
   readonly modelId: string;
   readonly model: string;
   readonly endpoint: string;
@@ -79,12 +83,17 @@ export function resolveOpenRouterImageTarget(
       `${provider.apiKeyRef.envName} is not configured for the openrouter image provider`,
     );
   }
-  return {
+  const target = {
     modelId: entry.id,
     model: entry.model,
-    endpoint: `${OPENROUTER_IMAGE_API_BASE_URL}/images`,
+    endpoint: OPENROUTER_IMAGE_ENDPOINT,
     apiKey,
-  };
+  } as OpenRouterImageTarget;
+  Object.defineProperty(target, OPENROUTER_IMAGE_TARGET, {
+    value: true,
+    enumerable: false,
+  });
+  return Object.freeze(target);
 }
 
 function requestBody(
@@ -139,6 +148,16 @@ export async function runOpenRouterImage(input: {
   readonly params: ImageCreateParams | ImageEditParams;
   readonly fetchImpl: typeof fetch;
 }): Promise<ImageGenerationResult> {
+  if (
+    input.target[OPENROUTER_IMAGE_TARGET] !== true
+    || input.target.endpoint !== OPENROUTER_IMAGE_ENDPOINT
+    || !Object.isFrozen(input.target)
+  ) {
+    throw new OpenRouterImageError(
+      'IMAGE_PROVIDER_NOT_CONFIGURED',
+      'OpenRouter image target is not canonical',
+    );
+  }
   if (input.params.model) {
     throw new OpenRouterImageError(
       'IMAGE_MODEL_NOT_SUPPORTED',
@@ -149,8 +168,8 @@ export async function runOpenRouterImage(input: {
   try {
     response = await fetchImageProviderJson({
       fetchImpl: input.fetchImpl,
-      input: input.target.endpoint,
-      approvedOrigin: new URL(input.target.endpoint).origin,
+      input: OPENROUTER_IMAGE_ENDPOINT,
+      approvedOrigin: OPENROUTER_IMAGE_ORIGIN,
       init: {
         method: 'POST',
         headers: {

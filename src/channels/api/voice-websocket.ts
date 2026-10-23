@@ -8,6 +8,7 @@ import type {
   WebSocketVoiceConnection,
 } from '../../primitives/voice/transports/websocket/types.js';
 import { DEFAULT_MAX_FRAME_BYTES } from '../../primitives/voice/transports/websocket/server.js';
+import { ApiVoiceSocketOutput } from './voice-websocket-output.js';
 import {
   type UnscopedApiAuthPrincipal,
 } from '../backplane/http/auth.js';
@@ -20,7 +21,7 @@ const log = createComponentLogger('ApiVoiceWebSocket');
 
 const DEFAULT_VOICE_WEBSOCKET_PATH = '/v1/voice/ws';
 const CLOSE_CODE_SERVER_SHUTDOWN = 1012;
-type UpgradeRejectStatus = 401 | 403 | 404;
+type UpgradeRejectStatus = 401 | 403 | 404 | 503;
 
 export type VoiceWebSocketCloseReason = 'client_disconnect' | 'shutdown';
 
@@ -55,7 +56,24 @@ export interface ApiVoiceWebSocketConfig {
   runtimeHooks?: VoiceWebSocketRuntimeHooks;
   now?: () => number;
   createWebSocketServer?: () => WebSocketServer;
+  resourceLimits?: Partial<ApiVoiceWebSocketResourceLimits>;
 }
+
+export interface ApiVoiceWebSocketResourceLimits {
+  maxConnections: number;
+  maxConnectionsPerPrincipal: number;
+  maxBufferedBytes: number;
+  maxPendingWrites: number;
+  outputTimeoutMs: number;
+}
+
+export const DEFAULT_API_VOICE_WEBSOCKET_RESOURCE_LIMITS: Readonly<ApiVoiceWebSocketResourceLimits> = Object.freeze({
+  maxConnections: 32,
+  maxConnectionsPerPrincipal: 4,
+  maxBufferedBytes: 1024 * 1024,
+  maxPendingWrites: 32,
+  outputTimeoutMs: 5_000,
+});
 
 interface ActiveConnection {
   close: () => void;
@@ -92,7 +110,9 @@ function sendUpgradeRejection(socket: Duplex, status: UpgradeRejectStatus): void
     ? 'Unauthorized'
     : status === 403
       ? 'Forbidden'
-      : 'Not Found';
+      : status === 404
+        ? 'Not Found'
+        : 'Service Unavailable';
   socket.write(
     `HTTP/1.1 ${status} ${statusText}\r\n` +
     'Connection: close\r\n' +
@@ -101,6 +121,17 @@ function sendUpgradeRejection(socket: Duplex, status: UpgradeRejectStatus): void
   socket.destroy();
 }
 
+function resolveResourceLimits(
+  overrides: Partial<ApiVoiceWebSocketResourceLimits> = {},
+): ApiVoiceWebSocketResourceLimits {
+  const limits = { ...DEFAULT_API_VOICE_WEBSOCKET_RESOURCE_LIMITS, ...overrides };
+  for (const [name, value] of Object.entries(limits)) {
+    if (!Number.isSafeInteger(value) || value < 1) {
+      throw new Error(`API voice ${name} must be a positive integer`);
+    }
+  }
+  return limits;
+}
 function redactRequestPath(rawUrl: string | undefined): string {
   if (!rawUrl) return '/';
   try {
@@ -111,11 +142,31 @@ function redactRequestPath(rawUrl: string | undefined): string {
   }
 }
 
-function createVoiceConnection(connectionId: string, socket: WebSocket): WebSocketVoiceConnection {
+function createVoiceConnection(
+  connectionId: string,
+  socket: WebSocket,
+  maxFrameBytes: number,
+  resourceLimits: ApiVoiceWebSocketResourceLimits,
+): WebSocketVoiceConnection {
   const messageHandlers = new Set<(data: VoiceWireTransportData) => void>();
   const closeHandlers = new Set<() => void>();
+  const output = new ApiVoiceSocketOutput(socket, {
+    maxFrameBytes,
+    maxBufferedBytes: resourceLimits.maxBufferedBytes,
+    maxPendingWrites: resourceLimits.maxPendingWrites,
+    outputTimeoutMs: resourceLimits.outputTimeoutMs,
+  }, () => {
+    log.warn('API voice websocket output pressure; closing connection', { connectionId });
+  });
+  const handlePing = (data: Buffer): void => {
+    output.pong(data);
+  };
   // ws emits errors for transport-level rejection before application parsing.
-  socket.on('error', () => { socket.terminate(); });
+  socket.on('error', () => {
+    output.closed();
+    socket.terminate();
+  });
+  socket.on('ping', handlePing);
 
   socket.on('message', (raw: RawData, isBinary: boolean) => {
     const data = isBinary
@@ -127,6 +178,8 @@ function createVoiceConnection(connectionId: string, socket: WebSocket): WebSock
   });
 
   socket.once('close', () => {
+    output.closed();
+    socket.off('ping', handlePing);
     for (const handler of [...closeHandlers]) {
       handler();
     }
@@ -138,11 +191,11 @@ function createVoiceConnection(connectionId: string, socket: WebSocket): WebSock
     id: connectionId,
     send(data: VoiceWireTransportData): void {
       if (socket.readyState !== WebSocket.OPEN) return;
-      socket.send(data, { binary: typeof data !== 'string' });
+      output.send(data);
     },
     close(code?: number, reason?: string): void {
       if (socket.readyState === WebSocket.CLOSING || socket.readyState === WebSocket.CLOSED) return;
-      socket.close(code, reason);
+      output.close(code, reason);
     },
     onMessage(handler: (data: VoiceWireTransportData) => void): () => void {
       messageHandlers.add(handler);
@@ -222,7 +275,11 @@ export class ApiVoiceWebSocketAdapter {
   private readonly runtime: VoiceWebSocketRuntime;
   private readonly now: () => number;
   private readonly webSocketServer: WebSocketServer;
+  private readonly maxFrameBytes: number;
+  private readonly resourceLimits: ApiVoiceWebSocketResourceLimits;
   private readonly activeConnections = new Map<string, ActiveConnection>();
+  private readonly connectionCountsByPrincipal = new Map<string, number>();
+  private reservedConnections = 0;
   private stopped = false;
 
   constructor(config: ApiVoiceWebSocketConfig = {}) {
@@ -236,13 +293,15 @@ export class ApiVoiceWebSocketAdapter {
     this.path = config.path ?? DEFAULT_VOICE_WEBSOCKET_PATH;
     this.now = config.now ?? (() => Date.now());
     this.runtime = config.runtime ?? createHookVoiceWebSocketRuntime(config.runtimeHooks, this.now);
+    this.resourceLimits = resolveResourceLimits(config.resourceLimits);
     const maxPayload = this.runtime.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
     if (!Number.isSafeInteger(maxPayload) || maxPayload < 1) {
       throw new Error('API voice maxFrameBytes must be a positive integer');
     }
+    this.maxFrameBytes = maxPayload;
     this.webSocketServer = config.createWebSocketServer
       ? config.createWebSocketServer()
-      : new WebSocketServer({ noServer: true, maxPayload, perMessageDeflate: false });
+      : new WebSocketServer({ noServer: true, autoPong: false, maxPayload, perMessageDeflate: false });
   }
 
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
@@ -257,9 +316,21 @@ export class ApiVoiceWebSocketAdapter {
       return true;
     }
 
-    this.webSocketServer.handleUpgrade(req, socket, head, (ws) => {
-      this.attachSocket(ws, req, resolution.principal);
-    });
+    const releaseAdmission = this.reserveConnection(resolution.principal.id);
+    if (!releaseAdmission || this.stopped) {
+      releaseAdmission?.();
+      sendUpgradeRejection(socket, 503);
+      return true;
+    }
+
+    try {
+      this.webSocketServer.handleUpgrade(req, socket, head, (ws) => {
+        this.attachSocket(ws, req, resolution.principal, releaseAdmission);
+      });
+    } catch (error) {
+      releaseAdmission();
+      throw error;
+    }
 
     return true;
   }
@@ -271,7 +342,6 @@ export class ApiVoiceWebSocketAdapter {
     for (const active of this.activeConnections.values()) {
       active.close();
     }
-    this.activeConnections.clear();
     await Promise.resolve(this.runtime.stop());
 
     await new Promise<void>((resolve, reject) => {
@@ -283,40 +353,64 @@ export class ApiVoiceWebSocketAdapter {
         resolve();
       });
     });
+    this.activeConnections.clear();
   }
 
   private attachSocket(
     ws: WebSocket,
     req: IncomingMessage,
     principal: Readonly<UnscopedApiAuthPrincipal>,
+    releaseAdmission: () => void,
   ): void {
-    const connection = createVoiceConnection(`api-voice-${randomUUID()}`, ws);
-    const detachRuntime = this.runtime.attach(connection, { request: req, principal });
+    const connection = createVoiceConnection(
+      `api-voice-${randomUUID()}`,
+      ws,
+      this.maxFrameBytes,
+      this.resourceLimits,
+    );
+    let detachRuntime: () => void;
+    try {
+      detachRuntime = this.runtime.attach(connection, { request: req, principal });
+    } catch (error) {
+      releaseAdmission();
+      ws.terminate();
+      throw error;
+    }
 
-    let closed = false;
+    let finalized = false;
+    let detached = false;
+    let shutdownRequested = false;
     let removeCloseListener = () => {};
 
-    const closeActiveConnection = (closeSocket: boolean): void => {
-      if (closed) return;
-      closed = true;
+    const detachRuntimeOnce = (): void => {
+      if (detached) return;
+      detached = true;
+      detachRuntime();
+    };
+
+    const finalizeConnection = (): void => {
+      if (finalized) return;
+      finalized = true;
 
       removeCloseListener();
       this.activeConnections.delete(connection.id);
-      detachRuntime();
+      detachRuntimeOnce();
+      releaseAdmission();
+    };
 
-      if (closeSocket) {
-        connection.close(CLOSE_CODE_SERVER_SHUTDOWN, 'server shutdown');
-      }
+    const requestShutdown = (): void => {
+      if (shutdownRequested || finalized) return;
+      shutdownRequested = true;
+      detachRuntimeOnce();
+      connection.close(CLOSE_CODE_SERVER_SHUTDOWN, 'server shutdown');
     };
 
     removeCloseListener = connection.onClose(() => {
-      closeActiveConnection(false);
+      finalizeConnection();
     });
 
     this.activeConnections.set(connection.id, {
-      close: () => {
-        closeActiveConnection(true);
-      },
+      close: requestShutdown,
     });
 
     log.debug('Voice websocket connected', {
@@ -327,5 +421,27 @@ export class ApiVoiceWebSocketAdapter {
 
   rejectUnknownUpgrade(socket: Duplex): void {
     sendUpgradeRejection(socket, 404);
+  }
+
+  private reserveConnection(principalId: string): (() => void) | null {
+    const principalConnections = this.connectionCountsByPrincipal.get(principalId) ?? 0;
+    if (
+      this.reservedConnections >= this.resourceLimits.maxConnections
+      || principalConnections >= this.resourceLimits.maxConnectionsPerPrincipal
+    ) {
+      return null;
+    }
+
+    this.reservedConnections += 1;
+    this.connectionCountsByPrincipal.set(principalId, principalConnections + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.reservedConnections -= 1;
+      const remaining = (this.connectionCountsByPrincipal.get(principalId) ?? 1) - 1;
+      if (remaining > 0) this.connectionCountsByPrincipal.set(principalId, remaining);
+      else this.connectionCountsByPrincipal.delete(principalId);
+    };
   }
 }

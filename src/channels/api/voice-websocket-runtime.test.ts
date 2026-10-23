@@ -47,6 +47,7 @@ vi.mock('../../primitives/voice/connectors/tts/index.js', async (importOriginal)
 
 import {
   createApiVoiceWebSocketRuntime,
+  GatewayBufferedDeepgramSttConnector,
   requireVoiceReplySegmenterSettings,
   runAgentAssistantStream,
 } from './voice-websocket-runtime.js';
@@ -314,6 +315,29 @@ describe('createApiVoiceWebSocketRuntime provider wiring', () => {
     expect(runtime).toBeUndefined();
     expect(createStreamingSttConnectorMock).not.toHaveBeenCalled();
     expect(createStreamingTtsConnectorMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('gateway-buffered STT admission', () => {
+  it('accepts the exact PCM chunk-count capacity and rejects one-over before retention', async () => {
+    const connector = new GatewayBufferedDeepgramSttConnector(
+      { transcribeWav: vi.fn(async () => '') },
+      1024,
+      2,
+    );
+    const session = await connector.startStream({
+      sampleRateHz: 48_000,
+      channels: 1,
+      encoding: 'pcm_s16le',
+      interimResults: true,
+    });
+
+    await session.writeAudio(new Uint8Array([1]));
+    await session.writeAudio(new Uint8Array([2]));
+    await expect(session.writeAudio(new Uint8Array([3]))).rejects.toThrow(
+      'Deepgram STT chunk count exceeds safety limit',
+    );
+    await session.cancel('test complete');
   });
 });
 

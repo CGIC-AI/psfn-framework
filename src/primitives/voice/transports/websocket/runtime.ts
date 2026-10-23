@@ -21,6 +21,8 @@ import {
 const log = createComponentLogger('VoiceWebSocketRuntime');
 
 const DEFAULT_MAX_AUDIO_CHUNK_BYTES = 256 * 1024;
+const DEFAULT_MAX_ACTIVE_SESSIONS = 32;
+const DEFAULT_MAX_ACTIVE_SESSIONS_PER_CONNECTION = 1;
 const DEFAULT_MAX_FINAL_TRANSCRIPTS = 128;
 const FINAL_TRANSCRIPT_OVERFLOW_POLICY = 'drop_oldest' as const;
 const NEVER_ABORT_SIGNAL = new AbortController().signal;
@@ -30,6 +32,7 @@ type RuntimeErrorCode =
   | 'SESSION_END_IN_PROGRESS'
   | 'INVALID_AUDIO_CHUNK'
   | 'AUDIO_CHUNK_TOO_LARGE'
+  | 'RESOURCE_EXHAUSTED'
   | 'STT_TRANSCRIPT_STREAM_FAILED'
   | 'SECURITY_VIOLATION'
   | 'INTERRUPTED'
@@ -94,6 +97,8 @@ export class WebSocketVoiceRuntime {
   // model turn.
   private readonly lastAssistantUtterance = new Map<string, string>();
   private readonly maxAudioChunkBytes: number;
+  private readonly maxActiveSessions: number;
+  private readonly maxActiveSessionsPerConnection: number;
   private readonly now: () => number;
   private readonly stt: WebSocketVoiceRuntimeOptions['stt'];
   private readonly tts: WebSocketVoiceRuntimeOptions['tts'];
@@ -117,6 +122,11 @@ export class WebSocketVoiceRuntime {
     this.reliability = options.reliability;
     this.now = options.now ?? (() => Date.now());
     this.maxAudioChunkBytes = Math.max(1, Math.floor(options.maxAudioChunkBytes ?? DEFAULT_MAX_AUDIO_CHUNK_BYTES));
+    this.maxActiveSessions = Math.max(1, Math.floor(options.maxActiveSessions ?? DEFAULT_MAX_ACTIVE_SESSIONS));
+    this.maxActiveSessionsPerConnection = Math.max(
+      1,
+      Math.floor(options.maxActiveSessionsPerConnection ?? DEFAULT_MAX_ACTIVE_SESSIONS_PER_CONNECTION),
+    );
   }
 
   async handleFrame(session: WebSocketVoiceSession, frame: VoiceWireInboundFrame): Promise<void> {
@@ -198,6 +208,25 @@ export class WebSocketVoiceRuntime {
         ackType: 'session.start',
       });
       return;
+    }
+
+    const activeAndStarting = this.sessions.size + this.startsInFlight.size;
+    if (activeAndStarting >= this.maxActiveSessions) {
+      throw new WebSocketVoiceRuntimeError(
+        'RESOURCE_EXHAUSTED',
+        'Voice runtime active session capacity is exhausted',
+      );
+    }
+    const connectionActiveAndStarting = [...this.sessions.values()].filter(
+      state => state.transportSession.connectionId === transportSession.connectionId,
+    ).length + [...this.startsInFlight.values()].filter(
+      start => start.transportSession.connectionId === transportSession.connectionId,
+    ).length;
+    if (connectionActiveAndStarting >= this.maxActiveSessionsPerConnection) {
+      throw new WebSocketVoiceRuntimeError(
+        'RESOURCE_EXHAUSTED',
+        'Voice connection active session capacity is exhausted',
+      );
     }
 
     const abortController = new AbortController();

@@ -59,6 +59,7 @@ import type { ApiAuthPrincipal } from '../backplane/http/auth.js';
 const log = createComponentLogger('ApiVoiceRuntime');
 
 const DEFAULT_CHANNEL_PREFIX = 'api-voice';
+const DEFAULT_MAX_BUFFERED_PCM_CHUNKS = 4_096;
 
 // Fallbacks must match the DEFAULT_* constants in
 // src/primitives/voice/transports/websocket/server.ts. They only apply when the
@@ -248,17 +249,23 @@ function createGatewayFetchAdapter(gateway: GatewayVoiceHttpClient): typeof fetc
   };
 }
 
-class GatewayBufferedDeepgramSttConnector implements StreamingSttConnector {
+interface BufferedSttTranscriber {
+  transcribeWav(wav: Buffer): Promise<string>;
+}
+
+export class GatewayBufferedDeepgramSttConnector implements StreamingSttConnector {
   readonly id = 'deepgram';
 
   constructor(
-    private readonly client: DeepgramSttClient,
+    private readonly client: BufferedSttTranscriber,
     private readonly maxPcmBytes: number,
+    private readonly maxPcmChunks = DEFAULT_MAX_BUFFERED_PCM_CHUNKS,
   ) {}
 
   async startStream(config: SttStreamConfig, signal?: AbortSignal): Promise<SttStreamSession> {
     const queue = new AsyncQueue<SttTranscriptChunk>();
     const chunks: Buffer[] = [];
+    let totalBytes = 0;
     let ended = false;
     let cancelled = false;
 
@@ -285,18 +292,24 @@ class GatewayBufferedDeepgramSttConnector implements StreamingSttConnector {
         if (ended) throw new Error('Deepgram STT stream already closed');
         if (signal?.aborted) throw new Error('Deepgram STT stream aborted');
         if (chunk.byteLength === 0) return;
-        const nextSize = chunks.reduce((sum, value) => sum + value.byteLength, 0) + chunk.byteLength;
+        if (chunks.length >= this.maxPcmChunks) {
+          throw new Error(`Deepgram STT chunk count exceeds safety limit (${chunks.length + 1} > ${this.maxPcmChunks})`);
+        }
+        const nextSize = totalBytes + chunk.byteLength;
         if (nextSize > this.maxPcmBytes) {
           throw new Error(`Deepgram STT buffer exceeds safety limit (${nextSize} > ${this.maxPcmBytes})`);
         }
         chunks.push(Buffer.from(chunk));
+        totalBytes = nextSize;
       },
       endInput: async (): Promise<void> => {
         if (ended || cancelled) return;
         ended = true;
 
         try {
-          const pcm = Buffer.concat(chunks);
+          const pcm = Buffer.concat(chunks, totalBytes);
+          chunks.length = 0;
+          totalBytes = 0;
           const wav = createWavFromPcm16le(pcm, config.sampleRateHz, config.channels);
           const transcript = await this.client.transcribeWav(wav);
           if (transcript.trim()) {
@@ -314,6 +327,8 @@ class GatewayBufferedDeepgramSttConnector implements StreamingSttConnector {
       },
       cancel: async (): Promise<void> => {
         cancelled = true;
+        chunks.length = 0;
+        totalBytes = 0;
         queue.close();
       },
     };

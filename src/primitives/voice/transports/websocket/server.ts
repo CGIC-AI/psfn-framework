@@ -14,6 +14,7 @@ const log = createComponentLogger('VoiceWebSocketServer');
 export const DEFAULT_MAX_FRAME_BYTES = 256 * 1024;
 const DEFAULT_SESSION_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_PENDING_FRAMES = 32;
+const DEFAULT_MAX_PENDING_CONTROL_FRAMES = 8;
 
 // Control-plane frames dispatch synchronously on receipt, out of the data-plane
 // FIFO. A barge-in `interrupt` must not queue behind an in-flight `session.end`
@@ -35,9 +36,7 @@ const CLOSE_CODE_POLICY_VIOLATION = 1008;
 const CLOSE_CODE_SESSION_TIMEOUT = 4000;
 const CLOSE_CODE_SERVER_SHUTDOWN = 1012;
 
-type WebSocketVoiceServerRuntimeOptions = Partial<WebSocketVoiceServerOptions> & {
-  maxPendingFrames?: number;
-};
+type WebSocketVoiceServerRuntimeOptions = Partial<WebSocketVoiceServerOptions>;
 
 interface SessionState {
   connection: WebSocketVoiceConnection;
@@ -47,6 +46,7 @@ interface SessionState {
   disposeCloseListener: () => void;
   frameQueue: VoiceWireInboundFrame[];
   processingFrames: boolean;
+  pendingControlFrames: number;
   closed: boolean;
 }
 
@@ -54,6 +54,7 @@ export class WebSocketVoiceServer {
   private readonly maxFrameBytes: number;
   private readonly sessionTimeoutMs: number;
   private readonly maxPendingFrames: number;
+  private readonly maxPendingControlFrames: number;
   private readonly now: () => number;
   private readonly hooks: WebSocketVoiceServerHooks;
   private readonly sessions = new Map<string, SessionState>();
@@ -65,6 +66,10 @@ export class WebSocketVoiceServer {
     this.maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
     this.sessionTimeoutMs = options.sessionTimeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS;
     this.maxPendingFrames = Math.max(1, Math.floor(options.maxPendingFrames ?? DEFAULT_MAX_PENDING_FRAMES));
+    this.maxPendingControlFrames = Math.max(
+      1,
+      Math.floor(options.maxPendingControlFrames ?? DEFAULT_MAX_PENDING_CONTROL_FRAMES),
+    );
     this.now = options.now ?? (() => Date.now());
     this.hooks = hooks;
   }
@@ -98,7 +103,24 @@ export class WebSocketVoiceServer {
           // session.end instead of waiting behind it. fireHook swallows nothing
           // the runtime doesn't already surface; it only guards against an
           // unhandled rejection from the fire-and-forget dispatch.
-          void this.fireHook('onFrame', state.session, frame);
+          if (state.pendingControlFrames >= this.maxPendingControlFrames) {
+            log.warn('Voice websocket control frame queue overflow', {
+              connectionId: connection.id,
+              pendingControlFrames: state.pendingControlFrames,
+              maxPendingControlFrames: this.maxPendingControlFrames,
+            });
+            this.closeSession(
+              connection.id,
+              'decode_error',
+              CLOSE_CODE_POLICY_VIOLATION,
+              'control frame queue overflow',
+            );
+            return;
+          }
+          state.pendingControlFrames += 1;
+          void this.fireHook('onFrame', state.session, frame).finally(() => {
+            state.pendingControlFrames -= 1;
+          });
           return;
         }
 
@@ -144,6 +166,7 @@ export class WebSocketVoiceServer {
       disposeCloseListener,
       frameQueue: [],
       processingFrames: false,
+      pendingControlFrames: 0,
       closed: false,
     });
 

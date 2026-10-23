@@ -261,6 +261,16 @@ The transport is `voice-wire-v2` (`src/primitives/voice/transports/websocket/typ
 32) — with owner-file settings `voiceSessionTimeoutMs`,
 `voiceMaxFrameBytes`, `voiceMaxPendingFrames` taking precedence.
 
+API voice also has compiled fail-safe ceilings below the configurable protocol
+limits: at most 32 concurrent connections globally and four per authenticated
+principal; one active voice session per connection and 32 globally; eight
+concurrent control frames per connection; and one socket-owned output budget of
+1 MiB / 32 pending writes with a five-second native-write deadline. Automatic
+WebSocket pong is disabled so RFC ping/pong, application frames, and close
+frames compete for that same budget. Gateway-buffered STT accepts at most 8 MiB
+of PCM and 4,096 chunks per active session, using constant-time running byte
+accounting. Admission is released only by terminal session/socket cleanup.
+
 ### Runtime session lifecycle
 
 `WebSocketVoiceRuntime` (`src/primitives/voice/transports/websocket/runtime.ts`)

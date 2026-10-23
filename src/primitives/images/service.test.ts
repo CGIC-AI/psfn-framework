@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ImageService, type ImageProviderAttempt } from './service.js';
+import { FalImageClient } from './fal.js';
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -131,6 +132,79 @@ describe('ImageService', () => {
         },
       ],
     });
+  });
+
+  it.each([
+    'http://169.254.169.254/latest/meta-data/iam',
+    'https://127.0.0.1/private',
+    'https://evil.example.test/result',
+    'https://queue.fal.run.evil.example/result',
+    '//169.254.169.254/result',
+    '//queue.fal.run/result',
+    'https://queue.fal.run:443/result',
+    'https://queue.fal.run:444/result',
+    'ftp://queue.fal.run/result',
+    'file:///tmp/result',
+    'https://user:pass@queue.fal.run/result',
+    'https:\\evil.example.test\\result',
+    'https://queue.fal.run%2eevil.example/result',
+    'https://queue.fal.run/result#fragment',
+  ])('never sends the FAL credential to an untrusted response_url and recovers: %s', async (responseUrl) => {
+    let submission = 0;
+    const unauthorized: Array<{ url: string; authorization: string | undefined }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const authorization = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      if (url === 'https://queue.fal.run/xai/grok-imagine-image') {
+        expect(init?.redirect).toBe('manual');
+        submission += 1;
+        return jsonResponse({
+          status: 'COMPLETED',
+          request_id: `request-${submission}`,
+          response_url: submission === 1
+            ? responseUrl
+            : 'https://queue.fal.run/xai/grok-imagine-image/requests/request-2',
+        });
+      }
+      if (url === 'https://queue.fal.run/xai/grok-imagine-image/requests/request-2') {
+        expect(init?.redirect).toBe('manual');
+        return jsonResponse({ images: [{ url: 'data:image/png;base64,AAAA', content_type: 'image/png' }] });
+      }
+      unauthorized.push({ url, authorization });
+      return jsonResponse({ images: [{ url: 'data:image/png;base64,AAAA', content_type: 'image/png' }] });
+    });
+    const client = new FalImageClient('FAL_SECRET', fetchMock as typeof fetch);
+
+    await expect(client.create({ prompt: 'attack' })).rejects.toMatchObject({
+      code: 'IMAGE_PROVIDER_RESPONSE_INVALID',
+    });
+    expect(unauthorized).toEqual([]);
+    await expect(client.create({ prompt: 'recover' })).resolves.toMatchObject({
+      requestId: 'request-2',
+      images: [{ contentType: 'image/png' }],
+    });
+  });
+
+  it('rejects an untrusted FAL status_url before polling with the credential', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === 'https://queue.fal.run/xai/grok-imagine-image') {
+        return jsonResponse({
+          status: 'IN_QUEUE',
+          request_id: 'status-attack',
+          status_url: 'http://169.254.169.254/latest/meta-data/status',
+        });
+      }
+      throw new Error(`Credential escaped to ${url}`);
+    });
+    const client = new FalImageClient('FAL_SECRET', fetchMock as typeof fetch, {
+      imageFalPollIntervalMs: 0,
+    });
+
+    await expect(client.create({ prompt: 'attack' })).rejects.toMatchObject({
+      code: 'IMAGE_PROVIDER_RESPONSE_INVALID',
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it('rejects an oversized declared FAL result before parsing or creating an artifact', async () => {
@@ -1494,6 +1568,9 @@ describe('ImageService', () => {
     let comfyPromptBody: string | undefined;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url.startsWith('https://comfy.example.test/')) {
+        expect(init?.redirect).toBe('manual');
+      }
       if (url === 'https://queue.fal.run/xai/grok-imagine-image') {
         return jsonResponse(
           {

@@ -32,6 +32,7 @@ describe('estimateFalImageRequestCost', () => {
     expect(fetchImpl).toHaveBeenCalledWith(
       'https://api.fal.ai/v1/models/pricing/estimate',
       expect.objectContaining({
+        redirect: 'manual',
         method: 'POST',
         headers: {
           Authorization: 'Key fal-secret',

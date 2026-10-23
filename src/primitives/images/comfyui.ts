@@ -94,6 +94,27 @@ function collectOutputImages(
   return validateImageResultAssets(assets);
 }
 
+function normalizeComfyBaseUrl(baseUrl: string): URL {
+  try {
+    if (baseUrl !== baseUrl.trim() || baseUrl.includes('\\') || baseUrl.includes('%')) {
+      throw new Error('invalid');
+    }
+    const parsedBaseUrl = new URL(baseUrl);
+    if (
+      (parsedBaseUrl.protocol !== 'https:' && parsedBaseUrl.protocol !== 'http:')
+      || parsedBaseUrl.username !== ''
+      || parsedBaseUrl.password !== ''
+      || parsedBaseUrl.hash !== ''
+      || parsedBaseUrl.search !== ''
+    ) {
+      throw new Error('invalid');
+    }
+    return parsedBaseUrl;
+  } catch {
+    throw new Error('ComfyUI base URL is invalid');
+  }
+}
+
 function exactPlaceholderMatch(value: string): string | null {
   const match = value.match(/^\{\{\s*([A-Za-z0-9_]+)\s*\}\}$/);
   return match?.[1] ?? null;
@@ -150,13 +171,18 @@ export class ComfyUiImageClient {
   readonly timeoutMs: number;
   /** Resolved poll cadence for workflow history (owner-file backed, zet.7). */
   readonly pollIntervalMs: number;
+  private readonly baseUrl: string;
+  private readonly providerOrigin: string;
 
   constructor(
-    private readonly baseUrl: string,
+    baseUrl: string,
     private readonly workflows: ImageWorkflowSettings,
     private readonly config: ImageRuntimeConfig,
     private readonly fetchImpl: typeof fetch = fetch,
   ) {
+    const parsedBaseUrl = normalizeComfyBaseUrl(baseUrl);
+    this.baseUrl = parsedBaseUrl.toString();
+    this.providerOrigin = parsedBaseUrl.origin;
     this.timeoutMs = config.imageComfyTimeoutMs ?? DEFAULT_COMFY_TIMEOUT_MS;
     this.pollIntervalMs = config.imageComfyPollIntervalMs ?? DEFAULT_COMFY_POLL_INTERVAL_MS;
   }
@@ -224,6 +250,7 @@ export class ComfyUiImageClient {
     const submitResponse = await fetchImageProviderJson({
       fetchImpl: this.fetchImpl,
       input: new URL('/prompt', this.baseUrl),
+      approvedOrigin: this.providerOrigin,
       init: {
         method: 'POST',
         headers: {
@@ -273,6 +300,7 @@ export class ComfyUiImageClient {
       const response = await fetchImageProviderJson({
         fetchImpl: this.fetchImpl,
         input: url,
+        approvedOrigin: this.providerOrigin,
         init: { headers: { Accept: 'application/json' } },
         maxBytes: IMAGE_PROVIDER_METADATA_RESPONSE_MAX_BYTES,
       });
@@ -315,6 +343,7 @@ export class ComfyUiImageClient {
     const response = await fetchImageProviderJson({
       fetchImpl: this.fetchImpl,
       input: new URL('/upload/image', this.baseUrl),
+      approvedOrigin: this.providerOrigin,
       init: {
         method: 'POST',
         body: formData,

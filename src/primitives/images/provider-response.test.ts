@@ -13,6 +13,7 @@ describe('fetchImageProviderJson', () => {
     const exact = await fetchImageProviderJson({
       fetchImpl: async () => new Response('{"a":10}'),
       input: 'https://provider.example.test/image',
+      approvedOrigin: 'https://provider.example.test',
       maxBytes: 8,
     });
     expect(exact).toMatchObject({ ok: true, payload: { a: 10 } });
@@ -29,6 +30,7 @@ describe('fetchImageProviderJson', () => {
     await expect(fetchImageProviderJson({
       fetchImpl: async () => new Response(oversized),
       input: 'https://provider.example.test/image',
+      approvedOrigin: 'https://provider.example.test',
       maxBytes: 8,
     })).rejects.toMatchObject<ImageProviderResponseError>({
       code: 'IMAGE_PROVIDER_RESPONSE_TOO_LARGE',
@@ -41,6 +43,7 @@ describe('fetchImageProviderJson', () => {
     await expect(fetchImageProviderJson({
       fetchImpl: async () => new Response('123456789', { status: 502 }),
       input: 'https://provider.example.test/image',
+      approvedOrigin: 'https://provider.example.test',
       maxBytes: 8,
     })).rejects.toMatchObject<ImageProviderResponseError>({
       code: 'IMAGE_PROVIDER_RESPONSE_TOO_LARGE',
@@ -60,6 +63,7 @@ describe('fetchImageProviderJson', () => {
     const pending = fetchImageProviderJson({
       fetchImpl: fetchImpl as typeof fetch,
       input: 'https://provider.example.test/stall',
+      approvedOrigin: 'https://provider.example.test',
       maxBytes: 1024,
       timeoutMs: 20,
     });
@@ -74,6 +78,7 @@ describe('fetchImageProviderJson', () => {
     await expect(fetchImageProviderJson({
       fetchImpl: fetchImpl as typeof fetch,
       input: 'https://provider.example.test/recovered',
+      approvedOrigin: 'https://provider.example.test',
       maxBytes: 1024,
     })).resolves.toMatchObject({ payload: { ok: true } });
   });
@@ -93,6 +98,7 @@ describe('fetchImageProviderJson', () => {
     void fetchImageProviderJson({
       fetchImpl: async () => response,
       input: 'https://provider.example.test/declared-overflow',
+      approvedOrigin: 'https://provider.example.test',
       maxBytes: 8,
       timeoutMs: 20,
     }).then(
@@ -123,6 +129,7 @@ describe('fetchImageProviderJson', () => {
       void fetchImageProviderJson({
         fetchImpl: async () => response,
         input: `https://provider.example.test/stream-${mode}`,
+        approvedOrigin: 'https://provider.example.test',
         maxBytes: 8,
         timeoutMs: 20,
       }).then(
@@ -132,5 +139,50 @@ describe('fetchImageProviderJson', () => {
       await vi.advanceTimersByTimeAsync(21);
       expect(settled).toHaveBeenCalledWith('IMAGE_PROVIDER_RESPONSE_TOO_LARGE');
     }
+  });
+
+  it('rejects a request outside the approved provider origin before fetch', async () => {
+    const fetchImpl = vi.fn(async () => new Response('{"ok":true}'));
+
+    await expect(fetchImageProviderJson({
+      fetchImpl: fetchImpl as typeof fetch,
+      input: 'http://169.254.169.254/latest/meta-data/iam',
+      approvedOrigin: 'https://provider.example.test',
+      maxBytes: 1024,
+    })).rejects.toMatchObject<ImageProviderResponseError>({
+      code: 'IMAGE_PROVIDER_RESPONSE_INVALID',
+      message: 'Image provider request destination was rejected',
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('uses manual redirects and rejects them without following or exposing Location', async () => {
+    const location = 'http://169.254.169.254/REDIRECT_SENTINEL';
+    let cancelCalled = false;
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.redirect).toBe('manual');
+      return new Response(new ReadableStream<Uint8Array>({
+        cancel() {
+          cancelCalled = true;
+          return new Promise<void>(() => {});
+        },
+      }), { status: 302, headers: { location } });
+    });
+
+    const error = await fetchImageProviderJson({
+      fetchImpl: fetchImpl as typeof fetch,
+      input: 'https://provider.example.test/image',
+      approvedOrigin: 'https://provider.example.test',
+      maxBytes: 1024,
+    }).catch((reason: unknown) => reason);
+
+    expect(error).toMatchObject<ImageProviderResponseError>({
+      code: 'IMAGE_PROVIDER_RESPONSE_INVALID',
+      message: 'Image provider redirect was rejected',
+      details: { status: 302 },
+    });
+    expect(String(error)).not.toContain('REDIRECT_SENTINEL');
+    expect(cancelCalled).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledOnce();
   });
 });

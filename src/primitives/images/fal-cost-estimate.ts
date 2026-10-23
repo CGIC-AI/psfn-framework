@@ -5,6 +5,7 @@ import {
 } from './provider-response.js';
 
 const FAL_PRICING_ESTIMATE_URL = 'https://api.fal.ai/v1/models/pricing/estimate';
+const FAL_API_ORIGIN = 'https://api.fal.ai';
 
 export interface FalImageCostEstimate {
   totalUsd: number;
@@ -35,6 +36,7 @@ export async function estimateFalImageRequestCost(params: {
   const response = await fetchImageProviderJson({
     fetchImpl: params.fetchImpl ?? fetch,
     input: FAL_PRICING_ESTIMATE_URL,
+    approvedOrigin: FAL_API_ORIGIN,
     init: {
       method: 'POST',
       headers: {

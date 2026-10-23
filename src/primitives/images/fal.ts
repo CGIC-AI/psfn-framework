@@ -156,8 +156,30 @@ function assignImageSizeInput(
 }
 
 function toAbsoluteFalUrl(pathOrUrl: string): string {
+  if (
+    pathOrUrl !== pathOrUrl.trim()
+    || pathOrUrl.includes('\\')
+    || pathOrUrl.startsWith('//')
+  ) {
+    throw new ImageProviderResponseError(
+      'IMAGE_PROVIDER_RESPONSE_INVALID',
+      'Image provider returned an invalid response',
+    );
+  }
   try {
-    return new URL(pathOrUrl, FAL_QUEUE_BASE_URL).toString();
+    const url = new URL(pathOrUrl, FAL_QUEUE_BASE_URL);
+    const absoluteReference = /^[A-Za-z][A-Za-z0-9+.-]*:/u.test(pathOrUrl);
+    if (
+      url.protocol !== 'https:'
+      || url.origin !== FAL_QUEUE_BASE_URL
+      || url.username !== ''
+      || url.password !== ''
+      || url.hash !== ''
+      || (absoluteReference && !pathOrUrl.startsWith(`${FAL_QUEUE_BASE_URL}/`))
+    ) {
+      throw new Error('rejected');
+    }
+    return url.toString();
   } catch {
     throw new ImageProviderResponseError(
       'IMAGE_PROVIDER_RESPONSE_INVALID',
@@ -408,6 +430,7 @@ export class FalImageClient {
     const response = await fetchImageProviderJson({
       fetchImpl: this.fetchImpl,
       input: `${FAL_QUEUE_BASE_URL}/${model}`,
+      approvedOrigin: FAL_QUEUE_BASE_URL,
       init: {
         method: 'POST',
         headers: {
@@ -438,6 +461,7 @@ export class FalImageClient {
     const resultResponse = await fetchImageProviderJson({
       fetchImpl: this.fetchImpl,
       input: responseUrl,
+      approvedOrigin: FAL_QUEUE_BASE_URL,
       init: {
         headers: {
           Authorization: `Key ${this.apiKey}`,
@@ -490,6 +514,7 @@ export class FalImageClient {
       const response = await fetchImageProviderJson({
         fetchImpl: this.fetchImpl,
         input: statusUrl,
+        approvedOrigin: FAL_QUEUE_BASE_URL,
         init: {
           headers: {
             Authorization: `Key ${this.apiKey}`,

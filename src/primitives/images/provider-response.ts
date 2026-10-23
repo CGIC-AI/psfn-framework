@@ -49,6 +49,52 @@ export interface ImageProviderJsonResponse {
   payload: unknown;
 }
 
+function providerRequestUrl(input: RequestInfo | URL): URL {
+  const raw = typeof input === 'string'
+    ? input
+    : input instanceof URL
+      ? input.href
+      : input.url;
+  if (raw.includes('\\')) {
+    throw new ImageProviderResponseError(
+      'IMAGE_PROVIDER_RESPONSE_INVALID',
+      'Image provider request destination was rejected',
+    );
+  }
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ImageProviderResponseError(
+      'IMAGE_PROVIDER_RESPONSE_INVALID',
+      'Image provider request destination was rejected',
+    );
+  }
+  if (
+    (url.protocol !== 'https:' && url.protocol !== 'http:')
+    || url.username !== ''
+    || url.password !== ''
+    || url.hash !== ''
+  ) {
+    throw new ImageProviderResponseError(
+      'IMAGE_PROVIDER_RESPONSE_INVALID',
+      'Image provider request destination was rejected',
+    );
+  }
+  return url;
+}
+
+function assertApprovedProviderDestination(input: RequestInfo | URL, approvedOrigin: string): void {
+  const url = providerRequestUrl(input);
+  const approved = providerRequestUrl(approvedOrigin);
+  if (approved.pathname !== '/' || approved.search !== '' || url.origin !== approved.origin) {
+    throw new ImageProviderResponseError(
+      'IMAGE_PROVIDER_RESPONSE_INVALID',
+      'Image provider request destination was rejected',
+    );
+  }
+}
+
 function detachCancellation(cancel: () => Promise<void>): void {
   try {
     void cancel().catch(() => undefined);
@@ -134,6 +180,7 @@ function parsePayload(bytes: Buffer, ok: boolean, status: number): unknown {
 export async function fetchImageProviderJson(params: {
   fetchImpl: typeof fetch;
   input: RequestInfo | URL;
+  approvedOrigin: string;
   init?: RequestInit;
   maxBytes: number;
   timeoutMs?: number;
@@ -144,6 +191,7 @@ export async function fetchImageProviderJson(params: {
       'Image provider response limit is invalid',
     );
   }
+  assertApprovedProviderDestination(params.input, params.approvedOrigin);
   const timeoutMs = params.timeoutMs ?? WEB_FETCH_TIMEOUT_MS;
   const controller = new AbortController();
   const state = { timedOut: false };
@@ -159,10 +207,20 @@ export async function fetchImageProviderJson(params: {
     const response = await Promise.race([
       params.fetchImpl(params.input, {
         ...params.init,
+        redirect: 'manual',
         signal: controller.signal,
       }),
       aborted.promise,
     ]);
+    if (response.status >= 300 && response.status < 400) {
+      controller.abort();
+      if (response.body) detachCancellation(async () => await response.body!.cancel());
+      throw new ImageProviderResponseError(
+        'IMAGE_PROVIDER_RESPONSE_INVALID',
+        'Image provider redirect was rejected',
+        { status: response.status },
+      );
+    }
     const bytes = await readBoundedBody(response, params.maxBytes, controller, aborted.promise);
     return {
       ok: response.ok,

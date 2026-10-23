@@ -71,10 +71,31 @@ export function resolveOpenRouterImageTarget(
       `${provider.apiKeyRef.envName} is not configured for the openrouter image provider`,
     );
   }
+  let endpoint: string;
+  try {
+    if (provider.apiBaseUrl.includes('\\')) throw new Error('invalid');
+    const baseUrl = new URL(provider.apiBaseUrl);
+    if (
+      baseUrl.protocol !== 'https:'
+      || baseUrl.username !== ''
+      || baseUrl.password !== ''
+      || baseUrl.hash !== ''
+      || baseUrl.search !== ''
+    ) {
+      throw new Error('invalid');
+    }
+    baseUrl.pathname = `${baseUrl.pathname.replace(/\/+$/u, '')}/images`;
+    endpoint = baseUrl.toString();
+  } catch {
+    throw new OpenRouterImageError(
+      'IMAGE_PROVIDER_NOT_CONFIGURED',
+      `Image provider "${provider.id}" has a non-canonical HTTPS API base URL`,
+    );
+  }
   return {
     modelId: entry.id,
     model: entry.model,
-    endpoint: `${provider.apiBaseUrl.replace(/\/+$/u, '')}/images`,
+    endpoint,
     apiKey,
   };
 }
@@ -142,6 +163,7 @@ export async function runOpenRouterImage(input: {
     response = await fetchImageProviderJson({
       fetchImpl: input.fetchImpl,
       input: input.target.endpoint,
+      approvedOrigin: new URL(input.target.endpoint).origin,
       init: {
         method: 'POST',
         headers: {

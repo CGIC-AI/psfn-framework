@@ -64,6 +64,7 @@ describe('OpenRouter image provider', () => {
     vi.stubEnv('OPENROUTER_API_KEY', 'test-openrouter-key');
     dir = mkdtempSync(join(tmpdir(), 'openrouter-image-'));
     const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.redirect).toBe('manual');
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       expect(body).toEqual({ model: IMAGE_MODEL, prompt: 'a lighthouse', aspect_ratio: '16:9' });
       expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer test-openrouter-key');
@@ -85,6 +86,23 @@ describe('OpenRouter image provider', () => {
     expect(sidecar).not.toContain(PNG_BASE64);
     expect(existsSync(fileURLToPath(image.url))).toBe(true);
     expect(attempts).toMatchObject([{ provider: 'openrouter', model: IMAGE_MODEL, status: 'success' }]);
+  });
+
+  it.each([
+    'http://openrouter.example.test/api/v1',
+    'https://user:pass@openrouter.example.test/api/v1',
+    'https://openrouter.example.test/api/v1#fragment',
+    'file:///tmp/openrouter',
+  ])('rejects a non-canonical credentialed provider base before fetch: %s', async (apiBaseUrl) => {
+    vi.stubEnv('OPENROUTER_API_KEY', 'do-not-leak');
+    const hostile = config();
+    hostile.providerRegistry!.providers[0]!.apiBaseUrl = apiBaseUrl;
+    const fetchImpl = vi.fn();
+    const service = new ImageService(hostile, fetchImpl as typeof fetch);
+
+    await expect(service.create({ prompt: 'x', provider: 'openrouter' }))
+      .rejects.toMatchObject({ code: 'IMAGE_PROVIDER_NOT_CONFIGURED' });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('edits with input references and rejects Fal catalog models instead of falling back', async () => {

@@ -37,6 +37,7 @@ export class OpenRouterImageError extends Error {
 }
 
 const OUTPUT_FORMATS = new Set(['png', 'jpeg', 'webp']);
+const OPENROUTER_IMAGE_API_BASE_URL = 'https://openrouter.ai/api/v1';
 
 export interface OpenRouterImageTarget {
   readonly modelId: string;
@@ -64,6 +65,13 @@ export function resolveOpenRouterImageTarget(
       `Image model "${entry.id}" names provider "${entry.provider}", which is not an enabled providers.json OpenRouter entry with a credential reference`,
     );
   }
+  const normalizedApiBaseUrl = provider.apiBaseUrl.replace(/\/+$/u, '');
+  if (normalizedApiBaseUrl !== OPENROUTER_IMAGE_API_BASE_URL) {
+    throw new OpenRouterImageError(
+      'IMAGE_PROVIDER_NOT_CONFIGURED',
+      `Image provider "${provider.id}" must use the canonical OpenRouter image API base URL`,
+    );
+  }
   const apiKey = resolveInlineOrEnvCredential(undefined, config.credentialVault, provider.apiKeyRef.envName, env);
   if (!apiKey) {
     throw new OpenRouterImageError(
@@ -71,31 +79,10 @@ export function resolveOpenRouterImageTarget(
       `${provider.apiKeyRef.envName} is not configured for the openrouter image provider`,
     );
   }
-  let endpoint: string;
-  try {
-    if (provider.apiBaseUrl.includes('\\')) throw new Error('invalid');
-    const baseUrl = new URL(provider.apiBaseUrl);
-    if (
-      baseUrl.protocol !== 'https:'
-      || baseUrl.username !== ''
-      || baseUrl.password !== ''
-      || baseUrl.hash !== ''
-      || baseUrl.search !== ''
-    ) {
-      throw new Error('invalid');
-    }
-    baseUrl.pathname = `${baseUrl.pathname.replace(/\/+$/u, '')}/images`;
-    endpoint = baseUrl.toString();
-  } catch {
-    throw new OpenRouterImageError(
-      'IMAGE_PROVIDER_NOT_CONFIGURED',
-      `Image provider "${provider.id}" has a non-canonical HTTPS API base URL`,
-    );
-  }
   return {
     modelId: entry.id,
     model: entry.model,
-    endpoint,
+    endpoint: `${OPENROUTER_IMAGE_API_BASE_URL}/images`,
     apiKey,
   };
 }

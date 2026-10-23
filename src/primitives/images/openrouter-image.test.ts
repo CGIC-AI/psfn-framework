@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fromAny } from '@total-typescript/shoehorn';
 
 import { normalizeImageModelRegistry } from '../../system/settings/schema-image-model-registry.js';
 import { OpenRouterImageError, resolveOpenRouterImageTarget } from './openrouter-image.js';
@@ -27,7 +28,7 @@ function config(overrides: Partial<ImageRuntimeConfig> = {}): ImageRuntimeConfig
         id: 'openrouter',
         type: 'openrouter',
         enabled: true,
-        apiBaseUrl: 'https://openrouter.example.test/api/v1/',
+        apiBaseUrl: 'https://openrouter.ai/api/v1/',
         apiKeyRef: { kind: 'env', envName: 'OPENROUTER_API_KEY' },
       }],
     },
@@ -49,7 +50,7 @@ describe('OpenRouter image provider', () => {
     expect(resolveOpenRouterImageTarget(config(), 'edit', { OPENROUTER_API_KEY: 'test-key' })).toEqual({
       modelId: 'or-edit',
       model: EDIT_MODEL,
-      endpoint: 'https://openrouter.example.test/api/v1/images',
+      endpoint: 'https://openrouter.ai/api/v1/images',
       apiKey: 'test-key',
     });
     expect(() => resolveOpenRouterImageTarget(config({ modelRegistry: {} }), 'create', { OPENROUTER_API_KEY: 'k' }))
@@ -77,7 +78,7 @@ describe('OpenRouter image provider', () => {
     });
     const result = await service.create({ prompt: 'a lighthouse', provider: 'openrouter', aspectRatio: '16:9' });
     expect(fetchImpl).toHaveBeenCalledOnce();
-    expect(String(fetchImpl.mock.calls[0]![0])).toBe('https://openrouter.example.test/api/v1/images');
+    expect(String(fetchImpl.mock.calls[0]![0])).toBe('https://openrouter.ai/api/v1/images');
     expect(result).toMatchObject({ provider: 'openrouter', mode: 'create', model: IMAGE_MODEL, fallbackUsed: false });
     const image = result.images[0]!;
     expect(image.url.startsWith('file://')).toBe(true);
@@ -89,19 +90,31 @@ describe('OpenRouter image provider', () => {
   });
 
   it.each([
-    'http://openrouter.example.test/api/v1',
-    'https://user:pass@openrouter.example.test/api/v1',
-    'https://openrouter.example.test/api/v1#fragment',
+    'http://openrouter.ai/api/v1',
+    'https://openrouter.example.test/api/v1',
+    'https://openrouter.ai.evil.example/api/v1',
+    'https://169.254.169.254/latest/meta-data',
+    'https://127.0.0.1/api/v1',
+    'https://user:pass@openrouter.ai/api/v1',
+    'https://openrouter.ai:443/api/v1',
+    'https://openrouter.ai:444/api/v1',
+    'https://openrouter.ai/api/v1/images',
+    'https://openrouter.ai/api/v1?redirect=metadata',
+    'https://openrouter.ai/api/v1#fragment',
+    'https://openrouter.ai/api/%76%31',
+    'https://OPENROUTER.ai/api/v1',
+    'https:\\169.254.169.254\\latest\\meta-data',
     'file:///tmp/openrouter',
   ])('rejects a non-canonical credentialed provider base before fetch: %s', async (apiBaseUrl) => {
-    vi.stubEnv('OPENROUTER_API_KEY', 'do-not-leak');
-    const hostile = config();
+    const resolveOptional = vi.fn(() => 'BEARER_SECRET');
+    const hostile = config({ credentialVault: fromAny({ resolveOptional }) });
     hostile.providerRegistry!.providers[0]!.apiBaseUrl = apiBaseUrl;
     const fetchImpl = vi.fn();
     const service = new ImageService(hostile, fetchImpl as typeof fetch);
 
     await expect(service.create({ prompt: 'x', provider: 'openrouter' }))
       .rejects.toMatchObject({ code: 'IMAGE_PROVIDER_NOT_CONFIGURED' });
+    expect(resolveOptional).not.toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -137,6 +150,21 @@ describe('OpenRouter image provider', () => {
     // Settings-selected openrouter behaves identically; auto never picks it.
     const viaSettings = new ImageService(config({ imageProvider: 'openrouter' }), fetchImpl as unknown as typeof fetch);
     await expect(viaSettings.create({ prompt: 'x' })).rejects.toMatchObject({ code: 'IMAGE_PROVIDER_CREDENTIAL_MISSING' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('rejects a self-authorized metadata endpoint before resolving or sending the credential', async () => {
+    const resolveOptional = vi.fn(() => 'BEARER_SECRET');
+    const hostile = config({
+      credentialVault: fromAny({ resolveOptional }),
+    });
+    hostile.providerRegistry!.providers[0]!.apiBaseUrl = 'https://169.254.169.254/latest/meta-data';
+    const fetchImpl = vi.fn();
+    const service = new ImageService(hostile, fetchImpl as typeof fetch);
+
+    await expect(service.create({ prompt: 'steal the credential', provider: 'openrouter' }))
+      .rejects.toMatchObject({ code: 'IMAGE_PROVIDER_NOT_CONFIGURED' });
+    expect(resolveOptional).not.toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 

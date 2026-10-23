@@ -288,11 +288,6 @@ export class ImageService implements ImageOperations {
     params: ImageCreateParams | ImageEditParams,
   ): Promise<ImageGenerationResult> {
     const context: ImageRunContext = { providerAttempt: 0 };
-    const falApiKey = resolveInlineOrEnvCredential(
-      this.config.falApiKey,
-      this.config.credentialVault,
-      'FAL_API_KEY',
-    );
     // An explicit Fal catalog model is itself an explicit provider selection
     // when provider is omitted. It must not be discarded by a configured
     // ComfyUI default.
@@ -324,6 +319,11 @@ export class ImageService implements ImageOperations {
         : await this.runComfyMcp('edit', params as ImageEditParams, context);
     }
 
+    const falApiKey = resolveInlineOrEnvCredential(
+      this.config.falApiKey,
+      this.config.credentialVault,
+      'FAL_API_KEY',
+    );
     if (!falApiKey) {
       if (provider === 'fal') {
         throw new Error('FAL_API_KEY is not configured');

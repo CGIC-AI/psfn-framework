@@ -7,7 +7,16 @@ import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { generateCaMaterial, issueCertificate, loadCa } from '../../app/cert-manager/pki.js';
 import type { DnsResolver } from '../../boundary/gateway/url-policy.js';
-import { fetchRemoteResource, RemoteFetchError } from './safe-remote-fetch.js';
+import {
+  clearDiagnosticLogRingBufferForTests,
+  getRecentDiagnosticLogRecords,
+} from '../../shared/logger.js';
+import {
+  fetchRemoteResource,
+  MAX_REMOTE_FETCH_OWNED_BODIES,
+  MAX_REMOTE_FETCH_RETAINED_DNS_WORK,
+  RemoteFetchError,
+} from './safe-remote-fetch.js';
 
 // Local test-server policy: the strict production default (no override) blocks
 // loopback, so tests that need a live local server opt in explicitly.
@@ -291,41 +300,171 @@ describe('fetchRemoteResource (Sprint-10 6ny2, shared across channel adapters)',
     })).rejects.toThrow(/too large/);
   });
 
-  it('does not create an unowned adversarial body-cancellation task after declared overflow', async () => {
-    const cancel = vi.fn(() => new Promise<void>(() => {}));
-    const fetchImpl = vi.fn(async () => new Response(new ReadableStream({ cancel }), {
+  it('retains cancellation-ignoring bodies at an exact cap, stops producers, and recovers', async () => {
+    const cleanupGates = Array.from(
+      { length: MAX_REMOTE_FETCH_OWNED_BODIES },
+      () => Promise.withResolvers<void>(),
+    );
+    const intervals: Array<ReturnType<typeof setInterval>> = [];
+    let ticks = 0;
+    let fetchCalls = 0;
+    const cancel = vi.fn((gate: PromiseWithResolvers<void>) => gate.promise);
+    const fetchImpl = vi.fn(async () => {
+      const call = fetchCalls;
+      fetchCalls += 1;
+      if (call >= cleanupGates.length) {
+        return new Response('ok', { status: 200 });
+      }
+      const gate = cleanupGates[call]!;
+      const interval = setInterval(() => { ticks += 1; }, 2);
+      intervals.push(interval);
+      return new Response(new ReadableStream({
+        cancel: () => {
+          clearInterval(interval);
+          return cancel(gate);
+        },
+      }), {
+        status: 200,
+        headers: { 'content-length': '4097' },
+      });
+    });
+    const request = (): Promise<unknown> => fetchRemoteResource(
+      'https://media.example.test/oversized',
+      {
+        maxBytes: 4096,
+        timeoutMs: 20,
+        dnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+        fetchImpl: fetchImpl as typeof fetch,
+      },
+    ).catch((error: unknown) => error);
+
+    try {
+      for (let index = 0; index < MAX_REMOTE_FETCH_OWNED_BODIES; index += 1) {
+        await request();
+      }
+      const ticksAfterCancellation = ticks;
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(ticks).toBe(ticksAfterCancellation);
+      expect(cancel).toHaveBeenCalledTimes(MAX_REMOTE_FETCH_OWNED_BODIES);
+
+      const oneOver = await request();
+      expect(oneOver).toMatchObject({ code: 'REMOTE_FETCH_FAILED' });
+      expect(fetchCalls).toBe(MAX_REMOTE_FETCH_OWNED_BODIES);
+
+      cleanupGates[0]!.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      const recovered = await request();
+      expect(recovered).toMatchObject({ ok: true, status: 200 });
+      expect(fetchCalls).toBe(MAX_REMOTE_FETCH_OWNED_BODIES + 1);
+    } finally {
+      for (const interval of intervals) clearInterval(interval);
+      for (const gate of cleanupGates) gate.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  });
+
+  it('records a content-free diagnostic when retained body cleanup later fails', async () => {
+    clearDiagnosticLogRingBufferForTests();
+    const cleanup = Promise.withResolvers<void>();
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream({
+      cancel: () => cleanup.promise,
+    }), {
       status: 200,
       headers: { 'content-length': '4097' },
     }));
-    const outcome = fetchRemoteResource('https://media.example.test/oversized', {
+
+    await expect(fetchRemoteResource('https://media.example.test/oversized', {
       maxBytes: 4096,
-      timeoutMs: 20,
+      timeoutMs: 100,
       dnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
       fetchImpl: fetchImpl as typeof fetch,
-    }).then(() => 'unexpected success', (error: unknown) => error);
+    })).rejects.toMatchObject({ code: 'REMOTE_FETCH_TOO_LARGE' });
+    cleanup.reject(new Error('ATTACKER_CLEANUP_SENTINEL'));
 
-    const result = await Promise.race([
-      outcome,
-      new Promise<string>(resolve => setTimeout(() => resolve('cancel escaped deadline'), 100)),
-    ]);
-    expect(result).toBeInstanceOf(Error);
-    expect(result).not.toBe('cancel escaped deadline');
-    expect(cancel).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(getRecentDiagnosticLogRecords().some(record => (
+      record.component === 'SafeRemoteFetch'
+      && record.message === 'Retained remote fetch work failed after request settlement'
+    ))).toBe(true));
+    expect(JSON.stringify(getRecentDiagnosticLogRecords())).not.toContain('ATTACKER_CLEANUP_SENTINEL');
+  });
+
+  it('aggregates a body cancellation failure that settles before the request returns', async () => {
+    const cleanupFailure = new Error('injected immediate body cancellation failure');
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream({
+      cancel: () => Promise.reject(cleanupFailure),
+    }), {
+      status: 200,
+      headers: { 'content-length': '4097' },
+    }));
+
+    const error = await fetchRemoteResource('https://media.example.test/oversized', {
+      maxBytes: 4096,
+      timeoutMs: 100,
+      dnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+      fetchImpl: fetchImpl as typeof fetch,
+    }).catch((failure: unknown) => failure);
+
+    expect(error).toBeInstanceOf(AggregateError);
+    expect((error as AggregateError).errors).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'REMOTE_FETCH_TOO_LARGE' }),
+      cleanupFailure,
+    ]));
   });
 
   // ── Timeout ──
 
   it('enforces the hard timeout even while DNS is still pending', async () => {
+    const lookup = Promise.withResolvers<{ address: string; family: 4 }>();
     const outcome = fetchRemoteResource('https://stall.rebind.test/image', {
       maxBytes: 1024,
       timeoutMs: 20,
-      dnsResolver: async () => new Promise(() => {}),
+      dnsResolver: async () => lookup.promise,
     }).then(() => 'unexpected success', (error: Error) => error.message);
     const result = await Promise.race([
       outcome,
       new Promise<string>(resolve => setTimeout(() => resolve('DNS escaped timeout'), 100)),
     ]);
     expect(result).toBe('Remote fetch timed out after 20ms');
+    lookup.resolve({ address: '93.184.216.34', family: 4 });
+    await new Promise(resolve => setImmediate(resolve));
+  });
+
+  it('retains cancellation-ignoring DNS at an exact cap and recovers after settlement', async () => {
+    const lookups = Array.from(
+      { length: MAX_REMOTE_FETCH_RETAINED_DNS_WORK },
+      () => Promise.withResolvers<{ address: string; family: 4 }>(),
+    );
+    let resolverCalls = 0;
+    const dnsResolver = vi.fn(async () => lookups[resolverCalls++]!.promise);
+    const fetchImpl = vi.fn(async () => new Response('ok'));
+    const request = (): Promise<unknown> => fetchRemoteResource('https://stall.rebind.test/image', {
+      maxBytes: 1024,
+      timeoutMs: 5,
+      dnsResolver,
+      fetchImpl: fetchImpl as typeof fetch,
+    }).catch((error: unknown) => error);
+
+    try {
+      for (let index = 0; index < MAX_REMOTE_FETCH_RETAINED_DNS_WORK; index += 1) {
+        expect(await request()).toMatchObject({ code: 'REMOTE_FETCH_TIMEOUT' });
+      }
+      expect(await request()).toMatchObject({ code: 'REMOTE_FETCH_FAILED' });
+      expect(resolverCalls).toBe(MAX_REMOTE_FETCH_RETAINED_DNS_WORK);
+      expect(fetchImpl).not.toHaveBeenCalled();
+
+      lookups[0]!.resolve({ address: '93.184.216.34', family: 4 });
+      await new Promise(resolve => setImmediate(resolve));
+      const recovered = await fetchRemoteResource('https://fresh.rebind.test/image', {
+        maxBytes: 1024,
+        timeoutMs: 100,
+        dnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      expect(recovered.bytes.toString()).toBe('ok');
+    } finally {
+      for (const lookup of lookups) lookup.resolve({ address: '93.184.216.34', family: 4 });
+      await new Promise(resolve => setImmediate(resolve));
+    }
   });
 
   it('times out when the server never responds', async () => {

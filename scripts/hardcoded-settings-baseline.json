@@ -3257,6 +3257,18 @@
     },
     {
       "file": "src/channels/backplane/safe-remote-fetch.ts",
+      "name": "MAX_REMOTE_FETCH_OWNED_BODIES",
+      "value": "16",
+      "note": "Code-owned fail-closed resource ceiling: live response ownership is admitted before fetch and transfers to retained cleanup so cancellation-ignoring custom bodies cannot accumulate without bound."
+    },
+    {
+      "file": "src/channels/backplane/safe-remote-fetch.ts",
+      "name": "MAX_REMOTE_FETCH_RETAINED_DNS_WORK",
+      "value": "16",
+      "note": "Code-owned fail-closed resource ceiling: unresolved DNS promises remain charged after request timeout until actual settlement, preventing cancellation-ignoring resolvers from accumulating without bound."
+    },
+    {
+      "file": "src/channels/backplane/safe-remote-fetch.ts",
       "name": "REMOTE_FETCH_TIMEOUT_MS",
       "value": "30_000"
     },
@@ -10365,6 +10377,12 @@
       "value": "0",
       "form": "object-member",
       "note": "Algorithm state initializer scanJournalFileMetadata.minId; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
+    },
+    {
+      "file": "src/persistence/pinned-filesystem.ts",
+      "name": "NO_REPLACE_MOVE_TIMEOUT_MS",
+      "value": "5_000",
+      "note": "Code-owned fail-closed deadline for the fixed local renameat2 helper; it bounds syscall-helper settlement and is not operator policy."
     },
     {
       "file": "src/persistence/postgres.ts",

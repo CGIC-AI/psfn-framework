@@ -8,6 +8,7 @@ import {
   parseDocumentBytes,
   resolveDocumentIngestLimits,
   toDocumentAttachmentCandidate,
+  type DocumentResourceFetch,
 } from './document-ingest.js';
 import { classifyAttachmentQuarantineRisk } from './quarantine.js';
 import { DOCM_CONTENT_TYPE, DOCX_CONTENT_TYPE } from './office-document.js';
@@ -23,6 +24,10 @@ vi.mock('node:dns/promises', async (importOriginal) => {
     lookup: vi.fn(async () => ({ address: '93.184.216.34', family: 4 })),
   };
 });
+
+function fetchResourceUsing(fetchImpl: typeof fetch): DocumentResourceFetch {
+  return (url, options) => fetchRemoteResource(url, { ...options, fetchImpl });
+}
 
 function buildSimplePdf(text: string): Buffer {
   const escaped = text.replace(/[\\()]/g, match => `\\${match}`);
@@ -253,7 +258,7 @@ describe('document file ingest faculty (extracted from Discord, htm9.9)', () => 
         sizeBytes: docx.byteLength,
       }], {
         channel: 'discord' as const,
-        fetchResource: fetchRemoteResource,
+        fetchResource: fetchResourceUsing(fetchMock as typeof fetch),
         personalFilesDir,
         channelId: 'discord-channel',
         messageId: 'message-docx',
@@ -353,7 +358,7 @@ describe('document file ingest faculty (extracted from Discord, htm9.9)', () => 
         sizeBytes: script.length,
       }], {
         channel: 'discord' as const,
-        fetchResource: fetchRemoteResource,
+        fetchResource: fetchResourceUsing(fetchMock as typeof fetch),
         personalFilesDir,
         channelId: 'discord-channel',
         messageId: 'message-1',
@@ -425,6 +430,39 @@ describe('document file ingest faculty (extracted from Discord, htm9.9)', () => 
 
     expect(decision.quarantined).toBe(false);
     expect(decision.sniffedContentType).toBe('image/png');
+    expect(decision.reasons).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: 'image.webp',
+      contentType: 'image/webp',
+      bytes: Buffer.from('RIFF\x00\x00\x00\x00WEBP', 'binary'),
+    },
+    {
+      name: 'image.bmp',
+      contentType: 'image/bmp',
+      bytes: Buffer.from('BM', 'ascii'),
+    },
+    {
+      name: 'image.tiff',
+      contentType: 'image/tiff',
+      bytes: Buffer.from([0x49, 0x49, 0x2a, 0x00]),
+    },
+  ])('uses the shared raster signature classifier for $contentType', ({
+    name,
+    contentType,
+    bytes,
+  }) => {
+    const decision = classifyAttachmentQuarantineRisk({
+      name,
+      contentType,
+      declaredContentType: contentType,
+      bytes,
+    });
+
+    expect(decision.quarantined).toBe(false);
+    expect(decision.sniffedContentType).toBe(contentType);
     expect(decision.reasons).toEqual([]);
   });
 
@@ -530,7 +568,7 @@ describe('document file ingest faculty (extracted from Discord, htm9.9)', () => 
         sizeBytes: docm.byteLength,
       }], {
         channel: 'discord' as const,
-        fetchResource: fetchRemoteResource,
+        fetchResource: fetchResourceUsing(fetchMock as typeof fetch),
         personalFilesDir,
         channelId: 'discord-channel',
         messageId: 'message-docm',

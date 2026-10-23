@@ -4,6 +4,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -11,9 +12,29 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  closePinnedDirectory,
+  fsyncPinnedDirectory,
+  pinnedLeafPath,
+  renamePinnedDirectoryNoReplace,
+  writePinnedFileExclusive,
+} from '../../persistence/pinned-filesystem.js';
+import {
   GENERATED_IMAGE_META_SUFFIX,
   persistImageArtifactTransaction,
+  type ImageArtifactTransactionFilesystem,
 } from './artifact-transaction.js';
+
+function transactionFilesystem(
+  overrides: Partial<ImageArtifactTransactionFilesystem> = {},
+): ImageArtifactTransactionFilesystem {
+  return {
+    writeFile: writePinnedFileExclusive,
+    fsyncDirectory: fsyncPinnedDirectory,
+    renameDirectory: renamePinnedDirectoryNoReplace,
+    closeDirectory: closePinnedDirectory,
+    ...overrides,
+  };
+}
 
 describe('persistImageArtifactTransaction', () => {
   const tempDirs: string[] = [];
@@ -105,6 +126,14 @@ describe('persistImageArtifactTransaction', () => {
       )));
     };
 
+    const filesystem = transactionFilesystem({
+      renameDirectory: (source, sourceLeaf, destination, destinationLeaf) => {
+        observe();
+        renamePinnedDirectoryNoReplace(source, sourceLeaf, destination, destinationLeaf);
+        observe();
+      },
+    });
+
     await persistImageArtifactTransaction({
       storageRoot,
       dateDirectory,
@@ -122,8 +151,7 @@ describe('persistImageArtifactTransaction', () => {
           complete: localPath => localPath,
         },
       ],
-      visibilityHooks: { beforePublish: observe, afterPublish: observe },
-    });
+    }, filesystem);
 
     expect(observations).toEqual([
       [],
@@ -152,10 +180,161 @@ describe('persistImageArtifactTransaction', () => {
           complete: localPath => localPath,
         },
       ],
-      visibilityHooks: { beforePublish: observe, afterPublish: observe },
-    })).rejects.toThrow();
+    }, filesystem)).rejects.toThrow();
     observe();
     expect(observations).toHaveLength(3);
     expect(observations[2]).toEqual(observations[1]);
+  });
+
+  it('never replaces a destination directory created in the publication race window', async () => {
+    const storageRoot = mkdtempSync(join(tmpdir(), 'psfn-image-publish-race-'));
+    tempDirs.push(storageRoot);
+    const dateDirectory = '2026-10-23';
+    mkdirSync(join(storageRoot, dateDirectory));
+    let attackerInode: number | undefined;
+    let destinationPath: string | undefined;
+    const filesystem = transactionFilesystem({
+      renameDirectory: (source, sourceLeaf, destination, destinationLeaf) => {
+        const pinnedDestination = pinnedLeafPath(destination, destinationLeaf);
+        destinationPath = join(destination.logicalPath, destinationLeaf);
+        mkdirSync(pinnedDestination);
+        attackerInode = statSync(pinnedDestination).ino;
+        renamePinnedDirectoryNoReplace(source, sourceLeaf, destination, destinationLeaf);
+      },
+    });
+
+    await expect(persistImageArtifactTransaction({
+      storageRoot,
+      dateDirectory,
+      drafts: [{
+        fileName: 'race.png',
+        bytes: Buffer.from('must-not-replace'),
+        metadata: { source: 'race' },
+        complete: localPath => localPath,
+      }],
+    }, filesystem)).rejects.toThrow();
+
+    expect(destinationPath).toBeDefined();
+    expect(statSync(destinationPath!).ino).toBe(attackerInode);
+    expect(readdirSync(destinationPath!)).toEqual([]);
+  });
+
+  it('removes a staged leaf when writing fails after exclusive creation', async () => {
+    const storageRoot = mkdtempSync(join(tmpdir(), 'psfn-image-write-failure-'));
+    tempDirs.push(storageRoot);
+    let writes = 0;
+    const filesystem = transactionFilesystem({
+      writeFile: (directory, leaf, data, options) => {
+        writePinnedFileExclusive(directory, leaf, data, options);
+        writes += 1;
+        if (writes === 1) throw new Error('injected post-create write failure');
+      },
+    });
+
+    await expect(persistImageArtifactTransaction({
+      storageRoot,
+      dateDirectory: '2026-10-23',
+      drafts: [{
+        fileName: 'failed.png',
+        bytes: Buffer.from('created-before-failure'),
+        metadata: { source: 'failure' },
+        complete: localPath => localPath,
+      }],
+    }, filesystem)).rejects.toThrow('injected post-create write failure');
+
+    expect(readdirSync(storageRoot)).toEqual([]);
+  });
+
+  it.each([
+    { label: 'source root', failingFsync: 2 },
+    { label: 'destination date', failingFsync: 3 },
+  ])('rolls back when the $label durability fence fails', async ({ failingFsync }) => {
+    const storageRoot = mkdtempSync(join(tmpdir(), 'psfn-image-fsync-failure-'));
+    tempDirs.push(storageRoot);
+    let fsyncs = 0;
+    const filesystem = transactionFilesystem({
+      fsyncDirectory: directory => {
+        fsyncs += 1;
+        if (fsyncs === failingFsync) throw new Error('injected directory fsync failure');
+        fsyncPinnedDirectory(directory);
+      },
+    });
+
+    await expect(persistImageArtifactTransaction({
+      storageRoot,
+      dateDirectory: '2026-10-23',
+      drafts: [{
+        fileName: 'failed.png',
+        bytes: Buffer.from('not-durable'),
+        metadata: { source: 'failure' },
+        complete: localPath => localPath,
+      }],
+    }, filesystem)).rejects.toThrow('injected directory fsync failure');
+
+    expect(readdirSync(storageRoot)).toEqual([]);
+  });
+
+  it('durably flushes both parents after rolling back a published attempt', async () => {
+    const storageRoot = mkdtempSync(join(tmpdir(), 'psfn-image-rollback-fsync-'));
+    tempDirs.push(storageRoot);
+    const flushedAfterFailure: string[] = [];
+    let fsyncs = 0;
+    let failureInjected = false;
+    const filesystem = transactionFilesystem({
+      fsyncDirectory: directory => {
+        fsyncs += 1;
+        if (fsyncs === 3) {
+          failureInjected = true;
+          throw new Error('injected post-publish fsync failure');
+        }
+        fsyncPinnedDirectory(directory);
+        if (failureInjected) flushedAfterFailure.push(directory.logicalPath);
+      },
+    });
+
+    await expect(persistImageArtifactTransaction({
+      storageRoot,
+      dateDirectory: '2026-10-23',
+      drafts: [{
+        fileName: 'failed.png',
+        bytes: Buffer.from('must-not-resurrect'),
+        metadata: { source: 'failure' },
+        complete: localPath => localPath,
+      }],
+    }, filesystem)).rejects.toThrow('injected post-publish fsync failure');
+
+    expect(flushedAfterFailure).toEqual(expect.arrayContaining([
+      join(storageRoot, '2026-10-23'),
+      storageRoot,
+    ]));
+    expect(readdirSync(storageRoot)).toEqual([]);
+  });
+
+  it('rolls back a committed attempt when descriptor close reports failure', async () => {
+    const storageRoot = mkdtempSync(join(tmpdir(), 'psfn-image-close-failure-'));
+    tempDirs.push(storageRoot);
+    let failed = false;
+    const filesystem = transactionFilesystem({
+      closeDirectory: directory => {
+        closePinnedDirectory(directory);
+        if (!failed && directory?.logicalPath.includes('/attempt-')) {
+          failed = true;
+          throw new Error('injected descriptor close failure');
+        }
+      },
+    });
+
+    await expect(persistImageArtifactTransaction({
+      storageRoot,
+      dateDirectory: '2026-10-23',
+      drafts: [{
+        fileName: 'failed.png',
+        bytes: Buffer.from('must-be-rolled-back'),
+        metadata: { source: 'failure' },
+        complete: localPath => localPath,
+      }],
+    }, filesystem)).rejects.toThrow('descriptor cleanup failed after publication');
+
+    expect(readdirSync(storageRoot)).toEqual([]);
   });
 });

@@ -8,11 +8,14 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   readdirSync,
   writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { relative, resolve, sep } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { dirname, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export interface FilesystemIdentity {
   device: string;
@@ -37,6 +40,8 @@ export interface ReadPinnedFile extends InspectedPinnedFile {
 }
 
 const DIRECTORY_OPEN_FLAGS = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+const NO_REPLACE_PYTHON_BINARY = '/usr/bin/python3';
+const NO_REPLACE_MOVE_TIMEOUT_MS = 5_000;
 
 function procDescriptorPath(descriptor: number): string {
   return `/proc/self/fd/${descriptor}`;
@@ -194,6 +199,105 @@ export function pinnedLeafExists(directory: PinnedDirectory, leaf: string): bool
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
+}
+
+function assertNoReplaceMoveCapability(): void {
+  if (process.platform !== 'linux') {
+    throw new Error('Atomic no-replace directory publication requires Linux renameat2 support');
+  }
+}
+
+function resolveNoReplaceHelper(): string {
+  const moduleDirectory = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    resolve(moduleDirectory, '../../scripts/ops/rename-noreplace.py'),
+    resolve(moduleDirectory, '../scripts/ops/rename-noreplace.py'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      const inspected = lstatSync(candidate, { bigint: true });
+      if (
+        inspected.isFile()
+        && !inspected.isSymbolicLink()
+        && inspected.nlink === 1n
+        && realpathSync(candidate) === candidate
+      ) {
+        return candidate;
+      }
+    } catch {
+      // Source and bundled builds place the committed helper at different
+      // module-relative depths. Try only those two immutable candidates.
+    }
+  }
+  throw new Error('Atomic no-replace directory publication helper is unavailable');
+}
+
+/**
+ * Atomically moves a directory without replacing an existing destination.
+ * A committed Python helper calls renameat2(RENAME_NOREPLACE) directly. The
+ * pinned parent descriptors are inherited as child fds 3 and 4, so neither
+ * parent pathname is reopened. The helper never copies and is invoked in
+ * isolated/no-site mode with fixed argv and no shell. Interrupted helper exits
+ * are resolved from source/destination identities rather than child status.
+ */
+export function renamePinnedDirectoryNoReplace(
+  source: PinnedDirectory,
+  sourceLeaf: string,
+  destination: PinnedDirectory,
+  destinationLeaf: string,
+): void {
+  assertNoReplaceMoveCapability();
+  const sourcePath = pinnedLeafPath(source, sourceLeaf);
+  const destinationPath = pinnedLeafPath(destination, destinationLeaf);
+  const before = lstatSync(sourcePath, { bigint: true });
+  if (!before.isDirectory() || before.isSymbolicLink()) {
+    throw new Error('Atomic no-replace publication source must be a real directory');
+  }
+  const expectedIdentity = { device: before.dev.toString(), inode: before.ino.toString() };
+
+  const helperResult = spawnSync(NO_REPLACE_PYTHON_BINARY, [
+    '-I',
+    '-S',
+    resolveNoReplaceHelper(),
+    sourceLeaf,
+    destinationLeaf,
+  ], {
+    stdio: ['ignore', 'ignore', 'ignore', source.descriptor, destination.descriptor],
+    timeout: NO_REPLACE_MOVE_TIMEOUT_MS,
+  });
+  const helperFailure = helperResult.error ?? (
+    helperResult.status === 0
+      ? undefined
+      : new Error('Atomic no-replace directory publication helper failed')
+  );
+
+  try {
+    const remaining = lstatSync(sourcePath, { bigint: true });
+    const remainingIdentity = {
+      device: remaining.dev.toString(),
+      inode: remaining.ino.toString(),
+    };
+    assertFilesystemIdentity(
+      remainingIdentity,
+      expectedIdentity,
+      'Atomic no-replace publication source',
+    );
+    throw new Error('Atomic no-replace directory publication was refused', {
+      ...(helperFailure ? { cause: helperFailure } : {}),
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+
+  const published = lstatSync(destinationPath, { bigint: true });
+  if (!published.isDirectory() || published.isSymbolicLink()) {
+    throw new Error('Atomic no-replace publication destination is not the staged directory');
+  }
+  assertFilesystemIdentity(
+    { device: published.dev.toString(), inode: published.ino.toString() },
+    expectedIdentity,
+    'Atomic no-replace publication destination',
+  );
 }
 
 /** Create, flush, and close a new regular file beneath a held directory. */

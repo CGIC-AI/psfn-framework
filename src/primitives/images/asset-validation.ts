@@ -1,4 +1,5 @@
 import { materializeContainedFileSync } from '../../shared/utils/contained-file.js';
+import { inferRasterContentTypeFromBytes } from '../../shared/utils/raster-signature.js';
 import {
   DEFAULT_REMOTE_IMAGE_MAX_BYTES,
   decodeInlineImageDataUrl,
@@ -21,38 +22,6 @@ function invalidImageAsset(): never {
     'IMAGE_PROVIDER_RESPONSE_INVALID',
     'Image provider returned an invalid image asset',
   );
-}
-
-function inferRasterImageContentType(bytes: Uint8Array): string | null {
-  if (
-    bytes.length >= 8
-    && bytes[0] === 0x89
-    && bytes[1] === 0x50
-    && bytes[2] === 0x4e
-    && bytes[3] === 0x47
-    && bytes[4] === 0x0d
-    && bytes[5] === 0x0a
-    && bytes[6] === 0x1a
-    && bytes[7] === 0x0a
-  ) return 'image/png';
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return 'image/jpeg';
-  }
-  const prefix = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (bytes.length >= 6 && (prefix.subarray(0, 6).toString('ascii') === 'GIF87a'
-    || prefix.subarray(0, 6).toString('ascii') === 'GIF89a')) return 'image/gif';
-  if (
-    bytes.length >= 12
-    && prefix.subarray(0, 4).toString('ascii') === 'RIFF'
-    && prefix.subarray(8, 12).toString('ascii') === 'WEBP'
-  ) return 'image/webp';
-  if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) return 'image/bmp';
-  if (
-    bytes.length >= 4
-    && ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00)
-      || (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a))
-  ) return 'image/tiff';
-  return null;
 }
 
 export function validateImageResultAsset(asset: ImageResultAsset): ImageResultAsset {
@@ -154,7 +123,7 @@ export async function prepareImageResultAssets(
         }
         const bytes = snapshot.bytes;
         if (snapshot.sizeBytes < 1 || !bytes) invalidImageAsset();
-        if (inferRasterImageContentType(bytes) !== asset.contentType) invalidImageAsset();
+        if (inferRasterContentTypeFromBytes(bytes) !== asset.contentType) invalidImageAsset();
         const { localPath: _localPath, ...snapshotAsset } = asset;
         return freezePreparedImageAsset({
           ...snapshotAsset,

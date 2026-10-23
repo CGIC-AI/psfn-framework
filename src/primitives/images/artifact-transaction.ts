@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import {
-  renameSync,
   rmdirSync,
   unlinkSync,
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import {
   assertExactLinkCount,
+  assertFilesystemIdentity,
   assertPinnedDirectoryAtLogicalPath,
   closePinnedDirectory,
   fsyncPinnedDirectory,
@@ -15,6 +15,7 @@ import {
   pinRelativeDirectory,
   pinnedLeafExists,
   pinnedLeafPath,
+  renamePinnedDirectoryNoReplace,
   writePinnedFileExclusive,
   type PinnedDirectory,
 } from '../../persistence/pinned-filesystem.js';
@@ -29,12 +30,37 @@ export interface ImageArtifactDraft<TResult> {
   complete: (localPath: string) => TResult;
 }
 
+export interface ImageArtifactTransactionFilesystem {
+  writeFile: (
+    directory: PinnedDirectory,
+    leaf: string,
+    data: string | NodeJS.ArrayBufferView,
+    options?: { encoding?: BufferEncoding; mode?: number },
+  ) => void;
+  fsyncDirectory: (directory: PinnedDirectory) => void;
+  renameDirectory: (
+    source: PinnedDirectory,
+    sourceLeaf: string,
+    destination: PinnedDirectory,
+    destinationLeaf: string,
+  ) => void;
+  closeDirectory: (directory: PinnedDirectory | undefined) => void;
+}
+
+const DEFAULT_FILESYSTEM: ImageArtifactTransactionFilesystem = {
+  writeFile: writePinnedFileExclusive,
+  fsyncDirectory: fsyncPinnedDirectory,
+  renameDirectory: renamePinnedDirectoryNoReplace,
+  closeDirectory: closePinnedDirectory,
+};
+
 function closePinnedOwned(
   directory: PinnedDirectory | undefined,
   errors: unknown[],
+  filesystem: ImageArtifactTransactionFilesystem,
 ): void {
   try {
-    closePinnedDirectory(directory);
+    filesystem.closeDirectory(directory);
   } catch (error) {
     errors.push(error);
   }
@@ -54,6 +80,10 @@ function removePinnedAttempt(
       assertExactLinkCount(inspected, 1, 'Staged image artifact');
       unlinkSync(pinnedLeafPath(attempt, leaf));
     } catch (error) {
+      // A component rejected by the filesystem as too long cannot have been
+      // created by the preceding O_EXCL write. Keep rolling back the leaves
+      // that may actually exist without masking the original write failure.
+      if ((error as NodeJS.ErrnoException).code === 'ENAMETOOLONG') continue;
       errors.push(error);
     }
   }
@@ -65,21 +95,53 @@ function removePinnedAttempt(
   }
 }
 
+function fenceRollbackParents(
+  date: PinnedDirectory,
+  root: PinnedDirectory,
+  dateCreated: boolean,
+  dateDirectory: string,
+  filesystem: ImageArtifactTransactionFilesystem,
+  errors: unknown[],
+): void {
+  let dateAttached = false;
+  try {
+    assertPinnedDirectoryAtLogicalPath(date, 'Image artifact date directory');
+    dateAttached = true;
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
+    filesystem.fsyncDirectory(date);
+  } catch (error) {
+    errors.push(error);
+  }
+  if (dateCreated && dateAttached) {
+    try {
+      rmdirSync(pinnedLeafPath(root, dateDirectory));
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  try {
+    filesystem.fsyncDirectory(root);
+  } catch (error) {
+    errors.push(error);
+  }
+}
+
 /**
  * Publish an attempt as one atomic directory rename. Hidden staging paths are
  * never gallery-visible, and every filesystem operation is rooted in a pinned
  * no-follow directory descriptor.
  */
-export async function persistImageArtifactTransaction<TResult>(params: {
-  storageRoot: string;
-  dateDirectory: string;
-  drafts: readonly ImageArtifactDraft<TResult>[];
-  /** Deterministic visibility observations for transaction conformance tests. */
-  visibilityHooks?: Readonly<{
-    beforePublish?: () => void;
-    afterPublish?: () => void;
-  }>;
-}): Promise<TResult[]> {
+export async function persistImageArtifactTransaction<TResult>(
+  params: {
+    storageRoot: string;
+    dateDirectory: string;
+    drafts: readonly ImageArtifactDraft<TResult>[];
+  },
+  filesystem: ImageArtifactTransactionFilesystem = DEFAULT_FILESYSTEM,
+): Promise<TResult[]> {
   if (
     !params.dateDirectory
     || basename(params.dateDirectory) !== params.dateDirectory
@@ -89,6 +151,7 @@ export async function persistImageArtifactTransaction<TResult>(params: {
     throw new Error('Image artifact transaction date directory is invalid');
   }
   const fileNames = new Set<string>();
+  const stagedLeaves: string[] = [];
   for (const draft of params.drafts) {
     if (
       !draft.fileName
@@ -96,16 +159,24 @@ export async function persistImageArtifactTransaction<TResult>(params: {
       || draft.fileName === '.'
       || draft.fileName === '..'
       || fileNames.has(draft.fileName)
+      || stagedLeaves.includes(draft.fileName)
     ) {
       throw new Error('Image artifact transaction filename is invalid or duplicated');
     }
     fileNames.add(draft.fileName);
+    const sidecarName = `${draft.fileName}${GENERATED_IMAGE_META_SUFFIX}`;
+    if (basename(sidecarName) !== sidecarName || fileNames.has(sidecarName) || stagedLeaves.includes(sidecarName)) {
+      throw new Error('Image artifact transaction sidecar filename is invalid or duplicated');
+    }
+    // Record the complete rollback set before any leaf can be created. A
+    // write/fsync/close failure after O_EXCL creation must not hide the leaf
+    // from cleanup merely because the write helper never returned.
+    stagedLeaves.push(draft.fileName, sidecarName);
   }
 
   const attemptId = randomUUID();
   const stagingName = `.image-stage-${attemptId}`;
   const publishedName = `attempt-${attemptId}`;
-  const stagedLeaves: string[] = [];
   const cleanupErrors: unknown[] = [];
   let operationError: unknown;
   let results: TResult[] | undefined;
@@ -115,12 +186,16 @@ export async function persistImageArtifactTransaction<TResult>(params: {
   let attemptParent: PinnedDirectory | undefined;
   let attemptEntryName = stagingName;
   let dateCreated = false;
-  let successFenced = false;
+  let published = false;
+  let rootIdentity: PinnedDirectory['identity'] | undefined;
+  let dateIdentity: PinnedDirectory['identity'] | undefined;
+  let attemptIdentity: PinnedDirectory['identity'] | undefined;
   try {
     root = pinAbsoluteDirectory(params.storageRoot, 'Generated image storage root', {
       create: true,
       mode: 0o700,
     });
+    rootIdentity = root.identity;
     attempt = pinRelativeDirectory(root, stagingName, 'Image artifact staging directory', {
       create: true,
       exclusiveLeafCreate: true,
@@ -136,6 +211,7 @@ export async function persistImageArtifactTransaction<TResult>(params: {
     });
     if (!date) throw new Error('Failed to create image artifact date directory');
     dateCreated = !dateExisted;
+    dateIdentity = date.identity;
     const dateDirectory = date;
 
     const finalPaths = params.drafts.map(draft => (
@@ -155,14 +231,12 @@ export async function persistImageArtifactTransaction<TResult>(params: {
 
     for (const [index, draft] of params.drafts.entries()) {
       const sidecarName = `${draft.fileName}${GENERATED_IMAGE_META_SUFFIX}`;
-      writePinnedFileExclusive(attempt, draft.fileName, draft.bytes);
-      stagedLeaves.push(draft.fileName);
-      writePinnedFileExclusive(attempt, sidecarName, serializedMetadata[index]!, {
+      filesystem.writeFile(attempt, draft.fileName, draft.bytes);
+      filesystem.writeFile(attempt, sidecarName, serializedMetadata[index]!, {
         encoding: 'utf8',
       });
-      stagedLeaves.push(sidecarName);
     }
-    fsyncPinnedDirectory(attempt);
+    filesystem.fsyncDirectory(attempt);
 
     assertPinnedDirectoryAtLogicalPath(root, 'Generated image storage root');
     assertPinnedDirectoryAtLogicalPath(date, 'Image artifact date directory');
@@ -170,24 +244,20 @@ export async function persistImageArtifactTransaction<TResult>(params: {
     if (pinnedLeafExists(date, publishedName)) {
       throw new Error('Image artifact attempt destination already exists');
     }
-    params.visibilityHooks?.beforePublish?.();
-    renameSync(
-      pinnedLeafPath(root, stagingName),
-      pinnedLeafPath(date, publishedName),
-    );
+    filesystem.renameDirectory(root, stagingName, date, publishedName);
     attempt = {
       ...attempt,
       logicalPath: join(date.logicalPath, publishedName),
     };
+    attemptIdentity = attempt.identity;
     attemptParent = date;
     attemptEntryName = publishedName;
+    published = true;
     assertPinnedDirectoryAtLogicalPath(attempt, 'Published image artifact attempt directory');
-    fsyncPinnedDirectory(date);
-    params.visibilityHooks?.afterPublish?.();
-    // Atomic rename plus parent-directory fsync is the durable success fence.
-    // Descriptor-close errors after this point do not turn a committed attempt
-    // into a reported failure with artifacts left behind.
-    successFenced = true;
+    // A cross-directory rename mutates both parents. Flush both directory
+    // entries before declaring the complete attempt durable.
+    filesystem.fsyncDirectory(root);
+    filesystem.fsyncDirectory(date);
   } catch (error) {
     operationError = error;
     if (attempt && attemptParent) {
@@ -199,19 +269,65 @@ export async function persistImageArtifactTransaction<TResult>(params: {
         cleanupErrors,
       );
     }
-    if (dateCreated && date && root) {
-      try {
-        assertPinnedDirectoryAtLogicalPath(date, 'Image artifact date directory');
-        rmdirSync(pinnedLeafPath(root, params.dateDirectory));
-      } catch (cleanupError) {
-        cleanupErrors.push(cleanupError);
-      }
+    if (date && root) {
+      fenceRollbackParents(
+        date,
+        root,
+        dateCreated,
+        params.dateDirectory,
+        filesystem,
+        cleanupErrors,
+      );
     }
   } finally {
-    closePinnedOwned(attempt, cleanupErrors);
-    closePinnedOwned(date, cleanupErrors);
-    closePinnedOwned(root, cleanupErrors);
-    if (successFenced) cleanupErrors.length = 0;
+    closePinnedOwned(attempt, cleanupErrors, filesystem);
+    closePinnedOwned(date, cleanupErrors, filesystem);
+    closePinnedOwned(root, cleanupErrors, filesystem);
+  }
+
+  // Closing a descriptor is part of the transaction. If it fails after the
+  // durable rename, report failure only after attempting to remove the whole
+  // published attempt through freshly pinned, identity-checked directories.
+  if (
+    operationError === undefined &&
+    cleanupErrors.length > 0 &&
+    published &&
+    rootIdentity &&
+    dateIdentity &&
+    attemptIdentity
+  ) {
+    let recoveryRoot: PinnedDirectory | undefined;
+    let recoveryDate: PinnedDirectory | undefined;
+    let recoveryAttempt: PinnedDirectory | undefined;
+    try {
+      recoveryRoot = pinAbsoluteDirectory(params.storageRoot, 'Generated image rollback storage root');
+      assertFilesystemIdentity(recoveryRoot.identity, rootIdentity, 'Generated image rollback storage root');
+      recoveryDate = pinRelativeDirectory(
+        recoveryRoot,
+        params.dateDirectory,
+        'Generated image rollback date directory',
+      );
+      if (!recoveryDate) throw new Error('Generated image rollback date directory is missing');
+      assertFilesystemIdentity(recoveryDate.identity, dateIdentity, 'Generated image rollback date directory');
+      recoveryAttempt = pinRelativeDirectory(recoveryDate, publishedName, 'Generated image rollback attempt directory');
+      if (!recoveryAttempt) throw new Error('Generated image rollback attempt directory is missing');
+      assertFilesystemIdentity(recoveryAttempt.identity, attemptIdentity, 'Generated image rollback attempt directory');
+      removePinnedAttempt(recoveryAttempt, recoveryDate, publishedName, stagedLeaves, cleanupErrors);
+      fenceRollbackParents(
+        recoveryDate,
+        recoveryRoot,
+        dateCreated,
+        params.dateDirectory,
+        filesystem,
+        cleanupErrors,
+      );
+    } catch (rollbackError) {
+      cleanupErrors.push(rollbackError);
+    } finally {
+      closePinnedOwned(recoveryAttempt, cleanupErrors, filesystem);
+      closePinnedOwned(recoveryDate, cleanupErrors, filesystem);
+      closePinnedOwned(recoveryRoot, cleanupErrors, filesystem);
+    }
   }
 
   if (operationError !== undefined) {
@@ -224,7 +340,12 @@ export async function persistImageArtifactTransaction<TResult>(params: {
     throw operationError;
   }
   if (cleanupErrors.length > 0) {
-    throw new AggregateError(cleanupErrors, 'Image artifact directory cleanup failed');
+    throw new AggregateError(
+      cleanupErrors,
+      published
+        ? 'Image artifact descriptor cleanup failed after publication; rollback was attempted'
+        : 'Image artifact directory cleanup failed',
+    );
   }
   return results ?? [];
 }

@@ -291,6 +291,28 @@ describe('fetchRemoteResource (Sprint-10 6ny2, shared across channel adapters)',
     })).rejects.toThrow(/too large/);
   });
 
+  it('does not create an unowned adversarial body-cancellation task after declared overflow', async () => {
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream({ cancel }), {
+      status: 200,
+      headers: { 'content-length': '4097' },
+    }));
+    const outcome = fetchRemoteResource('https://media.example.test/oversized', {
+      maxBytes: 4096,
+      timeoutMs: 20,
+      dnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+      fetchImpl: fetchImpl as typeof fetch,
+    }).then(() => 'unexpected success', (error: unknown) => error);
+
+    const result = await Promise.race([
+      outcome,
+      new Promise<string>(resolve => setTimeout(() => resolve('cancel escaped deadline'), 100)),
+    ]);
+    expect(result).toBeInstanceOf(Error);
+    expect(result).not.toBe('cancel escaped deadline');
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
   // ── Timeout ──
 
   it('enforces the hard timeout even while DNS is still pending', async () => {

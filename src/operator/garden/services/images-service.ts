@@ -530,6 +530,10 @@ async function walkImageFiles(root: string): Promise<string[]> {
 
   const files: string[] = [];
   for (const entry of entries) {
+    // Image attempts are assembled beneath a hidden directory and become
+    // visible through one atomic rename only after every image and sidecar is
+    // complete. Never traverse an in-flight transaction.
+    if (entry.name.startsWith('.')) continue;
     const path = join(root, entry.name);
     if (entry.isDirectory()) {
       files.push(...await walkImageFiles(path));

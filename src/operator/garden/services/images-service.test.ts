@@ -16,6 +16,23 @@ afterEach(() => {
 });
 
 describe('AdminImagesDataService', () => {
+  it('does not expose hidden in-flight image attempt directories', async () => {
+    const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-images-companion-'));
+    const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-images-workspace-'));
+    tempDirs.push(companionDataDir, workspacePath);
+    const personalImagesDir = resolvePersonalImagesDir(workspacePath);
+    const stagingDir = join(personalImagesDir, '.image-stage-in-flight');
+    await mkdir(stagingDir, { recursive: true });
+    writeFileSync(join(stagingDir, 'partial.png'), Buffer.from([137, 80, 78, 71, 1]));
+
+    const service = new AdminImagesDataService({
+      companionDataDir,
+      config: fromAny({ workspacePath }),
+    });
+
+    expect((await service.listGeneratedImages()).images).toEqual([]);
+  });
+
   it('lists generated images from the personal images root with metadata sidecars', async () => {
     const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-images-companion-'));
     const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-images-workspace-'));

@@ -1,5 +1,3 @@
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ComfyUiImageClient } from './comfyui.js';
 import { FalImageClient, isFalContentPolicyError, isTransientFalError } from './fal.js';
@@ -19,7 +17,6 @@ import {
   resolvePersonalImagesDir,
 } from '../../persistence/layout.js';
 import { createComponentLogger } from '../../shared/logger.js';
-import { writeJsonAtomic } from '../../shared/utils/fs.js';
 import type { ImageOperations } from './ops.js';
 import type {
   ImageCreateParams,
@@ -44,10 +41,12 @@ import {
   prepareImageResultAssets,
 } from './asset-validation.js';
 import { ImageProviderResponseError } from './provider-response.js';
+import {
+  persistImageArtifactTransaction,
+} from './artifact-transaction.js';
 
 const log = createComponentLogger('ImageService');
 const FAL_TRANSIENT_ATTEMPTS = 2;
-const GENERATED_IMAGE_META_SUFFIX = '.image-meta.json';
 type ImageFallbackReason = 'fal_transient_model_fallback' | 'fal_content_policy_422';
 
 export interface ImageProviderAttempt {
@@ -691,39 +690,37 @@ export class ImageService implements ImageOperations {
     }));
 
     const now = new Date();
-    const dateDir = [
+    const dateDirectory = [
       now.getUTCFullYear().toString().padStart(4, '0'),
       (now.getUTCMonth() + 1).toString().padStart(2, '0'),
       now.getUTCDate().toString().padStart(2, '0'),
     ].join('-');
-    const storageDir = join(storageRoot, dateDir);
-    await mkdir(storageDir, { recursive: true });
-
-    const images = await Promise.all(prepared.map(async (entry) => {
-      if (entry.kind === 'existing') return entry.asset;
+    const drafts = prepared.map((entry) => {
+      if (entry.kind === 'existing') {
+        throw new ImageProviderResponseError(
+          'IMAGE_PROVIDER_RESPONSE_INVALID',
+          'Image provider returned an invalid image asset',
+        );
+      }
       const { asset, index, sourceUrl, contentType, bytes, inline } = entry;
       const fileName = buildImageFileName(asset, result.requestId, index);
-      const localPath = join(storageDir, fileName);
-      await writeFile(localPath, bytes);
-      try {
-        writeJsonAtomic(
-          `${localPath}${GENERATED_IMAGE_META_SUFFIX}`,
-          buildGeneratedImageMetadata(result, params, asset, index, contentType, sourceUrl),
-        );
-      } catch (error) {
-        log.warn('Failed to write generated image metadata sidecar', {
-          localPath,
-          requestId: result.requestId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
       return {
-        ...asset,
-        ...(inline ? { url: pathToFileURL(localPath).href } : {}),
-        contentType,
-        localPath,
+        fileName,
+        bytes,
+        metadata: buildGeneratedImageMetadata(result, params, asset, index, contentType, sourceUrl),
+        complete: (localPath: string): ImageResultAsset => ({
+          ...asset,
+          ...(inline ? { url: pathToFileURL(localPath).href } : {}),
+          contentType,
+          localPath,
+        }),
       };
-    }));
+    });
+    const images = await persistImageArtifactTransaction({
+      storageRoot,
+      dateDirectory,
+      drafts,
+    });
 
     return {
       ...result,

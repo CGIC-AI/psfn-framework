@@ -1,4 +1,6 @@
+import { materializeContainedFileSync } from '../../shared/utils/contained-file.js';
 import {
+  DEFAULT_REMOTE_IMAGE_MAX_BYTES,
   decodeInlineImageDataUrl,
   fetchRemoteImageBinary,
   normalizeSupportedRasterImageContentType,
@@ -19,6 +21,38 @@ function invalidImageAsset(): never {
     'IMAGE_PROVIDER_RESPONSE_INVALID',
     'Image provider returned an invalid image asset',
   );
+}
+
+function inferRasterImageContentType(bytes: Uint8Array): string | null {
+  if (
+    bytes.length >= 8
+    && bytes[0] === 0x89
+    && bytes[1] === 0x50
+    && bytes[2] === 0x4e
+    && bytes[3] === 0x47
+    && bytes[4] === 0x0d
+    && bytes[5] === 0x0a
+    && bytes[6] === 0x1a
+    && bytes[7] === 0x0a
+  ) return 'image/png';
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  const prefix = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (bytes.length >= 6 && (prefix.subarray(0, 6).toString('ascii') === 'GIF87a'
+    || prefix.subarray(0, 6).toString('ascii') === 'GIF89a')) return 'image/gif';
+  if (
+    bytes.length >= 12
+    && prefix.subarray(0, 4).toString('ascii') === 'RIFF'
+    && prefix.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) return 'image/webp';
+  if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) return 'image/bmp';
+  if (
+    bytes.length >= 4
+    && ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00)
+      || (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a))
+  ) return 'image/tiff';
+  return null;
 }
 
 export function validateImageResultAsset(asset: ImageResultAsset): ImageResultAsset {
@@ -96,22 +130,60 @@ export async function prepareImageResultAssets(
   assets: readonly ImageResultAsset[],
   config: ImageRuntimeConfig,
   fetchImpl: typeof fetch,
+  options: Readonly<{ localPathRoot?: string }> = {},
 ): Promise<ImageResultAsset[]> {
   const validated = validateImageResultAssets(assets);
-  return await Promise.all(validated.map(async (asset) => {
-    if (asset.localPath?.trim()) {
-      return freezePreparedImageAsset({ ...asset }, asset.url);
+  const group = new AbortController();
+  const failureState: { seen: boolean; error?: unknown } = { seen: false };
+  const outcomes = await Promise.allSettled(validated.map(async (asset) => {
+    try {
+      group.signal.throwIfAborted();
+      if (asset.localPath?.trim()) {
+        const localPathRoot = options.localPathRoot?.trim();
+        if (!localPathRoot) invalidImageAsset();
+        let snapshot;
+        try {
+          snapshot = materializeContainedFileSync({
+            path: asset.localPath.trim(),
+            root: localPathRoot,
+            readMaxBytes: DEFAULT_REMOTE_IMAGE_MAX_BYTES,
+            requireSingleLink: true,
+          });
+        } catch {
+          invalidImageAsset();
+        }
+        const bytes = snapshot.bytes;
+        if (snapshot.sizeBytes < 1 || !bytes) invalidImageAsset();
+        if (inferRasterImageContentType(bytes) !== asset.contentType) invalidImageAsset();
+        const { localPath: _localPath, ...snapshotAsset } = asset;
+        return freezePreparedImageAsset({
+          ...snapshotAsset,
+          url: `data:${asset.contentType};base64,${bytes.toString('base64')}`,
+        }, asset.url);
+      }
+      const remote = await fetchRemoteImageBinary(asset.url, config, fetchImpl, group.signal);
+      if (asset.contentType && asset.contentType !== remote.contentType) {
+        invalidImageAsset();
+      }
+      const bytes = Buffer.from(remote.bytes);
+      if (bytes.byteLength === 0) invalidImageAsset();
+      return freezePreparedImageAsset({
+        ...asset,
+        url: `data:${remote.contentType};base64,${bytes.toString('base64')}`,
+        contentType: remote.contentType,
+      }, asset.url);
+    } catch (error) {
+      if (!failureState.seen) {
+        failureState.seen = true;
+        failureState.error = error;
+        group.abort(error);
+      }
+      throw error;
     }
-    const remote = await fetchRemoteImageBinary(asset.url, config, fetchImpl);
-    if (asset.contentType && asset.contentType !== remote.contentType) {
-      invalidImageAsset();
-    }
-    const bytes = Buffer.from(remote.bytes);
-    if (bytes.byteLength === 0) invalidImageAsset();
-    return freezePreparedImageAsset({
-      ...asset,
-      url: `data:${remote.contentType};base64,${bytes.toString('base64')}`,
-      contentType: remote.contentType,
-    }, asset.url);
   }));
+  if (failureState.seen) throw failureState.error;
+  return outcomes.map((outcome) => {
+    if (outcome.status === 'rejected') throw outcome.reason;
+    return outcome.value;
+  });
 }

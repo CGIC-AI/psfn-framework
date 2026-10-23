@@ -38,6 +38,8 @@ export interface RemoteFetchOptions {
   dnsResolver?: (hostname: string) => Promise<LookupAddress | LookupAddress[]>;
   /** Request seam for callers that already inject fetch; production uses undici. */
   fetchImpl?: typeof globalThis.fetch;
+  /** Optional owner cancellation; the fetch retains cleanup ownership until settlement. */
+  signal?: AbortSignal;
 }
 
 export interface RemoteFetchResult {
@@ -190,6 +192,12 @@ export async function fetchRemoteResource(
 
   const abort = new AbortController();
   const state = { timedOut: false };
+  const onOwnerAbort = (): void => abort.abort(options.signal?.reason);
+  if (options.signal?.aborted) {
+    onOwnerAbort();
+  } else {
+    options.signal?.addEventListener('abort', onOwnerAbort, { once: true });
+  }
   const timeout = setTimeout(() => {
     state.timedOut = true;
     abort.abort();
@@ -208,6 +216,7 @@ export async function fetchRemoteResource(
         connections: 1,
       });
 
+      let requestError: unknown;
       try {
         const fetchImpl = options.fetchImpl ?? (undiciFetch as unknown as typeof globalThis.fetch);
         const response = await fetchImpl(currentUrl, {
@@ -219,7 +228,6 @@ export async function fetchRemoteResource(
 
         const location = response.headers.get('location');
         if (REDIRECT_STATUS_CODES.has(response.status) && location) {
-          await response.body?.cancel();
           if (hop >= MAX_REDIRECT_HOPS) {
             throw new RemoteFetchError(
               'REMOTE_FETCH_REDIRECT_LIMIT',
@@ -242,7 +250,6 @@ export async function fetchRemoteResource(
 
         const contentType = response.headers.get('content-type');
         if (!response.ok) {
-          await response.body?.cancel();
           return {
             ok: false,
             status: response.status,
@@ -256,7 +263,6 @@ export async function fetchRemoteResource(
         const reportedLimit = response.headers.has('content-encoding') ? maxWireBytes : options.maxBytes;
         if (Number.isFinite(reportedLength) && reportedLength > reportedLimit) {
           abort.abort();
-          await response.body?.cancel().catch(() => undefined);
           throw new RemoteFetchError(
             'REMOTE_FETCH_TOO_LARGE',
             `Remote fetch body too large: exceeded ${options.maxBytes} bytes`,
@@ -266,11 +272,28 @@ export async function fetchRemoteResource(
 
         const bytes = await readBodyWithCap(response as unknown as Response, options.maxBytes, abort);
         return { ok: true, status: response.status, bytes, contentType, finalUrl: currentUrl };
+      } catch (error) {
+        requestError = error;
+        throw error;
       } finally {
-        await dispatcher.destroy();
+        try {
+          // Destroying the pinned transport owns response disposal without
+          // creating an unbounded body.cancel() promise supplied by an
+          // adversarial stream implementation.
+          await dispatcher.destroy();
+        } catch (cleanupError) {
+          if (requestError !== undefined) {
+            throw new AggregateError(
+              [requestError, cleanupError],
+              'Remote fetch request and transport cleanup both failed',
+            );
+          }
+          throw cleanupError;
+        }
       }
     }
   } catch (error) {
+    if (error instanceof AggregateError) throw error;
     if (state.timedOut) {
       throw new RemoteFetchError(
         'REMOTE_FETCH_TIMEOUT',
@@ -289,5 +312,6 @@ export async function fetchRemoteResource(
     throw new RemoteFetchError('REMOTE_FETCH_FAILED', 'Remote fetch failed');
   } finally {
     clearTimeout(timeout);
+    options.signal?.removeEventListener('abort', onOwnerAbort);
   }
 }

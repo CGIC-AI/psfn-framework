@@ -9,6 +9,7 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { relative, resolve, sep } from 'node:path';
@@ -88,7 +89,11 @@ function openChildDirectory(
   }
 }
 
-export function pinAbsoluteDirectory(path: string, label: string): PinnedDirectory {
+export function pinAbsoluteDirectory(
+  path: string,
+  label: string,
+  options: { create?: boolean; mode?: number } = {},
+): PinnedDirectory {
   const logicalPath = resolve(path);
   let descriptor = openSync('/', DIRECTORY_OPEN_FLAGS);
   let traversed = '/';
@@ -100,9 +105,9 @@ export function pinAbsoluteDirectory(path: string, label: string): PinnedDirecto
         component,
         traversed,
         label,
+        options.create === true,
         false,
-        false,
-        0o700,
+        options.mode ?? 0o700,
       );
       if (child === undefined) throw new Error(`${label} does not exist: ${traversed}`);
       closeSync(descriptor);
@@ -189,6 +194,48 @@ export function pinnedLeafExists(directory: PinnedDirectory, leaf: string): bool
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
+}
+
+/** Create, flush, and close a new regular file beneath a held directory. */
+export function writePinnedFileExclusive(
+  directory: PinnedDirectory,
+  leaf: string,
+  data: string | NodeJS.ArrayBufferView,
+  options: { encoding?: BufferEncoding; mode?: number } = {},
+): void {
+  const descriptor = openSync(
+    pinnedLeafPath(directory, leaf),
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+    options.mode ?? 0o600,
+  );
+  let operationError: unknown;
+  try {
+    if (typeof data === 'string') {
+      writeFileSync(descriptor, data, options.encoding ?? 'utf8');
+    } else {
+      writeFileSync(descriptor, data);
+    }
+    fsyncSync(descriptor);
+  } catch (error) {
+    operationError = error;
+  }
+  try {
+    closeSync(descriptor);
+  } catch (closeError) {
+    if (operationError !== undefined) {
+      throw new AggregateError(
+        [operationError, closeError],
+        'Pinned file write and descriptor cleanup both failed',
+      );
+    }
+    throw closeError;
+  }
+  if (operationError !== undefined) throw operationError;
+}
+
+/** Flush directory-entry changes while retaining the descriptor-bound path. */
+export function fsyncPinnedDirectory(directory: PinnedDirectory): void {
+  fsyncSync(directory.descriptor);
 }
 
 export function listPinnedDirectoryNames(directory: PinnedDirectory): string[] {

@@ -690,6 +690,112 @@ describe('ImageService', () => {
     expect(Object.isFrozen(recovered.images[0])).toBe(true);
   });
 
+  it('aborts sibling image preparation and awaits its cleanup before failure settlement', async () => {
+    const events: string[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/invalid.png')) {
+        return new Response('<svg/>', { headers: { 'content-type': 'image/svg+xml' } });
+      }
+      events.push('sibling-started');
+      return await new Promise<Response>((resolve, reject) => {
+        const fallback = setTimeout(() => {
+          events.push('sibling-finished-without-abort');
+          resolve(binaryResponse(Uint8Array.from([1, 2, 3])));
+        }, 50);
+        init?.signal?.addEventListener('abort', () => {
+          clearTimeout(fallback);
+          events.push('sibling-aborted');
+          setTimeout(() => {
+            events.push('sibling-cleaned');
+            reject(init.signal?.reason);
+          }, 10);
+        }, { once: true });
+      });
+    });
+    const service = new ImageService(
+      {
+        imageProvider: 'comfyui_mcp',
+        webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+      },
+      fetchImpl as typeof fetch,
+      {
+        onProviderAttempt: attempt => { events.push(`settled-${attempt.status}`); },
+        mcpInvoker: vi.fn(async () => ({
+          serverId: 'comfyui',
+          toolName: 'generate_image',
+          isError: false,
+          withheld: false,
+          effectiveText: JSON.stringify({
+            structuredContent: {
+              images: [
+                { url: 'https://images.example.test/invalid.png', content_type: 'image/png' },
+                { url: 'https://images.example.test/slow.png', content_type: 'image/png' },
+              ],
+            },
+          }),
+        })),
+      },
+    );
+
+    await expect(service.create({ prompt: 'cancel the sibling' }))
+      .rejects.toThrow('unsupported image content type');
+    expect(events).toEqual([
+      'sibling-started',
+      'sibling-aborted',
+      'sibling-cleaned',
+      'settled-failure',
+    ]);
+  });
+
+  it('retains ownership of a cancellation-ignoring sibling until it finishes', async () => {
+    const events: string[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/invalid.png')) {
+        return new Response('<svg/>', { headers: { 'content-type': 'image/svg+xml' } });
+      }
+      events.push('sibling-started');
+      return await new Promise<Response>(resolve => {
+        setTimeout(() => {
+          events.push('sibling-finished');
+          resolve(binaryResponse(Uint8Array.from([1, 2, 3])));
+        }, 20);
+      });
+    });
+    const service = new ImageService(
+      {
+        imageProvider: 'comfyui_mcp',
+        webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+      },
+      fetchImpl as typeof fetch,
+      {
+        onProviderAttempt: attempt => { events.push(`settled-${attempt.status}`); },
+        mcpInvoker: vi.fn(async () => ({
+          serverId: 'comfyui',
+          toolName: 'generate_image',
+          isError: false,
+          withheld: false,
+          effectiveText: JSON.stringify({
+            structuredContent: {
+              images: [
+                { url: 'https://images.example.test/invalid.png', content_type: 'image/png' },
+                { url: 'https://images.example.test/ignores-abort.png', content_type: 'image/png' },
+              ],
+            },
+          }),
+        })),
+      },
+    );
+
+    await expect(service.create({ prompt: 'own every sibling' }))
+      .rejects.toThrow('unsupported image content type');
+    expect(events).toEqual([
+      'sibling-started',
+      'sibling-finished',
+      'settled-failure',
+    ]);
+  });
+
   it('settles a stored remote MCP asset only after validation and persists the prepared bytes once', async () => {
     const generatedImagesDir = mkdtempSync(join(tmpdir(), 'psfn-image-mcp-prepared-'));
     tempDirs.push(generatedImagesDir);
@@ -772,6 +878,83 @@ describe('ImageService', () => {
 
     await expect(service.create({ prompt: 'cannot persist' })).rejects.toThrow();
     expect(settledAttempts.map(attempt => attempt.status)).toEqual(['failure']);
+  });
+
+  it('rolls back an image when its metadata sidecar path is too long', async () => {
+    const generatedImagesDir = mkdtempSync(join(tmpdir(), 'psfn-image-sidecar-rollback-'));
+    tempDirs.push(generatedImagesDir);
+    const settledAttempts: ImageProviderAttempt[] = [];
+    const service = new ImageService(
+      { imageProvider: 'comfyui_mcp' },
+      vi.fn() as typeof fetch,
+      {
+        generatedImagesDir,
+        onProviderAttempt: attempt => { settledAttempts.push(attempt); },
+        mcpInvoker: vi.fn(async () => ({
+          serverId: 'comfyui',
+          toolName: 'generate_image',
+          isError: false,
+          withheld: false,
+          effectiveText: JSON.stringify({
+            structuredContent: {
+              request_id: 'sidecar-too-long',
+              images: [{
+                url: 'data:image/png;base64,AQID',
+                content_type: 'image/png',
+                file_name: `${'a'.repeat(235)}.png`,
+              }],
+            },
+          }),
+        })),
+      },
+    );
+
+    await expect(service.create({ prompt: 'sidecar must be atomic' }))
+      .rejects.toMatchObject({ code: 'ENAMETOOLONG' });
+    expect(settledAttempts.map(attempt => attempt.status)).toEqual(['failure']);
+    expect(readdirSync(generatedImagesDir, { recursive: true })).toEqual([]);
+  });
+
+  it('rolls back every image when a later asset cannot be staged', async () => {
+    const generatedImagesDir = mkdtempSync(join(tmpdir(), 'psfn-image-attempt-rollback-'));
+    tempDirs.push(generatedImagesDir);
+    const settledAttempts: ImageProviderAttempt[] = [];
+    const service = new ImageService(
+      { imageProvider: 'comfyui_mcp' },
+      vi.fn() as typeof fetch,
+      {
+        generatedImagesDir,
+        onProviderAttempt: attempt => { settledAttempts.push(attempt); },
+        mcpInvoker: vi.fn(async () => ({
+          serverId: 'comfyui',
+          toolName: 'generate_image',
+          isError: false,
+          withheld: false,
+          effectiveText: JSON.stringify({
+            structuredContent: {
+              request_id: 'multi-asset-rollback',
+              images: [
+                {
+                  url: 'data:image/png;base64,AQID',
+                  content_type: 'image/png',
+                  file_name: 'first.png',
+                },
+                {
+                  url: 'data:image/png;base64,AQID',
+                  content_type: 'image/png',
+                  file_name: `${'b'.repeat(300)}.png`,
+                },
+              ],
+            },
+          }),
+        })),
+      },
+    );
+
+    await expect(service.create({ prompt: 'all images or none' }))
+      .rejects.toMatchObject({ code: 'ENAMETOOLONG' });
+    expect(settledAttempts.map(attempt => attempt.status)).toEqual(['failure']);
+    expect(readdirSync(generatedImagesDir, { recursive: true })).toEqual([]);
   });
 
   it('rejects MIME-conflicting data URLs and unsupported declared remote MIME', async () => {

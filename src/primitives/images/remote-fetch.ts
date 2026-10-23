@@ -163,6 +163,7 @@ async function fetchValidatedBinary(
   url: string,
   config: ImageRuntimeConfig,
   fetchImpl: typeof fetch,
+  signal?: AbortSignal,
 ): Promise<RemoteImageBinary> {
   const response = await fetchRemoteResource(url, {
     maxBytes: DEFAULT_REMOTE_IMAGE_MAX_BYTES,
@@ -170,6 +171,7 @@ async function fetchValidatedBinary(
     urlPolicy: resolveUrlPolicyConfig(config),
     dnsResolver: config.webFetchDnsResolver,
     fetchImpl,
+    signal,
   });
   if (!response.ok) {
     throw new Error(`Failed to download image input (${response.status})`);
@@ -192,10 +194,12 @@ export async function fetchRemoteImageBinary(
   url: string,
   config: ImageRuntimeConfig,
   fetchImpl: typeof fetch,
+  signal?: AbortSignal,
 ): Promise<RemoteImageBinary> {
+  signal?.throwIfAborted();
   if (url.startsWith('data:')) {
     return decodeInlineImageDataUrl(url);
   }
 
-  return await fetchValidatedBinary(url, config, fetchImpl);
+  return await fetchValidatedBinary(url, config, fetchImpl, signal);
 }

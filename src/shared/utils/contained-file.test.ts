@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -49,5 +58,42 @@ describe('materializeContainedFileSync', () => {
     writeFileSync(candidate, 'changed-later');
 
     expect(result.bytes?.toString('utf8')).toBe('safe-bytes');
+  });
+
+  it('rejects a parent directory swapped to an outside symlink before open', () => {
+    const root = mkdtempSync(join(tmpdir(), 'psfn-contained-parent-swap-'));
+    const outside = mkdtempSync(join(tmpdir(), 'psfn-contained-parent-outside-'));
+    roots.push(root, outside);
+    const parent = join(root, 'parent');
+    const movedParent = join(root, 'moved-parent');
+    mkdirSync(parent);
+    writeFileSync(join(parent, 'image.png'), 'safe');
+    writeFileSync(join(outside, 'image.png'), 'outside-secret');
+
+    expect(() => materializeContainedFileSync({
+      path: join(parent, 'image.png'),
+      root,
+      readMaxBytes: 1_000,
+      beforeOpen: () => {
+        renameSync(parent, movedParent);
+        symlinkSync(outside, parent, 'dir');
+      },
+    })).toThrow('outside its authenticated root');
+  });
+
+  it('rejects a contained hard-link alias when exclusive inode ownership is required', () => {
+    const root = mkdtempSync(join(tmpdir(), 'psfn-contained-hardlink-'));
+    roots.push(root);
+    const original = join(root, 'original.png');
+    const alias = join(root, 'alias.png');
+    writeFileSync(original, 'shared-inode');
+    linkSync(original, alias);
+
+    expect(() => materializeContainedFileSync({
+      path: alias,
+      root,
+      readMaxBytes: 1_000,
+      requireSingleLink: true,
+    })).toThrow('hard-link alias');
   });
 });

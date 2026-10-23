@@ -81,6 +81,61 @@ interface ActiveConnection {
   close: () => void;
 }
 
+class PendingVoiceUpgrade {
+  readonly done: Promise<void>;
+  private readonly timeout: NodeJS.Timeout;
+  private readonly resolveDone: () => void;
+  private settled = false;
+
+  constructor(
+    private readonly socket: Duplex,
+    private readonly releaseAdmission: () => void,
+    timeoutMs: number,
+    private readonly onSettled: () => void,
+  ) {
+    let resolveDone!: () => void;
+    this.done = new Promise<void>((resolve) => { resolveDone = resolve; });
+    this.resolveDone = resolveDone;
+    socket.once('close', this.handleTerminal);
+    socket.once('error', this.handleTerminal);
+    socket.once('end', this.handleTerminal);
+    this.timeout = setTimeout(() => this.terminate(), timeoutMs);
+    this.timeout.unref();
+  }
+
+  transfer(): boolean {
+    return this.settle(false);
+  }
+
+  terminate(): void {
+    if (this.settled) return;
+    try {
+      this.socket.destroy();
+    } finally {
+      // Duplex.destroy() marks the transport terminal synchronously even though
+      // its close event is delivered on a later turn.
+      if (this.socket.destroyed) this.settle(true);
+    }
+  }
+
+  private readonly handleTerminal = (): void => {
+    this.settle(true);
+  };
+
+  private settle(release: boolean): boolean {
+    if (this.settled) return false;
+    this.settled = true;
+    clearTimeout(this.timeout);
+    this.socket.removeListener('close', this.handleTerminal);
+    this.socket.removeListener('error', this.handleTerminal);
+    this.socket.removeListener('end', this.handleTerminal);
+    if (release) this.releaseAdmission();
+    this.onSettled();
+    this.resolveDone();
+    return true;
+  }
+}
+
 function fireHook(fn: (() => void | Promise<void>) | undefined): void {
   if (!fn) return;
   Promise.resolve(fn()).catch((error) => {
@@ -152,7 +207,14 @@ function createVoiceConnection(
 ): WebSocketVoiceConnection {
   const messageHandlers = new Set<(data: VoiceWireTransportData) => void>();
   const closeHandlers = new Set<() => void>();
-  const output = new ApiVoiceSocketOutput(socket, {
+  const nativeClose = socket.close.bind(socket);
+  const output = new ApiVoiceSocketOutput({
+    get bufferedAmount() { return socket.bufferedAmount; },
+    send: (data, options, callback) => socket.send(data, options, callback),
+    pong: (data, mask, callback) => socket.pong(data, mask, callback),
+    close: (code, reason) => nativeClose(code, reason),
+    terminate: () => socket.terminate(),
+  }, {
     maxFrameBytes,
     maxBufferedBytes: resourceLimits.maxBufferedBytes,
     maxPendingWrites: resourceLimits.maxPendingWrites,
@@ -160,6 +222,12 @@ function createVoiceConnection(
   }, () => {
     log.warn('API voice websocket output pressure; closing connection', { connectionId });
   });
+  // ws replies to peer and protocol close frames by calling the instance
+  // method. Interpose that path so internal replies share the same projection
+  // and five-second terminal deadline as application/shutdown closes.
+  socket.close = ((code?: number, reason?: string | Buffer) => {
+    output.close(code, reason);
+  }) as typeof socket.close;
   const handlePing = (data: Buffer): void => {
     output.pong(data);
   };
@@ -280,6 +348,7 @@ export class ApiVoiceWebSocketAdapter {
   private readonly maxFrameBytes: number;
   private readonly resourceLimits: ApiVoiceWebSocketResourceLimits;
   private readonly activeConnections = new Map<string, ActiveConnection>();
+  private readonly pendingUpgrades = new Set<PendingVoiceUpgrade>();
   private readonly connectionCountsByPrincipal = new Map<string, number>();
   private reservedConnections = 0;
   private stopped = false;
@@ -319,15 +388,32 @@ export class ApiVoiceWebSocketAdapter {
       return true;
     }
 
-    const releaseAdmission = this.reserveConnection(resolution.principal.id);
-    if (!releaseAdmission || this.stopped) {
-      releaseAdmission?.();
+    if (this.stopped) {
       sendUpgradeRejection(socket, 503);
       return true;
     }
 
+    const releaseAdmission = this.reserveConnection(resolution.principal.id);
+    if (!releaseAdmission) {
+      sendUpgradeRejection(socket, 503);
+      return true;
+    }
+
+    let pending!: PendingVoiceUpgrade;
+    pending = new PendingVoiceUpgrade(
+      socket,
+      releaseAdmission,
+      this.resourceLimits.outputTimeoutMs,
+      () => this.pendingUpgrades.delete(pending),
+    );
+    this.pendingUpgrades.add(pending);
+
     try {
       this.webSocketServer.handleUpgrade(req, socket, head, (ws) => {
+        if (!pending.transfer()) {
+          ws.terminate();
+          return;
+        }
         this.attachSocket(
           ws,
           req,
@@ -337,7 +423,7 @@ export class ApiVoiceWebSocketAdapter {
         );
       });
     } catch (error) {
-      releaseAdmission();
+      pending.terminate();
       throw error;
     }
 
@@ -347,6 +433,10 @@ export class ApiVoiceWebSocketAdapter {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+
+    const pending = [...this.pendingUpgrades];
+    for (const upgrade of pending) upgrade.terminate();
+    await Promise.all(pending.map(upgrade => upgrade.done));
 
     for (const active of this.activeConnections.values()) {
       active.close();

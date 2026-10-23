@@ -286,6 +286,12 @@ WebSocket pong is disabled so RFC ping/pong, application frames, and close
 frames compete for that same budget. Gateway-buffered STT accepts at most 8 MiB
 of PCM and 4,096 chunks per active session, using constant-time running byte
 accounting. Admission is released only by terminal session/socket cleanup.
+Authenticated handshakes hold their global and per-principal admission slots
+until the upgrade either succeeds, terminates, or reaches the same five-second
+deadline; ownership transfers to the connection only inside the successful
+upgrade callback. Peer- and protocol-initiated close replies are interposed by
+the socket output owner, so they cannot bypass byte projection or the terminal
+deadline.
 
 ### Runtime session lifecycle
 

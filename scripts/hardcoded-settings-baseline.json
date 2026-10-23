@@ -2403,6 +2403,12 @@
     },
     {
       "file": "src/channels/api/voice-websocket-runtime.ts",
+      "name": "DEFAULT_MAX_BUFFERED_PCM_CHUNKS",
+      "value": "4_096",
+      "note": "Immutable code-owned DoS fail-safe ceiling for retained API voice PCM chunks; deliberately not operator-raiseable."
+    },
+    {
+      "file": "src/channels/api/voice-websocket-runtime.ts",
       "name": "DEFAULT_VOICE_WS_MAX_FRAME_BYTES",
       "value": "256 * 1024"
     },
@@ -2415,6 +2421,41 @@
       "file": "src/channels/api/voice-websocket-runtime.ts",
       "name": "DEFAULT_VOICE_WS_SESSION_TIMEOUT_MS",
       "value": "30_000"
+    },
+    {
+      "file": "src/channels/api/voice-websocket.ts",
+      "name": "DEFAULT_API_VOICE_WEBSOCKET_RESOURCE_LIMITS.maxBufferedBytes",
+      "value": "1024 * 1024",
+      "form": "object-member",
+      "note": "Immutable code-owned DoS fail-safe ceiling for API voice transport output bytes; deliberately not operator-raiseable."
+    },
+    {
+      "file": "src/channels/api/voice-websocket.ts",
+      "name": "DEFAULT_API_VOICE_WEBSOCKET_RESOURCE_LIMITS.maxConnections",
+      "value": "32",
+      "form": "object-member",
+      "note": "Immutable code-owned DoS fail-safe ceiling for global API voice connections; deliberately not operator-raiseable."
+    },
+    {
+      "file": "src/channels/api/voice-websocket.ts",
+      "name": "DEFAULT_API_VOICE_WEBSOCKET_RESOURCE_LIMITS.maxConnectionsPerPrincipal",
+      "value": "4",
+      "form": "object-member",
+      "note": "Immutable code-owned DoS fail-safe ceiling for per-principal API voice connections; deliberately not operator-raiseable."
+    },
+    {
+      "file": "src/channels/api/voice-websocket.ts",
+      "name": "DEFAULT_API_VOICE_WEBSOCKET_RESOURCE_LIMITS.maxPendingWrites",
+      "value": "32",
+      "form": "object-member",
+      "note": "Immutable code-owned DoS fail-safe ceiling for pending API voice transport writes; deliberately not operator-raiseable."
+    },
+    {
+      "file": "src/channels/api/voice-websocket.ts",
+      "name": "DEFAULT_API_VOICE_WEBSOCKET_RESOURCE_LIMITS.outputTimeoutMs",
+      "value": "5_000",
+      "form": "object-member",
+      "note": "Immutable code-owned DoS fail-safe deadline for API voice output and handshake ownership; deliberately not operator-raiseable."
     },
     {
       "file": "src/channels/backplane/companion-relay/redaction.ts",
@@ -10730,6 +10771,18 @@
     },
     {
       "file": "src/primitives/voice/transports/websocket/runtime.ts",
+      "name": "DEFAULT_MAX_ACTIVE_SESSIONS",
+      "value": "32",
+      "note": "Immutable code-owned DoS fail-safe ceiling for active API voice sessions; deliberately not operator-raiseable."
+    },
+    {
+      "file": "src/primitives/voice/transports/websocket/runtime.ts",
+      "name": "DEFAULT_MAX_ACTIVE_SESSIONS_PER_CONNECTION",
+      "value": "1",
+      "note": "Immutable code-owned DoS fail-safe ceiling for API voice sessions per connection; deliberately not operator-raiseable."
+    },
+    {
+      "file": "src/primitives/voice/transports/websocket/runtime.ts",
       "name": "DEFAULT_MAX_AUDIO_CHUNK_BYTES",
       "value": "256 * 1024"
     },
@@ -10764,6 +10817,12 @@
       "file": "src/primitives/voice/transports/websocket/server.ts",
       "name": "DEFAULT_MAX_FRAME_BYTES",
       "value": "256 * 1024"
+    },
+    {
+      "file": "src/primitives/voice/transports/websocket/server.ts",
+      "name": "DEFAULT_MAX_PENDING_CONTROL_FRAMES",
+      "value": "8",
+      "note": "Immutable code-owned DoS fail-safe ceiling for pending API voice control frames; deliberately not operator-raiseable."
     },
     {
       "file": "src/primitives/voice/transports/websocket/server.ts",

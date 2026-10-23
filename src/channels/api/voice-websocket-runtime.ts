@@ -255,12 +255,28 @@ interface BufferedSttTranscriber {
 
 export class GatewayBufferedDeepgramSttConnector implements StreamingSttConnector {
   readonly id = 'deepgram';
+  private pcmAccountingOperations = 0;
+  private acceptedPcmChunks = 0;
+  private acceptedPcmBytes = 0;
 
   constructor(
     private readonly client: BufferedSttTranscriber,
     private readonly maxPcmBytes: number,
     private readonly maxPcmChunks = DEFAULT_MAX_BUFFERED_PCM_CHUNKS,
   ) {}
+
+  /** Constant-work counters used to verify bounded PCM admission. */
+  getPcmAccountingSnapshot(): Readonly<{
+    operations: number;
+    acceptedChunks: number;
+    acceptedBytes: number;
+  }> {
+    return {
+      operations: this.pcmAccountingOperations,
+      acceptedChunks: this.acceptedPcmChunks,
+      acceptedBytes: this.acceptedPcmBytes,
+    };
+  }
 
   async startStream(config: SttStreamConfig, signal?: AbortSignal): Promise<SttStreamSession> {
     const queue = new AsyncQueue<SttTranscriptChunk>();
@@ -292,6 +308,7 @@ export class GatewayBufferedDeepgramSttConnector implements StreamingSttConnecto
         if (ended) throw new Error('Deepgram STT stream already closed');
         if (signal?.aborted) throw new Error('Deepgram STT stream aborted');
         if (chunk.byteLength === 0) return;
+        this.pcmAccountingOperations += 1;
         if (chunks.length >= this.maxPcmChunks) {
           throw new Error(`Deepgram STT chunk count exceeds safety limit (${chunks.length + 1} > ${this.maxPcmChunks})`);
         }
@@ -301,6 +318,8 @@ export class GatewayBufferedDeepgramSttConnector implements StreamingSttConnecto
         }
         chunks.push(Buffer.from(chunk));
         totalBytes = nextSize;
+        this.acceptedPcmChunks += 1;
+        this.acceptedPcmBytes += chunk.byteLength;
       },
       endInput: async (): Promise<void> => {
         if (ended || cancelled) return;

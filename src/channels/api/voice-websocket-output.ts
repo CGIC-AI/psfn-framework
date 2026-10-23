@@ -8,7 +8,7 @@ interface ApiVoiceOutputSocket {
     callback: (error?: Error) => void,
   ): void;
   pong(data: Buffer, mask: boolean, callback: (error?: Error) => void): void;
-  close(code?: number, reason?: string): void;
+  close(code?: number, reason?: string | Buffer): void;
   terminate(): void;
 }
 
@@ -49,7 +49,7 @@ export class ApiVoiceSocketOutput {
     this.write(data, callback => this.socket.pong(data, false, callback));
   }
 
-  close(code?: number, reason?: string): void {
+  close(code?: number, reason?: string | Buffer): void {
     if (this.stopped || this.closing) return;
     const payloadBytes = code === undefined ? 0 : 2 + Buffer.byteLength(reason ?? '');
     if (!this.canReserve(payloadBytes)) {

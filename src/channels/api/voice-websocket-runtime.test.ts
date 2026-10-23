@@ -337,6 +337,11 @@ describe('gateway-buffered STT admission', () => {
     await expect(session.writeAudio(new Uint8Array([3]))).rejects.toThrow(
       'Deepgram STT chunk count exceeds safety limit',
     );
+    expect(connector.getPcmAccountingSnapshot()).toEqual({
+      operations: 3,
+      acceptedChunks: 2,
+      acceptedBytes: 2,
+    });
     await session.cancel('test complete');
   });
 });

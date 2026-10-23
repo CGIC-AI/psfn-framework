@@ -22,6 +22,11 @@ import {
   createSpiffeCheckServerIdentity,
   requireMtlsPeerFileConfig,
 } from '../../shared/net/mtls.js';
+import {
+  BoundedWebSocketOutput,
+  normalizeWebSocketCloseCode,
+  WEBSOCKET_OUTPUT_LIMITS,
+} from '../../shared/net/bounded-websocket-output.js';
 import type {
   GardenAdminTransportClientEndpoint,
   GardenAdminTransportNetworkClientEndpoint,
@@ -269,15 +274,47 @@ function buildTlsRequestOptions(
 }
 
 export class GardenAdminTransportProxy {
-  private readonly webSocketServer = new WebSocketServer({ noServer: true });
+  private readonly webSocketServer = new WebSocketServer({
+    noServer: true,
+    maxPayload: WEBSOCKET_OUTPUT_LIMITS.maxPayloadBytes,
+    perMessageDeflate: false,
+    autoPong: false,
+  });
   private readonly tlsRequestOptions: TlsRequestOptions | undefined;
+  private readonly activeBridges = new Set<() => void>();
+  private readonly pendingSockets = new Set<WebSocket>();
+  private pendingBridges = 0;
+  private stopped = false;
+  private webSocketServerClosed = false;
+  private closeComplete = false;
+  private closeCallbacks: Array<() => void> = [];
 
   constructor(private readonly endpoint: GardenAdminTransportClientEndpoint) {
     this.tlsRequestOptions = buildTlsRequestOptions(endpoint);
   }
 
   close(callback: () => void): void {
-    this.webSocketServer.close(callback);
+    if (this.closeComplete) {
+      queueMicrotask(callback);
+      return;
+    }
+    this.closeCallbacks.push(callback);
+    if (this.stopped) return;
+    this.stopped = true;
+    for (const socket of this.pendingSockets) socket.terminate();
+    for (const close of this.activeBridges) close();
+    this.webSocketServer.close(() => {
+      this.webSocketServerClosed = true;
+      this.completeCloseIfDrained();
+    });
+  }
+
+  private completeCloseIfDrained(): void {
+    if (!this.stopped || !this.webSocketServerClosed || this.closeComplete
+      || this.pendingSockets.size > 0 || this.activeBridges.size > 0) return;
+    this.closeComplete = true;
+    const callbacks = this.closeCallbacks.splice(0);
+    for (const callback of callbacks) callback();
   }
 
   probeHealth(): Promise<GardenAdminTransportHealth> {
@@ -484,19 +521,36 @@ export class GardenAdminTransportProxy {
     expiresAtSeconds?: number,
     requestPath = '/api/admin/events',
   ): void {
+    if (this.stopped
+      || this.activeBridges.size + this.pendingBridges >= WEBSOCKET_OUTPUT_LIMITS.maxConnections) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    this.pendingBridges += 1;
     const upstreamSocket = new WebSocket(
       this.resolveTelemetryWebSocketUrl(requestPath),
       this.buildTelemetryWebSocketOptions(req, trustedAuthorityHeaders),
     );
+    this.pendingSockets.add(upstreamSocket);
     let upgraded = false;
     let failed = false;
+    const releasePending = (): void => {
+      if (upgraded || failed) return;
+      failed = true;
+      this.pendingBridges -= 1;
+      this.pendingSockets.delete(upstreamSocket);
+      this.completeCloseIfDrained();
+    };
 
     const failBeforeUpgrade = (reason: string): void => {
       if (upgraded || failed) return;
-      failed = true;
+      releasePending();
       log.warn('Garden telemetry upstream websocket failed before upgrade', { reason });
-      socket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
-      socket.destroy();
+      if (!socket.destroyed) {
+        socket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+        socket.destroy();
+      }
       upstreamSocket.terminate();
     };
 
@@ -510,7 +564,20 @@ export class GardenAdminTransportProxy {
     });
 
     upstreamSocket.once('open', () => {
+      if (failed) {
+        upstreamSocket.terminate();
+        return;
+      }
       upgraded = true;
+      this.pendingBridges -= 1;
+      this.pendingSockets.delete(upstreamSocket);
+      if (this.stopped || this.activeBridges.size >= WEBSOCKET_OUTPUT_LIMITS.maxConnections) {
+        socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+        socket.destroy();
+        upstreamSocket.terminate();
+        this.completeCloseIfDrained();
+        return;
+      }
       this.webSocketServer.handleUpgrade(req, socket, head, (clientSocket) => {
         this.attachTelemetryBridge(clientSocket, upstreamSocket, expiresAtSeconds);
       });
@@ -605,6 +672,9 @@ export class GardenAdminTransportProxy {
     const options: ClientOptions = {
       headers: buildWebSocketHeaders(req.headers, trustedAuthorityHeaders),
       handshakeTimeout: this.endpoint.timeoutMs,
+      maxPayload: WEBSOCKET_OUTPUT_LIMITS.maxPayloadBytes,
+      perMessageDeflate: false,
+      autoPong: false,
     };
 
     if (this.endpoint.mode === 'socket') {
@@ -628,55 +698,76 @@ export class GardenAdminTransportProxy {
     upstreamSocket: WebSocket,
     expiresAtSeconds?: number,
   ): void {
-    const closeWithReason = (target: WebSocket, code: number, reason: string): void => {
-      if (
-        target.readyState === WebSocket.CLOSING
-        || target.readyState === WebSocket.CLOSED
-      ) {
-        return;
-      }
-      target.close(code, reason);
+    let closed = false;
+    let clientTerminal = false;
+    let upstreamTerminal = false;
+    let expiryTimer: NodeJS.Timeout | undefined;
+    let clientOutput!: BoundedWebSocketOutput;
+    let upstreamOutput!: BoundedWebSocketOutput;
+    const close = (code = 1_000, reason = 'bridge_closed'): void => {
+      if (closed) return;
+      closed = true;
+      if (expiryTimer) clearTimeout(expiryTimer);
+      const safeCode = normalizeWebSocketCloseCode(code);
+      clientOutput.close(safeCode, reason);
+      upstreamOutput.close(safeCode, reason);
     };
+    const releaseIfTerminal = (): void => {
+      if (!clientTerminal || !upstreamTerminal) return;
+      this.activeBridges.delete(close);
+      this.completeCloseIfDrained();
+    };
+    clientOutput = new BoundedWebSocketOutput(clientSocket, WEBSOCKET_OUTPUT_LIMITS, () => {
+      close(1_011, 'client_output_failed');
+    });
+    upstreamOutput = new BoundedWebSocketOutput(upstreamSocket, WEBSOCKET_OUTPUT_LIMITS, () => {
+      close(1_011, 'upstream_output_failed');
+    });
+    this.activeBridges.add(close);
+    clientSocket.on('ping', data => clientOutput.pong(data));
+    upstreamSocket.on('ping', data => upstreamOutput.pong(data));
 
     clientSocket.on('message', (data, isBinary) => {
       if (upstreamSocket.readyState !== WebSocket.OPEN) return;
-      upstreamSocket.send(data, { binary: isBinary });
+      upstreamOutput.send(data, { binary: isBinary });
     });
     upstreamSocket.on('message', (data, isBinary) => {
       if (clientSocket.readyState !== WebSocket.OPEN) return;
-      clientSocket.send(data, { binary: isBinary });
+      clientOutput.send(data, { binary: isBinary });
     });
 
     clientSocket.on('close', () => {
-      closeWithReason(upstreamSocket, 1000, 'client_closed');
+      clientTerminal = true;
+      clientOutput.closed();
+      close(1_000, 'client_closed');
+      releaseIfTerminal();
     });
     upstreamSocket.on('close', (code, reason) => {
+      upstreamTerminal = true;
+      upstreamOutput.closed();
       const normalizedReason = reason.toString() || 'upstream_closed';
-      closeWithReason(clientSocket, code || 1000, normalizedReason);
+      close(code, normalizedReason);
+      releaseIfTerminal();
     });
 
     clientSocket.on('error', (error) => {
       log.warn('Garden telemetry client websocket failed', {
         error: String(error),
       });
-      closeWithReason(upstreamSocket, 1011, 'client_error');
+      close(1_011, 'client_error');
     });
     upstreamSocket.on('error', (error) => {
       log.warn('Garden telemetry upstream websocket failed', {
         error: String(error),
       });
-      closeWithReason(clientSocket, 1011, 'upstream_error');
+      close(1_011, 'upstream_error');
     });
 
     if (expiresAtSeconds !== undefined) {
-      const expiryTimer = setTimeout(() => {
-        closeWithReason(clientSocket, 1008, 'fleet_capability_expired');
-        closeWithReason(upstreamSocket, 1008, 'fleet_capability_expired');
+      expiryTimer = setTimeout(() => {
+        close(1_008, 'fleet_capability_expired');
       }, Math.max(0, (expiresAtSeconds * 1_000) - Date.now()));
       expiryTimer.unref();
-      const clearExpiry = (): void => clearTimeout(expiryTimer);
-      clientSocket.once('close', clearExpiry);
-      upstreamSocket.once('close', clearExpiry);
     }
   }
 }

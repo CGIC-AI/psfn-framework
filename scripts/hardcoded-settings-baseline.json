@@ -11809,6 +11809,47 @@
       "value": "256"
     },
     {
+      "file": "src/shared/net/bounded-websocket-output.ts",
+      "name": "WEBSOCKET_MAX_PENDING_BYTES",
+      "value": "2_097_180",
+      "note": "Code-owned cross-surface output guard: two maximum frames plus conservative wire headers bound callback-pending and native WebSocket bytes."
+    },
+    {
+      "file": "src/shared/net/bounded-websocket-output.ts",
+      "name": "WEBSOCKET_OUTPUT_LIMITS.maxConnections",
+      "value": "128",
+      "form": "object-member",
+      "note": "Code-owned cross-surface DoS guard: authenticated WebSocket populations fail closed at a fixed process-safety ceiling that peers and operator tuning cannot raise."
+    },
+    {
+      "file": "src/shared/net/bounded-websocket-output.ts",
+      "name": "WEBSOCKET_OUTPUT_LIMITS.maxFrameBytes",
+      "value": "1_048_576",
+      "form": "object-member",
+      "note": "Code-owned cross-surface output guard: no remaining Node WebSocket owner admits an application frame above one MiB."
+    },
+    {
+      "file": "src/shared/net/bounded-websocket-output.ts",
+      "name": "WEBSOCKET_OUTPUT_LIMITS.maxPayloadBytes",
+      "value": "1_048_576",
+      "form": "object-member",
+      "note": "Code-owned transport allocation guard: remaining browser and telemetry WebSockets reject frames above one MiB before application parsing."
+    },
+    {
+      "file": "src/shared/net/bounded-websocket-output.ts",
+      "name": "WEBSOCKET_OUTPUT_LIMITS.maxPendingFrames",
+      "value": "64",
+      "form": "object-member",
+      "note": "Code-owned output safety guard: callback-pending data and protocol control writes cannot exceed this finite per-socket frame count."
+    },
+    {
+      "file": "src/shared/net/bounded-websocket-output.ts",
+      "name": "WEBSOCKET_OUTPUT_LIMITS.writeTimeoutMs",
+      "value": "5_000",
+      "form": "object-member",
+      "note": "Code-owned teardown guard: a native WebSocket write or close that does not settle within five seconds is terminated rather than orphaned."
+    },
+    {
       "file": "src/shared/observability/health-event-stream.ts",
       "name": "MAX_HEALTH_EVENT_LIST_LIMIT",
       "value": "1_000",

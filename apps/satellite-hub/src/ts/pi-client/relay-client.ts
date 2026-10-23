@@ -9,6 +9,8 @@ import {
   encodeAudioChunk,
   type HubToClientMessage,
 } from "../shared/protocol.js";
+import { ProviderSocketOutput } from "../hub/provider-socket-output.js";
+import { resolveHubResourceLimits } from "../hub/transport-resources.js";
 
 interface RelayTranscriptionResult {
   text: string;
@@ -42,6 +44,7 @@ interface ReadyWaiter {
 
 export class HubOpenAiRelayClient {
   private ws: WebSocket | null = null;
+  private output: ProviderSocketOutput | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private ready = false;
   private readonly readyWaiters = new Set<ReadyWaiter>();
@@ -131,8 +134,25 @@ export class HubOpenAiRelayClient {
   }
 
   private connect(): void {
-    this.ws = new WebSocket(this.config.hubUrl);
-    this.ws.on("open", () => {
+    const limits = resolveHubResourceLimits();
+    const socket = new WebSocket(this.config.hubUrl, {
+      maxPayload: limits.maxFrameBytes,
+      perMessageDeflate: false,
+      autoPong: false,
+      handshakeTimeout: limits.providerTimeoutMs,
+    });
+    this.ws = socket;
+    const output = new ProviderSocketOutput(socket, limits, error => {
+      this.ready = false;
+      this.failReadyWaiters(error);
+      this.failPendingRequests(error);
+    }, "Pi relay");
+    this.output = output;
+    socket.on("ping", data => {
+      try { output.pong(data); }
+      catch { /* Output failure closes this connection. */ }
+    });
+    socket.on("open", () => {
       this.ready = false;
       this.send({
         type: "hello",
@@ -143,7 +163,7 @@ export class HubOpenAiRelayClient {
       });
       console.log("Relay client connected to hub:", this.config.hubUrl);
     });
-    this.ws.on("message", (raw) => {
+    socket.on("message", (raw) => {
       const json = decodeRawData(raw);
       if (!json) {
         return;
@@ -152,14 +172,17 @@ export class HubOpenAiRelayClient {
       const message = JSON.parse(json) as HubToClientMessage;
       this.handleMessage(message);
     });
-    this.ws.on("close", () => {
+    socket.on("close", () => {
+      output.closed();
+      if (this.output === output) this.output = null;
+      if (this.ws === socket) this.ws = null;
       this.ready = false;
       this.failReadyWaiters(new Error("Relay client disconnected from hub"));
       this.failPendingRequests(new Error("Relay client disconnected from hub"));
       console.error("Relay hub connection closed");
       this.scheduleReconnect();
     });
-    this.ws.on("error", (error) => {
+    socket.on("error", (error) => {
       console.error("Relay websocket error:", error);
     });
   }
@@ -294,10 +317,10 @@ export class HubOpenAiRelayClient {
   }
 
   private send(message: Record<string, unknown>): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.output) {
       throw new Error("Relay websocket is not connected");
     }
-    this.ws.send(JSON.stringify(message));
+    this.output.send(JSON.stringify(message));
   }
 }
 

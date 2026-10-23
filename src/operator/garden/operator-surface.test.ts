@@ -46,6 +46,7 @@ import {
   FLEET_MODEL_USAGE_PARENT_COMPANION_HEADER,
   FLEET_MODEL_USAGE_PARENT_TARGET_HEADER,
 } from './transport-client.js';
+import { WEBSOCKET_OUTPUT_LIMITS } from '../../shared/net/bounded-websocket-output.js';
 
 const GARDEN_SPIFFE_URI = 'spiffe://cluster.local/psfn/garden';
 const AGENT_SPIFFE_URI = 'spiffe://cluster.local/psfn/agent/test-companion';
@@ -1766,6 +1767,57 @@ describe('Garden operator surface', () => {
     const telemetry = await messagePromise;
     expect(telemetry.type).toBe('agent.turn.usage');
     ws.close();
+  });
+
+  it('closes an unread telemetry bridge before proxy output grows beyond its cap', async () => {
+    const ws = await openWebSocket(harness.port, '/api/admin/events');
+    const nativeSocket = (ws as WebSocket & { _socket: net.Socket })._socket;
+    nativeSocket.pause();
+    try {
+      const closed = new Promise<boolean>(resolve => {
+        ws.once('close', () => resolve(true));
+        setTimeout(() => resolve(false), 1_000).unref();
+      });
+      const payload = 'x'.repeat(Math.floor(WEBSOCKET_OUTPUT_LIMITS.maxPendingBytes / 8));
+      for (let index = 0; index < 32; index += 1) ws.ping(Buffer.alloc(125, index));
+      for (let index = 0; index < 24; index += 1) {
+        await harness.eventBus.emit('agent.turn.usage', {
+          message: {
+            id: `msg-pressure-${index}`,
+            channelId: 'test-channel',
+            channelType: 'terminal',
+            authorId: 'user-1',
+            authorName: 'Tester',
+            content: payload,
+            timestamp: new Date(),
+          },
+          usage: {
+            inputTokens: 1,
+            outputTokens: 1,
+            cacheReadTokens: 0,
+            llmCalls: 1,
+            toolCalls: 0,
+            contextUtilization: 1,
+            estimatedCostUsd: 0,
+          },
+        });
+      }
+      await new Promise(resolve => setTimeout(resolve, 25));
+      nativeSocket.resume();
+      await expect(closed).resolves.toBe(true);
+
+      const recovered = await openWebSocket(harness.port, '/api/admin/events');
+      try {
+        const message = readWebSocketMessage<{ type: string }>(recovered);
+        await harness.eventBus.emit('garden.queue.changed', { queue: 'messages' } as never);
+        await expect(message).resolves.toMatchObject({ type: 'garden.queue.changed' });
+      } finally {
+        recovered.terminate();
+      }
+    } finally {
+      nativeSocket.resume();
+      ws.terminate();
+    }
   });
 });
 

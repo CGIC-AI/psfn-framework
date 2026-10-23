@@ -10,6 +10,7 @@ import { deriveApiKeyPrincipalId } from '../backplane/http/auth.js';
 import { CompanionUiWebSocketAdapter } from './companion-ui-websocket.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { CompanionEventRelay } from '../backplane/companion-relay/relay.js';
+import { WEBSOCKET_OUTPUT_LIMITS } from '../../shared/net/bounded-websocket-output.js';
 
 // Key path (psfn-framework-7oh9y): an ADMIN_TOKEN / API_KEY bearer on the
 // upgrade is a complete human authority. No Hub, no device assertion, no fleet
@@ -40,9 +41,15 @@ class FakeSocket extends EventEmitter {
 
 class FakeWebSocket extends EventEmitter {
   readyState = WebSocket.OPEN;
+  bufferedAmount = 0;
   sent: string[] = [];
   closeArgs: unknown[] = [];
-  send(value: string): void { this.sent.push(value); }
+  send(value: string, _options?: unknown, callback?: (error?: Error) => void): void {
+    this.sent.push(value);
+    callback?.();
+  }
+  pong(_value: Buffer, _mask?: boolean, callback?: (error?: Error) => void): void { callback?.(); }
+  terminate(): void { this.readyState = WebSocket.CLOSED; this.emit('close'); }
   close(...args: unknown[]): void { this.closeArgs = args; this.readyState = WebSocket.CLOSED; this.emit('close'); }
 }
 
@@ -69,7 +76,12 @@ function keyRequest(bearer = adminToken, extra: Record<string, string> = {}): In
   });
 }
 
-function fixture(options: { hub?: boolean; keys?: readonly string[]; adminCookie?: boolean } = {}) {
+function fixture(options: {
+  hub?: boolean;
+  keys?: readonly string[];
+  adminCookie?: boolean;
+  freshSockets?: boolean;
+} = {}) {
   const eventBus = new EventBus();
   const eventRelay = new CompanionEventRelay({
     eventBus,
@@ -77,7 +89,12 @@ function fixture(options: { hub?: boolean; keys?: readonly string[]; adminCookie
     approvalBindingOf: () => ({ companionId }),
   });
   const webSocket = new FakeWebSocket();
-  const handleUpgrade = vi.fn((_request, _socket, _head, callback) => callback(webSocket));
+  const webSockets: FakeWebSocket[] = [];
+  const handleUpgrade = vi.fn((_request, _socket, _head, callback) => {
+    const accepted = options.freshSockets ? new FakeWebSocket() : webSocket;
+    webSockets.push(accepted);
+    callback(accepted);
+  });
   const operatorExecute = vi.fn(async () => ({ content: 'operator reply' }));
   const admit = vi.fn(async () => { throw new Error('hub admission not expected'); });
   const adapter = new CompanionUiWebSocketAdapter({
@@ -115,7 +132,7 @@ function fixture(options: { hub?: boolean; keys?: readonly string[]; adminCookie
       close: (callback: (error?: Error) => void) => callback(),
     }) as never,
   });
-  return { adapter, admit, eventBus, handleUpgrade, operatorExecute, webSocket };
+  return { adapter, admit, eventBus, handleUpgrade, operatorExecute, webSocket, webSockets };
 }
 
 async function admitted(f: ReturnType<typeof fixture>, req: IncomingMessage): Promise<FakeSocket> {
@@ -135,6 +152,42 @@ async function denied(f: ReturnType<typeof fixture>, req: IncomingMessage): Prom
 }
 
 describe('Companion UI WebSocket operator key path', () => {
+  it('terminates only the pressured socket when a protocol pong would cross the output cap', async () => {
+    const f = fixture();
+    await admitted(f, keyRequest());
+    f.webSocket.bufferedAmount = WEBSOCKET_OUTPUT_LIMITS.maxPendingBytes;
+
+    f.webSocket.emit('ping', Buffer.of(1));
+
+    await vi.waitFor(() => expect(f.webSocket.readyState).toBe(WebSocket.CLOSED));
+    expect(f.operatorExecute).not.toHaveBeenCalled();
+    await f.adapter.stop();
+
+    const recovered = fixture();
+    await admitted(recovered, keyRequest());
+    recovered.webSocket.emit('message', CONFIGURE, false);
+    await vi.waitFor(() => expect(recovered.webSocket.sent).toHaveLength(1));
+    expect(recovered.webSocket.readyState).toBe(WebSocket.OPEN);
+    await recovered.adapter.stop();
+  });
+
+  it('rejects a connection beyond the finite socket population before upgrading it', async () => {
+    const f = fixture({ freshSockets: true });
+    for (let index = 0; index < WEBSOCKET_OUTPUT_LIMITS.maxConnections; index += 1) {
+      const tcp = new FakeSocket();
+      f.adapter.handleUpgrade(keyRequest(), tcp as unknown as Duplex, Buffer.alloc(0));
+      await vi.waitFor(() => expect(f.handleUpgrade).toHaveBeenCalledTimes(index + 1));
+      expect(tcp.destroyed).toBe(false);
+    }
+
+    const excess = new FakeSocket();
+    f.adapter.handleUpgrade(keyRequest(), excess as unknown as Duplex, Buffer.alloc(0));
+    await vi.waitFor(() => expect(excess.destroyed).toBe(true));
+    expect(excess.written.startsWith('HTTP/1.1 503')).toBe(true);
+    expect(f.handleUpgrade).toHaveBeenCalledTimes(WEBSOCKET_OUTPUT_LIMITS.maxConnections);
+    await f.adapter.stop();
+  });
+
   it('composes without any Hub or fleet SSO authority and pins a loopback HTTP origin', () => {
     expect(() => fixture()).not.toThrow();
     expect(() => new CompanionUiWebSocketAdapter({

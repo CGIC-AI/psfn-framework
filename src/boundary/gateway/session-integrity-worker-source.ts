@@ -1,3 +1,11 @@
+import { GATEWAY_RPC_FIRST_FRAME_TIMEOUT_MS } from './transport-admission.js';
+import {
+  GATEWAY_RPC_OUTBOUND_BYTES,
+  GATEWAY_RPC_OUTBOUND_FRAMES,
+  GATEWAY_RPC_WIRE_OVERHEAD_BYTES,
+} from './transport-flow-limits.js';
+import { GATEWAY_RPC_MAX_FRAME_BYTES } from './transport-framing.js';
+
 export const SESSION_INTEGRITY_RESPONSE_BUFFER_BYTES = 64 * 1024;
 export const SESSION_INTEGRITY_VERIFY_CACHE_MAX_ENTRIES = 4_096;
 
@@ -8,6 +16,11 @@ const { parentPort } = require('node:worker_threads');
 const { WebSocket } = require('ws');
 
 const GATEWAY_RPC_WS_PROTOCOL = 'psfn-rpc-v1';
+const WEBSOCKET_MAX_FRAME_BYTES = ${GATEWAY_RPC_MAX_FRAME_BYTES};
+const WEBSOCKET_MAX_PENDING_BYTES = ${GATEWAY_RPC_OUTBOUND_BYTES};
+const WEBSOCKET_MAX_PENDING_FRAMES = ${GATEWAY_RPC_OUTBOUND_FRAMES};
+const WEBSOCKET_WIRE_OVERHEAD_BYTES = ${GATEWAY_RPC_WIRE_OVERHEAD_BYTES};
+const WEBSOCKET_WRITE_TIMEOUT_MS = ${GATEWAY_RPC_FIRST_FRAME_TIMEOUT_MS};
 
 if (!parentPort) {
   throw new Error('Session integrity worker requires a parent port');
@@ -118,6 +131,64 @@ function normalizeWebSocketMessage(data) {
 }
 
 function wireWebSocket(socket) {
+  let outputTerminal = false;
+  let pendingOutputBytes = 0;
+  let pendingOutputFrames = 0;
+  const outputTimers = new Set();
+
+  function clearOutputTimers() {
+    for (const timer of outputTimers) clearTimeout(timer);
+    outputTimers.clear();
+  }
+
+  function failOutput(reason) {
+    if (outputTerminal) return;
+    outputTerminal = true;
+    clearOutputTimers();
+    resetConnection(new Error(reason));
+    if (socket.readyState !== WebSocket.CLOSED) socket.terminate();
+  }
+
+  function writeOutput(payloadBytes, operation) {
+    const wireBytes = payloadBytes + WEBSOCKET_WIRE_OVERHEAD_BYTES;
+    const retainedBytes = Math.max(pendingOutputBytes, socket.bufferedAmount);
+    if (outputTerminal || socket.readyState !== WebSocket.OPEN
+      || payloadBytes > WEBSOCKET_MAX_FRAME_BYTES
+      || pendingOutputFrames >= WEBSOCKET_MAX_PENDING_FRAMES
+      || wireBytes > WEBSOCKET_MAX_PENDING_BYTES - retainedBytes) {
+      failOutput('Session integrity WebSocket output pressure exceeded');
+      return false;
+    }
+
+    pendingOutputFrames += 1;
+    pendingOutputBytes += wireBytes;
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      outputTimers.delete(timer);
+      failOutput('Session integrity WebSocket output deadline exceeded');
+    }, WEBSOCKET_WRITE_TIMEOUT_MS);
+    timer.unref();
+    outputTimers.add(timer);
+    const done = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      outputTimers.delete(timer);
+      pendingOutputFrames -= 1;
+      pendingOutputBytes -= wireBytes;
+      if (error) failOutput('Session integrity WebSocket output write failed');
+    };
+    try {
+      operation(done);
+      return true;
+    } catch {
+      done(new Error('Session integrity WebSocket output write failed'));
+      return false;
+    }
+  }
+
   socket.on('message', (data, isBinary) => {
     if (isBinary) return;
 
@@ -133,6 +204,9 @@ function wireWebSocket(socket) {
 
     handleMessage(message);
   });
+  socket.on('ping', (data) => {
+    writeOutput(data.byteLength, (done) => socket.pong(data, undefined, done));
+  });
 
   socket.on('error', (error) => {
     resetConnection(error instanceof Error ? error : new Error(errorMessage(error)));
@@ -144,12 +218,16 @@ function wireWebSocket(socket) {
   return {
     sendPayload: (payload) => {
       if (socket.readyState !== WebSocket.OPEN) return false;
-      socket.send(JSON.stringify(payload));
-      return true;
+      const serialized = JSON.stringify(payload);
+      return writeOutput(Buffer.byteLength(serialized), (done) => socket.send(serialized, done));
     },
     destroy: () => socket.terminate(),
     isOpen: () => socket.readyState === WebSocket.OPEN,
-    removeAllListeners: () => socket.removeAllListeners(),
+    removeAllListeners: () => {
+      outputTerminal = true;
+      clearOutputTimers();
+      socket.removeAllListeners();
+    },
   };
 }
 
@@ -369,7 +447,13 @@ function terminateOpenWebSocket(socket) {
 
 function connectWebSocket(endpoint, key) {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(endpoint.url, GATEWAY_RPC_WS_PROTOCOL, loadWebSocketTlsOptions(endpoint.tls));
+    const socket = new WebSocket(endpoint.url, GATEWAY_RPC_WS_PROTOCOL, {
+      ...loadWebSocketTlsOptions(endpoint.tls),
+      maxPayload: WEBSOCKET_MAX_FRAME_BYTES,
+      perMessageDeflate: false,
+      autoPong: false,
+      handshakeTimeout: WEBSOCKET_WRITE_TIMEOUT_MS,
+    });
     let settled = false;
 
     const cleanup = () => {

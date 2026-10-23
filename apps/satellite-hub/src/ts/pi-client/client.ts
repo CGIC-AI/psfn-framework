@@ -16,11 +16,14 @@ import { AlsaVolumeController } from "./alsa-volume.js";
 import { AmicaBridge } from "./amica-bridge.js";
 import { StreamingAudioPlayer } from "./audio-player.js";
 import { AudioCapture, type AudioChunk } from "./audio-capture.js";
+import { ProviderSocketOutput } from "../hub/provider-socket-output.js";
+import { resolveHubResourceLimits } from "../hub/transport-resources.js";
 
 const PLAYBACK_CAPTURE_COOLDOWN_MS = 0;
 
 export class PiRealtimeClient {
   private ws: WebSocket | null = null;
+  private output: ProviderSocketOutput | null = null;
   private readonly player: StreamingAudioPlayer;
   private readonly capture: AudioCapture;
   private readonly ducking: AlsaVolumeController | null;
@@ -106,8 +109,21 @@ export class PiRealtimeClient {
   }
 
   private connect(): void {
-    this.ws = new WebSocket(this.config.hubUrl);
-    this.ws.on("open", () => {
+    const limits = resolveHubResourceLimits();
+    const socket = new WebSocket(this.config.hubUrl, {
+      maxPayload: limits.maxFrameBytes,
+      perMessageDeflate: false,
+      autoPong: false,
+      handshakeTimeout: limits.providerTimeoutMs,
+    });
+    this.ws = socket;
+    const output = new ProviderSocketOutput(socket, limits, error => this.failClosed(error), "Pi realtime");
+    this.output = output;
+    socket.on("ping", data => {
+      try { output.pong(data); }
+      catch { /* Output failure closes this connection. */ }
+    });
+    socket.on("open", () => {
       this.resetConversationState();
       this.send({
         type: "hello",
@@ -118,7 +134,7 @@ export class PiRealtimeClient {
       });
       console.log("Connected to hub:", this.config.hubUrl);
     });
-    this.ws.on("message", (raw) => {
+    socket.on("message", (raw) => {
       const json = decodeRawData(raw);
       if (!json) {
         return;
@@ -131,14 +147,17 @@ export class PiRealtimeClient {
           this.failClosed(error);
         });
     });
-    this.ws.on("close", () => {
+    socket.on("close", () => {
+      output.closed();
+      if (this.output === output) this.output = null;
+      if (this.ws === socket) this.ws = null;
       this.player.stop();
       void this.ducking?.restore();
       this.resetConversationState();
       console.error("Hub connection closed");
       this.scheduleReconnect();
     });
-    this.ws.on("error", (error) => {
+    socket.on("error", (error) => {
       console.error("Hub websocket error:", error);
     });
   }
@@ -373,10 +392,11 @@ export class PiRealtimeClient {
   }
 
   private send(message: Record<string, unknown>): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.output) {
       return;
     }
-    this.ws.send(JSON.stringify(message));
+    try { this.output.send(JSON.stringify(message)); }
+    catch (error) { this.failClosed(error); }
   }
 
   private resetConversationState(): void {
@@ -468,9 +488,13 @@ export class PiRealtimeClient {
 
   private failClosed(error: unknown): void {
     console.error("Pi client failing closed:", error);
+    const output = this.output;
+    const ws = this.ws;
+    this.output = null;
+    this.ws = null;
     this.player.stop();
     this.stopOwnerPlayback();
-    const ws = this.ws;
+    output?.terminate();
     if (!ws) {
       return;
     }

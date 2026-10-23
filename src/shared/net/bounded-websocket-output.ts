@@ -1,8 +1,14 @@
 import { WebSocket, type RawData } from 'ws';
 
 export const WEBSOCKET_WIRE_OVERHEAD_BYTES = 14;
+// `ws` owns peer/protocol close replies internally. RFC 6455 permits one close
+// frame with at most 125 payload bytes; reserve the conservative masked header
+// projection so it remains inside the connection's documented hard total.
+export const WEBSOCKET_AUTOMATIC_CLOSE_RESERVE_BYTES = 125 + WEBSOCKET_WIRE_OVERHEAD_BYTES;
 // Two maximum application frames plus conservative masked-frame headers.
 export const WEBSOCKET_MAX_PENDING_BYTES = 2_097_180;
+export const WEBSOCKET_OUTPUT_HARD_LIMIT_BYTES =
+  WEBSOCKET_MAX_PENDING_BYTES + WEBSOCKET_AUTOMATIC_CLOSE_RESERVE_BYTES;
 export const WEBSOCKET_OUTPUT_LIMITS = Object.freeze({
   maxFrameBytes: 1_048_576,
   maxPendingFrames: 64,
@@ -33,7 +39,14 @@ function dataBytes(data: RawData | string): number {
   return data.byteLength;
 }
 
-/** Owns every application and explicit protocol write for one ws connection. */
+/**
+ * Owns every application and explicit protocol write for one `ws` connection.
+ *
+ * `ws` cannot interpose its automatic reply to a peer close or protocol error.
+ * That reply is limited by RFC 6455 to one control frame and is accounted by
+ * `WEBSOCKET_AUTOMATIC_CLOSE_RESERVE_BYTES` outside `maxPendingBytes`. Thus the
+ * hard output projection is `maxPendingBytes +` that fixed reserve.
+ */
 export class BoundedWebSocketOutput {
   private pendingFrames = 0;
   private pendingBytes = 0;

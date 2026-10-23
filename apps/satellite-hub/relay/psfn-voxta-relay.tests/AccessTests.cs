@@ -113,7 +113,7 @@ internal static class AccessTests
             ("https://companion.example.test:8789/hub", "http://companion.example.test:8789"),
             ("http://localhost:8789/hub", "http://127.0.0.1:8789"),
             ("http://127.0.0.1:8789/hub", "http://localhost:8789"),
-            ("http://192.168.1.10:8789/hub", "http://192.168.1.10:8789"),
+            ("http://192.0.2.10:8789/hub", "http://192.0.2.10:8789"),
             ("http://0.0.0.0:8789/hub", "http://0.0.0.0:8789"),
             ("http://[::]:8789/hub", "http://[::]:8789"),
             ("http://[::ffff:127.0.0.1]:8789/hub", "http://[::ffff:127.0.0.1]:8789"),

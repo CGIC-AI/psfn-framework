@@ -30,6 +30,13 @@ export interface TestingHarnessApiPrincipalCredential {
   apiKey: string;
 }
 
+export interface ResolveConfiguredApiTokenPrincipalOptions {
+  apiKey?: string;
+  adminToken?: string;
+  satelliteApiKeys?: readonly string[];
+  testingHarnessPrincipal?: TestingHarnessApiPrincipalCredential;
+}
+
 export const INSECURE_LOCAL_API_PRINCIPAL: Readonly<UnscopedApiAuthPrincipal> = Object.freeze({
   id: INSECURE_LOCAL_API_PRINCIPAL_ID,
   mode: 'insecure_local',
@@ -83,6 +90,30 @@ export function principalFromTestingHarnessCredential(
     mode: 'api_key',
     scope: 'testing_harness',
   };
+}
+
+/** Resolve one presented credential through the server's configured key authorities. */
+export function resolveConfiguredApiTokenPrincipal(
+  candidate: string | null | undefined,
+  options: ResolveConfiguredApiTokenPrincipalOptions,
+): ApiAuthPrincipal | null {
+  if (!candidate) return null;
+  if (options.apiKey && isExpectedApiToken(candidate, options.apiKey)) {
+    return principalFromApiKeyToken(options.apiKey);
+  }
+  if (options.adminToken && isExpectedApiToken(candidate, options.adminToken)) {
+    return principalFromApiKeyToken(options.adminToken);
+  }
+  for (const satelliteApiKey of options.satelliteApiKeys ?? []) {
+    if (isExpectedApiToken(candidate, satelliteApiKey)) {
+      return principalFromSatelliteApiKeyToken(satelliteApiKey);
+    }
+  }
+  if (options.testingHarnessPrincipal
+    && isExpectedApiToken(candidate, options.testingHarnessPrincipal.apiKey)) {
+    return principalFromTestingHarnessCredential(options.testingHarnessPrincipal);
+  }
+  return null;
 }
 
 export function normalizeTestingHarnessApiPrincipalId(value: string): string {

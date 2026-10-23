@@ -1,9 +1,16 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { ApiAuthPrincipal } from '../../backplane/http/auth.js';
+import { isIP } from 'node:net';
+import ipaddr from 'ipaddr.js';
 import {
-  isLoopbackHost,
-  resolveApiRequestPrincipal,
-} from '../http-policy.js';
+  getBearerToken,
+  getCookieValue,
+  INSECURE_LOCAL_API_PRINCIPAL,
+  resolveConfiguredApiTokenPrincipal,
+  type ApiAuthPrincipal,
+  type TestingHarnessApiPrincipalCredential,
+  type UnscopedApiAuthPrincipal,
+} from '../../backplane/http/auth.js';
+import { resolveApiRequestPrincipal } from '../http-policy.js';
 import { sendApiError, type ApiServerLogger } from './http.js';
 import { assertDistinctCredentials } from '../../../shared/security/credentials.js';
 
@@ -32,6 +39,105 @@ export interface ResolveApiServerPrincipalOptions {
   isTelemetryIngest: boolean;
 }
 
+export type ApiVoicePrincipalResolution =
+  | { ok: true; principal: Readonly<UnscopedApiAuthPrincipal> }
+  | { ok: false; status: 401 | 403 };
+
+export interface ResolveApiServerVoicePrincipalOptions {
+  apiKey?: string;
+  adminToken?: string;
+  satelliteApiKeys?: readonly string[];
+  testingHarnessPrincipal?: TestingHarnessApiPrincipalCredential;
+  allowInsecureWithoutAuth: boolean;
+  hasAlternatePrincipalSource: boolean;
+  listenerHost: string;
+}
+
+const AUTH_SUBPROTOCOL_PREFIX = 'auth.b64.';
+
+function decodeBase64Url(value: string): string | null {
+  if (!value) return null;
+  const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
+  const remainder = normalized.length % 4;
+  if (remainder === 1) return null;
+  const padded = remainder === 0 ? normalized : `${normalized}${'='.repeat(4 - remainder)}`;
+  try {
+    return Buffer.from(padded, 'base64').toString('utf8').trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function getAuthTokenFromSubprotocol(req: IncomingMessage): string | null {
+  const headerValue = req.headers['sec-websocket-protocol'];
+  if (!headerValue) return null;
+  const combined = Array.isArray(headerValue) ? headerValue.join(',') : headerValue;
+  for (const rawProtocol of combined.split(',')) {
+    const protocol = rawProtocol.trim();
+    if (!protocol.startsWith(AUTH_SUBPROTOCOL_PREFIX)) continue;
+    const decoded = decodeBase64Url(protocol.slice(AUTH_SUBPROTOCOL_PREFIX.length));
+    if (decoded) return decoded;
+  }
+  return null;
+}
+
+function isLiteralLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase();
+  const candidate = normalized.startsWith('[') && normalized.endsWith(']')
+    ? normalized.slice(1, -1)
+    : normalized;
+  if (isIP(candidate) === 0) return false;
+  return ipaddr.process(candidate).range() === 'loopback';
+}
+
+function isLoopbackPeerAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  const normalized = address.toLowerCase();
+  if (normalized === '::1') return true;
+  const ipv4 = normalized.startsWith('::ffff:') ? normalized.slice('::ffff:'.length) : normalized;
+  return isLiteralLoopbackHost(ipv4);
+}
+
+export function resolveApiServerVoicePrincipal(
+  req: IncomingMessage,
+  options: ResolveApiServerVoicePrincipalOptions,
+): ApiVoicePrincipalResolution {
+  const bearerCandidates = [
+    getBearerToken(req),
+    getAuthTokenFromSubprotocol(req),
+  ];
+  const apiCookies = [
+    getCookieValue(req, 'psfn_api_token'),
+    getCookieValue(req, 'api_key'),
+  ];
+  const adminCookie = getCookieValue(req, 'psfn_token');
+  const resolutions = [
+    ...bearerCandidates.map(candidate => resolveConfiguredApiTokenPrincipal(candidate, options)),
+    ...apiCookies.map(candidate => resolveConfiguredApiTokenPrincipal(candidate, {
+      ...(options.apiKey ? { apiKey: options.apiKey } : {}),
+    })),
+    resolveConfiguredApiTokenPrincipal(adminCookie, {
+      ...(options.adminToken ? { adminToken: options.adminToken } : {}),
+    }),
+  ];
+  for (const principal of resolutions) {
+    if (!principal) continue;
+    if (principal.scope !== undefined) {
+      return { ok: false, status: 403 };
+    }
+    return { ok: true, principal: { id: principal.id, mode: principal.mode } };
+  }
+
+  const hasConfiguredAuth = Boolean(options.apiKey) || options.hasAlternatePrincipalSource;
+  if (!hasConfiguredAuth
+    && options.allowInsecureWithoutAuth
+    && isLiteralLoopbackHost(options.listenerHost)
+    && isLoopbackPeerAddress(req.socket.remoteAddress)) {
+    return { ok: true, principal: INSECURE_LOCAL_API_PRINCIPAL };
+  }
+  return { ok: false, status: 401 };
+}
+
 export function validateApiServerAuthConfig(config: ApiServerAuthConfig): void {
   assertDistinctCredentials({ API_KEY: config.apiKey, ADMIN_TOKEN: config.adminToken });
   const authenticated = Boolean(config.apiKey) || config.hasAlternatePrincipalSource === true;
@@ -45,9 +151,9 @@ export function validateApiServerAuthConfig(config: ApiServerAuthConfig): void {
     throw err;
   }
 
-  if (config.allowInsecureWithoutAuth && !config.apiKey && !isLoopbackHost(config.host)) {
+  if (config.allowInsecureWithoutAuth && !config.apiKey && !isLiteralLoopbackHost(config.host)) {
     const err = new Error(
-      'ALLOW_INSECURE_LOCAL_API=true requires API_HOST to be loopback (127.0.0.1, ::1, or localhost)',
+      'ALLOW_INSECURE_LOCAL_API=true requires API_HOST to be loopback using a literal address (127.0.0.0/8 or ::1)',
     );
     config.logger.error('Refusing to start insecure API server on non-loopback host', {
       host: config.host,

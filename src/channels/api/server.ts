@@ -102,6 +102,7 @@ import {
 import { stripBrowserRequestCapabilityHeaders } from '../../boundary/fleet-auth/request-capability-transport.js';
 import {
   resolveApiServerRequestPrincipal,
+  resolveApiServerVoicePrincipal,
   validateApiServerAuthConfig,
 } from './server/auth.js';
 import { handleModelsEndpoint } from './server/models.js';
@@ -635,7 +636,15 @@ export class ApiServer implements ChannelAdapterPort {
       }
     });
     this.voiceWebSocket = new ApiVoiceWebSocketAdapter({
-      apiKey: this.apiKey,
+      principalResolver: req => resolveApiServerVoicePrincipal(req, {
+        ...(this.apiKey ? { apiKey: this.apiKey } : {}),
+        ...(this.adminToken ? { adminToken: this.adminToken } : {}),
+        ...(this.satelliteApiKeys.length > 0 ? { satelliteApiKeys: this.satelliteApiKeys } : {}),
+        ...(this.testingHarnessPrincipal ? { testingHarnessPrincipal: this.testingHarnessPrincipal } : {}),
+        allowInsecureWithoutAuth: this.allowInsecureWithoutAuth,
+        hasAlternatePrincipalSource: this.hasAlternatePrincipalSource(),
+        listenerHost: this.host,
+      }),
       path: config.voiceWebSocketPath,
       runtime: config.voiceWebSocketRuntime,
       runtimeHooks: config.voiceWebSocketHooks,
@@ -693,11 +702,7 @@ export class ApiServer implements ChannelAdapterPort {
     // bypass is explicit, where "authenticated" means ANY wired principal
     // source: API_KEY, ADMIN_TOKEN, API_SATELLITE_KEYS, the testing-harness
     // key, or fleet SSO routes.
-    const alternatePrincipalSources = Boolean(this.adminToken)
-      || this.satelliteApiKeys.length > 0
-      || this.testingHarnessPrincipal !== undefined
-      || this.fleetAuthHttpRoutes !== undefined
-      || this.fleetSsoRouter !== undefined;
+    const alternatePrincipalSources = this.hasAlternatePrincipalSource();
     validateApiServerAuthConfig({
       host: this.host,
       port: this.port,
@@ -738,6 +743,14 @@ export class ApiServer implements ChannelAdapterPort {
     if (!handled) {
       this.voiceWebSocket.rejectUnknownUpgrade(socket);
     }
+  }
+
+  private hasAlternatePrincipalSource(): boolean {
+    return Boolean(this.adminToken)
+      || this.satelliteApiKeys.length > 0
+      || this.testingHarnessPrincipal !== undefined
+      || this.fleetAuthHttpRoutes !== undefined
+      || this.fleetSsoRouter !== undefined;
   }
 
   private handleRequest(req: IncomingMessage, res: ServerResponse): void {

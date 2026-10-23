@@ -436,6 +436,7 @@ function createMockSessionManager(): SessionManager {
 function createVoiceHooksProbe(): {
   probe: {
     opened: string[];
+    principalIds: string[];
     closed: Array<{ id: string; reason: VoiceWebSocketCloseReason }>;
     messages: Array<string | Uint8Array>;
   };
@@ -443,6 +444,7 @@ function createVoiceHooksProbe(): {
 } {
   const probe = {
     opened: [] as string[],
+    principalIds: [] as string[],
     closed: [] as Array<{ id: string; reason: VoiceWebSocketCloseReason }>,
     messages: [] as Array<string | Uint8Array>,
   };
@@ -450,8 +452,9 @@ function createVoiceHooksProbe(): {
   return {
     probe,
     hooks: {
-      onSessionOpen: (session) => {
+      onSessionOpen: (session, context) => {
         probe.opened.push(session.id);
+        probe.principalIds.push(context.principal.id);
       },
       onSessionClose: (session, reason) => {
         probe.closed.push({ id: session.id, reason });
@@ -2314,7 +2317,10 @@ describe('ApiServer', () => {
       await server.init();
       await server.start();
 
-      const ws = await openWebSocket(port, '/v1/voice/ws');
+      const ws = await openWebSocket(port, '/v1/voice/ws', {
+        Forwarded: 'for=203.0.113.77',
+        'X-Forwarded-For': '203.0.113.77',
+      });
       ws.send('voice-frame-1');
       await waitFor(() => voice.probe.messages.includes('voice-frame-1'));
 
@@ -2329,6 +2335,7 @@ describe('ApiServer', () => {
       await waitFor(() => voice.probe.closed.length === 1);
 
       expect(voice.probe.opened).toHaveLength(1);
+      expect(voice.probe.principalIds).toEqual([INSECURE_LOCAL_API_PRINCIPAL_ID]);
       expect(voice.probe.closed[0]).toEqual({
         id: voice.probe.opened[0],
         reason: 'client_disconnect',
@@ -2502,6 +2509,24 @@ describe('ApiServer startup auth guard', () => {
     );
   });
 
+  it('rejects insecure local mode on a loopback hostname instead of a literal address', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const server = createApiServer({
+      port,
+      host: 'localhost',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      allowInsecureWithoutAuth: true,
+    });
+    await server.init();
+
+    await expect(server.start()).rejects.toThrow(
+      'ALLOW_INSECURE_LOCAL_API=true requires API_HOST to be loopback using a literal address',
+    );
+  });
+
   it('starts without API_KEY when another principal source is wired', async () => {
     const eventBus = new EventBus();
     for (const source of [
@@ -2517,6 +2542,147 @@ describe('ApiServer startup auth guard', () => {
         ...source,
       });
       await expect(server.start()).resolves.toBeUndefined();
+      await stopServer(server);
+    }
+  });
+
+  it('requires the configured admin credential for remote voice upgrades', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const voice = createVoiceHooksProbe();
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      adminToken: 'dedicated-admin-token-483b62fc095ae71d',
+      voiceWebSocketHooks: voice.hooks,
+    });
+    await server.init();
+    const rejectedToken = 'invented-rejected-voice-token-619d742a';
+    clearDiagnosticLogRingBufferForTests();
+
+    try {
+      await server.start();
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Forwarded: 'for=127.0.0.1;host=127.0.0.1',
+        'X-Forwarded-For': '127.0.0.1',
+        'X-Forwarded-Host': '127.0.0.1',
+      })).resolves.toBe(401);
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Authorization: `Bearer ${rejectedToken}`,
+      })).resolves.toBe(401);
+
+      const unauthenticatedHttp = await request(port, 'GET', '/v1/models');
+      expect(unauthenticatedHttp.status).toBe(401);
+      const authenticatedHttp = await request(port, 'GET', '/v1/models', undefined, {
+        Authorization: 'Bearer dedicated-admin-token-483b62fc095ae71d',
+      });
+      expect(authenticatedHttp.status).toBe(200);
+
+      const authenticated = await openWebSocket(port, '/v1/voice/ws', {
+        Authorization: 'Bearer dedicated-admin-token-483b62fc095ae71d',
+      });
+      await waitFor(() => voice.probe.opened.length === 1);
+      authenticated.close();
+
+      const cookieAuthenticated = await openWebSocket(port, '/v1/voice/ws', {
+        Cookie: 'psfn_token=dedicated-admin-token-483b62fc095ae71d',
+      });
+      await waitFor(() => voice.probe.opened.length === 2);
+      cookieAuthenticated.close();
+
+      const subprotocolAuthenticated = await openWebSocketWithProtocols(
+        port,
+        '/v1/voice/ws',
+        ['voice-wire-v2', toAuthSubprotocol('dedicated-admin-token-483b62fc095ae71d')],
+      );
+      await waitFor(() => voice.probe.opened.length === 3);
+      subprotocolAuthenticated.close();
+
+      expect(voice.probe.principalIds).toEqual([
+        deriveApiKeyPrincipalId('dedicated-admin-token-483b62fc095ae71d'),
+        deriveApiKeyPrincipalId('dedicated-admin-token-483b62fc095ae71d'),
+        deriveApiKeyPrincipalId('dedicated-admin-token-483b62fc095ae71d'),
+      ]);
+      expect(JSON.stringify(getRecentDiagnosticLogRecords())).not.toContain(rejectedToken);
+    } finally {
+      await stopServer(server);
+      clearDiagnosticLogRingBufferForTests();
+    }
+  });
+
+  it('rejects a satellite-scoped credential on the unscoped voice surface', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      satelliteApiKeys: ['dedicated-satellite-key-0172a4cef96b35d8'],
+    });
+    await server.init();
+
+    try {
+      await server.start();
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Authorization: 'Bearer dedicated-satellite-key-0172a4cef96b35d8',
+      })).resolves.toBe(403);
+    } finally {
+      await stopServer(server);
+    }
+  });
+
+  it('rejects a testing-harness-scoped credential on the unscoped voice surface', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      testingHarnessPrincipal: {
+        principalId: 'testing-harness',
+        apiKey: 'dedicated-testing-harness-key',
+      },
+    });
+    await server.init();
+
+    try {
+      await server.start();
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Authorization: 'Bearer dedicated-testing-harness-key',
+      })).resolves.toBe(403);
+    } finally {
+      await stopServer(server);
+    }
+  });
+
+  it('does not turn a fleet-only authenticated server into an anonymous voice server', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      fleetAuthHttpRoutes: new FleetAuthHttpRoutes({
+        broker: fromAny({}),
+        canonicalOrigin: 'https://fleet.example.test',
+        callbackPath: '/auth/discord/callback',
+      }),
+    });
+    await server.init();
+
+    try {
+      await server.start();
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws')).resolves.toBe(401);
+    } finally {
       await stopServer(server);
     }
   });
@@ -2986,15 +3152,31 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
     }
   });
 
-  it('accepts voice WebSocket upgrades with the API key', async () => {
-    const ws = await openWebSocket(port, '/v1/voice/ws', {
-      Authorization: 'Bearer legacy-api-key-0293b7efc1684a5d9c6013bf',
-    });
-    ws.send('voice-frame-under-fleet-auth');
-    await waitFor(() => voice.probe.messages.includes('voice-frame-under-fleet-auth'));
-    ws.close();
+  it('uses unscoped API/admin credentials and rejects scoped credentials for voice upgrades', async () => {
+    for (const bearer of [
+      'legacy-api-key-0293b7efc1684a5d9c6013bf',
+      'dedicated-admin-token-483b62fc095ae71d',
+    ]) {
+      const ws = await openWebSocket(port, '/v1/voice/ws', {
+        Authorization: `Bearer ${bearer}`,
+      });
+      ws.send(`voice-frame-${bearer.slice(0, 9)}`);
+      await waitFor(() => voice.probe.messages.length === voice.probe.opened.length);
+      ws.close();
+    }
 
+    for (const bearer of [
+      'dedicated-satellite-key-0172a4cef96b35d8',
+      'dedicated-testing-harness-key',
+    ]) {
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Authorization: `Bearer ${bearer}`,
+      })).resolves.toBe(403);
+    }
     await expect(openWebSocketExpectStatus(port, '/v1/voice/ws')).resolves.toBe(401);
+    await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+      Authorization: 'Bearer invented-wrong-voice-token-4f991a',
+    })).resolves.toBe(401);
   });
 
   it('admits only canonical-origin lifecycle initiation and its bounded CSRF preflight', async () => {

@@ -2,11 +2,8 @@ import type { IncomingMessage } from 'node:http';
 import {
   getBearerToken,
   getCookieValue,
-  getBearerPrincipal,
   INSECURE_LOCAL_API_PRINCIPAL,
-  isExpectedApiToken,
-  principalFromApiKeyToken,
-  principalFromSatelliteApiKeyToken,
+  resolveConfiguredApiTokenPrincipal,
   type ApiAuthPrincipal,
 } from '../backplane/http/auth.js';
 import { isLoopbackHost } from '../../shared/net/hosts.js';
@@ -490,24 +487,25 @@ export function resolveApiRequestPrincipal(
   options: ResolveApiPrincipalOptions,
 ): PrincipalResolution {
   const satelliteApiKeys = options.satelliteApiKeys ?? [];
-  if (options.apiKey || satelliteApiKeys.length > 0) {
-    if (options.apiKey) {
-      const bearerPrincipal = getBearerPrincipal(req, options.apiKey)
-        ?? (options.alternateApiToken ? getBearerPrincipal(req, options.alternateApiToken) : null);
-      if (bearerPrincipal) {
-        return { ok: true, principal: bearerPrincipal };
-      }
+  const hasConfiguredAuth = Boolean(options.apiKey)
+    || Boolean(options.alternateApiToken)
+    || satelliteApiKeys.length > 0;
+  if (hasConfiguredAuth) {
+    const bearerPrincipal = resolveConfiguredApiTokenPrincipal(getBearerToken(req), {
+      ...(options.apiKey ? { apiKey: options.apiKey } : {}),
+      ...(options.alternateApiToken ? { adminToken: options.alternateApiToken } : {}),
+      ...(satelliteApiKeys.length > 0 ? { satelliteApiKeys } : {}),
+    });
+    if (bearerPrincipal) {
+      return { ok: true, principal: bearerPrincipal };
     }
-    const bearerToken = getBearerToken(req);
-    for (const satelliteKey of satelliteApiKeys) {
-      if (!isExpectedApiToken(bearerToken, satelliteKey)) continue;
-      return { ok: true, principal: principalFromSatelliteApiKeyToken(satelliteKey) };
-    }
-    if (options.apiKey && options.alternateApiToken) {
+    if (options.alternateApiToken) {
       for (const cookieName of options.alternateCookieTokenNames ?? []) {
         const cookieToken = getCookieValue(req, cookieName);
-        if (!isExpectedApiToken(cookieToken, options.alternateApiToken)) continue;
-        return { ok: true, principal: principalFromApiKeyToken(options.alternateApiToken) };
+        const cookiePrincipal = resolveConfiguredApiTokenPrincipal(cookieToken, {
+          adminToken: options.alternateApiToken,
+        });
+        if (cookiePrincipal) return { ok: true, principal: cookiePrincipal };
       }
     }
 

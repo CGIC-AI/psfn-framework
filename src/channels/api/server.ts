@@ -644,6 +644,7 @@ export class ApiServer implements ChannelAdapterPort {
         allowInsecureWithoutAuth: this.allowInsecureWithoutAuth,
         hasAlternatePrincipalSource: this.hasAlternatePrincipalSource(),
         listenerHost: this.host,
+        trustedBrowserOrigins: this.corsAllowedOrigins.exactOrigins,
       }),
       path: config.voiceWebSocketPath,
       runtime: config.voiceWebSocketRuntime,

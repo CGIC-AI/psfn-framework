@@ -14,6 +14,7 @@ import {
 } from '../backplane/http/auth.js';
 import {
   resolveApiServerVoicePrincipal,
+  type ApiVoiceCredentialSource,
   type ApiVoicePrincipalResolution,
 } from './server/auth.js';
 
@@ -34,6 +35,7 @@ export interface ApiWebSocketVoiceSession {
 export interface VoiceWebSocketRuntimeContext {
   request: IncomingMessage;
   principal: Readonly<UnscopedApiAuthPrincipal>;
+  credentialSource: ApiVoiceCredentialSource;
 }
 
 export interface VoiceWebSocketRuntime {
@@ -289,6 +291,7 @@ export class ApiVoiceWebSocketAdapter {
       allowInsecureWithoutAuth: false,
       hasAlternatePrincipalSource: false,
       listenerHost: '127.0.0.1',
+      trustedBrowserOrigins: new Set(),
     }));
     this.path = config.path ?? DEFAULT_VOICE_WEBSOCKET_PATH;
     this.now = config.now ?? (() => Date.now());
@@ -305,7 +308,7 @@ export class ApiVoiceWebSocketAdapter {
   }
 
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+    const url = new URL(req.url ?? '/', 'http://localhost');
     if (url.pathname !== this.path) {
       return false;
     }
@@ -325,7 +328,13 @@ export class ApiVoiceWebSocketAdapter {
 
     try {
       this.webSocketServer.handleUpgrade(req, socket, head, (ws) => {
-        this.attachSocket(ws, req, resolution.principal, releaseAdmission);
+        this.attachSocket(
+          ws,
+          req,
+          resolution.principal,
+          resolution.credentialSource,
+          releaseAdmission,
+        );
       });
     } catch (error) {
       releaseAdmission();
@@ -360,6 +369,7 @@ export class ApiVoiceWebSocketAdapter {
     ws: WebSocket,
     req: IncomingMessage,
     principal: Readonly<UnscopedApiAuthPrincipal>,
+    credentialSource: ApiVoiceCredentialSource,
     releaseAdmission: () => void,
   ): void {
     const connection = createVoiceConnection(
@@ -370,7 +380,7 @@ export class ApiVoiceWebSocketAdapter {
     );
     let detachRuntime: () => void;
     try {
-      detachRuntime = this.runtime.attach(connection, { request: req, principal });
+      detachRuntime = this.runtime.attach(connection, { request: req, principal, credentialSource });
     } catch (error) {
       releaseAdmission();
       ws.terminate();

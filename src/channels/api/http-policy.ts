@@ -184,6 +184,37 @@ function parseRequestHostHeader(
   return parseHttpOrigin(`${protocol}//${trimmed}`);
 }
 
+function rawHeaderValues(req: IncomingMessage, name: string): string[] {
+  const values: string[] = [];
+  for (let index = 0; index < req.rawHeaders.length; index += 2) {
+    if (req.rawHeaders[index]?.toLowerCase() !== name) continue;
+    const value = req.rawHeaders[index + 1];
+    if (value !== undefined) values.push(value);
+  }
+  return values;
+}
+
+/** Exact browser-origin policy for ambient-credential WebSocket upgrades. */
+export function hasExactTrustedRequestOrigin(
+  req: IncomingMessage,
+  trustedOrigins: ReadonlySet<string>,
+  required: boolean,
+): boolean {
+  const origins = rawHeaderValues(req, 'origin');
+  if (origins.length === 0) return !required;
+  if (origins.length !== 1) return false;
+  const hosts = rawHeaderValues(req, 'host');
+  if (hosts.length !== 1) return false;
+
+  const origin = origins[0]!;
+  const parsedOrigin = parseHttpOrigin(origin);
+  if (!parsedOrigin || parsedOrigin.origin !== origin || !trustedOrigins.has(parsedOrigin.origin)) {
+    return false;
+  }
+  const requestAuthority = parseRequestHostHeader(hosts[0]!, parsedOrigin.protocol);
+  return requestAuthority?.origin === parsedOrigin.origin;
+}
+
 function parseSameRequestHostOriginToken(value: string): CorsSameRequestHostPattern | null {
   if (!value.startsWith(SAME_REQUEST_HOST_ORIGIN_TOKEN_PREFIX)) {
     return null;

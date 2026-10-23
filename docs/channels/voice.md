@@ -239,12 +239,22 @@ clears the queue, and deletes the stream state.
 `ApiVoiceWebSocketAdapter` (`src/channels/api/voice-websocket.ts`) upgrades
 websocket connections on the configured path (default `/v1/voice/ws`) from the
 API server's HTTP upgrade handler. Authentication accepts, in order: a bearer
-token, the `psfn_api_token` or `api_key` cookie, or an `auth.b64.<base64url>`
-websocket subprotocol; a failed check rejects the upgrade with 401, and an
-unknown upgrade path gets 404. When no API key is configured the adapter
-accepts the insecure-local principal (local/dev operation only). The adapter
-owns connection bookkeeping and close codes (1012 on server shutdown) and
-delegates session semantics to a pluggable `VoiceWebSocketRuntime`.
+token, an `auth.b64.<base64url>` websocket subprotocol, the `psfn_api_token` or
+`api_key` cookie, or the `psfn_token` administrator cookie. Missing or invalid
+credentials reject the upgrade with 401, recognized but unauthorized credentials
+or browser metadata reject it with 403, and an unknown upgrade path gets 404.
+API and administrator credentials are unscoped
+voice authorities; satellite and testing-harness credentials are recognized
+but rejected on this surface with 403. Cookie credentials are browser-only:
+they require one exact configured CORS origin and a single Host authority that
+matches it. Missing, duplicate, malformed, `null`, wildcard/sibling, cross-site,
+or Host-confused browser metadata is rejected before connection admission.
+Bearer and subprotocol clients may omit Origin, while a present Origin is held
+to the same exact policy. The insecure-local principal is available only under
+the explicit local-development setting with a literal loopback listener and
+actual loopback peer. The adapter owns connection bookkeeping and close codes
+(1012 on server shutdown) and delegates session semantics to a pluggable
+`VoiceWebSocketRuntime`.
 
 ### Wire protocol
 

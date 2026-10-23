@@ -337,6 +337,46 @@ function openWebSocketExpectStatus(
   });
 }
 
+function rawWebSocketUpgradeStatus(port: number, headers: readonly string[]): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1');
+    let response = '';
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error('Timed out waiting for raw websocket upgrade response'));
+    }, WAIT_TIMEOUT_MS);
+    socket.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    socket.on('data', (chunk: Buffer) => {
+      response += chunk.toString('ascii');
+      const firstLineEnd = response.indexOf('\r\n');
+      if (firstLineEnd < 0) return;
+      const match = /^HTTP\/1\.1 (\d{3}) /u.exec(response.slice(0, firstLineEnd));
+      clearTimeout(timer);
+      socket.destroy();
+      if (!match?.[1]) {
+        reject(new Error('Raw websocket upgrade returned an invalid status line'));
+        return;
+      }
+      resolve(Number.parseInt(match[1], 10));
+    });
+    socket.once('connect', () => {
+      socket.write([
+        'GET /v1/voice/ws HTTP/1.1',
+        ...headers,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+        'Sec-WebSocket-Version: 13',
+        '',
+        '',
+      ].join('\r\n'));
+    });
+  });
+}
+
 async function stopServer(server: ApiServer): Promise<void> {
   try {
     await server.stop();
@@ -437,6 +477,7 @@ function createVoiceHooksProbe(): {
   probe: {
     opened: string[];
     principalIds: string[];
+    credentialSources: string[];
     closed: Array<{ id: string; reason: VoiceWebSocketCloseReason }>;
     messages: Array<string | Uint8Array>;
   };
@@ -445,6 +486,7 @@ function createVoiceHooksProbe(): {
   const probe = {
     opened: [] as string[],
     principalIds: [] as string[],
+    credentialSources: [] as string[],
     closed: [] as Array<{ id: string; reason: VoiceWebSocketCloseReason }>,
     messages: [] as Array<string | Uint8Array>,
   };
@@ -455,6 +497,7 @@ function createVoiceHooksProbe(): {
       onSessionOpen: (session, context) => {
         probe.opened.push(session.id);
         probe.principalIds.push(context.principal.id);
+        probe.credentialSources.push(context.credentialSource);
       },
       onSessionClose: (session, reason) => {
         probe.closed.push({ id: session.id, reason });
@@ -2557,6 +2600,7 @@ describe('ApiServer startup auth guard', () => {
       eventBus,
       sessionManager: createMockSessionManager(),
       adminToken: 'dedicated-admin-token-483b62fc095ae71d',
+      corsAllowedOrigins: ['https://console.example.test'],
       voiceWebSocketHooks: voice.hooks,
     });
     await server.init();
@@ -2589,6 +2633,8 @@ describe('ApiServer startup auth guard', () => {
 
       const cookieAuthenticated = await openWebSocket(port, '/v1/voice/ws', {
         Cookie: 'psfn_token=dedicated-admin-token-483b62fc095ae71d',
+        Host: 'console.example.test',
+        Origin: 'https://console.example.test',
       });
       await waitFor(() => voice.probe.opened.length === 2);
       cookieAuthenticated.close();
@@ -2606,7 +2652,172 @@ describe('ApiServer startup auth guard', () => {
         deriveApiKeyPrincipalId('dedicated-admin-token-483b62fc095ae71d'),
         deriveApiKeyPrincipalId('dedicated-admin-token-483b62fc095ae71d'),
       ]);
+      expect(voice.probe.credentialSources).toEqual([
+        'bearer',
+        'admin_cookie',
+        'subprotocol',
+      ]);
       expect(JSON.stringify(getRecentDiagnosticLogRecords())).not.toContain(rejectedToken);
+    } finally {
+      await stopServer(server);
+      clearDiagnosticLogRingBufferForTests();
+    }
+  });
+
+  it('rejects an ambient admin cookie when the voice upgrade has no Origin', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const voice = createVoiceHooksProbe();
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      adminToken: 'dedicated-admin-token-483b62fc095ae71d',
+      corsAllowedOrigins: ['https://console.example.test'],
+      voiceWebSocketHooks: voice.hooks,
+    });
+    await server.init();
+
+    try {
+      await server.start();
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Cookie: 'psfn_token=dedicated-admin-token-483b62fc095ae71d',
+        Host: 'console.example.test',
+      })).resolves.toBe(403);
+      expect(voice.probe.opened).toHaveLength(0);
+    } finally {
+      await stopServer(server);
+    }
+  });
+
+  it('binds API and admin voice cookies to one exact trusted Origin and Host', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const voice = createVoiceHooksProbe();
+    const apiKey = 'legacy-api-key-0293b7efc1684a5d9c6013bf';
+    const adminToken = 'dedicated-admin-token-483b62fc095ae71d';
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      apiKey,
+      adminToken,
+      corsAllowedOrigins: ['https://console.example.test'],
+      voiceWebSocketHooks: voice.hooks,
+    });
+    await server.init();
+    clearDiagnosticLogRingBufferForTests();
+
+    const rejectedMetadata = [
+      {
+        Cookie: `psfn_api_token=${apiKey}`,
+        Host: 'console.example.test',
+      },
+      {
+        Cookie: `api_key=${apiKey}`,
+        Host: 'console.example.test',
+        Origin: 'null',
+      },
+      {
+        Cookie: `psfn_token=${adminToken}`,
+        Host: 'console.example.test',
+        Origin: 'https://[',
+      },
+      {
+        Cookie: `psfn_token=${adminToken}`,
+        Host: 'evil.example.test',
+        Origin: 'https://evil.example.test',
+      },
+      {
+        Cookie: `psfn_api_token=${apiKey}`,
+        Host: 'attacker.invalid',
+        Origin: 'https://attacker.invalid',
+      },
+      {
+        Cookie: `psfn_token=${adminToken}`,
+        Host: 'attacker.invalid',
+        Origin: 'https://console.example.test',
+      },
+      {
+        Cookie: `psfn_api_token=${apiKey}`,
+        Host: 'https://console.example.test',
+        Origin: 'https://console.example.test',
+      },
+    ] as const;
+
+    try {
+      await server.start();
+      for (const headers of rejectedMetadata) {
+        await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', headers)).resolves.toBe(403);
+      }
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Authorization: `Bearer ${apiKey}`,
+        Host: 'evil.example.test',
+        Origin: 'https://evil.example.test',
+      })).resolves.toBe(403);
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Host: 'evil.example.test',
+        Origin: 'https://evil.example.test',
+        'Sec-WebSocket-Protocol': `voice-wire-v2, ${toAuthSubprotocol(adminToken)}`,
+      })).resolves.toBe(403);
+      expect(voice.probe.opened).toHaveLength(0);
+
+      await expect(rawWebSocketUpgradeStatus(port, [
+        'Host: console.example.test',
+        'Origin: https://console.example.test',
+        'Origin: https://evil.example.test',
+        `Cookie: psfn_token=${adminToken}`,
+      ])).resolves.toBe(403);
+      const duplicateHostStatus = await rawWebSocketUpgradeStatus(port, [
+        'Host: console.example.test',
+        'Host: evil.example.test',
+        'Origin: https://console.example.test',
+        `Cookie: psfn_token=${adminToken}`,
+      ]);
+      expect([400, 403]).toContain(duplicateHostStatus);
+      const malformedHostStatus = await rawWebSocketUpgradeStatus(port, [
+        'Host: [',
+        'Origin: https://console.example.test',
+        `Cookie: psfn_token=${adminToken}`,
+      ]);
+      expect([400, 403]).toContain(malformedHostStatus);
+      expect(voice.probe.opened).toHaveLength(0);
+
+      const apiCookie = await openWebSocket(port, '/v1/voice/ws', {
+        Cookie: `psfn_api_token=${apiKey}`,
+        Host: 'console.example.test',
+        Origin: 'https://console.example.test',
+      });
+      const adminCookie = await openWebSocket(port, '/v1/voice/ws', {
+        Cookie: `psfn_token=${adminToken}`,
+        Host: 'console.example.test',
+        Origin: 'https://console.example.test',
+      });
+      const browserBearer = await openWebSocket(port, '/v1/voice/ws', {
+        Authorization: `Bearer ${apiKey}`,
+        Host: 'console.example.test',
+        Origin: 'https://console.example.test',
+      });
+      await waitFor(() => voice.probe.opened.length === 3);
+      apiCookie.close();
+      adminCookie.close();
+      browserBearer.close();
+      expect(voice.probe.credentialSources).toEqual(['api_cookie', 'admin_cookie', 'bearer']);
+
+      const diagnosticRecords = JSON.stringify(getRecentDiagnosticLogRecords());
+      for (const sensitiveValue of [
+        apiKey,
+        adminToken,
+        'https://evil.example.test',
+        'https://attacker.invalid',
+        'attacker.invalid',
+      ]) {
+        expect(diagnosticRecords).not.toContain(sensitiveValue);
+      }
     } finally {
       await stopServer(server);
       clearDiagnosticLogRingBufferForTests();

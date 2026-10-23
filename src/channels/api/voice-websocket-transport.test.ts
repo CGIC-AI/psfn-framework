@@ -108,7 +108,7 @@ it.each([
 });
 
 it('answers RFC pings through the owned output path when automatic pong is disabled', async () => {
-  const apiKey = 'invented-owned-pong-key';
+  const apiKey = 'invented-pong-ownership-key';
   const adapter = new ApiVoiceWebSocketAdapter({ apiKey });
   const server = http.createServer((_request, response) => response.end('healthy'));
   server.on('upgrade', (request, socket, head) => adapter.handleUpgrade(request, socket, head));

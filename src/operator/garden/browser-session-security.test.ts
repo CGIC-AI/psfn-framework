@@ -221,18 +221,73 @@ describe('standalone Garden browser security through real listeners', () => {
     expect(response.headers['set-cookie']).toBeUndefined();
   });
 
-  it('bounds login challenges without evicting active operators and reclaims expired entries', async () => {
+  it('keeps existing and new operator access available through an unauthenticated login flood', async () => {
     const port = await listen('admin');
     const session = await login(port);
-    for (let index = 0; index < 1023; index++) {
+    for (let index = 0; index < 1100; index++) {
       expect((await request(port, 'GET', '/login')).status).toBe(200);
     }
-    expect((await request(port, 'GET', '/login')).status).toBe(503);
     expect(await upgrade(port, { Cookie: session.cookie, Origin: 'https://garden.example.test' })).toBe(101);
+    const recovered = await login(port);
+    expect(await upgrade(port, { Cookie: recovered.cookie, Origin: 'https://garden.example.test' })).toBe(101);
+  });
+
+  it('accepts a valid login challenge only once', async () => {
+    const port = await listen('admin');
+    const page = await request(port, 'GET', '/login');
+    const csrf = /name="csrf" value="([^"]+)"/.exec(page.body)![1]!;
+    const challengeCookie = page.headers['set-cookie']!.map(value => value.split(';')[0]).join('; ');
+    const body = new URLSearchParams({
+      token: 'invented-standalone-operator-secret', csrf,
+    }).toString();
+    expect((await request(port, 'POST', '/login', body, {
+      Cookie: challengeCookie, Origin: 'https://garden.example.test',
+    })).status).toBe(302);
+    expect((await request(port, 'POST', '/login', body, {
+      Cookie: challengeCookie, Origin: 'https://garden.example.test',
+    })).status).toBe(403);
+  });
+
+  it('rejects tampered and expired stateless login challenges', async () => {
+    const port = await listen('admin');
+    const page = await request(port, 'GET', '/login');
+    const csrf = /name="csrf" value="([^"]+)"/.exec(page.body)![1]!;
+    const cookies = page.headers['set-cookie']!.map(value => value.split(';')[0]);
+    const challengeIndex = cookies.findIndex(value => value.startsWith('__Host-psfn_session='));
+    const challenge = cookies[challengeIndex]!;
+    const last = challenge.at(-1)!;
+    cookies[challengeIndex] = `${challenge.slice(0, -1)}${last === 'A' ? 'B' : 'A'}`;
+    const body = new URLSearchParams({
+      token: 'invented-standalone-operator-secret', csrf,
+    }).toString();
+    expect((await request(port, 'POST', '/login', body, {
+      Cookie: cookies.join('; '), Origin: 'https://garden.example.test',
+    })).status).toBe(403);
+
+    const expires = await request(port, 'GET', '/login');
+    const expiryProof = /name="csrf" value="([^"]+)"/.exec(expires.body)![1]!;
+    const expiryCookie = expires.headers['set-cookie']!.map(value => value.split(';')[0]).join('; ');
     const now = Date.now();
     vi.spyOn(Date, 'now').mockReturnValue(now + 301_000);
-    expect((await request(port, 'GET', '/login')).status).toBe(200);
-    expect(await upgrade(port, { Cookie: session.cookie, Origin: 'https://garden.example.test' })).toBe(101);
+    expect((await request(port, 'POST', '/login', new URLSearchParams({
+      token: 'invented-standalone-operator-secret', csrf: expiryProof,
+    }).toString(), {
+      Cookie: expiryCookie, Origin: 'https://garden.example.test',
+    })).status).toBe(403);
+  });
+
+  it('does not consume a valid challenge when the operator token is mistyped', async () => {
+    const port = await listen('admin');
+    const page = await request(port, 'GET', '/login');
+    const csrf = /name="csrf" value="([^"]+)"/.exec(page.body)![1]!;
+    const challengeCookie = page.headers['set-cookie']!.map(value => value.split(';')[0]).join('; ');
+    const headers = { Cookie: challengeCookie, Origin: 'https://garden.example.test' };
+    expect((await request(port, 'POST', '/login', new URLSearchParams({
+      token: 'invented-wrong-secret', csrf,
+    }).toString(), headers)).status).toBe(401);
+    expect((await request(port, 'POST', '/login', new URLSearchParams({
+      token: 'invented-standalone-operator-secret', csrf,
+    }).toString(), headers)).status).toBe(302);
   });
 
   it('completes the browser exchange through an actual certificate-validated TLS proxy', async () => {

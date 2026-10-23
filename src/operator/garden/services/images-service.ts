@@ -790,17 +790,27 @@ export class AdminImagesDataService implements AdminImagesService {
           resolvedImage.directory,
           'Generated image parent directory',
         );
-        data = readPinnedRegularFile(
+        const image = readPinnedRegularFile(
           resolvedImage.directory,
           resolvedImage.fileName,
           'Generated image',
           { maxBytes: DEFAULT_REMOTE_IMAGE_MAX_BYTES, requireSingleLink: true },
-        ).content;
+        );
+        data = image.content;
         metadata = this.readPinnedGeneratedImageMetadata(resolvedImage).metadata;
         assertPinnedDirectoryAtLogicalPath(
           resolvedImage.directory,
           'Generated image parent directory',
         );
+        const after = statPinnedRegularFile(
+          resolvedImage.directory,
+          resolvedImage.fileName,
+          'Generated image',
+          { requireSingleLink: true },
+        );
+        if (!samePinnedGeneratedImage(image, after)) {
+          throw new Error('Generated image changed during promotion');
+        }
       } catch (error) {
         if (isExpectedGeneratedImageRejection(error)) {
           throw new Error('Generated image not found', { cause: error });
@@ -884,6 +894,7 @@ export class AdminImagesDataService implements AdminImagesService {
       return null;
     }
     const components = normalizedRelativePath.split(sep);
+    if (components.some(component => component.startsWith('.'))) return null;
     const fileName = components.pop();
     if (!fileName || !IMAGE_EXTENSIONS.has(extname(fileName).toLowerCase())) return null;
 

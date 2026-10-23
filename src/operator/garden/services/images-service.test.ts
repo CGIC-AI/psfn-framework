@@ -25,6 +25,11 @@ import { AdminImagesDataService } from './images-service.js';
 
 const tempDirs: string[] = [];
 
+function generatedImageId(relativePath: string): string {
+  return Buffer.from(JSON.stringify({ rootKind: 'personal', relativePath }), 'utf8')
+    .toString('base64url');
+}
+
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
@@ -47,6 +52,32 @@ describe('AdminImagesDataService', () => {
     });
 
     expect((await service.listGeneratedImages()).images).toEqual([]);
+  });
+
+  it.each([
+    '.image-stage-known/partial.png',
+    '2026-10-23/.partial.png',
+  ])('rejects a forged generated-image id with hidden path components: %s', async (relativePath) => {
+    const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-images-companion-'));
+    const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-images-workspace-'));
+    tempDirs.push(companionDataDir, workspacePath);
+    const imagePath = join(resolvePersonalImagesDir(workspacePath), relativePath);
+    await mkdir(join(imagePath, '..'), { recursive: true });
+    writeFileSync(imagePath, Buffer.from('PARTIAL_SENTINEL'));
+    const id = generatedImageId(relativePath);
+    const service = new AdminImagesDataService({
+      companionDataDir,
+      config: fromAny({ workspacePath }),
+    });
+
+    await expect(service.getGeneratedImageBlob(id)).resolves.toBeNull();
+    await expect(service.updateGeneratedImage(id, { favorite: true }))
+      .rejects.toThrow('Generated image not found');
+    await expect(service.promoteGeneratedImageToReference(id, {
+      promotionReason: 'must not promote an incomplete attempt',
+    })).rejects.toThrow('Generated image not found');
+    expect(existsSync(`${imagePath}.image-meta.json`)).toBe(false);
+    expect((await service.listReferencePhotos()).references).toEqual([]);
   });
 
   it('lists generated images from the personal images root with metadata sidecars', async () => {

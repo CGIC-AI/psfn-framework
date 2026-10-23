@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { fetch as undiciFetch, type Agent, type Dispatcher } from 'undici';
 import { createPinnedAddressAgent } from '../pinned-address-agent.js';
 import {
@@ -32,11 +31,34 @@ function normalizedUrl(input: string | URL | Request): string {
   return parsed.toString();
 }
 
-function targetKey(target: McpSecureFetchTarget, address: string): string {
-  const caHash = target.tlsCa
-    ? createHash('sha256').update(target.tlsCa, 'utf8').digest('hex')
-    : '';
-  return JSON.stringify([new URL(target.url).origin, address, caHash]);
+interface OwnedDispatcher {
+  address: string;
+  agent: Agent;
+}
+
+interface DispatcherRetirement {
+  completion: Promise<void>;
+}
+
+interface TargetState {
+  target: McpSecureFetchTarget;
+  current?: OwnedDispatcher;
+  retiring?: DispatcherRetirement;
+  retirementFailures: unknown[];
+}
+
+async function closeDispatcher(agent: Agent): Promise<unknown[]> {
+  try {
+    await agent.close();
+    return [];
+  } catch (closeError) {
+    try {
+      await agent.destroy();
+      return [closeError];
+    } catch (destroyError) {
+      return [closeError, destroyError];
+    }
+  }
 }
 
 export function createMcpSecureFetchController(options: {
@@ -47,16 +69,60 @@ export function createMcpSecureFetchController(options: {
   dnsResolver?: DnsResolver;
   networkFetch?: McpNetworkFetch;
 }): McpSecureFetchController {
-  const targets = new Map<string, McpSecureFetchTarget>();
+  const targets = new Map<string, TargetState>();
   for (const target of options.targets) {
     const url = normalizedUrl(target.url);
     if (targets.has(url)) throw new Error(`Duplicate MCP secure-fetch target '${url}'`);
-    targets.set(url, { ...target, url });
+    targets.set(url, {
+      target: { ...target, url },
+      retirementFailures: [],
+    });
   }
-  const dispatchers = new Map<string, Agent>();
   const networkFetch: McpNetworkFetch = options.networkFetch
     ?? (undiciFetch as unknown as McpNetworkFetch);
   let closed = false;
+  let closePromise: Promise<void> | undefined;
+
+  const beginRetirement = (state: TargetState, agent: Agent): void => {
+    let retirement: DispatcherRetirement;
+    const completion = closeDispatcher(agent).then(failures => {
+      state.retirementFailures.push(...failures);
+      if (state.retiring === retirement) state.retiring = undefined;
+    });
+    retirement = { completion };
+    state.retiring = retirement;
+  };
+
+  const dispatcherFor = async (state: TargetState, address: string): Promise<Agent> => {
+    for (;;) {
+      if (closed) throw new Error('MCP secure fetch is closed');
+      if (state.retirementFailures.length > 0) {
+        throw new Error('MCP TLS dispatcher retirement failed');
+      }
+
+      const current = state.current;
+      if (current?.address === address) return current.agent;
+
+      // At most one current and one draining dispatcher exist for a target. A
+      // third DNS address waits for the draining transport to release ownership.
+      if (state.retiring) {
+        await state.retiring.completion;
+        continue;
+      }
+
+      const agent = createPinnedAddressAgent({
+        address,
+        connectTimeoutMs: options.connectTimeoutMs,
+        requestTimeoutMs: options.requestTimeoutMs,
+        maxResponseBytes: options.maxResponseBytes,
+        maxOrigins: options.targets.length,
+        ...(state.target.tlsCa ? { tlsCa: state.target.tlsCa } : {}),
+      });
+      state.current = { address, agent };
+      if (current) beginRetirement(state, current.agent);
+      return agent;
+    }
+  };
 
   const secureFetch = async (
     input: string | URL | Request,
@@ -64,8 +130,9 @@ export function createMcpSecureFetchController(options: {
   ): Promise<Response> => {
     if (closed) throw new Error('MCP secure fetch is closed');
     const url = normalizedUrl(input);
-    const target = targets.get(url);
-    if (!target) throw new Error(`MCP request URL is not allowlisted: ${url}`);
+    const state = targets.get(url);
+    if (!state) throw new Error(`MCP request URL is not allowlisted: ${url}`);
+    const { target } = state;
 
     const parsed = new URL(url);
     const policy = evaluateUrlPolicy(url, {
@@ -83,19 +150,7 @@ export function createMcpSecureFetchController(options: {
       throw new Error(`MCP request URL blocked: ${dns.reason ?? 'DNS yielded no usable address'}`);
     }
 
-    const key = targetKey(target, dns.address);
-    let dispatcher = dispatchers.get(key);
-    if (!dispatcher) {
-      dispatcher = createPinnedAddressAgent({
-        address: dns.address,
-        connectTimeoutMs: options.connectTimeoutMs,
-        requestTimeoutMs: options.requestTimeoutMs,
-        maxResponseBytes: options.maxResponseBytes,
-        maxOrigins: options.targets.length,
-        ...(target.tlsCa ? { tlsCa: target.tlsCa } : {}),
-      });
-      dispatchers.set(key, dispatcher);
-    }
+    const dispatcher = await dispatcherFor(state, dns.address);
 
     return networkFetch(input, {
       ...init,
@@ -106,16 +161,28 @@ export function createMcpSecureFetchController(options: {
 
   return {
     fetch: secureFetch as typeof fetch,
-    async close() {
-      if (closed) return;
+    close() {
+      if (closePromise) return closePromise;
       closed = true;
-      const agents = [...dispatchers.values()];
-      dispatchers.clear();
-      const results = await Promise.allSettled(agents.map(agent => agent.close()));
-      const failures = results
-        .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-        .map(result => result.reason);
-      if (failures.length > 0) throw new AggregateError(failures, 'Failed to close MCP TLS dispatchers');
+      closePromise = (async () => {
+        const completions: Promise<void>[] = [];
+        for (const state of targets.values()) {
+          if (state.retiring) completions.push(state.retiring.completion);
+          if (state.current) {
+            const { agent } = state.current;
+            state.current = undefined;
+            completions.push(closeDispatcher(agent).then(failures => {
+              state.retirementFailures.push(...failures);
+            }));
+          }
+        }
+        await Promise.all(completions);
+        const failures = [...targets.values()].flatMap(state => state.retirementFailures);
+        if (failures.length > 0) {
+          throw new AggregateError(failures, 'Failed to close MCP TLS dispatchers');
+        }
+      })();
+      return closePromise;
     },
   };
 }

@@ -108,14 +108,18 @@ it.each([
 });
 
 it('answers RFC pings through the owned output path when automatic pong is disabled', async () => {
-  const adapter = new ApiVoiceWebSocketAdapter();
+  const apiKey = 'invented-owned-pong-key';
+  const adapter = new ApiVoiceWebSocketAdapter({ apiKey });
   const server = http.createServer((_request, response) => response.end('healthy'));
   server.on('upgrade', (request, socket, head) => adapter.handleUpgrade(request, socket, head));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing test address');
-  const socket = new WebSocket(`ws://127.0.0.1:${address.port}/v1/voice/ws`, { autoPong: false });
+  const socket = new WebSocket(`ws://127.0.0.1:${address.port}/v1/voice/ws`, {
+    autoPong: false,
+    headers: { Authorization: `Bearer ${apiKey}` },
+  });
   try {
     await once(socket, 'open');
     const pong = once(socket, 'pong');

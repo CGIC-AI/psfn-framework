@@ -48,8 +48,12 @@ Native requests may omit Origin only with the correct Host. A present browser
 Origin must independently match the configured HTTP address and port; duplicate
 or malformed Host/Origin values are refused before upstream credentials or
 sessions are used. Rejections have an empty body and logs exclude caller values.
-Remote HTTP audio URLs must match the configured API origin and
-redirects are not followed. Use HTTPS for remote Hub traffic.
+Remote audio URLs must match the configured API origin and
+redirects are not followed. Both the Hub and API upstream URLs must use HTTPS,
+which also makes microphone upgrades use WSS. Plaintext HTTP/WS is accepted only
+when each configured upstream uses a literal `127.0.0.0/8` or `::1` address for
+local development. Hostnames such as `localhost`, private-LAN addresses and
+unspecified or encoded loopback aliases do not receive this exception.
 
 The Hub disables Voxta by default. Set `VOXTA_FACADE_ENABLED=true` and rotate
 the Hub/relay token together by replacing it and restarting both processes.
@@ -76,7 +80,7 @@ The published folder includes `appsettings.json` beside the EXE:
 {
   "PsfnVoxtaRelay": {
     "ListenUrl": "http://127.0.0.1:8789",
-    "Remote": "http://companion.example.com:8789",
+    "Remote": "https://companion.example.com:8789",
     "AudioFolder": "E:\\VAM\\Custom\\Sounds\\Voxta",
     "RemoteBearerToken": ""
   }

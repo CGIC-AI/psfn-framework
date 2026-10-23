@@ -31,10 +31,17 @@ public sealed class RelayAccess
         }
         foreach (var uri in new[] { listen, options.RemoteHubUrl, options.RemoteApiBaseUrl })
         {
-            if (uri.Scheme is not ("http" or "https")
+            if (!uri.IsAbsoluteUri || uri.Scheme is not ("http" or "https")
                 || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
             {
                 throw new ArgumentException("Voxta relay URLs must be HTTP(S), credential-free and have no query or fragment");
+            }
+        }
+        foreach (var upstream in new[] { options.RemoteHubUrl, options.RemoteApiBaseUrl })
+        {
+            if (upstream.Scheme != Uri.UriSchemeHttps && !IsLiteralLoopbackHttp(upstream))
+            {
+                throw new ArgumentException("Voxta relay remote URLs require HTTPS except for literal loopback HTTP addresses");
             }
         }
     }
@@ -101,6 +108,61 @@ public sealed class RelayAccess
 
     private static bool IsLoopback(IPAddress address) =>
         IPAddress.IsLoopback(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address);
+
+    private static bool IsLiteralLoopbackHttp(Uri uri)
+    {
+        if (uri.Scheme != Uri.UriSchemeHttp) return false;
+
+        var original = uri.OriginalString;
+        var schemeEnd = original.IndexOf(Uri.SchemeDelimiter, StringComparison.Ordinal);
+        if (schemeEnd <= 0
+            || !original.AsSpan(0, schemeEnd).Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        var authorityStart = schemeEnd + Uri.SchemeDelimiter.Length;
+        var authorityEnd = original.IndexOfAny(['/', '?', '#'], authorityStart);
+        var authority = original[authorityStart..(authorityEnd < 0 ? original.Length : authorityEnd)];
+        if (authority.Length == 0 || authority.Contains('@')) return false;
+
+        string host;
+        string port;
+        if (authority[0] == '[')
+        {
+            var closingBracket = authority.IndexOf(']');
+            if (closingBracket < 0) return false;
+            host = authority[1..closingBracket];
+            port = authority[(closingBracket + 1)..];
+            if (host.Contains('%') || !IPAddress.TryParse(host, out var address)
+                || address.AddressFamily != AddressFamily.InterNetworkV6
+                || !address.Equals(IPAddress.IPv6Loopback))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            var firstColon = authority.IndexOf(':');
+            if (firstColon != authority.LastIndexOf(':')) return false;
+            host = firstColon < 0 ? authority : authority[..firstColon];
+            port = firstColon < 0 ? "" : authority[firstColon..];
+            var octets = host.Split('.', StringSplitOptions.None);
+            if (octets.Length != 4) return false;
+            for (var index = 0; index < octets.Length; index += 1)
+            {
+                var octet = octets[index];
+                if (octet.Length == 0 || (octet.Length > 1 && octet[0] == '0')
+                    || octet.Any(character => character is < '0' or > '9')
+                    || !byte.TryParse(octet, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+                    || (index == 0 && value != 127))
+                {
+                    return false;
+                }
+            }
+        }
+        return port.Length == 0 || (port.Length > 1 && port[0] == ':'
+            && port.AsSpan(1).IndexOfAnyExceptInRange('0', '9') < 0);
+    }
 
     private static bool SameOrigin(Uri left, Uri right) =>
         left.Scheme == right.Scheme && left.IdnHost == right.IdnHost && left.Port == right.Port;

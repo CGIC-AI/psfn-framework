@@ -429,13 +429,15 @@ public sealed record RelayOptions(
         Usage:
           PsfnVoxtaRelay.exe
           PsfnVoxtaRelay.exe --config .\appsettings.json
-          PsfnVoxtaRelay.exe --remote http://your-hub:8789 --audio-folder "E:\VAM\Custom\Sounds\Voxta"
+          PsfnVoxtaRelay.exe --remote https://companion.example.com:8789 --audio-folder "E:\VAM\Custom\Sounds\Voxta"
 
         Options:
           --config <path>       JSON config file. Default: appsettings.json next to the executable.
-          --remote <url>         Satellite hub base URL. Sets --remote-hub to <url>/hub and --api to <url>.
-          --remote-hub <url>     Full upstream SignalR hub URL.
-          --api <url>            Upstream REST/API base URL. Default: inferred from --remote-hub
+          --remote <url>         HTTPS satellite hub base URL. Literal loopback HTTP is allowed for development.
+                                 Sets --remote-hub to <url>/hub and --api to <url>.
+          --remote-hub <url>     Full upstream SignalR hub URL. HTTPS unless it uses a literal loopback address.
+          --api <url>            Upstream REST/API base URL. HTTPS unless it uses a literal loopback address.
+                                 Default: inferred from --remote-hub.
           --listen <url>         Local VaM listen URL. Default: http://127.0.0.1:8789
           --audio-folder <path>  Approved VaM audio root. The plugin may select a contained subdirectory.
           --token <token>        Optional bearer token for the upstream hub.

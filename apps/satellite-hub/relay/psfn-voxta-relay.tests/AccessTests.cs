@@ -8,6 +8,7 @@ internal static class AccessTests
     internal static void Run()
     {
         var checks = 0;
+        checks += ValidateRemoteTransports();
         var ipv4 = Options("http://127.0.0.1:8789");
         var ipv6 = Options("http://[::1]:8789");
         Check(ipv4, ["127.0.0.1:8789"], [], true);
@@ -87,6 +88,70 @@ internal static class AccessTests
             checks++;
             if (new RelayAccess(options).Allows(context.Request) != expected)
                 throw new InvalidOperationException($"Relay access case {checks} disagrees with the configured local authority");
+        }
+    }
+
+    private static int ValidateRemoteTransports()
+    {
+        var checks = 0;
+        foreach (var (hub, api) in new[]
+        {
+            ("https://companion.example.test:8789/hub", "https://companion.example.test:8789"),
+            ("http://127.0.0.1:8789/hub", "http://127.255.255.254:8789"),
+            ("http://[::1]:8789/hub", "http://[0:0:0:0:0:0:0:1]:8789"),
+            ("http://127.0.0.1:8789/hub", "https://api.example.test:8789"),
+            ("https://hub.example.test:8789/hub", "http://[::1]:8789"),
+        })
+        {
+            Expect(hub, api, accepted: true);
+        }
+
+        foreach (var (hub, api) in new[]
+        {
+            ("http://companion.example.test:8789/hub", "http://companion.example.test:8789"),
+            ("http://companion.example.test:8789/hub", "https://companion.example.test:8789"),
+            ("https://companion.example.test:8789/hub", "http://companion.example.test:8789"),
+            ("http://localhost:8789/hub", "http://127.0.0.1:8789"),
+            ("http://127.0.0.1:8789/hub", "http://localhost:8789"),
+            ("http://192.168.1.10:8789/hub", "http://192.168.1.10:8789"),
+            ("http://0.0.0.0:8789/hub", "http://0.0.0.0:8789"),
+            ("http://[::]:8789/hub", "http://[::]:8789"),
+            ("http://[::ffff:127.0.0.1]:8789/hub", "http://[::ffff:127.0.0.1]:8789"),
+            ("http://127.1:8789/hub", "http://127.0.0.1:8789"),
+            ("http://2130706433:8789/hub", "http://127.0.0.1:8789"),
+            ("http://0177.0.0.1:8789/hub", "http://127.0.0.1:8789"),
+            ("http://127.000.000.001:8789/hub", "http://127.0.0.1:8789"),
+            ("http://127.0.0.01:8789/hub", "http://127.0.0.1:8789"),
+            ("http://127.0.0.1.example.test:8789/hub", "http://127.0.0.1:8789"),
+            ("http://127.0.0.1.:8789/hub", "http://127.0.0.1:8789"),
+            ("http://%31%32%37.0.0.1:8789/hub", "http://127.0.0.1:8789"),
+        })
+        {
+            Expect(hub, api, accepted: false);
+        }
+        Expect("http://companion.example.test:8789/hub", "https://companion.example.test:8789",
+            accepted: false, token: null);
+        if (RelayOptions.Usage.Contains("--remote http://", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Relay usage advertises plaintext remote transport");
+        Console.WriteLine("PASS: remote relay credentials require HTTPS except for literal loopback addresses");
+        return checks;
+
+        void Expect(string hub, string api, bool accepted, string? token = "invented-test-token")
+        {
+            checks++;
+            try
+            {
+                RelayAccess.ValidateOptions(new RelayOptions(
+                    "http://127.0.0.1:8789", new Uri(hub), new Uri(api), Path.GetTempPath(), token));
+                if (!accepted)
+                    throw new InvalidOperationException($"Relay transport case {checks} accepted plaintext remote credentials");
+            }
+            catch (ArgumentException) when (!accepted)
+            {
+            }
+            catch (UriFormatException) when (!accepted)
+            {
+            }
         }
     }
 

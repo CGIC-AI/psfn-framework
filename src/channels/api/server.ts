@@ -96,6 +96,7 @@ import {
   parseSchedulerHealthcheckStaleAfterMs,
   sendApiError,
   stopApiHttpServer,
+  type CanonicalApiRequestTarget,
   type ApiHttpServer,
   type ApiHttpServerTlsConfig,
 } from './server/http.js';
@@ -686,8 +687,14 @@ export class ApiServer implements ChannelAdapterPort {
       resolveChannelType: (): string => 'api',
     };
     this.server = createApiHttpServer({
-      handleRequest: (req, res) => this.handleRequest(req, res),
-      handleUpgrade: (req, socket, head) => this.handleUpgrade(req, socket, head),
+      handleRequest: (req, res, target) => this.handleRequest(req, res, target),
+      handleUpgrade: (req, socket, head, target) => this.handleUpgrade(req, socket, head, target),
+      handleRequestFailure: () => {
+        log.warn('API HTTP request dispatch failed closed');
+      },
+      handleUpgradeFailure: () => {
+        log.warn('API websocket upgrade dispatch failed closed');
+      },
     }, config.tls);
   }
 
@@ -733,14 +740,19 @@ export class ApiServer implements ChannelAdapterPort {
     return stopApiHttpServer(this.server);
   }
 
-  private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+  private handleUpgrade(
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    target: CanonicalApiRequestTarget,
+  ): void {
     if (this.companionUiWebSocket?.handleUpgrade(req, socket, head)) return;
     stripBrowserRequestCapabilityHeaders(req.headers);
     if (this.fleetSsoRouter?.matches(req.url ?? '/')) {
       this.fleetSsoRouter.handleUpgrade(req, socket, head);
       return;
     }
-    const handled = this.voiceWebSocket.handleUpgrade(req, socket, head);
+    const handled = this.voiceWebSocket.handleUpgrade(req, socket, head, target);
     if (!handled) {
       this.voiceWebSocket.rejectUnknownUpgrade(socket);
     }
@@ -754,7 +766,11 @@ export class ApiServer implements ChannelAdapterPort {
       || this.fleetSsoRouter !== undefined;
   }
 
-  private handleRequest(req: IncomingMessage, res: ServerResponse): void {
+  private handleRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    target: CanonicalApiRequestTarget,
+  ): void {
     stripBrowserRequestCapabilityHeaders(req.headers);
     if (this.externalMemoryMcp?.matches(req.url ?? '/')) {
       void this.externalMemoryMcp.handle(req, res);
@@ -775,8 +791,7 @@ export class ApiServer implements ChannelAdapterPort {
     if (fleetAuthCors === 'not_applicable'
       && !applyApiCorsPolicy(req, res, this.corsAllowedOrigins)) return;
 
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
-    const path = url.pathname;
+    const { url, path } = target;
     if (this.fleetAuthChildAssertionRoute?.matches(req.method, path)) {
       void this.fleetAuthChildAssertionRoute.handle(req, res);
       return;

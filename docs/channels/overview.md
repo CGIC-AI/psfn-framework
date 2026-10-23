@@ -338,7 +338,11 @@ replies are session state, not a push. Auth is a shared `API_KEY`, an
 `ADMIN_TOKEN`, per-satellite keys (`API_SATELLITE_KEYS`, each a distinct
 satellite-scoped principal), and the dedicated testing-harness credential;
 satellite-scoped principals are rejected on every non-satellite surface. The
-adapter is hosted by the gateway process with two interchangeable runtime
+shared listener accepts only canonical origin-form targets or canonical HTTP(S)
+absolute-form targets whose authority matches the single Host header. Malformed,
+encoded/path-confused, userinfo-bearing, or duplicate-authority requests receive
+a content-free 400 before routing, authentication, or WebSocket admission.
+The adapter is hosted by the gateway process with two interchangeable runtime
 backends: an in-process `SubstrateAgent` loop (operator/agent deployments) or
 `GatewayApiRuntime` (`src/channels/api/gateway-runtime.ts`), which forwards
 chat/health/telemetry RPC to the agent process, subscribes to stream deltas,

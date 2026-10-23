@@ -17,12 +17,16 @@ import {
   type ApiVoiceCredentialSource,
   type ApiVoicePrincipalResolution,
 } from './server/auth.js';
+import {
+  parseCanonicalApiRequestTarget,
+  type CanonicalApiRequestTarget,
+} from './server/http.js';
 
 const log = createComponentLogger('ApiVoiceWebSocket');
 
 const DEFAULT_VOICE_WEBSOCKET_PATH = '/v1/voice/ws';
 const CLOSE_CODE_SERVER_SHUTDOWN = 1012;
-type UpgradeRejectStatus = 401 | 403 | 404 | 503;
+type UpgradeRejectStatus = 400 | 401 | 403 | 404 | 503;
 
 export type VoiceWebSocketCloseReason = 'client_disconnect' | 'shutdown';
 
@@ -163,13 +167,15 @@ function decodeBinaryRawData(raw: RawData): Uint8Array {
 function sendUpgradeRejection(socket: Duplex, status: UpgradeRejectStatus): void {
   if (socket.destroyed) return;
 
-  const statusText = status === 401
-    ? 'Unauthorized'
-    : status === 403
-      ? 'Forbidden'
-      : status === 404
-        ? 'Not Found'
-        : 'Service Unavailable';
+  const statusText = status === 400
+    ? 'Bad Request'
+    : status === 401
+      ? 'Unauthorized'
+      : status === 403
+        ? 'Forbidden'
+        : status === 404
+          ? 'Not Found'
+          : 'Service Unavailable';
   socket.write(
     `HTTP/1.1 ${status} ${statusText}\r\n` +
     'Connection: close\r\n' +
@@ -376,9 +382,18 @@ export class ApiVoiceWebSocketAdapter {
       : new WebSocketServer({ noServer: true, autoPong: false, maxPayload, perMessageDeflate: false });
   }
 
-  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
-    const url = new URL(req.url ?? '/', 'http://localhost');
-    if (url.pathname !== this.path) {
+  handleUpgrade(
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    parsedTarget?: CanonicalApiRequestTarget,
+  ): boolean {
+    const target = parsedTarget ?? parseCanonicalApiRequestTarget(req);
+    if (!target) {
+      sendUpgradeRejection(socket, 400);
+      return true;
+    }
+    if (target.path !== this.path) {
       return false;
     }
 

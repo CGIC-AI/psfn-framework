@@ -2851,45 +2851,66 @@ describe('ApiServer startup auth guard', () => {
 
     const rejectedMetadata = [
       {
-        Cookie: `psfn_api_token=${apiKey}`,
-        Host: 'console.example.test',
+        status: 403,
+        headers: {
+          Cookie: `psfn_api_token=${apiKey}`,
+          Host: 'console.example.test',
+        },
       },
       {
-        Cookie: `api_key=${apiKey}`,
-        Host: 'console.example.test',
-        Origin: 'null',
+        status: 403,
+        headers: {
+          Cookie: `api_key=${apiKey}`,
+          Host: 'console.example.test',
+          Origin: 'null',
+        },
       },
       {
-        Cookie: `psfn_token=${adminToken}`,
-        Host: 'console.example.test',
-        Origin: 'https://[',
+        status: 403,
+        headers: {
+          Cookie: `psfn_token=${adminToken}`,
+          Host: 'console.example.test',
+          Origin: 'https://[',
+        },
       },
       {
-        Cookie: `psfn_token=${adminToken}`,
-        Host: 'evil.example.test',
-        Origin: 'https://evil.example.test',
+        status: 403,
+        headers: {
+          Cookie: `psfn_token=${adminToken}`,
+          Host: 'evil.example.test',
+          Origin: 'https://evil.example.test',
+        },
       },
       {
-        Cookie: `psfn_api_token=${apiKey}`,
-        Host: 'attacker.invalid',
-        Origin: 'https://attacker.invalid',
+        status: 403,
+        headers: {
+          Cookie: `psfn_api_token=${apiKey}`,
+          Host: 'attacker.invalid',
+          Origin: 'https://attacker.invalid',
+        },
       },
       {
-        Cookie: `psfn_token=${adminToken}`,
-        Host: 'attacker.invalid',
-        Origin: 'https://console.example.test',
+        status: 403,
+        headers: {
+          Cookie: `psfn_token=${adminToken}`,
+          Host: 'attacker.invalid',
+          Origin: 'https://console.example.test',
+        },
       },
       {
-        Cookie: `psfn_api_token=${apiKey}`,
-        Host: 'https://console.example.test',
-        Origin: 'https://console.example.test',
+        status: 400,
+        headers: {
+          Cookie: `psfn_api_token=${apiKey}`,
+          Host: 'https://console.example.test',
+          Origin: 'https://console.example.test',
+        },
       },
     ] as const;
 
     try {
       await server.start();
-      for (const headers of rejectedMetadata) {
-        await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', headers)).resolves.toBe(403);
+      for (const { headers, status } of rejectedMetadata) {
+        await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', headers)).resolves.toBe(status);
       }
       await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
         Authorization: `Bearer ${apiKey}`,

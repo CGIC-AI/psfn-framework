@@ -255,6 +255,9 @@ only by an optional decimal port from 1 through 65535. Default ports must be
 omitted; a nondefault port must exactly match the Origin. Encoded characters,
 userinfo, whitespace, trailing or empty DNS labels, noncanonical IP aliases,
 and path/query/fragment syntax are rejected rather than normalized.
+Malformed request targets or Host syntax are rejected earlier with a
+content-free 400 at the shared API listener; syntactically valid but untrusted
+browser authority remains a 403 credential-policy rejection.
 Bearer and subprotocol clients may omit Origin, while a present Origin is held
 to the same exact policy. The insecure-local principal is available only under
 the explicit local-development setting with a literal loopback listener and

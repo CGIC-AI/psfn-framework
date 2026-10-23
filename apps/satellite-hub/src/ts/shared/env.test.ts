@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { loadHubConfig, loadHubControlConfig, loadPsfnRuntime } from "./env.js";
+import { loadHubConfig, loadHubControlConfig, loadPiClientConfig, loadPsfnRuntime } from "./env.js";
 
 const PSFN_ENV_KEYS = [
   "PSFN_API_BASE_URL",
@@ -79,6 +79,28 @@ const HUB_ENV_KEYS = [
   "HUB_DEVICE_ASSERTION_AUDIENCE",
   "HUB_DEVICE_ASSERTION_PRIVATE_KEY_PATH",
   "HUB_DEVICE_ASSERTION_TTL_SECONDS",
+] as const;
+
+const PI_ENV_KEYS = [
+  "HUB_WS_URL",
+  "HUB_DEVICE_TOKEN",
+  "HUB_RELAY_DEVICE_TOKEN",
+  "DEVICE_ID",
+  "DEVICE_NAME",
+  "CONVERSATION_ID",
+  "PI_CLIENT_REALTIME_AUDIO_ENABLED",
+  "PI_CLIENT_RELAY_REQUEST_TIMEOUT_MS",
+  "PI_CLIENT_CONTROL_BIND_HOST",
+  "PI_CLIENT_CONTROL_PORT",
+  "PI_CLIENT_CONTROL_TOKEN",
+  "PI_CLIENT_CONTROL_TRUSTED_ORIGIN",
+  "AMICA_BRIDGE_URL",
+  "AMICA_BRIDGE_TOKEN",
+  "DEEPGRAM_API_KEY",
+  "ELEVENLABS_API_KEY",
+  "PSFN_API_KEY",
+  "HUB_CONTROL_TOKEN",
+  "VOXTA_AUTH_TOKEN",
 ] as const;
 
 const HUB_ASSERTION_PRIVATE_KEY = createPrivateKey({
@@ -261,6 +283,157 @@ test("loadPsfnRuntime fails closed on malformed or contradictory reply budgets",
       /PSFN_TEXT_ATTEMPT_TIMEOUT_MS must be less than or equal to PSFN_TEXT_REPLY_DEADLINE_MS/,
     );
   });
+});
+
+test("loadPiClientConfig requires WSS for every non-literal-loopback Hub", () => {
+  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "psfn-pi-url-"));
+  try {
+    for (const hubUrl of [
+      "ws://hub.example.test:8787/",
+      "ws://10.0.0.8:8787/",
+      "ws://169.254.169.254:8787/",
+      "ws://localhost:8787/",
+      "ws://[::ffff:127.0.0.1]:8787/",
+    ]) {
+      withEnv(PI_ENV_KEYS, {
+        HUB_WS_URL: hubUrl,
+        DEVICE_ID: "pi-test",
+        DEVICE_NAME: "Pi Test",
+      }, () => assert.throws(
+        () => loadPiClientConfig(projectRoot),
+        error => error instanceof Error
+          && (error.message === "HUB_WS_URL must use wss outside literal loopback development"
+            || error.message === "HUB_WS_URL must be a canonical WebSocket URL")
+          && !error.message.includes(hubUrl),
+      ));
+    }
+  } finally {
+    fs.rmSync(projectRoot, { recursive: true, force: true });
+  }
+});
+
+test("loadPiClientConfig accepts canonical WSS and literal-loopback WS only", () => {
+  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "psfn-pi-url-"));
+  try {
+    for (const hubUrl of [
+      "wss://hub.example.test:8787/",
+      "ws://127.0.0.1:8787/",
+      "ws://127.42.0.9:8787/",
+      "ws://[::1]:8787/",
+    ]) {
+      withEnv(PI_ENV_KEYS, {
+        HUB_WS_URL: hubUrl,
+        DEVICE_ID: "pi-test",
+        DEVICE_NAME: "Pi Test",
+      }, () => assert.equal(loadPiClientConfig(projectRoot).hubUrl, hubUrl));
+    }
+  } finally {
+    fs.rmSync(projectRoot, { recursive: true, force: true });
+  }
+});
+
+test("loadPiClientConfig rejects ambiguous or credential-bearing Hub URLs content-free", () => {
+  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "psfn-pi-url-"));
+  const secret = "PI_URL_SECRET_SENTINEL";
+  try {
+    for (const hubUrl of [
+      `wss://user:${secret}@hub.example.test/`,
+      `wss://hub.example.test/?token=${secret}`,
+      `wss://hub.example.test/#${secret}`,
+      "http://hub.example.test/",
+      "wss://hub.example.test\\@127.0.0.1/",
+      "ws://127.1/",
+      "ws://2130706433/",
+      "ws://0177.0.0.1/",
+      "ws://127.0.0.1:080/",
+    ]) {
+      withEnv(PI_ENV_KEYS, {
+        HUB_WS_URL: hubUrl,
+        DEVICE_ID: "pi-test",
+        DEVICE_NAME: "Pi Test",
+      }, () => assert.throws(
+        () => loadPiClientConfig(projectRoot),
+        error => error instanceof Error && !error.message.includes(secret),
+      ));
+    }
+  } finally {
+    fs.rmSync(projectRoot, { recursive: true, force: true });
+  }
+});
+
+test("loadPiClientConfig requires a strong dedicated Pi control principal", () => {
+  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "psfn-pi-control-"));
+  const sharedSecret = "Control_8bQ6ZcP4fV9mR2tY7aS3dG5hJ0kL1nW_uEoXiCvBN";
+  const base = {
+    HUB_WS_URL: "ws://127.0.0.1:8787/",
+    DEVICE_ID: "pi-test",
+    DEVICE_NAME: "Pi Test",
+    PI_CLIENT_CONTROL_BIND_HOST: "127.0.0.1",
+    PI_CLIENT_CONTROL_PORT: "8788",
+  };
+  try {
+    for (const extra of [
+      {},
+      { PI_CLIENT_CONTROL_TOKEN: "weak" },
+      { PI_CLIENT_CONTROL_TOKEN: sharedSecret, HUB_DEVICE_TOKEN: sharedSecret },
+      { PI_CLIENT_CONTROL_TOKEN: sharedSecret, HUB_RELAY_DEVICE_TOKEN: sharedSecret },
+      {
+        PI_CLIENT_CONTROL_TOKEN: sharedSecret,
+        AMICA_BRIDGE_URL: "http://127.0.0.1:9000/",
+        AMICA_BRIDGE_TOKEN: sharedSecret,
+      },
+      { PI_CLIENT_CONTROL_TOKEN: sharedSecret, DEEPGRAM_API_KEY: sharedSecret },
+      { PI_CLIENT_CONTROL_TOKEN: sharedSecret, PI_CLIENT_CONTROL_BIND_HOST: "localhost" },
+    ]) {
+      withEnv(PI_ENV_KEYS, { ...base, ...extra }, () => assert.throws(
+        () => loadPiClientConfig(projectRoot),
+        error => error instanceof Error && !error.message.includes(sharedSecret),
+      ));
+    }
+  } finally {
+    fs.rmSync(projectRoot, { recursive: true, force: true });
+  }
+});
+
+test("loadPiClientConfig accepts only an exact loopback browser Origin", () => {
+  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "psfn-pi-control-"));
+  const token = "PiControl_7qZ!2pL@9vR#4mN$8sT%6xC&3kD";
+  const base = {
+    HUB_WS_URL: "ws://127.0.0.1:8787/",
+    DEVICE_ID: "pi-test",
+    DEVICE_NAME: "Pi Test",
+    PI_CLIENT_CONTROL_BIND_HOST: "127.0.0.1",
+    PI_CLIENT_CONTROL_PORT: "8788",
+    PI_CLIENT_CONTROL_TOKEN: token,
+  };
+  try {
+    withEnv(PI_ENV_KEYS, {
+      ...base,
+      PI_CLIENT_CONTROL_TRUSTED_ORIGIN: "http://127.0.0.1:8788",
+    }, () => assert.deepEqual(loadPiClientConfig(projectRoot).control, {
+      bindHost: "127.0.0.1",
+      port: 8788,
+      token,
+      trustedOrigin: "http://127.0.0.1:8788",
+    }));
+    for (const trustedOrigin of [
+      "http://localhost:8788",
+      "http://127.0.0.1:8789",
+      "http://127.0.0.2:8788",
+      "https://127.0.0.1:8788",
+      "http://127.0.0.1:8788/path",
+    ]) {
+      withEnv(PI_ENV_KEYS, {
+        ...base,
+        PI_CLIENT_CONTROL_TRUSTED_ORIGIN: trustedOrigin,
+      }, () => assert.throws(
+        () => loadPiClientConfig(projectRoot),
+        error => error instanceof Error && !error.message.includes(token),
+      ));
+    }
+  } finally {
+    fs.rmSync(projectRoot, { recursive: true, force: true });
+  }
 });
 
 test("loadHubConfig supports text-only mode without voice provider secrets", () => {

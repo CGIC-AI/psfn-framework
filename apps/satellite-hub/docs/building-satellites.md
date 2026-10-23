@@ -313,7 +313,7 @@ not as permission to use all registry scopes.
 Connect to the hub:
 
 ```text
-ws://<hub-host>:8787/
+wss://<hub-host>:8787/
 ```
 
 The first client message should be `hello`. Use stable IDs:

@@ -252,7 +252,7 @@ Apply the current `linux-voice-assistant` fork patch used for ESPHome fallback i
 Deploy the dedicated TypeScript Pi realtime client and disable `linux-voice-assistant` on that Pi:
 
 ```bash
-PI_USER=<pi-user> PI_PASSWORD='<pi-password>' HUB_WS_URL=ws://<hub-host>:8787/ DEVICE_ID=<device-id> DEVICE_NAME=<device-name> ./scripts/deploy-ts-pi-client.sh <pi-host>
+PI_USER=<pi-user> PI_PASSWORD='<pi-password>' HUB_WS_URL=wss://<hub-host>:8787/ DEVICE_ID=<device-id> DEVICE_NAME=<device-name> ./scripts/deploy-ts-pi-client.sh <pi-host>
 ```
 
 ## Configuration
@@ -758,6 +758,38 @@ Deploy with:
 ```bash
 PI_PASSWORD='<pi-password>' ./scripts/deploy-ts-pi-client.sh <pi-host>
 ```
+
+`HUB_WS_URL` must use `wss://` for every remote Hub. Plain `ws://` is accepted
+only for canonical literal `127/8` or `[::1]` development URLs; credentials,
+queries, fragments, DNS names such as `localhost`, and non-canonical spellings
+are rejected before a connection is attempted.
+
+The optional Pi HTTP control API is disabled unless
+`PI_CLIENT_CONTROL_BIND_HOST`, `PI_CLIENT_CONTROL_PORT`, and a strong dedicated
+`PI_CLIENT_CONTROL_TOKEN` are all set. The token must not reuse either Hub
+device credential. It accepts only the exact literal-loopback listener Host and
+requires `Authorization: Bearer <token>` on every actual request. Browser
+preflights cannot carry that credential, so they authorize only the exact
+listener Host plus configured Origin and an allowlisted requested method/header;
+they read no body and invoke no side effect. Browser access is disabled by
+default; opt in with an exact matching
+`PI_CLIENT_CONTROL_TRUSTED_ORIGIN` such as `http://127.0.0.1:8789`. The server
+uses fixed connection, header, request-body, decoded-audio, provider-concurrency,
+response-size, and deadline ceilings; over-limit work is rejected before relay
+dispatch.
+
+The code-owned Pi control ceilings are 16 accepted connections, 32 headers and
+16 KiB of header bytes, 8 in-flight requests, 4 provider operations, 64 KiB of
+JSON, 2 MiB of multipart framing, 1 MiB of decoded upload audio, 16 KiB of TTS
+text, 1 KiB metadata fields, 64 KiB transcripts, 8 MiB returned audio, a
+10-second body deadline, a 30-second provider deadline, and a one-second
+shutdown drain. Timed-out provider admission remains charged until the
+underlying operation actually settles; cancellation-ignoring work therefore
+cannot accumulate past the fixed provider cap. The relay client
+separately permits 128 readiness waiters and 8 aggregate pending requests, with
+128 KiB STT input, 16 KiB TTS text, 32 TTS chunks, 128 KiB per chunk, and
+512 KiB aggregate TTS audio ceilings. These are security invariants and are not
+operator-expandable settings.
 
 ## Repository Layout
 

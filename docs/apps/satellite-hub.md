@@ -230,7 +230,8 @@ served before the realtime websocket path
 
 ### Realtime websocket protocol
 
-One persistent websocket at `ws://<hub-host>:8787/`. All frames are JSON text.
+One persistent websocket at `wss://<hub-host>:8787/`. Plaintext `ws://` is
+limited to canonical literal loopback development endpoints. All frames are JSON text.
 The full contract lives in
 [`docs/realtime-client-protocol.md`](/apps/satellite-hub/docs/realtime-client-protocol.md).
 Client-to-hub messages (`src/ts/shared/protocol.ts`): `hello` (deviceId,

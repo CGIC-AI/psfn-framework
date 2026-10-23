@@ -18,12 +18,14 @@ The realtime client path is meant for devices that can:
 Default websocket endpoint:
 
 ```text
-ws://<hub-host>:8787/
+wss://<hub-host>:8787/
 ```
 
 Set `DEVICE_TRANSPORT=realtime` to run only this path, or `DEVICE_TRANSPORT=hybrid` to run it beside the ESPHome fallback.
 
 The listener defaults to loopback and requires enrolled-device credentials.
+Remote clients must use `wss://`; plaintext `ws://` is restricted to canonical
+literal `127/8` and `[::1]` development URLs.
 Unauthenticated local development requires explicit `HUB_DEVELOPER_MODE=true`
 and a literal `127.0.0.1` or `::1` bind. Every supplied browser Origin must match
 `HUB_ALLOWED_ORIGINS`; an absent Origin is permitted for native clients. See

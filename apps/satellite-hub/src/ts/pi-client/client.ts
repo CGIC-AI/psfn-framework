@@ -18,6 +18,7 @@ import { StreamingAudioPlayer } from "./audio-player.js";
 import { AudioCapture, type AudioChunk } from "./audio-capture.js";
 import { ProviderSocketOutput } from "../hub/provider-socket-output.js";
 import { resolveHubResourceLimits } from "../hub/transport-resources.js";
+import { parsePiHubMessage } from "./inbound-message.js";
 
 const PLAYBACK_CAPTURE_COOLDOWN_MS = 0;
 
@@ -52,6 +53,7 @@ export class PiRealtimeClient {
   private bridgeTurnSequence = 0;
   private bridgeTurnId: string | null = null;
   private bridgeAssistantSegmentIndex = 0;
+  private stopped = false;
 
   constructor(private readonly config: PiClientConfig) {
     this.player = new StreamingAudioPlayer(config.outputCommand);
@@ -83,7 +85,11 @@ export class PiRealtimeClient {
       void this.handleChunk(chunk);
     });
     this.capture.on("close", () => {
-      setTimeout(() => this.capture.start(), 1000);
+      if (this.stopped) return;
+      const timer = setTimeout(() => {
+        if (!this.stopped) this.capture.start();
+      }, 1000);
+      timer.unref();
     });
     this.capture.on("error", (error) => {
       console.error("Audio capture failed:", error);
@@ -91,8 +97,22 @@ export class PiRealtimeClient {
   }
 
   start(): void {
+    this.stopped = false;
     this.capture.start();
     this.connect();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.capture.stop();
+    this.player.stop();
+    const output = this.output;
+    this.output = null;
+    this.ws = null;
+    output?.terminate();
+    this.resetConversationState();
   }
 
   isMicMuted(): boolean {
@@ -134,12 +154,23 @@ export class PiRealtimeClient {
       });
       console.log("Connected to hub:", this.config.hubUrl);
     });
-    socket.on("message", (raw) => {
-      const json = decodeRawData(raw);
-      if (!json) {
+    socket.on("message", (raw, isBinary) => {
+      if (isBinary) {
+        this.failClosed(new Error("Pi Hub frame is invalid"));
         return;
       }
-      const message = JSON.parse(json) as HubToClientMessage;
+      const json = decodeRawData(raw);
+      if (!json) {
+        this.failClosed(new Error("Pi Hub frame is invalid"));
+        return;
+      }
+      const parsed = parsePiHubMessage(json);
+      if (parsed.kind === "invalid") {
+        this.failClosed(new Error("Pi Hub frame is invalid"));
+        return;
+      }
+      if (parsed.kind === "ignored") return;
+      const message = parsed.message;
       this.messageChain = this.messageChain
         .then(() => this.handleMessage(message))
         .catch((error) => {
@@ -163,10 +194,12 @@ export class PiRealtimeClient {
   }
 
   private scheduleReconnect(): void {
+    if (this.stopped) return;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
     }
     this.reconnectTimer = setTimeout(() => this.connect(), 2000);
+    this.reconnectTimer.unref();
   }
 
   private async handleMessage(message: HubToClientMessage): Promise<void> {

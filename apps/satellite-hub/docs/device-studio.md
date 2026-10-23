@@ -45,7 +45,7 @@ The first-screen workflow is:
 2. Choose `Mock` or `Live` in Operations.
 3. Press `Connect`. Mock mode creates deterministic in-process hub-like events.
    Live mode connects to the Hub URL, normally `ws://127.0.0.1:8787/` for a
-   local hub or `ws://<hub-host>:8787/` across the LAN.
+   local hub or `wss://<hub-host>:8787/` across the LAN.
 4. Select a behavior card, scrub a frame marker, or press `Play` to inspect the
    timeline against the selected profile.
 5. Send a typed turn through the Operations panel. `Draft` fills the typed-turn
@@ -251,7 +251,7 @@ state; they should not keep separate hardcoded behavior state.
 Live mode connects to the existing realtime websocket endpoint, normally:
 
 ```text
-ws://<hub-host>:8787/
+wss://<hub-host>:8787/
 ```
 
 In this mode Device Studio acts like a simulated satellite. It sends `hello`

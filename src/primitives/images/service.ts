@@ -39,7 +39,10 @@ import {
   parseComfyUiMcpResult,
   type ComfyUiMcpInvoker,
 } from './comfyui-mcp.js';
-import { validateImageResultAssets } from './asset-validation.js';
+import {
+  getPreparedImageSourceUrl,
+  prepareImageResultAssets,
+} from './asset-validation.js';
 import { ImageProviderResponseError } from './provider-response.js';
 
 const log = createComponentLogger('ImageService');
@@ -299,10 +302,9 @@ export class ImageService implements ImageOperations {
       ? resolveSettingsModel('create', params as ImageCreateParams, this.config)
       : resolveSettingsModel('edit', params as ImageEditParams, this.config);
     if (provider === 'comfyui') {
-      const result = mode === 'create'
+      return mode === 'create'
         ? await this.runComfy('create', params as ImageCreateParams, context)
         : await this.runComfy('edit', params as ImageEditParams, context);
-      return await this.persistGeneratedImages(result, params);
     }
     if (provider === 'openrouter') {
       // Explicit only: never the auto default, never a fallback target.
@@ -312,33 +314,31 @@ export class ImageService implements ImageOperations {
         'openrouter',
         target.model,
         async () => await runOpenRouterImage({ mode, target, params, fetchImpl: this.fetchImpl }),
+        params,
       );
-      return await this.persistGeneratedImages(result, params);
+      return result;
     }
     if (provider === 'comfyui_mcp') {
-      const result = mode === 'create'
+      return mode === 'create'
         ? await this.runComfyMcp('create', params as ImageCreateParams, context)
         : await this.runComfyMcp('edit', params as ImageEditParams, context);
-      return await this.persistGeneratedImages(result, params);
     }
 
     if (!falApiKey) {
       if (provider === 'fal') {
         throw new Error('FAL_API_KEY is not configured');
       }
-      const result = mode === 'create'
+      return mode === 'create'
         ? await this.runComfy('create', params as ImageCreateParams, context)
         : await this.runComfy('edit', params as ImageEditParams, context);
-      return await this.persistGeneratedImages(result, params);
     }
 
     try {
       // Owner-file backed polling limits ride the runtime config (zet.7).
       const falClient = new FalImageClient(falApiKey, this.fetchImpl, this.config);
-      const result = mode === 'create'
+      return mode === 'create'
         ? await this.runFal('create', params as ImageCreateParams, requestedProvider, configuredModel as FalCreateModel | undefined, falClient, context)
         : await this.runFal('edit', params as ImageEditParams, requestedProvider, configuredModel as FalEditModel | undefined, falClient, context);
-      return await this.persistGeneratedImages(result, params);
     } catch (error) {
       if (
         provider === 'auto'
@@ -346,10 +346,9 @@ export class ImageService implements ImageOperations {
         && this.config.comfyUiBaseUrl
         && hasWorkflowForMode(this.config, mode)
       ) {
-        const result = mode === 'create'
+        return mode === 'create'
           ? await this.runComfy('create', params as ImageCreateParams, context, 'fal_content_policy_422')
           : await this.runComfy('edit', params as ImageEditParams, context, 'fal_content_policy_422');
-        return await this.persistGeneratedImages(result, params);
       }
       throw error;
     }
@@ -456,6 +455,7 @@ export class ImageService implements ImageOperations {
           async () => mode === 'create'
             ? await falClient.create(params as ImageCreateParams)
             : await falClient.edit(params as ImageEditParams),
+          params,
           fallbackReason,
         );
         break;
@@ -513,6 +513,7 @@ export class ImageService implements ImageOperations {
       async () => mode === 'create'
         ? await client.create(params as ImageCreateParams)
         : await client.edit(params as ImageEditParams),
+      params,
       fallbackReason,
     );
   }
@@ -555,6 +556,7 @@ export class ImageService implements ImageOperations {
             });
         return parseComfyUiMcpResult(mode, result);
       },
+      params,
     );
   }
 
@@ -563,6 +565,7 @@ export class ImageService implements ImageOperations {
     provider: ImageProvider,
     model: string,
     operation: () => Promise<ImageGenerationResult>,
+    persistenceParams: ImageCreateParams | ImageEditParams,
     fallbackReason?: ImageFallbackReason,
   ): Promise<ImageGenerationResult> {
     context.providerAttempt += 1;
@@ -579,13 +582,21 @@ export class ImageService implements ImageOperations {
     } catch (error) {
       throw new ImageProviderAttemptPreflightError(attemptStart, error);
     }
-    let result: ImageGenerationResult;
+    let settledResult: ImageGenerationResult;
     try {
-      result = await operation();
-      result = {
-        ...result,
-        images: validateImageResultAssets(result.images),
+      const providerResult = await operation();
+      const preparedResult: ImageGenerationResult = {
+        ...providerResult,
+        images: await prepareImageResultAssets(providerResult.images, this.config, this.fetchImpl),
       };
+      const attributedResult = fallbackReason
+        ? {
+            ...preparedResult,
+            fallbackUsed: true,
+            fallbackReason,
+          }
+        : preparedResult;
+      settledResult = await this.persistGeneratedImages(attributedResult, persistenceParams);
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       await this.settleProviderAttempt({
@@ -599,13 +610,6 @@ export class ImageService implements ImageOperations {
       });
       throw err;
     }
-    const settledResult = fallbackReason
-      ? {
-          ...result,
-          fallbackUsed: true,
-          fallbackReason,
-        }
-      : result;
     await this.settleProviderAttempt({
       attempt,
       provider,
@@ -657,7 +661,10 @@ export class ImageService implements ImageOperations {
       const inline = INLINE_IMAGE_PATTERN.exec(asset.url);
       // Inline (base64) provider output is stored once; the durable file URL,
       // not megabytes of base64, is what travels onward and into metadata.
-      const sourceUrl = inline ? `inline:${result.requestId ?? 'image'}#${index}` : asset.url;
+      const preparedSourceUrl = getPreparedImageSourceUrl(asset);
+      const sourceUrl = preparedSourceUrl.startsWith('data:')
+        ? `inline:${result.requestId ?? 'image'}#${index}`
+        : preparedSourceUrl;
       const remote = await fetchRemoteImageBinary(asset.url, this.config, this.fetchImpl);
       if (asset.contentType && asset.contentType !== remote.contentType) {
         throw new ImageProviderResponseError(

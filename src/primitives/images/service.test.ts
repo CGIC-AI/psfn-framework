@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { fromAny } from '@total-typescript/shoehorn';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -47,7 +47,7 @@ function createCompletedFalGenerationFetchMock(
       return jsonResponse({
         images: [
           {
-            url: `https://cdn.example.test/${requestId}.png`,
+            url: 'data:image/png;base64,AQID',
             content_type: 'image/png',
             file_name: `${requestId}.png`,
           },
@@ -96,7 +96,7 @@ describe('ImageService', () => {
         return jsonResponse({
           images: [
             {
-              url: 'https://cdn.example.test/output.png',
+              url: 'data:image/png;base64,AQID',
               content_type: 'image/png',
               file_name: 'output.png',
             },
@@ -126,7 +126,7 @@ describe('ImageService', () => {
       requestId: 'fal-grok-default-1',
       images: [
         {
-          url: 'https://cdn.example.test/output.png',
+          url: 'data:image/png;base64,AQID',
           contentType: 'image/png',
           fileName: 'output.png',
         },
@@ -332,7 +332,7 @@ describe('ImageService', () => {
       }
       if (url === 'https://queue.fal.run/xai/grok-imagine-image/requests/configured-fallback') {
         return jsonResponse({
-          images: [{ url: 'https://cdn.example.test/configured-fallback.png' }],
+          images: [{ url: 'data:image/png;base64,AQID' }],
         });
       }
       throw new Error(`Unexpected fetch: ${url}`);
@@ -442,7 +442,7 @@ describe('ImageService', () => {
               request_id: 'mcp-create-1',
               model: 'portrait-create',
               images: [{
-                url: 'https://comfy.example.test/create.png',
+                url: 'data:image/png;base64,AQID',
                 content_type: 'image/png',
                 file_name: 'create.png',
               }],
@@ -474,7 +474,7 @@ describe('ImageService', () => {
       fallbackUsed: false,
       requestId: 'mcp-create-1',
       images: [{
-        url: 'https://comfy.example.test/create.png',
+        url: 'data:image/png;base64,AQID',
         contentType: 'image/png',
         fileName: 'create.png',
       }],
@@ -639,6 +639,141 @@ describe('ImageService', () => {
     expect(JSON.stringify(settledAttempts)).not.toMatch(/data:text\/html|svg\+xml/u);
   });
 
+  it('validates remote MCP bytes before success without storage and returns an immutable result', async () => {
+    const settledAttempts: ImageProviderAttempt[] = [];
+    let invocationCount = 0;
+    const mcpInvoker = vi.fn(async () => {
+      invocationCount += 1;
+      return {
+        serverId: 'comfyui',
+        toolName: 'generate_image',
+        isError: false,
+        withheld: false,
+        effectiveText: JSON.stringify({
+          structuredContent: {
+            request_id: `mcp-remote-${invocationCount}`,
+            images: [{
+              url: `https://images.example.test/render-${invocationCount}.png`,
+              content_type: 'image/png',
+            }],
+          },
+        }),
+      };
+    });
+    const fetchImpl = vi.fn(async () => invocationCount === 1
+      ? new Response('<svg/>', { headers: { 'content-type': 'image/svg+xml' } })
+      : binaryResponse(Uint8Array.from([1, 2, 3]), 'image/png'));
+    const service = new ImageService(
+      {
+        imageProvider: 'comfyui_mcp',
+        webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+      },
+      fetchImpl as typeof fetch,
+      {
+        mcpInvoker,
+        onProviderAttempt: attempt => { settledAttempts.push(attempt); },
+      },
+    );
+
+    await expect(service.create({ prompt: 'mislabeled remote SVG' }))
+      .rejects.toMatchObject({ message: 'Remote image fetch returned an unsupported image content type' });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(settledAttempts.map(attempt => attempt.status)).toEqual(['failure']);
+
+    const recovered = await service.create({ prompt: 'valid remote PNG' });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(settledAttempts.map(attempt => attempt.status)).toEqual(['failure', 'success']);
+    expect(recovered.images).toEqual([{
+      url: 'data:image/png;base64,AQID',
+      contentType: 'image/png',
+    }]);
+    expect(Object.isFrozen(recovered.images[0])).toBe(true);
+  });
+
+  it('settles a stored remote MCP asset only after validation and persists the prepared bytes once', async () => {
+    const generatedImagesDir = mkdtempSync(join(tmpdir(), 'psfn-image-mcp-prepared-'));
+    tempDirs.push(generatedImagesDir);
+    const settledAttempts: ImageProviderAttempt[] = [];
+    let invocationCount = 0;
+    const fetchImpl = vi.fn(async () => {
+      if (invocationCount === 1) {
+        return new Response('<svg/>', { headers: { 'content-type': 'image/svg+xml' } });
+      }
+      return binaryResponse(Buffer.from('prepared-png'), 'image/png');
+    });
+    const service = new ImageService(
+      {
+        imageProvider: 'comfyui_mcp',
+        webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+      },
+      fetchImpl as typeof fetch,
+      {
+        generatedImagesDir,
+        onProviderAttempt: attempt => { settledAttempts.push(attempt); },
+        mcpInvoker: vi.fn(async () => {
+          invocationCount += 1;
+          return {
+            serverId: 'comfyui',
+            toolName: 'generate_image',
+            isError: false,
+            withheld: false,
+            effectiveText: JSON.stringify({
+              structuredContent: {
+                request_id: `stored-${invocationCount}`,
+                images: [{
+                  url: `https://images.example.test/stored-${invocationCount}.png`,
+                  content_type: 'image/png',
+                }],
+              },
+            }),
+          };
+        }),
+      },
+    );
+
+    await expect(service.create({ prompt: 'invalid stored asset' }))
+      .rejects.toThrow('unsupported image content type');
+    expect(settledAttempts.map(attempt => attempt.status)).toEqual(['failure']);
+    expect(readdirSync(generatedImagesDir)).toEqual([]);
+
+    const recovered = await service.create({ prompt: 'valid stored asset' });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(settledAttempts.map(attempt => attempt.status)).toEqual(['failure', 'success']);
+    expect(readFileSync(recovered.images[0]!.localPath!)).toEqual(Buffer.from('prepared-png'));
+    expect(recovered.images[0]!.url).toMatch(/^file:/u);
+  });
+
+  it('settles a persistence failure as failure without first emitting success', async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'psfn-image-write-failure-'));
+    tempDirs.push(tempRoot);
+    const storageFile = join(tempRoot, 'not-a-directory');
+    writeFileSync(storageFile, 'occupied');
+    const settledAttempts: ImageProviderAttempt[] = [];
+    const service = new ImageService(
+      { imageProvider: 'comfyui_mcp' },
+      vi.fn() as typeof fetch,
+      {
+        generatedImagesDir: storageFile,
+        onProviderAttempt: attempt => { settledAttempts.push(attempt); },
+        mcpInvoker: vi.fn(async () => ({
+          serverId: 'comfyui',
+          toolName: 'generate_image',
+          isError: false,
+          withheld: false,
+          effectiveText: JSON.stringify({
+            structuredContent: {
+              request_id: 'write-failure',
+              images: [{ url: 'data:image/png;base64,AQID', content_type: 'image/png' }],
+            },
+          }),
+        })),
+      },
+    );
+
+    await expect(service.create({ prompt: 'cannot persist' })).rejects.toThrow();
+    expect(settledAttempts.map(attempt => attempt.status)).toEqual(['failure']);
+  });
+
   it('rejects MIME-conflicting data URLs and unsupported declared remote MIME', async () => {
     let invocationCount = 0;
     const service = new ImageService(
@@ -678,8 +813,11 @@ describe('ImageService', () => {
 
   it('accepts a standard MCP resource link without optional MIME metadata', async () => {
     const service = new ImageService(
-      { imageProvider: 'comfyui_mcp' },
-      vi.fn() as typeof fetch,
+      {
+        imageProvider: 'comfyui_mcp',
+        webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+      },
+      vi.fn(async () => binaryResponse(Uint8Array.from([1, 2, 3]))) as typeof fetch,
       {
         mcpInvoker: vi.fn(async () => ({
           serverId: 'comfyui',
@@ -700,8 +838,9 @@ describe('ImageService', () => {
     await expect(service.create({ prompt: 'linked render' })).resolves.toMatchObject({
       provider: 'comfyui_mcp',
       images: [{
-        url: 'https://comfy.example.test/render.png',
+        url: 'data:image/png;base64,AQID',
         fileName: 'render.png',
+        contentType: 'image/png',
       }],
     });
   });
@@ -769,7 +908,7 @@ describe('ImageService', () => {
         return jsonResponse({
           images: [
             {
-              url: 'https://cdn.example.test/retry.png',
+                  url: 'data:image/png;base64,AQID',
               content_type: 'image/png',
               file_name: 'retry.png',
             },
@@ -871,7 +1010,7 @@ describe('ImageService', () => {
         return jsonResponse({
           images: [
             {
-              url: 'https://cdn.example.test/fallback.png',
+                  url: 'data:image/png;base64,AQID',
               content_type: 'image/png',
               file_name: 'fallback.png',
             },
@@ -1359,7 +1498,7 @@ describe('ImageService', () => {
         return jsonResponse({
           images: [
             {
-              url: 'https://cdn.example.test/edited.png',
+                  url: 'data:image/png;base64,AQID',
               content_type: 'image/png',
               file_name: 'edited.png',
             },
@@ -1390,7 +1529,7 @@ describe('ImageService', () => {
       requestId: 'fal-edit-req-1',
       images: [
         {
-          url: 'https://cdn.example.test/edited.png',
+          url: 'data:image/png;base64,AQID',
           contentType: 'image/png',
           fileName: 'edited.png',
         },
@@ -1529,7 +1668,7 @@ describe('ImageService', () => {
         return jsonResponse({
           images: [
             {
-              url: 'https://cdn.example.test/slow-edit.png',
+              url: 'data:image/png;base64,AQID',
               content_type: 'image/png',
               file_name: 'slow-edit.png',
             },
@@ -1557,7 +1696,7 @@ describe('ImageService', () => {
     const result = await resultPromise;
 
     expect(result.requestId).toBe('fal-slow-edit-1');
-    expect(result.images[0]?.url).toBe('https://cdn.example.test/slow-edit.png');
+    expect(result.images[0]?.url).toBe('data:image/png;base64,AQID');
     expect(statusCalls).toBe(84);
   });
 
@@ -1611,6 +1750,10 @@ describe('ImageService', () => {
         });
       }
 
+      if (url.startsWith('https://comfy.example.test/view?')) {
+        return binaryResponse(Uint8Array.from([1, 2, 3]));
+      }
+
       throw new Error(`Unexpected fetch: ${url}`);
     });
 
@@ -1618,6 +1761,7 @@ describe('ImageService', () => {
       {
         falApiKey: 'fal-key',
         comfyUiBaseUrl: 'https://comfy.example.test',
+        webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
         imageWorkflows: {
           comfyUi: {
             create: {
@@ -1657,7 +1801,8 @@ describe('ImageService', () => {
       requestId: 'comfy-1',
       images: [
         {
-          url: 'https://comfy.example.test/view?filename=fallback.png&subfolder=&type=output',
+          url: 'data:image/png;base64,AQID',
+          contentType: 'image/png',
           fileName: 'fallback.png',
         },
       ],
@@ -1719,6 +1864,10 @@ describe('ImageService', () => {
         });
       }
 
+      if (url.startsWith('https://comfy.example.test/view?')) {
+        return binaryResponse(Uint8Array.from([1, 2, 3]));
+      }
+
       throw new Error(`Unexpected fetch: ${url}`);
     });
 
@@ -1767,9 +1916,7 @@ describe('ImageService', () => {
     expect(submitBody).toContain('"height":2048');
     expect(submitBody).toContain('"resolution":"2K"');
     expect(result.provider).toBe('comfyui');
-    expect(result.images[0]?.url).toBe(
-      'https://comfy.example.test/view?filename=edited.png&subfolder=&type=output',
-    );
+    expect(result.images[0]?.url).toBe('data:image/png;base64,AQID');
   });
 
   it('rejects five aggregate ComfyUI outputs before persistence and recovers', async () => {

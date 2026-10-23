@@ -28,9 +28,13 @@ import {
   buildImageFileName,
 } from './file-naming.js';
 import { selectGeneratedImageAssetsForDelivery } from './delivery-selection.js';
-import { fetchRemoteImageBinary, type RemoteImageBinary } from './remote-fetch.js';
+import { fetchRemoteImageBinary } from './remote-fetch.js';
 import { IMAGE_PROVIDER_RESULT_MAX_ASSETS } from './provider-response.js';
-import { validateImageResultAssets } from './asset-validation.js';
+import {
+  getPreparedImageSourceUrl,
+  prepareImageResultAssets,
+  validateImageResultAssets,
+} from './asset-validation.js';
 import type { ImageRuntimeConfig } from './types.js';
 
 const log = createComponentLogger('ImageGeneratedMedia');
@@ -307,7 +311,6 @@ async function persistImageAsset(params: {
   storageDir: string;
   fetchImpl: typeof fetch;
   imageRuntimeConfig: ImageRuntimeConfig;
-  validatedRemote?: RemoteImageBinary;
 }): Promise<Attachment> {
   const { asset, requestId, index, storageDir, fetchImpl, imageRuntimeConfig } = params;
   const existingLocalPath = asset.localPath?.trim();
@@ -322,12 +325,11 @@ async function persistImageAsset(params: {
   const fileName = buildImageFileName(asset, requestId, index);
   const storedPath = join(storageDir, fileName);
 
-  const remote = params.validatedRemote
-    ?? await fetchRemoteImageBinary(asset.url, imageRuntimeConfig, fetchImpl);
+  const remote = await fetchRemoteImageBinary(asset.url, imageRuntimeConfig, fetchImpl);
   const buffer = Buffer.from(remote.bytes);
   await writeFile(storedPath, buffer);
   return {
-    url: asset.url,
+    url: getPreparedImageSourceUrl(asset),
     contentType: remote.contentType,
     name: resolveAttachmentName(storedPath, asset),
     localPath: storedPath,
@@ -421,7 +423,7 @@ async function writeGeneratedImageGalleryMetadata(params: {
     ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
     ...(result.requestId ? { requestId: result.requestId } : {}),
     imageIndex: index,
-    originalUrl: asset.url,
+    originalUrl: getPreparedImageSourceUrl(asset),
     contentType,
     ...(asset.fileName ? { providerFileName: asset.fileName } : {}),
     sourceToolName: message.toolName,
@@ -438,7 +440,7 @@ async function writeGeneratedImageGalleryMetadata(params: {
       {
         kind: 'shared_image',
         refId: artifactRefId,
-        url: asset.url,
+        url: getPreparedImageSourceUrl(asset),
         localPath,
       },
     ],
@@ -592,25 +594,14 @@ export async function collectGeneratedImageAttachments(params: {
 
   const fetchImpl = params.fetchImpl ?? fetch;
   const runtimeConfig = params.imageRuntimeConfig ?? {};
-  const validatedRemoteByAsset = new Map<ImageResultAsset, RemoteImageBinary>();
   const deliverableImageResults: CollectedImageGenerationResult[] = [];
   for (const entry of imageResults) {
     try {
-      const fetched = await Promise.all(entry.result.images.map(async (asset) => {
-        if (asset.localPath?.trim()) return null;
-        const remote = await fetchRemoteImageBinary(asset.url, runtimeConfig, fetchImpl);
-        if (asset.contentType && asset.contentType !== remote.contentType) {
-          throw new Error('Image provider returned an invalid image asset');
-        }
-        if (remote.bytes.byteLength === 0) {
-          throw new Error('Image provider returned an invalid image asset');
-        }
-        return { asset, remote };
-      }));
-      for (const item of fetched) {
-        if (item) validatedRemoteByAsset.set(item.asset, item.remote);
-      }
-      deliverableImageResults.push(entry);
+      const images = await prepareImageResultAssets(entry.result.images, runtimeConfig, fetchImpl);
+      deliverableImageResults.push({
+        ...entry,
+        result: { ...entry.result, images },
+      });
     } catch {
       log.warn('Generated image result failed validation and was withheld', {
         requestId: entry.result.requestId,
@@ -669,7 +660,6 @@ export async function collectGeneratedImageAttachments(params: {
         storageDir,
         fetchImpl,
         imageRuntimeConfig: runtimeConfig,
-        validatedRemote: validatedRemoteByAsset.get(asset),
       });
       if (selectedAssets.has(asset)) {
         attachments.push(attachment);

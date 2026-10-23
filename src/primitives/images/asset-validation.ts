@@ -1,12 +1,18 @@
 import {
   decodeInlineImageDataUrl,
+  fetchRemoteImageBinary,
   normalizeSupportedRasterImageContentType,
 } from './remote-fetch.js';
 import {
   assertImageProviderResultAssetCount,
   ImageProviderResponseError,
 } from './provider-response.js';
-import type { ImageResultAsset } from './types.js';
+import type { ImageResultAsset, ImageRuntimeConfig } from './types.js';
+
+const PREPARED_IMAGE_SOURCE_URL = Symbol('preparedImageSourceUrl');
+type PreparedImageResultAsset = ImageResultAsset & {
+  [PREPARED_IMAGE_SOURCE_URL]?: string;
+};
 
 function invalidImageAsset(): never {
   throw new ImageProviderResponseError(
@@ -64,4 +70,48 @@ export function validateImageResultAssets(
 ): ImageResultAsset[] {
   assertImageProviderResultAssetCount(assets.length);
   return assets.map(validateImageResultAsset);
+}
+
+export function getPreparedImageSourceUrl(asset: ImageResultAsset): string {
+  return (asset as PreparedImageResultAsset)[PREPARED_IMAGE_SOURCE_URL] ?? asset.url;
+}
+
+function freezePreparedImageAsset(
+  asset: ImageResultAsset,
+  sourceUrl: string,
+): ImageResultAsset {
+  Object.defineProperty(asset, PREPARED_IMAGE_SOURCE_URL, {
+    value: sourceUrl,
+    enumerable: false,
+  });
+  return Object.freeze(asset);
+}
+
+/**
+ * Materialize every non-local provider asset before attempt settlement. The
+ * canonical data URL owns the validated bytes and cannot change between
+ * settlement, persistence, and delivery.
+ */
+export async function prepareImageResultAssets(
+  assets: readonly ImageResultAsset[],
+  config: ImageRuntimeConfig,
+  fetchImpl: typeof fetch,
+): Promise<ImageResultAsset[]> {
+  const validated = validateImageResultAssets(assets);
+  return await Promise.all(validated.map(async (asset) => {
+    if (asset.localPath?.trim()) {
+      return freezePreparedImageAsset({ ...asset }, asset.url);
+    }
+    const remote = await fetchRemoteImageBinary(asset.url, config, fetchImpl);
+    if (asset.contentType && asset.contentType !== remote.contentType) {
+      invalidImageAsset();
+    }
+    const bytes = Buffer.from(remote.bytes);
+    if (bytes.byteLength === 0) invalidImageAsset();
+    return freezePreparedImageAsset({
+      ...asset,
+      url: `data:${remote.contentType};base64,${bytes.toString('base64')}`,
+      contentType: remote.contentType,
+    }, asset.url);
+  }));
 }

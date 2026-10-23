@@ -308,6 +308,46 @@ describe('collectGeneratedImageAttachments', () => {
     expect(existsSync(recovered[0]!.localPath!)).toBe(true);
   });
 
+  it('withholds a recovered remote MIME mismatch before storage and recovers with prepared bytes', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-recovered-remote-mime-'));
+    tempDirs.push(personalFilesDir);
+    let responseCount = 0;
+    const fetchImpl = vi.fn(async () => {
+      responseCount += 1;
+      return responseCount === 1
+        ? new Response('<svg/>', { headers: { 'content-type': 'image/svg+xml' } })
+        : new Response(Buffer.from('recovered-png'), { headers: { 'content-type': 'image/png' } });
+    });
+    const turnMessages = (url: string) => [fromAny({
+      role: 'toolResult',
+      toolName: 'generate_image',
+      content: [],
+      details: {
+        mediaResult: {
+          provider: 'comfyui_mcp',
+          mode: 'create',
+          fallbackUsed: false,
+          images: [{ url, contentType: 'image/png', fileName: 'recovered.png' }],
+        },
+      },
+    })];
+
+    await expect(collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: turnMessages('https://images.example.test/unsafe.png'),
+      fetchImpl: fetchImpl as typeof fetch,
+    })).resolves.toEqual([]);
+    expect(existsSync(resolvePersonalImagesDir(personalFilesDir))).toBe(false);
+
+    const recovered = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: turnMessages('https://images.example.test/safe.png'),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(readFileSync(recovered[0]!.localPath!)).toEqual(Buffer.from('recovered-png'));
+  });
+
   it('attaches generate_image results from structured tool details', async () => {
     const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-generated-media-'));
     tempDirs.push(companionDataDir);

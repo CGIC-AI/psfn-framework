@@ -1,17 +1,14 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 
-import type { SatelliteCapabilities } from "../shared/protocol.js";
-
-const INPUT_CAPABILITIES = [
-  "text", "microphone_pcm", "final_transcript", "vision_upload", "wake_event", "device_location",
-] as const;
-const OUTPUT_CAPABILITIES = [
-  "text", "subtitle", "streamed_audio", "local_file_audio", "animation", "action",
-  "expression", "gaze", "servo", "artifact", "tool_activity", "emotion",
-] as const;
-const CONTROL_CAPABILITIES = ["interrupt", "mute", "sleep_wake", "presence", "session_attach", "touch", "approvals", "world_travel", "world_body"] as const;
-const SAFETY_CAPABILITIES = ["action_allowlist", "confirmation_required", "local_only"] as const;
+import {
+  SATELLITE_CONTROL_CAPABILITIES,
+  SATELLITE_INPUT_CAPABILITIES,
+  SATELLITE_OUTPUT_CAPABILITIES,
+  SATELLITE_SAFETY_CAPABILITIES,
+  type SatelliteCapabilities,
+} from "../shared/protocol.js";
+import { isRecord } from "../shared/runtime-guards.js";
 
 export interface HubDeviceIdentity {
   deviceId: string;
@@ -168,11 +165,11 @@ export function intersectCapabilities(
   maximum: Required<SatelliteCapabilities>,
 ): Required<SatelliteCapabilities> {
   if (!requested) return cloneCapabilities(maximum);
-  authorizeRequested(requested.safety, maximum.safety, SAFETY_CAPABILITIES, "safety");
+  authorizeRequested(requested.safety, maximum.safety, SATELLITE_SAFETY_CAPABILITIES, "safety");
   return {
-    input: authorizeRequested(requested.input, maximum.input, INPUT_CAPABILITIES, "input"),
-    output: authorizeRequested(requested.output, maximum.output, OUTPUT_CAPABILITIES, "output"),
-    control: authorizeRequested(requested.control, maximum.control, CONTROL_CAPABILITIES, "control"),
+    input: authorizeRequested(requested.input, maximum.input, SATELLITE_INPUT_CAPABILITIES, "input"),
+    output: authorizeRequested(requested.output, maximum.output, SATELLITE_OUTPUT_CAPABILITIES, "output"),
+    control: authorizeRequested(requested.control, maximum.control, SATELLITE_CONTROL_CAPABILITIES, "control"),
     safety: [...maximum.safety],
   };
 }
@@ -309,10 +306,10 @@ function parseMaximumCapabilities(
 ): Required<SatelliteCapabilities> {
   const prefix = `devices[${index}].maxCapabilities`;
   return {
-    input: parseCapabilityList(value.input, INPUT_CAPABILITIES, `${prefix}.input`),
-    output: parseCapabilityList(value.output, OUTPUT_CAPABILITIES, `${prefix}.output`),
-    control: parseCapabilityList(value.control, CONTROL_CAPABILITIES, `${prefix}.control`),
-    safety: parseCapabilityList(value.safety, SAFETY_CAPABILITIES, `${prefix}.safety`),
+    input: parseCapabilityList(value.input, SATELLITE_INPUT_CAPABILITIES, `${prefix}.input`),
+    output: parseCapabilityList(value.output, SATELLITE_OUTPUT_CAPABILITIES, `${prefix}.output`),
+    control: parseCapabilityList(value.control, SATELLITE_CONTROL_CAPABILITIES, `${prefix}.control`),
+    safety: parseCapabilityList(value.safety, SATELLITE_SAFETY_CAPABILITIES, `${prefix}.safety`),
   };
 }
 
@@ -369,8 +366,4 @@ function cloneCapabilities(capabilities: Required<SatelliteCapabilities>): Requi
     control: [...capabilities.control],
     safety: [...capabilities.safety],
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

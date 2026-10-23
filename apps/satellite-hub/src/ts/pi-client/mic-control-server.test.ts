@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import http from "node:http";
 import net from "node:net";
 import test from "node:test";
+
+import { WebSocketServer } from "ws";
 
 import type { PiClientConfig, PiClientControlConfig } from "../shared/env.js";
 import {
@@ -252,8 +255,48 @@ test("Pi control bounds multipart decoding and provider results with fresh recov
 });
 
 test("Pi control aborts signal-aware provider work when the real client socket disconnects and recovers", async () => {
-  const relay = new DisconnectAwareRelay();
-  const server = await startServer(relay, testLimits({
+  const hub = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(hub, "listening");
+  const hubAddress = hub.address();
+  assert.ok(hubAddress && typeof hubAddress !== "string");
+  const relayReady = Promise.withResolvers<void>();
+  let relayCalls = 0;
+  hub.on("connection", socket => {
+    socket.on("message", raw => {
+      const message = JSON.parse(raw.toString()) as { type?: unknown; requestId?: unknown };
+      if (message.type === "hello") {
+        socket.send(JSON.stringify({
+          type: "hello.ack",
+          sessionId: "relay-session",
+          channelId: "relay-channel",
+          deviceId: "pi-test-relay",
+          deviceName: "Pi Test Relay",
+          satelliteId: "pi-test-relay",
+          satelliteName: "Pi Test Relay",
+          capabilities: {},
+        }));
+        relayReady.resolve();
+      } else if (message.type === "relay.tts" && typeof message.requestId === "string") {
+        relayCalls += 1;
+        if (relayCalls === 2) {
+          socket.send(JSON.stringify({
+            type: "relay.tts.chunk",
+            requestId: message.requestId,
+            audio: Buffer.from("audio").toString("base64"),
+          }));
+          socket.send(JSON.stringify({
+            type: "relay.tts.done",
+            requestId: message.requestId,
+            mimeType: "audio/mpeg",
+          }));
+        }
+      }
+    });
+  });
+  const relay = new HubOpenAiRelayClient(piConfig(`ws://127.0.0.1:${hubAddress.port}/`));
+  relay.start();
+  await relayReady.promise;
+  const server = await startServer({ asClient: () => relay }, testLimits({
     maxProviderOperations: 1,
     providerTimeoutMs: 2_000,
   }));
@@ -261,24 +304,23 @@ test("Pi control aborts signal-aware provider work when the real client socket d
   const authority = `127.0.0.1:${port}`;
   try {
     const socket = await openProviderRequest(port, authority);
-    await waitFor(() => relay.calls === 1 && relay.active === 1);
+    await waitFor(() => relayCalls === 1);
     const disconnectedAt = Date.now();
     socket.destroy();
 
-    await waitFor(() => relay.aborts === 1 && relay.active === 0);
-    assert.ok(Date.now() - disconnectedAt < 500);
-    assert.equal(relay.settlements, 1);
-
-    const recovered = await httpRequest(port, "/v1/audio/speech", {
+    const recovered = await requestUntilAdmitted(port, "/v1/audio/speech", {
       method: "POST",
       headers: { Host: authority, Authorization: bearer(), "Content-Type": "application/json" },
       body: JSON.stringify({ input: "fresh" }),
-    });
+    }, disconnectedAt + 500);
     assert.equal(recovered.status, 200);
     assert.equal(recovered.body, "audio");
-    assert.equal(relay.calls, 2);
+    assert.equal(relayCalls, 2);
   } finally {
     await server.close();
+    relay.stop();
+    for (const socket of hub.clients) socket.terminate();
+    await new Promise<void>(resolve => hub.close(() => resolve()));
   }
 });
 
@@ -421,40 +463,6 @@ class BlockingRelay {
   }
 }
 
-class DisconnectAwareRelay {
-  calls = 0;
-  active = 0;
-  aborts = 0;
-  settlements = 0;
-
-  asClient(): HubOpenAiRelayClient {
-    return this as unknown as HubOpenAiRelayClient;
-  }
-
-  async synthesizeSpeech(
-    _input: string,
-    _options: unknown,
-    signal?: AbortSignal,
-  ): Promise<{ audio: Buffer; mimeType: string }> {
-    this.calls += 1;
-    if (this.calls > 1) return { audio: Buffer.from("audio"), mimeType: "audio/mpeg" };
-    this.active += 1;
-    try {
-      await new Promise<void>((_resolve, reject) => {
-        const onAbort = (): void => {
-          this.aborts += 1;
-          reject(new Error("aborted"));
-        };
-        signal?.addEventListener("abort", onAbort, { once: true });
-      });
-      throw new Error("unreachable");
-    } finally {
-      this.active -= 1;
-      this.settlements += 1;
-    }
-  }
-}
-
 async function startServer(
   relay: { asClient(): HubOpenAiRelayClient },
   limits: Readonly<PiControlResourceLimits>,
@@ -511,6 +519,20 @@ async function httpRequest(
     request.on("error", reject);
     request.end(body);
   });
+}
+
+async function requestUntilAdmitted(
+  port: number,
+  path: string,
+  options: { method?: string; headers?: Record<string, string | undefined>; body?: string },
+  deadline: number,
+): Promise<HttpResponse> {
+  while (true) {
+    const response = await httpRequest(port, path, options);
+    if (response.status !== 429) return response;
+    if (Date.now() >= deadline) throw new Error("Provider capacity did not recover after disconnect");
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
 }
 
 async function rawRequest(port: number, request: string): Promise<string> {
@@ -589,9 +611,9 @@ async function waitFor(predicate: () => boolean): Promise<void> {
   }
 }
 
-function piConfig(): PiClientConfig {
+function piConfig(hubUrl = "ws://127.0.0.1:1/"): PiClientConfig {
   return {
-    hubUrl: "ws://127.0.0.1:1/",
+    hubUrl,
     deviceId: "pi-test",
     deviceName: "Pi Test",
     realtimeAudioEnabled: false,

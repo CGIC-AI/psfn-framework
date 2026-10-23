@@ -4,7 +4,9 @@ export function hasExactKeys(
   optional: readonly string[] = [],
 ): boolean {
   const allowed = new Set([...required, ...optional]);
-  return required.every(key => key in record) && Object.keys(record).every(key => allowed.has(key));
+  return required.every(key => Object.hasOwn(record, key))
+    && optional.every(key => !(key in record) || Object.hasOwn(record, key))
+    && Object.keys(record).every(key => allowed.has(key));
 }
 
 export function asRecord(value: unknown): Record<string, unknown> | null {

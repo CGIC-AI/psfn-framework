@@ -23,6 +23,8 @@ test("forked Pi entrypoint contains repeated malformed HTTP and WebSocket input,
   await once(hub, "listening");
   const hubAddress = hub.address();
   assert.ok(hubAddress && typeof hubAddress !== "string");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-process-parser-"));
+  const audioMarker = path.join(root, "audio-started");
   const controlPort = await reservePort();
   const healthy = Promise.withResolvers<void>();
   const generations = { realtime: 0, relay: 0 };
@@ -49,7 +51,7 @@ test("forked Pi entrypoint contains repeated malformed HTTP and WebSocket input,
         else if (generation === 2) {
           socket.send(JSON.stringify({ type: "unknown.provider.command", data: HOSTILE_SENTINEL }));
         } else if (generation === 3) {
-          socket.send(JSON.stringify({ type: "status", data: "call_initialized", extra: HOSTILE_SENTINEL }));
+          socket.send(JSON.stringify({ type: "text", data: "audio-init", extra: HOSTILE_SENTINEL }));
         } else {
           socket.send(JSON.stringify(helloAck(kind)));
           if (kind === "realtime") {
@@ -78,19 +80,24 @@ test("forked Pi entrypoint contains repeated malformed HTTP and WebSocket input,
     });
   });
 
-  const child = spawnPiMain(`ws://127.0.0.1:${hubAddress.port}/`, controlPort);
+  const child = spawnPiMain(`ws://127.0.0.1:${hubAddress.port}/`, controlPort, {
+    PI_TEST_AUDIO_MARKER: audioMarker,
+    AUDIO_OUTPUT_COMMAND: `${process.execPath} -e "require('node:fs').writeFileSync(process.env.PI_TEST_AUDIO_MARKER,'started');process.stdin.resume()"`,
+  });
   try {
     await withTimeout(healthy.promise, 15_000);
     assert.equal(child.process.exitCode, null);
     assert.deepEqual(generations, { realtime: 4, relay: 4 });
     assert.ok(relaySocket);
     assert.equal(relayProviderRequests, 0);
+    assert.equal(fs.existsSync(audioMarker), false);
 
     const authority = `127.0.0.1:${controlPort}`;
     const hostileTargets = [
       "http://[",
       `http://attacker.example/${HOSTILE_SENTINEL}`,
       `//attacker.example/${HOSTILE_SENTINEL}`,
+      "/mic%ZZ",
       `/mic?value=${HOSTILE_SENTINEL}`,
     ];
     for (let repetition = 0; repetition < 2; repetition += 1) {
@@ -137,6 +144,7 @@ test("forked Pi entrypoint contains repeated malformed HTTP and WebSocket input,
     await stopChild(child.process);
     for (const socket of hub.clients) socket.terminate();
     await closeWebSocketServer(hub);
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 

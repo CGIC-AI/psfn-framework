@@ -71,11 +71,15 @@ test("Pi and Device Studio reject an identical generated hostile Hub message mat
     { type: "emotion.snapshot", data: { ...(VALID_HUB_MESSAGES[20]?.data as Record<string, unknown>), discrete: [{ label: "x".repeat(65), score: 0.5 }] } },
     { type: "emotion.snapshot", data: { ...(VALID_HUB_MESSAGES[20]?.data as Record<string, unknown>), acacAxes: [{ axis: "agency", score: 0.5 }, { axis: "agency", score: 0.4 }] } },
     { type: "emotion.snapshot", data: { ...(VALID_HUB_MESSAGES[20]?.data as Record<string, unknown>), timestamp: "not-a-timestamp" } },
+    Object.assign(Object.create({ data: "inherited" }) as Record<string, unknown>, { type: "status" }),
+    Object.assign(Object.create({ type: "status" }) as Record<string, unknown>, { data: "inherited" }),
+    { type: "message", data: Object.assign(Object.create({ content: "inherited" }) as Record<string, unknown>, { role: "assistant" }) },
+    JSON.parse('{"type":"status","data":"ok","__proto__":{"polluted":true}}') as unknown,
   );
 
   for (const value of hostile) {
     const raw = typeof value === "string" ? value : JSON.stringify(value);
     assert.equal(parsePiHubMessage(raw).kind, "invalid");
-    assert.equal(parseHubMessage(raw).ok, false);
+    assert.equal(parseHubMessage(value).ok, false);
   }
 });

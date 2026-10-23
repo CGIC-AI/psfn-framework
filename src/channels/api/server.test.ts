@@ -363,7 +363,7 @@ function rawWebSocketUpgradeStatus(port: number, headers: readonly string[]): Pr
       resolve(Number.parseInt(match[1], 10));
     });
     socket.once('connect', () => {
-      socket.write([
+      socket.write(Buffer.from([
         'GET /v1/voice/ws HTTP/1.1',
         ...headers,
         'Upgrade: websocket',
@@ -372,7 +372,7 @@ function rawWebSocketUpgradeStatus(port: number, headers: readonly string[]): Pr
         'Sec-WebSocket-Version: 13',
         '',
         '',
-      ].join('\r\n'));
+      ].join('\r\n'), 'latin1'));
     });
   });
 }
@@ -2687,6 +2687,143 @@ describe('ApiServer startup auth guard', () => {
         Host: 'console.example.test',
       })).resolves.toBe(403);
       expect(voice.probe.opened).toHaveLength(0);
+    } finally {
+      await stopServer(server);
+    }
+  });
+
+  it('rejects noncanonical raw Host authorities before ambient-cookie voice admission', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const voice = createVoiceHooksProbe();
+    const adminToken = 'dedicated-admin-token-483b62fc095ae71d';
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      adminToken,
+      corsAllowedOrigins: [
+        'https://console.example.test',
+        'https://console.example.test:8443',
+        'https://127.0.0.1',
+        'https://[2001:db8::1]:9443',
+        'https://xn--bcher-kva.example.test',
+      ],
+      voiceWebSocketHooks: voice.hooks,
+    });
+    await server.init();
+    clearDiagnosticLogRingBufferForTests();
+
+    const rejectedAuthorities = [
+      { origin: 'https://console.example.test', host: 'console.example.test\\evil' },
+      { origin: 'https://console.example.test', host: '%63onsole.example.test' },
+      { origin: 'https://console.example.test', host: 'conso\tle.example.test' },
+      { origin: 'https://console.example.test', host: 'conso le.example.test' },
+      { origin: 'https://console.example.test', host: 'conso\x01le.example.test' },
+      { origin: 'https://console.example.test', host: 'console.example.test@attacker.invalid' },
+      { origin: 'https://console.example.test', host: 'console.example.test.' },
+      { origin: 'https://console.example.test', host: 'console..example.test' },
+      { origin: 'https://console.example.test', host: 'Console.example.test' },
+      { origin: 'https://console.example.test', host: 'console.example.test:' },
+      { origin: 'https://console.example.test', host: 'console.example.test:443' },
+      { origin: 'https://console.example.test', host: 'console.example.test:0443' },
+      { origin: 'https://console.example.test', host: 'console.example.test:0' },
+      { origin: 'https://console.example.test', host: 'console.example.test:65536' },
+      { origin: 'https://console.example.test', host: 'console.example.test/path' },
+      { origin: 'https://console.example.test', host: 'console.example.test?query' },
+      { origin: 'https://console.example.test', host: 'console.example.test#fragment' },
+      { origin: 'https://console.example.test:8443', host: 'console.example.test' },
+      { origin: 'https://console.example.test:8443', host: 'console.example.test:08443' },
+      { origin: 'https://127.0.0.1', host: '127.1' },
+      { origin: 'https://127.0.0.1', host: '0177.0.0.1' },
+      { origin: 'https://127.0.0.1', host: '0x7f.0.0.1' },
+      { origin: 'https://127.0.0.1', host: '2130706433' },
+      { origin: 'https://127.0.0.1', host: '127.000.000.001' },
+      { origin: 'https://[2001:db8::1]:9443', host: '2001:db8::1:9443' },
+      { origin: 'https://[2001:db8::1]:9443', host: '[2001:DB8::1]:9443' },
+      { origin: 'https://[2001:db8::1]:9443', host: '[2001:0db8::1]:9443' },
+      { origin: 'https://[2001:db8::1]:9443', host: '[2001:db8::1]' },
+      { origin: 'https://[2001:db8::1]:9443', host: '[2001:db8::1]:09443' },
+      { origin: 'https://xn--bcher-kva.example.test', host: 'b\u00fccher.example.test' },
+      { origin: 'https://xn--bcher-kva.example.test', host: 'XN--BCHER-KVA.example.test' },
+    ] as const;
+
+    try {
+      await server.start();
+      for (const { origin, host } of rejectedAuthorities) {
+        const status = await rawWebSocketUpgradeStatus(port, [
+          `Host: ${host}`,
+          `Origin: ${origin}`,
+          `Cookie: psfn_token=${adminToken}`,
+        ]);
+        expect([400, 403], host).toContain(status);
+      }
+      const duplicateHostStatus = await rawWebSocketUpgradeStatus(port, [
+        'Host: console.example.test',
+        'Host: attacker.invalid',
+        'Origin: https://console.example.test',
+        `Cookie: psfn_token=${adminToken}`,
+      ]);
+      expect([400, 403]).toContain(duplicateHostStatus);
+      expect(voice.probe.opened).toHaveLength(0);
+
+      const recovery = await openWebSocket(port, '/v1/voice/ws', {
+        Cookie: `psfn_token=${adminToken}`,
+        Host: 'console.example.test',
+        Origin: 'https://console.example.test',
+      });
+      await waitFor(() => voice.probe.opened.length === 1);
+      recovery.close();
+
+      const diagnosticRecords = JSON.stringify(getRecentDiagnosticLogRecords());
+      expect(diagnosticRecords).not.toContain(adminToken);
+      for (const { host } of rejectedAuthorities) {
+        expect(diagnosticRecords).not.toContain(host);
+      }
+    } finally {
+      await stopServer(server);
+      clearDiagnosticLogRingBufferForTests();
+    }
+  });
+
+  it('accepts canonical DNS, IPv4 and bracketed IPv6 Host authorities for voice cookies', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const voice = createVoiceHooksProbe();
+    const adminToken = 'dedicated-admin-token-483b62fc095ae71d';
+    const acceptedAuthorities = [
+      { origin: 'https://console.example.test', host: 'console.example.test' },
+      { origin: 'https://192.0.2.80:8443', host: '192.0.2.80:8443' },
+      { origin: 'https://[2001:db8::1]:9443', host: '[2001:db8::1]:9443' },
+      { origin: 'https://xn--bcher-kva.example.test', host: 'xn--bcher-kva.example.test' },
+    ] as const;
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      adminToken,
+      corsAllowedOrigins: acceptedAuthorities.map(({ origin }) => origin),
+      voiceWebSocketHooks: voice.hooks,
+    });
+    await server.init();
+
+    try {
+      await server.start();
+      for (const { origin, host } of acceptedAuthorities) {
+        await expect(rawWebSocketUpgradeStatus(port, [
+          `Host: ${host}`,
+          `Origin: ${origin}`,
+          `Cookie: psfn_token=${adminToken}`,
+        ]), host).resolves.toBe(101);
+      }
+      await waitFor(() => voice.probe.opened.length === acceptedAuthorities.length);
+      expect(voice.probe.credentialSources).toEqual(
+        acceptedAuthorities.map(() => 'admin_cookie'),
+      );
     } finally {
       await stopServer(server);
     }

@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http';
+import { isIP } from 'node:net';
 import {
   getBearerToken,
   getCookieValue,
@@ -95,6 +96,7 @@ export interface ResolveApiPrincipalOptions {
 interface ParsedCorsOrigin {
   origin: string;
   protocol: 'http:' | 'https:';
+  authority: string;
   hostname: string;
   port: string;
 }
@@ -148,6 +150,7 @@ function parseHttpOrigin(value: string): ParsedCorsOrigin | null {
   return {
     origin: parsed.origin,
     protocol: parsed.protocol,
+    authority: parsed.host,
     hostname: parsed.hostname.toLowerCase(),
     port: parsed.port,
   };
@@ -184,6 +187,68 @@ function parseRequestHostHeader(
   return parseHttpOrigin(`${protocol}//${trimmed}`);
 }
 
+function hasCanonicalPort(port: string | undefined): boolean {
+  if (port === undefined) return true;
+  if (!/^[1-9]\d{0,4}$/u.test(port)) return false;
+  return Number.parseInt(port, 10) <= 65_535;
+}
+
+function hasCanonicalIpv4Address(hostname: string): boolean {
+  const octets = hostname.split('.');
+  return octets.length === 4 && octets.every((octet) => (
+    /^(?:0|[1-9]\d{0,2})$/u.test(octet)
+    && Number.parseInt(octet, 10) <= 255
+  ));
+}
+
+function hasCanonicalDnsName(hostname: string): boolean {
+  if (hostname.length === 0 || hostname.length > 253) return false;
+  return hostname.split('.').every((label) => (
+    label.length > 0
+    && label.length <= 63
+    && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u.test(label)
+  ));
+}
+
+function parseCanonicalRequestHostHeader(
+  hostHeader: string,
+  protocol: 'http:' | 'https:',
+): ParsedCorsOrigin | null {
+  if (!/^[\x21-\x7e]+$/u.test(hostHeader)) return null;
+
+  let hostname: string;
+  let port: string | undefined;
+  if (hostHeader.startsWith('[')) {
+    const closingBracket = hostHeader.indexOf(']');
+    if (closingBracket <= 1) return null;
+    hostname = hostHeader.slice(0, closingBracket + 1);
+    const suffix = hostHeader.slice(closingBracket + 1);
+    if (suffix.length > 0) {
+      if (!suffix.startsWith(':')) return null;
+      port = suffix.slice(1);
+    }
+    const address = hostname.slice(1, -1);
+    if (!/^[0-9a-f:]+$/u.test(address) || isIP(address) !== 6) return null;
+  } else {
+    const separator = hostHeader.indexOf(':');
+    if (separator >= 0) {
+      if (hostHeader.indexOf(':', separator + 1) >= 0) return null;
+      hostname = hostHeader.slice(0, separator);
+      port = hostHeader.slice(separator + 1);
+    } else {
+      hostname = hostHeader;
+    }
+    const numericAddress = /^[0-9.]+$/u.test(hostname);
+    if (numericAddress ? !hasCanonicalIpv4Address(hostname) : !hasCanonicalDnsName(hostname)) {
+      return null;
+    }
+  }
+  if (!hasCanonicalPort(port)) return null;
+
+  const parsed = parseHttpOrigin(`${protocol}//${hostHeader}`);
+  return parsed?.authority === hostHeader ? parsed : null;
+}
+
 function rawHeaderValues(req: IncomingMessage, name: string): string[] {
   const values: string[] = [];
   for (let index = 0; index < req.rawHeaders.length; index += 2) {
@@ -211,7 +276,9 @@ export function hasExactTrustedRequestOrigin(
   if (!parsedOrigin || parsedOrigin.origin !== origin || !trustedOrigins.has(parsedOrigin.origin)) {
     return false;
   }
-  const requestAuthority = parseRequestHostHeader(hosts[0]!, parsedOrigin.protocol);
+  const requestAuthority = required
+    ? parseCanonicalRequestHostHeader(hosts[0]!, parsedOrigin.protocol)
+    : parseRequestHostHeader(hosts[0]!, parsedOrigin.protocol);
   return requestAuthority?.origin === parsedOrigin.origin;
 }
 

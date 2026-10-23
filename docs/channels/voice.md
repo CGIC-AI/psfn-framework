@@ -249,6 +249,12 @@ but rejected on this surface with 403. Cookie credentials are browser-only:
 they require one exact configured CORS origin and a single Host authority that
 matches it. Missing, duplicate, malformed, `null`, wildcard/sibling, cross-site,
 or Host-confused browser metadata is rejected before connection admission.
+For cookie upgrades, Host is a canonical ASCII authority: lowercase DNS names,
+four-component decimal IPv4, or lowercase compressed bracketed IPv6, followed
+only by an optional decimal port from 1 through 65535. Default ports must be
+omitted; a nondefault port must exactly match the Origin. Encoded characters,
+userinfo, whitespace, trailing or empty DNS labels, noncanonical IP aliases,
+and path/query/fragment syntax are rejected rather than normalized.
 Bearer and subprotocol clients may omit Origin, while a present Origin is held
 to the same exact policy. The insecure-local principal is available only under
 the explicit local-development setting with a literal loopback listener and

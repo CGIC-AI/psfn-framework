@@ -87,6 +87,12 @@ test("developer mode and exposed runtime startup fail closed on ambiguous author
     }
     assert.throws(() => new RealtimeHubServer(runtime, { agent: agent() }), /VOXTA_AUTH_TOKEN/);
   }
+  const undersizedSessionIds = config();
+  undersizedSessionIds.limits = { maxSessionIdBytes: 44 };
+  assert.throws(
+    () => new RealtimeHubServer(undersizedSessionIds, { agent: agent() }),
+    /generated realtime session identifier/,
+  );
 });
 
 test("HTTP and WebSocket Origin allowlists enforce the same authenticated boundary", async () => {
@@ -220,6 +226,101 @@ test("realtime thread labels cannot collide across enrolled device principals", 
   } finally {
     for (const socket of sockets) socket.terminate();
     await server.close();
+  }
+});
+
+test("authenticated realtime rejects an oversized requested session label before allocating history", async () => {
+  const captureAgent = new BlockingAgent();
+  const runtime = config();
+  runtime.limits = { maxSessionIdBytes: 64 };
+  const server = new RealtimeHubServer(runtime, { agent: captureAgent });
+  await server.start();
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const rejectedSockets: WebSocket[] = [];
+  let recovered: WebSocket | undefined;
+  try {
+    for (const sessionId of ["x".repeat(65), "invalid\u0000label", 42] as unknown[]) {
+      const rejected: WebSocket = new WebSocket(`ws://127.0.0.1:${address.port}`);
+      rejectedSockets.push(rejected);
+      await once(rejected, "open");
+      rejected.send(JSON.stringify({ type: "hello", deviceId: "office-device", credential, sessionId }));
+      assert.equal((await once(rejected, "close"))[0], 1008);
+    }
+    assert.equal(captureAgent.calls.length, 0);
+
+    recovered = new WebSocket(`ws://127.0.0.1:${address.port}`);
+    const messages: HubToClientMessage[] = [];
+    recovered.on("message", raw => messages.push(JSON.parse(raw.toString()) as HubToClientMessage));
+    await once(recovered, "open");
+    recovered.send(JSON.stringify({
+      type: "hello",
+      deviceId: "office-device",
+      credential,
+      sessionId: "valid-label",
+    }));
+    await waitFor(() => messages.some(message => message.type === "hello.ack"));
+  } finally {
+    for (const socket of rejectedSockets) socket.terminate();
+    recovered?.terminate();
+    await server.close();
+  }
+});
+
+test("failed authenticated replies cannot retain histories or principal mappings past the global byte cap", async () => {
+  const captureAgent = new FailingAgent();
+  const runtime = config();
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "hub-session-bytes-"));
+  runtime.artifactsRoot = temporary;
+  runtime.limits = {
+    maxSessionIdBytes: 64,
+    maxSessionHistoryMessageBytes: 128,
+    maxSessionHistoryBytes: 128,
+    maxSessionHistoryTotalBytes: 220,
+  };
+  const server = new RealtimeHubServer(runtime, { agent: captureAgent });
+  await server.start();
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const sockets: WebSocket[] = [];
+  const connect = async (label: string): Promise<{ socket: WebSocket; messages: HubToClientMessage[]; sessionId: string }> => {
+    const socket = new WebSocket(`ws://127.0.0.1:${address.port}`);
+    sockets.push(socket);
+    const messages: HubToClientMessage[] = [];
+    socket.on("message", raw => messages.push(JSON.parse(raw.toString()) as HubToClientMessage));
+    await once(socket, "open");
+    socket.send(JSON.stringify({ type: "hello", deviceId: "office-device", credential, sessionId: label }));
+    await waitFor(() => messages.some(message => message.type === "hello.ack"));
+    const ack = messages.find(message => message.type === "hello.ack");
+    assert.ok(ack?.type === "hello.ack");
+    return { socket, messages, sessionId: ack.sessionId };
+  };
+  const sendTurn = async (client: { socket: WebSocket; messages: HubToClientMessage[] }, text: string): Promise<void> => {
+    const errorsBefore = client.messages.filter(message => message.type === "error-event").length;
+    client.socket.send(JSON.stringify({ type: "user.text", text }));
+    await waitFor(() => client.messages.filter(message => message.type === "error-event").length > errorsBefore);
+  };
+  try {
+    const first = await connect("first");
+    await sendTurn(first, "a".repeat(80));
+    const firstClosed = once(first.socket, "close");
+    first.socket.close();
+    await firstClosed;
+
+    const second = await connect("second");
+    await sendTurn(second, "b".repeat(80));
+    const secondClosed = once(second.socket, "close");
+    second.socket.close();
+    await secondClosed;
+
+    const recovered = await connect("first");
+    assert.notEqual(recovered.sessionId, first.sessionId);
+    await sendTurn(recovered, "probe");
+    assert.deepEqual(captureAgent.calls.at(-1)?.history?.map(message => message.content), ["probe"]);
+  } finally {
+    for (const socket of sockets) socket.terminate();
+    await server.close();
+    fs.rmSync(temporary, { recursive: true, force: true });
   }
 });
 
@@ -1071,6 +1172,17 @@ class BlockingAgent implements FrameworkAgentAdapter {
     const response = `reply:${input.userText}`;
     yield response;
     return response;
+  }
+
+  async close(): Promise<void> {}
+}
+
+class FailingAgent implements FrameworkAgentAdapter {
+  readonly calls: ReplyInput[] = [];
+
+  async *streamReply(input: ReplyInput): AsyncGenerator<string, string, void> {
+    this.calls.push(input);
+    throw new Error("invented provider failure");
   }
 
   async close(): Promise<void> {}

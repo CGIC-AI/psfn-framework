@@ -301,9 +301,13 @@ pipeline is a single serialized task per connection:
 - final assistant text is appended to the transport session history
   ([`server.ts`](/apps/satellite-hub/src/ts/hub/server.ts#L861-L1049)).
 
-`SessionStore` is explicitly transport-side continuity only: it keeps the last
-12 messages per session with a TTL (`SESSION_TTL_SECONDS`, default 300 s). PSFN
-Framework owns authoritative conversation memory
+`SessionStore` is explicitly transport-side continuity only: it keeps at most
+12 messages per session with a TTL (`SESSION_TTL_SECONDS`, default 300 s).
+Identifiers/thread labels are limited to 256 UTF-8 bytes, each message to 1 MiB,
+each session to 4 MiB, and the full cache to 16 MiB including identifier bytes.
+Byte-limit eviction also releases the principal/thread mapping, so reconnecting
+cannot retain an evicted history by an orphaned selector. PSFN Framework owns
+authoritative conversation memory
 ([`session-store.ts`](/apps/satellite-hub/src/ts/hub/session-store.ts#L11-L44)).
 
 ### Framework agent adapter and satellite claims

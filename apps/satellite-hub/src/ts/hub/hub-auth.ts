@@ -5,6 +5,7 @@ import type { Duplex } from "node:stream";
 import type { HubConfig } from "../shared/env.js";
 import { assertStrongHubCredential } from "../shared/credentials.js";
 import { authenticateHubDevice, requireCurrentHubDeviceEnrollment, type HubDeviceIdentity } from "./device-registry.js";
+import { resolveHubResourceLimits } from "./transport-resources.js";
 
 export interface HubAccessConfig {
   developerMode: boolean;
@@ -20,7 +21,18 @@ export interface HubPrincipal {
 /** One authority for native credentials, browser origins and local development. */
 export class HubAccess {
   private readonly realtimeSessions = new Map<string, string>();
-  constructor(private readonly config: HubConfig) {
+  private readonly maxSessionIdBytes: number;
+  private readonly maxSessions: number;
+  constructor(
+    private readonly config: HubConfig,
+    private readonly onRealtimeSessionEvicted: (sessionId: string) => void = () => undefined,
+  ) {
+    const limits = resolveHubResourceLimits(config.limits);
+    this.maxSessionIdBytes = limits.maxSessionIdBytes;
+    this.maxSessions = limits.maxSessions;
+    if (this.maxSessionIdBytes < Buffer.byteLength("realtime:00000000-0000-4000-8000-000000000000", "utf8")) {
+      throw new Error("Hub session identifier limit cannot hold a generated realtime session identifier");
+    }
     if (config.voxta.sessionId || config.voxta.chatId) {
       throw new Error("Remove VOXTA_SESSION_ID and VOXTA_CHAT_ID: authenticated sessions are allocated by the Hub");
     }
@@ -101,19 +113,33 @@ export class HubAccess {
     }
   }
 
-  realtimeSession(device: HubDeviceIdentity, requested: string | undefined): string {
-    const key = JSON.stringify([device.deviceId, device.companionId, device.enrollmentVersion, requested?.trim() || null]);
+  realtimeSession(device: HubDeviceIdentity, requested: unknown): string {
+    const label = normalizeRequestedSessionLabel(requested, this.maxSessionIdBytes);
+    const key = JSON.stringify([device.deviceId, device.companionId, device.enrollmentVersion, label]);
     let session = this.realtimeSessions.get(key);
     if (!session) {
       session = `realtime:${randomUUID()}`;
-      if (this.realtimeSessions.size >= (this.config.limits?.maxSessions ?? 128)) {
-        this.realtimeSessions.delete(this.realtimeSessions.keys().next().value!);
+      if (this.realtimeSessions.size >= this.maxSessions) {
+        const oldestKey = this.realtimeSessions.keys().next().value as string;
+        const evicted = this.realtimeSessions.get(oldestKey)!;
+        this.realtimeSessions.delete(oldestKey);
+        this.onRealtimeSessionEvicted(evicted);
       }
       this.realtimeSessions.set(key, session);
     }
     this.realtimeSessions.delete(key);
     this.realtimeSessions.set(key, session);
     return session;
+  }
+
+  forgetRealtimeSession(sessionId: string): void {
+    for (const [key, session] of this.realtimeSessions) {
+      if (session === sessionId) this.realtimeSessions.delete(key);
+    }
+  }
+
+  clearRealtimeSessions(): void {
+    this.realtimeSessions.clear();
   }
 
   allowRealtimeUpgrade(request: http.IncomingMessage): boolean {
@@ -129,6 +155,17 @@ export class HubAccess {
       throw new Error("VOXTA_AUTH_TOKEN must not reuse an enrolled device credential");
     }
   }
+}
+
+function normalizeRequestedSessionLabel(value: unknown, maxBytes: number): string | null {
+  if (value === undefined) return null;
+  if (typeof value !== "string") throw new Error("Hub requested session identifier is invalid");
+  const normalized = value.trim();
+  if (!normalized) return null;
+  if (Buffer.byteLength(normalized, "utf8") > maxBytes || /[\u0000-\u001f\u007f]/u.test(normalized)) {
+    throw new Error("Hub requested session identifier exceeds byte or format limit");
+  }
+  return normalized;
 }
 
 export function rejectHubUpgrade(socket: Duplex, status: 400 | 401 | 403 | 404 | 429): void {

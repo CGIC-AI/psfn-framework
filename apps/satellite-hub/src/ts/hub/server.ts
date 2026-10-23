@@ -141,11 +141,16 @@ export class RealtimeHubServer {
   ) {
     this.resources = options.resources ?? new HubResources(config.limits);
     this.wsServer = new WebSocketServer({ noServer: true, autoPong: false, maxPayload: this.resources.limits.maxFrameBytes, perMessageDeflate: false });
-    this.access = new HubAccess(config);
+    this.access = new HubAccess(config, sessionId => this.sessions.delete(sessionId));
     if (config.deviceRegistry && !config.psfn.deviceAssertionIssuer) {
       throw new Error("Hub device registry requires the device assertion signing authority");
     }
-    this.sessions = new SessionStore(config.sessionTtlSeconds, this.resources.limits.maxSessions);
+    this.sessions = new SessionStore(
+      config.sessionTtlSeconds,
+      this.resources.limits.maxSessions,
+      this.resources.limits,
+      { onEvict: sessionId => this.access.forgetRealtimeSession(sessionId) },
+    );
     this.embodiedSessions = new EmbodiedSessionRegistry(resolveChannelType(config));
     this.agent = options.agent ?? createFrameworkAgent(config);
     this.eidoverse = options.eidoverse
@@ -430,7 +435,12 @@ export class RealtimeHubServer {
         if (error && (error as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") reject(error); else resolve();
       })),
     ];
-    await this.resources.shutdown(steps);
+    try {
+      await this.resources.shutdown(steps);
+    } finally {
+      this.sessions.clear();
+      this.access.clearRealtimeSessions();
+    }
   }
 }
 

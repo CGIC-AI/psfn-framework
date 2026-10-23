@@ -598,6 +598,19 @@ cumulative UTF-8 bytes before each append; a Voxta overflow aborts the turn
 before TTS, artifact writes, assistant history, or `replyChunk`. Counters avoid
 rescanning retained text for every small delta.
 
+Realtime transport history also has independent UTF-8 retention limits. Session
+identifiers and requested thread labels are at most `maxSessionIdBytes` (256
+bytes); control characters are forbidden in requested labels. One retained
+message is at most `maxSessionHistoryMessageBytes` (1 MiB), one session retains
+at most `maxSessionHistoryBytes` (4 MiB), and all sessions together retain at
+most `maxSessionHistoryTotalBytes` (16 MiB), including identifier bytes. The
+existing 12-message and `maxSessions` count ceilings remain in force. Oldest
+messages or sessions are evicted before the aggregate can exceed its budget;
+session eviction also releases the authenticated principal/thread mapping so a
+later reconnect starts with a fresh transport session. These bounds protect the
+short-lived Hub continuity cache only; PSFN remains the authoritative memory
+owner.
+
 `HUB_RESOURCE_LIMITS_PATH` optionally points to a JSON object
 `{"schemaVersion":1,"limits":{"maxFrameBytes":262144}}` relative to the Hub
 root. Omitted limits retain these defaults; unknown keys and nonpositive or

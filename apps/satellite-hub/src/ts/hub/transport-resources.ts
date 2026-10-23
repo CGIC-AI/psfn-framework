@@ -23,6 +23,10 @@ export const DEFAULT_HUB_LIMITS = Object.freeze({
   maxQueuedBytes: 1024 * 1024,
   maxBufferedBytes: 1024 * 1024,
   maxSessions: 128,
+  maxSessionIdBytes: 256,
+  maxSessionHistoryMessageBytes: 1024 * 1024,
+  maxSessionHistoryBytes: 4 * 1024 * 1024,
+  maxSessionHistoryTotalBytes: 16 * 1024 * 1024,
   idleTimeoutMs: 30_000,
   authenticationTimeoutMs: 5_000,
   httpBodyTimeoutMs: 10_000,
@@ -55,6 +59,10 @@ export function resolveHubResourceLimits(overrides: Partial<HubResourceLimits> =
     limits[key as keyof HubResourceLimits] = value;
   }
   if (limits.maxVisionFileBytes > limits.maxVisionBodyBytes) throw new Error("Vision file limit exceeds body limit");
+  if (limits.maxSessionHistoryMessageBytes > limits.maxSessionHistoryBytes
+    || limits.maxSessionHistoryBytes + limits.maxSessionIdBytes > limits.maxSessionHistoryTotalBytes) {
+    throw new Error("Hub session history limits are inconsistent");
+  }
   return limits;
 }
 

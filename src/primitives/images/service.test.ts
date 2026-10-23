@@ -506,6 +506,102 @@ describe('ImageService', () => {
       });
   });
 
+  it('rejects unsafe structured and protocol MCP MIME claims without storage, then recovers', async () => {
+    const settledAttempts: ImageProviderAttempt[] = [];
+    let invocationCount = 0;
+    const mcpInvoker = vi.fn(async () => {
+      invocationCount += 1;
+      const payload = invocationCount === 1
+        ? {
+            structuredContent: {
+              images: [{
+                url: 'data:text/html;base64,PGh0bWw+',
+                content_type: 'image/png',
+              }],
+            },
+          }
+        : invocationCount === 2
+          ? {
+              content: [{
+                type: 'image',
+                data: 'PHN2Zy8+',
+                mimeType: 'image/svg+xml',
+              }],
+            }
+          : {
+              structuredContent: {
+                images: [{
+                  url: 'data:image/png;base64,AQID',
+                  content_type: 'image/png',
+                }],
+              },
+            };
+      return {
+        serverId: 'comfyui',
+        toolName: 'generate_image',
+        isError: false,
+        withheld: false,
+        effectiveText: JSON.stringify(payload),
+      };
+    });
+    const service = new ImageService(
+      { imageProvider: 'comfyui_mcp' },
+      vi.fn() as typeof fetch,
+      {
+        mcpInvoker,
+        onProviderAttempt: attempt => { settledAttempts.push(attempt); },
+      },
+    );
+
+    for (const prompt of ['mislabeled html', 'unsupported svg']) {
+      await expect(service.create({ prompt })).rejects.toMatchObject({
+        code: 'IMAGE_PROVIDER_RESPONSE_INVALID',
+        message: 'Image provider returned an invalid image asset',
+      });
+    }
+    const recovered = await service.create({ prompt: 'valid raster' });
+    expect(recovered.images).toHaveLength(1);
+    expect(settledAttempts.map(attempt => attempt.status)).toEqual(['failure', 'failure', 'success']);
+    expect(JSON.stringify(settledAttempts)).not.toMatch(/data:text\/html|svg\+xml/u);
+  });
+
+  it('rejects MIME-conflicting data URLs and unsupported declared remote MIME', async () => {
+    let invocationCount = 0;
+    const service = new ImageService(
+      { imageProvider: 'comfyui_mcp' },
+      vi.fn() as typeof fetch,
+      {
+        mcpInvoker: vi.fn(async () => {
+          invocationCount += 1;
+          return {
+            serverId: 'comfyui',
+            toolName: 'generate_image',
+            isError: false,
+            withheld: false,
+            effectiveText: JSON.stringify({
+              structuredContent: {
+                images: [invocationCount === 1
+                  ? {
+                      url: 'data:image/jpeg;base64,AQID',
+                      content_type: 'image/png',
+                    }
+                  : {
+                      url: 'https://images.example.test/vector.svg',
+                      content_type: 'image/svg+xml',
+                    }],
+              },
+            }),
+          };
+        }),
+      },
+    );
+
+    await expect(service.create({ prompt: 'conflicting MIME' }))
+      .rejects.toMatchObject({ code: 'IMAGE_PROVIDER_RESPONSE_INVALID' });
+    await expect(service.create({ prompt: 'unsupported declared MIME' }))
+      .rejects.toMatchObject({ code: 'IMAGE_PROVIDER_RESPONSE_INVALID' });
+  });
+
   it('accepts a standard MCP resource link without optional MIME metadata', async () => {
     const service = new ImageService(
       { imageProvider: 'comfyui_mcp' },
@@ -832,10 +928,11 @@ describe('ImageService', () => {
       systemDataDir: join(companionDataDir, '..', 'system-data'),
     }), fetchMock as typeof fetch);
 
-    const result = await service.create({ prompt: 'an inaccessible service' });
+    await expect(service.create({ prompt: 'an inaccessible service' }))
+      .rejects.toMatchObject({ code: 'REMOTE_FETCH_BLOCKED' });
 
     expect(privateAssetFetches).toBe(0);
-    expect(result.images[0]?.localPath).toBeUndefined();
+    expect(readdirSync(companionDataDir)).toEqual([]);
   });
 
   it('persists generated images under the personal files root when configured', async () => {
@@ -1671,6 +1768,67 @@ describe('ImageService', () => {
     expect(readdirSync(generatedImagesDir)).toEqual([]);
 
     const recovery = service.create({ prompt: 'recovered', provider: 'comfyui' });
+    await vi.runAllTimersAsync();
+    const recovered = await recovery;
+    expect(recovered.images).toHaveLength(1);
+    expect(existsSync(recovered.images[0]!.localPath!)).toBe(true);
+  });
+
+  it('fails closed on unsupported remote ComfyUI MIME without leaving artifacts and recovers', async () => {
+    vi.useFakeTimers();
+    const generatedImagesDir = mkdtempSync(join(tmpdir(), 'psfn-image-comfy-mime-'));
+    tempDirs.push(generatedImagesDir);
+    let submitCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === 'https://comfy.example.test/prompt') {
+        submitCount += 1;
+        return jsonResponse({ prompt_id: `comfy-mime-${submitCount}` });
+      }
+      if (url.startsWith('https://comfy.example.test/history/comfy-mime-')) {
+        const promptId = url.split('/').at(-1)!;
+        return jsonResponse({
+          [promptId]: {
+            status: { status_str: 'success', completed: true },
+            outputs: {
+              image: { images: [{ filename: `${promptId}.png`, type: 'output' }] },
+            },
+          },
+        });
+      }
+      if (url.includes('filename=comfy-mime-1.png')) {
+        return new Response('<svg/>', {
+          status: 200,
+          headers: { 'content-type': 'image/svg+xml' },
+        });
+      }
+      if (url.includes('filename=comfy-mime-2.png')) {
+        return binaryResponse(Uint8Array.from([1, 2, 3]));
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    const service = new ImageService(
+      {
+        comfyUiBaseUrl: 'https://comfy.example.test',
+        webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+        imageWorkflows: {
+          comfyUi: {
+            create: { workflow: { node: { class_type: 'Test', inputs: {} } } },
+          },
+        },
+      },
+      fetchMock as typeof fetch,
+      { generatedImagesDir },
+    );
+
+    const invalid = service.create({ prompt: 'unsupported remote MIME', provider: 'comfyui' });
+    const invalidAssertion = expect(invalid)
+      .rejects.toThrow('Remote image fetch returned an unsupported image content type');
+    await vi.runAllTimersAsync();
+    await invalidAssertion;
+    expect(readdirSync(generatedImagesDir)).toEqual([]);
+
+    const recovery = service.create({ prompt: 'valid raster', provider: 'comfyui' });
     await vi.runAllTimersAsync();
     const recovered = await recovery;
     expect(recovered.images).toHaveLength(1);

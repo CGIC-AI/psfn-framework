@@ -176,4 +176,30 @@ describe('fetchRemoteImageBinary', () => {
     );
     expect([...result.bytes]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
   });
+
+  it('rejects an unsupported remote image MIME and recovers for a raster response', async () => {
+    const fetchImpl = vi.fn(async () => new Response('<svg/>', {
+      status: 200,
+      headers: { 'content-type': 'image/svg+xml' },
+    }));
+    const config = {
+      webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+    };
+
+    await expect(fetchRemoteImageBinary(
+      'https://images.example.test/vector.svg',
+      config,
+      fetchImpl as typeof fetch,
+    )).rejects.toThrow('Remote image fetch returned an unsupported image content type');
+
+    fetchImpl.mockImplementationOnce(async () => new Response(Uint8Array.from([1, 2, 3]), {
+      status: 200,
+      headers: { 'content-type': 'image/png' },
+    }));
+    await expect(fetchRemoteImageBinary(
+      'https://images.example.test/recovered.png',
+      config,
+      fetchImpl as typeof fetch,
+    )).resolves.toMatchObject({ contentType: 'image/png' });
+  });
 });

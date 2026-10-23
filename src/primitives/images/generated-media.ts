@@ -26,12 +26,11 @@ import {
 } from '../../shared/contracts/artifact-sensitivity.js';
 import {
   buildImageFileName,
-  deriveImageFileStem,
-  inferImageExtension,
 } from './file-naming.js';
 import { selectGeneratedImageAssetsForDelivery } from './delivery-selection.js';
-import { fetchRemoteImageBinary } from './remote-fetch.js';
+import { fetchRemoteImageBinary, type RemoteImageBinary } from './remote-fetch.js';
 import { IMAGE_PROVIDER_RESULT_MAX_ASSETS } from './provider-response.js';
+import { validateImageResultAssets } from './asset-validation.js';
 import type { ImageRuntimeConfig } from './types.js';
 
 const log = createComponentLogger('ImageGeneratedMedia');
@@ -150,7 +149,7 @@ function imageResultFromPendingDeliverable(
   if (provider !== 'fal') return null;
   if ((deliverable.artifacts?.length ?? 0) > IMAGE_PROVIDER_RESULT_MAX_ASSETS) return null;
 
-  const images = (deliverable.artifacts ?? [])
+  const parsedImages = (deliverable.artifacts ?? [])
     .filter((artifact): artifact is PendingPaidDeliverableArtifact => (
       artifact.url.trim().length > 0
     ))
@@ -160,7 +159,13 @@ function imageResultFromPendingDeliverable(
       ...(artifact.fileName?.trim() ? { fileName: artifact.fileName.trim() } : {}),
       ...(artifact.localPath?.trim() ? { localPath: artifact.localPath.trim() } : {}),
     }));
-  if (images.length === 0) return null;
+  if (parsedImages.length === 0) return null;
+  let images: ImageResultAsset[];
+  try {
+    images = validateImageResultAssets(parsedImages);
+  } catch {
+    return null;
+  }
 
   const result: ImageGenerationResult = {
     provider,
@@ -224,7 +229,7 @@ function normalizeImageGenerationResult(parsed: unknown): ImageGenerationResult 
   }
   if (parsed.images.length > IMAGE_PROVIDER_RESULT_MAX_ASSETS) return null;
 
-  const images = parsed.images
+  const parsedImages = parsed.images
     .filter((entry): entry is ImageResultAsset => isRecord(entry) && typeof entry.url === 'string')
     .map((entry) => ({
       url: entry.url.trim(),
@@ -240,7 +245,13 @@ function normalizeImageGenerationResult(parsed: unknown): ImageGenerationResult 
     }))
     .filter((entry) => entry.url.length > 0);
 
-  if (images.length === 0) {
+  if (parsedImages.length === 0) {
+    return null;
+  }
+  let images: ImageResultAsset[];
+  try {
+    images = validateImageResultAssets(parsedImages);
+  } catch {
     return null;
   }
   const provider = normalizeImageProvider(parsed.provider);
@@ -296,10 +307,9 @@ async function persistImageAsset(params: {
   storageDir: string;
   fetchImpl: typeof fetch;
   imageRuntimeConfig: ImageRuntimeConfig;
+  validatedRemote?: RemoteImageBinary;
 }): Promise<Attachment> {
   const { asset, requestId, index, storageDir, fetchImpl, imageRuntimeConfig } = params;
-  const extension = inferImageExtension(asset.url, asset.contentType);
-  const fileStem = deriveImageFileStem(asset, requestId, index);
   const existingLocalPath = asset.localPath?.trim();
   if (existingLocalPath) {
     return {
@@ -312,27 +322,16 @@ async function persistImageAsset(params: {
   const fileName = buildImageFileName(asset, requestId, index);
   const storedPath = join(storageDir, fileName);
 
-  try {
-    const remote = await fetchRemoteImageBinary(asset.url, imageRuntimeConfig, fetchImpl);
-    const buffer = Buffer.from(remote.bytes);
-    await writeFile(storedPath, buffer);
-    return {
-      url: asset.url,
-      contentType: remote.contentType || asset.contentType || 'image/png',
-      name: resolveAttachmentName(storedPath, asset),
-      localPath: storedPath,
-    };
-  } catch (error) {
-    log.warn('Failed to persist generated image locally; keeping remote asset only', {
-      url: asset.url,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return {
-      url: asset.url,
-      contentType: asset.contentType || 'image/png',
-      name: asset.fileName?.trim() || `${fileStem}${extension}`,
-    };
-  }
+  const remote = params.validatedRemote
+    ?? await fetchRemoteImageBinary(asset.url, imageRuntimeConfig, fetchImpl);
+  const buffer = Buffer.from(remote.bytes);
+  await writeFile(storedPath, buffer);
+  return {
+    url: asset.url,
+    contentType: remote.contentType,
+    name: resolveAttachmentName(storedPath, asset),
+    localPath: storedPath,
+  };
 }
 
 async function readExistingMetadata(path: string): Promise<Record<string, unknown>> {
@@ -591,11 +590,41 @@ export async function collectGeneratedImageAttachments(params: {
     return [];
   }
 
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const runtimeConfig = params.imageRuntimeConfig ?? {};
+  const validatedRemoteByAsset = new Map<ImageResultAsset, RemoteImageBinary>();
+  const deliverableImageResults: CollectedImageGenerationResult[] = [];
+  for (const entry of imageResults) {
+    try {
+      const fetched = await Promise.all(entry.result.images.map(async (asset) => {
+        if (asset.localPath?.trim()) return null;
+        const remote = await fetchRemoteImageBinary(asset.url, runtimeConfig, fetchImpl);
+        if (asset.contentType && asset.contentType !== remote.contentType) {
+          throw new Error('Image provider returned an invalid image asset');
+        }
+        if (remote.bytes.byteLength === 0) {
+          throw new Error('Image provider returned an invalid image asset');
+        }
+        return { asset, remote };
+      }));
+      for (const item of fetched) {
+        if (item) validatedRemoteByAsset.set(item.asset, item.remote);
+      }
+      deliverableImageResults.push(entry);
+    } catch {
+      log.warn('Generated image result failed validation and was withheld', {
+        requestId: entry.result.requestId,
+        provider: entry.result.provider,
+      });
+    }
+  }
+  if (deliverableImageResults.length === 0) return [];
+
   const selectedAssets = selectGeneratedImageAssetsForDelivery({
-    imageResults,
+    imageResults: deliverableImageResults,
     turnMessages: params.turnMessages,
   });
-  const needsStorage = imageResults.some(result => (
+  const needsStorage = deliverableImageResults.some(result => (
     result.result.images.some(asset => !asset.localPath?.trim())
   ));
   let storageDir = '';
@@ -610,10 +639,9 @@ export async function collectGeneratedImageAttachments(params: {
     await mkdir(storageDir, { recursive: true });
   }
 
-  const fetchImpl = params.fetchImpl ?? fetch;
   const personalImagesRoot = resolvePersonalImagesDir(params.personalFilesDir);
   const attachments: Attachment[] = [];
-  for (const { message, result } of imageResults) {
+  for (const { message, result } of deliverableImageResults) {
     for (const [index, asset] of result.images.entries()) {
       let verifiedAsset = asset;
       if (asset.localPath?.trim()) {
@@ -640,7 +668,8 @@ export async function collectGeneratedImageAttachments(params: {
         index,
         storageDir,
         fetchImpl,
-        imageRuntimeConfig: params.imageRuntimeConfig ?? {},
+        imageRuntimeConfig: runtimeConfig,
+        validatedRemote: validatedRemoteByAsset.get(asset),
       });
       if (selectedAssets.has(asset)) {
         attachments.push(attachment);

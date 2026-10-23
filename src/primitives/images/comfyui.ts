@@ -8,6 +8,7 @@ import {
   fetchImageProviderJson,
   IMAGE_PROVIDER_METADATA_RESPONSE_MAX_BYTES,
 } from './provider-response.js';
+import { validateImageResultAssets } from './asset-validation.js';
 import {
   cloneImageWorkflowSettings,
   type ComfyWorkflowTemplate,
@@ -90,7 +91,7 @@ function collectOutputImages(
       });
     }
   }
-  return assets;
+  return validateImageResultAssets(assets);
 }
 
 function exactPlaceholderMatch(value: string): string | null {

@@ -77,4 +77,60 @@ describe('fetchImageProviderJson', () => {
       maxBytes: 1024,
     })).resolves.toMatchObject({ payload: { ok: true } });
   });
+
+  it('does not await a never-settling body cancellation after declared overflow', async () => {
+    vi.useFakeTimers();
+    let cancelCalled = false;
+    const response = new Response(new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelCalled = true;
+        return new Promise<void>(() => {});
+      },
+    }), {
+      headers: { 'content-length': '9' },
+    });
+    const settled = vi.fn();
+    void fetchImageProviderJson({
+      fetchImpl: async () => response,
+      input: 'https://provider.example.test/declared-overflow',
+      maxBytes: 8,
+      timeoutMs: 20,
+    }).then(
+      () => settled('resolved'),
+      (error: ImageProviderResponseError) => settled(error.code),
+    );
+
+    await vi.advanceTimersByTimeAsync(21);
+    expect(cancelCalled).toBe(true);
+    expect(settled).toHaveBeenCalledWith('IMAGE_PROVIDER_RESPONSE_TOO_LARGE');
+  });
+
+  it('does not await a rejecting or never-settling reader cancellation after streamed overflow', async () => {
+    vi.useFakeTimers();
+    const cancelModes = ['reject', 'stall'] as const;
+    for (const mode of cancelModes) {
+      const response = new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(Buffer.from('123456789'));
+        },
+        cancel() {
+          return mode === 'reject'
+            ? Promise.reject(new Error('UNTRUSTED_CANCEL_REJECTION'))
+            : new Promise<void>(() => {});
+        },
+      }));
+      const settled = vi.fn();
+      void fetchImageProviderJson({
+        fetchImpl: async () => response,
+        input: `https://provider.example.test/stream-${mode}`,
+        maxBytes: 8,
+        timeoutMs: 20,
+      }).then(
+        () => settled('resolved'),
+        (error: ImageProviderResponseError) => settled(error.code),
+      );
+      await vi.advanceTimersByTimeAsync(21);
+      expect(settled).toHaveBeenCalledWith('IMAGE_PROVIDER_RESPONSE_TOO_LARGE');
+    }
+  });
 });

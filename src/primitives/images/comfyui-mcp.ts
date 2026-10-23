@@ -1,5 +1,6 @@
 import { isRecord } from '../../shared/utils/types.js';
 import { IMAGE_PROVIDER_RESULT_MAX_ASSETS } from './provider-response.js';
+import { validateImageResultAssets } from './asset-validation.js';
 import type {
   ImageCreateParams,
   ImageEditParams,
@@ -214,12 +215,13 @@ export function parseComfyUiMcpResult(
   }
   const requestId = optionalTrimmedString(payload?.request_id);
   const model = optionalTrimmedString(payload?.model);
+  const validatedImages = validateImageResultAssets(images as ImageResultAsset[]);
   return {
     provider: 'comfyui_mcp',
     mode,
     ...(model ? { model } : {}),
     fallbackUsed: false,
     ...(requestId ? { requestId } : {}),
-    images: images as ImageResultAsset[],
+    images: validatedImages,
   };
 }

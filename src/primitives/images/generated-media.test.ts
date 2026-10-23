@@ -180,11 +180,7 @@ describe('collectGeneratedImageAttachments', () => {
     });
 
     expect(privateAssetFetches).toBe(0);
-    expect(attachments).toEqual([{
-      url: 'https://169.254.169.254/latest/meta-data/role.png',
-      contentType: 'image/png',
-      name: 'role.png',
-    }]);
+    expect(attachments).toEqual([]);
   });
 
   it('ignores an over-limit recovered provider result before attachment fan-out', async () => {
@@ -238,6 +234,78 @@ describe('collectGeneratedImageAttachments', () => {
     });
     expect(recoveredAttachments).toEqual([]);
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('does not re-emit invalid recovered assets and later accepts a raster asset', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-invalid-recovered-media-'));
+    tempDirs.push(personalFilesDir);
+    const fetchImpl = vi.fn();
+
+    const transcriptAttachments = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [fromAny({
+        role: 'toolResult',
+        toolName: 'generate_image',
+        content: [],
+        details: {
+          mediaResult: {
+            provider: 'comfyui_mcp',
+            mode: 'create',
+            fallbackUsed: false,
+            images: [{
+              url: 'data:text/html;base64,PGh0bWw+',
+              contentType: 'image/png',
+              fileName: 'mislabeled.png',
+            }],
+          },
+        },
+      })],
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(transcriptAttachments).toEqual([]);
+
+    const pendingAttachments = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [],
+      paidDeliverables: [{
+        surface: 'paidImageGeneration',
+        toolName: 'generate_image',
+        artifactKind: 'image',
+        provider: 'fal',
+        artifacts: [{
+          url: 'data:image/svg+xml;base64,PHN2Zy8+',
+          contentType: 'image/svg+xml',
+          fileName: 'vector.svg',
+        }],
+      }],
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(pendingAttachments).toEqual([]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const recovered = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [fromAny({
+        role: 'toolResult',
+        toolName: 'generate_image',
+        content: [],
+        details: {
+          mediaResult: {
+            provider: 'comfyui_mcp',
+            mode: 'create',
+            fallbackUsed: false,
+            images: [{
+              url: 'data:image/png;base64,AQID',
+              contentType: 'image/png',
+              fileName: 'recovered.png',
+            }],
+          },
+        },
+      })],
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(recovered).toHaveLength(1);
+    expect(existsSync(recovered[0]!.localPath!)).toBe(true);
   });
 
   it('attaches generate_image results from structured tool details', async () => {

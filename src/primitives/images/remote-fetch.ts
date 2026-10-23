@@ -22,14 +22,21 @@ export interface RemoteImageBinary {
   finalUrl: string;
 }
 
+export function normalizeSupportedRasterImageContentType(
+  value: string | null | undefined,
+): string | null {
+  const normalized = normalizeContentType(value);
+  return SUPPORTED_INLINE_IMAGE_TYPES.has(normalized) ? normalized : null;
+}
+
 export function decodeInlineImageDataUrl(url: string): RemoteImageBinary {
   const match = url.match(/^data:([^;,]+)(;base64)?,([\s\S]*)$/u);
   if (!match) {
     throw new Error('Invalid inline image data URL');
   }
 
-  const contentType = normalizeContentType(match[1]);
-  if (!SUPPORTED_INLINE_IMAGE_TYPES.has(contentType)) {
+  const contentType = normalizeSupportedRasterImageContentType(match[1]);
+  if (!contentType) {
     throw new Error('Invalid inline image data URL');
   }
   const encoded = match[3] ?? '';
@@ -170,6 +177,9 @@ async function fetchValidatedBinary(
   const contentType = normalizeContentType(response.contentType);
   if (!contentType.startsWith('image/')) {
     throw new Error('Remote image fetch returned a non-image content type');
+  }
+  if (!normalizeSupportedRasterImageContentType(contentType)) {
+    throw new Error('Remote image fetch returned an unsupported image content type');
   }
   return {
     bytes: response.bytes,

@@ -49,9 +49,9 @@ export interface ImageProviderJsonResponse {
   payload: unknown;
 }
 
-async function cancelBody(response: Response): Promise<void> {
+function detachCancellation(cancel: () => Promise<void>): void {
   try {
-    await response.body?.cancel();
+    void cancel().catch(() => undefined);
   } catch {
     // The owning AbortController already closed the transport.
   }
@@ -66,7 +66,7 @@ async function readBoundedBody(
   const declaredLength = Number.parseInt(response.headers.get('content-length') ?? '', 10);
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     controller.abort();
-    await cancelBody(response);
+    if (response.body) detachCancellation(async () => await response.body!.cancel());
     throw new ImageProviderResponseError(
       'IMAGE_PROVIDER_RESPONSE_TOO_LARGE',
       'Image provider response exceeded its byte limit',
@@ -78,6 +78,7 @@ async function readBoundedBody(
   const reader = response.body.getReader();
   const chunks: Buffer[] = [];
   let receivedBytes = 0;
+  let cancellationStarted = false;
   try {
     for (;;) {
       const { done, value } = await Promise.race([reader.read(), aborted]);
@@ -86,11 +87,8 @@ async function readBoundedBody(
       receivedBytes += chunk.byteLength;
       if (receivedBytes > maxBytes) {
         controller.abort();
-        try {
-          await reader.cancel();
-        } catch {
-          // The abort may settle the stream before explicit cancellation.
-        }
+        cancellationStarted = true;
+        detachCancellation(async () => await reader.cancel());
         throw new ImageProviderResponseError(
           'IMAGE_PROVIDER_RESPONSE_TOO_LARGE',
           'Image provider response exceeded its byte limit',
@@ -100,6 +98,9 @@ async function readBoundedBody(
       chunks.push(chunk);
     }
   } finally {
+    if (controller.signal.aborted && !cancellationStarted) {
+      detachCancellation(async () => await reader.cancel());
+    }
     reader.releaseLock();
   }
   return Buffer.concat(chunks, receivedBytes);

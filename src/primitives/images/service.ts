@@ -39,7 +39,8 @@ import {
   parseComfyUiMcpResult,
   type ComfyUiMcpInvoker,
 } from './comfyui-mcp.js';
-import { assertImageProviderResultAssetCount } from './provider-response.js';
+import { validateImageResultAssets } from './asset-validation.js';
+import { ImageProviderResponseError } from './provider-response.js';
 
 const log = createComponentLogger('ImageService');
 const FAL_TRANSIENT_ATTEMPTS = 2;
@@ -581,7 +582,10 @@ export class ImageService implements ImageOperations {
     let result: ImageGenerationResult;
     try {
       result = await operation();
-      assertImageProviderResultAssetCount(result.images.length);
+      result = {
+        ...result,
+        images: validateImageResultAssets(result.images),
+      };
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       await this.settleProviderAttempt({
@@ -646,6 +650,39 @@ export class ImageService implements ImageOperations {
       return result;
     }
 
+    const prepared = await Promise.all(result.images.map(async (asset, index) => {
+      if (asset.localPath?.trim()) {
+        return { kind: 'existing' as const, asset, index };
+      }
+      const inline = INLINE_IMAGE_PATTERN.exec(asset.url);
+      // Inline (base64) provider output is stored once; the durable file URL,
+      // not megabytes of base64, is what travels onward and into metadata.
+      const sourceUrl = inline ? `inline:${result.requestId ?? 'image'}#${index}` : asset.url;
+      const remote = await fetchRemoteImageBinary(asset.url, this.config, this.fetchImpl);
+      if (asset.contentType && asset.contentType !== remote.contentType) {
+        throw new ImageProviderResponseError(
+          'IMAGE_PROVIDER_RESPONSE_INVALID',
+          'Image provider returned an invalid image asset',
+        );
+      }
+      const bytes = Buffer.from(remote.bytes);
+      if (bytes.length === 0) {
+        throw new ImageProviderResponseError(
+          'IMAGE_PROVIDER_RESPONSE_INVALID',
+          'Image provider returned an invalid image asset',
+        );
+      }
+      return {
+        kind: 'fetched' as const,
+        asset,
+        index,
+        inline: Boolean(inline),
+        sourceUrl,
+        contentType: remote.contentType,
+        bytes,
+      };
+    }));
+
     const now = new Date();
     const dateDir = [
       now.getUTCFullYear().toString().padStart(4, '0'),
@@ -655,53 +692,30 @@ export class ImageService implements ImageOperations {
     const storageDir = join(storageRoot, dateDir);
     await mkdir(storageDir, { recursive: true });
 
-    const images = await Promise.all(result.images.map(async (asset, index) => {
-      if (asset.localPath?.trim()) {
-        return asset;
-      }
-
+    const images = await Promise.all(prepared.map(async (entry) => {
+      if (entry.kind === 'existing') return entry.asset;
+      const { asset, index, sourceUrl, contentType, bytes, inline } = entry;
       const fileName = buildImageFileName(asset, result.requestId, index);
       const localPath = join(storageDir, fileName);
-
-      const inline = INLINE_IMAGE_PATTERN.exec(asset.url);
-      // Inline (base64) provider output is stored once; the durable file URL,
-      // not megabytes of base64, is what travels onward and into metadata.
-      const sourceUrl = inline ? `inline:${result.requestId ?? 'image'}#${index}` : asset.url;
+      await writeFile(localPath, bytes);
       try {
-        const remote = await fetchRemoteImageBinary(asset.url, this.config, this.fetchImpl);
-        const contentType = remote.contentType;
-        const bytes = Buffer.from(remote.bytes);
-        if (bytes.length === 0) {
-          throw new Error('provider returned an empty image body');
-        }
-
-        await writeFile(localPath, bytes);
-        try {
-          writeJsonAtomic(
-            `${localPath}${GENERATED_IMAGE_META_SUFFIX}`,
-            buildGeneratedImageMetadata(result, params, asset, index, contentType, sourceUrl),
-          );
-        } catch (error) {
-          log.warn('Failed to write generated image metadata sidecar', {
-            localPath,
-            requestId: result.requestId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-        return {
-          ...asset,
-          ...(inline ? { url: pathToFileURL(localPath).href } : {}),
-          contentType,
-          localPath,
-        };
+        writeJsonAtomic(
+          `${localPath}${GENERATED_IMAGE_META_SUFFIX}`,
+          buildGeneratedImageMetadata(result, params, asset, index, contentType, sourceUrl),
+        );
       } catch (error) {
-        log.warn('Failed to persist generated image locally', {
-          url: asset.url,
+        log.warn('Failed to write generated image metadata sidecar', {
+          localPath,
           requestId: result.requestId,
           error: error instanceof Error ? error.message : String(error),
         });
-        return asset;
       }
+      return {
+        ...asset,
+        ...(inline ? { url: pathToFileURL(localPath).href } : {}),
+        contentType,
+        localPath,
+      };
     }));
 
     return {

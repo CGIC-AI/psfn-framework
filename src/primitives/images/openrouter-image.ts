@@ -14,7 +14,7 @@ import {
   IMAGE_PROVIDER_INLINE_RESPONSE_MAX_BYTES,
   IMAGE_PROVIDER_RESULT_MAX_ASSETS,
 } from './provider-response.js';
-import { decodeInlineImageDataUrl } from './remote-fetch.js';
+import { validateImageResultAsset } from './asset-validation.js';
 
 /**
  * OpenRouter image generation (s5b89). The model comes only from models.json
@@ -117,13 +117,11 @@ function parseImages(body: unknown): ImageGenerationResult['images'] {
       throw new OpenRouterImageError('IMAGE_PROVIDER_RESPONSE_INVALID', 'OpenRouter returned a malformed image');
     }
     const url = `data:${mediaType};base64,${item.b64_json}`;
-    let decoded;
     try {
-      decoded = decodeInlineImageDataUrl(url);
+      return validateImageResultAsset({ url, contentType: mediaType });
     } catch {
       throw new OpenRouterImageError('IMAGE_PROVIDER_RESPONSE_INVALID', 'OpenRouter returned a malformed image');
     }
-    return { url, contentType: decoded.contentType };
   });
 }
 

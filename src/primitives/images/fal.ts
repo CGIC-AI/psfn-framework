@@ -19,7 +19,7 @@ import {
   IMAGE_PROVIDER_METADATA_RESPONSE_MAX_BYTES,
   ImageProviderResponseError,
 } from './provider-response.js';
-import { decodeInlineImageDataUrl } from './remote-fetch.js';
+import { validateImageResultAssets } from './asset-validation.js';
 
 const FAL_QUEUE_BASE_URL = 'https://queue.fal.run';
 const DEFAULT_FAL_POLL_INTERVAL_MS = 1_500;
@@ -191,22 +191,15 @@ function isFalContentPolicyPayload(payload: unknown): boolean {
 function normalizeFalImages(payload: unknown): ImageResultAsset[] {
   const images = isRecord(payload) && Array.isArray(payload.images) ? payload.images : [];
   assertImageProviderResultAssetCount(images.length);
-  return images
+  return validateImageResultAssets(images
     .filter((image): image is { url: string; content_type?: string; file_name?: string } => (
       typeof image.url === 'string' && image.url.length > 0
     ))
-    .map((image) => {
-      const inline = image.url.startsWith('data:')
-        ? decodeInlineImageDataUrl(image.url)
-        : null;
-      return {
-        url: image.url,
-        ...(inline
-          ? { contentType: inline.contentType }
-          : image.content_type ? { contentType: image.content_type } : {}),
-        ...(image.file_name ? { fileName: image.file_name } : {}),
-      };
-    });
+    .map((image) => ({
+      url: image.url,
+      ...(image.content_type ? { contentType: image.content_type } : {}),
+      ...(image.file_name ? { fileName: image.file_name } : {}),
+    })));
 }
 
 function normalizeCreateModel(model: string | undefined): FalCreateModel {

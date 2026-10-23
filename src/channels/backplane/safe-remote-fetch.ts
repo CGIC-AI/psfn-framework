@@ -49,6 +49,30 @@ export interface RemoteFetchResult {
   finalUrl: string;
 }
 
+export type RemoteFetchErrorCode =
+  | 'REMOTE_FETCH_INVALID_LIMIT'
+  | 'REMOTE_FETCH_BLOCKED'
+  | 'REMOTE_FETCH_TIMEOUT'
+  | 'REMOTE_FETCH_REDIRECT_INVALID'
+  | 'REMOTE_FETCH_REDIRECT_LIMIT'
+  | 'REMOTE_FETCH_TOO_LARGE'
+  | 'REMOTE_FETCH_FAILED';
+
+export class RemoteFetchError extends Error {
+  constructor(
+    readonly code: RemoteFetchErrorCode,
+    message: string,
+    readonly details: Readonly<{
+      maxBytes?: number;
+      timeoutMs?: number;
+      redirectHops?: number;
+    }> = {},
+  ) {
+    super(message);
+    this.name = 'RemoteFetchError';
+  }
+}
+
 async function validateRemoteUrl(
   url: string,
   policy: UrlPolicyConfig,
@@ -56,11 +80,11 @@ async function validateRemoteUrl(
 ): Promise<string> {
   const decision = evaluateUrlPolicy(url, policy, 'default');
   if (!decision.allowed) {
-    throw new Error(`Remote fetch blocked: ${decision.reason}`);
+    throw new RemoteFetchError('REMOTE_FETCH_BLOCKED', 'Remote fetch blocked by policy');
   }
   const parsed = new URL(url);
   if (parsed.username || parsed.password) {
-    throw new Error('Remote fetch blocked: URL credentials are not allowed');
+    throw new RemoteFetchError('REMOTE_FETCH_BLOCKED', 'Remote fetch blocked by policy');
   }
   const dnsPolicy = {
     allowPrivateResolvedIp: policy.allowInternalNetwork === true,
@@ -74,16 +98,18 @@ async function validateRemoteUrl(
     return first;
   }, dnsPolicy);
   if (!resolved.allowed || !resolved.address) {
-    throw new Error(`Remote fetch blocked: ${resolved.reason}`);
+    throw new RemoteFetchError('REMOTE_FETCH_BLOCKED', 'Remote fetch blocked by policy');
   }
   // Authorize the complete DNS snapshot, then connect only to its first answer.
   // Checking outside the resolver prevents a policy denial becoming a DNS retry.
   for (const answer of answers) {
     if ((answer.family !== 4 && answer.family !== 6) || isIP(answer.address) !== answer.family) {
-      throw new Error('Remote fetch blocked: DNS address family mismatch');
+      throw new RemoteFetchError('REMOTE_FETCH_BLOCKED', 'Remote fetch blocked by policy');
     }
     const decision = await checkResolvedIP(answer.address, undefined, dnsPolicy);
-    if (!decision.allowed) throw new Error(`Remote fetch blocked: ${decision.reason}`);
+    if (!decision.allowed) {
+      throw new RemoteFetchError('REMOTE_FETCH_BLOCKED', 'Remote fetch blocked by policy');
+    }
   }
   return resolved.address;
 }
@@ -107,7 +133,11 @@ async function readBodyWithCap(
       receivedBytes += chunk.byteLength;
       if (receivedBytes > maxBytes) {
         abort.abort();
-        throw new Error(`Remote fetch body too large: exceeded ${maxBytes} bytes`);
+        throw new RemoteFetchError(
+          'REMOTE_FETCH_TOO_LARGE',
+          `Remote fetch body too large: exceeded ${maxBytes} bytes`,
+          { maxBytes },
+        );
       }
       chunks.push(chunk);
     }
@@ -147,7 +177,10 @@ export async function fetchRemoteResource(
   options: RemoteFetchOptions,
 ): Promise<RemoteFetchResult> {
   if (!Number.isFinite(options.maxBytes) || options.maxBytes < 1) {
-    throw new Error('Remote fetch requires a positive maxBytes cap');
+    throw new RemoteFetchError(
+      'REMOTE_FETCH_INVALID_LIMIT',
+      'Remote fetch requires a positive byte limit',
+    );
   }
   const timeoutMs = options.timeoutMs ?? REMOTE_FETCH_TIMEOUT_MS;
   const policy = options.urlPolicy ?? {};
@@ -188,13 +221,20 @@ export async function fetchRemoteResource(
         if (REDIRECT_STATUS_CODES.has(response.status) && location) {
           await response.body?.cancel();
           if (hop >= MAX_REDIRECT_HOPS) {
-            throw new Error(`Remote fetch exceeded ${MAX_REDIRECT_HOPS} redirect hops`);
+            throw new RemoteFetchError(
+              'REMOTE_FETCH_REDIRECT_LIMIT',
+              `Remote fetch exceeded ${MAX_REDIRECT_HOPS} redirect hops`,
+              { redirectHops: MAX_REDIRECT_HOPS },
+            );
           }
           let redirectUrl: string;
           try {
             redirectUrl = new URL(location, currentUrl).href;
           } catch {
-            throw new Error(`Remote fetch received invalid redirect location: ${location}`);
+            throw new RemoteFetchError(
+              'REMOTE_FETCH_REDIRECT_INVALID',
+              'Remote fetch received an invalid redirect location',
+            );
           }
           currentUrl = redirectUrl;
           continue;
@@ -217,7 +257,11 @@ export async function fetchRemoteResource(
         if (Number.isFinite(reportedLength) && reportedLength > reportedLimit) {
           abort.abort();
           await response.body?.cancel().catch(() => undefined);
-          throw new Error(`Remote fetch body too large: exceeded ${options.maxBytes} bytes`);
+          throw new RemoteFetchError(
+            'REMOTE_FETCH_TOO_LARGE',
+            `Remote fetch body too large: exceeded ${options.maxBytes} bytes`,
+            { maxBytes: options.maxBytes },
+          );
         }
 
         const bytes = await readBodyWithCap(response as unknown as Response, options.maxBytes, abort);
@@ -228,12 +272,21 @@ export async function fetchRemoteResource(
     }
   } catch (error) {
     if (state.timedOut) {
-      throw new Error(`Remote fetch timed out after ${timeoutMs}ms`);
+      throw new RemoteFetchError(
+        'REMOTE_FETCH_TIMEOUT',
+        `Remote fetch timed out after ${timeoutMs}ms`,
+        { timeoutMs },
+      );
     }
+    if (error instanceof RemoteFetchError) throw error;
     if (error instanceof Error && error.cause instanceof errors.ResponseExceededMaxSizeError) {
-      throw new Error(`Remote fetch body too large: exceeded ${options.maxBytes} bytes`, { cause: error });
+      throw new RemoteFetchError(
+        'REMOTE_FETCH_TOO_LARGE',
+        `Remote fetch body too large: exceeded ${options.maxBytes} bytes`,
+        { maxBytes: options.maxBytes },
+      );
     }
-    throw error;
+    throw new RemoteFetchError('REMOTE_FETCH_FAILED', 'Remote fetch failed');
   } finally {
     clearTimeout(timeout);
   }

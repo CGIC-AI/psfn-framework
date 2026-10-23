@@ -11,6 +11,15 @@ import {
   type ImageRuntimeConfig,
 } from './types.js';
 import { sleep } from '../../shared/utils/timing.js';
+import { isRecord } from '../../shared/utils/types.js';
+import {
+  assertImageProviderResultAssetCount,
+  fetchImageProviderJson,
+  IMAGE_PROVIDER_INLINE_RESPONSE_MAX_BYTES,
+  IMAGE_PROVIDER_METADATA_RESPONSE_MAX_BYTES,
+  ImageProviderResponseError,
+} from './provider-response.js';
+import { decodeInlineImageDataUrl } from './remote-fetch.js';
 
 const FAL_QUEUE_BASE_URL = 'https://queue.fal.run';
 const DEFAULT_FAL_POLL_INTERVAL_MS = 1_500;
@@ -23,14 +32,6 @@ interface QueueStatusResponse {
   response_url?: string;
   status_url?: string;
   cancel_url?: string;
-}
-
-interface FalImageOutput {
-  images?: Array<{
-    url?: string;
-    content_type?: string;
-    file_name?: string;
-  }>;
 }
 
 interface ImageSizeCapableParams {
@@ -155,42 +156,57 @@ function assignImageSizeInput(
 }
 
 function toAbsoluteFalUrl(pathOrUrl: string): string {
-  if (/^https?:\/\//i.test(pathOrUrl)) {
-    return pathOrUrl;
-  }
-  return new URL(pathOrUrl, FAL_QUEUE_BASE_URL).toString();
-}
-
-async function readResponsePayload(response: Response): Promise<unknown> {
-  const text = await response.text();
-  if (!text.trim()) return null;
   try {
-    return JSON.parse(text) as unknown;
+    return new URL(pathOrUrl, FAL_QUEUE_BASE_URL).toString();
   } catch {
-    return text;
+    throw new ImageProviderResponseError(
+      'IMAGE_PROVIDER_RESPONSE_INVALID',
+      'Image provider returned an invalid response',
+    );
   }
 }
 
-function payloadToString(payload: unknown): string {
-  if (typeof payload === 'string') return payload;
-  if (payload === null || payload === undefined) return '';
-  try {
-    return JSON.stringify(payload);
-  } catch {
-    return String(payload);
+function isFalContentPolicyPayload(payload: unknown): boolean {
+  if (payload === null || payload === undefined) return false;
+  let text: string;
+  if (typeof payload === 'string') {
+    text = payload;
+  } else {
+    try {
+      text = JSON.stringify(payload);
+    } catch {
+      return false;
+    }
   }
+  const normalized = text.toLowerCase();
+  return normalized.includes('content policy')
+    || normalized.includes('content_policy')
+    || normalized.includes('content checker')
+    || normalized.includes('flagged by a content checker')
+    || normalized.includes('safety')
+    || normalized.includes('moderation')
+    || normalized.includes('nsfw');
 }
 
-function normalizeFalImages(payload: FalImageOutput): ImageResultAsset[] {
-  return (payload.images ?? [])
+function normalizeFalImages(payload: unknown): ImageResultAsset[] {
+  const images = isRecord(payload) && Array.isArray(payload.images) ? payload.images : [];
+  assertImageProviderResultAssetCount(images.length);
+  return images
     .filter((image): image is { url: string; content_type?: string; file_name?: string } => (
       typeof image.url === 'string' && image.url.length > 0
     ))
-    .map((image) => ({
-      url: image.url,
-      ...(image.content_type ? { contentType: image.content_type } : {}),
-      ...(image.file_name ? { fileName: image.file_name } : {}),
-    }));
+    .map((image) => {
+      const inline = image.url.startsWith('data:')
+        ? decodeInlineImageDataUrl(image.url)
+        : null;
+      return {
+        url: image.url,
+        ...(inline
+          ? { contentType: inline.contentType }
+          : image.content_type ? { contentType: image.content_type } : {}),
+        ...(image.file_name ? { fileName: image.file_name } : {}),
+      };
+    });
 }
 
 function normalizeCreateModel(model: string | undefined): FalCreateModel {
@@ -206,18 +222,21 @@ function normalizeEditModel(model: string | undefined): FalEditModel {
 }
 
 export class FalApiError extends Error {
-  readonly status: number;
-  readonly payload: unknown;
-
-  constructor(message: string, status: number, payload: unknown) {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly contentPolicy: boolean,
+  ) {
     super(message);
     this.name = 'FalApiError';
-    this.status = status;
-    this.payload = payload;
   }
 }
 
 export function isTransientFalError(error: unknown): boolean {
+  if (error instanceof ImageProviderResponseError) {
+    return error.code === 'IMAGE_PROVIDER_REQUEST_FAILED'
+      || error.code === 'IMAGE_PROVIDER_RESPONSE_TIMEOUT';
+  }
   if (error instanceof FalApiError) {
     return error.status === 408 || error.status === 409 || error.status === 425 || error.status === 429 || error.status >= 500;
   }
@@ -226,16 +245,9 @@ export function isTransientFalError(error: unknown): boolean {
 }
 
 export function isFalContentPolicyError(error: unknown): error is FalApiError {
-  if (!(error instanceof FalApiError)) return false;
-  if (error.status !== 422) return false;
-  const text = payloadToString(error.payload).toLowerCase();
-  return text.includes('content policy')
-    || text.includes('content_policy')
-    || text.includes('content checker')
-    || text.includes('flagged by a content checker')
-    || text.includes('safety')
-    || text.includes('moderation')
-    || text.includes('nsfw');
+  return error instanceof FalApiError
+    && error.status === 422
+    && error.contentPolicy;
 }
 
 export class FalImageClient {
@@ -400,9 +412,10 @@ export class FalImageClient {
     mode: ImageMode,
     input: Record<string, unknown>,
   ): Promise<ImageGenerationResult> {
-    const response = await this.fetchImpl(
-      `${FAL_QUEUE_BASE_URL}/${model}`,
-      {
+    const response = await fetchImageProviderJson({
+      fetchImpl: this.fetchImpl,
+      input: `${FAL_QUEUE_BASE_URL}/${model}`,
+      init: {
         method: 'POST',
         headers: {
           Authorization: `Key ${this.apiKey}`,
@@ -411,41 +424,45 @@ export class FalImageClient {
         },
         body: JSON.stringify(input),
       },
-    );
+      maxBytes: IMAGE_PROVIDER_METADATA_RESPONSE_MAX_BYTES,
+    });
 
     if (!response.ok) {
-      const payload = await readResponsePayload(response);
       throw new FalApiError(
-        `FAL ${mode} request failed (${response.status}): ${payloadToString(payload) || response.statusText}`,
+        `FAL ${mode} request failed with HTTP ${response.status}`,
         response.status,
-        payload,
+        isFalContentPolicyPayload(response.payload),
       );
     }
 
-    const queueStatus = await response.json() as QueueStatusResponse;
+    const queueStatus = response.payload as QueueStatusResponse;
     const requestId = queueStatus.request_id?.trim();
     if (!requestId) {
       throw new Error(`FAL ${mode} request did not return a request_id`);
     }
 
     const responseUrl = await this.waitForResultUrl(model, requestId, queueStatus);
-    const resultResponse = await this.fetchImpl(responseUrl, {
-      headers: {
-        Authorization: `Key ${this.apiKey}`,
-        Accept: 'application/json',
+    const resultResponse = await fetchImageProviderJson({
+      fetchImpl: this.fetchImpl,
+      input: responseUrl,
+      init: {
+        headers: {
+          Authorization: `Key ${this.apiKey}`,
+          Accept: 'application/json',
+        },
       },
+      maxBytes: IMAGE_PROVIDER_INLINE_RESPONSE_MAX_BYTES,
     });
 
     if (!resultResponse.ok) {
-      const payload = await readResponsePayload(resultResponse);
       throw new FalApiError(
-        `FAL ${mode} result fetch failed (${resultResponse.status}): ${payloadToString(payload) || resultResponse.statusText}`,
+        `FAL ${mode} result fetch failed with HTTP ${resultResponse.status}`,
         resultResponse.status,
-        payload,
+        isFalContentPolicyPayload(resultResponse.payload),
       );
     }
 
-    const payload = await resultResponse.json() as FalImageOutput;
+    const payload = resultResponse.payload;
     const images = normalizeFalImages(payload);
     if (images.length === 0) {
       throw new Error(`FAL ${mode} response did not include any images`);
@@ -477,27 +494,31 @@ export class FalImageClient {
 
     while (Date.now() - startedAt < this.timeoutMs) {
       await sleep(this.pollIntervalMs);
-      const response = await this.fetchImpl(statusUrl, {
-        headers: {
-          Authorization: `Key ${this.apiKey}`,
-          Accept: 'application/json',
+      const response = await fetchImageProviderJson({
+        fetchImpl: this.fetchImpl,
+        input: statusUrl,
+        init: {
+          headers: {
+            Authorization: `Key ${this.apiKey}`,
+            Accept: 'application/json',
+          },
         },
+        maxBytes: IMAGE_PROVIDER_METADATA_RESPONSE_MAX_BYTES,
       });
       if (!response.ok) {
-        const payload = await readResponsePayload(response);
         throw new FalApiError(
-          `FAL status poll failed (${response.status}): ${payloadToString(payload) || response.statusText}`,
+          `FAL status poll failed with HTTP ${response.status}`,
           response.status,
-          payload,
+          isFalContentPolicyPayload(response.payload),
         );
       }
 
-      const status = await response.json() as QueueStatusResponse;
+      const status = response.payload as QueueStatusResponse;
       if (status.status === 'COMPLETED' && status.response_url) {
         return toAbsoluteFalUrl(status.response_url);
       }
     }
 
-    throw new Error(`FAL request ${requestId} timed out after ${this.timeoutMs}ms`);
+    throw new Error(`FAL request timed out after ${this.timeoutMs}ms`);
   }
 }

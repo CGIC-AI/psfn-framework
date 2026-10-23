@@ -31,6 +31,7 @@ import {
 } from './file-naming.js';
 import { selectGeneratedImageAssetsForDelivery } from './delivery-selection.js';
 import { fetchRemoteImageBinary } from './remote-fetch.js';
+import { IMAGE_PROVIDER_RESULT_MAX_ASSETS } from './provider-response.js';
 import type { ImageRuntimeConfig } from './types.js';
 
 const log = createComponentLogger('ImageGeneratedMedia');
@@ -147,6 +148,7 @@ function imageResultFromPendingDeliverable(
   if (!toolName || !IMAGE_TOOL_NAMES.has(toolName)) return null;
   const provider = normalizeImageProvider(deliverable.provider);
   if (provider !== 'fal') return null;
+  if ((deliverable.artifacts?.length ?? 0) > IMAGE_PROVIDER_RESULT_MAX_ASSETS) return null;
 
   const images = (deliverable.artifacts ?? [])
     .filter((artifact): artifact is PendingPaidDeliverableArtifact => (
@@ -220,6 +222,7 @@ function normalizeImageGenerationResult(parsed: unknown): ImageGenerationResult 
   if (!isRecord(parsed) || !Array.isArray(parsed.images)) {
     return null;
   }
+  if (parsed.images.length > IMAGE_PROVIDER_RESULT_MAX_ASSETS) return null;
 
   const images = parsed.images
     .filter((entry): entry is ImageResultAsset => isRecord(entry) && typeof entry.url === 'string')

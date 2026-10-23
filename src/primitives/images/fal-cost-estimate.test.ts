@@ -70,7 +70,7 @@ describe('estimateFalImageRequestCost', () => {
       unitQuantity: 1,
       fetchImpl: async () => jsonResponse({ detail: 'forbidden' }, 403),
     })).rejects.toThrow(
-      'FAL image cost estimate failed (403): {"detail":"forbidden"}',
+      'FAL image cost estimate failed with HTTP 403',
     );
   });
 });

@@ -39,6 +39,7 @@ import {
   parseComfyUiMcpResult,
   type ComfyUiMcpInvoker,
 } from './comfyui-mcp.js';
+import { assertImageProviderResultAssetCount } from './provider-response.js';
 
 const log = createComponentLogger('ImageService');
 const FAL_TRANSIENT_ATTEMPTS = 2;
@@ -580,6 +581,7 @@ export class ImageService implements ImageOperations {
     let result: ImageGenerationResult;
     try {
       result = await operation();
+      assertImageProviderResultAssetCount(result.images.length);
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       await this.settleProviderAttempt({

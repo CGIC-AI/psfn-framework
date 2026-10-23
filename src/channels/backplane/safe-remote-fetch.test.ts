@@ -7,7 +7,7 @@ import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { generateCaMaterial, issueCertificate, loadCa } from '../../app/cert-manager/pki.js';
 import type { DnsResolver } from '../../boundary/gateway/url-policy.js';
-import { fetchRemoteResource } from './safe-remote-fetch.js';
+import { fetchRemoteResource, RemoteFetchError } from './safe-remote-fetch.js';
 
 // Local test-server policy: the strict production default (no override) blocks
 // loopback, so tests that need a live local server opt in explicitly.
@@ -155,7 +155,7 @@ describe('fetchRemoteResource (Sprint-10 6ny2, shared across channel adapters)',
     await expect(fetchRemoteResource('https://unresolved.rebind.test/image', {
       maxBytes: 1024,
       dnsResolver: async () => { throw new Error('controlled DNS failure'); },
-    })).rejects.toThrow(/blocked: DNS resolution failed/);
+    })).rejects.toMatchObject({ code: 'REMOTE_FETCH_BLOCKED' });
   });
 
   it('preserves Host, TLS SNI, and hostname certificate validation for a pinned socket', async () => {
@@ -183,16 +183,16 @@ describe('fetchRemoteResource (Sprint-10 6ny2, shared across channel adapters)',
     expect(result.bytes.toString()).toBe('verified TLS');
     expect(requests).toEqual([{ host: `media.tls.test:${address.port}`, servername: 'media.tls.test' }]);
     await expect(fetchRemoteResource(`https://wrong.tls.test:${address.port}/image`, options))
-      .rejects.toMatchObject({ cause: { code: 'ERR_TLS_CERT_ALTNAME_INVALID' } });
+      .rejects.toMatchObject({ code: 'REMOTE_FETCH_FAILED' });
     setDefaultCACertificates(trustedCas);
     await expect(fetchRemoteResource(`https://media.tls.test:${address.port}/image`, options))
-      .rejects.toMatchObject({ cause: { code: expect.stringMatching(/SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE/) } });
+      .rejects.toMatchObject({ code: 'REMOTE_FETCH_FAILED' });
     expect(requests).toHaveLength(1);
   });
 
   it('rejects a non-positive byte cap', async () => {
     await expect(fetchRemoteResource('https://example.com/cat.png', { maxBytes: 0 }))
-      .rejects.toThrow(/positive maxBytes/);
+      .rejects.toMatchObject({ code: 'REMOTE_FETCH_INVALID_LIMIT' });
   });
 
   // ── Streaming byte cap ──
@@ -256,7 +256,8 @@ describe('fetchRemoteResource (Sprint-10 6ny2, shared across channel adapters)',
       maxBytes: 8, timeoutMs: 1000, urlPolicy: localServerPolicy,
     })).rejects.toMatchObject({
       message: 'Remote fetch body too large: exceeded 8 bytes',
-      cause: { cause: { code: 'UND_ERR_RES_EXCEEDED_MAX_SIZE' } },
+      code: 'REMOTE_FETCH_TOO_LARGE',
+      details: { maxBytes: 8 },
     });
     await vi.waitFor(() => expect(sockets.size).toBe(0));
   });
@@ -393,7 +394,27 @@ describe('fetchRemoteResource (Sprint-10 6ny2, shared across channel adapters)',
       maxBytes: 1024,
       urlPolicy: localServerPolicy,
       dnsResolver: async () => ({ address: '127.0.0.1', family: 4 }),
-    })).rejects.toThrow(/credentials/);
+    })).rejects.toMatchObject({ code: 'REMOTE_FETCH_BLOCKED' });
+  });
+
+  it('uses a content-free error when an invalid redirect contains an attacker sentinel', async () => {
+    const sentinel = 'PROMPT_INJECTION_SIGNED_QUERY_SENTINEL';
+    const { server, url } = await listen((_request, response) => {
+      response.writeHead(302, {
+        location: `http://[/${sentinel}?signature=${sentinel}`,
+      }).end();
+    });
+    servers.push(server);
+
+    const error = await fetchRemoteResource(`${url}/start`, {
+      maxBytes: 1024,
+      urlPolicy: localServerPolicy,
+    }).catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(RemoteFetchError);
+    expect(error).toMatchObject({ code: 'REMOTE_FETCH_REDIRECT_INVALID' });
+    expect(String(error)).not.toContain(sentinel);
+    expect(JSON.stringify(error)).not.toContain(sentinel);
   });
 
   it('re-validates redirect targets and denies redirects into blocked ranges', async () => {

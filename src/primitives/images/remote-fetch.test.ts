@@ -130,4 +130,50 @@ describe('fetchRemoteImageBinary', () => {
     );
     expect([...recovered.bytes]).toEqual([1, 2, 3]);
   });
+
+  it.each([
+    'data:image/png;base64,AA=A',
+    'data:image/png;base64,AB==',
+    'data:image/png;base64,%%%%',
+    'data:image/png,',
+    'data:image/png,%ZZ',
+    'data:text/html;base64,PGh0bWw+',
+    'data:image/svg+xml;base64,PHN2Zy8+',
+  ])('rejects malformed or unsupported inline image input without decoding it: %s', async url => {
+    await expect(fetchRemoteImageBinary(url, {}, globalThis.fetch))
+      .rejects.toThrow(/inline image data URL/u);
+  });
+
+  it('enforces the decoded base64 limit before allocation and recovers for a later image', async () => {
+    const exactBytes = Buffer.alloc(REMOTE_IMAGE_MAX_BYTES, 1);
+    const exactUrl = `data:image/png;base64,${exactBytes.toString('base64')}`;
+    const exact = await fetchRemoteImageBinary(exactUrl, {}, globalThis.fetch);
+    expect(exact.bytes.byteLength).toBe(REMOTE_IMAGE_MAX_BYTES);
+
+    const oversizedUrl = `data:image/png;base64,${Buffer.alloc(REMOTE_IMAGE_MAX_BYTES + 1, 1).toString('base64')}`;
+    await expect(fetchRemoteImageBinary(oversizedUrl, {}, globalThis.fetch))
+      .rejects.toThrow('Remote image inline payload is too large');
+
+    const recovered = await fetchRemoteImageBinary(
+      'data:image/png;base64,AQID',
+      {},
+      globalThis.fetch,
+    );
+    expect([...recovered.bytes]).toEqual([1, 2, 3]);
+  });
+
+  it('rejects percent-encoded image data projected one byte over the limit before decoding', async () => {
+    const oversizedUrl = `data:image/png,${'A'.repeat(REMOTE_IMAGE_MAX_BYTES + 1)}`;
+    await expect(fetchRemoteImageBinary(oversizedUrl, {}, globalThis.fetch))
+      .rejects.toThrow('Remote image inline payload is too large');
+  });
+
+  it('strictly decodes percent-encoded binary bytes without a UTF-8 expansion', async () => {
+    const result = await fetchRemoteImageBinary(
+      'data:image/png,%89PNG%0D%0A%1A%0A',
+      {},
+      globalThis.fetch,
+    );
+    expect([...result.bytes]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+  });
 });

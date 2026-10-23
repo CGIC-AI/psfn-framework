@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { fromAny } from '@total-typescript/shoehorn';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -133,6 +133,90 @@ describe('ImageService', () => {
     });
   });
 
+  it('rejects an oversized declared FAL result before parsing or creating an artifact', async () => {
+    const generatedImagesDir = mkdtempSync(join(tmpdir(), 'psfn-image-provider-limit-'));
+    tempDirs.push(generatedImagesDir);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === 'https://queue.fal.run/xai/grok-imagine-image') {
+        return jsonResponse({
+          status: 'COMPLETED',
+          request_id: 'fal-oversized-result',
+          response_url: 'https://queue.fal.run/xai/grok-imagine-image/requests/fal-oversized-result',
+        });
+      }
+      if (url.endsWith('/requests/fal-oversized-result')) {
+        return jsonResponse({
+          images: [{ url: 'data:image/png;base64,AQID' }],
+        }, {
+          headers: { 'content-length': '99999999' },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    const service = new ImageService(
+      { falApiKey: 'fal-key' },
+      fetchMock as typeof fetch,
+      { generatedImagesDir },
+    );
+
+    await expect(service.create({ prompt: 'oversized result', provider: 'fal' }))
+      .rejects.toMatchObject({ code: 'IMAGE_PROVIDER_RESPONSE_TOO_LARGE' });
+    expect(readdirSync(generatedImagesDir)).toEqual([]);
+  });
+
+  it('rejects five tiny FAL assets before persistence and recovers on the next request', async () => {
+    const generatedImagesDir = mkdtempSync(join(tmpdir(), 'psfn-image-fal-asset-limit-'));
+    tempDirs.push(generatedImagesDir);
+    let submitCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === 'https://queue.fal.run/xai/grok-imagine-image') {
+        submitCount += 1;
+        return jsonResponse({
+          status: 'COMPLETED',
+          request_id: `fal-asset-limit-${submitCount}`,
+          response_url: `https://queue.fal.run/xai/grok-imagine-image/requests/fal-asset-limit-${submitCount}`,
+        });
+      }
+      if (url.endsWith('/requests/fal-asset-limit-1')) {
+        return jsonResponse({
+          images: Array.from({ length: 5 }, (_value, index) => ({
+            url: 'data:image/png;base64,AQID',
+            content_type: 'image/png',
+            file_name: `many-${index}.png`,
+          })),
+        });
+      }
+      if (url.endsWith('/requests/fal-asset-limit-2')) {
+        return jsonResponse({
+          images: [{
+            url: 'data:image/png;base64,AQID',
+            content_type: 'image/png',
+            file_name: 'recovered.png',
+          }],
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    const service = new ImageService(
+      { falApiKey: 'fal-key' },
+      fetchMock as typeof fetch,
+      { generatedImagesDir },
+    );
+
+    await expect(service.create({ prompt: 'too many', provider: 'fal' }))
+      .rejects.toMatchObject({
+        code: 'IMAGE_PROVIDER_RESPONSE_INVALID',
+        message: 'Image provider returned too many image assets',
+      });
+    expect(readdirSync(generatedImagesDir)).toEqual([]);
+
+    const recovered = await service.create({ prompt: 'recovered', provider: 'fal' });
+    expect(recovered.images).toHaveLength(1);
+    expect(existsSync(recovered.images[0]!.localPath!)).toBe(true);
+  });
+
   it('uses the configured create model when the call omits provider and model', async () => {
     const fetchMock = createCompletedFalGenerationFetchMock(
       'fal-ai/nano-banana-2',
@@ -189,7 +273,7 @@ describe('ImageService', () => {
     await expect(service.create({
       prompt: 'configured fallback',
       settingsDefaults: { model: 'fal-ai/gpt-image-1.5' },
-    })).rejects.toThrow('fetch failed');
+    })).rejects.toThrow('Image provider request failed');
 
     expect(fetchMock.mock.calls.filter(
       ([url]) => String(url) === 'https://queue.fal.run/fal-ai/gpt-image-1.5',
@@ -351,6 +435,75 @@ describe('ImageService', () => {
         mask_image_url: 'https://images.example.test/mask.png',
       },
     });
+  });
+
+  it('rejects five tiny ComfyUI MCP assets before persistence and recovers', async () => {
+    const generatedImagesDir = mkdtempSync(join(tmpdir(), 'psfn-image-mcp-asset-limit-'));
+    tempDirs.push(generatedImagesDir);
+    let invocationCount = 0;
+    const mcpInvoker = vi.fn(async () => {
+      invocationCount += 1;
+      const count = invocationCount === 1 ? 5 : 1;
+      return {
+        serverId: 'comfyui',
+        toolName: 'generate_image',
+        isError: false,
+        withheld: false,
+        effectiveText: JSON.stringify({
+          structuredContent: {
+            images: Array.from({ length: count }, (_value, index) => ({
+              url: 'data:image/png;base64,AQID',
+              content_type: 'image/png',
+              file_name: `mcp-${index}.png`,
+            })),
+          },
+        }),
+      };
+    });
+    const service = new ImageService(
+      { imageProvider: 'comfyui_mcp' },
+      vi.fn() as typeof fetch,
+      { generatedImagesDir, mcpInvoker },
+    );
+
+    await expect(service.create({ prompt: 'too many' })).rejects.toMatchObject({
+      name: 'ComfyUiMcpAdapterError',
+      code: 'IMAGE_MCP_INVALID_RESULT',
+      message: 'ComfyUI MCP returned too many image assets',
+    });
+    expect(readdirSync(generatedImagesDir)).toEqual([]);
+
+    const recovered = await service.create({ prompt: 'recovered' });
+    expect(recovered.images).toHaveLength(1);
+    expect(existsSync(recovered.images[0]!.localPath!)).toBe(true);
+  });
+
+  it('rejects five protocol image blocks before converting ComfyUI MCP assets', async () => {
+    const service = new ImageService(
+      { imageProvider: 'comfyui_mcp' },
+      vi.fn() as typeof fetch,
+      {
+        mcpInvoker: vi.fn(async () => ({
+          serverId: 'comfyui',
+          toolName: 'generate_image',
+          isError: false,
+          withheld: false,
+          effectiveText: JSON.stringify({
+            content: Array.from({ length: 5 }, () => ({
+              type: 'image',
+              data: 'AQID',
+              mimeType: 'image/png',
+            })),
+          }),
+        })),
+      },
+    );
+
+    await expect(service.create({ prompt: 'too many protocol images' }))
+      .rejects.toMatchObject({
+        name: 'ComfyUiMcpAdapterError',
+        code: 'IMAGE_MCP_INVALID_RESULT',
+      });
   });
 
   it('accepts a standard MCP resource link without optional MIME metadata', async () => {
@@ -1250,6 +1403,7 @@ describe('ImageService', () => {
             detail: [{
               type: 'content_policy_violation',
               msg: 'The content could not be processed because it contained material flagged by a content checker.',
+              untrusted_detail: 'PROVIDER_BODY_PROMPT_INJECTION_SENTINEL',
             }],
           },
           { status: 422 },
@@ -1342,6 +1496,7 @@ describe('ImageService', () => {
         fallbackReason: 'fal_content_policy_422',
       },
     });
+    expect(JSON.stringify(settledAttempts)).not.toContain('PROVIDER_BODY_PROMPT_INJECTION_SENTINEL');
   });
 
   it('renders configured ComfyUI edit workflows with uploaded input images', async () => {
@@ -1443,6 +1598,85 @@ describe('ImageService', () => {
     );
   });
 
+  it('rejects five aggregate ComfyUI outputs before persistence and recovers', async () => {
+    vi.useFakeTimers();
+    const generatedImagesDir = mkdtempSync(join(tmpdir(), 'psfn-image-comfy-asset-limit-'));
+    tempDirs.push(generatedImagesDir);
+    let submitCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === 'https://comfy.example.test/prompt') {
+        submitCount += 1;
+        return jsonResponse({ prompt_id: `comfy-asset-limit-${submitCount}` });
+      }
+      if (url === 'https://comfy.example.test/history/comfy-asset-limit-1') {
+        return jsonResponse({
+          'comfy-asset-limit-1': {
+            status: { status_str: 'success', completed: true },
+            outputs: {
+              first: {
+                images: Array.from({ length: 3 }, (_value, index) => ({
+                  filename: `many-a-${index}.png`,
+                  type: 'output',
+                })),
+              },
+              second: {
+                images: Array.from({ length: 2 }, (_value, index) => ({
+                  filename: `many-b-${index}.png`,
+                  type: 'output',
+                })),
+              },
+            },
+          },
+        });
+      }
+      if (url === 'https://comfy.example.test/history/comfy-asset-limit-2') {
+        return jsonResponse({
+          'comfy-asset-limit-2': {
+            status: { status_str: 'success', completed: true },
+            outputs: {
+              recovered: {
+                images: [{ filename: 'recovered.png', type: 'output' }],
+              },
+            },
+          },
+        });
+      }
+      if (url.startsWith('https://comfy.example.test/view?')) {
+        return binaryResponse(Uint8Array.from([1, 2, 3]));
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    const service = new ImageService(
+      {
+        comfyUiBaseUrl: 'https://comfy.example.test',
+        webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+        imageWorkflows: {
+          comfyUi: {
+            create: { workflow: { node: { class_type: 'Test', inputs: {} } } },
+          },
+        },
+      },
+      fetchMock as typeof fetch,
+      { generatedImagesDir },
+    );
+
+    const rejected = service.create({ prompt: 'too many', provider: 'comfyui' });
+    const rejectedAssertion = expect(rejected).rejects.toMatchObject({
+      code: 'IMAGE_PROVIDER_RESPONSE_INVALID',
+      message: 'Image provider returned too many image assets',
+    });
+    await vi.runAllTimersAsync();
+    await rejectedAssertion;
+    expect(readdirSync(generatedImagesDir)).toEqual([]);
+
+    const recovery = service.create({ prompt: 'recovered', provider: 'comfyui' });
+    await vi.runAllTimersAsync();
+    const recovered = await recovery;
+    expect(recovered.images).toHaveLength(1);
+    expect(existsSync(recovered.images[0]!.localPath!)).toBe(true);
+  });
+
   it('blocks ComfyUI remote image downloads that resolve to private IPs before fetching', async () => {
     const fetchMock = vi.fn(async () => {
       throw new Error('fetch should not be called for a blocked private IP');
@@ -1474,7 +1708,7 @@ describe('ImageService', () => {
       provider: 'comfyui',
       prompt: 'turn the chair blue',
       imageUrls: ['https://example.test/input.png'],
-    })).rejects.toThrow('DNS resolved example.test to private IP 127.0.0.1');
+    })).rejects.toThrow('Remote fetch blocked by policy');
 
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -1525,7 +1759,7 @@ describe('ImageService', () => {
       provider: 'comfyui',
       prompt: 'turn the chair blue',
       imageUrls: ['https://example.test/input.png'],
-    })).rejects.toThrow('Remote fetch blocked: Private IP 127.0.0.1 blocked');
+    })).rejects.toThrow('Remote fetch blocked by policy');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -1616,6 +1850,6 @@ describe('ImageService', () => {
       provider: 'comfyui',
       prompt: 'turn the chair blue',
       imageUrls: ['https://example.test/input.png'],
-    })).rejects.toThrow('Remote image fetch returned non-image content type text/html');
+    })).rejects.toThrow('Remote image fetch returned a non-image content type');
   });
 });

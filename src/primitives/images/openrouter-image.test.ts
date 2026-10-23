@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -130,6 +130,51 @@ describe('OpenRouter image provider', () => {
     )) as unknown as typeof fetch);
     await expect(service.create({ prompt: 'x', provider: 'openrouter' }))
       .rejects.toMatchObject({ code: 'IMAGE_PROVIDER_RESPONSE_INVALID' });
+  });
+
+  it('rejects an oversized declared provider response before parsing inline image data', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', 'k');
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
+      data: [{ b64_json: PNG_BASE64, media_type: 'image/png' }],
+    }), {
+      status: 200,
+      headers: { 'content-length': '99999999' },
+    }));
+    const service = new ImageService(config(), fetchImpl as unknown as typeof fetch);
+
+    await expect(service.create({ prompt: 'x', provider: 'openrouter' }))
+      .rejects.toMatchObject({ code: 'IMAGE_PROVIDER_RESPONSE_INVALID' });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it('rejects five tiny assets before persistence and recovers on the next request', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', 'k');
+    dir = mkdtempSync(join(tmpdir(), 'openrouter-image-asset-limit-'));
+    let requestCount = 0;
+    const fetchImpl = vi.fn(async () => {
+      requestCount += 1;
+      const count = requestCount === 1 ? 5 : 1;
+      return new Response(JSON.stringify({
+        data: Array.from({ length: count }, () => ({
+          b64_json: PNG_BASE64,
+          media_type: 'image/png',
+        })),
+      }), { status: 200 });
+    });
+    const service = new ImageService(config(), fetchImpl as unknown as typeof fetch, {
+      generatedImagesDir: dir,
+    });
+
+    await expect(service.create({ prompt: 'too many', provider: 'openrouter' }))
+      .rejects.toMatchObject({
+        code: 'IMAGE_PROVIDER_RESPONSE_INVALID',
+        message: 'OpenRouter returned too many images',
+      });
+    expect(readdirSync(dir)).toEqual([]);
+
+    const recovered = await service.create({ prompt: 'recovered', provider: 'openrouter' });
+    expect(recovered.images).toHaveLength(1);
+    expect(existsSync(recovered.images[0]!.localPath!)).toBe(true);
   });
 });
 

@@ -10224,6 +10224,12 @@
       "value": "300_000"
     },
     {
+      "file": "src/primitives/images/provider-response.ts",
+      "name": "IMAGE_PROVIDER_RESULT_MAX_ASSETS",
+      "value": "4",
+      "note": "Code-owned provider-output safety ceiling matching the product's four-image generation contract; it bounds untrusted array fan-out before decoding or persistence."
+    },
+    {
       "file": "src/primitives/images/reference-store.ts",
       "name": "MAX_DESCRIPTION_CHARS",
       "value": "240"

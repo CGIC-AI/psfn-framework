@@ -10,7 +10,7 @@ import {
 import { join } from 'node:path';
 import { fromAny } from '@total-typescript/shoehorn';
 import { tmpdir } from 'node:os';
-import { describe, expect, it, afterEach } from 'vitest';
+import { describe, expect, it, afterEach, vi } from 'vitest';
 import {
   collectGeneratedImageAttachments as collectGeneratedImageAttachmentsImpl,
   mergeChargedImageDeliverableSummaries,
@@ -185,6 +185,59 @@ describe('collectGeneratedImageAttachments', () => {
       contentType: 'image/png',
       name: 'role.png',
     }]);
+  });
+
+  it('ignores an over-limit recovered provider result before attachment fan-out', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-over-limit-generated-media-'));
+    tempDirs.push(personalFilesDir);
+    const fetchImpl = vi.fn(async () => new Response(Buffer.from('png-bytes'), {
+      status: 200,
+      headers: { 'content-type': 'image/png' },
+    }));
+
+    const attachments = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [fromAny({
+        role: 'toolResult',
+        toolName: 'generate_image',
+        content: [],
+        details: {
+          mediaResult: {
+            provider: 'fal',
+            mode: 'create',
+            fallbackUsed: false,
+            images: Array.from({ length: 5 }, (_value, index) => ({
+              url: `https://images.example.test/many-${index}.png`,
+              contentType: 'image/png',
+              fileName: `many-${index}.png`,
+            })),
+          },
+        },
+      })],
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    expect(attachments).toEqual([]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const recoveredAttachments = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [],
+      paidDeliverables: [{
+        surface: 'paidImageGeneration',
+        toolName: 'generate_image',
+        artifactKind: 'image',
+        provider: 'fal',
+        artifacts: Array.from({ length: 5 }, (_value, index) => ({
+          url: `https://images.example.test/recovered-many-${index}.png`,
+          contentType: 'image/png',
+          fileName: `recovered-many-${index}.png`,
+        })),
+      }],
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(recoveredAttachments).toEqual([]);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('attaches generate_image results from structured tool details', async () => {

@@ -1,10 +1,26 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  linkSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it } from 'vitest';
 import { resolvePersonalImagesDir } from '../../../persistence/layout.js';
+import {
+  listPinnedDirectoryNames,
+  writePinnedFileAtomic,
+  type PinnedDirectory,
+} from '../../../persistence/pinned-filesystem.js';
+import { DEFAULT_REMOTE_IMAGE_MAX_BYTES } from '../../../primitives/images/remote-fetch.js';
 import { AdminImagesDataService } from './images-service.js';
 
 const tempDirs: string[] = [];
@@ -85,6 +101,294 @@ describe('AdminImagesDataService', () => {
     const blob = await service.getGeneratedImageBlob(list.images[0]!.id);
     expect(blob?.contentType).toBe('image/png');
     expect(blob?.data).toEqual(readFileSync(imagePath));
+  });
+
+  it('refuses a generated-image blob when an enumerated parent is swapped outside its root', async () => {
+    const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-images-companion-'));
+    const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-images-workspace-'));
+    const outsideDir = mkdtempSync(join(tmpdir(), 'psfn-images-outside-'));
+    tempDirs.push(companionDataDir, workspacePath, outsideDir);
+    const dateDir = join(resolvePersonalImagesDir(workspacePath), '2026-10-23');
+    await mkdir(dateDir, { recursive: true });
+    writeFileSync(join(dateDir, 'portrait.png'), Buffer.from('inside-image'));
+    writeFileSync(join(outsideDir, 'portrait.png'), Buffer.from('outside-secret'));
+
+    const service = new AdminImagesDataService({
+      companionDataDir,
+      config: fromAny({ workspacePath }),
+    });
+    const listed = (await service.listGeneratedImages()).images;
+    expect(listed).toHaveLength(1);
+
+    renameSync(dateDir, `${dateDir}.held`);
+    symlinkSync(outsideDir, dateDir, 'dir');
+
+    await expect(service.getGeneratedImageBlob(listed[0]!.id)).resolves.toBeNull();
+  });
+
+  it('does not update outside metadata when an enumerated parent is swapped', async () => {
+    const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-images-companion-'));
+    const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-images-workspace-'));
+    const outsideDir = mkdtempSync(join(tmpdir(), 'psfn-images-outside-'));
+    tempDirs.push(companionDataDir, workspacePath, outsideDir);
+    const dateDir = join(resolvePersonalImagesDir(workspacePath), '2026-10-23');
+    await mkdir(dateDir, { recursive: true });
+    writeFileSync(join(dateDir, 'portrait.png'), Buffer.from('inside-image'));
+    writeFileSync(`${join(dateDir, 'portrait.png')}.image-meta.json`, '{"favorite":false}\n');
+    writeFileSync(join(outsideDir, 'portrait.png'), Buffer.from('outside-secret'));
+    const outsideSidecar = join(outsideDir, 'portrait.png.image-meta.json');
+    writeFileSync(outsideSidecar, '{"favorite":false,"sentinel":"outside"}\n');
+
+    const service = new AdminImagesDataService({
+      companionDataDir,
+      config: fromAny({ workspacePath }),
+    });
+    const listed = (await service.listGeneratedImages()).images;
+    expect(listed).toHaveLength(1);
+
+    renameSync(dateDir, `${dateDir}.held`);
+    symlinkSync(outsideDir, dateDir, 'dir');
+
+    await expect(service.updateGeneratedImage(listed[0]!.id, { favorite: true }))
+      .rejects.toThrow('Generated image not found');
+    expect(readFileSync(outsideSidecar, 'utf8')).toBe('{"favorite":false,"sentinel":"outside"}\n');
+  });
+
+  it('does not promote outside bytes when an enumerated parent is swapped', async () => {
+    const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-images-companion-'));
+    const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-images-workspace-'));
+    const outsideDir = mkdtempSync(join(tmpdir(), 'psfn-images-outside-'));
+    tempDirs.push(companionDataDir, workspacePath, outsideDir);
+    const dateDir = join(resolvePersonalImagesDir(workspacePath), '2026-10-23');
+    await mkdir(dateDir, { recursive: true });
+    writeFileSync(join(dateDir, 'portrait.png'), Buffer.from('inside-image'));
+    writeFileSync(join(outsideDir, 'portrait.png'), Buffer.from('outside-secret'));
+
+    const service = new AdminImagesDataService({
+      companionDataDir,
+      config: fromAny({ workspacePath }),
+    });
+    const listed = (await service.listGeneratedImages()).images;
+    expect(listed).toHaveLength(1);
+
+    renameSync(dateDir, `${dateDir}.held`);
+    symlinkSync(outsideDir, dateDir, 'dir');
+
+    await expect(service.promoteGeneratedImageToReference(listed[0]!.id, {
+      promotionReason: 'must stay contained',
+    })).rejects.toThrow('Generated image not found');
+    expect((await service.listReferencePhotos()).references).toEqual([]);
+  });
+
+  it('does not enumerate outside images when a listed child directory is swapped', async () => {
+    const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-images-companion-'));
+    const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-images-workspace-'));
+    const outsideDir = mkdtempSync(join(tmpdir(), 'psfn-images-outside-'));
+    tempDirs.push(companionDataDir, workspacePath, outsideDir);
+    const imagesRoot = resolvePersonalImagesDir(workspacePath);
+    const dateDir = join(imagesRoot, '2026-10-23');
+    await mkdir(dateDir, { recursive: true });
+    writeFileSync(join(dateDir, 'inside.png'), Buffer.from('inside-image'));
+    writeFileSync(join(outsideDir, 'outside.png'), Buffer.from('outside-secret'));
+    let swapped = false;
+
+    const service = new AdminImagesDataService(fromAny({
+      companionDataDir,
+      config: fromAny({ workspacePath }),
+      filesystem: {
+        listDirectoryNames: (directory: PinnedDirectory): string[] => {
+          const names = listPinnedDirectoryNames(directory);
+          if (!swapped && directory.logicalPath === imagesRoot) {
+            renameSync(dateDir, `${dateDir}.held`);
+            symlinkSync(outsideDir, dateDir, 'dir');
+            swapped = true;
+          }
+          return names;
+        },
+      },
+    }));
+
+    expect((await service.listGeneratedImages()).images).toEqual([]);
+    expect(swapped).toBe(true);
+  });
+
+  it('rejects final-leaf symlink and hard-link aliases, then recovers for the original image', async () => {
+    const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-images-companion-'));
+    const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-images-workspace-'));
+    const outsideDir = mkdtempSync(join(tmpdir(), 'psfn-images-outside-'));
+    tempDirs.push(companionDataDir, workspacePath, outsideDir);
+    const dateDir = join(resolvePersonalImagesDir(workspacePath), '2026-10-23');
+    await mkdir(dateDir, { recursive: true });
+    const imagePath = join(dateDir, 'portrait.png');
+    const heldPath = join(dateDir, 'portrait.held');
+    const outsidePath = join(outsideDir, 'outside.png');
+    writeFileSync(imagePath, Buffer.from('inside-image'));
+    writeFileSync(outsidePath, Buffer.from('outside-secret'));
+
+    const service = new AdminImagesDataService({
+      companionDataDir,
+      config: fromAny({ workspacePath }),
+    });
+    const listed = (await service.listGeneratedImages()).images;
+    expect(listed).toHaveLength(1);
+
+    renameSync(imagePath, heldPath);
+    symlinkSync(outsidePath, imagePath);
+    await expect(service.getGeneratedImageBlob(listed[0]!.id)).resolves.toBeNull();
+
+    unlinkSync(imagePath);
+    linkSync(outsidePath, imagePath);
+    await expect(service.getGeneratedImageBlob(listed[0]!.id)).resolves.toBeNull();
+    expect((await service.listGeneratedImages()).images).toEqual([]);
+
+    unlinkSync(imagePath);
+    renameSync(heldPath, imagePath);
+    await expect(service.getGeneratedImageBlob(listed[0]!.id)).resolves.toMatchObject({
+      data: Buffer.from('inside-image'),
+    });
+    expect((await service.listGeneratedImages()).images).toHaveLength(1);
+  });
+
+  it('rolls back metadata when the image leaf changes during an update', async () => {
+    const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-images-companion-'));
+    const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-images-workspace-'));
+    tempDirs.push(companionDataDir, workspacePath);
+    const dateDir = join(resolvePersonalImagesDir(workspacePath), '2026-10-23');
+    await mkdir(dateDir, { recursive: true });
+    const imagePath = join(dateDir, 'portrait.png');
+    const sidecarPath = `${imagePath}.image-meta.json`;
+    const originalSidecar = '{"favorite":false,"sentinel":"original"}\n';
+    writeFileSync(imagePath, Buffer.from('inside-image'));
+    writeFileSync(sidecarPath, originalSidecar);
+    let metadataWrites = 0;
+
+    const service = new AdminImagesDataService(fromAny({
+      companionDataDir,
+      config: fromAny({ workspacePath }),
+      filesystem: {
+        listDirectoryNames: listPinnedDirectoryNames,
+        writeMetadata: (
+          directory: PinnedDirectory,
+          leaf: string,
+          content: string | Buffer,
+        ): void => {
+          writePinnedFileAtomic(directory, leaf, content);
+          metadataWrites += 1;
+          if (metadataWrites === 1) {
+            renameSync(imagePath, `${imagePath}.held`);
+            writeFileSync(imagePath, Buffer.from('replacement-image'));
+          }
+        },
+      },
+    }));
+    const listed = (await service.listGeneratedImages()).images;
+    expect(listed).toHaveLength(1);
+
+    await expect(service.updateGeneratedImage(listed[0]!.id, { favorite: true }))
+      .rejects.toThrow('Generated image not found');
+    expect(readFileSync(sidecarPath, 'utf8')).toBe(originalSidecar);
+  });
+
+  it('rolls back metadata when its pinned parent is moved outside during an update', async () => {
+    const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-images-companion-'));
+    const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-images-workspace-'));
+    const outsideDir = mkdtempSync(join(tmpdir(), 'psfn-images-outside-'));
+    tempDirs.push(companionDataDir, workspacePath, outsideDir);
+    const dateDir = join(resolvePersonalImagesDir(workspacePath), '2026-10-23');
+    const movedDateDir = join(outsideDir, 'moved-date');
+    await mkdir(dateDir, { recursive: true });
+    const imagePath = join(dateDir, 'portrait.png');
+    const originalSidecar = '{"favorite":false,"sentinel":"original"}\n';
+    writeFileSync(imagePath, Buffer.from('inside-image'));
+    writeFileSync(`${imagePath}.image-meta.json`, originalSidecar);
+    let metadataWrites = 0;
+
+    const service = new AdminImagesDataService(fromAny({
+      companionDataDir,
+      config: fromAny({ workspacePath }),
+      filesystem: {
+        listDirectoryNames: listPinnedDirectoryNames,
+        writeMetadata: (
+          directory: PinnedDirectory,
+          leaf: string,
+          content: string | Buffer,
+        ): void => {
+          metadataWrites += 1;
+          if (metadataWrites === 1) renameSync(dateDir, movedDateDir);
+          writePinnedFileAtomic(directory, leaf, content);
+        },
+      },
+    }));
+    const listed = (await service.listGeneratedImages()).images;
+    expect(listed).toHaveLength(1);
+
+    await expect(service.updateGeneratedImage(listed[0]!.id, { favorite: true }))
+      .rejects.toThrow('Generated image not found');
+    expect(readFileSync(join(movedDateDir, 'portrait.png.image-meta.json'), 'utf8'))
+      .toBe(originalSidecar);
+  });
+
+  it('rejects sidecar symlink and hard-link aliases without touching outside metadata', async () => {
+    const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-images-companion-'));
+    const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-images-workspace-'));
+    const outsideDir = mkdtempSync(join(tmpdir(), 'psfn-images-outside-'));
+    tempDirs.push(companionDataDir, workspacePath, outsideDir);
+    const dateDir = join(resolvePersonalImagesDir(workspacePath), '2026-10-23');
+    await mkdir(dateDir, { recursive: true });
+    const imagePath = join(dateDir, 'portrait.png');
+    const sidecarPath = `${imagePath}.image-meta.json`;
+    const heldSidecarPath = `${sidecarPath}.held`;
+    const outsideSidecarPath = join(outsideDir, 'outside.image-meta.json');
+    const outsideMetadata = '{"favorite":false,"sentinel":"outside"}\n';
+    writeFileSync(imagePath, Buffer.from('inside-image'));
+    writeFileSync(sidecarPath, '{"favorite":false}\n');
+    writeFileSync(outsideSidecarPath, outsideMetadata);
+
+    const service = new AdminImagesDataService({
+      companionDataDir,
+      config: fromAny({ workspacePath }),
+    });
+    const listed = (await service.listGeneratedImages()).images;
+    expect(listed).toHaveLength(1);
+
+    renameSync(sidecarPath, heldSidecarPath);
+    symlinkSync(outsideSidecarPath, sidecarPath);
+    await expect(service.updateGeneratedImage(listed[0]!.id, { favorite: true }))
+      .rejects.toThrow('Generated image not found');
+    expect(readFileSync(outsideSidecarPath, 'utf8')).toBe(outsideMetadata);
+
+    unlinkSync(sidecarPath);
+    linkSync(outsideSidecarPath, sidecarPath);
+    await expect(service.promoteGeneratedImageToReference(listed[0]!.id, {
+      promotionReason: 'must reject aliased metadata',
+    })).rejects.toThrow('Generated image not found');
+    expect((await service.listReferencePhotos()).references).toEqual([]);
+    expect(readFileSync(outsideSidecarPath, 'utf8')).toBe(outsideMetadata);
+
+    unlinkSync(sidecarPath);
+    renameSync(heldSidecarPath, sidecarPath);
+    await expect(service.updateGeneratedImage(listed[0]!.id, { favorite: true }))
+      .resolves.toMatchObject({ favorite: true });
+  });
+
+  it('refuses to allocate an oversized generated-image blob', async () => {
+    const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-images-companion-'));
+    const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-images-workspace-'));
+    tempDirs.push(companionDataDir, workspacePath);
+    const dateDir = join(resolvePersonalImagesDir(workspacePath), '2026-10-23');
+    await mkdir(dateDir, { recursive: true });
+    writeFileSync(
+      join(dateDir, 'oversized.png'),
+      Buffer.alloc(DEFAULT_REMOTE_IMAGE_MAX_BYTES + 1, 0xa5),
+    );
+
+    const service = new AdminImagesDataService({
+      companionDataDir,
+      config: fromAny({ workspacePath }),
+    });
+    const listed = (await service.listGeneratedImages()).images;
+    expect(listed).toHaveLength(1);
+    await expect(service.getGeneratedImageBlob(listed[0]!.id)).resolves.toBeNull();
   });
 
   it('persists gallery favorites, tags, meaningful markers, and filters across service instances', async () => {

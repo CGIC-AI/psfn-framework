@@ -1,11 +1,24 @@
 import type { Stats } from 'node:fs';
-import { readdir, readFile, stat } from 'node:fs/promises';
-import { basename, extname, join, relative, resolve } from 'node:path';
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   resolveGeneratedImagesDir,
   resolvePersonalImagesDir,
 } from '../../../persistence/layout.js';
-import { writeJsonAtomic } from '../../../shared/utils/fs.js';
+import {
+  assertPinnedDirectoryAtLogicalPath,
+  closePinnedDirectory,
+  listPinnedDirectoryNames,
+  pinAbsoluteDirectory,
+  pinRelativeDirectory,
+  readPinnedRegularFile,
+  statPinnedRegularFile,
+  unlinkPinnedLeaf,
+  writePinnedFileAtomic,
+  type PinnedDirectory,
+  type PinnedRegularFileStat,
+  type ReadPinnedFile,
+} from '../../../persistence/pinned-filesystem.js';
+import { DEFAULT_REMOTE_IMAGE_MAX_BYTES } from '../../../primitives/images/remote-fetch.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import {
   ImageReferenceStore,
@@ -62,6 +75,42 @@ interface ResolvedGeneratedImagePath {
   relativePath: string;
 }
 
+interface PinnedGeneratedImagePath extends ResolvedGeneratedImagePath {
+  directory: PinnedDirectory;
+  fileName: string;
+}
+
+interface AdminImagesFilesystem {
+  listDirectoryNames: (directory: PinnedDirectory) => string[];
+  writeMetadata: (
+    directory: PinnedDirectory,
+    leaf: string,
+    content: string | Buffer,
+  ) => void;
+  removeMetadata: (directory: PinnedDirectory, leaf: string) => void;
+}
+
+const DEFAULT_ADMIN_IMAGES_FILESYSTEM: AdminImagesFilesystem = {
+  listDirectoryNames: listPinnedDirectoryNames,
+  writeMetadata: (directory, leaf, content) => {
+    writePinnedFileAtomic(directory, leaf, content, {
+      encoding: 'utf8',
+    });
+  },
+  removeMetadata: (directory, leaf) => {
+    try {
+      unlinkPinnedLeaf(directory, leaf);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  },
+};
+
+interface PinnedGeneratedImageMetadata {
+  metadata: Record<string, unknown>;
+  raw: Buffer | null;
+}
+
 function contentTypeForPath(path: string): string {
   switch (extname(path).toLowerCase()) {
     case '.jpg':
@@ -105,20 +154,29 @@ function isInsideRoot(root: string, candidate: string): boolean {
   return resolvedCandidate === resolvedRoot || resolvedCandidate.startsWith(`${resolvedRoot}/`);
 }
 
-async function readMetadata(path: string): Promise<Record<string, unknown>> {
-  try {
-    const parsed = JSON.parse(await readFile(`${path}${GENERATED_IMAGE_META_SUFFIX}`, 'utf-8')) as unknown;
-    if (isRecord(parsed)) {
-      return parsed;
-    }
-  } catch {
-    // Existing images may not have sidecars.
-  }
-  return {};
+function samePinnedGeneratedImage(
+  before: PinnedRegularFileStat,
+  after: PinnedRegularFileStat,
+): boolean {
+  return before.device === after.device
+    && before.inode === after.inode
+    && before.bytes === after.bytes
+    && before.changedAtNs === after.changedAtNs
+    && before.modifiedAtMs === after.modifiedAtMs
+    && before.linkCount === after.linkCount;
 }
 
-function writeMetadata(path: string, metadata: Record<string, unknown>): void {
-  writeJsonAtomic(`${path}${GENERATED_IMAGE_META_SUFFIX}`, metadata);
+function isExpectedGeneratedImageRejection(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === 'ENOENT' || code === 'ELOOP' || code === 'ENOTDIR') return true;
+  if (!(error instanceof Error)) return false;
+  return error.message.includes('does not exist')
+    || error.message.includes('without symlinks')
+    || error.message.includes('hard-link alias')
+    || error.message.includes('changed identity')
+    || error.message.includes('changed while it was being read')
+    || error.message.includes('byte read limit')
+    || error.message.includes('unsupported byte length');
 }
 
 function stringFromMetadata(metadata: Record<string, unknown>, key: string): string | undefined {
@@ -517,42 +575,13 @@ function matchesGeneratedImageQuery(
   return haystack.includes(search);
 }
 
-async function walkImageFiles(root: string): Promise<string[]> {
-  let entries;
-  try {
-    entries = await readdir(root, { withFileTypes: true });
-  } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-      return [];
-    }
-    throw error;
-  }
-
-  const files: string[] = [];
-  for (const entry of entries) {
-    // Image attempts are assembled beneath a hidden directory and become
-    // visible through one atomic rename only after every image and sidecar is
-    // complete. Never traverse an in-flight transaction.
-    if (entry.name.startsWith('.')) continue;
-    const path = join(root, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...await walkImageFiles(path));
-      continue;
-    }
-    if (!entry.isFile()) continue;
-    if (entry.name.endsWith(GENERATED_IMAGE_META_SUFFIX)) continue;
-    if (!IMAGE_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue;
-    files.push(path);
-  }
-  return files;
-}
-
 export class AdminImagesDataService implements AdminImagesService {
   private readonly referenceStore: ImageReferenceStore;
 
   constructor(private readonly deps: {
     config: SubstrateConfig;
     companionDataDir: string;
+    filesystem?: AdminImagesFilesystem;
   }) {
     this.referenceStore = new ImageReferenceStore(deps.companionDataDir);
   }
@@ -575,22 +604,33 @@ export class AdminImagesDataService implements AdminImagesService {
   }
 
   async getGeneratedImageBlob(id: string): Promise<AdminImageBlob | null> {
-    const resolvedImage = this.resolveGeneratedImagePath(id);
+    const resolvedImage = this.pinGeneratedImagePath(id);
     if (!resolvedImage) return null;
-    const { imagePath } = resolvedImage;
     try {
-      const fileStat = await stat(imagePath);
-      if (!fileStat.isFile() || !IMAGE_EXTENSIONS.has(extname(imagePath).toLowerCase())) return null;
+      assertPinnedDirectoryAtLogicalPath(
+        resolvedImage.directory,
+        'Generated image parent directory',
+      );
+      const image = readPinnedRegularFile(
+        resolvedImage.directory,
+        resolvedImage.fileName,
+        'Generated image',
+        { maxBytes: DEFAULT_REMOTE_IMAGE_MAX_BYTES, requireSingleLink: true },
+      );
+      assertPinnedDirectoryAtLogicalPath(
+        resolvedImage.directory,
+        'Generated image parent directory',
+      );
       return {
-        fileName: basename(imagePath),
-        contentType: contentTypeForPath(imagePath),
-        data: await readFile(imagePath),
+        fileName: resolvedImage.fileName,
+        contentType: contentTypeForPath(resolvedImage.fileName),
+        data: image.content,
       };
     } catch (error) {
-      if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-        return null;
-      }
+      if (isExpectedGeneratedImageRejection(error)) return null;
       throw error;
+    } finally {
+      closePinnedDirectory(resolvedImage.directory);
     }
   }
 
@@ -610,18 +650,93 @@ export class AdminImagesDataService implements AdminImagesService {
     input: AdminGeneratedImageUpdateInput,
     editorPrincipal: AutobiographyEditorPrincipal,
   ): Promise<AdminGeneratedImageView> {
-    const resolvedImage = this.resolveGeneratedImagePath(id);
+    const resolvedImage = this.pinGeneratedImagePath(id);
     if (!resolvedImage) {
       throw new Error('Generated image not found');
     }
-    const fileStat = await stat(resolvedImage.imagePath);
-    if (!fileStat.isFile() || !IMAGE_EXTENSIONS.has(extname(resolvedImage.imagePath).toLowerCase())) {
-      throw new Error('Generated image not found');
+    try {
+      let image: ReadPinnedFile;
+      let previousMetadata: PinnedGeneratedImageMetadata;
+      try {
+        assertPinnedDirectoryAtLogicalPath(
+          resolvedImage.directory,
+          'Generated image parent directory',
+        );
+        image = readPinnedRegularFile(
+          resolvedImage.directory,
+          resolvedImage.fileName,
+          'Generated image',
+          { maxBytes: DEFAULT_REMOTE_IMAGE_MAX_BYTES, requireSingleLink: true },
+        );
+        previousMetadata = this.readPinnedGeneratedImageMetadata(resolvedImage);
+        assertPinnedDirectoryAtLogicalPath(
+          resolvedImage.directory,
+          'Generated image parent directory',
+        );
+      } catch (error) {
+        if (isExpectedGeneratedImageRejection(error)) {
+          throw new Error('Generated image not found', { cause: error });
+        }
+        throw error;
+      }
+      const nextMetadata = mergeGeneratedImageUpdate(
+        previousMetadata.metadata,
+        input,
+        editorPrincipal,
+      );
+      const filesystem = this.deps.filesystem ?? DEFAULT_ADMIN_IMAGES_FILESYSTEM;
+      const metadataLeaf = `${resolvedImage.fileName}${GENERATED_IMAGE_META_SUFFIX}`;
+      try {
+        assertPinnedDirectoryAtLogicalPath(
+          resolvedImage.directory,
+          'Generated image parent directory',
+        );
+        filesystem.writeMetadata(
+          resolvedImage.directory,
+          metadataLeaf,
+          `${JSON.stringify(nextMetadata, null, 2)}\n`,
+        );
+        assertPinnedDirectoryAtLogicalPath(
+          resolvedImage.directory,
+          'Generated image parent directory',
+        );
+        const after = statPinnedRegularFile(
+          resolvedImage.directory,
+          resolvedImage.fileName,
+          'Generated image',
+          { requireSingleLink: true },
+        );
+        if (!samePinnedGeneratedImage(image, after)) {
+          throw new Error('Generated image changed during metadata update');
+        }
+      } catch (operationError) {
+        try {
+          if (previousMetadata.raw) {
+            filesystem.writeMetadata(
+              resolvedImage.directory,
+              metadataLeaf,
+              previousMetadata.raw,
+            );
+          } else {
+            filesystem.removeMetadata(resolvedImage.directory, metadataLeaf);
+          }
+        } catch (rollbackError) {
+          throw new AggregateError(
+            [operationError, rollbackError],
+            'Generated image update failed and metadata rollback was incomplete',
+          );
+        }
+        throw new Error('Generated image not found', { cause: operationError });
+      }
+      return this.buildGeneratedImageView(
+        resolvedImage.root,
+        resolvedImage.imagePath,
+        { size: image.bytes, mtime: new Date(image.modifiedAtMs) },
+        nextMetadata,
+      );
+    } finally {
+      closePinnedDirectory(resolvedImage.directory);
     }
-    const existingMetadata = await readMetadata(resolvedImage.imagePath);
-    const nextMetadata = mergeGeneratedImageUpdate(existingMetadata, input, editorPrincipal);
-    writeMetadata(resolvedImage.imagePath, nextMetadata);
-    return this.buildGeneratedImageView(resolvedImage.root, resolvedImage.imagePath, fileStat, nextMetadata);
   }
 
   async listReferencePhotos(): Promise<ImageReferenceListData> {
@@ -663,35 +778,57 @@ export class AdminImagesDataService implements AdminImagesService {
     if (!promotionReason) {
       throw new Error('Promotion reason is required');
     }
-    const resolvedImage = this.resolveGeneratedImagePath(id);
+    const resolvedImage = this.pinGeneratedImagePath(id);
     if (!resolvedImage) {
       throw new Error('Generated image not found');
     }
-    const fileStat = await stat(resolvedImage.imagePath);
-    if (!fileStat.isFile() || !IMAGE_EXTENSIONS.has(extname(resolvedImage.imagePath).toLowerCase())) {
-      throw new Error('Generated image not found');
+    try {
+      let data: Buffer;
+      let metadata: Record<string, unknown>;
+      try {
+        assertPinnedDirectoryAtLogicalPath(
+          resolvedImage.directory,
+          'Generated image parent directory',
+        );
+        data = readPinnedRegularFile(
+          resolvedImage.directory,
+          resolvedImage.fileName,
+          'Generated image',
+          { maxBytes: DEFAULT_REMOTE_IMAGE_MAX_BYTES, requireSingleLink: true },
+        ).content;
+        metadata = this.readPinnedGeneratedImageMetadata(resolvedImage).metadata;
+        assertPinnedDirectoryAtLogicalPath(
+          resolvedImage.directory,
+          'Generated image parent directory',
+        );
+      } catch (error) {
+        if (isExpectedGeneratedImageRejection(error)) {
+          throw new Error('Generated image not found', { cause: error });
+        }
+        throw error;
+      }
+      const requestId = stringFromMetadata(metadata, 'requestId');
+      const originalUrl = stringFromMetadata(metadata, 'originalUrl');
+      return await this.referenceStore.promoteGeneration({
+        filename: resolvedImage.fileName,
+        contentType: contentTypeForPath(resolvedImage.fileName),
+        data,
+        promotionReason,
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.tags !== undefined ? { tags: input.tags } : {}),
+        ...(input.setDefault !== undefined ? { setDefault: input.setDefault } : {}),
+        actor: 'operator',
+        source: {
+          kind: 'promoted_generation',
+          generatedImageId: id,
+          ...(requestId ? { requestId } : {}),
+          ...(originalUrl ? { originalUrl } : {}),
+          localPath: resolvedImage.imagePath,
+        },
+      });
+    } finally {
+      closePinnedDirectory(resolvedImage.directory);
     }
-    const metadata = await readMetadata(resolvedImage.imagePath);
-    const data = await readFile(resolvedImage.imagePath);
-    const requestId = stringFromMetadata(metadata, 'requestId');
-    const originalUrl = stringFromMetadata(metadata, 'originalUrl');
-    return await this.referenceStore.promoteGeneration({
-      filename: basename(resolvedImage.imagePath),
-      contentType: contentTypeForPath(resolvedImage.imagePath),
-      data,
-      promotionReason,
-      ...(input.description !== undefined ? { description: input.description } : {}),
-      ...(input.tags !== undefined ? { tags: input.tags } : {}),
-      ...(input.setDefault !== undefined ? { setDefault: input.setDefault } : {}),
-      actor: 'operator',
-      source: {
-        kind: 'promoted_generation',
-        generatedImageId: id,
-        ...(requestId ? { requestId } : {}),
-        ...(originalUrl ? { originalUrl } : {}),
-        localPath: resolvedImage.imagePath,
-      },
-    });
   }
 
   async getReferencePhotoBlob(id: string) {
@@ -733,19 +870,173 @@ export class AdminImagesDataService implements AdminImagesService {
     };
   }
 
+  private pinGeneratedImagePath(id: string): PinnedGeneratedImagePath | null {
+    const resolvedImage = this.resolveGeneratedImagePath(id);
+    if (!resolvedImage) return null;
+    const normalizedRelativePath = relative(resolvedImage.root.path, resolvedImage.imagePath);
+    if (
+      !normalizedRelativePath
+      || isAbsolute(normalizedRelativePath)
+      || normalizedRelativePath === '..'
+      || normalizedRelativePath.startsWith(`..${sep}`)
+      || normalizedRelativePath !== resolvedImage.relativePath
+    ) {
+      return null;
+    }
+    const components = normalizedRelativePath.split(sep);
+    const fileName = components.pop();
+    if (!fileName || !IMAGE_EXTENSIONS.has(extname(fileName).toLowerCase())) return null;
+
+    let rootDirectory: PinnedDirectory | undefined;
+    let parentDirectory: PinnedDirectory | undefined;
+    try {
+      rootDirectory = pinAbsoluteDirectory(resolvedImage.root.path, 'Generated image root');
+      if (components.length === 0) {
+        parentDirectory = rootDirectory;
+        rootDirectory = undefined;
+      } else {
+        parentDirectory = pinRelativeDirectory(
+          rootDirectory,
+          components.join(sep),
+          'Generated image parent directory',
+          { allowMissing: true },
+        );
+      }
+      if (!parentDirectory) return null;
+      return {
+        ...resolvedImage,
+        directory: parentDirectory,
+        fileName,
+      };
+    } catch (error) {
+      closePinnedDirectory(parentDirectory);
+      if (isExpectedGeneratedImageRejection(error)) return null;
+      throw error;
+    } finally {
+      closePinnedDirectory(rootDirectory);
+    }
+  }
+
+  private readPinnedGeneratedImageMetadata(
+    image: PinnedGeneratedImagePath,
+  ): PinnedGeneratedImageMetadata {
+    let sidecar;
+    try {
+      sidecar = readPinnedRegularFile(
+        image.directory,
+        `${image.fileName}${GENERATED_IMAGE_META_SUFFIX}`,
+        'Generated image metadata',
+        { maxBytes: DEFAULT_REMOTE_IMAGE_MAX_BYTES, requireSingleLink: true },
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return { metadata: {}, raw: null };
+      }
+      throw error;
+    }
+    try {
+      const parsed = JSON.parse(sidecar.content.toString('utf8')) as unknown;
+      return {
+        metadata: isRecord(parsed) ? parsed : {},
+        raw: sidecar.content,
+      };
+    } catch {
+      return { metadata: {}, raw: sidecar.content };
+    }
+  }
+
   private async listGeneratedImagesForRoot(root: GeneratedImageRoot): Promise<AdminGeneratedImageView[]> {
-    const files = await walkImageFiles(root.path);
-    return await Promise.all(files.map(async (filePath): Promise<AdminGeneratedImageView> => {
-      const fileStat = await stat(filePath);
-      const metadata = await readMetadata(filePath);
-      return this.buildGeneratedImageView(root, filePath, fileStat, metadata);
-    }));
+    let rootDirectory: PinnedDirectory | undefined;
+    try {
+      rootDirectory = pinAbsoluteDirectory(root.path, 'Generated image root');
+    } catch (error) {
+      if (isExpectedGeneratedImageRejection(error)) return [];
+      throw error;
+    }
+    try {
+      return this.listPinnedGeneratedImages(root, rootDirectory);
+    } catch (error) {
+      if (isExpectedGeneratedImageRejection(error)) return [];
+      throw error;
+    } finally {
+      closePinnedDirectory(rootDirectory);
+    }
+  }
+
+  private listPinnedGeneratedImages(
+    root: GeneratedImageRoot,
+    directory: PinnedDirectory,
+  ): AdminGeneratedImageView[] {
+    const images: AdminGeneratedImageView[] = [];
+    assertPinnedDirectoryAtLogicalPath(directory, 'Generated image directory');
+    const names = (this.deps.filesystem ?? DEFAULT_ADMIN_IMAGES_FILESYSTEM)
+      .listDirectoryNames(directory);
+    assertPinnedDirectoryAtLogicalPath(directory, 'Generated image directory');
+    for (const name of names) {
+      if (name.startsWith('.')) continue;
+      let child: PinnedDirectory | undefined;
+      try {
+        child = pinRelativeDirectory(
+          directory,
+          name,
+          'Generated image directory',
+          { allowMissing: true },
+        );
+      } catch (error) {
+        if (!isExpectedGeneratedImageRejection(error)) throw error;
+        child = undefined;
+      }
+      if (child) {
+        try {
+          images.push(...this.listPinnedGeneratedImages(root, child));
+        } finally {
+          closePinnedDirectory(child);
+        }
+        continue;
+      }
+      if (
+        name.endsWith(GENERATED_IMAGE_META_SUFFIX)
+        || !IMAGE_EXTENSIONS.has(extname(name).toLowerCase())
+      ) {
+        continue;
+      }
+      try {
+        const before = statPinnedRegularFile(directory, name, 'Generated image', {
+          requireSingleLink: true,
+        });
+        const filePath = join(directory.logicalPath, name);
+        const pinnedImage: PinnedGeneratedImagePath = {
+          root,
+          imagePath: filePath,
+          relativePath: relative(root.path, filePath),
+          directory,
+          fileName: name,
+        };
+        const metadata = this.readPinnedGeneratedImageMetadata(pinnedImage).metadata;
+        const after = statPinnedRegularFile(directory, name, 'Generated image', {
+          requireSingleLink: true,
+        });
+        if (!samePinnedGeneratedImage(before, after)) continue;
+        assertPinnedDirectoryAtLogicalPath(directory, 'Generated image directory');
+        images.push(this.buildGeneratedImageView(
+          root,
+          filePath,
+          { size: before.bytes, mtime: new Date(before.modifiedAtMs) },
+          metadata,
+        ));
+      } catch (error) {
+        if (!isExpectedGeneratedImageRejection(error)) throw error;
+        // Concurrently removed, linked, swapped, or malformed entries are not
+        // gallery artifacts. Continue listing the remaining pinned tree.
+      }
+    }
+    return images;
   }
 
   private buildGeneratedImageView(
     root: GeneratedImageRoot,
     filePath: string,
-    fileStat: Stats,
+    fileStat: Pick<Stats, 'size' | 'mtime'>,
     metadata: Record<string, unknown>,
   ): AdminGeneratedImageView {
     const relativePath = relative(root.path, filePath);

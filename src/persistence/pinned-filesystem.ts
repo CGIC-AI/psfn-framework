@@ -9,10 +9,13 @@ import {
   openSync,
   readFileSync,
   realpathSync,
+  readSync,
   readdirSync,
+  renameSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,7 +38,14 @@ export interface InspectedPinnedFile extends FilesystemIdentity {
   mode: number;
 }
 
+export type PinnedRegularFileStat = Omit<InspectedPinnedFile, 'sha256'> & {
+  changedAtNs: string;
+  modifiedAtMs: number;
+};
+
 export interface ReadPinnedFile extends InspectedPinnedFile {
+  changedAtNs: string;
+  modifiedAtMs: number;
   content: Buffer;
 }
 
@@ -300,6 +310,47 @@ export function renamePinnedDirectoryNoReplace(
   );
 }
 
+/** Inspect one regular leaf through its pinned parent without reading its content. */
+export function statPinnedRegularFile(
+  directory: PinnedDirectory,
+  leaf: string,
+  label: string,
+  options: { requireSingleLink?: boolean } = {},
+): PinnedRegularFileStat {
+  const operationPath = pinnedLeafPath(directory, leaf);
+  let descriptor: number | null = null;
+  try {
+    descriptor = openSync(operationPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const stats = fstatSync(descriptor, { bigint: true });
+    if (!stats.isFile()) {
+      throw new Error(`${label} must be a regular file without symlinks: ${resolve(directory.logicalPath, leaf)}`);
+    }
+    if (options.requireSingleLink && stats.nlink !== 1n) {
+      throw new Error(`${label} has an unrecorded hard-link alias`);
+    }
+    const bytes = Number(stats.size);
+    if (!Number.isSafeInteger(bytes)) {
+      throw new Error(`${label} has an unsupported byte length`);
+    }
+    return {
+      bytes,
+      changedAtNs: stats.ctimeNs.toString(),
+      modifiedAtMs: Number(stats.mtimeMs),
+      device: stats.dev.toString(),
+      inode: stats.ino.toString(),
+      linkCount: Number(stats.nlink),
+      mode: Number(stats.mode) & 0o777,
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ELOOP') {
+      throw new Error(`${label} must be a regular file without symlinks: ${resolve(directory.logicalPath, leaf)}`);
+    }
+    throw error;
+  } finally {
+    if (descriptor !== null) closeSync(descriptor);
+  }
+}
+
 /** Create, flush, and close a new regular file beneath a held directory. */
 export function writePinnedFileExclusive(
   directory: PinnedDirectory,
@@ -337,6 +388,66 @@ export function writePinnedFileExclusive(
   if (operationError !== undefined) throw operationError;
 }
 
+/** Atomically replace one leaf while every operation stays beneath a pinned parent. */
+export function writePinnedFileAtomic(
+  directory: PinnedDirectory,
+  leaf: string,
+  data: string | NodeJS.ArrayBufferView,
+  options: { encoding?: BufferEncoding; mode?: number } = {},
+): void {
+  const destinationPath = pinnedLeafPath(directory, leaf);
+  const temporaryLeaf = `.pinned-write-${randomUUID()}.tmp`;
+  const temporaryPath = pinnedLeafPath(directory, temporaryLeaf);
+  let descriptor: number | null = null;
+  let operationError: unknown;
+  const cleanupErrors: unknown[] = [];
+  try {
+    descriptor = openSync(
+      temporaryPath,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      options.mode ?? 0o600,
+    );
+    if (typeof data === 'string') {
+      writeFileSync(descriptor, data, options.encoding ?? 'utf8');
+    } else {
+      writeFileSync(descriptor, data);
+    }
+    fsyncSync(descriptor);
+    const ownedDescriptor = descriptor;
+    descriptor = null;
+    closeSync(ownedDescriptor);
+    renameSync(temporaryPath, destinationPath);
+    fsyncSync(directory.descriptor);
+  } catch (error) {
+    operationError = error;
+  } finally {
+    if (descriptor !== null) {
+      try {
+        closeSync(descriptor);
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    try {
+      unlinkSync(temporaryPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') cleanupErrors.push(error);
+    }
+  }
+  if (operationError !== undefined || cleanupErrors.length > 0) {
+    throw new AggregateError(
+      [operationError, ...cleanupErrors].filter(error => error !== undefined),
+      'Pinned atomic file write failed or cleanup was incomplete',
+    );
+  }
+}
+
+/** Remove one leaf and durably flush its pinned parent. */
+export function unlinkPinnedLeaf(directory: PinnedDirectory, leaf: string): void {
+  unlinkSync(pinnedLeafPath(directory, leaf));
+  fsyncSync(directory.descriptor);
+}
+
 /** Flush directory-entry changes while retaining the descriptor-bound path. */
 export function fsyncPinnedDirectory(directory: PinnedDirectory): void {
   fsyncSync(directory.descriptor);
@@ -350,7 +461,7 @@ export function inspectPinnedRegularFile(
   directory: PinnedDirectory,
   leaf: string,
   label: string,
-  options: { fsync?: boolean } = {},
+  options: { fsync?: boolean; maxBytes?: number; requireSingleLink?: boolean } = {},
 ): InspectedPinnedFile {
   const inspected = readPinnedRegularFile(directory, leaf, label, options);
   return {
@@ -367,7 +478,7 @@ export function readPinnedRegularFile(
   directory: PinnedDirectory,
   leaf: string,
   label: string,
-  options: { fsync?: boolean } = {},
+  options: { fsync?: boolean; maxBytes?: number; requireSingleLink?: boolean } = {},
 ): ReadPinnedFile {
   const operationPath = pinnedLeafPath(directory, leaf);
   let descriptor: number | null = null;
@@ -377,10 +488,55 @@ export function readPinnedRegularFile(
     if (!stats.isFile()) {
       throw new Error(`${label} must be a regular file without symlinks: ${resolve(directory.logicalPath, leaf)}`);
     }
+    if (options.requireSingleLink && stats.nlink !== 1n) {
+      throw new Error(`${label} has an unrecorded hard-link alias`);
+    }
+    if (options.maxBytes !== undefined && stats.size > BigInt(options.maxBytes)) {
+      throw new Error(`${label} exceeds the ${options.maxBytes}-byte read limit`);
+    }
     if (options.fsync) fsyncSync(descriptor);
-    const content = readFileSync(descriptor);
+    let content: Buffer;
+    if (options.maxBytes === undefined) {
+      content = readFileSync(descriptor);
+    } else {
+      const expectedBytes = Number(stats.size);
+      if (!Number.isSafeInteger(expectedBytes)) {
+        throw new Error(`${label} has an unsupported byte length`);
+      }
+      content = Buffer.allocUnsafe(expectedBytes);
+      let offset = 0;
+      while (offset < content.byteLength) {
+        const bytesRead = readSync(
+          descriptor,
+          content,
+          offset,
+          content.byteLength - offset,
+          offset,
+        );
+        if (bytesRead === 0) throw new Error(`${label} changed while it was being read`);
+        offset += bytesRead;
+      }
+      const overflow = Buffer.allocUnsafe(1);
+      if (readSync(descriptor, overflow, 0, 1, expectedBytes) !== 0) {
+        throw new Error(`${label} changed while it was being read`);
+      }
+    }
+    const after = fstatSync(descriptor, { bigint: true });
+    if (
+      after.dev !== stats.dev
+      || after.ino !== stats.ino
+      || after.size !== stats.size
+      || after.mtimeNs !== stats.mtimeNs
+      || after.ctimeNs !== stats.ctimeNs
+      || after.nlink !== stats.nlink
+      || content.byteLength !== Number(stats.size)
+    ) {
+      throw new Error(`${label} changed while it was being read`);
+    }
     return {
       bytes: Number(stats.size),
+      changedAtNs: stats.ctimeNs.toString(),
+      modifiedAtMs: Number(stats.mtimeMs),
       sha256: createHash('sha256').update(content).digest('hex'),
       device: stats.dev.toString(),
       inode: stats.ino.toString(),

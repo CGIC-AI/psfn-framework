@@ -84,12 +84,15 @@ class ESPHomeInteractionRecorder:
         self._artifacts = ArtifactStore(artifacts_root)
         self._now = now or (lambda: datetime.now(timezone.utc))
 
+    def accepts(self, state: EntityState) -> bool:
+        return (
+            isinstance(state, BinarySensorState)
+            and state.key == self._headpat_signal_key
+            and state.state
+        )
+
     def handle_state(self, state: EntityState) -> SatelliteInteraction | None:
-        if (
-            not isinstance(state, BinarySensorState)
-            or state.key != self._headpat_signal_key
-            or not state.state
-        ):
+        if not self.accepts(state):
             return None
 
         occurred_at = self._now()

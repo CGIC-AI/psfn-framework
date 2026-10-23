@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from datetime import timedelta
 from functools import wraps
 from pathlib import Path
 
 import typer
-from aioesphomeapi.model import MediaPlayerInfo
+from aioesphomeapi.model import EntityState, MediaPlayerInfo
 
 from hub.adapters.agent.psfn_streaming import PsfnStreamingProvider
 from hub.adapters.stt.deepgram_live import DeepgramLiveSTTProvider
@@ -62,6 +63,58 @@ class _VoiceCallbacks:
                 resources.push_async_callback(_cancel_runtime_task, task)
 
 
+class _HeadpatCallbacks:
+    """Own one running delivery and coalesce at most one pending headpat."""
+
+    def __init__(
+        self,
+        *,
+        recorder: ESPHomeInteractionRecorder,
+        deliver: Callable[[SatelliteInteraction], Awaitable[None]],
+    ) -> None:
+        self._recorder = recorder
+        self._deliver = deliver
+        self._worker: asyncio.Task[None] | None = None
+        self._pending: EntityState | None = None
+        self._closed = False
+
+    def handle_state(self, state: EntityState) -> None:
+        if self._closed or not self._recorder.accepts(state):
+            return
+        if self._worker is not None:
+            self._pending = state
+            return
+        self._worker = asyncio.create_task(self._run(state), name="hub-esphome-headpat")
+
+    async def _run(self, state: EntityState) -> None:
+        try:
+            while not self._closed:
+                try:
+                    interaction = self._recorder.handle_state(state)
+                except Exception:
+                    typer.echo("Headpat recording failed")
+                    interaction = None
+                if interaction is not None:
+                    typer.echo("Interaction received")
+                    await self._deliver(interaction)
+                if self._closed or self._pending is None:
+                    return
+                state, self._pending = self._pending, None
+        finally:
+            self._worker = None
+            self._pending = None
+
+    def close(self) -> None:
+        self._closed = True
+        self._pending = None
+
+    async def aclose(self) -> None:
+        self.close()
+        worker = self._worker
+        if worker is not None:
+            await _cancel_runtime_task(worker)
+
+
 async def _run_esphome_runtime(
     *,
     config,
@@ -90,8 +143,6 @@ async def _run_esphome_runtime(
             else None
         ),
     )
-    interaction_tasks: set[asyncio.Task[None]] = set()
-
     async def deliver_headpat(interaction: SatelliteInteraction) -> None:
         try:
             await deliver_interaction(
@@ -107,6 +158,7 @@ async def _run_esphome_runtime(
         while True:
             runtime: StreamingVoiceAssistantRuntime | None = None
             callbacks = _VoiceCallbacks()
+            headpats: _HeadpatCallbacks | None = None
             try:
                 async with ESPHomeSession(config.esphome_target) as session:
                     await session.device_info()
@@ -122,16 +174,11 @@ async def _run_esphome_runtime(
                             endpoint_id=config.psfn_satellite_claim.endpoint_id,
                             artifacts_root=config.artifacts_root,
                         )
-
-                        def handle_interaction_state(state) -> None:
-                            interaction = interaction_recorder.handle_state(state)
-                            if interaction is not None:
-                                typer.echo("Interaction received")
-                                task = asyncio.create_task(deliver_headpat(interaction))
-                                interaction_tasks.add(task)
-                                task.add_done_callback(interaction_tasks.discard)
-
-                        session.subscribe_states(handle_interaction_state)
+                        headpats = _HeadpatCallbacks(
+                            recorder=interaction_recorder,
+                            deliver=deliver_headpat,
+                        )
+                        session.subscribe_states(headpats.handle_state)
                     runtime = StreamingVoiceAssistantRuntime(
                         session=session,
                         stt=stt,
@@ -160,6 +207,8 @@ async def _run_esphome_runtime(
                     async with AsyncExitStack() as endpoint:
                         endpoint.callback(unsubscribe)
                         endpoint.callback(callbacks.close)
+                        if headpats is not None:
+                            endpoint.callback(headpats.close)
                         typer.echo("ESPHome connected")
                         await session.wait_disconnected()
                 typer.echo("ESPHome connection lost; reconnecting in 2 seconds")
@@ -170,20 +219,21 @@ async def _run_esphome_runtime(
                 await asyncio.sleep(5)
                 continue
             finally:
+                callbacks.close()
+                if headpats is not None:
+                    headpats.close()
                 async with AsyncExitStack() as endpoint:
                     if runtime is not None:
                         endpoint.push_async_callback(runtime.aclose)
                     endpoint.push_async_callback(callbacks.aclose)
+                    if headpats is not None:
+                        endpoint.push_async_callback(headpats.aclose)
             await asyncio.sleep(2)
     finally:
         async with AsyncExitStack() as resources:
             resources.push_async_callback(tts.aclose)
             resources.push_async_callback(stt.aclose)
             resources.push_async_callback(agent.aclose)
-            for task in interaction_tasks:
-                task.cancel()
-            if interaction_tasks:
-                await asyncio.gather(*interaction_tasks, return_exceptions=True)
 
 
 async def _run_realtime_runtime(

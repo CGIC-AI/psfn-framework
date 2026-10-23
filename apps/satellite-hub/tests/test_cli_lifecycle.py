@@ -10,7 +10,7 @@ import socket
 import threading
 
 import pytest
-from aioesphomeapi.model import VoiceAssistantAudioSettings
+from aioesphomeapi.model import BinarySensorInfo, BinarySensorState, VoiceAssistantAudioSettings
 from websockets.asyncio.client import connect
 
 from hub.cli.run import _run_realtime_runtime, _run_runtime
@@ -91,7 +91,13 @@ def local_esphome_session(monkeypatch):
     monkeypatch.setenv("ESPHOME_HOST", "esphome.example.test")
     subscribed = asyncio.Queue()
     callback_tasks = []
-    controls = {"unsubscribe_error": None, "queue_stop": False, "queued_stops": []}
+    controls = {
+        "unsubscribe_error": None,
+        "queue_stop": False,
+        "queued_stops": [],
+        "state_callback": None,
+        "state_subscribed": asyncio.Event(),
+    }
 
     class LocalSession:
         def __init__(self, target):
@@ -107,7 +113,11 @@ def local_esphome_session(monkeypatch):
             return None
 
         async def list_entities_services(self):
-            return [], []
+            return [BinarySensorInfo(object_id="headpat", key=42)], []
+
+        def subscribe_states(self, callback):
+            controls["state_callback"] = callback
+            controls["state_subscribed"].set()
 
         def subscribe_voice_assistant(self, **callbacks):
             self.callbacks = callbacks
@@ -505,6 +515,112 @@ async def test_cli_rejects_queued_device_callbacks_after_shutdown_starts(
         for stop in controls["queued_stops"]:
             stop.cancel()
         await asyncio.gather(task, *controls["queued_stops"], return_exceptions=True)
+        audio.stop()
+
+
+@pytest.mark.anyio
+async def test_cli_coalesces_headpat_bursts_before_provider_and_artifact_work(
+    local_runtime, local_esphome_session, monkeypatch, tmp_path,
+):
+    _, _, controls = local_esphome_session
+    provider_entered = asyncio.Event()
+    release_provider = asyncio.Event()
+    second_delivered = asyncio.Event()
+    third_delivered = asyncio.Event()
+    providers = []
+
+    class LocalProvider(_FakeSTT):
+        def __init__(self, **kwargs):
+            super().__init__()
+            self.headpats = 0
+            providers.append(self)
+
+        async def submit_touch_stimulus(self, **kwargs):
+            self.headpats += 1
+            if self.headpats == 1:
+                provider_entered.set()
+                await release_provider.wait()
+            elif self.headpats == 2:
+                second_delivered.set()
+            elif self.headpats == 3:
+                third_delivered.set()
+            return {"status": "accepted"}
+
+        async def aclose(self):
+            pass
+
+    module = importlib.import_module("hub.cli.run")
+    for name in ("PsfnStreamingProvider", "DeepgramLiveSTTProvider", "ElevenLabsStreamingTTS"):
+        monkeypatch.setattr(module, name, LocalProvider)
+    task, audio = await local_runtime()
+    try:
+        await asyncio.wait_for(controls["state_subscribed"].wait(), 2)
+        state_callback = controls["state_callback"]
+        assert state_callback is not None
+        for _ in range(100):
+            state_callback(BinarySensorState(key=42, state=True))
+        await asyncio.wait_for(provider_entered.wait(), 2)
+        await asyncio.sleep(0)
+
+        assert providers[-1].headpats == 1
+        assert len(list(tmp_path.rglob("events.jsonl"))) == 1
+        release_provider.set()
+        await asyncio.wait_for(second_delivered.wait(), 2)
+        assert providers[-1].headpats == 2
+        assert len(list(tmp_path.rglob("events.jsonl"))) == 2
+
+        state_callback(BinarySensorState(key=42, state=True))
+        await asyncio.wait_for(third_delivered.wait(), 2)
+        assert providers[-1].headpats == 3
+        assert len(list(tmp_path.rglob("events.jsonl"))) == 3
+    finally:
+        release_provider.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        audio.stop()
+
+
+@pytest.mark.anyio
+async def test_cli_closes_headpat_admission_before_provider_teardown(
+    local_runtime, local_esphome_session, monkeypatch, tmp_path,
+):
+    _, _, controls = local_esphome_session
+    late_provider_calls = []
+
+    class LocalProvider(_FakeSTT):
+        def __init__(self, **kwargs):
+            super().__init__()
+
+        async def submit_touch_stimulus(self, **kwargs):
+            late_provider_calls.append("submitted-after-close")
+            return {"status": "accepted"}
+
+        async def aclose(self):
+            pass
+
+    class LocalAgent(LocalProvider):
+        async def aclose(self):
+            state_callback = controls["state_callback"]
+            assert state_callback is not None
+            state_callback(BinarySensorState(key=42, state=True))
+            await asyncio.sleep(0)
+
+    module = importlib.import_module("hub.cli.run")
+    monkeypatch.setattr(module, "PsfnStreamingProvider", LocalAgent)
+    monkeypatch.setattr(module, "DeepgramLiveSTTProvider", LocalProvider)
+    monkeypatch.setattr(module, "ElevenLabsStreamingTTS", LocalProvider)
+    task, audio = await local_runtime()
+    try:
+        await asyncio.wait_for(controls["state_subscribed"].wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert late_provider_calls == []
+        assert not list(tmp_path.rglob("events.jsonl"))
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
         audio.stop()
 
 

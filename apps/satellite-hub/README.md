@@ -699,6 +699,10 @@ The custom client protocol is documented in
 
 Natural follow-up and interrupt behavior on the ESPHome fallback path still depends on a patched `linux-voice-assistant` endpoint. The stock endpoint is good enough to expose the ESPHome voice transport, but it does not own interruption strongly enough for the behavior this bridge wants.
 
+Headpat state input has one delivery worker and one coalesced pending event. A
+burst replaces that pending event instead of starting additional provider work,
+and shutdown rejects new events before joining the worker and closing providers.
+
 The current patch in
 [patches/linux-voice-assistant-followup-interrupt.patch](patches/linux-voice-assistant-followup-interrupt.patch)
 does three important things:

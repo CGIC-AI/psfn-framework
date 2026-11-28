@@ -165,6 +165,7 @@ try {
     { target: '/v1/%2E%2E/models', hosts: [canonicalHost] },
     { target: '/v1/models%3a', hosts: [canonicalHost] },
     { target: '/v1/models%C3', hosts: [canonicalHost] },
+    { target: '/v1/models%252Fsecret', hosts: [canonicalHost] },
   ];
   for (let repetition = 0; repetition < 2; repetition += 1) {
     for (const request of hostileHttpRequests) {

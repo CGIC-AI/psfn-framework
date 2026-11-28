@@ -92,7 +92,7 @@ function queryIsCanonical(query: string): boolean {
   }
 }
 
-const PATH_ENCODING_FORBIDDEN_ASCII = /^[0-9A-Za-z\-._~/\\\u0000-\u001f\u007f]$/u;
+const PATH_ENCODING_FORBIDDEN_ASCII = /^[0-9A-Za-z\-._~/\\%\u0000-\u001f\u007f]$/u;
 
 function pathIsCanonical(path: string): boolean {
   if (!path.startsWith('/')
@@ -106,8 +106,9 @@ function pathIsCanonical(path: string): boolean {
   // Clients must percent-encode reserved bytes inside a segment (Garden session
   // ids carry ':'), so encoding is admitted only where it is the single
   // spelling: uppercase hex, never for an unreserved character, a separator,
-  // a backslash or a control byte, and only as valid UTF-8. Encoded letters,
-  // digits, dots and slashes therefore cannot disguise a route prefix.
+  // a backslash, '%' itself or a control byte, and only as valid UTF-8.
+  // Encoded letters, digits, dots and slashes therefore cannot disguise a route
+  // prefix, and refusing %25 rules out a second decode reaching '/' later.
   for (const match of path.matchAll(/%(..)/gu)) {
     const hex = match[1]!;
     if (hex !== hex.toUpperCase()) return false;

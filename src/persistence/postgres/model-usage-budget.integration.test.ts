@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { LLMContext } from '../../shared/contracts/runtime.js';
+import type { ModelUsageBudgetQueryPort } from '../../shared/telemetry/model-usage.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import {
   startPostgresTestHarness,
@@ -559,7 +560,7 @@ function makeReservationConfig(dataDir: string, input: {
           model: 'reservation-model',
           source: { type: 'configured' },
         },
-        purposes: [{ purpose: 'background', primary: true }],
+        purposes: [{ purpose: 'chat', primary: true }, { purpose: 'background', primary: true }],
         capabilities: { maxOutputTokens: RESERVATION_OUTPUT_CAP, contextWindow: 128_000 },
         tuning: { maxOutputTokens: RESERVATION_OUTPUT_CAP, contextWindow: 128_000, thinkingEnabled: false },
         cost: {
@@ -589,11 +590,24 @@ function reservationContext(requestId: string): LLMContext {
   };
 }
 
-/** Yield until every pending admission has read the ledger and reached the gate or the provider. */
-async function settleAdmissions(): Promise<void> {
-  for (let index = 0; index < 20; index += 1) {
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
+const SEQUENCING_TIMEOUT_MS = 10_000;
+
+/** Observe a call's outcome without awaiting it. */
+function track(call: Promise<unknown>) {
+  let outcome: unknown;
+  let settled = false;
+  const done = call.then(
+    () => { outcome = 'completed'; },
+    (error: unknown) => { outcome = error; },
+  ).finally(() => { settled = true; });
+  return {
+    get settled() { return settled; },
+    get outcome() { return outcome; },
+    async result(): Promise<unknown> {
+      await done;
+      return outcome;
+    },
+  };
 }
 
 describe('model budget in-flight reservations through the real LLMClient (z18rx)', () => {
@@ -619,41 +633,68 @@ describe('model budget in-flight reservations through the real LLMClient (z18rx)
     cleanups.push(async () => await pool.end());
     const config = makeReservationConfig(dataDir, input);
     const store = new PostgresModelUsageStore(pool, { companionId: 'companion-a' });
+    // The real store, counting finished admission reads so the test can
+    // sequence on them rather than on sleeps.
+    let spendReads = 0;
+    const usageBudgetQuery: ModelUsageBudgetQueryPort = {
+      getModelBudgetSpend: async (...args) => {
+        const spend = await store.getModelBudgetSpend(...args);
+        spendReads += 1;
+        return spend;
+      },
+    };
     const provider = holdProviderRequests();
     const client = new LLMClient(config, {
       runtime: new PiProviderRuntime(undefined, config),
       usageRecorder: store,
-      usageBudgetQuery: store,
+      usageBudgetQuery,
     });
-    const complete = (requestId: string, signal?: AbortSignal) => client.complete(
+    const complete = (requestId: string, signal?: AbortSignal) => track(client.complete(
       reservationContext(requestId),
       'background',
       { disableRetry: true, ...(signal ? { signal } : {}) },
-    );
+    ));
+    const stream = (requestId: string) => track(client.stream(reservationContext(requestId)));
+    /** Resolves once `count` admissions have read spend and decided (their decision is synchronous after the read). */
+    const admissionsDecided = async (count: number) => {
+      await vi.waitFor(() => expect(spendReads).toBeGreaterThanOrEqual(count), {
+        timeout: SEQUENCING_TIMEOUT_MS,
+        interval: 5,
+      });
+      await new Promise(resolve => setImmediate(resolve));
+    };
     const bookedUsd = async () => (await store.getModelBudgetSpend(
       Date.now(),
       { companionId: 'companion-a' },
       [],
     )).dailyEstimatedCostUsd;
-    return { provider, complete, bookedUsd };
+    return { provider, complete, stream, admissionsDecided, bookedUsd };
   }
 
   it('admits only the calls whose worst cases fit while earlier admissions are unbooked', async () => {
     const limitUsd = 3.5;
-    const { provider, complete, bookedUsd } = await setup({ dailyUsdLimit: limitUsd, capacity: 8 });
+    const { provider, complete, stream, admissionsDecided, bookedUsd } = await setup({
+      dailyUsdLimit: limitUsd,
+      capacity: 8,
+    });
 
-    const calls = ['a', 'b', 'c', 'd', 'e'].map(id => complete(`concurrent-${id}`).then(
-      () => 'completed' as const,
-      (error: unknown) => error,
-    ));
+    // Foreground streams and background completions compete for the same headroom.
+    const calls = [
+      stream('concurrent-stream-a'),
+      stream('concurrent-stream-b'),
+      complete('concurrent-c'),
+      complete('concurrent-d'),
+      complete('concurrent-e'),
+    ];
+    await admissionsDecided(calls.length);
     await provider.untilDispatched(3);
-    await settleAdmissions();
 
     // Three worst cases of ~$1.02 fit under $3.50; the other two are refused
     // before dispatch instead of being admitted on the same empty snapshot.
     expect(provider.dispatched()).toBe(3);
+    expect(calls.filter(call => call.settled)).toHaveLength(2);
     for (const request of provider.held) request.answer('complete');
-    const outcomes = await Promise.all(calls);
+    const outcomes = await Promise.all(calls.map(async call => await call.result()));
     expect(outcomes.filter(outcome => outcome === 'completed')).toHaveLength(3);
     const refusals = outcomes.filter(outcome => outcome instanceof ModelBudgetExceededError);
     expect(refusals).toHaveLength(2);
@@ -665,49 +706,50 @@ describe('model budget in-flight reservations through the real LLMClient (z18rx)
     expect(booked).toBeLessThanOrEqual(limitUsd);
 
     // Booked calls released their holds: the next call is judged on the ledger alone.
-    await expect(complete('after-booking')).rejects.toBeInstanceOf(ModelBudgetExceededError);
+    expect(await complete('after-booking').result()).toBeInstanceOf(ModelBudgetExceededError);
     expect(provider.dispatched()).toBe(3);
   }, INTEGRATION_TIMEOUT_MS);
 
   it('releases the hold of a call aborted at the gate and of a call that failed at the provider', async () => {
-    const { provider, complete, bookedUsd } = await setup({ dailyUsdLimit: 2.5, capacity: 1 });
+    const { provider, complete, admissionsDecided, bookedUsd } = await setup({ dailyUsdLimit: 2.5, capacity: 1 });
 
-    const first = complete('gate-holder').then(() => 'completed' as const, (error: unknown) => error);
+    const holder = complete('gate-holder');
     await provider.untilDispatched(1);
     const waiterAbort = new AbortController();
-    const waiter = complete('gate-waiter', waiterAbort.signal).then(
-      () => 'completed' as const,
-      (error: unknown) => error,
-    );
-    await settleAdmissions();
-    // Two holds (one in flight, one waiting at the one-slot gate) leave no room for a third.
-    // Raced against a bound so a call wrongly admitted to wait at the gate fails here, not by timeout.
-    expect(await Promise.race([
-      complete('refused-while-two-hold').then(() => 'completed' as const, (error: unknown) => error),
-      settleAdmissions().then(() => 'still waiting' as const),
-    ])).toBeInstanceOf(ModelBudgetExceededError);
+    const waiter = complete('gate-waiter', waiterAbort.signal);
+    await admissionsDecided(2);
+    expect(waiter.settled).toBe(false);
+
+    // Two holds (one in flight, one waiting at the one-slot gate) leave no room
+    // for a third: it is refused once its admission has decided.
+    const refused = complete('refused-while-two-hold');
+    await admissionsDecided(3);
+    await vi.waitFor(() => expect(refused.settled).toBe(true), { timeout: SEQUENCING_TIMEOUT_MS });
+    expect(refused.outcome).toBeInstanceOf(ModelBudgetExceededError);
 
     waiterAbort.abort(new Error('caller cancelled'));
-    expect(await waiter).toBeInstanceOf(Error);
+    expect(await waiter.result()).toBeInstanceOf(Error);
     expect(provider.dispatched()).toBe(1);
-    // The aborted waiter never dispatched or booked; its hold is gone.
-    const replacement = complete('admitted-after-abort').then(() => 'completed' as const, (error: unknown) => error);
-    await settleAdmissions();
+    // The aborted waiter never dispatched or booked; with its hold gone the
+    // replacement is admitted while the holder is still in flight.
+    const replacement = complete('admitted-after-abort');
+    await admissionsDecided(4);
+    expect(replacement.settled).toBe(false);
 
     // The in-flight call fails upstream and books $0; its hold is gone too.
     provider.held[0]?.answer('http_500');
-    expect(await first).toBeInstanceOf(Error);
+    expect(await holder.result()).toBeInstanceOf(Error);
     await provider.untilDispatched(2);
     provider.held[1]?.answer('complete');
-    expect(await replacement).toBe('completed');
+    expect(await replacement.result()).toBe('completed');
     const booked = await bookedUsd();
     expect(booked).toBeGreaterThan(1);
     expect(booked).toBeLessThan(1.1);
 
     // One booked call ($1.02) plus a new worst case fits under $2.50 only if no hold leaked.
-    const last = complete('admitted-after-failure').then(() => 'completed' as const, (error: unknown) => error);
+    const last = complete('admitted-after-failure');
     await provider.untilDispatched(3);
     provider.held[2]?.answer('complete');
-    expect(await last).toBe('completed');
+    expect(await last.result()).toBe('completed');
   }, INTEGRATION_TIMEOUT_MS);
 });

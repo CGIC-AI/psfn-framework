@@ -511,31 +511,34 @@ export class ModelBudgetController {
         rates,
       );
     }
-    // Admitted calls not yet booked hold their worst case (z18rx).
+    // Admitted calls not yet booked hold their worst case (z18rx). A call the
+    // holds alone push over the limit is refused, but the threshold event (and
+    // the once-per-window operator alert it feeds) still means booked spend
+    // plus this call crosses the limit, not headroom held by in-flight calls.
     const reservedUsd = read.reservedUsd();
-    if (snapshot.dailySpentUsd + reservedUsd + estimatedRequestCostUsd > snapshot.dailyLimitUsd) {
+    const windows = [
+      {
+        reason: 'daily_budget_exceeded' as const,
+        spentUsd: snapshot.dailySpentUsd,
+        limitUsd: snapshot.dailyLimitUsd,
+      },
+      {
+        reason: 'monthly_budget_exceeded' as const,
+        spentUsd: snapshot.monthlySpentUsd,
+        limitUsd: snapshot.monthlyLimitUsd,
+      },
+    ];
+    for (const window of windows) {
+      if (window.spentUsd + reservedUsd + estimatedRequestCostUsd <= window.limitUsd) continue;
       const budgetEvent = buildBlockedEvent(
-        'daily_budget_exceeded', nowMs, params, estimatedRequestCostUsd, snapshot,
+        window.reason, nowMs, params, estimatedRequestCostUsd, snapshot,
       );
-      const thresholdEvent = buildThresholdEvent(budgetEvent, policy.enabled);
+      const bookedOverLimit = window.spentUsd + estimatedRequestCostUsd > window.limitUsd;
       return this.settleAdmission(read, reserveOnAdmit, {
         allowed: !policy.enabled,
         estimatedRequestCostUsd,
         snapshot,
-        thresholdEvent,
-        ...(policy.enabled ? { blockedEvent: budgetEvent } : {}),
-      });
-    }
-    if (snapshot.monthlySpentUsd + reservedUsd + estimatedRequestCostUsd > snapshot.monthlyLimitUsd) {
-      const budgetEvent = buildBlockedEvent(
-        'monthly_budget_exceeded', nowMs, params, estimatedRequestCostUsd, snapshot,
-      );
-      const thresholdEvent = buildThresholdEvent(budgetEvent, policy.enabled);
-      return this.settleAdmission(read, reserveOnAdmit, {
-        allowed: !policy.enabled,
-        estimatedRequestCostUsd,
-        snapshot,
-        thresholdEvent,
+        ...(bookedOverLimit ? { thresholdEvent: buildThresholdEvent(budgetEvent, policy.enabled) } : {}),
         ...(policy.enabled ? { blockedEvent: budgetEvent } : {}),
       });
     }

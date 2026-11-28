@@ -607,3 +607,40 @@ describe('ModelBudgetController in-flight reservations (psfn-framework-z18rx)', 
     expect((await controller.admit(input)).allowed).toBe(false);
   });
 });
+
+describe('ModelBudgetController threshold events under in-flight holds (psfn-framework-z18rx)', () => {
+  const nowMs = Date.parse('2026-03-06T10:00:00.000Z');
+  const zeroSpend = {
+    dayKey: '2026-03-06',
+    monthKey: '2026-03',
+    dailyEstimatedCostUsd: 0,
+    monthlyEstimatedCostUsd: 0,
+    dailyUnknownCostAttempts: 0,
+    monthlyUnknownCostAttempts: 0,
+  };
+  const input = {
+    candidate: { provider: 'openrouter', model: 'z-ai/glm-5', maxTokens: 1000, slotKey: 'chat' },
+    purpose: 'chat' as const,
+    service: 'chat',
+    process: 'agent.turn.prompt',
+    estimatedInputTokens: 1000,
+    estimatedOutputTokens: 1000,
+    correlation: { companionId: 'companion-a' },
+    nowMs,
+  };
+
+  it('refuses a call the holds push over the limit without raising the booked-spend threshold', async () => {
+    const dataDir = '/tmp/psfn-model-budget-threshold-holds';
+    const registry = makeConfig(dataDir).modelRegistry!;
+    const controller = new ModelBudgetController(makeConfig(dataDir, {
+      modelRegistry: {
+        ...registry,
+        budgetPolicy: { enabled: true, dailyUsdLimit: 0.003, monthlyUsdLimit: 10, currency: 'USD' },
+      },
+    }), { getModelBudgetSpend: async () => zeroSpend });
+    expect((await controller.admit(input)).allowed).toBe(true);
+    const refused = await controller.admit(input);
+    expect(refused).toMatchObject({ allowed: false, blockedEvent: { reason: 'daily_budget_exceeded' } });
+    expect(refused.thresholdEvent).toBeUndefined();
+  });
+});

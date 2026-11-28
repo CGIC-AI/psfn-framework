@@ -1,5 +1,5 @@
 /**
- * psfn-rpc-v1 caps each JSON payload at 64 MiB of UTF-8, in either direction.
+ * The Gateway RPC protocol caps each JSON payload at 64 MiB of UTF-8, in either direction.
  * NDJSON CR/LF delimiters and WebSocket framing are excluded. This fixed
  * protocol boundary accommodates a 25 MiB attachment encoded as base64 plus
  * envelope/headroom; aggregate payloads must still fit the same ceiling.

@@ -8,6 +8,9 @@ import { parseAllDocuments } from 'yaml';
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 const baseArgs = ['template', 'hub-auth', 'deploy/helm/psfn',
   '--set', 'secrets.existingSecret=hub-auth-fixture',
+  '--set', 'postgres.auth.existingSecret=hub-auth-postgres-fixture',
+  '--set', 'gardenBrowser.publicOrigin=https://garden.render.invalid',
+  '--set', 'gardenBrowser.trustedProxyAddresses[0]=192.0.2.0/24',
   '--set', 'satelliteHub.enabled=true',
   '--set', 'satelliteHub.image.repository=example.invalid/hub',
   '--set', 'satelliteHub.image.tag=test-pinned',

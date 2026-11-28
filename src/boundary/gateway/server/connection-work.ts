@@ -1,6 +1,5 @@
 import {
   GATEWAY_RPC_CONTROL_BYTES,
-  GATEWAY_RPC_CONTROL_FRAMES,
   GATEWAY_RPC_INBOUND_BYTES,
   GATEWAY_RPC_INBOUND_FRAMES,
   GATEWAY_RPC_REQUEST_CONCURRENCY,
@@ -39,7 +38,10 @@ export class GatewayConnectionWork {
   accept(message: unknown, bytes: number, control: boolean): void {
     if (this.closed) return;
     const overBudget = control
-      ? this.retainedControls >= GATEWAY_RPC_CONTROL_FRAMES
+      // Cancellations and reverse-RPC replies: a peer may cancel every retained
+      // request at once, so control count follows the request bound while
+      // aggregate control bytes stay capped at one maximum frame.
+      ? this.retainedControls >= GATEWAY_RPC_INBOUND_FRAMES
         || bytes > GATEWAY_RPC_CONTROL_BYTES - this.retainedControlBytes
       : this.retainedRequests >= GATEWAY_RPC_INBOUND_FRAMES
         || bytes > GATEWAY_RPC_INBOUND_BYTES - this.retainedRequestBytes;

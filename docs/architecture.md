@@ -246,9 +246,11 @@ transport heartbeats remain separate from JSON-RPC and its byte statistics.
 
 Each Gateway connection owns at most **16 active plus queued request frames
 and 64 MiB of their original UTF-8 bytes**, with four active request handlers.
-A separate **one-frame, 64 MiB** lane admits a response to a currently pending
-reverse RPC or a known cancellation method (`llm.cancel`, `mcp.cancel`,
-`fs.cancel`), even when request capacity is full. Unsolicited responses use the
+A separate control lane of **16 retained frames and 64 MiB of their bytes**
+admits a response to a currently pending reverse RPC or a known cancellation
+method (`llm.cancel`, `mcp.cancel`, `fs.cancel`), even when request capacity is
+full, and dispatches one control frame at a time. Its frame count matches the
+request bound so a client can cancel every retained request at once. Unsolicited responses use the
 ordinary request budget. Reverse RPCs also have a 128-pending-request ceiling.
 Transport ping/pong bypasses the JSON-RPC work queue. Active work has a fixed
 five-minute deadline; overflow or expiry destroys the connection and discards

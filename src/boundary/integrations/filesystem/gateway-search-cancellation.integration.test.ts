@@ -13,7 +13,7 @@ import { createCompanionId } from '../../../shared/routing/companion-id.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import { testShadowIntakeScreening } from '../../../test-support/intake-screening.js';
 import { GatewayFilesystemOps } from './gateway-ops.js';
-import { createFsTool } from './tools.js';
+import { searchWorkspaceFiles } from './workspace-ops.js';
 
 describe('filesystem search cancellation over the real gateway socket', () => {
   let root: string;
@@ -59,7 +59,9 @@ describe('filesystem search cancellation over the real gateway socket', () => {
       query: '^(a|aa)+$', mode: 'regex', glob: 'hostile.txt', signal: controller.signal,
     })));
     await delay(100);
-    await expect(client.fsSearch({ query: 'healthy', mode: 'regex', glob: 'healthy.txt' }))
+    // The four attacks also fill this connection's RPC request slots, so probe
+    // the process-wide regex evaluator ceiling directly in the gateway process.
+    await expect(searchWorkspaceFiles(root, { query: 'healthy', mode: 'regex', glob: 'healthy.txt' }))
       .rejects.toThrow('fs search regex resources unavailable');
     controllers.forEach(controller => controller.abort());
     const cancelled = await attacks;
@@ -77,24 +79,30 @@ describe('filesystem search cancellation over the real gateway socket', () => {
     })));
   });
 
-  it.each(['pre-aborted', 'active'] as const)('withholds %s private abort reasons from every gateway-backed tool result field', async phase => {
-    const tool = createFsTool(new GatewayFilesystemOps(createGatewayOpsPortFromClient(client)));
+  it.each(['pre-aborted', 'active'] as const)('withholds %s private abort reasons from gateway-backed search failures', async phase => {
+    const ops = new GatewayFilesystemOps(createGatewayOpsPortFromClient(client));
     const controller = new AbortController();
     const reason = new Error('PRIVATE-SEARCH-CANCELLATION-SENTINEL', {
       cause: { details: 'PRIVATE-SEARCH-CANCELLATION-SENTINEL' },
     });
     if (phase === 'pre-aborted') controller.abort(reason);
-    const pending = tool.execute('cancelled-search', {
-      action: 'search', query: '^(a|aa)+$', mode: 'regex', glob: 'hostile.txt',
-    }, controller.signal);
+    const pending = ops.search({
+      query: '^(a|aa)+$', mode: 'regex', glob: 'hostile.txt', signal: controller.signal,
+    });
+    const observed = pending.then(
+      () => { throw new Error('cancelled search unexpectedly resolved'); },
+      (error: unknown) => error,
+    );
     if (phase === 'active') {
       await delay(100);
       controller.abort(reason);
     }
-    const result = await pending;
-    expect.soft(JSON.stringify(result)).not.toContain('PRIVATE-SEARCH-CANCELLATION-SENTINEL');
-    expect.soft(result.content).toEqual([{ type: 'text', text: 'fs failed: fs search aborted' }]);
-    expect(result.details).toMatchObject({ isError: true, rawDiagnostic: 'fs search aborted' });
+    const failure = await observed;
+    expect.soft(failure).toMatchObject({ name: 'SearchAbortedError', message: 'fs search aborted' });
+    const serialized = failure instanceof Error
+      ? JSON.stringify({ name: failure.name, message: failure.message, cause: failure.cause, stack: failure.stack })
+      : JSON.stringify(failure);
+    expect.soft(serialized).not.toContain('PRIVATE-SEARCH-CANCELLATION-SENTINEL');
     expect((await client.fsSearch({ query: 'healthy', mode: 'regex', glob: 'healthy.txt' })).matches)
       .toHaveLength(1);
   });

@@ -391,6 +391,39 @@ describe('Companion UI WebSocket operator key path', () => {
       await f.adapter.stop();
     });
 
+    it('serves conversation.history only on a session that negotiated thread.history.v1', async () => {
+      const history = (requestId: string) => Buffer.from(JSON.stringify({
+        schemaVersion: 1, requestId, action: 'companion.read', resource: 'conversation.history', body: {},
+      }));
+      const granted = fixture();
+      granted.operatorExecute.mockImplementationOnce(async () => ({ turns: [] }) as never);
+      await admitted(granted, keyRequest());
+      granted.webSocket.emit('message', configure(['approvals.v2', 'thread.history.v1']), false);
+      await vi.waitFor(() => expect(granted.webSocket.sent.length).toBe(1));
+      granted.webSocket.emit('message', history('req-history'), false);
+      await vi.waitFor(() => expect(granted.webSocket.sent.length).toBe(2));
+      expect(JSON.parse(granted.webSocket.sent[1]!)).toEqual({
+        schemaVersion: 1, type: 'result', requestId: 'req-history', ok: true, result: { turns: [] },
+      });
+      expect(granted.operatorExecute).toHaveBeenCalledTimes(1);
+      await granted.adapter.stop();
+
+      const ungranted = fixture();
+      await admitted(ungranted, keyRequest());
+      ungranted.webSocket.emit('message', configure(['approvals.v2', 'reply.deltas.v1']), false);
+      await vi.waitFor(() => expect(ungranted.webSocket.sent.length).toBe(1));
+      expect(JSON.parse(ungranted.webSocket.sent[0]!).eventCapabilities)
+        .toEqual(['approvals.v2', 'reply.deltas.v1']);
+      ungranted.webSocket.emit('message', history('req-unnegotiated'), false);
+      await vi.waitFor(() => expect(ungranted.webSocket.sent.length).toBe(2));
+      expect(JSON.parse(ungranted.webSocket.sent[1]!)).toEqual({
+        schemaVersion: 1, type: 'result', requestId: 'req-unnegotiated', ok: false, error: { code: 'denied' },
+      });
+      expect(ungranted.operatorExecute).not.toHaveBeenCalled();
+      expect(ungranted.webSocket.closeArgs[0]).toBe(4403);
+      await ungranted.adapter.stop();
+    });
+
     it('reports an interrupted turn as cancelled and keeps the socket for the next request', async () => {
       const f = fixture();
       const { CompanionUiInteractionCancelledError } = await import('./companion-ui-action-failure.js');

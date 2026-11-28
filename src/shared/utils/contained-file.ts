@@ -60,7 +60,8 @@ export function materializeContainedFileSync(
   const canonicalRoot = realpathSync(resolve(options.root));
   options.beforeOpen?.();
 
-  const descriptor = openSync(requestedPath, constants.O_RDONLY | noFollow);
+  // O_NONBLOCK keeps a planted FIFO from blocking before fstat() rejects it.
+  const descriptor = openSync(requestedPath, constants.O_RDONLY | noFollow | constants.O_NONBLOCK);
   let operationError: unknown;
   let result: MaterializedContainedFile | undefined;
   try {

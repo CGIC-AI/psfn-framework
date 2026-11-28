@@ -50,6 +50,9 @@ export interface ReadPinnedFile extends InspectedPinnedFile {
 }
 
 const DIRECTORY_OPEN_FLAGS = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+// O_NONBLOCK keeps a planted FIFO from blocking open() before fstat() can
+// reject it; it does not change reads from regular files.
+const LEAF_READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const NO_REPLACE_PYTHON_BINARY = '/usr/bin/python3';
 const NO_REPLACE_MOVE_TIMEOUT_MS = 5_000;
 
@@ -320,7 +323,7 @@ export function statPinnedRegularFile(
   const operationPath = pinnedLeafPath(directory, leaf);
   let descriptor: number | null = null;
   try {
-    descriptor = openSync(operationPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    descriptor = openSync(operationPath, LEAF_READ_FLAGS);
     const stats = fstatSync(descriptor, { bigint: true });
     if (!stats.isFile()) {
       throw new Error(`${label} must be a regular file without symlinks: ${resolve(directory.logicalPath, leaf)}`);
@@ -483,7 +486,7 @@ export function readPinnedRegularFile(
   const operationPath = pinnedLeafPath(directory, leaf);
   let descriptor: number | null = null;
   try {
-    descriptor = openSync(operationPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    descriptor = openSync(operationPath, LEAF_READ_FLAGS);
     const stats = fstatSync(descriptor, { bigint: true });
     if (!stats.isFile()) {
       throw new Error(`${label} must be a regular file without symlinks: ${resolve(directory.logicalPath, leaf)}`);
@@ -565,7 +568,7 @@ export function setPinnedRegularFileMode(
   const operationPath = pinnedLeafPath(directory, leaf);
   let descriptor: number | null = null;
   try {
-    descriptor = openSync(operationPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    descriptor = openSync(operationPath, LEAF_READ_FLAGS);
     const stats = fstatSync(descriptor, { bigint: true });
     if (!stats.isFile()) {
       throw new Error(

@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it } from 'vitest';
 import { materializeContainedFileSync } from './contained-file.js';
+import { measurePlantedFifoRejection } from '../../test-support/planted-fifo.js';
 
 describe('materializeContainedFileSync', () => {
   const roots: string[] = [];
@@ -95,5 +96,19 @@ describe('materializeContainedFileSync', () => {
       readMaxBytes: 1_000,
       requireSingleLink: true,
     })).toThrow('hard-link alias');
+  });
+
+  it('rejects a planted FIFO without blocking the opener', () => {
+    const root = mkdtempSync(join(tmpdir(), 'psfn-contained-file-'));
+    roots.push(root);
+    const allowed = join(root, 'allowed');
+    mkdirSync(allowed);
+    const { error, elapsedMs } = measurePlantedFifoRejection(join(allowed, 'image.png'), () => materializeContainedFileSync({
+      path: join(allowed, 'image.png'),
+      root: allowed,
+      readMaxBytes: 1_000,
+    }));
+    expect(String(error)).toMatch(/must be a regular file/u);
+    expect(elapsedMs).toBeLessThan(1_000);
   });
 });

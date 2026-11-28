@@ -1,13 +1,16 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { LLMContext } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../test-support/postgres-test-harness.js';
-import { ModelBudgetController } from '../../primitives/llm/model-budget.js';
+import { ModelBudgetController, ModelBudgetExceededError } from '../../primitives/llm/model-budget.js';
+import { LLMClient } from '../../primitives/llm/client.js';
+import { PiProviderRuntime } from '../../primitives/llm/provider-runtime.js';
 import { createPostgresPool } from '../postgres.js';
 import { PostgresModelUsageStore } from './model-usage-store.js';
 import { createGatewayJevDecisionService } from '../../boundary/gateway/jev-decision-service.js';
@@ -437,5 +440,274 @@ describe('Postgres model-usage budget projection', () => {
       await pool.end();
       rmSync(dataDir, { recursive: true, force: true });
     }
+  }, INTEGRATION_TIMEOUT_MS);
+});
+
+// ── psfn-framework-z18rx: admitted, unbooked calls hold their worst case ──
+
+const RESERVATION_API_KEY_ENV = 'PSFN_BUDGET_RESERVATION_TEST_KEY';
+const RESERVATION_BASE_URL = 'https://provider.reservation.test/v1';
+const RESERVATION_OUTPUT_CAP = 1_000;
+// $1,000 per million tokens: one call's worst case is a little over $1.
+const RESERVATION_RATE_PER_1M_USD = 1_000;
+
+type HeldAnswer = 'complete' | 'http_500';
+
+interface HeldRequest {
+  answer(kind: HeldAnswer): void;
+}
+
+/**
+ * Stands in for the provider at the fetch boundary: every chat-completions
+ * request is held open until the test answers it, so admitted calls stay in
+ * flight and unbooked for as long as the test needs.
+ */
+function holdProviderRequests() {
+  const held: HeldRequest[] = [];
+  const arrivals: Array<() => void> = [];
+  const fetchStub = vi.fn(async (_input: unknown, init?: RequestInit) => await new Promise<Response>(
+    (resolve, reject) => {
+      const signal = init?.signal ?? undefined;
+      const onAbort = () => reject(new DOMException('The operation was aborted.', 'AbortError'));
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+      held.push({
+        answer(kind) {
+          signal?.removeEventListener('abort', onAbort);
+          if (kind === 'http_500') {
+            resolve(new Response(JSON.stringify({ error: { message: 'scripted upstream failure' } }), {
+              status: 500,
+              headers: { 'content-type': 'application/json' },
+            }));
+            return;
+          }
+          const id = `held-${String(held.length)}`;
+          const chunks = [
+            { id, choices: [{ index: 0, delta: { role: 'assistant', content: 'done' } }] },
+            { id, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+            {
+              id,
+              choices: [],
+              usage: { prompt_tokens: 20, completion_tokens: RESERVATION_OUTPUT_CAP, total_tokens: 20 + RESERVATION_OUTPUT_CAP },
+            },
+          ];
+          const body = `${chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('')}data: [DONE]\n\n`;
+          resolve(new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+        },
+      });
+      arrivals.shift()?.();
+    },
+  ));
+  vi.stubGlobal('fetch', fetchStub);
+  return {
+    held,
+    dispatched: () => fetchStub.mock.calls.length,
+    /** Resolves once `count` requests have reached the provider. */
+    async untilDispatched(count: number): Promise<void> {
+      while (held.length < count) {
+        await new Promise<void>(resolve => arrivals.push(resolve));
+      }
+    },
+  };
+}
+
+function makeReservationConfig(dataDir: string, input: {
+  dailyUsdLimit: number;
+  capacity: number;
+}): SubstrateConfig {
+  const base = makeBudgetConfig(dataDir);
+  return {
+    ...base,
+    primaryModel: 'reservation-model',
+    primaryProvider: 'reservation-endpoint',
+    extractionModel: 'reservation-model',
+    extractionProvider: 'reservation-endpoint',
+    primaryMaxTokens: RESERVATION_OUTPUT_CAP,
+    extractionMaxTokens: RESERVATION_OUTPUT_CAP,
+    retryMaxAttempts: 0,
+    retryBaseDelayMs: 0,
+    modelRoster: undefined,
+    providerRegistry: {
+      schemaVersion: 1,
+      providers: [{
+        id: 'reservation-endpoint',
+        type: 'generic_openai',
+        enabled: true,
+        label: 'Reservation test endpoint',
+        apiBaseUrl: RESERVATION_BASE_URL,
+        apiKeyRef: { kind: 'env', envName: RESERVATION_API_KEY_ENV },
+        capacity: input.capacity,
+      }],
+    },
+    modelRegistry: {
+      schemaVersion: 1,
+      budgetPolicy: {
+        enabled: true,
+        dailyUsdLimit: input.dailyUsdLimit,
+        monthlyUsdLimit: 100,
+        currency: 'USD',
+      },
+      models: [{
+        id: 'reservation',
+        rank: 10,
+        apiKind: 'openai-completions',
+        identity: {
+          provider: 'reservation-endpoint',
+          model: 'reservation-model',
+          source: { type: 'configured' },
+        },
+        purposes: [{ purpose: 'background', primary: true }],
+        capabilities: { maxOutputTokens: RESERVATION_OUTPUT_CAP, contextWindow: 128_000 },
+        tuning: { maxOutputTokens: RESERVATION_OUTPUT_CAP, contextWindow: 128_000, thinkingEnabled: false },
+        cost: {
+          inputPer1MUsd: RESERVATION_RATE_PER_1M_USD,
+          outputPer1MUsd: RESERVATION_RATE_PER_1M_USD,
+          cacheReadPer1MUsd: RESERVATION_RATE_PER_1M_USD,
+          cacheWritePer1MUsd: RESERVATION_RATE_PER_1M_USD,
+          currency: 'USD',
+        },
+      }],
+    },
+  } as SubstrateConfig;
+}
+
+function reservationContext(requestId: string): LLMContext {
+  return {
+    systemPrompt: 'Summarize the session.',
+    messages: [{ role: 'user', content: 'We planted tomatoes.' }],
+    correlation: {
+      companionId: 'companion-a',
+      channelId: 'api:reservation',
+      channelType: 'api',
+      callType: 'background',
+      requestId,
+      turnId: `turn-${requestId}`,
+    },
+  };
+}
+
+/** Yield until every pending admission has read the ledger and reached the gate or the provider. */
+async function settleAdmissions(): Promise<void> {
+  for (let index = 0; index < 20; index += 1) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
+
+describe('model budget in-flight reservations through the real LLMClient (z18rx)', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()?.();
+    vi.unstubAllGlobals();
+    delete process.env[RESERVATION_API_KEY_ENV];
+  });
+
+  async function setup(input: { dailyUsdLimit: number; capacity: number }) {
+    if (!harness) throw new Error('Postgres test harness is unavailable');
+    process.env[RESERVATION_API_KEY_ENV] = 'reservation-test-key';
+    const { databaseUrl } = await harness.createDatabase();
+    const pool = createPostgresPool(databaseUrl, {
+      applicationName: 'model-budget-reservation',
+      allowExitOnIdle: true,
+      max: 4,
+    });
+    const dataDir = mkdtempSync(join(tmpdir(), 'model-budget-reservation-'));
+    cleanups.push(() => rmSync(dataDir, { recursive: true, force: true }));
+    cleanups.push(async () => await pool.end());
+    const config = makeReservationConfig(dataDir, input);
+    const store = new PostgresModelUsageStore(pool, { companionId: 'companion-a' });
+    const provider = holdProviderRequests();
+    const client = new LLMClient(config, {
+      runtime: new PiProviderRuntime(undefined, config),
+      usageRecorder: store,
+      usageBudgetQuery: store,
+    });
+    const complete = (requestId: string, signal?: AbortSignal) => client.complete(
+      reservationContext(requestId),
+      'background',
+      { disableRetry: true, ...(signal ? { signal } : {}) },
+    );
+    const bookedUsd = async () => (await store.getModelBudgetSpend(
+      Date.now(),
+      { companionId: 'companion-a' },
+      [],
+    )).dailyEstimatedCostUsd;
+    return { provider, complete, bookedUsd };
+  }
+
+  it('admits only the calls whose worst cases fit while earlier admissions are unbooked', async () => {
+    const limitUsd = 3.5;
+    const { provider, complete, bookedUsd } = await setup({ dailyUsdLimit: limitUsd, capacity: 8 });
+
+    const calls = ['a', 'b', 'c', 'd', 'e'].map(id => complete(`concurrent-${id}`).then(
+      () => 'completed' as const,
+      (error: unknown) => error,
+    ));
+    await provider.untilDispatched(3);
+    await settleAdmissions();
+
+    // Three worst cases of ~$1.02 fit under $3.50; the other two are refused
+    // before dispatch instead of being admitted on the same empty snapshot.
+    expect(provider.dispatched()).toBe(3);
+    for (const request of provider.held) request.answer('complete');
+    const outcomes = await Promise.all(calls);
+    expect(outcomes.filter(outcome => outcome === 'completed')).toHaveLength(3);
+    const refusals = outcomes.filter(outcome => outcome instanceof ModelBudgetExceededError);
+    expect(refusals).toHaveLength(2);
+    for (const refusal of refusals) {
+      expect((refusal as ModelBudgetExceededError).event.reason).toBe('daily_budget_exceeded');
+    }
+    const booked = await bookedUsd();
+    expect(booked).toBeGreaterThan(3);
+    expect(booked).toBeLessThanOrEqual(limitUsd);
+
+    // Booked calls released their holds: the next call is judged on the ledger alone.
+    await expect(complete('after-booking')).rejects.toBeInstanceOf(ModelBudgetExceededError);
+    expect(provider.dispatched()).toBe(3);
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('releases the hold of a call aborted at the gate and of a call that failed at the provider', async () => {
+    const { provider, complete, bookedUsd } = await setup({ dailyUsdLimit: 2.5, capacity: 1 });
+
+    const first = complete('gate-holder').then(() => 'completed' as const, (error: unknown) => error);
+    await provider.untilDispatched(1);
+    const waiterAbort = new AbortController();
+    const waiter = complete('gate-waiter', waiterAbort.signal).then(
+      () => 'completed' as const,
+      (error: unknown) => error,
+    );
+    await settleAdmissions();
+    // Two holds (one in flight, one waiting at the one-slot gate) leave no room for a third.
+    // Raced against a bound so a call wrongly admitted to wait at the gate fails here, not by timeout.
+    expect(await Promise.race([
+      complete('refused-while-two-hold').then(() => 'completed' as const, (error: unknown) => error),
+      settleAdmissions().then(() => 'still waiting' as const),
+    ])).toBeInstanceOf(ModelBudgetExceededError);
+
+    waiterAbort.abort(new Error('caller cancelled'));
+    expect(await waiter).toBeInstanceOf(Error);
+    expect(provider.dispatched()).toBe(1);
+    // The aborted waiter never dispatched or booked; its hold is gone.
+    const replacement = complete('admitted-after-abort').then(() => 'completed' as const, (error: unknown) => error);
+    await settleAdmissions();
+
+    // The in-flight call fails upstream and books $0; its hold is gone too.
+    provider.held[0]?.answer('http_500');
+    expect(await first).toBeInstanceOf(Error);
+    await provider.untilDispatched(2);
+    provider.held[1]?.answer('complete');
+    expect(await replacement).toBe('completed');
+    const booked = await bookedUsd();
+    expect(booked).toBeGreaterThan(1);
+    expect(booked).toBeLessThan(1.1);
+
+    // One booked call ($1.02) plus a new worst case fits under $2.50 only if no hold leaked.
+    const last = complete('admitted-after-failure').then(() => 'completed' as const, (error: unknown) => error);
+    await provider.untilDispatched(3);
+    provider.held[2]?.answer('complete');
+    expect(await last).toBe('completed');
   }, INTEGRATION_TIMEOUT_MS);
 });

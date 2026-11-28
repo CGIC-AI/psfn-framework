@@ -512,3 +512,98 @@ describe('resolveModelUsageCostRatesForIdentity', () => {
     }
   });
 });
+
+describe('ModelBudgetController in-flight reservations (psfn-framework-z18rx)', () => {
+  const nowMs = Date.parse('2026-03-06T10:00:00.000Z');
+  const spend = (dailyEstimatedCostUsd: number) => ({
+    dayKey: '2026-03-06',
+    monthKey: '2026-03',
+    dailyEstimatedCostUsd,
+    monthlyEstimatedCostUsd: dailyEstimatedCostUsd,
+    dailyUnknownCostAttempts: 0,
+    monthlyUnknownCostAttempts: 0,
+  });
+  // 1,000 input + 1,000 output tokens at $1/M: each admission holds $0.002.
+  const input = {
+    candidate: { provider: 'openrouter', model: 'z-ai/glm-5', maxTokens: 1000, slotKey: 'chat' },
+    purpose: 'chat' as const,
+    service: 'chat',
+    process: 'agent.turn.prompt',
+    estimatedInputTokens: 1000,
+    estimatedOutputTokens: 1000,
+    correlation: { companionId: 'companion-a' },
+    nowMs,
+  };
+  const controllerWithLimit = (dailyUsdLimit: number, query: ModelUsageBudgetQueryPort) => {
+    const dataDir = '/tmp/psfn-model-budget-reservations';
+    const registry = makeConfig(dataDir).modelRegistry!;
+    return new ModelBudgetController(makeConfig(dataDir, {
+      modelRegistry: {
+        ...registry,
+        budgetPolicy: { enabled: true, dailyUsdLimit, monthlyUsdLimit: 10, currency: 'USD' },
+      },
+    }), query);
+  };
+
+  it('holds each admitted worst case until it is released', async () => {
+    const controller = controllerWithLimit(0.005, { getModelBudgetSpend: async () => spend(0) });
+    const first = await controller.admit(input);
+    const second = await controller.admit(input);
+    expect(first.allowed && second.allowed).toBe(true);
+    expect(first.reservation?.amountUsd).toBeCloseTo(0.002, 9);
+    await expect(controller.admit(input)).resolves.toMatchObject({
+      allowed: false,
+      reservation: null,
+      blockedEvent: { reason: 'daily_budget_exceeded' },
+    });
+    // A plain preflight counts the holds but takes none of its own.
+    await expect(controller.evaluatePreflight(input)).resolves.toMatchObject({ allowed: false });
+    first.reservation?.release();
+    first.reservation?.release();
+    const third = await controller.admit(input);
+    expect(third.allowed).toBe(true);
+    await expect(controller.admit(input)).resolves.toMatchObject({ allowed: false });
+  });
+
+  it('admits concurrent calls one headroom at a time even when every spend read is the same snapshot', async () => {
+    const controller = controllerWithLimit(0.005, { getModelBudgetSpend: async () => spend(0) });
+    const admissions = await Promise.all(Array.from({ length: 5 }, async () => await controller.admit(input)));
+    expect(admissions.filter(admission => admission.allowed)).toHaveLength(2);
+  });
+
+  it('keeps counting a hold released while a concurrent spend read may have missed its booking', async () => {
+    let answerPendingRead: ((value: ReturnType<typeof spend>) => void) | undefined;
+    const reads: Array<() => Promise<ReturnType<typeof spend>>> = [
+      async () => spend(0),
+      async () => await new Promise(resolve => { answerPendingRead = resolve; }),
+      // The booking came in under its worst case.
+      async () => spend(0.0009),
+    ];
+    const controller = controllerWithLimit(0.003, {
+      getModelBudgetSpend: async () => await reads.shift()!(),
+    });
+    const booked = await controller.admit(input);
+    expect(booked.allowed).toBe(true);
+
+    const concurrent = controller.admit(input);
+    await vi.waitFor(() => expect(answerPendingRead).toBeDefined());
+    // The first call's usage commits after the concurrent read ran, then it releases.
+    booked.reservation?.release();
+    answerPendingRead!(spend(0));
+    await expect(concurrent).resolves.toMatchObject({
+      allowed: false,
+      blockedEvent: { reason: 'daily_budget_exceeded' },
+    });
+
+    // A read that starts after the release sees the booking itself; the hold is gone.
+    await expect(controller.admit(input)).resolves.toMatchObject({ allowed: true });
+    expect(reads).toHaveLength(0);
+  });
+
+  it('keeps one companion\'s holds out of another companion\'s admission', async () => {
+    const controller = controllerWithLimit(0.003, { getModelBudgetSpend: async () => spend(0) });
+    expect((await controller.admit(input)).allowed).toBe(true);
+    expect((await controller.admit({ ...input, correlation: { companionId: 'companion-b' } })).allowed).toBe(true);
+    expect((await controller.admit(input)).allowed).toBe(false);
+  });
+});

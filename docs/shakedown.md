@@ -454,10 +454,14 @@ Split-topology and seeding notes:
   key). A one-shot `model-prefetch` service (Compose analogue of the Helm
   model-prefetch Job) downloads the in-process ML models into a shared cache
   while it still has egress, so the isolated agent can warm them offline.
-- Override the dev-only fixed secrets/identity via `PSFN_SMOKE_API_KEY`,
-  `PSFN_SMOKE_COMPANION_ID`, `PSFN_SMOKE_SESSION_HMAC_KEY`,
-  `PSFN_SMOKE_BACKUP_KEY`, `PSFN_SMOKE_PROVIDER_STUB_API_KEY`, and
-  `PSFN_SMOKE_API_PORT`. There is deliberately no real-provider slot.
+- `npm run smoke:docker` mints fresh random smoke credentials on every run,
+  because the runtime refuses weak or reused secrets; the compose file has no
+  credential defaults. Pass `PSFN_SMOKE_API_KEY`, `PSFN_SMOKE_ADMIN_TOKEN`,
+  `PSFN_SMOKE_SESSION_HMAC_KEY`, `PSFN_SMOKE_BACKUP_KEY`,
+  `PSFN_SMOKE_PROVIDER_STUB_API_KEY`, `PSFN_SMOKE_SATELLITE_API_KEY` and the
+  `PSFN_SMOKE_*_PASSWORD` values only to reuse a stack with `--no-up`.
+  `PSFN_SMOKE_COMPANION_ID` and `PSFN_SMOKE_API_PORT` remain overridable.
+  There is deliberately no real-provider slot.
 
 ### Support companions
 

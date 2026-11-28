@@ -319,16 +319,16 @@ provisions `shared_schema_migration_smoke` and `companion_smoke_runtime` (schema
 `scripts/ops/lib/postgres-tenancy.mjs` module the production
 `scripts/ops/psfn-compose-bootstrap.mjs` uses, so the two topologies cannot
 drift. The names are smoke-only on purpose: that provisioning step creates
-login roles and resets their passwords from a compose file that carries those
-passwords in plain text, so it refuses any target whose database, host, or role
+login roles and resets their passwords from compose-supplied values, so it refuses any target whose database, host, or role
 names are not the smoke stack's (psfn-framework-2xt9c). That database step runs after every owner-file,
 manifest, registry, and card write: the seed's file-laying phase depends on
 nothing external, so it is the seed's single external-state boundary. The superuser credential exists only inside the seed;
 the gateway authenticates as `companion_smoke_runtime` (its
 `POSTGRES_DATABASE_URL` must match the primary companion credential exactly),
 and the agent receives that same credential as a 0600 file on the auth volume.
-Override the generated role passwords with `PSFN_SMOKE_SHARED_MIGRATION_PASSWORD`
-and `PSFN_SMOKE_COMPANION_DB_PASSWORD`. A gateway that exits with
+`npm run smoke:docker` generates the superuser and role passwords per run
+(`PSFN_SMOKE_POSTGRES_PASSWORD`, `PSFN_SMOKE_SHARED_MIGRATION_PASSWORD`,
+`PSFN_SMOKE_COMPANION_DB_PASSWORD`); pass them only to reuse a stack with `--no-up`. A gateway that exits with
 `Shared schema migration database credential must authenticate as configured
 topology role shared_schema_migration_smoke` means the seed's provisioning step did not
 run or did not reach Postgres.

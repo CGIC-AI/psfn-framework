@@ -237,6 +237,17 @@ export interface BroadcastRoutingMetadata {
 export const MODEL_THINKING_EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const;
 export type ModelThinkingEffort = typeof MODEL_THINKING_EFFORT_VALUES[number];
 
+/**
+ * The provider's own name for each reasoning effort (models.json
+ * `capabilities.thinkingLevelMap`). A string is sent as the provider's effort
+ * value; null means the model does not take that level, so a request for it is
+ * moved to the nearest supported level. Every effort level is listed; `off` is
+ * optional, and `off: null` declares that reasoning cannot be switched off, so
+ * a call with no effort sends no reasoning control and keeps the provider
+ * default. Same shape as pi-ai's ThinkingLevelMap, restricted to these levels.
+ */
+export type ModelThinkingLevelMap = Partial<Record<'off' | ModelThinkingEffort, string | null>>;
+
 export interface ModelControlKnobs {
   maxTokens?: number;
   contextWindow?: number;
@@ -1167,6 +1178,13 @@ export interface LLMUsageDetails {
   cacheRead: number;
   cacheWrite: number;
   totalTokens: number;
+  /**
+   * Reasoning tokens the provider reports as part of `output`
+   * (completion_tokens_details.reasoning_tokens). A subset, already priced at
+   * the output rate; never added to output. Absent when the provider reports
+   * no breakdown. psfn-framework-rb7v1.
+   */
+  reasoning?: number;
   cost?: LLMUsageCostDetails;
   costEvidenceConflict?: { fields: string[] };
   raw?: Record<string, unknown>;
@@ -1464,6 +1482,13 @@ export interface ModelRegistryCapabilityMetadata {
   contextWindow?: number;
   supportsVision?: boolean;
   supportsReasoning?: boolean;
+  /**
+   * Provider effort names for this model (see ModelThinkingLevelMap). Declaring
+   * it states that the model reasons and takes an effort value on the wire,
+   * so it may stand without `supportsReasoning` and is rejected next to
+   * `supportsReasoning: false`. (psfn-framework-rb7v1)
+   */
+  thinkingLevelMap?: ModelThinkingLevelMap;
   supportsPromptCaching?: boolean;
   /**
    * True when the provider FIXES sampling temperature for this model and

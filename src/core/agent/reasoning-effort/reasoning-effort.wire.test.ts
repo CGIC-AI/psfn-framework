@@ -12,7 +12,10 @@ import { runWithRequestContext } from '../../../primitives/llm/request-context.j
 import {
   captureWire,
   makeReasoningWireConfig,
+  makeZaiReasoningWireConfig,
   reasoningWireRegistry,
+  ZAI_WIRE_KEY_ENV,
+  zaiReasoningWireRegistry,
 } from '../../../test-support/reasoning-wire.js';
 import { createEnvCredentialVault, envCredential } from '../../../boundary/custody/credential-vault.js';
 import { buildLLMWorkSpec, completeWithWorkSpec } from '../../../primitives/llm/work-spec.js';
@@ -232,6 +235,112 @@ describe('reasoning effort on the provider wire', () => {
       reasoning: undefined,
       max_tokens: 1024,
     });
+  });
+});
+
+function makeZaiConfig(overrides: Partial<SubstrateConfig> = {}): SubstrateConfig {
+  const config = makeZaiReasoningWireConfig(
+    { credentialVault: createEnvCredentialVault({ [ZAI_WIRE_KEY_ENV]: 'test-zai-key' }) },
+    overrides,
+  );
+  tempDirs.push(config.dataDir);
+  return config;
+}
+
+/** The reasoning controls z.ai reads on chat completions (docs.z.ai chat-completion, read 2026-11-28). */
+function zaiWire(body: Record<string, unknown>): Record<string, unknown> {
+  return {
+    model: body.model,
+    thinking: body.thinking,
+    reasoning_effort: body.reasoning_effort,
+    max_tokens: body.max_tokens,
+  };
+}
+
+// psfn-framework-rb7v1. glm-5.3 on z.ai always reasons and takes only
+// `reasoning_effort` low / high / max (default max); `thinking.type` may only
+// be "enabled". The card declares that in capabilities.thinkingLevelMap. On
+// ff11c53be the same owner card made pi-ai detect the z.ai endpoint
+// (supportsReasoningEffort false) and every effort reached the wire as
+// `thinking: enabled` with no level, while a call without an effort sent
+// `thinking: {type: "disabled"}`.
+describe('reasoning effort on a z.ai glm-5.3 route', () => {
+  const ENABLED = { type: 'enabled', clear_thinking: false };
+
+  it('main chat sends low', async () => {
+    const h = harness(makeZaiConfig());
+    expect(zaiWire(await h.turnCall(CHAT))).toEqual({
+      model: 'glm-5.3',
+      thinking: ENABLED,
+      reasoning_effort: 'low',
+      max_tokens: 32768,
+    });
+  });
+
+  it('own-time medium goes up to high, the next level this model takes, logged once', async () => {
+    const h = harness(makeZaiConfig());
+    expect(zaiWire(await h.turnCall(FREE_TIME))).toMatchObject({ thinking: ENABLED, reasoning_effort: 'high' });
+    expect(zaiWire(await h.turnCall(REFLECTION, 'memory'))).toMatchObject({ thinking: ENABLED, reasoning_effort: 'high' });
+    expect(zaiWire(await h.directCall(FREE_TIME, 1024))).toEqual({
+      model: 'glm-5.3',
+      thinking: ENABLED,
+      reasoning_effort: 'high',
+      max_tokens: 32768,
+    });
+    const bounded = h.logged.filter(entry => entry.message.includes('bounded'));
+    expect(bounded).toEqual([expect.objectContaining({
+      fields: expect.objectContaining({ requested: 'medium', effective: 'high', supportSource: 'registry_capability' }),
+    })]);
+    expect(h.logged.some(entry => entry.message.includes('cannot reason'))).toBe(false);
+  });
+
+  it('a call with no effort sends no reasoning control and keeps the provider default', async () => {
+    // supportsReasoning stated next to the map: on ff11c53be this sent `thinking: {type: "disabled"}`.
+    const card = zaiReasoningWireRegistry().models[0]!;
+    const h = harness(makeZaiConfig({
+      modelRegistry: zaiReasoningWireRegistry({ ...card.capabilities, supportsReasoning: true }),
+    }));
+    const offLane = await h.turnCall(agentTurnContext('internal:cogsec-review'));
+    expect(zaiWire(offLane)).toEqual({ model: 'glm-5.3', thinking: undefined, reasoning_effort: undefined, max_tokens: 32768 });
+    expect(zaiWire(await h.directCall(agentTurnContext('internal:scheduler'), 1024))).toEqual({
+      model: 'glm-5.3',
+      thinking: undefined,
+      reasoning_effort: undefined,
+      max_tokens: 1024,
+    });
+  });
+
+  it('the companion reads its levels and its choice reaches the next request', async () => {
+    const h = harness(makeZaiConfig());
+    await h.turnCall(CHAT);
+    const read = await h.tool(CHAT, { action: 'reasoning_read' });
+    expect(JSON.parse(read.text)).toMatchObject({
+      canReason: true,
+      supportedLevels: ['low', 'high', 'xhigh'],
+      lane: 'chat',
+      level: 'low',
+    });
+    expect(await h.tool(CHAT, { action: 'reasoning_set', level: 'xhigh', scope: 'turn' }))
+      .toMatchObject({ isError: false });
+    expect(zaiWire(await h.turnCall(CHAT))).toMatchObject({ thinking: ENABLED, reasoning_effort: 'max' });
+    const refused = await h.tool(CHAT, { action: 'reasoning_set', level: 'medium', scope: 'turn' });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('low, high, xhigh');
+  });
+
+  it('a card without a level map is sent exactly as before', async () => {
+    const card = zaiReasoningWireRegistry().models[0]!;
+    const { thinkingLevelMap: _map, ...undeclared } = card.capabilities!;
+    const h = harness(makeZaiConfig({ modelRegistry: zaiReasoningWireRegistry(undeclared) }));
+    expect(zaiWire(await h.turnCall(CHAT))).toEqual({
+      model: 'glm-5.3',
+      thinking: undefined,
+      reasoning_effort: undefined,
+      max_tokens: 32768,
+    });
+    expect(h.logged.filter(entry => entry.message.includes('cannot reason'))).toEqual([
+      expect.objectContaining({ fields: expect.objectContaining({ supportSource: 'undeclared' }) }),
+    ]);
   });
 });
 

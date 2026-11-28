@@ -81,6 +81,7 @@ import {
   normalizeLLMUsageDetails,
   resolveEmptyToolArgumentUsageMetadata,
   normalizeSharedRouteKey,
+  reasoningUsageMetadata,
   stripProviderResponseTerminatorArtifact,
 } from './client-response-helpers.js';
 import {
@@ -744,6 +745,7 @@ export class LLMClient {
           }
         : {}),
       ...(usageDetails?.raw ? { rawUsage: usageDetails.raw } : {}),
+      ...reasoningUsageMetadata(this.requestCapability.sentReasoningEffort(candidate), usageDetails),
       ...(Object.keys(providerCostReconciliation.providerCostEvidence).length > 0
         ? { providerCostEvidence: providerCostReconciliation.providerCostEvidence }
         : {}),

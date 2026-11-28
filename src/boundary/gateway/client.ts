@@ -80,6 +80,7 @@ import type { CompanionRelayPublishParams } from '../../channels/backplane/compa
 import { isGardenQueueName, type GardenQueueName } from '../../shared/event-bus.js';
 import { isRecord } from '../../shared/utils/types.js';
 import { parseMemoryDeletionApprovalResult } from './client/memory-deletion-approval.js';
+import { credentialRejectedErrorFromRpc } from './client/credential-rejected-rpc.js';
 import { requestGatewayDecision, type GatewayDecisionParams } from './client/decision-rpc.js';
 import type {
   MemoryDeletionApprovalPort,
@@ -790,6 +791,11 @@ export class GatewayClient implements
         callbacks?.onError?.(icpCostBlock);
         throw icpCostBlock;
       }
+      const credentialRejected = credentialRejectedErrorFromRpc(error);
+      if (credentialRejected) {
+        callbacks?.onError?.(credentialRejected);
+        throw credentialRejected;
+      }
       const budgetBlock = modelBudgetBlockedEventFromError(error);
       if (budgetBlock) this.onModelBudgetBlocked?.(budgetBlock);
       const err = error instanceof Error ? error : new Error(String(error));
@@ -883,6 +889,8 @@ export class GatewayClient implements
       if (preemptBlock) throw preemptBlock;
       const icpCostBlock = icpConversationCostBreakerErrorFromRpc(error);
       if (icpCostBlock) throw icpCostBlock;
+      const credentialRejected = credentialRejectedErrorFromRpc(error);
+      if (credentialRejected) throw credentialRejected;
       const budgetBlock = modelBudgetBlockedEventFromError(error);
       if (budgetBlock) this.onModelBudgetBlocked?.(budgetBlock);
       throw error;

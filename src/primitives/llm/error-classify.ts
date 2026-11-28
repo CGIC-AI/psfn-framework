@@ -245,7 +245,7 @@ const CONTENT_MODERATION_PATTERNS = [
 ] as const;
 
 /** Content-free identity of a provider refusing the slot's credential. */
-export interface CredentialRejection {
+interface CredentialRejection {
   httpStatus: 401 | 403;
 }
 
@@ -262,5 +262,9 @@ export function credentialRejection(error: unknown): CredentialRejection | undef
     ?? Number(LEADING_PROVIDER_STATUS.exec(err.message)?.[1] ?? Number.NaN);
   if (statusCode !== 401 && statusCode !== 403) return undefined;
   if (includesAny(err.message.toLowerCase(), CONTENT_MODERATION_PATTERNS)) return undefined;
+  // A 403 whose text names a rate limit, payment, or context problem is that
+  // problem, not a dead key.
+  const { category } = classifyLLMError(err);
+  if (category !== 'auth' && category !== 'unknown') return undefined;
   return { httpStatus: statusCode };
 }

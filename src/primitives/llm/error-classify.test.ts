@@ -143,6 +143,7 @@ describe('classifyLLMError', () => {
       { status: 403 },
     ))).toBeUndefined();
     expect(credentialRejection(Object.assign(new Error('429 rate limit'), { status: 429 }))).toBeUndefined();
+    expect(credentialRejection(Object.assign(new Error('403 insufficient credits'), { status: 403 }))).toBeUndefined();
     expect(credentialRejection(new Error('upstream said 403 somewhere in the body'))).toBeUndefined();
   });
 

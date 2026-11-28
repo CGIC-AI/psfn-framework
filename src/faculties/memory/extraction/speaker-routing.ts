@@ -431,20 +431,10 @@ function resolveStructuredFactRouting(
     };
   }
 
-  const subjects = options.requireStructuredAddressing
-    ? context.speakers
-    : [
-      ...context.speakers,
-      ...(context.contacts ?? []).filter(contact => !contact.archivedAt
-        && !context.speakers.some(speaker => speaker.contactId === contact.id))
-        .map(contact => ({
-          key: `contact:${contact.id}`, name: contact.displayName,
-          normalizedName: normalizeSpeakerPhrase(contact.displayName),
-          aliases: extractionContactNames(contact), contactId: contact.id, entries: [],
-        })),
-    ];
   const canonicalSubject = resolveCanonicalFactSubject<TranscriptSpeaker>(
-    attribution, subjects, !options.requireStructuredAddressing,
+    attribution,
+    options.requireStructuredAddressing ? context.speakers : directSubjectCandidates(attribution, context),
+    !options.requireStructuredAddressing,
   );
   if (canonicalSubject.status === 'skip') {
     return {
@@ -532,6 +522,34 @@ function resolveStructuredFactRouting(
       ? { subjectName: attribution.subjectName ?? subject?.name }
       : {}),
   });
+}
+
+/**
+ * Subject candidates outside strict group routing (psfn-framework-7gv9e).
+ * Transcript speakers carry stable identity (session attribution, channel
+ * binding or the turn contact), so a subject that names a speaker is that
+ * speaker; another live contact sharing the display name must not make it
+ * ambiguous. The rest of the contact roster is consulted only for a subject
+ * that names no speaker, where an ambiguous name still refuses to bind.
+ */
+function directSubjectCandidates(
+  attribution: ExtractedFactAttribution,
+  context: SpeakerRoutingContext,
+): TranscriptSpeaker[] {
+  const subjectName = normalizeSpeakerPhrase(attribution.subjectName ?? '');
+  if (subjectName && context.speakers.some(speaker => speakerMatchesName(speaker, subjectName, true))) {
+    return context.speakers;
+  }
+  return [
+    ...context.speakers,
+    ...(context.contacts ?? []).filter(contact => !contact.archivedAt
+      && !context.speakers.some(speaker => speaker.contactId === contact.id))
+      .map(contact => ({
+        key: `contact:${contact.id}`, name: contact.displayName,
+        normalizedName: normalizeSpeakerPhrase(contact.displayName),
+        aliases: extractionContactNames(contact), contactId: contact.id, entries: [],
+      })),
+  ];
 }
 
 function resolveStructuredAddressMode(

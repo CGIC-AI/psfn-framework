@@ -287,6 +287,9 @@ export class CompanionUiWebSocketAdapter {
   private readonly webSocketServer: WebSocketServer;
   private readonly activeSockets = new Map<WebSocket, BoundedWebSocketOutput>();
   private readonly pendingSockets = new Set<Duplex>();
+  // Raw Hub-proxied browser upgrades hold a public and an upstream socket
+  // each; they share the adapter's connection budget and stop() teardown.
+  private readonly proxiedSockets = new Set<Duplex>();
   private pendingUpgrades = 0;
   private stopped = false;
 
@@ -360,6 +363,12 @@ export class CompanionUiWebSocketAdapter {
     if (this.adminTokenFromCookie(request) !== undefined) {
       void this.admitUpgrade(request, socket, head, match[1] as CompanionId);
     } else if (this.hubPath && this.config.browserHubOrigin && rawHeaderCount(request, 'authorization') === 0) {
+      if (this.stopped || this.connectionCount() >= WEBSOCKET_OUTPUT_LIMITS.maxConnections) {
+        rejectUpgrade(socket, 503);
+        return true;
+      }
+      this.proxiedSockets.add(socket);
+      socket.once('close', () => this.proxiedSockets.delete(socket));
       proxyCompanionUiBrowserUpgrade({ request, socket, head,
         hubOrigin: this.config.browserHubOrigin, canonicalOrigin: this.expectedOrigin,
         timeoutMs: this.config.browserHubTimeoutMs!, allowGuest: this.config.guestMode === 'explicit' });
@@ -377,6 +386,7 @@ export class CompanionUiWebSocketAdapter {
     if (this.stopped) return;
     this.stopped = true;
     for (const socket of this.pendingSockets) socket.destroy();
+    for (const socket of this.proxiedSockets) socket.destroy();
     for (const output of this.activeSockets.values()) output.close(CLOSE.shutdown, 'server shutdown');
     await new Promise<void>((resolve, reject) => {
       this.webSocketServer.close(error => {
@@ -386,6 +396,10 @@ export class CompanionUiWebSocketAdapter {
     });
   }
 
+  private connectionCount(): number {
+    return this.activeSockets.size + this.pendingUpgrades + this.proxiedSockets.size;
+  }
+
   private async admitUpgrade(
     request: IncomingMessage,
     socket: Duplex,
@@ -393,7 +407,7 @@ export class CompanionUiWebSocketAdapter {
     companionId: CompanionId,
   ): Promise<void> {
     if (this.stopped
-      || this.activeSockets.size + this.pendingUpgrades >= WEBSOCKET_OUTPUT_LIMITS.maxConnections) {
+      || this.connectionCount() >= WEBSOCKET_OUTPUT_LIMITS.maxConnections) {
       rejectUpgrade(socket, 503);
       return;
     }
@@ -409,7 +423,8 @@ export class CompanionUiWebSocketAdapter {
     };
     const promote = (webSocket: WebSocket): boolean => {
       releasePending();
-      if (this.stopped || this.activeSockets.size >= WEBSOCKET_OUTPUT_LIMITS.maxConnections) {
+      if (this.stopped
+        || this.activeSockets.size + this.proxiedSockets.size >= WEBSOCKET_OUTPUT_LIMITS.maxConnections) {
         webSocket.terminate();
         return false;
       }

@@ -1,14 +1,16 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { extractContainerEnv } from './verify-chart-render.js';
 
 // Only the Kubernetes/cert-manager infrastructure is substituted. The public
 // lifecycle executable, cryptographic generation and Helm renderer are real.
-const realHelm = spawnSync('which', ['helm'], { encoding: 'utf8' }).stdout.trim();
+const realHelm = (process.env.PATH ?? '').split(delimiter)
+  .map(directory => join(directory, 'helm'))
+  .find(candidate => isAbsolute(candidate) && existsSync(candidate)) ?? '';
 const kubernetesBoundary = `#!/usr/bin/env node
 const fs = require('node:fs'); const path = require('node:path');
 const args = process.argv.slice(2); const dir = process.env.CREDENTIAL_TEST_ROOT;

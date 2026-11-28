@@ -3,6 +3,7 @@ import {
   isDiagnosticSecretKey,
   redactSecretsInText,
   redactSecretsInValue,
+  sanitizeOperationalMetadata,
 } from './redaction.js';
 
 describe('shared secret redaction', () => {
@@ -48,6 +49,27 @@ describe('shared secret redaction', () => {
         value: '[REDACTED_SECRET]',
         safe: 'keep-me',
       },
+    });
+  });
+
+  it('keeps machine-shaped denial codes and principal ids but redacts free-text variants', () => {
+    expect(sanitizeOperationalMetadata({
+      reasonCode: 'request_body_forbidden',
+      principalId: 'principal-a',
+      reason: 'private denial reason',
+    })).toEqual({
+      reasonCode: 'request_body_forbidden',
+      principalId: 'principal-a',
+      reason: '[REDACTED_CONTENT]',
+    });
+    expect(sanitizeOperationalMetadata({
+      reasonCode: 'private reason must not be captured',
+      principalId: 'person@example.test',
+      toString: 'not-a-shape-rule',
+    })).toEqual({
+      reasonCode: '[REDACTED_CONTENT]',
+      principalId: '[REDACTED_CONTENT]',
+      toString: '[REDACTED_CONTENT]',
     });
   });
 });

@@ -9,6 +9,18 @@ const EXACT_SECRET_KEY_PATTERN = /^(?:auth|code|key|session|sig|signature)$/i;
 const CONTENT_KEY_PATTERN = /(?:content|conversation|message|messages|prompt|response|transcript|utterance|delta|partialresult|body|text|attachment|filename|filepath|originalname|excerpt)/i;
 const OPERATIONAL_STRING_KEY = /^(?:requestId|correlationId|companionId|runId|jobId|receiptId|proposalId|taskId|routeId|siteId|eventId|providerResponseId|provider|backendProvider|servingProvider|model|modelSlot|slotKey|component|status|state|phase|action|outcome|code|errorName|toolName|process|source|timestamp|finishReason|purpose|digest|blockedBy)$/;
 const OPERATIONAL_STRING_VALUE = /^[a-zA-Z0-9][a-zA-Z0-9._:/+ -]{0,127}$/;
+// Fields that are sometimes free text elsewhere are retained only in a strict
+// machine shape: snake_case denial codes and spaceless, non-email principal ids.
+const STRICT_OPERATIONAL_STRING_VALUES: ReadonlyMap<string, RegExp> = new Map([
+  ['reasonCode', /^[a-z][a-z0-9_]{0,63}$/],
+  ['principalId', /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/],
+]);
+
+function isOperationalString(key: string, value: string): boolean {
+  const strict = STRICT_OPERATIONAL_STRING_VALUES.get(key);
+  if (strict) return strict.test(value);
+  return OPERATIONAL_STRING_KEY.test(key) && OPERATIONAL_STRING_VALUE.test(value);
+}
 
 function truncateDiagnosticText(value: string): string {
   if (value.length <= MAX_DIAGNOSTIC_TEXT_CHARS) return value;
@@ -94,7 +106,7 @@ export function sanitizeOperationalMetadata(value: unknown): unknown {
     if (key && (isDiagnosticSecretKey(key) || isDiagnosticContentKey(key))) {
       return sanitizeDiagnosticValue(entry, key);
     }
-    if (typeof entry === 'string') return OPERATIONAL_STRING_KEY.test(key) && OPERATIONAL_STRING_VALUE.test(entry)
+    if (typeof entry === 'string') return isOperationalString(key, entry)
       ? sanitizeDiagnosticText(entry) : CONTENT_VALUE;
     if (entry === null || typeof entry !== 'object') return sanitizeDiagnosticValue(entry, key);
     if (seen.has(entry)) return '[CIRCULAR]';

@@ -210,13 +210,13 @@ export class AdminServerTelemetryTransport {
       || target.canonicalPath !== TELEMETRY_WEBSOCKET_PATH
       || target.canonicalQuery
     ) {
-      socket.write('HTTP/1.1 404 Not Found\\r\\n\\r\\n');
+      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
       socket.destroy();
       return;
     }
 
     if (!preauthorized && !this.checkUpgradeAuth(req)) {
-      socket.write('HTTP/1.1 401 Unauthorized\\r\\n\\r\\n');
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();
       return;
     }

@@ -460,6 +460,9 @@ export async function composeGatewayIntakeScreening(input: {
           model: liveScreenerModels.current().vision!,
           screening,
           backend,
+          ...(input.onScreenerProviderRejected
+            ? { onProviderRejected: input.onScreenerProviderRejected }
+            : {}),
           ...(usageLedger ? { usageLedger } : {}),
           quarantine,
           ...(input.screenerTestCompletion

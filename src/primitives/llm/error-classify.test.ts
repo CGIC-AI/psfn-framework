@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyLLMError } from './error-classify.js';
+import { classifyLLMError, credentialRejection } from './error-classify.js';
 import { ExplicitToolContractError } from './explicit-tool-request.js';
 
 describe('classifyLLMError', () => {
@@ -130,6 +130,20 @@ describe('classifyLLMError', () => {
     expect(result.category).toBe('auth');
     expect(result.retryable).toBe(true);
     expect(result.statusCode).toBe(401);
+  });
+
+  it('recognises a provider refusing the slot credential, not per-request refusals (6lkdw)', () => {
+    expect(credentialRejection(Object.assign(new Error('unauthorized'), { status: 401 })))
+      .toEqual({ httpStatus: 401 });
+    // The stream path carries pi-ai's raw "<status> <body>" text with no structured status.
+    expect(credentialRejection(new Error('403 {"error":{"type":"permission_denied"}}')))
+      .toEqual({ httpStatus: 403 });
+    expect(credentialRejection(Object.assign(
+      new Error('LLM provider error from openrouter/x: 403 Your chosen model requires moderation and your input was flagged'),
+      { status: 403 },
+    ))).toBeUndefined();
+    expect(credentialRejection(Object.assign(new Error('429 rate limit'), { status: 429 }))).toBeUndefined();
+    expect(credentialRejection(new Error('upstream said 403 somewhere in the body'))).toBeUndefined();
   });
 
   it('classifies empty provider responses as retryable', () => {

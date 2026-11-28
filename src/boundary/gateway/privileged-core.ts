@@ -74,6 +74,7 @@ import { createCompanionDisplayIdentityResolver } from '../../shared/companion-d
 import { PersonaMutationAttemptGuard } from './persona-mutation-attempt-guard.js';
 import { createPersonaOwnerPathRegistry } from './persona-owner-path-registry.js';
 import { resolveOperatorAlertSinkConfiguration } from '../../shared/contracts/operator-alerting.js';
+import { createModelCredentialHealthReporter } from './model-credential-health.js';
 
 export interface GatewayPrivilegedCoreBuildInput {
   config: SubstrateConfig;
@@ -254,6 +255,16 @@ export async function buildGatewayPrivilegedCore(
       ...(input.icpConversationChargePolicyResolver
         ? { icpConversationChargePolicyResolver: input.icpConversationChargePolicyResolver }
         : {}),
+      onCredentialRejected: createModelCredentialHealthReporter({
+        publisher: eventBus,
+        onPublishError: (error, event) => {
+          input.logger.error('Failed to emit model credential rejection health event', {
+            provider: event.provider,
+            model: event.model,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      }),
     },
     vaultPolicyConfig: input.bootstrap.policyConfig.vault,
   });

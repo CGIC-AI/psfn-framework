@@ -58,11 +58,12 @@ import {
   isScreenerTimeout,
   neutralizeUntrustedDelimiters,
   screenerModelId,
+  reportScreenerProviderRejection,
   screenerModelLabel,
-  screenerProviderRejection,
   stripJsonFences,
   type ScreenerBackend,
   type ScreenerModel,
+  type ScreenerProviderRejectedEvent,
   type ScreenerTestCompletion,
 } from './screener-transport.js';
 import { shouldEscalateToL3 } from './l3-screener.js';
@@ -333,7 +334,7 @@ export interface EvaluateL2Input {
    * model label used for grouping, and the HTTP status. It never receives the
    * provider message or any screened text.
    */
-  onProviderRejected?: (event: L2ScreenerProviderRejectedEvent) => void;
+  onProviderRejected?: (event: ScreenerProviderRejectedEvent) => void;
   /**
    * Optional remote second opinion (epic 4lf3r, site intake.l2). Additive
    * only: it may raise a `classified` verdict to `escalate_l3`, never lower an
@@ -342,16 +343,6 @@ export interface EvaluateL2Input {
   decisionSignal?: L2DecisionSignal;
   /** Usage ledger for each L2 provider dispatch (1fyyi). */
   usageLedger?: IntakeScreenerUsageLedger;
-}
-
-/** Content-free description of a screener request the provider refused. */
-export interface L2ScreenerProviderRejectedEvent {
-  /** Screener tier that made the call; part of the health-event grouping key. */
-  tier: 'l2';
-  /** `provider/model` of the screener route; grouping key only, never logged as evidence. */
-  modelLabel: string;
-  /** HTTP status the provider answered with. */
-  httpStatus: number;
 }
 
 export type L2ScreeningOutcome =
@@ -444,17 +435,10 @@ export async function evaluateL2(input: EvaluateL2Input): Promise<L2ScreeningOut
     // is still held — but say so once on the health plane as a standing
     // condition, so a misconfigured screener model is visible as a
     // misconfiguration instead of as an endless stream of quarantines.
-    const rejection = screenerProviderRejection(error);
+    const rejection = reportScreenerProviderRejection(error, 'l2', input.model, input.onProviderRejected);
     const cause: L2ScreenerFailureCause = isScreenerTimeout(error)
       ? 'timeout'
       : rejection ? 'provider_rejected' : 'failed';
-    if (rejection) {
-      input.onProviderRejected?.({
-        tier: 'l2',
-        modelLabel: screenerModelLabel(input.model),
-        httpStatus: rejection.httpStatus,
-      });
-    }
     log.warn(
       `L2 screen failed (${cause}) for ${context.sourceClass}/${tier} `
       + `model=${screenerModelLabel(input.model)} timeoutMs=${String(config.l2Screener.timeoutMs)}; `

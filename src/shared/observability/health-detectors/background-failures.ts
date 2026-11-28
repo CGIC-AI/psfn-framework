@@ -60,6 +60,10 @@ const COUNTED_FAILURE_CODES: readonly HealthEventCode[] = [
   // channel failing its bounded retries becomes one episode that closes once
   // the channel recovers and its observations age out of the window.
   'channel_surface_failed',
+  // psfn-framework-6lkdw: grouped by a digest of the refused provider/model
+  // slot; routing re-probes a demoted slot about every ten minutes, so a key
+  // that stays dead keeps one episode open inside the window.
+  'model_provider_credential_rejected',
 ];
 
 interface FailureGroup {

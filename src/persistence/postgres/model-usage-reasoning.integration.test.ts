@@ -43,9 +43,10 @@ interface LedgerRow {
 
 // psfn-framework-rb7v1: a reasoning call on the z.ai glm-5.3 card, through the
 // real LLMClient, pi-ai and the Postgres ledger; only the network is stubbed.
-// z.ai documents `usage.completion_tokens` as the output count with no
-// reasoning breakdown; OpenAI-shaped endpoints may add
-// completion_tokens_details.reasoning_tokens, a subset of completion_tokens.
+// z.ai documents `usage.completion_tokens` as the output count and no
+// reasoning breakdown, yet its coding endpoint does send
+// completion_tokens_details.reasoning_tokens, always within completion_tokens
+// (soak ledger, 146 glm-5.3 rows, 2026-11-28). Both shapes are covered.
 describe('reasoning tokens in the usage ledger', () => {
   it('books the reasoning inside output at the output rate and records the breakdown and effort', async () => {
     if (!harness) throw new Error('Postgres test harness is unavailable');

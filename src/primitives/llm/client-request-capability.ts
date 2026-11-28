@@ -136,8 +136,12 @@ export class LLMRequestCapability {
         + 'Configure the provider in providers.json or update the canonical model config in models.json.',
       );
     }
+    // The registered model of a card whose reasoning cannot be switched off
+    // reasons; without an effort it must not send pi-ai's off control either.
+    const keepProviderDefault = !reasoningSupport && model.reasoning
+      && reasoningCannotBeDisabled(candidate.thinkingLevelMap);
     return {
-      model,
+      model: keepProviderDefault ? { ...model, reasoning: false } : model,
       apiKey: this.runtime.resolveProviderApiKey(candidate.provider),
     };
   }

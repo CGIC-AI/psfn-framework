@@ -310,6 +310,43 @@ describe('reasoning effort on a z.ai glm-5.3 route', () => {
     });
   });
 
+  it('a pinned hint to the card from another provider\'s lane keeps the provider default too', async () => {
+    // The hinted candidate inherits no request base URL from an OpenRouter
+    // base, so it is sent through the registered catalogue model.
+    const zaiCard = zaiReasoningWireRegistry().models[0]!;
+    const base = reasoningWireRegistry();
+    const config = makeZaiConfig({
+      ...makeReasoningWireConfig(WIRE_CREDENTIALS),
+      credentialVault: createEnvCredentialVault({
+        OPENROUTER_API_KEY: 'test-openrouter-key',
+        [ZAI_WIRE_KEY_ENV]: 'test-zai-key',
+      }),
+      modelRegistry: {
+        ...base,
+        models: [...base.models, { ...zaiCard, purposes: [{ purpose: 'background', primary: false }] }],
+      },
+    });
+    tempDirs.push(config.dataDir);
+    const bodies = captureWire();
+    const client = new LLMClient(config, {
+      runtime: new PiProviderRuntime(undefined, config),
+      usageRecorder: { recordUsageEvent: async () => undefined },
+    });
+    const context = { systemPrompt: 'System', messages: [{ role: 'user' as const, content: 'hello' }] };
+    await client.complete(context, 'chat', {
+      disableRetry: true,
+      modelHint: { provider: 'zai-coding-plan', model: 'glm-5.3', pin: true },
+    });
+    await client.complete(context, 'chat', {
+      disableRetry: true,
+      modelHint: { provider: 'zai-coding-plan', model: 'glm-5.3', pin: true, thinkingEffort: 'low' },
+    });
+    expect(bodies.map(body => [body.model, body.thinking, body.reasoning_effort])).toEqual([
+      ['glm-5.3', undefined, undefined],
+      ['glm-5.3', ENABLED, 'low'],
+    ]);
+  });
+
   it('the companion reads its levels and its choice reaches the next request', async () => {
     const h = harness(makeZaiConfig());
     await h.turnCall(CHAT);

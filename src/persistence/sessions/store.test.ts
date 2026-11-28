@@ -1898,6 +1898,20 @@ describe('SessionStore', () => {
       .toEqual([null, 'private'].sort());
   });
 
+  it('keeps a pre-existing private stamp when the first write after upgrade carries a laxer one (bioqw)', () => {
+    const humanDm = 'discord:dm-upgrade-order';
+    store.append({ channelId: humanDm, role: 'user', content: 'a private word', timestamp: 1_000, channelVisibility: 'private' });
+    const indexPath = join(dir, '_channel_index.json');
+    const index = JSON.parse(readFileSync(indexPath, 'utf-8')) as { channels: Record<string, Record<string, unknown>> };
+    for (const row of Object.values(index.channels)) delete row.storedChannelPrivacy;
+    writeFileSync(indexPath, JSON.stringify(index));
+
+    const upgraded = new SessionStore(dir);
+    upgraded.append({ channelId: humanDm, role: 'assistant', content: 'reply', timestamp: 2_000, channelVisibility: 'invite_only' });
+    expect(upgraded.getSessionStoredPrivacy(humanDm)?.storedChannelPrivacy).toBe('private');
+    expect(new SessionStore(dir).getSessionActivity(humanDm)?.storedChannelPrivacy).toBe('private');
+  });
+
   it('indexes appended messages for FTS keyword search across channels', async () => {
     const searchStore = new SessionStore(dir, { transcriptProjection: createInMemoryTranscriptProjection() });
     searchStore.append({

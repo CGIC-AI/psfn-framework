@@ -474,16 +474,11 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
       timestamp: 6_500,
       channelVisibility: 'private',
     });
-    // A human DM whose id carries no private prefix: only its stamped entry
-    // visibility marks it private.
-    store.append({
-      channelId: HUMAN_DM,
-      role: 'user',
-      content: 'Partner confides about the lighthouse ledger',
-      authorName: 'Partner',
-      timestamp: 7_000,
-      channelVisibility: 'private',
-    });
+    // A human DM whose id carries no private prefix, recorded the way the
+    // gateway records it (isDirectMessage), the companion speaking first:
+    // only the stamped entry visibility marks it private.
+    manager.recordAssistantMessage(HUMAN_DM, 'Good morning, how did the night go?', 'partner', true);
+    manager.recordUserMessage(HUMAN_DM, 'Partner confides about the lighthouse ledger', 'partner', 'Partner', true);
     store.append({
       channelId: GROUP_CHAT,
       role: 'user',
@@ -640,6 +635,31 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
       });
     });
   }
+
+  it('gates raw messages of a DM that holds only private system notes on their stamp', async () => {
+    store.append({
+      channelId: 'discord:dm-notes-only',
+      role: 'system',
+      content: 'Private note about the partner',
+      timestamp: 9_500,
+      channelVisibility: 'private',
+    });
+    const memory = createMemoryCapabilities({
+      llmProvider: fromPartial({ complete: vi.fn() }),
+      embeddingService: null,
+      memoryStore: null,
+      sessionManager: manager,
+      pushEvidence: () => undefined,
+    });
+    const trustedGroup: Room = { channelId: GROUP_CHAT, trust: 'trusted', privacy: 'invite_only' };
+    await asRoom(trustedGroup, async () => {
+      expect(() => memory.session_messages('discord:dm-notes-only', 10)).toThrow('not readable from this conversation');
+    });
+    await asRoom(rooms[0], async () => {
+      expect(memory.session_messages('discord:dm-notes-only', 10).map(entry => entry.content))
+        .toContain('Private note about the partner');
+    });
+  });
 
   it('never loosens a session past its channel classification when its entries carry a laxer stamp', async () => {
     // api: classifies private; an adapter-declared invite_only stamp on its

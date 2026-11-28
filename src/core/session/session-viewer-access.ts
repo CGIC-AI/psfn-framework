@@ -79,24 +79,26 @@ export function canViewerReadSessionChannel(
   return canViewerAccessSessionHit(viewer, { channelId, ...(channelVisibility ? { channelVisibility } : {}) });
 }
 
-/** The session-store read a stored-session gate needs (SessionManager.getSessionActivity). */
+/** The session-store read a stored-session gate needs (SessionManager.getSessionStoredPrivacy). */
 export interface SessionPrivacyLookup {
-  getSessionActivity(sessionId: string): { channelId: string; storedChannelPrivacy?: ChannelPrivacy } | null;
+  getSessionStoredPrivacy(channelId: string): { channelId: string; storedChannelPrivacy: ChannelPrivacy | null } | null;
 }
 
 /**
- * Gate for a surface that reads one persisted session by id (resume targets,
- * raw recent messages, focus transcripts, wake_return writes): the session's
- * logical channel and stored privacy come from the store; an id with no
- * persisted session falls back to its channel classification.
+ * Gate for a surface that reads one persisted session by channel or session
+ * id (raw recent messages, focus transcripts, wake_return writes). The lookup
+ * routes the id exactly as the read does and returns the reached session's
+ * logical channel and stored privacy; an id with no persisted session is
+ * gated on its channel classification.
  */
 export function canViewerReadStoredSession(
   viewer: SessionSearchViewerContext,
   sessions: SessionPrivacyLookup,
-  sessionId: string,
+  channelId: string,
 ): boolean {
-  const activity = sessions.getSessionActivity(sessionId);
-  return canViewerReadSessionChannel(viewer, activity?.channelId ?? sessionId, activity?.storedChannelPrivacy);
+  if (viewer.channelId !== undefined && viewer.channelId === channelId) return true;
+  const stored = sessions.getSessionStoredPrivacy(channelId);
+  return canViewerReadSessionChannel(viewer, stored?.channelId ?? channelId, stored?.storedChannelPrivacy ?? undefined);
 }
 
 /**

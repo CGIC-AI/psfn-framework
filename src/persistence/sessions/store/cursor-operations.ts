@@ -69,6 +69,11 @@ export interface SessionActivitySummary {
    */
   storedChannelPrivacy?: ChannelPrivacy;
 }
+/** A persisted session's logical channel and stored privacy, whatever its entry roles. */
+export interface SessionStoredPrivacy {
+  channelId: string;
+  storedChannelPrivacy: ChannelPrivacy | null;
+}
 type EntriesBeforeReadPlan =
   | { kind: 'complete'; entries: SessionEntry[] }
   | {
@@ -499,15 +504,28 @@ export class SessionCursorOperations {
       compactionArchivePaths,
     );
   }
-  getSessionActivity(channelId: string): SessionActivitySummary | null {
+  private resolveCurrentCache(channelId: string): ChannelCache | null {
     this.context.refreshChannelIndexFromDisk();
-    const sessionId = this.context.resolveSessionId(channelId) ?? channelId;
     let cached = this.context.getLoadedCache(channelId) ?? this.context.loadExistingChannelCache(channelId);
     // Same fingerprint gate as count(): a frozen fullyLoaded cache must not
     // serve activity metadata across a sibling process's journal rewrite.
     if (cached?.fullyLoaded && !this.context.fullyLoadedCacheIsCurrent(cached)) {
       cached = this.context.ensureChannelFullyLoaded(channelId) ?? cached;
     }
+    return cached;
+  }
+  /**
+   * The session's stored privacy for read gates (psfn-framework-bioqw). Unlike
+   * getSessionActivity it does not require a conversational message, so a
+   * session holding only system notes is still gated on its stamps.
+   */
+  getSessionStoredPrivacy(channelId: string): SessionStoredPrivacy | null {
+    const cached = this.resolveCurrentCache(channelId);
+    return cached ? { channelId: cached.channelId, storedChannelPrivacy: cached.storedChannelPrivacy } : null;
+  }
+  getSessionActivity(channelId: string): SessionActivitySummary | null {
+    const sessionId = this.context.resolveSessionId(channelId) ?? channelId;
+    const cached = this.resolveCurrentCache(channelId);
     if (cached && cached.messageCount > 0 && cached.lastMessageTimestamp > 0 && cached.lastMessageRole) {
       return {
         sessionId,

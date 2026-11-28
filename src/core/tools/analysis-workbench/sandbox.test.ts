@@ -1249,7 +1249,7 @@ describe('evidence collection', () => {
         { role: 'user', content: 'hello there', timestamp: Date.now() },
         { role: 'assistant', content: 'hi!', timestamp: Date.now() },
       ]),
-      getSessionActivity: vi.fn(() => null),
+      getSessionStoredPrivacy: vi.fn(() => null),
       appendSystemNote: vi.fn(),
     });
 
@@ -1280,7 +1280,7 @@ describe('evidence collection', () => {
     ]);
     const sessionManager = fromAny<SessionManager>({
       getRecentMessages,
-      getSessionActivity: vi.fn(() => null),
+      getSessionStoredPrivacy: vi.fn(() => null),
       appendSystemNote: vi.fn(),
     });
     const sandbox = new REPLSandbox({

@@ -125,7 +125,7 @@ export interface MemoryCapabilities {
 
 interface MemoryCapabilitySessionPort {
   getRecentMessages: SessionManager['getRecentMessages'];
-  getSessionActivity: SessionManager['getSessionActivity'];
+  getSessionStoredPrivacy: SessionManager['getSessionStoredPrivacy'];
   isSessionRetiredOrQuarantined?: SessionManager['isSessionRetiredOrQuarantined'];
   getRetiredLogicalSessionIds?: SessionManager['getRetiredLogicalSessionIds'];
   searchByKeywords?: (query: string, limit?: number) => Promise<SessionSearchHit[]>;

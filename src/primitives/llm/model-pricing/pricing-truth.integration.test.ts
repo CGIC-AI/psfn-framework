@@ -25,6 +25,8 @@ import {
 } from '../../../boundary/gateway/llm-cost-capture.js';
 import { createGatewayPrivilegedServiceRegistry } from '../../../boundary/gateway/privileged-services.js';
 import { LLMClient } from '../client.js';
+import { createLocalDecisionBackend } from '../decision/local-backend.js';
+import { buildLLMWorkSpec } from '../work-spec.js';
 import { PiProviderRuntime } from '../provider-runtime.js';
 import { ModelPriceBook } from './price-book.js';
 
@@ -66,7 +68,13 @@ interface Row {
   effective_cost_usd: string | null;
   cost_source: string;
   charge: string | null;
-  pricing: { source: string; endpointTag?: string; catalogModel?: string; fetchedAtMs?: number } | null;
+  pricing: {
+    source: string;
+    endpointTag?: string;
+    catalogModel?: string;
+    fetchedAtMs?: number;
+    cacheBilledAtPromptRate?: string[];
+  } | null;
 }
 
 function context(requestId: string): LLMContext {
@@ -154,6 +162,7 @@ async function setup(options: {
       budgetPolicy: { enabled: true, dailyUsdLimit: 20, monthlyUsdLimit: 20, currency: 'USD' },
       pricing: { catalogRefresh: { enabled: true, intervalMinutes: 360, maxAgeMinutes: 2880 } },
       // A direct (coding-plan style) route to the vendor, priced from its catalogue entry.
+      // Decision calls route through the background chain to the same slot.
       models: [{ ...registries.model, pricing: { catalogModel: CATALOG_MODEL } }],
     },
   };
@@ -199,7 +208,7 @@ async function setup(options: {
   const complete = async (requestId: string, signal?: AbortSignal) => (await withGatewayLLMCostCapture(
     async () => await client.complete(context(requestId), 'background', { disableRetry: true, ...(signal ? { signal } : {}) }),
   )).result;
-  return { config, pool, priceBook, endpoint, rows, spend, complete, catalogRequests };
+  return { config, pool, priceBook, endpoint, rows, spend, complete, catalogRequests, client };
 }
 
 describe('pricing truth through the real usage store (lomm1)', () => {
@@ -225,7 +234,15 @@ describe('pricing truth through the real usage store (lomm1)', () => {
     expect(Number(row!.estimated_cost_usd)).toBeCloseTo(1.596, 6);
     expect(Number(row!.effective_cost_usd)).toBeCloseTo(1.596, 6);
     expect(row).toMatchObject({ cost_source: 'estimate', provider_cost_usd: null });
-    expect(row!.pricing).toMatchObject({ source: 'catalog', catalogModel: CATALOG_MODEL, endpointTag: 'acme/fp8' });
+    // The vendor lists no cache-write price: such tokens bill at the prompt
+    // rate, and the row says so (round 5).
+    expect(row!.pricing).toMatchObject({
+      source: 'catalog',
+      catalogModel: CATALOG_MODEL,
+      endpointTag: 'acme/fp8',
+      cacheBilledAtPromptRate: ['cacheWrite'],
+    });
+    expect(priceBook.status()[0]).toMatchObject({ source: 'catalog', cacheBilledAtPromptRate: ['cacheWrite'] });
     expect((await spend()).dailyEstimatedCostUsd).toBeCloseTo(1.596, 6);
   }, INTEGRATION_TIMEOUT_MS);
 
@@ -278,6 +295,62 @@ describe('pricing truth through the real usage store (lomm1)', () => {
     // The prompt estimate is well under 1k tokens: under $0.0014 at $1.40/M. Booking
     // the 8k output cap would add $0.036 for output that was never produced.
     expect(booked).toBeLessThan(0.0014);
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('books a local decision cut by its deadline after output began at the prompt plus the observed output, at the catalogue price', async () => {
+    const { pool, priceBook, endpoint, client } = await setup({ ownerCost: STALE_OWNER_COST });
+    await priceBook.refresh();
+    const decisions = createLocalDecisionBackend({ llmProvider: client, resolveQuestionMode: () => 'combined' });
+    endpoint.enqueue('partial_text_then_hang');
+    // The retrieval site's latency budget: a plain abort of the decision call.
+    const deadline = new AbortController();
+    const arrival = endpoint.nextArrival();
+    const decided = decisions.decide({
+      siteId: 'memory.query_intent',
+      state: { turn: 'What did we plant last spring?' },
+      questions: { time_scoped: { type: 'noul', instructions: 'Is the turn asking about a specific time period?' } },
+      workSpec: buildLLMWorkSpec({
+        purpose: 'decision',
+        durable: false,
+        deadlineMs: 3_000,
+        correlation: context('decision-deadline').correlation,
+      }),
+      signal: deadline.signal,
+    });
+    await arrival;
+    deadline.abort();
+    expect(await decided).toMatchObject({ ok: false, reason: 'aborted', backend: 'local' });
+
+    const { rows: [row] } = await pool.query<{
+      purpose: string;
+      status: string;
+      settlement: string;
+      input_tokens: number;
+      output_tokens: number;
+      estimated_cost_usd: string;
+      cost_source: string;
+      charge: string | null;
+      pricing: Row['pricing'];
+    }>(`
+      SELECT purpose, status, settlement, input_tokens, output_tokens, estimated_cost_usd::text, cost_source,
+             metadata_json->>'unreportedAttemptCharge' AS charge, metadata_json->'pricing' AS pricing
+      FROM model_usage_events
+    `);
+    expect(row).toMatchObject({
+      purpose: 'decision',
+      status: 'failure',
+      settlement: 'partial',
+      cost_source: 'estimate',
+      charge: null,
+    });
+    expect(row!.pricing).toMatchObject({ source: 'catalog', endpointTag: 'acme/fp8' });
+    // The streamed delta is a handful of tokens; the 8k output cap was never produced.
+    expect(row!.input_tokens).toBeGreaterThan(0);
+    expect(row!.output_tokens).toBeGreaterThan(0);
+    expect(row!.output_tokens).toBeLessThan(50);
+    // Exactly the recorded tokens at the vendor's $1.40 in / $4.40 out, not the stale 3 / 15.
+    const expected = (row!.input_tokens * 1.4 + row!.output_tokens * 4.4) / 1_000_000;
+    expect(Number(row!.estimated_cost_usd)).toBeCloseTo(expected, 10);
   }, INTEGRATION_TIMEOUT_MS);
 
   it('marks a slot without any usable price unknown, persists the incident, and refuses it under an enforced budget', async () => {

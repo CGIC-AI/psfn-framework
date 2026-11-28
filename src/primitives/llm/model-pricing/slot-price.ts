@@ -32,11 +32,21 @@ export interface CatalogPriceQuote extends CatalogPricingReference {
   fetchedAtMs: number;
 }
 
+/** A cache bucket the upstream endpoint lists no price for. */
+export type CacheRateBucket = 'cacheRead' | 'cacheWrite';
+
 export interface ResolvedSlotPrice {
   source: SlotPriceSource;
   /** Absent when unknown; owner rates may be partial (an unpriced bucket stays unknown). */
   rates?: ModelUsageCostRates;
-  catalog?: Pick<CatalogPriceQuote, 'catalogModel' | 'upstreamProvider' | 'endpointTag' | 'fetchedAtMs'>;
+  catalog?: Pick<CatalogPriceQuote, 'catalogModel' | 'upstreamProvider' | 'endpointTag' | 'fetchedAtMs'> & {
+    /**
+     * Cache buckets the endpoint lists no price for, billed at its prompt
+     * rate: no cache discount and no cache-write surcharge. Carried to the
+     * operator's price status and to every usage row it prices.
+     */
+    cacheBilledAtPromptRate?: CacheRateBucket[];
+  };
   /** A catalogue reference exists but its quote is missing or too old to use. */
   catalogUnavailable?: 'missing' | 'stale';
 }
@@ -109,6 +119,13 @@ export function resolveOwnerCostRates(entry: ModelRegistryEntry): ModelUsageCost
   return Object.keys(rates).length > 1 ? rates : undefined;
 }
 
+function cacheBilledAtPromptRate(quote: CatalogPriceQuote): CacheRateBucket[] {
+  return [
+    ...(quote.cacheReadListed ? [] : ['cacheRead' as const]),
+    ...(quote.cacheWriteListed ? [] : ['cacheWrite' as const]),
+  ];
+}
+
 function sameReference(quote: CatalogPriceQuote, reference: CatalogPricingReference): boolean {
   return quote.catalogModel === reference.catalogModel
     && quote.upstreamProvider === reference.upstreamProvider;
@@ -130,6 +147,7 @@ export function resolveSlotPrice(input: {
     const quote = input.quote && sameReference(input.quote, reference) ? input.quote : undefined;
     const maxAgeMs = input.policy.catalogRefresh.maxAgeMinutes * MINUTE_MS;
     if (quote && input.atMs - quote.fetchedAtMs <= maxAgeMs) {
+      const atPromptRate = cacheBilledAtPromptRate(quote);
       return {
         source: 'catalog',
         rates: { ...quote.rates },
@@ -138,6 +156,7 @@ export function resolveSlotPrice(input: {
           upstreamProvider: quote.upstreamProvider,
           endpointTag: quote.endpointTag,
           fetchedAtMs: quote.fetchedAtMs,
+          ...(atPromptRate.length > 0 ? { cacheBilledAtPromptRate: atPromptRate } : {}),
         },
       };
     }

@@ -30,6 +30,7 @@ import {
   resolveCatalogReference,
   resolveOwnerCostRates,
   resolveSlotPrice,
+  type CacheRateBucket,
   type CatalogPriceQuote,
   type ModelPriceBookPort,
   type ResolvedSlotPrice,
@@ -58,6 +59,8 @@ export interface ModelPriceStatus {
   upstreamProvider?: string;
   endpointTag?: string;
   fetchedAtMs?: number;
+  /** Cache buckets the endpoint lists no price for, booked at its prompt rate. */
+  cacheBilledAtPromptRate?: CacheRateBucket[];
   lastAttemptAtMs?: number;
   lastFailure?: UpstreamEndpointPriceFailure;
   catalogUnavailable?: ResolvedSlotPrice['catalogUnavailable'];
@@ -169,6 +172,9 @@ export class ModelPriceBook implements ModelPriceBookPort {
           ...(resolved.rates ? { rates: resolved.rates } : {}),
           ...(reference ? { catalogModel: reference.catalogModel, upstreamProvider: reference.upstreamProvider } : {}),
           ...(quote ? { endpointTag: quote.endpointTag, fetchedAtMs: quote.fetchedAtMs } : {}),
+          ...(resolved.catalog?.cacheBilledAtPromptRate
+            ? { cacheBilledAtPromptRate: resolved.catalog.cacheBilledAtPromptRate }
+            : {}),
           ...(attempt ? { lastAttemptAtMs: attempt.atMs } : {}),
           ...(attempt?.failure ? { lastFailure: attempt.failure } : {}),
           ...(resolved.catalogUnavailable ? { catalogUnavailable: resolved.catalogUnavailable } : {}),
@@ -279,6 +285,7 @@ export class ModelPriceBook implements ModelPriceBookPort {
         ...(status.endpointTag ? { endpointTag: status.endpointTag } : {}),
         ...(status.rates ? { rates: status.rates } : {}),
         ...(status.fetchedAtMs !== undefined ? { fetchedAt: new Date(status.fetchedAtMs).toISOString() } : {}),
+        ...(status.cacheBilledAtPromptRate ? { cacheBilledAtPromptRate: status.cacheBilledAtPromptRate } : {}),
         ...(status.lastFailure ? { lastFailure: status.lastFailure } : {}),
         ...(status.ownerPriceDiffers ? { ownerPriceDiffers: status.ownerPriceDiffers.owner } : {}),
       })),

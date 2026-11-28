@@ -2,8 +2,9 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { vi } from 'vitest';
-import type { CanonicalModelRegistry } from '../shared/contracts/runtime.js';
+import type { CanonicalModelRegistry, ModelRegistryCapabilityMetadata } from '../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../system/config/runtime-config-contracts.js';
+import { normalizeCanonicalModelRegistry } from '../system/settings/schema-model-registry.js';
 import fixture from './fixtures/reasoning-wire.json' with { type: 'json' };
 
 /**
@@ -31,7 +32,8 @@ export function reasoningWireRegistry(
 }
 
 /** The OpenRouter credential the wire config sends; built by the test (host custody stays out of core). */
-export type ReasoningWireCredentials = Pick<SubstrateConfig, 'openRouterApiKeyRef' | 'credentialVault'>;
+export type ReasoningWireCredentials = Partial<Pick<SubstrateConfig, 'openRouterApiKeyRef'>>
+  & Pick<SubstrateConfig, 'credentialVault'>;
 
 /** A substrate config over the wire registry; the caller removes `dataDir` (returned in the config). */
 export function makeReasoningWireConfig(
@@ -49,15 +51,51 @@ export function makeReasoningWireConfig(
   } as SubstrateConfig;
 }
 
+/**
+ * A z.ai coding-plan glm-5.3 card as an owner writes it (fixture `zai`),
+ * normalized through the real models.json schema. `capabilities` replaces the
+ * card's capabilities when given, e.g. to drop the level map.
+ */
+export function zaiReasoningWireRegistry(
+  capabilities?: ModelRegistryCapabilityMetadata,
+): CanonicalModelRegistry {
+  const registry = structuredClone(fixture.zai.registry) as unknown as CanonicalModelRegistry;
+  return normalizeCanonicalModelRegistry({
+    ...registry,
+    models: registry.models.map(model => (capabilities ? { ...model, capabilities } : model)),
+  }, 'zaiReasoningWireRegistry');
+}
+
+/** The z.ai provider's key, as the test's credential vault holds it. */
+export const ZAI_WIRE_KEY_ENV = fixture.zai.providerRegistry.providers[0]!.apiKeyRef.envName;
+
+/** A substrate config routing every purpose to the z.ai card; the caller removes `dataDir`. */
+export function makeZaiReasoningWireConfig(
+  credentials: Pick<SubstrateConfig, 'credentialVault'>,
+  overrides: Partial<SubstrateConfig> = {},
+): SubstrateConfig {
+  return makeReasoningWireConfig(credentials, {
+    ...fixture.zai.config,
+    providerRegistry: structuredClone(fixture.zai.providerRegistry) as SubstrateConfig['providerRegistry'],
+    modelRegistry: zaiReasoningWireRegistry(),
+    ...overrides,
+  });
+}
+
 export interface WireReply {
   content: string;
   promptTokens: number;
   completionTokens: number;
   reasoningTokens?: number;
+  /** Streamed as `reasoning_content` deltas before the answer (z.ai's thinking field). */
+  reasoningContent?: string;
 }
 
 function sseReply(reply: WireReply): string {
   return [
+    ...(reply.reasoningContent !== undefined
+      ? [`data: ${JSON.stringify({ id: 'gen-1', choices: [{ index: 0, delta: { reasoning_content: reply.reasoningContent }, finish_reason: null }] })}`]
+      : []),
     `data: ${JSON.stringify({ id: 'gen-1', choices: [{ index: 0, delta: { content: reply.content }, finish_reason: null }] })}`,
     `data: ${JSON.stringify({
       id: 'gen-1',

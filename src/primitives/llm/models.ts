@@ -39,8 +39,15 @@ export interface OpenAICompatibleEndpointModelConfig {
   cost?: ModelRegistryCostMetadata;
   /** Format for reasoning parameter — required when reasoning: true */
   thinkingFormat?: 'openai' | 'zai' | 'qwen';
-  /** Provider level names for reasoning efforts, copied from the catalogue entry. */
+  /** Provider level names for reasoning efforts, from the card or the catalogue entry. */
   thinkingLevelMap?: ThinkingLevelMap;
+  /**
+   * The endpoint takes an effort value (`reasoning_effort`). Set when the card
+   * declares its level names: pi-ai's endpoint detection turns the field off
+   * for some endpoints (every z.ai base URL), so without this an effort would
+   * reach z.ai as `thinking: enabled` with no level. psfn-framework-rb7v1.
+   */
+  supportsReasoningEffort?: boolean;
 }
 
 function resolveRoutedThinkingFormat(
@@ -156,6 +163,9 @@ export function createOpenAICompatibleEndpointModel(
       ...(usesDirectZaiEndpoint(config.baseUrl) ? { zaiToolStream: true } : {}),
       ...(config.reasoning && thinkingFormat
         ? { thinkingFormat }
+        : {}),
+      ...(config.reasoning && config.supportsReasoningEffort
+        ? { supportsReasoningEffort: true }
         : {}),
     },
   };

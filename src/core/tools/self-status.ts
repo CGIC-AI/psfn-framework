@@ -23,7 +23,7 @@ import {
 import type { AdaptiveToolRuntimeState } from '../agent/adaptive-tools-telemetry.js';
 import type { RuntimeToolCatalogSnapshot } from '../agent/tool-catalog.js';
 import type { ObserverEvalSidecarHealthSnapshot } from '../eval/observer-sidecar/types.js';
-import type { RuntimeServiceHealthStatus } from '../../operator/tool-health/types.js';
+import type { RuntimeServiceHealthStatus } from '../../shared/contracts/runtime-service-health.js';
 import { buildSelfDiagnosisReport, type SelfDiagnosisDeps } from './self-diagnosis.js';
 import type { ToolConformanceRunResult } from '../agent/tool-conformance/types.js';
 import { textResult, textResultWithError } from './results.js';
@@ -58,7 +58,7 @@ type MaybeAvailable<T> = (T & { status: Extract<SectionStatus, 'available'> })
   | SectionError;
 
 export interface SelfStatusToolRuntime {
-  config: Pick<SubstrateConfig, 'capabilityTier' | 'chargePolicy' | 'shardToolsets'>;
+  config: Pick<SubstrateConfig, 'capabilityTier' | 'disabledTools' | 'chargePolicy' | 'shardToolsets'>;
   startedAtMs?: number;
   now?: () => number;
   getCapabilityTier?: () => CapabilityTier;
@@ -125,6 +125,7 @@ type ToolCatalogSection = {
 function resolveCapabilityTier(runtime: SelfStatusToolRuntime): MaybeAvailable<{
   tier: CapabilityTier;
   grantedTokens: readonly string[];
+  disabledTools?: readonly string[];
   source: 'runtime' | 'config';
 }> {
   if (runtime.getCapabilityGrantSnapshot) {
@@ -134,6 +135,9 @@ function resolveCapabilityTier(runtime: SelfStatusToolRuntime): MaybeAvailable<{
         status: 'available',
         tier: snapshot.tier,
         grantedTokens: [...snapshot.grantedTokens],
+        ...(snapshot.disabledTools && snapshot.disabledTools.length > 0
+          ? { disabledTools: [...snapshot.disabledTools] }
+          : {}),
         source: 'runtime',
       };
     } catch {
@@ -151,6 +155,9 @@ function resolveCapabilityTier(runtime: SelfStatusToolRuntime): MaybeAvailable<{
         status: 'available',
         tier,
         grantedTokens: resolveTierCapabilityTokens(tier),
+        ...(runtime.config.disabledTools && runtime.config.disabledTools.length > 0
+          ? { disabledTools: [...runtime.config.disabledTools] }
+          : {}),
         source: 'runtime',
       };
     } catch {
@@ -166,6 +173,9 @@ function resolveCapabilityTier(runtime: SelfStatusToolRuntime): MaybeAvailable<{
       status: 'available',
       tier: runtime.config.capabilityTier,
       grantedTokens: resolveTierCapabilityTokens(runtime.config.capabilityTier),
+      ...(runtime.config.disabledTools && runtime.config.disabledTools.length > 0
+        ? { disabledTools: [...runtime.config.disabledTools] }
+        : {}),
       source: 'config',
     };
   }
@@ -567,25 +577,27 @@ export async function buildSelfStatusResult(
   return buildSelfStatusSnapshot(runtime, params);
 }
 
+const SELF_STATUS_ACTIONS = [
+  'capabilities',
+  'snapshot',
+  'diagnose',
+  'logs',
+  'conformance',
+  ...SELF_AVAILABILITY_ACTIONS,
+] as const;
+
 export function createSelfStatusTool(runtime: SelfStatusToolRuntime): SubstrateAgentTool {
   return {
     name: 'self_status',
     label: 'self_status',
     description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.self_status,
     parameters: Type.Object({
-      action: Type.Optional(Type.Union(
-        [
-          Type.Literal('capabilities'),
-          Type.Literal('snapshot'),
-          Type.Literal('diagnose'),
-          Type.Literal('logs'),
-          Type.Literal('conformance'),
-          ...SELF_AVAILABILITY_ACTIONS.map(action => Type.Literal(action)),
-        ],
+      action: Type.Union(
+        SELF_STATUS_ACTIONS.map(action => Type.Literal(action)),
         {
-          description: 'capabilities returns only the current tier and effective grant; snapshot (default) returns the broader runtime snapshot; diagnose returns the Kubernetes self-diagnosis report; logs returns redacted recent diagnostics; conformance runs the tool-surface sweep.',
+          description: 'Required self_status action: capabilities, snapshot, diagnose, logs, conformance, or availability_*.',
         },
-      )),
+      ),
       recentChannelLimit: Type.Optional(Type.Number({
         minimum: 1,
         maximum: 20,
@@ -632,27 +644,41 @@ export function createSelfStatusTool(runtime: SelfStatusToolRuntime): SubstrateA
       _toolCallId: string,
       params: SelfStatusParams = {},
     ): Promise<AgentToolResult<unknown>> => {
-      if (params.action && SELF_AVAILABILITY_ACTIONS.includes(params.action as SelfAvailabilityAction)) {
+      const rawAction = typeof params.action === 'string' ? params.action.trim() : '';
+      if (!rawAction) {
+        return textResultWithError(
+          `self_status failed: action is required. Supported actions: ${SELF_STATUS_ACTIONS.join(', ')}.`,
+          true,
+        );
+      }
+      if (!SELF_STATUS_ACTIONS.includes(rawAction as (typeof SELF_STATUS_ACTIONS)[number])) {
+        return textResultWithError(
+          `self_status failed: action must be one of: ${SELF_STATUS_ACTIONS.join(', ')}.`,
+          true,
+        );
+      }
+      const action = rawAction as NonNullable<SelfStatusParams['action']>;
+      if (SELF_AVAILABILITY_ACTIONS.includes(action as SelfAvailabilityAction)) {
         if (!runtime.availability) {
           return textResultWithError(
-            `self_status action="${params.action}" is unavailable: ICP availability runtime is not wired.`,
+            `self_status action="${action}" is unavailable: ICP availability runtime is not wired.`,
             true,
           );
         }
         return await executeSelfAvailabilityAction({
           runtime: runtime.availability,
-          params: params as Parameters<typeof executeSelfAvailabilityAction>[0]['params'],
+          params: { ...params, action } as Parameters<typeof executeSelfAvailabilityAction>[0]['params'],
           nowMs: runtime.now?.(),
         });
       }
-      if (params.action === 'conformance') {
+      if (action === 'conformance') {
         if (!runtime.runConformance) {
           return textResultWithError('self_status action="conformance" is unavailable: conformance runner is not wired.', true);
         }
         const result = await runtime.runConformance('manual');
         return textResult(JSON.stringify(result, null, 2));
       }
-      return textResult(JSON.stringify(await buildSelfStatusResult(runtime, params), null, 2));
+      return textResult(JSON.stringify(await buildSelfStatusResult(runtime, { ...params, action }), null, 2));
     },
   };
 }

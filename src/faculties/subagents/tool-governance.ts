@@ -63,13 +63,10 @@ function classifyByActionSets(
   return { action, kind: 'unknown' };
 }
 
-// orient multiplexes core-memory block edits, the global values journal, the
-// companion concern ledger, and the single global introspection consent
-// policy — every one of those is core-authoritative truth.
+// orient multiplexes core-memory block edits and the global values journal —
+// both are core-authoritative truth.
 const ORIENT_READ_ACTIONS: ReadonlySet<string> = new Set([
   'values_list',
-  'list_concerns',
-  'introspection_consent_get',
 ]);
 const ORIENT_MUTATION_ACTIONS: ReadonlySet<string> = new Set([
   'append',
@@ -77,24 +74,38 @@ const ORIENT_MUTATION_ACTIONS: ReadonlySet<string> = new Set([
   'reorient',
   'values_add',
   'values_update',
-  'create_concern',
-  'resolve_concern',
-  'transition_concern',
-  'introspection_consent_set',
-  'introspection_turn_sensitivity_set',
+]);
+
+// concerns owns the companion concern ledger — core-authoritative truth.
+const CONCERNS_READ_ACTIONS: ReadonlySet<string> = new Set(['list']);
+const CONCERNS_MUTATION_ACTIONS: ReadonlySet<string> = new Set([
+  'create',
+  'resolve',
+  'transition',
 ]);
 
 // journal notes are companion-voice durable content.
 const JOURNAL_READ_ACTIONS: ReadonlySet<string> = new Set(['list', 'read', 'search']);
 const JOURNAL_MUTATION_ACTIONS: ReadonlySet<string> = new Set(['write', 'append']);
 
-// wiki documents, wishes, projects, and wardrobe looks are companion-voice
-// durable content; propose_shared_world additionally has external reach.
+// wiki documents and world notes are companion-voice durable content;
+// propose_shared_world additionally has external reach.
 const WIKI_READ_ACTIONS: ReadonlySet<string> = new Set([
   'list',
   'read',
   'search',
   'semantic_search',
+  'world_notes_read',
+]);
+const WIKI_MUTATION_ACTIONS: ReadonlySet<string> = new Set([
+  'write',
+  'import',
+  'propose_shared_world',
+  'world_note',
+]);
+
+// personal projects, wishes, and wardrobe looks are companion-voice durable content.
+const PROJECTS_READ_ACTIONS: ReadonlySet<string> = new Set([
   'wish_list',
   'wish_read',
   'project_list',
@@ -102,10 +113,7 @@ const WIKI_READ_ACTIONS: ReadonlySet<string> = new Set([
   'wardrobe_list',
   'wardrobe_read',
 ]);
-const WIKI_MUTATION_ACTIONS: ReadonlySet<string> = new Set([
-  'write',
-  'import',
-  'propose_shared_world',
+const PROJECTS_MUTATION_ACTIONS: ReadonlySet<string> = new Set([
   'wish_create',
   'project_create',
   'project_update',
@@ -132,19 +140,8 @@ const SKILL_MUTATION_ACTIONS: ReadonlySet<string> = new Set([
   'skill_update',
 ]);
 
-// vault notes are a companion self-modification surface; `daily` is
-// read-or-append depending on whether content is supplied.
-const VAULT_READ_ACTIONS: ReadonlySet<string> = new Set([
-  'read',
-  'vault_read',
-  'search',
-  'vault_search',
-]);
-const VAULT_MUTATION_ACTIONS: ReadonlySet<string> = new Set(['write', 'vault_write']);
-const VAULT_DAILY_ACTIONS: ReadonlySet<string> = new Set(['daily', 'vault_daily']);
-
 const ORIENT_POLICY: SubagentToolGovernancePolicy = {
-  readActionsHelp: 'values_list, list_concerns, introspection_consent_get',
+  readActionsHelp: 'values_list',
   classify(params) {
     return classifyByActionSets(
       resolveExplicitAction(params),
@@ -153,6 +150,19 @@ const ORIENT_POLICY: SubagentToolGovernancePolicy = {
     );
   },
 };
+
+function buildActionSetGovernance(
+  readActionsHelp: string,
+  reads: ReadonlySet<string>,
+  mutations: ReadonlySet<string>,
+): SubagentToolGovernancePolicy {
+  return {
+    readActionsHelp,
+    classify(params) {
+      return classifyByActionSets(resolveExplicitAction(params), reads, mutations);
+    },
+  };
+}
 
 const JOURNAL_POLICY: SubagentToolGovernancePolicy = {
   readActionsHelp: 'list, read, search',
@@ -166,9 +176,7 @@ const JOURNAL_POLICY: SubagentToolGovernancePolicy = {
 };
 
 const WIKI_POLICY: SubagentToolGovernancePolicy = {
-  readActionsHelp:
-    'list, read, search, semantic_search, wish_list, wish_read, project_list, project_read, '
-    + 'wardrobe_list, wardrobe_read',
+  readActionsHelp: 'list, read, search, semantic_search, world_notes_read',
   classify(params) {
     const explicit = resolveExplicitAction(params);
     if (explicit !== null || !isRecord(params)) {
@@ -207,45 +215,6 @@ const SKILL_POLICY: SubagentToolGovernancePolicy = {
   },
 };
 
-const VAULT_POLICY: SubagentToolGovernancePolicy = {
-  readActionsHelp: 'read, search, daily (without content)',
-  classify(params) {
-    const explicit = resolveExplicitAction(params);
-    if (!isRecord(params)) {
-      return classifyByActionSets(explicit, VAULT_READ_ACTIONS, VAULT_MUTATION_ACTIONS);
-    }
-    if (explicit !== null) {
-      if (VAULT_DAILY_ACTIONS.has(explicit)) {
-        // daily appends when content is a string and reads otherwise
-        // (executeVaultDaily in boundary/integrations/vault/tools.ts).
-        return typeof params.content === 'string'
-          ? { action: explicit, kind: 'mutation' }
-          : { action: explicit, kind: 'read' };
-      }
-      return classifyByActionSets(explicit, VAULT_READ_ACTIONS, VAULT_MUTATION_ACTIONS);
-    }
-    // Mirrors normalizeVaultAction's omitted-action inference, which can
-    // resolve to a write or daily-append — classify those as mutations.
-    const hasName = typeof params.name === 'string';
-    const hasContent = typeof params.content === 'string';
-    const hasQuery = typeof params.query === 'string';
-    const hasFolder = typeof params.folder === 'string';
-    const hasMode = typeof params.mode === 'string';
-    const hasLimit = typeof params.limit === 'number';
-    if (hasQuery && !hasName && !hasContent && !hasFolder && !hasMode) {
-      return { action: 'search', kind: 'read' };
-    }
-    if (hasName && hasContent) return { action: 'write', kind: 'mutation' };
-    if (hasName && !hasContent && !hasQuery && !hasFolder && !hasMode && !hasLimit) {
-      return { action: 'read', kind: 'read' };
-    }
-    if (!hasName && hasContent && !hasQuery && !hasFolder && !hasMode && !hasLimit) {
-      return { action: 'daily', kind: 'mutation' };
-    }
-    return { action: null, kind: 'unresolved' };
-  },
-};
-
 /**
  * Core-authoritative multiplexed tools that only reach a subagent loop
  * behind a read-only governance wrapper (see resolveInjectedTools).
@@ -253,10 +222,18 @@ const VAULT_POLICY: SubagentToolGovernancePolicy = {
 export const GOVERNED_SUBAGENT_TOOL_POLICIES: ReadonlyMap<string, SubagentToolGovernancePolicy> =
   new Map([
     ['orient', ORIENT_POLICY],
+    ['concerns', buildActionSetGovernance('list', CONCERNS_READ_ACTIONS, CONCERNS_MUTATION_ACTIONS)],
     ['journal', JOURNAL_POLICY],
     ['wiki', WIKI_POLICY],
+    [
+      'projects',
+      buildActionSetGovernance(
+        'wish_list, wish_read, project_list, project_read, wardrobe_list, wardrobe_read',
+        PROJECTS_READ_ACTIONS,
+        PROJECTS_MUTATION_ACTIONS,
+      ),
+    ],
     ['skill', SKILL_POLICY],
-    ['vault', VAULT_POLICY],
   ]);
 
 /**

@@ -392,16 +392,7 @@ async function screenSkillWrite(
 function normalizeSkillAction(params: SkillToolParams): SkillToolAction {
   const rawAction = typeof params.action === 'string' ? params.action.trim() : '';
   if (!rawAction) {
-    const hasNonListParams = Object.entries(params).some(([key, value]) => (
-      key !== 'action'
-      && key !== 'includeSkipped'
-      && key !== 'includeContent'
-      && value !== undefined
-    ));
-    if (!hasNonListParams) {
-      return 'list';
-    }
-    throw new Error(`action is required unless using the default list behavior (${SKILL_TOOL_ACTION_HELP})`);
+    throw new Error(`action is required. Supported actions: ${SKILL_TOOL_ACTION_HELP}`);
   }
 
   switch (rawAction) {
@@ -682,10 +673,9 @@ export function createSkillTool(
     label: 'skill',
     description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.skill,
     parameters: Type.Object({
-      action: Type.Optional(Type.Union(SKILL_TOOL_ACTION_NAMES.map((action) => Type.Literal(action)), {
-        description:
-          'Skill action. Defaults to list when omitted and no action-specific parameters are provided.',
-      })),
+      action: Type.Union(SKILL_TOOL_ACTION_NAMES.map((action) => Type.Literal(action)), {
+        description: 'Required skill action: list, view, stats, create, update, history, or rollback.',
+      }),
       includeSkipped: Type.Optional(Type.Boolean({
         description: 'Optional for action=list. Include filtered/omitted skills with reasons.',
       })),

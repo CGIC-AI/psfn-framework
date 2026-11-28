@@ -68,9 +68,8 @@ function resolveItemByPrefix(store: NorthStarStore, rawId: unknown): NorthStarIt
 }
 
 function normalizeAction(value: unknown): NorthStarAction {
-  if (value === undefined) return 'list';
-  if (typeof value !== 'string') {
-    throw new Error(`action must be one of: ${NORTH_STAR_ACTIONS.join(', ')}`);
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`action is required. Supported actions: ${NORTH_STAR_ACTIONS.join(', ')}`);
   }
   const normalized = value.trim();
   if ((NORTH_STAR_ACTIONS as readonly string[]).includes(normalized)) {
@@ -101,10 +100,10 @@ export function createNorthStarTool(store: NorthStarStore): SubstrateAgentTool {
     label: 'north_star',
     description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.north_star,
     parameters: Type.Object({
-      action: Type.Optional(Type.Union(
+      action: Type.Union(
         NORTH_STAR_ACTIONS.map(action => Type.Literal(action)),
-        { description: 'North Star action. Defaults to list.' },
-      )),
+        { description: 'Required North Star action: list, create, update, delete, or reorder.' },
+      ),
       item_id: Type.Optional(Type.String({
         minLength: 1,
         description: 'North Star item id or unique prefix for update/delete.',

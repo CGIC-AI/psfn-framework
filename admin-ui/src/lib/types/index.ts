@@ -117,7 +117,6 @@ import type {
 
 export type {
   DashboardCostWindow,
-  DashboardCostWindowUsage,
   DashboardSessionContextPressure,
 } from '../../../../src/operator/garden/types.js';
 export type {
@@ -603,7 +602,7 @@ export interface AdminAdaptiveToolSnapshotTool {
 
 export interface AdminAdaptiveToolSnapshotSkip {
   toolName: string;
-  source: 'extended';
+  source: AdaptiveToolCatalogSource;
   reason: string;
   missingTokens?: CapabilityToken[];
 }

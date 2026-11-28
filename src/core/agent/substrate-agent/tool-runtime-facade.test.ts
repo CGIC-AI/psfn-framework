@@ -11,6 +11,7 @@ import {
   NO_CAPABILITY_REQUIREMENT,
   withCapabilityRequirement,
 } from '../../../system/capabilities/requirements.js';
+import { gateToolWithCapabilities } from '../../../system/capabilities/gate.js';
 import { createIcpAutonomyCandidateSchedulerMessage } from '../../icp/candidate-scheduler-origin.js';
 import type { IcpInitiationCandidate } from '../../icp/initiation-candidate.js';
 import type { IcpInitiationPermit } from '../../../shared/contracts/icp-autonomy.js';
@@ -35,6 +36,7 @@ function createFacade(
   taskKind: string | null = null,
   grantedTokens: readonly string[] = ['external.companion'],
   configOverrides: Partial<SubstrateConfig> = {},
+  disabledTools: readonly string[] = [],
 ) {
   // pi-agent-core 0.73 replaced Agent.setTools() with assignment to
   // agent.state.tools; the mock records each assignment via setTools so the
@@ -59,14 +61,18 @@ function createFacade(
     callType: 'background' as const,
     purpose: 'agent.turn',
   };
+  const disabledToolSet = new Set(disabledTools);
+  const resolveAccess = () => ({
+    getTier: () => grantedTokens.includes('external.companion') ? 'autonomous' : 'custom',
+    getGrantedTokens: () => new Set(grantedTokens),
+    has: (token: string) => grantedTokens.includes(token),
+    getDisabledTools: () => disabledToolSet,
+    isToolDisabled: (toolName: string) => disabledToolSet.has(toolName),
+  }) as never;
   const facade = new ToolRuntimeFacade({
     config: configOverrides as SubstrateConfig,
     agent: agent as never,
-    resolveCapabilityAccess: () => ({
-      getTier: () => grantedTokens.includes('external.companion') ? 'autonomous' : 'nursery',
-      getGrantedTokens: () => new Set(grantedTokens),
-      has: (token: string) => grantedTokens.includes(token),
-    }) as never,
+    resolveCapabilityAccess: resolveAccess,
     withCapabilityGates: tools => tools,
     withAdaptiveCorrelation: (correlation, purpose) => ({
       ...(correlation ? {
@@ -431,8 +437,7 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
       );
       const notify = facade.getActiveTurnTools().find(tool => tool.name === 'notify')!;
       const params = {
-        action: 'send',
-        target_kind: 'companion',
+        action: 'initiate_companion',
         contact_id: 'peer-contact-b',
         initiation_permit: '44444444-4444-4444-8444-444444444444',
       };
@@ -495,7 +500,6 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
         'action',
         'contact_id',
         'initiation_permit',
-        'target_kind',
       ]);
       const candidateDescription = getCanonicalToolSurfaceDescription('notify', 'companion_candidate');
       expect(catalogNotify.description).toBe(candidateDescription);
@@ -520,10 +524,9 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
         }>;
       };
       expect(describedPayload.tools?.[0]?.description).toBe(candidateDescription);
-      expect(describedPayload.tools?.[0]?.schema?.actions?.map(action => action.name)).toEqual(['send']);
+      expect(describedPayload.tools?.[0]?.schema?.actions?.map(action => action.name)).toEqual(['initiate_companion']);
       expect(describedPayload.tools?.[0]?.schema?.requiredParameters).toEqual([
         'action',
-        'target_kind',
         'contact_id',
         'initiation_permit',
       ]);
@@ -831,7 +834,7 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
   it('rejects high-risk retired first-party aliases at the model-facing registration boundary', () => {
     const { facade } = createFacade(null);
     expect(() => facade.registerTool(makeTool('fs_read'), 'core')).toThrow(
-      'core tool registration includes retired first-party tool aliases: fs_read->fs',
+      'core tool registration includes retired first-party tool aliases: fs_read->file_editor',
     );
     expect(() => facade.registerTool(makeTool('session_new'), 'core')).toThrow(
       'core tool registration includes retired first-party tool aliases: session_new->session',
@@ -877,7 +880,7 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
   it('presents social/expressive tools before admin and boundary tools', () => {
     const { facade, agent, correlation } = createFacade(null);
     facade.registerTool(makeTool('system'), 'core');
-    facade.registerTool(makeTool('fs'), 'core');
+    facade.registerTool(makeTool('file_editor'), 'core');
     facade.registerTool(makeTool('memory'), 'core');
     facade.registerTool(makeTool('generate_image'), 'core');
     facade.registerTool(makeTool('contact'), 'core');
@@ -895,11 +898,11 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
 
     const tools = agent.state.tools;
     expect(tools.map(tool => tool.name)).toEqual([
+      'memory',
+      'contact',
       'selfie_create',
       'generate_image',
-      'contact',
-      'memory',
-      'fs',
+      'file_editor',
       'system',
     ]);
   });
@@ -907,13 +910,13 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
   it('rejects widened drift-guard aliases for concerns, north_star, and lifecycle', () => {
     const { facade } = createFacade(null);
     expect(() => facade.registerTool(makeTool('create_concern'), 'core')).toThrow(
-      'core tool registration includes retired first-party tool aliases: create_concern->orient',
+      'core tool registration includes retired first-party tool aliases: create_concern->concerns',
     );
     expect(() => facade.registerTool(makeTool('list_concerns'), 'core')).toThrow(
-      'core tool registration includes retired first-party tool aliases: list_concerns->orient',
+      'core tool registration includes retired first-party tool aliases: list_concerns->concerns',
     );
     expect(() => facade.registerTool(makeTool('resolve_concern'), 'core')).toThrow(
-      'core tool registration includes retired first-party tool aliases: resolve_concern->orient',
+      'core tool registration includes retired first-party tool aliases: resolve_concern->concerns',
     );
     for (const alias of [
       'north_star_list',
@@ -957,8 +960,8 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
 
     const tools = agent.setTools.mock.calls.at(-1)?.[0] as Array<{ name: string }>;
     expect(tools.map(tool => tool.name)).toEqual([
-      'contact',
       'memory',
+      'contact',
       'session',
       'identity',
       'analysis_workbench',
@@ -1490,5 +1493,223 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
       undefined,
     );
     expect(result.content).toEqual([{ type: 'text', text: 'capability grant ok' }]);
+  });
+
+  it('keeps analysis_workbench available on internal:free-time turns despite ops intent classification (bo1e0)', () => {
+    const { facade, agent, correlation } = createFacade(null);
+    facade.registerTool(makeTool('journal'), 'core');
+    facade.registerTool(makeTool('analysis_workbench'), 'core');
+
+    facade.applyActiveToolsToAgentForTurn({
+      id: 'msg-free-time-1',
+      channelId: 'internal:free-time:wandering',
+      channelType: 'terminal',
+      authorId: 'scheduler',
+      authorName: 'Free Time',
+      content: '[Free time]',
+      timestamp: new Date('2026-07-30T12:00:00Z'),
+    }, undefined, 'background', correlation, { intent: 'ops' });
+
+    const names = (agent.setTools.mock.calls.at(-1)?.[0] as Array<{ name: string }>).map(tool => tool.name);
+    expect(names).toContain('journal');
+    expect(names).toContain('analysis_workbench');
+  });
+
+  it('strips all tool schemas on sleeptime JSON review turns (ik47b.2)', () => {
+    const { facade, agent, correlation } = createFacade('reflection');
+    facade.registerTool(makeTool('memory'), 'core');
+    facade.registerTool(makeTool('journal'), 'core');
+    facade.registerTool(makeTool('analysis_workbench'), 'core');
+
+    facade.applyActiveToolsToAgentForTurn({
+      id: 'msg-sleeptime-review-1',
+      channelId: 'internal:reflection:sleeptime-review',
+      channelType: 'terminal',
+      authorId: 'scheduler',
+      authorName: 'Sleeptime Review',
+      content: 'Return strict JSON.',
+      timestamp: new Date('2026-07-30T12:00:00Z'),
+    }, 'reflection', 'background', correlation, { intent: 'reflection' });
+
+    const tools = agent.setTools.mock.calls.at(-1)?.[0] as Array<{ name: string }>;
+    expect(tools).toEqual([]);
+  });
+
+  it('prunes per-companion disabledTools from LLM turn tools, catalog, tool_search, and toolset while enforcing execute fail-closed', async () => {
+    const shellExecute = vi.fn(async () => ({
+      content: [{ type: 'text', text: 'shell ran' }],
+      details: {},
+    }));
+    const webExecute = vi.fn(async () => ({
+      content: [{ type: 'text', text: 'web ran' }],
+      details: {},
+    }));
+    const disabledSet = new Set(['shell', 'web', 'group_chat']);
+    const access = {
+      getTier: () => 'autonomous' as const,
+      getGrantedTokens: () => new Set(['identity.read', 'memory.write', 'repl.execute', 'external.companion'] as const),
+      has: () => true,
+      getDisabledTools: () => disabledSet,
+      isToolDisabled: (name: string) => disabledSet.has(name),
+    };
+    const setTools = vi.fn((_tools: AgentTool<any>[]): void => undefined);
+    const agent = {
+      setTools,
+      state: {
+        get tools(): AgentTool<any>[] {
+          return setTools.mock.lastCall?.[0] ?? [];
+        },
+        set tools(tools: AgentTool<any>[]) {
+          setTools(tools);
+        },
+      },
+    };
+    const correlation = {
+      turnId: 'turn-disabled-override',
+      requestId: 'req-disabled-override',
+      channelId: 'discord:general',
+      callType: 'chat' as const,
+      purpose: 'agent.turn',
+    };
+    const facade = new ToolRuntimeFacade({
+      config: {} as SubstrateConfig,
+      agent: agent as never,
+      resolveCapabilityAccess: () => access as never,
+      withCapabilityGates: tools => tools.map(tool => gateToolWithCapabilities(tool, () => access as never)),
+      withAdaptiveCorrelation: (_corr, purpose) => ({ purpose }),
+      emitAdaptiveToolDecision: vi.fn(),
+      emitTelemetry: vi.fn(),
+      getActiveTurnCorrelation: () => correlation,
+      getActiveTurnTaskKind: () => null,
+    });
+
+    const memoryTool = makeTool('memory');
+    const webTool = makeTool('web', webExecute);
+    const shellTool = makeTool('shell', shellExecute);
+    const groupChatTool = withCapabilityRequirement(makeTool('group_chat'), NO_CAPABILITY_REQUIREMENT);
+    facade.registerTool(memoryTool, 'core');
+    facade.registerTool(webTool, 'core');
+    facade.registerTool(shellTool, 'extended');
+    facade.registerTool(groupChatTool, 'extended');
+    const toolSearch = facade.createToolSearchTool();
+    const toolset = facade.createToolsetTool();
+    facade.registerTool(toolSearch, 'core');
+    facade.registerTool(toolset, 'core');
+
+    facade.applyActiveToolsToAgentForTurn({
+      id: 'msg-disabled-override',
+      channelId: 'discord:general',
+      channelType: 'discord',
+      authorId: 'user-1',
+      authorName: 'User',
+      content: 'run a command or browse the web',
+      timestamp: new Date('2026-07-30T12:00:00Z'),
+    } as never, undefined, 'chat', correlation, { intent: null });
+
+    const activeNames = (agent.setTools.mock.calls.at(-1)?.[0] as Array<{ name: string }>).map(t => t.name);
+    expect(activeNames).toContain('memory');
+    expect(activeNames).not.toContain('web');
+    expect(activeNames).not.toContain('shell');
+    expect(activeNames).not.toContain('group_chat');
+
+    // Catalog, prompt-visible extended list, tool_search, and toolset omit disabled tools.
+    expect(facade.getToolCatalog().core.map(t => t.name)).not.toContain('web');
+    expect(facade.getExtendedTools().map(t => t.name)).not.toContain('shell');
+    expect(facade.getExtendedTools().map(t => t.name)).not.toContain('group_chat');
+
+    const searchResult = await toolSearch.execute('call-search', { query: 'shell' });
+    expect(fromAny(searchResult.details).toolSearch.matches).toEqual([]);
+
+    const describeResult = await toolset.execute('call-describe', { action: 'describe', tool: 'web' });
+    expect(JSON.parse(fromAny(describeResult.content[0]).text).tools).toEqual([]);
+
+    const pinResult = await facade.addPromotedExtendedTool('shell');
+    expect(pinResult.ok).toBe(false);
+    expect(pinResult.message).toContain('disabled by per-companion tool override');
+
+    // Direct execute on a gated disabled tool still fails closed.
+    const gatedShell = gateToolWithCapabilities(shellTool, () => access as never);
+    const directDenied = await gatedShell.execute('call-direct-shell', { action: 'exec', command: 'ls' });
+    expect(shellExecute).not.toHaveBeenCalled();
+    expect(fromAny(directDenied.details).toolDisabledByOverride).toBe(true);
+
+    // Re-enabling the tool via hot-reload immediately restores it on refreshActiveTools().
+    disabledSet.delete('shell');
+    facade.refreshActiveTools();
+    const restoredNames = (agent.setTools.mock.calls.at(-1)?.[0] as Array<{ name: string }>).map(t => t.name);
+    expect(restoredNames).toContain('shell');
+    expect(restoredNames).not.toContain('web');
+  });
+
+  it('blocks ICP candidate notify scope when notify is disabled by override', async () => {
+    const { facade } = createFacade(null, ['external.companion'], {}, ['notify']);
+    facade.registerTool(withCapabilityRequirement(
+      makeTool('notify'),
+      'external.companion',
+    ), 'extended');
+
+    await expect(facade.runWithIcpAutonomyCandidateNotifyScope(
+      makeCandidateMessage(),
+      async () => undefined,
+    )).rejects.toThrow('not capability authorized');
+  });
+
+  it('projects Hybrid Code Mode provider wire tools while keeping full turn tools executable via execute (b3h5p.4)', async () => {
+    const { facade } = createFacade(null, [
+      'identity.read',
+      'memory.write',
+      'external.web',
+      'external.companion',
+    ]);
+    facade.registerTool(makeTool('memory'), 'core');
+    facade.registerTool(makeTool('journal'), 'core');
+    facade.registerTool(makeTool('wiki'), 'core');
+    facade.registerTool(makeTool('response_control'), 'core');
+    facade.registerTool(facade.createToolSearchTool(), 'core');
+    facade.registerTool(facade.createCodeModeExecuteTool(), 'core');
+    facade.registerTool(makeTool('notify'), 'extended');
+    facade.registerTool(makeTool('mcp'), 'core');
+
+    const correlation = {
+      turnId: 'turn-hcm',
+      requestId: 'req-hcm',
+      channelId: 'discord:general',
+      callType: 'chat' as const,
+      purpose: 'agent.turn',
+    };
+
+    const ordinaryMessage = {
+      id: 'msg-hcm-ordinary',
+      channelId: 'discord:general',
+      channelType: 'discord',
+      authorId: 'user-1',
+      authorName: 'User',
+      content: 'How was our trip to Paris?',
+      timestamp: new Date('2026-07-30T12:00:00Z'),
+    } as never;
+
+    await facade.runWithTurnToolContext(ordinaryMessage, async () => {
+      facade.applyActiveToolsToAgentForTurn(ordinaryMessage, undefined, 'chat', correlation, { intent: null });
+      const ownedNames = facade.resolveOwnedTurnTools()?.map(t => t.name) ?? [];
+      const wireNames = facade.resolveOwnedTurnProviderWireTools()?.map(t => t.name) ?? [];
+      expect(ownedNames).toEqual(expect.arrayContaining(['memory', 'journal', 'wiki', 'execute', 'tool_search', 'notify', 'mcp', 'response_control']));
+      expect(wireNames.sort()).toEqual(['execute', 'mcp', 'notify', 'response_control', 'tool_search']);
+    });
+
+    const explicitMessage = {
+      id: 'msg-hcm-explicit',
+      channelId: 'discord:general',
+      channelType: 'discord',
+      authorId: 'user-1',
+      authorName: 'User',
+      content: 'Please call memory to check our notes about Paris.',
+      timestamp: new Date('2026-07-30T12:01:00Z'),
+    } as never;
+
+    await facade.runWithTurnToolContext(explicitMessage, async () => {
+      facade.applyActiveToolsToAgentForTurn(explicitMessage, undefined, 'chat', correlation, { intent: null });
+      const wireNames = facade.resolveOwnedTurnProviderWireTools()?.map(t => t.name) ?? [];
+      expect(wireNames.sort()).toEqual(['execute', 'mcp', 'memory', 'notify', 'response_control', 'tool_search']);
+    });
   });
 });

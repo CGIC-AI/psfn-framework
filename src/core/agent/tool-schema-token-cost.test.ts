@@ -10,6 +10,7 @@ import {
   CANONICAL_FIRST_PARTY_TOOL_SURFACES,
   resolveToolPresentationRank,
 } from './tool-surface/registry.js';
+import { selectHybridCodeModeWireTools } from './substrate-agent/tool-orchestration-runtime.js';
 
 const FIXTURE_NAME = 'agent-state-tools-provider-v2';
 
@@ -72,9 +73,9 @@ describe('full callable catalog schema token cost', () => {
       parameterSchemaHash: sha256(parameterSchemas),
     }).toEqual({
       fixture: 'agent-state-tools-provider-v2',
-      coreTools: 25,
-      extendedTools: 7,
-      totalTools: 32,
+      coreTools: 27,
+      extendedTools: 4,
+      totalTools: 31,
       includesLibrary: false,
       // n66dn.3 (Eidoverse plane: world move/perceive/act) +1440 bytes / +383 tokens pre, +2096 / +545 post.
       // psfn-framework-lpxg3.3 added the optional skill `base_version` binding:
@@ -102,17 +103,56 @@ describe('full callable catalog schema token cost', () => {
       // on the date parameter: +54 bytes / +15 tokens.
       // psfn-framework-yy0r2 added the scratchpad scope parameter
       // (conversation | companion_global): +213 bytes / +40 tokens.
-      beforeTokens: 20_253,
-      afterTokens: 24_549,
-      deltaTokens: 4_296,
-      beforeBytes: 94_558,
-      afterBytes: 113_660,
-      providerSchemaHash: '77f54c9af5d44ab800df6a96ae1a846df4b15e21df73154f88006687db73d244',
-      parameterSchemaHash: '93d4e737391aabe676517523fc4ddc1cbd48e2309c4cd3bf433992ffc486297a',
+      // psfn-framework-e46hi reordered presentation ranks (memory/journal/orient
+      // first, async letters demoted): +0 bytes / +0 tokens, hash updated.
+      // psfn-framework-eoj3s.5 added direct companion DM `message` variant on
+      // approved open dyads in `notify`: +511 bytes / +108 tokens.
+      // psfn-framework-b3h5p.1 retired vault, letter, and companion beads tools
+      // and removed standalone introspection consent actions from orient:
+      // -6700 bytes / -1500 tokens before, -7544 bytes / -1682 tokens after.
+      // psfn-framework-b3h5p.2 split concerns out of orient, split projects out
+      // of wiki, un-overloaded notify send into send/initiate_companion/send_companion,
+      // marked action required on all action-multiplexed tools, and compacted
+      // descriptions into scannable bulleted contracts:
+      // -226 bytes / -104 tokens before, -2897 bytes / -212 tokens after.
+      // psfn-framework-b3h5p.3 retired redundant fs and repo wrapper tools in favor
+      // of concise file_editor + gateway-observable bash shell (core):
+      // -3878 bytes / -823 tokens before, -4378 bytes / -969 tokens after.
+      // psfn-framework-b3h5p.4 added primary-turn `execute` REPL (core) and updated
+      // `tool_search` for progressive TypeScript SDK discovery; full catalog grows
+      // slightly (+1525 bytes / +338 tokens) while the upfront Hybrid Code Mode
+      // provider wire payload drops ~87% below the pre-Phase-3 baseline (measured below).
+      beforeTokens: 18_066,
+      afterTokens: 22_127,
+      deltaTokens: 4_061,
+      beforeBytes: 84_879,
+      afterBytes: 100_863,
+      providerSchemaHash: '2f15face55a151850cd49c78d9760415942007d85ef94eedd303f21ebe2f0ec4',
+      parameterSchemaHash: 'a5535ded768a6fb4f5c76c40f4b9d84fc857cdfd2323c66c7f2eb708328103be',
     });
 
     // The additional description tokens affect an uncached request. A stable
     // serialized prefix is eligible for provider prompt caching where that
     // provider supports it; this fixture does not claim or simulate a cache hit.
+  });
+
+  it('shrinks the upfront Hybrid Code Mode provider wire payload by >= 80% vs pre-Phase-3 baseline (b3h5p.4)', () => {
+    const PRE_PHASE_3_BASELINE_TOKENS = 24_657;
+    const fullCatalog = orderLikeAgentState(createProviderFactoryToolCatalog());
+    const wireTools = selectHybridCodeModeWireTools(fullCatalog);
+    const wireSerialized = serializeProviderSchemas(wireTools);
+    const wireTokens = countTokens(`${FIXTURE_NAME}\n${wireSerialized}`);
+    const reductionRatio = 1 - (wireTokens / PRE_PHASE_3_BASELINE_TOKENS);
+
+    expect(wireTools.map(tool => tool.name).sort()).toEqual([
+      'execute',
+      'mcp',
+      'notify',
+      'publication',
+      'response_control',
+      'tool_search',
+    ]);
+    expect(reductionRatio).toBeGreaterThanOrEqual(0.8);
+    expect(wireTokens).toBeLessThan(4_000);
   });
 });

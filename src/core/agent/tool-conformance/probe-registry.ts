@@ -48,12 +48,13 @@ export const TOOL_CONFORMANCE_PROBE_REGISTRY: Readonly<Record<string, ToolProbeS
   toolset: { kind: 'read_only', action: 'list', args: { action: 'list' } },
 
   // ── System / orientation / identity ──
-  self_status: { kind: 'read_only', args: { recentChannelLimit: 1 } },
+  self_status: { kind: 'read_only', action: 'snapshot', args: { action: 'snapshot', recentChannelLimit: 1 } },
   // system.read shares a surface with restart/rebuild and its read semantics
   // depend on a settings key we cannot safely assume here; validate schema only.
   // The required-action rejection_check still covers system.
   system: { kind: 'schema_only' },
-  orient: { kind: 'read_only', action: 'list_concerns', args: { action: 'list_concerns' } },
+  orient: { kind: 'read_only', action: 'values_list', args: { action: 'values_list' } },
+  concerns: { kind: 'read_only', action: 'list', args: { action: 'list' } },
   identity: { kind: 'read_only', action: 'list_layers', args: { action: 'list_layers' } },
 
   // ── Memory family ──
@@ -76,20 +77,17 @@ export const TOOL_CONFORMANCE_PROBE_REGISTRY: Readonly<Record<string, ToolProbeS
   // ── Continuity / contacts ──
   session: { kind: 'read_only', action: 'list', args: { action: 'list' } },
   contact: { kind: 'read_only', action: 'list', args: { action: 'list' } },
-  // letter.list is a bounded read of the companion-owned letter bin; read/place/
-  // archive are state transitions and disposition reads depend on an optional
-  // doing-mirror port, so only list is probed live.
-  letter: { kind: 'read_only', action: 'list', args: { action: 'list' } },
 
   // ── Knowledge / scheduling / orientation-extended ──
   skill: { kind: 'read_only', action: 'list', args: { action: 'list' } },
   wiki: { kind: 'read_only', action: 'list', args: { action: 'list' } },
+  projects: { kind: 'read_only', action: 'project_list', args: { action: 'project_list' } },
   schedule: { kind: 'read_only', action: 'list', args: { action: 'list' } },
   north_star: { kind: 'read_only', action: 'list', args: { action: 'list' } },
 
   // ── Boundary / external / side-effecting → schema-only ──
-  fs: { kind: 'schema_only' },
-  repo: { kind: 'schema_only' },
+  execute: { kind: 'schema_only' },
+  file_editor: { kind: 'schema_only' },
   shell: { kind: 'schema_only' },
   web: { kind: 'schema_only' },
   mcp: { kind: 'schema_only' },
@@ -107,16 +105,6 @@ export const TOOL_CONFORMANCE_PROBE_REGISTRY: Readonly<Record<string, ToolProbeS
   // Bus reads require an authoritative companion/run scope and its write actions
   // append durable state, so the hermetic harness validates only the schema.
   automata_bus: { kind: 'schema_only' },
-  vault: {
-    kind: 'read_only',
-    action: 'search',
-    args: {
-      action: 'search',
-      query: '__psfn_tool_conformance_no_match__',
-      limit: 1,
-    },
-  },
-  beads: { kind: 'schema_only' },
   // world's read actions (perceive/list) require live gateway ops against the
   // Home Assistant places registry, and move/control mutate world state, so no
   // hermetic read-only probe exists.
@@ -233,19 +221,10 @@ export const TOOL_CONFORMANCE_ACTION_REGISTRY:
   response_control: {
     no_reply: SCHEMA_ASSERT,
   },
-  fs: {
+  file_editor: {
     read: SCHEMA_ASSERT,
-    list: SCHEMA_ASSERT,
-    search: SCHEMA_ASSERT,
     write: SCHEMA_ASSERT,
     edit: SCHEMA_ASSERT,
-  },
-  repo: {
-    inspect: SCHEMA_ASSERT,
-    patch: SCHEMA_ASSERT,
-    commit: SCHEMA_ASSERT,
-    branch: SCHEMA_ASSERT,
-    publish: SCHEMA_ASSERT,
   },
   shell: {
     exec: SCHEMA_ASSERT,
@@ -275,13 +254,12 @@ export const TOOL_CONFORMANCE_ACTION_REGISTRY:
     values_list: safeRead({ action: 'values_list' }),
     values_add: SCHEMA_ASSERT,
     values_update: SCHEMA_ASSERT,
-    create_concern: SCHEMA_ASSERT,
-    list_concerns: safeRead({ action: 'list_concerns' }),
-    resolve_concern: SCHEMA_ASSERT,
-    transition_concern: SCHEMA_ASSERT,
-    introspection_consent_get: safeRead({ action: 'introspection_consent_get' }),
-    introspection_consent_set: SCHEMA_ASSERT,
-    introspection_turn_sensitivity_set: SCHEMA_ASSERT,
+  },
+  concerns: {
+    list: safeRead({ action: 'list' }),
+    create: SCHEMA_ASSERT,
+    resolve: SCHEMA_ASSERT,
+    transition: SCHEMA_ASSERT,
   },
   identity: {
     list_layers: safeRead({ action: 'list_layers' }),
@@ -343,17 +321,6 @@ export const TOOL_CONFORMANCE_ACTION_REGISTRY:
     block: SCHEMA_ASSERT,
     unblock: SCHEMA_ASSERT,
   },
-  letter: {
-    compose: SCHEMA_ASSERT,
-    list: safeRead({ action: 'list' }),
-    // read marks a placed letter as read (state transition), never a pure read.
-    read: SCHEMA_ASSERT,
-    place: SCHEMA_ASSERT,
-    archive: SCHEMA_ASSERT,
-    // doing-mirror reads require the optional doing-mirror port; schema only.
-    disposition_list: SCHEMA_ASSERT,
-    disposition_read: SCHEMA_ASSERT,
-  },
   session: {
     list: safeRead({ action: 'list' }),
     new: SCHEMA_ASSERT,
@@ -403,6 +370,11 @@ export const TOOL_CONFORMANCE_ACTION_REGISTRY:
     write: SCHEMA_ASSERT,
     import: SCHEMA_ASSERT,
     propose_shared_world: SCHEMA_ASSERT,
+    // Per-world notes (psfn-framework-2nsfo): the read lists worlds; the note is a bounded write.
+    world_notes_read: safeRead({ action: 'world_notes_read' }),
+    world_note: SCHEMA_ASSERT,
+  },
+  projects: {
     wish_list: safeRead({ action: 'wish_list' }),
     wish_read: SCHEMA_ASSERT,
     wish_create: SCHEMA_ASSERT,
@@ -416,9 +388,6 @@ export const TOOL_CONFORMANCE_ACTION_REGISTRY:
     wardrobe_read: SCHEMA_ASSERT,
     wardrobe_save: SCHEMA_ASSERT,
     wardrobe_revise: SCHEMA_ASSERT,
-    // Per-world notes (psfn-framework-2nsfo): the read lists worlds; the note is a bounded write.
-    world_notes_read: safeRead({ action: 'world_notes_read' }),
-    world_note: SCHEMA_ASSERT,
   },
   schedule: {
     list: safeRead({ action: 'list' }),
@@ -438,17 +407,14 @@ export const TOOL_CONFORMANCE_ACTION_REGISTRY:
     delete: SCHEMA_ASSERT,
     reorder: SCHEMA_ASSERT,
   },
-  beads: {
-    ready: SCHEMA_ASSERT,
-    show: SCHEMA_ASSERT,
-    create: SCHEMA_ASSERT,
-    update: SCHEMA_ASSERT,
-    close: SCHEMA_ASSERT,
-    sync: SCHEMA_ASSERT,
-  },
   notify: {
     brief: SCHEMA_ASSERT,
     send: SCHEMA_ASSERT,
+    initiate_companion: SCHEMA_ASSERT,
+    send_companion: SCHEMA_ASSERT,
+    list_dyads: SCHEMA_ASSERT,
+    dyad_lifecycle: SCHEMA_ASSERT,
+    relay: SCHEMA_ASSERT,
     consider: SCHEMA_ASSERT,
     approval_request: SCHEMA_ASSERT,
     clarify: SCHEMA_ASSERT,
@@ -478,16 +444,6 @@ export const TOOL_CONFORMANCE_ACTION_REGISTRY:
     status: SCHEMA_ASSERT,
     discover: SCHEMA_ASSERT,
     inspect: SCHEMA_ASSERT,
-  },
-  vault: {
-    write: SCHEMA_ASSERT,
-    read: SCHEMA_ASSERT,
-    search: safeRead({
-      action: 'search',
-      query: '__psfn_tool_conformance_no_match__',
-      limit: 1,
-    }),
-    daily: SCHEMA_ASSERT,
   },
   journal: {
     list: safeRead({ action: 'list' }),

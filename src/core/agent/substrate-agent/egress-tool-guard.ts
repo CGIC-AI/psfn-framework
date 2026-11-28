@@ -10,25 +10,29 @@
 import type { EgressToolGuard, EgressToolGuardCommit } from '../../../system/capabilities/gate.js';
 import { classifyChannelDisclosure } from '../../../system/trust/policy.js';
 import { currentChannelClassificationEpoch } from '../../../system/trust/runtime-classification-epochs.js';
+import type {
+  DisclosureDestination,
+  DisclosureLineage,
+} from '../../cogsec/disclosure/contracts.js';
 import {
   composeEgressDisclosureDecision,
   deriveDisclosureDestination,
+  isDisclosureSocialEgressInvocation,
+} from '../../cogsec/disclosure/egress-composition.js';
+import {
   destinationRequiresCustodyProof,
   egressContentSha256,
   evaluateEgressCustodyHold,
   isCustodyDurabilityHoldReason,
-  isDisclosureSocialEgressInvocation,
   turnEgressCustodyProof,
-  type DisclosureDestination,
-  type DisclosureLineage,
   type EgressCustodyHoldReason,
-  type EgressDeliveryRecorder,
   type TurnEgressCustodyProof,
-} from '../../cogsec/disclosure/index.js';
+} from '../../cogsec/disclosure/egress-delivery-record.js';
+import type { EgressDeliveryRecorder } from '../../cogsec/disclosure/egress-delivery-recorder.js';
 import {
   isEgressCapabilityToken,
   type IntakeSinkGate,
-} from '../../cogsec/intake/sink-gates.js';
+} from '../../../shared/contracts/intake-sink-gate-port.js';
 import { INTAKE_FIREWALL_NOTICE_TEMPLATES } from '../../cogsec/intake-firewall-notice-templates.js';
 import type { IntakeEnvelopeSnapshot } from '../../../shared/contracts/intake-envelope.js';
 import { canonicalJsonString } from '../../../shared/utils/json-serialization.js';
@@ -84,6 +88,14 @@ function resolveCustodyHold(input: {
     return { withholds: !input.composedAllowed, reason: input.reason };
   }
   return { withholds: input.posture === 'enforce', reason: input.reason };
+}
+
+function hasPrivateDataInPath(lineage: DisclosureLineage | undefined): boolean {
+  // Fail closed when turn disclosure lineage has not been published yet or
+  // includes any unclassified source.
+  if (!lineage || lineage.hasUnclassifiedSource) return true;
+  if (lineage.sourceCount === 0) return false;
+  return lineage.effectiveSensitivity !== 'public';
 }
 
 export function buildEgressToolGuard(deps: EgressToolGuardDeps): EgressToolGuard | null {
@@ -158,6 +170,7 @@ export function buildEgressToolGuard(deps: EgressToolGuardDeps): EgressToolGuard
       if (!requiredTokens.some(isEgressCapabilityToken)) return null;
       const envelopes = deps.getActiveTurnIntakeEnvelopes();
       const turnIdentity = deps.getActiveTurnSessionIdentity();
+      const lineage = deps.getCurrentTurnDisclosureLineage();
       const access = gate.evaluate('tool_egress', envelopes, { toolName }, {
         attemptRef: toolCallId,
         correlationRef: turnIdentity
@@ -177,7 +190,7 @@ export function buildEgressToolGuard(deps: EgressToolGuardDeps): EgressToolGuard
         try {
           trifecta = gate.assessEgressTrifecta({
             envelopes,
-            privateDataInPath: true,
+            privateDataInPath: hasPrivateDataInPath(lineage),
             egressDescription: `tool:${toolName}`,
             ...(turnIdentity
               ? {
@@ -243,7 +256,6 @@ export function buildEgressToolGuard(deps: EgressToolGuardDeps): EgressToolGuard
             : disclosure;
         },
       });
-      const lineage = deps.getCurrentTurnDisclosureLineage();
       const composed = composeEgressDisclosureDecision({
         sinkAllowed,
         sinkReason,

@@ -37,28 +37,27 @@ import type { CapabilityTier, CoreSubstrateConfig } from '../../system/config/ru
 import type { ContactStorePort } from '../contacts/contact-store-port.js';
 import { resolveIcpAutonomyCandidateSchedulerOrigin } from '../icp/candidate-scheduler-origin.js';
 import type { ContactTrackingGate } from '../contacts/tracking-gate.js';
-import type { ImageVisionReviewer } from '../../primitives/images/types.js';
+import type { ImageVisionReviewer } from '../../shared/contracts/image-vision-review.js';
 import type { VisionIntakeImageScreenerPort } from './substrate-agent/vision-attachments.js';
 import type { LLMProviderPort, MemoryProvider, MemoryExtractor, ScratchpadProvider, WikiRetrievalPort } from './contracts.js';
 import {
   resolveChannelResponseStyle,
   type ChannelMeta,
 } from '../../system/trust/policy.js';
-import {
-  type CapsuleCustodyService,
-  type DisclosureLineage,
-} from '../cogsec/disclosure/index.js';
+import type { DisclosureLineage } from '../cogsec/disclosure/contracts.js';
 import type { CustodySnapshotStorePort } from '../cogsec/disclosure/custody-snapshot.js';
-import {
-  EgressDeliveryRecorder,
-  type ActiveTurnEgressCustody,
-  type CompletedTurnEgressCustody,
-  type CompletedTurnEgressCustodyCapture,
-  type EgressDeliveryRecordStorePort,
-} from '../cogsec/disclosure/index.js';
+import type {
+  ActiveTurnEgressCustody,
+  CompletedTurnEgressCustody,
+  CompletedTurnEgressCustodyCapture,
+  EgressDeliveryRecordStorePort,
+} from '../cogsec/disclosure/egress-delivery-record.js';
+import { EgressDeliveryRecorder } from '../cogsec/disclosure/egress-delivery-recorder.js';
 import { applyAdmittedToolResultDisclosureFloor } from '../cogsec/disclosure/mcp-turn-context.js';
-import type { ChannelPromptRegistryPort } from '../../channels/backplane/registry-port.js';
-import type { MessageHandlerOptions } from '../../channels/backplane/types.js';
+import type {
+  ChannelPromptRegistryPort,
+  MessageHandlerOptions,
+} from '../../shared/contracts/channel-prompt-port.js';
 import type { PromptComposer } from '../identity/prompt-composer.js';
 import {
   createSubstrateStreamFn,
@@ -81,9 +80,10 @@ import { TurnQueueIngressCoordinator } from './substrate-agent/turn-queue-ingres
 import { convertToLlm } from './messages.js';
 import { createEventBridge, type EventBridge } from './event-bridge.js';
 import { createComponentLogger } from '../../shared/logger.js';
-import type { SkillsRuntime } from '../../faculties/skills/runtime.js';
-import { ReflectionNudgeTracker } from '../../faculties/skills/reflection-nudge.js';
-import { DEFAULT_SKILL_REUSE_CONFIG } from '../../system/config/skills-config.js';
+import type {
+  ReflectionNudgePort,
+  SkillsRuntimePromptPort,
+} from '../../shared/contracts/skills-runtime-port.js';
 import type { IntrospectionTurnSensitivityDecisions } from '../../faculties/introspection/turn-sensitivity.js';
 import type { ToolCategory } from './tool-registrar.js';
 import {
@@ -91,19 +91,21 @@ import {
   type CapabilityAccess,
   type EgressToolGuard,
 } from '../../system/capabilities/gate.js';
-import type { PreToolHookGate } from '../../boundary/gateway/pre-tool-hook.js';
+import type { PreToolHookGate } from '../../system/capabilities/pre-tool-hook.js';
 import { assertToolCapabilityRequirementDeclared } from '../../system/capabilities/requirements.js';
 import { isCanonicalFirstPartyToolName } from './tool-surface/registry.js';
 import type { ToolUsageRanking } from './tool-surface/usage-ranking.js';
-import {
-  type IntakeSinkGate,
-} from '../cogsec/intake/sink-gates.js';
+import type { IntakeSinkGate } from '../../shared/contracts/intake-sink-gate-port.js';
 import { classifyToolResultCogSecProvenance } from '../cogsec/intake/tool-result-provenance.js';
 import type { IntakeEnvelopeSnapshot } from '../../shared/contracts/intake-envelope.js';
 import { CapabilityRuntime } from '../../system/capabilities/runtime.js';
 import type { CapabilityGrantSnapshot } from '../../system/capabilities/access.js';
 import { normalizeCapabilityTier, resolveTierCapabilityTokens } from '../../system/capabilities/tiers.js';
 import type { CapabilityToken } from '../../system/capabilities/tokens.js';
+import {
+  canonicalizeDisabledTools,
+  getDisabledToolsFromAccess,
+} from '../../system/capabilities/tool-overrides.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import {
   type GatewayToolMetadataCoverage,
@@ -207,7 +209,7 @@ import {
 } from './substrate-agent/tool-runtime-facade.js';
 import { createResponseControlTool } from './no-reply-tool.js';
 import type { ApprovalQueuePort } from '../../system/capabilities/approval-queue-port.js';
-import type { NotificationPort } from '../../boundary/gateway/notification-port.js';
+import type { NotificationPort } from '../../shared/contracts/notification-port.js';
 import type { ArtifactEgressDestination } from '../artifacts/sensitivity-egress.js';
 import { TurnSupportRuntime } from './substrate-agent/turn-support-runtime.js';
 import {
@@ -226,7 +228,7 @@ import { BackgroundWorkHandoffRecoveryRuntime } from './background-work/handoff-
 import type { ObserverEvalSidecarRuntime } from '../eval/observer-sidecar/types.js';
 import type { FatigueBudgetPort } from './fatigue/fatigue-budget.js';
 import type { IcpFatigueRegulationReservationPort } from './fatigue/regulation-reservation.js';
-import type { RuntimeServiceHealthStatus } from '../../operator/tool-health/types.js';
+import type { RuntimeServiceHealthStatus } from '../../shared/contracts/runtime-service-health.js';
 import type { IntakeFirewallMode } from '../../system/config/intake-policy-config.js';
 import type { ViewerCeiling } from '../session/viewer-ceiling.js';
 
@@ -386,25 +388,6 @@ export class SubstrateAgent {
    */
   private preToolHookGate: PreToolHookGate | null = null;
   private readonly appCache: AppCache;
-  /**
-   * The quiet reuse-and-revision loop (psfn-framework-lpxg3.3). Its candidates
-   * come from the CogSec-admitted skill cache the prompt was already built
-   * from, so reuse never bypasses admission and costs no extra scan; its
-   * bounds come from the skills owner file.
-   */
-  private reflectionNudge = new ReflectionNudgeTracker({
-    resolveAdmittedSkills: () => this.skillsRuntime?.getCachedAdmittedSkills() ?? [],
-    resolveConfig: () => (
-      this.skillsRuntime?.getCachedReuseConfig() ?? { ...DEFAULT_SKILL_REUSE_CONFIG }
-    ),
-    // psfn-framework-sap72: how the turns that USED a skill actually went is
-    // durable evidence, so the ordering survives a restart instead of starting
-    // from scratch each process.
-    resolveOutcomeEvidence: () => this.skillsRuntime?.getSkillOutcomeEvidence() ?? new Map(),
-    recordPostUseOutcome: (input) => {
-      this.skillsRuntime?.recordSkillPostUseOutcome(input);
-    },
-  });
   private readonly promptCacheRuntime = new PromptCacheTurnRuntime();
   private readonly turnRunReservation = new TurnRunReservation();
   /**
@@ -471,10 +454,6 @@ export class SubstrateAgent {
   // Pluggable memory — null until memory system is wired
   memoryProvider: MemoryProvider | null = null;
   artifactApprovalQueue: ApprovalQueuePort | null = null;
-  // Durable Share Capsule custody riding the same approval queue (jp36.7.1.2).
-  // Consumers (Garden approvals surface jp36.7.2, companion publication tool
-  // jp36.7.3) authorize exact-replay + revoke through this handle; null until wired.
-  shareCapsuleCustody: CapsuleCustodyService | null = null;
   artifactApprovalNotifier: NotificationPort | null = null;
   shareApprovedArtifacts: ((
     attachments: readonly Attachment[],
@@ -649,7 +628,8 @@ export class SubstrateAgent {
   promptComposer: PromptComposer | null = null;
 
   // SKILL.md runtime — null until skills system is wired
-  skillsRuntime: SkillsRuntime | null = null;
+  skillsRuntime: SkillsRuntimePromptPort | null = null;
+  reflectionNudge: ReflectionNudgePort | null = null;
   imageVisionReviewer: ImageVisionReviewer | null = null;
   /** htm9.8 vision intake screener (gateway-backed); null when not wired. */
   visionIntakeScreener: VisionIntakeImageScreenerPort | null = null;
@@ -871,66 +851,79 @@ export class SubstrateAgent {
       getActiveTurnCorrelation: () => this.turnSupportRuntime.getActiveTurnCorrelation(),
       getActiveTurnTaskKind: () => this.turnSupportRuntime.getActiveTurnTaskKind(),
     });
+    // hrmrq.54 + b3h5p.4: shared CogSec screener, disclosure lineage hook, and
+    // telemetry emitter used by BOTH the top-level tool scheduler and inner
+    // `execute` REPL SDK calls so every tool result is screened and tracked
+    // identically regardless of invocation path.
+    const toolResultScreener = ({
+      toolName,
+      toolCallId,
+      arguments: toolArguments,
+      text,
+    }: {
+      toolName: string;
+      toolCallId: string;
+      arguments: unknown;
+      text: string;
+    }) => {
+      const screening = this.sessionManager.intakeScreening;
+      if (!screening) return null;
+      const sourceChannelId = this.turnSupportRuntime.getActiveTurnCorrelation()?.channelId?.trim();
+      const toolCallSuffix = toolCallId.trim() ? `:${toolCallId.trim()}` : '';
+      const screened = screening.screenSync(text, {
+        sourceClass: 'tool_output',
+        toolResultProvenance: { toolName, arguments: toolArguments },
+        // Structural clean-bubble provenance: derived from the tool NAME only
+        // (unforgeable by content/model args), so boundary-mode internal
+        // tool results make zero semantic-screening calls.
+        structuralProvenance: classifyToolResultCogSecProvenance(toolName),
+        origin: {
+          ref: `tool:${toolName.trim()}${toolCallSuffix}`.slice(0, 2048),
+          detail: 'seam:tool-scheduler',
+        },
+        scope: 'context',
+        ...(sourceChannelId ? { sourceChannelId } : {}),
+      });
+      return {
+        mode: screened.mode,
+        withheld: screened.withheld,
+        effectiveText: screened.effectiveText,
+        snapshot: screened.snapshot,
+        ...(screened.markingPlan ? { markingPlan: screened.markingPlan } : {}),
+      };
+    };
+    const onToolResultAdmitted = (input: { toolName: string; arguments: unknown }) => {
+      // Discovery/release metadata preserves the admitted context's
+      // sensitivity; remote call results and other tool outputs retain the
+      // disclosure generation's confidential result floor.
+      this.currentTurnDisclosureLineage = applyAdmittedToolResultDisclosureFloor(
+        this.currentTurnDisclosureLineage,
+        input,
+      );
+    };
+    const onToolExecutionTelemetry = (eventName: string, payload: Record<string, unknown>) => {
+      this.turnSupportRuntime.emitTelemetry(eventName, {
+        ...this.turnSupportRuntime.withAdaptiveCorrelation(
+          this.turnSupportRuntime.getActiveTurnCorrelation() ?? undefined,
+          eventName,
+        ),
+        timestamp: Date.now(),
+        taskKind: this.turnSupportRuntime.getActiveTurnTaskKind(),
+        intent: this.turnSupportRuntime.getActiveTurnIntent(),
+        ...payload,
+      });
+    };
+
     installAgentToolSchedulerPatch(this.agent, {
       maxParallelToolCalls: DEFAULT_TOOL_SCHEDULER_MAX_PARALLEL,
       resolveEvidenceDependency: () => this.currentTurnEvidenceDependency,
-      // hrmrq.54: screen tool results at the scheduler seam, BEFORE they
-      // enter the turn — the persistence-time screen alone let quarantined
-      // content (e.g. an fs.read of a withheld document) reach the model
-      // loop unscreened. Resolved lazily: composition assigns
-      // sessionManager.intakeScreening after construction; a null service
-      // means the firewall is off for this runtime.
-      toolResultScreener: ({ toolName, toolCallId, arguments: toolArguments, text }) => {
-        const screening = this.sessionManager.intakeScreening;
-        if (!screening) return null;
-        const sourceChannelId = this.turnSupportRuntime.getActiveTurnCorrelation()?.channelId?.trim();
-        const toolCallSuffix = toolCallId.trim() ? `:${toolCallId.trim()}` : '';
-        const screened = screening.screenSync(text, {
-          sourceClass: 'tool_output',
-          toolResultProvenance: { toolName, arguments: toolArguments },
-          // Structural clean-bubble provenance: derived from the tool NAME only
-          // (unforgeable by content/model args), so boundary-mode internal
-          // tool results make zero semantic-screening calls.
-          structuralProvenance: classifyToolResultCogSecProvenance(toolName),
-          origin: {
-            ref: `tool:${toolName.trim()}${toolCallSuffix}`.slice(0, 2048),
-            detail: 'seam:tool-scheduler',
-          },
-          scope: 'context',
-          ...(sourceChannelId ? { sourceChannelId } : {}),
-        });
-        return {
-          mode: screened.mode,
-          withheld: screened.withheld,
-          effectiveText: screened.effectiveText,
-          snapshot: screened.snapshot,
-          ...(screened.markingPlan ? { markingPlan: screened.markingPlan } : {}),
-        };
-      },
-      onToolResultAdmitted: (input) => {
-        // Discovery/release metadata preserves the admitted context's
-        // sensitivity; remote call results and other tool outputs retain the
-        // disclosure generation's confidential result floor.
-        this.currentTurnDisclosureLineage = applyAdmittedToolResultDisclosureFloor(
-          this.currentTurnDisclosureLineage,
-          input,
-        );
-      },
-      onTelemetry: (eventName, payload) => {
-        this.turnSupportRuntime.emitTelemetry(eventName, {
-          ...this.turnSupportRuntime.withAdaptiveCorrelation(
-            this.turnSupportRuntime.getActiveTurnCorrelation() ?? undefined,
-            eventName,
-          ),
-          timestamp: Date.now(),
-          taskKind: this.turnSupportRuntime.getActiveTurnTaskKind(),
-          intent: this.turnSupportRuntime.getActiveTurnIntent(),
-          ...payload,
-        });
-      },
+      toolResultScreener,
+      onToolResultAdmitted,
+      onTelemetry: onToolExecutionTelemetry,
     }, {
       resolvePromptCacheBoundaries: (systemPrompt) => this.promptCacheRuntime.resolveBoundariesFor(systemPrompt),
       resolveTurnTools: () => this.toolRuntimeFacade.resolveOwnedTurnTools(),
+      resolveProviderWireTools: () => this.toolRuntimeFacade.resolveOwnedTurnProviderWireTools(),
     }, undefined, {
       // z4vhu: a preempted background turn never takes the run slot afterwards.
       isCurrentTurnPreempted: () => this.backgroundTurnPreemption.isCurrentTurnPreempted(),
@@ -941,11 +934,16 @@ export class SubstrateAgent {
     // Persistent event bridge: pi-agent-core events → EventBus
     this.bridge = createEventBridge(this.agent, eventBus);
 
-    // Register the core response/discovery and non-default tool control tools.
+    // Register the core response/discovery, Hybrid Code Mode REPL, and tool control tools.
     this.registerTool(createResponseControlTool((input) => (
       this.turnSupportRuntime.recordIntentionalNoReplyDecision(input)
     )), 'core');
     this.registerTool(this.toolRuntimeFacade.createToolSearchTool(), 'core');
+    this.registerTool(this.toolRuntimeFacade.createCodeModeExecuteTool({
+      toolResultScreener,
+      onToolResultAdmitted,
+      onTelemetry: onToolExecutionTelemetry,
+    }), 'core');
     this.registerTool(this.toolRuntimeFacade.createToolsetTool(), 'core');
 
     // Eagerly resolve the model. Continuous/test runtimes may defer a failed
@@ -1052,16 +1050,21 @@ export class SubstrateAgent {
       // Explicit access is an immutable launch artifact: it never re-reads
       // disk, and owner-file churn must not widen or narrow it (mus2.1).
       this.config.capabilityTier = this.explicitCapabilityAccess.getTier();
+      this.config.disabledTools = [...getDisabledToolsFromAccess(this.explicitCapabilityAccess)];
+      this.toolRuntimeFacade.refreshActiveTools();
       return;
     }
 
     if (this.capabilityRuntime) {
       const refreshed = this.capabilityRuntime.refreshFromDisk();
       this.config.capabilityTier = refreshed.tier;
+      this.config.disabledTools = [...refreshed.disabledTools];
+      this.toolRuntimeFacade.refreshActiveTools();
       return;
     }
 
     this.config.capabilityTier = this.resolveCapabilityTier();
+    this.toolRuntimeFacade.refreshActiveTools();
   }
 
   private resolveCapabilityTier(): CapabilityTier {
@@ -1074,28 +1077,40 @@ export class SubstrateAgent {
 
     const tier = this.resolveCapabilityTier();
     const grantedTokens = new Set(resolveTierCapabilityTokens(tier));
+    const disabledTools = new Set(
+      this.config.disabledTools
+        ? canonicalizeDisabledTools(this.config.disabledTools, 'disabledTools')
+        : [],
+    );
     return {
       getTier: () => tier,
       getGrantedTokens: () => grantedTokens,
       has: (token: CapabilityToken) => grantedTokens.has(token),
+      getDisabledTools: () => disabledTools,
+      isToolDisabled: (toolName: string) => disabledTools.has(toolName),
     };
   }
 
   /**
-   * Capture the tier and effective grant once for prompt assembly. The mutable
-   * disk-backed runtime uses its authoritative atomic snapshot; the other
-   * access variants are immutable for their lifetime, so copying their one
-   * resolved grant preserves the same prompt/tool-gate semantics.
+   * Capture the tier, effective grant, and tool overrides once for prompt
+   * assembly. The mutable disk-backed runtime uses its authoritative atomic
+   * snapshot; the other access variants are immutable for their lifetime, so
+   * copying their one resolved grant preserves the same prompt/tool-gate
+   * semantics.
    */
-  private snapshotCapabilityGrant(): Pick<CapabilityGrantSnapshot, 'tier' | 'grantedTokens'> {
+  private snapshotCapabilityGrant(): Pick<CapabilityGrantSnapshot, 'tier' | 'grantedTokens' | 'disabledTools'> {
     if (!this.explicitCapabilityAccess && this.capabilityRuntime) {
       return this.capabilityRuntime.snapshotOwnerGrant();
     }
 
     const access = this.resolveCapabilityAccess();
+    const disabledTools = Object.freeze(
+      [...getDisabledToolsFromAccess(access)].sort((left, right) => left.localeCompare(right)),
+    );
     return Object.freeze({
       tier: access.getTier(),
       grantedTokens: Object.freeze([...access.getGrantedTokens()]),
+      ...(disabledTools.length > 0 ? { disabledTools } : {}),
     });
   }
 
@@ -1277,6 +1292,10 @@ export class SubstrateAgent {
 
   getToolCatalog(): { core: readonly AgentTool<any>[]; extended: readonly AgentTool<any>[] } {
     return this.toolRuntimeFacade.getToolCatalog();
+  }
+
+  getGatedRegisteredTools(): readonly AgentTool<any>[] {
+    return this.toolRuntimeFacade.getGatedRegisteredTools();
   }
 
   /**
@@ -1862,7 +1881,7 @@ export class SubstrateAgent {
     message: SubstrateMessage,
     deliveryLifecycle?: TurnDeliveryLifecycle,
     conversationScope?: import('../session/conversation-scope.js').ConversationScope,
-    precomputedNoReplyDisposition?: import('../participation/types.js').PrecomputedNoReplyDisposition,
+    precomputedNoReplyDisposition?: import('../../shared/contracts/participation-types.js').PrecomputedNoReplyDisposition,
     captureCompletedDisclosureLineage?: (lineage: DisclosureLineage | undefined) => void,
     captureCompletedTurnEgressCustody?: CompletedTurnEgressCustodyCapture,
   ): Promise<AgentResponse> {
@@ -1899,7 +1918,7 @@ export class SubstrateAgent {
       resolveSituatedFallbackPlaceId: (message) => this.resolveSituatedFallbackPlaceIdForTurn(message),
       followVirtualRoomActivity: (message, author) => this.virtualRoomFollower.maybeFollow(message, author),
       skillsRuntime: this.skillsRuntime,
-      evaluateReflectionNudge: (toolSummary) => this.reflectionNudge.evaluate(toolSummary),
+      evaluateReflectionNudge: (toolSummary) => this.reflectionNudge?.evaluate(toolSummary) ?? null,
       emotionSelfModelRuntime: this.emotionSelfModelRuntime,
       observerEvalSidecar: this.observerEvalSidecar,
       turnSupportRuntime: this.turnSupportRuntime,

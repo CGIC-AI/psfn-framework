@@ -743,12 +743,16 @@ class InMemoryTranscriptSearch {
     expect(tool.name).toBe('session');
     expect(tool.label).toBe('session');
     expect(tool.description).toBe(CANONICAL_TOOL_SURFACE_DESCRIPTIONS.session);
-    expect(tool.description).toMatch(/action=new[^.]*optional: metadata/u);
-    expect(tool.description).not.toMatch(/action=new[^.]*\breason\b/u);
+    expect(tool.description).toMatch(/action=new\s*\(\[metadata\]\)/u);
+    expect(tool.description).not.toMatch(/action=new[^\n]*\breason\b/u);
     expect(Value.Check((fromAny(tool)).parameters, { action: 'session_resume', sessionId: 'api:session-two' })).toBe(false);
     expect(Value.Check((fromAny(tool)).parameters, { action: 'focus_start', scope: 'diagnose' })).toBe(false);
 
-    const listed = await asPrimaryPrivateViewer(() => tool.execute('session-list', {}));
+    const missingAction = await asPrimaryPrivateViewer(() => tool.execute('session-missing-action', {}));
+    expect((missingAction.details as { isError?: boolean }).isError).toBe(true);
+    expect(toolText(missingAction)).toContain('action is required');
+
+    const listed = await asPrimaryPrivateViewer(() => tool.execute('session-list', { action: 'list' }));
     const listedPayload = JSON.parse(toolText(listed)) as {
       activeSessionId: string | null;
       sessions: Array<{ sessionId: string }>;

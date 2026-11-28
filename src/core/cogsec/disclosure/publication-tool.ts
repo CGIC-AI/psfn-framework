@@ -121,12 +121,14 @@ interface CandidateStatusView {
 }
 
 function normalizeAction(params: PublicationToolParams): PublicationAction {
-  const raw = params.action;
-  if (raw === undefined) return 'status';
-  if (!PUBLICATION_ACTIONS.includes(raw)) {
+  const raw = typeof params.action === 'string' ? params.action.trim() : '';
+  if (!raw) {
+    throw new Error(`action is required. Supported actions: ${PUBLICATION_ACTIONS.join(', ')}`);
+  }
+  if (!PUBLICATION_ACTIONS.includes(raw as PublicationAction)) {
     throw new Error(`action must be one of: ${PUBLICATION_ACTIONS.join(', ')}`);
   }
-  return raw;
+  return raw as PublicationAction;
 }
 
 function rejectForbiddenMetadata(rawParams: unknown): void {
@@ -305,11 +307,9 @@ export function createPublicationTool(deps: PublicationToolDeps): SubstrateAgent
     label: 'publication',
     description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.publication,
     parameters: Type.Object({
-      action: Type.Optional(
-        Type.Union(
-          PUBLICATION_ACTIONS.map((a) => Type.Literal(a)),
-          { description: 'submit a new publication candidate, revise (resubmit an edited candidate), or read status. Defaults to status.' },
-        ),
+      action: Type.Union(
+        PUBLICATION_ACTIONS.map((a) => Type.Literal(a)),
+        { description: 'Required publication action: submit, revise, or status.' },
       ),
       body: Type.Optional(
         Type.String({ description: 'The exact prose you authored for this publication. Verbatim; this exact content is what an approval binds to.' }),

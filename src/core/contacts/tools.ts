@@ -187,21 +187,7 @@ async function formatContactIdRecoveryGuidance(contactStore: ContactStorePort): 
 function normalizeContactAction(params: ContactToolParams): ContactAction {
   const rawAction = typeof params.action === 'string' ? params.action.trim() : '';
   if (!rawAction) {
-    const nonActionKeys = Object.entries(params)
-      .filter(([key, value]) => key !== 'action' && value !== undefined)
-      .map(([key]) => key);
-
-    if (nonActionKeys.length === 0) {
-      return 'list';
-    }
-
-    if (nonActionKeys.length === 1 && nonActionKeys[0] === 'contactId') {
-      return 'lookup';
-    }
-
-    throw new Error(
-      `action is required unless using default list behavior or lookup by contactId (${CONTACT_ACTION_HELP})`,
-    );
+    throw new Error(`action is required. Supported actions: ${CONTACT_ACTION_HELP}`);
   }
 
   switch (rawAction) {
@@ -1080,11 +1066,9 @@ export function createContactTool(
     label: 'contact',
     description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.contact,
     parameters: Type.Object({
-      action: Type.Optional(Type.Union(CONTACT_ACTION_NAMES.map((action) => Type.Literal(action)), {
-        description:
-          'Contact action. Defaults to list when omitted with no other params. '
-          + 'Defaults to lookup when omitted with only contactId.',
-      })),
+      action: Type.Union(CONTACT_ACTION_NAMES.map((action) => Type.Literal(action)), {
+        description: 'Required contact action: list, search, lookup, note, set_trust, propose_trust, set_relationship, propose_relationship, link_identity, set_channel_privacy, set_machine_intelligence, block, or unblock.',
+      }),
       contactId: Type.Optional(Type.String({
         minLength: 1,
         description: 'Canonical contact ID, Discord account ID, or channel identity (channel:userId) for lookup.',

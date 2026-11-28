@@ -25,6 +25,7 @@ import {
   clearDiagnosticLogRingBufferForTests,
   getRecentDiagnosticLogRecords,
 } from '../../../shared/logger.js';
+import { classifyMemorySubject } from '../subject-classification.js';
 
 function synthMemory(provenance: MemoryProvenance, extractedAt: number): ScoredMemory {
   const memory: PurrMemory = {
@@ -1010,6 +1011,89 @@ describe('EpisodeSynthesisLane', () => {
     await expect(workset.enumerate('episodic_synthesis')).resolves.toEqual([]);
   });
 
+  it('checkpoints superseded behavioral_summary failed_stage instead of deadlocking forever (eoj3s.1 / d5e0p.3)', async () => {
+    const sessionId = 'discord:room-superseded';
+    const targetEpisode = makeEpisode('episode-2', '2026-04-01T12:00:00.000Z');
+    const sourceEpisode = makeEpisode('episode-1', '2026-04-01T10:00:00.000Z');
+    const arc = {
+      id: 'arc-superseded-1',
+      schemaVersion: 1 as const,
+      sourceEpisodeId: sourceEpisode.id,
+      targetEpisodeId: targetEpisode.id,
+      arcKind: 'recurrence' as const,
+      confidence: 0.78,
+      salience: 0.78,
+      themes: ['atlas', 'validation'],
+      spanRefs: [],
+      artifactRefs: [],
+      provenanceRefs: [],
+      createdAt: '2026-04-01T12:00:00.000Z',
+      updatedAt: '2026-04-01T12:00:00.000Z',
+    };
+    const workset = makeStatefulWorkset([sessionId]);
+    let watermarkEndedAt: string | undefined;
+    const watermarkStore = {
+      getProcessingWatermark: vi.fn(async () => watermarkEndedAt
+        ? {
+            id: 'watermark-1',
+            processor: 'episodic_synthesis',
+            sourceRef: sessionId,
+            processedEndedAt: watermarkEndedAt,
+            updatedAt: watermarkEndedAt,
+          }
+        : undefined),
+    };
+    let arcSuperseded = false;
+    const behavioralSummaryStore = {
+      listEpisodeArcsForEpisodes: vi.fn(async () => (arcSuperseded ? [] : [arc])),
+      getEpisodesByIds: vi.fn(async () => (arcSuperseded ? [] : [sourceEpisode, targetEpisode])),
+    };
+    const memoryWriter = {
+      write: vi.fn().mockRejectedValueOnce(new Error('transient write failure')),
+    };
+    const firstSynthesizer = {
+      run: vi.fn(async () => {
+        watermarkEndedAt = new Date(WATERMARK_END_MS + 12_000).toISOString();
+        return {
+          consideredEntries: 12,
+          candidateEpisodeCount: 2,
+          createdEpisodes: [sourceEpisode, targetEpisode],
+          skippedEpisodeIds: [],
+          linkedArcs: [arc],
+        };
+      }),
+    };
+    const laneOptions = {
+      sessionManager: {
+        resolveSessionChannelId: (channelId: string) => channelId,
+        getRecentMessages: () => mentionEntries(12),
+      },
+      watermarkStore: watermarkStore as never,
+      behavioralSummaryStore: behavioralSummaryStore as never,
+      workset,
+      config: gateConfig(),
+      scopeClassifier: { classifyChannelMemoryScope: vi.fn(async () => 'direct' as const) },
+      companionNames: [COMPANION_NAME],
+      companionAuthorIds: [COMPANION_AUTHOR_ID],
+      memoryWriter,
+    };
+    const firstLane = new EpisodeSynthesisLane({ ...laneOptions, synthesizer: firstSynthesizer });
+    await expect(firstLane.execute(timerAction())).rejects.toThrow(
+      'Episode synthesis drain failed for 1 session(s)',
+    );
+
+    // Nightly consolidation merged/superseded the arc before retry.
+    arcSuperseded = true;
+    const retryLane = new EpisodeSynthesisLane({ ...laneOptions, synthesizer: { run: vi.fn() } });
+    await retryLane.execute(timerAction());
+
+    expect(workset.checkpointStage).toHaveBeenCalledWith(expect.objectContaining({
+      stage: expect.stringMatching(/^behavioral_summary:/u),
+    }));
+    expect(workset.checkpoint).toHaveBeenCalledTimes(1);
+    await expect(workset.enumerate('episodic_synthesis')).resolves.toEqual([]);
+  });
+
   // psfn-framework-ca980 — a behavioral summary must carry the arc's episode
   // source-content time (target episode `endedAt`), not the deferred synthesis run
   // clock, so a room widened after that content denies the auto-share.
@@ -1116,5 +1200,189 @@ describe('EpisodeSynthesisLane', () => {
       reason: 'session_retired',
     });
     expect(getRecentDiagnosticLogRecords()[0]?.message).toContain('retired or quarantined session');
+  });
+
+  it('logs per-session failure details and preserves inner session errors in the thrown AggregateError (d5e0p.4)', async () => {
+    const sessionIds = ['discord:fail-a', 'discord:fail-b'];
+    const workset = makeStatefulWorkset(sessionIds);
+    const harness = makeHarness({ entries: mentionEntries(12), scope: 'direct' });
+    harness.synthesizer.run.mockImplementation(async ({ sessionId }: { sessionId: string }) => {
+      if (sessionId === 'discord:fail-a') throw new Error('upstream rate limit');
+      throw new Error('segmentation schema mismatch');
+    });
+    const lane = new EpisodeSynthesisLane({
+      sessionManager: harness.sessionManager,
+      synthesizer: harness.synthesizer,
+      watermarkStore: harness.watermarkStore as never,
+      workset,
+      config: gateConfig(),
+      scopeClassifier: harness.scopeClassifier,
+    });
+
+    let caught: unknown;
+    try {
+      await lane.execute(timerAction());
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(AggregateError);
+    const records = getRecentDiagnosticLogRecords();
+    const failureLogs = records.filter(record => record.message === 'Episode synthesis failed for session');
+    expect(failureLogs).toHaveLength(2);
+    expect(failureLogs.map(record => record.context)).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        revision: 1,
+        error: expect.stringContaining('discord:fail-a/episode_synthesis: upstream rate limit'),
+      }),
+      expect.objectContaining({
+        revision: 2,
+        error: expect.stringContaining('discord:fail-b/episode_synthesis: segmentation schema mismatch'),
+      }),
+    ]));
+
+    const { toErrorMessage } = await import('../../../shared/utils/errors.js');
+    const serialized = toErrorMessage(caught);
+    expect(serialized).toContain('discord:fail-a/episode_synthesis: upstream rate limit');
+    expect(serialized).toContain('discord:fail-b/episode_synthesis: segmentation schema mismatch');
+  });
+
+  it('attributes behavioral summary writes to single counterparty contacts and companion_private for self-directed sessions (d5e0p.16)', async () => {
+    const localUuid = '11111111-1111-4111-8111-111111111111';
+    const peerUuid = '22222222-2222-4222-8222-222222222222';
+    const companionDmSession = `companion-dm:${localUuid}:${peerUuid}`;
+    const contactStore = {
+      getByChannelIdentity: vi.fn(async (channel: string, userId: string) => {
+        if (channel === 'discord' && userId === 'user-a') {
+          return {
+            id: 'contact-alice',
+            displayName: 'Alice',
+            channels: [{ channel: 'discord', userId: 'user-a', privacyLevel: 'private' }],
+          };
+        }
+        if (channel === 'companion' && userId === peerUuid) {
+          return {
+            id: 'contact-peer',
+            displayName: 'Peer',
+            channels: [{ channel: 'companion', userId: peerUuid, privacyLevel: 'private' }],
+          };
+        }
+        return undefined;
+      }),
+    };
+
+    const runSummaryForSession = async (
+      sessionId: string,
+      activityKind: ConversationalActivityWorkItem['activityKind'],
+    ) => {
+      const workset = makeStatefulWorkset([sessionId]);
+      const baseEnumerate = workset.enumerate;
+      workset.enumerate = vi.fn(async (purpose) => (
+        (await baseEnumerate(purpose)).map(item => ({ ...item, activityKind }))
+      ));
+      const baseClaim = workset.claim;
+      workset.claim = vi.fn(async (input) => {
+        const claimed = await baseClaim(input);
+        return claimed ? { ...claimed, activityKind } : null;
+      });
+      const memoryWriter = { write: vi.fn().mockResolvedValue({ action: 'created' }) };
+      const synthesizer = {
+        run: vi.fn().mockResolvedValue({
+          consideredEntries: 12,
+          candidateEpisodeCount: 2,
+          createdEpisodes: [makeEpisode('episode-2', '2026-06-01T10:12:00.000Z')],
+          skippedEpisodeIds: [],
+          linkedArcs: [{
+            id: `arc-${sessionId}`,
+            sourceEpisodeId: 'episode-1',
+            targetEpisodeId: 'episode-2',
+            arcKind: 'recurrence',
+            confidence: 0.82,
+            themes: ['validation', 'cadence'],
+          }],
+        }),
+      };
+      const lane = new EpisodeSynthesisLane({
+        sessionManager: {
+          resolveSessionChannelId: (channelId: string) => channelId,
+          getRecentMessages: () => mentionEntries(12).map(entry => ({ ...entry, channelId: sessionId })),
+        },
+        synthesizer,
+        watermarkStore: {
+          getProcessingWatermark: vi.fn(async () => ({
+            id: 'wm-1',
+            processor: 'episodic_synthesis',
+            sourceRef: sessionId,
+            processedEndedAt: new Date(WATERMARK_END_MS).toISOString(),
+            updatedAt: new Date(WATERMARK_END_MS).toISOString(),
+          })),
+        } as never,
+        workset,
+        config: gateConfig(),
+        scopeClassifier: { classifyChannelMemoryScope: vi.fn(async () => 'direct' as const) },
+        companionNames: [COMPANION_NAME],
+        companionAuthorIds: [COMPANION_AUTHOR_ID],
+        contactStore: contactStore as never,
+        companionId: localUuid,
+        memoryWriter,
+      });
+      await lane.execute(timerAction());
+      return memoryWriter.write.mock.calls[0]?.[0];
+    };
+
+    const humanDmWrite = await runSummaryForSession('discord:dm-alice', 'direct_message');
+    expect(humanDmWrite).toMatchObject({
+      contactId: 'contact-alice',
+      provenance: expect.objectContaining({
+        subjectContactId: 'contact-alice',
+        subjectContactIds: ['contact-alice'],
+      }),
+    });
+    expect(classifyMemorySubject({
+      id: 'mem-beh-dm',
+      text: humanDmWrite.text,
+      type: humanDmWrite.type,
+      importance: humanDmWrite.importance,
+      confidence: humanDmWrite.confidence,
+      emotionalValence: humanDmWrite.emotionalValence,
+      salience: humanDmWrite.importance,
+      sourceRef: humanDmWrite.sourceRef,
+      extractedAt: Date.now(),
+      lastAccessed: Date.now(),
+      accessCount: 0,
+      tags: humanDmWrite.tags,
+      sensitivity: humanDmWrite.sensitivity,
+      contactId: humanDmWrite.contactId,
+      provenance: humanDmWrite.provenance,
+    }, { memoryRevision: 1 }).subjectClass).toBe('single_contact');
+
+    const companionDmWrite = await runSummaryForSession(companionDmSession, 'direct_message');
+    expect(companionDmWrite).toMatchObject({
+      contactId: 'contact-peer',
+      provenance: expect.objectContaining({
+        subjectContactId: 'contact-peer',
+        subjectContactIds: ['contact-peer'],
+      }),
+    });
+
+    const selfDirectedWrite = await runSummaryForSession('internal:free-time:evening', 'experiential_free_time');
+    expect(selfDirectedWrite.contactId).toBeUndefined();
+    expect(selfDirectedWrite.provenance.subjectScope).toBe('companion_internal');
+    expect(classifyMemorySubject({
+      id: 'mem-beh-ft',
+      text: selfDirectedWrite.text,
+      type: selfDirectedWrite.type,
+      importance: selfDirectedWrite.importance,
+      confidence: selfDirectedWrite.confidence,
+      emotionalValence: selfDirectedWrite.emotionalValence,
+      salience: selfDirectedWrite.importance,
+      sourceRef: selfDirectedWrite.sourceRef,
+      extractedAt: Date.now(),
+      lastAccessed: Date.now(),
+      accessCount: 0,
+      tags: selfDirectedWrite.tags,
+      sensitivity: selfDirectedWrite.sensitivity,
+      provenance: selfDirectedWrite.provenance,
+    }, { memoryRevision: 1 }).subjectClass).toBe('companion_private');
   });
 });

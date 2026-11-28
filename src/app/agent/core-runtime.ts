@@ -214,7 +214,6 @@ import type { PostgresAutomataRetentionStore } from '../../faculties/automata/re
 import type { PostgresExactSessionPurgeSagaStore } from '../../persistence/postgres/automata-exact-session-purge-store.js';
 import type { LetterStorePort } from '../../core/letters/contracts.js';
 import { LetterService } from '../../core/letters/service.js';
-import { createLetterTool } from '../../core/tools/letter.js';
 import type { DoingMirrorStorePort } from '../../core/doing-mirror/contracts.js';
 import { DoingMirrorService } from '../../core/doing-mirror/service.js';
 import {
@@ -776,7 +775,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   // Durable Share Capsule custody (jp36.7.1.2): rides the same approval queue as
   // artifact egress (no second approval store), backed by a server-side custody
   // file under companion-data/state. Consumers land in jp36.7.2 / jp36.7.3.
-  agentLoop.shareCapsuleCustody = createCapsuleCustodyService({
+  const shareCapsuleCustody = createCapsuleCustodyService({
     store: createShareCapsuleCustodyStore(resolveShareCapsuleCustodyPath(pathSnapshot.companionDataDir)),
     approvalQueue: cardProposalQueue,
   });
@@ -786,7 +785,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   // only authored content — sensitivity/provenance/audience are runtime-derived.
   agentLoop.registerTool(
     createPublicationTool({
-      getCustody: () => agentLoop.shareCapsuleCustody,
+      getCustody: () => shareCapsuleCustody,
       getApprovalQueue: () => agentLoop.artifactApprovalQueue,
       getDisclosureLineage: () => agentLoop.getCurrentTurnDisclosureLineage(),
     }),
@@ -1020,7 +1019,6 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   });
   wireSettingsRuntime(agentLoop, config, { registerSystemTool: false });
   wireSessionToolsRuntime(agentLoop, sessionManager, pathSnapshot.companionDataDir, gateway, promptRegistry);
-  agentLoop.registerTool(createLetterTool(letterService, doingMirrorService), 'core');
   const contactRuntimeOptions: ContactRuntimeOptions = {
     exportDir: resolveContactsDir(pathSnapshot.companionDataDir),
     // Reuse the shared confirmation queue (also used by card/module proposals)
@@ -1136,6 +1134,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   const biographyCompanionReview = new BiographyCompanionReviewService({
     profileStore: biographicalStore,
     llmClient: llmProvider,
+    memoryStore,
     personaPreamble,
     companionId,
     candidatePolicy: () => (
@@ -1203,8 +1202,6 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
     sessionManager,
     config,
     concernStore: intentionRuntime.concernStore,
-    introspectionConsentStore,
-    introspectionTurnSensitivityDecisions,
     eventBus,
   });
   // vw3w.2: record the emotional arc of every resolved concern (formation VAD →

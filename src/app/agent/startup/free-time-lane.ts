@@ -17,7 +17,7 @@ import type { SubstrateAgent } from '../../../core/agent/substrate-agent.js';
 import type { LLMProviderPort } from '../../../core/agent/contracts.js';
 import type { ContactStorePort } from '../../../core/contacts/contact-store-port.js';
 import type { Contact } from '../../../core/contacts/types.js';
-import type { DisclosureLineage } from '../../../core/cogsec/disclosure/index.js';
+import type { DisclosureLineage } from '../../../core/cogsec/disclosure/contracts.js';
 import { deriveConversationScopeEnvelope } from '../../../core/session/conversation-scope.js';
 import type { SessionEntry } from '../../../core/session/types.js';
 import { summarizeRecentSessionEntries } from '../../../core/session/manager/compaction-service.js';
@@ -43,7 +43,10 @@ import {
   type RestSilenceStorePort,
 } from '../../../core/scheduler/rest-window-policy.js';
 import type { PromptRegistryStatePort } from '../../../core/identity/prompt-state-port.js';
-import type { PersonalProjectLibrary, PersonalProjectWorkContext } from '../../../faculties/wiki/personal-projects.js';
+import type {
+  PersonalProjectsPort,
+  PersonalProjectWorkContext,
+} from '../../../shared/contracts/personal-projects-port.js';
 import type { EventBus } from '../../../shared/event-bus.js';
 import { createComponentLogger } from '../../../shared/logger.js';
 import type { ChargePolicyConfig } from '../../../shared/contracts/charge-policy.js';
@@ -55,6 +58,7 @@ import {
   runGovernedAutomataClass,
   type AutomataClassLifecycleRuntime,
 } from '../../../faculties/automata/bus/class-lifecycle.js';
+import type { PostTurnActionRuntime } from '../../../core/agent/post-turn-action-runtime.js';
 import type { ProductionAutomataClassId } from '../../../faculties/automata/registry-contract.js';
 
 export interface FreeTimeLaneDeps {
@@ -72,7 +76,7 @@ export interface FreeTimeLaneDeps {
   companionName: string;
   companionId: string | undefined;
   chargePolicy: ChargePolicyConfig | undefined;
-  personalProjects: PersonalProjectLibrary;
+  personalProjects: PersonalProjectsPort;
   contactStore: Pick<ContactStorePort, 'getById'>;
   /** Governed Automata Bus lifecycle. Absent where no durable Automata runtime is composed. */
   automataLifecycle?: AutomataClassLifecycleRuntime;
@@ -80,6 +84,8 @@ export interface FreeTimeLaneDeps {
   listPendingConcernCandidates: () => Promise<readonly PendingConcernCandidate[]>;
   /** Companion-private durable rest silence (89muv); survives restart. */
   restSilenceStore: RestSilenceStorePort;
+  /** Optional durable post-turn queue for retrying preempted free-time blocks. */
+  postTurnActions?: Pick<PostTurnActionRuntime, 'enqueue' | 'registerHandler'>;
 }
 
 const FREE_TIME_CLASS: ProductionAutomataClassId = 'scheduler.free_time';
@@ -244,6 +250,8 @@ export function registerFreeTimeLane(deps: FreeTimeLaneDeps): void {
     restWindow,
     opportunityPolicy: freeTimeRestWindowPolicy,
     ...(fleetStagger ? { fleetStagger } : {}),
+    ...(companionId ? { companionId } : {}),
+    ...(deps.postTurnActions ? { postTurnActions: deps.postTurnActions } : {}),
     eventBus,
     renderPendingConcernCandidates: async () => renderPendingConcernCandidatesSection(
       await deps.listPendingConcernCandidates(),
@@ -350,9 +358,22 @@ export function registerFreeTimeLane(deps: FreeTimeLaneDeps): void {
       maxTokens: config.returnNote.summaryMaxTokens,
       purpose: 'free_time_return',
     }),
-    loadProjectContext: async () => (
-      await personalProjects.resumeNextActiveProject()
-    )?.context ?? null,
+    loadProjectContext: async () => {
+      const activeProjects = personalProjects.listProjects()
+        .filter(project => project.status === 'active')
+        .slice(0, Math.max(0, chooserSettings.projectListCap));
+      const resumed = (await personalProjects.resumeNextActiveProject())?.context ?? null;
+      if (activeProjects.length === 0) return resumed;
+      const summaryLines = [
+        '[Your active projects]',
+        ...activeProjects.map(project => (
+          project.nextStep.trim()
+            ? `- ${project.title} (${project.ref}): ${project.nextStep.trim()}`
+            : `- ${project.title} (${project.ref})`
+        )),
+      ].join('\n');
+      return resumed ? `${summaryLines}\n\n${resumed}` : summaryLines;
+    },
     // Companion chooser drives rest / workspace selection; rest persists silence
     // for the quiet period (fails closed to rest, never a forced workspace).
     chooseWorkspace: async ({ lane, nowMs, beforePrompt }) => {

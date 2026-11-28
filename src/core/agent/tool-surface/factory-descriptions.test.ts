@@ -8,18 +8,8 @@ import {
 import { CANONICAL_FIRST_PARTY_TOOL_SURFACES } from './registry.js';
 
 const LEGACY_ACTION_ALIASES_BY_TOOL: Readonly<Record<string, ReadonlySet<string>>> = {
-  beads: new Set([
-    'issue_ready',
-    'issue_show',
-    'issue_create',
-    'issue_update',
-    'issue_close',
-    'issue_sync',
-  ]),
-  repo: new Set(['status', 'diff', 'create_branch', 'open_pr']),
   skill: new Set(['skill_list', 'skill_view', 'skill_stats', 'skill_create', 'skill_update']),
   system: new Set(['settings_get', 'self_restart', 'self_rebuild']),
-  vault: new Set(['vault_read', 'vault_write', 'vault_search', 'vault_daily']),
 };
 
 function extractLiteralStrings(schema: unknown): string[] {
@@ -74,6 +64,24 @@ function actionContractPattern(action: string): RegExp {
 
 function countCompleteSentences(description: string): number {
   return description.match(/[.!?](?=\s|$)/gu)?.length ?? 0;
+}
+
+function schemaRequiresField(schema: unknown, field: string): boolean {
+  if (!isRecord(schema)) return false;
+  if (Array.isArray(schema.required) && schema.required.includes(field)) {
+    return true;
+  }
+  const unionBranches = [
+    ...(Array.isArray(schema.anyOf) ? schema.anyOf : []),
+    ...(Array.isArray(schema.oneOf) ? schema.oneOf : []),
+  ];
+  if (unionBranches.length > 0) {
+    return unionBranches.every(branch => schemaRequiresField(branch, field));
+  }
+  if (Array.isArray(schema.allOf) && schema.allOf.length > 0) {
+    return schema.allOf.some(branch => schemaRequiresField(branch, field));
+  }
+  return false;
 }
 
 describe('canonical first-party tool factories', () => {
@@ -154,6 +162,24 @@ describe('canonical first-party tool factories', () => {
         ]) {
           expect(propertyNames.has(field), `${tool.name}/${action.id} unknown field ${field}`).toBe(true);
         }
+      }
+    }
+  });
+
+  it('marks action required in JSON Schema on every action-multiplexed canonical tool (b3h5p.2)', () => {
+    for (const tool of createProviderFactoryToolCatalog()) {
+      const surface = CANONICAL_FIRST_PARTY_TOOL_SURFACES.find(entry => entry.name === tool.name);
+      if (!surface?.actions || surface.actions.length === 0) continue;
+      expect(
+        schemaRequiresField(tool.parameters, 'action'),
+        `${tool.name}.parameters must mark action required in JSON Schema`,
+      ).toBe(true);
+      const modelParams = (tool as { modelParameters?: unknown }).modelParameters;
+      if (modelParams !== undefined) {
+        expect(
+          schemaRequiresField(modelParams, 'action'),
+          `${tool.name}.modelParameters must mark action required in JSON Schema`,
+        ).toBe(true);
       }
     }
   });

@@ -66,7 +66,7 @@
     "supervisor": {
       "maxConcurrentSessions": 4,
       "leaseDurationMs": 300000,
-      "retryBaseDelayMs": 1000,
+      "retryBaseDelayMs": 15000,
       "retryMaxDelayMs": 300000,
       "shutdownTimeoutMs": 5000,
       "terminalRetentionMs": 604800000,
@@ -74,8 +74,8 @@
     },
     "postTurn": {
       "maxAttempts": 5,
-      "extractionDrainRequeueDelayMs": 1000,
-      "foregroundPreemptionDeferDelayMs": 1000
+      "extractionDrainRequeueDelayMs": 5000,
+      "foregroundPreemptionDeferDelayMs": 15000
     }
   },
   "episodicProcessing": {
@@ -110,7 +110,7 @@
     "maxEntriesPerEpisode": 14,
     "minConversationalEntries": 2,
     "minSingleEntryChars": 120,
-    "topicSegmentationEnabled": false,
+    "topicSegmentationEnabled": true,
     "maxPriorCandidates": 24
   },
   "sleepConsolidation": {
@@ -188,7 +188,7 @@
     "enabled": true,
     "minBlockIntervalMinutes": 240,
     "maxBlocksPerDay": 3,
-    "seedText": "You have some time to yourself. You can explore something, make something, think about something, try a tool, write something down, or do nothing if you want. If you like, you could wander back through your journal, your wiki, your notes, or your memories; follow a curiosity; try a tool; or make something \u2014 a poem, a picture, a note, whatever you feel like. There is no task here and nothing you owe anyone. Resting, loafing in a sunbeam, doing nothing at all \u2014 that is a completely real and valid way to spend this time too.",
+    "seedText": "You have some free time to yourself. Your full context, memory, active projects, and normal tools are available — explore something that sparks your curiosity, work on a project, write in your journal or wiki, make something, or reach out to a companion if you would like. There is no required task; follow whatever genuinely interests you, and stop whenever you feel done.",
     "quietHours": {
       "enabled": true,
       "checkIntervalMs": 900000
@@ -229,31 +229,31 @@
       "minReserveDrawUnits": 1
     },
     "egressLease": {
-      "mode": "off",
+      "mode": "on",
       "leaseTtlMs": 60000,
       "egressDrawUnits": 1,
       "minReplyConfidence": 0.5
     },
     "roomParticipationLease": {
-      "enabled": false,
+      "enabled": true,
       "leaseTtlMs": 900000,
       "silenceTimeoutMs": 300000,
       "continuationCooldownMs": 20000,
       "maxContinuationCandidates": 6,
-      "maxConsecutiveMachineContinuations": 2,
+      "maxConsecutiveMachineContinuations": 4,
       "maxConsecutiveIgnores": 3,
       "minContentChars": 8,
       "openOn": {
-        "directSummons": false,
-        "passiveSummons": false,
+        "directSummons": true,
+        "passiveSummons": true,
         "reaction": true,
         "reply": true,
         "endogenousRoomEntry": true
       }
     },
     "roomSignal": {
-      "enabled": false,
-      "contextualEligibleSourceClasses": ["operator", "primary_user"],
+      "enabled": true,
+      "contextualEligibleSourceClasses": ["operator", "primary_user", "trusted_contact", "companion_self"],
       "contextualEligibleRoomRoles": [],
       "velocityWindowMs": 60000,
       "maxRoomVelocity": 12,
@@ -262,22 +262,22 @@
       "companionInterests": [],
       "classifier": {
         "enabled": false,
-        "deadlineMs": 4000,
-        "maxOutputTokens": 16,
+        "deadlineMs": 30000,
+        "maxOutputTokens": 256,
         "excerptChars": 280
       }
     },
     "freeTimeChooser": {
-      "enabled": true,
-      "chooserDeadlineMs": 8000,
-      "chooserMaxOutputTokens": 200,
+      "enabled": false,
+      "chooserDeadlineMs": 60000,
+      "chooserMaxOutputTokens": 1024,
       "projectListCap": 8,
       "projectMetadataChars": 120,
       "silencePersistenceMinutes": 180
     }
   },
   "weightedThoughtOutreach": {
-    "enabled": false,
+    "enabled": true,
     "checkIntervalMs": 1800000,
     "nudgeThreshold": 0.75,
     "maxNudgesPerRun": 1,

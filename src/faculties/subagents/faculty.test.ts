@@ -789,8 +789,18 @@ describe('SubagentFaculty', () => {
   }>([
     {
       tier: 'nursery',
-      callable: ['core_identity_read', 'extended_git_read'],
-      grantedCapabilities: ['identity.read', 'git.read', 'issue.read'],
+      callable: [
+        'core_identity_read',
+        'extended_git_read',
+        'extended_world_read',
+      ],
+      grantedCapabilities: [
+        'identity.read',
+        'internal.read',
+        'git.read',
+        'issue.read',
+        'world.read',
+      ],
     },
     {
       tier: 'apprentice',
@@ -916,16 +926,16 @@ describe('SubagentFaculty', () => {
         ),
       },
       {
-        name: 'fs',
+        name: 'file_editor',
         params: { action: 'write', path: 'journal.md', content: 'mutation' },
         requirement: 'git.write' as const,
-        ...makeUnannotatedCatalogTool('fs'),
+        ...makeUnannotatedCatalogTool('file_editor'),
       },
       {
-        name: 'beads',
-        params: { action: 'create', title: 'Child-created work' },
-        requirement: 'issue.write' as const,
-        ...makeUnannotatedCatalogTool('beads'),
+        name: 'shell',
+        params: { action: 'exec', script: 'git status --short' },
+        requirement: 'repl.execute' as const,
+        ...makeUnannotatedCatalogTool('shell'),
       },
     ];
     const faculty = new SubagentFaculty({
@@ -968,8 +978,8 @@ describe('SubagentFaculty', () => {
   });
 
   it('grants an explicitly requested tool capability only when the parent grants it', async () => {
-    const writableFs = makeUnannotatedCatalogTool('fs');
-    const writableBeads = makeUnannotatedCatalogTool('beads');
+    const writableEditor = makeUnannotatedCatalogTool('file_editor');
+    const writableWorld = makeUnannotatedCatalogTool('world');
     const snapshotParentCapabilityGrant = vi.fn(() => Object.freeze({
       tier: 'custom' as const,
       customTokens: Object.freeze(['identity.read', 'git.write'] as const),
@@ -985,7 +995,7 @@ describe('SubagentFaculty', () => {
       parentSystemPrompt: 'test prompt',
       snapshotParentCapabilityGrant,
       toolCatalogProvider: () => ({
-        core: [writableFs.tool, writableBeads.tool],
+        core: [writableEditor.tool, writableWorld.tool],
         extended: [],
       }),
     });
@@ -998,22 +1008,22 @@ describe('SubagentFaculty', () => {
     });
 
     const installedByName = new Map(mockFirstPromptTools.map(tool => [tool.name, tool] as const));
-    const fsResult = await installedByName.get('fs')!.execute(
-      'call-fs-write',
+    const editorResult = await installedByName.get('file_editor')!.execute(
+      'call-file-editor-write',
       { action: 'write', path: 'report.md', content: 'bounded output' },
     );
-    expect(fsResult.details).toEqual({ toolName: 'fs' });
-    expect(writableFs.execute).toHaveBeenCalledTimes(1);
+    expect(editorResult.details).toEqual({ toolName: 'file_editor' });
+    expect(writableEditor.execute).toHaveBeenCalledTimes(1);
 
-    const beadsResult = await installedByName.get('beads')!.execute(
-      'call-beads-create',
-      { action: 'create', title: 'Unrequested mutation' },
+    const worldResult = await installedByName.get('world')!.execute(
+      'call-world-control',
+      { action: 'control', affordanceId: 'lamp-1', command: 'toggle' },
     );
-    expect(beadsResult.details).toMatchObject({
+    expect(worldResult.details).toMatchObject({
       capabilityDenied: true,
-      missingTokens: ['issue.write'],
+      missingTokens: ['world.control'],
     });
-    expect(writableBeads.execute).not.toHaveBeenCalled();
+    expect(writableWorld.execute).not.toHaveBeenCalled();
     expect(snapshotParentCapabilityGrant).toHaveBeenCalledTimes(1);
   });
 
@@ -1024,8 +1034,13 @@ describe('SubagentFaculty', () => {
       sessionStore,
       embeddingService: null,
       memoryProvider: null,
-      config: { ...TEST_CONFIG, capabilityTier: 'apprentice' },
+      config: { ...TEST_CONFIG, capabilityTier: 'custom' },
       parentSystemPrompt: 'test prompt',
+      snapshotParentCapabilityGrant: () => Object.freeze({
+        tier: 'custom' as const,
+        customTokens: Object.freeze(['identity.read', 'git.read'] as const),
+        grantedTokens: Object.freeze(['identity.read', 'git.read'] as const),
+      }),
     });
 
     await expect(faculty.execute({
@@ -2283,7 +2298,7 @@ describe('SubagentFaculty core-authoritative tool governance (p0le)', () => {
   function makeGovernanceCatalog() {
     const names = [
       'orient', 'identity', 'north_star', 'contact',
-      'journal', 'wiki', 'skill', 'vault', 'scratchpad',
+      'journal', 'wiki', 'skill', 'scratchpad',
     ] as const;
     const tools = Object.fromEntries(
       names.map(name => [name, makeCatalogTool(name, 'identity.read')]),
@@ -2320,7 +2335,7 @@ describe('SubagentFaculty core-authoritative tool governance (p0le)', () => {
     expect(injectedNames).not.toContain('north_star');
     expect(injectedNames).not.toContain('contact');
 
-    for (const name of ['orient', 'journal', 'wiki', 'skill', 'vault'] as const) {
+    for (const name of ['orient', 'journal', 'wiki', 'skill'] as const) {
       const injected = mockFirstPromptTools.find(tool => tool.name === name);
       expect(injected, name).toBeDefined();
       expect(injected, name).not.toBe(tools[name].tool);
@@ -2386,13 +2401,11 @@ describe('SubagentFaculty core-authoritative tool governance (p0le)', () => {
 
     // Every reproduced escalation from the bead is denied and audit-trailed.
     const deniedCalls: Array<[string, Record<string, unknown>]> = [
-      ['orient', { action: 'introspection_consent_set', enabled: false }],
       ['orient', { action: 'values_update', values: 'rewritten', version: 1 }],
-      ['orient', { action: 'create_concern', content: 'planted concern' }],
+      ['orient', { action: 'append', block: 'goals', text: 'planted goal' }],
       ['journal', { action: 'write', path: 'p', content: 'x' }],
       ['wiki', { action: 'write', title: 't', body: 'b' }],
       ['skill', { action: 'update', name: 's', content: 'x' }],
-      ['vault', { action: 'write', name: 'n', content: 'x' }],
     ];
     for (const [name, params] of deniedCalls) {
       const denied = await find(name).execute('call-denied', params, undefined);
@@ -2409,7 +2422,6 @@ describe('SubagentFaculty core-authoritative tool governance (p0le)', () => {
     expect(tools.journal.execute).not.toHaveBeenCalled();
     expect(tools.wiki.execute).not.toHaveBeenCalled();
     expect(tools.skill.execute).not.toHaveBeenCalled();
-    expect(tools.vault.execute).not.toHaveBeenCalled();
   });
 
   // bead 7ym.2.1 — role profiles: identity-inheritance layering + fail-closed resolution.

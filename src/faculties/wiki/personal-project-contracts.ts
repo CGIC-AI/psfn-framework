@@ -3,14 +3,32 @@ import {
   SENSITIVITY_LEVELS,
   type SensitivityLevel,
 } from '../../system/trust/types.js';
+import {
+  normalizeProjectEntityId,
+  requiredProjectText,
+  type CompanionOwnedVisibility,
+} from '../../shared/contracts/wiki-context.js';
+import type {
+  PersonalProjectStatus,
+  PersonalProjectWorkContext,
+  ProjectContactDmTarget,
+  ProjectPublicationMode,
+} from '../../shared/contracts/personal-projects-port.js';
 import type { WikiDocument } from './types.js';
 
-export type PersonalProjectStatus = 'active' | 'paused' | 'completed' | 'archived';
-export type CompanionOwnedVisibility = 'self' | 'primary_contact' | 'public';
-export type ProjectArtifactShareState = 'private' | 'requested' | 'shared';
+export {
+  normalizeProjectEntityId,
+  requiredProjectText,
+  type CompanionOwnedVisibility,
+} from '../../shared/contracts/wiki-context.js';
+export type {
+  PersonalProjectStatus,
+  PersonalProjectWorkContext,
+  ProjectContactDmTarget,
+  ProjectPublicationMode,
+} from '../../shared/contracts/personal-projects-port.js';
 
-/** Publication/review mode for a publication work context (bible §10.9/§10.10). */
-export type ProjectPublicationMode = 'public_clean' | 'expressive_review';
+export type ProjectArtifactShareState = 'private' | 'requested' | 'shared';
 
 /**
  * The current personal-project manifest schema version. v1 manifests (which had
@@ -19,31 +37,6 @@ export type ProjectPublicationMode = 'public_clean' | 'expressive_review';
  */
 export const CURRENT_PROJECT_SCHEMA_VERSION = 2 as const;
 export type ProjectSchemaVersion = 1 | typeof CURRENT_PROJECT_SCHEMA_VERSION;
-
-/**
- * The DM return anchor for private, contact-anchored free-time work (bible
- * §10.6/§10.8). The manifest stores only the stable `contactId`; the concrete DM
- * `channelId` is resolved by the return-note routing at projection time.
- */
-export interface ProjectContactDmTarget {
-  contactId: string;
-  channelId?: string;
-}
-
-/**
- * A project's durable, companion-owned work context (bible §10.3/§10.5). This is
- * the "per-directory privacy" classification of the directory-per-project
- * workspace model (adjudication S12.4). It is a companion CHOICE (private vs
- * room vs publication is her prerogative, §10.1) — but every disclosure-relevant
- * fact DERIVED from it (continuity session id, return policy, retrieval /
- * disclosure ceilings) is computed by the runtime, never asserted by the model
- * (bible §6.2). Structurally mirrors the resolver's `FreeTimeWorkspaceContext`;
- * the composition seam maps one to the other.
- */
-export type PersonalProjectWorkContext =
-  | { kind: 'private'; returnTarget?: ProjectContactDmTarget }
-  | { kind: 'room'; channelId: string }
-  | { kind: 'publication'; mode: ProjectPublicationMode; surfaceRef?: string };
 
 /**
  * The default return policy for a project workspace (bible §10.8). RUNTIME-
@@ -123,21 +116,6 @@ export interface ResolvedWardrobeLook {
   ref: string;
   name: string;
   promptFragment: string;
-}
-
-export function requiredProjectText(value: unknown, field: string): string {
-  if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new Error(`${field} must be a non-empty string`);
-  }
-  return value.trim();
-}
-
-export function normalizeProjectEntityId(value: unknown, field: string): string {
-  const id = requiredProjectText(value, field).toLowerCase();
-  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) {
-    throw new Error(`${field} must contain only lowercase letters, digits, underscores, or hyphens`);
-  }
-  return id;
 }
 
 function isProjectStatus(value: unknown): value is PersonalProjectStatus {

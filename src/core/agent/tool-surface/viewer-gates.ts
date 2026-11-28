@@ -27,7 +27,6 @@ export type ToolViewerGateDecision =
 export const TOOL_WITHOUT_ACTIONS = '*';
 
 const PERSONAL: ToolViewerGateDecision = { kind: 'sensitivity', level: 'personal' };
-const CONFIDENTIAL: ToolViewerGateDecision = { kind: 'sensitivity', level: 'confidential' };
 const write = (what: string): ToolViewerGateDecision => ({
   kind: 'not_applicable',
   reason: `write (${what}); returns no other-conversation content`,
@@ -39,22 +38,16 @@ const CATALOG = na('tool catalog and pin state; no conversation content');
 
 export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record<string, ToolViewerGateDecision>>>> = {
   tool_search: { [TOOL_WITHOUT_ACTIONS]: CATALOG },
+  execute: {
+    [TOOL_WITHOUT_ACTIONS]: inTool('invokes live viewer-gated canonical AgentTools inside the preserved AsyncLocalStorage request context'),
+  },
   toolset: { list: CATALOG, suggest: CATALOG, describe: CATALOG, pin: CATALOG, unpin: CATALOG },
   response_control: { no_reply: na('turn control') },
-  fs: {
+  file_editor: {
     // The Personal Workspace holds material saved from many conversations.
     read: PERSONAL,
-    list: PERSONAL,
-    search: PERSONAL,
     write: write('workspace file'),
     edit: write('workspace file'),
-  },
-  repo: {
-    inspect: na('source repository, governed by capability tier'),
-    patch: write('repository'),
-    commit: write('repository'),
-    branch: write('repository'),
-    publish: write('repository'),
   },
   shell: { exec: na('host execution, governed by capability tier') },
   web: { fetch: na('external web content'), search: na('external web content') },
@@ -82,13 +75,12 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     values_list: PERSONAL,
     values_add: write('values journal'),
     values_update: write('values journal'),
-    create_concern: write('concern'),
-    list_concerns: inTool('filterConcernsForViewer (trust x room sensitivity, contact scope)'),
-    resolve_concern: write('concern'),
-    transition_concern: write('concern'),
-    introspection_consent_get: PERSONAL,
-    introspection_consent_set: write('introspection consent'),
-    introspection_turn_sensitivity_set: write('introspection turn sensitivity'),
+  },
+  concerns: {
+    create: write('concern'),
+    list: inTool('filterConcernsForViewer (trust x room sensitivity, contact scope)'),
+    resolve: write('concern'),
+    transition: write('concern'),
   },
   identity: {
     list_layers: na('companion prompt configuration (identity by design)'),
@@ -160,16 +152,6 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     start_focus: inTool('canViewerReadSessionChannel for an explicit channel'),
     complete_focus: inTool('canViewerReadSessionChannel for an explicit channel'),
   },
-  letter: {
-    compose: write('letter'),
-    // Letters between the companion and its partner are private correspondence.
-    list: CONFIDENTIAL,
-    read: CONFIDENTIAL,
-    place: write('letter'),
-    archive: write('letter'),
-    disposition_list: PERSONAL,
-    disposition_read: PERSONAL,
-  },
   self_status: {
     capabilities: na('capability grant'),
     snapshot: inTool('gateSessionSummariesForViewer for recent sessions'),
@@ -192,8 +174,8 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     rollback: write('skill'),
   },
   wiki: {
-    // The personal wiki, wishes, projects, wardrobe and world notes are
-    // companion-wide and carry material from many conversations.
+    // The personal wiki and world notes are companion-wide and carry material
+    // from many conversations.
     list: PERSONAL,
     read: PERSONAL,
     search: PERSONAL,
@@ -201,6 +183,11 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     write: write('wiki'),
     import: write('wiki'),
     propose_shared_world: write('shared world proposal'),
+    world_notes_read: PERSONAL,
+    world_note: write('world note'),
+  },
+  projects: {
+    // Personal wishes, projects, and wardrobe looks are companion-wide.
     wish_list: PERSONAL,
     wish_read: PERSONAL,
     wish_create: write('wish'),
@@ -214,8 +201,6 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     wardrobe_read: PERSONAL,
     wardrobe_save: write('wardrobe'),
     wardrobe_revise: write('wardrobe'),
-    world_notes_read: PERSONAL,
-    world_note: write('world note'),
   },
   schedule: {
     list: inTool('follow-ups and reminders gated by their conversation (schedule-visibility)'),
@@ -235,17 +220,14 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     delete: write('north star'),
     reorder: write('north star'),
   },
-  beads: {
-    ready: na('operator work tracker'),
-    show: na('operator work tracker'),
-    create: write('issue'),
-    update: write('issue'),
-    close: write('issue'),
-    sync: write('issue tracker'),
-  },
   notify: {
     brief: write('notification'),
     send: write('notification'),
+    initiate_companion: write('notification'),
+    send_companion: write('notification'),
+    list_dyads: na('owned dyad authorization metadata only; no conversation content'),
+    dyad_lifecycle: write('dyad lifecycle'),
+    relay: write('human relay'),
     consider: write('notification'),
     approval_request: write('approval request'),
     clarify: write('clarification'),
@@ -268,7 +250,6 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     discover: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
     inspect: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
   },
-  vault: { write: write('vault note'), read: PERSONAL, search: PERSONAL, daily: write('vault daily note') },
   journal: {
     list: inTool('journal note provenance'),
     read: inTool('journal note provenance'),

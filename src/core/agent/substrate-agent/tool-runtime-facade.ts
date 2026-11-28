@@ -5,6 +5,10 @@ import type { Agent, AgentTool } from '../../../boundary/pi-agent/index.js';
 import { tagToolWithReversibility } from '../../../system/capabilities/safeguards.js';
 import { assertToolsHaveDeclaredCapabilityPolicies } from '../../../system/capabilities/requirements.js';
 import type { CapabilityAccess } from '../../../system/capabilities/gate.js';
+import {
+  getDisabledToolsFromAccess,
+  isToolDisabledByAccess,
+} from '../../../system/capabilities/tool-overrides.js';
 import type {
   CorrelationMetadata,
   IcpAutonomyCandidateOrigin,
@@ -15,6 +19,11 @@ import type { IntakeEnvelopeSnapshot } from '../../../shared/contracts/intake-en
 import { isRecord } from '../../../shared/utils/types.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import { textResultWithError } from '../../tools/results.js';
+import {
+  createCodeModeExecuteTool,
+  type CodeModeExecuteToolRuntime,
+} from '../../tools/code-mode-execute.js';
+import { resolveExplicitlyRequestedToolNames } from '../../../shared/tools/explicit-tool-request.js';
 import type { ToolCategory } from '../tool-registrar.js';
 import type {
   AdaptiveToolDecisionTelemetry,
@@ -41,6 +50,7 @@ import {
   removePromotedExtendedTool,
   resolveActiveTools,
   resolvePromotedToolActivation,
+  selectHybridCodeModeWireTools,
   setPromotedExtendedToolNames,
   swapPromotedExtendedTools,
   withToolConcurrencyMetadata,
@@ -72,7 +82,7 @@ import {
 import { assertPolicyToolHydration } from '../tool-surface/hydration.js';
 import type { ToolUsageRanking } from '../tool-surface/usage-ranking.js';
 import { createComponentLogger } from '../../../shared/logger.js';
-import type { RuntimeServiceHealthStatus } from '../../../operator/tool-health/types.js';
+import type { RuntimeServiceHealthStatus } from '../../../shared/contracts/runtime-service-health.js';
 import {
   buildRuntimeToolCatalogEntry,
   type RuntimeToolCatalogSnapshot,
@@ -435,6 +445,13 @@ export class ToolRuntimeFacade {
     };
   }
 
+  getGatedRegisteredTools(): readonly AgentTool<any>[] {
+    return this.withCapabilityGates([
+      ...this.getCoreToolsForCurrentTurn(),
+      ...this.getExtendedToolsForCurrentTurn(),
+    ]);
+  }
+
   getToolCatalogSnapshot(): RuntimeToolCatalogSnapshot {
     const toSnapshotEntry = (tool: AgentTool<any>, scope: 'core' | 'extended') => {
       const wiringMeta = cloneToolWiringMeta((tool as WirableTool).wiringMeta);
@@ -461,6 +478,12 @@ export class ToolRuntimeFacade {
 
   setToolUsageRanking(ranking: ToolUsageRanking | null): void {
     this.toolUsageRanking = ranking;
+    if (!this.getCandidateTurnContext()) {
+      this.applyActiveToolsToAgent();
+    }
+  }
+
+  refreshActiveTools(): void {
     if (!this.getCandidateTurnContext()) {
       this.applyActiveToolsToAgent();
     }
@@ -534,7 +557,7 @@ export class ToolRuntimeFacade {
       throw new Error('Trusted ICP candidate notify scope requires its canonical scheduler turn');
     }
     const access = this.resolveCapabilityAccess();
-    if (!access.has('external.companion')) {
+    if (!access.has('external.companion') || isToolDisabledByAccess(access, 'notify')) {
       throw new Error('Trusted ICP candidate notify scope is not capability authorized');
     }
     const toolName = 'notify';
@@ -565,6 +588,31 @@ export class ToolRuntimeFacade {
     const context = this.toolTurnContext.getStore();
     if (context?.activeTools) return [...context.activeTools];
     return context?.candidateOrigin ? [this.getCandidateNotifyTool(context)] : undefined;
+  }
+
+  /**
+   * Compact Hybrid Code Mode provider wire projection for the exact async turn.
+   * When `execute` is active on this turn, ships only the minimal wire set
+   * (`tool_search`, `execute`, permit-bound egress tools, plus any active tool
+   * explicitly demanded by the participant message) while keeping the full
+   * gated active tool set executable inside `execute`'s `sdk` namespace and via
+   * the scheduler.
+   */
+  resolveOwnedTurnProviderWireTools(): readonly AgentTool<any>[] | undefined {
+    const activeTools = this.resolveOwnedTurnTools();
+    if (!activeTools) return undefined;
+    const context = this.toolTurnContext.getStore();
+    const messageContent = typeof context?.message.content === 'string'
+      ? context.message.content
+      : '';
+    const explicitlyRequestedToolNames = messageContent.length > 0
+      ? resolveExplicitlyRequestedToolNames(messageContent, activeTools.map(tool => tool.name))
+      : undefined;
+    return selectHybridCodeModeWireTools(activeTools, {
+      ...(explicitlyRequestedToolNames && explicitlyRequestedToolNames.length > 0
+        ? { explicitlyRequestedToolNames }
+        : {}),
+    });
   }
 
   getActiveTurnTools(): readonly AgentTool<any>[] {
@@ -616,6 +664,15 @@ export class ToolRuntimeFacade {
       getToolHealthStatusByName: () => this.getToolHealthStatusByName(),
       resolveCapabilityAccess: () => this.resolveCapabilityAccess(),
       emitTelemetry: (event, payload) => this.emitTelemetry(event, payload),
+    });
+  }
+
+  createCodeModeExecuteTool(
+    options: Omit<CodeModeExecuteToolRuntime, 'getCallableTools'> = {},
+  ): AgentTool<any> {
+    return createCodeModeExecuteTool({
+      ...options,
+      getCallableTools: () => this.resolveOwnedTurnTools() ?? this.getGatedRegisteredTools(),
     });
   }
 
@@ -789,7 +846,9 @@ export class ToolRuntimeFacade {
   }
 
   private getCoreToolsForCurrentTurn(): AgentTool<any>[] {
-    return this.isCandidateTurn() ? [] : [...this.coreTools];
+    if (this.isCandidateTurn()) return [];
+    const access = this.resolveCapabilityAccess();
+    return this.coreTools.filter(tool => !isToolDisabledByAccess(access, tool.name));
   }
 
   private resolveCandidateActiveTools(context: ToolTurnContext): ActiveToolResolution {
@@ -858,6 +917,7 @@ export class ToolRuntimeFacade {
       extendedTools: this.extendedTools,
       promotedResolution: this.resolvePromotedToolActivation(),
       additionalSkipped,
+      disabledTools: getDisabledToolsFromAccess(this.resolveCapabilityAccess()),
       ...(this.toolUsageRanking ? { usageRanking: this.toolUsageRanking } : {}),
     });
     return resolution;
@@ -865,7 +925,9 @@ export class ToolRuntimeFacade {
 
   private getExtendedToolsForCurrentTurn(): AgentTool<any>[] {
     const context = this.getCandidateTurnContext();
-    return context ? this.getCandidateTools(context) : [...this.extendedTools];
+    if (context) return this.getCandidateTools(context);
+    const access = this.resolveCapabilityAccess();
+    return this.extendedTools.filter(tool => !isToolDisabledByAccess(access, tool.name));
   }
 
   private getCandidateTools(context: ToolTurnContext): AgentTool<any>[] {
@@ -923,7 +985,9 @@ export class ToolRuntimeFacade {
       || requestContext.callType !== context.correlation.callType) {
       return false;
     }
-    return this.resolveCapabilityAccess().has('external.companion')
+    const access = this.resolveCapabilityAccess();
+    return access.has('external.companion')
+      && !isToolDisabledByAccess(access, 'notify')
       && this.extendedTools.some(tool => tool.name === 'notify');
   }
 
@@ -982,6 +1046,14 @@ export class ToolRuntimeFacade {
     intent: string | null | undefined,
     correlation: CorrelationMetadata | null,
   ): ActiveToolResolution {
+    if (message.channelId === 'internal:reflection:sleeptime-review') {
+      return {
+        tools: [],
+        snapshotTools: [],
+        promotedSkipped: [],
+        counts: { core: 0, extended: 0, total: 0 },
+      };
+    }
     return this.applyWorldPlaneToolPolicy(
       this.applySatelliteCapabilityToolPolicy(
         this.applyRoutineIntentCoreToolPolicy(
@@ -1129,6 +1201,7 @@ export class ToolRuntimeFacade {
     correlation: CorrelationMetadata | null,
   ): ActiveToolResolution {
     if (taskKind === 'reflection'
+      || message.channelId.startsWith('internal:free-time:')
       || !isRoutineIntentForAnalysisWorkbench(intent) || hasAnalysisWorkbenchEligibleInput(message)) {
       return resolution;
     }

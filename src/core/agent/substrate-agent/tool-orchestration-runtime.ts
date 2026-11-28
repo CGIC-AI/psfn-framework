@@ -18,6 +18,7 @@ import type {
   AdaptiveToolSnapshotTool,
 } from '../adaptive-tools-telemetry.js';
 import { resolveToolPresentationRank } from '../tool-surface/registry.js';
+import { HYBRID_CODE_MODE_DIRECT_WIRE_TOOLS } from '../../tools/code-mode-execute.js';
 import type { ToolUsageRanking } from '../tool-surface/usage-ranking.js';
 import type { ToolCategory } from '../tool-registrar.js';
 import type {
@@ -55,18 +56,13 @@ export interface PromotedToolResolution {
 
 export const DEFAULT_PARALLEL_READ_MAX = 3;
 
+// Canonical first-party tools whose every invocation is unconditionally
+// read-only (psfn-framework-e46hi). Multiplexed canonical tools that combine
+// read and write actions (memory, journal, wiki, orient, repo, fs, beads,
+// skill, identity, north_star, system, etc.) stay 'exclusive' at the
+// tool-name level so mutating actions never share a read-only class.
 const PARALLEL_READ_ONLY_TOOL_NAMES = new Set([
-  'repo_status',
-  'repo_diff',
-  'issue_ready',
-  'issue_show',
-  'settings_get',
-  'skill_list',
-  'skill_view',
-  'prompt_layer_list',
-  'prompt_layer_get',
-  'north_star_list',
-  'identity_diff',
+  'tool_search',
 ]);
 
 type AdaptiveDecisionPayload = Omit<AdaptiveToolDecisionTelemetry, 'timestamp'>;
@@ -248,7 +244,7 @@ export function resolvePromotedToolActivation(
       skipped.push({
         toolName: tool.name,
         source: 'extended',
-        reason: 'capability_denied',
+        reason: eligibility.disabledByOverride ? 'disabled_by_override' : 'capability_denied',
         ...(eligibility.missingTokens.length > 0 ? { missingTokens: eligibility.missingTokens } : {}),
       });
       continue;
@@ -287,6 +283,13 @@ interface ResolveActiveToolsParams {
   promotedResolution: PromotedToolResolution;
   additionalSkipped?: AdaptiveToolSnapshotSkip[];
   /**
+   * Per-companion tool names explicitly disabled in `capability-tier.json`
+   * (`disabledTools`). Omitted up front from the active tool schema list sent
+   * to the LLM and recorded in `promotedSkipped` with reason
+   * `disabled_by_override`.
+   */
+  disabledTools?: ReadonlySet<string> | readonly string[];
+  /**
    * Durable-usage ordering signal (psfn-framework-b0yl.5). Applied only as a
    * tie-break INSIDE a presentation band — after explicit pins and after the
    * social/expressive-first domain rank — so it never overrides deliberate
@@ -298,8 +301,22 @@ interface ResolveActiveToolsParams {
 export function resolveActiveTools(
   params: ResolveActiveToolsParams,
 ): ActiveToolResolution {
+  const disabledToolSet: ReadonlySet<string> | null = params.disabledTools === undefined
+    ? null
+    : params.disabledTools instanceof Set
+      ? params.disabledTools
+      : new Set(params.disabledTools);
+  const disabledSkipped: AdaptiveToolSnapshotSkip[] = [];
   const activeByName = new Map<string, { tool: AgentTool<any>; source: 'core' | 'extended' }>();
   for (const tool of params.coreTools) {
+    if (disabledToolSet?.has(tool.name)) {
+      disabledSkipped.push({
+        toolName: tool.name,
+        source: 'core',
+        reason: 'disabled_by_override',
+      });
+      continue;
+    }
     if (!activeByName.has(tool.name)) {
       activeByName.set(tool.name, {
         tool,
@@ -309,6 +326,14 @@ export function resolveActiveTools(
   }
 
   for (const tool of params.extendedTools) {
+    if (disabledToolSet?.has(tool.name)) {
+      disabledSkipped.push({
+        toolName: tool.name,
+        source: 'extended',
+        reason: 'disabled_by_override',
+      });
+      continue;
+    }
     if (!activeByName.has(tool.name)) {
       activeByName.set(tool.name, {
         tool,
@@ -365,7 +390,11 @@ export function resolveActiveTools(
   return {
     tools: orderedActiveEntries.map(entry => entry.tool),
     snapshotTools,
-    promotedSkipped: mergeAdaptiveSkips(params.promotedResolution.skipped, params.additionalSkipped ?? []),
+    promotedSkipped: mergeAdaptiveSkips(
+      params.promotedResolution.skipped,
+      disabledSkipped,
+      params.additionalSkipped ?? [],
+    ),
     counts,
   };
 }
@@ -380,6 +409,42 @@ export function applyActiveToolsToAgent(
   params: ApplyActiveToolsToAgentParams,
 ): void {
   params.setAgentTools(params.withCapabilityGates(params.resolution.tools));
+}
+
+interface SelectHybridCodeModeWireToolsOptions {
+  /**
+   * Active tool names explicitly commanded by the participant message (e.g.
+   * "call memory with ..."), kept directly on the provider wire alongside the
+   * core Hybrid Code Mode surface so explicit-tool contracts remain satisfied.
+   */
+  explicitlyRequestedToolNames?: readonly string[];
+}
+
+/**
+ * Project a turn's full gated active tool set onto the compact Hybrid Code Mode
+ * provider wire surface when `execute` is active on the turn.
+ *
+ * - Keeps `tool_search`, `execute`, and direct permit-bound egress / turn
+ *   control tools (`notify`, `mcp`, `publication`, `response_control`).
+ * - Preserves explicitly requested active tools from participant directives.
+ * - Falls back transparently to the full active tool list on turns where
+ *   `execute` is not active (0-tool turns, ICP candidate notify-only turns,
+ *   maintenance read-only turns, or `disabledTools: ['execute']`).
+ */
+export function selectHybridCodeModeWireTools(
+  activeTools: readonly AgentTool<any>[],
+  options: SelectHybridCodeModeWireToolsOptions = {},
+): AgentTool<any>[] {
+  if (!activeTools.some(tool => tool.name === 'execute')) {
+    return [...activeTools];
+  }
+  const explicit = options.explicitlyRequestedToolNames && options.explicitlyRequestedToolNames.length > 0
+    ? new Set(options.explicitlyRequestedToolNames)
+    : null;
+  return activeTools.filter(tool => (
+    HYBRID_CODE_MODE_DIRECT_WIRE_TOOLS.has(tool.name)
+    || (explicit !== null && explicit.has(tool.name))
+  ));
 }
 
 interface BuildAdaptiveToolSnapshotParams {
@@ -565,7 +630,9 @@ export async function addPromotedExtendedTool(
       ok: false,
       changed: false,
       promotedTools: current,
-      message: `Tool "${normalizedName}" is not allowed for capability tier "${access.getTier()}".`,
+      message: eligibility.disabledByOverride
+        ? `Tool "${normalizedName}" is disabled by per-companion tool override (disabledTools).`
+        : `Tool "${normalizedName}" is not allowed for capability tier "${access.getTier()}".`,
       errorCode: 'capability_denied',
       requiredTokens: eligibility.requiredTokens,
       missingTokens: eligibility.missingTokens,

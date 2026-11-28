@@ -18,8 +18,7 @@ export type FirstPartyToolDomain =
   | 'self_expression'
   | 'sessions'
   | 'subagents'
-  | 'system'
-  | 'tracked_work';
+  | 'system';
 
 export interface ToolCapabilityMetadata {
   kind: 'static' | 'action_aware' | 'external_policy';
@@ -83,6 +82,14 @@ export const CANONICAL_FIRST_PARTY_TOOL_SURFACES: readonly CanonicalToolSurfaceE
     retiredAliases: [],
   },
   {
+    name: 'execute',
+    domain: 'adaptive_tooling',
+    exposure: 'core',
+    description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.execute,
+    capabilityMetadata: { kind: 'static', source: CAPABILITIES_REQUIREMENTS },
+    retiredAliases: [],
+  },
+  {
     name: 'toolset',
     domain: 'adaptive_tooling',
     exposure: 'core',
@@ -107,42 +114,32 @@ export const CANONICAL_FIRST_PARTY_TOOL_SURFACES: readonly CanonicalToolSurfaceE
     retiredAliases: [],
   },
   {
-    name: 'fs',
+    name: 'file_editor',
     domain: 'boundary',
     exposure: 'core',
-    description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.fs,
-    actions: ['read', 'list', 'search', 'write', 'edit'],
+    description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.file_editor,
+    actions: ['read', 'write', 'edit'],
     capabilityMetadata: { kind: 'action_aware', source: CAPABILITIES_REQUIREMENTS },
     retiredAliases: [
-      retiredAlias('fs_read', 'fs', 'hidden', 'read', 'Filesystem reads belong on fs.'),
-      retiredAlias('fs_list', 'fs', 'hidden', 'list', 'Filesystem listing belongs on fs.'),
-    ],
-  },
-  {
-    name: 'repo',
-    domain: 'boundary',
-    exposure: 'extended',
-    description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.repo,
-    actions: ['inspect', 'patch', 'commit', 'branch', 'publish'],
-    capabilityMetadata: { kind: 'action_aware', source: CAPABILITIES_REQUIREMENTS },
-    retiredAliases: [
-      retiredAlias('repo_status', 'repo', 'hidden', 'inspect', 'Repository status belongs on repo.'),
-      retiredAlias('repo_diff', 'repo', 'hidden', 'inspect', 'Repository diff belongs on repo.'),
-      retiredAlias('repo_apply_patch', 'repo', 'hidden', 'patch', 'Repository patching belongs on repo.'),
-      retiredAlias('repo_commit', 'repo', 'hidden', 'commit', 'Repository commits belong on repo.'),
-      retiredAlias('repo_create_branch', 'repo', 'hidden', 'branch', 'Repository branch creation belongs on repo.'),
-      retiredAlias('repo_open_pr', 'repo', 'hidden', 'publish', 'Repository publishing belongs on repo.'),
+      retiredAlias('fs_read', 'file_editor', 'hidden', 'read', 'File reads belong on file_editor.'),
     ],
   },
   {
     name: 'shell',
     domain: 'boundary',
-    exposure: 'extended',
+    exposure: 'core',
     description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.shell,
     actions: ['exec'],
     capabilityMetadata: { kind: 'action_aware', source: CAPABILITIES_REQUIREMENTS },
     retiredAliases: [
       retiredAlias('shell_exec', 'shell', 'hidden', 'exec', 'Shell execution belongs on shell.'),
+      retiredAlias('fs_list', 'shell', 'hidden', 'exec', 'Directory listing belongs on shell.'),
+      retiredAlias('repo_status', 'shell', 'hidden', 'exec', 'Repository status belongs on shell.'),
+      retiredAlias('repo_diff', 'shell', 'hidden', 'exec', 'Repository diff belongs on shell.'),
+      retiredAlias('repo_apply_patch', 'shell', 'hidden', 'exec', 'Repository patching belongs on shell or file_editor.'),
+      retiredAlias('repo_commit', 'shell', 'hidden', 'exec', 'Repository commits belong on shell.'),
+      retiredAlias('repo_create_branch', 'shell', 'hidden', 'exec', 'Repository branch creation belongs on shell.'),
+      retiredAlias('repo_open_pr', 'shell', 'hidden', 'exec', 'Repository publishing belongs on shell.'),
     ],
   },
   {
@@ -196,13 +193,6 @@ export const CANONICAL_FIRST_PARTY_TOOL_SURFACES: readonly CanonicalToolSurfaceE
       'values_list',
       'values_add',
       'values_update',
-      'create_concern',
-      'list_concerns',
-      'resolve_concern',
-      'transition_concern',
-      'introspection_consent_get',
-      'introspection_consent_set',
-      'introspection_turn_sensitivity_set',
     ],
     capabilityMetadata: { kind: 'action_aware', source: CAPABILITIES_REQUIREMENTS },
     retiredAliases: [
@@ -212,9 +202,19 @@ export const CANONICAL_FIRST_PARTY_TOOL_SURFACES: readonly CanonicalToolSurfaceE
       retiredAlias('values_list', 'orient', 'hidden', 'values_list', 'Values reads belong on orient.'),
       retiredAlias('values_add', 'orient', 'retired', 'values_add', 'Values journaling belongs on orient.'),
       retiredAlias('values_update', 'orient', 'retired', 'values_update', 'Values revision belongs on orient.'),
-      retiredAlias('create_concern', 'orient', 'hidden', 'create_concern', 'Active concerns belong on orient.'),
-      retiredAlias('list_concerns', 'orient', 'hidden', 'list_concerns', 'Active concerns belong on orient.'),
-      retiredAlias('resolve_concern', 'orient', 'hidden', 'resolve_concern', 'Active concerns belong on orient.'),
+    ],
+  },
+  {
+    name: 'concerns',
+    domain: 'orientation',
+    exposure: 'core',
+    description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.concerns,
+    actions: ['list', 'create', 'resolve', 'transition'],
+    capabilityMetadata: { kind: 'action_aware', source: CAPABILITIES_REQUIREMENTS },
+    retiredAliases: [
+      retiredAlias('create_concern', 'concerns', 'hidden', 'create', 'Active concerns belong on concerns.'),
+      retiredAlias('list_concerns', 'concerns', 'hidden', 'list', 'Active concerns belong on concerns.'),
+      retiredAlias('resolve_concern', 'concerns', 'hidden', 'resolve', 'Active concerns belong on concerns.'),
     ],
   },
   {
@@ -315,15 +315,6 @@ export const CANONICAL_FIRST_PARTY_TOOL_SURFACES: readonly CanonicalToolSurfaceE
     ],
   },
   {
-    name: 'letter',
-    domain: 'self_expression',
-    exposure: 'core',
-    description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.letter,
-    actions: ['compose', 'list', 'read', 'place', 'archive', 'disposition_list', 'disposition_read'],
-    capabilityMetadata: { kind: 'action_aware', source: CAPABILITIES_REQUIREMENTS },
-    retiredAliases: [],
-  },
-  {
     name: 'self_status',
     domain: 'system',
     exposure: 'core',
@@ -364,11 +355,21 @@ export const CANONICAL_FIRST_PARTY_TOOL_SURFACES: readonly CanonicalToolSurfaceE
     description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.wiki,
     actions: [
       'list', 'read', 'search', 'semantic_search', 'write', 'import', 'propose_shared_world',
+      'world_notes_read', 'world_note',
+    ],
+    capabilityMetadata: { kind: 'action_aware', source: CAPABILITIES_REQUIREMENTS },
+    retiredAliases: [],
+  },
+  {
+    name: 'projects',
+    domain: 'self_expression',
+    exposure: 'extended',
+    description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.projects,
+    actions: [
       'wish_list', 'wish_read', 'wish_create',
       'project_list', 'project_read', 'project_create', 'project_update',
       'project_add_artifact', 'project_share',
       'wardrobe_list', 'wardrobe_read', 'wardrobe_save', 'wardrobe_revise',
-      'world_notes_read', 'world_note',
     ],
     capabilityMetadata: { kind: 'action_aware', source: CAPABILITIES_REQUIREMENTS },
     retiredAliases: [],
@@ -411,29 +412,14 @@ export const CANONICAL_FIRST_PARTY_TOOL_SURFACES: readonly CanonicalToolSurfaceE
     ],
   },
   {
-    name: 'beads',
-    domain: 'tracked_work',
-    exposure: 'extended',
-    description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.beads,
-    actions: ['ready', 'show', 'create', 'update', 'close', 'sync'],
-    capabilityMetadata: { kind: 'action_aware', source: CAPABILITIES_REQUIREMENTS },
-    retiredAliases: [
-      retiredAlias('issue_ready', 'beads', 'hidden', 'ready', 'Tracked-work reads belong on beads.'),
-      retiredAlias('issue_show', 'beads', 'hidden', 'show', 'Tracked-work reads belong on beads.'),
-      retiredAlias('issue_create', 'beads', 'hidden', 'create', 'Tracked-work creation belongs on beads.'),
-      retiredAlias('issue_update', 'beads', 'hidden', 'update', 'Tracked-work updates belong on beads.'),
-      retiredAlias('issue_close', 'beads', 'hidden', 'close', 'Tracked-work closure belongs on beads.'),
-      retiredAlias('issue_sync', 'beads', 'hidden', 'sync', 'Tracked-work sync belongs on beads.'),
-    ],
-  },
-  {
     name: 'notify',
     domain: 'notification',
     exposure: 'extended',
     description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.notify,
     actions: [
-      'brief', 'send', 'consider', 'approval_request', 'clarify',
-      'outreach_send', 'outreach_later',
+      'brief', 'send', 'initiate_companion', 'send_companion',
+      'list_dyads', 'dyad_lifecycle', 'relay', 'consider',
+      'approval_request', 'clarify', 'outreach_send', 'outreach_later',
     ],
     capabilityMetadata: { kind: 'action_aware', source: CAPABILITIES_REQUIREMENTS },
     retiredAliases: [
@@ -483,20 +469,6 @@ export const CANONICAL_FIRST_PARTY_TOOL_SURFACES: readonly CanonicalToolSurfaceE
     ],
   },
   {
-    name: 'vault',
-    domain: 'knowledge',
-    exposure: 'extended',
-    description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.vault,
-    actions: ['write', 'read', 'search', 'daily'],
-    capabilityMetadata: { kind: 'action_aware', source: CAPABILITIES_REQUIREMENTS },
-    retiredAliases: [
-      retiredAlias('vault_write', 'vault', 'hidden', 'write', 'Vault writes belong on vault.'),
-      retiredAlias('vault_read', 'vault', 'hidden', 'read', 'Vault reads belong on vault.'),
-      retiredAlias('vault_search', 'vault', 'hidden', 'search', 'Vault search belongs on vault.'),
-      retiredAlias('vault_daily', 'vault', 'hidden', 'daily', 'Vault daily-note access belongs on vault.'),
-    ],
-  },
-  {
     name: 'journal',
     domain: 'memory',
     exposure: 'core',
@@ -509,26 +481,28 @@ export const CANONICAL_FIRST_PARTY_TOOL_SURFACES: readonly CanonicalToolSurfaceE
 
 // ── Model-facing presentation order ──
 //
-// The active tool list handed to the model is ordered social/expressive
-// first and admin/boundary/system last, with name as the tie-breaker inside
-// each domain. Non-canonical tools (plugins, channel extras) are unaudited
-// third-party surfaces; they rank at the very tail, after every first-party
-// domain including boundary/system, so the model's attention anchors on the
+// The active tool list handed to the model puts continuity and grounding tools
+// first (memory/journal, orientation, contacts, sessions, knowledge), followed
+// by expressive/media tools, asynchronous notifications/letters, scheduler, and
+// finally admin/boundary/system surfaces, with name (and within-band durable
+// usage) as the tie-breaker inside each domain (psfn-framework-e46hi).
+// Non-canonical tools (plugins, channel extras) are unaudited third-party
+// surfaces; they rank at the very tail, after every first-party domain
+// including boundary/system, so the model's attention anchors on the
 // companion's own audited toolset before any plugin verb (image-tools img2 audit).
 const TOOL_PRESENTATION_DOMAIN_RANK: Readonly<Record<FirstPartyToolDomain, number>> = {
-  self_expression: 10,
-  media: 20,
-  notification: 30,
-  contacts: 40,
-  memory: 50,
-  sessions: 60,
-  orientation: 70,
+  memory: 10,
+  orientation: 20,
+  contacts: 30,
+  sessions: 40,
+  knowledge: 50,
+  self_expression: 60,
+  media: 70,
   identity: 80,
-  knowledge: 90,
+  notification: 90,
   scheduler: 100,
   analysis: 110,
   subagents: 120,
-  tracked_work: 130,
   adaptive_tooling: 140,
   boundary: 160,
   system: 170,

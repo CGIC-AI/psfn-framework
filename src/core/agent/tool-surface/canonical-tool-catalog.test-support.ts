@@ -1,12 +1,9 @@
 import type { AgentTool } from '../../../boundary/pi-agent/index.js';
-import { createBeadsTool } from '../../../boundary/integrations/beads/tools.js';
-import { createFsTool } from '../../../boundary/integrations/filesystem/tools.js';
-import { createRepoTool } from '../../../boundary/integrations/git/tools.js';
+import { createFileEditorTool } from '../../../boundary/integrations/filesystem/file-editor-tool.js';
 import { createJournalTool } from '../../../boundary/integrations/journal/tools.js';
 import { createAutomataBusTool } from '../../../faculties/automata/bus/worker-access.js';
 import { createMcpTool } from '../../../boundary/integrations/mcp/tools.js';
 import { createShellTool } from '../../../boundary/integrations/shell/tools.js';
-import { createVaultTool } from '../../../boundary/integrations/vault/tools.js';
 import { createWebTool } from '../../../boundary/integrations/web/tools.js';
 import { createWorldTool } from '../../../boundary/integrations/world/tools.js';
 import { createContactTool } from '../../contacts/tools.js';
@@ -17,17 +14,19 @@ import { createSystemTool } from '../../tools/lifecycle.js';
 import { createNotifyTool } from '../../tools/ntfy.js';
 import { createSelfStatusTool } from '../../tools/self-status.js';
 import { createSessionTool } from '../../tools/session.js';
-import { createLetterTool } from '../../tools/letter.js';
 import { createOrientTool } from '../../../faculties/core-memory/tools.js';
+import { createConcernsTool } from '../../intention/concerns-tool.js';
 import { createMemoryTool } from '../../../faculties/memory/tools.js';
 import { createScratchpadTool } from '../../../faculties/memory/tools/scratchpad.js';
 import { createNorthStarTool } from '../../../faculties/north-star/tools.js';
 import { createSkillTool } from '../../../faculties/skills/tools.js';
 import { createSubagentTool } from '../../../faculties/subagents/tools.js';
 import { createWikiTool } from '../../../faculties/wiki/tools.js';
+import { createProjectsTool } from '../../../faculties/wiki/projects-tool.js';
 import { createPublicationTool } from '../../cogsec/disclosure/publication-tool.js';
 import { createGenerateImageTool, createSelfieTool } from '../../../primitives/images/tools.js';
 import { createResponseControlTool } from '../no-reply-tool.js';
+import { createCodeModeExecuteTool } from '../../tools/code-mode-execute.js';
 import { createToolSearchTool, createToolsetTool } from '../substrate-agent/adaptive-tools-runtime.js';
 import { INTAKE_FIREWALL_OFF_SELF_AUTHORED_MUTATION_RUNTIME } from '../../session/intake-sink-gating.js';
 import type { SensitivityLevel } from '../../../system/trust/types.js';
@@ -80,22 +79,23 @@ export function createProviderFactoryToolCatalog(): AgentTool<any>[] {
     },
   });
   return [
-    createToolSearchTool(inert), createToolsetTool(inert),
-    createResponseControlTool(() => null), createFsTool(inert), createRepoTool(inert),
+    createToolSearchTool(inert), createCodeModeExecuteTool(inert), createToolsetTool(inert),
+    createResponseControlTool(() => null), createFileEditorTool(inert),
     createShellTool(inert), createWebTool(inert), createWorldTool(inert, inert),
     createMcpTool({ gateway: inert }),
-    createAnalysisWorkbenchTool(inert), createOrientTool(inert), createIdentityTool(inert, {
+    createAnalysisWorkbenchTool(inert), createOrientTool(inert), createConcernsTool(inert),
+    createIdentityTool(inert, {
       intake: INTAKE_FIREWALL_OFF_SELF_AUTHORED_MUTATION_RUNTIME,
     }),
     createMemoryTool(inert, inert), automataBus, createScratchpadTool(inert), createContactTool(inert, {
       intake: INTAKE_FIREWALL_OFF_SELF_AUTHORED_MUTATION_RUNTIME,
     }),
-    createSessionTool(inert), createLetterTool(inert), createSelfStatusTool(inert), createSystemTool(inert),
+    createSessionTool(inert), createSelfStatusTool(inert), createSystemTool(inert),
     createSkillTool(inert), createWikiTool(inert, {
       intake: INTAKE_FIREWALL_OFF_SELF_AUTHORED_MUTATION_RUNTIME,
-    }), createScheduleTool(inert),
-    createNorthStarTool(inert), createBeadsTool(inert), createNotifyTool(inert),
+    }), createProjectsTool(inert), createScheduleTool(inert),
+    createNorthStarTool(inert), createNotifyTool(inert),
     createGenerateImageTool(inert), createSelfieTool(inert), createSubagentTool(inert),
-    createVaultTool(inert), createJournalTool(inert), createPublicationTool(inert),
+    createJournalTool(inert), createPublicationTool(inert),
   ];
 }

@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "bundleVersion": "companion-library-v5",
+  "bundleVersion": "companion-library-v8",
   "files": [
     {
       "path": "welcome.md",
-      "sha256": "4988ecee77d1eeb07fd4ea35acb649a42b8894b527713baa8dfd0427fa9ccd28"
+      "sha256": "f05b1e8fa5c1e887fdaae2f34a1169b4f022a90ab91ed0f6ac5f8cc9e155eb34"
     },
     {
       "path": "privacy-boundary-reference.md",

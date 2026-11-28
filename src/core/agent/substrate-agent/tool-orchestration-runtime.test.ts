@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { fromPartial } from '@total-typescript/shoehorn';
-import { resolveActiveTools } from './tool-orchestration-runtime.js';
+import {
+  inferToolConcurrencyClass,
+  resolveActiveTools,
+  selectHybridCodeModeWireTools,
+} from './tool-orchestration-runtime.js';
 import { buildToolUsageRanking } from '../tool-surface/usage-ranking.js';
 import type { AgentTool } from '../../../boundary/pi-agent/index.js';
 
@@ -117,5 +121,93 @@ describe('resolveActiveTools', () => {
       usageRanking,
     });
     expect(result.tools.map(tool => tool.name)).toEqual(['mu_tool', 'alpha_tool']);
+  });
+
+  it('ranks memory, journal, and orient ahead of asynchronous letters (e46hi)', () => {
+    const result = resolveActiveTools({
+      coreTools: [makeTool('letter'), makeTool('orient'), makeTool('journal'), makeTool('memory')],
+      extendedTools: [],
+      promotedResolution: { activeNames: new Set<string>(), orderedNames: [], skipped: [] },
+    });
+    expect(result.tools.map(tool => tool.name)).toEqual(['journal', 'memory', 'orient', 'letter']);
+  });
+
+  it('prunes per-companion disabledTools up front across core and extended catalogs and records skip telemetry', () => {
+    const result = resolveActiveTools({
+      coreTools: [makeTool('memory'), makeTool('web'), makeTool('file_editor')],
+      extendedTools: [makeTool('shell'), makeTool('world'), makeTool('group_chat')],
+      promotedResolution: {
+        activeNames: new Set<string>(),
+        orderedNames: [],
+        skipped: [{ toolName: 'shell', source: 'extended', reason: 'disabled_by_override' }],
+      },
+      disabledTools: new Set(['web', 'shell', 'group_chat']),
+    });
+
+    expect(result.tools.map(tool => tool.name)).toEqual(['memory', 'file_editor', 'world']);
+    expect(result.snapshotTools).toEqual([
+      { toolName: 'memory', source: 'core' },
+      { toolName: 'file_editor', source: 'core' },
+      { toolName: 'world', source: 'extended' },
+    ]);
+    expect(result.counts).toEqual({ core: 2, extended: 1, total: 3 });
+    expect(result.promotedSkipped).toEqual([
+      { toolName: 'shell', source: 'extended', reason: 'disabled_by_override' },
+      { toolName: 'web', source: 'core', reason: 'disabled_by_override' },
+      { toolName: 'group_chat', source: 'extended', reason: 'disabled_by_override' },
+    ]);
+  });
+});
+
+describe('inferToolConcurrencyClass (e46hi)', () => {
+  it('marks canonical pure read-only tools as read_only and keeps multiplexed or retired names exclusive', () => {
+    expect(inferToolConcurrencyClass('tool_search')).toBe('read_only');
+    expect(inferToolConcurrencyClass('subagent')).toBe('spawn_subagent');
+    expect(inferToolConcurrencyClass('memory')).toBe('exclusive');
+    expect(inferToolConcurrencyClass('repo')).toBe('exclusive');
+    expect(inferToolConcurrencyClass('repo_status')).toBe('exclusive');
+  });
+});
+
+describe('selectHybridCodeModeWireTools (b3h5p.4)', () => {
+  it('projects active tools down to discovery, execute, permit-bound egress tools, and explicit requests when execute is active', () => {
+    const active = [
+      'memory', 'journal', 'orient', 'file_editor', 'shell', 'wiki',
+      'tool_search', 'execute', 'toolset', 'notify', 'mcp', 'publication', 'response_control',
+    ].map(makeTool);
+
+    expect(selectHybridCodeModeWireTools(active).map(t => t.name)).toEqual([
+      'tool_search',
+      'execute',
+      'notify',
+      'mcp',
+      'publication',
+      'response_control',
+    ]);
+
+    expect(selectHybridCodeModeWireTools(active, {
+      explicitlyRequestedToolNames: ['memory', 'file_editor'],
+    }).map(t => t.name)).toEqual([
+      'memory',
+      'file_editor',
+      'tool_search',
+      'execute',
+      'notify',
+      'mcp',
+      'publication',
+      'response_control',
+    ]);
+  });
+
+  it('passes through active tools unchanged when execute is not active (maintenance, ICP candidate, or disabledTools)', () => {
+    const notifyOnly = [makeTool('notify')];
+    expect(selectHybridCodeModeWireTools(notifyOnly).map(t => t.name)).toEqual(['notify']);
+
+    const withoutExecute = ['memory', 'journal', 'tool_search'].map(makeTool);
+    expect(selectHybridCodeModeWireTools(withoutExecute).map(t => t.name)).toEqual([
+      'memory',
+      'journal',
+      'tool_search',
+    ]);
   });
 });

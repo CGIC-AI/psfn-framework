@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import '../app.css';
-  import { page } from '$app/stores';
+  import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import { base } from '$app/paths';
+  import { resolve } from '$app/paths';
+  const base = resolve('/').replace(/\/$/, '');
   import { navGroups } from '$lib/nav';
   import OperatorNavigation from '$lib/components/navigation/OperatorNavigation.svelte';
   import FleetNavigation from '$lib/components/navigation/FleetNavigation.svelte';
@@ -11,8 +12,11 @@
   import type { ConsoleNavigationGroup } from '$lib/nav/presentation';
   import {
     ATTENTION_SOURCES,
+    createAttentionRefreshController,
     mergeAttentionPollResults,
+    resetInboxTabCounts,
     type AttentionCounts,
+    type AttentionRefreshController,
     type AttentionScopeKey,
     shouldResetAttentionCounts,
     updateAttentionCountsIfChanged,
@@ -65,7 +69,7 @@
   let fleetProjection = $state<FleetPortalProjection | null>(null);
   let fleetProjectionController: AbortController | null = null;
   let fleetProjectionError = $state('');
-  const gardenPathname = $derived(resolveGardenBrowserPathname($page.url.pathname));
+  const gardenPathname = $derived(resolveGardenBrowserPathname(page.url.pathname));
   const companionScope = $derived(parseCompanionGardenScope(gardenPathname));
   const activeCompanionId = $derived(companionScope?.companionId ?? null);
   const companionName = $derived(getCompanionName());
@@ -73,14 +77,17 @@
   const sidebarSubtitle = $derived(resolveThemeTemplate(activeTheme.ui.sidebarSubtitleTemplate, { companionName }));
   const appTitle = $derived(resolveThemeTemplate(activeTheme.ui.appTitleTemplate, { companionName }));
 
-  // ── Human-in-the-loop attention badges (polled, fail-quiet) ──
+  // ── Human-in-the-loop attention badges (push-driven via WS, fallback poll only when disconnected) ──
   let attentionCounts = $state<AttentionCounts>({});
   let attentionPollGeneration = 0;
   let attentionScopeKey: AttentionScopeKey | undefined;
+  let attentionController: AttentionRefreshController | null = null;
+  let activeAttentionFeedScope: string | null = null;
 
   function clearAttentionCounts(): void {
     attentionPollGeneration += 1;
     attentionCounts = {};
+    resetInboxTabCounts();
   }
 
   async function refreshAttentionCounts(): Promise<void> {
@@ -178,19 +185,19 @@
   })) as ConsoleNavigationGroup[]);
 
   // Check if current path is the login page
-  // SvelteKit strips the base path from $page.url.pathname, so we check for '/login'
+  // SvelteKit strips the base path from page.url.pathname, so we check for '/login'
   let isLoginPage = $derived(
     gardenPathname === '/login' || companionScope?.innerPath === '/login',
   );
   let isFleetPage = $derived(isFleetOverviewPath(gardenPathname));
-  const activeFleetView = $derived(resolveFleetView($page.url.search, $page.url.hash));
+  const activeFleetView = $derived(resolveFleetView(page.url.search, page.url.hash));
 
   // Redirect to login if not authenticated (except on login page itself)
   $effect(() => {
     const destination = canonicalGardenDestination(
       gardenPathname,
-      $page.url.search,
-      $page.url.hash,
+      page.url.search,
+      page.url.hash,
     );
     if (destination && typeof window !== 'undefined') {
       window.location.replace(destination);
@@ -210,12 +217,18 @@
     }
     attentionScopeKey = nextAttentionScopeKey;
     clearToasts();
-    if (isLoginPage || isFleetPage) return;
+    if (isLoginPage || isFleetPage) {
+      activeAttentionFeedScope = null;
+      attentionController?.stop();
+      return;
+    }
     if (!isAuthResolved()) {
       void ensureAuthResolved();
       return;
     }
     if (!isAuthenticated()) {
+      activeAttentionFeedScope = null;
+      attentionController?.stop();
       clearJournalDisclosures();
       if (companionScope) {
         window.location.assign('/fleet/login');
@@ -227,6 +240,14 @@
     void ensureCompanionNameLoaded(true);
     void ensureUiPreferencesLoaded();
     if (companionScope) void refreshFleetProjection();
+    if (attentionController) {
+      const feedScope = activeCompanionId ?? 'single-companion';
+      if (activeAttentionFeedScope !== feedScope) {
+        activeAttentionFeedScope = feedScope;
+        attentionController.stop();
+        attentionController.start();
+      }
+    }
   });
 
   $effect(() => {
@@ -352,23 +373,29 @@
     mediaQuery.addEventListener('change', syncViewport);
     document.addEventListener('keydown', handleGlobalKeydown);
 
-    const attentionPoller = createVisibilityAwarePoller({
-      intervalMs: 30_000,
+    const controller = createAttentionRefreshController({
+      fallbackIntervalMs: 60_000,
       refresh: refreshAttentionCounts,
     });
+    attentionController = controller;
+    if (!isLoginPage && !isFleetPage && isAuthenticated()) {
+      activeAttentionFeedScope = activeCompanionId ?? 'single-companion';
+      controller.start();
+    }
     const fleetProjectionPoller = createVisibilityAwarePoller({
       intervalMs: 30_000,
       refresh: () => {
         if (activeCompanionId) return refreshFleetProjection();
       },
     });
-    attentionPoller.start();
     fleetProjectionPoller.start();
 
     return () => {
       mediaQuery.removeEventListener('change', syncViewport);
       document.removeEventListener('keydown', handleGlobalKeydown);
-      attentionPoller.stop();
+      activeAttentionFeedScope = null;
+      controller.stop();
+      attentionController = null;
       fleetProjectionPoller.stop();
       stopServerSessionRefresh();
       fleetProjectionController?.abort();

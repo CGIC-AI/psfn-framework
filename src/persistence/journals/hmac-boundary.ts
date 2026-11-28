@@ -1,6 +1,6 @@
-import type { CredentialVaultPort } from '../../boundary/custody/credential-vault.js';
+import type { CredentialVaultPort } from '../../shared/contracts/credential-contracts.js';
+import { resolveOptionalEnvCredential } from '../../shared/contracts/credential-contracts.js';
 import { assertStrongCredential, parseStrongSessionHmacRotationKeys } from '../../shared/security/credentials.js';
-import { resolveOptionalEnvCredential } from '../../boundary/custody/credential-vault.js';
 import {
   buildSessionHmacKeyring,
   type SessionHmacKeyring,

@@ -51,7 +51,6 @@ const IDENTITY_LAYER_REQUIREMENTS = [
   'identity.write.operator',
 ] as const;
 const GIT_READ_WRITE = ['git.read', 'git.write'] as const;
-const ISSUE_REQUIREMENTS = ['issue.read', 'issue.write', 'issue.close'] as const;
 const LIFECYCLE_REQUIREMENTS = ['internal.read', 'lifecycle.restart', 'lifecycle.rebuild'] as const;
 const MEMORY_REQUIREMENTS = ['identity.read', 'memory.write', 'memory.delete'] as const;
 const NOTIFY_REQUIREMENTS = ['external.web', 'external.discord', 'external.email'] as const;
@@ -87,7 +86,17 @@ function resolveIdentityRequirement(action: string | null): CapabilityRequiremen
   return IDENTITY_LAYER_REQUIREMENTS;
 }
 
-const MEMORY_READ_ACTIONS = new Set(['search', 'census', 'exists', 'timeline', 'list', 'read', 'get']);
+const MEMORY_READ_ACTIONS = new Set([
+  'search',
+  'episode_search',
+  'shared_background',
+  'census',
+  'exists',
+  'timeline',
+  'list',
+  'read',
+  'get',
+]);
 const MEMORY_WRITE_ACTIONS = new Set(['write', 'add', 'patch', 'import']);
 const MEMORY_DELETE_ACTIONS = new Set(['delete', 'restore', 'redact']);
 
@@ -99,7 +108,7 @@ function resolveMemoryRequirement(action: string | null): CapabilityRequirement 
 }
 
 const AUTOMATA_BUS_READ_ACTIONS = new Set(['brief', 'search', 'runs', 'inspect']);
-const AUTOMATA_BUS_WRITE_ACTIONS = new Set(['append', 'correct', 'handoff']);
+const AUTOMATA_BUS_WRITE_ACTIONS = new Set(['note', 'append', 'correct', 'handoff']);
 
 function resolveAutomataBusRequirement(action: string | null): CapabilityRequirement {
   if (actionIn(action, AUTOMATA_BUS_READ_ACTIONS)) return 'automata.bus.read';
@@ -149,6 +158,8 @@ const CONTACT_WRITE_ACTIONS = new Set([
   'note',
   'set_trust',
   'propose_trust',
+  'set_relationship',
+  'propose_relationship',
   'link_identity',
   'set_channel_privacy',
   'set_machine_intelligence',
@@ -173,21 +184,29 @@ function resolveContactRequirement(
   return IDENTITY_READ_RUNTIME_WRITE;
 }
 
-const ORIENT_READ_ACTIONS = new Set(['values_list', 'list_concerns']);
+const ORIENT_READ_ACTIONS = new Set([
+  'values_list',
+]);
 const ORIENT_WRITE_ACTIONS = new Set([
   'append',
   'replace',
   'reorient',
   'values_add',
   'values_update',
-  'create_concern',
-  'resolve_concern',
-  'transition_concern',
 ]);
 
 function resolveOrientRequirement(action: string | null): CapabilityRequirement {
   if (actionIn(action, ORIENT_READ_ACTIONS)) return 'identity.read';
   if (actionIn(action, ORIENT_WRITE_ACTIONS)) return 'identity.write.runtime';
+  return IDENTITY_READ_RUNTIME_WRITE;
+}
+
+const CONCERNS_READ_ACTIONS = new Set(['list']);
+const CONCERNS_WRITE_ACTIONS = new Set(['create', 'resolve', 'transition']);
+
+function resolveConcernsRequirement(action: string | null): CapabilityRequirement {
+  if (actionIn(action, CONCERNS_READ_ACTIONS)) return 'identity.read';
+  if (actionIn(action, CONCERNS_WRITE_ACTIONS)) return 'identity.write.runtime';
   return IDENTITY_READ_RUNTIME_WRITE;
 }
 
@@ -197,15 +216,6 @@ const SESSION_WRITE_ACTIONS = new Set(['new', 'resume', 'wake_return', 'start_fo
 function resolveSessionRequirement(action: string | null): CapabilityRequirement {
   if (actionIn(action, SESSION_READ_ACTIONS)) return 'identity.read';
   if (actionIn(action, SESSION_WRITE_ACTIONS)) return 'identity.write.runtime';
-  return IDENTITY_READ_RUNTIME_WRITE;
-}
-
-const LETTER_READ_ACTIONS = new Set(['list', 'disposition_list', 'disposition_read']);
-const LETTER_WRITE_ACTIONS = new Set(['compose', 'read', 'place', 'archive']);
-
-function resolveLetterRequirement(action: string | null): CapabilityRequirement {
-  if (actionIn(action, LETTER_READ_ACTIONS)) return 'identity.read';
-  if (actionIn(action, LETTER_WRITE_ACTIONS)) return 'identity.write.runtime';
   return IDENTITY_READ_RUNTIME_WRITE;
 }
 
@@ -237,42 +247,13 @@ function resolveSubagentRequirement(action: string | null): CapabilityRequiremen
   return ['identity.read', 'shard.spawn'];
 }
 
-const VAULT_READ_ACTIONS = new Set(['read', 'search', 'vault_search']);
-const VAULT_WRITE_ACTIONS = new Set(['write', 'daily', 'vault_write', 'vault_daily']);
+const FILE_EDITOR_READ_ACTIONS = new Set(['read']);
+const FILE_EDITOR_WRITE_ACTIONS = new Set(['write', 'edit']);
 
-function resolveVaultRequirement(action: string | null): CapabilityRequirement {
-  if (actionIn(action, VAULT_READ_ACTIONS)) return 'identity.read';
-  if (actionIn(action, VAULT_WRITE_ACTIONS)) return 'identity.write.runtime';
-  return IDENTITY_READ_RUNTIME_WRITE;
-}
-
-const FS_READ_ACTIONS = new Set(['read', 'list', 'search']);
-const FS_WRITE_ACTIONS = new Set(['write', 'edit']);
-
-function resolveFsRequirement(action: string | null): CapabilityRequirement {
-  if (actionIn(action, FS_WRITE_ACTIONS)) return 'git.write';
-  if (action === null || actionIn(action, FS_READ_ACTIONS)) return 'git.read';
+function resolveFileEditorRequirement(action: string | null): CapabilityRequirement {
+  if (actionIn(action, FILE_EDITOR_WRITE_ACTIONS)) return 'git.write';
+  if (action === null || actionIn(action, FILE_EDITOR_READ_ACTIONS)) return 'git.read';
   return GIT_READ_WRITE;
-}
-
-const REPO_READ_ACTIONS = new Set(['inspect', 'status', 'diff']);
-const REPO_WRITE_ACTIONS = new Set(['patch', 'branch', 'create_branch', 'commit', 'publish', 'open_pr']);
-
-function resolveRepoRequirement(action: string | null): CapabilityRequirement {
-  if (actionIn(action, REPO_WRITE_ACTIONS)) return 'git.write';
-  if (action === null || actionIn(action, REPO_READ_ACTIONS)) return 'git.read';
-  return GIT_READ_WRITE;
-}
-
-const BEADS_READ_ACTIONS = new Set(['ready', 'issue_ready', 'show', 'issue_show']);
-const BEADS_WRITE_ACTIONS = new Set(['create', 'issue_create', 'update', 'issue_update']);
-const BEADS_CLOSE_ACTIONS = new Set(['close', 'issue_close', 'sync', 'issue_sync']);
-
-function resolveBeadsRequirement(action: string | null): CapabilityRequirement {
-  if (action === null || actionIn(action, BEADS_READ_ACTIONS)) return 'issue.read';
-  if (actionIn(action, BEADS_WRITE_ACTIONS)) return 'issue.write';
-  if (actionIn(action, BEADS_CLOSE_ACTIONS)) return 'issue.close';
-  return ISSUE_REQUIREMENTS;
 }
 
 // `move` (vinz.26) is deliberate navigation — virtual places and, since S13
@@ -307,15 +288,23 @@ function resolveNotifyRequirement(
   action: string | null,
   params: Record<string, unknown>,
 ): CapabilityRequirement {
-  if (action === 'brief' || action === 'notify_operator' || action === 'approval_request') {
+  if (action === 'brief' || action === 'notify_operator' || action === 'approval_request' || action === 'clarify') {
     return 'external.web';
   }
-  if (action === 'consider' && params.target_kind === 'companion') {
+  if (
+    action === 'initiate_companion'
+    || action === 'send_companion'
+    || action === 'consider'
+    || action === 'list_dyads'
+    || action === 'dyad_lifecycle'
+    || action === 'relay'
+  ) {
     return 'external.companion';
   }
+  if (action === 'outreach_send' || action === 'outreach_later') {
+    return NO_CAPABILITY_REQUIREMENT;
+  }
   if (action !== 'send') return NOTIFY_REQUIREMENTS;
-
-  if (params.target_kind === 'companion') return 'external.companion';
 
   const channel = typeof params.delivery_channel === 'string'
     ? params.delivery_channel.trim()
@@ -352,17 +341,14 @@ const UNIFIED_TOOL_REQUIREMENT_RESOLVERS: Readonly<Partial<Record<string, Unifie
   scratchpad: (action) => resolveScratchpadRequirement(action),
   contact: resolveContactRequirement,
   orient: (action) => resolveOrientRequirement(action),
+  concerns: (action) => resolveConcernsRequirement(action),
   session: (action) => resolveSessionRequirement(action),
-  letter: (action) => resolveLetterRequirement(action),
   skill: (action) => resolveSkillRequirement(action),
   subagent: (action) => resolveSubagentRequirement(action),
   shard: () => 'shard.spawn',
   generate_image: () => NO_CAPABILITY_REQUIREMENT,
   selfie_create: () => NO_CAPABILITY_REQUIREMENT,
-  vault: (action) => resolveVaultRequirement(action),
-  fs: (action) => resolveFsRequirement(action),
-  repo: (action) => resolveRepoRequirement(action),
-  beads: (action) => resolveBeadsRequirement(action),
+  file_editor: (action) => resolveFileEditorRequirement(action),
   world: resolveWorldRequirement,
   mcp: (action) => resolveMcpRequirement(action),
   notify: resolveNotifyRequirement,
@@ -372,6 +358,7 @@ const UNIFIED_TOOL_REQUIREMENT_RESOLVERS: Readonly<Partial<Record<string, Unifie
 
 const STATIC_TOOL_REQUIREMENTS: Readonly<Record<string, CapabilityRequirement>> = {
   tool_search: 'identity.read',
+  execute: 'identity.read',
   identity_changelog: 'identity.read',
   identity_diff: 'identity.read',
   notify_operator: 'external.web',
@@ -386,21 +373,11 @@ const STATIC_TOOL_REQUIREMENTS: Readonly<Record<string, CapabilityRequirement>> 
   repo_diff: 'git.read',
   repo_open_pr: 'git.write',
   repo_status: 'git.read',
-  issue_ready: 'issue.read',
-  issue_show: 'issue.read',
-  issue_create: 'issue.write',
-  issue_update: 'issue.write',
-  issue_close: 'issue.close',
-  issue_sync: 'issue.close',
   settings_get: 'internal.read',
   response_control: 'identity.read',
   analysis_workbench: 'repl.execute',
   web: NO_CAPABILITY_REQUIREMENT,
   web_fetch: NO_CAPABILITY_REQUIREMENT,
-  vault_write: 'identity.write.runtime',
-  vault_read: 'identity.read',
-  vault_search: 'identity.read',
-  vault_daily: 'identity.write.runtime',
 };
 
 // These canonical tools keep their policy beside their implementation because
@@ -410,6 +387,7 @@ const IMPLEMENTATION_ANNOTATED_TOOL_CAPABILITY_POLICIES = new Set([
   'schedule',
   'toolset',
   'wiki',
+  'projects',
   'publication',
 ]);
 

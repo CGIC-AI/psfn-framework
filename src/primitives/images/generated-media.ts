@@ -5,14 +5,14 @@ import type { AgentMessage } from '../../boundary/pi-agent/index.js';
 import type { Attachment } from '../../shared/contracts/runtime.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { resolvePersonalImagesDir } from '../../persistence/layout.js';
-import { IMAGE_PROVIDER_VALUES } from './types.js';
+import { IMAGE_PROVIDER_VALUES } from '../../shared/contracts/image-config-contracts.js';
 import type {
   ImageGenerationResult,
   ImageProvider,
   ImageResultAsset,
   MediaToolResultDetails,
   ImageToolResultDetails,
-} from './types.js';
+} from '../../shared/contracts/image-config-contracts.js';
 import type {
   PendingPaidDeliverable,
   PendingPaidDeliverableArtifact,

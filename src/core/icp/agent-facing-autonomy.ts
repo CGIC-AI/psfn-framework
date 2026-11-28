@@ -1,12 +1,13 @@
-import type { GatewayClient } from '../../boundary/gateway/client.js';
 import type {
+  IcpDyadContinuationAuthorization,
+  IcpDyadContinuationPrepareResult,
   IcpInitiationHandoffPrepareResult,
   IcpDyadLifecycleProjection,
   IcpDyadLifecycleResult,
   IcpOpenDyadProjection,
   IcpOwnAvailabilityResult,
   IcpPeerAvailabilityResult,
-} from '../../boundary/gateway/icp-autonomy-contract.js';
+} from '../../shared/contracts/icp-gateway-contract.js';
 import type { ContactStorePort } from '../contacts/contact-store-port.js';
 import type { Contact } from '../contacts/types.js';
 import type {
@@ -103,7 +104,7 @@ export interface IcpAgentGatewayPort {
     peerContactId: string;
     initiationSource: IcpInitiationSource;
     sourceDyadId?: string;
-  }): Promise<import('../../boundary/gateway/icp-autonomy-contract.js').IcpDyadContinuationPrepareResult>;
+  }): Promise<IcpDyadContinuationPrepareResult>;
 }
 
 export interface IcpTargetChannelCommandPort {
@@ -112,15 +113,17 @@ export interface IcpTargetChannelCommandPort {
     rootInitiationId: string;
     peerContactId: string;
     continuationTaskKind?: IcpContinuationTaskKind;
+    authoredMessage?: string;
   }): Promise<IcpCompanionOutreachExecutionResult>;
   executeContinuation?(input: {
-    authorization: import('../../boundary/gateway/icp-autonomy-contract.js').IcpDyadContinuationAuthorization;
+    authorization: IcpDyadContinuationAuthorization;
     peerContactId: string;
-    privateIntent: string;
+    privateIntent?: string;
+    authoredMessage?: string;
     continuationTaskKind?: IcpContinuationTaskKind;
   }): Promise<IcpCompanionOutreachExecutionResult>;
   executeHumanRelay?(input: {
-    authorization: import('../../boundary/gateway/icp-autonomy-contract.js').IcpDyadContinuationAuthorization;
+    authorization: IcpDyadContinuationAuthorization;
     peerContactId: string;
     capsule: import('./human-relay-capsule.js').HumanRelayIntentCapsule;
   }): Promise<IcpCompanionOutreachExecutionResult>;
@@ -150,7 +153,8 @@ export interface AgentFacingIcpAutonomyRuntime {
     dyadId: string;
     deliveryId: string;
     conversationId: string;
-    privateIntent: string;
+    privateIntent?: string;
+    authoredMessage?: string;
     initiationSource: IcpInitiationSource;
     sourceDyadId?: string;
     continuationTaskKind?: IcpContinuationTaskKind;
@@ -166,6 +170,7 @@ export interface AgentFacingIcpAutonomyRuntime {
     permitId: string,
     candidateOrigin?: IcpAutonomyCandidateOrigin,
     isExecutionAuthorized?: () => boolean,
+    authoredMessage?: string,
   ): Promise<IcpCompanionOutreachExecutionResult>;
 }
 
@@ -237,7 +242,7 @@ function requirePermitId(value: string): string {
 
 export function createAgentFacingIcpAutonomyRuntime(input: {
   contactStore: ContactStorePort;
-  gateway: IcpAgentGatewayPort | GatewayClient;
+  gateway: IcpAgentGatewayPort;
   command: IcpTargetChannelCommandPort;
 }): AgentFacingIcpAutonomyRuntime {
   const resolveKnownPeer = async (contactId: string): Promise<KnownCompanionPeer> => {
@@ -406,7 +411,12 @@ export function createAgentFacingIcpAutonomyRuntime(input: {
       return await input.command.executeContinuation({
         authorization: prepared.authorization,
         peerContactId: dyad.peerContactId,
-        privateIntent: continuation.privateIntent,
+        ...(continuation.privateIntent !== undefined
+          ? { privateIntent: continuation.privateIntent }
+          : {}),
+        ...(continuation.authoredMessage !== undefined
+          ? { authoredMessage: continuation.authoredMessage }
+          : {}),
         ...(continuation.continuationTaskKind
           ? { continuationTaskKind: continuation.continuationTaskKind }
           : {}),
@@ -448,6 +458,7 @@ export function createAgentFacingIcpAutonomyRuntime(input: {
       permitId,
       candidateOrigin,
       isExecutionAuthorized,
+      authoredMessage,
     ) {
       const { peer, handoff } = await prepare(contactId, permitId);
       const parsedOrigin = candidateOrigin === undefined
@@ -469,6 +480,7 @@ export function createAgentFacingIcpAutonomyRuntime(input: {
         ...(parsedOrigin?.continuationTaskKind
           ? { continuationTaskKind: parsedOrigin.continuationTaskKind }
           : {}),
+        ...(authoredMessage !== undefined ? { authoredMessage } : {}),
       });
     },
   };

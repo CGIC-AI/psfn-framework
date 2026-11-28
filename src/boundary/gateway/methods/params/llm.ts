@@ -29,6 +29,19 @@ const embeddingUsageProvenance = strictObject({
   workloadId: nonEmptyCanonicalString,
 });
 
+// Picked from the correlation schema, not spread: a decision row carries its
+// lane and ids only, never ICP correlation or charge lineage.
+const decisionUsageAttribution = strictObject({
+  sessionId: correlationProperties.sessionId,
+  turnId: correlationProperties.turnId,
+  requestId: correlationProperties.requestId,
+  channelId: correlationProperties.channelId,
+  channelType: correlationProperties.channelType,
+  callType: correlationProperties.callType,
+  chargeLane: correlationProperties.chargeLane,
+  runtimeLaneClass: Type.Optional(enumSchema(Object.values(RUNTIME_LANE_CLASSES))),
+});
+
 const decisionQuestion = Type.Union([
   strictObject({
     type: Type.Literal('noul'),
@@ -179,6 +192,7 @@ export const llmMethodParamDecoders = {
     questions: Type.Record(Type.String(), decisionQuestion),
     companionId: optionalString,
     telemetryVisibility: Type.Optional(enumSchema(['operator_visible', 'companion_private'])),
+    usageAttribution: Type.Optional(decisionUsageAttribution),
   })),
   'llm.discover_models': gatewayDecoder('llm.discover_models', emptyParams),
   'llm.invalidate_model_discovery': gatewayDecoder('llm.invalidate_model_discovery', emptyParams),

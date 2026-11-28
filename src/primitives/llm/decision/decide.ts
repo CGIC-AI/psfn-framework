@@ -18,6 +18,7 @@
 // that exact call as its `localStrategy`, so its local path is byte-identical
 // to the pre-migration behaviour; new sites use the generic local backend.
 
+import type { LLMWorkSpec } from '../../../shared/contracts/runtime.js';
 import { createComponentLogger } from '../../../shared/logger.js';
 import {
   resolveDecisionSiteMode,
@@ -41,11 +42,16 @@ interface DecideOptions {
   localStrategy?: () => Promise<DecisionOutcome>;
 }
 
-/** What a remote backend receives: no work spec, no correlation. */
+/**
+ * What a remote backend receives. Only `siteId`, `state` and `questions` are
+ * decision content; `usage` (the work spec's lane and correlation) attributes
+ * the gateway's usage row and never reaches the remote model.
+ */
 interface RemoteDecisionRequest {
   siteId: DecisionSiteId;
   state: DecisionRequest['state'];
   questions: DecisionQuestionSet;
+  usage: Pick<LLMWorkSpec, 'lane' | 'correlation'>;
 }
 
 export interface RemoteDecisionBackend {
@@ -91,12 +97,12 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
     if (!jev || !settings) {
       return { ok: false, reason: 'error', backend: 'jev', latencyMs: 0 };
     }
-    const remoteRequest: RemoteDecisionRequest = {
+    const content = {
       siteId: request.siteId,
       state: request.state,
       questions: request.questions,
     };
-    if (JSON.stringify(remoteRequest).length > settings.jev.maxRequestChars) {
+    if (JSON.stringify(content).length > settings.jev.maxRequestChars) {
       return { ok: false, reason: 'invalid_output', backend: 'jev', latencyMs: 0 };
     }
     const controller = new AbortController();
@@ -104,7 +110,11 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
     request.signal?.addEventListener('abort', abortFromCaller, { once: true });
     const timer = setTimeout(() => controller.abort(), settings.jev.timeoutMs);
     try {
-      return await jev.decide(remoteRequest, controller.signal);
+      const usage = {
+        lane: request.workSpec.lane,
+        ...(request.workSpec.correlation ? { correlation: request.workSpec.correlation } : {}),
+      };
+      return await jev.decide({ ...content, usage }, controller.signal);
     } catch (error) {
       log.warn('Remote decision backend failed; answering locally', {
         siteId: request.siteId,

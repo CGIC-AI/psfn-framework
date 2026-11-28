@@ -448,6 +448,13 @@
       "note": "Companion-local ICP exact-row lock suite against real Postgres. Baseline 1.64s file wall (1 test, warm tmpfs harness, this host, 2026-08-02); 120s is the repo-standard integration cap with headroom dominated by cold-start and shared-heavy harness variance."
     },
     {
+      "file": "src/boundary/gateway/jev-decision-attribution.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 1490,
+      "baselineSource": "measured",
+      "note": "psfn-framework-d5e0p.26 Jev decision usage attribution end to end (decision site, GatewayClient over JSON-RPC, llm.decide, Jev service with stubbed fetch) against real Postgres. Baseline 1.49s file wall (1 test, focused local run, this host, 2026-11-28); 120s is the repo-standard integration cap, dominated by cold container start under shared harness contention."
+    },
+    {
       "file": "src/persistence/postgres/model-usage-budget.integration.test.ts",
       "timeoutMs": 120000,
       "measuredBaselineMs": 692,

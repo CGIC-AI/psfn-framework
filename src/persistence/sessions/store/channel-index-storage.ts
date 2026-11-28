@@ -16,6 +16,7 @@ import {
   type ChannelIndexFile,
 } from '../store-primitives.js';
 import { isSessionJournalFilename } from './channel-filenames.js';
+import { normalizeChannelPrivacy } from '../../../system/trust/context-envelope.js';
 import { withChannelIndexWriteLock } from './channel-index-write-lock.js';
 
 const log = createComponentLogger('SessionStore');
@@ -75,6 +76,11 @@ export function parseChannelIndexEntry(raw: unknown): ChannelIndexEntry | null {
   if (lastMessageAuthorName !== undefined) entry.lastMessageAuthorName = lastMessageAuthorName;
   const lastMessagePreview = normalizeOptionalString(row.lastMessagePreview);
   if (lastMessagePreview !== undefined) entry.lastMessagePreview = lastMessagePreview;
+  if (row.storedChannelPrivacy === null) entry.storedChannelPrivacy = null;
+  else {
+    const storedChannelPrivacy = normalizeChannelPrivacy(row.storedChannelPrivacy);
+    if (storedChannelPrivacy !== undefined) entry.storedChannelPrivacy = storedChannelPrivacy;
+  }
   const maxId = normalizeOptionalNonNegativeNumber(row.maxId);
   if (maxId !== undefined) entry.maxId = maxId;
   const lastHmac = normalizeOptionalHmac(row.lastHmac);

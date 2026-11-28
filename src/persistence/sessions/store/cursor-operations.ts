@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SessionEntry, CompactionSummary } from '../../../core/session/types.js';
+import type { ChannelPrivacy } from '../../../shared/contracts/trust-contracts.js';
 import { inferSessionChannelType } from '../../../core/session/session-id.js';
 import {
   normalizeOptionalHmac,
@@ -61,6 +62,12 @@ export interface SessionActivitySummary {
   lastRole: SessionEntry['role'];
   lastAuthorName?: string;
   lastMessagePreview: string;
+  /**
+   * Most private stamp the session's entries carry; absent when none is
+   * stamped. Read gates use it as transcript search uses each entry's stamp
+   * (psfn-framework-bioqw).
+   */
+  storedChannelPrivacy?: ChannelPrivacy;
 }
 type EntriesBeforeReadPlan =
   | { kind: 'complete'; entries: SessionEntry[] }
@@ -511,6 +518,7 @@ export class SessionCursorOperations {
         lastRole: cached.lastMessageRole,
         lastAuthorName: cached.lastMessageAuthorName,
         lastMessagePreview: cached.lastMessagePreview,
+        ...(cached.storedChannelPrivacy ? { storedChannelPrivacy: cached.storedChannelPrivacy } : {}),
       };
     }
 
@@ -530,6 +538,7 @@ export class SessionCursorOperations {
       lastRole,
       lastAuthorName: normalizeOptionalString(indexEntry.lastMessageAuthorName),
       lastMessagePreview: normalizeOptionalString(indexEntry.lastMessagePreview) ?? '',
+      ...(indexEntry.storedChannelPrivacy ? { storedChannelPrivacy: indexEntry.storedChannelPrivacy } : {}),
     };
   }
   listSessionsByRecentActivity(limit = 20, offset = 0): SessionActivitySummary[] {

@@ -15,7 +15,7 @@ import {
   type SessionSearchResult,
 } from '../../../core/session/search-runtime.js';
 import {
-  canViewerReadSessionChannel,
+  canViewerReadStoredSession,
   resolveViewerContextFromRequest,
 } from '../../../core/session/session-viewer-access.js';
 import { getRequestContext } from '../../../primitives/llm/request-context.js';
@@ -125,6 +125,7 @@ export interface MemoryCapabilities {
 
 interface MemoryCapabilitySessionPort {
   getRecentMessages: SessionManager['getRecentMessages'];
+  getSessionActivity: SessionManager['getSessionActivity'];
   isSessionRetiredOrQuarantined?: SessionManager['isSessionRetiredOrQuarantined'];
   getRetiredLogicalSessionIds?: SessionManager['getRetiredLogicalSessionIds'];
   searchByKeywords?: (query: string, limit?: number) => Promise<SessionSearchHit[]>;
@@ -517,7 +518,7 @@ export function createMemoryCapabilities(options: CreateMemoryCapabilitiesOption
     // Raw transcript content obeys the same disclosure gate as transcript
     // search: a channel this conversation cannot read is refused, never
     // silently emptied (psfn-framework-k0sr0).
-    if (!canViewerReadSessionChannel(resolveViewerContextFromRequest(), channelId)) {
+    if (!canViewerReadStoredSession(resolveViewerContextFromRequest(), options.sessionManager, channelId)) {
       throw new Error(`session_messages refused: "${channelId}" is not readable from this conversation`);
     }
 

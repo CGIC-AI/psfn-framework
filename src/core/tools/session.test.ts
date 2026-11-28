@@ -12,6 +12,7 @@ import {
 import { SessionStore } from '../../persistence/sessions/store.js';
 import { SessionManager } from '../session/manager.js';
 import { createSessionTool, type UnifiedSessionToolOptions } from './session.js';
+import { createMemoryCapabilities } from '../../boundary/sandbox/capabilities/memory.js';
 import { runWithRequestContext } from '../../primitives/llm/request-context.js';
 import {
   getDefaultTrustPolicy,
@@ -585,6 +586,81 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
     expect(search.gatedOutCount).toBe(1);
     // Group chat and companion-to-companion DM content stays shareable.
     expect(channels).toEqual(expect.arrayContaining([ICP_DM, OTHER_ICP_DM, GROUP_CHAT]));
+  });
+
+  // A human DM whose id carries no private prefix is gated on its stored
+  // private stamp on every surface, exactly as transcript search gates its
+  // entries (psfn-framework-bioqw).
+  async function humanDmSurfaces(room: Room): Promise<{
+    listed: boolean;
+    resumed: boolean;
+    searched: boolean;
+    messagesRead: boolean;
+    focusStarted: boolean;
+  }> {
+    const seen = await surfaces(room, HUMAN_DM);
+    const memory = createMemoryCapabilities({
+      llmProvider: fromPartial({ complete: vi.fn() }),
+      embeddingService: null,
+      memoryStore: null,
+      sessionManager: manager,
+      pushEvidence: () => undefined,
+    });
+    const messagesRead = await asRoom(room, async () => {
+      try {
+        return memory.session_messages(HUMAN_DM, 10).some(entry => entry.content.includes('Partner confides'));
+      } catch (error) {
+        expect(String(error)).toContain('not readable from this conversation');
+        return false;
+      }
+    });
+    const focus = await asRoom(room, () => makeTool().execute('dm-focus', {
+      action: 'start_focus', scope: 'Partner check-in', channelId: HUMAN_DM,
+    }));
+    const focusStarted = (focus.details as { isError?: boolean }).isError !== true;
+    if (focusStarted) manager.completeFocusSession(HUMAN_DM, 'done');
+    return {
+      listed: seen.listed,
+      resumed: seen.resumed,
+      searched: seen.snippets.length > 0,
+      messagesRead,
+      focusStarted,
+    };
+  }
+
+  const withheldFrom: Array<{ room: string; viewer: Room }> = [
+    { room: 'a trusted DM', viewer: { channelId: 'api:trusted-friend', trust: 'trusted', privacy: 'private' } },
+    { room: 'a trusted group', viewer: { channelId: GROUP_CHAT, trust: 'trusted', privacy: 'invite_only' } },
+    { room: 'a primary-trust ICP conversation', viewer: { channelId: ICP_DM, trust: 'primary', privacy: 'private' } },
+  ];
+  for (const { room, viewer } of withheldFrom) {
+    it(`withholds a private-stored human DM from ${room} on list, resume, session_messages, focus and search`, async () => {
+      expect(await humanDmSurfaces(viewer)).toEqual({
+        listed: false, resumed: false, searched: false, messagesRead: false, focusStarted: false,
+      });
+    });
+  }
+
+  it('never loosens a session past its channel classification when its entries carry a laxer stamp', async () => {
+    // api: classifies private; an adapter-declared invite_only stamp on its
+    // entries must not make the session listable or resumable elsewhere.
+    store.append({
+      channelId: 'api:partner-console',
+      role: 'user',
+      content: 'Console note',
+      authorName: 'Partner',
+      timestamp: 9_000,
+      channelVisibility: 'invite_only',
+    });
+    const trustedGroup: Room = { channelId: GROUP_CHAT, trust: 'trusted', privacy: 'invite_only' };
+    const seen = await surfaces(trustedGroup, 'api:partner-console');
+    expect({ listed: seen.listed, resumed: seen.resumed }).toEqual({ listed: false, resumed: false });
+  });
+
+  it('keeps a private-stored human DM readable for the owner in private on every surface', async () => {
+    expect(await humanDmSurfaces(rooms[0])).toEqual({
+      listed: true, resumed: true, searched: true, messagesRead: true, focusStarted: true,
+    });
   });
 
   it('withholds the ICP session from a public/stranger room (expected)', async () => {

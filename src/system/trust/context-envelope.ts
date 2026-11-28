@@ -47,6 +47,11 @@ export function normalizeChannelPrivacy(value: unknown): ChannelPrivacy | undefi
   return isChannelPrivacy(value) ? value : undefined;
 }
 
+/** The more private of two privacies (CHANNEL_PRIVACY_VALUES runs most private first). */
+export function morePrivateChannelPrivacy(left: ChannelPrivacy, right: ChannelPrivacy): ChannelPrivacy {
+  return CHANNEL_PRIVACY_VALUES.indexOf(left) <= CHANNEL_PRIVACY_VALUES.indexOf(right) ? left : right;
+}
+
 /**
  * Derived-default rule (lowest precedence layer of the privacy contract):
  * direct messages are private; everything else is invite_only.

@@ -71,6 +71,7 @@ export function syncLightweightSessionCacheFromIndex(params: {
   params.cache.lastMessageRole = normalizeOptionalSessionEntryRole(params.indexEntry.lastMessageRole) ?? null;
   params.cache.lastMessageAuthorName = normalizeOptionalString(params.indexEntry.lastMessageAuthorName);
   params.cache.lastMessagePreview = normalizeOptionalString(params.indexEntry.lastMessagePreview) ?? '';
+  params.cache.storedChannelPrivacy = params.indexEntry.storedChannelPrivacy ?? null;
   params.cache.archiveFingerprint = params.indexEntry.archiveFingerprint ?? null;
   if (buildRecentEntriesFingerprint(params.cache) !== previousFingerprint) {
     params.cache.recentEntriesByLimit.clear();

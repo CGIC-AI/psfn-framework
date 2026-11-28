@@ -80,6 +80,7 @@ import { withSessionJournalWriteLock } from './store/session-journal-write-lock.
 import { rollSessionArchiveIfNeeded } from './store/session-rollover.js';
 import {
   applyLastMessageMetadata,
+  foldStoredChannelPrivacy,
   syncLastMessageMetadataFromEntries,
 } from './store/session-cache-metadata.js';
 import {
@@ -771,6 +772,7 @@ export class SessionStore implements TranscriptSearchPort {
       lastMessageRole: null,
       lastMessageAuthorName: undefined,
       lastMessagePreview: '',
+      storedChannelPrivacy: null,
       fullyLoaded: true,
       recentEntriesByLimit: new Map(),
     };
@@ -997,6 +999,7 @@ export class SessionStore implements TranscriptSearchPort {
         const previousLastMessageRole = cache.lastMessageRole;
         const previousLastMessageAuthorName = cache.lastMessageAuthorName;
         const previousLastMessagePreview = cache.lastMessagePreview;
+        const previousStoredChannelPrivacy = cache.storedChannelPrivacy;
         cache.nextId = id + 1;
         if (cache.fullyLoaded) {
           cache.entries.push(full);
@@ -1004,6 +1007,7 @@ export class SessionStore implements TranscriptSearchPort {
         cache.messageCount += 1;
         cache.lastTimestamp = entry.timestamp;
         applyLastMessageMetadata(cache, entry);
+        cache.storedChannelPrivacy = foldStoredChannelPrivacy(cache.storedChannelPrivacy, [entry.channelVisibility]);
         const journal = buildMessageJournalEntry(id, entry);
         try {
           this.writeJournalEntry(cache, journal);
@@ -1015,6 +1019,7 @@ export class SessionStore implements TranscriptSearchPort {
           cache.lastMessageRole = previousLastMessageRole;
           cache.lastMessageAuthorName = previousLastMessageAuthorName;
           cache.lastMessagePreview = previousLastMessagePreview;
+          cache.storedChannelPrivacy = previousStoredChannelPrivacy;
           if (cache.fullyLoaded) {
             cache.entries.length = previousEntriesLength;
           }

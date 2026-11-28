@@ -1871,6 +1871,33 @@ describe('SessionStore', () => {
     expect(reloaded.count(channelId)).toBe(1);
   });
 
+  it('carries the most private entry stamp as the session stored privacy, on append, reload and pre-existing index rows (bioqw)', () => {
+    const humanDm = 'discord:dm-partner-stored';
+    store.append({ channelId: humanDm, role: 'user', content: 'hello', timestamp: 1_000, channelVisibility: 'invite_only' });
+    store.append({ channelId: humanDm, role: 'assistant', content: 'a private reply', timestamp: 2_000, channelVisibility: 'private' });
+    store.append({ channelId: humanDm, role: 'user', content: 'later', timestamp: 3_000, channelVisibility: 'semi_private' });
+    store.append({ channelId: 'api:unstamped', role: 'user', content: 'no stamp', timestamp: 1_500 });
+
+    expect(store.getSessionActivity(humanDm)?.storedChannelPrivacy).toBe('private');
+    expect(store.getSessionActivity('api:unstamped')).not.toHaveProperty('storedChannelPrivacy');
+    expect(new SessionStore(dir).getSessionActivity(humanDm)?.storedChannelPrivacy).toBe('private');
+
+    // An index written before stored privacy existed is rebuilt from the
+    // journal by the ordinary index-ensure path, and the result persisted.
+    const indexPath = join(dir, '_channel_index.json');
+    const index = JSON.parse(readFileSync(indexPath, 'utf-8')) as { channels: Record<string, Record<string, unknown>> };
+    for (const row of Object.values(index.channels)) delete row.storedChannelPrivacy;
+    writeFileSync(indexPath, JSON.stringify(index));
+
+    const reloaded = new SessionStore(dir);
+    const listed = reloaded.listSessionsByRecentActivity(10);
+    expect(listed.find(session => session.channelId === humanDm)?.storedChannelPrivacy).toBe('private');
+    expect(listed.find(session => session.channelId === 'api:unstamped')).not.toHaveProperty('storedChannelPrivacy');
+    const rebuilt = JSON.parse(readFileSync(indexPath, 'utf-8')) as { channels: Record<string, Record<string, unknown>> };
+    expect(Object.values(rebuilt.channels).map(row => row.storedChannelPrivacy).sort())
+      .toEqual([null, 'private'].sort());
+  });
+
   it('indexes appended messages for FTS keyword search across channels', async () => {
     const searchStore = new SessionStore(dir, { transcriptProjection: createInMemoryTranscriptProjection() });
     searchStore.append({

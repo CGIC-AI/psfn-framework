@@ -1517,10 +1517,12 @@ describe('wirePostTurnActionRuntime', () => {
       const logs = getRecentDiagnosticLogRecords();
       const retryLog = logs.find(r => r.message === 'Deferred action retry scheduled');
       const exhaustedLog = logs.find(r => r.message === 'Deferred action exhausted retries');
-      expect(String(retryLog?.context?.error ?? '')).toContain('discord:alpha/orientation_review: missing orient block');
-      expect(String(retryLog?.context?.error ?? '')).toContain('discord:beta/sleep_consolidation: database deadlock');
-      expect(String(exhaustedLog?.context?.error ?? '')).toContain('discord:alpha/orientation_review: missing orient block');
-      expect(String(exhaustedLog?.context?.error ?? '')).toContain('discord:beta/sleep_consolidation: database deadlock');
+      // Log transports record the retry and exhaustion without free-text error
+      // detail (zbbxj.5); telemetry and recentFailures above keep inner causes.
+      expect(retryLog?.context).toEqual(expect.objectContaining({ attempt: 1, error: '[REDACTED_CONTENT]' }));
+      expect(exhaustedLog?.context).toEqual(expect.objectContaining({ error: '[REDACTED_CONTENT]' }));
+      expect(JSON.stringify([retryLog, exhaustedLog])).not.toContain('missing orient block');
+      expect(JSON.stringify([retryLog, exhaustedLog])).not.toContain('database deadlock');
     } finally {
       nowSpy.mockRestore();
     }

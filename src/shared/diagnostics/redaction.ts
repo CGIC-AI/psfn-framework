@@ -13,6 +13,7 @@ const OPERATIONAL_STRING_VALUE = /^[a-zA-Z0-9][a-zA-Z0-9._:/+ -]{0,127}$/;
 // machine shape: snake_case denial codes and spaceless, non-email principal ids.
 const STRICT_OPERATIONAL_STRING_VALUES: ReadonlyMap<string, RegExp> = new Map([
   ['reasonCode', /^[a-z][a-z0-9_]{0,63}$/],
+  ['reason', /^[a-z][a-z0-9_]{0,63}$/],
   ['principalId', /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/],
 ]);
 

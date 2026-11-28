@@ -43,7 +43,8 @@ describe('WikiStore', () => {
         message: 'Wiki search projection hook failed; canonical write retained and semantic search may be stale',
         context: expect.objectContaining({
           digest: created.bodySha256,
-          error: 'Error: prompt=[REDACTED_CONTENT]',
+          // Free-text error strings never reach log transports (zbbxj.5).
+          error: '[REDACTED_CONTENT]',
           phase: 'search_projection_hook',
           status: 'failed',
         }),
@@ -52,6 +53,7 @@ describe('WikiStore', () => {
 
     expect(store.get(created.id)).toEqual(created);
     expect(JSON.stringify(getRecentDiagnosticLogRecords())).not.toContain(created.body);
+    expect(JSON.stringify(getRecentDiagnosticLogRecords())).not.toContain('private wiki text');
   });
 
   it('persists workspace-backed wiki documents with metadata and checksum validation', () => {

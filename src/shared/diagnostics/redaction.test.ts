@@ -62,6 +62,7 @@ describe('shared secret redaction', () => {
       principalId: 'principal-a',
       reason: '[REDACTED_CONTENT]',
     });
+    expect(sanitizeOperationalMetadata({ reason: 'already_present' })).toEqual({ reason: 'already_present' });
     expect(sanitizeOperationalMetadata({
       reasonCode: 'private reason must not be captured',
       principalId: 'person@example.test',

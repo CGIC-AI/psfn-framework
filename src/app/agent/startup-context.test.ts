@@ -216,7 +216,7 @@ describe('prepareAgentStartupContext', () => {
     const postgresCredentialPath = join(rootDir, 'postgres-database-url');
     writeFileSync(
       postgresCredentialPath,
-      'postgresql://test:file-secret@127.0.0.1:5432/test\n',
+      'postgresql://test:file-secret-5c1e9a07d4b28f63e1a0@127.0.0.1:5432/test\n',
       'utf8',
     );
     delete process.env.POSTGRES_DATABASE_URL;
@@ -225,7 +225,7 @@ describe('prepareAgentStartupContext', () => {
     process.env.GATEWAY_SESSION_INTEGRITY_AUTH_TOKEN = 'v1.worker-proof';
     process.env.SHARED_ROUTER_API_KEY = 'test-shared-router-key';
     process.env.OPENROUTER_API_KEY = 'test-openrouter-key';
-    process.env.PSFN_BACKUP_ENCRYPTION_KEY = 'test-backup-secret';
+    process.env.PSFN_BACKUP_ENCRYPTION_KEY = 'test-backup-secret-e4a19c0b7d52f836a1';
 
     const context = prepareAgentStartupContext({
       env: process.env,
@@ -245,7 +245,7 @@ describe('prepareAgentStartupContext', () => {
       expect(process.env.POSTGRES_DATABASE_URL).toBeUndefined();
       expect(Object.values(process.env).join('\n')).not.toContain('file-secret');
       expect(context.config.postgresDatabaseUrl)
-        .toBe('postgresql://test:file-secret@127.0.0.1:5432/test');
+        .toBe('postgresql://test:file-secret-5c1e9a07d4b28f63e1a0@127.0.0.1:5432/test');
       expect(context.coreConfig.postgresDatabaseUrl).toBeUndefined();
       expect(JSON.stringify(context.coreConfig)).not.toContain('file-secret');
       expect(context.gatewayRpcEndpoint).toEqual({

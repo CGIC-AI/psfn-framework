@@ -160,6 +160,11 @@ try {
     { target: '/v1/../v1/models', hosts: [canonicalHost] },
     { target: '/v1/models%00', hosts: [canonicalHost] },
     { target: '/v1/models%', hosts: [canonicalHost] },
+    { target: '/v1/models%2Fsecret', hosts: [canonicalHost] },
+    { target: '/v1/models%5Csecret', hosts: [canonicalHost] },
+    { target: '/v1/%2E%2E/models', hosts: [canonicalHost] },
+    { target: '/v1/models%3a', hosts: [canonicalHost] },
+    { target: '/v1/models%C3', hosts: [canonicalHost] },
   ];
   for (let repetition = 0; repetition < 2; repetition += 1) {
     for (const request of hostileHttpRequests) {
@@ -204,6 +209,13 @@ try {
     API_KEY,
   );
   assert.match(authenticatedAbsoluteHttp, /^HTTP\/1\.1 200 /u);
+  // Required in-segment encodings (an encoded ':' in a session id, UTF-8 text)
+  // reach routing instead of being refused as malformed targets.
+  for (const target of ['/v1/unrouted/api%3Aprincipal%3Asession', '/v1/unrouted/caf%C3%A9']) {
+    const routed = await sendRawHttp(port, target, [canonicalHost], API_KEY);
+    assert.doesNotMatch(routed, /^HTTP\/1\.1 400 /u);
+    assert.match(routed, /^HTTP\/1\.1 404 /u);
+  }
 
   const absolute = await sendRawUpgrade(
     port,

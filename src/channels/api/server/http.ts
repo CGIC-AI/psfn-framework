@@ -92,6 +92,8 @@ function queryIsCanonical(query: string): boolean {
   }
 }
 
+const PATH_ENCODING_FORBIDDEN_ASCII = /^[0-9A-Za-z\-._~/\\\u0000-\u001f\u007f]$/u;
+
 function pathIsCanonical(path: string): boolean {
   if (!path.startsWith('/')
     || path.includes('//')
@@ -100,9 +102,21 @@ function pathIsCanonical(path: string): boolean {
     || path.split('/').some(segment => segment === '.' || segment === '..')) {
     return false;
   }
-  if (!hasOnlyCanonicalTargetCharacters(path, false)) return false;
+  if (!hasOnlyCanonicalTargetCharacters(path, true)) return false;
+  // Clients must percent-encode reserved bytes inside a segment (Garden session
+  // ids carry ':'), so encoding is admitted only where it is the single
+  // spelling: uppercase hex, never for an unreserved character, a separator,
+  // a backslash or a control byte, and only as valid UTF-8. Encoded letters,
+  // digits, dots and slashes therefore cannot disguise a route prefix.
+  for (const match of path.matchAll(/%(..)/gu)) {
+    const hex = match[1]!;
+    if (hex !== hex.toUpperCase()) return false;
+    const byte = Number.parseInt(hex, 16);
+    if (byte < 0x80 && PATH_ENCODING_FORBIDDEN_ASCII.test(String.fromCharCode(byte))) return false;
+  }
   try {
-    return decodeURIComponent(path) === path;
+    decodeURIComponent(path);
+    return true;
   } catch {
     return false;
   }

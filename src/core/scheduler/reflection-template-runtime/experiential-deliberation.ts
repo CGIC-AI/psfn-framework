@@ -4,6 +4,7 @@ import { runDeliberation } from '../../../primitives/llm/deliberation.js';
 import type { DeliberationResult, DeliberationStageDefinition } from '../../../primitives/llm/deliberation.js';
 import type { ValuesDeliberationMetadata } from '../../../faculties/values/store.js';
 import type { ContextMessage, CorrelationMetadata } from '../../../shared/contracts/runtime.js';
+import type { RetryConfig } from '../../../primitives/llm/retry.js';
 import {
   extractEmbeddedJsonObject,
   normalizeUnsupportedClaimFlags,
@@ -29,6 +30,8 @@ export interface RunExperientialTemplateDeliberationInput {
   prompt: string;
   authoritativeSystemPrompt: string;
   correlation: Partial<CorrelationMetadata>;
+  /** erv1q: retry bound for a voice a model-call gate preemption interrupted. */
+  preemptionRetry?: RetryConfig;
   logger: ExperientialDeliberationLogger;
   toDeliberationMetadata(result: DeliberationResult): ValuesDeliberationMetadata;
 }
@@ -209,6 +212,7 @@ export async function runExperientialTemplateDeliberation({
   prompt,
   authoritativeSystemPrompt,
   correlation,
+  preemptionRetry,
   logger,
   toDeliberationMetadata,
 }: RunExperientialTemplateDeliberationInput): Promise<ExperientialDeliberationExecutionResult> {
@@ -223,6 +227,7 @@ export async function runExperientialTemplateDeliberation({
     },
     authoritativeSystemPrompt,
     correlation,
+    ...(preemptionRetry ? { preemptionRetry } : {}),
     stages: buildExperientialDeliberationStages(template),
     caps: {
       maxRounds: Math.max(1, Math.min(3, Math.floor(template.deliberation?.maxRounds ?? 3))),

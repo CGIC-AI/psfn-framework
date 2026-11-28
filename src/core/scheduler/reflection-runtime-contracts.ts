@@ -3,6 +3,7 @@ import type {
   SubstrateMessage,
 } from '../../shared/contracts/runtime.js';
 import type { DecisionRuntime } from '../../primitives/llm/decision/decide.js';
+import type { RetryConfig } from '../../primitives/llm/retry.js';
 import type { ConcernCandidateReviewPort, PendingConcernCandidate } from '../intention/concern-candidate-prompt.js';
 import type { CapabilityTier } from '../../system/capabilities/tier-types.js';
 import type { CompositionalPolicyConfig } from '../../system/config/runtime-config-contracts.js';
@@ -117,6 +118,12 @@ export interface ReflectionRuntimeOptions {
    */
   automataClassLifecycle?: AutomataClassLifecycleRuntime | null;
   llmProvider?: LLMProviderPort;
+  /**
+   * erv1q: the owner-file LLM retry policy (retryMaxAttempts / retryBaseDelayMs).
+   * It bounds re-sending a deliberation call that a model-call gate preemption
+   * interrupted, on the same model, without losing the completed voices.
+   */
+  llmRetry?: RetryConfig;
   /** Typed decisions for opt-in post-turn pre-gates (epic 4lf3r). */
   decisionRuntime?: Pick<DecisionRuntime, 'decide' | 'siteSettings'>;
   capabilityTier?: CapabilityTier;

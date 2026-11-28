@@ -511,6 +511,7 @@ export function createReflectionTemplateRuntime(
         ? { outputUsdPerMillionTokens: template.deliberation.outputUsdPerMillionTokens }
         : {}),
     },
+    ...(runtimeOptions.llmRetry ? { preemptionRetry: runtimeOptions.llmRetry } : {}),
   });
 
   const mergeInternalStateContextMetacognitiveFlags = (
@@ -761,6 +762,7 @@ export function createReflectionTemplateRuntime(
         prompt,
         authoritativeSystemPrompt,
         correlation: buildReflectionDeliberationCorrelation(source, reflectionChannelId, processId),
+        ...(runtimeOptions.llmRetry ? { preemptionRetry: runtimeOptions.llmRetry } : {}),
         logger: log,
         toDeliberationMetadata,
       });

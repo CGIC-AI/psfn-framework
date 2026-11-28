@@ -3,6 +3,8 @@ import type { LLMProviderPort } from '../../core/agent/contracts.js';
 import type { CompletionPurpose, ContextMessage, CorrelationMetadata, ObservabilityCallType } from '../../shared/contracts/runtime.js';
 import { clampUnit } from '../../shared/utils/numeric.js';
 import type { LLMCompletionOptions } from './client.js';
+import { withModelCallPreemptionRetry } from './model-call-gate.js';
+import type { RetryConfig } from './retry.js';
 
 type DeliberationPurpose = Extract<CompletionPurpose, 'background' | 'reasoning'>;
 export type DeliberationEpisodeKind = 'generic' | 'maintenance_reflection' | 'multi_model_consultation';
@@ -168,6 +170,13 @@ export interface DeliberationOptions {
    * voices/aggregator/fatigue knobs — providing both fails closed.
    */
   stages?: readonly DeliberationStageDefinition[];
+  /**
+   * erv1q: the caller's LLM retry policy, bounding how often one voice, stage or
+   * aggregator call that a model-call gate preemption interrupted is re-sent on
+   * its model. Completed voices are kept across those retries; absent, the
+   * shared retry defaults apply.
+   */
+  preemptionRetry?: RetryConfig;
 }
 
 interface DeliberationVoiceConfig {
@@ -190,6 +199,7 @@ interface ResolvedDeliberationConfig {
   fatigue: DeliberationFatigueConfig;
   cost: DeliberationCostConfig;
   now: () => number;
+  preemptionRetry?: RetryConfig;
 }
 
 function normalizePurposes(values: DeliberationPurpose[] | undefined): DeliberationPurpose[] {
@@ -334,6 +344,7 @@ function resolveDeliberationConfig(options: DeliberationOptions = {}): ResolvedD
     fatigue,
     cost,
     now: options.now ?? Date.now,
+    ...(options.preemptionRetry ? { preemptionRetry: options.preemptionRetry } : {}),
   };
 }
 
@@ -420,11 +431,17 @@ interface DeliberationCompletionProvider {
   }>;
 }
 
+/**
+ * One deliberation model call. A gate preemption re-sends this call on the same
+ * model (erv1q) rather than throwing away the voices already completed; only a
+ * preemption past the retry bound surfaces, as a yield the caller defers.
+ */
 async function completeForDeliberation(
   llmProvider: LLMProviderPort,
   context: { systemPrompt: string; messages: ContextMessage[] },
   purpose: CompletionPurpose,
-  options?: LLMCompletionOptions,
+  options: LLMCompletionOptions | undefined,
+  preemptionRetry: RetryConfig | undefined,
 ): Promise<{
   content: string;
   model: string;
@@ -432,7 +449,10 @@ async function completeForDeliberation(
   outputTokens: number;
 }> {
   const completionProvider = llmProvider as DeliberationCompletionProvider;
-  return completionProvider.complete(context, purpose, options);
+  return await withModelCallPreemptionRetry(
+    () => completionProvider.complete(context, purpose, options),
+    preemptionRetry,
+  );
 }
 
 function buildCompletionOptions(
@@ -603,6 +623,7 @@ async function runStagedDeliberation(
           stage.purpose === 'background' ? 'background' : 'tool',
         ),
       ),
+      config.preemptionRetry,
     );
 
     const content = response.content.trim();
@@ -744,6 +765,7 @@ export async function runDeliberation(
             voice.purpose === 'background' ? 'background' : 'tool',
           ),
         ),
+        config.preemptionRetry,
       );
 
       totalInputTokens += response.inputTokens;
@@ -811,6 +833,7 @@ export async function runDeliberation(
               'summary',
             ),
           ),
+          config.preemptionRetry,
         );
         synthesis = synthesisResponse.content.trim();
         aggregatorModel = synthesisResponse.model;

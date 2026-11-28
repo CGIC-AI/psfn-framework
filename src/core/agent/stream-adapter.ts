@@ -52,6 +52,7 @@ import {
   FallbackRunner,
   NonRecoverableFallbackError,
 } from '../../primitives/llm/fallback.js';
+import { isModelCallPreemptedError } from '../../primitives/llm/model-call-gate.js';
 import {
   findRegistryEntryByModelId,
   findRegistryEntryByProviderModel,
@@ -226,7 +227,9 @@ export function createSubstrateStreamFn(
         yield* fallbackStream;
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
-        if (runtimeOptions.onTerminalFailure) {
+        // erv1q: a call that ends on a gate preemption yielded; it did not fail
+        // to generate, so it raises no prompt-generation failure alert.
+        if (runtimeOptions.onTerminalFailure && !isModelCallPreemptedError(err)) {
           try {
             await runtimeOptions.onTerminalFailure({
               purpose,
@@ -464,6 +467,15 @@ function executeStreamCandidate(params: ExecuteStreamCandidateParams): AsyncGene
           throw explicitNonRecoverable ? error : new NonRecoverableFallbackError(err);
         }
 
+        // erv1q: the gateway's model-call gate preempted this call for
+        // higher-priority work on the same resource. That is not a failure of
+        // this model: re-send the same call on the same candidate under the
+        // retry policy below, so the turn keeps its completed steps (the
+        // re-acquire waits at the gate behind the preemptor). Past the bound the
+        // preemption itself surfaces; the FallbackRunner never walks it to the
+        // next model and the scheduled caller defers.
+        const preempted = isModelCallPreemptedError(err);
+
         if (error instanceof SemanticToolRetrySignal) {
           log.warn('LLM semantic tool response failed, retrying at caller boundary', {
             model: String(params.model.id),
@@ -479,14 +491,16 @@ function executeStreamCandidate(params: ExecuteStreamCandidateParams): AsyncGene
         }
 
         const canRetry = retryAttempt < maxRetries
-          && isRetryableError(err, retryConfig.retryableErrors);
+          && (preempted || isRetryableError(err, retryConfig.retryableErrors));
         if (!canRetry) {
           throw err;
         }
 
         const delayMs = baseDelayMs * (2 ** retryAttempt);
         retryAttempt += 1;
-        log.warn('LLM stream failed, retrying', {
+        log[preempted ? 'info' : 'warn'](preempted
+          ? 'Model call preempted at the model-call gate; retrying on the same model'
+          : 'LLM stream failed, retrying', {
           model: String(params.model.id),
           provider: candidate.provider,
           attempt: retryAttempt,

@@ -768,6 +768,13 @@
       "measuredBaselineMs": 1600,
       "baselineSource": "measured",
       "note": "psfn-framework-ge9w7: real PostgreSQL usage store and budget query, real LLMClient, gate and pi-ai against a scripted OpenAI endpoint (owner-cancelled, pre-dispatch, mid-stream and upstream-timeout settlement). Focused full-file wall time measured 1.53-1.58s twice on 2026-11-28 with a warm harness slot; 120s matches the repo integration cap and leaves headroom for cold container startup and shared harness-slot contention."
+    },
+    {
+      "file": "src/core/agent/model-call-preemption-yield.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 2500,
+      "baselineSource": "measured",
+      "note": "psfn-framework-erv1q: agent stream adapter and deliberation over a real GatewayClient and JSON-RPC boundary into the production llm.chat/llm.complete handlers, the real gateway LLMClient, model-call gate and pi-ai against two scripted endpoints, and the real PostgreSQL usage store (same-model retry, retry bound, kept deliberation voices). Focused full-file wall time measured 2.24-2.41s twice on 2026-11-28 with a warm harness slot; 120s matches the repo integration cap and leaves headroom for cold container startup and shared harness-slot contention."
     }
   ]
 }

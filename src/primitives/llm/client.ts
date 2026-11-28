@@ -55,7 +55,7 @@ import {
   FOREGROUND_CHAT_RUNTIME_CLASS,
   resolveRuntimeLaneClassForModelCall,
 } from '../../core/agent/worker-lanes.js';
-import { ModelCallGate, ModelCallPreemptedError, type ModelCallGateCapacity } from './model-call-gate.js';
+import { ModelCallGate, type ModelCallGateCapacity } from './model-call-gate.js';
 import type {
   IcpConversationCostAccountingPort,
   IcpConversationCostBreakerEvent,
@@ -237,7 +237,11 @@ export class LLMClient {
       options.icpConversationChargePolicyResolver,
     );
     this.providerCostResolver = options.providerCostResolver;
-    this.modelCallGate = new ModelCallGate();
+    // erv1q: a preemption is otherwise invisible at the gateway; name both
+    // calls so the preemptor of a yielded call can be identified from the log.
+    this.modelCallGate = new ModelCallGate({
+      onPreemption: event => log.info('Model call preempted at the model-call gate', { ...event }),
+    });
     this.circuitBreaker = options.circuitBreaker ?? new SlidingWindowCircuitBreaker({
       failureThreshold: LLM_CIRCUIT_BREAKER_FAILURE_THRESHOLD,
       windowMs: LLM_CIRCUIT_BREAKER_WINDOW_MS,
@@ -466,28 +470,20 @@ export class LLMClient {
     signal?: AbortSignal,
     preemptionProtected?: boolean,
   ): Promise<T> {
-    try {
-      return await this.modelCallGate.run({
-        resourceKey: this.resolveModelCallResourceKey(candidate),
-        runtimeClass: this.resolveModelCallRuntimeClass(purpose, correlation),
-        capacity: this.resolveModelCallCapacity(candidate),
-        signal,
-        // mmo9.7.4: a welfare-escalated autonomous call declares
-        // LLMWorkSpec.preemptionProtected; honoring it here (not a second policy)
-        // stops the gate aborting the aged background job again.
-        ...(preemptionProtected ? { preemptionProtected: true } : {}),
-      }, execute);
-    } catch (error) {
-      // A gate preemption is a deliberate yield to higher-priority work, not a
-      // transient provider failure. Stop candidate fallback so the preemption
-      // propagates to the caller (a background handler defers the job); wrapping
-      // in NonRecoverableFallbackError halts fallback while the runner rethrows
-      // the unwrapped ModelCallPreemptedError.
-      if (error instanceof ModelCallPreemptedError) {
-        throw new NonRecoverableFallbackError(error);
-      }
-      throw error;
-    }
+    // A gate preemption surfaces from here as the typed ModelCallPreemptedError;
+    // the FallbackRunner treats it as a yield (no fallback, no cooldown), so it
+    // reaches the caller, which defers or retries on the same model (erv1q).
+    return await this.modelCallGate.run({
+      resourceKey: this.resolveModelCallResourceKey(candidate),
+      runtimeClass: this.resolveModelCallRuntimeClass(purpose, correlation),
+      capacity: this.resolveModelCallCapacity(candidate),
+      signal,
+      // mmo9.7.4: a welfare-escalated autonomous call declares
+      // LLMWorkSpec.preemptionProtected; honoring it here (not a second policy)
+      // stops the gate aborting the aged background job again.
+      ...(preemptionProtected ? { preemptionProtected: true } : {}),
+      origin: describeModelCallOrigin(purpose, correlation),
+    }, execute);
   }
 
   /**
@@ -1676,6 +1672,15 @@ export class LLMClient {
       }
     }, options.correlation);
   }
+}
+
+/** Call type and origin stage of a gated call, for preemption telemetry only. */
+function describeModelCallOrigin(
+  purpose: RoutingPurpose,
+  correlation: ResolvedCorrelationMetadata | undefined,
+): string {
+  const callType = correlation?.callType ?? inferCorrelationCallType(purpose, correlation?.channelId);
+  return `${callType}:${correlation?.originStage ?? purpose}`;
 }
 
 function isAbortError(error: Error): boolean {

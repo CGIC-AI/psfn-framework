@@ -1,5 +1,5 @@
 import { WEB_FETCH_TIMEOUT_MS } from '../../system/security/policy-constants.js';
-import { DEFAULT_REMOTE_IMAGE_MAX_BYTES } from './remote-fetch.js';
+import { DEFAULT_REMOTE_IMAGE_MAX_BYTES } from './inline-image.js';
 
 const MAX_BASE64_IMAGE_CHARS = Math.ceil(DEFAULT_REMOTE_IMAGE_MAX_BYTES / 3) * 4;
 

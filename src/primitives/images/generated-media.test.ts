@@ -20,18 +20,30 @@ import {
   summarizePendingPaidImageDeliverables,
 } from './generated-media.js';
 import { resolvePersonalImagesDir } from '../../persistence/layout.js';
+import { createGeneratedImageAssetPreparer } from './asset-preparation.js';
+import type { ImageRuntimeConfig } from './types.js';
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
 const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]);
 
+type CollectParams = Omit<Parameters<typeof collectGeneratedImageAttachmentsImpl>[0], 'prepareAssets'> & {
+  fetchImpl?: typeof fetch;
+  imageRuntimeConfig?: ImageRuntimeConfig;
+};
+
+/** Exercise core collection through the real host-owned asset preparer. */
 async function collectGeneratedImageAttachments(
-  params: Parameters<typeof collectGeneratedImageAttachmentsImpl>[0],
+  params: CollectParams,
 ): ReturnType<typeof collectGeneratedImageAttachmentsImpl> {
+  const { fetchImpl, imageRuntimeConfig, ...rest } = params;
   return await collectGeneratedImageAttachmentsImpl({
-    ...params,
-    imageRuntimeConfig: params.imageRuntimeConfig ?? {
-      webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
-    },
+    ...rest,
+    prepareAssets: createGeneratedImageAssetPreparer(
+      imageRuntimeConfig ?? {
+        webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+      },
+      fetchImpl ?? fetch,
+    ),
   });
 }
 
@@ -80,6 +92,38 @@ describe('collectGeneratedImageAttachments', () => {
 
     expect(attachments).toEqual([]);
     expect(existsSync(`${localPath}.image-meta.json`)).toBe(false);
+  });
+
+  it('fails closed without fetching or writing when no host asset preparer is wired', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-image-no-preparer-'));
+    tempDirs.push(personalFilesDir);
+    const fetchImpl = vi.fn();
+    vi.stubGlobal('fetch', fetchImpl);
+    try {
+      const attachments = await collectGeneratedImageAttachmentsImpl({
+        personalFilesDir,
+        prepareAssets: null,
+        turnMessages: [fromAny({
+          role: 'toolResult',
+          toolName: 'generate_image',
+          content: [],
+          details: {
+            mediaResult: {
+              provider: 'fal',
+              mode: 'create',
+              fallbackUsed: false,
+              images: [{ url: 'https://images.example.test/one.png', contentType: 'image/png' }],
+            },
+          },
+        })],
+      });
+
+      expect(attachments).toEqual([]);
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(existsSync(resolvePersonalImagesDir(personalFilesDir))).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('withholds a contained local image whose bytes contradict its declared MIME', async () => {

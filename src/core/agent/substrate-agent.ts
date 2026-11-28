@@ -38,6 +38,7 @@ import type { ContactStorePort } from '../contacts/contact-store-port.js';
 import { resolveIcpAutonomyCandidateSchedulerOrigin } from '../icp/candidate-scheduler-origin.js';
 import type { ContactTrackingGate } from '../contacts/tracking-gate.js';
 import type { ImageVisionReviewer } from '../../shared/contracts/image-vision-review.js';
+import type { GeneratedImageAssetPreparer } from '../../primitives/images/generated-media.js';
 import type { VisionIntakeImageScreenerPort } from './substrate-agent/vision-attachments.js';
 import type { LLMProviderPort, MemoryProvider, MemoryExtractor, ScratchpadProvider, WikiRetrievalPort } from './contracts.js';
 import {
@@ -631,6 +632,8 @@ export class SubstrateAgent {
   skillsRuntime: SkillsRuntimePromptPort | null = null;
   reflectionNudge: ReflectionNudgePort | null = null;
   imageVisionReviewer: ImageVisionReviewer | null = null;
+  /** Host-owned generated-image asset preparation; null withholds generated images. */
+  generatedImageAssetPreparer: GeneratedImageAssetPreparer | null = null;
   /** htm9.8 vision intake screener (gateway-backed); null when not wired. */
   visionIntakeScreener: VisionIntakeImageScreenerPort | null = null;
   /** Canonical global CogSec mode; defaults to shadow until composition arms it. */
@@ -1898,6 +1901,7 @@ export class SubstrateAgent {
       llmClient: this.llmClient,
       runtime: this.runtime,
       imageVisionReviewer: this.imageVisionReviewer,
+      generatedImageAssetPreparer: this.generatedImageAssetPreparer,
       visionIntakeScreener: this.visionIntakeScreener,
       cogSecMode: this.cogSecMode,
       sessionManager: this.sessionManager,

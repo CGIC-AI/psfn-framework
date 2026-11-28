@@ -27,14 +27,12 @@ import {
   buildImageFileName,
 } from './file-naming.js';
 import { selectGeneratedImageAssetsForDelivery } from './delivery-selection.js';
-import { fetchRemoteImageBinary } from './remote-fetch.js';
+import { decodeInlineImageDataUrl } from './inline-image.js';
 import { IMAGE_PROVIDER_RESULT_MAX_ASSETS } from './provider-response.js';
 import {
   getPreparedImageSourceUrl,
-  prepareImageResultAssets,
   validateImageResultAssets,
 } from './asset-validation.js';
-import type { ImageRuntimeConfig } from './types.js';
 import {
   GENERATED_IMAGE_META_SUFFIX,
   persistImageArtifactTransaction,
@@ -58,6 +56,17 @@ export interface GeneratedImageGalleryContext {
   /** Precomputed once so the durable sidecar and egress approval fingerprint are identical. */
   sensitivityClassification?: ArtifactSensitivityClassification;
 }
+
+/**
+ * Host capability that validates every provider image asset and snapshots its
+ * exact bytes as a data URL before delivery. DNS-pinned remote fetching and
+ * contained Personal Workspace reads stay host-owned; core only decodes the
+ * prepared inline bytes, so persistence and delivery never refetch.
+ */
+export type GeneratedImageAssetPreparer = (
+  images: readonly ImageResultAsset[],
+  options: Readonly<{ localPathRoot: string }>,
+) => Promise<ImageResultAsset[]>;
 
 interface CollectedImageGenerationResult {
   message: AgentMessage & {
@@ -502,8 +511,8 @@ export async function collectGeneratedImageAttachments(params: {
   turnMessages: AgentMessage[];
   /** Authenticated companion Personal Workspace, never companion runtime data. */
   personalFilesDir: string;
-  fetchImpl?: typeof fetch;
-  imageRuntimeConfig?: ImageRuntimeConfig;
+  /** Absent preparation fails closed: no generated image is delivered. */
+  prepareAssets: GeneratedImageAssetPreparer | null;
   galleryContext?: GeneratedImageGalleryContext;
   paidDeliverables?: readonly PendingPaidDeliverable[];
 }): Promise<Attachment[]> {
@@ -542,13 +551,18 @@ export async function collectGeneratedImageAttachments(params: {
     return [];
   }
 
-  const fetchImpl = params.fetchImpl ?? fetch;
-  const runtimeConfig = params.imageRuntimeConfig ?? {};
+  const prepareAssets = params.prepareAssets;
+  if (!prepareAssets) {
+    log.warn('Generated image results were withheld because no asset preparer is wired', {
+      resultCount: imageResults.length,
+    });
+    return [];
+  }
   const personalImagesRoot = resolvePersonalImagesDir(params.personalFilesDir);
   const deliverableImageResults: CollectedImageGenerationResult[] = [];
   for (const entry of imageResults) {
     try {
-      const images = await prepareImageResultAssets(entry.result.images, runtimeConfig, fetchImpl, {
+      const images = await prepareAssets(entry.result.images, {
         localPathRoot: personalImagesRoot,
       });
       deliverableImageResults.push({
@@ -585,7 +599,10 @@ export async function collectGeneratedImageAttachments(params: {
       if (asset.localPath?.trim()) {
         throw new Error('Prepared generated image retained a mutable local path');
       }
-      const remote = await fetchRemoteImageBinary(asset.url, runtimeConfig, fetchImpl);
+      if (!asset.url.startsWith('data:')) {
+        throw new Error('Prepared generated image is not an owned inline snapshot');
+      }
+      const remote = decodeInlineImageDataUrl(asset.url);
       const fileName = buildImageFileName(asset, result.requestId, index);
       const attachment = (localPath: string): Attachment => ({
         url: getPreparedImageSourceUrl(asset),

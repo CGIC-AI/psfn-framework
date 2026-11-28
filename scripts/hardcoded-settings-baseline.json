@@ -10486,7 +10486,7 @@
       "value": "240"
     },
     {
-      "file": "src/primitives/images/remote-fetch.ts",
+      "file": "src/primitives/images/inline-image.ts",
       "name": "DEFAULT_REMOTE_IMAGE_MAX_BYTES",
       "value": "8 * 1024 * 1024"
     },

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fromAny } from '@total-typescript/shoehorn';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -97,6 +97,12 @@ import { buildTurnRecord } from './turn-records.js';
 import { buildAuthenticityProvenance } from '../../../shared/authenticity-provenance.js';
 import { CAPABILITY_TIER_CHANGE_NOTICE_PROVENANCE_NOTE } from '../../../system/capabilities/change-notice.js';
 import type { ChannelMeta } from '../../../system/trust/policy.js';
+import { createGeneratedImageAssetPreparer } from '../../../primitives/images/asset-preparation.js';
+
+/** Minimal PNG signature: generated-image delivery validates MIME from the bytes. */
+const GENERATED_PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+/** Delivery publishes an owned snapshot into one atomic per-attempt directory. */
+const PUBLISHED_ATTEMPT_PATH = /\/images\/\d{4}-\d{2}-\d{2}\/attempt-[0-9a-f-]{36}\/[^/]+\.png$/u;
 
 const TEST_FLEET_COMPANION_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -768,6 +774,7 @@ function createRuntime(params: {
       complete: vi.fn(),
     },
     imageVisionReviewer: params.imageVisionReviewer ?? null,
+    generatedImageAssetPreparer: createGeneratedImageAssetPreparer({}),
     cogSecMode: params.cogSecMode ?? 'enforce',
     sessionManager,
     config: {
@@ -1628,7 +1635,7 @@ describe('handleMessageForTurn generated media delivery', () => {
     const personalImagesDir = join(companionDataDir, 'images');
     mkdirSync(personalImagesDir);
     const localPath = join(personalImagesDir, 'generated-purr.png');
-    writeFileSync(localPath, Buffer.from('png-bytes'));
+    writeFileSync(localPath, GENERATED_PNG_BYTES);
     const buildContext = vi.fn(async () => ({
       systemPrompt: 'System prompt',
       messages: [],
@@ -1691,8 +1698,11 @@ describe('handleMessageForTurn generated media delivery', () => {
       url: 'https://images.example.test/purr.png',
       contentType: 'image/png',
       name: 'purr.png',
-      localPath,
+      localPath: expect.stringMatching(PUBLISHED_ATTEMPT_PATH),
     };
+    const publishedPath = response.attachments?.[0]?.localPath;
+    expect(publishedPath?.startsWith(`${personalImagesDir}/`)).toBe(true);
+    expect(readFileSync(publishedPath!)).toEqual(GENERATED_PNG_BYTES);
     expect(response.attachments).toEqual([expectedAttachment]);
     expect(runtime.recordToolObservations).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'msg-generated-media' }),
@@ -1736,7 +1746,7 @@ describe('handleMessageForTurn generated media delivery', () => {
     const personalImagesDir = join(companionDataDir, 'images');
     mkdirSync(personalImagesDir);
     const localPath = join(personalImagesDir, 'private-art.png');
-    writeFileSync(localPath, Buffer.from('png-bytes'));
+    writeFileSync(localPath, GENERATED_PNG_BYTES);
     const queue = new ConfirmationQueue({ idFactory: () => 'artifact-public-approval' });
     const notify = vi.fn(async () => ({ messageId: 'notice-public-art' }));
     const shareApprovedArtifacts = vi.fn(async () => {});
@@ -1838,7 +1848,7 @@ describe('handleMessageForTurn generated media delivery', () => {
     const personalImagesDir = join(companionDataDir, 'images');
     mkdirSync(personalImagesDir);
     const localPath = join(personalImagesDir, 'missed-transcript-purr.png');
-    writeFileSync(localPath, Buffer.from('png-bytes'));
+    writeFileSync(localPath, GENERATED_PNG_BYTES);
     const buildContext = vi.fn(async () => ({
       systemPrompt: 'System prompt',
       messages: [],
@@ -1889,8 +1899,11 @@ describe('handleMessageForTurn generated media delivery', () => {
       url: 'https://images.example.test/missed-transcript-purr.png',
       contentType: 'image/png',
       name: 'missed-transcript-purr.png',
-      localPath,
+      localPath: expect.stringMatching(PUBLISHED_ATTEMPT_PATH),
     };
+    const publishedPath = response.attachments?.[0]?.localPath;
+    expect(publishedPath?.startsWith(`${personalImagesDir}/`)).toBe(true);
+    expect(readFileSync(publishedPath!)).toEqual(GENERATED_PNG_BYTES);
     expect(response.content).toBe('Your selfie is attached below.');
     expect(response.attachments).toEqual([expectedAttachment]);
     expect(runtime.emitTelemetry).not.toHaveBeenCalledWith(
@@ -2301,7 +2314,7 @@ describe('handleMessageForTurn fatigue enforcement', () => {
     };
     const companionDataDir = makeTempDir();
     const localPath = join(companionDataDir, 'recovered-private-artifact.png');
-    writeFileSync(localPath, Buffer.from('png-bytes'));
+    writeFileSync(localPath, GENERATED_PNG_BYTES);
     writeFileSync(`${localPath}.image-meta.json`, JSON.stringify({
       schemaVersion: 1,
       sensitivityClassification: {

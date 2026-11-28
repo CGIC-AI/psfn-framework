@@ -36,10 +36,8 @@ import {
   parseComfyUiMcpResult,
   type ComfyUiMcpInvoker,
 } from './comfyui-mcp.js';
-import {
-  getPreparedImageSourceUrl,
-  prepareImageResultAssets,
-} from './asset-validation.js';
+import { getPreparedImageSourceUrl } from './asset-validation.js';
+import { prepareImageResultAssets } from './asset-preparation.js';
 import { ImageProviderResponseError } from './provider-response.js';
 import {
   persistImageArtifactTransaction,

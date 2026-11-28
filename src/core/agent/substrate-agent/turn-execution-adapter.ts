@@ -35,6 +35,7 @@ import type { ContextBudgetTurnCharacteristics } from '../../../shared/context-b
 import type { ConversationScopeSpeaker } from '../../session/conversation-scope.js';
 import type { CapturedSessionReads } from '../../session/manager/captured-session-owner.js';
 import type { ImageVisionReviewer } from '../../../shared/contracts/image-vision-review.js';
+import type { GeneratedImageAssetPreparer } from '../../../primitives/images/generated-media.js';
 import type { VisionIntakeImageScreenerPort } from './vision-attachments.js';
 import type { ObserverEvalSidecarRuntime } from '../../eval/observer-sidecar/types.js';
 import type { FatigueBudgetPort } from '../fatigue/fatigue-budget.js';
@@ -178,6 +179,7 @@ export interface TurnExecutionAdapterOptions {
   llmClient: LLMProviderPort;
   runtime: ProviderRuntime;
   imageVisionReviewer: ImageVisionReviewer | null;
+  generatedImageAssetPreparer: GeneratedImageAssetPreparer | null;
   /** htm9.8 vision intake screener; null when the firewall is not wired. */
   visionIntakeScreener: VisionIntakeImageScreenerPort | null;
   cogSecMode: IntakeFirewallMode;
@@ -231,6 +233,7 @@ export function createTurnExecutionRuntimeAdapter(
     llmClient: options.llmClient,
     runtime: options.runtime,
     imageVisionReviewer: options.imageVisionReviewer,
+    generatedImageAssetPreparer: options.generatedImageAssetPreparer,
     visionIntakeScreener: options.visionIntakeScreener,
     cogSecMode: options.cogSecMode,
     sessionManager: options.sessionManager,

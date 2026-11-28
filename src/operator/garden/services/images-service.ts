@@ -18,7 +18,7 @@ import {
   type PinnedRegularFileStat,
   type ReadPinnedFile,
 } from '../../../persistence/pinned-filesystem.js';
-import { DEFAULT_REMOTE_IMAGE_MAX_BYTES } from '../../../primitives/images/remote-fetch.js';
+import { DEFAULT_REMOTE_IMAGE_MAX_BYTES } from '../../../primitives/images/inline-image.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import {
   ImageReferenceStore,

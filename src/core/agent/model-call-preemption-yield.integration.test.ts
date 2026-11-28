@@ -155,10 +155,11 @@ const DELIBERATION_CORRELATION: Partial<CorrelationMetadata> = {
 };
 
 /**
- * The identified preemptor: an episode-synthesis theme decision (purpose
- * `decision`, call type `memory`), which the lane resolver places on
- * background_continuation, above maintenance_reflection. In the soak it was
- * the other companion's; the one-tenant usage store here books both calls.
+ * The preemptor class: a memory decision call (work-spec purpose `decision`,
+ * call type `memory`), which the lane resolver places on background_continuation,
+ * above maintenance_reflection. In the soak the inferred caller was the other
+ * companion's episode-synthesis theme decision; the one-tenant usage store here
+ * books both calls under one companion.
  */
 const THEME_DECISION_CORRELATION: CorrelationMetadata = {
   companionId: COMPANION_ID,

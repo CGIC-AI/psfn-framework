@@ -746,6 +746,9 @@ export class LLMClient {
               catalogModel: accountingPrice.catalog.catalogModel,
               endpointTag: accountingPrice.catalog.endpointTag,
               fetchedAtMs: accountingPrice.catalog.fetchedAtMs,
+              ...(accountingPrice.catalog.cacheBilledAtPromptRate
+                ? { cacheBilledAtPromptRate: accountingPrice.catalog.cacheBilledAtPromptRate }
+                : {}),
             }
           : {}),
         ...(accountingPrice.catalogUnavailable ? { catalogUnavailable: accountingPrice.catalogUnavailable } : {}),

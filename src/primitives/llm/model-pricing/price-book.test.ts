@@ -86,13 +86,21 @@ describe('model price book (lomm1)', () => {
     expect(book.resolve(slot, nowMs)).toEqual({
       source: 'catalog',
       rates: { inputPer1MUsd: 1.4, outputPer1MUsd: 4.4, cacheReadPer1MUsd: 0.26, cacheWritePer1MUsd: 1.4, currency: 'USD' },
-      catalog: { catalogModel: 'acme/model-7', upstreamProvider: 'acme', endpointTag: 'acme/fp8', fetchedAtMs: 1_000_000 },
+      catalog: {
+        catalogModel: 'acme/model-7',
+        upstreamProvider: 'acme',
+        endpointTag: 'acme/fp8',
+        fetchedAtMs: 1_000_000,
+        // The endpoint lists a cache-read price but none for cache writes.
+        cacheBilledAtPromptRate: ['cacheWrite'],
+      },
     });
     expect(book.status()[0]).toMatchObject({
       slotKey: 'glm',
       source: 'catalog',
       endpointTag: 'acme/fp8',
       fetchedAtMs: 1_000_000,
+      cacheBilledAtPromptRate: ['cacheWrite'],
       // The owner price disagrees with the vendor's: the vendor's is booked, and the status says so.
       ownerPriceDiffers: { owner: { inputPer1MUsd: 3, outputPer1MUsd: 15 } },
     });
@@ -100,6 +108,34 @@ describe('model price book (lomm1)', () => {
     // Past maxAgeMinutes the quote is not used: back to the owner price, flagged stale.
     nowMs += 121 * MINUTE_MS;
     expect(book.resolve(slot, nowMs)).toMatchObject({ source: 'owner', catalogUnavailable: 'stale' });
+  });
+
+  it('tells the operator which cache buckets an endpoint leaves unpriced, and only those', async () => {
+    const both = entry('both', { pricing: { upstreamProvider: 'acme' } });
+    const none = entry('none', { routing: { providerOrder: ['cheaphost'] } });
+    const [cheapHost] = vendorListing().data.endpoints;
+    const listing = {
+      data: {
+        endpoints: [cheapHost, {
+          tag: 'acme/fp8',
+          pricing: { prompt: '0.0000014', completion: '0.0000044', input_cache_read: '0.00000026', input_cache_write: '0.00000175' },
+        }],
+      },
+    };
+    const book = new ModelPriceBook({
+      config: { providerRegistry, modelRegistry: registry([both, none]) },
+      fetch: async () => jsonResponse(listing),
+    });
+    await book.refresh();
+    const [listed, unlisted] = book.status();
+    expect(listed).toMatchObject({ slotKey: 'both', endpointTag: 'acme/fp8', rates: { cacheWritePer1MUsd: 1.75 } });
+    expect(listed).not.toHaveProperty('cacheBilledAtPromptRate');
+    expect(unlisted).toMatchObject({
+      slotKey: 'none',
+      endpointTag: 'cheaphost',
+      rates: { inputPer1MUsd: 0.1, cacheReadPer1MUsd: 0.1, cacheWritePer1MUsd: 0.1 },
+      cacheBilledAtPromptRate: ['cacheRead', 'cacheWrite'],
+    });
   });
 
   it('prices a direct provider slot from the catalogue only when the owner names its catalogue model', async () => {

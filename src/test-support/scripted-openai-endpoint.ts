@@ -13,6 +13,8 @@ export type ScriptedEndpointAnswer =
   | 'role_chunk_then_hang'
   /** Stream some text without usage, then stall. */
   | 'partial_text_then_hang'
+  /** A provider that refuses the key (the round 5 fallback model). */
+  | 'http_403'
   | 'http_500'
   | 'http_504'
   /** Stream a short reply with usage. */
@@ -40,6 +42,7 @@ export interface ScriptedAnswerOptions {
 
 const SCRIPTED_REPLY = 'done';
 const SCRIPTED_USAGE = { prompt_tokens: 40, completion_tokens: 2, total_tokens: 42 };
+const SCRIPTED_HTTP_STATUS = { http_403: 403, http_500: 500, http_504: 504 } as const;
 
 function sse(res: ServerResponse, chunk: unknown): void {
   res.write(`data: ${JSON.stringify(chunk)}\n\n`);
@@ -60,8 +63,8 @@ export async function startScriptedOpenAIEndpoint(): Promise<ScriptedOpenAIEndpo
       open.add(res);
       res.on('close', () => open.delete(res));
       const id = `scripted-${String(requests)}`;
-      if (answer === 'http_500' || answer === 'http_504') {
-        res.writeHead(answer === 'http_500' ? 500 : 504, { 'content-type': 'application/json' });
+      if (answer === 'http_403' || answer === 'http_500' || answer === 'http_504') {
+        res.writeHead(SCRIPTED_HTTP_STATUS[answer], { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: { message: 'scripted upstream failure' } }));
         arrived();
         return;

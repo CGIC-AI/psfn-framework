@@ -112,6 +112,29 @@ describe('ModelCallGate preemption and capacity', () => {
     expect(typeof events[0]!.waitedMs).toBe('number');
   });
 
+  it('names the preemptor and the preempted call in preemption telemetry (erv1q)', async () => {
+    const events: ModelCallPreemptionTelemetry[] = [];
+    const gate = new ModelCallGate({ onPreemption: (event) => events.push(event) });
+    const reflection = blockingExecute();
+    const reflectionPromise = gate.run(
+      { resourceKey: RESOURCE, runtimeClass: MAINTENANCE_REFLECTION_RUNTIME_CLASS, origin: 'scheduled:agent.turn.prompt' },
+      reflection.run,
+    );
+    await reflection.started;
+    await gate.run(
+      { resourceKey: RESOURCE, runtimeClass: BACKGROUND_CONTINUATION_RUNTIME_CLASS, origin: 'memory:memory.episodic_themes' },
+      async () => 'theme decision',
+    );
+    await expect(reflectionPromise).rejects.toBeInstanceOf(ModelCallPreemptedError);
+
+    expect(events).toEqual([expect.objectContaining({
+      preemptorRuntimeClass: BACKGROUND_CONTINUATION_RUNTIME_CLASS,
+      preemptedRuntimeClass: MAINTENANCE_REFLECTION_RUNTIME_CLASS,
+      preemptorOrigin: 'memory:memory.episodic_themes',
+      preemptedOrigin: 'scheduled:agent.turn.prompt',
+    })]);
+  });
+
   // mmo9.7.4: a welfare-escalated background call declares preemptionProtected so
   // the gate does not abort it — this is what breaks the preempt→defer→preempt
   // starvation loop. It is a per-call override of the SINGLE preemptable check,

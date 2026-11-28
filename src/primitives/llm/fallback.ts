@@ -2,6 +2,7 @@ import { createComponentLogger } from '../../shared/logger.js';
 import type { CorrelationMetadata } from '../../shared/contracts/runtime.js';
 import { toError } from '../../shared/utils/errors.js';
 import { classifyLLMError } from './error-classify.js';
+import { isModelCallPreemptedError } from './model-call-gate.js';
 import type { RoutingCandidate, RoutingPurpose } from './routing.js';
 import { toCorrelationLogFields } from './correlation.js';
 
@@ -115,8 +116,15 @@ export class FallbackRunner {
     const explicitNonRecoverable = rawError instanceof NonRecoverableFallbackError;
     const err = unwrapFallbackError(rawError);
     const candidate = orderedCandidates[attempt - 1]!;
-    if (explicitNonRecoverable && rawError.callerCancelled) {
-      log.info('Model call cancelled by its caller; not trying fallback models', {
+    // erv1q: a model-call gate preemption is this model yielding its slot to
+    // higher-priority work, not a failure of the model. It never cools the
+    // candidate down or walks the chain; it surfaces so the caller retries on
+    // the same model or defers.
+    const preempted = isModelCallPreemptedError(err);
+    if (preempted || (explicitNonRecoverable && rawError.callerCancelled)) {
+      log.info(preempted
+        ? 'Model call preempted at the model-call gate; not trying fallback models'
+        : 'Model call cancelled by its caller; not trying fallback models', {
         purpose,
         model: candidate.model,
         provider: candidate.provider,

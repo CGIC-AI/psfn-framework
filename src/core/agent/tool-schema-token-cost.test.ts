@@ -122,16 +122,20 @@ describe('full callable catalog schema token cost', () => {
       // `tool_search` for progressive TypeScript SDK discovery; full catalog grows
       // slightly (+1525 bytes / +338 tokens) while the upfront Hybrid Code Mode
       // provider wire payload drops ~87% below the pre-Phase-3 baseline (measured below).
+      // psfn-framework-mv4xr declared north_star per-action idempotency
+      // (list idempotent, writes effectful) through the existing schema key:
+      // +172 bytes / +45 tokens on both payloads.
       // psfn-framework-xzt46 added self_status reasoning_read / reasoning_set /
       // reasoning_clear and their level / scope fields:
       // +680 bytes / +154 tokens before, +933 bytes / +211 tokens after.
-      beforeTokens: 18_220,
-      afterTokens: 22_338,
+      // Both together (shakedown candidate): the sum of the two deltas.
+      beforeTokens: 18_265,
+      afterTokens: 22_383,
       deltaTokens: 4_118,
-      beforeBytes: 85_559,
-      afterBytes: 101_796,
-      providerSchemaHash: 'c31782ef2a779b5bc7413864cc89fe91ccebd912bebcffb1fb77dfe00304ecea',
-      parameterSchemaHash: 'd132b1d30febf76438ec5b66679875f4da829c01f8cc18cf2fe1e612457d90f1',
+      beforeBytes: 85_731,
+      afterBytes: 101_968,
+      providerSchemaHash: 'be7d0982337fea6021f1bf769015008c26a6b7b00ae491167f04dde861dcf765',
+      parameterSchemaHash: 'f5af75020f79afb8d9606aeecca784a11402cfc581d8480cbbfb1553bee18ba1',
     });
 
     // The additional description tokens affect an uncached request. A stable

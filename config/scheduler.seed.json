@@ -285,7 +285,8 @@
       "chooserMaxOutputTokens": 4096,
       "projectListCap": 8,
       "projectMetadataChars": 120,
-      "silencePersistenceMinutes": 180
+      "silencePersistenceMinutes": 180,
+      "chooserReasoningDeadlineMs": 300000
     }
   },
   "weightedThoughtOutreach": {
@@ -416,7 +417,7 @@
     "reflectionMaxTokens": 4096
   },
   "blindReviewer": {
-    "enabled": false,
+    "enabled": true,
     "intervalMs": 3600000,
     "maxWorkers": 1,
     "maxIngestPerRun": 64,

@@ -1,16 +1,34 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { LLMContext } from '../../shared/contracts/runtime.js';
+import type { ModelUsageBudgetQueryPort } from '../../shared/telemetry/model-usage.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../test-support/postgres-test-harness.js';
-import { ModelBudgetController } from '../../primitives/llm/model-budget.js';
+import { ModelBudgetController, ModelBudgetExceededError } from '../../primitives/llm/model-budget.js';
+import { LLMClient } from '../../primitives/llm/client.js';
+import { PiProviderRuntime } from '../../primitives/llm/provider-runtime.js';
 import { createPostgresPool } from '../postgres.js';
 import { PostgresModelUsageStore } from './model-usage-store.js';
-import { createGatewayJevDecisionService } from '../../boundary/gateway/jev-decision-service.js';
+import {
+  createGatewayJevDecisionService,
+  type GatewayJevDecisionService,
+} from '../../boundary/gateway/jev-decision-service.js';
+import { jevRequestCostBoundsUsd } from '../../boundary/gateway/jev-decision-pricing.js';
+import { buildAgentDecisionRuntime } from '../../app/agent/decision/decision-runtime.js';
+import { buildJevDecisionsRequestBody, type DecisionsFetch } from '../../primitives/llm/decision/jev-transport.js';
+import {
+  TUTORIAL_REQUEST_BODY,
+  TUTORIAL_RESPONSE_BODY,
+} from '../../primitives/llm/decision/jev-transport.test-fixtures.js';
+import type { DecisionQuestionSet } from '../../primitives/llm/decision/types.js';
+import { buildLLMWorkSpec } from '../../primitives/llm/work-spec.js';
+import type { HealthEvent } from '../../shared/contracts/health-event.js';
+import { EventBus } from '../../shared/event-bus.js';
 import { createDefaultDecisionBackendSettings } from '../../system/config/decision-backend-config.js';
 
 const TEST_IMAGE = 'postgres:16.8-alpine';
@@ -84,6 +102,85 @@ function makeBudgetConfig(dataDir: string): SubstrateConfig {
       models: [MODEL_ENTRY],
     },
   };
+}
+
+const JEV_CEILING_PRICING = { inputPer1MUsd: 0.5, outputPer1MUsd: 2, maxOutputTokens: 400 };
+const CEILING_QUESTIONS = TUTORIAL_REQUEST_BODY.questions as unknown as DecisionQuestionSet;
+const CEILING_REQUEST = {
+  siteId: 'memory.rerank' as const,
+  state: TUTORIAL_REQUEST_BODY.state,
+  questions: CEILING_QUESTIONS,
+  workSpec: buildLLMWorkSpec({ purpose: 'decision', durable: false }),
+};
+
+function jevCeilingWorstCaseUsd(): number {
+  const { model } = createDefaultDecisionBackendSettings().jev;
+  return jevRequestCostBoundsUsd(
+    JEV_CEILING_PRICING,
+    buildJevDecisionsRequestBody(model, CEILING_REQUEST.state, CEILING_QUESTIONS),
+  ).worstCaseUsd;
+}
+
+/**
+ * What one answered tutorial call books against the ceiling: OpenRouter's
+ * billed cost wins over the local estimate (lomm1), so the fixture reply's
+ * `usage.cost` is the spend the next admission reads.
+ */
+const JEV_TUTORIAL_BILLED_USD = (TUTORIAL_RESPONSE_BODY as { usage: { cost: number } }).usage.cost;
+
+/**
+ * A daily ceiling that admits exactly one answered call: one worst case fits,
+ * one billed answer plus the next worst case does not.
+ */
+const ONE_ANSWER_CEILING = (): number => jevCeilingWorstCaseUsd() + JEV_TUTORIAL_BILLED_USD / 2;
+
+/** A Jev-enabled config whose daily ceiling is `ceiling` USD, or `ceiling` call worst cases when a multiple. */
+function makeJevCeilingConfig(dataDir: string, ceiling: number | (() => number)): SubstrateConfig {
+  const config = makeBudgetConfig(dataDir);
+  const defaults = createDefaultDecisionBackendSettings();
+  config.decisionBackend = {
+    ...defaults,
+    mode: 'jev',
+    jev: {
+      ...defaults.jev,
+      pricing: JEV_CEILING_PRICING,
+      dailyBudgetUsd: typeof ceiling === 'function' ? ceiling() : jevCeilingWorstCaseUsd() * ceiling,
+    },
+  };
+  config.openRouterApiBaseUrl = 'https://openrouter.test/api/v1';
+  config.credentialVault = { resolveOptional: () => 'sk-or-test-key' } as unknown as SubstrateConfig['credentialVault'];
+  config.openRouterApiKeyRef = { source: 'env', envName: 'OPENROUTER_API_KEY' } as SubstrateConfig['openRouterApiKeyRef'];
+  return config;
+}
+
+/** The agent's decision runtime, reaching the gateway service as llm.decide does. */
+function buildJevCeilingDecisionRuntime(config: SubstrateConfig, jev: GatewayJevDecisionService, dataDir: string) {
+  return buildAgentDecisionRuntime({
+    config,
+    llmProvider: {
+      complete: async () => ({
+        content: JSON.stringify({
+          answers: {
+            is_bug: { type: 'noul', noul: 0.5 },
+            team: {
+              type: 'choice',
+              choice: 'frontend',
+              probabilities: { payments: 0.2, frontend: 0.7, account: 0.1 },
+              confidence: 0.6,
+            },
+            urgency: { type: 'score', score: 1, probabilities: { 0: 0.2, 1: 0.6, 2: 0.2 }, confidence: 0.5 },
+          },
+        }),
+        toolCalls: [],
+        model: 'local-test-model',
+        inputTokens: 0,
+        outputTokens: 0,
+        stopReason: 'stop',
+      }),
+    } as never,
+    gateway: { decide: async (params) => await jev.decide({ ...params, companionId: 'companion-a' }) },
+    companionDataDir: dataDir,
+  });
 }
 
 describe('Postgres model-usage budget projection', () => {
@@ -227,6 +324,160 @@ describe('Postgres model-usage budget projection', () => {
         nowMs,
       });
       expect(preflight.allowed).toBe(true);
+    } finally {
+      await pool.end();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('refuses Jev at its daily ceiling, answers locally, and reports it once (na1r9)', async () => {
+    if (!harness) throw new Error('Postgres test harness is unavailable');
+    const { databaseUrl } = await harness.createDatabase();
+    const pool = createPostgresPool(databaseUrl, {
+      applicationName: 'model-usage-jev-daily-ceiling',
+      allowExitOnIdle: true,
+      max: 2,
+    });
+    const dataDir = mkdtempSync(join(tmpdir(), 'model-usage-jev-daily-ceiling-'));
+    const config = makeJevCeilingConfig(dataDir, ONE_ANSWER_CEILING);
+    try {
+      const store = new PostgresModelUsageStore(pool, { companionId: 'companion-a' });
+      // Chat spend far above the Jev ceiling: the ceiling counts only Jev rows.
+      await store.recordUsageEvent({
+        logicalCallId: 'chat-before-ceiling',
+        attempt: 1,
+        startedAtMs: Date.now() - 2_000,
+        completedAtMs: Date.now() - 1_000,
+        status: 'success',
+        callKind: 'chat',
+        attribution: { callType: 'chat', purpose: 'chat', service: 'chat', process: 'agent' },
+        provider: MODEL_ENTRY.identity.provider,
+        model: MODEL_ENTRY.identity.model,
+        inputTokens: 1_000,
+        outputTokens: 100,
+        estimatedCostUsd: 5,
+        costSource: 'estimate',
+      });
+      const healthEvents: HealthEvent[] = [];
+      const eventBus = new EventBus();
+      eventBus.on('runtime.health.event', ({ event }) => { healthEvents.push(event); });
+      const fetch = vi.fn<DecisionsFetch>(async () => ({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(TUTORIAL_RESPONSE_BODY),
+      }));
+      const jev = createGatewayJevDecisionService({
+        config,
+        requireCompanionAttribution: false,
+        usageRecorder: store,
+        budgetQuery: store,
+        healthEvents: eventBus,
+        fetch,
+      });
+      const decisions = buildJevCeilingDecisionRuntime(config, jev, dataDir);
+
+      await expect(decisions.decide(CEILING_REQUEST)).resolves.toMatchObject({ ok: true, backend: 'jev' });
+      const jevScope = { companionId: 'companion-a', attribution: { service: 'decision', process: 'jev' } };
+      const jevSpentUsd = (await store.getModelBudgetSpend(Date.now(), jevScope)).dailyEstimatedCostUsd;
+      // Fixture arithmetic: one ledgered answer plus the next worst case crosses the ceiling.
+      const ceilingUsd = config.decisionBackend!.jev.dailyBudgetUsd!;
+      expect(jevSpentUsd).toBeGreaterThan(0);
+      expect(jevSpentUsd + jevCeilingWorstCaseUsd()).toBeGreaterThan(ceilingUsd);
+
+      await expect(decisions.decide(CEILING_REQUEST))
+        .resolves.toMatchObject({ ok: true, backend: 'local-fallback' });
+      await expect(jev.decide({ ...CEILING_REQUEST, companionId: 'companion-a' }))
+        .rejects.toMatchObject({ reasonCode: 'jev_daily_budget_exceeded' });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(healthEvents).toHaveLength(1));
+      expect(healthEvents[0]).toMatchObject({
+        code: 'decision_budget_exceeded',
+        severity: 'degraded',
+        provenance: { process: 'gateway', component: 'decision' },
+        evidence: { spentUsd: jevSpentUsd, limitUsd: ceilingUsd },
+      });
+      // Refusals are not ledgered, and the companion's chat budget is untouched.
+      expect((await store.getModelBudgetSpend(Date.now(), jevScope)).dailyEstimatedCostUsd).toBe(jevSpentUsd);
+      expect((await store.getModelBudgetSpend(Date.now())).dailyEstimatedCostUsd).toBeCloseTo(5 + jevSpentUsd, 9);
+    } finally {
+      await pool.end();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('reserves an in-flight Jev call so concurrent calls cannot share one spend read (na1r9)', async () => {
+    if (!harness) throw new Error('Postgres test harness is unavailable');
+    const { databaseUrl } = await harness.createDatabase();
+    const pool = createPostgresPool(databaseUrl, {
+      applicationName: 'model-usage-jev-ceiling-concurrency',
+      allowExitOnIdle: true,
+      max: 2,
+    });
+    const dataDir = mkdtempSync(join(tmpdir(), 'model-usage-jev-ceiling-concurrency-'));
+    const config = makeJevCeilingConfig(dataDir, 1.5);
+    try {
+      const store = new PostgresModelUsageStore(pool, { companionId: 'companion-a' });
+      const fetch = vi.fn<DecisionsFetch>(async () => ({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(TUTORIAL_RESPONSE_BODY),
+      }));
+      const healthEvents: HealthEvent[] = [];
+      const eventBus = new EventBus();
+      eventBus.on('runtime.health.event', ({ event }) => { healthEvents.push(event); });
+      const jev = createGatewayJevDecisionService({
+        config,
+        requireCompanionAttribution: false,
+        usageRecorder: store,
+        budgetQuery: store,
+        healthEvents: eventBus,
+        fetch,
+      });
+      const input = { ...CEILING_REQUEST, companionId: 'companion-a' };
+      const settled = await Promise.allSettled([jev.decide(input), jev.decide(input)]);
+      expect(settled.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      // Refused only by the concurrent reservation, not by ledgered spend:
+      // transient, so the day's one report is not spent on it.
+      expect(healthEvents).toEqual([]);
+    } finally {
+      await pool.end();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('keeps each companion on its own Jev ceiling in a fleet ledger (na1r9)', async () => {
+    if (!harness) throw new Error('Postgres test harness is unavailable');
+    const { databaseUrl } = await harness.createDatabase();
+    const pool = createPostgresPool(databaseUrl, {
+      applicationName: 'model-usage-jev-ceiling-fleet',
+      allowExitOnIdle: true,
+      max: 2,
+    });
+    const dataDir = mkdtempSync(join(tmpdir(), 'model-usage-jev-ceiling-fleet-'));
+    const config = makeJevCeilingConfig(dataDir, ONE_ANSWER_CEILING);
+    const companionA = '11111111-1111-4111-8111-111111111111';
+    const companionB = '22222222-2222-4222-8222-222222222222';
+    try {
+      // The fleet gateway's store: no tenant, every row carries its companion.
+      const store = new PostgresModelUsageStore(pool, { fleetAggregation: true });
+      const fetch = vi.fn<DecisionsFetch>(async () => ({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(TUTORIAL_RESPONSE_BODY),
+      }));
+      const jev = createGatewayJevDecisionService({
+        config,
+        requireCompanionAttribution: true,
+        usageRecorder: store,
+        budgetQuery: store,
+        fetch,
+      });
+      await expect(jev.decide({ ...CEILING_REQUEST, companionId: companionA })).resolves.toMatchObject({ ok: true });
+      await expect(jev.decide({ ...CEILING_REQUEST, companionId: companionA }))
+        .rejects.toMatchObject({ reasonCode: 'jev_daily_budget_exceeded' });
+      await expect(jev.decide({ ...CEILING_REQUEST, companionId: companionB })).resolves.toMatchObject({ ok: true });
+      expect(fetch).toHaveBeenCalledTimes(2);
     } finally {
       await pool.end();
       rmSync(dataDir, { recursive: true, force: true });
@@ -440,5 +691,315 @@ describe('Postgres model-usage budget projection', () => {
       await pool.end();
       rmSync(dataDir, { recursive: true, force: true });
     }
+  }, INTEGRATION_TIMEOUT_MS);
+});
+
+// ── psfn-framework-z18rx: admitted, unbooked calls hold their worst case ──
+
+const RESERVATION_API_KEY_ENV = 'PSFN_BUDGET_RESERVATION_TEST_KEY';
+const RESERVATION_BASE_URL = 'https://provider.reservation.test/v1';
+const RESERVATION_OUTPUT_CAP = 1_000;
+// $1,000 per million tokens: one call's worst case is a little over $1.
+const RESERVATION_RATE_PER_1M_USD = 1_000;
+
+type HeldAnswer = 'complete' | 'http_500';
+
+interface HeldRequest {
+  answer(kind: HeldAnswer): void;
+}
+
+/**
+ * Stands in for the provider at the fetch boundary: every chat-completions
+ * request is held open until the test answers it, so admitted calls stay in
+ * flight and unbooked for as long as the test needs.
+ */
+function holdProviderRequests() {
+  const held: HeldRequest[] = [];
+  const arrivals: Array<() => void> = [];
+  const fetchStub = vi.fn(async (_input: unknown, init?: RequestInit) => await new Promise<Response>(
+    (resolve, reject) => {
+      const signal = init?.signal ?? undefined;
+      const onAbort = () => reject(new DOMException('The operation was aborted.', 'AbortError'));
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+      held.push({
+        answer(kind) {
+          signal?.removeEventListener('abort', onAbort);
+          if (kind === 'http_500') {
+            resolve(new Response(JSON.stringify({ error: { message: 'scripted upstream failure' } }), {
+              status: 500,
+              headers: { 'content-type': 'application/json' },
+            }));
+            return;
+          }
+          const id = `held-${String(held.length)}`;
+          const chunks = [
+            { id, choices: [{ index: 0, delta: { role: 'assistant', content: 'done' } }] },
+            { id, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+            {
+              id,
+              choices: [],
+              usage: { prompt_tokens: 20, completion_tokens: RESERVATION_OUTPUT_CAP, total_tokens: 20 + RESERVATION_OUTPUT_CAP },
+            },
+          ];
+          const body = `${chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('')}data: [DONE]\n\n`;
+          resolve(new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+        },
+      });
+      arrivals.shift()?.();
+    },
+  ));
+  vi.stubGlobal('fetch', fetchStub);
+  return {
+    held,
+    dispatched: () => fetchStub.mock.calls.length,
+    /** Resolves once `count` requests have reached the provider. */
+    async untilDispatched(count: number): Promise<void> {
+      while (held.length < count) {
+        await new Promise<void>(resolve => arrivals.push(resolve));
+      }
+    },
+  };
+}
+
+function makeReservationConfig(dataDir: string, input: {
+  dailyUsdLimit: number;
+  capacity: number;
+}): SubstrateConfig {
+  const base = makeBudgetConfig(dataDir);
+  return {
+    ...base,
+    primaryModel: 'reservation-model',
+    primaryProvider: 'reservation-endpoint',
+    extractionModel: 'reservation-model',
+    extractionProvider: 'reservation-endpoint',
+    primaryMaxTokens: RESERVATION_OUTPUT_CAP,
+    extractionMaxTokens: RESERVATION_OUTPUT_CAP,
+    retryMaxAttempts: 0,
+    retryBaseDelayMs: 0,
+    modelRoster: undefined,
+    providerRegistry: {
+      schemaVersion: 1,
+      providers: [{
+        id: 'reservation-endpoint',
+        type: 'generic_openai',
+        enabled: true,
+        label: 'Reservation test endpoint',
+        apiBaseUrl: RESERVATION_BASE_URL,
+        apiKeyRef: { kind: 'env', envName: RESERVATION_API_KEY_ENV },
+        capacity: input.capacity,
+      }],
+    },
+    modelRegistry: {
+      schemaVersion: 1,
+      budgetPolicy: {
+        enabled: true,
+        dailyUsdLimit: input.dailyUsdLimit,
+        monthlyUsdLimit: 100,
+        currency: 'USD',
+      },
+      models: [{
+        id: 'reservation',
+        rank: 10,
+        apiKind: 'openai-completions',
+        identity: {
+          provider: 'reservation-endpoint',
+          model: 'reservation-model',
+          source: { type: 'configured' },
+        },
+        purposes: [{ purpose: 'chat', primary: true }, { purpose: 'background', primary: true }],
+        capabilities: { maxOutputTokens: RESERVATION_OUTPUT_CAP, contextWindow: 128_000 },
+        tuning: { maxOutputTokens: RESERVATION_OUTPUT_CAP, contextWindow: 128_000, thinkingEnabled: false },
+        cost: {
+          inputPer1MUsd: RESERVATION_RATE_PER_1M_USD,
+          outputPer1MUsd: RESERVATION_RATE_PER_1M_USD,
+          cacheReadPer1MUsd: RESERVATION_RATE_PER_1M_USD,
+          cacheWritePer1MUsd: RESERVATION_RATE_PER_1M_USD,
+          currency: 'USD',
+        },
+      }],
+    },
+  } as SubstrateConfig;
+}
+
+function reservationContext(requestId: string): LLMContext {
+  return {
+    systemPrompt: 'Summarize the session.',
+    messages: [{ role: 'user', content: 'We planted tomatoes.' }],
+    correlation: {
+      companionId: 'companion-a',
+      channelId: 'api:reservation',
+      channelType: 'api',
+      callType: 'background',
+      requestId,
+      turnId: `turn-${requestId}`,
+    },
+  };
+}
+
+const SEQUENCING_TIMEOUT_MS = 10_000;
+
+/** Observe a call's outcome without awaiting it. */
+function track(call: Promise<unknown>) {
+  let outcome: unknown;
+  let settled = false;
+  const done = call.then(
+    () => { outcome = 'completed'; },
+    (error: unknown) => { outcome = error; },
+  ).finally(() => { settled = true; });
+  return {
+    get settled() { return settled; },
+    get outcome() { return outcome; },
+    async result(): Promise<unknown> {
+      await done;
+      return outcome;
+    },
+  };
+}
+
+describe('model budget in-flight reservations through the real LLMClient (z18rx)', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()?.();
+    vi.unstubAllGlobals();
+    delete process.env[RESERVATION_API_KEY_ENV];
+  });
+
+  async function setup(input: { dailyUsdLimit: number; capacity: number }) {
+    if (!harness) throw new Error('Postgres test harness is unavailable');
+    process.env[RESERVATION_API_KEY_ENV] = 'reservation-test-key';
+    const { databaseUrl } = await harness.createDatabase();
+    const pool = createPostgresPool(databaseUrl, {
+      applicationName: 'model-budget-reservation',
+      allowExitOnIdle: true,
+      max: 4,
+    });
+    const dataDir = mkdtempSync(join(tmpdir(), 'model-budget-reservation-'));
+    cleanups.push(() => rmSync(dataDir, { recursive: true, force: true }));
+    cleanups.push(async () => await pool.end());
+    const config = makeReservationConfig(dataDir, input);
+    const store = new PostgresModelUsageStore(pool, { companionId: 'companion-a' });
+    // The real store, counting finished admission reads so the test can
+    // sequence on them rather than on sleeps.
+    let spendReads = 0;
+    const usageBudgetQuery: ModelUsageBudgetQueryPort = {
+      getModelBudgetSpend: async (...args) => {
+        const spend = await store.getModelBudgetSpend(...args);
+        spendReads += 1;
+        return spend;
+      },
+    };
+    const provider = holdProviderRequests();
+    const client = new LLMClient(config, {
+      runtime: new PiProviderRuntime(undefined, config),
+      usageRecorder: store,
+      usageBudgetQuery,
+    });
+    const complete = (requestId: string, signal?: AbortSignal) => track(client.complete(
+      reservationContext(requestId),
+      'background',
+      { disableRetry: true, ...(signal ? { signal } : {}) },
+    ));
+    const stream = (requestId: string) => track(client.stream(reservationContext(requestId)));
+    /** Resolves once `count` admissions have read spend and decided (their decision is synchronous after the read). */
+    const admissionsDecided = async (count: number) => {
+      await vi.waitFor(() => expect(spendReads).toBeGreaterThanOrEqual(count), {
+        timeout: SEQUENCING_TIMEOUT_MS,
+        interval: 5,
+      });
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    const bookedUsd = async () => (await store.getModelBudgetSpend(
+      Date.now(),
+      { companionId: 'companion-a' },
+      [],
+    )).dailyEstimatedCostUsd;
+    return { provider, complete, stream, admissionsDecided, bookedUsd };
+  }
+
+  it('admits only the calls whose worst cases fit while earlier admissions are unbooked', async () => {
+    const limitUsd = 3.5;
+    const { provider, complete, stream, admissionsDecided, bookedUsd } = await setup({
+      dailyUsdLimit: limitUsd,
+      capacity: 8,
+    });
+
+    // Foreground streams and background completions compete for the same headroom.
+    const calls = [
+      stream('concurrent-stream-a'),
+      stream('concurrent-stream-b'),
+      complete('concurrent-c'),
+      complete('concurrent-d'),
+      complete('concurrent-e'),
+    ];
+    await admissionsDecided(calls.length);
+    await provider.untilDispatched(3);
+
+    // Three worst cases of ~$1.02 fit under $3.50; the other two are refused
+    // before dispatch instead of being admitted on the same empty snapshot.
+    expect(provider.dispatched()).toBe(3);
+    expect(calls.filter(call => call.settled)).toHaveLength(2);
+    for (const request of provider.held) request.answer('complete');
+    const outcomes = await Promise.all(calls.map(async call => await call.result()));
+    expect(outcomes.filter(outcome => outcome === 'completed')).toHaveLength(3);
+    const refusals = outcomes.filter(outcome => outcome instanceof ModelBudgetExceededError);
+    expect(refusals).toHaveLength(2);
+    for (const refusal of refusals) {
+      expect((refusal as ModelBudgetExceededError).event.reason).toBe('daily_budget_exceeded');
+    }
+    const booked = await bookedUsd();
+    expect(booked).toBeGreaterThan(3);
+    expect(booked).toBeLessThanOrEqual(limitUsd);
+
+    // Booked calls released their holds: the next call is judged on the ledger alone.
+    expect(await complete('after-booking').result()).toBeInstanceOf(ModelBudgetExceededError);
+    expect(provider.dispatched()).toBe(3);
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('releases the hold of a call aborted at the gate and of a call that failed at the provider', async () => {
+    const { provider, complete, admissionsDecided, bookedUsd } = await setup({ dailyUsdLimit: 2.5, capacity: 1 });
+
+    const holder = complete('gate-holder');
+    await provider.untilDispatched(1);
+    const waiterAbort = new AbortController();
+    const waiter = complete('gate-waiter', waiterAbort.signal);
+    await admissionsDecided(2);
+    expect(waiter.settled).toBe(false);
+
+    // Two holds (one in flight, one waiting at the one-slot gate) leave no room
+    // for a third: it is refused once its admission has decided.
+    const refused = complete('refused-while-two-hold');
+    await admissionsDecided(3);
+    await vi.waitFor(() => expect(refused.settled).toBe(true), { timeout: SEQUENCING_TIMEOUT_MS });
+    expect(refused.outcome).toBeInstanceOf(ModelBudgetExceededError);
+
+    waiterAbort.abort(new Error('caller cancelled'));
+    expect(await waiter.result()).toBeInstanceOf(Error);
+    expect(provider.dispatched()).toBe(1);
+    // The aborted waiter never dispatched or booked; with its hold gone the
+    // replacement is admitted while the holder is still in flight.
+    const replacement = complete('admitted-after-abort');
+    await admissionsDecided(4);
+    expect(replacement.settled).toBe(false);
+
+    // The in-flight call fails upstream and books $0; its hold is gone too.
+    provider.held[0]?.answer('http_500');
+    expect(await holder.result()).toBeInstanceOf(Error);
+    await provider.untilDispatched(2);
+    provider.held[1]?.answer('complete');
+    expect(await replacement.result()).toBe('completed');
+    const booked = await bookedUsd();
+    expect(booked).toBeGreaterThan(1);
+    expect(booked).toBeLessThan(1.1);
+
+    // One booked call ($1.02) plus a new worst case fits under $2.50 only if no hold leaked.
+    const last = complete('admitted-after-failure');
+    await provider.untilDispatched(3);
+    provider.held[2]?.answer('complete');
+    expect(await last.result()).toBe('completed');
   }, INTEGRATION_TIMEOUT_MS);
 });

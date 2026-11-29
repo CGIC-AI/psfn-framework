@@ -39,6 +39,7 @@ import type {
   ChargePolicyRuntimeLane,
   ChargePolicySurface,
 } from '../../shared/contracts/charge-policy.js';
+import type { RuntimeLaneClass } from '../../shared/contracts/runtime-lanes.js';
 import type {
   ImageGenerationResult,
   ImageCreateParams as PrimitiveImageCreateParams,
@@ -300,9 +301,27 @@ export interface LLMEmbedParams extends GatewayCorrelationParams {
 }
 
 /**
+ * Content-free attribution of one remote decision, for the gateway's model
+ * usage row only (psfn-framework-d5e0p.26). It is never sent to Jev.
+ * `runtimeLaneClass` is the decision work spec's lane, resolved once by the
+ * agent's single lane resolver.
+ */
+export interface DecisionUsageAttribution {
+  sessionId?: string;
+  turnId?: string;
+  requestId?: string;
+  channelId?: string;
+  channelType?: ChannelType;
+  callType?: ObservabilityCallType;
+  chargeLane?: ChargePolicyRuntimeLane;
+  runtimeLaneClass?: RuntimeLaneClass;
+}
+
+/**
  * Typed decision request for the optional remote (Jev) decision backend
  * (epic 4lf3r). No work spec or message history crosses: only the site id,
- * the JSON state and the typed questions.
+ * the JSON state, the typed questions and the usage attribution. Jev receives
+ * the state and questions only.
  */
 export interface LLMDecideParams {
   siteId: DecisionSiteId;
@@ -310,6 +329,7 @@ export interface LLMDecideParams {
   questions: DecisionQuestionSet;
   companionId?: string;
   telemetryVisibility?: TelemetryVisibility;
+  usageAttribution?: DecisionUsageAttribution;
 }
 
 export type LLMDecideResult = DecisionOutcome;

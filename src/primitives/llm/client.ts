@@ -53,6 +53,7 @@ import {
   normalizeModelIdForProvider,
   resolveModelUsageCostRates,
 } from './model-budget.js';
+import type { ModelBudgetReservation } from './model-budget-reservations.js';
 import { countMessageTokens } from './tokens.js';
 import type { LLMProviderPort, LLMProviderStreamOptions } from '../../core/agent/contracts.js';
 import {
@@ -85,6 +86,7 @@ import {
   normalizeLLMUsageDetails,
   resolveEmptyToolArgumentUsageMetadata,
   normalizeSharedRouteKey,
+  reasoningUsageMetadata,
   stripProviderResponseTerminatorArtifact,
 } from './client-response-helpers.js';
 import {
@@ -392,12 +394,19 @@ export class LLMClient {
    * mmo9.7.1: clamp a candidate's output token budget to the work spec's
    * declared `maxOutputTokens`. Only ever reduces the ceiling (fail closed);
    * absent cap leaves the candidate untouched.
+   *
+   * A work-spec cap sizes the visible answer. When the call carries a
+   * reasoning effort, reasoning tokens share the same max_tokens, so the cap
+   * would let the reasoning consume the answer: the candidate keeps its slot
+   * budget instead (owner tuning bounded by catalogue capability through
+   * resolveCompletionTokenBudget). psfn-framework-xzt46.
    */
   private applyWorkSpecOutputCap(
     candidate: RoutingCandidate,
     outputTokenCap: number | undefined,
   ): RoutingCandidate {
     if (outputTokenCap === undefined) return candidate;
+    if (this.requestCapability.sendsReasoning(candidate)) return candidate;
     const capped = Math.max(1, Math.min(candidate.maxTokens, Math.floor(outputTokenCap)));
     if (capped === candidate.maxTokens) return candidate;
     return { ...candidate, maxTokens: capped };
@@ -523,15 +532,20 @@ export class LLMClient {
     };
   }
 
-  private async evaluateBudgetPreflight(
+  /**
+   * Admit a candidate against the model budget. The returned reservation holds
+   * the call's worst case until the caller releases it after the call's usage
+   * is booked (psfn-framework-z18rx).
+   */
+  private async admitBudget(
     purpose: RoutingPurpose,
     candidate: RoutingCandidate,
     estimatedInputTokens: number,
     correlation: ResolvedCorrelationMetadata | undefined,
-  ): Promise<void> {
+  ): Promise<ModelBudgetReservation | null> {
     const service = this.resolveBudgetService(purpose, correlation);
     const process = this.resolveBudgetProcess(purpose, correlation);
-    const preflight = await this.budgetController.evaluatePreflight({
+    const preflight = await this.budgetController.admit({
       candidate,
       purpose,
       estimatedInputTokens: capInputTokensToContextWindow(estimatedInputTokens, candidate),
@@ -542,7 +556,7 @@ export class LLMClient {
     if (preflight.thresholdEvent) {
       this.onBudgetThresholdExceeded?.(preflight.thresholdEvent);
     }
-    if (preflight.allowed) return;
+    if (preflight.allowed) return preflight.reservation;
     if (preflight.accountingError) {
       log.error('Canonical model budget accounting query failed', {
         error: preflight.accountingError.message,
@@ -566,6 +580,7 @@ export class LLMClient {
       }
       throw error;
     }
+    return null;
   }
 
   private async reserveIcpConversationCost(
@@ -748,6 +763,7 @@ export class LLMClient {
           }
         : {}),
       ...(usageDetails?.raw ? { rawUsage: usageDetails.raw } : {}),
+      ...reasoningUsageMetadata(this.requestCapability.sentReasoningEffort(candidate), usageDetails),
       ...(Object.keys(providerCostReconciliation.providerCostEvidence).length > 0
         ? { providerCostEvidence: providerCostReconciliation.providerCostEvidence }
         : {}),
@@ -1637,23 +1653,29 @@ export class LLMClient {
           options.outputTokenCap,
         );
         options.onCandidateSelected?.(effectiveCandidate);
-        await this.evaluateBudgetPreflight(
+        const budgetReservation = await this.admitBudget(
           purpose,
           effectiveCandidate,
           options.estimatedInputTokens ?? 0,
           options.correlation,
         );
-        this.enforceImportRoutingPolicy(purpose, effectiveCandidate);
-        const result = await this.runWithModelCallGate(
-          purpose,
-          effectiveCandidate,
-          options.correlation,
-          preemptSignal => execute(effectiveCandidate, attempt, preemptSignal),
-          options.signal,
-          options.preemptionProtected,
-        );
-        throwIfFallbackAborted(options.signal);
-        return result;
+        try {
+          this.enforceImportRoutingPolicy(purpose, effectiveCandidate);
+          // `execute` books every attempt's usage before it settles, so the
+          // hold is released only once the ledger carries the call.
+          const result = await this.runWithModelCallGate(
+            purpose,
+            effectiveCandidate,
+            options.correlation,
+            preemptSignal => execute(effectiveCandidate, attempt, preemptSignal),
+            options.signal,
+            options.preemptionProtected,
+          );
+          throwIfFallbackAborted(options.signal);
+          return result;
+        } finally {
+          budgetReservation?.release();
+        }
       } catch (error) {
         throwIfFallbackAborted(options.signal);
         throw error;

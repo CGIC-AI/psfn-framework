@@ -79,6 +79,11 @@ function buildValidSchedulerConfig(): Record<string, unknown> {
       minSingleEntryChars: 120,
       topicSegmentationEnabled: false,
       maxPriorCandidates: 24,
+      sessionFailure: { maxAttempts: 5, retryBaseDelayMinutes: 60 },
+      finalPassIdleMinutes: 180,
+    },
+    groupMemoryExtraction: {
+      failureRetry: { maxAttempts: 6, baseDelayMinutes: 15, sweepIntervalMinutes: 5 },
     },
     sleepConsolidation: {
       reviewWindowDays: 60,
@@ -882,6 +887,46 @@ describe('scheduler config seed defaults', () => {
     });
   });
 
+  it('defaults the d5e0p.3 session-failure policy for owners written before it and fails closed on invalid values', () => {
+    withSeedDir((seedDir) => {
+      const config = buildValidSchedulerConfig();
+      const episodeSynthesis = { ...(config.episodeSynthesis as Record<string, unknown>) };
+      delete episodeSynthesis.sessionFailure;
+      config.episodeSynthesis = episodeSynthesis;
+      writeJson(join(seedDir, SCHEDULER_SEED_FILE_NAME), config);
+      expect(loadSchedulerSeedDefaults({ seedDir }).episodeSynthesis.sessionFailure)
+        .toEqual({ maxAttempts: 5, retryBaseDelayMinutes: 60 });
+
+      config.episodeSynthesis = { ...episodeSynthesis, sessionFailure: { maxAttempts: 2, retryBaseDelayMinutes: 15 } };
+      writeJson(join(seedDir, SCHEDULER_SEED_FILE_NAME), config);
+      expect(loadSchedulerSeedDefaults({ seedDir }).episodeSynthesis.sessionFailure)
+        .toEqual({ maxAttempts: 2, retryBaseDelayMinutes: 15 });
+
+      config.episodeSynthesis = { ...episodeSynthesis, sessionFailure: { maxAttempts: 0, retryBaseDelayMinutes: 15 } };
+      writeJson(join(seedDir, SCHEDULER_SEED_FILE_NAME), config);
+      expect(() => loadSchedulerSeedDefaults({ seedDir })).toThrow(/sessionFailure\.maxAttempts/u);
+    });
+  });
+
+  it('defaults the d5e0p.15 group-memory failure retry for owners written before it and fails closed', () => {
+    withSeedDir((seedDir) => {
+      const config = buildValidSchedulerConfig();
+      delete config.groupMemoryExtraction;
+      writeJson(join(seedDir, SCHEDULER_SEED_FILE_NAME), config);
+      expect(loadSchedulerSeedDefaults({ seedDir }).groupMemoryExtraction)
+        .toEqual({ failureRetry: { maxAttempts: 6, baseDelayMinutes: 15, sweepIntervalMinutes: 5 } });
+
+      config.groupMemoryExtraction = { failureRetry: { maxAttempts: 2 } };
+      writeJson(join(seedDir, SCHEDULER_SEED_FILE_NAME), config);
+      expect(loadSchedulerSeedDefaults({ seedDir }).groupMemoryExtraction.failureRetry)
+        .toEqual({ maxAttempts: 2, baseDelayMinutes: 15, sweepIntervalMinutes: 5 });
+
+      config.groupMemoryExtraction = { failureRetry: { sweepIntervalMinutes: 0 } };
+      writeJson(join(seedDir, SCHEDULER_SEED_FILE_NAME), config);
+      expect(() => loadSchedulerSeedDefaults({ seedDir })).toThrow(/failureRetry\.sweepIntervalMinutes/u);
+    });
+  });
+
   it('threads operator-set zet.7 episodic tuning values and fails closed on invalid ones', () => {
     withSeedDir((seedDir) => {
       const config = buildValidSchedulerConfig();
@@ -1033,6 +1078,22 @@ describe('social-autonomy owner-file config (jp36.8.2)', () => {
     expect(validated.socialAutonomy.freeTimeChooser.projectListCap).toBe(0);
   });
 
+  it('gives an owner file without chooserReasoningDeadlineMs the default and keeps an owner value', () => {
+    const inherited = validateSchedulerConfig(
+      { ...buildValidSchedulerConfig(), socialAutonomy: { freeTimeChooser: { chooserDeadlineMs: 60_000 } } },
+      'test',
+    );
+    expect(inherited.socialAutonomy.freeTimeChooser).toMatchObject({
+      chooserDeadlineMs: 60_000,
+      chooserReasoningDeadlineMs: 300_000,
+    });
+    const chosen = validateSchedulerConfig(
+      { ...buildValidSchedulerConfig(), socialAutonomy: { freeTimeChooser: { chooserReasoningDeadlineMs: 120_000 } } },
+      'test',
+    );
+    expect(chosen.socialAutonomy.freeTimeChooser.chooserReasoningDeadlineMs).toBe(120_000);
+  });
+
   it('warns when chooser silence can outlive the scheduler block interval', () => {
     const warnings: string[] = [];
     const validated = validateSchedulerConfig(
@@ -1127,6 +1188,10 @@ describe('social-autonomy owner-file config (jp36.8.2)', () => {
       [
         { socialAutonomy: { freeTimeChooser: { chooserDeadlineMs: 1.5 } } },
         /freeTimeChooser\.chooserDeadlineMs must be a finite integer >= 1/u,
+      ],
+      [
+        { socialAutonomy: { freeTimeChooser: { chooserReasoningDeadlineMs: 0 } } },
+        /freeTimeChooser\.chooserReasoningDeadlineMs must be a finite integer >= 1/u,
       ],
     ];
     for (const [override, pattern] of cases) {

@@ -111,7 +111,19 @@
     "minConversationalEntries": 2,
     "minSingleEntryChars": 120,
     "topicSegmentationEnabled": true,
-    "maxPriorCandidates": 24
+    "maxPriorCandidates": 24,
+    "sessionFailure": {
+      "maxAttempts": 5,
+      "retryBaseDelayMinutes": 60
+    },
+    "finalPassIdleMinutes": 180
+  },
+  "groupMemoryExtraction": {
+    "failureRetry": {
+      "maxAttempts": 6,
+      "baseDelayMinutes": 15,
+      "sweepIntervalMinutes": 5
+    }
   },
   "sleepConsolidation": {
     "reviewWindowDays": 60,
@@ -273,7 +285,8 @@
       "chooserMaxOutputTokens": 1024,
       "projectListCap": 8,
       "projectMetadataChars": 120,
-      "silencePersistenceMinutes": 180
+      "silencePersistenceMinutes": 180,
+      "chooserReasoningDeadlineMs": 300000
     }
   },
   "weightedThoughtOutreach": {
@@ -404,7 +417,7 @@
     "reflectionMaxTokens": 300
   },
   "blindReviewer": {
-    "enabled": false,
+    "enabled": true,
     "intervalMs": 3600000,
     "maxWorkers": 1,
     "maxIngestPerRun": 64,

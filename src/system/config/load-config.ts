@@ -33,6 +33,7 @@ import {
 import { FILESYSTEM_READ_PAGE_CONTRACT } from '../../shared/contracts/filesystem.js';
 import { createEmptySubagentRoleRegistryConfig } from '../../faculties/subagents/role-registry.js';
 import { createDefaultGroupMemorySettings } from './group-memory-config.js';
+import { createDefaultReasoningEffortSettings } from './reasoning-effort-config.js';
 import { createDefaultEmotionScopingSettings } from './emotion-scoping-config.js';
 import { createDefaultNarrativeEmotionAppraisalSettings } from './narrative-emotion-appraisal-config.js';
 import { createDefaultMemoryRetrievalPolicy } from './memory-retrieval-policy.js';
@@ -83,7 +84,7 @@ const DEFAULT_MEMORY_EXTRACTION_MIN_IMPORTANCE = 0.45;
 const DEFAULT_MEMORY_EXTRACTION_MIN_CONFIDENCE = 0.6;
 const DEFAULT_MEMORY_EXTRACTION_MIN_NOVELTY = 0.35;
 const DEFAULT_MEMORY_EXTRACTION_EMOTIONAL_INTENSITY_WEIGHT = 0.2;
-const DEFAULT_MEMORY_EXTRACTION_MAX_WRITES = 2;
+const DEFAULT_MEMORY_EXTRACTION_MAX_WRITES = 12;
 const DEFAULT_MEMORY_REFRESH_FAILURE_ALERT_THRESHOLD = 3;
 const DEFAULT_ACTIVE_MEMORY_INLINE_BUDGET_MS = 2_000;
 const DEFAULT_INTAKE_SCREENING_FAILURE_ALERT_THRESHOLD = 3;
@@ -109,9 +110,11 @@ const DEFAULT_CONTINUITY_MESSAGE_LIMIT = 10;
 const DEFAULT_SESSION_MIRROR_ENABLED = true;
 const DEFAULT_SESSION_MIRROR_MAX_CHARS = 220;
 const DEFAULT_SESSION_MIRROR_ACTIVE_WINDOW_MS = 1_800_000;
-const DEFAULT_THINK_MAX_TOKENS = 76_000;
-const DEFAULT_THINK_MAX_WALL_TIME_MS = 300_000;
-const DEFAULT_THINK_MAX_SUB_QUERIES = 24;
+// Bootstrap defaults match config/settings.seed.json, which raised the
+// workbench budget so bounded analyses can finish (8649328cb).
+const DEFAULT_THINK_MAX_TOKENS = 256_000;
+const DEFAULT_THINK_MAX_WALL_TIME_MS = 600_000;
+const DEFAULT_THINK_MAX_SUB_QUERIES = 60;
 // Mirrors DEFAULT_REPL_CONFIG.{executionTimeoutMs,outputTruncation} in
 // src/core/tools/analysis-workbench/types.ts — keep in lockstep.
 const DEFAULT_THINK_EXECUTION_TIMEOUT_MS = 5_000;
@@ -626,6 +629,7 @@ function loadConfigForMode(
     observerEvalSidecar: createDefaultObserverEvalSidecarSettings(),
     emosimProactivity: createDefaultEmoSimProactivitySettings(),
     sessionTailCache: createDefaultSessionTailCacheSettings(),
+    reasoningEffort: createDefaultReasoningEffortSettings(),
     webFetchAllowHttp: false,
     webFetchAllowInternalNetwork: false,
     homeAssistantEnabled: false,
@@ -642,7 +646,6 @@ function loadConfigForMode(
     // owner file is loaded and assigned during startup (bootstrap-helpers).
     subagentRoles: createEmptySubagentRoleRegistryConfig(),
     // Obsidian vault
-    obsidianAutoPublish: false,
     obsidianTimeoutMs: DEFAULT_OBSIDIAN_TIMEOUT_MS,
   };
 }

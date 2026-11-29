@@ -76,11 +76,13 @@ import type { IntakeQuarantineHoldPort } from '../../../core/cogsec/intake/quara
 import {
   callValidatedToolLessJsonScreener,
   neutralizeUntrustedDelimiters,
+  reportScreenerProviderRejection,
   screenerModelId,
   screenerModelLabel,
   stripJsonFences,
   type ScreenerBackend,
   type ScreenerModel,
+  type ScreenerProviderRejectedEvent,
   type ScreenerTestCompletion,
 } from './screener-transport.js';
 
@@ -603,6 +605,13 @@ export interface EvaluateL3Input {
    * Absent for direct mandatory-tier routing where L2 never ran.
    */
   l2?: { labels: readonly IntakeRiskLabel[]; injectionConfidence: number };
+  /**
+   * The reason L2 returned `escalate_l3`. L2 has already decided L3 must run
+   * (its own routing, or the intake.l2 decision-site threshold, which
+   * `shouldEscalateToL3` cannot see), so L3 runs on this reason instead of
+   * re-deriving its trigger from the L2 labels and confidence.
+   */
+  l2EscalationReason?: string;
   config: IntakePolicyConfig;
   /**
    * Startup-resolved models. Single mode treats these as an ordered failover
@@ -612,6 +621,13 @@ export interface EvaluateL3Input {
   backend: L3ScreenerBackend;
   /** Test seam; production uses the global fetch. */
   testCompletion?: ScreenerTestCompletion;
+  /**
+   * Standing-misconfiguration observer (mlhn3, 6lkdw): raised beside the
+   * unchanged fail-closed outcome when a provider refuses the request or the
+   * slot's key, so a dead screener model is one health condition rather than a
+   * silent stream of held items. Content-free.
+   */
+  onProviderRejected?: (event: ScreenerProviderRejectedEvent) => void;
   /** Usage ledger for each L3 provider dispatch (1fyyi). */
   usageLedger?: IntakeScreenerUsageLedger;
 }
@@ -670,7 +686,9 @@ function aggregateL3Verdicts(verdicts: L3Verdict[], dual: boolean): L3AggregateV
  */
 export async function evaluateL3(input: EvaluateL3Input): Promise<L3ScreeningOutcome> {
   const { config, context } = input;
-  const trigger = shouldEscalateToL3(config, context.sourceRiskTier, input.l2);
+  const trigger: L3EscalationTrigger = input.l2EscalationReason !== undefined
+    ? { escalate: true, reason: input.l2EscalationReason }
+    : shouldEscalateToL3(config, context.sourceRiskTier, input.l2);
   if (!trigger.escalate) {
     return { kind: 'skipped', reason: trigger.reason };
   }
@@ -711,6 +729,7 @@ export async function evaluateL3(input: EvaluateL3Input): Promise<L3ScreeningOut
       if (result.status === 'fulfilled') {
         verdicts.push(result.value);
       } else {
+        reportScreenerProviderRejection(result.reason, 'l3', models[index]!, input.onProviderRejected);
         const message = result.reason instanceof Error
           ? result.reason.message
           : String(result.reason);
@@ -728,6 +747,7 @@ export async function evaluateL3(input: EvaluateL3Input): Promise<L3ScreeningOut
         verdicts.push(await callModel(model));
         break;
       } catch (error) {
+        reportScreenerProviderRejection(error, 'l3', model, input.onProviderRejected);
         const message = error instanceof Error ? error.message : String(error);
         errors.push(`${screenerModelLabel(model)}: ${message}`);
       }

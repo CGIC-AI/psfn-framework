@@ -74,6 +74,7 @@ import { createCompanionDisplayIdentityResolver } from '../../shared/companion-d
 import { PersonaMutationAttemptGuard } from './persona-mutation-attempt-guard.js';
 import { createPersonaOwnerPathRegistry } from './persona-owner-path-registry.js';
 import { resolveOperatorAlertSinkConfiguration } from '../../shared/contracts/operator-alerting.js';
+import { createModelCredentialHealthReporter } from './model-credential-health.js';
 
 export interface GatewayPrivilegedCoreBuildInput {
   config: SubstrateConfig;
@@ -254,6 +255,16 @@ export async function buildGatewayPrivilegedCore(
       ...(input.icpConversationChargePolicyResolver
         ? { icpConversationChargePolicyResolver: input.icpConversationChargePolicyResolver }
         : {}),
+      onCredentialRejected: createModelCredentialHealthReporter({
+        publisher: eventBus,
+        onPublishError: (error, event) => {
+          input.logger.error('Failed to emit model credential rejection health event', {
+            provider: event.provider,
+            model: event.model,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      }),
     },
     vaultPolicyConfig: input.bootstrap.policyConfig.vault,
   });
@@ -342,10 +353,18 @@ export async function buildGatewayPrivilegedCore(
   // provisioned-but-broken L1.5 model fails startup.
   // Epic 4lf3r: one gateway-owned remote decision service, shared by the
   // agent-facing llm.decide RPC and the additive intake.l2 signal.
+  // The same usage store ledgers Jev rows and answers the daily ceiling's
+  // spend read (na1r9), so the ceiling counts exactly what was recorded.
   const jevDecisions = createGatewayJevDecisionService({
     config: input.config,
     requireCompanionAttribution: input.bootstrap.server.multiCompanion.enabled,
-    ...(privilegedServices.modelUsageStore ? { usageRecorder: privilegedServices.modelUsageStore } : {}),
+    ...(privilegedServices.modelUsageStore
+      ? {
+          usageRecorder: privilegedServices.modelUsageStore,
+          budgetQuery: privilegedServices.modelUsageStore,
+        }
+      : {}),
+    healthEvents: eventBus,
   });
   const intakeScreening = await composeGatewayIntakeScreeningRuntime({
     config: input.config,

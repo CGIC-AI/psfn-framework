@@ -23,6 +23,7 @@ import type {
 } from '../core/agent/adaptive-tools-telemetry.js';
 import type { CompletionHandoffRecord } from './contracts/completion-handoff.js';
 import type { HumanAttentionPressureEvent } from '../core/agent/fatigue/human-attention-pressure.js';
+import type { ReasoningEffortChange } from '../core/agent/reasoning-effort/runtime.js';
 import type { PlaceKind } from './contracts/places-registry.js';
 import type { SatelliteTelemetryAuthContext } from './contracts/satellite-registry.js';
 import type { IcpAvailabilityState, IcpInitiationCandidateStatus } from './contracts/icp-autonomy.js';
@@ -479,6 +480,19 @@ export interface EventMap {
     minRelevantTurns: number;
     timestamp: number;
   };
+  // One durably recorded failure of a memory pipeline unit (psfn-framework-
+  // d5e0p.3 / d5e0p.15): an episode-synthesis session or a group-memory
+  // extraction range. `subjectId` is the session or channel id and never leaves
+  // this process unhashed; the failure text stays on the durable record.
+  // `terminal` marks the attempt that exhausted the owner-file cap.
+  'memory.pipeline.failure': {
+    pipeline: 'episode_synthesis' | 'group_extraction';
+    subjectId: string;
+    attemptCount: number;
+    maxAttempts: number;
+    terminal: boolean;
+    timestamp: number;
+  };
   // Contextual topic-cutting outcome per gated chunk (E5.4). A malformed
   // segmentation proposal fails closed: outcome 'failed', no episode written
   // for the chunk, nothing claimed, watermark not advanced past the chunk.
@@ -489,6 +503,9 @@ export interface EventMap {
     chunkEntryCount: number;
     segmentCount: number;
     heldBackEntryCount: number;
+    // iu7v0: deterministic repairs applied, or a corrective retry accepted.
+    repairs?: string[];
+    correctiveRetry?: boolean;
     error?: string;
     timestamp: number;
   };
@@ -665,6 +682,8 @@ export interface EventMap {
     model: string;
   } & EventCorrelationFields;
   'agent.turn.usage': { message: SubstrateMessage; usage: TurnUsage } & EventCorrelationFields;
+  /** The companion chose (or cleared) its own reasoning effort (psfn-framework-xzt46). Content-free. */
+  'agent.reasoning_effort.changed': ReasoningEffortChange;
   /** An optional prompt section was dropped because macros stayed unresolved (E2.5 no-silent-leak). */
   'agent.prompt.section_dropped': {
     channelId: string;

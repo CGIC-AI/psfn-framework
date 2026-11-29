@@ -1,3 +1,4 @@
+import type { ReasoningEffortRuntime } from '../agent/reasoning-effort/runtime.js';
 import type {
   PostTurnActionCandidate,
   SubstrateMessage,
@@ -26,7 +27,7 @@ import type { DreamMeaningPass } from '../../faculties/memory/episodic/dream-mea
 import type { SleeptimeWikiPassPort } from '../../shared/contracts/wiki-context.js';
 import type { AutomataClassLifecycleRuntime } from '../../faculties/automata/bus/class-lifecycle.js';
 import type { NearTurnMemoryScopeClassifierPort } from '../../faculties/memory/near-turn-memory-lane.js';
-import type { ConversationalActivityWorksetPort } from '../session/conversational-activity-workset.js';
+import type { RecoverableConversationalActivityWorksetPort } from '../session/conversational-activity-workset.js';
 import type { FleetMaintenanceCoordinator } from './fleet-maintenance-coordinator.js';
 import type { FleetSlotStagger } from './types.js';
 import type { ProactiveOutboundDispatcher } from '../intention/proactive-outbound.js';
@@ -117,6 +118,12 @@ export interface ReflectionRuntimeOptions {
    */
   automataClassLifecycle?: AutomataClassLifecycleRuntime | null;
   llmProvider?: LLMProviderPort;
+  /**
+   * The reflection lane's reasoning effort for deliberation calls
+   * (psfn-framework-xzt46), and the routed per-call budgets its run caps are
+   * sized from (psfn-framework-cdqin).
+   */
+  reasoningEffort?: Pick<ReasoningEffortRuntime, 'resolveModelHint' | 'completionBudget'>;
   /** Typed decisions for opt-in post-turn pre-gates (epic 4lf3r). */
   decisionRuntime?: Pick<DecisionRuntime, 'decide' | 'siteSettings'>;
   capabilityTier?: CapabilityTier;
@@ -129,7 +136,7 @@ export interface ReflectionRuntimeOptions {
     SessionManager,
     'getConversationEvidenceWindow' | 'recordSystemMessage' | 'recordAssistantMessage'
   >>;
-  conversationalActivityWorkset?: ConversationalActivityWorksetPort;
+  conversationalActivityWorkset?: RecoverableConversationalActivityWorksetPort;
   emotionState?: { getState(): EmotionStateSnapshot };
   contactStore?: Pick<ContactStorePort, 'getById' | 'getEmotionalSnapshot' | 'getEmotionalTimeSeries'>
     & Partial<Pick<

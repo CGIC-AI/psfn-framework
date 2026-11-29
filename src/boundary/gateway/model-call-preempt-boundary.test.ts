@@ -19,13 +19,11 @@
 // error through executePostTurnBackgroundWork to prove it defers
 // (foreground_active) with no attempt consumed rather than failing.
 
-import { EventEmitter } from 'node:events';
 import { describe, it, expect, afterEach } from 'vitest';
-import { JSONRPCServer } from 'json-rpc-2.0';
-import { GatewayClient } from './client.js';
+import type { GatewayClient } from './client.js';
 import { exposeModelCallGateBlocks, resolveRpcWorkSpec } from './methods/llm.js';
 import type { GatewayMethodRuntime } from './methods/types.js';
-import type { NdjsonConnection, GatewayRpcSerializedTransportStats } from './transport.js';
+import { createGatewayRpcBoundary } from './rpc-boundary.test-support.js';
 import { ModelCallGate, ModelCallPreemptedError } from '../../primitives/llm/model-call-gate.js';
 import { buildLLMWorkSpec } from '../../primitives/llm/work-spec.js';
 import type { LLMWorkSpecWireParams } from '../../primitives/llm/work-spec-wire.js';
@@ -38,65 +36,18 @@ import {
   type BackgroundWorkExecutionInput,
 } from '../../core/agent/background-work/supervisor.js';
 
-const EMPTY_STATS: GatewayRpcSerializedTransportStats = {
-  frameCount: 0,
-  serializedBytes: 0,
-  rpcCallCount: 0,
-  byMethod: {},
-};
-
 /**
- * Wire a real GatewayClient to a real gateway-side JSONRPCServer. Every frame
- * crosses `JSON.parse(JSON.stringify(...))` in both directions so the test
- * exercises genuine json-rpc-2.0 serialization + the server's default error
- * mapping (defaultMapErrorToJSONRPCErrorResponse), not an in-process shortcut.
+ * Wire a real GatewayClient to a real gateway-side JSONRPCServer (see
+ * createGatewayRpcBoundary) with the given gateway methods registered.
  */
 function createBoundaryHarness(
   methods: Record<string, (params: unknown) => Promise<unknown>>,
 ): { client: GatewayClient; destroy: () => void } {
-  const server = new JSONRPCServer();
+  const boundary = createGatewayRpcBoundary();
   for (const [name, handler] of Object.entries(methods)) {
-    server.addMethod(name, handler);
+    boundary.server.addMethod(name, handler);
   }
-  const emitter = new EventEmitter();
-  const conn = {
-    send(data: unknown): boolean {
-      const request = JSON.parse(JSON.stringify(data)) as { method?: unknown; id?: unknown };
-      if (typeof request.method === 'string') {
-        void server.receive(request as Parameters<typeof server.receive>[0]).then((response) => {
-          if (response) {
-            emitter.emit('message', JSON.parse(JSON.stringify(response)));
-          }
-        });
-      }
-      return true;
-    },
-    sendHeartbeat(): boolean {
-      return true;
-    },
-    onHeartbeat(): void {},
-    onMessage(handler: (message: unknown) => void): void {
-      emitter.on('message', handler);
-    },
-    on(): void {},
-    destroy(): void {
-      emitter.removeAllListeners();
-    },
-    get destroyed(): boolean {
-      return false;
-    },
-    get serializedTransportStats(): GatewayRpcSerializedTransportStats {
-      return EMPTY_STATS;
-    },
-  };
-  const client = new GatewayClient(conn as unknown as NdjsonConnection, 1024);
-  return {
-    client,
-    destroy: () => {
-      client.destroy();
-      emitter.removeAllListeners();
-    },
-  };
+  return boundary;
 }
 
 function makePreemption(): ModelCallPreemptedError {

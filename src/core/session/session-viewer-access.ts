@@ -1,7 +1,11 @@
 import { getRequestContext } from '../../primitives/llm/request-context.js';
-import { normalizeChannelPrivacy } from '../../system/trust/context-envelope.js';
+import {
+  morePrivateChannelPrivacy,
+  normalizeChannelPrivacy,
+  type ChannelPrivacy,
+} from '../../system/trust/context-envelope.js';
 import type { TrustLevel } from '../../system/trust/types.js';
-import { getAllowedSensitivities } from '../../system/trust/policy.js';
+import { classifyChannelDisclosure, getAllowedSensitivities } from '../../system/trust/policy.js';
 import type { SensitivityLevel } from '../../system/trust/types.js';
 import {
   canViewerAccessSessionHit,
@@ -55,15 +59,46 @@ export function resolveViewerContextFromRequest(): SessionSearchViewerContext {
 /**
  * Whether the viewer may read content derived from `channelId`. The viewer's
  * own conversation is always readable (it is already in the turn's context);
- * every other channel goes through the transcript disclosure policy using the
- * channel's classified visibility.
+ * every other channel goes through the transcript disclosure policy. A
+ * persisted session passes its stored privacy (the most private stamp its
+ * entries carry), so a human DM whose id carries no private prefix is gated
+ * as private, as transcript search gates its entries (psfn-framework-bioqw).
+ * The stored privacy only tightens the channel's classification: a session
+ * is never more readable than its id alone would allow. Companion DMs keep
+ * their one channel classification (resolveSessionSearchHitVisibility).
  */
 export function canViewerReadSessionChannel(
   viewer: SessionSearchViewerContext,
   channelId: string,
+  storedChannelPrivacy?: ChannelPrivacy,
 ): boolean {
   if (viewer.channelId !== undefined && viewer.channelId === channelId) return true;
-  return canViewerAccessSessionHit(viewer, { channelId });
+  const channelVisibility = storedChannelPrivacy
+    ? morePrivateChannelPrivacy(storedChannelPrivacy, classifyChannelDisclosure(channelId).channelPrivacy)
+    : undefined;
+  return canViewerAccessSessionHit(viewer, { channelId, ...(channelVisibility ? { channelVisibility } : {}) });
+}
+
+/** The session-store read a stored-session gate needs (SessionManager.getSessionStoredPrivacy). */
+export interface SessionPrivacyLookup {
+  getSessionStoredPrivacy(channelId: string): { channelId: string; storedChannelPrivacy: ChannelPrivacy | null } | null;
+}
+
+/**
+ * Gate for a surface that reads one persisted session by channel or session
+ * id (raw recent messages, focus transcripts, wake_return writes). The lookup
+ * routes the id exactly as the read does and returns the reached session's
+ * logical channel and stored privacy; an id with no persisted session is
+ * gated on its channel classification.
+ */
+export function canViewerReadStoredSession(
+  viewer: SessionSearchViewerContext,
+  sessions: SessionPrivacyLookup,
+  channelId: string,
+): boolean {
+  if (viewer.channelId !== undefined && viewer.channelId === channelId) return true;
+  const stored = sessions.getSessionStoredPrivacy(channelId);
+  return canViewerReadSessionChannel(viewer, stored?.channelId ?? channelId, stored?.storedChannelPrivacy ?? undefined);
 }
 
 /**
@@ -71,11 +106,13 @@ export function canViewerReadSessionChannel(
  * content-free count of the ones withheld. Withheld entries are dropped whole:
  * their channel ids can name a sibling or contact.
  */
-export function gateSessionSummariesForViewer<T extends { channelId: string }>(
+export function gateSessionSummariesForViewer<T extends { channelId: string; storedChannelPrivacy?: ChannelPrivacy }>(
   viewer: SessionSearchViewerContext,
   sessions: readonly T[],
 ): { visible: T[]; gatedOutCount: number } {
-  const visible = sessions.filter(session => canViewerReadSessionChannel(viewer, session.channelId));
+  const visible = sessions.filter(session => (
+    canViewerReadSessionChannel(viewer, session.channelId, session.storedChannelPrivacy)
+  ));
   return { visible, gatedOutCount: sessions.length - visible.length };
 }
 

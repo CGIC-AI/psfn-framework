@@ -14,6 +14,7 @@ import type { TurnRecordStorePort } from './turn-record-store-port.js';
 import type { TurnRecordEligibilityFencePort } from './turn-record-eligibility-fence-port.js';
 import type { SessionIntegrityObserver } from '../../shared/contracts/session-integrity.js';
 import type { BackgroundWorkHandoffRecoveryDisposition } from '../../core/agent/background-work/recovery-contract.js';
+import type { ChannelPrivacy } from '../../shared/contracts/trust-contracts.js';
 export {
   IMPORT_MANIFEST_FILENAME,
   READABLE_SESSION_FILENAME,
@@ -47,6 +48,8 @@ export interface ChannelCache {
   lastMessageRole: SessionEntryRole | null;
   lastMessageAuthorName?: string;
   lastMessagePreview: string;
+  /** Most private stamp over the session's message entries (foldStoredChannelPrivacy). */
+  storedChannelPrivacy: ChannelPrivacy | null;
   fullyLoaded: boolean;
   recentEntriesByLimit: Map<number, CachedRecentEntries>;
 }
@@ -73,6 +76,8 @@ export interface ChannelIndexEntry {
   lastMessageRole?: SessionEntryRole | null;
   lastMessageAuthorName?: string;
   lastMessagePreview?: string;
+  /** Absent: not yet computed (the entry is rebuilt); null: no stamped entry. */
+  storedChannelPrivacy?: ChannelPrivacy | null;
   maxId?: number;
   lastHmac?: string | null;
   lastExtractionCoveredUpTo?: number;
@@ -384,6 +389,7 @@ export function channelIndexEntryEquals(left: ChannelIndexEntry | undefined, rig
     && left.lastMessageRole === right.lastMessageRole
     && left.lastMessageAuthorName === right.lastMessageAuthorName
     && left.lastMessagePreview === right.lastMessagePreview
+    && left.storedChannelPrivacy === right.storedChannelPrivacy
     && left.maxId === right.maxId
     && left.lastHmac === right.lastHmac
     && left.lastExtractionCoveredUpTo === right.lastExtractionCoveredUpTo

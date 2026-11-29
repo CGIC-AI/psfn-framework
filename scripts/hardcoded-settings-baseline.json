@@ -9096,10 +9096,10 @@
     },
     {
       "file": "src/persistence/journals/journal/file-io.ts",
-      "name": "scanJournalFileMetadata.maxId@L404",
+      "name": "scanJournalFileMetadata.maxId@L405",
       "value": "0",
       "form": "number",
-      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L404; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
+      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L404; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold. Re-keyed after bioqw moved the surrounding lines."
     },
     {
       "file": "src/persistence/journals/journal/file-io.ts",

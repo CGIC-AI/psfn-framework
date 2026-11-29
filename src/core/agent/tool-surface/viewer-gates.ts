@@ -148,9 +148,9 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     resume: inTool('canViewerReadSessionChannel'),
     search: inTool('canViewerAccessSessionHit with gatedOutCount'),
     grep: inTool('canViewerAccessSessionHit with gatedOutCount'),
-    wake_return: inTool('canViewerReadSessionChannel before writing'),
-    start_focus: inTool('canViewerReadSessionChannel for an explicit channel'),
-    complete_focus: inTool('canViewerReadSessionChannel for an explicit channel'),
+    wake_return: inTool('canViewerReadStoredSession before writing'),
+    start_focus: inTool('canViewerReadStoredSession for an explicit channel'),
+    complete_focus: inTool('canViewerReadStoredSession for an explicit channel'),
   },
   self_status: {
     capabilities: na('capability grant'),

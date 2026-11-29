@@ -8,6 +8,7 @@ import type { LLMProviderPort } from '../agent/contracts.js';
 import type {
   SessionStore,
   SessionActivitySummary,
+  SessionStoredPrivacy,
   LegacyChatImportRequest,
   LegacyChatImportResult,
   LegacyChatImportRange,
@@ -794,6 +795,14 @@ export class SessionManager implements SessionManagerTypeSurface {
 
   getSessionActivity(sessionId: string): SessionActivitySummary | null {
     return this.store.getSessionActivity(sessionId);
+  }
+
+  /**
+   * Stored privacy of the session a read of `channelId` reaches: routed
+   * exactly as getRecentMessages and focus resolve it (psfn-framework-bioqw).
+   */
+  getSessionStoredPrivacy(channelId: string): SessionStoredPrivacy | null {
+    return this.store.getSessionStoredPrivacy(this.resolveSessionChannelId(channelId));
   }
 
   /** Every journal session of the conversation `sessionId` belongs to (d5e0p.8). */

@@ -84,6 +84,7 @@ import { withSessionJournalWriteLock } from './store/session-journal-write-lock.
 import { rollSessionArchiveIfNeeded } from './store/session-rollover.js';
 import {
   applyLastMessageMetadata,
+  foldStoredChannelPrivacy,
   syncLastMessageMetadataFromEntries,
 } from './store/session-cache-metadata.js';
 import {
@@ -116,14 +117,22 @@ import {
   type CogSecTombstoneDiagnostic,
 } from './store/cogsec-operations.js';
 import { SessionCursorOperations } from './store/cursor-operations.js';
-import type { LatestSessionSummary, SessionActivitySummary } from './store/cursor-operations.js';
+import type {
+  LatestSessionSummary,
+  SessionActivitySummary,
+  SessionStoredPrivacy,
+} from './store/cursor-operations.js';
 import type {
   CorruptTurnRecordRecoveryEvidenceSkip,
 } from '../../core/agent/background-work/recovery-contract.js';
 
 const log = createComponentLogger('SessionStore');
 
-export type { LatestSessionSummary, SessionActivitySummary } from './store/cursor-operations.js';
+export type {
+  LatestSessionSummary,
+  SessionActivitySummary,
+  SessionStoredPrivacy,
+} from './store/cursor-operations.js';
 
 export {
   L0_SESSION_FILE_MAX_BYTES,
@@ -360,6 +369,9 @@ export class SessionStore implements TranscriptSearchPort {
   }
   getSessionActivity(channelId: string): SessionActivitySummary | null {
     return this.cursorOperations.getSessionActivity(channelId);
+  }
+  getSessionStoredPrivacy(channelId: string): SessionStoredPrivacy | null {
+    return this.cursorOperations.getSessionStoredPrivacy(channelId);
   }
   listSessionsByRecentActivity(limit = 20, offset = 0): SessionActivitySummary[] {
     return this.cursorOperations.listSessionsByRecentActivity(limit, offset);
@@ -779,6 +791,7 @@ export class SessionStore implements TranscriptSearchPort {
       lastMessageRole: null,
       lastMessageAuthorName: undefined,
       lastMessagePreview: '',
+      storedChannelPrivacy: null,
       fullyLoaded: true,
       recentEntriesByLimit: new Map(),
     };
@@ -1005,6 +1018,7 @@ export class SessionStore implements TranscriptSearchPort {
         const previousLastMessageRole = cache.lastMessageRole;
         const previousLastMessageAuthorName = cache.lastMessageAuthorName;
         const previousLastMessagePreview = cache.lastMessagePreview;
+        const previousStoredChannelPrivacy = cache.storedChannelPrivacy;
         cache.nextId = id + 1;
         if (cache.fullyLoaded) {
           cache.entries.push(full);
@@ -1012,6 +1026,7 @@ export class SessionStore implements TranscriptSearchPort {
         cache.messageCount += 1;
         cache.lastTimestamp = entry.timestamp;
         applyLastMessageMetadata(cache, entry);
+        cache.storedChannelPrivacy = foldStoredChannelPrivacy(cache.storedChannelPrivacy, [entry.channelVisibility]);
         const journal = buildMessageJournalEntry(id, entry);
         try {
           this.writeJournalEntry(cache, journal);
@@ -1023,6 +1038,7 @@ export class SessionStore implements TranscriptSearchPort {
           cache.lastMessageRole = previousLastMessageRole;
           cache.lastMessageAuthorName = previousLastMessageAuthorName;
           cache.lastMessagePreview = previousLastMessagePreview;
+          cache.storedChannelPrivacy = previousStoredChannelPrivacy;
           if (cache.fullyLoaded) {
             cache.entries.length = previousEntriesLength;
           }

@@ -7,6 +7,7 @@ import {
   journalToTurnTombstoneEntry,
 } from '../../journals/journal-utils.js';
 import type { JournalEntry } from '../../../core/session/types.js';
+import { foldStoredChannelPrivacy } from './session-cache-metadata.js';
 import {
   isPreviewableSessionEntryRole,
   type ChannelCache,
@@ -24,6 +25,9 @@ export function applyJournalState(cache: ChannelCache, entry: JournalEntry): voi
   cache.lastTimestamp = entry.timestamp;
 
   const message = journalToSessionEntry(entry);
+  if (message) {
+    cache.storedChannelPrivacy = foldStoredChannelPrivacy(cache.storedChannelPrivacy, [message.channelVisibility]);
+  }
   // Only conversational (user/assistant) messages surface as a preview; system/
   // tool scaffold entries never overwrite the last conversational message.
   if (message && isPreviewableSessionEntryRole(message.role)) {

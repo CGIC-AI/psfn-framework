@@ -1249,6 +1249,7 @@ describe('evidence collection', () => {
         { role: 'user', content: 'hello there', timestamp: Date.now() },
         { role: 'assistant', content: 'hi!', timestamp: Date.now() },
       ]),
+      getSessionStoredPrivacy: vi.fn(() => null),
       appendSystemNote: vi.fn(),
     });
 
@@ -1277,7 +1278,11 @@ describe('evidence collection', () => {
     const getRecentMessages = vi.fn(() => [
       { role: 'user', content: 'sibling words', timestamp: Date.now() },
     ]);
-    const sessionManager = fromAny<SessionManager>({ getRecentMessages, appendSystemNote: vi.fn() });
+    const sessionManager = fromAny<SessionManager>({
+      getRecentMessages,
+      getSessionStoredPrivacy: vi.fn(() => null),
+      appendSystemNote: vi.fn(),
+    });
     const sandbox = new REPLSandbox({
       llmProvider: mockLLM(),
       embeddingService: null,

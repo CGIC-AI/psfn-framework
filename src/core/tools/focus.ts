@@ -9,13 +9,14 @@ import { isCapturedSessionOwnerInvariantError } from '../session/manager/capture
 import { deriveChildIcpConversationCostCorrelation } from '../../shared/contracts/icp-autonomy.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import {
-  canViewerReadSessionChannel,
+  canViewerReadStoredSession,
   resolveViewerContextFromRequest,
+  type SessionPrivacyLookup,
 } from '../session/session-viewer-access.js';
 
 const log = createComponentLogger('FocusTool');
 
-export interface FocusSessionManager {
+export interface FocusSessionManager extends SessionPrivacyLookup {
   getActiveContextSessionForTool(): string | null;
   startFocusSession(channelId: string, scope: string): {
     focusId: string;
@@ -89,7 +90,7 @@ function resolveTargetChannelId(
     const explicit = channelId.trim();
     // A focus transcript is channel content; another channel is a target only
     // when this conversation may read it (psfn-framework-k0sr0).
-    if (!canViewerReadSessionChannel(resolveViewerContextFromRequest(), explicit)) {
+    if (!canViewerReadStoredSession(resolveViewerContextFromRequest(), sessionManager, explicit)) {
       return { error: `${action} refused: "${explicit}" is not readable from this conversation.` };
     }
     return { channelId: explicit };

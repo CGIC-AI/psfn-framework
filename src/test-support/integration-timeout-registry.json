@@ -455,6 +455,13 @@
       "note": "Historical model-budget projection regression against the real containerized Postgres harness. Baseline 0.692s file wall (1 test, focused local run, this host, 2026-08-13); 120000/692 = 173.41x headroom, dominated by cold-start and shared-heavy harness variance."
     },
     {
+      "file": "src/persistence/postgres/model-usage-reasoning.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 1180,
+      "baselineSource": "measured",
+      "note": "psfn-framework-rb7v1: two z.ai glm-5.3 reasoning calls through the real LLMClient and pi-ai (fetch stubbed) into the real containerized Postgres ledger. Baseline 1.18s file wall (1 test, worst of 3 focused local runs, this host, 2026-11-28); 120000/1180 = 101.7x headroom, matching the repo integration cap for cold image startup and shared harness-slot contention."
+    },
+    {
       "file": "src/persistence/postgres/model-usage-certification.integration.test.ts",
       "timeoutMs": 120000,
       "measuredBaselineMs": null,

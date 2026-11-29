@@ -14,6 +14,7 @@ import type {
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { toFlooredPositiveInteger } from '../../shared/utils/numeric.js';
 import { resolveCompletionTokenBudget } from './completion-budget.js';
+import { resolveDeclaredReasoningCapability, type DeclaredReasoningCapability } from './declared-reasoning.js';
 
 export type RoutingPurpose = CanonicalModelPurpose | 'context' | 'decision';
 
@@ -71,6 +72,8 @@ export interface RoutingCandidate {
   contextWindow?: number;
   supportsVision?: boolean;
   supportsReasoning?: boolean;
+  /** Card effort names (models.json `capabilities.thinkingLevelMap`), over the catalogue's. psfn-framework-rb7v1 */
+  thinkingLevelMap?: DeclaredReasoningCapability['thinkingLevelMap'];
   /**
    * Provider fixes sampling temperature for this model and rejects the
    * parameter outright (models.json `capabilities.rejectsTemperature`). A
@@ -465,9 +468,6 @@ export function resolveRoutingCandidateForRegistryEntry(
   const supportsVision = typeof entry.capabilities?.supportsVision === 'boolean'
     ? entry.capabilities.supportsVision
     : undefined;
-  const supportsReasoning = typeof entry.capabilities?.supportsReasoning === 'boolean'
-    ? entry.capabilities.supportsReasoning
-    : undefined;
   // psfn-framework-mlhn3: sampling constraint travels with the card, never
   // from provider-name string matching at the call site.
   const rejectsTemperature = typeof entry.capabilities?.rejectsTemperature === 'boolean'
@@ -484,7 +484,7 @@ export function resolveRoutingCandidateForRegistryEntry(
     maxTokens,
     ...(contextWindow > 0 ? { contextWindow } : {}),
     ...(supportsVision !== undefined ? { supportsVision } : {}),
-    ...(supportsReasoning !== undefined ? { supportsReasoning } : {}),
+    ...resolveDeclaredReasoningCapability(entry.capabilities), // supportsReasoning, thinkingLevelMap
     ...(rejectsTemperature !== undefined ? { rejectsTemperature } : {}),
     ...(endpointRoute.requestBaseUrl ? { requestBaseUrl: endpointRoute.requestBaseUrl } : {}),
     ...(endpointRoute.requestApiKeyEnv ? { requestApiKeyEnv: endpointRoute.requestApiKeyEnv } : {}),

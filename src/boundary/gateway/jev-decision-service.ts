@@ -42,6 +42,7 @@ import type { TelemetryVisibility } from '../../shared/contracts/runtime.js';
 import type { HealthEventPublisher } from '../../shared/contracts/health-event.js';
 import type { ModelUsageBudgetQueryPort, ModelUsageRecorder } from '../../shared/telemetry/model-usage.js';
 import { createComponentLogger } from '../../shared/logger.js';
+import type { DecisionUsageAttribution } from './protocol.js';
 
 const log = createComponentLogger('jev-decision-service');
 
@@ -59,6 +60,8 @@ interface JevDecisionInput {
   questions: DecisionQuestionSet;
   companionId?: string;
   telemetryVisibility?: TelemetryVisibility;
+  /** Recorded on the usage row; the Jev request is built without it. */
+  usageAttribution?: DecisionUsageAttribution;
 }
 
 export interface GatewayJevDecisionService {
@@ -94,6 +97,23 @@ export interface GatewayJevDecisionServiceOptions {
 type JevDecisionBackendSettings = NonNullable<JevServiceConfig['decisionBackend']>;
 
 const DECISIONS_PATH = '/api/alpha/decisions';
+
+/**
+ * The caller's lane and ids for the usage row, so the ledger can resolve the
+ * charge lane. Purpose, origin stage, service and process stay gateway-owned.
+ */
+function usageDimensions(attribution: DecisionUsageAttribution | undefined): Omit<DecisionUsageAttribution, 'callType'> {
+  if (!attribution) return {};
+  return {
+    ...(attribution.sessionId ? { sessionId: attribution.sessionId } : {}),
+    ...(attribution.turnId ? { turnId: attribution.turnId } : {}),
+    ...(attribution.requestId ? { requestId: attribution.requestId } : {}),
+    ...(attribution.channelId ? { channelId: attribution.channelId } : {}),
+    ...(attribution.channelType ? { channelType: attribution.channelType } : {}),
+    ...(attribution.chargeLane ? { chargeLane: attribution.chargeLane } : {}),
+    ...(attribution.runtimeLaneClass ? { runtimeLaneClass: attribution.runtimeLaneClass } : {}),
+  };
+}
 
 function resolveFetch(fetch: DecisionsFetch | undefined): DecisionsFetch {
   if (fetch) return fetch;
@@ -156,7 +176,8 @@ export function createGatewayJevDecisionService(
         telemetryVisibility: 'operator_visible',
         attribution: {
           ...(input.companionId ? { companionId: input.companionId } : {}),
-          callType: 'background',
+          ...usageDimensions(input.usageAttribution),
+          callType: input.usageAttribution?.callType ?? 'background',
           purpose: 'decision',
           originType: 'background',
           originStage: `decision:${input.siteId}`,

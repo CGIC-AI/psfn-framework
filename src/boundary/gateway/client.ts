@@ -1716,7 +1716,7 @@ export class GatewayClient implements
 
   /** Epic 4lf3r: one typed decision through the gateway-owned remote (Jev) backend. */
   async decide(params: GatewayDecisionParams, signal?: AbortSignal): Promise<LLMDecideResult> {
-    return await requestGatewayDecision(this.transportRuntime, this.companionId, params, signal);
+    return await requestGatewayDecision(this.transportRuntime, this.companionId, params, buildOutboundUsageCorrelation, signal);
   }
 
   async sessionHmacSign(entry: JournalEntry, previousHmac: string | null): Promise<JournalEntry> {

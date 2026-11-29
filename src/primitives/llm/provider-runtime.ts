@@ -159,6 +159,15 @@ function registerConfiguredProviders(models: MutableModels, config: ProviderRunt
         if (!entry.apiKind) {
           throw new Error(`Configured model "${entry.id}" is missing apiKind`);
         }
+        const maxTokens = resolveCompletionTokenBudget({
+          configuredMaxOutputTokens: entry.tuning?.maxOutputTokens,
+          capabilityMaxOutputTokens: entry.capabilities?.maxOutputTokens,
+        });
+        if (maxTokens === undefined) {
+          throw new Error(
+            `Configured model "${entry.id}" declares neither tuning.maxOutputTokens nor capabilities.maxOutputTokens`,
+          );
+        }
         const declaredReasoning = resolveDeclaredReasoningCapability(entry.capabilities);
         const reasoning = declaredReasoning.supportsReasoning === true
           && entry.tuning?.thinkingEnabled !== false;
@@ -168,10 +177,7 @@ function registerConfiguredProviders(models: MutableModels, config: ProviderRunt
           provider: provider.id,
           routeLabel: provider.label ?? provider.id,
           contextWindow: entry.tuning?.contextWindow ?? entry.capabilities?.contextWindow,
-          maxTokens: resolveCompletionTokenBudget({
-            configuredMaxOutputTokens: entry.tuning?.maxOutputTokens,
-            capabilityMaxOutputTokens: entry.capabilities?.maxOutputTokens,
-          }),
+          maxTokens,
           reasoning,
           ...(reasoning && declaredReasoning.thinkingLevelMap
             ? { thinkingLevelMap: declaredReasoning.thinkingLevelMap, supportsReasoningEffort: true }

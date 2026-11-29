@@ -1,5 +1,5 @@
 import { JSONRPCErrorException } from 'json-rpc-2.0';
-import { Worker } from 'node:worker_threads';
+import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import type { JournalEntry } from '../../../core/session/types.js';
 import type { JournalIntegrityVerificationResult } from '../../../persistence/journals/journal-utils.js';
 import type { SessionIntegrityProvider } from '../../../persistence/sessions/store.js';
@@ -7,8 +7,8 @@ import type { CompanionId } from '../../../shared/routing/companion-id.js';
 import { createComponentLogger } from '../../../shared/logger.js';
 import type { SessionHmacSignResult, SessionHmacVerifyResult } from '../protocol.js';
 import type { GatewayRpcEndpoint } from '../transport.js';
+import { isRecord } from '../../../shared/utils/types.js';
 import {
-  SESSION_INTEGRITY_RESPONSE_BUFFER_BYTES,
   SESSION_INTEGRITY_VERIFY_CACHE_MAX_ENTRIES,
   SESSION_INTEGRITY_WORKER_SOURCE,
 } from '../session-integrity-worker-source.js';
@@ -129,57 +129,66 @@ export class GatewayClientSessionIntegrityRuntime {
     return worker;
   }
 
+  /**
+   * Blocks until the worker answers. The reply travels whole over a
+   * per-request MessagePort and is drained synchronously after the wake-up
+   * signal, so its size is bounded only by structured clone, never by a
+   * fixed shared buffer.
+   */
   requestSync<T>(
     method: 'session.hmac.sign' | 'session.hmac.verify',
     params: Record<string, unknown>,
   ): T {
     const worker = this.ensureWorker();
-    const stateBuffer = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 2);
-    const payloadBuffer = new SharedArrayBuffer(SESSION_INTEGRITY_RESPONSE_BUFFER_BYTES);
+    const stateBuffer = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
     const state = new Int32Array(stateBuffer);
+    const { port1: replyPort, port2: workerReplyPort } = new MessageChannel();
     const requestId = ++this.requestCounter;
 
-    worker.postMessage({
-      stateBuffer,
-      payloadBuffer,
-      endpoint: this.options.endpoint,
-      method,
-      params,
-      companionId: this.options.companionId,
-      companionAuthToken: this.options.authToken,
-      requestId,
-      timeoutMs: this.options.rpcTimeoutMs,
-    });
+    try {
+      worker.postMessage({
+        stateBuffer,
+        replyPort: workerReplyPort,
+        endpoint: this.options.endpoint,
+        method,
+        params,
+        companionId: this.options.companionId,
+        companionAuthToken: this.options.authToken,
+        requestId,
+        timeoutMs: this.options.rpcTimeoutMs,
+      }, [workerReplyPort]);
 
-    const wait = Atomics.wait(state, 0, 0, this.options.rpcTimeoutMs + 250);
-    if (wait === 'timed-out') {
-      throw new Error(`Session integrity RPC timed out for ${method}`);
+      const wait = Atomics.wait(state, 0, 0, this.options.rpcTimeoutMs + 250);
+      if (wait === 'timed-out') {
+        throw new Error(`Session integrity RPC timed out for ${method}`);
+      }
+      const delivered = receiveMessageOnPort(replyPort);
+      if (!delivered) {
+        throw new Error(`Session integrity RPC signalled completion without a reply for ${method}`);
+      }
+      return decodeWorkerReply<T>(delivered.message, method);
+    } finally {
+      replyPort.close();
     }
-    const payloadSize = Atomics.load(state, 1);
-    if (!Number.isInteger(payloadSize)
-      || payloadSize <= 0
-      || payloadSize > SESSION_INTEGRITY_RESPONSE_BUFFER_BYTES) {
-      throw new Error('Session integrity RPC returned an invalid payload');
-    }
-
-    const raw = Buffer.from(new Uint8Array(payloadBuffer, 0, payloadSize)).toString('utf8');
-    const parsed = JSON.parse(raw) as {
-      ok: boolean;
-      response?: { result?: unknown; error?: { code: number; message: string } };
-      error?: string;
-    };
-    if (!parsed.ok) {
-      throw new Error(parsed.error ?? `Session integrity RPC failed for ${method}`);
-    }
-    const rpcResponse = parsed.response;
-    if (!rpcResponse) {
-      throw new Error(`Session integrity RPC missing response for ${method}`);
-    }
-    if (rpcResponse.error) {
-      throw new JSONRPCErrorException(rpcResponse.error.message, rpcResponse.error.code);
-    }
-    return rpcResponse.result as T;
   }
+}
+
+function decodeWorkerReply<T>(reply: unknown, method: string): T {
+  if (!isRecord(reply) || typeof reply.ok !== 'boolean') {
+    throw new Error('Session integrity RPC returned an invalid payload');
+  }
+  if (!reply.ok) {
+    throw new Error(typeof reply.error === 'string' ? reply.error : `Session integrity RPC failed for ${method}`);
+  }
+  const rpcResponse = reply.response;
+  if (!isRecord(rpcResponse)) {
+    throw new Error(`Session integrity RPC missing response for ${method}`);
+  }
+  const rpcError = rpcResponse.error;
+  if (isRecord(rpcError)) {
+    throw new JSONRPCErrorException(String(rpcError.message), Number(rpcError.code));
+  }
+  return rpcResponse.result as T;
 }
 
 function buildVerifyCacheKey(entry: JournalEntry, previousHmac: string | null): string {

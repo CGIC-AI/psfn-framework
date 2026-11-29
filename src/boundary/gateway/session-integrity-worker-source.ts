@@ -1,4 +1,3 @@
-export const SESSION_INTEGRITY_RESPONSE_BUFFER_BYTES = 64 * 1024;
 export const SESSION_INTEGRITY_VERIFY_CACHE_MAX_ENTRIES = 4_096;
 
 export const SESSION_INTEGRITY_WORKER_SOURCE = `
@@ -22,15 +21,11 @@ function errorMessage(error) {
   }
 }
 
-function writeResponse(stateBuffer, payloadBuffer, payload) {
+// The reply crosses the thread boundary whole on its own MessagePort; the
+// shared state word only wakes the blocked caller, which drains the port.
+function writeResponse(stateBuffer, replyPort, payload) {
   const state = new Int32Array(stateBuffer);
-  const view = new Uint8Array(payloadBuffer);
-  const encoded = Buffer.from(JSON.stringify(payload), 'utf8');
-  const max = view.length;
-  const size = Math.min(max, encoded.length);
-  view.fill(0);
-  view.set(encoded.subarray(0, size), 0);
-  Atomics.store(state, 1, size);
+  replyPort.postMessage(payload);
   Atomics.store(state, 0, 1);
   Atomics.notify(state, 0);
 }
@@ -75,8 +70,11 @@ function handleMessage(message) {
 }
 
 function wireUnixSocket(socket) {
+  // A stream decoder keeps a multibyte character that straddles two reads
+  // intact; decoding each chunk alone would corrupt it.
+  socket.setEncoding('utf8');
   socket.on('data', (chunk) => {
-    buffer += chunk.toString('utf8');
+    buffer += chunk;
     while (true) {
       const newline = buffer.indexOf('\\n');
       if (newline < 0) break;
@@ -103,7 +101,13 @@ function wireUnixSocket(socket) {
   });
 
   return {
-    sendPayload: (payload) => socket.write(JSON.stringify(payload) + '\\n'),
+    sendPayload: (payload) => {
+      if (socket.destroyed) return false;
+      // write() returning false reports buffer pressure; the frame is queued,
+      // not rejected, so it must not be treated as a closed connection.
+      socket.write(JSON.stringify(payload) + '\\n');
+      return true;
+    },
     destroy: () => socket.destroy(),
     isOpen: () => !socket.destroyed,
     removeAllListeners: () => socket.removeAllListeners(),
@@ -468,7 +472,7 @@ async function requestRpc(endpoint, method, params, id, timeoutMs, companionId, 
 parentPort.on('message', async (job) => {
   const {
     stateBuffer,
-    payloadBuffer,
+    replyPort,
     socketPath,
     endpoint,
     method,
@@ -479,7 +483,7 @@ parentPort.on('message', async (job) => {
     timeoutMs,
   } = job || {};
   const resolvedEndpoint = endpoint || (socketPath ? { kind: 'unix', socketPath } : null);
-  if (!stateBuffer || !payloadBuffer || !resolvedEndpoint || !method) {
+  if (!stateBuffer || !replyPort || !resolvedEndpoint || !method) {
     return;
   }
   try {
@@ -492,10 +496,10 @@ parentPort.on('message', async (job) => {
       companionId,
       companionAuthToken,
     );
-    writeResponse(stateBuffer, payloadBuffer, { ok: true, response });
+    writeResponse(stateBuffer, replyPort, { ok: true, response });
   } catch (error) {
     const message = errorMessage(error);
-    writeResponse(stateBuffer, payloadBuffer, { ok: false, error: message });
+    writeResponse(stateBuffer, replyPort, { ok: false, error: message });
   }
 });
 

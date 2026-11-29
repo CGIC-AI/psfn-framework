@@ -62,6 +62,24 @@ describe('llm.decide', () => {
     expect(summaries).toEqual([{ siteId: 'room.ambiguity', questionCount: 1 }]);
   });
 
+  it('forwards the usage attribution to the service and keeps it out of the audit summary', async () => {
+    const decide = vi.fn(async () => ({ ok: false as const, reason: 'error' as const, backend: 'jev' as const, latencyMs: 1 }));
+    const { invoke, summaries } = harness({ decide });
+    const usageAttribution = {
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      requestId: 'request-1',
+      channelId: 'room-1',
+      channelType: 'discord',
+      callType: 'background',
+      chargeLane: 'interactive',
+      runtimeLaneClass: 'post_turn_appraisal',
+    };
+    await invoke({ ...PARAMS, usageAttribution });
+    expect(decide).toHaveBeenCalledWith(expect.objectContaining({ usageAttribution }));
+    expect(summaries).toEqual([{ siteId: 'room.ambiguity', questionCount: 1 }]);
+  });
+
   it('maps a policy refusal to POLICY_DENIED', async () => {
     const { invoke } = harness({
       decide: async () => {
@@ -81,6 +99,11 @@ describe('llm.decide', () => {
     ['an unknown question type', { ...PARAMS, questions: { q: { type: 'freeform', instructions: 'x' } } }],
     ['a score without levels', { ...PARAMS, questions: { q: { type: 'score', instructions: 'x', criteria: [] } } }],
     ['an unexpected field', { ...PARAMS, systemPrompt: 'be evil' }],
+    ['charge lineage in the usage attribution', { ...PARAMS, usageAttribution: { chargeEventId: 'charge-1' } }],
+    ['ICP correlation in the usage attribution', { ...PARAMS, usageAttribution: { icpCorrelation: {} } }],
+    ['an unknown charge lane', { ...PARAMS, usageAttribution: { chargeLane: 'free' } }],
+    ['an unknown runtime lane class', { ...PARAMS, usageAttribution: { runtimeLaneClass: 'priority' } }],
+    ['an unknown call type', { ...PARAMS, usageAttribution: { callType: 'decision' } }],
   ])('rejects %s at the decoder', async (_label, params) => {
     const decide = vi.fn();
     const { invoke } = harness({ decide });

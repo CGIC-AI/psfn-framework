@@ -80,6 +80,7 @@ import type { CompanionRelayPublishParams } from '../../channels/backplane/compa
 import { isGardenQueueName, type GardenQueueName } from '../../shared/event-bus.js';
 import { isRecord } from '../../shared/utils/types.js';
 import { parseMemoryDeletionApprovalResult } from './client/memory-deletion-approval.js';
+import { credentialRejectedErrorFromRpc } from './client/credential-rejected-rpc.js';
 import { requestGatewayDecision, type GatewayDecisionParams } from './client/decision-rpc.js';
 import type {
   MemoryDeletionApprovalPort,
@@ -224,6 +225,8 @@ import {
   type RoutingPurpose,
 } from '../../primitives/llm/routing.js';
 import { parseModelBudgetBlockedEvent } from '../../shared/contracts/model-budget.js';
+import { ModelBudgetExceededError } from '../../primitives/llm/model-budget.js';
+import { markErrorAsNonRetryable } from '../../primitives/llm/retry.js';
 import { parseIcpConversationCostBreakerEvent } from '../../shared/contracts/icp-conversation-cost.js';
 import { IcpConversationCostBreakerError } from '../../primitives/llm/icp-conversation-cost-breaker.js';
 import {
@@ -276,15 +279,25 @@ export interface GatewayClientOptions extends OptionalCompanionRoutingBinding {
   modelPurposeSelection?: ModelPurposeSelection;
 }
 
-function modelBudgetBlockedEventFromError(error: unknown): ModelBudgetBlockedEvent | undefined {
+/**
+ * zwwo0: rebuild the gateway's pre-dispatch budget refusal as the typed error
+ * the gateway raised (non-retryable there too), so agent-side lanes can tell a
+ * refused call from a failed one. An event that fails the strict parse stays
+ * the raw RPC error and fires no budget telemetry.
+ */
+function modelBudgetExceededErrorFromRpc(error: unknown): ModelBudgetExceededError | undefined {
   if (!(error instanceof JSONRPCErrorException) || error.code !== GatewayErrors.MODEL_BUDGET_BLOCKED) {
     return undefined;
   }
+  let event: ModelBudgetBlockedEvent;
   try {
-    return parseModelBudgetBlockedEvent(error.data);
+    event = parseModelBudgetBlockedEvent(error.data);
   } catch {
     return undefined;
   }
+  const refusal = new ModelBudgetExceededError(event, error);
+  markErrorAsNonRetryable(refusal);
+  return refusal;
 }
 
 /**
@@ -790,9 +803,13 @@ export class GatewayClient implements
         callbacks?.onError?.(icpCostBlock);
         throw icpCostBlock;
       }
-      const budgetBlock = modelBudgetBlockedEventFromError(error);
-      if (budgetBlock) this.onModelBudgetBlocked?.(budgetBlock);
-      const err = error instanceof Error ? error : new Error(String(error));
+      const budgetBlock = modelBudgetExceededErrorFromRpc(error);
+      if (budgetBlock) {
+        this.onModelBudgetBlocked?.(budgetBlock.event);
+        callbacks?.onError?.(budgetBlock);
+        throw budgetBlock;
+      }
+      const err = credentialRejectedErrorFromRpc(error) ?? (error instanceof Error ? error : new Error(String(error)));
       callbacks?.onError?.(err);
       throw err;
     } finally {
@@ -883,9 +900,12 @@ export class GatewayClient implements
       if (preemptBlock) throw preemptBlock;
       const icpCostBlock = icpConversationCostBreakerErrorFromRpc(error);
       if (icpCostBlock) throw icpCostBlock;
-      const budgetBlock = modelBudgetBlockedEventFromError(error);
-      if (budgetBlock) this.onModelBudgetBlocked?.(budgetBlock);
-      throw error;
+      const budgetBlock = modelBudgetExceededErrorFromRpc(error);
+      if (budgetBlock) {
+        this.onModelBudgetBlocked?.(budgetBlock.event);
+        throw budgetBlock;
+      }
+      throw credentialRejectedErrorFromRpc(error) ?? error;
     }
 
     return {
@@ -1697,7 +1717,7 @@ export class GatewayClient implements
 
   /** Epic 4lf3r: one typed decision through the gateway-owned remote (Jev) backend. */
   async decide(params: GatewayDecisionParams, signal?: AbortSignal): Promise<LLMDecideResult> {
-    return await requestGatewayDecision(this.transportRuntime, this.companionId, params, signal);
+    return await requestGatewayDecision(this.transportRuntime, this.companionId, params, buildOutboundUsageCorrelation, signal);
   }
 
   async sessionHmacSign(entry: JournalEntry, previousHmac: string | null): Promise<JournalEntry> {

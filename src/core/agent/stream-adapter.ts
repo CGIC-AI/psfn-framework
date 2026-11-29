@@ -32,7 +32,12 @@ import {
   requiresThinkingDisabledForRequiredTools,
   resolveRegisteredModel,
 } from '../../primitives/llm/models.js';
-import { resolveRoutingCandidates, type RoutingCandidate, type RoutingPurpose } from '../../primitives/llm/routing.js';
+import {
+  resolveCandidateRequestTemperature,
+  resolveRoutingCandidates,
+  type RoutingCandidate,
+  type RoutingPurpose,
+} from '../../primitives/llm/routing.js';
 import {
   buildStreamTransportModelHint,
   resolveCompanionStreamRoute,
@@ -81,6 +86,7 @@ import {
   normalizeExecutionTools,
   normalizeTransportTools,
 } from './transport-tool-schema.js';
+import type { ReasoningEffortRuntime } from './reasoning-effort/runtime.js';
 
 const log = createComponentLogger('StreamAdapter');
 const FULL_KNOB_PASSTHROUGH_PROVIDERS = new Set(['openrouter', 'local_endpoint']);
@@ -127,6 +133,12 @@ export interface SubstrateStreamRuntimeOptions {
   onTerminalFailure?: (event: StreamTerminalFailureEvent) => void | Promise<void>;
   onProviderFirstOutput?: (event: ProviderFirstOutputEvent) => void | Promise<void>;
   onProviderPayloadCaptured?: (event: ProviderPayloadCapturedEvent) => void | Promise<void>;
+  /**
+   * Sets each candidate's reasoning effort from the turn's lane and the
+   * companion's own choice (psfn-framework-xzt46). Applied per model call, so a
+   * choice made by a tool call reaches the very next request of the turn.
+   */
+  reasoningEffort?: Pick<ReasoningEffortRuntime, 'applyToCandidates'>;
   transport: SubstrateStreamTransport;
 }
 
@@ -178,12 +190,16 @@ export function createSubstrateStreamFn(
       options?.maxTokens,
       requestContext?.requestedMaxOutputTokens,
     );
-    const candidates = resolveStreamCandidates(
+    const routedCandidates = resolveStreamCandidates(
       config,
       purpose,
       model,
       callerMaxTokens,
     );
+    const reasoningEffort = runtimeOptions.reasoningEffort;
+    const candidates = reasoningEffort
+      ? reasoningEffort.applyToCandidates(routedCandidates, requestContext)
+      : routedCandidates;
     const logicalCallId = `llm:${randomUUID()}:chat:${purpose}`;
     let physicalAttempt = 0;
 
@@ -1046,8 +1062,12 @@ function buildStreamRequestOptions(
     requestOptions.contextWindow = candidate.contextWindow;
   }
 
-  if (candidate.temperature !== undefined && requestOptions.temperature === undefined) {
-    requestOptions.temperature = candidate.temperature;
+  const temperature = resolveCandidateRequestTemperature(candidate);
+  if (candidate.rejectsTemperature === true) {
+    // A caller's stream options cannot reintroduce what the card rejects.
+    delete requestOptions.temperature;
+  } else if (temperature !== undefined && requestOptions.temperature === undefined) {
+    requestOptions.temperature = temperature;
   }
 
   const reasoning = resolveStreamReasoningLevel(candidate);

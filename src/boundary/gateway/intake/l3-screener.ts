@@ -76,11 +76,13 @@ import type { IntakeQuarantineHoldPort } from '../../../core/cogsec/intake/quara
 import {
   callValidatedToolLessJsonScreener,
   neutralizeUntrustedDelimiters,
+  reportScreenerProviderRejection,
   screenerModelId,
   screenerModelLabel,
   stripJsonFences,
   type ScreenerBackend,
   type ScreenerModel,
+  type ScreenerProviderRejectedEvent,
   type ScreenerTestCompletion,
 } from './screener-transport.js';
 
@@ -619,6 +621,13 @@ export interface EvaluateL3Input {
   backend: L3ScreenerBackend;
   /** Test seam; production uses the global fetch. */
   testCompletion?: ScreenerTestCompletion;
+  /**
+   * Standing-misconfiguration observer (mlhn3, 6lkdw): raised beside the
+   * unchanged fail-closed outcome when a provider refuses the request or the
+   * slot's key, so a dead screener model is one health condition rather than a
+   * silent stream of held items. Content-free.
+   */
+  onProviderRejected?: (event: ScreenerProviderRejectedEvent) => void;
   /** Usage ledger for each L3 provider dispatch (1fyyi). */
   usageLedger?: IntakeScreenerUsageLedger;
 }
@@ -720,6 +729,7 @@ export async function evaluateL3(input: EvaluateL3Input): Promise<L3ScreeningOut
       if (result.status === 'fulfilled') {
         verdicts.push(result.value);
       } else {
+        reportScreenerProviderRejection(result.reason, 'l3', models[index]!, input.onProviderRejected);
         const message = result.reason instanceof Error
           ? result.reason.message
           : String(result.reason);
@@ -737,6 +747,7 @@ export async function evaluateL3(input: EvaluateL3Input): Promise<L3ScreeningOut
         verdicts.push(await callModel(model));
         break;
       } catch (error) {
+        reportScreenerProviderRejection(error, 'l3', model, input.onProviderRejected);
         const message = error instanceof Error ? error.message : String(error);
         errors.push(`${screenerModelLabel(model)}: ${message}`);
       }

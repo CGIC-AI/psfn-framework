@@ -13,6 +13,7 @@ import type {
   LegacyChatImportResult,
   LegacyChatImportRange,
 } from '../../persistence/sessions/store.js';
+import type { JournalSessionGroup } from '../../persistence/sessions/store/session-index-keys.js';
 import {
   createUserContinuityPort,
   createMissingCrossChannelContinuityPort,
@@ -452,6 +453,17 @@ export class SessionManager implements SessionManagerTypeSurface {
   }
 
   /**
+   * A stored session id (a workset item, an episode span) names one session:
+   * only its deterministic source route may redirect it. The mutable API active
+   * context that `session new|resume` sets steers ingress, so following it here
+   * would read whichever session the companion last switched to
+   * (psfn-framework-5qipi).
+   */
+  private resolveStoredSessionId(sessionId: string): string {
+    return this.sessionRouteStore.resolve(sessionId) ?? sessionId;
+  }
+
+  /**
    * Mutable active-context resolution is an ingress operation. Admitted work
    * receives CapturedSessionReads instead and cannot call this through its
    * narrowed turn-runtime contract.
@@ -791,6 +803,11 @@ export class SessionManager implements SessionManagerTypeSurface {
    */
   getSessionStoredPrivacy(channelId: string): SessionStoredPrivacy | null {
     return this.store.getSessionStoredPrivacy(this.resolveSessionChannelId(channelId));
+  }
+
+  /** Every journal session of the conversation `sessionId` belongs to (d5e0p.8). */
+  getJournalSessionGroup(sessionId: string): JournalSessionGroup {
+    return this.store.getJournalSessionGroup(sessionId);
   }
 
   recordSessionContinuityArtifact(input: SessionContinuityArtifactInput): SessionContinuityArtifact {
@@ -1322,6 +1339,20 @@ export class SessionManager implements SessionManagerTypeSurface {
   findRecordedTurn(channelId: string, turnId: string): TurnRecord | null {
     const resolvedChannelId = this.resolveSessionChannelId(channelId);
     return this.store.findTurnRecord(resolvedChannelId, turnId);
+  }
+
+  /**
+   * Durable turns that originated in exactly `sourceChannelId`, read over the
+   * same owned session-history window the companion's own context uses. The
+   * read is channel-exact (never widened through an active-context or routed
+   * logical session), so a caller authorized for one source channel never
+   * reads another channel's transcript; tombstoned turns are excluded.
+   */
+  getSourceTurnRecordsInHistoryWindow(sourceChannelId: string): TurnRecord[] {
+    return this.store.getRecentSourceTurnRecords(
+      sourceChannelId,
+      resolveSessionHistoryBudget(this.config).estimatedCount,
+    );
   }
 
   findSourceRecordedTurn(
@@ -2265,6 +2296,10 @@ export class SessionManager implements SessionManagerTypeSurface {
     }).entries;
   }
 
+  /**
+   * `maxEntryId` is a revision in one session's entry-id space, so the session
+   * is resolved as a stored id, never through the mutable active context.
+   */
   getRecentMessagesAtOrBefore(
     channelId: string,
     maxEntryId: number,
@@ -2272,11 +2307,24 @@ export class SessionManager implements SessionManagerTypeSurface {
   ): SessionEntry[] {
     this.assertMutableSessionReadAllowed('SessionManager.getRecentMessagesAtOrBefore');
     return this.getRecentMessagesAtOrBeforeForResolvedChannel(
-      this.resolveSessionChannelId(channelId),
+      this.resolveStoredSessionId(channelId),
       maxEntryId,
       limit,
     );
   }
+
+  /**
+   * Transcript reads for background passes keyed by a stored session id (the
+   * sleeptime stages, the dream pass). Same entries as `getRecentMessages`, but
+   * the session is resolved as a stored id.
+   */
+  readonly storedSessionTranscriptReader = {
+    getRecentMessages: (sessionId: string, limit: number): SessionEntry[] => {
+      this.assertMutableSessionReadAllowed('SessionManager.storedSessionTranscriptReader');
+      return this.getRecentMessagesForResolvedChannel(this.resolveStoredSessionId(sessionId), limit);
+    },
+    getJournalSessionGroup: (sessionId: string): JournalSessionGroup => this.getJournalSessionGroup(sessionId),
+  };
 
   private getRecentMessagesAtOrBeforeForResolvedChannel(
     resolvedChannelId: string,

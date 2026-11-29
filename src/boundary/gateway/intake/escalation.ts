@@ -51,12 +51,12 @@ import {
 import type {
   ScreenerBackend,
   ScreenerModel,
+  ScreenerProviderRejectedEvent,
   ScreenerTestCompletion,
 } from './screener-transport.js';
 import {
   evaluateL2,
   l2ScreeningContribution,
-  type L2ScreenerProviderRejectedEvent,
 } from './l2-screener.js';
 import { applyL3ScreeningOutcome, evaluateL3 } from './l3-screener.js';
 
@@ -89,7 +89,7 @@ export interface GatewayIntakeEscalationDeps {
    * rather than a property of the screened item. Content-free; the per-envelope
    * fail-closed handling above is unaffected.
    */
-  onScreenerProviderRejected?: (event: L2ScreenerProviderRejectedEvent) => void;
+  onScreenerProviderRejected?: (event: ScreenerProviderRejectedEvent) => void;
   /** Remote intake.l2 decision site (epic 4lf3r): the L2 verdict in jev mode (vc7vh). */
   decisionSignal?: L2DecisionSignal;
   /** Usage ledger for L2/L3 provider dispatches (1fyyi). */
@@ -255,6 +255,9 @@ export function createGatewayIntakeEscalationPort(
         models: deps.models().l3,
         backend: deps.backend,
         ...(deps.testCompletion ? { testCompletion: deps.testCompletion } : {}),
+        ...(deps.onScreenerProviderRejected
+          ? { onProviderRejected: deps.onScreenerProviderRejected }
+          : {}),
         ...(deps.usageLedger ? { usageLedger: deps.usageLedger } : {}),
       });
     } catch (error) {

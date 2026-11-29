@@ -63,7 +63,7 @@ function appraisal(id: string, trigger: string, preceding: string[], truth: 'ign
         { author: 'Sam', text: trigger, trigger: true },
       ],
     },
-    questions: buildAppraisalDecisionQuestions('group_room'),
+    questions: buildAppraisalDecisionQuestions('group_room', { withOperatorGuidance: false }),
     truth: { action: truth },
   };
 }

@@ -448,11 +448,25 @@
       "note": "Companion-local ICP exact-row lock suite against real Postgres. Baseline 1.64s file wall (1 test, warm tmpfs harness, this host, 2026-08-02); 120s is the repo-standard integration cap with headroom dominated by cold-start and shared-heavy harness variance."
     },
     {
+      "file": "src/boundary/gateway/jev-decision-attribution.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 1490,
+      "baselineSource": "measured",
+      "note": "psfn-framework-d5e0p.26 Jev decision usage attribution end to end (decision site, GatewayClient over JSON-RPC, llm.decide, Jev service with stubbed fetch) against real Postgres. Baseline 1.49s file wall (1 test, focused local run, this host, 2026-11-28); 120s is the repo-standard integration cap, dominated by cold container start under shared harness contention."
+    },
+    {
       "file": "src/persistence/postgres/model-usage-budget.integration.test.ts",
       "timeoutMs": 120000,
       "measuredBaselineMs": 692,
       "baselineSource": "measured",
       "note": "Historical model-budget projection regression against the real containerized Postgres harness. Baseline 0.692s file wall (1 test, focused local run, this host, 2026-08-13); 120000/692 = 173.41x headroom, dominated by cold-start and shared-heavy harness variance."
+    },
+    {
+      "file": "src/persistence/postgres/model-usage-reasoning.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 1180,
+      "baselineSource": "measured",
+      "note": "psfn-framework-rb7v1: two z.ai glm-5.3 reasoning calls through the real LLMClient and pi-ai (fetch stubbed) into the real containerized Postgres ledger. Baseline 1.18s file wall (1 test, worst of 3 focused local runs, this host, 2026-11-28); 120000/1180 = 101.7x headroom, matching the repo integration cap for cold image startup and shared harness-slot contention."
     },
     {
       "file": "src/persistence/postgres/model-usage-certification.integration.test.ts",
@@ -611,9 +625,9 @@
     {
       "file": "src/faculties/memory/episodic/synthesis-lane-postgres.integration.test.ts",
       "timeoutMs": 120000,
-      "measuredBaselineMs": 1400,
+      "measuredBaselineMs": 1500,
       "baselineSource": "measured",
-      "note": "y0bft.2 stable episode-claim restart regression against the real containerized Postgres workset. Baseline 1.35s full-file wall (one restart test, warm harness, this host, 2026-08-29); the repo-standard 120s cap preserves headroom for cold-start and shared harness-slot contention."
+      "note": "y0bft.2 / d5e0p.3 / iu7v0 / d5e0p.2 episode-synthesis failure handling and short-session eligibility against the real containerized Postgres workset and episodic store (pgvector image): restart, quarantine with a healthy session draining, pre-fix held claim, segmentation-repair recovery, and idle final passes. Baseline 1.44s vitest duration (six tests, warm harness, this host, 2026-11-28); the repo-standard 120s cap preserves headroom for cold-start and shared harness-slot contention."
     },
     {
       "file": "src/faculties/automata/bus/worker-execution-restart.integration.test.ts",
@@ -754,6 +768,48 @@
       "measuredBaselineMs": 1910,
       "baselineSource": "measured",
       "note": "psfn-framework-znqh6: external group appraisal through the real PostgreSQL speaking-arbiter store, social pot, reservation and egress-lease phases into channel_pull_outbound. Focused full-file wall time measured 1.91s twice on 2026-09-25 with a warm harness slot; 120s matches the repo integration cap and leaves headroom for cold container startup and shared harness-slot contention."
+    },
+    {
+      "file": "src/persistence/postgres/fleet-auth/gateway-effect-authority.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 1200,
+      "baselineSource": "measured",
+      "note": "psfn-framework-1nd5t: Fleet Garden SSO gateway effect through the broker against a real migrated fleet_auth schema (PostgresChildAssertionAuthority reauthorize with child target equal to parent target, Postgres scoped gateway-effect replay fence, revocation between issue and resolve). Focused full-file wall time measured 1.18s on 2026-11-28 with a warm harness slot; 120s matches the repo integration cap and leaves headroom for cold container startup and shared harness-slot contention."
+    },
+    {
+      "file": "src/persistence/repair/memory-dm-subject-repair.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 810,
+      "baselineSource": "measured",
+      "note": "psfn-framework-d5e0p.21: DM subject repair over a real containerized PostgreSQL corpus written by the production memory store (dry-run, count-bound apply, authorized DM recall before/after, byte-identical non-targets, idempotent rerun, and DM-evidence refusals). Focused full-file wall time measured 0.81s twice on 2026-11-28 with a warm harness slot; 120s matches the repo integration cap and leaves headroom for cold container startup and shared harness-slot contention."
+    },
+    {
+      "file": "src/app/maintenance/backfill-memory-embeddings-fleet.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 11120,
+      "baselineSource": "measured",
+      "note": "psfn-framework-uhc6b: memory:repair:embeddings run as its own process under a fleet follower's role against the real pgvector harness (two provisioned tenants, primary-owned ledger, real follower grants). Focused full-file wall time measured 10.82s and 11.12s on 2026-11-28 with a warm image; about 8s of it is the beforeAll harness start and provisioning, each CLI spawn about 1s. 120s matches the repo integration cap and keeps over 10x headroom for a cold image pull."
+    },
+    {
+      "file": "src/faculties/memory/retrieval/episodic-quarantine-recall.integration.test.ts",
+      "timeoutMs": 90000,
+      "measuredBaselineMs": 1450,
+      "baselineSource": "measured",
+      "note": "psfn-framework-ik47b.4: beforeAll starts the real PostgreSQL harness and seeds a subject and a control database (memory migrations, episodes, arcs, semantic index backfill) for quarantine-preserving episodic recall. Focused full-file wall time measured 1.36-1.45s three times on 2026-11-28 with a warm harness slot; 90s matches the standard harness startup budget and leaves headroom for cold container startup and shared harness-slot contention."
+    },
+    {
+      "file": "src/app/startup/support/signal-shutdown.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 16000,
+      "baselineSource": "measured",
+      "note": "psfn-framework-69l9c: child agent-shaped process with the real Postgres background-work store, supervisor and signal handler, SIGTERM after the database refuses connections. Passing test measured 0.7s warm on 2026-11-28; the regression path (process lingers) waits the 15s linger observation and measured 15.5s, so 120s keeps the assertion, not the timeout, as the failure signal."
+    },
+    {
+      "file": "src/app/startup/support/signal-shutdown.integration.test.ts",
+      "timeoutMs": 90000,
+      "measuredBaselineMs": 32000,
+      "baselineSource": "measured",
+      "note": "beforeAll Postgres harness startup; a cold image start measured 32s on 2026-11-28, matching the established 90s harness hook budget of the background-work store suites."
     }
   ]
 }

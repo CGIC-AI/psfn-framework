@@ -5,6 +5,7 @@ import type { DeliberationResult, DeliberationStageDefinition } from '../../../p
 import type { ValuesDeliberationMetadata } from '../../../faculties/values/store.js';
 import type { ContextMessage, CorrelationMetadata } from '../../../shared/contracts/runtime.js';
 import type { OwnTimeDeliberationCaps, OwnTimeDeliberationShape } from './own-time-deliberation-caps.js';
+import type { RetryConfig } from '../../../primitives/llm/retry.js';
 import {
   extractEmbeddedJsonObject,
   normalizeUnsupportedClaimFlags,
@@ -32,6 +33,8 @@ export interface RunExperientialTemplateDeliberationInput {
   prompt: string;
   authoritativeSystemPrompt: string;
   correlation: Partial<CorrelationMetadata>;
+  /** erv1q: retry bound for a voice a model-call gate preemption interrupted. */
+  preemptionRetry?: RetryConfig;
   logger: ExperientialDeliberationLogger;
   /** Own-time run caps, resolved by the caller (see own-time-deliberation-caps). */
   caps: OwnTimeDeliberationCaps;
@@ -230,6 +233,7 @@ export async function runExperientialTemplateDeliberation({
   prompt,
   authoritativeSystemPrompt,
   correlation,
+  preemptionRetry,
   logger,
   caps,
   toDeliberationMetadata,
@@ -245,6 +249,7 @@ export async function runExperientialTemplateDeliberation({
     },
     authoritativeSystemPrompt,
     correlation,
+    ...(preemptionRetry ? { preemptionRetry } : {}),
     stages: buildExperientialDeliberationStages(template),
     caps: {
       maxRounds: experientialMaxRounds(template),

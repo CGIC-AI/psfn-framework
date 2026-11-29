@@ -49,6 +49,7 @@ import {
 import { trustOrd } from '../../system/trust/types.js';
 import { recordWeightedThought } from '../../core/intention/weighted-thought-store-port.js';
 import { getRequestContext } from '../../primitives/llm/request-context.js';
+import { llmRetryConfig } from '../../primitives/llm/retry-config.js';
 import { openFileOutreachOutboxStore } from '../../core/intention/outreach-outbox.js';
 import { registerMemoryTools } from '../../faculties/memory/runtime-wiring.js';
 import { recoverPendingMemoryDeletionProposals } from '../../faculties/memory/deletion-proposal-recovery.js';
@@ -1866,6 +1867,7 @@ async function main(): Promise<void> {
       eventBus,
       llmProvider,
       reasoningEffort: agentLoop.getReasoningEffortRuntime(),
+      llmRetry: llmRetryConfig(config),
       decisionRuntime: coreRuntime.decisionRuntime,
       ...(coreRuntime.automataClassLifecycle
         ? { automataClassLifecycle: coreRuntime.automataClassLifecycle }

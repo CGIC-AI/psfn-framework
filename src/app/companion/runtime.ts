@@ -46,6 +46,7 @@ import type { ModelUsageRecorder } from '../../shared/telemetry/model-usage.js';
 import type { LLMClientRuntimeOptions } from '../../primitives/llm/client.js';
 import type { ProviderRuntime } from '../../primitives/llm/provider-runtime.js';
 import { getRequestContext } from '../../primitives/llm/request-context.js';
+import { llmRetryConfig } from '../../primitives/llm/retry-config.js';
 import { createDecisionRuntime } from '../../primitives/llm/decision/decide.js';
 import { createLocalDecisionBackend } from '../../primitives/llm/decision/local-backend.js';
 import { createJsonlDecisionShadowSink } from '../../primitives/llm/decision/shadow-record.js';
@@ -1480,6 +1481,7 @@ async function composeCompanionRuntime(
       eventBus,
       llmProvider,
       reasoningEffort: agentLoop.getReasoningEffortRuntime(),
+      llmRetry: llmRetryConfig(config),
       decisionRuntime,
       automataClassLifecycle,
       capabilityTier: config.capabilityTier,

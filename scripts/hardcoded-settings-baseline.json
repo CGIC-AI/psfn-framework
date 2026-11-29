@@ -12789,6 +12789,13 @@
       "note": "Canonical scheduler.json owner-file default value relocated by aicg6.30 domain split; seed/default literal preserved, not an operator-tunable policy constant."
     },
     {
+      "file": "src/system/config/scheduler-config/background-work.ts",
+      "name": "DEFAULT_BACKGROUND_WORK_WELFARE_CONFIG.maxDefers",
+      "value": "16",
+      "form": "object-member",
+      "note": "Canonical scheduler.json owner-file default value added by 22ovy (backgroundWorkWelfare.maxDefers, validated to exceed deferThreshold); default literal, not an operator-tunable policy constant; owner approved this entry on 2026-11-28."
+    },
+    {
       "file": "src/system/config/scheduler-config/blind-review.ts",
       "name": "DEFAULT_BLIND_REVIEWER_CONFIG.alertMinConfidence",
       "value": "0.7",

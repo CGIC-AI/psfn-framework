@@ -1,4 +1,5 @@
 import { normalizeImageModelRegistry } from './schema-image-model-registry.js';
+import { normalizeModelThinkingLevelMap } from './schema-thinking-level-map.js';
 import {
   CANONICAL_MODEL_PURPOSES,
   type CanonicalModelRegistry,
@@ -592,6 +593,25 @@ function normalizeModelRegistryEntry(value: unknown, fieldPath: string): ModelRe
   ] as const) {
     if (capabilities?.[capability] !== undefined && typeof capabilities[capability] !== 'boolean') {
       throw new Error(`Invalid model registry at ${fieldPath}.capabilities.${capability}: expected boolean`);
+    }
+  }
+  if (capabilities?.thinkingLevelMap !== undefined) {
+    const thinkingLevelMap = normalizeModelThinkingLevelMap(
+      capabilities.thinkingLevelMap,
+      `${fieldPath}.capabilities.thinkingLevelMap`,
+    );
+    capabilities.thinkingLevelMap = thinkingLevelMap;
+    if (capabilities.supportsReasoning === false) {
+      throw new Error(
+        `Invalid model registry at ${fieldPath}.capabilities: thinkingLevelMap declares a reasoning model, `
+        + 'but supportsReasoning is false',
+      );
+    }
+    if (thinkingLevelMap.off === null && tuning?.thinkingEnabled === false) {
+      throw new Error(
+        `Invalid model registry at ${fieldPath}: tuning.thinkingEnabled is false, `
+        + 'but capabilities.thinkingLevelMap.off is null (reasoning cannot be switched off)',
+      );
     }
   }
   if (capabilities && capabilityMaxTokens !== undefined) {

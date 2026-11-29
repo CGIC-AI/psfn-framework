@@ -31,6 +31,7 @@ import {
 } from '../../shared/contracts/credential-contracts.js';
 import { createOpenAICompatibleEndpointModel } from './models.js';
 import { resolveCompletionTokenBudget } from './completion-budget.js';
+import { resolveDeclaredReasoningCapability } from './declared-reasoning.js';
 
 export type ProviderRuntimeCompleteResult = AssistantMessage;
 
@@ -158,6 +159,9 @@ function registerConfiguredProviders(models: MutableModels, config: ProviderRunt
         if (!entry.apiKind) {
           throw new Error(`Configured model "${entry.id}" is missing apiKind`);
         }
+        const declaredReasoning = resolveDeclaredReasoningCapability(entry.capabilities);
+        const reasoning = declaredReasoning.supportsReasoning === true
+          && entry.tuning?.thinkingEnabled !== false;
         return createOpenAICompatibleEndpointModel({
           baseUrl: apiBaseUrl,
           modelId: entry.identity.model,
@@ -168,8 +172,10 @@ function registerConfiguredProviders(models: MutableModels, config: ProviderRunt
             configuredMaxOutputTokens: entry.tuning?.maxOutputTokens,
             capabilityMaxOutputTokens: entry.capabilities?.maxOutputTokens,
           }),
-          reasoning: entry.capabilities?.supportsReasoning === true
-            && entry.tuning?.thinkingEnabled !== false,
+          reasoning,
+          ...(reasoning && declaredReasoning.thinkingLevelMap
+            ? { thinkingLevelMap: declaredReasoning.thinkingLevelMap, supportsReasoningEffort: true }
+            : {}),
           supportsVision: entry.capabilities?.supportsVision === true,
           api: entry.apiKind,
           cost: entry.cost,

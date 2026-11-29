@@ -14,6 +14,12 @@ import type {
 import type { ModelUsageCostRates } from '../../shared/telemetry/model-usage-accounting.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import type { RoutingCandidate, RoutingPurpose } from './routing.js';
+import { resolveOwnerCostRates, type ResolvedSlotPrice } from './model-pricing/slot-price.js';
+import {
+  InFlightReservationLedger,
+  type ModelBudgetReservation,
+  type ModelBudgetSpendRead,
+} from './model-budget-reservations.js';
 
 export interface BudgetPreflightParams {
   candidate: RoutingCandidate;
@@ -40,6 +46,15 @@ export interface BudgetPreflightResult {
   accountingError?: Error;
 }
 
+export interface BudgetAdmission extends BudgetPreflightResult {
+  /**
+   * The admitted call's worst-case estimate, held against later admissions
+   * until released. Release it once the call's usage is booked, or when the
+   * call ends without booking. Null when nothing was admitted or priced.
+   */
+  reservation: ModelBudgetReservation | null;
+}
+
 export class ModelBudgetExceededError extends Error {
   readonly code = 'model_budget_blocked';
   readonly event: ModelBudgetBlockedEvent;
@@ -52,17 +67,6 @@ export class ModelBudgetExceededError extends Error {
     this.name = 'ModelBudgetExceededError';
     this.event = event;
   }
-}
-
-/**
- * An explicit zero rate is known pricing (subscription or free route); only an
- * absent or invalid rate is unknown.
- */
-function toNonNegativeRate(value: unknown): number | undefined {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    return undefined;
-  }
-  return value;
 }
 
 function toModelKey(provider: string, model: string): string {
@@ -126,72 +130,66 @@ function resolveRegistryEntryForIdentity(
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-function resolveUsdCostRates(
+/**
+ * The slot's current price (lomm1): the gateway price book when wired (fresh
+ * catalogue price, then owner `cost`), else the owner `cost` alone. `atMs` is
+ * when the priced attempt started, so admission and booking of one attempt
+ * read the same quote.
+ */
+export function resolveEntryPrice(
+  config: SubstrateConfig,
   entry: ModelRegistryEntry | undefined,
-): { inputPer1MUsd: number; outputPer1MUsd: number } | null {
-  if (!entry) return null;
-  const currency = typeof entry.cost?.currency === 'string'
-    ? entry.cost.currency.trim().toUpperCase()
-    : 'USD';
-  if (currency !== 'USD') return null;
+  atMs: number,
+): ResolvedSlotPrice {
+  if (!entry) return { source: 'unknown' };
+  if (config.modelPriceBook) return config.modelPriceBook.resolve(entry, atMs);
+  const owner = resolveOwnerCostRates(entry);
+  return owner ? { source: 'owner', rates: owner } : { source: 'unknown' };
+}
 
-  const inputRate = toNonNegativeRate(entry.cost?.inputPer1MUsd);
-  const outputRate = toNonNegativeRate(entry.cost?.outputPer1MUsd);
-  if (inputRate === undefined && outputRate === undefined) return null;
-  return {
-    inputPer1MUsd: inputRate ?? outputRate ?? 0,
-    outputPer1MUsd: outputRate ?? inputRate ?? 0,
-  };
+/** Admission needs both token rates; nothing is borrowed from another bucket. */
+function resolveAdmissionRates(
+  price: ResolvedSlotPrice,
+): { inputPer1MUsd: number; outputPer1MUsd: number } | null {
+  const input = price.rates?.inputPer1MUsd;
+  const output = price.rates?.outputPer1MUsd;
+  if (input === undefined || output === undefined) return null;
+  return { inputPer1MUsd: input, outputPer1MUsd: output };
+}
+
+export function resolveModelUsagePrice(
+  config: SubstrateConfig,
+  candidate: RoutingCandidate,
+  purpose: RoutingPurpose | undefined,
+  atMs: number,
+): ResolvedSlotPrice {
+  return resolveEntryPrice(config, resolveRegistryEntryForIdentity(config, candidate, purpose), atMs);
 }
 
 export function resolveModelUsageCostRates(
   config: SubstrateConfig,
   candidate: RoutingCandidate,
   purpose?: RoutingPurpose,
+  atMs = Date.now(),
 ): ModelUsageCostRates | undefined {
-  return resolveCostRatesForEntry(resolveRegistryEntryForIdentity(config, candidate, purpose));
+  return resolveModelUsagePrice(config, candidate, purpose, atMs).rates;
 }
 
 export function resolveModelUsageCostRatesForIdentity(
   config: SubstrateConfig,
   identity: ModelUsagePricingIdentity,
+  atMs = Date.now(),
 ): ModelUsageCostRates | undefined {
-  return resolveCostRatesForEntry(resolveRegistryEntryForIdentity(config, identity));
-}
-
-function resolveCostRatesForEntry(
-  entry: ModelRegistryEntry | undefined,
-): ModelUsageCostRates | undefined {
-  if (!entry?.cost) return undefined;
-  const currency = typeof entry.cost.currency === 'string'
-    ? entry.cost.currency.trim().toUpperCase()
-    : 'USD';
-  if (currency !== 'USD') return undefined;
-  const rate = toNonNegativeRate;
-  const rates: ModelUsageCostRates = {
-    ...(rate(entry.cost.inputPer1MUsd) !== undefined
-      ? { inputPer1MUsd: rate(entry.cost.inputPer1MUsd) }
-      : {}),
-    ...(rate(entry.cost.outputPer1MUsd) !== undefined
-      ? { outputPer1MUsd: rate(entry.cost.outputPer1MUsd) }
-      : {}),
-    ...(rate(entry.cost.cacheReadPer1MUsd) !== undefined
-      ? { cacheReadPer1MUsd: rate(entry.cost.cacheReadPer1MUsd) }
-      : {}),
-    ...(rate(entry.cost.cacheWritePer1MUsd) !== undefined
-      ? { cacheWritePer1MUsd: rate(entry.cost.cacheWritePer1MUsd) }
-      : {}),
-    currency,
-  };
-  return Object.keys(rates).length > 1 ? rates : undefined;
+  return resolveEntryPrice(config, resolveRegistryEntryForIdentity(config, identity), atMs).rates;
 }
 
 function resolveHistoricalBudgetPricing(
   config: SubstrateConfig,
+  nowMs: number,
 ): ModelUsageBudgetPricingRate[] {
   return (config.modelRegistry?.models ?? []).flatMap((entry) => {
     if (entry.enabled === false) return [];
-    const rates = resolveCostRatesForEntry(entry);
+    const rates = resolveEntryPrice(config, entry, nowMs).rates;
     if (
       rates?.inputPer1MUsd === undefined
       || rates.outputPer1MUsd === undefined
@@ -337,6 +335,8 @@ export function findRegistryEntryByModelId(
 }
 
 export class ModelBudgetController {
+  private readonly reservations = new InFlightReservationLedger();
+
   constructor(
     private readonly config: SubstrateConfig,
     private readonly usageQuery?: ModelUsageBudgetQueryPort,
@@ -351,11 +351,44 @@ export class ModelBudgetController {
     return this.config.modelRegistry?.budgetPolicy !== undefined;
   }
 
+  /**
+   * Check a call against the budget without holding anything. It still counts
+   * what admitted calls hold, so its answer matches what `admit` would decide.
+   */
   async evaluatePreflight(params: BudgetPreflightParams): Promise<BudgetPreflightResult> {
+    const read = this.reservations.beginSpendRead(params.correlation?.companionId);
+    try {
+      return (await this.evaluate(params, read, false)).result;
+    } finally {
+      read.close();
+    }
+  }
+
+  /**
+   * Admit a call and hold its worst-case estimate until the returned
+   * reservation is released (psfn-framework-z18rx), so calls admitted while
+   * this one is waiting or in flight cannot spend the same headroom.
+   */
+  async admit(params: BudgetPreflightParams): Promise<BudgetAdmission> {
+    const read = this.reservations.beginSpendRead(params.correlation?.companionId);
+    try {
+      const { result, reservation } = await this.evaluate(params, read, true);
+      return { ...result, reservation };
+    } finally {
+      read.close();
+    }
+  }
+
+  private async evaluate(
+    params: BudgetPreflightParams,
+    read: ModelBudgetSpendRead,
+    reserveOnAdmit: boolean,
+  ): Promise<{ result: BudgetPreflightResult; reservation: ModelBudgetReservation | null }> {
+    const unreserved = (result: BudgetPreflightResult) => ({ result, reservation: null });
     const nowMs = params.nowMs ?? Date.now();
     const policy = this.config.modelRegistry?.budgetPolicy;
     if (!policy) {
-      return { allowed: true, estimatedRequestCostUsd: 0, snapshot: null };
+      return unreserved({ allowed: true, estimatedRequestCostUsd: 0, snapshot: null });
     }
 
     if (policy.accountingStartMs !== undefined && policy.accountingStartMs > nowMs) {
@@ -367,7 +400,7 @@ export class ModelBudgetController {
       const accountingError = new Error(
         'Model budget accountingStartMs cannot be later than the preflight timestamp',
       );
-      return {
+      return unreserved({
         allowed: !policy.enabled,
         estimatedRequestCostUsd: 0,
         snapshot,
@@ -375,7 +408,7 @@ export class ModelBudgetController {
           ? { blockedEvent: buildBlockedEvent('accounting_unavailable', nowMs, params, 0, snapshot) }
           : {}),
         accountingError,
-      };
+      });
     }
 
     if (!this.usageQuery) {
@@ -384,20 +417,20 @@ export class ModelBudgetController {
         policy.dailyUsdLimit,
         policy.monthlyUsdLimit,
       );
-      return {
+      return unreserved({
         allowed: !policy.enabled,
         estimatedRequestCostUsd: 0,
         snapshot,
         ...(policy.enabled
           ? { blockedEvent: buildBlockedEvent('accounting_unavailable', nowMs, params, 0, snapshot) }
           : {}),
-      };
+      });
     }
 
     let spend: ModelUsageBudgetSpendSnapshot;
     try {
       const companionId = params.correlation?.companionId?.trim();
-      const historicalPricing = resolveHistoricalBudgetPricing(this.config);
+      const historicalPricing = resolveHistoricalBudgetPricing(this.config, nowMs);
       const scope = companionId || policy.accountingStartMs !== undefined
         ? {
             ...(companionId ? { companionId } : {}),
@@ -414,7 +447,7 @@ export class ModelBudgetController {
         policy.dailyUsdLimit,
         policy.monthlyUsdLimit,
       );
-      return {
+      return unreserved({
         allowed: !policy.enabled,
         estimatedRequestCostUsd: 0,
         snapshot,
@@ -422,19 +455,19 @@ export class ModelBudgetController {
           ? { blockedEvent: buildBlockedEvent('accounting_unavailable', nowMs, params, 0, snapshot) }
           : {}),
         accountingError,
-      };
+      });
     }
 
     const snapshot = toWindowSnapshot(spend, policy.dailyUsdLimit, policy.monthlyUsdLimit);
     if (spend.dailyUnknownCostAttempts > 0 || spend.monthlyUnknownCostAttempts > 0) {
-      return {
+      return unreserved({
         allowed: !policy.enabled,
         estimatedRequestCostUsd: 0,
         snapshot,
         ...(policy.enabled
           ? { blockedEvent: buildBlockedEvent('unknown_historical_cost', nowMs, params, 0, snapshot) }
           : {}),
-      };
+      });
     }
 
     let estimatedRequestCostUsd: number;
@@ -444,17 +477,18 @@ export class ModelBudgetController {
       }
       estimatedRequestCostUsd = params.fixedEstimatedCostUsd;
     } else {
-      const entry = resolveRegistryEntryForIdentity(this.config, params.candidate, params.purpose);
-      const rates = resolveUsdCostRates(entry);
+      const rates = resolveAdmissionRates(
+        resolveModelUsagePrice(this.config, params.candidate, params.purpose, nowMs),
+      );
       if (!rates) {
-        return {
+        return unreserved({
           allowed: !policy.enabled,
           estimatedRequestCostUsd: 0,
           snapshot,
           ...(policy.enabled
             ? { blockedEvent: buildBlockedEvent('missing_cost_metadata', nowMs, params, 0, snapshot) }
             : {}),
-        };
+        });
       }
       estimatedRequestCostUsd = estimateCostUsd(
         params.estimatedInputTokens,
@@ -462,32 +496,54 @@ export class ModelBudgetController {
         rates,
       );
     }
-    if (snapshot.dailySpentUsd + estimatedRequestCostUsd > snapshot.dailyLimitUsd) {
+    // Admitted calls not yet booked hold their worst case (z18rx). A call the
+    // holds alone push over the limit is refused, but the threshold event (and
+    // the once-per-window operator alert it feeds) still means booked spend
+    // plus this call crosses the limit, not headroom held by in-flight calls.
+    const reservedUsd = read.reservedUsd();
+    const windows = [
+      {
+        reason: 'daily_budget_exceeded' as const,
+        spentUsd: snapshot.dailySpentUsd,
+        limitUsd: snapshot.dailyLimitUsd,
+      },
+      {
+        reason: 'monthly_budget_exceeded' as const,
+        spentUsd: snapshot.monthlySpentUsd,
+        limitUsd: snapshot.monthlyLimitUsd,
+      },
+    ];
+    for (const window of windows) {
+      if (window.spentUsd + reservedUsd + estimatedRequestCostUsd <= window.limitUsd) continue;
       const budgetEvent = buildBlockedEvent(
-        'daily_budget_exceeded', nowMs, params, estimatedRequestCostUsd, snapshot,
+        window.reason, nowMs, params, estimatedRequestCostUsd, snapshot,
       );
-      const thresholdEvent = buildThresholdEvent(budgetEvent, policy.enabled);
-      return {
+      const bookedOverLimit = window.spentUsd + estimatedRequestCostUsd > window.limitUsd;
+      return this.settleAdmission(read, reserveOnAdmit, {
         allowed: !policy.enabled,
         estimatedRequestCostUsd,
         snapshot,
-        thresholdEvent,
+        ...(bookedOverLimit ? { thresholdEvent: buildThresholdEvent(budgetEvent, policy.enabled) } : {}),
         ...(policy.enabled ? { blockedEvent: budgetEvent } : {}),
-      };
+      });
     }
-    if (snapshot.monthlySpentUsd + estimatedRequestCostUsd > snapshot.monthlyLimitUsd) {
-      const budgetEvent = buildBlockedEvent(
-        'monthly_budget_exceeded', nowMs, params, estimatedRequestCostUsd, snapshot,
-      );
-      const thresholdEvent = buildThresholdEvent(budgetEvent, policy.enabled);
-      return {
-        allowed: !policy.enabled,
-        estimatedRequestCostUsd,
-        snapshot,
-        thresholdEvent,
-        ...(policy.enabled ? { blockedEvent: budgetEvent } : {}),
-      };
-    }
-    return { allowed: true, estimatedRequestCostUsd, snapshot };
+    return this.settleAdmission(read, reserveOnAdmit, { allowed: true, estimatedRequestCostUsd, snapshot });
+  }
+
+  /**
+   * Hold an admitted call's estimate in the same synchronous step that counted
+   * the existing holds, so no concurrent admission can interleave between them.
+   * A tracking-mode call admitted over the limit still holds, keeping later
+   * threshold events honest.
+   */
+  private settleAdmission(
+    read: ModelBudgetSpendRead,
+    reserveOnAdmit: boolean,
+    result: BudgetPreflightResult,
+  ): { result: BudgetPreflightResult; reservation: ModelBudgetReservation | null } {
+    const reservation = reserveOnAdmit && result.allowed && result.estimatedRequestCostUsd > 0
+      ? read.reserve(result.estimatedRequestCostUsd)
+      : null;
+    return { result, reservation };
   }
 }

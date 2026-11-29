@@ -61,11 +61,13 @@ import type { IntakeQuarantineHoldPort } from '../../../core/cogsec/intake/quara
 import { INTAKE_FIREWALL_NOTICE_TEMPLATES } from '../../../core/cogsec/intake-firewall-notice-templates.js';
 import {
   callValidatedToolLessJsonScreener,
+  reportScreenerProviderRejection,
   screenerModelId,
   screenerModelLabel,
   stripJsonFences,
   type ScreenerBackend,
   type ScreenerModel,
+  type ScreenerProviderRejectedEvent,
   type ScreenerTestCompletion,
   type ScreenerUserContentPart,
 } from './screener-transport.js';
@@ -464,6 +466,13 @@ export interface EvaluateVisionIntakeInput {
   quarantine?: IntakeQuarantineHoldPort;
   /** Test seam; production uses the global fetch. */
   testCompletion?: ScreenerTestCompletion;
+  /**
+   * Standing-misconfiguration observer (mlhn3, 6lkdw): raised beside the
+   * unchanged fail-closed outcome when a provider refuses the request or the
+   * slot's key, so a dead screener model is one health condition rather than a
+   * silent stream of held items. Content-free.
+   */
+  onProviderRejected?: (event: ScreenerProviderRejectedEvent) => void;
   /** Usage ledger for each vision provider dispatch (1fyyi). */
   usageLedger?: IntakeScreenerUsageLedger;
   /** Acting principal for fail-closed envelope transitions. */
@@ -658,6 +667,7 @@ export async function evaluateVisionIntake(
       ...(input.usageLedger ? { usageLedger: input.usageLedger } : {}),
     });
   } catch (error) {
+    reportScreenerProviderRejection(error, 'vision', input.model, input.onProviderRejected);
     return failClosed(input, posture, error instanceof Error ? error.message : String(error));
   }
 

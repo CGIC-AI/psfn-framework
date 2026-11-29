@@ -233,7 +233,20 @@ export interface BroadcastRoutingMetadata {
   visibilityScope?: 'public_only' | 'approved_private_context';
 }
 
-export type ModelThinkingEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+/** Reasoning effort levels, ordered from least to most reasoning. */
+export const MODEL_THINKING_EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const;
+export type ModelThinkingEffort = typeof MODEL_THINKING_EFFORT_VALUES[number];
+
+/**
+ * The provider's own name for each reasoning effort (models.json
+ * `capabilities.thinkingLevelMap`). A string is sent as the provider's effort
+ * value; null means the model does not take that level, so a request for it is
+ * moved to the nearest supported level. Every effort level is listed; `off` is
+ * optional, and `off: null` declares that reasoning cannot be switched off, so
+ * a call with no effort sends no reasoning control and keeps the provider
+ * default. Same shape as pi-ai's ThinkingLevelMap, restricted to these levels.
+ */
+export type ModelThinkingLevelMap = Partial<Record<'off' | ModelThinkingEffort, string | null>>;
 
 export interface ModelControlKnobs {
   maxTokens?: number;
@@ -1165,6 +1178,13 @@ export interface LLMUsageDetails {
   cacheRead: number;
   cacheWrite: number;
   totalTokens: number;
+  /**
+   * Reasoning tokens the provider reports as part of `output`
+   * (completion_tokens_details.reasoning_tokens). A subset, already priced at
+   * the output rate; never added to output. Absent when the provider reports
+   * no breakdown. psfn-framework-rb7v1.
+   */
+  reasoning?: number;
   cost?: LLMUsageCostDetails;
   costEvidenceConflict?: { fields: string[] };
   raw?: Record<string, unknown>;
@@ -1462,6 +1482,13 @@ export interface ModelRegistryCapabilityMetadata {
   contextWindow?: number;
   supportsVision?: boolean;
   supportsReasoning?: boolean;
+  /**
+   * Provider effort names for this model (see ModelThinkingLevelMap). Declaring
+   * it states that the model reasons and takes an effort value on the wire,
+   * so it may stand without `supportsReasoning` and is rejected next to
+   * `supportsReasoning: false`. (psfn-framework-rb7v1)
+   */
+  thinkingLevelMap?: ModelThinkingLevelMap;
   supportsPromptCaching?: boolean;
   /**
    * True when the provider FIXES sampling temperature for this model and
@@ -1553,6 +1580,21 @@ export interface CanonicalProviderRegistry {
   providers: ProviderRegistryEntry[];
 }
 
+/**
+ * Where a slot's current price is read from the provider catalogue (lomm1).
+ * An OpenRouter slot defaults to its own model id; any other route (a coding
+ * plan, a direct vendor endpoint) names the catalogue model it serves.
+ * `upstreamProvider` is the OpenRouter endpoint tag whose price applies —
+ * unless set, the first provider the slot's `routing.providerOrder` pins, else
+ * the model's own vendor (the model id's author slug). A bare slug matches
+ * that provider's endpoints (its standard `slug` endpoint first) and a full
+ * tag (`slug/variant`) exactly one.
+ */
+export interface ModelRegistryPricingReference {
+  catalogModel?: string;
+  upstreamProvider?: string;
+}
+
 export interface ModelRegistryEntry {
   id: string;
   enabled?: boolean;
@@ -1563,8 +1605,27 @@ export interface ModelRegistryEntry {
   capabilities?: ModelRegistryCapabilityMetadata;
   tuning?: ModelRegistryTuningMetadata;
   routing?: ModelRegistryRoutingMetadata;
+  /**
+   * The provider's own published per-million-token price, used when no fresh
+   * catalogue price is available for the slot (lomm1).
+   */
   cost?: ModelRegistryCostMetadata;
+  pricing?: ModelRegistryPricingReference;
   metadata?: Record<string, unknown>;
+}
+
+/**
+ * Registry-wide price refresh policy (models.json owner, lomm1). The gateway
+ * re-reads every enabled slot's upstream price from the provider catalogue
+ * each `intervalMinutes`; a catalogue price older than `maxAgeMinutes` is no
+ * longer used, so the slot falls back to its owner `cost` or is unknown.
+ */
+export interface ModelRegistryPricingPolicy {
+  catalogRefresh: {
+    enabled: boolean;
+    intervalMinutes: number;
+    maxAgeMinutes: number;
+  };
 }
 
 /**
@@ -1622,6 +1683,7 @@ export interface CanonicalModelRegistry {
   models: ModelRegistryEntry[];
   budgetPolicy?: ModelRegistryBudgetPolicy;
   promptCaching?: ModelRegistryPromptCachingPolicy;
+  pricing?: ModelRegistryPricingPolicy;
   imageModels?: ImageModelRegistryEntry[];
 }
 

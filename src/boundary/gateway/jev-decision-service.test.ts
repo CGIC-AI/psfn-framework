@@ -9,7 +9,11 @@ import {
   TUTORIAL_RESPONSE_BODY,
 } from '../../primitives/llm/decision/jev-transport.test-fixtures.js';
 import type { DecisionQuestionSet } from '../../primitives/llm/decision/types.js';
-import type { ModelUsageEventInput } from '../../shared/telemetry/model-usage.js';
+import type {
+  ModelUsageBudgetQueryPort,
+  ModelUsageBudgetSpendSnapshot,
+  ModelUsageEventInput,
+} from '../../shared/telemetry/model-usage.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import {
   createGatewayJevDecisionService,
@@ -171,15 +175,23 @@ describe('Jev decision pricing (worst case before dispatch)', () => {
     init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
   }));
 
-  it('charges an aborted call its worst-case estimate instead of unknown cost', async () => {
+  it('charges an aborted call the request it sent, never its output bound or unknown cost (lomm1)', async () => {
     const { svc, usage } = service(pricedConfig(), hanging());
     await expect(svc.decide(INPUT)).resolves.toMatchObject({ ok: false, reason: 'aborted' });
     expect(usage).toHaveLength(1);
     const row = usage[0]!;
     expect(row).toMatchObject({ status: 'failure', costSource: 'estimate' });
-    // Worst case: request bytes as input tokens at $0.5/M plus 400 output tokens at $2/M.
-    expect(row.estimatedCostUsd).toBeGreaterThan((400 / 1_000_000) * 2);
-    expect(row.estimatedCostUsd).toBeLessThan(0.01);
+    // Request bytes as input tokens at $0.5/M; the 400-token output bound
+    // ($0.0008 at $2/M) is never booked: nothing was received.
+    expect(row.estimatedCostUsd).toBeGreaterThan(0);
+    expect(row.estimatedCostUsd).toBeLessThan((400 / 1_000_000) * 2);
+  });
+
+  it('charges a 2xx reply it could not read its worst case: output was produced, its size unknown', async () => {
+    const unreadable = vi.fn<DecisionsFetch>(async () => new Response('not json', { status: 200 }));
+    const { svc, usage } = service(pricedConfig(), unreadable);
+    await expect(svc.decide(INPUT)).resolves.toMatchObject({ ok: false, reason: 'invalid_output' });
+    expect(usage[0]!.estimatedCostUsd).toBeGreaterThan((400 / 1_000_000) * 2);
   });
 
   it('charges a completed call its reported tokens and keeps the provider cost', async () => {
@@ -202,5 +214,62 @@ describe('Jev decision pricing (worst case before dispatch)', () => {
     const { svc, fetch } = service(unpriced);
     await expect(svc.decide(INPUT)).rejects.toMatchObject({ reasonCode: 'jev_pricing_unavailable' });
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('Jev daily decision ceiling fail-closed paths (na1r9)', () => {
+  const PRICING = { inputPer1MUsd: 0.5, outputPer1MUsd: 2, maxOutputTokens: 400 };
+  const ceilingConfig = (pricing: typeof PRICING | null = PRICING) => makeConfig({
+    decisionBackend: { ...settings('jev'), jev: { ...settings('jev').jev, pricing, dailyBudgetUsd: 1 } },
+  });
+  const spend = (overrides: Partial<ModelUsageBudgetSpendSnapshot> = {}): ModelUsageBudgetSpendSnapshot => ({
+    dayKey: '2026-11-28',
+    monthKey: '2026-11',
+    dailyEstimatedCostUsd: 0,
+    monthlyEstimatedCostUsd: 0,
+    dailyUnknownCostAttempts: 0,
+    monthlyUnknownCostAttempts: 0,
+    ...overrides,
+  });
+
+  it.each([
+    ['no usage query is wired', ceilingConfig(), undefined, 'jev_budget_accounting_unavailable'],
+    ['the usage query fails', ceilingConfig(), {
+      getModelBudgetSpend: async () => { throw new Error('pool exhausted'); },
+    }, 'jev_budget_accounting_unavailable'],
+    ['a Jev row today has unknown cost', ceilingConfig(), {
+      getModelBudgetSpend: async () => spend({ dailyUnknownCostAttempts: 1 }),
+    }, 'jev_budget_unknown_cost'],
+    ['the ceiling has no pricing to bound a call', ceilingConfig(null), {
+      getModelBudgetSpend: async () => spend(),
+    }, 'jev_pricing_unavailable'],
+  ] satisfies [string, GatewayJevDecisionServiceOptions['config'], ModelUsageBudgetQueryPort | undefined, string][])(
+    'refuses before any network call when %s',
+    async (_label, config, budgetQuery, reasonCode) => {
+      const fetch = okFetch();
+      const svc = createGatewayJevDecisionService({
+        config,
+        requireCompanionAttribution: false,
+        fetch,
+        ...(budgetQuery ? { budgetQuery } : {}),
+      });
+      await expect(svc.decide(INPUT)).rejects.toMatchObject({ reasonCode });
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it('scopes the spend read to the companion and the Jev attribution', async () => {
+    const getModelBudgetSpend = vi.fn<ModelUsageBudgetQueryPort['getModelBudgetSpend']>(async () => spend());
+    const svc = createGatewayJevDecisionService({
+      config: ceilingConfig(),
+      requireCompanionAttribution: false,
+      fetch: okFetch(),
+      budgetQuery: { getModelBudgetSpend },
+    });
+    await expect(svc.decide(INPUT)).resolves.toMatchObject({ ok: true });
+    expect(getModelBudgetSpend).toHaveBeenCalledWith(expect.any(Number), {
+      companionId: 'companion-test',
+      attribution: { service: 'decision', process: 'jev' },
+    });
   });
 });

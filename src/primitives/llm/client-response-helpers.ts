@@ -209,6 +209,25 @@ function findMalformedUsageCostFields(value: unknown): string[] {
   return malformed;
 }
 
+/**
+ * Token counts of a pi-ai assistant message. pi-ai fills `usage.cost` itself
+ * with calculateCost() over the routed model's `cost` (the bundled catalogue
+ * snapshot or the owner rates, zeros when unpriced); it never carries what the
+ * provider billed, so it is dropped here and provider cost comes only from the
+ * gateway's wire capture (lomm1).
+ */
+export function normalizePiUsageDetails(
+  value: unknown,
+  fallbackInputTokens: number,
+  fallbackOutputTokens: number,
+): LLMUsageDetails {
+  if (!isRecord(value) || !Object.hasOwn(value, 'cost')) {
+    return normalizeLLMUsageDetails(value, fallbackInputTokens, fallbackOutputTokens);
+  }
+  const { cost: _calculatedLocally, ...counts } = value;
+  return normalizeLLMUsageDetails(counts, fallbackInputTokens, fallbackOutputTokens);
+}
+
 export function normalizeLLMUsageDetails(
   value: unknown,
   fallbackInputTokens: number,
@@ -330,6 +349,11 @@ export function normalizeLLMUsageDetails(
     );
   }
   const totalTokens = reportedTotalTokens ?? reconciledTotalTokens;
+  // A breakdown, not a further count: completion_tokens (pi-ai's `output`)
+  // already includes reasoning tokens, so they are priced at the output rate.
+  const reasoning = normalizeUsageCountFromRecord(record, 'reasoning')
+    || normalizeUsageCountFromRecord(optionalRecord(record.completion_tokens_details), 'reasoning_tokens')
+    || normalizeUsageCountFromRecord(optionalRecord(record.output_tokens_details), 'reasoning_tokens');
   const cost = normalizeLLMUsageCostDetails(record.cost);
   const malformedCostFields = Object.hasOwn(record, 'cost')
     ? findMalformedUsageCostFields(record.cost)
@@ -340,11 +364,27 @@ export function normalizeLLMUsageDetails(
     cacheRead,
     cacheWrite,
     totalTokens,
+    ...(reasoning > 0 ? { reasoning } : {}),
     ...(cost ? { cost } : {}),
     ...(malformedCostFields.length > 0
       ? { costEvidenceConflict: { fields: malformedCostFields } }
       : {}),
     ...(isRecord(value) ? { raw: { ...value } } : {}),
+  };
+}
+
+/**
+ * Ledger metadata for a call's reasoning (psfn-framework-rb7v1): the effort
+ * the call sent, and the provider's reasoning-token breakdown of its output.
+ * The tokens are already inside `output_tokens` and priced there.
+ */
+export function reasoningUsageMetadata(
+  sentEffort: string | undefined,
+  usage: LLMUsageDetails | undefined,
+): Record<string, unknown> {
+  return {
+    ...(sentEffort ? { reasoningEffort: sentEffort } : {}),
+    ...(usage?.reasoning !== undefined ? { reasoningTokens: usage.reasoning } : {}),
   };
 }
 

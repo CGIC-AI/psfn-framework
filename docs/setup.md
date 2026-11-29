@@ -213,6 +213,30 @@ failing on attempt one. Until 3pye5 itself lands, still do not route the
 `chat` purpose to a coding-plan endpoint as the *only* chat candidate on a
 deployment that runs free-time or exploration lanes.
 
+**Reasoning effort on a `generic_openai` slot.** The per-lane reasoning effort
+(chat low, own-time lanes medium, the companion's own `reasoning_set`) reaches
+a configured endpoint only when the models.json card says how the model takes
+it: `capabilities.thinkingLevelMap` names the provider's value for every
+effort level (`minimal`, `low`, `medium`, `high`, `xhigh`), `null` for a level
+the model does not take (a request for it moves up to the next level it does
+take), and optionally `off`; `off: null` means reasoning cannot be switched
+off, so a call without an effort sends no reasoning control and keeps the
+provider default. The map implies `supportsReasoning: true`. z.ai's glm-5.3
+always reasons and takes `reasoning_effort` `low` / `high` / `max` (default
+`max`) with `thinking: {"type": "enabled"}` (docs.z.ai chat-completion
+reference, read 2026-11-28), so its card is:
+
+```json
+"thinkingLevelMap": { "off": null, "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": "max" }
+```
+
+Chat then sends `low`, an own-time medium sends `high`, and `xhigh` sends
+`max`. Without a map the slot reports that it cannot reason and sends nothing
+(psfn-framework-rb7v1). Reasoning tokens are part of the provider's
+`completion_tokens`, so the ledger prices them at the output rate; a reported
+`completion_tokens_details.reasoning_tokens` breakdown is recorded as
+`metadata_json.reasoningTokens` with the sent `reasoningEffort`.
+
 Guarantees:
 
 - **Abort-safe**: aborting at any prompt writes zero files; a failure during

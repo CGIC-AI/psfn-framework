@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { LLMProviderPort } from '../../../core/agent/contracts.js';
 import type { SessionEntry } from '../../../core/session/types.js';
 import { createComponentLogger } from '../../../shared/logger.js';
-import { formatErrorCauseChain } from '../../../shared/utils/errors.js';
+import { formatErrorCauseChain, toError } from '../../../shared/utils/errors.js';
 import { toIsoInstant } from '../../../shared/utils/timing.js';
 import type {
   Episode,
@@ -47,6 +47,7 @@ import { resolveEpisodeSessionEntryTurnId } from './turn-reference.js';
 import { parseIntakeScreeningMetadata } from '../../../core/session/intake-screening-metadata.js';
 import { isRuntimeAuthoredFallbackSessionEntry } from '../../../core/session/runtime-fallback-provenance.js';
 import { positiveIntegerOr } from '../../../shared/utils/numeric.js';
+import { findModelBudgetRefusal } from '../model-budget-deferral.js';
 
 const log = createComponentLogger('EpisodicSynthesis');
 
@@ -140,8 +141,11 @@ export interface EpisodicSynthesisRunResult {
   heldBackEntryCount: number;
   /** Chunks whose segmentation output failed schema validation (fail closed). */
   segmentationFailedChunkCount: number;
-  /** Root cause of the failed chunk, carried to the lane's durable failure record. */
-  segmentationFailure?: string;
+  /**
+   * The error that failed the chunk, unchanged, so the lane both records its
+   * root cause and can tell a pre-dispatch budget refusal from a failure (zwwo0).
+   */
+  segmentationFailure?: Error;
 }
 
 export interface EpisodicSynthesisWatermarkScope {
@@ -178,7 +182,7 @@ interface SegmentationRunOutcome {
   heldBackEntryCount: number;
   segmentationFailedChunkCount: number;
   candidateEpisodeCount: number;
-  segmentationFailure?: string;
+  segmentationFailure?: Error;
 }
 
 interface CandidateDecisionResult {
@@ -819,7 +823,7 @@ export class EpisodicSynthesizer {
     let candidateEpisodeCount: number;
     let heldBackEntryCount = 0;
     let segmentationFailedChunkCount = 0;
-    let segmentationFailure: string | undefined;
+    let segmentationFailure: Error | undefined;
 
     if (this.segmentationEnabled) {
       const outcome = await this.runSegmentedGroups(input, salientGroups, state);
@@ -894,7 +898,10 @@ export class EpisodicSynthesizer {
           heldBackEntryCount: 0,
           error: message,
         });
-        log.warn('Topic segmentation failed closed; chunk left for the next pass', {
+        // A budget refusal is reported once per blocked window by the lane
+        // (zwwo0), not on every refused pass.
+        const logLevel = findModelBudgetRefusal(error) ? 'debug' : 'warn';
+        log[logLevel]('Topic segmentation failed closed; chunk left for the next pass', {
           sessionId: input.sessionId,
           channelId,
           chunkEntryCount: group.entries.length,
@@ -904,7 +911,7 @@ export class EpisodicSynthesizer {
           heldBackEntryCount,
           segmentationFailedChunkCount: 1,
           candidateEpisodeCount,
-          segmentationFailure: message,
+          segmentationFailure: toError(error),
         };
       }
       const segments = proposal.segments;
@@ -1075,19 +1082,20 @@ export class EpisodicSynthesizer {
       const priorCandidates = await this.resolvePriorCandidates(episode, state.createdEpisodes);
       const related = findRelatedSource(episode, priorCandidates);
       if (!related) return;
-      state.linkedArcs.push(await this.store.writeEpisodeArc(
-        buildArcInput(related.episode, episode, related.overlap, stableId),
-      ));
+      const arc = await this.store.writeEpisodeArc(buildArcInput(related, episode, stableId));
+      state.linkedArcs.push(arc);
       // If the process dies after the durable arc write but before the union,
       // EpisodeArcWeaver replays every persisted arc's thread assignment before
       // judging or writing new arcs. The two-step write is therefore retryable
       // even though this candidate's source turns are already claimed.
-      // apq0: an arc links two episodes into one topic thread. Union their
-      // threads (deterministic min-id representative) so the related prior
-      // episode and this one share a bounded topic thread instead of one
-      // per-channel mega-thread. Mutates the endpoints so a chained run
-      // converges within the pass.
+      // apq0: a thread-forming arc links two episodes into one topic thread.
+      // Union their threads (deterministic min-id representative) so the
+      // related prior episode and this one share a bounded topic thread; a
+      // same_theme arc (shared broad themes only, d5e0p.1) leaves both
+      // threads alone. Mutates the endpoints so a chained run converges
+      // within the pass.
       await applyThreadUnionForArc(this.store, related.episode, episode, {
+        arcKind: arc.arcKind,
         maxThreadEpisodes: this.maxThreadEpisodes,
         ...(this.onThreadAssignment ? { onEvent: this.onThreadAssignment } : {}),
       });

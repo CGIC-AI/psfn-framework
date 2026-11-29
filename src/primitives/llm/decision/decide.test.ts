@@ -83,15 +83,35 @@ describe('createDecisionRuntime', () => {
     expect(local.decide).not.toHaveBeenCalled();
   });
 
-  it('answers from jev in jev mode and sends no work spec or correlation', async () => {
+  it('answers from jev in jev mode with the decision content and only the lane and correlation as usage', async () => {
     const { runtime, jev, local } = rig(settingsWith('jev'));
-    await expect(runtime.decide(makeRequest())).resolves.toEqual(JEV_OUTCOME);
+    const correlation = { callType: 'background' as const, originStage: 'room.ambiguity', channelId: 'room-1' };
+    const workSpec = buildLLMWorkSpec({ purpose: 'decision', durable: false, maxOutputTokens: 64, correlation });
+    await expect(runtime.decide(makeRequest({ workSpec }))).resolves.toEqual(JEV_OUTCOME);
     expect(local.decide).not.toHaveBeenCalled();
     expect(jev.decide.mock.calls[0]?.[0]).toEqual({
       siteId: 'room.ambiguity',
       state: { message: 'anyone around?' },
       questions: { relevant: { type: 'noul', instructions: 'Is this relevant?' } },
+      usage: { lane: workSpec.lane, correlation },
     });
+  });
+
+  it('measures only the decision content against the request bound', async () => {
+    const message = 'x'.repeat(800);
+    const contentChars = JSON.stringify({
+      siteId: 'room.ambiguity',
+      state: { message },
+      questions: { relevant: { type: 'noul', instructions: 'Is this relevant?' } },
+    }).length;
+    const { runtime, jev } = rig(settingsWith('jev', {}, { maxRequestChars: contentChars }));
+    const workSpec = buildLLMWorkSpec({
+      purpose: 'decision',
+      durable: false,
+      correlation: { channelId: `channel-${'y'.repeat(400)}`, turnId: 'turn-1' },
+    });
+    await expect(runtime.decide(makeRequest({ state: { message }, workSpec }))).resolves.toEqual(JEV_OUTCOME);
+    expect(jev.decide).toHaveBeenCalledTimes(1);
   });
 
   it('lets a per-site override win over the global mode, both ways', async () => {

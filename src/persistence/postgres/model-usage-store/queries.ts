@@ -397,6 +397,15 @@ export class PostgresModelUsageQueries {
     if (!budgetCompanionId) {
       throw new Error('Fleet model budget queries require an explicit companionId');
     }
+    const attributionService = scope?.attribution
+      ? normalizeQueryText(scope.attribution.service, 'attribution.service')
+      : undefined;
+    const attributionProcess = scope?.attribution
+      ? normalizeQueryText(scope.attribution.process, 'attribution.process')
+      : undefined;
+    if (scope?.attribution && (!attributionService || !attributionProcess)) {
+      throw new Error('Model budget attribution scope requires a service and a process');
+    }
     const nowDate = new Date(now);
     const day = dayKey(now);
     const month = monthKey(now);
@@ -428,12 +437,14 @@ export class PostgresModelUsageQueries {
       ), budget_events AS (
         SELECT
           event.recorded_at_ms,
-          -- 21c4v: provider-reported actual cost is known cost when a row
-          -- has no registry estimate (e.g. a Jev decision priced by the
-          -- provider). Rows with neither stay unknown and fail closed.
+          -- lomm1: what the provider billed wins over the local estimate, as
+          -- it does for the row's effective cost; a row without either is
+          -- repriced at the slot's current rate on success (21c4v: a Jev
+          -- decision priced only by the provider is known cost). Rows with
+          -- none of these stay unknown and fail closed.
           COALESCE(
-            event.estimated_cost_usd,
             event.provider_cost_usd,
+            event.estimated_cost_usd,
             CASE WHEN event.status = 'success' AND rate.slot_key IS NOT NULL THEN
               (
                 event.input_tokens * rate.input_per_1m_usd
@@ -452,6 +463,8 @@ export class PostgresModelUsageQueries {
           AND event.recorded_at_ms <= $3
           AND event.call_kind IN ('chat', 'completion')
           AND event.companion_id = $4
+          AND ($6::TEXT IS NULL OR event.service = $6::TEXT)
+          AND ($7::TEXT IS NULL OR event.process = $7::TEXT)
       )
       SELECT
         COALESCE(SUM(resolved_estimated_cost_usd) FILTER (
@@ -465,7 +478,15 @@ export class PostgresModelUsageQueries {
           WHERE resolved_estimated_cost_usd IS NULL
         ) AS monthly_unknown_cost_attempts
       FROM budget_events
-    `, [dayStartMs, monthStartMs, now, budgetCompanionId, JSON.stringify(serializedPricing)]);
+    `, [
+      dayStartMs,
+      monthStartMs,
+      now,
+      budgetCompanionId,
+      JSON.stringify(serializedPricing),
+      attributionService ?? null,
+      attributionProcess ?? null,
+    ]);
     return {
       dayKey: day,
       monthKey: month,

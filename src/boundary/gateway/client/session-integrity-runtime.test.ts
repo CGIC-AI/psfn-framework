@@ -57,6 +57,7 @@ const TEST_HMAC_KEY = 'session-integrity-transport-test-key';
 const MULTIBYTE_CHARACTER = 'あ';
 const JUST_OVER_RESPONSE_LIMIT_CHARACTERS = 23_000;
 const SEVERAL_HUNDRED_KIB_CHARACTERS = 120_000;
+const BURST_SIGN_REQUESTS = 2_000;
 const SESSION_INTEGRITY_RPC_TIMEOUT_MS = 5_000;
 
 function moduleUrl(relativePath: string): string {
@@ -136,6 +137,25 @@ describe('GatewayClientSessionIntegrityRuntime over a real gateway socket', () =
       expect(signed).toEqual(signJournalEntry(entry, keyring, previousHmac));
       expect(signed.content).toBe(entry.content);
       expect(provider.verify(signed, previousHmac)).toMatchObject({ verified: true, observedHmac: signed._hmac });
+      previousHmac = signed._hmac ?? null;
+    }
+  });
+
+  it('delivers every reply of a synchronous burst of small signing requests', () => {
+    const provider = runtime.createProvider();
+    let previousHmac: string | null = null;
+
+    for (let id = 1; id <= BURST_SIGN_REQUESTS; id += 1) {
+      const entry: JournalEntry = {
+        type: 'message',
+        id,
+        channelId: 'api:burst',
+        role: 'user',
+        content: `burst ${id}`,
+        timestamp: 1_000 + id,
+      };
+      const signed = provider.sign(entry, previousHmac);
+      expect(signed._hmac).toBe(signJournalEntry(entry, keyring, previousHmac)._hmac);
       previousHmac = signed._hmac ?? null;
     }
   });

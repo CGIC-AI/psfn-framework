@@ -829,6 +829,42 @@ describe('L2/L3 escalation wired into the live gateway screening path', () => {
     await composition.dispose();
   });
 
+  it('reports an L3 model whose key is refused while the item stays held (6lkdw)', async () => {
+    // The soak's dead kimi key: L2 flags, the L3 reasoning model answers 403
+    // permission_denied, and the remaining fallback cannot produce a
+    // conforming L3 verdict. The deep screen is incomplete, so the item is
+    // held; the refused key is reported as one content-free condition.
+    const transport = routingFetch({
+      [L2_MODEL]: { verdict: L2_FLAGGING_VERDICT },
+      [L3_MODEL]: { rejectWith: '403: {"error":{"type":"permission_denied"}}' },
+    });
+    const rejections: unknown[] = [];
+    const { composition } = await composeWith(
+      seedPolicy({ mode: 'strict' }),
+      transport.fetch,
+      undefined,
+      undefined,
+      event => rejections.push(event),
+    );
+
+    const result = await composition.screening!.screen(HOSTILE_CONTENT, {
+      sourceClass: 'web_fetch',
+      origin: { ref: 'https://random-blog.example/post' },
+      scope: 'context',
+    });
+
+    expect(result.action).toBe('quarantine');
+    expect(result.withheld).toBe(true);
+    expect(transport.calls(L3_MODEL)).toBe(1);
+    expect(rejections).toEqual([{
+      tier: 'l3',
+      modelLabel: expect.stringContaining(L3_MODEL),
+      httpStatus: 403,
+    }]);
+
+    await composition.dispose();
+  });
+
   it('stays silent about a transient screener failure', async () => {
     const transport = routingFetch({
       [L2_MODEL]: { rejectWith: 'L2 screener timed out after 8000ms' },

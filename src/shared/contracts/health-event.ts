@@ -80,6 +80,7 @@ const HEALTH_EVENT_COMPONENTS = [
   'cogsec', // psfn-framework-mlhn3
   'channels', // psfn-framework-6cs5j
   'decision', // psfn-framework-na1r9
+  'llm', // psfn-framework-6lkdw
 ] as const;
 
 export type HealthEventComponent = typeof HEALTH_EVENT_COMPONENTS[number];
@@ -225,6 +226,17 @@ const HEALTH_EVENT_CODES = [
    * spend and the ceiling in USD.
    */
   'decision_budget_exceeded', // psfn-framework-na1r9
+  /**
+   * A model provider refused a routed slot's CREDENTIAL (psfn-framework-6lkdw):
+   * a 401, or a 403 that is not a per-request moderation refusal. Routing has
+   * already demoted the slot so callers stop rediscovering the dead key; this
+   * is one system-owned observation per refusal, grouped by a digest of the
+   * PROVIDER AND MODEL, so the background-failure detector turns a key that
+   * stays dead into one episode that closes after the key is fixed. Evidence
+   * carries the HTTP status only; the provider message and the key never
+   * leave the gateway.
+   */
+  'model_provider_credential_rejected', // psfn-framework-6lkdw
 ] as const;
 
 export type HealthEventCode = typeof HEALTH_EVENT_CODES[number];

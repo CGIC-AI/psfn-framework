@@ -80,6 +80,7 @@ import type { CompanionRelayPublishParams } from '../../channels/backplane/compa
 import { isGardenQueueName, type GardenQueueName } from '../../shared/event-bus.js';
 import { isRecord } from '../../shared/utils/types.js';
 import { parseMemoryDeletionApprovalResult } from './client/memory-deletion-approval.js';
+import { credentialRejectedErrorFromRpc } from './client/credential-rejected-rpc.js';
 import { requestGatewayDecision, type GatewayDecisionParams } from './client/decision-rpc.js';
 import type {
   MemoryDeletionApprovalPort,
@@ -808,7 +809,7 @@ export class GatewayClient implements
         callbacks?.onError?.(budgetBlock);
         throw budgetBlock;
       }
-      const err = error instanceof Error ? error : new Error(String(error));
+      const err = credentialRejectedErrorFromRpc(error) ?? (error instanceof Error ? error : new Error(String(error)));
       callbacks?.onError?.(err);
       throw err;
     } finally {
@@ -904,7 +905,7 @@ export class GatewayClient implements
         this.onModelBudgetBlocked?.(budgetBlock.event);
         throw budgetBlock;
       }
-      throw error;
+      throw credentialRejectedErrorFromRpc(error) ?? error;
     }
 
     return {

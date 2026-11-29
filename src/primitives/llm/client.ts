@@ -25,7 +25,11 @@ import {
 } from './conversion.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { abortError } from '../../shared/utils/errors.js';
-import { FallbackRunner, NonRecoverableFallbackError } from './fallback.js';
+import {
+  FallbackRunner,
+  NonRecoverableFallbackError,
+  type CredentialRejectedEvent,
+} from './fallback.js';
 import type { ImportPolicyAuditRecord, RoutingCandidate, RoutingPurpose } from './routing.js';
 import {
   evaluateImportPolicy,
@@ -171,6 +175,11 @@ export interface LLMClientRuntimeOptions {
   icpConversationChargePolicyResolver?: IcpConversationChargePolicyResolver;
   providerCostResolver?: () => CapturedProviderEvidence | undefined;
   circuitBreaker?: SlidingWindowCircuitBreaker;
+  /**
+   * A provider refused a slot's credential (psfn-framework-6lkdw). Routing has
+   * already demoted the slot; the host projects this onto its health plane.
+   */
+  onCredentialRejected?: (event: CredentialRejectedEvent) => void;
 }
 
 export class SensitiveImportRoutePolicyError extends Error {
@@ -217,7 +226,9 @@ export class LLMClient {
       config,
       this.runtime,
     );
-    this.fallbackRunner = new FallbackRunner();
+    this.fallbackRunner = new FallbackRunner(
+      options.onCredentialRejected ? { onCredentialRejected: options.onCredentialRejected } : {},
+    );
     this.budgetController = new ModelBudgetController(config, options.usageBudgetQuery);
     this.eligibilityGate = options.eligibilityGate;
     this.onEligibilityDecision = options.onEligibilityDecision;

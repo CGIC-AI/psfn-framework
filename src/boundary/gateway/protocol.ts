@@ -1678,4 +1678,11 @@ export const GatewayErrors = {
    * unconfigured catalog apart from a failing provider endpoint.
    */
   MODEL_DISCOVERY_UNCONFIGURED: -32023,
+  /**
+   * 6lkdw: the provider refused the pinned model slot's credential (401, or a
+   * non-moderation 403). Carries `{ httpStatus }` so the agent's own fallback
+   * runner, which walks the chain one pinned candidate per call, can demote the
+   * slot instead of reading a flattened -32603 as weather.
+   */
+  MODEL_CREDENTIAL_REJECTED: -32024,
 } as const;

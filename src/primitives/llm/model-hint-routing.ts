@@ -9,6 +9,7 @@ import { createComponentLogger } from '../../shared/logger.js';
 import { toFlooredPositiveInteger } from '../../shared/utils/numeric.js';
 import { toFiniteNumber } from './client-response-helpers.js';
 import { resolveCompletionTokenBudget } from './completion-budget.js';
+import { resolveDeclaredReasoningCapability } from './declared-reasoning.js';
 import {
   findRegistryEntryByModelId,
   normalizeModelIdForProvider,
@@ -313,9 +314,21 @@ function resolveModelHintCandidate(
     : hasExplicitIdentityHint
       ? undefined
       : baseCandidate.supportsVision;
-  const supportsReasoning = typeof registryEntry?.capabilities?.supportsReasoning === 'boolean'
-    ? registryEntry.capabilities.supportsReasoning
-    : baseCandidate.supportsReasoning;
+  // The matched card's declared reasoning, map included (psfn-framework-rb7v1);
+  // the lane's base candidate only when no card matched.
+  const declaredReasoning = registryEntry
+    ? resolveDeclaredReasoningCapability(registryEntry.capabilities)
+    : { supportsReasoning: baseCandidate.supportsReasoning, thinkingLevelMap: baseCandidate.thinkingLevelMap };
+  const supportsReasoning = declaredReasoning.supportsReasoning ?? baseCandidate.supportsReasoning;
+  const thinkingLevelMap = declaredReasoning.thinkingLevelMap;
+  // psfn-framework-glst7: the sampling constraint belongs to the hinted model's
+  // own card. The base lane's flag describes a different model unless the hint
+  // names no other identity.
+  const rejectsTemperature = typeof registryEntry?.capabilities?.rejectsTemperature === 'boolean'
+    ? registryEntry.capabilities.rejectsTemperature
+    : hasExplicitIdentityHint
+      ? undefined
+      : baseCandidate.rejectsTemperature;
 
   if (!provider || !model) return null;
   provider = provider.trim().toLowerCase();
@@ -340,6 +353,8 @@ function resolveModelHintCandidate(
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(supportsVision !== undefined ? { supportsVision } : {}),
     ...(supportsReasoning !== undefined ? { supportsReasoning } : {}),
+    ...(rejectsTemperature !== undefined ? { rejectsTemperature } : {}),
+    ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
     ...(thinkingEnabled !== undefined ? { thinkingEnabled } : {}),
     ...(thinkingEffort !== undefined ? { thinkingEffort } : {}),
     ...(temperature !== undefined ? { temperature } : {}),

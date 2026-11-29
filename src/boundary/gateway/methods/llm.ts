@@ -55,6 +55,7 @@ import { extractProviderAttemptUsageDetails } from '../../../shared/telemetry/pr
 import { hasProviderCostEvidenceConflict } from '../../../shared/telemetry/provider-cost-evidence.js';
 import { stripChargeAttribution } from '../../../shared/telemetry/model-usage-attribution.js';
 import { ModelBudgetExceededError } from '../../../primitives/llm/model-budget.js';
+import { credentialRejection } from '../../../primitives/llm/error-classify.js';
 import { IcpConversationCostBreakerError } from '../../../primitives/llm/icp-conversation-cost-breaker.js';
 import {
   ModelCallPreemptedError,
@@ -144,6 +145,14 @@ export async function exposeModelCallGateBlocks<T>(operation: () => Promise<T>):
         error.message,
         GatewayErrors.MODEL_CALL_PREEMPTED,
         toModelCallPreemptedErrorData(error),
+      );
+    }
+    const rejectedCredential = credentialRejection(error);
+    if (rejectedCredential) {
+      throw new JSONRPCErrorException(
+        error instanceof Error ? error.message : String(error),
+        GatewayErrors.MODEL_CREDENTIAL_REJECTED,
+        { httpStatus: rejectedCredential.httpStatus },
       );
     }
     if (error instanceof UnknownModelSelectionSlotError) {

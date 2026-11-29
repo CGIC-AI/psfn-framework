@@ -31,6 +31,7 @@ import {
 } from '../../shared/contracts/credential-contracts.js';
 import { createOpenAICompatibleEndpointModel } from './models.js';
 import { resolveCompletionTokenBudget } from './completion-budget.js';
+import { resolveDeclaredReasoningCapability } from './declared-reasoning.js';
 
 export type ProviderRuntimeCompleteResult = AssistantMessage;
 
@@ -158,18 +159,29 @@ function registerConfiguredProviders(models: MutableModels, config: ProviderRunt
         if (!entry.apiKind) {
           throw new Error(`Configured model "${entry.id}" is missing apiKind`);
         }
+        const maxTokens = resolveCompletionTokenBudget({
+          configuredMaxOutputTokens: entry.tuning?.maxOutputTokens,
+          capabilityMaxOutputTokens: entry.capabilities?.maxOutputTokens,
+        });
+        if (maxTokens === undefined) {
+          throw new Error(
+            `Configured model "${entry.id}" declares neither tuning.maxOutputTokens nor capabilities.maxOutputTokens`,
+          );
+        }
+        const declaredReasoning = resolveDeclaredReasoningCapability(entry.capabilities);
+        const reasoning = declaredReasoning.supportsReasoning === true
+          && entry.tuning?.thinkingEnabled !== false;
         return createOpenAICompatibleEndpointModel({
           baseUrl: apiBaseUrl,
           modelId: entry.identity.model,
           provider: provider.id,
           routeLabel: provider.label ?? provider.id,
           contextWindow: entry.tuning?.contextWindow ?? entry.capabilities?.contextWindow,
-          maxTokens: resolveCompletionTokenBudget({
-            configuredMaxOutputTokens: entry.tuning?.maxOutputTokens,
-            capabilityMaxOutputTokens: entry.capabilities?.maxOutputTokens,
-          }),
-          reasoning: entry.capabilities?.supportsReasoning === true
-            && entry.tuning?.thinkingEnabled !== false,
+          maxTokens,
+          reasoning,
+          ...(reasoning && declaredReasoning.thinkingLevelMap
+            ? { thinkingLevelMap: declaredReasoning.thinkingLevelMap, supportsReasoningEffort: true }
+            : {}),
           supportsVision: entry.capabilities?.supportsVision === true,
           api: entry.apiKind,
           cost: entry.cost,

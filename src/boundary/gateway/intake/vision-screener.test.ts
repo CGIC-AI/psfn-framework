@@ -549,6 +549,47 @@ describe('evaluateVisionIntake (htm9.8 pipeline)', () => {
     expect(quarantine.holds).toHaveLength(1);
   });
 
+  it('fails closed when the vision model key is refused, and reports it once (6lkdw)', async () => {
+    const quarantine = makeQuarantineStub();
+    const rejections: unknown[] = [];
+    const input = makeEvaluateInput(
+      makePolicy('strict'),
+      { dataBase64: BENIGN_PNG(), mimeType: 'image/png' },
+      // pi-ai's provider failure shape: the HTTP status leads the detail.
+      async () => {
+        throw new Error('403: {"error":{"type":"permission_denied"}}');
+      },
+      quarantine.port,
+    );
+    input.onProviderRejected = event => rejections.push(event);
+
+    const outcome = await evaluateVisionIntake(input);
+
+    expect(outcome.kind).toBe('failed_closed');
+    if (outcome.kind !== 'failed_closed') throw new Error('unreachable');
+    expect(outcome.withheld).toBe(true);
+    expect(quarantine.holds).toHaveLength(1);
+    expect(rejections).toEqual([
+      { tier: 'vision', modelLabel: 'google/gemini-2.5-flash-lite', httpStatus: 403 },
+    ]);
+  });
+
+  it('does not report a remote image fetch failure as a refused screener key', async () => {
+    const rejections: unknown[] = [];
+    const input = makeEvaluateInput(
+      makePolicy('strict'),
+      { url: 'https://images.example.test/untrusted.png' },
+      makeVlmFetch(verdictJson({ noLegibleText: true })),
+    );
+    input.materializeImage = async () => {
+      throw new Error('403: remote image host refused the download');
+    };
+    input.onProviderRejected = event => rejections.push(event);
+
+    expect((await evaluateVisionIntake(input)).kind).toBe('failed_closed');
+    expect(rejections).toEqual([]);
+  });
+
   it('fails closed on unparseable VLM output in enforce mode', async () => {
     const outcome = await evaluateVisionIntake(makeEvaluateInput(
       makePolicy('strict'),

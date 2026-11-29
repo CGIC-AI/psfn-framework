@@ -112,6 +112,7 @@ import {
   type PostgresEpisodeRow,
   type PostgresProcessingWatermarkRow,
 } from './postgres-store/rows.js';
+import { THREAD_FORMING_ARC_KINDS } from './thread-assignment.js';
 import { PostgresEpisodeFirstPersonWriter } from './postgres-store/first-person-writer.js';
 import { PostgresEpisodeEmbeddingIndex } from './postgres-store/embedding-index.js';
 import {
@@ -152,6 +153,19 @@ export function createPostgresEpisodicStoreFromPool(
   options: EpisodicStoreOptions = {},
 ): PostgresEpisodicStore {
   return new PostgresEpisodicStore(pool, options);
+}
+
+function resolveSpanSessionScope(options: EpisodeTimeSearchOptions): string[] | undefined {
+  if (options.spanSessionId !== undefined && options.spanSessionIds !== undefined) {
+    throw new Error('spanSessionId and spanSessionIds are mutually exclusive');
+  }
+  if (options.spanSessionId !== undefined) {
+    return [parseRequiredText(options.spanSessionId, 'spanSessionId')];
+  }
+  if (options.spanSessionIds === undefined) return undefined;
+  const sessionIds = [...new Set(options.spanSessionIds.map(id => parseRequiredText(id, 'spanSessionIds')))];
+  if (sessionIds.length === 0) throw new Error('spanSessionIds must name at least one session');
+  return sessionIds;
 }
 
 export class PostgresEpisodicStore implements
@@ -435,17 +449,20 @@ export class PostgresEpisodicStore implements
       params.push(to);
       where.push(`started_at <= $${params.length}`);
     }
-    if (options.spanSessionId !== undefined) {
+    const spanSessionIds = resolveSpanSessionScope(options);
+    if (spanSessionIds) {
       // Real session scope (apq0). An episode's session identity lives in its
       // span refs (episode_json.spanRefs[].sessionId), NOT thread_id — since
       // apq0 thread_id is a topic-thread id (arc connected-component
       // representative), decoupled from the session. Match any episode carrying
-      // a span in this session via jsonb containment, served by the existing
-      // episode_json GIN index (idx_l01_episodes_episode_json_gin).
-      params.push(json({
-        spanRefs: [{ sessionId: parseRequiredText(options.spanSessionId, 'spanSessionId') }],
-      }));
-      where.push(`episode_json @> $${params.length}::jsonb`);
+      // a span in one of these sessions via jsonb containment, served by the
+      // existing episode_json GIN index (idx_l01_episodes_episode_json_gin);
+      // several ids become a BitmapOr of the same indexed containment.
+      const containments = spanSessionIds.map((sessionId) => {
+        params.push(json({ spanRefs: [{ sessionId }] }));
+        return `episode_json @> $${params.length}::jsonb`;
+      });
+      where.push(containments.length === 1 ? containments[0]! : `(${containments.join(' OR ')})`);
     }
     params.push(normalizeLimit(options.limit));
     const limitIndex = params.length;
@@ -499,9 +516,24 @@ export class PostgresEpisodicStore implements
     if (fromThreadId === toThreadId && memberEpisodeIds === undefined) {
       throw new Error('thread members cannot be re-pointed onto the same thread');
     }
+    const maxMergedEpisodes = input.maxMergedEpisodes;
+    if (maxMergedEpisodes !== undefined && (!Number.isInteger(maxMergedEpisodes) || maxMergedEpisodes < 1)) {
+      throw new Error('repointThreadMembers maxMergedEpisodes must be a positive integer when provided');
+    }
     const nowIso = this.now().toISOString();
 
     return withPostgresClient(this.pool, async (client) => {
+      if (maxMergedEpisodes !== undefined) {
+        // d5e0p.1: serialize every bounded union touching either thread, in
+        // one global order, so two unions into the same winner cannot both
+        // count it below the cap. Each later statement reads a fresh snapshot.
+        for (const threadId of [...new Set([fromThreadId, toThreadId])].sort()) {
+          await client.query(
+            'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+            [`l01-episode-thread:${threadId}`],
+          );
+        }
+      }
       // Lock the losing thread's live members and detect oversize in one shot:
       // fetching one row past the cap lets us refuse without a separate count.
       // With memberEpisodeIds the scan is further restricted to those specific
@@ -527,6 +559,18 @@ export class PostgresEpisodicStore implements
       }
 
       const ids = members.map(row => row.id);
+      if (maxMergedEpisodes !== undefined) {
+        const winning = await client.query<{ member_count: number }>(`
+          SELECT count(*)::int AS member_count
+          FROM l01_episodes
+          WHERE (thread_id = $1 OR (thread_id IS NULL AND id = $1))
+            AND ${ACTIVE_CANONICAL_EPISODE_FILTER}
+            AND NOT (id = ANY($2::text[]))
+        `, [toThreadId, ids]);
+        if ((winning.rows[0]?.member_count ?? 0) + ids.length > maxMergedEpisodes) {
+          return { updatedEpisodeIds: [], skippedOversize: true };
+        }
+      }
       // One naturally-atomic statement re-points every locked member and keeps
       // the materialized episode_json.threadId consistent with the thread_id
       // column. There is no per-row loop, so a crash cannot leave the thread
@@ -931,6 +975,7 @@ export class PostgresEpisodicStore implements
         AND (arcs.canonical_arc_id IS NULL OR arcs.canonical_arc_id = arcs.id)
         AND arcs.merged_into_arc_id IS NULL
         AND arcs.superseded_by_arc_id IS NULL
+        AND arcs.arc_kind = ANY($2::text[])
         AND (source.status IS NULL OR source.status IN ('canonical', 'candidate'))
         AND (source.canonical_episode_id IS NULL OR source.canonical_episode_id = source.id)
         AND source.merged_into_episode_id IS NULL
@@ -974,7 +1019,7 @@ export class PostgresEpisodicStore implements
         )
       ORDER BY arcs.updated_at DESC, arcs.id ASC
       LIMIT $1
-    `, [normalizeLimit(options.limit)]);
+    `, [normalizeLimit(options.limit), [...THREAD_FORMING_ARC_KINDS]]);
     return rows.map(mapArcRow);
   }
 

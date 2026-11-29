@@ -10,6 +10,7 @@ import type { BiographicalCandidatePolicy } from '../config/biographical-candida
 import type { ActiveMemoryRetrievalMode, CapabilityTier, CompositionalPolicyConfig, LifecycleKubernetesSettings, SessionRestartBehavior, SessionTailCacheSettings, SubstrateConfig, VoiceReplySegmenterSettings, WikiStartupHydrationSettings } from '../config/runtime-config-contracts.js';
 import type { ShellExecSettings } from '../config/shell-exec-config.js';
 import type { DecisionBackendSettings } from '../config/decision-backend-config.js';
+import type { ReasoningEffortSettings } from '../config/reasoning-effort-config.js';
 import type {
   FalCreateModel,
   FalEditModel,
@@ -49,6 +50,9 @@ export const REMOVED_RUNTIME_SETTINGS_KEYS = [
   'discordHeartbeatChannel',
   'sessionMessageLimit',
   'memoryRetrievalLimit',
+  // psfn-framework-au0oz: no runtime reader; reflections publish to the local
+  // journal unconditionally.
+  'obsidianAutoPublish',
 ] as const;
 
 export const MODEL_SLOT_KEY_PATTERN = /^[A-Za-z0-9._-]+$/;
@@ -294,6 +298,7 @@ export interface EditableSettings {
   promotedExtendedTools?: string[];
   shellExec?: ShellExecSettings;
   decisionBackend?: DecisionBackendSettings;
+  reasoningEffort?: ReasoningEffortSettings;
   /** Override the base URL used by Garden Chat to reach the OpenAI-compatible API.
    *  When set, this takes priority over the `API_BASE_URL` env var and the
    *  auto-resolved URL derived from `API_HOST`/`API_PORT`. Useful when the
@@ -336,7 +341,6 @@ export interface EditableSettings {
   // Obsidian vault
   obsidianVaultName?: string;
   obsidianCliPath?: string;
-  obsidianAutoPublish?: boolean;
   obsidianTimeoutMs?: number;
 
   // MoA (Mixture of Agents) configuration
@@ -457,6 +461,7 @@ export const RUNTIME_SETTINGS_KEYS = [
   'promotedExtendedTools',
   'shellExec',
   'decisionBackend',
+  'reasoningEffort',
   'chatApiBaseUrl',
   'comfyUiBaseUrl',
   'imageProvider',
@@ -515,7 +520,6 @@ export const RUNTIME_SETTINGS_KEYS = [
   // Obsidian vault
   'obsidianVaultName',
   'obsidianCliPath',
-  'obsidianAutoPublish',
   'obsidianTimeoutMs',
   // MoA (Mixture of Agents)
   'moaEnabled',

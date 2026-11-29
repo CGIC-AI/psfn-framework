@@ -904,6 +904,41 @@ describe('direct conversation subjects and aliases', () => {
     }), ambiguous, alex.id)).toMatchObject({ status: 'skip', reason: 'conflicting_subject_contact' });
   });
 
+  // psfn-framework-7gv9e: a second live contact sharing the counterpart's
+  // display name must not make the counterpart's own facts ambiguous.
+  describe('when another live contact shares the counterpart display name', () => {
+    const otherAlex = { ...alex, id: 'contact-other-alex', nickname: undefined };
+    const withDuplicate = () => directContext([alex, otherAlex, robin]);
+
+    it.each([
+      ['the display name', { subjectName: 'Alex' }],
+      ['an alias', { subjectName: 'Lex' }],
+      ['the name and the counterpart ID', { subjectName: 'Alex', subjectContactId: alex.id }],
+    ])('resolves a subject naming the counterpart by %s to the counterpart', async (_label, subject) => {
+      expect(resolveFactRouting(fact({
+        text: 'Alex enjoys sailing.', attribution: { sourceMessageIds: [1], sourceSpeakerName: 'Alex', ...subject },
+      }), await withDuplicate(), alex.id)).toMatchObject({
+        status: 'route', reason: 'structured_source_metadata',
+        contactId: alex.id, sourceContactId: alex.id, subjectContactId: alex.id,
+      });
+    });
+
+    it('still resolves a uniquely named third party', async () => {
+      expect(resolveFactRouting(fact({
+        text: 'Robin loves sailing.', attribution: { sourceMessageIds: [1], subjectName: 'Robin' },
+      }), await withDuplicate(), alex.id)).toMatchObject({
+        status: 'route', contactId: robin.id, sourceContactId: alex.id, subjectContactId: robin.id,
+      });
+    });
+
+    it('rejects a claim that binds the counterpart name to the same-named contact', async () => {
+      expect(resolveFactRouting(fact({
+        text: 'Alex enjoys sailing.',
+        attribution: { sourceMessageIds: [1], subjectName: 'Alex', subjectContactId: otherAlex.id },
+      }), await withDuplicate(), alex.id)).toMatchObject({ status: 'skip', reason: 'conflicting_subject_contact' });
+    });
+  });
+
   it('preserves an unknown third-party subject without labelling it as the source contact', async () => {
     const decision = resolveFactRouting(fact({
       text: 'Robin loves sailing.', attribution: { sourceMessageIds: [1], subjectName: 'Robin' },

@@ -203,6 +203,34 @@ export function screenerProviderRejection(
   return providerRejections.get(error);
 }
 
+/** Content-free description of a screener request the provider refused. */
+export interface ScreenerProviderRejectedEvent {
+  /** Screener tier that made the call; part of the health-event grouping key. */
+  tier: 'l2' | 'l3' | 'vision';
+  /** `provider/model` of the screener route; grouping key only, never logged as evidence. */
+  modelLabel: string;
+  /** HTTP status the provider answered with (a refused key is 401/403). */
+  httpStatus: number;
+}
+
+/**
+ * Raises the standing-misconfiguration observer for a marked screener failure
+ * and returns the rejection; weather returns undefined and raises nothing. The
+ * caller's own fail-closed handling is unchanged either way.
+ */
+export function reportScreenerProviderRejection(
+  error: unknown,
+  tier: ScreenerProviderRejectedEvent['tier'],
+  model: ScreenerModel,
+  observer: ((event: ScreenerProviderRejectedEvent) => void) | undefined,
+): ScreenerProviderRejection | undefined {
+  const rejection = screenerProviderRejection(error);
+  if (rejection) {
+    observer?.({ tier, modelLabel: screenerModelLabel(model), httpStatus: rejection.httpStatus });
+  }
+  return rejection;
+}
+
 /**
  * Builds the caller's typed error for a provider failure, carrying the
  * config-rejection marker when the RAW detail names one. The marker rides on

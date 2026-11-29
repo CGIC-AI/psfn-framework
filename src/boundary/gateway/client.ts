@@ -80,11 +80,7 @@ import type { CompanionRelayPublishParams } from '../../channels/backplane/compa
 import { isGardenQueueName, type GardenQueueName } from '../../shared/event-bus.js';
 import { isRecord } from '../../shared/utils/types.js';
 import { parseMemoryDeletionApprovalResult } from './client/memory-deletion-approval.js';
-import {
-  requestGatewayDecision,
-  toDecisionUsageAttribution,
-  type GatewayDecisionParams,
-} from './client/decision-rpc.js';
+import { requestGatewayDecision, type GatewayDecisionParams } from './client/decision-rpc.js';
 import type {
   MemoryDeletionApprovalPort,
   MemoryDeletionApprovalRequest,
@@ -1720,22 +1716,7 @@ export class GatewayClient implements
 
   /** Epic 4lf3r: one typed decision through the gateway-owned remote (Jev) backend. */
   async decide(params: GatewayDecisionParams, signal?: AbortSignal): Promise<LLMDecideResult> {
-    const { usage, ...decision } = params;
-    // The same merge as complete(): the request context under the work
-    // spec's correlation, then the shared outbound usage correlation.
-    const usageAttribution = usage
-      ? toDecisionUsageAttribution(
-        buildOutboundUsageCorrelation(this.companionId, {
-          ...(getRequestContext() ?? {}),
-          ...(usage.correlation ?? {}),
-        }),
-        usage.lane,
-      )
-      : undefined;
-    return await requestGatewayDecision(this.transportRuntime, this.companionId, {
-      ...decision,
-      ...(usageAttribution ? { usageAttribution } : {}),
-    }, signal);
+    return await requestGatewayDecision(this.transportRuntime, this.companionId, params, buildOutboundUsageCorrelation, signal);
   }
 
   async sessionHmacSign(entry: JournalEntry, previousHmac: string | null): Promise<JournalEntry> {

@@ -5,7 +5,8 @@
 // only. The gateway re-checks the owner policy and refuses before any network
 // call.
 
-import type { LLMWorkSpec } from '../../../shared/contracts/runtime.js';
+import type { CorrelationMetadata, LLMWorkSpec } from '../../../shared/contracts/runtime.js';
+import { getRequestContext } from '../../../primitives/llm/request-context.js';
 import type {
   DecisionUsageAttribution,
   GatewayCorrelationParams,
@@ -20,10 +21,16 @@ export interface GatewayDecisionParams extends Omit<LLMDecideParams, 'companionI
 }
 
 /**
- * Narrow the outbound usage correlation (companion-private stripping and the
- * run-charge lane already applied) to the fields a decision row records.
+ * The client's shared outbound usage correlation (companion-private stripping
+ * and the run-charge lane), the same one every other gateway call books with.
  */
-export function toDecisionUsageAttribution(
+export type OutboundUsageCorrelationBuilder = (
+  companionId: string | undefined,
+  correlation: Partial<CorrelationMetadata> | undefined,
+) => GatewayCorrelationParams;
+
+/** Narrow the outbound usage correlation to the fields a decision row records. */
+function toDecisionUsageAttribution(
   correlation: GatewayCorrelationParams,
   lane: LLMWorkSpec['lane'],
 ): DecisionUsageAttribution {
@@ -42,12 +49,29 @@ export function toDecisionUsageAttribution(
 export async function requestGatewayDecision(
   transport: Pick<GatewayClientTransportRuntime, 'requestWithAbortSignal'>,
   companionId: string | undefined,
-  params: Omit<LLMDecideParams, 'companionId'>,
+  params: GatewayDecisionParams,
+  buildUsageCorrelation: OutboundUsageCorrelationBuilder,
   signal?: AbortSignal,
 ): Promise<LLMDecideResult> {
+  const { usage, ...decision } = params;
+  // The same merge as complete(): the request context under the work spec's
+  // correlation, then the shared outbound usage correlation.
+  const usageAttribution = usage
+    ? toDecisionUsageAttribution(
+      buildUsageCorrelation(companionId, {
+        ...(getRequestContext() ?? {}),
+        ...(usage.correlation ?? {}),
+      }),
+      usage.lane,
+    )
+    : undefined;
   return await transport.requestWithAbortSignal<LLMDecideResult>(
     'llm.decide',
-    { ...params, ...(companionId ? { companionId } : {}) },
+    {
+      ...decision,
+      ...(usageAttribution ? { usageAttribution } : {}),
+      ...(companionId ? { companionId } : {}),
+    },
     signal,
   );
 }

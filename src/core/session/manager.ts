@@ -12,6 +12,7 @@ import type {
   LegacyChatImportResult,
   LegacyChatImportRange,
 } from '../../persistence/sessions/store.js';
+import type { JournalSessionGroup } from '../../persistence/sessions/store/session-index-keys.js';
 import {
   createUserContinuityPort,
   createMissingCrossChannelContinuityPort,
@@ -795,6 +796,11 @@ export class SessionManager implements SessionManagerTypeSurface {
     return this.store.getSessionActivity(sessionId);
   }
 
+  /** Every journal session of the conversation `sessionId` belongs to (d5e0p.8). */
+  getJournalSessionGroup(sessionId: string): JournalSessionGroup {
+    return this.store.getJournalSessionGroup(sessionId);
+  }
+
   recordSessionContinuityArtifact(input: SessionContinuityArtifactInput): SessionContinuityArtifact {
     return this.continuityArtifactStore.append(input);
   }
@@ -1324,6 +1330,20 @@ export class SessionManager implements SessionManagerTypeSurface {
   findRecordedTurn(channelId: string, turnId: string): TurnRecord | null {
     const resolvedChannelId = this.resolveSessionChannelId(channelId);
     return this.store.findTurnRecord(resolvedChannelId, turnId);
+  }
+
+  /**
+   * Durable turns that originated in exactly `sourceChannelId`, read over the
+   * same owned session-history window the companion's own context uses. The
+   * read is channel-exact (never widened through an active-context or routed
+   * logical session), so a caller authorized for one source channel never
+   * reads another channel's transcript; tombstoned turns are excluded.
+   */
+  getSourceTurnRecordsInHistoryWindow(sourceChannelId: string): TurnRecord[] {
+    return this.store.getRecentSourceTurnRecords(
+      sourceChannelId,
+      resolveSessionHistoryBudget(this.config).estimatedCount,
+    );
   }
 
   findSourceRecordedTurn(

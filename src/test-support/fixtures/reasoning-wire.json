@@ -1,0 +1,99 @@
+{
+  "registry": {
+    "schemaVersion": 1,
+    "models": [
+      {
+        "id": "primary",
+        "rank": 100,
+        "identity": { "provider": "openrouter", "model": "z-ai/glm-5", "source": { "type": "openrouter" } },
+        "purposes": [{ "purpose": "chat", "primary": true }],
+        "capabilities": { "maxOutputTokens": 16384, "contextWindow": 128000 },
+        "tuning": { "maxOutputTokens": 16384 }
+      },
+      {
+        "id": "extraction",
+        "rank": 80,
+        "identity": { "provider": "openrouter", "model": "deepseek/deepseek-v3.2", "source": { "type": "openrouter" } },
+        "purposes": [
+          { "purpose": "background", "primary": true },
+          { "purpose": "memory", "primary": true }
+        ],
+        "capabilities": { "maxOutputTokens": 8192, "contextWindow": 128000 },
+        "tuning": { "maxOutputTokens": 8192 }
+      }
+    ]
+  },
+  "config": {
+    "primaryModel": "z-ai/glm-5",
+    "primaryProvider": "openrouter",
+    "openRouterApiBaseUrl": "https://openrouter.ai/api/v1",
+    "extractionModel": "deepseek/deepseek-v3.2",
+    "extractionProvider": "openrouter",
+    "primaryMaxTokens": 4096,
+    "extractionMaxTokens": 2048,
+    "discordToken": "",
+    "discordBotId": "",
+    "characterCardPath": "",
+    "extractionInterval": 5,
+    "maintenanceIntervalMs": 300000,
+    "defaultContextWindow": 128000,
+    "extractionThresholdPct": 30,
+    "compactionThresholdPct": 70
+  },
+  "zai": {
+    "providerRegistry": {
+      "schemaVersion": 1,
+      "providers": [
+        {
+          "id": "zai-coding-plan",
+          "type": "generic_openai",
+          "enabled": true,
+          "label": "Z.ai coding plan",
+          "apiBaseUrl": "https://api.z.ai/api/coding/paas/v4",
+          "apiKeyRef": { "kind": "env", "envName": "ZAI_TEST_API_KEY" }
+        }
+      ]
+    },
+    "registry": {
+      "schemaVersion": 1,
+      "models": [
+        {
+          "id": "glm",
+          "rank": 100,
+          "identity": {
+            "provider": "zai-coding-plan",
+            "model": "glm-5.3",
+            "source": { "type": "generic_openai", "baseUrl": "https://api.z.ai/api/coding/paas/v4" }
+          },
+          "apiKind": "openai-completions",
+          "purposes": [
+            { "purpose": "chat", "primary": true },
+            { "purpose": "background", "primary": true },
+            { "purpose": "memory", "primary": true },
+            { "purpose": "extraction", "primary": true },
+            { "purpose": "summary", "primary": true },
+            { "purpose": "reasoning", "primary": true },
+            { "purpose": "import_processing", "primary": true },
+            { "purpose": "longContext", "primary": true },
+            { "purpose": "vision", "primary": true },
+            { "purpose": "moa", "primary": true }
+          ],
+          "capabilities": {
+            "maxOutputTokens": 131072,
+            "contextWindow": 200000,
+            "rejectsTemperature": true,
+            "thinkingLevelMap": { "off": null, "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": "max" }
+          },
+          "tuning": { "maxOutputTokens": 32768 },
+          "cost": { "inputPer1MUsd": 1.4, "outputPer1MUsd": 4.4, "cacheReadPer1MUsd": 0.26, "cacheWritePer1MUsd": 1.4, "currency": "USD" }
+        }
+      ]
+    },
+    "config": {
+      "primaryModel": "glm-5.3",
+      "primaryProvider": "zai-coding-plan",
+      "extractionModel": "glm-5.3",
+      "extractionProvider": "zai-coding-plan"
+    }
+  }
+}

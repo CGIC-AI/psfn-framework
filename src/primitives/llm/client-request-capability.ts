@@ -13,7 +13,7 @@ import type {
 } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import type { ResolvedCorrelationMetadata } from './correlation.js';
-import type { RoutingCandidate } from './routing.js';
+import { resolveCandidateRequestTemperature, type RoutingCandidate } from './routing.js';
 import {
   createOpenAICompatibleEndpointModel,
   requiresThinkingDisabledForRequiredTools,
@@ -42,6 +42,8 @@ import type {
   ExplicitToolContract,
 } from './explicit-tool-request.js';
 import { buildExactToolArgumentsModelSchema } from './explicit-tool-arguments.js';
+import { resolveCandidateReasoningSupport } from './reasoning-support.js';
+import { reasoningCannotBeDisabled } from './declared-reasoning.js';
 import { isRecord } from '../../shared/utils/types.js';
 
 const log = createComponentLogger('LLMClient');
@@ -79,8 +81,26 @@ export class LLMRequestCapability {
     apiKey: string | undefined;
   } {
     const modelId = candidate.model;
+    // A requested effort reaches the provider only on a reasoning model; an
+    // undeclared routed slot takes the catalogue's answer for the same model
+    // (psfn-framework-xzt46). Without a requested effort the routed model keeps
+    // the declared flag, except on a card whose reasoning cannot be switched
+    // off (`thinkingLevelMap.off: null`): pi-ai would then send its off control
+    // (z.ai: `thinking: {type: "disabled"}`, which glm-5.3 does not accept), so
+    // the call carries no reasoning control and keeps the provider default
+    // (psfn-framework-rb7v1).
+    const reasoningSupport = this.resolveReasoningLevel(candidate)
+      ? resolveCandidateReasoningSupport(this.runtime, candidate)
+      : undefined;
+    const declaredReasoning = candidate.supportsReasoning ?? candidate.thinkingEnabled ?? false;
+    const reasoning = reasoningSupport
+      ? reasoningSupport.reasoning
+      : declaredReasoning && !reasoningCannotBeDisabled(candidate.thinkingLevelMap);
+    const thinkingLevelMap = reasoning
+      ? reasoningSupport?.thinkingLevelMap ?? candidate.thinkingLevelMap
+      : undefined;
     const routedModelOptions = {
-      reasoning: candidate.supportsReasoning ?? candidate.thinkingEnabled ?? false,
+      reasoning,
       supportsVision: candidate.supportsVision ?? false,
     };
 
@@ -100,6 +120,8 @@ export class LLMRequestCapability {
           maxTokens: candidate.maxTokens,
           contextWindow: candidate.contextWindow,
           reasoning: routedModelOptions.reasoning,
+          ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+          ...(reasoning && candidate.thinkingLevelMap ? { supportsReasoningEffort: true } : {}),
           supportsVision: routedModelOptions.supportsVision,
           api: this.resolveOpenAICompatibleApi(candidate),
         }),
@@ -114,8 +136,12 @@ export class LLMRequestCapability {
         + 'Configure the provider in providers.json or update the canonical model config in models.json.',
       );
     }
+    // The registered model of a card whose reasoning cannot be switched off
+    // reasons; without an effort it must not send pi-ai's off control either.
+    const keepProviderDefault = !reasoningSupport && model.reasoning
+      && reasoningCannotBeDisabled(candidate.thinkingLevelMap);
     return {
-      model,
+      model: keepProviderDefault ? { ...model, reasoning: false } : model,
       apiKey: this.runtime.resolveProviderApiKey(candidate.provider),
     };
   }
@@ -134,8 +160,9 @@ export class LLMRequestCapability {
     if (candidate.contextWindow !== undefined) {
       requestOptions.contextWindow = candidate.contextWindow;
     }
-    if (candidate.temperature !== undefined) {
-      requestOptions.temperature = candidate.temperature;
+    const temperature = resolveCandidateRequestTemperature(candidate);
+    if (temperature !== undefined) {
+      requestOptions.temperature = temperature;
     }
     const reasoning = this.resolveReasoningLevel(candidate);
     if (reasoning) {
@@ -180,6 +207,7 @@ export class LLMRequestCapability {
     correlation: ResolvedCorrelationMetadata | undefined,
     accounting?: LLMCallAccountingContext,
   ): LLMContext {
+    const temperature = resolveCandidateRequestTemperature(candidate);
     return {
       systemPrompt: context.systemPrompt,
       messages: context.messages,
@@ -199,9 +227,7 @@ export class LLMRequestCapability {
           ? { thinkingEnabled: candidate.thinkingEnabled }
           : {}),
         ...(candidate.thinkingEffort ? { thinkingEffort: candidate.thinkingEffort } : {}),
-        ...(candidate.temperature !== undefined
-          ? { temperature: candidate.temperature }
-          : {}),
+        ...(temperature !== undefined ? { temperature } : {}),
         ...(candidate.topP !== undefined ? { topP: candidate.topP } : {}),
         ...(candidate.topK !== undefined ? { topK: candidate.topK } : {}),
         ...(candidate.frequencyPenalty !== undefined
@@ -339,6 +365,21 @@ export class LLMRequestCapability {
       }),
       providerWireMessages: this.toProviderWireMessages(context, systemRole),
     };
+  }
+
+  /**
+   * True when this call sends a reasoning effort to a model that reasons, so
+   * reasoning tokens will share the call's max_tokens with the answer.
+   */
+  sendsReasoning(candidate: RoutingCandidate): boolean {
+    return this.sentReasoningEffort(candidate) !== undefined;
+  }
+
+  /** The effort this call sends to a reasoning model, before pi-ai's level clamp; undefined when none reaches it. */
+  sentReasoningEffort(candidate: RoutingCandidate): ThinkingLevel | undefined {
+    const level = this.resolveReasoningLevel(candidate);
+    if (!level) return undefined;
+    return resolveCandidateReasoningSupport(this.runtime, candidate).reasoning ? level : undefined;
   }
 
   private resolveReasoningLevel(candidate: RoutingCandidate): ThinkingLevel | undefined {

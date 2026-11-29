@@ -1,7 +1,7 @@
 import { createComponentLogger } from '../../shared/logger.js';
 import type { CorrelationMetadata } from '../../shared/contracts/runtime.js';
 import { toError } from '../../shared/utils/errors.js';
-import { classifyLLMError } from './error-classify.js';
+import { classifyLLMError, credentialRejection } from './error-classify.js';
 import type { RoutingCandidate, RoutingPurpose } from './routing.js';
 import { toCorrelationLogFields } from './correlation.js';
 
@@ -9,10 +9,32 @@ const log = createComponentLogger('ModelFallback');
 
 export const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 45_000;
 export const DEFAULT_CONNECTIVITY_COOLDOWN_MS = 5 * 60_000;
+/**
+ * How long a slot whose credential the provider refused stays out of routing
+ * (psfn-framework-6lkdw). Long enough that a dead key is not re-dialled by
+ * every call, short enough that a rotated key is picked up without a restart:
+ * the first call after expiry probes the slot again, and success clears it.
+ */
+export const DEFAULT_CREDENTIAL_REJECTED_DEMOTION_MS = 10 * 60_000;
+
+/**
+ * Content-free report of a provider refusing a slot's credential: identity of
+ * the slot and the HTTP status only, never the provider message or the key.
+ */
+export interface CredentialRejectedEvent {
+  purpose: RoutingPurpose;
+  provider: string;
+  model: string;
+  httpStatus: 401 | 403;
+  demotedUntilMs: number;
+}
 
 export interface FallbackRunnerOptions {
   rateLimitCooldownMs?: number;
   connectivityCooldownMs?: number;
+  credentialRejectedDemotionMs?: number;
+  /** Observer for a refused credential; a throwing observer never affects routing. */
+  onCredentialRejected?: (event: CredentialRejectedEvent) => void;
   now?: () => number;
 }
 
@@ -64,21 +86,72 @@ function candidateKey(candidate: RoutingCandidate): string {
 export class FallbackRunner {
   private readonly rateLimitCooldownMs: number;
   private readonly connectivityCooldownMs: number;
+  private readonly credentialRejectedDemotionMs: number;
+  private readonly onCredentialRejected: FallbackRunnerOptions['onCredentialRejected'];
   private readonly now: () => number;
   private readonly cooldownUntilByCandidate = new Map<string, number>();
+  private readonly credentialRejectedUntilByCandidate = new Map<string, number>();
 
   constructor(options: FallbackRunnerOptions = {}) {
     this.rateLimitCooldownMs = options.rateLimitCooldownMs ?? DEFAULT_RATE_LIMIT_COOLDOWN_MS;
     this.connectivityCooldownMs = options.connectivityCooldownMs ?? DEFAULT_CONNECTIVITY_COOLDOWN_MS;
+    this.credentialRejectedDemotionMs = options.credentialRejectedDemotionMs
+      ?? DEFAULT_CREDENTIAL_REJECTED_DEMOTION_MS;
+    this.onCredentialRejected = options.onCredentialRejected;
     this.now = options.now ?? (() => Date.now());
   }
 
   private getCooldownUntil(candidate: RoutingCandidate): number | undefined {
-    return this.cooldownUntilByCandidate.get(candidateKey(candidate));
+    const key = candidateKey(candidate);
+    const cooldownUntil = this.cooldownUntilByCandidate.get(key);
+    const demotedUntil = this.credentialRejectedUntilByCandidate.get(key);
+    if (cooldownUntil === undefined) return demotedUntil;
+    if (demotedUntil === undefined) return cooldownUntil;
+    return Math.max(cooldownUntil, demotedUntil);
+  }
+
+  private getCredentialRejectedUntil(candidate: RoutingCandidate): number | undefined {
+    const demotedUntil = this.credentialRejectedUntilByCandidate.get(candidateKey(candidate));
+    return demotedUntil !== undefined && demotedUntil > this.now() ? demotedUntil : undefined;
   }
 
   private clearCooldown(candidate: RoutingCandidate): void {
-    this.cooldownUntilByCandidate.delete(candidateKey(candidate));
+    const key = candidateKey(candidate);
+    this.cooldownUntilByCandidate.delete(key);
+    this.credentialRejectedUntilByCandidate.delete(key);
+  }
+
+  private markCredentialRejected(
+    purpose: RoutingPurpose,
+    candidate: RoutingCandidate,
+    httpStatus: 401 | 403,
+    correlationFields: Partial<CorrelationMetadata>,
+  ): void {
+    const demotedUntilMs = this.now() + this.credentialRejectedDemotionMs;
+    this.credentialRejectedUntilByCandidate.set(candidateKey(candidate), demotedUntilMs);
+    log.warn('Provider rejected the credential for this model slot; demoting it from routing', {
+      purpose,
+      provider: candidate.provider,
+      model: candidate.model,
+      httpStatus,
+      demotedUntil: new Date(demotedUntilMs).toISOString(),
+      ...correlationFields,
+    });
+    try {
+      this.onCredentialRejected?.({
+        purpose,
+        provider: candidate.provider,
+        model: candidate.model,
+        httpStatus,
+        demotedUntilMs,
+      });
+    } catch (error) {
+      log.error('Credential rejection observer failed', {
+        provider: candidate.provider,
+        model: candidate.model,
+        error: toError(error).message,
+      });
+    }
   }
 
   private markCooldown(candidate: RoutingCandidate, cooldownMs: number): number {
@@ -87,14 +160,31 @@ export class FallbackRunner {
     return cooldownUntil;
   }
 
-  private orderCandidates(candidates: RoutingCandidate[]): RoutingCandidate[] {
+  /**
+   * Ready candidates first, then cooled-down ones by expiry. A slot whose
+   * credential was refused is left out entirely while any other candidate
+   * remains (6lkdw): dialling it again cannot succeed, and its 401/403 would
+   * replace the real failure of the healthy candidate as the caller's error.
+   * When every candidate is demoted they are probed in expiry order, so the
+   * caller still gets the provider's own refusal and a rotated key recovers on
+   * the first call that succeeds.
+   */
+  private orderCandidates(
+    purpose: RoutingPurpose,
+    candidates: RoutingCandidate[],
+    correlationFields: Partial<CorrelationMetadata>,
+  ): RoutingCandidate[] {
     const now = this.now();
     const ready: RoutingCandidate[] = [];
     const cooldown: CooldownCandidate[] = [];
+    const demoted: CooldownCandidate[] = [];
 
     for (const candidate of candidates) {
+      const demotedUntil = this.getCredentialRejectedUntil(candidate);
       const cooldownUntil = this.getCooldownUntil(candidate);
-      if (cooldownUntil !== undefined && cooldownUntil > now) {
+      if (demotedUntil !== undefined) {
+        demoted.push({ candidate, cooldownUntil: demotedUntil });
+      } else if (cooldownUntil !== undefined && cooldownUntil > now) {
         cooldown.push({ candidate, cooldownUntil });
       } else {
         ready.push(candidate);
@@ -102,7 +192,21 @@ export class FallbackRunner {
     }
 
     cooldown.sort((a, b) => a.cooldownUntil - b.cooldownUntil);
-    return [...ready, ...cooldown.map((entry) => entry.candidate)];
+    demoted.sort((a, b) => a.cooldownUntil - b.cooldownUntil);
+    const routable = [...ready, ...cooldown.map((entry) => entry.candidate)];
+    if (routable.length === 0) return demoted.map((entry) => entry.candidate);
+    if (demoted.length > 0) {
+      log.info('Skipping model candidates whose credential the provider rejected', {
+        purpose,
+        skipped: demoted.map(({ candidate, cooldownUntil }) => ({
+          provider: candidate.provider,
+          model: candidate.model,
+          demotedRemainingMs: cooldownUntil - now,
+        })),
+        ...correlationFields,
+      });
+    }
+    return routable;
   }
 
   private handleCandidateFailure(
@@ -128,6 +232,10 @@ export class FallbackRunner {
     }
     const classification = classifyLLMError(err);
     const isLastAttempt = attempt >= orderedCandidates.length;
+    const rejectedCredential = credentialRejection(err);
+    if (rejectedCredential) {
+      this.markCredentialRejected(purpose, candidate, rejectedCredential.httpStatus, correlationFields);
+    }
 
     if (classification.category === 'rate_limit' || classification.category === 'connection_unavailable') {
       const cooldownMs = classification.category === 'rate_limit'
@@ -202,8 +310,8 @@ export class FallbackRunner {
       throw new Error(`No model candidates resolved for purpose "${purpose}"`);
     }
 
-    const orderedCandidates = this.orderCandidates(candidates);
     const correlationFields = buildFallbackCorrelation(correlation, purpose);
+    const orderedCandidates = this.orderCandidates(purpose, candidates, correlationFields);
     let lastError: Error | null = null;
 
     for (let index = 0; index < orderedCandidates.length; index += 1) {
@@ -268,8 +376,8 @@ export class FallbackRunner {
       throw new Error(`No model candidates resolved for purpose "${purpose}"`);
     }
 
-    const orderedCandidates = this.orderCandidates(candidates);
     const correlationFields = buildFallbackCorrelation(correlation, purpose);
+    const orderedCandidates = this.orderCandidates(purpose, candidates, correlationFields);
 
     for (let index = 0; index < orderedCandidates.length; index += 1) {
       const candidate = orderedCandidates[index]!;

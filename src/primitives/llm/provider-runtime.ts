@@ -31,6 +31,7 @@ import {
 } from '../../shared/contracts/credential-contracts.js';
 import { createOpenAICompatibleEndpointModel } from './models.js';
 import { resolveCompletionTokenBudget } from './completion-budget.js';
+import { resolveDeclaredReasoningCapability } from './declared-reasoning.js';
 
 export type ProviderRuntimeCompleteResult = AssistantMessage;
 
@@ -167,6 +168,9 @@ function registerConfiguredProviders(models: MutableModels, config: ProviderRunt
             `Configured model "${entry.id}" declares neither tuning.maxOutputTokens nor capabilities.maxOutputTokens`,
           );
         }
+        const declaredReasoning = resolveDeclaredReasoningCapability(entry.capabilities);
+        const reasoning = declaredReasoning.supportsReasoning === true
+          && entry.tuning?.thinkingEnabled !== false;
         return createOpenAICompatibleEndpointModel({
           baseUrl: apiBaseUrl,
           modelId: entry.identity.model,
@@ -174,8 +178,10 @@ function registerConfiguredProviders(models: MutableModels, config: ProviderRunt
           routeLabel: provider.label ?? provider.id,
           contextWindow: entry.tuning?.contextWindow ?? entry.capabilities?.contextWindow,
           maxTokens,
-          reasoning: entry.capabilities?.supportsReasoning === true
-            && entry.tuning?.thinkingEnabled !== false,
+          reasoning,
+          ...(reasoning && declaredReasoning.thinkingLevelMap
+            ? { thinkingLevelMap: declaredReasoning.thinkingLevelMap, supportsReasoningEffort: true }
+            : {}),
           supportsVision: entry.capabilities?.supportsVision === true,
           api: entry.apiKind,
           cost: entry.cost,

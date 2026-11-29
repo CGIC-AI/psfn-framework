@@ -304,6 +304,18 @@ function readyEventCapabilities(input: Readonly<{
   ];
 }
 
+/**
+ * A capability-gated read is admitted only on a session whose `session.ready`
+ * echoed that capability: the server enforces the negotiation instead of
+ * trusting the browser to send `conversation.history` only when granted.
+ */
+function assertResourceNegotiated(resource: string, readyCapabilities: readonly string[]): void {
+  if (resource === 'conversation.history'
+    && !readyCapabilities.includes(COMPANION_UI_THREAD_HISTORY_CAPABILITY)) {
+    throw new CompanionUiSocketDeniedError('thread history was not negotiated');
+  }
+}
+
 function projectCompanionEventFrame(
   envelope: CompanionEventEnvelope,
   eventCapabilities: readonly string[],
@@ -640,6 +652,7 @@ export class CompanionUiWebSocketAdapter {
     let closed = false;
     let configured = false;
     let replyDeltas = false;
+    let readyCapabilities: readonly string[] = [];
     let audioSocket: CompanionUiAudioSocketSession | null = null;
     let unsubscribeEvents: (() => void) | null = null;
     let unsubscribeAudioOutput: (() => void) | null = null;
@@ -817,6 +830,12 @@ export class CompanionUiWebSocketAdapter {
               },
             });
           }
+          readyCapabilities = readyEventCapabilities({
+            approvals: eventCapabilities.length > 0,
+            replyDeltas,
+            threadHistory: negotiated.threadHistory,
+            durableThread: false,
+          });
           sendJson(socket, {
             schemaVersion: 1,
             type: 'session.ready',
@@ -824,12 +843,7 @@ export class CompanionUiWebSocketAdapter {
             ...(authority.presentation.place ? { place: authority.presentation.place } : {}),
             capabilities: effectiveAdvertisedCapabilities,
             telemetryScopes: authority.physicalCeiling.telemetryScopes,
-            eventCapabilities: readyEventCapabilities({
-              approvals: eventCapabilities.length > 0,
-              replyDeltas,
-              threadHistory: negotiated.threadHistory,
-              durableThread: false,
-            }),
+            eventCapabilities: readyCapabilities,
           });
           return;
         }
@@ -846,6 +860,7 @@ export class CompanionUiWebSocketAdapter {
         const frame = parseCompanionUiActionFrame(body);
         reserveRequestId(frame.requestId);
         failure.requestId = frame.requestId;
+        assertResourceNegotiated(frame.resource, readyCapabilities);
         failure.dispatching = true;
         const deltas = CompanionUiReplyDeltaStream.forFrame({
           negotiated: replyDeltas,
@@ -887,6 +902,7 @@ export class CompanionUiWebSocketAdapter {
     let closed = false;
     let configured = false;
     let replyDeltas = false;
+    let readyCapabilities: readonly string[] = [];
     let audioSocket: CompanionUiAudioSocketSession | null = null;
     let unsubscribeEvents: (() => void) | null = null;
     let eventDelivery = Promise.resolve();
@@ -976,18 +992,19 @@ export class CompanionUiWebSocketAdapter {
               });
             },
           });
+          readyCapabilities = readyEventCapabilities({
+            approvals: true,
+            replyDeltas,
+            threadHistory: negotiated.threadHistory,
+            durableThread: true,
+          });
           sendJson(socket, {
             schemaVersion: 1,
             type: 'session.ready',
             device: OPERATOR_KEY_DEVICE,
             capabilities: authority.physicalCeiling.capabilities,
             telemetryScopes: authority.physicalCeiling.telemetryScopes,
-            eventCapabilities: readyEventCapabilities({
-              approvals: true,
-              replyDeltas,
-              threadHistory: negotiated.threadHistory,
-              durableThread: true,
-            }),
+            eventCapabilities: readyCapabilities,
           });
           return;
         }
@@ -996,6 +1013,7 @@ export class CompanionUiWebSocketAdapter {
         const frame = parseCompanionUiActionFrame(body);
         reserveRequestId(frame.requestId);
         failure.requestId = frame.requestId;
+        assertResourceNegotiated(frame.resource, readyCapabilities);
         failure.dispatching = true;
         const deltas = CompanionUiReplyDeltaStream.forFrame({
           negotiated: replyDeltas,

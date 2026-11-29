@@ -16,6 +16,10 @@ import {
   type MemorySubjectReattributionReport,
 } from '../../persistence/repair/memory-subject-reattribution.js';
 import {
+  repairHermesRememberAttribution,
+  type HermesRememberAttributionReport,
+} from '../../persistence/repair/hermes-remember-attribution.js';
+import {
   repairDirectMessageMemorySubjects,
   type DirectMessageSubjectRepairReport,
 } from '../../persistence/repair/memory-dm-subject-repair.js';
@@ -28,6 +32,7 @@ import {
 
 interface CliOptions {
   apply: boolean;
+  hermesRememberNotes: boolean;
   json: boolean;
   mappings: MemorySubjectContactMapping[];
   showHelp: boolean;
@@ -42,10 +47,13 @@ interface CliOptions {
 
 function printUsage(): void {
   console.log('Usage: npm run memory:repair:subject-attribution -- --map <old-id>=<current-id> [OPTIONS]');
+  console.log('       npm run memory:repair:subject-attribution -- --hermes-remember-notes [OPTIONS]');
   console.log('       npm run memory:repair:subject-attribution -- --dm-channel <id> --dm-contact <id> [OPTIONS]');
   console.log('');
   console.log('Re-attributes historical memory/episode contact IDs, then resets and drains');
   console.log('the subject-classification checkpoint. Dry-run is the default.');
+  console.log('With --hermes-remember-notes it instead attributes unattributed Hermes');
+  console.log('remember notes to their bound (trigger) contact and reclassifies only those rows.');
   console.log('');
   console.log('DM subject mode stamps the sole human counterparty as subject on that private');
   console.log('DM\'s unattributed turn memories and reclassifies only those rows. The channel');
@@ -53,11 +61,12 @@ function printUsage(): void {
   console.log('');
   console.log('Options:');
   console.log('  --map <old>=<current>     Contact-ID mapping; repeat for multiple old IDs.');
+  console.log('  --hermes-remember-notes   Attribute unattributed Hermes remember notes (1meuc).');
   console.log('  --dm-channel <id>         DM subject mode: the private DM channel id.');
   console.log('  --dm-contact <id>         DM subject mode: its sole human counterparty contact.');
   console.log('  --expect-count <n>        DM subject mode apply: the dry-run planned count.');
   console.log('  --apply                   Apply updates; mapping mode re-runs all subject');
-  console.log('                            classifications, DM subject mode only the stamped rows.');
+  console.log('                            classifications, the other modes only the rows they change.');
   console.log('  --postgres-url <url>      Override configured PostgreSQL URL.');
   console.log('  --schema <schema>         Override the configured companion schema.');
   console.log('  --role <role>             Override the configured companion database role.');
@@ -86,9 +95,10 @@ function parsePositiveInteger(value: string, flag: string): number {
 }
 
 export function parseArgs(argv: readonly string[]): CliOptions {
-  return parseCommonMaintenanceArgs<CliOptions>(argv, {
+  const options = parseCommonMaintenanceArgs<CliOptions>(argv, {
     initial: {
       apply: false,
+      hermesRememberNotes: false,
       json: false,
       mappings: [],
       showHelp: false,
@@ -96,6 +106,9 @@ export function parseArgs(argv: readonly string[]): CliOptions {
     extraFlags: {
       '--apply': ({ options }) => {
         options.apply = true;
+      },
+      '--hermes-remember-notes': ({ options }) => {
+        options.hermesRememberNotes = true;
       },
       '--json': ({ options }) => {
         options.json = true;
@@ -126,6 +139,10 @@ export function parseArgs(argv: readonly string[]): CliOptions {
       },
     },
   });
+  if (options.hermesRememberNotes && options.mappings.length > 0) {
+    throw new Error('--hermes-remember-notes cannot be combined with --map');
+  }
+  return options;
 }
 
 function parseNonNegativeInteger(value: string, flag: string): number {
@@ -138,12 +155,17 @@ function parseNonNegativeInteger(value: string, flag: string): number {
 
 type RepairMode =
   | { kind: 'mapping'; mappings: MemorySubjectContactMapping[] }
+  | { kind: 'hermes_remember' }
   | { kind: 'direct_message'; channelId: string; contactId: string; expectCount?: number };
 
 export function resolveRepairMode(options: CliOptions): RepairMode {
   const dmRequested = options.dmChannelId !== undefined
     || options.dmContactId !== undefined
     || options.expectCount !== undefined;
+  if (options.hermesRememberNotes) {
+    if (dmRequested) throw new Error('--hermes-remember-notes cannot be combined with DM subject mode');
+    return { kind: 'hermes_remember' };
+  }
   if (!dmRequested) {
     return { kind: 'mapping', mappings: normalizeMemorySubjectContactMappings(options.mappings) };
   }
@@ -199,6 +221,13 @@ function printReport(report: MemorySubjectReattributionReport, schema: string | 
   }
 }
 
+function printHermesReport(report: HermesRememberAttributionReport, schema: string | undefined): void {
+  console.log(`Mode: ${report.dryRun ? 'dry-run' : 'apply'}`);
+  console.log(`Schema: ${schema ?? 'public'}`);
+  console.log(`Hermes remember notes: planned=${report.planned.length} applied=${report.updatedMemories}`);
+  console.log(`Skipped (trigger contact archived or missing): ${report.skippedUnavailableContact}`);
+}
+
 async function run(options: CliOptions): Promise<void> {
   const mode = resolveRepairMode(options);
   const { config } = await bootstrapMaintenanceRuntime({ hydrateSecrets: false });
@@ -220,6 +249,15 @@ async function run(options: CliOptions): Promise<void> {
       ...POSTGRES_CONTACT_MIGRATIONS,
       ...POSTGRES_MEMORY_MIGRATIONS,
     ]);
+    if (mode.kind === 'hermes_remember') {
+      const report = await repairHermesRememberAttribution(pool, { dryRun: !options.apply, embeddingDims });
+      if (options.json) {
+        console.log(JSON.stringify({ ...report, schema: schema ?? 'public' }, null, 2));
+        return;
+      }
+      printHermesReport(report, schema);
+      return;
+    }
     if (mode.kind === 'direct_message') {
       const report = await repairDirectMessageMemorySubjects(pool, {
         channelId: mode.channelId,

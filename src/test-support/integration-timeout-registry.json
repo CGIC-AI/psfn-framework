@@ -784,6 +784,13 @@
       "note": "psfn-framework-ge9w7: real PostgreSQL usage store and budget query, real LLMClient, gate and pi-ai against a scripted OpenAI endpoint (owner-cancelled, pre-dispatch, mid-stream and upstream-timeout settlement). Focused full-file wall time measured 1.53-1.58s twice on 2026-11-28 with a warm harness slot; 120s matches the repo integration cap and leaves headroom for cold container startup and shared harness-slot contention."
     },
     {
+      "file": "src/persistence/postgres/fleet-auth/gateway-effect-authority.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 1200,
+      "baselineSource": "measured",
+      "note": "psfn-framework-1nd5t: Fleet Garden SSO gateway effect through the broker against a real migrated fleet_auth schema (PostgresChildAssertionAuthority reauthorize with child target equal to parent target, Postgres scoped gateway-effect replay fence, revocation between issue and resolve). Focused full-file wall time measured 1.18s on 2026-11-28 with a warm harness slot; 120s matches the repo integration cap and leaves headroom for cold container startup and shared harness-slot contention."
+    },
+    {
       "file": "src/persistence/repair/memory-dm-subject-repair.integration.test.ts",
       "timeoutMs": 120000,
       "measuredBaselineMs": 810,

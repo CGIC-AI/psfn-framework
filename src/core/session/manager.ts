@@ -874,7 +874,7 @@ export class SessionManager implements SessionManagerTypeSurface {
     const meta = options.channelMeta
       ?? (typeof isDirectMessage === 'boolean' ? { isDirectMessage } : undefined);
     const channelVisibility = classifyChannelEnvelope(sourceChannelId, meta).privacy;
-    const timestamp = Date.now();
+    const timestamp = options.capturedAtMs ?? Date.now();
     const originMetadata = buildSessionMetadataWithConversationOrigin(
       options.metadata,
       resolveSessionConversationOrigin({
@@ -1980,7 +1980,7 @@ export class SessionManager implements SessionManagerTypeSurface {
   }
 
   /** Servable content window for a resolved channel (unwindowed without a port). */
-  private resolveRoomContentWindow(resolvedChannelId: string): RoomContentWindow {
+  resolveRoomContentWindow(resolvedChannelId: string): RoomContentWindow {
     return this.roomContentWindowPort?.resolveWindow(resolvedChannelId)
       ?? { kind: 'unwindowed' };
   }

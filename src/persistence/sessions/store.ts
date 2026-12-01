@@ -338,6 +338,14 @@ export class SessionStore implements TranscriptSearchPort {
   }
 
   // Cursor/query operations
+  isJournalTurnTombstoned(channelId: string, turnId: string): boolean {
+    this.refreshChannelIndexFromDisk();
+    const existing = this.resolveExistingSession(channelId);
+    if (!existing) return false;
+    return this.resolveJournalAuthoritativeTurnTombstones({
+      ...existing, cache: this.getLoadedCache(channelId),
+    }).has(turnId);
+  }
   getRecent(channelId: string, limit: number): SessionEntry[] {
     return this.cursorOperations.getRecent(channelId, limit);
   }

@@ -129,3 +129,5 @@ export {
   COMPANION_SEED_FILES,
   type CompanionSeedFileName,
 } from './seeds.js';
+
+export type { HostRoomObservation as RoomObservation, RoomObservations } from '../../../src/app/companion/room-observations.js';

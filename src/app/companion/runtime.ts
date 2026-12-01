@@ -228,6 +228,7 @@ import {
   createCompanionPersistenceRuntime,
   type CompanionPersistenceRuntime,
 } from './persistence-runtime.js';
+import { createRoomObservations, type RoomObservations } from './room-observations.js';
 import { buildCompanionSchedulerRuntime } from './scheduler-runtime.js';
 
 const log = createComponentLogger('CompanionRuntime');
@@ -301,6 +302,7 @@ export interface StartCompanionRuntimeOptions {
 }
 
 export interface CompanionRuntime {
+  readonly roomObservations: RoomObservations;
   readonly agentLoop: SubstrateAgent;
   readonly eventBus: EventBus;
   readonly scheduler: Scheduler;
@@ -1629,6 +1631,14 @@ async function composeCompanionRuntime(
   });
 
   return {
+    roomObservations: createRoomObservations({
+      pool: persistenceRuntime.automataBusStore.getQueryPool(),
+      manager: sessionManager,
+      sessions: sessionStore,
+      classify: (sessionId, createdAtMs) => persistenceRuntime.automataSessionClassification.ensureClassifiedAtCreation({
+        companionId, sessionId, createdAtMs,
+      }),
+    }),
     agentLoop,
     eventBus,
     scheduler,

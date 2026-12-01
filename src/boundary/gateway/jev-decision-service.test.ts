@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createCompanionJevDecisionBackend } from '../../app/companion/jev-decisions.js';
+import { createDecisionRuntime } from '../../primitives/llm/decision/decide.js';
+import { runWithRequestContext } from '../../primitives/llm/request-context.js';
+import { extractionPreGateSkips } from '../../faculties/memory/extraction/decision-pregate.js';
 import {
   createDefaultDecisionBackendSettings,
   type DecisionBackendSettings,
@@ -271,5 +275,50 @@ describe('Jev daily decision ceiling fail-closed paths (na1r9)', () => {
       companionId: 'companion-test',
       attribution: { service: 'decision', process: 'jev' },
     });
+  });
+});
+
+
+// The standalone host binds the same service to a real companion decision site.
+describe('standalone companion decision routing', () => {
+  it('answers an eligible extraction pre-gate remotely and keeps private and wrong-owner turns local', async () => {
+    const owner = settings('local', { 'memory.extraction_pregate': { mode: 'jev', enabled: true, threshold: 0.8 } });
+    const fetch = okFetch(200, {
+      model: owner.jev.model,
+      answers: { nothing_to_do: { type: 'noul', noul: 0.99 } },
+      usage: { input_tokens: 5, output_tokens: 1 },
+    });
+    const events: ModelUsageEventInput[] = [];
+    const decisions = createDecisionRuntime({
+      resolveSettings: () => owner,
+      local: { decide: async () => ({ ok: false, backend: 'local', reason: 'error', latencyMs: 0 }) },
+      jev: createCompanionJevDecisionBackend({
+        config: { decisionBackend: owner },
+        apiKey: 'standalone-test-key',
+        apiBaseUrl: 'https://router.example/api/v1',
+        companionId: 'companion-one',
+        usageRecorder: { recordUsageEvent: async row => { events.push(row); } },
+        fetch,
+      }),
+    });
+    const gate = (channelId = 'test-channel') => extractionPreGateSkips({
+      decisions,
+      channelId,
+      entries: [{ id: 1, role: 'user', content: 'hi', channelId, timestamp: 1 }],
+    });
+
+    expect(await runWithRequestContext({ companionId: 'companion-one', turnId: 'owned-turn' }, gate)).toBe(true);
+    expect(fetch.mock.calls[0]?.[0]).toBe('https://router.example/api/alpha/decisions');
+    expect(fetch.mock.calls[0]?.[1].headers.Authorization).toBe('Bearer standalone-test-key');
+    expect(fetch.mock.calls[0]?.[1].body).not.toContain('owned-turn');
+    expect(events[0]?.attribution).toMatchObject({
+      companionId: 'companion-one',
+      turnId: 'owned-turn',
+      originStage: 'decision:memory.extraction_pregate',
+    });
+    expect(await runWithRequestContext({ telemetryVisibility: 'companion_private' }, gate)).toBe(false);
+    expect(await gate('internal:free-time:private')).toBe(false);
+    expect(await runWithRequestContext({ companionId: 'other-companion' }, gate)).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

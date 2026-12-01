@@ -18,7 +18,7 @@ import {
   createGatewayJevDecisionService,
   type GatewayJevDecisionService,
 } from '../../boundary/gateway/jev-decision-service.js';
-import { jevRequestCostBoundsUsd } from '../../boundary/gateway/jev-decision-pricing.js';
+import { jevRequestCostBoundsUsd } from '../../boundary/decisions/jev-decision-pricing.js';
 import { buildAgentDecisionRuntime } from '../../app/agent/decision/decision-runtime.js';
 import { buildJevDecisionsRequestBody, type DecisionsFetch } from '../../primitives/llm/decision/jev-transport.js';
 import {

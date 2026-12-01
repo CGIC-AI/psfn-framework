@@ -199,8 +199,8 @@
   "dependencies": {
     "@character-foundry/character-foundry": "0.5.0",
     "@discordjs/voice": "0.19.2",
-    "@earendil-works/pi-agent-core": "0.84.1",
-    "@earendil-works/pi-ai": "0.84.1",
+    "@earendil-works/pi-agent-core": "0.84.4",
+    "@earendil-works/pi-ai": "0.84.4",
     "@huggingface/transformers": "4.2.0",
     "@modelcontextprotocol/client": "2.3.0",
     "@modelcontextprotocol/server": "2.3.0",

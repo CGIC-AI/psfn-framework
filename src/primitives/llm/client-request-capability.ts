@@ -37,10 +37,7 @@ import {
 } from '../../shared/contracts/credential-contracts.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { resolveExplicitToolContract } from './explicit-tool-request.js';
-import type {
-  ExplicitToolChoice,
-  ExplicitToolContract,
-} from './explicit-tool-request.js';
+import type { ExplicitToolContract } from './explicit-tool-request.js';
 import { buildExactToolArgumentsModelSchema } from './explicit-tool-arguments.js';
 import { resolveCandidateReasoningSupport } from './reasoning-support.js';
 import { reasoningCannotBeDisabled } from './declared-reasoning.js';
@@ -61,8 +58,6 @@ export interface LLMRequestOptions extends SimpleStreamOptions {
   topK?: number;
   frequencyPenalty?: number;
   repetitionPenalty?: number;
-  /** Provider-facing choice serialized by pi-ai. */
-  toolChoice?: ExplicitToolChoice | 'auto';
   /** Runtime postcondition, deliberately separate from provider wire formatting. */
   explicitToolContract?: ExplicitToolContract;
   /** Exact tool contract paired with a provider-generic `required` choice. */
@@ -284,28 +279,26 @@ export class LLMRequestCapability {
     });
     if (!contract) return undefined;
     requestOptions.explicitToolContract = contract;
-    if (contract.requiredToolName) requestOptions.requiredToolName = contract.requiredToolName;
-
     if (contract.requiredToolName) {
-      // The context exposes exactly one function, so the provider-generic
-      // required choice asks pi-ai to format a mandatory call without coupling
-      // the runtime to a provider-specific named-tool payload.
-      requestOptions.toolChoice = 'required';
-      if (requiresThinkingDisabledForRequiredTools(model.api, model.baseUrl)) {
-        delete requestOptions.reasoning;
-        const priorOnPayload = requestOptions.onPayload;
-        requestOptions.onPayload = async (payload, payloadModel) => {
-          const priorResult = await priorOnPayload?.(payload, payloadModel);
-          const outbound = priorResult ?? payload;
-          if (!isRecord(outbound)) {
-            throw new Error('Kimi Code required-tool payload must be an object');
-          }
-          return {
-            ...outbound,
-            thinking: { type: 'disabled' },
-          };
+      requestOptions.requiredToolName = contract.requiredToolName;
+      // Pi's simple interface supports auto/none only. A required call is
+      // expressible on both protocols accepted by resolveExplicitToolContract.
+      const disableThinking = requiresThinkingDisabledForRequiredTools(model.api, model.baseUrl);
+      if (disableThinking) delete requestOptions.reasoning;
+      const priorOnPayload = requestOptions.onPayload;
+      requestOptions.onPayload = async (payload, payloadModel) => {
+        const outbound = (await priorOnPayload?.(payload, payloadModel)) ?? payload;
+        if (!isRecord(outbound)) throw new Error('Required-tool payload must be an object');
+        if (model.api === 'pi-messages') {
+          if (!isRecord(outbound.options)) throw new Error('Expected pi-messages request options');
+          return { ...outbound, options: { ...outbound.options, toolChoice: 'required' } };
+        }
+        return {
+          ...outbound,
+          tool_choice: 'required',
+          ...(disableThinking ? { thinking: { type: 'disabled' } } : {}),
         };
-      }
+      };
     }
     return contract;
   }

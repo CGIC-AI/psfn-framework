@@ -76,7 +76,7 @@ export function resolveInstalledAgentTurnTools(agent: Agent): readonly AgentTool
 type PatchedRunOptions = { skipInitialSteeringPoll?: boolean };
 
 /**
- * Private pi-agent-core Agent internals (0.84.1) the scheduler graft relies on.
+ * Private pi-agent-core Agent internals (0.84.4) the scheduler graft relies on.
  *
  * `prompt()` and `continue()` both funnel into `runPromptMessages` /
  * `runContinuation`; overriding those two methods swaps the stock agent loop

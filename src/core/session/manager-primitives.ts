@@ -124,6 +124,8 @@ const MAX_FALLBACK_RECENT_SUMMARY_ITEMS = 4;
 const MAX_FALLBACK_RECENT_SUMMARY_ITEM_CHARS = 140;
 
 export interface SessionMessageRecordOptions {
+  /** Original capture time on an imported observation. */
+  capturedAtMs?: number;
   trustLevel?: TrustLevel;
   mirror?: boolean;
   /**

@@ -129,6 +129,24 @@
       "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
+      "file": "src/app/companion/room-observations.ts",
+      "name": "MAX_ID",
+      "value": "128",
+      "note": "Host room protocol bounds opaque source and actor identifiers to 128 UTF-16 code units."
+    },
+    {
+      "file": "src/app/companion/room-observations.ts",
+      "name": "MAX_RECENT",
+      "value": "12",
+      "note": "The room-context wire contract permits up to twelve events per read."
+    },
+    {
+      "file": "src/app/companion/room-observations.ts",
+      "name": "MAX_TEXT",
+      "value": "200_000",
+      "note": "Host room event protocol bounds one delivered message to 200,000 UTF-16 code units."
+    },
+    {
       "file": "src/app/e2e/contact-lifecycle-certification/agent-process.ts",
       "name": "main.gateway.keepaliveIntervalMs",
       "value": "60_000",

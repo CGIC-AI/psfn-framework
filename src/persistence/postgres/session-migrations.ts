@@ -149,6 +149,11 @@ export const POSTGRES_TRANSCRIPT_MIGRATIONS = [
           AND claimed_by IS NULL
         )
       );`,
+  `CREATE TABLE IF NOT EXISTS host_room_observation_receipts (
+    channel_id TEXT NOT NULL, source_hash TEXT NOT NULL, sequence BIGINT NOT NULL,
+    event_hash TEXT NOT NULL, after_entry BIGINT NOT NULL, journal_entry BIGINT,
+    PRIMARY KEY (channel_id, source_hash), UNIQUE (channel_id, sequence)
+  );`,
 ];
 
 export const POSTGRES_INTERNAL_STATE_MIGRATIONS = [

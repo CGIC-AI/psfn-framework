@@ -39,3 +39,5 @@ export {
   type HostedReportAnswer,
   type HostedResult,
 } from '../../../src/faculties/subagents/host-execution.js';
+
+export type { HostRoomObservation as RoomObservation, RoomObservations } from '../../../src/app/companion/room-observations.js';

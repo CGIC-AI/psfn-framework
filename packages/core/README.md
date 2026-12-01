@@ -10,6 +10,18 @@ Standalone companion core runtime, typed host-injection ports, lifecycle contrac
 - **`@cgic/psfn-core/operator`** — Light Garden route builders, request authorization/context utilities, admin data services, companion stores, and owner-file config loaders/savers.
 - **`@cgic/psfn-core/seeds`** — `COMPANION_SEED_DIR` and `COMPANION_SEED_FILES` pointing at the bundled canonical `config/*.seed.json` policy files.
 
+## Typed decisions
+
+A host can validate the owner's `settings.json` decision policy with
+`normalizeDecisionBackendSettings` and set it on `config.decisionBackend`.
+To enable eligible Jev sites, pass `remoteDecisionBackend` to
+`startCompanionRuntime`. The package exports `createCompanionJevDecisionBackend`
+for OpenRouter's Decisions endpoint. It takes the substrate config, companion
+ID, host-resolved API key and base URL, and the host's model usage recorder.
+A daily Jev spend ceiling requires a durable `budgetQuery`. Private decisions
+stay local, and remote failures fall back to the local background model.
+The free-time chooser and automata reviewer use the host's ordinary model.
+
 ## Dependencies
 
 `@cgic/psfn-core` depends only on the 8 core runtime packages (`@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@huggingface/transformers`, `@sinclair/typebox`, `js-tiktoken`, `pg`, `uuid`, `winston`) and Node.js 24 built-ins. It carries zero Discord, Redis, PDF, character-card parser, or gateway-server dependencies.

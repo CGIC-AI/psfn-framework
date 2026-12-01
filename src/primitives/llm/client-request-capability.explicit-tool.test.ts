@@ -3,7 +3,7 @@ import type { Model } from '@earendil-works/pi-ai';
 import type { LLMContext } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { LLMRequestCapability, type LLMRequestOptions } from './client-request-capability.js';
-import type { ProviderRuntime } from './provider-runtime.js';
+import { PiProviderRuntime, type ProviderRuntime } from './provider-runtime.js';
 
 function makeCapability(): LLMRequestCapability {
   return new LLMRequestCapability(
@@ -24,9 +24,9 @@ function makeRequiredContext(): LLMContext {
 }
 
 describe('LLMRequestCapability explicit tool dispatch', () => {
-  it('lets pi-ai require the sole exposed OpenRouter tool', () => {
+  it('preserves earlier request hooks when requiring the sole exposed OpenRouter tool', async () => {
     const capability = makeCapability();
-    const priorOnPayload = vi.fn(async (payload: unknown) => payload);
+    const priorOnPayload = vi.fn(async () => ({ temperature: 0 }));
     const requestOptions: LLMRequestOptions = {
       onPayload: priorOnPayload,
       provider: { order: ['example-provider'] },
@@ -46,35 +46,54 @@ describe('LLMRequestCapability explicit tool dispatch', () => {
       requiredToolName: 'notify',
     });
     expect(requestOptions).toMatchObject({
-      toolChoice: 'required',
       requiredToolName: 'notify',
       explicitToolContract: contract,
       provider: { order: ['example-provider'] },
     });
-    expect(requestOptions.onPayload).toBe(priorOnPayload);
+    await expect(requestOptions.onPayload?.({}, {} as Model<'openai-completions'>)).resolves.toEqual({
+      temperature: 0,
+      tool_choice: 'required',
+    });
+    expect(priorOnPayload).toHaveBeenCalledOnce();
     expect(piContext.tools?.map(tool => tool.name)).toEqual(['notify']);
   });
 
-  it('lets pi-ai require the sole exposed direct Z.AI tool without a payload rewrite', () => {
+  it('sends a required GLM-5.3-Flash tool through the Pi Z.AI catalog and provider', async () => {
     const capability = makeCapability();
-    const requestOptions: LLMRequestOptions = {};
+    const runtime = new PiProviderRuntime();
+    const model = runtime.getModels('zai').find(candidate => candidate.id === 'glm-5.3-flash');
+    if (!model) throw new Error('Z.AI Flash model missing from Pi catalog');
+    const requests: unknown[] = [];
+    const requestOptions: LLMRequestOptions = {
+      apiKey: 'test-key',
+      fetch: async (_url, init) => {
+        requests.push(JSON.parse(String(init?.body)));
+        return new Response(null, { status: 400 });
+      },
+    };
     const context = makeRequiredContext();
-
     const contract = capability.applyExplicitToolChoice(
       requestOptions,
       context,
       { originStage: 'agent.turn.prompt' },
-      {
-        api: 'openai-completions',
-        baseUrl: 'https://api.z.ai/api/paas/v4',
-      } as Model<'openai-completions'>,
+      model,
     );
+    await runtime.complete(model, capability.buildPiContext(context, contract), requestOptions);
+    expect(requests).toEqual([expect.objectContaining({
+      model: 'glm-5.3-flash',
+      tool_choice: 'required',
+      tools: [expect.objectContaining({ function: expect.objectContaining({ name: 'notify' }) })],
+    })]);
+  });
 
-    expect(requestOptions.toolChoice).toBe('required');
-    expect(requestOptions.onPayload).toBeUndefined();
-    expect(capability.buildPiContext(context, contract).tools?.map(tool => tool.name)).toEqual([
-      'notify',
-    ]);
+  it('places the required choice inside pi-messages options and preserves other options', async () => {
+    const capability = makeCapability();
+    const model = { api: 'pi-messages' } as Model<'pi-messages'>;
+    const options: LLMRequestOptions = {};
+    capability.applyExplicitToolChoice(options, makeRequiredContext(), { originStage: 'agent.turn.prompt' }, model);
+    await expect(options.onPayload?.({ options: { maxTokens: 128 } }, model)).resolves.toEqual({
+      options: { maxTokens: 128, toolChoice: 'required' },
+    });
   });
 
   it('disables Kimi Code thinking on the required-tool wire payload without changing GLM', async () => {
@@ -102,21 +121,18 @@ describe('LLMRequestCapability explicit tool dispatch', () => {
       } as Model<'openai-completions'>,
     );
 
-    expect(kimiOptions.toolChoice).toBe('required');
     expect(kimiOptions.reasoning).toBeUndefined();
     await expect(kimiOptions.onPayload?.({
       model: 'kimi-for-coding',
-      tool_choice: 'required',
     }, {} as Model<'openai-completions'>)).resolves.toEqual({
       model: 'kimi-for-coding',
       tool_choice: 'required',
       thinking: { type: 'disabled' },
     });
-    expect(glmOptions).toMatchObject({
-      toolChoice: 'required',
-      reasoning: 'medium',
+    expect(glmOptions.reasoning).toBe('medium');
+    await expect(glmOptions.onPayload?.({}, {} as Model<'openai-completions'>)).resolves.toEqual({
+      tool_choice: 'required',
     });
-    expect(glmOptions.onPayload).toBeUndefined();
   });
 
   it('gives pi-ai an exact model schema for an exact-arguments request', () => {

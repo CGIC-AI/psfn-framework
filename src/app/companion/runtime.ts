@@ -47,7 +47,7 @@ import type { LLMClientRuntimeOptions } from '../../primitives/llm/client.js';
 import type { ProviderRuntime } from '../../primitives/llm/provider-runtime.js';
 import { getRequestContext } from '../../primitives/llm/request-context.js';
 import { llmRetryConfig } from '../../primitives/llm/retry-config.js';
-import { createDecisionRuntime } from '../../primitives/llm/decision/decide.js';
+import { createDecisionRuntime, type RemoteDecisionBackend } from '../../primitives/llm/decision/decide.js';
 import { createLocalDecisionBackend } from '../../primitives/llm/decision/local-backend.js';
 import { createJsonlDecisionShadowSink } from '../../primitives/llm/decision/shadow-record.js';
 import {
@@ -263,6 +263,8 @@ export interface StartCompanionRuntimeOptions {
   pathSnapshot?: RuntimePathSnapshot;
   /** Provider runtime for the in-process LLM client. */
   providerRuntime?: ProviderRuntime;
+  /** Host-owned remote adapter for eligible typed decisions. */
+  remoteDecisionBackend?: RemoteDecisionBackend;
   /** Model-usage recorder required for accountable foreground/autonomous calls. */
   modelUsageRecorder: ModelUsageRecorder;
   llmOptions?: Omit<LLMClientRuntimeOptions, 'runtime'>;
@@ -560,6 +562,7 @@ async function composeCompanionRuntime(
   });
   const appCache = createMemoryAppCache({ name: 'app-cache' });
   const decisionRuntime = createDecisionRuntime({
+    ...(options.remoteDecisionBackend ? { jev: options.remoteDecisionBackend } : {}),
     local: createLocalDecisionBackend({
       llmProvider,
       resolveQuestionMode: () => coreConfig.decisionBackend?.localQuestionMode ?? 'combined',

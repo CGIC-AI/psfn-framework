@@ -7,7 +7,7 @@
 // translation, while the local backend answers the same questions with the
 // configured background model.
 
-import type { LLMWorkSpec } from '../../../shared/contracts/runtime.js';
+import type { CorrelationMetadata, LLMWorkSpec } from '../../../shared/contracts/runtime.js';
 import type { DecisionSiteId } from '../../../system/config/decision-backend-config.js';
 
 interface NoulDecisionQuestion {
@@ -135,3 +135,14 @@ export interface DecisionSiteTrace {
   latencyMs?: number;
   changed?: boolean;
 }
+
+/**
+ * Content-free attribution of one remote decision, for the gateway's model
+ * usage row only (psfn-framework-d5e0p.26). It is never sent to Jev.
+ * `runtimeLaneClass` is the decision work spec's lane, resolved once by the
+ * agent's single lane resolver.
+ */
+export type DecisionUsageAttribution = Partial<Pick<
+  CorrelationMetadata,
+  'sessionId' | 'turnId' | 'requestId' | 'channelId' | 'channelType' | 'callType' | 'chargeLane'
+>> & { runtimeLaneClass?: LLMWorkSpec['lane'] };

@@ -39,7 +39,8 @@ import type {
   ChargePolicyRuntimeLane,
   ChargePolicySurface,
 } from '../../shared/contracts/charge-policy.js';
-import type { RuntimeLaneClass } from '../../shared/contracts/runtime-lanes.js';
+import type { DecisionUsageAttribution } from '../../primitives/llm/decision/types.js';
+export type { DecisionUsageAttribution } from '../../primitives/llm/decision/types.js';
 import type {
   ImageGenerationResult,
   ImageCreateParams as PrimitiveImageCreateParams,
@@ -298,23 +299,6 @@ export interface LLMCompleteParams extends GatewayCorrelationParams, GatewayLLMC
 export interface LLMEmbedParams extends GatewayCorrelationParams {
   texts: string[];
   usageProvenance?: EmbeddingUsageProvenance;
-}
-
-/**
- * Content-free attribution of one remote decision, for the gateway's model
- * usage row only (psfn-framework-d5e0p.26). It is never sent to Jev.
- * `runtimeLaneClass` is the decision work spec's lane, resolved once by the
- * agent's single lane resolver.
- */
-export interface DecisionUsageAttribution {
-  sessionId?: string;
-  turnId?: string;
-  requestId?: string;
-  channelId?: string;
-  channelType?: ChannelType;
-  callType?: ObservabilityCallType;
-  chargeLane?: ChargePolicyRuntimeLane;
-  runtimeLaneClass?: RuntimeLaneClass;
 }
 
 /**

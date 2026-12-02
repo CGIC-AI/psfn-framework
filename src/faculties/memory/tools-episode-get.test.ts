@@ -188,4 +188,114 @@ describe('memory action=get', () => {
     });
     expect(resultText(missingId)).toContain('episode_id is required');
   });
+
+  it('names a memory id mistaken for an episode id instead of answering not-found', async () => {
+    const store = new PostgresEpisodicStore(
+      new FakeEpisodicPool() as unknown as Pool,
+      { now: () => new Date('2026-07-18T12:00:00.000Z') },
+    );
+    const getEpisode = vi.spyOn(store, 'getEpisode');
+    const tool = createMemoryTool(
+      {} as MemoryWriter,
+      {} as MemoryStorePort,
+      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } },
+    );
+
+    // The three shapes a model was observed trying, in order, after writing an episodic memory.
+    for (const episodeId of [
+      '01a04a17-1988-715a-ab3c-216cd8eabf1b',
+      '01a04a17',
+      'memory:01a0a361-5610-766d-8de4-157a8f093af9',
+    ]) {
+      const result = await tool.execute('memory-get-memory-id', {
+        action: 'get',
+        episode_id: episodeId,
+        channel_id: CHANNEL_ID,
+        trust_level: 'trusted',
+        channel_visibility: 'private',
+      });
+      const text = resultText(result);
+      if (episodeId === '01a04a17') {
+        // Truncated past recognition: no shape claim to make, so the unified answer stands.
+        expect(text).toContain('Episode not found or not visible');
+        expect(text).not.toContain('memory id');
+        continue;
+      }
+      expect(text).toContain(`no episode has the id "${episodeId}"`);
+      expect(text).toContain('memory id');
+      expect(text).toContain('action=episode_search');
+      expect(text).not.toContain('Episode not found or not visible');
+    }
+    expect(getEpisode).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the unified not-found answer for an episode-shaped id the store does not hold', async () => {
+    const store = new PostgresEpisodicStore(
+      new FakeEpisodicPool() as unknown as Pool,
+      { now: () => new Date('2026-07-18T12:00:00.000Z') },
+    );
+    const getEpisode = vi.spyOn(store, 'getEpisode');
+    const tool = createMemoryTool(
+      {} as MemoryWriter,
+      {} as MemoryStorePort,
+      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } },
+    );
+
+    const result = await tool.execute('memory-get-episode-miss', {
+      action: 'get',
+      episode_id: 'episode:4c47e58ee4944e457c48af55',
+      channel_id: CHANNEL_ID,
+      trust_level: 'trusted',
+      channel_visibility: 'private',
+    });
+
+    expect(resultText(result)).toContain('Episode not found or not visible: episode:4c47e58ee4944e457c48af55');
+    expect(resultText(result)).not.toContain('memory id');
+    expect(getEpisode).toHaveBeenCalledTimes(1);
+  });
+
+  it('still resolves a real episode whose id happens to be a UUID', async () => {
+    const uuid = '01a04a17-1988-715a-ab3c-216cd8eabf1b';
+    const store = new PostgresEpisodicStore(
+      new FakeEpisodicPool() as unknown as Pool,
+      { now: () => new Date('2026-07-18T12:00:00.000Z') },
+    );
+    await store.createCompanionAuthoredEpisode({
+      id: uuid,
+      title: 'A companion-authored episode with a UUID id',
+      landmark: 'Store before shape, so this id still drills down.',
+      startedAt: '2026-07-18T12:00:00.000Z',
+      endedAt: '2026-07-18T12:00:00.000Z',
+      threadId: 'thread:episode-uuid',
+      channelId: CHANNEL_ID,
+      participantContactIds: ['contact:current'],
+      salience: { score: 0.8 },
+      affect: { labels: ['focused'] },
+      themes: ['precision'],
+      spanRefs: [{
+        spanId: 'span-episode-uuid',
+        sessionId: 'session:episode-uuid',
+        startTurnId: TURN_ID,
+        endTurnId: TURN_ID,
+      }],
+      artifactRefs: [],
+      provenanceRefs: [],
+    });
+    const tool = createMemoryTool(
+      {} as MemoryWriter,
+      {} as MemoryStorePort,
+      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } },
+    );
+
+    const result = await tool.execute('memory-get-uuid-episode', {
+      action: 'get',
+      episode_id: uuid,
+      channel_id: CHANNEL_ID,
+      trust_level: 'trusted',
+      channel_visibility: 'private',
+    });
+
+    expect(resultText(result)).toContain('A companion-authored episode with a UUID id');
+    expect(resultText(result)).not.toContain('memory id');
+  });
 });

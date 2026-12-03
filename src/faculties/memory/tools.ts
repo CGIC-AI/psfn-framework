@@ -126,6 +126,32 @@ const MEMORY_EPISODE_GET_LIMITS = {
   defaultSiblings: 12,
   maxSiblings: 25,
 } as const;
+
+/**
+ * A memory id (the l2 memory store: what action=search, write and exists return) is a UUID,
+ * and models echo it back with an optional `memory:` prefix. Synthesized episode ids are
+ * `episode:<hex>` or `episode:consolidated:<digest>`; companion-authored episode ids are
+ * free-form, and only the store's unused default id factory would make one a UUID. So a UUID
+ * is not *refused* as an episode id — the store is asked first — but on a miss it names the
+ * likely confusion instead of the unified not-found answer. Observed: a model that writes an
+ * `episodic` memory, sees "Memory created (id: 01a…, type: episodic)", and calls action=get
+ * with that id, then retries it truncated and prefixed, and concludes exact-id get is broken.
+ */
+const MEMORY_ID_SHAPE = /^(?:memory:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function memoryIdMistakenForEpisodeId(episodeId: string): boolean {
+  return MEMORY_ID_SHAPE.test(episodeId);
+}
+
+function memoryIdMistakenForEpisodeIdError(episodeId: string): string {
+  return (
+    `Error: no episode has the id "${episodeId}", and that is a memory id (the kind action=search, `
+    + 'write and exists return), not an episode id. Episode ids look like "episode:…" and come from '
+    + 'action=episode_search, action=timeline or an episodic landmark. No action reads a memory '
+    + 'back by id; use action=search.'
+  );
+}
+
 type MemoryToolAction = (typeof MEMORY_TOOL_ACTIONS)[number];
 
 function clampInt(val: number, min: number, max: number): number {
@@ -1248,6 +1274,15 @@ export function createMemoryTool(
             const episodeId = normalizedParams.episode_id?.trim();
             if (!episodeId) {
               return textResultWithError('Error: episode_id is required for action=get', true);
+            }
+            // Store before shape: a real episode with a UUID id still resolves, and an episode
+            // that exists but is withheld keeps the unified not-found answer below. Only an id
+            // the store does not hold, shaped like a memory id, is named as the wrong kind.
+            if (memoryIdMistakenForEpisodeId(episodeId)) {
+              const stored = await options.episodicStore.getEpisode(episodeId);
+              if (!stored) {
+                return textResultWithError(memoryIdMistakenForEpisodeIdError(episodeId), true);
+              }
             }
             const visibility = resolveMemoryVisibility(normalizedParams, 'get');
             if (!visibility.ok) {

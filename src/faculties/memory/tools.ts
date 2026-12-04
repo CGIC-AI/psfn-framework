@@ -131,8 +131,10 @@ const MEMORY_EPISODE_GET_LIMITS = {
  * and models echo it back with an optional `memory:` prefix. Synthesized episode ids are
  * `episode:<hex>` or `episode:consolidated:<digest>`; companion-authored episode ids are
  * free-form, and only the store's unused default id factory would make one a UUID. So a UUID
- * is not *refused* as an episode id — the store is asked first — but on a miss it names the
- * likely confusion instead of the unified not-found answer. Observed: a model that writes an
+ * is not refused as an episode id, and on a miss it can name the likely confusion — but only
+ * when the id also resolves, under the caller's own access level, to a memory the caller could
+ * already see through action=search. Absent and withheld both keep the unified not-found answer.
+ * Observed: a model that writes an
  * `episodic` memory, sees "Memory created (id: 01a…, type: episodic)", and calls action=get
  * with that id, then retries it truncated and prefixed, and concludes exact-id get is broken.
  */
@@ -1274,22 +1276,18 @@ export function createMemoryTool(
             if (!episodeId) {
               return textResultWithError('Error: episode_id is required for action=get', true);
             }
-            // Store before shape: a real episode with a UUID id still resolves, and an episode
-            // that exists but is withheld keeps the unified not-found answer below. Only an id
-            // the store does not hold, shaped like a memory id, is named as the wrong kind.
-            if (memoryIdMistakenForEpisodeId(episodeId)) {
-              const stored = await options.episodicStore.getEpisode(episodeId);
-              if (!stored) {
-                return textResultWithError(memoryIdMistakenForEpisodeIdError(episodeId), true);
-              }
-            }
+            // Store before shape: a real episode with a UUID id still resolves below, and every
+            // miss reaches the unified not-found answer after the drilldown. The wrong-kind
+            // diagnosis only fires when the caller already holds visible proof of the mistake:
+            // the id resolves to a current, quarantine-clear, companion-owned memory that the
+            // caller's own access level can see — the exact eligibility action=search applies.
+            // Every other miss (absent id, or an id matching only an inaccessible memory) gets
+            // the same unified answer an absent and a withheld episode get, so the answer
+            // carries no existence information across the visibility boundary.
             const visibility = resolveMemoryVisibility(normalizedParams, 'get');
             if (!visibility.ok) {
               return textResultWithError(visibility.error, true);
             }
-            const siblingLimit = normalizedParams.limit === undefined
-              ? MEMORY_EPISODE_GET_LIMITS.defaultSiblings
-              : clampInt(normalizedParams.limit, 1, MEMORY_EPISODE_GET_LIMITS.maxSiblings);
             const requestedAccessScope = typeof options.retrievalAccessScope === 'function'
               ? options.retrievalAccessScope()
               : options.retrievalAccessScope;
@@ -1297,6 +1295,31 @@ export function createMemoryTool(
               visibility.channelId,
               requestedAccessScope,
             );
+            if (memoryIdMistakenForEpisodeId(episodeId)) {
+              const bareMemoryId = episodeId.replace(/^memory:/i, '');
+              const maybeMemory = await memoryStore.getById(bareMemoryId);
+              if (maybeMemory && isCurrentMemory(maybeMemory)) {
+                const companionOwned = filterQuarantinedMemories(
+                  options.sessionQuarantineFilter ?? null,
+                  [maybeMemory],
+                ).memories.filter(memory => isMemoryOwnedByCompanion(
+                  memory, options.companionId, options.roomMembershipAuthority,
+                ));
+                const { visible } = partitionVisibleMemories(companionOwned, {
+                  accessScope,
+                  trustLevel: visibility.trustLevel,
+                  channelPrivacy: visibility.channelVisibility,
+                  broadcast: visibility.broadcast,
+                  ...(visibility.canonicalContactId ? { canonicalContactId: visibility.canonicalContactId } : {}),
+                });
+                if (visible.length > 0) {
+                  return textResultWithError(memoryIdMistakenForEpisodeIdError(episodeId), true);
+                }
+              }
+            }
+            const siblingLimit = normalizedParams.limit === undefined
+              ? MEMORY_EPISODE_GET_LIMITS.defaultSiblings
+              : clampInt(normalizedParams.limit, 1, MEMORY_EPISODE_GET_LIMITS.maxSiblings);
             const result = await retrieveEpisodeDrilldown(
               options.episodicStore,
               options.sessionReader,

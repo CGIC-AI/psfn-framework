@@ -188,19 +188,46 @@ describe('memory action=get', () => {
     });
     expect(resultText(missingId)).toContain('episode_id is required');
   });
+  function memoryStoreStub(
+    byId: (bareId: string) => unknown,
+  ): MemoryStorePort {
+    return { getById: vi.fn(async (id: string) => byId(id)) } as unknown as MemoryStorePort;
+  }
+
+  function visibleMemory(id: string): unknown {
+    return {
+      id,
+      text: 'The model just wrote this episodic memory.',
+      type: 'episodic',
+      importance: 0.5,
+      confidence: 0.8,
+      tags: [],
+      sensitivity: 'personal',
+      deletedAt: null,
+      supersededBy: null,
+      consentFlags: [],
+      sourceRef: undefined,
+      provenance: undefined,
+      createdAt: '2026-07-18T12:00:00.000Z',
+    };
+  }
+
   it('names a memory id mistaken for an episode id instead of answering not-found', async () => {
     const store = new PostgresEpisodicStore(
       new FakeEpisodicPool() as unknown as Pool,
       { now: () => new Date('2026-07-18T12:00:00.000Z') },
     );
-    const getEpisode = vi.spyOn(store, 'getEpisode');
+    const memoryIds = new Set(['01a04a17-1988-715a-ab3c-216cd8eabf1b', '01a0a361-5610-766d-8de4-157a8f093af9']);
+    const getById = vi.fn(async (id: string) => (memoryIds.has(id) ? visibleMemory(id) : null));
     const tool = createMemoryTool(
       {} as MemoryWriter,
-      {} as MemoryStorePort,
-      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } },
+      memoryStoreStub(getById),
+      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } } as MemoryToolOptions,
     );
 
     // The three shapes a model was observed trying, in order, after writing an episodic memory.
+    // The diagnosis only fires because the id resolves to a memory the caller can already see;
+    // for a public trusted viewer the personal-sensitivity memory passes the access policy.
     for (const episodeId of [
       '01a04a17-1988-715a-ab3c-216cd8eabf1b',
       '01a04a17',
@@ -225,7 +252,11 @@ describe('memory action=get', () => {
       expect(text).toContain('action=episode_search');
       expect(text).not.toContain('Episode not found or not visible');
     }
-    expect(getEpisode).toHaveBeenCalledTimes(3);
+    // The bare and `memory:`-prefixed ids both reached the memory store without the prefix.
+    expect(getById.mock.calls.map(call => call[0])).toEqual([
+      '01a04a17-1988-715a-ab3c-216cd8eabf1b',
+      '01a0a361-5610-766d-8de4-157a8f093af9',
+    ]);
   });
 
   it('keeps the unified not-found answer for an episode-shaped id the store does not hold', async () => {
@@ -234,10 +265,11 @@ describe('memory action=get', () => {
       { now: () => new Date('2026-07-18T12:00:00.000Z') },
     );
     const getEpisode = vi.spyOn(store, 'getEpisode');
+    const getById = vi.fn(async () => null);
     const tool = createMemoryTool(
       {} as MemoryWriter,
-      {} as MemoryStorePort,
-      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } },
+      memoryStoreStub(getById),
+      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } } as MemoryToolOptions,
     );
 
     const result = await tool.execute('memory-get-episode-miss', {
@@ -250,7 +282,94 @@ describe('memory action=get', () => {
 
     expect(resultText(result)).toContain('Episode not found or not visible: episode:4c47e58ee4944e457c48af55');
     expect(resultText(result)).not.toContain('memory id');
+    expect(getById).not.toHaveBeenCalled();
     expect(getEpisode).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the unified answer for a missing UUID, byte-identical to a withheld UUID episode', async () => {
+    // Codex review (PR #689): absent and inaccessible UUID episodes must stay
+    // indistinguishable — the diagnosis may not act as an existence oracle.
+    const store = new PostgresEpisodicStore(
+      new FakeEpisodicPool() as unknown as Pool,
+      { now: () => new Date('2026-07-18T12:00:00.000Z') },
+    );
+    const withheldUuid = '01a04a17-1988-715a-ab3c-216cd8eabf1b';
+    await store.createCompanionAuthoredEpisode({
+      id: withheldUuid,
+      title: 'A companion-authored episode withheld from the public viewer',
+      landmark: 'Exists only behind a private-channel visibility boundary.',
+      startedAt: '2026-07-18T12:00:00.000Z',
+      endedAt: '2026-07-18T12:00:00.000Z',
+      threadId: 'thread:episode-uuid-withheld',
+      channelId: CHANNEL_ID,
+      participantContactIds: ['contact:current'],
+      salience: { score: 0.8 },
+      affect: { labels: ['focused'] },
+      themes: ['precision'],
+      spanRefs: [{
+        spanId: 'span-episode-uuid-withheld',
+        sessionId: 'session:episode-uuid-withheld',
+        startTurnId: TURN_ID,
+        endTurnId: TURN_ID,
+      }],
+      artifactRefs: [],
+      provenanceRefs: [],
+    });
+    const tool = createMemoryTool(
+      {} as MemoryWriter,
+      memoryStoreStub(async () => null),
+      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } } as MemoryToolOptions,
+    );
+
+    const missing = await tool.execute('memory-get-missing-uuid', {
+      action: 'get',
+      episode_id: '01a04a17-1988-715a-ab3c-216cd8eabf1b',
+      channel_id: 'api:episode-tool-public',
+      trust_level: 'public',
+      channel_visibility: 'public',
+    });
+    const withheld = await tool.execute('memory-get-withheld-uuid', {
+      action: 'get',
+      episode_id: withheldUuid,
+      channel_id: 'api:episode-tool-public',
+      trust_level: 'public',
+      channel_visibility: 'public',
+    });
+
+    const missingText = resultText(missing);
+    expect(missingText).toContain('Episode not found or not visible');
+    expect(missingText).not.toContain('memory id');
+    expect(missingText).toBe(resultText(withheld));
+  });
+
+  it('keeps the unified answer when the id matches only a memory the caller cannot see', async () => {
+    const store = new PostgresEpisodicStore(
+      new FakeEpisodicPool() as unknown as Pool,
+      { now: () => new Date('2026-07-18T12:00:00.000Z') },
+    );
+    const intimateMemory = visibleMemory('01a04a17-1988-715a-ab3c-216cd8eabf1b') as {
+      sensitivity: string;
+    };
+    intimateMemory.sensitivity = 'intimate';
+    const tool = createMemoryTool(
+      {} as MemoryWriter,
+      memoryStoreStub(async id => (id === '01a04a17-1988-715a-ab3c-216cd8eabf1b' ? intimateMemory : null)),
+      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } } as MemoryToolOptions,
+    );
+
+    // The intimate memory exists, but a public viewer must not learn that from a get miss:
+    // absent and withheld stay indistinguishable.
+    const result = await tool.execute('memory-get-withheld-memory-id', {
+      action: 'get',
+      episode_id: '01a04a17-1988-715a-ab3c-216cd8eabf1b',
+      channel_id: 'api:episode-tool-public',
+      trust_level: 'public',
+      channel_visibility: 'public',
+    });
+
+    const text = resultText(result);
+    expect(text).toContain('Episode not found or not visible');
+    expect(text).not.toContain('memory id');
   });
 
   it('still resolves a real episode whose id happens to be a UUID', async () => {
@@ -282,8 +401,8 @@ describe('memory action=get', () => {
     });
     const tool = createMemoryTool(
       {} as MemoryWriter,
-      {} as MemoryStorePort,
-      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } },
+      memoryStoreStub(async () => null),
+      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } } as MemoryToolOptions,
     );
 
     const result = await tool.execute('memory-get-uuid-episode', {
@@ -297,4 +416,5 @@ describe('memory action=get', () => {
     expect(resultText(result)).toContain('A companion-authored episode with a UUID id');
     expect(resultText(result)).not.toContain('memory id');
   });
+
 });

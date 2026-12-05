@@ -245,7 +245,9 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
     }
   }
 
-  return renderTrailingSystemNoteAsTurnTrigger(result);
+  return renderUserlessArrayTurnTriggerNoteAsUser(
+    renderTrailingSystemNoteAsTurnTrigger(result),
+  );
 }
 
 /**
@@ -271,6 +273,49 @@ function renderTrailingSystemNoteAsTurnTrigger(result: Message[]): Message[] {
     role: 'user',
     content: text,
     timestamp: last.timestamp,
+    messageClass: MESSAGE_CLASSES.systemNote,
+  } as ClassifiedUserMessage;
+  return result;
+}
+
+/**
+ * Replay parity for that same self-directed turn (psfn-framework-blsz1).
+ * The trigger call sends the note in the user role, but the continuation
+ * round of the same turn replays history where the note is no longer
+ * trailing -- tool calls and tool results follow it -- so
+ * renderTrailingSystemNoteAsTurnTrigger leaves it assistant-side and the
+ * replay array contains NO user-role message at all. Strict
+ * OpenAI-compatible endpoints reject such an array as an illegal messages
+ * parameter (z.ai coding plan: 400 code 1214; first live-captured on the
+ * free-time lane's second model call, 2026-12-04). When the converted array
+ * has no user message anywhere, keep the turn-trigger note in the user role
+ * it already had on the trigger call. The first system note is the turn
+ * trigger in this shape (later notes are check-ins appended after the
+ * trigger), and its attribution prefix keeps it reading as a runtime note,
+ * not Participant speech. Ordinary conversations are unchanged: their arrays
+ * contain a real user message, so they return untouched.
+ */
+function renderUserlessArrayTurnTriggerNoteAsUser(result: Message[]): Message[] {
+  if (result.some(message => message.role === 'user')) {
+    return result;
+  }
+  const index = result.findIndex(message => {
+    const candidate = message as { role?: string; messageClass?: string };
+    return candidate.role === 'assistant'
+      && candidate.messageClass === MESSAGE_CLASSES.systemNote;
+  });
+  if (index === -1) {
+    return result;
+  }
+  const note = result[index] as PiAssistantMessage;
+  const text = note.content
+    .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+    .map(block => block.text)
+    .join('');
+  result[index] = {
+    role: 'user',
+    content: text,
+    timestamp: note.timestamp,
     messageClass: MESSAGE_CLASSES.systemNote,
   } as ClassifiedUserMessage;
   return result;

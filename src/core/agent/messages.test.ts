@@ -185,15 +185,15 @@ describe('convertToLlm', () => {
     expect((result[0] as { messageClass?: string }).messageClass).toBe(MESSAGE_CLASSES.compaction);
   });
 
-  it('converts system note to an assistant-side internal note with prefix', () => {
-    const messages: AgentMessage[] = [makeSystemNote('Agent restarted'), makeAssistant('ok')];
+  it('converts system note to an assistant-side internal note with prefix when a user turn exists', () => {
+    const messages: AgentMessage[] = [makeUser('hello'), makeSystemNote('Agent restarted'), makeAssistant('ok')];
     const result = convertToLlm(messages);
-    expect(result).toHaveLength(2);
-    expect(result[0].role).toBe('assistant');
-    expect((result[0] as AssistantMessage).content).toEqual([
+    expect(result).toHaveLength(3);
+    expect(result[1].role).toBe('assistant');
+    expect((result[1] as AssistantMessage).content).toEqual([
       { type: 'text', text: '[System note] Agent restarted' },
     ]);
-    expect((result[0] as { messageClass?: string }).messageClass).toBe(MESSAGE_CLASSES.systemNote);
+    expect((result[1] as { messageClass?: string }).messageClass).toBe(MESSAGE_CLASSES.systemNote);
   });
 
   it('sends a trailing self-directed system note as the user-role turn trigger (3pye5)', () => {
@@ -216,6 +216,57 @@ describe('convertToLlm', () => {
   it('keeps a trailing assistant reply and a mid-conversation note unchanged', () => {
     const result = convertToLlm([makeUser('hello'), makeSystemNote('config changed'), makeAssistant('hi')]);
     expect(result.map(message => message.role)).toEqual(['user', 'assistant', 'assistant']);
+  });
+
+  it('keeps the turn-trigger note in the user role on the continuation round (blsz1, ZAI 1214)', () => {
+    // The live-failing shape from the free-time lane's second model call:
+    // the trigger note is replayed assistant-side once tool results follow
+    // it, and the array carries no user message at all (400 code 1214).
+    const continuation = convertToLlm([
+      makeSystemNote('[SYSTEM: Free Time] Block kickoff.'),
+      makeAssistant('thinking'),
+      makeSystemNote('check-in'),
+      makeAssistant('still thinking'),
+    ]);
+    expect(continuation.map(message => message.role)).toEqual([
+      'user', 'assistant', 'assistant', 'assistant',
+    ]);
+    expect((continuation[0] as UserMessage).content)
+      .toBe('[System note] [SYSTEM: Free Time] Block kickoff.');
+    expect((continuation[0] as { messageClass?: string }).messageClass)
+      .toBe(MESSAGE_CLASSES.systemNote);
+  });
+
+  it('promotes only the turn-trigger note when a userless array has check-in notes too', () => {
+    const result = convertToLlm([
+      makeSystemNote('note A'),
+      makeSystemNote('note B'),
+      makeAssistant('reply'),
+    ]);
+    expect(result.map(message => message.role)).toEqual([
+      'user', 'assistant', 'assistant',
+    ]);
+    expect((result[0] as UserMessage).content).toBe('[System note] note A');
+  });
+
+  it('never promotes a note away from assistant when a real user message exists', () => {
+    const result = convertToLlm([
+      makeUser('hello'),
+      makeAssistant('hi'),
+      makeSystemNote('config changed'),
+      makeAssistant('ok'),
+    ]);
+    expect(result.map(message => message.role)).toEqual([
+      'user', 'assistant', 'assistant', 'assistant',
+    ]);
+  });
+
+  it('leaves whisper-only whisper-side on an empty-to-userless check (scope: system notes only)', () => {
+    const result = convertToLlm([
+      makeWhisper('Stay concrete.'),
+      makeAssistant('reply'),
+    ]);
+    expect(result.map(message => message.role)).toEqual(['assistant', 'assistant']);
   });
 
   it('converts internal whispers to an assistant-side internal note', () => {
@@ -484,11 +535,16 @@ describe('companion-configurable chassis phrasing (system.language)', () => {
 
   it('renders the current default chassis strings when no layer source is installed', () => {
     resetSystemLanguageRuntimeForTests();
-    const result = convertToLlm([makeSystemNote('boot'), makeWhisper('breathe')]);
-    expect((result[0] as AssistantMessage).content).toEqual([
+    const result = convertToLlm([
+      makeUser('hello'),
+      makeSystemNote('boot'),
+      makeWhisper('breathe'),
+    ]);
+    expect(result[1].role).toBe('assistant');
+    expect((result[1] as AssistantMessage).content).toEqual([
       { type: 'text', text: '[System note] boot' },
     ]);
-    expect((result[1] as AssistantMessage).content).toEqual([
+    expect((result[2] as AssistantMessage).content).toEqual([
       { type: 'text', text: '[Private runtime note to self; not Participant-visible and not sent by a Participant] breathe' },
     ]);
   });

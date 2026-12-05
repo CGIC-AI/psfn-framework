@@ -57,6 +57,14 @@ const GOLDEN_SYSTEM_NOTE_PREFIX = '[System note] ';
 const GOLDEN_WHISPER_PREFIX =
   '[Private runtime note to self; not Participant-visible and not sent by a Participant] ';
 
+// A bystander participant turn, used to keep arrays out of the userless
+// replay case (blsz1) when the test targets the assistant-side rendering.
+const BYSTANDER_USER_MESSAGE = {
+  role: 'user',
+  content: 'hey, are you there?',
+  timestamp: NOW,
+} as UserMessage;
+
 // The original failing payload: a scheduler heartbeat note, phrased like a
 // bare directive the companion could mistake for its own resolve.
 const ORIGINAL_INCIDENT_NOTE = 'Your thoughts are being logged for review.';
@@ -95,8 +103,9 @@ function assistantText(message: AgentMessage): string {
 
 describe('golden: system notes never render as unprefixed companion thoughts', () => {
   describe('model-facing turn path (convertToLlm)', () => {
-    it('pins the exact assistant-side rendering of a system note', () => {
-      const [rendered] = convertToLlm([
+    it('pins the exact assistant-side rendering of a system note when a user turn exists', () => {
+      const [, rendered] = convertToLlm([
+        BYSTANDER_USER_MESSAGE,
         systemNoteMessage(ORIGINAL_INCIDENT_NOTE),
         { role: 'assistant', content: [{ type: 'text', text: 'ok' }], timestamp: NOW } as AssistantMessage,
       ]);
@@ -105,6 +114,23 @@ describe('golden: system notes never render as unprefixed companion thoughts', (
         { type: 'text', text: `${GOLDEN_SYSTEM_NOTE_PREFIX}${ORIGINAL_INCIDENT_NOTE}` },
       ]);
       // messageClass stays systemNote so downstream never treats it as speech.
+      expect((rendered as { messageClass?: string }).messageClass).toBe(
+        MESSAGE_CLASSES.systemNote,
+      );
+    });
+
+    it('keeps the byte-identical prefixed rendering when the userless trigger note is user-role (blsz1)', () => {
+      // Replay array of a self-directed turn's continuation round: trigger
+      // note first, tool traffic after, no participant message anywhere. The
+      // role flips to user for the strict-endpoint invariant, but the safety
+      // property below is unchanged: prefixed text, messageClass systemNote.
+      const [rendered] = convertToLlm([
+        systemNoteMessage(ORIGINAL_INCIDENT_NOTE),
+        { role: 'assistant', content: [{ type: 'text', text: 'ok' }], timestamp: NOW } as AssistantMessage,
+      ]);
+      expect(rendered?.role).toBe('user');
+      expect((rendered as UserMessage).content)
+        .toBe(`${GOLDEN_SYSTEM_NOTE_PREFIX}${ORIGINAL_INCIDENT_NOTE}`);
       expect((rendered as { messageClass?: string }).messageClass).toBe(
         MESSAGE_CLASSES.systemNote,
       );

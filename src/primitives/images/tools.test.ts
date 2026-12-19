@@ -820,9 +820,51 @@ describe('image tools', () => {
     expect(text).toContain('will NOT be delivered');
     expect(text).toContain('"generationId": "req-pending-1"');
     expect(text).toContain('"fileName": "pending.png"');
-    expect(text).toContain('Reference the exact fileName');
+    expect(text).toContain('attached automatically when you reply');
+    expect(text).toContain('do NOT write the raw fileName in your reply text');
+    expect(text).not.toContain('Reference the exact fileName below in your reply to select this image.');
     expect(text).toContain('At most 4 generated images');
     expect(text).toContain('latest successful result from each image tool');
+  });
+
+  it('keeps subset fileName selection instructions clear for multi-image tool results', async () => {
+    const ops = {
+      create: vi.fn(async () => ({
+        provider: 'fal' as const,
+        mode: 'create' as const,
+        model: 'fal-ai/nano-banana-2',
+        fallbackUsed: false,
+        requestId: 'req-multi-1',
+        images: [
+          {
+            url: 'https://images.example.test/multi-1.png',
+            contentType: 'image/png',
+            fileName: 'multi-1.png',
+            localPath: '/tmp/multi-1.png',
+          },
+          {
+            url: 'https://images.example.test/multi-2.png',
+            contentType: 'image/png',
+            fileName: 'multi-2.png',
+            localPath: '/tmp/multi-2.png',
+          },
+        ],
+      })),
+      edit: vi.fn(),
+    };
+
+    const tool = createGenerateImageTool(ops);
+    const result = await tool.execute('tool-call-multi', {
+      action: 'generate',
+      prompt: 'two sketches of a quiet reading nook',
+      num_images: 2,
+    }) as AgentToolResult<MediaToolResultDetails>;
+
+    const text = resultText(result);
+    expect(text).toContain('"imageCount": 2');
+    expect(text).toContain('Only reference exact fileNames if selecting a specific subset');
+    expect(text).toContain('latest successful result from each image tool is attached automatically');
+    expect(text).toContain('At most 4 generated images');
   });
 
   it('registers a pending paid deliverable for a charged selfie generation', async () => {

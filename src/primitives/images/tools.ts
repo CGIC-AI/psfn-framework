@@ -123,9 +123,11 @@ function formatDeliverySelectionContract(imageCount: number): string {
       ? 'if you end the turn with no reply, this generated image will NOT be delivered.'
       : 'if you end the turn with no reply, these generated images will NOT be delivered.',
     singular
-      ? 'Reference the exact fileName below in your reply to select this image.'
-      : 'Reference the exact fileNames below in your reply to select images.',
-    'If your reply references no generated fileName, the latest successful result from each image tool is delivered.',
+      ? 'This image is attached automatically when you reply; do NOT write the raw fileName in your reply text.'
+      : 'Only reference exact fileNames if selecting a specific subset; otherwise the latest successful result from each image tool is attached automatically.',
+    singular
+      ? 'If you generate multiple images this turn without naming one, the latest successful result from each image tool is delivered.'
+      : 'If your reply references no generated fileName, the latest successful result from each image tool is delivered.',
     `At most ${GENERATED_IMAGE_ATTACHMENT_LIMIT} generated images are delivered per turn; additional selections remain in the gallery.`,
   ].join(' ');
 }

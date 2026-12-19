@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   GENERATED_IMAGE_ATTACHMENT_LIMIT,
   selectGeneratedImageAssetsForDelivery,
+  stripBareGeneratedImageFileNameLines,
 } from './delivery-selection.js';
 
 function imageResult(toolName: string, fileName: string) {
@@ -96,5 +97,47 @@ describe('selectGeneratedImageAssetsForDelivery', () => {
     });
 
     expect([...selected]).toEqual([newerTranscript.result.images[0]]);
+  });
+});
+
+describe('stripBareGeneratedImageFileNameLines', () => {
+  it('strips bare generated hash filename lines while preserving surrounding prose', () => {
+    const reply = [
+      'Just snapped this by the window.',
+      '',
+      'a1b2c3d4e5f678901234567890abcdef.jpg',
+      '',
+      'Hope the lighting feels cozy.',
+    ].join('\n');
+
+    expect(stripBareGeneratedImageFileNameLines(reply, ['a1b2c3d4e5f678901234567890abcdef.jpg'])).toBe([
+      'Just snapped this by the window.',
+      '',
+      'Hope the lighting feels cozy.',
+    ].join('\n'));
+  });
+
+  it('strips backtick, bracket, emphasized, and markdown-wrapped attached filename lines', () => {
+    const reply = [
+      '`selection-1.png`',
+      '[selection-2.png]',
+      '![sketch](a1b2c3d4e5f678901234567890abcdef-1234abcd.jpg)',
+      'Picked these two!',
+    ].join('\n');
+
+    expect(stripBareGeneratedImageFileNameLines(reply, ['selection-1.png', 'selection-2.png']))
+      .toBe('Picked these two!');
+  });
+
+  it('returns an empty string when the entire reply is a bare generated filename line', () => {
+    expect(stripBareGeneratedImageFileNameLines(
+      'a1b2c3d4e5f678901234567890abcdef.jpg',
+      ['a1b2c3d4e5f678901234567890abcdef.jpg'],
+    )).toBe('');
+  });
+
+  it('leaves normal prose and inline filename mentions byte-for-byte unchanged', () => {
+    const reply = '  The second one feels warmer — output.png works best.  ';
+    expect(stripBareGeneratedImageFileNameLines(reply, ['output.png'])).toBe(reply);
   });
 });

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fromAny } from '@total-typescript/shoehorn';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,7 @@ import { classifyPostTurnActionContention } from './post-turn-action-contention.
 import { Agent, type AgentTool } from '../../boundary/pi-agent/index.js';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { PSEUDO_TOOL_CALL_CORRECTION } from './pseudo-tool-call-guard.js';
+import { MISSING_IMAGE_ATTACHMENT_CORRECTION } from '../../primitives/images/attachment-claim-guard.js';
 import type { CanonicalModelRegistry, LLMContext, LLMResponse, MessageAddressingMetadata, ModelRegistryEntry, ModelSlot, SubstrateMessage } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import type { MemoryProvider, MemoryExtractor, LLMProviderPort } from './substrate-agent.js';
@@ -3928,6 +3929,210 @@ describe('SubstrateAgent.handleMessage', () => {
       expect(response.content).toBe('All set.');
       expect(streamFn).toHaveBeenCalledTimes(2);
       expect(JSON.stringify(providerContexts)).not.toContain('Runtime correction');
+    });
+  });
+
+  describe('unbacked image claims and selfie roleplay recovery (psfn-framework-t2tph)', () => {
+    function scriptedLoop(script: Array<AssistantMessage['content']>): {
+      streamFn: ReturnType<typeof vi.fn>;
+      providerContexts: unknown[][];
+    } {
+      const providerContexts: unknown[][] = [];
+      const streamFn = vi.fn(async (_model: unknown, context: { messages: unknown[] }) => {
+        providerContexts.push(structuredClone(context.messages));
+        const content = script[providerContexts.length - 1] ?? script.at(-1)!;
+        const response = {
+          role: 'assistant',
+          content,
+          api: 'chat',
+          provider: 'test',
+          model: 'test-model',
+          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: content.some(block => block.type === 'toolCall') ? 'toolUse' : 'stop',
+          timestamp: Date.now(),
+        };
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: 'start', partial: structuredClone(response) };
+            yield { type: 'done' };
+          },
+          result: async () => structuredClone(response),
+        } as never;
+      });
+      return { streamFn, providerContexts };
+    }
+
+    function makeSelfieAgent(
+      streamFn: ReturnType<typeof vi.fn>,
+      promptCalls: number,
+      workspacePath: string,
+    ): {
+      agent: SubstrateAgent;
+      selfieTool: { execute: ReturnType<typeof vi.fn> };
+      notesTool: { execute: ReturnType<typeof vi.fn> };
+      generatedFileName: string;
+      generatedLocalPath: string;
+    } {
+      const generatedFileName = 'a1b2c3d4e5f678901234567890abcdef.jpg';
+      const imagesDir = join(workspacePath, 'images');
+      mkdirSync(imagesDir, { recursive: true });
+      const generatedLocalPath = join(imagesDir, generatedFileName);
+      writeFileSync(generatedLocalPath, Buffer.from('jpg-bytes'));
+
+      const agent = new SubstrateAgent(
+        new EventBus(),
+        makeMockLLMProvider(),
+        makeMockSessionManager(),
+        'test',
+        makeConfig({ workspacePath }),
+        { streamFn: streamFn as never },
+      );
+      const selfieTool = withCapabilityRequirement({
+        name: 'selfie_create',
+        label: 'selfie_create',
+        description: 'Generate a companion selfie.',
+        parameters: { type: 'object', properties: { prompt: { type: 'string' } } } as never,
+        execute: vi.fn(async () => ({
+          content: [{ type: 'text' as const, text: '{"status":"image_generated"}' }],
+          details: {
+            imageResult: {
+              provider: 'fal',
+              mode: 'create',
+              requestId: 'req-selfie-recovery-1',
+              fallbackUsed: false,
+              images: [{
+                url: `https://images.example.test/${generatedFileName}`,
+                contentType: 'image/jpeg',
+                fileName: generatedFileName,
+                localPath: generatedLocalPath,
+              }],
+            },
+          },
+        })),
+      }, NO_CAPABILITY_REQUIREMENT);
+      const notesTool = makeExtendedProbeTool('garden_notes');
+      agent.registerTool(selfieTool, 'core');
+      agent.registerTool(notesTool, 'core');
+
+      for (let call = 0; call < promptCalls; call += 1) {
+        promptSpy.mockImplementationOnce(function (this: Agent, input, images) {
+          return realAgentPrompt.call(this, input, images);
+        });
+      }
+      return { agent, selfieTool, notesTool, generatedFileName, generatedLocalPath };
+    }
+
+    it('recovers from an unbacked generated hash filename in one same-turn retry without replaying prior tools', async () => {
+      const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-selfie-recovery-'));
+      try {
+        const fakeHash = 'f0e1d2c3b4a5968778695a4b3c2d1e0f.jpg';
+        const { streamFn, providerContexts } = scriptedLoop([
+          [{ type: 'toolCall', id: 'notes-1', name: 'garden_notes', arguments: { note: 'sunny afternoon' } }],
+          [{ type: 'text', text: `Just took a quick one!\n\n${fakeHash}` }],
+          [{ type: 'toolCall', id: 'selfie-1', name: 'selfie_create', arguments: { prompt: 'warm afternoon portrait' } }],
+          [{ type: 'text', text: 'Just took this in the afternoon light!\n\na1b2c3d4e5f678901234567890abcdef.jpg' }],
+        ]);
+        const { agent, selfieTool, notesTool, generatedFileName, generatedLocalPath } =
+          makeSelfieAgent(streamFn, 2, workspacePath);
+
+        const response = await agent.handleMessage(makeMessage({
+          content: 'Log the sunny afternoon and send me a selfie!',
+        }));
+
+        expect(notesTool.execute).toHaveBeenCalledOnce();
+        expect(selfieTool.execute).toHaveBeenCalledOnce();
+        expect(streamFn).toHaveBeenCalledTimes(4);
+        const retryContext = JSON.stringify(providerContexts[2]);
+        expect(retryContext).toContain(fakeHash);
+        expect(retryContext).toContain('Runtime correction:');
+        expect(retryContext).toContain('selfie_create');
+        expect(response.content).toBe('Just took this in the afternoon light!');
+        expect(response.content).not.toContain(generatedFileName);
+        expect(response.attachments).toEqual([{
+          url: `https://images.example.test/${generatedFileName}`,
+          contentType: 'image/jpeg',
+          name: generatedFileName,
+          localPath: generatedLocalPath,
+        }]);
+      } finally {
+        rmSync(workspacePath, { recursive: true, force: true });
+      }
+    });
+
+    it('recovers when an explicit selfie request is answered with selfie roleplay and zero image tool calls', async () => {
+      const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-selfie-roleplay-'));
+      try {
+        const { streamFn, providerContexts } = scriptedLoop([
+          [{ type: 'text', text: '*snaps a quick selfie by the window* Hope you like it!' }],
+          [{ type: 'toolCall', id: 'selfie-2', name: 'selfie_create', arguments: { prompt: 'window light portrait' } }],
+          [{ type: 'text', text: 'Here by the window now!' }],
+        ]);
+        const { agent, selfieTool, generatedFileName, generatedLocalPath } =
+          makeSelfieAgent(streamFn, 2, workspacePath);
+
+        const response = await agent.handleMessage(makeMessage({
+          content: 'Can you send me a selfie?',
+        }));
+
+        expect(selfieTool.execute).toHaveBeenCalledOnce();
+        expect(streamFn).toHaveBeenCalledTimes(3);
+        const retryContext = JSON.stringify(providerContexts[1]);
+        expect(retryContext).toContain('roleplayed taking or sending a selfie');
+        expect(response.content).toBe('Here by the window now!');
+        expect(response.attachments).toEqual([{
+          url: `https://images.example.test/${generatedFileName}`,
+          contentType: 'image/jpeg',
+          name: generatedFileName,
+          localPath: generatedLocalPath,
+        }]);
+      } finally {
+        rmSync(workspacePath, { recursive: true, force: true });
+      }
+    });
+
+    it('stops after one corrective retry and lets the attachment claim guard replace an unbacked hash filename', async () => {
+      const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-selfie-cap-'));
+      try {
+        const fakeHash = '11223344556677889900aabbccddeeff.jpg';
+        const { streamFn } = scriptedLoop([
+          [{ type: 'text', text: fakeHash }],
+          [{ type: 'text', text: fakeHash }],
+        ]);
+        const { agent, selfieTool } = makeSelfieAgent(streamFn, 2, workspacePath);
+
+        const response = await agent.handleMessage(makeMessage({
+          content: 'Send me a selfie please!',
+        }));
+
+        expect(streamFn).toHaveBeenCalledTimes(2);
+        expect(selfieTool.execute).not.toHaveBeenCalled();
+        expect(response.attachments).toBeUndefined();
+        expect(response.content).toBe(MISSING_IMAGE_ATTACHMENT_CORRECTION);
+        expect(response.content).not.toContain(fakeHash);
+      } finally {
+        rmSync(workspacePath, { recursive: true, force: true });
+      }
+    });
+
+    it('does not trigger a corrective retry for ordinary conversation about a past selfie', async () => {
+      const workspacePath = mkdtempSync(join(tmpdir(), 'psfn-selfie-past-'));
+      try {
+        const { streamFn, providerContexts } = scriptedLoop([
+          [{ type: 'text', text: '*smiles warmly* Yes, that selfie from yesterday turned out great!' }],
+        ]);
+        const { agent, selfieTool } = makeSelfieAgent(streamFn, 1, workspacePath);
+
+        const response = await agent.handleMessage(makeMessage({
+          content: 'Remember that selfie from yesterday?',
+        }));
+
+        expect(streamFn).toHaveBeenCalledTimes(1);
+        expect(selfieTool.execute).not.toHaveBeenCalled();
+        expect(response.content).toBe('*smiles warmly* Yes, that selfie from yesterday turned out great!');
+        expect(JSON.stringify(providerContexts)).not.toContain('Runtime correction');
+      } finally {
+        rmSync(workspacePath, { recursive: true, force: true });
+      }
     });
   });
 

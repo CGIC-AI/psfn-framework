@@ -1,6 +1,7 @@
 import type { AgentMessage } from '../../boundary/pi-agent/index.js';
 import { extractTextContent } from '../llm/conversion.js';
 import type { ImageGenerationResult, ImageResultAsset } from '../../shared/contracts/image-config-contracts.js';
+import { isGeneratedImageHashFileName } from './file-naming.js';
 
 export const GENERATED_IMAGE_ATTACHMENT_LIMIT = 4;
 
@@ -95,4 +96,51 @@ export function selectGeneratedImageAssetsForDelivery(params: {
     ? referencedAssets
     : selectLatestResultPerTool(params.imageResults);
   return new Set(selectedAssets.slice(0, GENERATED_IMAGE_ATTACHMENT_LIMIT));
+}
+
+function unwrapBareFileNameLine(line: string): string {
+  const trimmed = line.trim();
+  if (!trimmed) return '';
+  const markdownImageMatch = /^!\[[^\]]*\]\(([^)\s]+)\)$/u.exec(trimmed);
+  if (markdownImageMatch?.[1]) {
+    return markdownImageMatch[1];
+  }
+  const wrappedMatch = /^(?:`([^`\s]+)`|\[([^\]\s]+)\]|\*{1,3}([^*\s]+)\*{1,3}|_{1,3}([^_\s]+)_{1,3})$/u.exec(trimmed);
+  return wrappedMatch?.[1] ?? wrappedMatch?.[2] ?? wrappedMatch?.[3] ?? wrappedMatch?.[4] ?? trimmed;
+}
+
+/**
+ * Remove bare generated-image filename lines from an outgoing assistant reply
+ * after delivery selection has already resolved attachments, so raw hash
+ * filenames do not leak into chat or poison future conversation history.
+ */
+export function stripBareGeneratedImageFileNameLines(
+  responseText: string,
+  attachedFileNames: readonly string[],
+): string {
+  if (!responseText) return responseText;
+  const attachedSet = new Set(
+    attachedFileNames
+      .map(name => name.trim())
+      .filter(name => name.length > 0),
+  );
+  const lines = responseText.split('\n');
+  let removedAny = false;
+  const keptLines: string[] = [];
+  for (const line of lines) {
+    const candidate = unwrapBareFileNameLine(line);
+    if (
+      candidate.length > 0
+      && (attachedSet.has(candidate) || isGeneratedImageHashFileName(candidate))
+    ) {
+      removedAny = true;
+      continue;
+    }
+    keptLines.push(line);
+  }
+  if (!removedAny) return responseText;
+  return keptLines
+    .join('\n')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim();
 }

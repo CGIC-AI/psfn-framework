@@ -530,6 +530,106 @@ describe('SessionStore', () => {
     expect(operation).not.toHaveBeenCalled();
   });
 
+  it('omits an orphaned non-required surrounding entry whose TurnRecord is missing while preserving the eligible required turn', async () => {
+    const fencedStore = new SessionStore(join(dir, 'orphaned-context-entry'), {
+      turnRecordEligibilityFence: {
+        withTurnRecordEligibilityFence: async (_key, operation) => operation(),
+        withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
+      },
+    });
+    const channelId = 'api:orphaned-context-entry';
+    const orphanedTurnId = createTurnId();
+    const validTurnId = createTurnId();
+    const orphanedEntryId = fencedStore.append({
+      channelId,
+      role: 'user',
+      content: 'orphaned input from a turn that crashed before recordTurn',
+      timestamp: 1_700_000_000_000,
+      metadata: buildSessionMetadataWithTurn(undefined, {
+        turnId: orphanedTurnId,
+        requestId: 'request-orphaned',
+        role: 'user',
+        actorKind: 'human',
+      }),
+    });
+    const validUserEntryId = fencedStore.append({
+      channelId,
+      role: 'user',
+      content: 'valid follow-up turn input',
+      timestamp: 1_700_000_001_000,
+      metadata: buildSessionMetadataWithTurn(undefined, {
+        turnId: validTurnId,
+        requestId: 'request-valid',
+        role: 'user',
+        actorKind: 'human',
+      }),
+    });
+    const validAssistantEntryId = fencedStore.append({
+      channelId,
+      role: 'assistant',
+      content: 'valid follow-up turn reply',
+      timestamp: 1_700_000_002_000,
+      metadata: buildSessionMetadataWithTurn(undefined, {
+        turnId: validTurnId,
+        requestId: 'request-valid',
+        role: 'assistant',
+        actorKind: 'machine_intelligence',
+      }),
+    });
+    await fencedStore.appendTurnRecord({
+      schemaVersion: 1,
+      turnId: validTurnId,
+      requestId: 'request-valid',
+      channelId,
+      sessionId: channelId,
+      channelType: 'api',
+      startedAt: 1_700_000_001_000,
+      completedAt: 1_700_000_002_000,
+      status: 'completed',
+      userMessage: {
+        role: 'user',
+        content: 'valid follow-up turn input',
+        timestamp: 1_700_000_001_000,
+        sessionEntryId: validUserEntryId,
+      },
+      assistantMessage: {
+        role: 'assistant',
+        content: 'valid follow-up turn reply',
+        timestamp: 1_700_000_002_000,
+        sessionEntryId: validAssistantEntryId,
+      },
+      toolCalls: [],
+      extractedMemoryIds: [],
+      concernDeltaRefs: [],
+      contactDeltaRefs: [],
+      versionPointers: {
+        model: 'test-model',
+        promptVersions: {},
+      },
+    });
+
+    const exposed = await fencedStore.withStableTurnRecordEligibilitySnapshot(
+      channelId,
+      [validTurnId],
+      () => fencedStore.getRecent(channelId, 10),
+      async entries => entries,
+    );
+
+    expect(exposed.map(entry => entry.id)).toEqual([validUserEntryId, validAssistantEntryId]);
+    expect(exposed.some(entry => entry.id === orphanedEntryId)).toBe(false);
+
+    // Tombstoning an orphaned TurnID still marks it ineligible rather than missing.
+    await fencedStore.redactTurn(channelId, orphanedTurnId, {
+      actor: 'operator:test',
+      reason: 'explicit redaction of orphaned turn',
+    });
+    await expect(fencedStore.lookupSourceTurnRecordEligibility(
+      channelId,
+      channelId,
+      orphanedTurnId,
+    )).resolves.toEqual({ kind: 'ineligible' });
+  });
+
   it('accepts system-attributed turn records for internal scheduler prompts', () => {
     const turnId = createTurnId();
 

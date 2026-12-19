@@ -70,20 +70,30 @@ function referenceKey(reference: Pick<ConsumedTurnReference, 'sourceChannelId' |
  * Exposes only entries whose canonical source remains eligible.
  *
  * Observed context that did not execute locally bypasses TurnRecord lookup and
- * remains available to bounded consumers. A missing record is omittable only
- * when the entry lacks a persisted TurnID and therefore uses deterministic
- * backfill identity. All other entries carrying an explicit TurnID fail closed
- * if their record is absent.
+ * remains available to bounded consumers. A missing record is omittable when
+ * the entry lacks a persisted TurnID (deterministic backfill identity) or when
+ * the caller specifies required source TurnIDs and a surrounding non-required
+ * context entry has no recorded TurnRecord (for example, an orphaned pre-crash
+ * user entry whose turn never reached `recordTurn`). In both cases the
+ * unverified entry's content is withheld from the consumer rather than
+ * permanently poisoning subsequent turns. Required TurnIDs — and any
+ * duplicated, tombstoned, or cross-session TurnRecord — still fail closed.
  */
 export async function selectEligibleTurnRecordSnapshotEntries(input: {
   entries: readonly SessionEntry[];
   logicalSessionId: string;
+  requiredTurnIds?: readonly string[];
   lookupEligibility: (
     sourceChannelId: string,
     logicalSessionId: string,
     turnId: string,
   ) => Promise<SourceTurnRecordEligibility>;
 }): Promise<readonly SessionEntry[]> {
+  const requiredTurnIdSet = new Set(
+    (input.requiredTurnIds ?? [])
+      .map(turnId => turnId.trim())
+      .filter(turnId => turnId.length > 0),
+  );
   const uniqueConsumed = new Map<string, ConsumedTurnReference>();
   for (const entry of input.entries) {
     const reference = consumedTurnReference(entry);
@@ -99,7 +109,7 @@ export async function selectEligibleTurnRecordSnapshotEntries(input: {
     }
   }
 
-  const omittedLegacyReferences = new Set<string>();
+  const omittedReferences = new Set<string>();
   for (const [key, reference] of uniqueConsumed) {
     if (reference.turnIdSource === 'persisted'
       && reference.turnRecordExpectation === 'not_expected') {
@@ -110,8 +120,10 @@ export async function selectEligibleTurnRecordSnapshotEntries(input: {
       input.logicalSessionId,
       reference.turnId,
     );
-    if (eligibility.kind === 'missing' && reference.turnIdSource === 'backfilled') {
-      omittedLegacyReferences.add(key);
+    if (eligibility.kind === 'missing'
+      && (reference.turnIdSource === 'backfilled'
+        || (requiredTurnIdSet.size > 0 && !requiredTurnIdSet.has(reference.turnId)))) {
+      omittedReferences.add(key);
       continue;
     }
     if (eligibility.kind !== 'eligible') {
@@ -124,6 +136,6 @@ export async function selectEligibleTurnRecordSnapshotEntries(input: {
   }
 
   return input.entries.filter(entry => (
-    !omittedLegacyReferences.has(referenceKey(consumedTurnReference(entry)))
+    !omittedReferences.has(referenceKey(consumedTurnReference(entry)))
   ));
 }

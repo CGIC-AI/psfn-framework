@@ -177,6 +177,7 @@ export class SessionTurnRecordOperations {
       sourceChannelId: entry.originChannelId?.trim() || entry.channelId,
       turnId: resolveSessionEntryTurnContext(entry).turnId,
     }));
+    const normalizedRequiredTurnIds: string[] = [];
     const turnIds = new Set<string>();
     for (const turnId of requiredTurnIds) {
       const normalized = turnId.trim();
@@ -185,6 +186,7 @@ export class SessionTurnRecordOperations {
           'TurnRecord eligibility snapshot required TurnID cannot be empty',
         );
       }
+      normalizedRequiredTurnIds.push(normalized);
       turnIds.add(normalized);
     }
     for (const reference of consumed) turnIds.add(reference.turnId);
@@ -210,6 +212,7 @@ export class SessionTurnRecordOperations {
         const eligibleEntries = await selectEligibleTurnRecordSnapshotEntries({
           entries: current,
           logicalSessionId: normalizedSessionId,
+          requiredTurnIds: normalizedRequiredTurnIds,
           lookupEligibility: (sourceChannelId, logicalOwnerSessionId, turnId) => (
             this.lookupSourceTurnRecordEligibility(
               sourceChannelId,
@@ -432,7 +435,11 @@ export class SessionTurnRecordOperations {
     }
     const lookup = await this.lookupSourceTurnRecordIdentity(sourceChannelId, turnId, signal);
     signal?.throwIfAborted();
-    if (lookup.kind === 'missing') return { kind: 'missing' };
+    if (lookup.kind === 'missing') {
+      const owner = this.context.ensureChannelFullyLoaded(ownerSessionId.trim());
+      if (owner?.turnTombstones.has(turnId.trim())) return { kind: 'ineligible' };
+      return { kind: 'missing' };
+    }
     if (lookup.kind === 'duplicated') return { kind: 'ineligible' };
     const record = this.resolveEligibleSourceTurnRecord(
       sourceChannelId,

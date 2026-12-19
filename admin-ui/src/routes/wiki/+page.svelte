@@ -205,21 +205,15 @@
 </script>
 
 <div class="garden-page space-y-5 pb-8">
-  <GardenPageHeader
-    eyebrow="Mind & Memory"
-    title="Knowledge & Work"
-    description="Personal and shared-world wiki, active concerns, wishlist, and generated images."
-  >
-    {#snippet actions()}
-      {#if activeTab === 'wiki'}
-      <div class="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto">
+  {#snippet wikiActions()}
+    <div class="flex w-full min-w-0 flex-wrap items-center justify-start gap-2 sm:w-auto sm:justify-end">
       <input
         type="search"
         bind:value={searchQuery}
         onkeydown={(event) => {
           if (event.key === 'Enter') void runSearch();
         }}
-        class="w-full max-w-xs rounded-xl border border-bark-300 bg-bark-50 px-3 py-1.5 text-sm text-shadow-900 outline-none transition-colors placeholder:text-shadow-400 focus:border-gold-400"
+        class="min-w-[10rem] flex-1 rounded-xl border border-bark-300 bg-bark-50 px-3 py-1.5 text-sm text-shadow-900 outline-none transition-colors placeholder:text-shadow-400 focus:border-gold-400 sm:w-64 sm:flex-none"
         placeholder="Search wiki text"
         aria-label="Search wiki text"
       />
@@ -237,10 +231,15 @@
       >
         {refreshing ? 'Refreshing...' : 'Refresh'}
       </button>
-      </div>
-      {/if}
-    {/snippet}
-  </GardenPageHeader>
+    </div>
+  {/snippet}
+
+  <GardenPageHeader
+    eyebrow="Mind & Memory"
+    title="Knowledge & Work"
+    description="Personal and shared-world wiki, active concerns, wishlist, and generated images."
+    actions={activeTab === 'wiki' ? wikiActions : undefined}
+  />
 
   <GardenTabBar
     tabs={knowledgeTabs}

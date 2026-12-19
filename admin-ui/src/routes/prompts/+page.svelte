@@ -821,7 +821,7 @@
       description={`Layered prompt composition across ${layers.length} authored layer${layers.length === 1 ? '' : 's'}, ${runtimeBlocks.length} runtime participants, and ${staticPrompts.length} static prompts.`}
     >
       {#snippet actions()}
-        <div class="rounded-xl border border-bark-300 bg-surface px-3 py-2 text-right shadow-sm">
+        <div class="rounded-xl border border-bark-300 bg-surface px-3 py-2 text-left shadow-sm sm:text-right">
           <p class="text-[10px] font-semibold uppercase tracking-[0.16em] text-shadow-500">Resolved budget</p>
           <p class="font-mono text-sm font-semibold text-shadow-900">{formatResolvedTokenCount(totalLayerTokenCount)}</p>
         </div>

@@ -66,6 +66,13 @@ import {
   detectPseudoToolCalls,
   PSEUDO_TOOL_CALL_CORRECTION,
 } from '../../pseudo-tool-call-guard.js';
+import {
+  buildMissingImageToolCorrectionContent,
+  detectsUnbackedSelfieRoleplay,
+  hasImageGenerationToolCallInTurn,
+  rejectsMissingImageAttachmentClaim,
+} from '../../../../primitives/images/attachment-claim-guard.js';
+import { listPendingPaidDeliverables } from '../../../../shared/paid-deliverable-tracking.js';
 import { CANONICAL_FIRST_PARTY_TOOL_SURFACES } from '../../tool-surface/registry.js';
 import type { CapturedSessionReads } from '../../../session/manager/captured-session-owner.js';
 import { isIntakeEnforcingMode } from '../../../../system/config/intake-policy-config.js';
@@ -107,6 +114,8 @@ export interface AgentInvocationResult {
 
 /** Observability stage of the one corrective prompt after a pseudo tool call. */
 const PSEUDO_TOOL_CALL_CORRECTION_STAGE = 'agent.turn.pseudo_tool_call_correction';
+/** Observability stage of the one corrective prompt after an unbacked image claim or selfie roleplay. */
+const IMAGE_TOOL_CORRECTION_STAGE = 'agent.turn.image_tool_correction';
 
 function buildPromptMessage(
   message: SubstrateMessage,
@@ -1006,6 +1015,107 @@ export async function invokeAgentForTurn(input: {
       toolNames: pseudoToolCalls,
       outcome: retryCleared ? 'retry_cleared' : 'runtime_notice',
       ...runtime.withCorrelationPurpose(turnCorrelationBase, 'agent.pseudo_tool_call.corrected'),
+    });
+  }
+  // psfn-framework-t2tph: when a live user turn ends with zero image-generation
+  // tool calls while selfie_create or generate_image is active, yet the reply
+  // claims an attachment, prints an unbacked generated hash filename, or
+  // roleplays taking/sending a requested selfie, give the model ONE corrective
+  // note in the SAME turn (without replaying already-run tools) so it can make
+  // the real tool call and deliver the image.
+  const activeImageTools = activeTools
+    .map(tool => tool.name)
+    .filter(name => name === 'selfie_create' || name === 'generate_image');
+  const hasImageGenerationInTurn = (): boolean => (
+    hasImageGenerationToolCallInTurn(mutableState.turnMessages)
+    || listPendingPaidDeliverables().some(
+      deliverable => deliverable.surface === 'paidImageGeneration' && deliverable.artifactKind === 'image',
+    )
+  );
+  const imageToolCorrectionReason: 'attachment_claim' | 'selfie_roleplay' | null = (
+    runtimeFallbackModel === null
+    && speakerRole === 'user'
+    && activeImageTools.length > 0
+    && responseText.trim().length > 0
+    && !hasImageGenerationInTurn()
+  )
+    ? rejectsMissingImageAttachmentClaim({ responseText, attachmentCount: 0 })
+      ? 'attachment_claim'
+      : activeImageTools.includes('selfie_create')
+        && detectsUnbackedSelfieRoleplay({
+          requestText: message.content,
+          responseText,
+          requestAuthoredByUser: true,
+        })
+        ? 'selfie_roleplay'
+        : null
+    : null;
+  if (imageToolCorrectionReason !== null) {
+    log.warn('Assistant reply claimed or roleplayed an image without calling an image tool; sending one corrective prompt', {
+      channelId: message.channelId,
+      turnId,
+      requestId,
+      reason: imageToolCorrectionReason,
+      availableImageTools: activeImageTools,
+    });
+    const correctiveNote: SystemNoteMessage = {
+      role: 'custom',
+      type: 'systemNote',
+      messageClass: MESSAGE_CLASSES.systemNote,
+      content: buildMissingImageToolCorrectionContent({
+        availableImageTools: activeImageTools,
+        reason: imageToolCorrectionReason,
+      }),
+      timestamp: Date.now(),
+    };
+    await runCorrectivePromptLifecycle({
+      bridge: runtime.bridge,
+      channelId: message.channelId,
+      turnId,
+      requestId: `${requestId}:image-tool-correction`,
+      callType: turnCallType,
+      originStage: IMAGE_TOOL_CORRECTION_STAGE,
+      timeoutStage: IMAGE_TOOL_CORRECTION_STAGE,
+      deadlineAt: visionTurnDeadlineAt,
+      onTimeout: () => runtime.agent.abort(),
+      requestContext: {
+        ...runtime.withCorrelationPurpose(turnCorrelationBase, IMAGE_TOOL_CORRECTION_STAGE),
+        ...viewerRequestContext,
+      },
+      visionToolRequestContext,
+      enterActiveTurn: () => runtime.setActiveTurnContext(
+        turnCorrelationBase,
+        taskKind ?? null,
+        toolTurnOutcome.intent,
+        turnSessionIdentity,
+      ),
+      exitActiveTurn: () => runtime.clearActiveTurnContext(),
+      invokePrompt: () => runtime.agent.prompt(correctiveNote),
+      runWithVisionTurnTimeout,
+    });
+    responseModel = runtime.agent.state.model.id;
+    responseText = runtime.extractResponseText();
+    // Continued the turn's own message list so every provider call is counted once.
+    mutableState.turnMessages = runtime.agent.state.messages.slice(mutableState.turnStartMessageIndex);
+    turnUsage = runtime.accumulateTurnUsage(mutableState.turnMessages);
+    const toolCalledOnRetry = hasImageGenerationInTurn();
+    const retryCleared = toolCalledOnRetry
+      || (
+        !rejectsMissingImageAttachmentClaim({ responseText, attachmentCount: 0 })
+        && !detectsUnbackedSelfieRoleplay({
+          requestText: message.content,
+          responseText,
+          requestAuthoredByUser: true,
+        })
+      );
+    runtime.emitTelemetry('agent.image_tool_claim.corrected', {
+      channelId: message.channelId,
+      turnId,
+      requestId,
+      reason: imageToolCorrectionReason,
+      availableImageTools: activeImageTools,
+      outcome: toolCalledOnRetry ? 'tool_called' : retryCleared ? 'retry_cleared' : 'unresolved',
+      ...runtime.withCorrelationPurpose(turnCorrelationBase, 'agent.image_tool_claim.corrected'),
     });
   }
   if (isVisionTurn && responseText.trim().length === 0) {

@@ -1731,6 +1731,79 @@ describe('handleMessageForTurn generated media delivery', () => {
     }));
   });
 
+  it('strips bare generated-image filename lines from outgoing reply and persisted history after delivery selection', async () => {
+    const eventBus = new EventBus();
+    const companionDataDir = makeTempDir();
+    const personalImagesDir = join(companionDataDir, 'images');
+    mkdirSync(personalImagesDir);
+    const fileName = 'a1b2c3d4e5f678901234567890abcdef.jpg';
+    const localPath = join(personalImagesDir, fileName);
+    writeFileSync(localPath, Buffer.from('jpg-bytes'));
+    const buildContext = vi.fn(async () => ({
+      systemPrompt: 'System prompt',
+      messages: [],
+      manifest: makeContextManifestFixture(),
+    }));
+    const recordAssistantMessage = vi.fn(() => 2);
+    const runtime = createRuntime({
+      eventBus,
+      sessionManager: {
+        buildContext,
+      } as unknown as SessionManager,
+      buildContext,
+      scheduleAutoCompactionBetweenTurns: vi.fn(async () => undefined),
+      awaitPendingAutoCompaction: vi.fn(async () => undefined),
+      recordUserMessage: vi.fn(() => 1),
+      recordAssistantMessage,
+      configOverrides: {
+        companionDataDir,
+        workspacePath: companionDataDir,
+      },
+    });
+    const rawReply = `Just snapped this by the window!\n\n${fileName}`;
+    vi.mocked(runtime.agent.prompt).mockImplementationOnce(async () => {
+      (fromAny(runtime.agent.state.messages)).push({
+        role: 'toolResult',
+        toolCallId: 'call-selfie-1',
+        toolName: 'selfie_create',
+        isError: false,
+        timestamp: 1_700_000_100_180,
+        content: [{ type: 'text', text: '{"status":"image_generated"}' }],
+        details: {
+          imageResult: {
+            provider: 'fal',
+            mode: 'create',
+            requestId: 'selfie-request-1',
+            fallbackUsed: false,
+            images: [{
+              url: `https://images.example.test/${fileName}`,
+              contentType: 'image/jpeg',
+              fileName,
+              localPath,
+            }],
+          },
+        },
+      });
+      (fromAny(runtime.agent.state.messages)).push({
+        role: 'assistant',
+        content: [{ type: 'text', text: rawReply }],
+      });
+    });
+    runtime.extractResponseText = vi.fn(() => rawReply);
+
+    const response = await handleMessageForTurn(runtime, createMessage('msg-strip-hash-line'));
+
+    expect(response.attachments).toEqual([{
+      url: `https://images.example.test/${fileName}`,
+      contentType: 'image/jpeg',
+      name: fileName,
+      localPath,
+    }]);
+    expect(response.content).toBe('Just snapped this by the window!');
+    expect(response.content).not.toContain(fileName);
+    expect(recordAssistantMessage.mock.calls[0]?.[4]).toBe('Just snapped this by the window!');
+  });
+
   it('queues high-sensitivity generated media instead of sending it to a public audience', async () => {
     const eventBus = new EventBus();
     const companionDataDir = makeTempDir();

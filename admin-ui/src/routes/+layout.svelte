@@ -60,10 +60,10 @@
   import { reconcilePollingSnapshot } from '$lib/polling/silent-background-revalidation';
   import { logoutFleetSession } from '$lib/api/fleet-session';
   import { canonicalGardenDestination } from '$lib/nav/canonical-routes';
+  import { requestCommandPalette } from '$lib/page-design/command-palette';
 
   let { children } = $props();
 
-  let isDesktop = $state(true);
   let mobileNavOpen = $state(false);
   let fleetProjection = $state<FleetPortalProjection | null>(null);
   let fleetProjectionController: AbortController | null = null;
@@ -328,6 +328,10 @@
     target.focus();
   }
 
+  function openMobileCommandPalette(): void {
+    if (typeof window !== 'undefined') requestCommandPalette(window);
+  }
+
   function closeEscapeTarget() {
     if (typeof window === 'undefined') return;
     const targets = Array.from(document.querySelectorAll<HTMLElement>('[data-esc-close]'));
@@ -347,8 +351,7 @@
     const mediaQuery = window.matchMedia('(min-width: 1024px)');
 
     const syncViewport = () => {
-      isDesktop = mediaQuery.matches;
-      if (isDesktop) {
+      if (mediaQuery.matches) {
         mobileNavOpen = false;
       }
     };
@@ -412,19 +415,24 @@
     />
 
     <main class="min-w-0 flex-1 overflow-y-auto">
-      {#if !isDesktop}
-        <button
-          type="button"
-          onclick={() => mobileNavOpen = true}
-          class="garden-action fixed bottom-4 left-4 z-20 rounded-full bg-surface/95 shadow-lg backdrop-blur lg:hidden"
-          aria-label="Open cluster navigation"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
-          </svg>
-          Menu
-        </button>
-      {/if}
+      <div class="garden-mobile-topbar lg:hidden">
+        <div class="mx-auto flex h-12 max-w-[100rem] items-center justify-between gap-2 px-3 sm:px-5">
+          <button
+            type="button"
+            onclick={() => mobileNavOpen = true}
+            class="inline-flex min-h-9 shrink-0 items-center gap-2 rounded-lg border border-bark-300 bg-surface px-2.5 py-1.5 text-sm font-medium text-shadow-800 transition-colors hover:border-gold-300 hover:text-shadow-900"
+            aria-label="Open cluster navigation"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+            Menu
+          </button>
+          <span class="min-w-0 flex-1 truncate text-right font-serif text-sm font-semibold text-shadow-900">
+            Cluster overview
+          </span>
+        </div>
+      </div>
       {@render children()}
     </main>
   </div>
@@ -444,19 +452,35 @@
     />
 
     <main class="min-w-0 flex-1 overflow-y-auto">
-      {#if !isDesktop}
-        <button
-          type="button"
-          onclick={() => mobileNavOpen = true}
-          class="garden-action fixed bottom-4 left-4 z-20 rounded-full bg-surface/95 shadow-lg backdrop-blur lg:hidden"
-          aria-label="Open operator navigation"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
-          </svg>
-          Menu
-        </button>
-      {/if}
+      <div class="garden-mobile-topbar lg:hidden">
+        <div class="mx-auto flex h-12 max-w-[100rem] items-center justify-between gap-2 px-3 sm:px-5">
+          <button
+            type="button"
+            onclick={() => mobileNavOpen = true}
+            class="inline-flex min-h-9 shrink-0 items-center gap-2 rounded-lg border border-bark-300 bg-surface px-2.5 py-1.5 text-sm font-medium text-shadow-800 transition-colors hover:border-gold-300 hover:text-shadow-900"
+            aria-label="Open operator navigation"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+            Menu
+          </button>
+          <span class="min-w-0 flex-1 truncate text-center font-serif text-sm font-semibold text-shadow-900">
+            {companionName}
+          </span>
+          <button
+            type="button"
+            onclick={openMobileCommandPalette}
+            class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-bark-300 bg-surface text-shadow-600 transition-colors hover:border-gold-300 hover:text-shadow-900"
+            aria-label="Search Garden destinations"
+          >
+            <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"></circle>
+              <path d="m20 20-4-4"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
       <div class="console-page-frame mx-auto w-full max-w-[100rem] px-3 py-4 sm:px-5 sm:py-5 lg:px-7 lg:py-6">
         {@render children()}
       </div>

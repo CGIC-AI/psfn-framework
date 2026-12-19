@@ -433,12 +433,6 @@ export function collectRecentEntriesWithinTokenBudget(params: {
       };
     }
 
-    if (visibleRecent.length < recent.length) {
-      previousFetchedCount = recent.length;
-      limit = Math.max(limit + 1, limit * 2);
-      continue;
-    }
-
     if (trimmed.length < visibleRecent.length) {
       return {
         entries: trimmed,

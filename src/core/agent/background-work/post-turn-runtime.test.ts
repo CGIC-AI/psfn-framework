@@ -26,6 +26,7 @@ import {
   recoveryResponse as icpRecoveryResponse,
 } from '../../session/icp-recovery.test-fixtures.js';
 import { buildSessionMetadataWithTurn } from '../../session/turn-provenance.js';
+import { createTurnId } from '../../turns/id.js';
 import {
   __test as extractionTestUtils,
   MemoryExtractor as RealMemoryExtractor,
@@ -2146,5 +2147,265 @@ describe('executePostTurnBackgroundWork', () => {
       expect.any(Function),
       execution.signal,
     );
+  });
+
+  it('completes memory_extraction and auto_compaction when an earlier turn left an orphaned user entry without a TurnRecord', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'bgw-orphaned-context-'));
+    try {
+      const channelId = 'api:orphaned-bgw';
+      const store = new SessionStore(join(root, 'sessions'), {
+        turnRecordEligibilityFence: {
+          withTurnRecordEligibilityFence: async (_key, operation) => operation(),
+          withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
+        },
+      });
+      const sessionManager = new SessionManager(store, fromPartial({
+        dataDir: root,
+        companionDataDir: root,
+        defaultContextWindow: 16_000,
+        sessionMessageLimit: 30,
+        compactionThresholdPct: 70,
+        modelRoster: {
+          chat: { provider: 'test', model: 'test', contextWindow: 16_000, maxTokens: 2_048 },
+        },
+      }));
+      const orphanedTurnId = createTurnId();
+      const orphanedEntryId = sessionManager.recordUserMessage(
+        channelId,
+        'uncompleted turn input before process crash',
+        'user-a',
+        'UserA',
+        true,
+        undefined,
+        {
+          turnId: orphanedTurnId,
+          requestId: 'request-orphaned',
+          sourceMessageId: 'msg-orphaned',
+        },
+      );
+      expect(orphanedEntryId).not.toBeNull();
+
+      const validTurnId = createTurnId();
+      const userEntryId = sessionManager.recordUserMessage(
+        channelId,
+        'completed follow-up user input',
+        'user-a',
+        'UserA',
+        true,
+        undefined,
+        {
+          turnId: validTurnId,
+          requestId: 'request-valid',
+          sourceMessageId: 'msg-valid',
+        },
+      )!;
+      const assistantEntryId = sessionManager.recordAssistantMessage(
+        channelId,
+        'completed follow-up assistant reply',
+        undefined,
+        true,
+        undefined,
+        {
+          turnId: validTurnId,
+          requestId: 'request-valid',
+          sourceMessageId: 'msg-valid',
+        },
+      )!;
+      const record = makeTurnRecord({
+        turnId: validTurnId,
+        requestId: 'request-valid',
+        channelId,
+        sessionId: channelId,
+        userMessage: {
+          role: 'user',
+          content: 'completed follow-up user input',
+          timestamp: 100,
+          sessionEntryId: userEntryId,
+          sourceMessageId: 'msg-valid',
+        },
+        assistantMessage: {
+          role: 'assistant',
+          content: 'completed follow-up assistant reply',
+          timestamp: 200,
+          sessionEntryId: assistantEntryId,
+        },
+      });
+      await sessionManager.recordTurn(record);
+
+      const extractedSnapshots: SessionEntry[][] = [];
+      const maybeExtract = vi.fn(async (
+        _channelId: string,
+        _contactId: string | undefined,
+        _turnId: string | undefined,
+        _placeId: string | undefined,
+        _icpCorrelation: unknown,
+        _assertOwned: unknown,
+        recentEntries: SessionEntry[],
+      ) => {
+        extractedSnapshots.push(recentEntries);
+        return { memoryIds: [], concernIds: [], contactIds: [] };
+      });
+      const base = makeExecution(record);
+      const source = {
+        ...base.payload.source,
+        userSessionEntryId: userEntryId,
+        assistantSessionEntryId: assistantEntryId,
+      };
+      const extractionPayload: MemoryExtractionBackgroundPayload = {
+        ...base.payload,
+        source,
+      };
+      const fixture = makeDependencies({ record, maybeExtract });
+      await executePostTurnBackgroundWork({
+        ...base,
+        payload: extractionPayload,
+        job: {
+          ...base.job,
+          payload: extractionPayload,
+          payloadFingerprint: fingerprintBackgroundWorkPayload(extractionPayload),
+        },
+      }, {
+        ...fixture.dependencies,
+        sessionManager,
+      });
+
+      expect(maybeExtract).toHaveBeenCalledOnce();
+      expect(extractedSnapshots[0]?.map(entry => entry.id)).toEqual([userEntryId, assistantEntryId]);
+      expect(extractedSnapshots[0]?.some(entry => entry.id === orphanedEntryId)).toBe(false);
+
+      const compactionPayload: AutoCompactionBackgroundPayload = {
+        schemaVersion: 1,
+        kind: 'auto_compaction',
+        source,
+        systemPromptTokenCount: 100,
+        memoriesTokenCount: 50,
+      };
+      await executePostTurnBackgroundWork({
+        payload: compactionPayload,
+        effects: base.effects,
+        signal: base.signal,
+        job: {
+          ...base.job,
+          kind: compactionPayload.kind,
+          payload: compactionPayload,
+          payloadFingerprint: fingerprintBackgroundWorkPayload(compactionPayload),
+        },
+      }, {
+        ...fixture.dependencies,
+        sessionManager,
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('completes auto_compaction on a long session with >512 historical turns and an internal lane row in the tail', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'bgw-long-compaction-'));
+    try {
+      const channelId = 'api:long-compaction';
+      const store = new SessionStore(join(root, 'sessions'), {
+        turnRecordEligibilityFence: {
+          withTurnRecordEligibilityFence: async (_key, operation) => operation(),
+          withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
+        },
+      });
+      const sessionManager = new SessionManager(store, fromPartial({
+        dataDir: root,
+        companionDataDir: root,
+        defaultContextWindow: 16_000,
+        sessionMessageLimit: 30,
+        compactionThresholdPct: 70,
+        modelRoster: {
+          chat: { provider: 'test', model: 'test', contextWindow: 16_000, maxTokens: 2_048 },
+        },
+      }));
+
+      // Seed 520 historical turns (above MAX_TURN_RECORD_ELIGIBILITY_SNAPSHOT_FENCES = 512)
+      // plus an internal non-conversational row near the tail.
+      let lastUserEntryId = 0;
+      let lastAssistantEntryId = 0;
+      let lastTurnId = createTurnId();
+      for (let index = 0; index < 520; index += 1) {
+        if (index === 515) {
+          sessionManager.appendSystemNote(channelId, 'internal runtime bookkeeping note');
+        }
+        const turnId = createTurnId();
+        const requestId = `request-long-${index}`;
+        const userText = `Historical turn ${index} user payload ` + 'context '.repeat(25);
+        const assistantText = `Historical turn ${index} assistant payload ` + 'summary '.repeat(25);
+        lastUserEntryId = sessionManager.recordUserMessage(
+          channelId,
+          userText,
+          'user-a',
+          'UserA',
+          true,
+          undefined,
+          { turnId, requestId, sourceMessageId: requestId },
+        )!;
+        lastAssistantEntryId = sessionManager.recordAssistantMessage(
+          channelId,
+          assistantText,
+          undefined,
+          true,
+          undefined,
+          { turnId, requestId, sourceMessageId: requestId },
+        )!;
+        lastTurnId = turnId;
+        if (index >= 500) {
+          const rec = makeTurnRecord({
+            turnId,
+            requestId,
+            channelId,
+            sessionId: channelId,
+            userMessage: {
+              role: 'user',
+              content: userText,
+              timestamp: 100 + index,
+              sessionEntryId: lastUserEntryId,
+              sourceMessageId: requestId,
+            },
+            assistantMessage: {
+              role: 'assistant',
+              content: assistantText,
+              timestamp: 200 + index,
+              sessionEntryId: lastAssistantEntryId,
+            },
+          });
+          await sessionManager.recordTurn(rec);
+        }
+      }
+
+      const record = sessionManager.findSourceRecordedTurn(channelId, channelId, lastTurnId)!;
+      expect(record.turnId).toBe(lastTurnId);
+      const base = makeExecution(record);
+      const compactionPayload: AutoCompactionBackgroundPayload = {
+        schemaVersion: 1,
+        kind: 'auto_compaction',
+        source: {
+          ...base.payload.source,
+          userSessionEntryId: lastUserEntryId,
+          assistantSessionEntryId: lastAssistantEntryId,
+        },
+        systemPromptTokenCount: 100,
+        memoriesTokenCount: 50,
+      };
+      const fixture = makeDependencies({ record });
+      await executePostTurnBackgroundWork({
+        payload: compactionPayload,
+        effects: base.effects,
+        signal: base.signal,
+        job: {
+          ...base.job,
+          kind: compactionPayload.kind,
+          payload: compactionPayload,
+          payloadFingerprint: fingerprintBackgroundWorkPayload(compactionPayload),
+        },
+      }, {
+        ...fixture.dependencies,
+        sessionManager,
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

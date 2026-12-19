@@ -1017,7 +1017,7 @@ export async function invokeAgentForTurn(input: {
       ...runtime.withCorrelationPurpose(turnCorrelationBase, 'agent.pseudo_tool_call.corrected'),
     });
   }
-  // psfn-framework-t2tph: when a live user turn ends with zero image-generation
+  // psfn-framework-t2tph: when a live participant turn ends with zero image-generation
   // tool calls while selfie_create or generate_image is active, yet the reply
   // claims an attachment, prints an unbacked generated hash filename, or
   // roleplays taking/sending a requested selfie, give the model ONE corrective

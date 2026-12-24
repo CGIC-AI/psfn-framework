@@ -1,3 +1,4 @@
+import { COMPANION_UI_THREAD_CHANNEL_PREFIX } from '../../shared/contracts/browser-session-attachment.js';
 import { externalMemoryPolicyChannelId } from '../../shared/routing/external-memory-channel.js';
 // ── Trust Policy Engine ──
 // Canonical precedence matrix for memory access decisions.
@@ -493,6 +494,13 @@ export function resolveChannelEnvelopeClassification(
   // unlabeled channels classify byte-identically.
   const derived = (pair: { privacy: ChannelPrivacy; broadcast: boolean }): ChannelEnvelopeClassification =>
     finalize(applyPin(pair), 'derived_default');
+
+  // The thread of one signed-in person in their own browser. The gateway derives
+  // the channel from who they are, so no configured default or adapter hint may
+  // open it.
+  if (channelId.startsWith(COMPANION_UI_THREAD_CHANNEL_PREFIX)) {
+    return derived({ privacy: 'private', broadcast: false });
+  }
 
   if (trustPolicy.channelClassification.broadcastPrefixes.some(prefix => channelId.startsWith(prefix))) {
     return derived({ privacy: 'public', broadcast: true });

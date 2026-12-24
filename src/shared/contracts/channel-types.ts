@@ -4,10 +4,11 @@
 // messages routed by the gateway enter the receiving agent as ordinary inbound
 // channel turns so fatigue/trust apply with zero new mechanism.
 // 'companion-ui' is the first-class named channel for the companion-ui PWA
-// (bead 8ora): browser turns that reach the runtime via the satellite hub relay
-// and the companion-ui WebSocket, authenticated server-side by their hub-device
-// attachment (never a client-supplied channel-type header). Discord-SSO'd humans
-// land bound to their canonical contact via the attachment's contact binding.
+// (bead 8ora): browser turns that reach the runtime over the companion-ui
+// WebSocket, straight from a signed-in browser or relayed by the satellite hub.
+// The gateway authenticates them by their browser-session or hub-device
+// attachment (never a client-supplied channel-type header), and that attachment
+// binds a Discord-SSO'd human to their canonical contact.
 // 'multica' and 'buzz' are retired channel types (psfn-framework-lef2o): no
 // live adapter exists, but persisted session/turn/intention rows and pinned
 // migration CHECK constraints still carry them, so they stay readable here.

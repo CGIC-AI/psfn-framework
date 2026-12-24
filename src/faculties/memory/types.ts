@@ -512,7 +512,9 @@ const SENSITIVE_PRIVACY_TAG_HINTS = new Set<string>([
 const SENSITIVE_PRIVACY_TAG_HINT_LIST = [...SENSITIVE_PRIVACY_TAG_HINTS];
 
 const PUBLIC_SOURCE_PREFIXES = ['twitter:', 'x:', 'mastodon:', 'bluesky:', 'public:'] as const;
-const PRIVATE_SOURCE_PREFIXES = ['api:', 'subagent:', 'shard:', 'discord:', 'telegram:', 'signal:', 'dm:'] as const;
+const PRIVATE_SOURCE_PREFIXES = [
+  'api:', 'companion-ui-thread:', 'subagent:', 'shard:', 'discord:', 'telegram:', 'signal:', 'dm:',
+] as const;
 
 // Embedding similarity thresholds for dedup per type
 export const DEDUP_THRESHOLD: Record<MemoryType, number> = {

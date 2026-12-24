@@ -27,6 +27,7 @@ import {
   setRuntimeChannelEnvelopeLabels,
 } from './runtime-channel-labels.js';
 import type { TrustPolicyConfig } from '../config/trust-policy-config.js';
+import { companionUiThreadChannelId } from '../../shared/contracts/browser-session-attachment.js';
 
 function policyWithOverrides(overrides: Partial<TrustPolicyConfig['channelClassification']['visibilityOverrides']>): TrustPolicyConfig {
   const base = getDefaultTrustPolicy();
@@ -56,6 +57,41 @@ beforeEach(() => {
 afterEach(() => {
   resetRuntimeTrustPolicy();
   resetRuntimeChannelEnvelopeLabels();
+});
+
+describe('a signed-in person\'s own browser thread', () => {
+  const thread = companionUiThreadChannelId(
+    '11111111-1111-4111-8111-111111111111',
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  );
+
+  it('is private by its id alone, whatever the configured defaults or an adapter hint say', () => {
+    const base = getDefaultTrustPolicy();
+    setRuntimeTrustPolicy({
+      ...base,
+      channelClassification: {
+        ...base.channelClassification,
+        privatePrefixes: [],
+        broadcastPrefixes: ['companion-ui'],
+        defaultVisibility: 'public',
+      },
+    });
+    expect(classifyChannelEnvelope(thread)).toMatchObject({
+      privacy: 'private', broadcast: false, source: 'derived_default',
+    });
+    expect(classifyChannelDisclosure(thread, { privacyLevel: 'public' })).toEqual(PRIVATE_PAIR);
+  });
+
+  it('continues only in channels that are just as private', () => {
+    expect(channelsShareContinuity(thread, 'discord:guild:room')).toBe(false);
+    expect(channelsShareContinuity(thread, 'twitter:main')).toBe(false);
+    expect(channelsShareContinuity(thread, 'api:session-9')).toBe(true);
+  });
+
+  it('still follows an explicit operator decision, like every other channel', () => {
+    setRuntimeChannelEnvelopeLabels({ [thread]: { privacy: 'invite_only' } });
+    expect(classifyChannelEnvelope(thread)).toMatchObject({ privacy: 'invite_only', source: 'channel_label' });
+  });
 });
 
 describe('classifyChannelEnvelope precedence', () => {

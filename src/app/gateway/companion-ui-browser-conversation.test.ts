@@ -12,7 +12,7 @@ import {
   type SurfaceFrame,
   type SurfacePerson,
   type SurfaceSocket,
-} from './companion-ui-surface.test-support.js';
+} from './__tests__/companion-ui-surface.js';
 
 const interact = 'conversation.interact';
 

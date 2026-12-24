@@ -6,7 +6,7 @@ import {
   PERSON_TWO,
   startCompanionUiSurface,
   type CompanionUiSurface,
-} from './companion-ui-surface.test-support.js';
+} from './__tests__/companion-ui-surface.js';
 
 // psfn-framework-13otc: a request id is chosen by the browser, so it may only
 // ever name a turn of the socket that sent it.

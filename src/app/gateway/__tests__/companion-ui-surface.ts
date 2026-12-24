@@ -9,34 +9,34 @@ import WebSocket from 'ws';
 import {
   createGatewayRequestCapabilitySigner,
   createRequestCapabilityVerifier,
-} from '../../boundary/fleet-auth/request-capability.js';
-import { fleetAuthRoleAllowsAction } from '../../boundary/fleet-auth/role-action-policy.js';
-import { GatewayFleetAuthChildAssertionBroker } from '../../boundary/gateway/fleet-auth-child-assertions.js';
+} from '../../../boundary/fleet-auth/request-capability.js';
+import { fleetAuthRoleAllowsAction } from '../../../boundary/fleet-auth/role-action-policy.js';
+import { GatewayFleetAuthChildAssertionBroker } from '../../../boundary/gateway/fleet-auth-child-assertions.js';
 import {
   createImmutableFleetAuthorizationContext,
   FleetAuthorizationDeniedError,
   type FleetAuthorizationContext,
   type FleetAuthorizationDenialReason,
   type FleetAuthorizationRequest,
-} from '../../boundary/gateway/fleet-authorization-context.js';
-import { agentMethodParamDecoders } from '../../boundary/gateway/methods/params/agent.js';
-import { AgentApiBackend } from '../../channels/api/agent-backend.js';
-import { HUB_DEVICE_ASSERTION_HEADER } from '../../channels/api/server/hub-device-ingress.js';
-import { deriveApiKeyPrincipalId } from '../../channels/backplane/http/auth.js';
-import { CLIENT_CERT_HEADER_NAMES, TRUSTED_PROXY_TOKEN_HEADER } from '../../channels/backplane/http/client-cert.js';
-import { CompanionEventRelay } from '../../channels/backplane/companion-relay/relay.js';
-import { parseSatelliteRegistryConfig, SATELLITE_CLAIM_HEADERS } from '../../channels/backplane/satellite-registry.js';
-import { SessionManager } from '../../core/session/manager.js';
-import { createTurnId } from '../../core/turns/id.js';
-import { SessionStore } from '../../persistence/sessions/store.js';
-import type { SubstrateMessage } from '../../shared/contracts/runtime.js';
-import type { ShardDirectoryPort } from '../../shared/contracts/shard-directory.js';
-import { EventBus } from '../../shared/event-bus.js';
-import { createCompanionId, type CompanionId } from '../../shared/routing/companion-id.js';
-import type { FleetAuthAction, FleetAuthConfig, FleetAuthRole } from '../../system/config/fleet-auth-config.js';
-import { testShadowIntakeScreening } from '../../test-support/intake-screening.js';
-import { startOptionalGatewayApiServer } from './api-surface.js';
-import { createGatewayFleetIcpPosture } from './fleet-portal-composition.js';
+} from '../../../boundary/gateway/fleet-authorization-context.js';
+import { agentMethodParamDecoders } from '../../../boundary/gateway/methods/params/agent.js';
+import { AgentApiBackend } from '../../../channels/api/agent-backend.js';
+import { HUB_DEVICE_ASSERTION_HEADER } from '../../../channels/api/server/hub-device-ingress.js';
+import { deriveApiKeyPrincipalId } from '../../../channels/backplane/http/auth.js';
+import { CLIENT_CERT_HEADER_NAMES, TRUSTED_PROXY_TOKEN_HEADER } from '../../../channels/backplane/http/client-cert.js';
+import { CompanionEventRelay } from '../../../channels/backplane/companion-relay/relay.js';
+import { parseSatelliteRegistryConfig, SATELLITE_CLAIM_HEADERS } from '../../../channels/backplane/satellite-registry.js';
+import { SessionManager } from '../../../core/session/manager.js';
+import { createTurnId } from '../../../core/turns/id.js';
+import { SessionStore } from '../../../persistence/sessions/store.js';
+import type { SubstrateMessage } from '../../../shared/contracts/runtime.js';
+import type { ShardDirectoryPort } from '../../../shared/contracts/shard-directory.js';
+import { EventBus } from '../../../shared/event-bus.js';
+import { createCompanionId, type CompanionId } from '../../../shared/routing/companion-id.js';
+import type { FleetAuthAction, FleetAuthConfig, FleetAuthRole } from '../../../system/config/fleet-auth-config.js';
+import { testShadowIntakeScreening } from '../../../test-support/intake-screening.js';
+import { startOptionalGatewayApiServer } from '../api-surface.js';
+import { createGatewayFleetIcpPosture } from '../fleet-portal-composition.js';
 
 /**
  * The gateway API surface exactly as production composes it, on a real port, in

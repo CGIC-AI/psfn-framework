@@ -15,7 +15,7 @@ import {
   type CompanionUiSurface,
   type SurfacePerson,
   type SurfaceSocket,
-} from './companion-ui-surface.test-support.js';
+} from './__tests__/companion-ui-surface.js';
 
 /** One microphone at the speech provider: what it was sent, and what it is told it heard. */
 class SyntheticMicrophone {

@@ -14,7 +14,7 @@ import {
   SURFACE_ORIGIN,
   type CompanionUiSurface,
   type SurfaceSocket,
-} from './companion-ui-surface.test-support.js';
+} from './__tests__/companion-ui-surface.js';
 
 const HOST = new URL(SURFACE_ORIGIN).host;
 /** The deployment serves the PWA and would take guests, had it a Hub to bring them. */

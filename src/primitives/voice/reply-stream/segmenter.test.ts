@@ -151,4 +151,21 @@ describe('createReplySegmenter — config guard', () => {
   it('rejects maxBufferLength <= minSegmentLength', () => {
     expect(() => createReplySegmenter({ minSegmentLength: 50, maxBufferLength: 50 })).toThrow();
   });
+
+  it.each(['.', '!', '!?', 'a.', 'a.a.', '.)', '..!'])('is done at once with a long row of %j', mark => {
+    const text = `Well${mark.repeat(20_000 / mark.length)}`;
+    const splitter = createReplySegmenter({ minSegmentLength: 24, maxBufferLength: 240 });
+    const started = performance.now();
+    expect([...splitter.push(text), ...splitter.flush()].join('')).toBe(text);
+    expect(performance.now() - started).toBeLessThan(300);
+  });
+
+  it('ends a sentence after an abbreviation only where another mark says so', () => {
+    const split = (text: string) => {
+      const splitter = createReplySegmenter({ minSegmentLength: 1, maxBufferLength: 240 });
+      return [...splitter.push(text), ...splitter.flush()];
+    };
+    expect(split('Tea, milk etc... and so on. Yes')).toEqual(['Tea, milk etc... and so on. ', 'Yes']);
+    expect(split('Tea, milk etc.! And so on?! Yes')).toEqual(['Tea, milk etc.! ', 'And so on?! ', 'Yes']);
+  });
 });

@@ -196,6 +196,7 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       companionId,
       onPartial: expect.any(Function),
       onUtterance: expect.any(Function),
+      onProviderError: expect.any(Function),
       onError: expect.any(Function),
     }));
 
@@ -331,7 +332,7 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
     await built.adapter.stop();
   });
 
-  it('terminates the socket and cancels the active turn when transcription fails', async () => {
+  it('ends listening and finishes the active turn when transcription fails', async () => {
     const built = fixture({ audio: true });
     const socket = new FakeSocket();
     built.adapter.handleUpgrade(request(), socket as unknown as Duplex, Buffer.alloc(0));
@@ -363,16 +364,18 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       }),
     ));
 
-    built.audioIngress?.callbacks?.onError(new Error('provider disconnected'));
+    built.audioIngress?.callbacks?.onProviderError(new Error('provider disconnected'));
 
     const input = built.execute.mock.calls[0]?.[0] as { signal?: AbortSignal };
-    await vi.waitFor(() => expect(input.signal?.aborted).toBe(true));
     await vi.waitFor(() => expect(built.audioIngress?.cancel)
-      .toHaveBeenCalledWith('STT stream failed'));
-    expect(built.webSocket.closeArgs[0]).toBe(4403);
-    expect(built.webSocket.closeArgs[1]).toBe('audio relay failed');
+      .toHaveBeenCalledWith('transcription failed'));
+    expect(built.webSocket.sent).toContainEqual(JSON.stringify({
+      schemaVersion: 1, type: 'audio.failed', requestId: 'z02-stream-failure',
+    }));
     finishAction();
     await delivering;
+    expect(input.signal?.aborted).toBe(false);
+    expect(built.webSocket.closeArgs).toEqual([]);
     await built.adapter.stop();
   });
 

@@ -198,6 +198,9 @@ finds the turns (`stt/speech-turn-detector.ts`):
   counts as speech.
 - A turn ends after 0.7 seconds of pause. Sounds shorter than 0.16 seconds are
   not speech.
+- `speech_server` takes whole recordings, so its words come after the pause. The
+  Companion UI, where talking over her stops her, also has the first half second
+  of each turn transcribed on its own. Discord does not.
 - Sound 20 dB softer than the voice counts as pause, so a television does not
   hold back the answer. If it still goes on when the pause is over, it becomes a
   turn of its own; otherwise it was the voice fading and stays in its turn.

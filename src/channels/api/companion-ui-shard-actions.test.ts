@@ -182,7 +182,7 @@ describe('AgentApiBackend operator-key Companion UI shard actions (m1is8)', () =
     expect(new Set(identities).size).toBe(2);
   });
 
-  it('denies non-key principals, scoped keys, non-canonical bodies, and interrupts beyond the key ceiling', async () => {
+  it('denies non-key principals, scoped keys and non-canonical bodies', async () => {
     const handleMessage = vi.fn();
     const instance = keyBackend(shardDirectory(fromAny(handleMessage)));
     const list = keyFrame('shards.list', {});
@@ -197,15 +197,19 @@ describe('AgentApiBackend operator-key Companion UI shard actions (m1is8)', () =
       requestId: 'r3', ...KEY_SOCKET, rawBodyBase64Url: `${list}=`,
     })).resolves.toEqual(DENIED);
     await expect(instance.handleCompanionUiKeyShardAction({
-      requestId: 'r4',
-      ...KEY_SOCKET,
-      rawBodyBase64Url: keyFrame('shards.interrupt', { shardId: SHARD_ID, interactionId: 'interaction-1' }),
-    })).resolves.toEqual(DENIED);
-    await expect(instance.handleCompanionUiKeyShardAction({
       requestId: 'r5',
       ...KEY_SOCKET,
       rawBodyBase64Url: keyFrame('shards.history', { shardId: 'unknown-shard' }),
     })).resolves.toEqual(DENIED);
     expect(handleMessage).not.toHaveBeenCalled();
+  });
+
+  it('stops a shard for a key session, which the gateway lets through where she has a voice', async () => {
+    const instance = keyBackend(shardDirectory(fromAny(vi.fn())));
+    await expect(instance.handleCompanionUiKeyShardAction({
+      requestId: 'r1',
+      ...KEY_SOCKET,
+      rawBodyBase64Url: keyFrame('shards.interrupt', { shardId: SHARD_ID, interactionId: 'interaction-1' }),
+    })).resolves.toMatchObject({ ok: true, response: { interactionId: 'interaction-1', interrupted: false } });
   });
 });

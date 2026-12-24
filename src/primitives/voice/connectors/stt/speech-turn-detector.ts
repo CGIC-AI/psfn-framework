@@ -19,6 +19,8 @@ const PAUSE_FRAMES = 35;
 const PADDING_FRAMES = 15;
 /** Less loud audio than this is a cough, a click or a knock: 160 ms. */
 const SHORTEST_SPEECH_FRAMES = 8;
+/** Loud audio that is likely to hold a word: 500 ms. */
+const OPENING_FRAMES = 25;
 /** One recording sent to the server: 30 s. */
 const PIECE_FRAMES = 1_500;
 /** Where to look back for a quiet point to split a long recording: 10 s. */
@@ -86,6 +88,7 @@ export class SpeechTurnDetector {
     loudFrames: number;
     voiceLevel: number;
     pieces: number;
+    opened: boolean;
   } | null = null;
 
   /** True from the first sound of a turn until the pause after it is long enough. */
@@ -104,6 +107,14 @@ export class SpeechTurnDetector {
     }
     this.unframed = bytes.subarray(offset);
     return pieces;
+  }
+
+  /** What a turn has said so far, once per turn, as soon as that is likely to be words. */
+  opening(): Buffer | null {
+    const { speech } = this;
+    if (!speech || speech.opened || speech.loudFrames < OPENING_FRAMES) return null;
+    speech.opened = true;
+    return this.recording(speech.startFrame, this.firstFrame + this.frames.length);
   }
 
   /** The stream has ended: whatever is being said ends with it. */
@@ -152,7 +163,9 @@ export class SpeechTurnDetector {
     } else if (speaking) {
       // The oldest loud frame of the vote is where the sound began.
       const startFrame = frame - (31 - Math.clz32(this.votes));
-      this.speech = { startFrame, endFrame: frame, loudFrames: votes, voiceLevel: -Infinity, pieces: 0 };
+      this.speech = {
+        startFrame, endFrame: frame, loudFrames: votes, voiceLevel: -Infinity, pieces: 0, opened: false,
+      };
     }
   }
 

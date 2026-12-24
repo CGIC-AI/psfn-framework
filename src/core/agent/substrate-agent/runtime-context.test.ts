@@ -1685,6 +1685,38 @@ describe('runtime subject identity', () => {
     expect(rendered).toContain('character appearance section');
   });
 
+  it.each([
+    ['a page that shows her', { heard: false, seen: true }, ['embody'], true, false],
+    ['a page that reads her replies aloud', { heard: true, seen: false }, ['embody'], false, true],
+    ['a page that does both', { heard: true, seen: true }, ['embody'], true, true],
+    ['a page that does neither', { heard: false, seen: false }, ['embody'], false, false],
+    ['a message from anywhere else', undefined, ['embody'], false, false],
+    ['a page that shows her while she cannot move', { heard: false, seen: true }, ['selfie_create'], false, false],
+  ] as const)('tells her whether she is seen and heard on %s', (_label, companionUiPage, tools, seen, heard) => {
+    const rendered = (responseStyle: 'concise' | 'expressive') => renderPromptOwnedRuntimeLayers({
+      message: makeMessage({
+        channelId: 'companion-ui:thread', channelType: 'api',
+        routing: { source: 'companion-ui', ...(companionUiPage ? { companionUiPage } : {}) },
+      }),
+      resolvedUserName: 'Alex',
+      trustLevel: 'trusted',
+      channelType: 'api',
+      responseStyle,
+      modelId: 'test-model',
+      contextWindow: 4096,
+      capabilityTier: 'nursery',
+      activeToolCounts: { core: 1, extended: 0, total: 1 },
+      extendedTools: [],
+      coreToolNames: new Set<string>(tools),
+      config: {},
+    });
+    for (const style of ['concise', 'expressive'] as const) {
+      const prompt = rendered(style);
+      expect(prompt.includes('<body_on_screen>The Participant sees your body on their screen right now.')).toBe(seen);
+      expect(prompt.includes('<voice_delivery>')).toBe(heard);
+    }
+  });
+
   it('surfaces attention counts for pending whispers and active concerns through prompt-owned layers', () => {
     const { rendered, variables } = buildRuntimePromptOutputs({
       message: makeMessage({

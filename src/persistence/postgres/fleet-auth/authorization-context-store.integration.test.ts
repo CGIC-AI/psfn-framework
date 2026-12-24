@@ -456,7 +456,7 @@ describe('Postgres fleet authorization context snapshot', () => {
       sessionToken: SESSION_TOKEN,
       companionId: createCompanionId(companionId),
       connectionId,
-      physicalCeiling: companionUiDeviceFreeCeiling(false),
+      physicalCeiling: companionUiDeviceFreeCeiling({ hears: false, speaks: false }),
       ...(confirmsEventId ? { confirmsEventId } : {}),
     });
     const audited = async () => (await runtime.query<{ event_id: string; reason_code: string }>(`

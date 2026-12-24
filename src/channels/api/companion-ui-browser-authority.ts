@@ -87,7 +87,7 @@ export function compileSignedBrowserFrame(
   }
   const { compiled, signed } = compileSignedCompanionUiFrame(
     capability,
-    companionUiDeviceFreeCeiling(true),
+    companionUiDeviceFreeCeiling({ hears: true, speaks: true }),
     context,
   );
   if (!isSignedFor(signed, attachment)) throw new Error('browser session was not signed for this person');

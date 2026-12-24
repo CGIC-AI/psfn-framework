@@ -101,7 +101,12 @@ The manifest classifies every macro into one of three volatility classes
   `trust_level`, `model`, the Garden-editable `runtime_*_extra` overlays).
   Excluded from the settings hash; changes ride the per-scope prefix cache key.
 - **`turn`** — recomputed every turn (the canonical clock macros and all
-  `runtime_*` state/affect/tooling/attention macros).
+  `runtime_*` state/affect/tooling/attention macros). Two of them follow what
+  the gateway granted the Companion UI page behind the turn, never a field of
+  its frame: `runtime_response_style_is_concise_voice` is true where the reply
+  will be heard, on a voice channel or a page that reads it aloud, and
+  `runtime_body_seen` where the page shows her body and her `embody` tool is
+  active.
 
 The producer string is not documentation: the namespace refuses a variable whose
 registered producer did not write it only indirectly — every write to a key the

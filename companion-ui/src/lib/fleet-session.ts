@@ -202,16 +202,18 @@ export class FleetSessionClient {
     });
   }
 
+  renewalDue(busy = false): boolean {
+    return !this.keyMode && Date.now() >= (busy ? this.renewalDeadlineMs : this.renewalDueAtMs);
+  }
+
   /**
    * True when it renewed. That replaces the session, and the gateway closes
    * the sockets the old one opened, so a `busy` page waits for a quiet moment.
    */
   async renewIfDue(busy = false): Promise<boolean> {
-    const due = (): boolean => !this.keyMode
-      && Date.now() >= (busy ? this.renewalDeadlineMs : this.renewalDueAtMs);
-    if (!due()) return false;
+    if (!this.renewalDue(busy)) return false;
     return await withFleetSessionTransitionLock(async transitionSignal => {
-      if (!due()) return false;
+      if (!this.renewalDue(busy)) return false;
       const now = Date.now();
       const csrf = await this.readCsrf(transitionSignal);
       const response = await this.fetchImpl(REFRESH_PATH, {

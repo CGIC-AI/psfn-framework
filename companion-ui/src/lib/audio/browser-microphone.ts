@@ -1,5 +1,5 @@
 import workletModuleUrl from './pcm16-capture-worklet.ts?worker&url';
-import type { PcmAudioStreamPort } from '../api/pcm-audio.js';
+import { PcmAudioNotUnderstoodError, type PcmAudioStreamPort } from '../api/pcm-audio.js';
 import {
   COMPANION_PCM_CHUNK_BYTES,
   COMPANION_PCM_SAMPLE_RATE_HZ,
@@ -8,8 +8,10 @@ import {
 
 /** Chunks of 20 ms under way at once: a round trip may last longer than one. The gateway accepts 32. */
 const MAX_UNANSWERED_PCM_CHUNKS = 16;
-/** Two seconds of speech may wait while the page or the line is busy. */
-const MAX_QUEUED_PCM_CHUNKS = 100;
+/** Three seconds of speech may wait while the page or the line is busy. */
+const MAX_QUEUED_PCM_CHUNKS = 150;
+/** The last two seconds heard without a stream are sent on the next one: a renewal takes about one, and no words. */
+const HELD_PCM_CHUNKS = 100;
 
 interface MicrophoneTrackLike {
   addEventListener(type: 'ended', listener: () => void): void;
@@ -67,11 +69,13 @@ export type BrowserMicrophoneOpener = (
 ) => Promise<OpenBrowserMicrophone>;
 
 export class BrowserMicrophoneCapture {
-  private phase: 'idle' | 'starting' | 'active' | 'stopping' = 'idle';
+  private phase: 'idle' | 'starting' | 'active' | 'held' | 'stopping' = 'idle';
   private opened: OpenBrowserMicrophone | null = null;
   private relayStarted = false;
   private readonly queued: Uint8Array[] = [];
-  private readonly unanswered = new Set<Promise<void>>();
+  private unanswered = 0;
+  /** Counts the connections it has lost. */
+  private holds = 0;
   private failureReported = false;
 
   constructor(
@@ -116,16 +120,68 @@ export class BrowserMicrophoneCapture {
   async stop(): Promise<void> {
     if (this.phase === 'idle' || this.phase === 'stopping') return;
     this.phase = 'stopping';
-    await this.teardown();
-    this.phase = 'idle';
+    try {
+      await this.teardown();
+    } finally {
+      this.phase = 'idle';
+    }
+  }
+
+  /** The connection is gone, or about to go. True when a microphone is on that now waits for the next one. */
+  hold(): boolean {
+    this.holds += 1;
+    if (this.phase === 'active') {
+      this.phase = 'held';
+      this.relayStarted = false;
+    }
+    return this.phase === 'held';
+  }
+
+  /**
+   * Like `hold`, while the connection is still there: what was said so far is written down first.
+   * False when no microphone is on, or none waits any more once that is done.
+   */
+  async pause(): Promise<boolean> {
+    if (!this.isActive()) return false;
+    this.hold();
+    const { holds } = this;
+    try {
+      await this.relay.stop();
+    } catch (error) {
+      if (this.holds === holds) this.fail(microphoneError(error));
+    }
+    return this.phase === 'held' && this.holds === holds;
+  }
+
+  /** Goes on with a new stream. False when nothing was held, or its connection is gone too. */
+  async resume(): Promise<boolean> {
+    if (this.phase !== 'held') return false;
+    const { holds } = this;
+    try {
+      await this.relay.start();
+    } catch (error) {
+      if (this.holds !== holds) return false;
+      throw error;
+    }
+    // Switched off, or lost again, while it was starting.
+    if (this.phase !== 'held' || this.holds !== holds) {
+      await this.relay.stop();
+      return false;
+    }
+    this.relayStarted = true;
+    this.phase = 'active';
+    this.unanswered = 0;
+    this.pump();
+    return true;
   }
 
   private receivePcm(chunk: Uint8Array): void {
-    if (this.phase !== 'active') return;
+    if (this.phase !== 'active' && this.phase !== 'held') return;
     if (!(chunk instanceof Uint8Array) || chunk.byteLength !== COMPANION_PCM_CHUNK_BYTES) {
       this.fail(new Error('Browser microphone produced a malformed PCM chunk'));
       return;
     }
+    if (this.phase === 'held' && this.queued.length >= HELD_PCM_CHUNKS) this.queued.shift();
     if (this.queued.length >= MAX_QUEUED_PCM_CHUNKS) {
       this.fail(new Error('Browser microphone relay backlog was exceeded'));
       return;
@@ -136,16 +192,18 @@ export class BrowserMicrophoneCapture {
 
   /** Sends what waits, in order, for as long as the gateway keeps answering. */
   private pump(): void {
-    while (this.phase === 'active' && this.unanswered.size < MAX_UNANSWERED_PCM_CHUNKS) {
+    const { holds } = this;
+    while (this.phase === 'active' && this.unanswered < MAX_UNANSWERED_PCM_CHUNKS) {
       const chunk = this.queued.shift();
       if (!chunk) return;
-      const answer = (async () => this.relay.write(chunk))()
-        .catch((error: unknown) => { this.fail(microphoneError(error)); })
-        .finally(() => {
-          this.unanswered.delete(answer);
-          this.pump();
-        });
-      this.unanswered.add(answer);
+      this.unanswered += 1;
+      void (async () => this.relay.write(chunk))().then(() => {
+        if (this.holds !== holds) return;
+        this.unanswered -= 1;
+        this.pump();
+      }, (error: unknown) => {
+        if (this.holds === holds) this.fail(microphoneError(error));
+      });
     }
   }
 
@@ -155,19 +213,19 @@ export class BrowserMicrophoneCapture {
       this.failureReported = true;
       this.options.onFailure(error);
     }
-    void this.stop();
+    this.stop().catch(() => undefined);
   }
 
   private async teardown(): Promise<void> {
-    const opened = this.opened;
+    const { opened, relayStarted } = this;
     this.opened = null;
+    this.relayStarted = false;
     this.queued.length = 0;
-    await opened?.close().catch(() => undefined);
-    await Promise.all(this.unanswered);
-    if (this.relayStarted) {
-      this.relayStarted = false;
-      await this.relay.stop();
-    }
+    this.unanswered = 0;
+    await Promise.all([
+      relayStarted ? this.relay.stop() : undefined,
+      opened?.close().catch(() => undefined),
+    ]);
   }
 }
 
@@ -260,6 +318,9 @@ export function browserMicrophoneSupported(): boolean {
 }
 
 export function describeMicrophoneFailure(error: unknown): string {
+  if (error instanceof PcmAudioNotUnderstoodError) {
+    return 'Speech could not be transcribed. If you said something just now, switch the microphone on and say it again, or write it.';
+  }
   const resolved = microphoneError(error);
   if (resolved.name === 'NotAllowedError' || /permission|access was lost/iu.test(resolved.message)) {
     return 'Microphone permission was denied or lost. Voice capture stopped; continue in the text composer.';

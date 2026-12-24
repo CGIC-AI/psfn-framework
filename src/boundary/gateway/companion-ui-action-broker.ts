@@ -6,6 +6,7 @@ import {
   isBrowserSessionAttachmentSnapshot,
   type BrowserSessionAttachmentSnapshot,
 } from '../../shared/contracts/browser-session-attachment.js';
+import type { CompanionUiPage } from '../../shared/contracts/runtime.js';
 import type { SatelliteTelemetryScope } from '../../shared/contracts/satellite-registry.js';
 import type { FleetAuthAction, FleetAuthConfig, FleetAuthRole } from '../../system/config/fleet-auth-config.js';
 import { fleetAuthRoleAllowsAction } from '../fleet-auth/role-action-policy.js';
@@ -39,6 +40,8 @@ export interface CompanionUiSocketHooks {
   readonly onReplyDelta?: (text: string) => void;
   /** Stops one of this socket's own turns; false when it is not running that turn. */
   readonly interrupt: (interactionId: string) => boolean;
+  /** What this page makes of her answer, as its last `session.ready` confirmed it. */
+  readonly page?: CompanionUiPage;
   /** Names an operator key's socket to the agent; for a fleet human the attachment does. */
   readonly connectionId?: string;
 }
@@ -276,6 +279,7 @@ export class GatewayCompanionUiActionBroker {
       interrupt: input.interrupt,
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.onReplyDelta ? { onReplyDelta: input.onReplyDelta } : {}),
+      ...(input.page ? { page: input.page } : {}),
     });
   }
 }

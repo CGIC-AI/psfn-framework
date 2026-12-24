@@ -63,13 +63,16 @@ export interface HubStreamMessage {
   reply?: 'pending' | 'missing';
 }
 
+/** Her voice is not kept: it is some 200 MB an hour, and what plays it has its own state. */
+type LoggedMessage = Exclude<HubToClientMessage, { type: 'audio' }>;
+
 export interface HubStreamEventLogEntry {
   sequence: number;
   receivedAt: string;
-  type: HubToClientMessage['type'];
+  type: LoggedMessage['type'];
   sessionId?: string;
   channelId?: string;
-  message: HubToClientMessage;
+  message: LoggedMessage;
 }
 
 export interface HubStreamFailure {
@@ -655,18 +658,17 @@ function applyInboundMessage(
   at: string,
 ): HubStreamState {
   const sequence = state.sequence + 1;
-  const eventLog: HubStreamEventLogEntry = {
-    sequence,
-    receivedAt: at,
-    type: message.type,
-    sessionId: state.session?.sessionId,
-    channelId: state.session?.channelId,
-    message,
-  };
   const base: HubStreamState = {
     ...state,
     sequence,
-    events: [...state.events, eventLog],
+    events: message.type === 'audio' ? state.events : [...state.events, {
+      sequence,
+      receivedAt: at,
+      type: message.type,
+      sessionId: state.session?.sessionId,
+      channelId: state.session?.channelId,
+      message,
+    }],
     updatedAt: at,
   };
 
@@ -899,11 +901,12 @@ function applyInboundMessage(
       return { ...base, voicePlayback: reduceVoicePlayback(base.voicePlayback, signal, at) };
     }
     case 'action':
-      // A server-driven interrupt or pause stops in-flight speech (barge-in).
+      // Either stops in-flight speech. A pause says nothing about the turn: she may be thinking already
+      // about the message that talked over her.
       if (message.data === 'interrupt' || message.data === 'pause-audio') {
         return {
           ...base,
-          phase: message.data === 'interrupt' ? 'interrupted' : 'listening',
+          phase: message.data === 'interrupt' ? 'interrupted' : base.phase,
           voicePlayback: resetVoicePlayback(base.voicePlayback),
         };
       }
@@ -982,6 +985,8 @@ function applyConversationMessage(
   }
 
   if (message.data.role === 'user' && streamMessage.live && !streamMessage.final) {
+    // What was being heard turned out not to be words.
+    if (!streamMessage.content) return { ...state, liveUser: null };
     return {
       ...state,
       phase: 'listening',

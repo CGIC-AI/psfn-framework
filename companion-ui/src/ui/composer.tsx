@@ -10,26 +10,34 @@ import {
 } from 'lucide-react';
 import type { ComposerController } from './composer-controller.js';
 import { AttachmentMenu } from './context-layers.js';
+import { ReadAloudButton } from './read-aloud-button.js';
 
 export function Composer({
   canSend,
   voiceStopActive,
   generationStopActive,
   controller,
+  micActive,
   onSendText,
   onStopGeneration,
   onStopVoicePlayback,
   onToggleMic,
+  readAloud,
+  onToggleReadAloud,
   targetLabel,
 }: {
   canSend: boolean;
   voiceStopActive: boolean;
   generationStopActive: boolean;
   controller: ComposerController;
+  micActive: boolean;
   onSendText: (text: string) => void;
   onStopGeneration: () => void;
   onStopVoicePlayback: () => void;
   onToggleMic: () => void;
+  readAloud: boolean;
+  /** Undefined where she has no voice. */
+  onToggleReadAloud?: (() => void) | undefined;
   targetLabel?: string;
 }) {
   function submit(event?: FormEvent<HTMLFormElement>) {
@@ -70,18 +78,23 @@ export function Composer({
         disabled={!canSend}
         aria-label={targetLabel ? `Message shard ${targetLabel}` : 'Message your companion'}
       />
-      <div className="mic-control">
-        <button
-          className={`composer-button mic-button ${controller.micActive ? 'active' : ''} voice`}
-          type="button"
-          onClick={onToggleMic}
-          disabled={!canSend}
-          title="Voice chat sends spoken turns to your companion"
-          aria-label="Toggle voice chat"
-        >
-          <Mic aria-hidden />
-        </button>
-        <span className="mic-mode">Voice</span>
+      <div className="composer-voice">
+        {onToggleReadAloud && (
+          <ReadAloudButton className="composer-button read-aloud" on={readAloud} onToggle={onToggleReadAloud} />
+        )}
+        <div className="mic-control">
+          <button
+            className={`composer-button mic-button ${micActive ? 'active' : ''} voice`}
+            type="button"
+            onClick={onToggleMic}
+            disabled={!canSend && !micActive}
+            title="Voice chat sends spoken turns to your companion"
+            aria-label="Toggle voice chat"
+          >
+            <Mic aria-hidden />
+          </button>
+          <span className="mic-mode">Voice</span>
+        </div>
       </div>
       <StopOrSendButton
         canSend={canSend}

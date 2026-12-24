@@ -298,7 +298,8 @@ const STRICT_HUB_VALIDATORS: Record<HubToClientMessage['type'], (payload: unknow
   message: payload => {
     const data = dataRecord(payload, ['role', 'content'], ['live', 'final']);
     return data !== null && oneOf(data.role, ['user', 'assistant'])
-      && boundedString(data.content)
+      // Live words are taken back with none when they turned out not to be any.
+      && boundedString(data.content, undefined, data.role === 'user' && data.live === true && data.final !== true ? 0 : 1)
       && (data.live === undefined || typeof data.live === 'boolean')
       && (data.final === undefined || typeof data.final === 'boolean');
   },

@@ -13,9 +13,14 @@ export type CompanionUiAudioControlFrame = Readonly<{
   requestId: string;
 }>;
 
+/**
+ * `audio.failed` ends a stream that cannot be transcribed, in place of its
+ * `audio.ready` or `audio.stopped` or at any time between them. The socket
+ * stays, and another stream may be started.
+ */
 export type CompanionUiAudioServerFrame = Readonly<{
   schemaVersion: 1;
-  type: 'audio.ready' | 'audio.turn.started' | 'audio.turn.ended' | 'audio.stopped';
+  type: 'audio.ready' | 'audio.turn.started' | 'audio.turn.ended' | 'audio.stopped' | 'audio.failed';
   requestId: string;
 }> | Readonly<{
   schemaVersion: 1;
@@ -108,7 +113,7 @@ export function parseCompanionUiAudioServerFrame(
   if (!isRecord(value) || value.schemaVersion !== 1 || !validRequestId(value.requestId)) {
     return undefined;
   }
-  if (['audio.ready', 'audio.turn.started', 'audio.turn.ended', 'audio.stopped']
+  if (['audio.ready', 'audio.turn.started', 'audio.turn.ended', 'audio.stopped', 'audio.failed']
     .includes(String(value.type))
     && hasExactKeys(value, ['schemaVersion', 'type', 'requestId'])) {
     return Object.freeze({

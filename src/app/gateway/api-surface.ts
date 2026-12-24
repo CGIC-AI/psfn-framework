@@ -26,8 +26,13 @@ import {
 import {
   buildVoiceWebSocketServerOptions,
   createApiVoiceWebSocketRuntime,
+  requireVoiceReplySegmenterSettings,
 } from '../../channels/api/voice-websocket-runtime.js';
-import { createRuntimeVoiceSttConnector } from '../../channels/backplane/voice-provider-runtime.js';
+import {
+  createRuntimeVoiceSttConnector,
+  createRuntimeVoiceTtsConnector,
+  resolveRuntimeVoiceTtsProvider,
+} from '../../channels/backplane/voice-provider-runtime.js';
 import {
   computeGatewayChatRequestTimeoutMs,
   GatewayApiRuntime,
@@ -63,6 +68,7 @@ import {
   GatewayCompanionUiActionBroker,
 } from '../../boundary/gateway/companion-ui-action-broker.js';
 import { GatewayCompanionUiAudioIngress } from '../../boundary/gateway/companion-ui-audio-ingress.js';
+import { GatewayCompanionUiSpeech } from '../../boundary/gateway/companion-ui-speech.js';
 import type {
   GatewayRequestCapabilitySigner,
   RequestCapabilityVerifier,
@@ -794,6 +800,20 @@ export async function startOptionalGatewayApiServer(
         maxTranscriptBytes: resolveVoiceSecurityLimits().maxTranscriptChars,
       })
     : undefined;
+  const companionUiSpeech = companionUiWebSocketComposable
+    && resolveRuntimeVoiceTtsProvider(options.config) !== 'disabled'
+    ? new GatewayCompanionUiSpeech({
+        createConnector: (companionId) => {
+          const owned = createRuntimeVoiceTtsConnector(options.config, {
+            eligibilityGate: options.eligibilityGate,
+            companionId,
+          });
+          if (!owned) throw new Error('Companion speech is unavailable');
+          return owned.connector;
+        },
+        sentences: requireVoiceReplySegmenterSettings(options.config),
+      })
+    : undefined;
   const companionUiScreenTranscript = async (input: Readonly<{
     companionId: CompanionId;
     attachment?: CompanionUiAttachmentSnapshot;
@@ -839,6 +859,7 @@ export async function startOptionalGatewayApiServer(
           maxPendingAudioFrames: companionUiVoiceLimits.maxPendingFrames,
           screenAudioTranscript: companionUiScreenTranscript,
         } : {}),
+        ...(companionUiSpeech ? { speech: companionUiSpeech } : {}),
         ...(companionUiOperatorKeys.length > 0 ? {
           operatorKeys: companionUiOperatorKeys,
           ...(env.ADMIN_TOKEN?.trim() ? { adminTokenCookieKey: env.ADMIN_TOKEN } : {}),

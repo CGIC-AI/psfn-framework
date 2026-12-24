@@ -400,10 +400,11 @@ export function buildDynamicPromptTemplateVariables(
       availableExtendedCount: input.extendedTools.length,
     }),
     ...buildTrustPromptState(input.trustLevel),
-    ...buildResponseStylePromptState(input.responseStyle ?? 'concise', isVoiceResponseChannel(
-      input.message.channelId,
-      input.channelType,
-    )),
+    ...buildResponseStylePromptState(
+      input.responseStyle ?? 'concise',
+      isVoiceResponseChannel(input.message.channelId, input.channelType)
+        || input.message.routing?.companionUiPage?.heard === true,
+    ),
     ...buildEmotionalAffectPromptVariables({
       trustLevel: input.trustLevel,
       emotionSnapshot,
@@ -437,6 +438,7 @@ export function buildDynamicPromptTemplateVariables(
       skillsContext: input.skillsContext,
       coreToolNames: input.coreToolNames,
       extendedToolNames: new Set(input.extendedTools.map(tool => tool.name)),
+      seen: input.message.routing?.companionUiPage?.seen === true,
     }),
   } satisfies Record<string, string>;
 }

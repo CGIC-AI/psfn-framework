@@ -6,10 +6,17 @@ export interface SttStreamConfig {
   encoding: SttAudioEncoding;
   language?: string;
   interimResults?: boolean;
+  /**
+   * Asks for the first words while they are being said, for a consumer that
+   * stops talking when somebody talks over it. Costs a service that only takes
+   * whole recordings one more request per turn.
+   */
+  earlyWords?: boolean;
 }
 
 export interface SttTranscriptChunk {
   type: 'partial' | 'final';
+  /** Empty in a partial when the words before it turned out not to be any. */
   text: string;
   /** Provider-confirmed end of one spoken utterance within a continuous stream. */
   utteranceFinal?: boolean;

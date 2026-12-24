@@ -5,6 +5,7 @@ import type { HubStreamState } from '../lib/stream/hub-stream.js';
 import type { AccessState } from './companion-access.js';
 import type { ComposerController } from './composer-controller.js';
 import { MessageContent } from './message-content.js';
+import { ReadAloudButton } from './read-aloud-button.js';
 import type { BrowserMicrophoneState } from './use-browser-microphone.js';
 import '../styles/presence-panel.css';
 
@@ -68,7 +69,8 @@ function useSubtitles(stream: HubStreamState, speaking: boolean): string | null 
 
 /** Everything needed to be with her without leaving her: her words, a voice, a way to stop, a way to write. */
 export function PresencePanel({
-  label, presence, stream, speaking, microphone, voiceAvailable, composer, onToggleVoice, onSend, onSignIn, onStop,
+  label, presence, stream, speaking, microphone, voiceAvailable, readAloud, composer,
+  onToggleVoice, onToggleReadAloud, onSend, onSignIn, onStop,
 }: {
   label: string;
   presence: Presence;
@@ -76,8 +78,11 @@ export function PresencePanel({
   speaking: boolean;
   microphone: BrowserMicrophoneState;
   voiceAvailable: boolean;
+  readAloud: boolean;
   composer: Pick<ComposerController, 'input' | 'setInput' | 'clearInput'>;
   onToggleVoice: () => void;
+  /** Undefined where she has no voice. */
+  onToggleReadAloud?: (() => void) | undefined;
   onSend: (text: string) => void;
   onSignIn: () => void;
   /** Undefined while there is nothing to stop. */
@@ -90,7 +95,8 @@ export function PresencePanel({
   const connected = !['signed_out', 'apart', 'connecting'].includes(presence);
   const hearing = microphone.phase === 'active';
   // That she listens is said already. This is left for what somebody has to know or do.
-  const microphoneDetail = microphone.phase === 'requesting' || microphone.phase === 'error' || (hearing && !microphone.wakeLockHeld)
+  const microphoneDetail = microphone.phase === 'requesting' || microphone.phase === 'error'
+    || (hearing && (!microphone.wakeLockHeld || !connected))
     ? microphone.detail : null;
 
   function submit(event?: FormEvent<HTMLFormElement>) {
@@ -143,10 +149,13 @@ export function PresencePanel({
           <button type="button" className={`presence-voice ${hearing ? 'active' : ''}`} aria-pressed={hearing}
             aria-label={hearing ? 'Stop hands-free voice' : 'Start hands-free voice'}
             disabled={!voiceAvailable && !hearing} onClick={onToggleVoice}><Mic aria-hidden /></button>
-          {onStop && (
-            <button type="button" className="presence-stop" onClick={onStop}
-              aria-label={speaking ? `Stop ${label} speaking` : 'Stop this reply'}><CircleStop aria-hidden /></button>
-          )}
+          <div className="presence-hearing">
+            {onToggleReadAloud && <ReadAloudButton className="read-aloud" on={readAloud} onToggle={onToggleReadAloud} />}
+            {onStop && (
+              <button type="button" className="presence-stop" onClick={onStop}
+                aria-label={speaking ? `Stop ${label} speaking` : 'Stop this reply'}><CircleStop aria-hidden /></button>
+            )}
+          </div>
         </div>
       )}
     </div>

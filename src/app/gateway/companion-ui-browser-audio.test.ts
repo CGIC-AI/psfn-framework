@@ -24,10 +24,15 @@ class SyntheticMicrophone {
   private readonly heard: SttTranscriptChunk[] = [];
   private wake: () => void = () => undefined;
   private ended = false;
+  private failure: Error | null = null;
 
   hear(text: string): void {
     this.heard.push({ type: 'final', text, utteranceFinal: true });
     this.wake();
+  }
+
+  get off(): boolean {
+    return this.ended;
   }
 
   end(): void {
@@ -35,19 +40,29 @@ class SyntheticMicrophone {
     this.wake();
   }
 
+  fail(): void {
+    this.failure = new Error('the speech provider is gone');
+    this.wake();
+  }
+
   async *transcripts(): AsyncIterable<SttTranscriptChunk> {
     for (;;) {
       while (this.heard.length > 0) yield this.heard.shift()!;
-      if (this.ended) return;
+      if (this.failure) throw this.failure;
+      if (this.ended && !lastWords.held) return;
       await new Promise<void>(resolve => { this.wake = resolve; });
     }
   }
 }
 
 const microphones: SyntheticMicrophone[] = [];
+/** What the provider does to a microphone that goes off, or that wants to start. */
+const lastWords = { held: false };
+const refusal: { error: Error | null } = { error: null };
 const connector: StreamingSttConnector = {
   id: 'synthetic',
   startStream: async () => {
+    if (refusal.error) throw refusal.error;
     const microphone = new SyntheticMicrophone();
     microphones.push(microphone);
     return {
@@ -69,6 +84,8 @@ describe('A signed-in browser with a microphone', () => {
 
   beforeEach(async () => {
     microphones.length = 0;
+    lastWords.held = false;
+    refusal.error = null;
     surface = await startCompanionUiSurface();
     surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'owner');
     surface.authority.grant(PERSON_TWO, COMPANION_ONE, 'member');
@@ -93,7 +110,7 @@ describe('A signed-in browser with a microphone', () => {
       .map(frame => (frame.event as { data: unknown }).data);
   }
 
-  it('is offered speech input, and no speech output yet', async () => {
+  it('is offered speech input, and no speech output where the gateway has no voice', async () => {
     const socket = await surface.openBrowser(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
     await expect(socket.configure()).resolves.toMatchObject({
       capabilities: ['text', 'vision', 'image_upload', 'touch', 'audio_input', 'speech_to_text'],
@@ -178,6 +195,103 @@ describe('A signed-in browser with a microphone', () => {
     await eventually(async () => expect(await history()).toMatchObject([
       { content: 'tell me a story' }, { content: 'Reply to: tell me a story' },
     ]));
+  });
+
+  it('ends listening and nothing else when speech cannot be transcribed', async () => {
+    let finish!: () => void;
+    surface.agent(COMPANION_ONE).respond = async ({ message }) => {
+      if (message.content === 'tell me a story') await new Promise<void>(resolve => { finish = resolve; });
+      return `Reply to: ${message.content}`;
+    };
+    const { socket, microphone } = await openMicrophone(PERSON_ONE);
+    microphone.hear('tell me a story');
+    await socket.next(frame => frame.type === 'audio.turn.started');
+    microphone.fail();
+    await socket.next(frame => frame.type === 'audio.failed' && frame.requestId === 'microphone');
+
+    // The page had not heard of it yet.
+    socket.socket.send(encodeCompanionUiAudioChunk(0, Uint8Array.of(1, 0)));
+    socket.sendRaw({ schemaVersion: 1, type: 'audio.stop', requestId: 'microphone' });
+    finish();
+    await socket.next(frame => frame.type === 'audio.turn.ended');
+    expect(spoken(socket)).toEqual([
+      { role: 'user', content: 'tell me a story', final: true },
+      { role: 'assistant', content: 'Reply to: tell me a story', final: true },
+    ]);
+    await expect(socket.say('and in writing')).resolves.toMatchObject({ ok: true });
+
+    socket.sendRaw({ schemaVersion: 1, type: 'audio.start', requestId: 'again' });
+    await socket.next(frame => frame.type === 'audio.ready' && frame.requestId === 'again');
+    microphones.at(-1)!.hear('and aloud');
+    await eventually(() => expect(spoken(socket).at(-1)).toMatchObject({ content: 'Reply to: and aloud' }));
+    expect(JSON.stringify(socket.frames)).not.toContain('error-event');
+  });
+
+  it('says that the last words were lost when that is only known after the microphone went off', async () => {
+    lastWords.held = true;
+    const { socket, microphone } = await openMicrophone(PERSON_ONE);
+    socket.sendRaw({ schemaVersion: 1, type: 'audio.stop', requestId: 'microphone' });
+    await eventually(() => expect(microphone.off).toBe(true));
+    microphone.fail();
+    await socket.next(frame => frame.type === 'audio.failed' && frame.requestId === 'microphone');
+    expect(JSON.stringify(socket.frames)).not.toContain('audio.stopped');
+    await expect(socket.say('still here')).resolves.toMatchObject({ ok: true });
+  });
+
+  it('shows the last words before it says that listening has ended, so that the page waits for the answer', async () => {
+    const { socket, microphone } = await openMicrophone(PERSON_ONE);
+    microphone.hear('do you know');
+    await socket.next(frame => frame.type === 'audio.turn.ended');
+    const before = socket.frames.length;
+    lastWords.held = true;
+    socket.sendRaw({ schemaVersion: 1, type: 'audio.stop', requestId: 'microphone' });
+    await eventually(() => expect(microphone.off).toBe(true));
+    lastWords.held = false;
+    microphone.hear('what day it is');
+    await socket.next((frame, index) => index >= before && frame.type === 'audio.turn.ended');
+    expect(socket.frames.slice(before).map(frame => (frame.event as { data: unknown } | undefined)?.data ?? frame.type)).toEqual([
+      { role: 'user', content: 'what day it is', live: true },
+      'audio.stopped',
+      'audio.turn.started',
+      { role: 'user', content: 'what day it is', final: true },
+      { role: 'assistant', content: 'Reply to: what day it is', final: true },
+      'audio.turn.ended',
+    ]);
+
+    socket.sendRaw({ schemaVersion: 1, type: 'audio.start', requestId: 'silent' });
+    await socket.next(frame => frame.type === 'audio.ready' && frame.requestId === 'silent');
+    const silent = socket.frames.length;
+    socket.sendRaw({ schemaVersion: 1, type: 'audio.stop', requestId: 'silent' });
+    await socket.next(frame => frame.type === 'audio.stopped' && frame.requestId === 'silent');
+    expect(socket.frames.slice(silent).map(frame => frame.type)).toEqual(['audio.stopped']);
+  });
+
+  it('may try again when the speech provider could not be reached at first', async () => {
+    refusal.error = new Error('connection refused');
+    const socket = await surface.openBrowser(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
+    await socket.configure();
+    socket.sendRaw({ schemaVersion: 1, type: 'audio.start', requestId: 'first' });
+    await socket.next(frame => frame.type === 'audio.failed' && frame.requestId === 'first');
+    refusal.error = null;
+    socket.sendRaw({ schemaVersion: 1, type: 'audio.start', requestId: 'second' });
+    await socket.next(frame => frame.type === 'audio.ready' && frame.requestId === 'second');
+  });
+
+  it('still closes when more is said than can wait for an answer', async () => {
+    surface.agent(COMPANION_ONE).respond = async ({ signal }) => {
+      await new Promise<void>(resolve => { signal.addEventListener('abort', () => resolve(), { once: true }); });
+      return '';
+    };
+    const { socket, microphone } = await openMicrophone(PERSON_ONE);
+    for (let utterance = 0; utterance < 200; utterance += 1) microphone.hear(`and another thing, number ${utterance}`);
+    await expect(socket.closed).resolves.toMatchObject({ code: 4403 });
+    expect(JSON.stringify(socket.frames)).not.toContain('audio.failed');
+  });
+
+  it('still closes for sound that breaks the protocol', async () => {
+    const { socket } = await openMicrophone(PERSON_ONE);
+    socket.socket.send(encodeCompanionUiAudioChunk(7, Uint8Array.of(1, 0)));
+    await expect(socket.closed).resolves.toMatchObject({ code: 4403 });
   });
 
   it('opens no microphone for a person who has signed out', async () => {

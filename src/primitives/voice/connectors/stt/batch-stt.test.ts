@@ -128,6 +128,78 @@ describe('createBatchSttConnector', () => {
     for (const chunk of chunks) expect(Buffer.byteLength(chunk.text)).toBeLessThanOrEqual(4_000);
   });
 
+  it('gives the first words while they are being said, once per turn, to who asks for them', async () => {
+    const { requests, connector } = heldServer();
+    const session = await connector.startStream({ ...MONO_16K, earlyWords: true });
+    const { chunks, done } = read(session);
+    const pcm = room(5, [[1, 2]]);
+    const second = 32_000;
+
+    await speak(session, pcm.subarray(0, 1.9 * second));
+    await settle();
+    expect(requests).toHaveLength(1);
+    // Half a second of speech and what came before it.
+    expect((requests[0]!.wav.byteLength - 44) / second).toBeLessThan(1);
+    requests[0]!.answer('Wait, I');
+    await settle();
+    expect(chunks).toEqual([{ type: 'partial', text: 'Wait, I' }]);
+
+    await speak(session, pcm.subarray(1.9 * second));
+    expect(requests).toHaveLength(2);
+    requests[1]!.answer('Wait, I meant tomorrow.');
+    await session.endInput();
+    await done;
+    expect(chunks.slice(1).map(({ type, text }) => [type, text])).toEqual([['final', 'Wait, I meant tomorrow.']]);
+  });
+
+  it('takes the first words back when the whole turn holds none', async () => {
+    const { requests, connector } = heldServer();
+    const session = await connector.startStream({ ...MONO_16K, earlyWords: true });
+    const { chunks, done } = read(session);
+
+    await speak(session, room(4, [[1, 1]]));
+    requests[0]!.answer('Mm');
+    await settle();
+    requests[1]!.answer('');
+    await session.endInput();
+    await done;
+
+    expect(chunks).toEqual([{ type: 'partial', text: 'Mm' }, { type: 'partial', text: '' }]);
+  });
+
+  it('leaves out first words that come too late, are none, or cannot be had', async () => {
+    const { requests, connector } = heldServer();
+    const session = await connector.startStream({ ...MONO_16K, earlyWords: true });
+    const { chunks, done } = read(session);
+
+    await speak(session, room(10, [[1, 1], [3.5, 1], [6, 1], [8.5, 0.25]]));
+    // Three turns with a beginning of their own, and a sound too short to have one.
+    expect(requests).toHaveLength(7);
+    requests[1]!.answer('One.');
+    await settle();
+    requests[0]!.answer('Late');
+    requests[2]!.answer(' ');
+    requests[4]!.fail(new Error('busy'));
+    requests[3]!.answer('Two.');
+    requests[5]!.answer('Three.');
+    requests[6]!.answer('');
+    await session.endInput();
+    await done;
+
+    expect(chunks.map(chunk => chunk.text)).toEqual(['One.', 'Two.', 'Three.']);
+  });
+
+  it('asks for whole turns only, unless somebody wants the first words', async () => {
+    const { requests, connector } = heldServer();
+    const session = await connector.startStream({ ...MONO_16K, interimResults: true });
+    read(session);
+
+    await speak(session, room(4, [[1, 1.5]]));
+
+    expect(requests).toHaveLength(1);
+    await session.cancel();
+  });
+
   it('says nothing for a sound the server finds no words in', async () => {
     const connector = createBatchSttConnector({ id: 'instant', transcribe: async () => '  ' });
     const session = await connector.startStream(MONO_16K);

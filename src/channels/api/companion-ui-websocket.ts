@@ -16,6 +16,7 @@ import type {
   GatewayCompanionUiActionBroker,
 } from '../../boundary/gateway/companion-ui-action-broker.js';
 import type { CompanionUiAudioIngressPort } from '../../boundary/gateway/companion-ui-audio-ingress.js';
+import type { GatewayCompanionUiSpeech } from '../../boundary/gateway/companion-ui-speech.js';
 import { FleetAuthorizationDeniedError } from '../../boundary/gateway/fleet-authorization-context.js';
 import {
   companionUiDeviceFreeCeiling,
@@ -123,6 +124,8 @@ export interface CompanionUiWebSocketConfig {
       transcript: string;
     }>,
   ) => Promise<string>;
+  /** Reads replies aloud, for each companion that has a voice. */
+  readonly speech?: GatewayCompanionUiSpeech;
   readonly eventRelay: CompanionEventRelay;
   readonly authorityPollMs?: number;
   readonly maxPendingAudioFrames?: number;
@@ -188,8 +191,8 @@ function rawDataBytes(raw: RawData): Uint8Array {
   return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
 }
 
-function sendJson(output: BoundedWebSocketOutput, value: unknown): boolean {
-  return output.send(JSON.stringify(value));
+function sendJson(output: BoundedWebSocketOutput, value: unknown, settled?: () => void): boolean {
+  return output.send(JSON.stringify(value), {}, settled);
 }
 
 interface ActionFailureContext {
@@ -307,7 +310,6 @@ export class CompanionUiWebSocketAdapter {
   private stopped = false;
 
   private readonly keyPath: boolean;
-  private readonly directCeiling: CompanionUiPhysicalCapabilityCeiling;
 
   constructor(private readonly config: CompanionUiWebSocketConfig) {
     const origin = new URL(config.canonicalOrigin);
@@ -323,7 +325,6 @@ export class CompanionUiWebSocketAdapter {
     if (Boolean(config.audioIngress) !== Boolean(config.screenAudioTranscript)) {
       throw new Error('Companion UI audio ingress requires screening');
     }
-    this.directCeiling = companionUiDeviceFreeCeiling(config.audioIngress !== undefined);
     this.expectedOrigin = origin.origin;
     this.expectedHost = origin.host;
     this.authorityPollMs = config.authorityPollMs ?? RUNTIME_LIMITS.authorityPollMs;
@@ -471,6 +472,14 @@ export class CompanionUiWebSocketAdapter {
       || hasForbiddenAuthorityHeader(request)) throw new Error('invalid upgrade metadata');
   }
 
+  /** Ceiling of a session without a Hub device. */
+  private directCeiling(companionId: CompanionId): CompanionUiPhysicalCapabilityCeiling {
+    return companionUiDeviceFreeCeiling({
+      hears: this.config.audioIngress !== undefined,
+      speaks: this.config.speech?.available(companionId) ?? false,
+    });
+  }
+
   /** Key path: the key IS the human authority. */
   private operatorKeySession(companionId: CompanionId, operatorKey: string): DirectSession {
     const principal = principalFromApiKeyToken(operatorKey);
@@ -479,7 +488,7 @@ export class CompanionUiWebSocketAdapter {
       device: OPERATOR_KEY_DEVICE,
       companionId,
       principalId: principal.id,
-      physicalCeiling: this.directCeiling,
+      physicalCeiling: this.directCeiling(companionId),
       execute: frame => this.config.operatorActionBroker!.execute({ ...frame, principal, connectionId }),
     };
   }
@@ -498,7 +507,9 @@ export class CompanionUiWebSocketAdapter {
    */
   private async browserSession(companionId: CompanionId, sessionToken: string): Promise<DirectSession> {
     const broker = this.config.actionBroker!;
-    const person = { sessionToken, companionId, connectionId: randomUUID(), physicalCeiling: this.directCeiling };
+    const person = {
+      sessionToken, companionId, connectionId: randomUUID(), physicalCeiling: this.directCeiling(companionId),
+    };
     const admission = await broker.admitBrowserSession(person);
     const { attachment, physicalCeiling } = admission;
     return {
@@ -539,6 +550,7 @@ export class CompanionUiWebSocketAdapter {
       unsubscribeEvents = null;
       audioSocket?.close(reason);
       audioSocket = null;
+      speech?.close();
       output.close(code, reason);
     };
     output = new BoundedWebSocketOutput(socket, WEBSOCKET_OUTPUT_LIMITS, reason => {
@@ -576,10 +588,32 @@ export class CompanionUiWebSocketAdapter {
         companionId,
         physicalCeiling,
         interrupt: interactionId => interactions.interrupt(interactionId),
+        page: {
+          heard: readyCapabilities.includes(COMPANION_UI_SPEECH_CAPABILITY),
+          seen: readyCapabilities.includes(COMPANION_EMBODIMENT_CAPABILITY),
+        },
         ...(signal ? { signal } : {}),
         ...(onReplyDelta ? { onReplyDelta } : {}),
       });
     };
+    const refreshAuthority = async (): Promise<void> => {
+      assertOpen();
+      await session.refresh?.();
+    };
+    const speech = physicalCeiling.capabilities.includes('audio_output') ? this.config.speech!.open({
+      companionId,
+      send: event => new Promise<void>(sent => {
+        sendJson(output, { schemaVersion: 1, type: 'event', event }, sent);
+      }),
+      refresh: async () => {
+        try {
+          await refreshAuthority();
+        } catch (error) {
+          authorityLost(error);
+          throw error;
+        }
+      },
+    }) : undefined;
     if (physicalCeiling.capabilities.includes('speech_to_text')) {
       audioSocket = new CompanionUiAudioSocketSession({
         enabled: true,
@@ -587,15 +621,13 @@ export class CompanionUiWebSocketAdapter {
         ingress: this.config.audioIngress!,
         maxPendingFrames: this.maxPendingAudioFrames,
         send: value => sendJson(output, value),
-        refreshAuthority: async () => {
-          assertOpen();
-          await session.refresh?.();
-        },
+        refreshAuthority,
         attachment: () => attachment,
         reserveRequestId,
         dispatchAction,
         screenTranscript: this.config.screenAudioTranscript!,
         interactions,
+        ...(speech ? { speech } : {}),
         terminateSocket: reason => close(CLOSE.denied, reason),
       });
     }
@@ -654,6 +686,7 @@ export class CompanionUiWebSocketAdapter {
         telemetryScopes: physicalCeiling.telemetryScopes,
         eventCapabilities: readyCapabilities,
       });
+      speech?.setWanted(readyCapabilities.includes(COMPANION_UI_SPEECH_CAPABILITY));
     };
     socket.on('message', (raw, isBinary) => {
       if (isBinary) {
@@ -685,6 +718,10 @@ export class CompanionUiWebSocketAdapter {
         failure.requestId = frame.requestId;
         assertResourceNegotiated(frame.resource, readyCapabilities);
         failure.dispatching = true;
+        // In the order the frames came: what follows may be the turn that replaces this one.
+        if (frame.resource === 'conversation.interrupt') speech?.stop();
+        const isTurn = companionUiPromptContent(frame) !== undefined;
+        const answerAloud = isTurn ? speech?.beginTurn() : undefined;
         const deltas = CompanionUiReplyDeltaStream.forFrame({
           negotiated: replyDeltas,
           resource: frame.resource,
@@ -693,9 +730,7 @@ export class CompanionUiWebSocketAdapter {
         });
         failure.deltas = deltas;
         const run = (signal?: AbortSignal) => dispatchAction(body, signal, deltas?.push);
-        const result = companionUiPromptContent(frame) === undefined
-          ? await run()
-          : await interactions.run(frame.requestId, run);
+        const result = isTurn ? await interactions.run(frame.requestId, run) : await run();
         deltas?.close();
         sendJson(output, {
           schemaVersion: 1,
@@ -704,6 +739,8 @@ export class CompanionUiWebSocketAdapter {
           ok: true,
           result,
         });
+        // A shard answers in writing only.
+        if (frame.resource !== 'shards.interact') answerAloud?.(result);
       })().catch((error: unknown) => {
         failure.deltas?.close();
         reportActionFailure({ output, companionId, close }, error, failure);

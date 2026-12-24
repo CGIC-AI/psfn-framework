@@ -75,14 +75,15 @@ export function buildTrustPromptState(trustLevel: TrustLevel): Record<string, st
 
 export function buildResponseStylePromptState(
   style: ResponseStyle,
-  voiceChannel = false,
+  heard = false,
 ): Record<string, string> {
   return {
     runtime_response_style: style,
     runtime_response_style_name: style === 'concise' ? 'Concise' : 'Expressive',
     runtime_response_style_is_concise: String(style === 'concise'),
     runtime_response_style_is_expressive: String(style === 'expressive'),
-    runtime_response_style_is_concise_voice: String(style === 'concise' && voiceChannel),
+    // Words that are spoken stay short in either style.
+    runtime_response_style_is_concise_voice: String(heard),
   };
 }
 

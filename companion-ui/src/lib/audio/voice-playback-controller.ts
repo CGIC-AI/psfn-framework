@@ -45,7 +45,7 @@ export interface VoicePlaybackControllerOptions {
   readonly source: AudioClipSource;
   /** Called on every mouth transition and at clip end (closed). */
   readonly onMouthOpen: (open: boolean, envelope: number) => void;
-  /** Called when audible playback starts or ends, independent of mouth amplitude. */
+  /** Called when she begins and ends speaking. Quiet passages and the change from one clip to the next do not end it. */
   readonly onPlaybackActive?: (active: boolean) => void;
   /** Optional structured error sink for decode/playback anomalies. */
   readonly onError?: (message: string) => void;
@@ -74,7 +74,7 @@ export class VoicePlaybackController {
   private current: PlayingClip | null = null;
   private tickHandle: unknown = null;
   private mouthOpen = false;
-  private playbackActive = false;
+  private unplayed = 0;
   private generation = 0;
   private disposed = false;
 
@@ -96,7 +96,13 @@ export class VoicePlaybackController {
   enqueue(utterance: CompletedUtterance): void {
     if (this.disposed) return;
     const generation = this.generation;
-    this.chain = this.chain.then(() => this.playOne(utterance, generation));
+    this.unplayed += 1;
+    if (this.unplayed === 1) this.onPlaybackActive?.(true);
+    this.chain = this.chain.then(() => this.playOne(utterance, generation)).then(() => {
+      if (generation !== this.generation) return;
+      this.unplayed -= 1;
+      if (this.unplayed === 0) this.onPlaybackActive?.(false);
+    });
   }
 
   /** Barge-in: stop the current clip, drop the queue, and close the mouth. */
@@ -104,6 +110,8 @@ export class VoicePlaybackController {
     this.generation += 1;
     this.stopCurrent();
     this.chain = Promise.resolve();
+    if (this.unplayed > 0) this.onPlaybackActive?.(false);
+    this.unplayed = 0;
     this.setMouth(false, 0);
   }
 
@@ -132,17 +140,13 @@ export class VoicePlaybackController {
       return;
     }
     this.current = clip;
-    this.setPlaybackActive(true);
     this.startTicking(envelope, generation);
     try {
       await clip.finished;
     } catch (error) {
       this.reportError(error, 'play');
     } finally {
-      if (this.current === clip) {
-        this.current = null;
-        this.setPlaybackActive(false);
-      }
+      if (this.current === clip) this.current = null;
       this.stopTicking();
       if (generation === this.generation) this.setMouth(false, 0);
     }
@@ -187,7 +191,6 @@ export class VoicePlaybackController {
     this.stopTicking();
     const clip = this.current;
     this.current = null;
-    this.setPlaybackActive(false);
     if (clip) {
       try {
         clip.stop();
@@ -203,12 +206,6 @@ export class VoicePlaybackController {
     if (open === this.mouthOpen && !(open === false && envelope === 0)) return;
     this.mouthOpen = open;
     this.onMouthOpen(open, envelope);
-  }
-
-  private setPlaybackActive(active: boolean): void {
-    if (active === this.playbackActive) return;
-    this.playbackActive = active;
-    this.onPlaybackActive?.(active);
   }
 
   private reportError(error: unknown, phase: 'decode' | 'play'): void {
@@ -273,14 +270,14 @@ export interface AudioNodeLike {
   connect(destination: AudioNodeLike): void;
 }
 
-export interface AudioBufferLike {
+interface AudioBufferLike {
   readonly sampleRate: number;
   readonly length: number;
   getChannelData(channel: number): Float32Array;
   copyToChannel(source: Float32Array, channel: number): void;
 }
 
-export interface AudioBufferSourceLike extends AudioNodeLike {
+interface AudioBufferSourceLike extends AudioNodeLike {
   buffer: AudioBufferLike | null;
   onended: (() => void) | null;
   start(): void;

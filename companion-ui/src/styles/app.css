@@ -885,6 +885,12 @@ button:focus-visible {
   white-space: nowrap;
 }
 
+.composer-voice {
+  display: flex;
+  align-items: start;
+  gap: 0.3rem;
+}
+
 .mic-control {
   display: grid;
   justify-items: center;
@@ -892,7 +898,8 @@ button:focus-visible {
   min-width: 66px;
 }
 
-.mic-button.active {
+.mic-button.active,
+.composer-button.read-aloud.active {
   border-color: rgba(143, 187, 232, 0.78);
   background: var(--color-blue-soft);
   color: #245b8f;

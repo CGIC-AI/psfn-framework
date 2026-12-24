@@ -540,6 +540,18 @@ export interface CompanionAvailabilitySnapshot {
   revision: number;
 }
 
+/**
+ * What the Companion UI page behind a turn makes of her answer, as the gateway
+ * granted it to that page. Neither a frame nor a request body can say it, and
+ * nothing but the prompt depends on it.
+ */
+export interface CompanionUiPage {
+  /** Her reply is read aloud there. */
+  readonly heard: boolean;
+  /** Her body is on the screen there. */
+  readonly seen: boolean;
+}
+
 export interface MessageRoutingMetadata {
   source?: 'wyoming' | 'discord' | 'telegram' | 'api' | 'terminal' | 'psfn-amica' | 'satellite' | 'companion' | 'companion-ui' | 'external' | 'unknown';
   /** Server-authored provenance for the dedicated authenticated shakedown harness. */
@@ -568,6 +580,7 @@ export interface MessageRoutingMetadata {
   satellite?: SatelliteRoutingMetadata;
   /** Separate server-authored human/device provenance for Companion UI turns. */
   hubDeviceAttachment?: HubDeviceAttachmentSnapshot;
+  companionUiPage?: CompanionUiPage;
   /** Gateway-authoritative location-room classification for companion turns. */
   room?: {
     placeId: string;

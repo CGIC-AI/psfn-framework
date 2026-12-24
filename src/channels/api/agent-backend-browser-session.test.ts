@@ -73,7 +73,7 @@ function capability(
     action: resource.endsWith('.history') || resource.endsWith('.list') ? 'companion.read' : 'companion.interact',
     resource, body,
   }));
-  const { target } = compileCompanionUiAction(raw, COMPANION, companionUiDeviceFreeCeiling(true));
+  const { target } = compileCompanionUiAction(raw, COMPANION, companionUiDeviceFreeCeiling({ hears: true, speaks: false }));
   const { actor } = browser();
   const versions = {
     authorityGeneration: 1, globalAuthEpoch: 1, sessionAuthnVersion: 1,

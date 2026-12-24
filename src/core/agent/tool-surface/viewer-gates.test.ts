@@ -123,6 +123,7 @@ const PROMPT_TOKEN_GATE_DECISIONS: readonly PromptTokenDecision[] = [
       '{{runtime_tooling_extended_count}}',
       '{{runtime_tooling_registered_extended_count}}',
       '{{runtime_self_image_tool_active}}',
+      '{{runtime_body_seen}}',
       '{{runtime_extended_tools_total}}',
       '{{runtime_extended_tools_callable_count}}',
       '{{runtime_extended_tools_blocked_count}}',

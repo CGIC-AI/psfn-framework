@@ -9,7 +9,7 @@ import type { CompanionUiSocketHooks } from './companion-ui-action-broker.js';
 /** Who the agent is told is speaking; each admission derives its own. */
 export type CompanionUiTurnAuthority = Omit<
   ApiRuntimeChatRequest,
-  'request' | 'signal' | 'onDelta' | 'companionId'
+  'request' | 'signal' | 'onDelta' | 'companionId' | 'companionUiPage'
 >;
 
 /**
@@ -29,7 +29,7 @@ export async function runCompanionUiConversationTurn(input: Readonly<{
   authority: CompanionUiTurnAuthority;
   socket: CompanionUiSocketHooks;
 }>): Promise<Omit<ApiChatCompletionRpcSuccess['response'], 'companionId'>> {
-  const { signal, onReplyDelta } = input.socket;
+  const { signal, onReplyDelta, page } = input.socket;
   const result = await input.runtime.handleChatCompletion({
     ...input.authority,
     companionId: input.companionId,
@@ -40,6 +40,7 @@ export async function runCompanionUiConversationTurn(input: Readonly<{
       ...(onReplyDelta ? { stream: true } : {}),
     },
     ...(signal ? { signal } : {}),
+    ...(page ? { companionUiPage: page } : {}),
     ...(onReplyDelta ? { onDelta: onReplyDelta } : {}),
   });
   if (!result.ok) {

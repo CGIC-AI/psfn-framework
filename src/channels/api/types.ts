@@ -1,7 +1,7 @@
 // ── OpenAI-compatible API types ──
 
 import type { ExternalTelemetryEvent } from '../../shared/event-bus.js';
-import type { IntentionalNoReplyMetadata } from '../../shared/contracts/runtime.js';
+import type { CompanionUiPage, IntentionalNoReplyMetadata } from '../../shared/contracts/runtime.js';
 import type { SatelliteClientCertIdentity } from '../../shared/contracts/satellite-registry.js';
 import type { BrowserSessionAttachmentSnapshot } from '../../shared/contracts/browser-session-attachment.js';
 import type {
@@ -219,6 +219,7 @@ export interface ApiChatCompletionRpcParams {
   /** A signed-in human whose own browser is the socket; excludes every Hub field. */
   browserAttachment?: BrowserSessionAttachmentSnapshot;
   companionUiCapability?: CompanionUiAgentCapability;
+  companionUiPage?: CompanionUiPage;
   /** Gateway-verified fleet SSO contact for a Garden chat turn. */
   fleetGardenContact?: FleetGardenContactBinding;
   timeoutMs?: number;
@@ -348,6 +349,7 @@ export interface ApiRuntimeChatRequest {
    */
   virtualSpaceEmanation?: HubVirtualSpaceAdmission;
   companionUiCapability?: CompanionUiAgentCapability;
+  companionUiPage?: CompanionUiPage;
   /** See `ApiChatCompletionRpcParams.fleetGardenContact`. */
   fleetGardenContact?: FleetGardenContactBinding;
   onDelta?: (text: string, companionId?: string) => void;

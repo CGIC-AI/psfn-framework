@@ -708,6 +708,7 @@ describe('self-presentation producer', () => {
   it('flags the self-image tool from core or extended registration and blanks appearance on internal turns', () => {
     const extended = buildSelfPresentationPromptVariables({
       internalTurn: false,
+      seen: false,
       templateVariables: { visual_description: 'A small black cat.' },
       skillsContext: '<skills_index>\nskill list body\n</skills_index>',
       coreToolNames: new Set<string>(),
@@ -720,6 +721,7 @@ describe('self-presentation producer', () => {
     // selfie_create registered in the default core stack also flags the tool.
     const core = buildSelfPresentationPromptVariables({
       internalTurn: false,
+      seen: false,
       templateVariables: { visual_description: 'A small black cat.' },
       coreToolNames: new Set(['selfie_create']),
       extendedToolNames: new Set(),
@@ -728,6 +730,7 @@ describe('self-presentation producer', () => {
 
     const internal = buildSelfPresentationPromptVariables({
       internalTurn: true,
+      seen: false,
       templateVariables: { visual_description: 'A small black cat.' },
       coreToolNames: new Set<string>(),
       extendedToolNames: new Set(),

@@ -177,54 +177,58 @@ describe('A signed-in browser and its conversation', () => {
     await expect(history(reader)).resolves.toEqual(['second', 'Answered']);
   });
 
-  it('keeps two people at one companion apart', async () => {
+  it.each([
+    ['two people at one companion', [PERSON_ONE, COMPANION_ONE], [PERSON_TWO, COMPANION_ONE]],
+    ['one person\'s two companions', [PERSON_ONE, COMPANION_ONE], [PERSON_ONE, COMPANION_TWO]],
+  ] as const)('keeps %s apart', async (_pair, one, other) => {
+    const first = await open(...one);
+    const second = await open(...other);
+    await first.say('first hello');
+    await second.say('second hello');
+
+    const agents = [...new Set([one[1], other[1]])].map(companionId => surface.agent(companionId));
     const releases = new Map<string, () => void>();
     const aborted: string[] = [];
-    surface.agent(COMPANION_ONE).respond = async ({ message, signal, stream }) => {
-      await stream(`to ${message.content}`);
-      await new Promise<void>(resolve => {
-        releases.set(message.content, resolve);
-        signal.addEventListener('abort', () => { aborted.push(message.content); resolve(); }, { once: true });
-      });
-      return `Reply to: ${message.content}`;
-    };
-    const first = await open(PERSON_ONE);
-    const second = await open(PERSON_TWO);
+    for (const agent of agents) {
+      agent.respond = async ({ message, signal, stream }) => {
+        await stream(`to ${message.content}`);
+        await new Promise<void>(resolve => {
+          releases.set(message.content, resolve);
+          signal.addEventListener('abort', () => { aborted.push(message.content); resolve(); }, { once: true });
+        });
+        return `Reply to: ${message.content}`;
+      };
+    }
+    const interrupt = (socket: SurfaceSocket) => (
+      socket.request('companion.interact', 'conversation.interrupt', { interactionId: 'turn-1' })
+    );
     // Both browsers happen to number their requests the same way.
     first.send('companion.interact', interact, { content: 'first secret' }, 'turn-1');
+    await eventually(() => expect(first.deltas('turn-1')).toBe('to first secret'));
+    await expect(interrupt(second)).resolves.toMatchObject({ ok: true, result: { interrupted: false } });
     second.send('companion.interact', interact, { content: 'second secret' }, 'turn-1');
+    await eventually(() => expect(second.deltas('turn-1')).toBe('to second secret'));
     await eventually(() => expect(releases.size).toBe(2));
-    await eventually(() => {
-      expect(first.deltas('turn-1')).toBe('to first secret');
-      expect(second.deltas('turn-1')).toBe('to second secret');
+
+    await expect(interrupt(first)).resolves.toMatchObject({ ok: true, result: { interrupted: true } });
+    await expect(first.result('turn-1')).resolves.toMatchObject({ ok: false, error: { code: 'cancelled' } });
+    expect(aborted).toEqual(['first secret']);
+
+    releases.get('second secret')!();
+    await expect(second.result('turn-1')).resolves.toMatchObject({
+      ok: true, result: { content: 'Reply to: second secret' },
     });
+    await expect(history(first)).resolves.toEqual(['first hello', 'Reply to: first hello']);
+    await expect(history(second)).resolves.toEqual([
+      'second hello', 'Reply to: second hello', 'second secret', 'Reply to: second secret',
+    ]);
+    expect(JSON.stringify(second.frames)).not.toContain('first');
+    expect(JSON.stringify(first.frames)).not.toContain('second');
 
-    await expect(second.request('companion.interact', 'conversation.interrupt', { interactionId: 'turn-1' }))
-      .resolves.toMatchObject({ ok: true, result: { interrupted: true } });
-    await expect(second.result('turn-1')).resolves.toMatchObject({ ok: false, error: { code: 'cancelled' } });
-    expect(aborted).toEqual(['second secret']);
-
-    releases.get('first secret')!();
-    await expect(first.result('turn-1')).resolves.toMatchObject({
-      ok: true, result: { content: 'Reply to: first secret' },
-    });
-    await expect(history(first)).resolves.toEqual(['first secret', 'Reply to: first secret']);
-    await expect(history(second)).resolves.toEqual([]);
-    expect(JSON.stringify(second.frames)).not.toContain('first secret');
-    expect(JSON.stringify(first.frames)).not.toContain('second secret');
-  });
-
-  it('keeps one person\'s two companions apart', async () => {
-    const one = await open(PERSON_ONE, COMPANION_ONE);
-    const two = await open(PERSON_ONE, COMPANION_TWO);
-    await one.say('for the first companion');
-    await two.say('for the second companion');
-
-    expect(surface.agent(COMPANION_ONE).turns.map(turn => turn.content)).toEqual(['for the first companion']);
-    expect(surface.agent(COMPANION_TWO).turns.map(turn => turn.content)).toEqual(['for the second companion']);
-    expect(surface.agent(COMPANION_ONE).turns[0]!.channelId).not.toBe(surface.agent(COMPANION_TWO).turns[0]!.channelId);
-    await expect(history(one)).resolves.toEqual(['for the first companion', 'Reply to: for the first companion']);
-    await expect(history(two)).resolves.toEqual(['for the second companion', 'Reply to: for the second companion']);
+    const threads = Map.groupBy(agents.flatMap(agent => agent.turns), turn => turn.channelId);
+    expect([...threads.values()].map(turns => turns.map(turn => turn.content))).toEqual([
+      ['first hello', 'first secret'], ['second hello', 'second secret'],
+    ]);
   });
 
   it('answers each of one person\'s two open tabs with its own reply', async () => {

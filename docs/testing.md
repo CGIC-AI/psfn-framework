@@ -69,11 +69,15 @@ and exclude the expected fact from recent conversation and continuity summaries.
 The HTTP streaming journey does not establish incremental browser rendering, and
 rereading a durable Garden turn after reload does not establish visible
 transcript restoration. The browser journey of the same Docker run
-(`companion-ui/runtime-e2e/key-owner.spec.ts`) establishes both, for a key owner.
-Key-only fleet authentication exercises one owner; it does not certify multiple
-OAuth accounts or an external identity provider's session revocation. Several
-signed-in people are covered against the composed gateway surface with synthetic
-authority rows (`src/app/gateway/companion-ui-browser-*.test.ts`), not in Docker.
+(`companion-ui/runtime-e2e/key-owner.spec.ts`) establishes both, for a key owner,
+as well as stopping a reply (the provider double sees the request end) and
+reloading in the middle of one. Key-only fleet authentication exercises one
+owner; it does not certify multiple OAuth accounts or an external identity
+provider's session revocation. Several signed-in people are covered against the
+composed gateway surface with synthetic authority rows
+(`src/app/gateway/companion-ui-browser-*.test.ts`), and the admission of a
+browser session against real Postgres rows
+(`authorization-context-store.integration.test.ts`), not in Docker.
 
 Approval effects are exercised through the canonical Fleet Garden route,
 `/companions/<id>/garden/api/admin/confirmations/resolve`, entered through the

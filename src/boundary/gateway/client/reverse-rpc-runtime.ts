@@ -138,7 +138,7 @@ interface ReverseRpcRuntimeOptions {
 }
 
 /** Owns reverse-RPC registration, handler readiness, ICP holds, and voice streams. */
-/** Agent-side Companion UI shard routes: Hub-attached device and operator key (m1is8). */
+/** Agent-side Companion UI shard routes: a fleet human, from a Hub or their own browser, and the operator key (m1is8). */
 export interface CompanionUiShardActionHandlers {
   fleetHuman(params: ApiCompanionUiShardActionRpcParams): Promise<ApiCompanionUiShardActionRpcResult>;
   operatorKey(params: ApiCompanionUiKeyShardActionRpcParams): Promise<ApiCompanionUiShardActionRpcResult>;

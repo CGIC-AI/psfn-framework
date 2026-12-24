@@ -1,8 +1,8 @@
 ---
 type: concept
 title: Voice
-description: The live PSFN voice surfaces — Discord voice via the gateway voice module host, the API voice websocket /v1/voice/ws (Deepgram STT, ElevenLabs TTS, voice-wire-v2 frames, barge-in and streaming replies), and Satellite Hub's ESPHome Native API and realtime websocket paths — plus the retired gateway-hosted Wyoming endpoint and the voice-provider runtime that gates STT/TTS connectors.
-tags: [voice, discord-voice, api-voice-websocket, voice-wire-protocol, stt, tts, deepgram, elevenlabs, voice-provider-runtime, gateway-voice-stream, satellite-hub, wyoming-retired, voice-control-intent, barge-in]
+description: The live PSFN voice surfaces — Discord voice via the gateway voice module host, the API voice websocket /v1/voice/ws (voice-wire-v2 frames, barge-in and streaming replies), and Satellite Hub's ESPHome Native API and realtime websocket paths — plus the retired gateway-hosted Wyoming endpoint and the voice-provider runtime that gates the STT/TTS connectors (Deepgram, ElevenLabs, a self-hosted speech server, Echo).
+tags: [voice, discord-voice, api-voice-websocket, voice-wire-protocol, stt, tts, deepgram, elevenlabs, speech-server, voice-provider-runtime, gateway-voice-stream, satellite-hub, wyoming-retired, voice-control-intent, barge-in]
 verified:
   - by: openwiki/0.4.3
     at: 2026-08-28T13:30:04.287Z
@@ -66,8 +66,8 @@ else named "Wyoming" in the codebase is retired or leftover, not a setup path.
   the agent over the reverse voice-stream RPC; the reply is synthesized and
   played back in the channel.
 - **API voice websocket `/v1/voice/ws`**: the wire-format voice surface
-  (`voice-wire-v2` frames over a websocket) hosted on the API server, with
-  Deepgram STT and ElevenLabs TTS, transport control intents (stop / interrupt
+  (`voice-wire-v2` frames over a websocket) hosted on the API server, with the
+  configured STT and TTS providers, transport control intents (stop / interrupt
   / repeat handled locally with zero model calls), and both a final-only and a
   live streaming reply path.
 - **Satellite Hub**: the endpoint and embodiment runtime under
@@ -105,7 +105,7 @@ flowchart TD
         LOOP["SubstrateAgent turn"]
     end
 
-    PROVIDERS["Deepgram STT + ElevenLabs TTS"]
+    PROVIDERS["Configured STT and TTS providers"]
 
     DISCORD --> VSHOST
     VSHOST --> GWSTREAM
@@ -146,14 +146,72 @@ and the API voice websocket.
   gateway root. Creation is **fail-closed**: when a provider was explicitly
   selected but is unconfigured, connector creation throws rather than silently
   returning null.
-- Registered providers today: **Deepgram** STT (`deepgram`, requires
-  `DEEPGRAM_API_KEY`, `deepgramModel`, `deepgramSttEndpoint`; eligibility token
-  `external.web`) and **ElevenLabs** TTS (`elevenlabs`, requires
-  `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `elevenLabsModelId`,
-  `elevenLabsEndpointBase`) plus the local **echo** TTS fallback
-  (`echoTtsUrl`/`echoTtsVoice`/`echoTtsPreset`/`echoTtsModel`). Provider
-  registration is extensible via `registerStreamingSttProvider` /
-  `registerStreamingTtsProvider`.
+- Provider registration is extensible via `registerStreamingSttProvider` /
+  `registerStreamingTtsProvider`. Every registered provider needs the
+  eligibility token `external.web`:
+
+| Provider id | STT | TTS | Settings | Credential |
+| --- | --- | --- | --- | --- |
+| `deepgram` | yes | no | `deepgramModel`, `deepgramSttEndpoint` | `DEEPGRAM_API_KEY` |
+| `elevenlabs` | yes, Scribe realtime | yes | `elevenLabsEndpointBase`, `elevenLabsSttModelId` (STT), `elevenLabsModelId` and `ELEVENLABS_VOICE_ID` (TTS) | `ELEVENLABS_API_KEY` |
+| `speech_server` | yes | yes | `speechServerUrl`, `speechServerSttModel` (STT), `speechServerTtsModel` and `speechServerVoice` (TTS) | `SPEECH_SERVER_API_KEY`, optional |
+| `echo` | no | yes | `echoTtsUrl`, `echoTtsVoice`, `echoTtsPreset`, `echoTtsModel` | none |
+
+### Your own speech server
+
+`speech_server` is a server you run yourself, with NVIDIA Parakeet for STT and
+OmniVoice for TTS behind one address
+(`src/primitives/voice/connectors/speech-server.ts`). The gateway uses two
+OpenAI-shaped calls:
+
+- `POST {speechServerUrl}/v1/audio/transcriptions`, multipart with `file` (WAV,
+  PCM16 mono 16 kHz), `model`, `response_format=json` and an optional
+  `language`. The answer is JSON with a `text`, which is empty when nobody
+  spoke.
+- `POST {speechServerUrl}/v1/audio/speech`, JSON with `model`, `input`, `voice`
+  and `response_format: "pcm"`. The answer is `audio/pcm`: headerless PCM16
+  mono at 24 kHz. The server makes no MP3, so a caller that asks for one gets
+  an error.
+
+To use it, set `speechServerUrl` to the address without `/v1`, give the gateway
+`SPEECH_SERVER_API_KEY` if the server asks for a key, choose `speech_server` as
+`sttProvider`, `ttsProvider` or both, and restart the gateway. The address may
+be http or https and may be private. Nothing is sent to it until it is chosen.
+
+The key goes to that address only: a redirect is an error and is never
+followed. Answers are limited in size and time. Errors and logs carry the HTTP
+status, never audio, words or the key.
+
+On Kubernetes, the chart's network policy lets the gateway reach an outside
+address only when it is public and on port 80 or 443. A speech server anywhere
+else needs one more NetworkPolicy that allows egress from the gateway pods to
+it.
+
+### Where a turn ends
+
+Every STT connector marks the end of what a person said with `utteranceFinal`.
+Deepgram and Scribe decide that themselves, Scribe after 0.7 seconds of silence.
+A server that only takes whole recordings cannot, so the gateway finds the turns
+for `speech_server` (`stt/speech-turn-detector.ts`, `stt/batch-stt.ts`):
+
+- Speech is sound that stands out from the quietest level of the last seconds,
+  so the threshold follows the room. A television close to the microphone
+  counts as speech.
+- A turn ends after 0.7 seconds of pause and keeps 0.3 seconds of audio before
+  and after it. Sounds shorter than 0.16 seconds are dropped.
+- Speech longer than 30 seconds is sent in pieces, split at a quiet point. The
+  pieces come back as one transcript, for up to two minutes without a pause.
+- Transcripts arrive in the order the turns were spoken. A request that fails
+  is repeated once; a second failure ends the stream.
+
+### Audio formats for replies
+
+Discord and the voice websocket ask ElevenLabs and Echo for MP3. A connector
+with `pcmSampleRateHz`, today only `speech_server`, makes nothing but headerless
+mono PCM16 at that rate and is asked for `pcm_s16le`. `createWavFromPcm16le`
+(`src/primitives/voice/audio.ts`) turns that into a complete WAV file. Discord
+plays the PCM directly, but playing MP3 there needs `ffmpeg` on the gateway
+host.
 
 ## Discord voice (gateway module host)
 
@@ -275,6 +333,12 @@ The transport is `voice-wire-v2` (`src/primitives/voice/transports/websocket/typ
   `transcript.final` (as STT interim/final results arrive), `playback.chunk`
   (TTS audio, monotonic `seq`), `pong`, and `error` with a code and message.
 
+The `ack` of a `session.start` carries `playback`, the format of the
+`playback.chunk` audio that follows: `{ "encoding": "mp3" }`, or `pcm_s16le`
+with a `sampleRateHz` for headerless mono PCM16. PCM is several times larger
+than MP3 and counts against the same output budget, so a client has to read it
+as it arrives.
+
 `WebSocketVoiceServer` enforces transport limits — idle session timeout
 (default 30s), max frame bytes (default 256 KiB), max pending frames (default
 32) — with owner-file settings `voiceSessionTimeoutMs`,
@@ -388,9 +452,10 @@ check is `npm run verify:satellite-hub` (no live devices or paid providers).
 
 ## Configuration and operations
 
-- `sttProvider` / `ttsProvider`: `deepgram` / `elevenlabs` (or `echo` for TTS),
-  or `"disabled"`; missing provider selection throws at runtime-gate
-  resolution.
+- `sttProvider` (`deepgram`, `elevenlabs`, `speech_server`) and `ttsProvider`
+  (`elevenlabs`, `speech_server`, `echo`), or `"disabled"`; missing provider
+  selection throws at runtime-gate resolution. Garden shows them with the
+  provider settings under Settings, Channels & Voice.
 - Discord voice: `voiceEnabled`, `voiceTargetGuildId`, `voiceTargetUserId`,
   `voiceDaveEncryption`, `voiceDecryptionFailureTolerance`,
   `voiceReadyCueText`, `voiceTriggerWords`-adjacent settings; TTS connectors
@@ -402,8 +467,12 @@ check is `npm run verify:satellite-hub` (no live devices or paid providers).
   streaming path).
 - Provider credentials: `deepgramApiKey`, `deepgramModel`,
   `deepgramSttEndpoint`, `deepgramListenEndpoint`, `elevenLabsApiKey`,
-  `elevenLabsVoiceId`, `elevenLabsModelId`, `elevenLabsEndpointBase` (all
-  secret-bearing keys are excluded from the sanitized core config).
+  `elevenLabsVoiceId`, `elevenLabsModelId`, `elevenLabsSttModelId`,
+  `elevenLabsEndpointBase`, `speechServerApiKey`, `speechServerUrl`,
+  `speechServerSttModel`, `speechServerTtsModel`, `speechServerVoice` (all
+  secret-bearing keys are excluded from the sanitized core config). A companion
+  overlay may choose `speechServerVoice`; the address and the models are shared,
+  because all companions share the one key.
 - Operator tasks (firmware compilation, physical-hardware validation,
   live-device deployment, provider-backed calls) are separate from the
   default gate; pinned convenience tasks live behind `mise run hub:*`.

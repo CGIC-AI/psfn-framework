@@ -257,8 +257,9 @@ claim, and the upgrade is refused.
 - **Continuous authority** — the broker resolves the person again for every
   frame. The 5-second poll and a check before each pushed event cover a quiet
   socket. Sign-out, revocation, a changed role or a removed companion closes
-  it with `4401 authority changed`. Renewing the session replaces the session,
-  so it closes the socket as well; see [Losing the
+  it with `4401 authority changed`, and so does a poll that is still unanswered
+  when the next one is due. Renewing the session replaces the session, so it
+  closes the socket as well; see [Losing the
   connection](#losing-the-connection).
 - **Events** — approvals of the companion, and otherwise only what happens on
   the person's own thread; `artifact.preview` opens only what was made there.

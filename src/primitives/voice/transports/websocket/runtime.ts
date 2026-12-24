@@ -542,6 +542,8 @@ export class WebSocketVoiceRuntime {
 
         if (chunk.type === 'final') {
           this.pushFinalTranscript(state, text);
+          // The final replaces its drafts, which may differ in case and punctuation.
+          state.lastPartialTranscript = '';
         } else {
           state.lastPartialTranscript = text;
         }

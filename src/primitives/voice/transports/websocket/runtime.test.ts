@@ -335,6 +335,28 @@ describe('WebSocketVoiceRuntime', () => {
     expect(findAckFrame(harness.outboundFrames, 'session.end')).toBeDefined();
   });
 
+  it('does not repeat a partial transcript after its final, but keeps one that never got a final', async () => {
+    const heard = async (chunks: SttTranscriptChunk[]): Promise<unknown> => {
+      const harness = createHarness();
+      harness.ttsQueue.close();
+      const sessionId = 'voice-1';
+      await harness.runtime.handleFrame(harness.transportSession, { wire: VOICE_WIRE_PROTOCOL, type: 'session.start', sessionId });
+      chunks.forEach(chunk => { harness.sttQueue.push(chunk); });
+      await harness.runtime.handleFrame(harness.transportSession, { wire: VOICE_WIRE_PROTOCOL, type: 'session.end', sessionId });
+      return harness.onAssistantTurn.mock.calls[0]?.[0].transcript;
+    };
+
+    // The final text of a segment often differs from the draft in case and punctuation.
+    expect(await heard([
+      { type: 'partial', text: 'what time is' },
+      { type: 'final', text: 'What time is it?' },
+    ])).toBe('What time is it?');
+    expect(await heard([
+      { type: 'final', text: 'What time is it?' },
+      { type: 'partial', text: 'over there' },
+    ])).toBe('What time is it? over there');
+  });
+
   it('cancels in-flight synthesis when interrupted', async () => {
     const harness = createHarness();
 

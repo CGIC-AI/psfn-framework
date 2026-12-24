@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { writeJsonAtomic } from '../../shared/utils/fs.js';
 import { isRecord } from '../../shared/utils/types.js';
 import {
@@ -179,6 +180,54 @@ export function mergeCompanionSettingsOverlayPatch(
     currentOverlay as Record<string, unknown>,
     patch as Record<string, unknown>,
   ) as EditableSettings;
+}
+
+/**
+ * Takes a companion's pinned values out of what its Garden is about to save for all companions.
+ * The Garden shows the effective settings and sends a nested one back whole. A pinned part that
+ * comes back as it was shown keeps its shared value; one that was changed is meant for the file.
+ */
+export function keepPinnedValuesOutOfSharedSettings(
+  patch: EditableSettings,
+  { overlay, effective, shared }: Record<'overlay' | 'effective' | 'shared', EditableSettings>,
+): EditableSettings {
+  const result: Record<string, unknown> = { ...patch };
+  for (const [key, pinned] of Object.entries(overlay)) {
+    if (!isRecord(pinned) || !isRecord(result[key])) continue;
+    result[key] = restoreSharedValues(result[key], {
+      pinned,
+      shown: recordOf(effective, key),
+      shared: recordOf(shared, key),
+    });
+  }
+  return result as EditableSettings;
+}
+
+function recordOf(parent: object, key: string): Record<string, unknown> {
+  const value = (parent as Record<string, unknown>)[key];
+  return isRecord(value) ? value : {};
+}
+
+function restoreSharedValues(
+  submitted: Record<string, unknown>,
+  { pinned, shown, shared }: Record<'pinned' | 'shown' | 'shared', Record<string, unknown>>,
+): Record<string, unknown> {
+  const result = { ...submitted };
+  for (const [key, pin] of Object.entries(pinned)) {
+    if (!Object.hasOwn(submitted, key)) continue;
+    const value = submitted[key];
+    if (isDeepStrictEqual(value, shown[key])) {
+      if (Object.hasOwn(shared, key)) result[key] = shared[key];
+      else delete result[key];
+    } else if (isRecord(value) && isRecord(pin)) {
+      result[key] = restoreSharedValues(value, {
+        pinned: pin,
+        shown: recordOf(shown, key),
+        shared: recordOf(shared, key),
+      });
+    }
+  }
+  return result;
 }
 
 /**

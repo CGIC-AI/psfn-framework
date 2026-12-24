@@ -16,6 +16,7 @@ import {
 import { loadSchedulerConfig } from '../../../system/config/scheduler-config.js';
 import { createOwnerFileConfigStore } from '../../../system/config/config-store.js';
 import { loadCompanionSettingsOverlay } from '../../../system/config/settings-overlay.js';
+import { createDefaultEmotionScopingSettings } from '../../../system/config/emotion-scoping-config.js';
 import { createDefaultGroupMemorySettings } from '../../../system/config/group-memory-config.js';
 import { createDefaultMemoryRetrievalPolicy } from '../../../system/config/memory-retrieval-policy.js';
 import { loadSettings, type EditableSettings } from '../../../system/settings.js';
@@ -1987,6 +1988,84 @@ describe('settings the running processes do not use yet', () => {
     expect(config.activeTimezone).toBe('Mars/Olympus');
     expect(status).toMatchObject({ status: 'degraded', divergences: [{ key: 'settings', state: 'diverged' }] });
     expect(status.detail).toContain('Mars/Olympus');
+  });
+});
+
+describe('a setting this companion has pinned in its own file', () => {
+  /** Two companions of a fleet over one settings.json; the first one has `overlay`. */
+  function buildFleet(overlay: EditableSettings) {
+    const root = makeTempDir();
+    const open = (name: string, ownSettings?: EditableSettings) => {
+      const companionDataDir = join(root, name);
+      mkdirSync(companionDataDir);
+      for (const file of ['scheduler.json', 'capability-tier.json']) {
+        writeFileSync(join(companionDataDir, file), readFileSync(join(root, file), 'utf8'), 'utf8');
+      }
+      if (ownSettings) writeFileSync(join(companionDataDir, 'settings.overlay.json'), JSON.stringify(ownSettings), 'utf8');
+      const configStore = createOwnerFileConfigStore({ dataDir: root, companionDataDir, defaultContextWindow: 128_000 });
+      const startupRuntimeSettings = configStore.loadEffectiveRuntimeSettings();
+      const service = new AdminSettingsDataService({
+        config: { ...buildConfig(root), multiCompanion: true },
+        configStore,
+        startupRuntimeSettings,
+      });
+      return {
+        /** What the settings page shows and, with a change, sends back. */
+        shown: startupRuntimeSettings,
+        save: async (patch: EditableSettings) => await service.updateSettings(JSON.stringify(patch)),
+        statusDetail: async () => (await service.getSettingsData()).status.detail,
+      };
+    };
+    return { root, pinned: open('pinned', overlay), other: open('other') };
+  }
+
+  it('does not go into the shared file when another part of the setting is changed', async () => {
+    const { root, pinned } = buildFleet({
+      reasoningEffort: { chat: 'minimal' },
+      observerEvalSidecar: { queue: { maxQueuedTurns: 7 } },
+    } as EditableSettings);
+    const { reasoningEffort, observerEvalSidecar } = pinned.shown;
+    expect([reasoningEffort!.chat, observerEvalSidecar!.queue.maxQueuedTurns]).toEqual(['minimal', 7]);
+    const before = loadSettings(root);
+
+    const saved = await pinned.save({
+      reasoningEffort: { ...reasoningEffort!, reflection: 'high' },
+      observerEvalSidecar: {
+        ...observerEvalSidecar!,
+        queue: { ...observerEvalSidecar!.queue, observerTimeoutMs: 6_000 },
+      },
+    });
+
+    expect(saved.ok).toBe(true);
+    expect(loadSettings(root)).toEqual({
+      ...before,
+      reasoningEffort: { ...before.reasoningEffort, reflection: 'high' },
+      observerEvalSidecar: {
+        ...before.observerEvalSidecar,
+        queue: { ...before.observerEvalSidecar!.queue, observerTimeoutMs: 6_000 },
+      },
+    });
+  });
+
+  it('does not go into a shared file that has no value for it yet', async () => {
+    const { root, pinned } = buildFleet({ emotionScoping: { carryOver: { enabled: false } } } as EditableSettings);
+    expect(loadSettings(root).emotionScoping).toBeUndefined();
+    const { carryOver, ...shown } = pinned.shown.emotionScoping!;
+
+    await pinned.save({ emotionScoping: { ...shown, carryOver: { ...carryOver, halfLifeSeconds: 60 } } });
+
+    expect(loadSettings(root).emotionScoping!.carryOver).toEqual({
+      ...createDefaultEmotionScopingSettings().carryOver,
+      halfLifeSeconds: 60,
+    });
+  });
+
+  it('can still be changed for the others', async () => {
+    const { root, pinned } = buildFleet({ reasoningEffort: { chat: 'minimal' } } as EditableSettings);
+
+    await pinned.save({ reasoningEffort: { ...pinned.shown.reasoningEffort!, chat: 'high' } });
+
+    expect(loadSettings(root).reasoningEffort!.chat).toBe('high');
   });
 });
 

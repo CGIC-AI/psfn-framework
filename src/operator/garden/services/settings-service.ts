@@ -41,6 +41,7 @@ import {
 } from '../../../system/config/settings-domain-registry.js';
 import {
   COMPANION_MODEL_SELECTION_SETTINGS_OVERLAY_KEYS,
+  keepPinnedValuesOutOfSharedSettings,
   mergeCompanionSettingsOverlay,
   mergeCompanionSettingsOverlayPatch,
 } from '../../../system/config/settings-overlay.js';
@@ -1172,14 +1173,19 @@ export class AdminSettingsDataService implements AdminSettingsService {
   private resolveSettingsSave(patch: EditableSettings): SettingsSaveFiles {
     const { config, configStore } = this.deps;
     const { global, companion } = splitCompanionScopedSettings(patch);
+    const savedOverlay = configStore.loadCompanionSettingsOverlay() ?? {};
     const settings = normalizeEditableSettings(
-      { ...splitSettingsByDomain(configStore.loadRuntimeSettings()).runtime, ...global },
+      {
+        ...splitSettingsByDomain(configStore.loadRuntimeSettings()).runtime,
+        ...keepPinnedValuesOutOfSharedSettings(global, {
+          overlay: savedOverlay,
+          effective: configStore.loadEffectiveRuntimeSettings(),
+          shared: configStore.loadSharedRuntimeSettings(),
+        }),
+      },
       { defaultContextWindow: config.defaultContextWindow },
     );
-    const overlay = mergeCompanionSettingsOverlayPatch(
-      configStore.loadCompanionSettingsOverlay() ?? {},
-      companion,
-    );
+    const overlay = mergeCompanionSettingsOverlayPatch(savedOverlay, companion);
     this.settingsInUse.resolve(mergeCompanionSettingsOverlay(settings, overlay));
 
     // Processes take this address from providers.json when they start.

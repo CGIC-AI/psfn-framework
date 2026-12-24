@@ -267,6 +267,8 @@ export function createAutomataBusReviewerModelAdapter(options: {
 }): AutomataBusReviewerModelPort {
   return {
     review: async input => {
+      // The work spec only declares the deadline; nothing else limits how long one review may take.
+      const deadline = AbortSignal.timeout(input.work.deadlineMs);
       const response = await completeWithWorkSpec(
         options.llmProvider,
         {
@@ -297,7 +299,7 @@ export function createAutomataBusReviewerModelAdapter(options: {
           },
         }),
         {
-          ...(input.signal ? { signal: input.signal } : {}),
+          signal: input.signal ? AbortSignal.any([input.signal, deadline]) : deadline,
           modelHint: { slotKey: input.work.model },
         },
       );

@@ -965,6 +965,43 @@ describe('resolveRuntimeVoiceTtsProviderOrder', () => {
   });
 });
 
+describe('the speech server as voice provider', () => {
+  const selected = {
+    sttProvider: 'speech_server',
+    ttsProvider: 'speech_server',
+    speechServerUrl: 'http://speech.example.test:9100',
+    speechServerSttModel: 'parakeet-test',
+    speechServerTtsModel: 'omnivoice',
+    speechServerVoice: 'companion-default',
+  };
+
+  it('needs only its address, and still says behind the eligibility gate that it makes PCM', () => {
+    const { gate: eligibilityGate } = createMutableEligibilityGate(['external.web']);
+
+    expect(resolveRuntimeVoiceProviderGate(fromPartial(selected))).toMatchObject({
+      sttEnabled: true, ttsEnabled: true,
+    });
+    expect(createRuntimeVoiceSttConnector(fromPartial(selected), { eligibilityGate })?.connector.id)
+      .toBe('speech_server');
+    expect(createRuntimeVoiceTtsConnector(fromPartial(selected), { eligibilityGate })?.connector)
+      .toMatchObject({ id: 'speech_server', pcmSampleRateHz: 24_000 });
+  });
+
+  it('stays off without an address, also where Echo may fall back to its defaults', () => {
+    const options = { allowEchoDefaults: true, requireElevenLabsVoiceId: true };
+    const config = fromPartial<SubstrateConfig>({
+      ...selected, speechServerUrl: ' ', speechServerApiKey: 'invented-key',
+    });
+
+    expect(resolveRuntimeVoiceProviderGate(config, options)).toMatchObject({
+      sttEnabled: false, ttsEnabled: false,
+    });
+    const message = 'Speech server selected but speechServerUrl is not configured in settings.json';
+    expect(() => createRuntimeVoiceSttConnector(config, options)).toThrow(message);
+    expect(() => createRuntimeVoiceTtsConnector(config, options)).toThrow(message);
+  });
+});
+
 describe('installPromotedToolsPersistenceHook', () => {
   const tempDirs: string[] = [];
 

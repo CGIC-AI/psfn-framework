@@ -1,5 +1,12 @@
 import { createElevenLabsStreamingTtsConnector, type ElevenLabsStreamingTtsConfig } from './elevenlabs-stream.js';
 import { createEchoStreamingTtsConnector } from './echo-stream.js';
+import {
+  createSpeechServerTtsConnector,
+  isSpeechServerConfigured,
+  requireSpeechServerSetting,
+  resolveSpeechServerConfig,
+  type SpeechServerTtsConfig,
+} from '../speech-server.js';
 import type { EligibilityRequirements } from '../../../../system/capabilities/eligibility.js';
 import {
   registerStreamingTtsProviderId,
@@ -25,6 +32,7 @@ export interface EchoTtsProviderSettings {
 export interface StreamingTtsConfigByProvider {
   elevenlabs: ElevenLabsStreamingTtsConfig;
   echo: EchoTtsProviderSettings;
+  speech_server: SpeechServerTtsConfig;
   [provider: string]: unknown;
 }
 
@@ -50,6 +58,10 @@ export interface StreamingTtsProviderRuntimeConfig {
   echoTtsVoice?: string;
   echoTtsPreset?: string;
   echoTtsModel?: string;
+  speechServerUrl?: string;
+  speechServerApiKey?: string;
+  speechServerTtsModel?: string;
+  speechServerVoice?: string;
 }
 
 export interface StreamingTtsProviderMetadataOptions {
@@ -160,6 +172,17 @@ const providerRegistrations = new Map<string, AnyStreamingTtsProviderRegistratio
         ...(model ? { model } : {}),
       };
     },
+  }],
+  ['speech_server', {
+    createConnector: createSpeechServerTtsConnector,
+    metadata: {
+      isConfigured: config => isSpeechServerConfigured(config),
+      eligibility: { requiredTokens: ['external.web'] },
+    },
+    resolveRuntimeConfig: (config) => ({
+      ...resolveSpeechServerConfig(config, 'speechServerTtsModel'),
+      voice: requireSpeechServerSetting(config, 'speechServerVoice'),
+    }),
   }],
 ]);
 

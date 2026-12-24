@@ -40,6 +40,7 @@ export async function* responseBodyToAudioChunks(
   const reader = body.getReader();
   let sequence = 0;
   let pending: Uint8Array | null = null;
+  let halfSample: Uint8Array = Buffer.alloc(0);
 
   try {
     for (;;) {
@@ -54,7 +55,14 @@ export async function* responseBodyToAudioChunks(
         throw normalizeReadError?.(error) ?? error;
       }
       if (chunk.done) break;
-      if (chunk.value.byteLength === 0) continue;
+      let audio: Uint8Array = chunk.value;
+      if (encoding === 'pcm_s16le') {
+        // The network may cut a sample in two; its first byte waits for the second.
+        const bytes = Buffer.concat([halfSample, audio]);
+        audio = bytes.subarray(0, bytes.byteLength - (bytes.byteLength % 2));
+        halfSample = bytes.subarray(audio.byteLength);
+      }
+      if (audio.byteLength === 0) continue;
 
       if (pending) {
         yield {
@@ -67,7 +75,7 @@ export async function* responseBodyToAudioChunks(
         sequence += 1;
       }
 
-      pending = chunk.value;
+      pending = audio;
     }
 
     if (pending) {

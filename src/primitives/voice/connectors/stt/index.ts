@@ -1,4 +1,10 @@
 import { createDeepgramStreamingSttConnector, type DeepgramStreamingSttConfig } from './deepgram-stream.js';
+import {
+  createSpeechServerSttConnector,
+  isSpeechServerConfigured,
+  resolveSpeechServerConfig,
+  type SpeechServerSttConfig,
+} from '../speech-server.js';
 import type { EligibilityRequirements } from '../../../../system/capabilities/eligibility.js';
 import {
   registerStreamingSttProviderId,
@@ -15,6 +21,7 @@ export {
 
 export interface StreamingSttConfigByProvider {
   deepgram: DeepgramStreamingSttConfig;
+  speech_server: SpeechServerSttConfig;
   [provider: string]: unknown;
 }
 
@@ -35,6 +42,9 @@ export interface StreamingSttProviderRuntimeConfig {
   deepgramApiKey?: string;
   deepgramModel?: string;
   deepgramSttEndpoint?: string;
+  speechServerUrl?: string;
+  speechServerApiKey?: string;
+  speechServerSttModel?: string;
 }
 
 export interface StreamingSttProviderMetadata {
@@ -87,6 +97,14 @@ const providerRegistrations = new Map<string, AnyStreamingSttProviderRegistratio
         endpoint,
       };
     },
+  }],
+  ['speech_server', {
+    createConnector: createSpeechServerSttConnector,
+    metadata: {
+      isConfigured: isSpeechServerConfigured,
+      eligibility: { requiredTokens: ['external.web'] },
+    },
+    resolveRuntimeConfig: (config) => resolveSpeechServerConfig(config, 'speechServerSttModel'),
   }],
 ]);
 

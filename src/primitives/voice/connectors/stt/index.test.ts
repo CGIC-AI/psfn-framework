@@ -96,6 +96,22 @@ describe('createStreamingSttConnector', () => {
     });
   });
 
+  it('resolves the speech server from its settings, with or without a key', () => {
+    const settings = {
+      speechServerUrl: ' http://speech.example.test:9100 ',
+      speechServerSttModel: 'parakeet-test',
+    };
+    expect(resolveStreamingSttRuntimeConfig('speech_server', settings)).toEqual({
+      url: 'http://speech.example.test:9100',
+      model: 'parakeet-test',
+    });
+    expect(resolveStreamingSttRuntimeConfig('speech_server', {
+      ...settings, speechServerApiKey: 'gateway-resolved-key',
+    })).toMatchObject({ apiKey: 'gateway-resolved-key' });
+    expect(() => resolveStreamingSttRuntimeConfig('speech_server', { ...settings, speechServerSttModel: '' }))
+      .toThrow('Speech server selected but speechServerSttModel is not configured in settings.json');
+  });
+
   it('consumes the gateway-resolved credential and never reaches for a vault (mp1pf)', () => {
     // hydrateSecretBearingConfig resolves DEEPGRAM_API_KEY (inline, vault, or
     // env) on the gateway side and writes the plain value onto the substrate

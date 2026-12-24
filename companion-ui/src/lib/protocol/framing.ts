@@ -5,6 +5,7 @@ import {
 } from '../../../../src/shared/utils/types.js';
 import { ACAC_AXES } from '../../../../src/shared/contracts/emotion-contracts.js';
 import { COMPANION_TOOL_ACTIVITY_PHASES } from '../../../../src/shared/contracts/companion-relay.js';
+import { TOOL_CALL_OUTCOMES } from '../../../../src/shared/contracts/tool-call-outcome.js';
 /**
  * Wire framing for the Companion Cockpit <-> PSFN-Satellite-Hub transport.
  *
@@ -379,9 +380,10 @@ const STRICT_HUB_VALIDATORS: Record<HubToClientMessage['type'], (payload: unknow
       && boundedString(record.artifactId, 256) && boundedString(record.message, 1024);
   },
   'tool.activity': payload => {
-    const data = dataRecord(payload, ['id', 'tool', 'phase', 'timestamp'], ['detail']);
+    const data = dataRecord(payload, ['id', 'tool', 'phase', 'timestamp'], ['detail', 'outcome']);
     return data !== null && boundedString(data.id, 256) && boundedString(data.tool, 256)
       && oneOf(data.phase, COMPANION_TOOL_ACTIVITY_PHASES)
+      && (data.outcome === undefined || oneOf(data.outcome, TOOL_CALL_OUTCOMES))
       && optionalBoundedString(data.detail, 4096) && isoTimestamp(data.timestamp);
   },
   'emotion.snapshot': payload => {

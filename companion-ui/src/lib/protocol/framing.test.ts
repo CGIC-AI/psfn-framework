@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { COMPANION_TOOL_ACTIVITY_PHASES } from '../../../../src/shared/contracts/companion-relay.js';
+import { TOOL_CALL_OUTCOMES } from '../../../../src/shared/contracts/tool-call-outcome.js';
 import type { ClientToHubMessage, HubToClientMessage } from './events.js';
 import {
   HubFramingError,
@@ -203,6 +204,21 @@ describe('hub websocket framing', () => {
       data: { id: 'tool-1', tool: 'renderer', phase, timestamp: '2026-06-17T00:00:02.000Z' },
     };
     expect(parseHubToClientMessage(JSON.stringify(message))).toEqual(message);
+  });
+
+  it.each(TOOL_CALL_OUTCOMES)('accepts every relay tool-activity outcome %s', (outcome) => {
+    const message: HubToClientMessage = {
+      type: 'tool.activity',
+      data: { id: 'tool-1', tool: 'embody', phase: 'completed', outcome, timestamp: '2026-06-17T00:00:02.000Z' },
+    };
+    expect(parseHubToClientMessage(JSON.stringify(message))).toEqual(message);
+  });
+
+  it('rejects an unknown tool-activity outcome', () => {
+    expect(() => parseHubToClientMessage(JSON.stringify({
+      type: 'tool.activity',
+      data: { id: 'tool-1', tool: 'embody', phase: 'completed', outcome: 'fine', timestamp: '2026-06-17T00:00:02.000Z' },
+    }))).toThrow(HubFramingError);
   });
 
   it('rejects an unknown tool-activity phase', () => {

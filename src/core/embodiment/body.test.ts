@@ -74,6 +74,18 @@ describe('CompanionBody', () => {
       ]);
     });
 
+    it('lets her whole body join in once when a feeling grows strong in small steps', async () => {
+      for (const share of [1.1, 1.2, 1.1, 1.2]) {
+        await feel('joy', share);
+        await vi.advanceTimersByTimeAsync(MINUTE);
+      }
+
+      expect(shown.map(({ intensity, pose }) => ({ intensity, pose }))).toEqual([
+        { intensity: 0.77, pose: undefined },
+        { intensity: 0.84, pose: 'mood' },
+      ]);
+    });
+
     it('says nothing while nothing visible changes', async () => {
       for (const share of [0.8, 0.85, 0.8, 0.75, 0.7]) {
         await feel('joy', share);
@@ -125,6 +137,17 @@ describe('CompanionBody', () => {
 
       await vi.advanceTimersByTimeAsync(1);
       expect(faces()).toEqual(['automatic joy', 'automatic sadness']);
+    });
+
+    it('stays with the newest turn when the appraisal of an older one ends late', async () => {
+      await feel('joy', 0.9);
+      await vi.advanceTimersByTimeAsync(20 * SECOND);
+      await feel('anger', 1);
+      await vi.advanceTimersByTimeAsync(5 * SECOND);
+      await feel('joy', 0.9, { trigger: 'vad_shift' });
+      await vi.advanceTimersByTimeAsync(5 * MINUTE);
+
+      expect(faces()).toEqual(['automatic joy', 'automatic anger']);
     });
 
     it('returns to rest when the feeling has faded', async () => {

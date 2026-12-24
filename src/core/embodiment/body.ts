@@ -88,9 +88,11 @@ export class CompanionBody {
     return { shown };
   }
 
-  private feel({ vad, discrete, confidence, channelId }: EventMap['agent.emotion.snapshot']): void {
+  private feel({ trigger, vad, discrete, confidence, channelId }: EventMap['agent.emotion.snapshot']): void {
+    // A `vad_shift` repeats the state of the turn that queued its appraisal. It
+    // can come after the next turn and would put the older feeling back.
     // Zero confidence is no reading at all, not a neutral one.
-    if (confidence === 0 || !isHerOwnTime(channelId)) return;
+    if (trigger === 'vad_shift' || confidence === 0 || !isHerOwnTime(channelId)) return;
     this.reading = { vad, discrete, confidence };
     this.readAt = Date.now();
     this.follow();
@@ -114,16 +116,19 @@ export class CompanionBody {
     const felt = this.reading
       ? expressionOfFeeling(this.reading, this.resting?.expression ?? AT_REST.expression)
       : AT_REST;
+    const strong = felt.intensity >= STRONG_FEELING;
     if (
       felt.expression === this.resting?.expression
       && Math.abs(felt.intensity - this.resting.intensity) < VISIBLE_STEP
+      // Her body joins in also when the feeling has grown strong in small steps.
+      && (!strong || this.resting.intensity >= STRONG_FEELING)
     ) return;
     this.resting = felt;
     this.restedAt = now;
     this.show({
       ...felt,
       provenance: 'automatic',
-      ...(felt.intensity >= STRONG_FEELING ? { pose: 'mood' } : {}),
+      ...(strong ? { pose: 'mood' } : {}),
       holdMs: AUTOMATIC_HOLD_MS,
     });
   }

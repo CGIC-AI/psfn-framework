@@ -32,6 +32,7 @@ import {
   type CompanionToolActivityPhase,
 } from '../../../../src/shared/contracts/companion-relay.js';
 import type { AcacAxis } from '../../../../src/shared/contracts/emotion-contracts.js';
+import type { ToolCallOutcome } from '../../../../src/shared/contracts/tool-call-outcome.js';
 
 export type { AcacAxis } from '../../../../src/shared/contracts/emotion-contracts.js';
 
@@ -411,6 +412,8 @@ export interface ToolActivityMessage {
     id: string;
     tool: string;
     phase: ToolActivityPhase;
+    /** The gateway adds it once the call has ended. The Hub's own events leave it out. */
+    outcome?: ToolCallOutcome;
     detail?: string;
     timestamp: string;
   };

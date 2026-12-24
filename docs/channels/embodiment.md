@@ -5,7 +5,7 @@ The agent decides what the body does, the gateway delivers that and serves the
 files, and a screen draws it. This page is the contract between the three. No
 screen in this repository draws the body yet.
 
-The names and the validators are in two files that browser code can import:
+The names, types and addresses are in two files that browser code can import:
 [`embodiment-action.ts`](../../src/shared/contracts/embodiment-action.ts) and
 [`avatar-manifest.ts`](../../src/shared/contracts/avatar-manifest.ts).
 
@@ -37,7 +37,8 @@ Everything her body does is one `embodiment.action`:
 | `holdMs` | 500 to 30000 |
 | `id`, `timestamp` | A UUID and an ISO time |
 
-It never holds free text, a reason or a channel.
+It never holds free text, a reason or a channel. Read it with
+`parseEmbodimentAction`: it keeps these fields alone and throws on a wrong value.
 
 **Reading it.** An `automatic` event sets her resting expression, which stays
 until the next event; `holdMs` ends only its pose. A `chosen` event lies on top
@@ -73,12 +74,12 @@ seconds, or for 0.5 to 30 seconds as she likes. The result says whether a screen
 that can show it is connected, and never claims that anyone looked. After six
 movements in 30 seconds she has to wait. Shards and subagents cannot move her.
 
-**Her feelings do**, in between. After each reading of her emotional state,
-fixed rules pick an expression; no model is asked. The labels of that state
-decide. If none is clear, valence, arousal and dominance choose between joy,
-surprise, sadness and anger. Her face changes at most every 12 seconds, and only
-for another expression or a step of 0.2 in intensity. From an intensity of 0.8
-her whole body joins in (`pose: mood`). After 10 minutes without a reading she
+**Her feelings do**, in between. After each turn, fixed rules pick an expression
+for her emotional state; no model is asked. The labels of that state decide. If
+none is clear, valence, arousal and dominance choose between joy, surprise,
+sadness and anger. Her face changes at most every 12 seconds, and only for
+another expression or a step of 0.2 in intensity. From an intensity of 0.8 her
+whole body joins in (`pose: mood`). After 10 minutes without a reading she
 returns to `neutral`. What she chose always wins until its hold ends. The rules
 know 12 feelings; the other 15 show only when she chooses them. There is no
 setting: the numbers are constants in `src/core/embodiment/`.
@@ -167,6 +168,10 @@ To replace files, copy the new ones under new names, then move the new
 | --- | --- |
 | `/v1/companions/<companion id>/avatar/manifest.json` | The manifest without the `file` names. `Cache-Control: private, no-cache` with an `ETag` |
 | `/v1/companions/<companion id>/avatar/files/<sha256>` | The file, as `model/gltf-binary`. `Cache-Control: private, max-age=31536000, immutable` with an `ETag` |
+
+`avatarManifestPath` and `avatarFilePath` build these addresses, and
+`AvatarManifest` is the type of the first answer. `parseAvatarManifest` is not
+for a screen: it reads the operator's form, with the `file` names.
 
 Everything else is the same `404 Not found`, whether the companion, the folder,
 the file or the permission is missing. A screen that gets it for a file reads the

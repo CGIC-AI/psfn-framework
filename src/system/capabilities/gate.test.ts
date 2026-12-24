@@ -562,10 +562,10 @@ describe('capability tool gating', () => {
     expect(repoCommit.executeSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves benign media and web tools ungated across tiers', async () => {
+  it('leaves her body and benign media and web tools ungated across tiers', async () => {
     // `generate_image` is the canonical media surface; the old `media` alias is
     // retired and now correctly fails closed as undeclared (02-M2).
-    for (const toolName of ['generate_image', 'selfie_create', 'web', 'web_fetch']) {
+    for (const toolName of ['embody', 'generate_image', 'selfie_create', 'web', 'web_fetch']) {
       const tool = createTool(toolName);
       const gated = gateToolWithCapabilities(
         tool.tool,

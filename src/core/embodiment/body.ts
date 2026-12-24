@@ -116,16 +116,19 @@ export class CompanionBody {
     const felt = this.reading
       ? expressionOfFeeling(this.reading, this.resting?.expression ?? AT_REST.expression)
       : AT_REST;
+    const strong = felt.intensity >= STRONG_FEELING;
     if (
       felt.expression === this.resting?.expression
       && Math.abs(felt.intensity - this.resting.intensity) < VISIBLE_STEP
+      // Her body joins in also when the feeling has grown strong in small steps.
+      && (!strong || this.resting.intensity >= STRONG_FEELING)
     ) return;
     this.resting = felt;
     this.restedAt = now;
     this.show({
       ...felt,
       provenance: 'automatic',
-      ...(felt.intensity >= STRONG_FEELING ? { pose: 'mood' } : {}),
+      ...(strong ? { pose: 'mood' } : {}),
       holdMs: AUTOMATIC_HOLD_MS,
     });
   }

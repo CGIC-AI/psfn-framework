@@ -74,6 +74,18 @@ describe('CompanionBody', () => {
       ]);
     });
 
+    it('lets her whole body join in once when a feeling grows strong in small steps', async () => {
+      for (const share of [1.1, 1.2, 1.1, 1.2]) {
+        await feel('joy', share);
+        await vi.advanceTimersByTimeAsync(MINUTE);
+      }
+
+      expect(shown.map(({ intensity, pose }) => ({ intensity, pose }))).toEqual([
+        { intensity: 0.77, pose: undefined },
+        { intensity: 0.84, pose: 'mood' },
+      ]);
+    });
+
     it('says nothing while nothing visible changes', async () => {
       for (const share of [0.8, 0.85, 0.8, 0.75, 0.7]) {
         await feel('joy', share);

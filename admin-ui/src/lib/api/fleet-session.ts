@@ -133,6 +133,7 @@ async function rotateFleetSession(signal?: AbortSignal): Promise<FleetSessionRef
 }
 
 export async function refreshFleetSession(signal?: AbortSignal): Promise<FleetSessionRefreshResult> {
+  if (signal && isFleetSessionTransitionSignal(signal)) return await rotateFleetSession(signal);
   return await withFleetSessionTransitionLock(
     async transitionSignal => await rotateFleetSession(transitionSignal),
     signal,

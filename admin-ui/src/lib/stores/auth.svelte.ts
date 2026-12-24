@@ -104,10 +104,28 @@ async function runServerSessionRefresh(
       refreshFleetSession,
       renewalDue,
       renewalTimes,
+      withFleetSessionTransitionLock,
     } = await import('$lib/api/fleet-session');
     transitionRetryDelayMs = FLEET_SESSION_TRANSITION_TIMEOUT_MS;
-    if (!await renewalDue()) {
-      if (generation !== sessionRefreshGeneration) return;
+    // Asked again with the lock in hand: this page may have waited for the renewal of another.
+    const renew = async () => await renewalDue() ? await withFleetSessionTransitionLock(
+      async transitionSignal => await renewalDue() ? await refreshFleetSession(transitionSignal) : null,
+      controller.signal,
+    ) : null;
+    let refreshed: Awaited<ReturnType<typeof renew>>;
+    try {
+      refreshed = await renew();
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 401) throw error;
+      const state = await readFleetSessionState(controller.signal);
+      if (state === 'signed_out') throw error;
+      refreshed = await renew();
+    }
+    if (generation !== sessionRefreshGeneration
+      || !sessionRefreshRunning
+      || !serverSessionAuthenticated
+      || token.length > 0) return;
+    if (!refreshed) {
       // Another page has renewed, or somebody is talking.
       const times = renewalTimes();
       sessionIdleExpiresAtMs = times?.idleExpiresAtMs ?? null;
@@ -115,19 +133,6 @@ async function runServerSessionRefresh(
       scheduleSessionRefreshTimer();
       return;
     }
-    let refreshed: Awaited<ReturnType<typeof refreshFleetSession>>;
-    try {
-      refreshed = await refreshFleetSession(controller.signal);
-    } catch (error) {
-      if (!(error instanceof ApiError) || error.status !== 401) throw error;
-      const state = await readFleetSessionState(controller.signal);
-      if (state === 'signed_out') throw error;
-      refreshed = await refreshFleetSession(controller.signal);
-    }
-    if (generation !== sessionRefreshGeneration
-      || !sessionRefreshRunning
-      || !serverSessionAuthenticated
-      || token.length > 0) return;
     const now = Date.now();
     sessionIdleExpiresAtMs = refreshed.idleExpiresAtMs;
     if (now >= refreshed.absoluteExpiresAtMs || now >= refreshed.idleExpiresAtMs) {

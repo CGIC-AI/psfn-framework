@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { markConversation } from './fleet-session-renewal.js';
 import {
   FleetSessionClient,
   FleetSessionProtocolError,
@@ -204,6 +205,16 @@ describe('fleet session protocol', () => {
       await expect(page.renewIfDue()).resolves.toBe(false);
       now += 60_000;
       await expect(page.renewIfDue()).resolves.toBe(true);
+    });
+
+    it('renews into its own conversation while no page knows how much time is left', async () => {
+      talkingElsewhere = true;
+      markConversation(true);
+      try {
+        await expect(openPage().renewIfDue()).resolves.toBe(true);
+      } finally {
+        markConversation(false);
+      }
     });
   });
 

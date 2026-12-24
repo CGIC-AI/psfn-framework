@@ -40,7 +40,7 @@ export async function runCompanionUiConversationTurn(input: Readonly<{
       ...(onReplyDelta ? { stream: true } : {}),
     },
     ...(signal ? { signal } : {}),
-    ...(page ? { companionUiPage: page } : {}),
+    companionUiPage: page,
     ...(onReplyDelta ? { onDelta: onReplyDelta } : {}),
   });
   if (!result.ok) {

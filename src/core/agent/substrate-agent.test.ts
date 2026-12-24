@@ -3717,8 +3717,11 @@ describe('SubstrateAgent.handleMessage', () => {
     }));
 
     try {
+      const eventBus = new EventBus();
+      const streamed: string[] = [];
+      eventBus.on('agent.stream.delta', ({ text }) => { streamed.push(text); });
       const agent = new SubstrateAgent(
-        new EventBus(), llmProvider, makeMockSessionManager(), 'test', config,
+        eventBus, llmProvider, makeMockSessionManager(), 'test', config,
       );
 
       mockAssistantErrorResponse(
@@ -3743,6 +3746,8 @@ describe('SubstrateAgent.handleMessage', () => {
       expect(response.content).toContain('image reader failed');
       expect(response.content).toContain('should not pretend I saw the image');
       expect(response.metadata.model).toBe('runtime-fallback');
+      // A live reader or caller follows the deltas, not the final message.
+      expect(streamed).toEqual([response.content]);
       expect(promptSpy.mock.calls.length - promptCallsBefore).toBe(4);
       const firstRecoveryPrompt = promptSpy.mock.calls[promptCallsBefore + 1]?.[0] as { content: string };
       const secondRecoveryPrompt = promptSpy.mock.calls[promptCallsBefore + 2]?.[0] as { content: string };

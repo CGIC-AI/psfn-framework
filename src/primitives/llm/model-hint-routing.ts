@@ -16,6 +16,7 @@ import {
 } from './model-budget.js';
 import {
   applyGlobalPromptCachePolicy,
+  resolveCandidateRequestTemperature,
   resolveCandidateTuning,
   resolveGlobalPromptCachePolicy,
   resolveRoutingCandidateForRegistryEntry,
@@ -23,6 +24,7 @@ import {
   type RoutingCandidate,
   type RoutingPurpose,
   VisionPurposeResolvedNonVisionModelError,
+  withOpenRouterPreferences,
 } from './routing.js';
 
 const log = createComponentLogger('LLMClient');
@@ -146,27 +148,11 @@ export function normalizeModelHint(
   const pin = modelHint.pin === true || (options.preserveFalsePin && modelHint.pin === false)
     ? modelHint.pin
     : undefined;
-  if (
-    !rawModel
-    && !provider
-    && !slotKey
-    && pin === undefined
-    && maxTokens === undefined
-    && contextWindow === undefined
-    && thinkingEnabled === undefined
-    && thinkingEffort === undefined
-    && temperature === undefined
-    && topP === undefined
-    && topK === undefined
-    && frequencyPenalty === undefined
-    && repetitionPenalty === undefined
-  ) {
-    return emptyResult;
-  }
-  return {
+  const normalized: LLMCompletionModelHint = {
     ...(rawModel ? { model: rawModel } : {}),
     ...(provider ? { provider } : {}),
     ...(slotKey ? { slotKey } : {}),
+    ...(modelHint.zdrOnly === true ? { zdrOnly: true } : {}),
     ...(pin !== undefined ? { pin } : {}),
     ...(maxTokens !== undefined ? { maxTokens } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
@@ -178,6 +164,7 @@ export function normalizeModelHint(
     ...(frequencyPenalty !== undefined ? { frequencyPenalty } : {}),
     ...(repetitionPenalty !== undefined ? { repetitionPenalty } : {}),
   };
+  return Object.keys(normalized).length > 0 ? normalized : emptyResult;
 }
 
 export function mergeModelHints(
@@ -202,17 +189,26 @@ function parseProviderQualifiedHint(value: string): { provider: string; model: s
   return { provider, model };
 }
 
-function withOpenRouterPreferences(
-  config: SubstrateConfig,
-  candidate: RoutingCandidate,
-): RoutingCandidate {
-  if (candidate.provider !== 'openrouter') return candidate;
-  if (candidate.openRouterProviderOrder !== undefined) return candidate;
-  const providerOrder = config.openRouterProviderOrder?.filter(Boolean) ?? [];
-  if (providerOrder.length === 0) return candidate;
+/**
+ * The hint that asks a gateway for exactly this candidate. Its provider order stays behind: the gateway
+ * reads that preference from its own card.
+ */
+export function buildCandidateModelHint(candidate: RoutingCandidate): LLMCompletionModelHint {
+  const temperature = resolveCandidateRequestTemperature(candidate);
   return {
-    ...candidate,
-    openRouterProviderOrder: [...providerOrder],
+    model: candidate.model,
+    provider: candidate.provider,
+    pin: true,
+    ...(candidate.openRouterZdrOnly ? { zdrOnly: true } : {}),
+    maxTokens: candidate.maxTokens,
+    ...(candidate.contextWindow !== undefined ? { contextWindow: candidate.contextWindow } : {}),
+    ...(candidate.thinkingEnabled !== undefined ? { thinkingEnabled: candidate.thinkingEnabled } : {}),
+    ...(candidate.thinkingEffort ? { thinkingEffort: candidate.thinkingEffort } : {}),
+    ...(temperature !== undefined ? { temperature } : {}),
+    ...(candidate.topP !== undefined ? { topP: candidate.topP } : {}),
+    ...(candidate.topK !== undefined ? { topK: candidate.topK } : {}),
+    ...(candidate.frequencyPenalty !== undefined ? { frequencyPenalty: candidate.frequencyPenalty } : {}),
+    ...(candidate.repetitionPenalty !== undefined ? { repetitionPenalty: candidate.repetitionPenalty } : {}),
   };
 }
 
@@ -271,10 +267,12 @@ function resolveModelHintCandidate(
 
   let provider = modelHint.provider ?? qualified?.provider ?? baseCandidate.provider;
   let model = qualified?.model ?? hintedModel ?? baseCandidate.model;
+  const hintedEntries = exactSelection
+    ? [exactSelection.entry]
+    : findHintedEntries(config, provider, model, fallbackCandidates);
   // Usage and budget attribution need the ONE registry entry serving this
   // identity for this purpose; tuning may fall back to a looser match.
-  const attributionEntry = exactSelection?.entry
-    ?? resolveHintAttributionEntry(config, provider, model, fallbackCandidates);
+  const attributionEntry = hintedEntries.length === 1 ? hintedEntries[0] : undefined;
   const registryEntry = attributionEntry
     ?? findRegistryModelEntry(config, provider, model);
   // The hinted model's own catalog output cap beats the base candidate's:
@@ -329,6 +327,11 @@ function resolveModelHintCandidate(
     : hasExplicitIdentityHint
       ? undefined
       : baseCandidate.rejectsTemperature;
+  // Each slot states its own zero-retention demand (psfn-framework-s9z49). Where several slots could be
+  // meant the strictest holds, and a model that is no slot takes the lane's.
+  const zdrOnly = [registryEntry, ...hintedEntries].some(entry => entry?.routing?.zdrOnly === true)
+    || (hintedEntries.length === 0 && baseCandidate.openRouterZdrOnly === true);
+  const providerOrder = registryEntry?.routing?.providerOrder;
 
   if (!provider || !model) return null;
   provider = provider.trim().toLowerCase();
@@ -362,6 +365,8 @@ function resolveModelHintCandidate(
     ...(topK !== undefined ? { topK } : {}),
     ...(frequencyPenalty !== undefined ? { frequencyPenalty } : {}),
     ...(repetitionPenalty !== undefined ? { repetitionPenalty } : {}),
+    ...(zdrOnly ? { openRouterZdrOnly: true } : {}),
+    ...(providerOrder ? { openRouterProviderOrder: [...providerOrder] } : {}),
   };
 
   if (baseCandidate.provider === provider) {
@@ -370,14 +375,13 @@ function resolveModelHintCandidate(
     if (baseCandidate.promptCacheStrategy) hinted.promptCacheStrategy = baseCandidate.promptCacheStrategy;
     if (baseCandidate.promptCacheRetention) hinted.promptCacheRetention = baseCandidate.promptCacheRetention;
     if (baseCandidate.promptCacheScope) hinted.promptCacheScope = baseCandidate.promptCacheScope;
-    if (baseCandidate.openRouterZdrOnly) hinted.openRouterZdrOnly = true;
     if (baseCandidate.importRouteMode) hinted.importRouteMode = baseCandidate.importRouteMode;
   }
 
   // The registry-wide promptCaching policy is model-agnostic: hinted
   // candidates engage it exactly like roster-resolved candidates.
   return applyGlobalPromptCachePolicy(
-    withOpenRouterPreferences(config, hinted),
+    withOpenRouterPreferences(hinted, config),
     resolveGlobalPromptCachePolicy(config),
   );
 }
@@ -422,18 +426,18 @@ function resolveHintedSlotKey(
 }
 
 /**
- * The registry entry a hinted provider/model is attributed to. Several enabled
- * entries may share one identity (e.g. the same model as a background slot and
- * as a chat fallback, priced differently), so the purpose's own routing chain
- * decides first; otherwise the identity must be unique registry-wide. An
- * ambiguous identity resolves to none, and budget pricing then fails closed.
+ * The enabled registry entries a hinted provider/model may mean. Several may
+ * share one identity (e.g. the same model as a background slot and as a chat
+ * fallback, priced differently), so those on the purpose's own routing chain
+ * decide first. Only a single entry can be attributed: with more, budget
+ * pricing fails closed.
  */
-function resolveHintAttributionEntry(
+function findHintedEntries(
   config: SubstrateConfig,
   provider: string,
   model: string,
   purposeCandidates: readonly RoutingCandidate[],
-): ModelRegistryEntry | undefined {
+): ModelRegistryEntry[] {
   const matches = (config.modelRegistry?.models ?? []).filter(entry => (
     entry.enabled !== false
     && sameModelIdentity(entry.identity.provider, entry.identity.model, provider, model)
@@ -443,9 +447,7 @@ function resolveHintAttributionEntry(
       && sameModelIdentity(candidate.provider, candidate.model, provider, model))
     .map(candidate => candidate.slotKey));
   const inChain = matches.filter(entry => chainSlotKeys.has(entry.id));
-  if (inChain.length === 1) return inChain[0];
-  if (inChain.length > 1) return undefined;
-  return matches.length === 1 ? matches[0] : undefined;
+  return inChain.length > 0 ? inChain : matches;
 }
 
 function findRegistryModelEntry(
@@ -505,7 +507,25 @@ function ensureNonLegacyModelHint(
   }
 }
 
+/**
+ * The candidates of one call, in the order they are tried. Each slot states its
+ * own zero-retention demand, except where the call as a whole makes one: then
+ * every candidate carries it, a hinted model and the fallbacks alike.
+ */
 export function resolveCandidates(
+  config: SubstrateConfig,
+  purpose: RoutingPurpose,
+  modelHint: LLMCompletionModelHint | undefined,
+): RoutingCandidate[] {
+  const candidates = resolveSlotCandidates(config, purpose, modelHint);
+  const wholeCallZdr = modelHint?.zdrOnly === true
+    || (purpose === 'import_processing' && config.importProcessingRouteMode === 'openrouter_zdr');
+  return wholeCallZdr
+    ? dedupeCandidates(candidates.map(candidate => ({ ...candidate, openRouterZdrOnly: true })))
+    : candidates;
+}
+
+function resolveSlotCandidates(
   config: SubstrateConfig,
   purpose: RoutingPurpose,
   modelHint: LLMCompletionModelHint | undefined,
@@ -557,13 +577,9 @@ export function resolveCandidates(
         );
       }
       if (purpose === 'import_processing') {
-        const importRouteMode = config.importProcessingRouteMode ?? 'background';
         selectedCandidate = {
           ...selectedCandidate,
-          importRouteMode,
-          ...(importRouteMode === 'openrouter_zdr' && selectedCandidate.provider === 'openrouter'
-            ? { openRouterZdrOnly: true }
-            : {}),
+          importRouteMode: config.importProcessingRouteMode ?? 'background',
         };
       }
       if (!effectiveHint?.model) {

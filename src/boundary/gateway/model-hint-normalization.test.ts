@@ -9,6 +9,7 @@ import {
 const FULLY_POPULATED_HINT = {
   model: '  z-ai/glm-5  ',
   provider: '  OpenRouter  ',
+  zdrOnly: true,
   pin: false,
   maxTokens: 321.9,
   contextWindow: 120_000.8,
@@ -24,6 +25,7 @@ const FULLY_POPULATED_HINT = {
 const NORMALIZED_HINT: LLMModelHint = {
   model: 'z-ai/glm-5',
   provider: 'openrouter',
+  zdrOnly: true,
   pin: false,
   maxTokens: 321,
   contextWindow: 120_000,
@@ -37,7 +39,7 @@ const NORMALIZED_HINT: LLMModelHint = {
 };
 
 describe('normalizeModelHint', () => {
-  it('normalizes all 12 fields identically for client hints and method params', () => {
+  it('normalizes all 13 fields identically for client hints and method params', () => {
     const methodParams = {
       ...FULLY_POPULATED_HINT,
       messages: [{ role: 'user', content: 'hello' }],
@@ -50,11 +52,12 @@ describe('normalizeModelHint', () => {
       .toEqual(NORMALIZED_HINT);
   });
 
-  it('returns undefined when all 12 normalized fields are absent', () => {
+  it('returns undefined when all 13 normalized fields are absent', () => {
     expect(normalizeModelHint({}, OPTIONAL_MODEL_HINT_NORMALIZATION)).toBeUndefined();
     expect(normalizeModelHint({
       model: ' ',
       provider: '\t',
+      zdrOnly: false,
       maxTokens: 0,
       contextWindow: Number.NaN,
       thinkingEffort: undefined,

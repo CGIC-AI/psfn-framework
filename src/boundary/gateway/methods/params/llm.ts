@@ -146,6 +146,7 @@ const llmCommon = {
   provider: optionalString,
   pin: optionalBoolean,
   slotKey: optionalString,
+  zdrOnly: optionalBoolean,
   messages: Type.Array(gatewayMessage),
   systemPrompt: Type.String(),
   promptCacheBoundaries: Type.Optional(unknownRecord),

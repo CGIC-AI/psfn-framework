@@ -14,6 +14,7 @@ import type {
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import type { ResolvedCorrelationMetadata } from './correlation.js';
 import { resolveCandidateRequestTemperature, type RoutingCandidate } from './routing.js';
+import { buildCandidateModelHint } from './model-hint-routing.js';
 import {
   createOpenAICompatibleEndpointModel,
   requiresThinkingDisabledForRequiredTools,
@@ -216,7 +217,6 @@ export class LLMRequestCapability {
     correlation: ResolvedCorrelationMetadata | undefined,
     accounting?: LLMCallAccountingContext,
   ): LLMContext {
-    const temperature = resolveCandidateRequestTemperature(candidate);
     return {
       systemPrompt: context.systemPrompt,
       messages: context.messages,
@@ -224,28 +224,7 @@ export class LLMRequestCapability {
       ...(context.promptCacheBoundaries
         ? { promptCacheBoundaries: context.promptCacheBoundaries }
         : {}),
-      modelHint: {
-        model: candidate.model,
-        provider: candidate.provider,
-        pin: true,
-        maxTokens: candidate.maxTokens,
-        ...(candidate.contextWindow !== undefined
-          ? { contextWindow: candidate.contextWindow }
-          : {}),
-        ...(candidate.thinkingEnabled !== undefined
-          ? { thinkingEnabled: candidate.thinkingEnabled }
-          : {}),
-        ...(candidate.thinkingEffort ? { thinkingEffort: candidate.thinkingEffort } : {}),
-        ...(temperature !== undefined ? { temperature } : {}),
-        ...(candidate.topP !== undefined ? { topP: candidate.topP } : {}),
-        ...(candidate.topK !== undefined ? { topK: candidate.topK } : {}),
-        ...(candidate.frequencyPenalty !== undefined
-          ? { frequencyPenalty: candidate.frequencyPenalty }
-          : {}),
-        ...(candidate.repetitionPenalty !== undefined
-          ? { repetitionPenalty: candidate.repetitionPenalty }
-          : {}),
-      },
+      modelHint: buildCandidateModelHint(candidate),
       ...(correlation ? { correlation } : {}),
       ...(accounting ? { accounting } : {}),
     };

@@ -273,6 +273,12 @@ export interface LLMModelHint extends ModelControlKnobs {
    * slot selection when both are present.
    */
   slotKey?: string;
+  /**
+   * The whole call may only use zero-retention endpoints. A hint can add this
+   * demand to what the serving registry says, never lift it, so only `true`
+   * means anything.
+   */
+  zdrOnly?: boolean;
 }
 
 export interface LLMCallAccountingContext {

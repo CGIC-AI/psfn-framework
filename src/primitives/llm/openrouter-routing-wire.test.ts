@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LLMContext, ModelRegistryEntry } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
-import { LLMClient } from './client.js';
+import { LLMClient, type LLMClientRuntimeOptions } from './client.js';
 import { PiProviderRuntime } from './provider-runtime.js';
 import { openRouterWireConfig, useProviderWire } from './provider-wire.test-fixtures.js';
 
@@ -52,7 +52,11 @@ describe('OpenRouter routing and sampling on the provider wire', () => {
   const wire = useProviderWire();
   const bodies = () => wire.requests.map(request => request.body);
 
-  function clientFor(models: ModelRegistryEntry[], settings: Partial<SubstrateConfig> = {}): LLMClient {
+  function clientFor(
+    models: ModelRegistryEntry[],
+    settings: Partial<SubstrateConfig> = {},
+    options: LLMClientRuntimeOptions = {},
+  ): LLMClient {
     const base = openRouterWireConfig(wire.dataDir, models);
     const config: SubstrateConfig = {
       ...base,
@@ -77,6 +81,7 @@ describe('OpenRouter routing and sampling on the provider wire', () => {
     return new LLMClient(config, {
       runtime: new PiProviderRuntime(undefined, config),
       usageRecorder: { recordUsageEvent: async () => {} },
+      ...options,
     });
   }
 
@@ -161,6 +166,13 @@ describe('OpenRouter routing and sampling on the provider wire', () => {
         { ...plainBody(MODEL), provider: { zdr: true } },
         plainBody(OTHER_MODEL),
       ]);
+    });
+
+    it('hands the demand on, when the call goes out through another client that knows the slot without it', async () => {
+      const transport = clientFor([slot('primary')]);
+      await call(clientFor([slot('primary', { routing: { zdrOnly: true } })], {}, { transport }));
+      await call(clientFor([slot('primary')], {}, { transport }));
+      expect(bodies()).toEqual([{ ...plainBody(MODEL), provider: { zdr: true } }, plainBody(MODEL)]);
     });
 
     it('sends sampling, but no OpenRouter routing, to an endpoint of the operator\'s own', async () => {

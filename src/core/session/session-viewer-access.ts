@@ -105,10 +105,11 @@ export function createListingPrivacyLookup(sessions: SessionPrivacyLookup): Sess
  * Gate for a surface that reads one persisted session by channel or session
  * id (raw recent messages, focus transcripts, wake_return writes), or a record
  * that belongs to one (scheduled items, automata tasks, journal notes). The
- * lookup returns the logical channel and stored privacy of the session the id
- * names; an id with no persisted session is gated on its channel
- * classification. Without a lookup nothing says that a conversation is not a
- * private one, so every other conversation counts as private.
+ * lookup returns the logical channel of the session the id names and the stored
+ * privacy of its whole conversation; an id with no persisted session is gated
+ * on its channel classification. Without a lookup nothing says that a
+ * conversation is not a private one, so every other conversation counts as
+ * private.
  */
 export function canViewerReadStoredSession(
   viewer: SessionSearchViewerContext,

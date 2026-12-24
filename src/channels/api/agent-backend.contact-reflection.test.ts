@@ -221,6 +221,21 @@ describe('work about a person while the companion is in another session', () => 
     expect(waits).toMatchObject([{ phase: 'completed', channelId: SHARED }]);
   });
 
+  it('leaves a note for the person where they are talking now', async () => {
+    harness.sessionManager.setActiveContextSession(SHARED);
+    await say(ALEX, 'The telescope arrived.');
+
+    // The return note of a free-time block is addressed like this (free-time-lane.ts).
+    harness.sessionManager.appendContextSystemNote(
+      harness.sessionManager.resolveSessionOfSourceChannel(`api:${ALEX}`),
+      'I finished the drawing of the harbour.',
+      'free_time_return',
+    );
+
+    await say(ALEX, 'Anything new?');
+    expect(JSON.stringify(requests.at(-1))).toContain('I finished the drawing of the harbour.');
+  });
+
   it('covers a conversation the operator reset, and nothing from before', async () => {
     const reset = (sourceChannelId: string) => harness.sessionManager.resetSourceChannelSession({
       sourceChannelId, reason: 'fresh start',

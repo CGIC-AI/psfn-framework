@@ -7,10 +7,7 @@ import {
   beginDisclosureAccumulation,
   type DisclosureLineage,
 } from '../../../core/cogsec/disclosure/index.js';
-import {
-  FREE_TIME_IDLE_TASK_ID,
-  type FreeTimeSessionManagerPort,
-} from '../../../core/scheduler/free-time.js';
+import { FREE_TIME_IDLE_TASK_ID } from '../../../core/scheduler/free-time.js';
 import { Scheduler } from '../../../core/scheduler/scheduler.js';
 import type { SessionEntry } from '../../../core/session/types.js';
 import type { SubstrateMessage } from '../../../shared/contracts/runtime.js';
@@ -27,7 +24,9 @@ import type {
 import { registerFreeTimeLane, type FreeTimeLaneDeps } from './free-time-lane.js';
 
 const PROJECT_CHANNEL = 'internal:free-time:project:moon-garden';
-const CONTACT_DM_CHANNEL = 'discord:dm-partner';
+const CONTACT_DM_CHANNEL = 'api:partner-key';
+/** The partner went on talking there after `session new`, so this session holds their DM. */
+const CONTACT_DM_SESSION = 'session-evening';
 
 function contactDisclosureLineage(): DisclosureLineage {
   return accumulateDisclosureSource(
@@ -120,7 +119,10 @@ describe('registerFreeTimeLane production composition', () => {
     const appendContextSystemNote = vi.fn((channelId: string, note: string) => {
       append(channelId, 'system', note);
     });
-    const sessionManager: FreeTimeSessionManagerPort = {
+    const sessionManager: FreeTimeLaneDeps['sessionManager'] = {
+      resolveSessionOfSourceChannel: channelId => (
+        channelId === CONTACT_DM_CHANNEL ? CONTACT_DM_SESSION : channelId
+      ),
       listRecentlyActiveChannels: () => [],
       getRecentMessages: (channelId, limit = 32) => (
         channelId === partnerEntry.channelId ? [partnerEntry] : recent(channelId, limit)
@@ -168,7 +170,7 @@ describe('registerFreeTimeLane production composition', () => {
           firstSeen: '2026-01-01T00:00:00.000Z',
           lastSeen: '2026-08-30T00:00:00.000Z',
           conversationChannels: [{
-            channel: 'discord',
+            channel: 'api',
             channelId: CONTACT_DM_CHANNEL,
             privacyLevel: 'private' as const,
             firstSeen: '2026-01-01T00:00:00.000Z',
@@ -246,7 +248,7 @@ describe('registerFreeTimeLane production composition', () => {
       .toEqual(['first durable checkpoint', 'continued after restart']);
     expect(contactStore.getById).toHaveBeenCalledWith('contact:partner');
     expect(appendContextSystemNote).toHaveBeenCalledWith(
-      CONTACT_DM_CHANNEL,
+      CONTACT_DM_SESSION,
       expect.stringContaining('continued the moon-garden checkpoint'),
       'free_time_return',
     );
@@ -300,6 +302,7 @@ describe('registerFreeTimeLane production composition', () => {
     registerFreeTimeLane({
       scheduler,
       sessionManager: {
+        resolveSessionOfSourceChannel: channelId => channelId,
         listRecentlyActiveChannels: () => [],
         getRecentMessages: () => [],
         getRecentSessionEntries: () => [],

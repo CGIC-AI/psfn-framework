@@ -174,7 +174,7 @@ is in another one.
 
 A contact record holds no session id. It names the channel the person talks on, and
 what they say there is stored wherever ingress sent it. Work about a person (their
-reflections and daily review) therefore asks
+reflections and daily review, the note a free-time block leaves them) therefore asks
 `resolveSessionOfSourceChannel`, which returns the session of the channel's newest
 turn record. Other people may be talking in that session too, so
 `getRecentSourceMessages` and `getConversationEvidenceWindow` keep only what came in

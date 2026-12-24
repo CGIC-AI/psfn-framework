@@ -238,6 +238,34 @@ describe('A signed-in browser with a microphone', () => {
     await expect(socket.say('still here')).resolves.toMatchObject({ ok: true });
   });
 
+  it('shows the last words before it says that listening has ended, so that the page waits for the answer', async () => {
+    const { socket, microphone } = await openMicrophone(PERSON_ONE);
+    microphone.hear('do you know');
+    await socket.next(frame => frame.type === 'audio.turn.ended');
+    const before = socket.frames.length;
+    lastWords.held = true;
+    socket.sendRaw({ schemaVersion: 1, type: 'audio.stop', requestId: 'microphone' });
+    await eventually(() => expect(microphone.off).toBe(true));
+    lastWords.held = false;
+    microphone.hear('what day it is');
+    await socket.next((frame, index) => index >= before && frame.type === 'audio.turn.ended');
+    expect(socket.frames.slice(before).map(frame => (frame.event as { data: unknown } | undefined)?.data ?? frame.type)).toEqual([
+      { role: 'user', content: 'what day it is', live: true },
+      'audio.stopped',
+      'audio.turn.started',
+      { role: 'user', content: 'what day it is', final: true },
+      { role: 'assistant', content: 'Reply to: what day it is', final: true },
+      'audio.turn.ended',
+    ]);
+
+    socket.sendRaw({ schemaVersion: 1, type: 'audio.start', requestId: 'silent' });
+    await socket.next(frame => frame.type === 'audio.ready' && frame.requestId === 'silent');
+    const silent = socket.frames.length;
+    socket.sendRaw({ schemaVersion: 1, type: 'audio.stop', requestId: 'silent' });
+    await socket.next(frame => frame.type === 'audio.stopped' && frame.requestId === 'silent');
+    expect(socket.frames.slice(silent).map(frame => frame.type)).toEqual(['audio.stopped']);
+  });
+
   it('may try again when the speech provider could not be reached at first', async () => {
     refusal.error = new Error('connection refused');
     const socket = await surface.openBrowser(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));

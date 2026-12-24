@@ -187,6 +187,8 @@ export class CompanionUiAudioSocketSession {
           }
         },
         onUtterance: text => {
+          // Its turn begins later. Until then this line tells the page that the stream did not end in silence.
+          if (this.active?.stopping) this.sendConversation('user', text, { live: true });
           this.turns = this.turns.then(() => this.deliverUtterance(requestId, text)).catch(error => {
             log.warn('Companion UI spoken turn failed', { error: toErrorMessage(error) });
             this.failSocket();

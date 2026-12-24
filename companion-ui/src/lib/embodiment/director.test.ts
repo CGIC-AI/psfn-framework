@@ -1,0 +1,225 @@
+import { describe, expect, it } from 'vitest';
+import type { EmbodimentAction } from './actions.js';
+import { Director, type MotionInfo } from './director.js';
+
+const STEP = 1 / 60;
+const LIBRARY: readonly MotionInfo[] = [
+  { id: 'idle-1', kind: 'idle', loop: true, duration: 8 },
+  { id: 'talking-1', kind: 'talking', loop: true, duration: 6 },
+  { id: 'talking-2', kind: 'talking', loop: true, duration: 8 },
+  { id: 'listening-1', kind: 'listening', loop: true, duration: 8 },
+  { id: 'thinking-1', kind: 'thinking', loop: true, duration: 3 },
+  { id: 'gesture-wave', kind: 'gesture', gesture: 'wave', loop: false, duration: 3 },
+  { id: 'mood-joy', kind: 'mood', expression: 'joy', loop: false, duration: 5 },
+  { id: 'mood-anger', kind: 'mood', expression: 'anger', loop: false, duration: 3 },
+];
+
+function director(motions = LIBRARY): Director {
+  const result = new Director();
+  for (const motion of motions) result.addMotion(motion);
+  result.advance(0);
+  return result;
+}
+
+let serial = 0;
+function action(fields: Partial<EmbodimentAction> = {}): EmbodimentAction {
+  serial += 1;
+  return {
+    id: `action-${serial}`, provenance: 'chosen', expression: 'neutral', intensity: 0.5, holdMs: 2000,
+    timestamp: '2026-01-01T00:00:00.000Z', ...fields,
+  };
+}
+
+function run(subject: Director, seconds: number, each?: () => void): void {
+  for (let time = 0; time < seconds - STEP / 2; time += STEP) {
+    subject.advance(STEP);
+    expect(subject.layers.reduce((sum, layer) => sum + layer.weight, 0)).toBeCloseTo(1, 9);
+    each?.();
+  }
+}
+
+const main = (subject: Director) => subject.layers.at(-1)?.motion.id;
+
+describe('director', () => {
+  it('stands idle at once and follows the conversation with a 0.4 s cross-fade', () => {
+    const subject = director();
+    expect(subject.layers).toMatchObject([{ motion: { id: 'idle-1' }, weight: 1 }]);
+    subject.setTurn('listening');
+    run(subject, 0.2);
+    expect(subject.layers.map(layer => layer.motion.id)).toEqual(['idle-1', 'listening-1']);
+    expect(subject.layers[1]!.weight).toBeGreaterThan(0.3);
+    expect(subject.layers[1]!.weight).toBeLessThan(0.7);
+    run(subject, 0.25);
+    expect(subject.layers).toMatchObject([{ motion: { id: 'listening-1' }, weight: 1 }]);
+  });
+
+  it('never jumps when a cross-fade is interrupted half way', () => {
+    const subject = director();
+    subject.setTurn('talking');
+    run(subject, 0.2);
+    const before = new Map(subject.layers.map(layer => [layer.motion.id, layer.weight]));
+    subject.setTurn('thinking');
+    subject.advance(0);
+    for (const [id, weight] of before) {
+      expect(subject.layers.find(layer => layer.motion.id === id)?.weight).toBeCloseTo(weight, 9);
+    }
+    let last = new Map(subject.layers.map(layer => [`${layer.motion.id}/${layer.slot}`, layer.weight]));
+    run(subject, 0.5, () => {
+      for (const layer of subject.layers) {
+        expect(Math.abs(layer.weight - (last.get(`${layer.motion.id}/${layer.slot}`) ?? 0))).toBeLessThan(0.07);
+      }
+      last = new Map(subject.layers.map(layer => [`${layer.motion.id}/${layer.slot}`, layer.weight]));
+    });
+    expect(main(subject)).toBe('thinking-1');
+  });
+
+  it.each([1, 3, 10])('stays bounded when the state flickers every %i frames', (frames) => {
+    const subject = director();
+    for (let change = 0; change < 300; change += 1) {
+      subject.setTurn((['talking', 'idle', 'thinking', 'listening'] as const)[change % 4]!);
+      run(subject, STEP * frames);
+      expect(subject.layers.length).toBeLessThanOrEqual(5);
+    }
+  });
+
+  it('changes the variant only after two complete loops, where the loop closes', () => {
+    const subject = director();
+    subject.setTurn('talking');
+    subject.advance(0);
+    expect(main(subject)).toBe('talking-1');
+    run(subject, 11.9);
+    expect(main(subject)).toBe('talking-1');
+    run(subject, 0.2);
+    expect(main(subject)).toBe('talking-2');
+    run(subject, 16.1);
+    expect(main(subject)).toBe('talking-1');
+  });
+
+  it('starts the next visit to a state with another variant, and keeps a single one looping', () => {
+    const subject = director();
+    subject.setTurn('talking'); run(subject, 1);
+    subject.setTurn('idle'); run(subject, 40);
+    expect(subject.layers).toMatchObject([{ motion: { id: 'idle-1' }, slot: 0 }]);
+    subject.setTurn('talking'); run(subject, 1);
+    expect(main(subject)).toBe('talking-2');
+  });
+
+  it('plays a gesture once, uninterrupted by the conversation, and returns to it', () => {
+    const subject = director();
+    expect(subject.act(action({ gesture: 'wave' }))).toBe(true);
+    run(subject, 1);
+    subject.setTurn('talking');
+    run(subject, 1.9);
+    expect(main(subject)).toBe('gesture-wave');
+    run(subject, 0.6);
+    expect(main(subject)).toBe('talking-1');
+  });
+
+  it('gives a strong feeling the whole body and a mild one only the face', () => {
+    const mild = director();
+    mild.act(action({ expression: 'joy', intensity: 0.4 }));
+    run(mild, 0.5);
+    expect(main(mild)).toBe('idle-1');
+    expect(mild.moods.weight('joy')).toBe(0.4);
+    const strong = director();
+    strong.act(action({ expression: 'joy', intensity: 0.9, holdMs: 500 }));
+    run(strong, 4);
+    expect(main(strong)).toBe('mood-joy');
+    expect(strong.moods.weight('joy')).toBe(0.9);
+    run(strong, 1.5);
+    expect(main(strong)).toBe('idle-1');
+    expect(strong.moods.weights().size).toBe(0);
+  });
+
+  it('plays the gesture first when an action asks for a gesture and the mood pose', () => {
+    const subject = director();
+    subject.act(action({ gesture: 'wave', expression: 'joy', pose: 'mood', intensity: 0.5, holdMs: 9000 }));
+    run(subject, 2.9);
+    expect(main(subject)).toBe('gesture-wave');
+    run(subject, 0.3);
+    expect(main(subject)).toBe('mood-joy');
+    run(subject, 5.2);
+    expect(main(subject)).toBe('idle-1');
+  });
+
+  it('lets what she chose win over what is automatic until its hold ends', () => {
+    const subject = director();
+    subject.act(action({ expression: 'joy', intensity: 0.5, holdMs: 1500 }));
+    run(subject, 1);
+    const automatic = action({ provenance: 'automatic', expression: 'anger', intensity: 1 });
+    expect(subject.act(automatic)).toBe(false);
+    run(subject, 0.3);
+    expect(subject.moods.weight('joy')).toBe(0.5);
+    run(subject, 0.4);
+    expect(subject.act(automatic)).toBe(true);
+    expect(main(subject)).toBe('mood-anger');
+  });
+
+  it('ignores a repeated delivery and does not perform the same automatic feeling twice', () => {
+    const subject = director();
+    const first = action({ provenance: 'automatic', expression: 'joy', intensity: 0.9, holdMs: 8000 });
+    expect(subject.act(first)).toBe(true);
+    expect(subject.act(first)).toBe(false);
+    run(subject, 6);
+    expect(main(subject)).toBe('idle-1');
+    subject.act(action({ provenance: 'automatic', expression: 'joy', intensity: 0.9, holdMs: 8000 }));
+    run(subject, 3);
+    expect(main(subject)).toBe('idle-1');
+    expect(subject.moods.weight('joy')).toBe(0.9);
+  });
+
+  it('cross-fades a gesture into itself when it is asked for again', () => {
+    const subject = director();
+    subject.act(action({ gesture: 'wave' }));
+    run(subject, 1);
+    subject.act(action({ gesture: 'wave' }));
+    run(subject, 0.2);
+    expect(subject.layers.map(({ motion, slot }) => `${motion.id}/${slot}`)).toEqual(['gesture-wave/0', 'gesture-wave/1']);
+  });
+
+  it('holds an asked-for pose and gaze for as long as the action lasts', () => {
+    const subject = director();
+    subject.setTurn('talking');
+    subject.act(action({ pose: 'thinking', gaze: 'up', holdMs: 1000 }));
+    run(subject, 0.5);
+    expect(subject.state).toBe('thinking');
+    expect(subject.gaze).toBe('up');
+    expect(main(subject)).toBe('thinking-1');
+    run(subject, 1);
+    expect(subject.gaze).toBeNull();
+    expect(main(subject)).toBe('talking-1');
+  });
+
+  it('nods and shakes the head itself when there is no motion for it', () => {
+    const subject = director();
+    subject.act(action({ gesture: 'head_shake' }));
+    run(subject, 0.7);
+    expect(subject.headGesture?.gesture).toBe('head_shake');
+    expect(subject.headGesture?.progress).toBeCloseTo(0.5, 1);
+    expect(main(subject)).toBe('idle-1');
+    run(subject, 0.8);
+    expect(subject.headGesture).toBeNull();
+  });
+
+  it('uses motions that arrive later and works without any', () => {
+    const subject = director([]);
+    subject.setTurn('talking');
+    run(new Director(), 0);
+    subject.advance(1);
+    expect(subject.layers).toEqual([]);
+    subject.addMotion(LIBRARY[0]!);
+    subject.advance(0);
+    expect(main(subject)).toBe('idle-1');
+    subject.addMotion(LIBRARY[1]!);
+    subject.advance(0);
+    expect(main(subject)).toBe('talking-1');
+  });
+
+  it('rests in one still pose', () => {
+    const subject = director();
+    subject.act(action({ gesture: 'wave' }));
+    run(subject, 0.1);
+    subject.rest();
+    expect(subject.layers).toMatchObject([{ motion: { id: 'idle-1' }, time: 0, weight: 1 }]);
+  });
+});

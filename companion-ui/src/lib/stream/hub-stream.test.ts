@@ -393,6 +393,18 @@ describe('hub stream reducer', () => {
     })]);
   });
 
+  it('forgets live words that turned out to be none, and nothing else', () => {
+    const heard = (state: HubStreamState, content: string) => reduceHubStreamState(state, {
+      type: 'hub.inbound',
+      at: '2026-06-17T00:00:01.000Z',
+      event: { message: { type: 'message', data: { role: 'user', content, live: true } } },
+    });
+    const before = createInitialHubStreamState('2026-06-17T00:00:00.000Z');
+
+    expect(heard(before, 'mm').liveUser?.content).toBe('mm');
+    expect(heard(heard(before, 'mm'), '')).toMatchObject({ liveUser: null, messages: [] });
+  });
+
   it('surfaces disconnects and failures honestly', () => {
     let state: HubStreamState = {
       ...createInitialHubStreamState('2026-06-17T00:00:00.000Z'),

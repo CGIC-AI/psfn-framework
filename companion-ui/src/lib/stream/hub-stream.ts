@@ -991,6 +991,8 @@ function applyConversationMessage(
   }
 
   if (message.data.role === 'user' && streamMessage.live && !streamMessage.final) {
+    // What was being heard turned out not to be words.
+    if (!streamMessage.content) return { ...state, liveUser: null };
     return {
       ...state,
       phase: 'listening',

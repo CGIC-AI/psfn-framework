@@ -124,7 +124,8 @@ describe('A browser that hears her', () => {
     await mic.hears(question(1));
     await eventually(() => expect(heard(socket.frames)).toHaveLength(SENTENCES.length));
 
-    expect(provider.recordings).toHaveLength(1);
+    // Its first words, and the whole question.
+    expect(provider.recordings).toHaveLength(2);
     expect(surface.agent(COMPANION_ONE).turns.map(turn => turn.content)).toEqual([provider.state.hears]);
     expect(provider.spoken).toEqual(SENTENCES);
     expect(heardLengths(socket)).toEqual(lengths(SENTENCES));
@@ -180,6 +181,25 @@ describe('A browser that hears her', () => {
 
     // Listening has ended, not the connection, and a new one may begin at once.
     await microphone(socket, 'microphone-again');
+  });
+
+  it('hears that somebody talks over her while they are still talking, and noise is nobody', async () => {
+    provider.state.hears = '';
+    const { socket } = await open(PERSON_ONE, 'speech.v1');
+    const mic = await microphone(socket);
+    const lines = () => socket.frames
+      .map(frame => (frame.event as { data?: { role?: string } } | undefined)?.data)
+      .filter(data => data?.role === 'user');
+    await mic.hears(question(1));
+    await eventually(() => expect(provider.recordings).toHaveLength(2));
+    expect(lines()).toEqual([]);
+
+    provider.state.hears = 'No, wait';
+    const talking = mixToPcm(roomNoise(4, -55), [[0.5, voice(3, -25)]]);
+    const oneAndAQuarterSeconds = 40_000;
+    await mic.hears(talking.subarray(0, oneAndAQuarterSeconds));
+    await eventually(() => expect(lines()).toEqual([{ role: 'user', content: 'No, wait', live: true }]));
+    expect(surface.agent(COMPANION_ONE).turns).toEqual([]);
   });
 
   it('is stopped with the microphone off as well', async () => {

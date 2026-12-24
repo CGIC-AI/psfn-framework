@@ -7,6 +7,7 @@ import type { CompanionId } from '../../shared/routing/companion-id.js';
 
 export interface CompanionUiAudioIngressCallbacks {
   readonly companionId: CompanionId;
+  /** What is being said; empty when it turned out not to be words. */
   readonly onPartial: (text: string) => void;
   /** Called in the order they were spoken; settles once that utterance has been answered. */
   readonly onUtterance: (text: string) => Promise<void>;
@@ -56,6 +57,8 @@ export class GatewayCompanionUiAudioIngress implements CompanionUiAudioIngressPo
       channels: 1,
       encoding: 'pcm_s16le',
       interimResults: true,
+      // Somebody who talks over her is heard while they talk, not when they have finished.
+      earlyWords: true,
     }, controller.signal);
     const state: { stopped: boolean; failure: Error | null } = {
       stopped: false,
@@ -106,11 +109,12 @@ export class GatewayCompanionUiAudioIngress implements CompanionUiAudioIngressPo
     };
     const consumeTranscript = (chunk: SttTranscriptChunk): void => {
       const text = bounded(chunk.text);
-      if (!text || state.failure) return;
+      if (state.failure) return;
       if (chunk.type === 'partial') {
         callbacks.onPartial(combinedText(text));
         return;
       }
+      if (!text) return;
       if (finalSegments.at(-1) !== text) finalSegments.push(text);
       if (chunk.utteranceFinal) {
         flushFinalSegments();

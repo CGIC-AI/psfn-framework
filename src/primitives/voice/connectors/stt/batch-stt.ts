@@ -39,6 +39,7 @@ function extendTurn(turn: SttTranscriptChunk | null, piece: WaitingPiece, text: 
  * Makes a speech-to-text server that only takes whole recordings look like a
  * streaming provider. It finds the turns itself, transcribes each as soon as it
  * ends, and gives one final transcript per turn, in the order they were spoken.
+ * With `earlyWords` it also transcribes the beginning of each turn on its own.
  */
 export function createBatchSttConnector(config: BatchSttConnectorConfig): StreamingSttConnector {
   return {
@@ -53,6 +54,11 @@ export function createBatchSttConnector(config: BatchSttConnectorConfig): Stream
       const toMono = createPcm16leMonoConverter(stream, TURN_SAMPLE_RATE_HZ);
       const detector = new SpeechTurnDetector();
       const waiting: WaitingPiece[] = [];
+      /** Recordings made so far, and how many of them have been handed over. */
+      let made = 0;
+      let given = 0;
+      /** The first words of the turn whose recording is number `piece`. */
+      let opening: { piece: number; text: string } | null = null;
       let overflow: Error | null = null;
       let ended = false;
       let wake = (): void => undefined;
@@ -61,6 +67,14 @@ export function createBatchSttConnector(config: BatchSttConnectorConfig): Stream
         wake();
       }, { once: true });
 
+      const ask = (pcm: Buffer): Promise<string> => {
+        const wav = createWavFromPcm16le(pcm, TURN_SAMPLE_RATE_HZ, 1);
+        return runWithVoiceStageBudget({
+          stage: 'stt',
+          signal: stopped,
+          task: attempt => config.transcribe(wav, { language: stream.language, signal: attempt }),
+        });
+      };
       const transcribe = ({ pcm, ...timing }: SpeechPiece): void => {
         if (stopped.aborted) return;
         if (waiting.length >= WAITING_PIECES) {
@@ -72,23 +86,41 @@ export function createBatchSttConnector(config: BatchSttConnectorConfig): Stream
         }
         const piece: WaitingPiece = timing;
         waiting.push(piece);
-        const wav = createWavFromPcm16le(pcm, TURN_SAMPLE_RATE_HZ, 1);
-        void runWithVoiceStageBudget({
-          stage: 'stt',
-          signal: stopped,
-          task: attempt => config.transcribe(wav, { language: stream.language, signal: attempt }),
-        }).then(
+        made += 1;
+        void ask(pcm).then(
           text => { piece.text = text.trim(); },
           error => { piece.failure = toError(error); },
         ).finally(() => wake());
       };
 
+      const transcribeOpening = (): void => {
+        const pcm = detector.opening();
+        if (!pcm) return;
+        const piece = made;
+        void ask(pcm).then(text => {
+          if (!text.trim()) return;
+          opening = { piece, text: text.trim() };
+          wake();
+        }, () => {
+          // The recording of the whole turn follows, and decides whether the service still works.
+        });
+      };
+
       async function* transcripts(): AsyncGenerator<SttTranscriptChunk> {
         let turn: SttTranscriptChunk | null = null;
+        let opened = -1;
         try {
           for (;;) {
             if (overflow) throw overflow;
             if (stopped.aborted) return;
+            if (opening) {
+              const { piece, text } = opening;
+              opening = null;
+              if (given > piece) continue;
+              opened = piece;
+              yield { type: 'partial', text };
+              continue;
+            }
             const piece = waiting[0];
             if (piece?.failure) throw piece.failure;
             if (piece?.text === undefined) {
@@ -97,6 +129,8 @@ export function createBatchSttConnector(config: BatchSttConnectorConfig): Stream
               continue;
             }
             waiting.shift();
+            const retracted = opened === given && !piece.text;
+            given += 1;
 
             if (piece.text) {
               let longer = extendTurn(turn, piece, piece.text);
@@ -107,7 +141,10 @@ export function createBatchSttConnector(config: BatchSttConnectorConfig): Stream
               }
               turn = longer;
             }
-            if (!turn) continue;
+            if (!turn) {
+              if (retracted) yield { type: 'partial', text: '' };
+              continue;
+            }
             if (piece.endsTurn) {
               yield turn;
               turn = null;
@@ -128,6 +165,7 @@ export function createBatchSttConnector(config: BatchSttConnectorConfig): Stream
             throw new Error(`STT provider "${config.id}" stream is closed`);
           }
           detector.push(toMono(chunk)).forEach(transcribe);
+          if (stream.earlyWords) transcribeOpening();
         },
         endInput: async () => {
           if (ended || stopped.aborted) return;

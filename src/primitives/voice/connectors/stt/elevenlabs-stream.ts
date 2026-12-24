@@ -85,6 +85,7 @@ export function createElevenLabsStreamingSttConnector(config: ElevenLabsStreamin
       let unsent = Buffer.alloc(0);
       let uncommittedBytes = 0;
       let unansweredCommits = 0;
+      let guessed = false;
       let ended = false;
       let stopped = false;
       let timer: NodeJS.Timeout | undefined;
@@ -144,9 +145,15 @@ export function createElevenLabsStreamingSttConnector(config: ElevenLabsStreamin
           clearTimeout(timer);
           started.resolve();
         } else if (type === 'partial_transcript') {
-          if (text && stream.interimResults !== false) transcripts.push({ type: 'partial', text });
+          if (text && stream.interimResults !== false) {
+            guessed = true;
+            transcripts.push({ type: 'partial', text });
+          }
         } else if (type === 'committed_transcript') {
           if (text) transcripts.push({ type: 'final', text, utteranceFinal: true });
+          // What was heard before turned out not to be words.
+          else if (guessed) transcripts.push({ type: 'partial', text });
+          guessed = false;
           unansweredCommits = Math.max(0, unansweredCommits - 1);
           if (unansweredCommits > 0) awaitAnswer();
           else if (ended) stop();

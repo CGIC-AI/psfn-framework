@@ -201,6 +201,18 @@ describe('ElevenLabs Scribe realtime STT', () => {
     expect(scribe.commitTimes).toEqual(atAbout(2.5, 4.9, 5.5));
   });
 
+  it('takes partial transcripts back when the segment holds no words after all', async () => {
+    const scribe = await fakeScribe();
+    scribe.words = ['', ''];
+    const session = await listenTo(scribe);
+    scribe.say('partial_transcript', { text: 'Mm' });
+
+    await session.writeAudio(mixToPcm(roomNoise(5.5, -62), [[0.8, voice(1, -24)], [3, voice(1.2, -24)]]));
+    await session.endInput();
+
+    expect(await collect(session)).toEqual([{ type: 'partial', text: 'Mm' }, { type: 'partial', text: '' }]);
+  });
+
   it('leaves partial transcripts out when nobody asked for them', async () => {
     const scribe = await fakeScribe();
     scribe.words = ['Good night.'];

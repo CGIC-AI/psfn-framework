@@ -1640,6 +1640,59 @@ describe('SleeptimeMemoryAgent', () => {
     expect(workset.checkpoint).toHaveBeenCalledWith(claim);
   });
 
+  it('reviews a companion chat without the threads of other conversations (2dkv1)', async () => {
+    const saidAt = Date.parse('2026-03-20T01:00:00.000Z');
+    const review = async (sessionId: string) => {
+      const { ports } = createTestPostgresIntentionPorts({ now: () => new Date(saidAt) });
+      const resolved = await ports.concernStore.create({ text: 'Morgan wants to propose at the canal observatory.' });
+      await ports.concernStore.resolveConcern(resolved.id, {
+        resolvedAt: new Date(saidAt + 60_000).toISOString(),
+        outcome: 'The engagement stays secret until spring.',
+      });
+      const reviewAgent = makeReviewAgent(JSON.stringify({
+        orient: { persona: '', human: '', goals: 'Protect the engagement.' },
+        memory_writes: [],
+      }));
+      const coreMemoryStore = makeCoreMemoryStore();
+      await new SleeptimeMemoryAgent(makeAgentOptions({
+        agent: reviewAgent,
+        now: () => saidAt + 2 * 60 * 60_000,
+        coreMemoryStore,
+        resolvedConcernStore: ports.concernStore,
+        conversationalActivityWorkset: makeConversationalWorkset(sessionId, saidAt),
+        sessionManager: {
+          getJournalSessionGroup: singleJournalSession,
+          getRecentMessagesAtOrBefore: vi.fn().mockReturnValue([
+            { id: 1, channelId: sessionId, role: 'user', content: 'Shall we visit the canal observatory?', timestamp: saidAt },
+          ]),
+        },
+        concernCandidates: {
+          list: async () => [
+            { id: 'concern-a', text: 'Ask Morgan about the test results', priority: 'medium', createdAt: '2026-03-19T10:00:00.000Z' },
+          ],
+          decide: vi.fn(),
+        },
+      })).execute(makeSleeptimeAction());
+      return {
+        prompt: (reviewAgent.handleMessage.mock.calls[0]?.[0] as SubstrateMessage).content,
+        goals: (coreMemoryStore.rethink.mock.calls[0]?.[0] as { goals: string }).goals,
+      };
+    };
+
+    const humanDm = await review('discord:dm-owner-fixture');
+    expect(humanDm.prompt).toContain('Morgan wants to propose');
+    expect(humanDm.prompt).toContain('Ask Morgan about the test results');
+    expect(humanDm.goals).toBe('Protect the engagement.');
+
+    const companionDm = await review(
+      'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb#2026-03-20',
+    );
+    expect(companionDm.prompt).toContain('Shall we visit the canal observatory?');
+    expect(companionDm.prompt).not.toContain('Morgan');
+    // What was never shown to her grounds nothing either.
+    expect(companionDm.goals).toBe('');
+  });
+
   it('does not review or checkpoint historical work when current resolutions cannot be read', async () => {
     const now = Date.parse('2026-03-20T03:00:00.000Z');
     const sourceAt = now - 2 * 60 * 60_000;

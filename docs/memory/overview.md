@@ -355,6 +355,13 @@ Memory access is not similarity-only:
   only when every source may be recalled there. What the companion released to
   every room stays visible: a `companion_global` scratchpad note, a published
   biographical claim, her North Star and her skills.
+- **The nightly review of a companion DM reads no open threads.** The review
+  writes the orientation block of that conversation, so a resolved thread or a
+  pending candidate, which may come from another conversation, neither reaches
+  its prompt nor grounds its text (`sleeptime-agent.ts`). The candidates stay
+  pending for her free time and the review of another conversation. The review
+  turn and the dream pass are still her own reflections with full recall: what
+  she writes there is held to the conversation only by the grounding checks.
 - **CogSec candidacy.** Every write asserts `evaluateCogSecMemoryCandidacy`
   (risk classes, disposition allow/review/reject), optionally consuming an
   intake sink-gate decision for the `memory_write` sink; rejection throws

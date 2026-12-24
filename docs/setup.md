@@ -247,6 +247,21 @@ A slot that should stay quiet unless a lane asks for an effort, such as the
 seeded background slot, declares `capabilities.supportsReasoning: true` and sets
 `tuning.thinkingEffort: "none"`.
 
+**Zero retention, provider order and sampling.** A slot with
+`routing.zdrOnly: true` is only called on OpenRouter's zero-data-retention
+endpoints (`provider.zdr`); on any other provider the call is refused before
+anything is sent, and the lane's next slot answers on its own terms.
+`routing.providerOrder`, or the install's `openRouterProviderOrder` for images
+and for slots without one, names the providers OpenRouter tries first before it
+falls back to others; `tuning.topP`, `topK`, `frequencyPenalty` and
+`repetitionPenalty` are sent as set, to `generic_openai` endpoints too.
+`importProcessingRouteMode: "openrouter_zdr"` makes the zero-retention demand
+for every call on the `import_processing` lane, but no import job runs on that
+lane yet, so set `zdrOnly` on the slots that read imported material. OpenRouter
+counts "Safety Retention" endpoints as zero retention unless the account's
+privacy settings say "ZDR only", and embeddings, image models and web tools have
+no zero-retention setting here (psfn-framework-s9z49).
+
 Guarantees:
 
 - **Abort-safe**: aborting at any prompt writes zero files; a failure during

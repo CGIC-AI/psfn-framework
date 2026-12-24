@@ -85,12 +85,13 @@ export function resolveCatalogReference(
       ? entry.identity.model.trim().replace(/^openrouter\//u, '')
       : undefined);
   if (!catalogModel || !catalogModel.includes('/')) return undefined;
-  // The provider that serves the slot: the owner's explicit choice, else the
-  // first provider the slot's OpenRouter routing pins, else the model vendor.
-  const pinned = entry.routing?.providerOrder?.find(provider => provider.trim() !== '')?.trim().toLowerCase();
+  // The provider expected to serve the slot: the owner's explicit choice, else
+  // the one OpenRouter is asked to try first (it may fall back to another, and
+  // then reports what the call really cost), else the model vendor.
+  const triedFirst = entry.routing?.providerOrder?.find(provider => provider.trim() !== '')?.trim().toLowerCase();
   return {
     catalogModel,
-    upstreamProvider: entry.pricing?.upstreamProvider ?? pinned ?? authorSlug(catalogModel),
+    upstreamProvider: entry.pricing?.upstreamProvider ?? triedFirst ?? authorSlug(catalogModel),
   };
 }
 

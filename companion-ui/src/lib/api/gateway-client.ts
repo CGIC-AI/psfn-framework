@@ -450,6 +450,7 @@ export class CompanionGatewayClient {
   /** True when the gateway granted this session its main-thread history read. */
   canReadThreadHistory(): boolean {
     return this.ready
+      && this.socket?.readyState === SOCKET_OPEN
       && Boolean(this.session.eventCapabilities?.includes(COMPANION_UI_THREAD_HISTORY_CAPABILITY));
   }
 

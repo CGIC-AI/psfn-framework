@@ -252,6 +252,33 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     store.destroy();
   });
 
+  it('accepts a pending mark on a message to the companion and nowhere else', async () => {
+    const read = async (message: Record<string, unknown>) => {
+      const socket = new FakeSocket();
+      const client = await connectClient(socket, ['history-1'], STREAMING_READY);
+      const histories: unknown[] = [];
+      client.on('history', event => histories.push(event.messages));
+      client.readThreadHistory();
+      socket.message({ schemaVersion: 1, type: 'result', requestId: 'history-1', ok: true, result: [message] });
+      await flushAsyncMessage();
+      return { histories, closes: socket.closeCalls };
+    };
+    const question = { role: 'user', content: 'still asking', createdAt: 1, pending: true };
+    await expect(read(question)).resolves.toEqual({ histories: [[question]], closes: [] });
+    for (const message of [{ ...question, pending: false }, { ...question, role: 'assistant' }]) {
+      const { histories, closes } = await read(message);
+      expect(histories).toEqual([]);
+      expect(closes.at(-1)?.[0]).toBe(1002);
+    }
+  });
+
+  it('does not ask for the history over a socket that is closing', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['history-1'], STREAMING_READY);
+    socket.readyState = 2;
+    expect(client.canReadThreadHistory()).toBe(false);
+  });
+
   it('does not request history unless the gateway granted it, and rejects malformed history', async () => {
     const plain = new FakeSocket();
     const plainClient = await connectClient(plain, ['history-1']);

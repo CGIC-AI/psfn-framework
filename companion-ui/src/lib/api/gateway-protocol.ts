@@ -72,6 +72,7 @@ export interface GatewayThreadHistoryMessage {
   readonly role: 'user' | 'assistant';
   readonly content: string;
   readonly createdAt: number;
+  readonly pending?: true;
 }
 
 export interface GatewayResult {
@@ -183,8 +184,9 @@ export function parseThreadHistory(value: unknown): readonly GatewayThreadHistor
   const messages: GatewayThreadHistoryMessage[] = [];
   let characters = 0;
   for (const item of value) {
-    if (!isRecord(item) || !hasExactKeys(item, ['role', 'content', 'createdAt'])
+    if (!isRecord(item) || !hasExactKeys(item, ['role', 'content', 'createdAt'], ['pending'])
       || (item.role !== 'user' && item.role !== 'assistant')
+      || (item.pending !== undefined && (item.pending !== true || item.role !== 'user'))
       || typeof item.content !== 'string' || item.content.length === 0
       || item.content.length > MAX_TEXT_CHARACTERS
       || !Number.isSafeInteger(item.createdAt) || Number(item.createdAt) < 0) return undefined;
@@ -194,6 +196,7 @@ export function parseThreadHistory(value: unknown): readonly GatewayThreadHistor
       role: item.role,
       content: item.content,
       createdAt: Number(item.createdAt),
+      ...(item.pending ? { pending: true as const } : {}),
     }));
   }
   return Object.freeze(messages);

@@ -16,21 +16,43 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await server?.close(); });
 
-async function attachCluster(page: Page) {
+interface HistoryRow { role: 'user' | 'assistant'; content: string; createdAt: number; pending?: true }
+
+/** What the gateway behind the page is up to; a test changes it while the page is open. */
+interface Cluster {
+  available: boolean;
+  provider: 'discord' | 'admin_token';
+  idleMs: number;
+  /** Null: the server does not offer the durable thread (the Hub path). */
+  history: HistoryRow[] | null;
+  reply(content: string, companion: string): string | null;
+}
+
+async function attachCluster(page: Page, initial: Partial<Cluster> = {}) {
   const sockets = new Map<string, WebSocketRoute>();
+  const opened: WebSocketRoute[] = [];
+  const requests: string[] = [];
   const frames: Array<{ companionId: string; resource: string; body: unknown }> = [];
+  const cluster: Cluster = {
+    available: true, provider: 'discord', idleMs: 3600_000, history: null,
+    reply: (content, companion) => `Reply from ${companion}: ${content}`, ...initial,
+  };
   let signedIn = true;
   let displayStateBinding = 'a'.repeat(64);
   await page.route('**/v1/fleet-auth/**', async route => {
     const pathname = new URL(route.request().url()).pathname;
+    requests.push(pathname);
+    if (!cluster.available) { await route.fulfill({ status: 502 }); return; }
+    // A key owner has no session to renew.
+    if (cluster.provider === 'admin_token' && /\/session\/(?:csrf|refresh)$/u.test(pathname)) { await route.fulfill({ status: 401 }); return; }
     let body: unknown;
     switch (pathname) {
       case '/v1/fleet-auth/session/status':
-        body = signedIn ? { schemaVersion: 1, state: 'signed_in', displayStateBinding, guestMode: 'disabled', websocketPath: pathFor(CANOPY), human: { provider: 'discord', label: 'Partner', role: 'owner' } }
+        body = signedIn ? { schemaVersion: 1, state: 'signed_in', displayStateBinding, guestMode: 'disabled', websocketPath: pathFor(CANOPY), human: { provider: cluster.provider, label: 'Partner', role: 'owner' } }
           : { schemaVersion: 1, state: 'signed_out', guestMode: 'disabled' };
         break;
       case '/v1/fleet-auth/session/csrf': body = { csrfToken: 'c'.repeat(43) }; break;
-      case '/v1/fleet-auth/session/refresh': body = { csrfToken: 'c'.repeat(43), principalStatus: 'active', idleExpiresAt: new Date(Date.now() + 3600_000).toISOString(), absoluteExpiresAt: new Date(Date.now() + 7200_000).toISOString() }; break;
+      case '/v1/fleet-auth/session/refresh': body = { csrfToken: 'c'.repeat(43), principalStatus: 'active', idleExpiresAt: new Date(Date.now() + cluster.idleMs).toISOString(), absoluteExpiresAt: new Date(Date.now() + 7200_000).toISOString() }; break;
       case '/v1/fleet-auth/companions': body = { schemaVersion: 1, companions: [
         { companionId: CANOPY, displayName: 'Canopy', websocketPath: pathFor(CANOPY) },
         { companionId: MEADOW, displayName: 'Meadow', websocketPath: pathFor(MEADOW) },
@@ -47,18 +69,26 @@ async function attachCluster(page: Page) {
   await page.routeWebSocket('**/companion-ui/companions/*/ws', socket => {
     const companionId = new URL(socket.url()).pathname.split('/')[3]!;
     sockets.set(companionId, socket);
+    opened.push(socket);
     socket.onMessage(raw => {
       const frame = JSON.parse(String(raw));
       if (frame.type === 'session.configure') {
         socket.send(JSON.stringify({ schemaVersion: 1, type: 'session.ready', device: { id: 'shared-display', label: 'Shared display' },
-          capabilities: ['text', 'audio_output', 'touch'], telemetryScopes: ['status', 'approvals'], eventCapabilities: ['approvals.v2'] }));
+          capabilities: ['text', 'audio_output', 'touch'], telemetryScopes: ['status', 'approvals'],
+          eventCapabilities: ['approvals.v2', ...(cluster.history ? ['thread.history.v1'] : [])] }));
         return;
       }
       frames.push({ companionId, resource: frame.resource, body: frame.body });
       let result: unknown;
       switch (frame.resource) {
         case 'shards.list': result = []; break;
-        case 'conversation.interact': result = { content: `Reply from ${companionId === CANOPY ? 'Canopy' : 'Meadow'}: ${frame.body.content}`, channelId: `fixture-${companionId}`, inputTokens: 1, outputTokens: 1 }; break;
+        case 'conversation.history': result = cluster.history; break;
+        case 'conversation.interact': {
+          const content = cluster.reply(frame.body.content, companionId === CANOPY ? 'Canopy' : 'Meadow');
+          if (content === null) return;
+          result = { content, channelId: `fixture-${companionId}`, inputTokens: 1, outputTokens: 1 };
+          break;
+        }
         case 'conversation.interrupt': result = { interrupted: true, interactionId: frame.body.interactionId }; break;
         case 'confirmations.resolve': result = { id: frame.body.id, status: frame.body.decision === 'approve' ? 'approved' : 'denied', message: 'Recorded', executed: false }; break;
         case 'embodiment.status': result = { generation: 0, version: 0, primaryPresent: false, currentDeviceIsPrimary: false, lastDecision: null }; break;
@@ -70,7 +100,23 @@ async function attachCluster(page: Page) {
   });
   await page.goto(`${origin}/companion-ui/`);
   await expect(page.getByLabel('Message your companion', { exact: true })).toBeEnabled();
-  return { sockets, frames, switchAccount: () => { displayStateBinding = 'b'.repeat(64); } };
+  return {
+    cluster, sockets, opened, requests, frames,
+    switchAccount: () => { displayStateBinding = 'b'.repeat(64); },
+    signOut: () => { signedIn = false; },
+  };
+}
+
+/** Everything a page can keep on the device after it is closed. */
+async function storedOnDevice(page: Page): Promise<string> {
+  return await page.evaluate(async () => {
+    const cached: string[] = [];
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name);
+      for (const request of await cache.keys()) cached.push(request.url, await (await cache.match(request))?.text() ?? '');
+    }
+    return JSON.stringify([{ ...localStorage }, { ...sessionStorage }, await indexedDB.databases(), document.cookie, cached]);
+  });
 }
 
 async function selectCompanion(page: Page, label: string) {
@@ -165,6 +211,101 @@ for (const boundary of ['companion selection', 'socket loss', 'approval polling'
     await expect(page.getByLabel('Partner authority')).toContainText('Partner');
   });
 }
+
+test('keeps thread and draft through a lost connection and picks up the reply that was being written', async ({ page }) => {
+  const { cluster, sockets, opened } = await attachCluster(page, { history: [], reply: () => null });
+  const composer = page.getByLabel('Message your companion', { exact: true });
+  const log = page.getByRole('log');
+  await composer.fill('Tell me a story');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  await composer.fill('and after that');
+  await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+
+  const asked: HistoryRow = { role: 'user', content: 'Tell me a story', createdAt: 1_800_000_000_000 };
+  cluster.history = [{ ...asked, pending: true }];
+  sockets.get(CANOPY)!.close({ code: 4401, reason: 'authority changed' });
+  await expect(page.getByRole('button', { name: 'Avatar', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Thread', exact: true }).click();
+  await expect(log.getByText('Canopy is still writing a reply.', { exact: true })).toBeVisible();
+  await expect(log.getByText('Tell me a story', { exact: true })).toHaveCount(1);
+  await expect(composer).toHaveValue('and after that');
+  await expect(composer).toBeEnabled();
+  expect(opened).toHaveLength(2);
+
+  cluster.history = [asked, { role: 'assistant', content: 'Once upon a time.', createdAt: 1_800_000_009_000 }];
+  await expect(log.getByText('Once upon a time.', { exact: true })).toBeVisible();
+  await expect(log.getByText('Canopy is still writing a reply.', { exact: true })).toHaveCount(0);
+  await expect(composer).toHaveValue('and after that');
+
+  const stored = await storedOnDevice(page);
+  for (const text of ['Tell me a story', 'Once upon a time.', 'and after that']) expect(stored).not.toContain(text);
+});
+
+test('shows which message was lost with the connection', async ({ page }) => {
+  const { sockets } = await attachCluster(page, { history: [], reply: () => null });
+  await page.getByLabel('Message your companion', { exact: true }).fill('Did you get this?');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  sockets.get(CANOPY)!.close({ code: 4403, reason: 'denied' });
+  const row = page.getByRole('article').filter({ hasText: 'Did you get this?' });
+  await expect(row.getByText('Not answered. Copy it to send it again.', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Message your companion', { exact: true })).toBeEnabled();
+});
+
+test('comes back by itself when the gateway does', async ({ page }) => {
+  const { cluster, sockets, requests } = await attachCluster(page, { history: [] });
+  cluster.history = [{ role: 'user', content: 'Said before the restart', createdAt: 1_800_000_000_000 }];
+  cluster.available = false;
+  sockets.get(CANOPY)!.close({ code: 1012, reason: 'service restart' });
+  await expect(page.getByLabel('Partner authority')).toContainText('Unavailable offline');
+  await expect(page.getByLabel('Message your companion', { exact: true })).toBeDisabled();
+  // Trying again in the background leaves the page alone.
+  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+  const tries = requests.length;
+  await expect.poll(() => requests.length, { timeout: 10_000 }).toBeGreaterThan(tries + 1);
+  await expect(page.getByRole('button', { name: 'Close Settings' })).toBeVisible();
+  cluster.available = true;
+  await expect(page.getByText('Said before the restart', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Close Settings' }).click();
+  await expect(page.getByLabel('Message your companion', { exact: true })).toBeEnabled();
+});
+
+test('opens a new connection when it renews the session, but gives a reply some time first', async ({ page }) => {
+  const { cluster, opened, frames } = await attachCluster(page, { history: [], idleMs: 8_000, reply: () => null });
+  const composer = page.getByLabel('Message your companion', { exact: true });
+  await composer.fill('Take your time');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  await expect.poll(() => frames.filter(frame => frame.resource === 'conversation.interact').length).toBe(1);
+  // Renewal is due after four seconds, but the companion is still writing.
+  await page.waitForTimeout(7_000);
+  expect(opened).toHaveLength(1);
+  cluster.history = [{ role: 'user', content: 'Take your time', createdAt: 1_800_000_000_000 }];
+  await expect.poll(() => opened.length, { timeout: 10_000 }).toBe(2);
+  await expect(composer).toBeEnabled();
+  await expect(page.getByText('Take your time', { exact: true })).toHaveCount(1);
+});
+
+test('leaves a key owner alone, who has no session to renew', async ({ page }) => {
+  const { requests, opened } = await attachCluster(page, { provider: 'admin_token', history: [] });
+  const approvalReads = () => requests.filter(path => path === '/v1/fleet-auth/approvals').length;
+  const before = approvalReads();
+  await expect.poll(approvalReads, { timeout: 12_000 }).toBeGreaterThan(before);
+  await expect(page.locator('.error-toast')).toHaveCount(0);
+  expect(requests.some(path => /\/session\/(?:csrf|refresh)$/u.test(path))).toBe(false);
+  expect(opened).toHaveLength(1);
+  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+  await expect(page.getByText('Administrator token · owner', { exact: true })).toBeVisible();
+});
+
+test('says when nobody is signed in and offers the sign-in page', async ({ page }) => {
+  const { signOut, sockets } = await attachCluster(page, { history: [{ role: 'user', content: 'Private words', createdAt: 1 }] });
+  await expect(page.getByText('Private words', { exact: true })).toBeVisible();
+  signOut();
+  sockets.get(CANOPY)!.close({ code: 4401, reason: 'authority changed' });
+  await expect(page.getByText('You are signed out. Sign in to talk with your companion.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toHaveAttribute('href', '/fleet/login');
+  await expect(page.getByText('Private words', { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel('Message your companion', { exact: true })).toBeDisabled();
+});
 
 test('uses selected local sprite artwork only for its companion', async ({ page }) => {
   await attachCluster(page);

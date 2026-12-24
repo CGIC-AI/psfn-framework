@@ -286,7 +286,7 @@ test('fake OAuth, enrolled Hub, and shared-display lifecycle remain separated an
     await expect(page.getByLabel('Partner authority')).toContainText('Signed out');
     await openSettings(page);
     await expect(page.getByLabel('Account and device authority').getByText('Not attached')).toBeVisible();
-    await page.getByRole('button', { name: 'Sign in with Discord' }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 
     await expect(page.getByLabel('Partner authority')).toContainText('Discord user 1');
     await expect(page.getByLabel('Device authority', { exact: true })).toContainText('Office display');
@@ -364,7 +364,7 @@ test('fake OAuth, enrolled Hub, and shared-display lifecycle remain separated an
     expect(process.rejectedUpgradePaths).toEqual([OTHER_COMPANION_PATH]);
 
     await openSettings(page);
-    await page.getByRole('button', { name: 'Sign in with Discord' }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByLabel('Partner authority')).toContainText('Discord user 3');
     await expect.poll(() => sockets.length).toBe(5);
 
@@ -377,7 +377,7 @@ test('fake OAuth, enrolled Hub, and shared-display lifecycle remain separated an
     await expect(page.getByLabel('Message your companion')).toBeDisabled();
 
     await openSettings(page);
-    await page.getByRole('button', { name: 'Sign in with Discord' }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByLabel('Partner authority')).toContainText('Discord user 4');
     await expect.poll(() => sockets.length).toBe(6);
 

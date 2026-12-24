@@ -142,6 +142,8 @@ export async function withFleetSessionTransitionLock<T>(
 
 export class FleetSessionClient {
   private renewalDueAtMs = 0;
+  /** A busy page may put renewal off until here, still well before the session expires. */
+  private renewalDeadlineMs = 0;
   /** Set from the last status: an ADMIN_TOKEN key session has nothing to renew. */
   private keyMode = false;
 
@@ -195,11 +197,17 @@ export class FleetSessionClient {
     });
   }
 
-  async renewIfDue(): Promise<void> {
-    if (this.keyMode || Date.now() < this.renewalDueAtMs) return;
-    await withFleetSessionTransitionLock(async transitionSignal => {
+  /**
+   * True when it renewed. That replaces the session, and the gateway closes
+   * the sockets the old one opened, so a `busy` page waits for a quiet moment.
+   */
+  async renewIfDue(busy = false): Promise<boolean> {
+    const due = (): boolean => !this.keyMode
+      && Date.now() >= (busy ? this.renewalDeadlineMs : this.renewalDueAtMs);
+    if (!due()) return false;
+    return await withFleetSessionTransitionLock(async transitionSignal => {
+      if (!due()) return false;
       const now = Date.now();
-      if (now < this.renewalDueAtMs) return;
       const csrf = await this.readCsrf(transitionSignal);
       const response = await this.fetchImpl(REFRESH_PATH, {
         method: 'POST',
@@ -236,6 +244,8 @@ export class FleetSessionClient {
         throw new FleetSessionProtocolError('Fleet session renewal was malformed');
       }
       this.renewalDueAtMs = now + Math.floor((idleExpiresAtMs - now) / 2);
+      this.renewalDeadlineMs = now + Math.floor((idleExpiresAtMs - now) * 3 / 4);
+      return true;
     });
   }
 

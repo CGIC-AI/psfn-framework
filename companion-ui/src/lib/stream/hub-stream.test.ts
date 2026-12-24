@@ -715,6 +715,51 @@ describe('hub stream store control + artifact wiring', () => {
     expect(store.snapshot().artifactPreviews['art-1']).toMatchObject({ status: 'ready' });
     store.destroy();
   });
+
+  it('reads the history again until no reply is pending', () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeHistoryClient();
+      const store = new HubStreamStore(client);
+      const question = { role: 'user' as const, content: 'still asking', createdAt: 1 };
+      const pending = { ...question, pending: true as const };
+      expect(store.readThreadHistory()).toBe(true);
+      expect(client.reads).toBe(1);
+
+      client.emit('history', { messages: [pending] });
+      vi.advanceTimersByTime(60_000);
+      expect(client.reads).toBe(2);
+      client.emit('history', { messages: [pending] });
+      vi.advanceTimersByTime(60_000);
+      expect(client.reads).toBe(3);
+      client.emit('history', {
+        messages: [question, { role: 'assistant', content: 'the answer', createdAt: 2 }],
+      });
+      vi.advanceTimersByTime(60_000);
+      expect(client.reads).toBe(3);
+      expect(store.snapshot().messages.map(({ content, reply }) => [content, reply]))
+        .toEqual([['still asking', undefined], ['the answer', undefined]]);
+
+      const closed = new HubStreamStore(client);
+      client.emit('history', { messages: [pending] });
+      store.destroy();
+      closed.destroy();
+      vi.advanceTimersByTime(60_000);
+      expect(client.reads).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the main thread again when a shard is left', () => {
+    const client = new FakeHistoryClient();
+    const store = new HubStreamStore(client);
+    store.selectShard('shard-1');
+    expect(client.reads).toBe(0);
+    store.selectShard(null);
+    expect(client.reads).toBe(1);
+    store.destroy();
+  });
 });
 
 class FakeHubClient implements HubStreamClientLike {
@@ -794,6 +839,23 @@ class FakeHubClient implements HubStreamClientLike {
     for (const listener of this.listeners.get(type) ?? []) {
       listener(event as never);
     }
+  }
+}
+
+/** A transport whose server granted the history read. */
+class FakeHistoryClient extends FakeHubClient {
+  reads = 0;
+
+  canReadThreadHistory(): boolean {
+    return true;
+  }
+
+  readThreadHistory(): void {
+    this.reads += 1;
+  }
+
+  selectShard(): void {
+    return;
   }
 }
 

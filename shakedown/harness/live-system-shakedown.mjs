@@ -51,6 +51,7 @@ import {
   evaluateApprovalRoutingProbe,
   evaluateTierToolConformanceEvidence,
   collectCapabilityMatrixProofFailures,
+  collectDisabledToolProofFailures,
 } from './lib/capability-matrix.mjs';
 import { runHostCleanupSteps } from './lib/host-cleanup.mjs';
 import { validatePersistedProof } from './lib/persisted-proofs.mjs';
@@ -3235,6 +3236,13 @@ function buildCapabilityMatrixCase(ctx) {
         capabilityMatrix: grid,
         approvalRouting,
         shardBackendRouting: beforeChecks?.productionProbe?.shardBackend ?? null,
+        // The standard tiers keep the operator's own disabledTools.
+        disabledToolFailures: EXPECTED_CAPABILITY_TIER === 'custom'
+          ? collectDisabledToolProofFailures({
+              adaptiveTools: await fetchJson(`${ADMIN_BASE}/api/admin/tools/adaptive`),
+              gate: beforeChecks?.productionProbe?.disabledTool,
+            })
+          : [],
         cleanup,
         cleanupErrors,
       };
@@ -3252,6 +3260,7 @@ function buildCapabilityMatrixCase(ctx) {
     validateParsedAssistant: ({ sideChecks }) => {
       const failures = [
         ...collectCapabilityMatrixProofFailures(sideChecks?.capabilityMatrix),
+        ...(sideChecks?.disabledToolFailures ?? []),
       ];
       if (sideChecks?.approvalRouting && sideChecks.approvalRouting.matches !== true) {
         failures.push(

@@ -13,5 +13,5 @@ export const CAPABILITY_MATRIX_PROBES: readonly CapabilityMatrixProbe[];
 export const CAPABILITY_MATRIX_CUSTOM_OWNER: Readonly<{
   tier: 'custom';
   customTokens: readonly CapabilityToken[];
-  disabledTools: readonly string[];
+  disabledTools: readonly [string];
 }>;

@@ -5,6 +5,7 @@
 // of them changes, this fails before a live run does.
 
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,11 +13,13 @@ import test from 'node:test';
 
 import { validateToolArguments } from '@earendil-works/pi-ai';
 
+import { ToolRuntimeFacade } from '../../../src/core/agent/substrate-agent/tool-runtime-facade.js';
 import { createProviderFactoryToolCatalog } from '../../../src/core/agent/tool-surface/canonical-tool-catalog.test-support.js';
 import { getCanonicalToolSurface } from '../../../src/core/agent/tool-surface/registry.js';
 import { createIdentityTool } from '../../../src/core/identity/prompt-tools.js';
 import { INTAKE_FIREWALL_OFF_SELF_AUTHORED_MUTATION_RUNTIME } from '../../../src/core/session/intake-sink-gating.js';
 import { HYBRID_CODE_MODE_DIRECT_WIRE_TOOLS } from '../../../src/core/tools/code-mode-execute.js';
+import { AdminAdaptiveToolsDataService } from '../../../src/operator/garden/services/adaptive-tools-service.js';
 import { classifyExecutedToolCallOutcome } from '../../../src/shared/contracts/tool-call-outcome.js';
 import { resolveExplicitlyRequestedToolNames } from '../../../src/shared/tools/explicit-tool-request.js';
 import { gateToolWithCapabilities } from '../../../src/system/capabilities/gate.js';
@@ -33,6 +36,7 @@ import {
   CAPABILITY_MATRIX_TIERS,
   buildApprovalRoutingExecution,
   buildCapabilityMatrixExecutionPlan,
+  collectDisabledToolProofFailures,
   evaluateCapabilityMatrix,
 } from '../lib/capability-matrix.mjs';
 
@@ -222,6 +226,42 @@ test('every message orders a real tool with valid arguments that need only the p
       assert.deepEqual(resolveToolRequiredCapabilities(tool, args), [tokenOf.get(executionId)], executionId);
     }
   }
+});
+
+test('the disabled tool leaves the real catalogue only because its owner disables it', async () => {
+  const { disabledTools } = CAPABILITY_MATRIX_CUSTOM_OWNER;
+  assert.ok(!CAPABILITY_MATRIX_PROBES.some((probe) => disabledTools.includes(probe.toolName)), 'no probe needs it');
+
+  // What the deployment answers on the Garden route the harness reads.
+  const adaptiveToolsFor = async (disabled) => {
+    const access = {
+      getTier: () => 'custom',
+      getGrantedTokens: () => new Set(),
+      has: () => false,
+      getDisabledTools: () => new Set(disabled),
+      isToolDisabled: (name) => disabled.includes(name),
+    };
+    const facade = new ToolRuntimeFacade({
+      config: {},
+      resolveCapabilityAccess: () => access,
+      withCapabilityGates: (tools) => tools.map((tool) => gateToolWithCapabilities(tool, () => access)),
+    });
+    for (const tool of CATALOG.values()) facade.registerTool(tool, 'extended');
+    const garden = new AdminAdaptiveToolsDataService({ eventBus: new EventEmitter(), stateProvider: facade });
+    return { body: await garden.getAdaptiveToolsData() };
+  };
+  const [name] = disabledTools;
+  const gated = gateToolWithCapabilities(CATALOG.get(name), () => ({ isToolDisabled: () => true, getTier: () => 'custom' }));
+  const gate = { handlerReached: false, result: await gated.execute('disabled', {}) };
+
+  assert.deepEqual(
+    collectDisabledToolProofFailures({ adaptiveTools: await adaptiveToolsFor(disabledTools), gate }),
+    [],
+  );
+  assert.deepEqual(
+    collectDisabledToolProofFailures({ adaptiveTools: await adaptiveToolsFor([]), gate }),
+    [`the deployment still offers the disabled tool ${name}`],
+  );
 });
 
 test('every in-process probe names a real tool action that needs only the probed token', () => {

@@ -20,7 +20,7 @@ export const CAPABILITY_MATRIX_TIERS = Object.freeze([
 // The three standard tiers grant every token, so only `custom` can prove that
 // the gate still refuses. This is the one narrow owner that phase runs with
 // (run-live-shakedown-matrix.sh writes the same file to the deployment): every
-// probed token it leaves out must be refused.
+// probed token it leaves out must be refused, and so must the tool it disables.
 export const CAPABILITY_MATRIX_CUSTOM_OWNER = customOwner;
 
 const probe = ({ args, ...entry }) => Object.freeze({ ...entry, args: Object.freeze(args) });
@@ -708,6 +708,30 @@ export function collectCapabilityMatrixProofFailures(grid) {
       'capability matrix certification is incomplete: unimplemented exemption(s) '
       + `${labels.join(', ')}`,
     );
+  }
+  return failures;
+}
+
+/**
+ * `disabledTools` is the other restriction an owner can set. A companion is offered
+ * every registered tool its owner does not disable, so the tool the custom owner
+ * disables must be registered (or its absence proves nothing), missing from the
+ * deployed catalogue, and refused by the production gate when called anyway.
+ */
+export function collectDisabledToolProofFailures({ adaptiveTools, gate }) {
+  const [toolName] = CAPABILITY_MATRIX_CUSTOM_OWNER.disabledTools;
+  const { state, catalog } = adaptiveTools?.body ?? {};
+  const failures = [];
+  if (
+    ![...(state?.coreTools ?? []), ...(state?.extendedTools ?? [])].includes(toolName)
+    || !Array.isArray(catalog?.tools)
+  ) {
+    failures.push(`disabledTools unproven: ${toolName} is not registered on the deployment`);
+  } else if (catalog.tools.some((tool) => tool?.name === toolName)) {
+    failures.push(`the deployment still offers the disabled tool ${toolName}`);
+  }
+  if (gate?.handlerReached !== false || gate.result?.details?.toolDisabledByOverride !== true) {
+    failures.push(`the capability gate did not refuse the disabled tool ${toolName}`);
   }
   return failures;
 }

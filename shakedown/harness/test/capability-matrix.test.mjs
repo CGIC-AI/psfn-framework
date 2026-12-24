@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 
 import {
+  CAPABILITY_MATRIX_CUSTOM_OWNER,
   CAPABILITY_MATRIX_PROBES,
   buildCapabilityMatrixSideEffectEvidence,
   buildCapabilityMatrixExecutionPlan,
@@ -17,6 +18,7 @@ import {
   evaluateApprovalRoutingProbe,
   evaluateTierToolConformanceEvidence,
   collectCapabilityMatrixProofFailures,
+  collectDisabledToolProofFailures,
 } from '../lib/capability-matrix.mjs';
 
 // What the product grants, requires and offers is checked against the real modules
@@ -43,7 +45,7 @@ const matrixRunnerSource = readFileSync(
 assert.doesNotMatch(
   matrixRunnerSource,
   /AUTONOMOUS_CASES=.*lifecycle_(?:restart|rebuild)/u,
-  'the default three-tier matrix never executes destructive lifecycle cases',
+  'the default matrix never executes destructive lifecycle cases',
 );
 assert.match(
   matrixRunnerSource,
@@ -94,6 +96,11 @@ assert.match(
   liveHarnessSource,
   /accepted_unavailable[\s\S]*?denial: EXPECTED_CAPABILITY_TIER === 'custom' \? 'missing_token' : 'tier'[\s\S]*?shardBackend\?\.denial !== expectedShardBackend\.denial/u,
   'the live matrix requires a non-autonomous shard rejection to name the gate that refused it',
+);
+assert.match(
+  liveHarnessSource,
+  /disabledToolFailures: EXPECTED_CAPABILITY_TIER === 'custom'[\s\S]*?\.\.\.\(sideChecks\?\.disabledToolFailures \?\? \[\]\)/u,
+  'the live custom phase judges its disabled tool',
 );
 assert.doesNotMatch(
   readFileSync(
@@ -851,5 +858,39 @@ const staleConformance = evaluateTierToolConformanceEvidence({
 assert.equal(staleConformance.matches, false);
 assert.equal(staleConformance.tierMatches, false);
 assert.equal(staleConformance.latestMatches, false);
+
+// The owner's other restriction. A tool that is merely absent proves nothing: it
+// must be registered, left out of what the companion is offered, and refused.
+{
+  const [disabled] = CAPABILITY_MATRIX_CUSTOM_OWNER.disabledTools;
+  const deployment = ({ registered = [disabled], offered = ['memory'] } = {}) => ({
+    ok: true,
+    status: 200,
+    body: {
+      state: { coreTools: ['memory'], extendedTools: registered },
+      catalog: { tools: offered.map((name) => ({ name })) },
+    },
+  });
+  const refused = {
+    handlerReached: false,
+    result: { details: { isError: true, capabilityDenied: true, toolDisabledByOverride: true, tier: 'custom' } },
+  };
+  const proof = (overrides = {}) => (
+    collectDisabledToolProofFailures({ adaptiveTools: deployment(), gate: refused, ...overrides })
+  );
+  assert.deepEqual(proof(), []);
+  for (const [overrides, reason] of [
+    [{ adaptiveTools: deployment({ offered: ['memory', disabled] }) }, /still offers the disabled tool/u],
+    [{ adaptiveTools: deployment({ registered: [] }) }, /not registered/u],
+    [{ adaptiveTools: { ok: false, status: 502, body: null } }, /not registered/u],
+    [{ gate: { ...refused, handlerReached: true } }, /did not refuse/u],
+    [{ gate: { ...refused, result: { details: { isError: true, capabilityDenied: true, missingTokens: ['memory.write'] } } } }, /did not refuse/u],
+    [{ gate: null }, /did not refuse/u],
+  ]) {
+    const failures = proof(overrides);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], reason);
+  }
+}
 
 console.log('capability matrix contract tests passed');

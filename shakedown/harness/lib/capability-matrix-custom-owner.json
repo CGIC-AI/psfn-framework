@@ -10,5 +10,5 @@
     "issue.read",
     "repl.execute"
   ],
-  "disabledTools": []
+  "disabledTools": ["north_star"]
 }

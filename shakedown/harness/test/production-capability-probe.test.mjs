@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
+  CAPABILITY_MATRIX_CUSTOM_OWNER,
   CAPABILITY_MATRIX_PROBES,
   CAPABILITY_MATRIX_TIERS,
   buildCapabilityMatrixExecutionPlan,
@@ -63,6 +64,7 @@ for (const [tier, probe] of probes) {
 
   if (tier !== 'custom') {
     assert.deepEqual(probe.gates.filter((entry) => !entry.handlerReached), [], `${tier} is granted everything`);
+    assert.equal(probe.disabledTool, null, `${tier} keeps the operator's own disabledTools`);
   }
 }
 
@@ -80,6 +82,11 @@ assert.deepEqual(restart.result.details, {
   missingTokens: ['lifecycle.restart'],
 });
 assert.equal(gateOf('custom', 'memory_write').handlerReached, true, 'custom still allows what its owner grants');
+
+const { disabledTool } = probes.get('custom');
+assert.equal(disabledTool.toolName, CAPABILITY_MATRIX_CUSTOM_OWNER.disabledTools[0]);
+assert.equal(disabledTool.handlerReached, false, 'the gate refuses the tool the custom owner disables');
+assert.equal(disabledTool.result.details.toolDisabledByOverride, true, 'and says that disabledTools is why');
 
 // Only autonomous may ask for a container shard. The other standard tiers are
 // refused by name, and custom because its owner lacks shard.spawn.

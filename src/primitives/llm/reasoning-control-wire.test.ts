@@ -193,6 +193,7 @@ describe('thinking control on the provider wire', () => {
       ['Claude', 'anthropic/claude-sonnet-4.6', {}, {}, SWITCHED_OFF],
       ['GLM 5.4', GLM, {}, {}, { limit: 8192 }],
       ['GLM 5.4 on a card with level names of its own', GLM, {}, { thinkingLevelMap: LEVELS }, { limit: 8192 }],
+      ['GLM 5.4 on a card that says it cannot reason', GLM, {}, { supportsReasoning: false }, { limit: 8192 }],
       [
         'DeepSeek at a requested effort on a card that says it cannot reason',
         DEEPSEEK, { thinkingEffort: 'low' }, { supportsReasoning: false }, { limit: 8192, reasoning: { effort: 'low' } },

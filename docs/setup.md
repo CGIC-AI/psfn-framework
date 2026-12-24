@@ -250,12 +250,16 @@ seeded background slot, declares `capabilities.supportsReasoning: true` and sets
 **Short internal calls.** Reviews and other background calls ask for a short
 answer, for example 200 or 1,200 tokens. Thinking counts against the same limit,
 so that small number is sent only when the model is known not to think on the
-call: its card says `capabilities.supportsReasoning: false`, the model catalogue
-lists it without reasoning, or the off control goes out. Otherwise the slot's own
-`maxOutputTokens` applies. No catalogue describes a `generic_openai` model, so
-declare `supportsReasoning: false` for one that cannot think. For one that can, a
-plain chat completions endpoint gets an off control only when the card names its
-value, for example `"off": "none"` in `thinkingLevelMap`; z.ai and DeepSeek have a
+call: the off control goes out with it, the model catalogue lists the model
+without reasoning, or its card says `capabilities.supportsReasoning: false`.
+Otherwise the slot's own `maxOutputTokens` applies. Calls to `openai`,
+`anthropic`, `google` and `mistral` providers are built from the catalogue, so
+there a card's `false` counts only if the catalogue agrees.
+
+No catalogue describes a `generic_openai` model, so declare
+`supportsReasoning: false` for one that cannot think. For one that can, a plain
+chat completions endpoint gets an off control only when the card names its value,
+for example `"off": "none"` in `thinkingLevelMap`; z.ai and DeepSeek have a
 control of their own.
 
 Guarantees:

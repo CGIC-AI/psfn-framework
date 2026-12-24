@@ -22,6 +22,7 @@ import {
 } from '../lib/fleet-approval-routing.js';
 import { deriveArtifactShelfState, readArtifactPreview } from '../lib/artifacts.js';
 import { FleetSessionClient } from '../lib/fleet-session.js';
+import { markConversation } from '../lib/fleet-session-renewal.js';
 import {
   getServiceWorkerUpdateReady,
   subscribeToServiceWorkerUpdates,
@@ -500,12 +501,18 @@ export function App({ onAccessSettled }: {
     if (streamState.connection === 'ready') await connect(websocketPathForSelectedCompanion());
   }
 
+  function conversing({ phase, liveUser, voicePlayback: { bracketOpen } }: HubStreamState): boolean {
+    return phase === 'responding' || liveUser !== null || bracketOpen
+      || browserMic.state.phase === 'requesting' || voicePlayback.active || z02Link.state.phase === 'linked';
+  }
+  // No other page may replace the session meanwhile.
+  const conversationHere = conversing(streamState);
+  useEffect(() => { markConversation(conversationHere); }, [conversationHere]);
+
   async function renewSession(): Promise<boolean> {
     const session = fleetSessionRef.current;
     const store = storeRef.current;
-    const conversing = ({ phase, liveUser, voicePlayback: { bracketOpen } }: HubStreamState) => phase === 'responding'
-      || liveUser !== null || bracketOpen || browserMic.state.phase === 'requesting' || voicePlayback.active || z02Link.state.phase === 'linked';
-    if (!session?.renewalDue(conversing(streamState))) return false;
+    if (!session || !await session.renewalDue(conversing(streamState))) return false;
     // Somebody may have begun to speak, and no word of it is known yet. Listening ends first, and shows whether there was one.
     const paused = await browserMic.pause();
     let renewed = false;

@@ -9,6 +9,7 @@ import {
 import { SpeechPlayer } from '$companion/audio/speech-player.js';
 import type { PcmAudioStreamPort } from '$companion/api/pcm-audio.js';
 import { parseFleetRoster } from '$companion/fleet-roster.js';
+import { markConversation } from '$companion/fleet-session-renewal.js';
 import {
   createInitialHubStreamState,
   HubStreamStore,
@@ -143,12 +144,6 @@ export class PresenceSession {
     void this.connect();
   }
 
-  /** Somebody is talking or waiting for an answer: not the moment to replace the session. */
-  get busy(): boolean {
-    return this.microphone !== 'off'
-      || (this.link === 'open' && ['thinking', 'speaking'].includes(this.phase()));
-  }
-
   retry(): void {
     if (this.link !== 'lost' && this.link !== 'no_permission') return;
     this.link = 'connecting';
@@ -239,6 +234,7 @@ export class PresenceSession {
     this.release();
     this.player.close();
     clearTimeout(this.subtitleTimer);
+    markConversation(false);
   }
 
   private async connect(): Promise<void> {
@@ -412,6 +408,8 @@ export class PresenceSession {
 
   private publish(returned: string | null = null): void {
     const phase = this.phase();
+    // Somebody is talking or waiting for an answer: not the moment for any page to replace the session.
+    markConversation(this.microphone !== 'off' || phase === 'thinking' || phase === 'speaking');
     const subtitle = subtitleOf(this.stream, this.speaking, this.lastSpokeAtMs);
     clearTimeout(this.subtitleTimer);
     if (subtitle?.untilMs) this.subtitleTimer = setTimeout(() => { this.publish(); }, subtitle.untilMs - Date.now());

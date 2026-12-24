@@ -23,9 +23,15 @@ function json(value: unknown, status = 200): Response {
   });
 }
 
+/** Another page of this browser is in the middle of a conversation. */
+let talkingElsewhere = false;
+
 beforeEach(() => {
+  localStorage.clear();
+  talkingElsewhere = false;
   vi.stubGlobal('navigator', {
     locks: {
+      query: async () => ({ held: talkingElsewhere ? [{ name: 'fleet-session-conversation', mode: 'shared' }] : [] }),
       request: async <T>(
         _name: string,
         _options: LockOptions,
@@ -162,6 +168,43 @@ describe('fleet session protocol', () => {
     await expect(client.renewIfDue(true)).resolves.toBe(true);
     now += 20 * 60_000;
     await expect(client.renewIfDue(false)).resolves.toBe(true);
+  });
+
+  describe('with other pages open', () => {
+    let now: number;
+    const fetchImpl = vi.fn(async (path: string) => json(path.endsWith('/csrf') ? { csrfToken: 'c'.repeat(43) } : {
+      csrfToken: 'd'.repeat(43),
+      principalStatus: 'active',
+      idleExpiresAt: new Date(now + 40 * 60_000).toISOString(),
+      absoluteExpiresAt: '2026-08-05T20:00:00.000Z',
+    }));
+    const openPage = () => new FleetSessionClient(fetchImpl as unknown as typeof fetch);
+    beforeEach(() => {
+      now = Date.parse('2026-08-05T12:00:00.000Z');
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+    });
+
+    it('does not renew again because a page is opened', async () => {
+      await expect(openPage().renewIfDue()).resolves.toBe(true);
+      now += 19 * 60_000;
+      await expect(openPage().renewIfDue()).resolves.toBe(false);
+      now += 60_000;
+      await expect(openPage().renewIfDue()).resolves.toBe(true);
+    });
+
+    it('waits for a conversation on another page as for its own', async () => {
+      talkingElsewhere = true;
+      // Whoever talks there renews in time. This page cannot know how much is left.
+      await expect(openPage().renewIfDue()).resolves.toBe(false);
+      talkingElsewhere = false;
+      const page = openPage();
+      await expect(page.renewIfDue()).resolves.toBe(true);
+      talkingElsewhere = true;
+      now += 29 * 60_000;
+      await expect(page.renewIfDue()).resolves.toBe(false);
+      now += 60_000;
+      await expect(page.renewIfDue()).resolves.toBe(true);
+    });
   });
 
   it('fails closed when a browser cannot coordinate origin-wide session transitions', async () => {

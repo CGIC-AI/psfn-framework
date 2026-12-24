@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SatelliteHubWebSocketLike } from '$companion/api/client.js';
+import { conversationUnderWay } from '$companion/fleet-session-renewal.js';
 import { browserSocketUrl, PresenceSession, readAccess, type PresenceEnvironment, type PresenceView } from './presence-session';
 import { turnOf } from './view';
 
@@ -367,7 +368,8 @@ describe('talking with her', () => {
     await page.openLine();
     await page.session.toggleMicrophone();
     expect(page.view()).toMatchObject({ phase: 'listening', microphone: 'on' });
-    expect(page.session.busy).toBe(true);
+    // No page of this browser replaces the session now.
+    await expect(conversationUnderWay()).resolves.toBe(true);
 
     page.session.send('Tell me a story');
     page.speak(true);
@@ -381,6 +383,10 @@ describe('talking with her', () => {
     await page.session.toggleMicrophone();
     expect(page.capture.stop).toHaveBeenCalled();
     expect(page.view().microphone).toBe('off');
+    page.session.stop();
+    page.session.dispose();
+    await page.flush();
+    await expect(conversationUnderWay()).resolves.toBe(false);
   });
 
   it('says why the microphone went off', async () => {

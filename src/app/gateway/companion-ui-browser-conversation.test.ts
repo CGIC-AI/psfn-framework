@@ -35,10 +35,22 @@ describe('A signed-in browser and its conversation', () => {
     return socket;
   }
 
-  async function history(socket: SurfaceSocket): Promise<string[]> {
+  async function transcript(
+    socket: SurfaceSocket,
+  ): Promise<Array<{ role: string; content: string; createdAt: number; pending?: true }>> {
     const frame = await socket.request('companion.read', 'conversation.history');
     expect(frame).toMatchObject({ ok: true });
-    return (frame.result as Array<{ content: string }>).map(message => message.content);
+    return frame.result as Array<{ role: string; content: string; createdAt: number; pending?: true }>;
+  }
+
+  /** What was said, once no reply is outstanding any more. */
+  async function history(socket: SurfaceSocket): Promise<string[]> {
+    const messages = await eventually(async () => {
+      const read = await transcript(socket);
+      expect(read.filter(message => message.pending)).toEqual([]);
+      return read;
+    });
+    return messages.map(message => message.content);
   }
 
   function events(socket: SurfaceSocket): SurfaceFrame[] {
@@ -99,11 +111,63 @@ describe('A signed-in browser and its conversation', () => {
     before.socket.terminate();
     await before.closed;
 
+    // The new socket is told that a reply is still being written, and to which message.
     const after = await open(PERSON_ONE);
-    finish();
-    await eventually(async () => {
-      expect(await history(after)).toEqual(['tell me a story', 'Once upon a time.']);
+    const [message, ...others] = await transcript(after);
+    expect(others).toEqual([]);
+    expect(message).toEqual({
+      role: 'user', content: 'tell me a story', createdAt: expect.any(Number), pending: true,
     });
+
+    finish();
+    await expect(history(after)).resolves.toEqual(['tell me a story', 'Once upon a time.']);
+    // It is the same message, so the browser can put the reply under it.
+    expect((await transcript(after))[0]).toEqual({
+      role: 'user', content: 'tell me a story', createdAt: message!.createdAt,
+    });
+  });
+
+  it('keeps a message pending until its turn is on record', async () => {
+    let record: () => void = () => undefined;
+    surface.agent(COMPANION_ONE).beforeRecord = async () => {
+      await new Promise<void>(resolve => { record = resolve; });
+    };
+    const before = await open(PERSON_ONE);
+    await before.say('hello');
+    await before.close();
+
+    // The reply is out but not on record yet: an empty history would say the message never arrived.
+    const after = await open(PERSON_ONE);
+    await expect(transcript(after)).resolves.toMatchObject([{ content: 'hello', pending: true }]);
+    record();
+    await expect(history(after)).resolves.toEqual(['hello', 'Reply to: hello']);
+  });
+
+  it('lists what is waiting in line, and drops what was never answered', async () => {
+    const answers = new Map<string, (answer: string | Error) => void>();
+    surface.agent(COMPANION_ONE).respond = async ({ message }) => {
+      const answer = await new Promise<string | Error>(resolve => { answers.set(message.content, resolve); });
+      if (answer instanceof Error) throw answer;
+      return answer;
+    };
+    const before = await open(PERSON_ONE);
+    before.send('companion.interact', interact, { content: 'first' });
+    await eventually(() => expect(answers.has('first')).toBe(true));
+    before.send('companion.interact', interact, { content: 'second' });
+    const reader = await open(PERSON_ONE);
+    await eventually(async () => {
+      expect(await transcript(reader)).toMatchObject([
+        { role: 'user', content: 'first', pending: true },
+        { role: 'user', content: 'second', pending: true },
+      ]);
+    });
+    await expect(transcript(await open(PERSON_TWO))).resolves.toEqual([]);
+
+    answers.get('first')!(new Error('the model failed'));
+    await eventually(() => expect(answers.has('second')).toBe(true));
+    await expect(transcript(reader)).resolves.toMatchObject([{ content: 'second', pending: true }]);
+    answers.get('second')!('Answered');
+    await expect(history(reader)).resolves.toEqual(['second', 'Answered']);
   });
 
   it('keeps two people at one companion apart', async () => {

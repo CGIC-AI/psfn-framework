@@ -1,11 +1,16 @@
 import type { SessionManager } from '../../core/session/manager.js';
+import type { SubstrateMessage } from '../../shared/contracts/runtime.js';
 import { COMPANION_UI_PROTOCOL_LIMITS } from '../../boundary/fleet-auth/companion-ui-action.js';
 
 export interface CompanionUiThreadHistoryMessage {
   readonly role: 'user' | 'assistant';
   readonly content: string;
   readonly createdAt: number;
+  /** The companion has this message and is not done with it: a reply may still come. */
+  readonly pending?: true;
 }
+
+export type UnsettledThreadMessage = Pick<SubstrateMessage, 'id' | 'channelId' | 'content' | 'timestamp'>;
 
 /**
  * Bounded main-thread transcript for one already-authorized Companion UI
@@ -16,19 +21,35 @@ export interface CompanionUiThreadHistoryMessage {
  * and cut newest-first at the protocol frame bound, returned oldest first. A
  * message larger than the reply ceiling is omitted: the browser rejects such
  * a reply on the live path, so it was never displayed.
+ *
+ * `unsettled` are the messages, of any channel, whose turn has not ended. A
+ * browser that lost its connection or was reloaded in the middle of a reply
+ * learns from them that the reply is still coming.
  */
 export function readCompanionUiThreadHistory(
   sessions: Pick<SessionManager, 'getSourceTurnRecordsInHistoryWindow'>,
   sourceChannelId: string,
+  unsettled: Iterable<UnsettledThreadMessage>,
 ): readonly CompanionUiThreadHistoryMessage[] {
-  const records = sessions
-    .getSourceTurnRecordsInHistoryWindow(sourceChannelId)
-    .filter(record => record.status === 'completed')
-    .sort((left, right) => right.startedAt - left.startedAt);
+  const records = sessions.getSourceTurnRecordsInHistoryWindow(sourceChannelId);
+  const recorded = new Set(records.map(record => record.userMessage.sourceMessageId));
+  const pending = [...unsettled]
+    .filter(message => message.channelId === sourceChannelId && !recorded.has(message.id))
+    .map(message => [{
+      role: 'user', content: message.content, timestamp: message.timestamp.getTime(), pending: true as const,
+    }]);
+  // A thread is answered in order, so whatever is still pending is the newest.
+  const turnsNewestFirst = [
+    ...pending.reverse(),
+    ...records
+      .filter(record => record.status === 'completed')
+      .sort((left, right) => right.startedAt - left.startedAt)
+      .map(record => [record.assistantMessage, record.userMessage]),
+  ];
   const newestFirst: CompanionUiThreadHistoryMessage[] = [];
   let characters = 0;
-  for (const record of records) {
-    const turn = [record.assistantMessage, record.userMessage]
+  for (const messages of turnsNewestFirst) {
+    const turn = messages
       .filter((message): message is NonNullable<typeof message> => message !== undefined)
       .filter(message => (message.role === 'user' || message.role === 'assistant')
         && message.content.length > 0
@@ -37,6 +58,7 @@ export function readCompanionUiThreadHistory(
         role: message.role as 'user' | 'assistant',
         content: message.content,
         createdAt: message.timestamp,
+        ...('pending' in message ? { pending: message.pending } : {}),
       }));
     const turnCharacters = turn.reduce((total, message) => total + message.content.length, 0);
     if (characters + turnCharacters > COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes) break;

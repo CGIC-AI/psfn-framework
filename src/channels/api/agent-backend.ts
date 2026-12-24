@@ -113,7 +113,7 @@ import type { ShardDirectoryPort } from '../../shared/contracts/shard-directory.
 import { compileSignedBrowserFrame, compileSignedCompanionUiFrame } from './companion-ui-browser-authority.js';
 import { classifyCompanionUiShardActionFailure } from './companion-ui-shard-action-error.js';
 import { dispatchCompanionUiShardFrame } from './companion-ui-shard-dispatch.js';
-import { readCompanionUiThreadHistory } from './companion-ui-thread-history.js';
+import { readCompanionUiThreadHistory, type UnsettledThreadMessage } from './companion-ui-thread-history.js';
 import {
   type ActiveApiTurnRequest,
   type ApiTurnCancellationReason,
@@ -252,6 +252,8 @@ export class AgentApiBackend {
   private readonly requestCapabilityVerifier?: RequestCapabilityVerifier;
   private readonly shardDirectory: ShardDirectoryPort | null;
   private readonly channelTurnLock = new FifoChannelLock();
+  /** Messages whose turn has not ended yet, oldest first. */
+  private readonly unsettledMessages = new Set<UnsettledThreadMessage>();
   private readonly processingChannels = new Set<string>();
   private readonly activeRequests = new Map<string, ActiveApiTurnRequest>();
   private lastSchedulerHealthcheckAtMs: number | null = null;
@@ -416,7 +418,11 @@ export class AgentApiBackend {
         if (compiled.frame.resource === 'conversation.history') {
           return {
             ok: true,
-            response: readCompanionUiThreadHistory(this.sessionManager, params.browserAttachment.channel.id),
+            response: readCompanionUiThreadHistory(
+              this.sessionManager,
+              params.browserAttachment.channel.id,
+              this.unsettledMessages,
+            ),
           };
         }
       } else {
@@ -490,6 +496,7 @@ export class AgentApiBackend {
           response: readCompanionUiThreadHistory(
             this.sessionManager,
             this.deriveChannelId({}, params.principal),
+            this.unsettledMessages,
           ),
         };
       }
@@ -611,13 +618,23 @@ export class AgentApiBackend {
 
     let unsubscribe = () => {};
     let turnCompletion: ObservedTurnCompletion | null = null;
+    let turn: Promise<unknown> = Promise.resolve();
+    const message = {
+      id: params.requestId,
+      channelId: activeRequest.channelId,
+      content: this.getLastUserMessage(params.request.messages),
+      timestamp: new Date(),
+    };
 
     try {
       const pendingTurn = await this.prepareTurn(
         params,
+        message.timestamp,
         activeRequest.signal,
         channelId => {
           activeRequest.setChannelId(channelId);
+          message.channelId = channelId;
+          this.unsettledMessages.add(message);
         },
       );
       if (!pendingTurn.ok) {
@@ -676,6 +693,7 @@ export class AgentApiBackend {
           ? { conversationScope: pendingTurn.value.conversationScope }
           : undefined,
       );
+      turn = turnPromise;
       turnCompletion.attachFallback(turnPromise);
       this.attachTurnCleanup(pendingTurn.value.releaseChannel, turnPromise);
       const turnTimeoutPromise = timeoutMs === null
@@ -752,6 +770,9 @@ export class AgentApiBackend {
       turnCompletion?.dispose();
       unsubscribe();
       this.activeRequests.delete(params.requestId);
+      // A reply goes out before its turn is on record, so the message stays
+      // listed until the turn itself has ended.
+      this.attachTurnCleanup(() => { this.unsettledMessages.delete(message); }, turn);
     }
   }
 
@@ -990,12 +1011,10 @@ export class AgentApiBackend {
     return Math.max(MIN_CHAT_COMPLETION_TIMEOUT_MS, Math.floor(value));
   }
 
-  private attachTurnCleanup(releaseChannel: () => void, turnPromise: Promise<unknown>): void {
-    turnPromise
+  private attachTurnCleanup(cleanup: () => void, turnPromise: Promise<unknown>): void {
+    void turnPromise
       .catch(() => undefined)
-      .finally(() => {
-        releaseChannel();
-      });
+      .finally(cleanup);
   }
 
   private observeTurnCompletion(messageId: string): ObservedTurnCompletion {
@@ -1621,6 +1640,7 @@ export class AgentApiBackend {
 
   private buildSubstrateMessage(params: {
     requestId: string;
+    receivedAt: Date;
     channelId: string;
     channelType: ChannelType;
     source: NonNullable<MessageRoutingMetadata['source']>;
@@ -1703,12 +1723,13 @@ export class AgentApiBackend {
           : {}),
       ...(params.attachments && params.attachments.length > 0 ? { attachments: params.attachments } : {}),
       ...(hasRouting ? { routing } : {}),
-      timestamp: new Date(),
+      timestamp: params.receivedAt,
     };
   }
 
   private async prepareTurn(
     call: ApiChatCompletionRpcParams,
+    receivedAt: Date,
     signal: AbortSignal,
     onChannelResolved: (channelId: string) => void,
   ): Promise<{ ok: true; value: PendingTurn } | { ok: false; error: ApiRpcFailure }> {
@@ -2017,6 +2038,7 @@ export class AgentApiBackend {
     }
     const substrateMsg = this.buildSubstrateMessage({
       requestId,
+      receivedAt,
       channelId,
       channelType,
       source,

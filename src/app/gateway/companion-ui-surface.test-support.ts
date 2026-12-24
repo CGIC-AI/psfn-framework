@@ -181,6 +181,8 @@ export class SurfaceAgent {
   readonly backend: AgentApiBackend;
   /** The scripted model; a test replaces it to stream, wait or fail. */
   respond: (turn: SurfaceModelTurn) => Promise<string> = async ({ message }) => `Reply to: ${message.content}`;
+  /** Runs between the reply and its durable record; a test replaces it to hold the record back. */
+  beforeRecord: () => Promise<void> = async () => undefined;
   private readonly running = new Map<string, AbortController>();
   private clock = Date.now();
 
@@ -239,13 +241,15 @@ export class SurfaceAgent {
         },
       });
       if (controller.signal.aborted) throw new Error('turn aborted');
-      await this.recordTurn(message, content);
       const response = {
         content,
         channelId: message.channelId,
         metadata: { inputTokens: 1, outputTokens: 1 },
       };
+      // As in the real turn: the reply goes out before its record is durable.
       await this.eventBus.emit('agent.turn.end', fromAny({ message, response }));
+      await this.beforeRecord();
+      await this.recordTurn(message, content);
       return fromAny(response);
     } catch (error) {
       await this.eventBus.emit('agent.error', fromAny({ message, error }));
@@ -272,7 +276,9 @@ export class SurfaceAgent {
       startedAt: at,
       completedAt: at + 5,
       status: 'completed',
-      userMessage: { role: 'user', content: message.content, timestamp: at },
+      userMessage: {
+        role: 'user', content: message.content, timestamp: message.timestamp.getTime(), sourceMessageId: message.id,
+      },
       assistantMessage: { role: 'assistant', content: reply, timestamp: at + 5 },
       toolCalls: [],
       extractedMemoryIds: [],

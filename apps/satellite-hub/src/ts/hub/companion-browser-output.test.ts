@@ -106,6 +106,22 @@ for (const mode of ["bytes", "frames", "native", "callback", "timeout"]) {
   });
 }
 
+test("companion browser relay passes the request for her body and her movements on unchanged", async () => {
+  const f = await fixture();
+  try {
+    const browser = await f.connect();
+    const configure = JSON.stringify({ schemaVersion: 1, type: "session.configure", eventCapabilities: ["approvals.v2", "embodiment.v1"] });
+    const asked = once(f.serverPeers[0]!, "message"); browser.send(configure);
+    assert.equal(String((await asked)[0]), configure);
+    const movement = JSON.stringify({ schemaVersion: 1, type: "event", event: { type: "embodiment.action", data: {
+      id: "8c1f0a52-6d3b-4e0e-9a55-2f7d1c9b4e10", provenance: "chosen", expression: "amusement", intensity: 0.7,
+      gesture: "laugh", holdMs: 6000, timestamp: "2026-01-02T03:04:05.000Z",
+    } } });
+    const shown = once(browser, "message"); f.serverPeers[0]!.send(movement);
+    assert.equal(String((await shown)[0]), movement);
+  } finally { await f.close(); }
+});
+
 test("companion browser downstream flood is bounded and shutdown settles callback-pending relay writes", async () => {
   const f = await fixture();
   try {

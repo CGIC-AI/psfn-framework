@@ -337,6 +337,9 @@ describe('companion avatar route', () => {
       }],
       ['with a wrong operator cookie', MANIFEST, { ...PROXY, Cookie: 'psfn_token=wrong' }],
       ['with an empty operator cookie', MANIFEST, { ...PROXY, Cookie: 'psfn_token=' }],
+      ['with cookies that cannot be decoded', MANIFEST, {
+        ...PROXY, Cookie: 'psfn_token=%E0%A4%A; __Host-psfn_session=%zz; =; ;%',
+      }],
       ['with the operator token as a bearer', MANIFEST, { ...PROXY, Authorization: `Bearer ${ADMIN_TOKEN}` }],
       ['with the API key as a bearer', MANIFEST, { ...PROXY, Authorization: `Bearer ${API_KEY}` }],
       ['for a companion of somebody else', avatarManifestPath(OTHER), SIGNED_IN],
@@ -391,6 +394,13 @@ describe('companion avatar route', () => {
       expect(warn).toHaveBeenCalledExactlyOnceWith('Avatar request could not be authorized', {
         companionId: HERS, reason: 'database is away',
       });
+    });
+
+    it('without fleet sign-in, whatever the cookie holds', async () => {
+      await start({ adminToken: ADMIN_TOKEN });
+      await expectNothing(MANIFEST, {});
+      await expectNothing(MANIFEST, { Cookie: 'psfn_token=%E0%A4%A; __Host-psfn_session=%zz; =; ;%' });
+      await expectNothing(MANIFEST, { Cookie: `__Host-psfn_session=${SESSION}` });
     });
 
     it('without an operator token no cookie value opens the door', async () => {

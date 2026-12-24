@@ -49,11 +49,16 @@ describe('embodiment.action delivery', () => {
   let socketPath: string;
   let cleanups: Array<() => void>;
 
-  beforeEach(() => {
+  /** A gateway for these companions. Like `main.ts`, a single one is known to the relay and not to the socket. */
+  function startGateway(...companions: [CompanionId, ...CompanionId[]]): void {
     cleanups = [];
     socketPath = join(tmpdir(), `embody-${randomUUID()}.sock`);
     const gatewayBus = new EventBus();
-    relay = new CompanionEventRelay({ eventBus: gatewayBus });
+    const single = companions.length === 1;
+    relay = new CompanionEventRelay({
+      eventBus: gatewayBus,
+      ...(single ? { defaultCompanionId: companions[0] } : {}),
+    });
     const auditStore: GatewayAuditStorePort = {
       append: async () => 1,
       complete: async () => undefined,
@@ -76,31 +81,38 @@ describe('embodiment.action delivery', () => {
       eventBus: gatewayBus,
       auditStore,
       intakeScreeningMode: 'shadow',
-      intakeScreeningProvider: testShadowIntakeScreening,
-      visionIntakeProvider: () => null,
-      multiCompanion: {
-        enabled: true,
-        fleetCompanionIds: [HER, OTHER],
-        channelRouting: {},
-        discordAccounts: {},
-        pluginAccounts: {},
-        personalWorkspaceByCompanionId: { [HER]: '/workspace/a', [OTHER]: '/workspace/b' },
-      },
+      ...(single ? { intakeScreening: testShadowIntakeScreening() } : {
+        intakeScreeningProvider: testShadowIntakeScreening,
+        visionIntakeProvider: () => null,
+        multiCompanion: {
+          enabled: true,
+          fleetCompanionIds: companions,
+          channelRouting: {},
+          discordAccounts: {},
+          pluginAccounts: {},
+          personalWorkspaceByCompanionId: Object.fromEntries(companions.map(id => [id, `/workspace/${id}`])),
+        },
+      }),
       hasEmbodimentScreen: companionId => relay.hasEmbodimentScreen(companionId),
     });
     server.start();
-  });
+  }
 
-  afterEach(async () => {
+  async function stopGateway(): Promise<void> {
     for (const cleanup of cleanups.reverse()) cleanup();
     relay.stop();
     await server.stop();
-  });
+  }
 
-  async function connectAgent(companionId: CompanionId): Promise<{ bus: EventBus; client: GatewayClient }> {
+  beforeEach(() => { startGateway(HER, OTHER); });
+  afterEach(stopGateway);
+
+  async function connectAgent(companionId?: CompanionId): Promise<{ bus: EventBus; client: GatewayClient }> {
     const client = new GatewayClient(await createSocketClient({ socketPath }), 16, {
-      companionId,
-      companionAuthToken: deriveCompanionAuthToken(companionId, 'agent', KEYRING),
+      ...(companionId ? {
+        companionId,
+        companionAuthToken: deriveCompanionAuthToken(companionId, 'agent', KEYRING),
+      } : {}),
       keepaliveIntervalMs: 60_000,
     });
     cleanups.push(() => client.destroy());
@@ -205,6 +217,20 @@ describe('embodiment.action delivery', () => {
     // Unlike the snapshot, the action does not say where the feeling came from.
     const [chosen, , automatic] = screen.received;
     expect(JSON.stringify([chosen, automatic])).not.toContain('private-room');
+  });
+
+  it('does both in a gateway with one companion, whose agent does not name itself', async () => {
+    await stopGateway();
+    startGateway(HER);
+    const { bus, client } = await connectAgent();
+    expect(await client.hasEmbodimentScreen()).toBe(false);
+
+    const screen = openScreen(HER, ['emotion']);
+    expect(await client.hasEmbodimentScreen()).toBe(true);
+    const sent = action();
+    await bus.emit('agent.embodiment.action', sent);
+    await vi.waitFor(() => expect(screen.received).toHaveLength(1));
+    expect(screen.received[0]).toMatchObject({ kind: 'embodiment.action', payload: sent, companionId: HER });
   });
 
   it('refuses a malformed action at the gateway even when the agent process sends it', async () => {

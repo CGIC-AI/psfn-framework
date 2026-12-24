@@ -1,4 +1,5 @@
 import type {
+  Api,
   Context as PiContext,
   Model,
   SimpleStreamOptions,
@@ -18,7 +19,9 @@ import {
   createOpenAICompatibleEndpointModel,
   requiresThinkingDisabledForRequiredTools,
   resolveRegisteredModel,
+  resolveRegisteredReasoningMetadata,
   resolveSystemRoleCapabilityMetadata,
+  switchesReasoningOff,
   usesDirectZaiEndpoint,
   type OpenAICompatibleApi,
 } from './models.js';
@@ -40,11 +43,7 @@ import { createComponentLogger } from '../../shared/logger.js';
 import { resolveExplicitToolContract } from './explicit-tool-request.js';
 import type { ExplicitToolContract } from './explicit-tool-request.js';
 import { buildExactToolArgumentsModelSchema } from './explicit-tool-arguments.js';
-import {
-  reasonsWithoutEffort,
-  resolveCandidateReasoningSupport,
-  resolveRoutedReasoning,
-} from './reasoning-support.js';
+import { resolveCandidateReasoningSupport, resolveRoutedReasoning } from './reasoning-support.js';
 import { reasoningCannotBeDisabled } from './declared-reasoning.js';
 import { isRecord } from '../../shared/utils/types.js';
 
@@ -80,39 +79,47 @@ export class LLMRequestCapability {
     model: Model<any>;
     apiKey: string | undefined;
   } {
-    const modelId = candidate.model;
-    const effortRequested = this.resolveReasoningLevel(candidate) !== undefined;
-
-    if (candidate.requestBaseUrl) {
-      const apiKey = candidate.requestApiKeyEnv
+    const model = this.resolveModel(candidate);
+    if (!model) {
+      throw new Error(
+        `Unknown model "${candidate.model}" for provider "${candidate.provider}". `
+        + 'Configure the provider in providers.json or update the canonical model config in models.json.',
+      );
+    }
+    if (!candidate.requestBaseUrl) {
+      return { model, apiKey: this.runtime.resolveProviderApiKey(candidate.provider) };
+    }
+    return {
+      model,
+      apiKey: candidate.requestApiKeyEnv
         ? resolveOptionalCredentialReference(
           this.config.credentialVault,
           envCredential(candidate.requestApiKeyEnv),
         )
-        : undefined;
-      return {
-        model: createOpenAICompatibleEndpointModel({
-          baseUrl: candidate.requestBaseUrl,
-          modelId,
-          provider: candidate.provider,
-          routeLabel: candidate.provider.replace(/_/g, ' '),
-          maxTokens: candidate.maxTokens,
-          contextWindow: candidate.contextWindow,
-          ...resolveRoutedReasoning(this.runtime, candidate, effortRequested),
-          supportsVision: candidate.supportsVision ?? false,
-          api: this.resolveOpenAICompatibleApi(candidate),
-        }),
-        apiKey,
-      };
+        : undefined,
+    };
+  }
+
+  /** The model as this call describes it to pi-ai, or undefined when the catalogue does not list it. */
+  private resolveModel(candidate: RoutingCandidate): Model<Api> | undefined {
+    const effortRequested = this.resolveReasoningLevel(candidate) !== undefined;
+
+    if (candidate.requestBaseUrl) {
+      return createOpenAICompatibleEndpointModel({
+        baseUrl: candidate.requestBaseUrl,
+        modelId: candidate.model,
+        provider: candidate.provider,
+        routeLabel: candidate.provider.replace(/_/g, ' '),
+        maxTokens: candidate.maxTokens,
+        contextWindow: candidate.contextWindow,
+        ...resolveRoutedReasoning(this.runtime, candidate, effortRequested),
+        supportsVision: candidate.supportsVision ?? false,
+        api: this.resolveOpenAICompatibleApi(candidate),
+      });
     }
 
-    const model = resolveRegisteredModel(this.runtime, candidate.provider, modelId);
-    if (!model) {
-      throw new Error(
-        `Unknown model "${modelId}" for provider "${candidate.provider}". `
-        + 'Configure the provider in providers.json or update the canonical model config in models.json.',
-      );
-    }
+    const model = resolveRegisteredModel(this.runtime, candidate.provider, candidate.model);
+    if (!model) return undefined;
     // The registered model of a card whose reasoning cannot be switched off
     // reasons; without an effort it must not send pi-ai's off control either.
     // pi-ai heeds its own catalogue there, except in the z.ai format, which
@@ -120,10 +127,7 @@ export class LLMRequestCapability {
     const keepProviderDefault = !effortRequested && model.reasoning && reasoningCannotBeDisabled(
       candidate.thinkingLevelMap ?? (usesDirectZaiEndpoint(model.baseUrl) ? model.thinkingLevelMap : undefined),
     );
-    return {
-      model: keepProviderDefault ? { ...model, reasoning: false } : model,
-      apiKey: this.runtime.resolveProviderApiKey(candidate.provider),
-    };
+    return keepProviderDefault ? { ...model, reasoning: false } : model;
   }
 
   buildRequestOptions(
@@ -350,11 +354,28 @@ export class LLMRequestCapability {
   }
 
   /**
-   * True when the model reasons on this call, asked to or by its provider's default, so its reasoning
-   * tokens share the call's max_tokens with the answer.
+   * False only when we know that the model does not reason on this call: it cannot, or the request
+   * switches it off. Otherwise its reasoning tokens share the call's max_tokens with the answer.
    */
-  reasonsOnCall(candidate: RoutingCandidate): boolean {
-    return this.sentReasoningEffort(candidate) !== undefined || reasonsWithoutEffort(this.runtime, candidate);
+  mayReasonOnCall(candidate: RoutingCandidate): boolean {
+    // Judged by the model pi-ai is handed: it decides what goes out. A registered one is the catalogue's,
+    // whatever the card says.
+    const model = this.resolveModel(candidate);
+    if (!model?.reasoning) return !this.isKnownNotToReason(candidate);
+    return this.resolveReasoningLevel(candidate) !== undefined || !switchesReasoningOff(model);
+  }
+
+  /** The card says so or, if it is silent, the catalogue does. */
+  private isKnownNotToReason(candidate: RoutingCandidate): boolean {
+    // `thinkingEnabled: true` also says that the model can; `false` says nothing about it.
+    const declared = candidate.supportsReasoning ?? (candidate.thinkingEnabled || undefined);
+    if (declared !== undefined) return !declared;
+    // A generic provider's catalogue entry is made from this same card, so it knows no more.
+    const isGeneric = this.config.providerRegistry?.providers.some(
+      ({ id, type }) => id === candidate.provider && type === 'generic_openai',
+    );
+    return !isGeneric
+      && resolveRegisteredReasoningMetadata(this.runtime, candidate.provider, candidate.model)?.reasoning === false;
   }
 
   /** The effort this call sends to a reasoning model, before pi-ai's level clamp; undefined when none reaches it. */

@@ -1821,7 +1821,10 @@ export interface LLMWorkSpec {
    * work supervisor) or ephemeral. Consumed by mmo9.7.3.
    */
   durable: boolean;
-  /** Hard cap on generated output tokens for this work item, when declared. */
+  /**
+   * Size of the visible answer in tokens, when declared; not a limit on spending. Where the model may
+   * reason on the call, the slot's own output limit applies instead.
+   */
   maxOutputTokens?: number;
   /** Advisory wall-clock budget in ms. Cancellation is owned by the signal. */
   deadlineMs?: number;

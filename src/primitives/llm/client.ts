@@ -156,8 +156,8 @@ export interface LLMCompletionOptions {
    * mmo9.7.1: typed work spec from the autonomous entry (`completeWithWorkSpec`).
    * When present the client validates purpose agreement, reconciles the declared
    * lane byte-identically with the gate resolver (Law 12.4, fail closed), and
-   * clamps output tokens to the spec cap. Optional so foreground/tool/gateway
-   * callers stay unchanged.
+   * clamps output tokens to the spec cap unless the model may reason on the
+   * call. Optional so foreground/tool/gateway callers stay unchanged.
    */
   workSpec?: LLMWorkSpec;
   /**
@@ -394,10 +394,10 @@ export class LLMClient {
    * declared `maxOutputTokens`. Only ever reduces the ceiling (fail closed);
    * absent cap leaves the candidate untouched.
    *
-   * A work-spec cap sizes the visible answer. When the model reasons on this
-   * call, reasoning tokens share the same max_tokens, so the cap would let the
-   * reasoning consume the answer: the candidate keeps its slot budget instead
-   * (owner tuning bounded by catalogue capability through
+   * A work-spec cap sizes the visible answer. Reasoning tokens share the same
+   * max_tokens, so where the model may reason on this call the cap would let
+   * the reasoning consume the answer: the candidate keeps its slot budget
+   * instead (owner tuning bounded by catalogue capability through
    * resolveCompletionTokenBudget). psfn-framework-xzt46.
    */
   private applyWorkSpecOutputCap(
@@ -405,7 +405,7 @@ export class LLMClient {
     outputTokenCap: number | undefined,
   ): RoutingCandidate {
     if (outputTokenCap === undefined) return candidate;
-    if (this.requestCapability.reasonsOnCall(candidate)) return candidate;
+    if (this.requestCapability.mayReasonOnCall(candidate)) return candidate;
     const capped = Math.max(1, Math.min(candidate.maxTokens, Math.floor(outputTokenCap)));
     if (capped === candidate.maxTokens) return candidate;
     return { ...candidate, maxTokens: capped };

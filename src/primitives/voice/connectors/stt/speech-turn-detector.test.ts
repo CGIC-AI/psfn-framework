@@ -24,6 +24,19 @@ function expectTurns(pieces: SpeechPiece[], expected: Array<[number, number]>, t
   });
 }
 
+/** How much of the audio between two moments is in none of the recordings. */
+function unsentMs(pcm: Buffer, pieces: SpeechPiece[], fromMs: number, toMs: number): number {
+  const sent = pieces.map(piece => {
+    const start = pcm.indexOf(piece.pcm) / BYTES_PER_MS;
+    return { start, end: start + piece.pcm.byteLength / BYTES_PER_MS };
+  });
+  let unsent = 0;
+  for (let ms = fromMs; ms < toMs; ms += 10) {
+    if (!sent.some(({ start, end }) => ms >= start && ms + 10 <= end)) unsent += 10;
+  }
+  return unsent;
+}
+
 describe('SpeechTurnDetector', () => {
   it('finds each turn in a quiet room, with a lead-in and a tail around the speech', () => {
     const pcm = mixToPcm(roomNoise(9, QUIET_ROOM), [[1.2, voice(1.7, -24)], [5, voice(0.3, -24)]]);
@@ -102,13 +115,37 @@ describe('SpeechTurnDetector', () => {
     );
   });
 
-  it('hears a soft second person after a loud first one', () => {
+  it.each([2.7, 3.6])('hears a soft second person after a loud first one, from %s s on', (start) => {
     const pieces = detect(mixToPcm(roomNoise(8, QUIET_ROOM), [
       [1, voice(1.5, -14, 110)],
-      [3.6, voice(1.5, -38, 210)],
+      [start, voice(1.5, -38, 210)],
     ]));
 
-    expectTurns(pieces, [[1, 2.5], [3.6, 5.1]]);
+    expectTurns(pieces, [[1, 2.5], [start, start + 1.5]]);
+  });
+
+  it.each<[string, Array<[number, Float64Array]>, number, number]>([
+    ['a much softer person who answers after 100 ms', [[1, voice(1, -18)], [2.1, voice(0.4, -40)]], 2_100, 2_500],
+    ['a much softer person who answers after 240 ms', [[1, voice(1, -18)], [2.24, voice(0.4, -40)]], 2_240, 2_640],
+    ['a sentence whose last words are much softer', [[1, voice(1, -18)], [2, voice(0.6, -39)]], 1_000, 2_600],
+    ['soft speech right after a knock', [[1, burst(0.12, -8)], [1.18, voice(2, -32)]], 1_180, 3_180],
+    ['soft speech with a knock in the middle', [[1, voice(2, -38)], [1.8, burst(0.12, -8)]], 1_000, 3_000],
+  ])('sends all of %s', (_name, sounds, fromMs, toMs) => {
+    const pcm = mixToPcm(roomNoise(5, QUIET_ROOM), sounds);
+
+    expect(unsentMs(pcm, detect(pcm), fromMs, toMs)).toBe(0);
+    // The same when the stream ends with the last word.
+    const cut = pcm.subarray(0, toMs * BYTES_PER_MS);
+    expect(unsentMs(cut, detect(cut), fromMs, toMs)).toBe(0);
+  });
+
+  it.each([0.2, 0.5])('keeps an ending that fades for %s s with its sentence', (seconds) => {
+    const pcm = mixToPcm(roomNoise(5, QUIET_ROOM), [[1, voice(1, -18)], [2, voice(seconds, -40)]]);
+
+    const pieces = detect(pcm);
+
+    expectTurns(pieces, [[1, 2 + seconds]]);
+    expect(unsentMs(pcm, pieces, 700, (2.2 + seconds) * 1_000)).toBe(0);
   });
 
   it('ends a turn although a television goes on talking in the background', () => {

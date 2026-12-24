@@ -11,7 +11,6 @@ export interface TtsSynthesisRequest {
 export interface TtsAudioChunk {
   audio: Uint8Array;
   sequence: number;
-  isFinal: boolean;
   encoding: TtsAudioEncoding;
   source: 'stream' | 'buffer-fallback';
 }

@@ -122,6 +122,7 @@ export interface VoiceTurnRuntimeContext extends VoiceTurnStateContext {
   transcribeOpusStream(
     opusStream: NodeJS.ReadableStream,
     turn: ActiveVoiceTurn,
+    onSound?: () => void,
   ): Promise<VoiceStreamTranscription>;
   speakText(text: string, turn?: ActiveVoiceTurn): Promise<void>;
   playWithTtsConnector(

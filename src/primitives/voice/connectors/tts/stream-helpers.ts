@@ -20,7 +20,6 @@ export function singleChunkSession(
       yield {
         audio,
         sequence: 0,
-        isFinal: true,
         encoding,
         source,
       };
@@ -39,7 +38,6 @@ export async function* responseBodyToAudioChunks(
 ): AsyncGenerator<TtsAudioChunk> {
   const reader = body.getReader();
   let sequence = 0;
-  let pending: Uint8Array | null = null;
   let halfSample: Uint8Array = Buffer.alloc(0);
 
   try {
@@ -64,28 +62,8 @@ export async function* responseBodyToAudioChunks(
       }
       if (audio.byteLength === 0) continue;
 
-      if (pending) {
-        yield {
-          audio: pending,
-          sequence,
-          isFinal: false,
-          encoding,
-          source,
-        };
-        sequence += 1;
-      }
-
-      pending = audio;
-    }
-
-    if (pending) {
-      yield {
-        audio: pending,
-        sequence,
-        isFinal: true,
-        encoding,
-        source,
-      };
+      yield { audio, sequence, encoding, source };
+      sequence += 1;
     }
   } finally {
     await reader.cancel().catch(() => undefined);

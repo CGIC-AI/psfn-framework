@@ -208,14 +208,6 @@ describe('createPerceptionNoteDeliverer — resolved presences', () => {
     );
     expect(calls[0][1]).toBe('[Presence] Partner just entered the Living Area.');
   });
-
-  it('delivers nothing when the presence has no session channel scope', () => {
-    const { sink, calls } = noteSink();
-    void createPerceptionNoteDeliverer(sink).handleResolvedPresence(
-      knownPresence({ channelId: undefined }),
-    );
-    expect(calls).toEqual([]);
-  });
 });
 
 describe('createPerceptionNoteDeliverer — presence detected/cleared', () => {
@@ -304,14 +296,6 @@ describe('createPerceptionNoteDeliverer — presence detected/cleared', () => {
   it('ignores identity-claim events on the passthrough seam (handled via resolved sink)', () => {
     const { sink, calls } = noteSink();
     void createPerceptionNoteDeliverer(sink).handlePerceptionEvent(identityClaimEvent());
-    expect(calls).toEqual([]);
-  });
-
-  it('delivers nothing when a presence event has no session channel scope', () => {
-    const { sink, calls } = noteSink();
-    void createPerceptionNoteDeliverer(sink).handlePerceptionEvent(
-      presenceEvent({ channelId: undefined }),
-    );
     expect(calls).toEqual([]);
   });
 });

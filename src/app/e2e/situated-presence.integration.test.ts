@@ -71,11 +71,11 @@ const PLACES = {
 };
 
 const OPERATOR_KEY = 'presence-test-operator-key-5c21e7f04b9d';
-const HALL_SENSOR_KEY = 'presence-test-hall-sensor-key-9e36ab70d418';
+const STUDIO_DISPLAY_KEY = 'presence-test-studio-display-key-17fd0b52';
+const PHONE_KEY = 'presence-test-phone-key-83c4d6e2af05';
 const OPERATOR = principalFromApiKeyToken(OPERATOR_KEY);
-const HALL_SENSOR = principalFromSatelliteApiKeyToken(HALL_SENSOR_KEY);
-const STUDIO_DISPLAY = principalFromSatelliteApiKeyToken('presence-test-studio-display-key-17fd0b52');
-const PHONE = principalFromSatelliteApiKeyToken('presence-test-phone-key-83c4d6e2af05');
+const STUDIO_DISPLAY = principalFromSatelliteApiKeyToken(STUDIO_DISPLAY_KEY);
+const PHONE = principalFromSatelliteApiKeyToken(PHONE_KEY);
 
 function satellite(input: {
   satelliteId: string;
@@ -117,13 +117,6 @@ const SATELLITES = {
       principal: STUDIO_DISPLAY,
       capabilities: ['text'],
       placeId: 'studio',
-    }),
-    satellite({
-      satelliteId: 'hall-sensor',
-      displayName: 'Hall Sensor',
-      principal: HALL_SENSOR,
-      capabilities: ['presence'],
-      placeId: 'hall',
     }),
     satellite({
       satelliteId: 'phone',
@@ -190,7 +183,7 @@ async function startCompanion() {
     text: string,
     principal: ApiAuthPrincipal = OPERATOR,
     headers: Record<string, string> = {},
-  ): Promise<{ channelId: string; presence: string[] }> => {
+  ): Promise<{ channelId: string; presence: string[]; prompt: string }> => {
     const result = await api.handleChatCompletion({
       request: { model: 'companion', messages: [{ role: 'user', content: text }] },
       principal,
@@ -198,7 +191,9 @@ async function startCompanion() {
     });
     if (!result.ok) throw new Error(`Chat turn failed: ${result.error.type}`);
     const { channelId } = result.response;
-    return { channelId, presence: await storedPresence(channelId, text) };
+    const prompt = live.modelPrompts.find(sent => sent.includes(text));
+    if (!prompt) throw new Error(`No prompt carried "${text}"`);
+    return { channelId, presence: await storedPresence(channelId, text), prompt };
   };
 
   const atTheStudioDisplay = {
@@ -242,26 +237,30 @@ async function startCompanion() {
     expect(delivered).toEqual([expect.stringMatching(/\S/u)]);
   };
 
-  /** The hall sensor reports a person over `POST /v1/telemetry/ingest`. */
-  const reportPersonInTheHall = async (apiKey: string) => {
+  /** A satellite reports an observation over `POST /v1/telemetry/ingest`. */
+  const report = async (
+    satelliteId: string,
+    apiKey: string,
+    payload: Record<string, unknown>,
+    channelId?: string,
+  ) => {
     http ??= await startApiServer(api, files.companions[0].companionId);
     const address = fromAny<{ server: { address(): { port: number } } }, unknown>(http).server.address();
     const response = await fetch(`http://127.0.0.1:${address.port}/v1/telemetry/ingest`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        source: 'hall-sensor',
+        source: satelliteId,
         eventType: 'external.telemetry.status',
         timestamp: new Date().toISOString(),
-        nonce: `hall-${randomUUID()}`,
+        nonce: `observation-${randomUUID()}`,
         scope: 'presence',
-        payload: { satelliteId: 'hall-sensor', present: true, confidence: 1 },
+        payload,
+        ...(channelId ? { channelId } : {}),
       }),
     });
-    return {
-      status: response.status,
-      body: await response.json() as { id?: string; error?: { type: string } },
-    };
+    const body = await response.json() as { id?: string; error?: { type: string } };
+    return { status: response.status, id: body.id, refusal: body.error?.type };
   };
 
   /** Garden audit entries that name the ingested telemetry event. */
@@ -274,7 +273,7 @@ async function startCompanion() {
 
   return {
     restart: live.restartAgent, say, sayInTheStudio, storedPresence, headpatFromPhone,
-    reportPersonInTheHall, auditedTelemetry,
+    report, auditedTelemetry,
   };
 }
 
@@ -288,7 +287,7 @@ async function startApiServer(api: GatewayApiRuntime, companionId: string): Prom
     sessionManager: fromAny({}),
     runtime: api,
     apiKey: OPERATOR_KEY,
-    satelliteApiKeys: [HALL_SENSOR_KEY],
+    satelliteApiKeys: [STUDIO_DISPLAY_KEY, PHONE_KEY],
   });
   await server.start();
   return server;
@@ -324,24 +323,42 @@ describe('situated presence of a plain chat turn', () => {
 });
 
 describe('a presence observation', () => {
-  it('reaches the companion without moving it, or is refused with a reason (s2vkl)', async () => {
-    const { say, sayInTheStudio, reportPersonInTheHall, auditedTelemetry } = await startCompanion();
-    await sayInTheStudio('Look at this sketch.');
+  it('reaches the conversation of its satellite, or is refused with a reason (s2vkl)', async () => {
+    const { say, sayInTheStudio, report, auditedTelemetry } = await startCompanion();
+    const note = '[Presence] Someone is present in the Studio.';
+    const studio = await sayInTheStudio('Look at this sketch.');
+    expect(studio.prompt).not.toContain(note);
 
-    const observed = await reportPersonInTheHall(HALL_SENSOR_KEY);
+    const observed = await report('studio-display', STUDIO_DISPLAY_KEY, { present: true }, studio.channelId);
     expect(observed.status).toBe(202);
-    const audited = [expect.stringContaining(`eventId=${observed.body.id}`)];
+    const audited = [expect.stringContaining(`eventId=${observed.id}`)];
     await vi.waitFor(async () => expect(await auditedTelemetry()).toEqual(audited), { timeout: 10_000 });
+    expect((await sayInTheStudio('Who came in?')).prompt).toContain(note);
 
-    // Seeing a person in the hall is information, not a reason to go there.
-    expect((await say('Is anyone home?')).presence).toEqual([STUDIO_TWIN]);
-
-    // The operator's own key is no credential of the hall sensor.
-    const refused = await reportPersonInTheHall(OPERATOR_KEY);
-    expect(refused).toMatchObject({
-      status: 403,
-      body: { error: { type: 'satellite_principal_not_allowed' } },
-    });
+    // What nobody can be told is refused and leaves no trace.
+    const refusal = async (...observation: Parameters<typeof report>) => {
+      const { status, refusal: reason } = await report(...observation);
+      return `${status} ${reason}`;
+    };
+    const display = ['studio-display', STUDIO_DISPLAY_KEY] as const;
+    expect([
+      await refusal(...display, { present: true }),
+      await refusal(...display, { confidence: 1 }, studio.channelId),
+      await refusal(...display, { present: true, placeId: 'hall' }, studio.channelId),
+      await refusal('phone', PHONE_KEY, { present: true }, studio.channelId),
+      // The operator's own key is no credential of the studio display.
+      await refusal('studio-display', OPERATOR_KEY, { present: true }, studio.channelId),
+    ]).toEqual([
+      '422 observation_names_no_conversation',
+      '422 unrecognized_presence_event_shape',
+      '422 claimed_place_does_not_match_satellite_binding',
+      '422 satellite_has_no_place_binding',
+      '403 satellite_principal_not_allowed',
+    ]);
     expect(await auditedTelemetry()).toEqual(audited);
+    // She was told where someone is, not moved there, and only in the studio.
+    const later = await say('Good night.');
+    expect(later.presence).toEqual([STUDIO_TWIN]);
+    expect(later.prompt).not.toContain('[Presence]');
   }, TIMEOUT_MS);
 });

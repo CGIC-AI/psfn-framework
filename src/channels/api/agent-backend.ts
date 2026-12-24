@@ -22,7 +22,7 @@ import type {
   SubstrateAgent,
   SubstrateAgentAbortResult,
 } from '../../core/agent/substrate-agent.js';
-import type { EventBus } from '../../shared/event-bus.js';
+import type { EventBus, ExternalTelemetryEvent } from '../../shared/event-bus.js';
 import { createEventBusSensorIngestPort, type SensorIngestPort } from '../../shared/telemetry/sensor-ingest-port.js';
 import type { SessionManager } from '../../core/session/manager.js';
 import { CHANNEL_PRIVACY_VALUES, isChannelPrivacy, type ChannelPrivacy } from '../../system/trust/context-envelope.js';
@@ -219,7 +219,8 @@ export interface AgentApiBackendConfig {
   testingHarnessDevices?: TestingHarnessDevicesConfig;
   /** This agent process's server-owned companion identity. */
   companionId?: string;
-  sensorIngest?: SensorIngestPort;
+  /** Why the agent would drop this telemetry event, or null when it has a use for it. */
+  observationRefusal?: (event: ExternalTelemetryEvent) => string | null;
   onStreamDelta?: (requestId: string, text: string) => void | Promise<void>;
   /** Shared chat-body screening and document ingestion; null when not configured. */
   documentIngest?: ApiDocumentIngestConfig | null;
@@ -249,6 +250,7 @@ export class AgentApiBackend {
   private readonly testingHarnessDevices: TestingHarnessDevicesConfig | undefined;
   private readonly companionId: string | undefined;
   private readonly sensorIngest: SensorIngestPort;
+  private readonly observationRefusal: (event: ExternalTelemetryEvent) => string | null;
   private readonly documentIngest: ApiDocumentIngestConfig | null;
   private readonly onStreamDelta?: (requestId: string, text: string) => void | Promise<void>;
   private readonly requestCapabilityVerifier?: RequestCapabilityVerifier;
@@ -275,7 +277,8 @@ export class AgentApiBackend {
     this.satelliteRegistry = config.satelliteRegistry;
     this.testingHarnessDevices = config.testingHarnessDevices;
     this.companionId = config.companionId;
-    this.sensorIngest = config.sensorIngest ?? createEventBusSensorIngestPort(config.eventBus);
+    this.sensorIngest = createEventBusSensorIngestPort(config.eventBus);
+    this.observationRefusal = config.observationRefusal ?? (() => null);
     this.documentIngest = config.documentIngest ?? null;
     this.onStreamDelta = config.onStreamDelta;
     this.requestCapabilityVerifier = config.requestCapabilityVerifier;
@@ -307,6 +310,19 @@ export class AgentApiBackend {
   async handleTelemetryIngest(
     params: ApiTelemetryIngestRpcParams,
   ): Promise<ApiTelemetryIngestRpcResult> {
+    // Asked before the event is announced: a 202 or an audit line for an event
+    // the agent drops would tell its sender that it took effect.
+    const refusal = this.observationRefusal(params.event);
+    if (refusal) {
+      return {
+        ok: false,
+        error: {
+          status: 422,
+          type: refusal,
+          message: `The companion has no use for this observation: ${refusal.replaceAll('_', ' ')}`,
+        },
+      };
+    }
     const receipt = await this.sensorIngest.ingestTelemetry(params.event);
     return {
       ok: true,

@@ -18,9 +18,11 @@ import type {
 import type {
   SatelliteConfig,
   SatelliteRegistryConfig,
+  SatelliteTelemetryScope,
 } from '../../../shared/contracts/satellite-registry.js';
 import { satelliteAdmitsAuthenticatedOrigin } from '../../../shared/contracts/satellite-registry.js';
 import { createComponentLogger } from '../../../shared/logger.js';
+import type { CompanionId } from '../../../shared/routing/companion-id.js';
 import { resolveTelemetrySatelliteId } from '../../../shared/telemetry/sensor-ingest-port.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import { isRecord } from '../../../shared/utils/types.js';
@@ -61,7 +63,7 @@ interface ResolvedTelemetryOrigin {
   satelliteId: string;
   placeId: string;
   siteId: string;
-  channelId?: string;
+  channelId: string;
   affordanceId?: string;
 }
 
@@ -76,7 +78,8 @@ interface PerceptionEventBase {
   siteId: string;
   placeId: string;
   placeDisplayName: string;
-  channelId?: string;
+  /** The conversation that is told; an event without one is refused. */
+  channelId: string;
   affordanceId?: string;
 }
 
@@ -132,10 +135,15 @@ export type PerceptionNormalizationResult =
   | { ok: true; event: PerceptionEvent }
   | PerceptionNormalizationFailure;
 
-export interface SensorCognitionBridgeOptions {
-  eventBus: EventBus;
+/** Whom the agent serves and what its owner files say; decides what an observation is worth. */
+export interface PerceptionContext {
   satelliteRegistry?: SatelliteRegistryConfig;
   placesRegistry?: PlacesRegistryConfig;
+  companionId?: CompanionId;
+}
+
+export interface SensorCognitionBridgeOptions extends PerceptionContext {
+  eventBus: EventBus;
   sink?: PerceptionEventSink;
   logger?: Pick<typeof log, 'warn'>;
   now?: () => number;
@@ -198,7 +206,9 @@ function buildRegistryIndexes(input: {
   placesRegistry?: PlacesRegistryConfig;
 }): RegistryIndexes {
   return {
-    satelliteById: new Map((input.satelliteRegistry?.satellites ?? []).map(satellite => [
+    satelliteById: new Map((
+      input.satelliteRegistry?.enabled ? input.satelliteRegistry.satellites : []
+    ).map(satellite => [
       satellite.satelliteId,
       satellite,
     ])),
@@ -243,7 +253,9 @@ function readOriginRecord(payload: Record<string, unknown>): Record<string, unkn
 
 function resolveTelemetryOrigin(
   event: ExternalTelemetryEvent,
+  scope: PerceptionScope,
   indexes: RegistryIndexes,
+  companionId: CompanionId | undefined,
 ): ResolvedTelemetryOrigin | PerceptionNormalizationFailure {
   const payload = event.payload;
   const origin = readOriginRecord(payload);
@@ -264,6 +276,16 @@ function resolveTelemetryOrigin(
   }
   if (!satelliteAdmitsAuthenticatedOrigin(satellite, event.auth)) {
     return { ok: false, kind: 'malformed', reason: 'satellite_origin_not_authorized_for_principal', satelliteId };
+  }
+
+  if (satellite.sharedDevice) {
+    // A face claim is a presence observation here, never a grant of vision access.
+    const observed: SatelliteTelemetryScope = scope === 'face' ? 'presence' : scope;
+    const recipient = satellite.sharedDevice.observationRecipients
+      .find(candidate => candidate.companionId === companionId);
+    if (!recipient?.scopes.includes(observed)) {
+      return { ok: false, kind: 'malformed', reason: 'companion_is_no_observation_recipient', satelliteId };
+    }
   }
 
   if (!satellite.placeId) {
@@ -305,13 +327,24 @@ function resolveTelemetryOrigin(
     };
   }
 
+  const { channelId } = event;
+  if (!channelId) {
+    return {
+      ok: false,
+      kind: 'malformed',
+      reason: 'observation_names_no_conversation',
+      satelliteId,
+      placeId: place.placeId,
+    };
+  }
+
   return {
     satellite,
     place,
     satelliteId,
     placeId: place.placeId,
     siteId: place.siteId,
-    channelId: event.channelId,
+    channelId,
     affordanceId: readString(payload, ['affordanceId', 'affordance_id'])
       ?? (origin ? readString(origin, ['affordanceId', 'affordance_id']) : undefined),
   };
@@ -391,7 +424,7 @@ function normalizePresenceEvent(
       siteId: origin.siteId,
       placeId: origin.placeId,
       placeDisplayName: origin.place.displayName,
-      ...(origin.channelId ? { channelId: origin.channelId } : {}),
+      channelId: origin.channelId,
       ...(origin.affordanceId ? { affordanceId: origin.affordanceId } : {}),
       ...(confidence !== undefined ? { confidence } : {}),
       ...(occupancyCount !== undefined ? { occupancyCount } : {}),
@@ -418,7 +451,7 @@ function normalizeLocationEvent(
       siteId: origin.siteId,
       placeId: origin.placeId,
       placeDisplayName: origin.place.displayName,
-      ...(origin.channelId ? { channelId: origin.channelId } : {}),
+      channelId: origin.channelId,
     },
   };
 }
@@ -483,7 +516,7 @@ function normalizeIdentityClaimEvent(
       siteId: origin.siteId,
       placeId: origin.placeId,
       placeDisplayName: origin.place.displayName,
-      ...(origin.channelId ? { channelId: origin.channelId } : {}),
+      channelId: origin.channelId,
       ...(origin.affordanceId ? { affordanceId: origin.affordanceId } : {}),
       hubIdentityId: claim.hubIdentityId,
       confidence: claim.confidence,
@@ -505,11 +538,13 @@ function looksLikeIdentityClaim(event: ExternalTelemetryEvent): boolean {
     || normalized === 'face.identity-claim.observed';
 }
 
-export function normalizeExternalTelemetryToPerceptionEvent(input: {
-  event: ExternalTelemetryEvent;
-  satelliteRegistry?: SatelliteRegistryConfig;
-  placesRegistry?: PlacesRegistryConfig;
-}): PerceptionNormalizationResult {
+/**
+ * The one place that decides whether the companion can be told about an event:
+ * the bridge delivers by it, and `resolveObservationRefusal` answers the sender.
+ */
+export function normalizeExternalTelemetryToPerceptionEvent(
+  input: PerceptionContext & { event: ExternalTelemetryEvent },
+): PerceptionNormalizationResult {
   const { event } = input;
   const scope = normalizeScope(event.scope);
   if (!scope) {
@@ -520,7 +555,7 @@ export function normalizeExternalTelemetryToPerceptionEvent(input: {
   }
 
   const indexes = buildRegistryIndexes(input);
-  const origin = resolveTelemetryOrigin(event, indexes);
+  const origin = resolveTelemetryOrigin(event, scope, indexes, input.companionId);
   if ('ok' in origin) return origin;
 
   if (scope === 'presence') {
@@ -541,6 +576,22 @@ export function normalizeExternalTelemetryToPerceptionEvent(input: {
   };
 }
 
+/** Only the bridge reads these. Every other type has a reader of its own, whatever scope it carries. */
+const EVENT_TYPES_ONLY_PERCEPTION_READS: ReadonlySet<string> = new Set([
+  'external.telemetry.status',
+  'external.telemetry.incident',
+]);
+
+/** Why the agent would drop this event, or null when it has a use for it. */
+export function resolveObservationRefusal(
+  event: ExternalTelemetryEvent,
+  context: PerceptionContext,
+): string | null {
+  if (!EVENT_TYPES_ONLY_PERCEPTION_READS.has(event.eventType)) return null;
+  const result = normalizeExternalTelemetryToPerceptionEvent({ ...context, event });
+  return result.ok || result.kind === 'ignored' ? null : result.reason;
+}
+
 function telemetryCounterForFailure(kind: PerceptionNormalizationFailureKind): PerceptionBridgeTelemetryCounter {
   if (kind === 'malformed') return 'malformed';
   if (kind === 'unrecognized') return 'unrecognized';
@@ -550,8 +601,7 @@ function telemetryCounterForFailure(kind: PerceptionNormalizationFailureKind): P
 class DefaultSensorCognitionBridge implements SensorCognitionBridge {
   readonly active = true;
   private readonly eventBus: EventBus;
-  private readonly satelliteRegistry?: SatelliteRegistryConfig;
-  private readonly placesRegistry?: PlacesRegistryConfig;
+  private readonly context: PerceptionContext;
   private readonly sink: PerceptionEventSink;
   private readonly logger: Pick<typeof log, 'warn'>;
   private readonly now: () => number;
@@ -560,10 +610,9 @@ class DefaultSensorCognitionBridge implements SensorCognitionBridge {
   private readonly unsubscribeHandler: () => void;
 
   constructor(options: Required<Pick<SensorCognitionBridgeOptions, 'eventBus' | 'sink' | 'logger' | 'now'>>
-    & Pick<SensorCognitionBridgeOptions, 'satelliteRegistry' | 'placesRegistry'>) {
+    & { context: PerceptionContext }) {
     this.eventBus = options.eventBus;
-    this.satelliteRegistry = options.satelliteRegistry;
-    this.placesRegistry = options.placesRegistry;
+    this.context = options.context;
     this.sink = options.sink;
     this.logger = options.logger;
     this.now = options.now;
@@ -596,11 +645,7 @@ class DefaultSensorCognitionBridge implements SensorCognitionBridge {
   }
 
   private async handleTelemetryEventUnsafe(event: ExternalTelemetryEvent): Promise<void> {
-    const result = normalizeExternalTelemetryToPerceptionEvent({
-      event,
-      satelliteRegistry: this.satelliteRegistry,
-      placesRegistry: this.placesRegistry,
-    });
+    const result = normalizeExternalTelemetryToPerceptionEvent({ ...this.context, event });
     if (!result.ok) {
       if (result.kind === 'ignored') return;
       this.logger.warn('Sensor cognition bridge dropped telemetry event', {
@@ -730,8 +775,7 @@ export function createSensorCognitionBridge(options: SensorCognitionBridgeOption
   }
   return new DefaultSensorCognitionBridge({
     eventBus: options.eventBus,
-    satelliteRegistry: options.satelliteRegistry,
-    placesRegistry: options.placesRegistry,
+    context: options,
     sink: options.sink ?? NOOP_PERCEPTION_EVENT_SINK,
     logger: options.logger ?? log,
     now: options.now ?? Date.now,

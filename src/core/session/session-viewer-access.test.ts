@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fromAny, fromPartial } from '@total-typescript/shoehorn';
@@ -24,6 +24,7 @@ import { SessionManager } from './manager.js';
  * entries says that it is private (psfn-framework-w2ap8).
  */
 const HUMAN_DM = '900100200300400500';
+const ORDINARY_ROOM = '900100200300400600';
 const SECRET = 'the surprise at the harbor bistro';
 const WORKER_MODEL = { model: 'z-ai/glm-5', provider: 'openrouter', maxTokens: 1_024, contextWindow: 8_192 };
 
@@ -230,6 +231,43 @@ describe('what was written in a private DM, read from another conversation', () 
     const tool = scheduleToolWithFollowUpIn('api:visitor-room', manager);
     expect(await call(tool, TRUSTED_ROOM, { action: 'list' })).toContain('"withheldByVisibility": 1');
     expect(await call(tool, OWNER_IN_PRIVATE, { action: 'list' })).toContain(SECRET);
+  });
+
+  describe('when a channel has more sessions than the one its id names now', () => {
+    beforeEach(() => {
+      manager.recordUserMessage(ORDINARY_ROOM, 'Who brings the cake?', 'visitor', 'Visitor', false);
+    });
+
+    /** The trusted room lists what belongs to another room, and only counts what belongs to the DM. */
+    async function expectOnlyTheDmWithheld(sessions: SessionManager): Promise<void> {
+      expect(await call(scheduleToolWithFollowUpIn(ORDINARY_ROOM, sessions), TRUSTED_ROOM, { action: 'list' })).toContain(SECRET);
+      const dm = scheduleToolWithFollowUpIn(HUMAN_DM, sessions);
+      expect(await call(dm, TRUSTED_ROOM, { action: 'list' })).toContain('"withheldByVisibility": 1');
+      expect(await call(dm, OWNER_IN_PRIVATE, { action: 'list' })).toContain(SECRET);
+    }
+
+    it('judges it by the session the operator retired too, not only by the new, empty one', async () => {
+      for (const channelId of [HUMAN_DM, ORDINARY_ROOM]) {
+        const { newLogicalSessionId } = manager.resetSourceChannelSession({ sourceChannelId: channelId, reason: 'start over' });
+        expect(store.getSessionStoredPrivacy(newLogicalSessionId)).toBeNull();
+      }
+      await expectOnlyTheDmWithheld(manager);
+    });
+
+    it('judges it by its older journal chains too, not only by the newest', async () => {
+      const newest = Date.now() + 60_000;
+      for (const channelId of [HUMAN_DM, ORDINARY_ROOM]) {
+        writeFileSync(join(dir, 'sessions', `20261225_${channelId}_runtime_111111.jsonl`), `${JSON.stringify({
+          type: 'message', id: 1, channelId, role: 'system', content: 'A new day.', timestamp: newest,
+        })}\n`);
+      }
+      const reopened = new SessionStore(join(dir, 'sessions'));
+      const chains = reopened.getJournalSessionGroup(HUMAN_DM).sessionIds.filter(id => id !== HUMAN_DM);
+      expect(chains.map(id => reopened.getSessionStoredPrivacy(id)?.storedChannelPrivacy).sort()).toEqual([null, 'private']);
+      expect(reopened.getSessionStoredPrivacy(HUMAN_DM)?.storedChannelPrivacy).toBeNull();
+
+      await expectOnlyTheDmWithheld(new SessionManager(reopened, fromPartial({ dataDir: dir })));
+    });
   });
 
   it('counts every other conversation as private when no stored privacy can be looked up', async () => {

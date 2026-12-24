@@ -14,6 +14,7 @@ import type {
   LegacyChatImportRange,
 } from '../../persistence/sessions/store.js';
 import type { JournalSessionGroup } from '../../persistence/sessions/store/session-index-keys.js';
+import { foldStoredChannelPrivacy } from '../../persistence/sessions/store/session-cache-metadata.js';
 import {
   createUserContinuityPort,
   createMissingCrossChannelContinuityPort,
@@ -817,12 +818,29 @@ export class SessionManager implements SessionManagerTypeSurface {
   }
 
   /**
-   * Stored privacy of exactly the session `channelId` names
-   * (psfn-framework-bioqw). Viewer gates ask it about other conversations from
-   * inside a turn, so the mutable active context must never answer for them.
+   * Stored privacy of the conversation behind the session `channelId` names,
+   * which viewer gates ask about other conversations from inside a turn
+   * (psfn-framework-bioqw). The mutable active context never answers for it.
+   * It is the most private stamp over every session of that conversation: the
+   * empty session an operator reset opens, or a journal chain that holds only
+   * a runtime note, carries no stamp and would pass a private DM off as a room
+   * (psfn-framework-w2ap8).
    */
   getSessionStoredPrivacy(channelId: string): SessionStoredPrivacy | null {
-    return this.store.getSessionStoredPrivacy(this.resolveStoredSessionId(channelId));
+    const sessionId = this.resolveStoredSessionId(channelId);
+    const route = this.sessionRouteStore.getRouteForLogicalSession(sessionId);
+    const logicalSessionIds = new Set([
+      sessionId,
+      ...(route ? [route.activeLogicalSessionId, ...route.retiredSessions.map(retired => retired.logicalSessionId)] : []),
+    ]);
+    const stored = [...logicalSessionIds]
+      .flatMap(id => this.store.getJournalSessionGroup(id).sessionIds)
+      .flatMap(id => this.store.getSessionStoredPrivacy(id) ?? []);
+    const named = stored.at(0);
+    return named ? {
+      channelId: named.channelId,
+      storedChannelPrivacy: foldStoredChannelPrivacy(null, stored.map(session => session.storedChannelPrivacy)),
+    } : null;
   }
 
   /** Every journal session of the conversation `sessionId` belongs to (d5e0p.8). */

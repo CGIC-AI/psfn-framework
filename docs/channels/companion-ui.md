@@ -258,13 +258,20 @@ claim, and the upgrade is refused.
 - **Continuous authority** — the broker resolves the person again for every
   frame. The 5-second poll and a check before each pushed event cover a quiet
   socket. The audit log records the admission, every frame and every refusal,
-  not the checks that change nothing. Sign-out, revocation, a changed role or a removed companion closes
-  it with `4401 authority changed`. Renewing the session replaces the session,
-  so it closes the socket as well; see [Losing the
+  not the checks that change nothing. Sign-out, revocation, a changed role or a
+  removed companion closes it with `4401 authority changed`, and so does a poll
+  that is still unanswered when the next one is due. Renewing the session
+  replaces the session, so it closes the socket as well; see [Losing the
   connection](#losing-the-connection).
 - **Events** — approvals of the companion and the movements of [her
   body](embodiment.md), and otherwise only what happens on the person's own
   thread; `artifact.preview` opens only what was made there.
+- **Shards** — none. A live shard has one conversation, and everybody who
+  reaches the shard reads all of it: whoever holds an operator key and every
+  person at a Hub display. `shards.list` is therefore empty for a signed-in
+  browser (the app asks on every connect), and `shards.history`,
+  `shards.interact` and `shards.interrupt` are denied, by the gateway and again
+  by the agent.
 
 ### Satellite Hub
 
@@ -428,7 +435,10 @@ shared by the gateway, the request-capability classifier, and the adapter:
   starting the reply needed. That grants nothing new, because a socket can only
   end a turn it started itself and learns nothing by doing so. Speech exists
   only behind `audio_output`, so a session without it has none to stop;
-  `shards.interrupt` still requires `audio_output`.
+  `shards.interrupt` still requires `audio_output`. `audio.interrupt` is not an
+  action frame and meets no ceiling of its own: it ends the reply to what its
+  open microphone stream said, and opening that stream needed `audio_input` and
+  `speech_to_text`.
 - **Authority rejection** — `rejectAuthorityFields` walks the entire body and
   denies with `authority_forbidden` if any key (case- and
   separator-normalized) matches the forbidden set: `assertion`, `audience`,
@@ -487,9 +497,11 @@ which authority the agent is told; what a frame then does is decided once, for
 all of them:
 
 - `shards.list` / `shards.history` / `shards.interact` / `shards.interrupt`
-  go through `gatewayApiRuntime.handleCompanionUiShardAction`, which forwards
-  the `api.companion-ui.shard.action` RPC to the owning companion agent with
-  the child capability attached.
+  of a person at a Hub display go through
+  `gatewayApiRuntime.handleCompanionUiShardAction`, which forwards the
+  `api.companion-ui.shard.action` RPC to the owning companion agent with the
+  child capability attached. A signed-in browser [has no
+  shards](#browser-session-signed-in-no-hub).
 - `embodiment.status` / `embodiment.handoff` go to
   `dispatchCompanionUiPrimaryEmbodiment`.
 - `confirmations.list` / `confirmations.resolve` go to
@@ -764,12 +776,14 @@ and authority changes all deny and close the socket.
 
 ## Shard chat and approvals
 
-`shards.*` resources are live: the browser lists a server-resolved directory,
-opens direct chat threads with a shard (the `shardId` is a resource selector,
-revalidated on every action), reads bounded history, and interrupts shard
-turns. Shard-originated approval requests carry `shardId` as provenance in
-the redacted envelope. The `companion-ui/SHARD_APPROVALS.md` specification is
-an approved target contract (parent-owner attribution, server-side fleet
+`shards.*` resources are live for an operator key and at a Hub display: the
+browser lists a server-resolved directory, opens the direct chat of a shard
+(the `shardId` is a resource selector, revalidated on every action), reads
+bounded history, and at a display that can speak interrupts shard turns. There
+is one such chat per live shard, shared by everybody who opens it.
+Shard-originated approval requests carry `shardId` as provenance in the
+redacted envelope. The `companion-ui/SHARD_APPROVALS.md` specification is an
+approved target contract (parent-owner attribution, server-side fleet
 filtering, request-scoped temporary grants) whose implementation is pending;
 the page documents shipped behavior, not that target.
 

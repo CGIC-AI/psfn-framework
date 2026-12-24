@@ -1074,12 +1074,15 @@ export class CompanionUiWebSocketAdapter {
         terminateSocket: reason => close(CLOSE.denied, reason),
       });
     }
-    // Skips a beat rather than piling checks up on a slow authority store.
-    let polling = false;
+    // A store that has not answered by the next beat no longer vouches for this person.
+    let unanswered = false;
     const watch = session.refresh ? setInterval(() => {
-      if (polling) return;
-      polling = true;
-      void session.refresh!().catch(authorityLost).finally(() => { polling = false; });
+      if (unanswered) {
+        authorityLost(new Error('authority check unanswered'));
+        return;
+      }
+      unanswered = true;
+      void session.refresh!().then(() => { unanswered = false; }, authorityLost);
     }, this.authorityPollMs) : undefined;
     watch?.unref();
     const eventCapabilities = physicalCeiling.telemetryScopes.includes('approvals')

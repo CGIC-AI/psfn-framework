@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { connect, createServer } from 'node:net';
+import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fromAny } from '@total-typescript/shoehorn';
@@ -88,7 +88,7 @@ class SurfaceFleetAuthority {
     grantVersion: number;
   }>();
   private globalAuthEpoch = 1;
-  private outage = false;
+  private lookups: 'answered' | 'failing' | 'unanswered' = 'answered';
   readonly resolved: FleetAuthorizationRequest[] = [];
 
   constructor(private readonly disabledActionsByRole: DisabledActionsByRole) {}
@@ -129,15 +129,25 @@ class SurfaceFleetAuthority {
     this.globalAuthEpoch += 1;
   }
 
-  /** The store stops answering, as when its database is unreachable. */
+  /** Every lookup fails, as when the store's database is unreachable. */
   breakDown(): void {
-    this.outage = true;
+    this.lookups = 'failing';
+  }
+
+  /** No lookup asked from now on ever returns, as when the store's connections are stuck. */
+  hang(): void {
+    this.lookups = 'unanswered';
+  }
+
+  recover(): void {
+    this.lookups = 'answered';
   }
 
   async resolveAuthorizationContext(input: unknown): Promise<FleetAuthorizationContext> {
     const request = input as FleetAuthorizationRequest;
     this.resolved.push(request);
-    if (this.outage) throw new Error('synthetic authority store outage');
+    if (this.lookups === 'failing') throw new Error('synthetic authority store outage');
+    if (this.lookups === 'unanswered') await new Promise(() => undefined);
     const session = this.sessions.get(request.sessionToken);
     if (!session) throw new FleetAuthorizationDeniedError('session_absent');
     if (session.ended) throw new FleetAuthorizationDeniedError(session.ended);
@@ -638,8 +648,8 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
       socket.once('error', reject);
     });
   };
-  /** One upgrade written header by header, for what an HTTP client would merge or refuse to send. */
-  const upgradeRaw = async (companionId: string, headers: readonly string[]): Promise<number> => {
+  /** Asks for one upgrade, header by header, and leaves the connection to the test. */
+  const askRaw = (companionId: string, headers: readonly string[]): Socket => {
     const socket = connect(port, '127.0.0.1');
     socket.write([
       `GET /companion-ui/companions/${companionId}/ws HTTP/1.1`,
@@ -650,6 +660,11 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
       ...headers,
       '', '',
     ].join('\r\n'));
+    return socket;
+  };
+  /** The status of one upgrade that an HTTP client would merge or refuse to send. */
+  const upgradeRaw = async (companionId: string, headers: readonly string[]): Promise<number> => {
+    const socket = askRaw(companionId, headers);
     const [reply] = await once(socket, 'data') as [Buffer];
     socket.destroy();
     return Number(/^HTTP\/1\.1 (\d{3}) /u.exec(reply.toString('latin1'))?.[1]);
@@ -670,6 +685,7 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     eventBus,
     relay,
     upgrade,
+    askRaw,
     upgradeRaw,
     /** Announces an image the companion made in one conversation; returns its artifact id. */
     announceArtifact: async (companionId: CompanionId, channelId: string | undefined, bytes: string): Promise<string> => {

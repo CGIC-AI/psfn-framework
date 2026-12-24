@@ -37,6 +37,13 @@ export async function dispatchCompanionUiShard(input: Readonly<{
   if (!frame.resource.startsWith('shards.') && frame.resource !== 'conversation.history') {
     return Object.freeze({ handled: false });
   }
+  if (input.authority.browserAttachment && frame.resource !== 'conversation.history') {
+    // A live shard has one conversation, and whoever reaches the shard reads all
+    // of it. A person's own browser is kept out. The app asks for the directory
+    // on every connect, so that question gets an answer: nothing to choose from.
+    if (frame.resource !== 'shards.list') throw new CompanionUiActionDeniedError();
+    return Object.freeze({ handled: true, result: Object.freeze([]) });
+  }
   if (frame.resource === 'shards.interrupt') {
     const { shardId, interactionId } = frame.body as Readonly<{ shardId: string; interactionId: string }>;
     // Ends this socket's own wait for the reply; the agent then stops the turn.

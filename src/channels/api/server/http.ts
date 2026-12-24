@@ -256,6 +256,10 @@ export function createApiHttpServer(
     )
     : createServer(handleRequest);
   server.on('upgrade', (req, socket, head) => {
+    // Node hands an upgraded socket over without its own error listener, and an
+    // admission may have to wait for a lookup. A caller that resets the
+    // connection meanwhile would end the process.
+    socket.on('error', () => socket.destroy());
     const target = parseCanonicalApiRequestTarget(req);
     if (!target) {
       rejectUpgradeBadRequest(socket);

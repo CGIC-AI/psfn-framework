@@ -12,6 +12,9 @@ export interface CompanionUiThreadHistoryMessage {
 
 export type UnsettledThreadMessage = Pick<SubstrateMessage, 'id' | 'channelId' | 'content' | 'timestamp'>;
 
+/** What the result frame needs besides the messages, with the longest request id. */
+const FRAME_ENVELOPE_BYTES = 512;
+
 /**
  * Bounded main-thread transcript for one already-authorized Companion UI
  * caller (psfn-framework-jtr6e). The caller passes the exact source channel
@@ -47,7 +50,7 @@ export function readCompanionUiThreadHistory(
       .map(record => [record.assistantMessage, record.userMessage]),
   ];
   const newestFirst: CompanionUiThreadHistoryMessage[] = [];
-  let characters = 0;
+  let room = COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes - FRAME_ENVELOPE_BYTES;
   for (const messages of turnsNewestFirst) {
     const turn = messages
       .filter((message): message is NonNullable<typeof message> => message !== undefined)
@@ -60,9 +63,9 @@ export function readCompanionUiThreadHistory(
         createdAt: message.timestamp,
         ...('pending' in message ? { pending: message.pending } : {}),
       }));
-    const turnCharacters = turn.reduce((total, message) => total + message.content.length, 0);
-    if (characters + turnCharacters > COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes) break;
-    characters += turnCharacters;
+    // As the frame carries them: encoded, and with a separator each.
+    room -= turn.reduce((total, message) => total + Buffer.byteLength(JSON.stringify(message)) + 1, 0);
+    if (room < 0) break;
     newestFirst.push(...turn);
   }
   return Object.freeze(newestFirst.reverse());

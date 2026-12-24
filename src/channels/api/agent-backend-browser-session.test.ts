@@ -13,6 +13,7 @@ import { resolveConversationScopeFromMetadata } from '../../core/session/convers
 import type { SessionManager } from '../../core/session/manager.js';
 import {
   companionUiThreadChannelId,
+  isBrowserSessionAttachmentSnapshot,
   type BrowserSessionAttachmentSnapshot,
 } from '../../shared/contracts/browser-session-attachment.js';
 import type { SubstrateMessage } from '../../shared/contracts/runtime.js';
@@ -323,14 +324,17 @@ describe('a signed-in browser at the agent', () => {
   it('refuses a consistent attachment that nobody signed for', async () => {
     const agent = backend();
     const attachment = browser();
-    const other = {
-      ...attachment,
-      actor: { ...attachment.actor, principalId: OTHER_PERSON },
-      channel: { ...attachment.channel, id: companionUiThreadChannelId(COMPANION, OTHER_PERSON) },
-    };
-    await expect(agent.handleChatCompletion(browserTurn('hello', {
-      browserAttachment: other, principal: { id: OTHER_PERSON, mode: 'api_key' },
-    }))).resolves.toMatchObject({ ok: false, error: { type: 'companion_ui_capability_denied' } });
+    for (const [companionId, principalId] of [[COMPANION, OTHER_PERSON], [OTHER_COMPANION, PERSON]] as const) {
+      const other = {
+        ...attachment,
+        actor: { ...attachment.actor, companionId, principalId },
+        channel: { ...attachment.channel, companionId, id: companionUiThreadChannelId(companionId, principalId) },
+      };
+      expect(isBrowserSessionAttachmentSnapshot(other)).toBe(true);
+      await expect(agent.handleChatCompletion(browserTurn('hello', {
+        browserAttachment: other, principal: { id: principalId, mode: 'api_key' },
+      }))).resolves.toMatchObject({ ok: false, error: { type: 'companion_ui_capability_denied' } });
+    }
     await expect(agent.handleChatCompletion(browserTurn('hello', {
       companionUiCapability: undefined,
     }))).resolves.toMatchObject({ ok: false, error: { type: 'companion_ui_capability_denied' } });
@@ -462,13 +466,14 @@ describe('agent-owned frames of a signed-in browser', () => {
     expect(historyReads).toEqual([companionUiThreadChannelId(COMPANION, PERSON)]);
   });
 
-  it('speaks to a shard as that person', async () => {
-    const sendShardChat = vi.fn(async () => ({ content: 'shard reply' }));
-    const agent = backend({ shardDirectory: { sendShardChat } });
-    await expect(agent.handleCompanionUiShardAction(frame('shards.interact', { shardId: 'shard-1', content: 'hi' })))
-      .resolves.toMatchObject({ ok: true });
-    expect(sendShardChat).toHaveBeenCalledWith(expect.objectContaining({
-      author: { kind: 'browser_session', attachment: browser() },
-    }));
+  it.each([
+    ['shards.list', {}],
+    ['shards.history', { shardId: 'shard-1' }],
+    ['shards.interact', { shardId: 'shard-1', content: 'hi' }],
+  ])('refuses %s, whose answer would hold what others said', async (resource, body) => {
+    const shardDirectory = { listShards: vi.fn(), readShardChatHistory: vi.fn(), sendShardChat: vi.fn() };
+    await expect(backend({ shardDirectory }).handleCompanionUiShardAction(frame(resource, body)))
+      .resolves.toMatchObject({ ok: false, error: { status: 403, type: 'companion_ui_shard_action_denied' } });
+    for (const operation of Object.values(shardDirectory)) expect(operation).not.toHaveBeenCalled();
   });
 });

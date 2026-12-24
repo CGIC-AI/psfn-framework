@@ -75,7 +75,6 @@ export function compileSignedBrowserFrame(
   const { browserAttachment: attachment, companionUiCapability: capability, principal } = call;
   if (!capability
     || !isBrowserSessionAttachmentSnapshot(attachment)
-    || attachment.actor.companionId !== context.companionId
     || principal.id !== attachment.actor.principalId
     || principal.mode !== 'api_key'
     || principal.scope !== undefined

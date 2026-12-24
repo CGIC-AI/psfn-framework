@@ -526,12 +526,15 @@ binding.
 The live shard directory (`src/faculties/shards/directory.ts`) is the
 server-visible projection: `listShards` / `readShardChatHistory` /
 `sendShardChat` / `interruptShardChat`, with `sendShardChat` requiring a
-current human parent attachment and asserting parent binding on every
-operation. Shard→parent ordinary ICP (`shard_parent_icp`, injected into every
-shard loop) runs through `LiveShardParentIcpRuntime`: it denies unavailable or
-foreign shards, requires a policy-governed ordinary ICP ingress, and
-re-checks the live generation before delivering a late parent response so a
-reply never lands in a stale or replaced workload.
+current human parent attachment or an operator key and asserting parent binding
+on every operation. A live shard has one such chat, and everybody who reaches
+the shard reads all of it, so a person's own browser is [kept
+out](../channels/companion-ui.md#browser-session-signed-in-no-hub).
+Shard→parent ordinary ICP (`shard_parent_icp`, injected into every shard loop)
+runs through `LiveShardParentIcpRuntime`: it denies unavailable or foreign
+shards, requires a policy-governed ordinary ICP ingress, and re-checks the live
+generation before delivering a late parent response so a reply never lands in a
+stale or replaced workload.
 
 ## Invariants and failure semantics
 

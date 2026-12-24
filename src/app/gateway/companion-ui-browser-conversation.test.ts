@@ -1,5 +1,8 @@
+import { fromAny } from '@total-typescript/shoehorn';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { LiveShardDirectory } from '../../faculties/shards/directory.js';
 import { companionUiThreadChannelId } from '../../shared/contracts/browser-session-attachment.js';
+import type { SubstrateMessage } from '../../shared/contracts/runtime.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import {
   COMPANION_ONE,
@@ -442,6 +445,61 @@ describe('A signed-in browser and its conversation', () => {
     await expect(member.request('confirmations.read', 'confirmations.list')).resolves.toMatchObject({
       ok: false, error: { code: 'denied' },
     });
+  });
+
+  it('is kept out of the one conversation that everybody shares with a live shard', async () => {
+    const shardId = 'shard-1';
+    const heard: string[] = [];
+    await surface.close();
+    surface = await startCompanionUiSurface({
+      shardDirectory: companionId => {
+        const directory = new LiveShardDirectory({
+          parentCompanionId: () => companionId,
+          refreshDeployments: () => undefined,
+          deployments: () => [{
+            id: shardId, name: 'Research', task: 'Research', startedAt: 1, state: 'ready', health: 'healthy',
+          }],
+          intakeScreening: null,
+        });
+        directory.register(shardId, {
+          channelId: `shard:${shardId}:human`,
+          agentLoop: fromAny({
+            handleMessage: async ({ channelId, content }: SubstrateMessage) => {
+              heard.push(content);
+              return { content: `Shard on ${content}`, channelId, metadata: { inputTokens: 1, outputTokens: 1 } };
+            },
+          }),
+        });
+        return directory;
+      },
+    });
+    surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'owner');
+    surface.authority.grant(PERSON_TWO, COMPANION_ONE, 'guest');
+    const guest = await open(PERSON_TWO);
+    const operator = await surface.openKey(COMPANION_ONE);
+    await operator.configure();
+    await operator.request('companion.interact', 'shards.interact', { shardId, content: 'the operator secret' });
+    await expect(operator.request('companion.read', 'shards.history', { shardId })).resolves.toMatchObject({
+      ok: true, result: [{ content: 'the operator secret' }, { content: 'Shard on the operator secret' }],
+    });
+
+    // The app asks for the list whenever it connects, so that question must not end the socket.
+    await expect(guest.request('companion.read', 'shards.list')).resolves.toMatchObject({ ok: true, result: [] });
+    for (const person of [PERSON_ONE, PERSON_TWO]) {
+      for (const [action, resource, body] of [
+        ['companion.read', 'shards.history', { shardId }],
+        ['companion.interact', 'shards.interact', { shardId, content: 'what were you told?' }],
+        ['companion.interact', 'shards.interrupt', { shardId, interactionId: 'request-1' }],
+      ] as const) {
+        const browser = await open(person);
+        await expect(browser.request(action, resource, body), `${resource} as ${person.contactId}`)
+          .resolves.toMatchObject({ ok: false, error: { code: 'denied' } });
+        await expect(browser.closed).resolves.toEqual({ code: 4403, reason: 'action denied' });
+      }
+    }
+    expect(heard).toEqual(['the operator secret']);
+    expect(guest.frames.filter(frame => frame.type === 'event')).toEqual([]);
+    await expect(guest.say('hello'), 'its own thread goes on').resolves.toMatchObject({ ok: true });
   });
 
   it('never stands in for a Hub device', async () => {

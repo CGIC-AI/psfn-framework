@@ -2,8 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, get, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
 import { clearDiagnosticLogRingBufferForTests, getRecentDiagnosticLogRecords } from '../../shared/logger.js';
+import { WEBSOCKET_OUTPUT_LIMITS } from '../../shared/net/bounded-websocket-output.js';
 import type { FleetAuthRole } from '../../system/config/fleet-auth-config.js';
 import {
   COMPANION_ONE,
@@ -18,6 +20,7 @@ import {
 } from './__tests__/companion-ui-surface.js';
 
 const HOST = new URL(SURFACE_ORIGIN).host;
+const AUTHORITY_POLL_MS = 5_000;
 /** The deployment serves the PWA and would take guests, had it a Hub to bring them. */
 const PWA_ENV = {
   FLEET_SSO_COMPANION_UI_ORIGIN: 'http://companion-ui.internal.test:19200',
@@ -168,6 +171,26 @@ describe('A signed-in browser at the gateway', () => {
     ]);
   });
 
+  it('leaves nothing behind when a stranger resets the connection before being known', async () => {
+    surface.authority.hang();
+    const stranger = [
+      `Host: ${HOST}`, `Origin: ${SURFACE_ORIGIN}`,
+      `Cookie: ${surface.sessionCookie(randomBytes(32).toString('base64url'))}`,
+    ];
+    const places = WEBSOCKET_OUTPUT_LIMITS.maxConnections;
+    const strangers = Array.from({ length: places }, () => surface.askRaw(COMPANION_ONE, stranger));
+    await eventually(() => expect(surface.authority.resolved).toHaveLength(places));
+    await expect(surface.upgradeRaw(COMPANION_ONE, stranger), 'every place is taken').resolves.toBe(503);
+
+    // An error nobody listens for would end the gateway, and this test run.
+    for (const connection of strangers) connection.resetAndDestroy();
+    surface.authority.recover();
+    await eventually(async () => {
+      await expect(surface.upgrade(COMPANION_ONE, { Cookie: surface.sessionCookie(token) }))
+        .resolves.not.toBeTypeOf('number');
+    });
+  });
+
   it('goes through a Hub where the deployment names one for browsers', async () => {
     const asked: Array<string | undefined> = [];
     const hub = createServer((_request, response) => { response.writeHead(404).end(); });
@@ -281,6 +304,33 @@ describe('A signed-in browser at the gateway', () => {
       expect(asked.filter(request => !request.confirmsEventId).map(request => request.action))
         .toEqual(['companion.read', 'companion.interact']);
     }, 15_000);
+
+    it('ends a reply by the second poll when the authority store never answers the first', async () => {
+      // Only the poll runs on this clock.
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      try {
+        let finish: () => void = () => undefined;
+        surface.agent(COMPANION_ONE).respond = async ({ stream }) => {
+          await stream('Once upon');
+          await new Promise<void>(resolve => { finish = resolve; });
+          return 'Once upon a time.';
+        };
+        const browser = await surface.openBrowser(COMPANION_ONE, token);
+        await browser.configure('reply.deltas.v1');
+        const turn = browser.send('companion.interact', 'conversation.interact', { content: 'tell me a story' });
+        await eventually(() => expect(browser.deltas(turn)).toBe('Once upon'));
+        await vi.advanceTimersByTimeAsync(3 * AUTHORITY_POLL_MS);
+        expect(browser.socket.readyState, 'open for as long as each poll is answered').toBe(WebSocket.OPEN);
+
+        surface.authority.signOut(token);
+        surface.authority.hang();
+        await vi.advanceTimersByTimeAsync(2 * AUTHORITY_POLL_MS);
+        await expect(browser.closed).resolves.toEqual({ code: 4401, reason: 'authority changed' });
+        finish();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it.each([

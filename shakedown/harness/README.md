@@ -256,7 +256,10 @@ gateway and to Postgres; it never runs `kubectl`.
   [`docs/operator/fleet-auth.md`](../../docs/operator/fleet-auth.md).
 - **An HTTPS origin** that the harness host can reach and that equals
   `canonicalOrigin` in `fleet-auth.json`. The gateway refuses Garden requests
-  that arrive through a plain port-forward.
+  that arrive through a plain port-forward. The chart's ingress works. So does one
+  TLS proxy of your own in front of a port-forward, if it keeps `Host` and sets
+  `X-Forwarded-Host`, `X-Forwarded-Proto: https` and one address in
+  `X-Forwarded-For`.
 - **The harness Garden door:** Helm
   `fleetAuth.testingHarnessGardenVerifierEnabled=true` and this entry in
   `channels.json`. The actions are exactly the ones a lite run uses.
@@ -325,7 +328,7 @@ All of these are required, except where the table says otherwise.
 | `POSTGRES_DATABASE_URL` | the companion's database, through a port-forward | the disposable database's own login |
 | `COMPANION_PG_SCHEMA` and `PSFN_GATEWAY_PG_SCHEMA` | only if the companion has a named schema, and then both; the same value for the primary companion | — |
 | `PSFN_REPO_ROOT` | a checkout of the deployed commit with its dependencies; the in-process rows prove that checkout | — |
-| `COMPANION_DATA_DIR` | a live view of the deployment's companion-data root; the run reads new turn records from `state/sessions/_turn_records`, so a copy does not work | — |
+| `COMPANION_DATA_DIR` | the deployment's companion-data root: the volume itself, or a mirror of its `state/sessions` that a loop refreshes every few seconds. The run waits there for each new turn record, so a one-time copy does not work | — |
 | `SYSTEM_DATA_DIR`, `WORKSPACE_PATH` | must be set, but a kube lite run needs nothing from them | any path |
 | `PSFN_MATRIX_DIR` | the output directory | a new, empty directory |
 | `PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED` | your statement that the two targets below are test sinks | `dedicated-test-sinks` |

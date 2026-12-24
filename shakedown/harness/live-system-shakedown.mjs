@@ -3091,7 +3091,6 @@ function buildCapabilityMatrixCase(ctx) {
       tier: EXPECTED_CAPABILITY_TIER,
       runToken: ctx.runToken,
       discordTarget: optionalEnv('PSFN_MATRIX_DISCORD_TARGET'),
-      emailTarget: optionalEnv('PSFN_MATRIX_EMAIL_TARGET'),
       dedicatedSinkConfirmation: optionalEnv('PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED'),
       baseLayerId: ctx.promptBaseLayer?.id,
       operatorLayerId: ctx.promptOperatorLayer?.id,

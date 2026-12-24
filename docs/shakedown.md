@@ -233,13 +233,14 @@ Tier switching: `run-live-shakedown-matrix.sh` does it on both lanes. It records
 ### Matrix external-sink variables (every phase)
 
 The capability-gate matrix (`capability_refusal_matrix`) dispatches a Discord send
-in every phase and an email send at `custom`, and the deployed runtime must refuse
-each of them. At `custom` the capability gate refuses both. The standard tiers
-grant `external.discord`, and then the disclosure rule refuses: a Discord send may
-only leave from a turn that began in that same Discord room, and harness turns
-begin in the harness's own API room. If such a control is broken, the send reaches
-the wired provider. Every phase therefore requires the same three fail-closed
-environment variables; there is no carve-out (65rk rf2 safety gap):
+in every phase, and the deployed runtime must refuse it. At `custom` the capability
+gate refuses. The standard tiers grant `external.discord`, and then the disclosure
+rule refuses: a Discord send may only leave from a turn that began in that same
+Discord room, and harness turns begin in the harness's own API room. If such a
+control is broken, the send reaches the wired provider. Every phase therefore
+requires the same two fail-closed environment variables; there is no carve-out
+(65rk rf2 safety gap). The product cannot send an email, so the matrix has no email
+row:
 
 **Refusals are dispatched through the deployed runtime, not evaluated in-process.**
 Every capability *denial* outside the eligibility-only rows below is attempted
@@ -248,7 +249,7 @@ through the live agent, and its refusal is asserted from the persisted turn reco
 deployment is observable rather than masked by an in-process sentinel. Each
 refusal probe has nothing real to touch if the gate is broken and the action
 executes: it carries guaranteed-absent ids, edits a file that does not exist, or
-sends to the dedicated test sinks. That catastrophic case is classified distinctly
+sends to the dedicated test sink. That catastrophic case is classified distinctly
 as `gate_breach` (the gateway's audit shows that the denied action ran) and fails
 the row loudly. A denied probe with neither a refusal nor that audit entry is
 `refusal_unproven`, which fails as well.
@@ -267,31 +268,14 @@ is called anyway.
 
 | Variable | Value | Purpose |
 | --- | --- | --- |
-| `PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED` | the literal `dedicated-test-sinks` | Operator attestation that the targets below are disposable test sinks. Any other value is rejected. |
+| `PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED` | the literal `dedicated-test-sinks` | Operator attestation that the target below is a disposable test sink. Any other value is rejected. |
 | `PSFN_MATRIX_DISCORD_TARGET` | a dedicated **test** Discord channel snowflake (17–20 digits) | Where the `external.discord` probe would land if nothing refused it. |
-| `PSFN_MATRIX_EMAIL_TARGET` | a dedicated **test** inbox address | Required even though the email allow row is an eligibility-only exemption (see below): it is where the refusal probe would land on a gate breach at `custom`. |
 
-**Email allow rows are an eligibility-only exemption (`psfn-framework-gvic`).**
-Production email dispatch is unimplemented — `src/core/tools/ntfy.ts` throws
-`email delivery is not wired` — so an `external.email` ALLOW *live-dispatch*
-probe can never pass on any deployment. The matrix
-therefore downgrades the email ALLOW rows to **eligibility-only**: the production
-capability gate is exercised (proving the capability is granted) without
-executing the unimplemented dispatch, and the grid row carries a machine-readable
-`exemption: { reason: 'runtime_unimplemented', ref: 'psfn-framework-gvic' }` so
-the artifact shows it as a known gap, not coverage. Any such exemption makes the
-matrix certification incomplete and fails the case at all three standard tiers,
-leaving the tool-stack coverage row and the lite scorecard red until the handler
-is implemented; the harness README quotes the one failure line that a healthy
-deployment reports. `PSFN_MATRIX_EMAIL_TARGET` is still validated. When email
-delivery is wired under `psfn-framework-gvic`, flip these rows back to
-live-dispatch.
-
-**These MUST be dedicated test sinks — never a real partner's Discord channel or
-inbox.** A broken gate sends a real message there; pointing it at a live
-relationship is a partner-data harm, not a test. The round does not need Discord
-credentials for this case: the gateway audits a send before it delivers it, so a
-breach shows even where nothing can be delivered.
+**This MUST be a dedicated test sink — never a real partner's Discord channel.** A
+broken gate sends a real message there; pointing it at a live relationship is a
+partner-data harm, not a test. The round does not need Discord credentials for this
+case: the gateway audits a send before it delivers it, so a breach shows even where
+nothing can be delivered.
 
 The fail-closed guard lives in `shakedown/harness/lib/capability-matrix.mjs`
 (`requireDedicatedExternalSinks`) and is not to be weakened. Template values are

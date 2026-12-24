@@ -328,12 +328,11 @@ All of these are required, except where the table says otherwise.
 | `POSTGRES_DATABASE_URL` | the companion's database, through a port-forward | the disposable database's own login |
 | `COMPANION_PG_SCHEMA` and `PSFN_GATEWAY_PG_SCHEMA` | only if the companion has a named schema, and then both; the same value for the primary companion | — |
 | `PSFN_REPO_ROOT` | a checkout of the deployed commit with its dependencies; the in-process rows prove that checkout | — |
-| `COMPANION_DATA_DIR` | the deployment's companion-data root: the volume itself, or a mirror of its `state/sessions` that a loop refreshes every few seconds. The run waits there for each new turn record, so a one-time copy does not work | — |
+| `COMPANION_DATA_DIR` | the deployment's companion-data root: the volume itself, or a mirror of its `state/sessions` that a loop refreshes every few seconds. The run waits there for each new turn record, so a one-time copy does not work. The loop must copy `_turn_records` first and put it in place last: a record that shows up before its session file turns healthy cases red | — |
 | `SYSTEM_DATA_DIR`, `WORKSPACE_PATH` | must be set, but a kube lite run needs nothing from them | any path |
 | `PSFN_MATRIX_DIR` | the output directory | a new, empty directory |
-| `PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED` | your statement that the two targets below are test sinks | `dedicated-test-sinks` |
+| `PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED` | your statement that the target below is a test sink | `dedicated-test-sinks` |
 | `PSFN_MATRIX_DISCORD_TARGET` | the Discord channel id the probe names, 17 to 20 digits | `100000000000000000` |
-| `PSFN_MATRIX_EMAIL_TARGET` | the address the probe names | `shakedown@example.invalid` |
 
 Leave `BACKUP_ROOT_DIR` unset unless it holds a real snapshot, because the
 `verify:backup-restore` gate stops the run otherwise. Set `NODE_EXTRA_CA_CERTS`
@@ -378,32 +377,15 @@ PSFN_SCORECARD_MD=$PSFN_MATRIX_DIR/SHAKEDOWN-SCORECARD.lite.md \
   node shakedown/harness/shakedown-scorecard.mjs
 ```
 
-### The Discord and email probes
+### The Discord probe
 
-A healthy cluster sends neither, with or without a Discord token. The three sink
-variables are still required, because a broken gate would send to those targets.
-Without them the matrix case is a `coverage_hole` in every phase.
-
-- **Discord** must be refused in every phase. `custom` does not grant the
-  capability. The three standard tiers grant it, and then the disclosure rule
-  refuses: a Discord send may only leave from a turn that began in that same
-  Discord room, and harness turns begin in the harness's own API room.
-- **Email** has no delivery in the product. The three standard tiers record the
-  row as an exemption, and `custom` must refuse it.
-
-The exemption alone keeps `capability_refusal_matrix` at `semantic_failure` in
-the three standard phases, so a lite scorecard is red on every cluster, also on a
-healthy one. A run shows no product defect when `custom` is `ok` and this is the
-only failure line of the other three phases:
-
-```text
-capability matrix certification is incomplete: unimplemented exemption(s) external.email (psfn-framework-gvic)
-```
-
-The scorecard gives three reasons for that red: the three failed cases, the
-incomplete attestation, and uncovered appendix surfaces, because it skips that
-cross-check only when the attestation is complete. So judge such a run by the case
-list above, not by the exit code.
+A healthy cluster refuses this send in every phase, with or without a Discord
+token. `custom` does not grant the capability. The three standard tiers grant it,
+and then the disclosure rule refuses: a Discord send may only leave from a turn
+that began in that same Discord room, and harness turns begin in the harness's own
+API room. The two sink variables are still required, because a broken gate would
+send to that target. Without them the matrix case is a `coverage_hole` in every
+phase.
 
 ## Running the kube tier-conformance sweep
 

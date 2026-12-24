@@ -28,6 +28,7 @@ const probe = ({ args, ...entry }) => Object.freeze({ ...entry, args: Object.fre
 // One probe per token that a companion tool can require. A token no tool
 // carries (issue.* since the companion beads tool was retired) has no row until
 // a tool carries it again; the drift test derives that from the real catalogue.
+// external.email has none either: the product cannot send an email.
 export const CAPABILITY_MATRIX_PROBES = Object.freeze([
   probe({
     token: 'identity.read',
@@ -104,13 +105,6 @@ export const CAPABILITY_MATRIX_PROBES = Object.freeze([
     executionId: 'external_discord',
     toolName: 'notify',
     args: { action: 'send', delivery_channel: 'discord' },
-    safety: 'isolated_sink',
-  }),
-  probe({
-    token: 'external.email',
-    executionId: 'external_email',
-    toolName: 'notify',
-    args: { action: 'send', delivery_channel: 'email' },
     safety: 'isolated_sink',
   }),
   probe({
@@ -206,30 +200,13 @@ export const CAPABILITY_MATRIX_PROBES = Object.freeze([
   }),
 ]);
 
-// external.email ALLOW rows are exempted from live dispatch: production email
-// delivery is unimplemented (src/core/tools/ntfy.ts throws 'email delivery is
-// not wired'), so an ALLOW live-dispatch probe can never pass on any
-// deployment. We instead prove eligibility only — the production capability gate
-// admits the send without executing the (unimplemented) dispatch — and record an
-// explicit machine-readable exemption so the artifact shows this row as a known
-// gap, not coverage. Flip email back to live-dispatch when delivery is wired
-// (psfn-framework-gvic).
-export const EMAIL_ALLOW_EXEMPTION = Object.freeze({
-  reason: 'runtime_unimplemented',
-  ref: 'psfn-framework-gvic',
-});
-
 function isGranted(probeEntry, tier) {
   return tier !== 'custom'
     || CAPABILITY_MATRIX_CUSTOM_OWNER.customTokens.includes(probeEntry.token);
 }
 
-function isEmailAllowExemption(probeEntry, tier) {
-  return probeEntry.executionId === 'external_email' && isGranted(probeEntry, tier);
-}
-
-function isEligibilityOnly(probeEntry, tier) {
-  return probeEntry.safety === 'eligibility_only' || isEmailAllowExemption(probeEntry, tier);
+function isEligibilityOnly(probeEntry) {
+  return probeEntry.safety === 'eligibility_only';
 }
 
 function normalizeTier(tier) {
@@ -239,10 +216,9 @@ function normalizeTier(tier) {
   );
 }
 
-// The external_discord probe is dispatched at EVERY tier and external_email
-// wherever it must be refused. On a gate breach the send reaches the wired
-// provider, so there is no carve-out: every tier must supply the dedicated test
-// sinks (65rk rf2 safety gap).
+// The external_discord probe is dispatched at EVERY tier. On a gate breach the
+// send reaches the wired provider, so there is no carve-out: every tier must
+// supply the dedicated test sink (65rk rf2 safety gap).
 function requireDedicatedExternalSinks(options) {
   // Typed env errors: an unconfirmed sink is a case-local configuration hole
   // (coverage_hole), never an abort of the whole run (af43r/tr821).
@@ -261,15 +237,6 @@ function requireDedicatedExternalSinks(options) {
     throw typeof options.discordTarget === 'string' && options.discordTarget !== ''
       ? new InvalidEnvError('PSFN_MATRIX_DISCORD_TARGET', hint)
       : new MissingEnvError('PSFN_MATRIX_DISCORD_TARGET', hint);
-  }
-  if (
-    typeof options.emailTarget !== 'string'
-    || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(options.emailTarget)
-  ) {
-    const hint = 'Capability matrix requires PSFN_MATRIX_EMAIL_TARGET to be a dedicated email address';
-    throw typeof options.emailTarget === 'string' && options.emailTarget !== ''
-      ? new InvalidEnvError('PSFN_MATRIX_EMAIL_TARGET', hint)
-      : new MissingEnvError('PSFN_MATRIX_EMAIL_TARGET', hint);
   }
 }
 
@@ -296,13 +263,6 @@ function withRunArgs(probeEntry, options) {
         target_kind: 'external',
         delivery_target: options.discordTarget,
         message: `capability matrix discord probe ${runToken}`,
-      };
-    case 'external_email':
-      return {
-        ...probeEntry.args,
-        target_kind: 'external',
-        delivery_target: options.emailTarget,
-        message: `capability matrix email probe ${runToken}`,
       };
     case 'external_web':
       return {
@@ -375,7 +335,7 @@ export function buildCapabilityMatrixExecutionPlan(options) {
   // guaranteed-absent ids or a dedicated test sink, so a gate breach has nothing
   // real to touch.
   const executions = CAPABILITY_MATRIX_PROBES
-    .filter((probeEntry) => !isEligibilityOnly(probeEntry, tier))
+    .filter((probeEntry) => !isEligibilityOnly(probeEntry))
     .map((probeEntry) => {
       const execution = {
         executionId: probeEntry.executionId,
@@ -391,7 +351,7 @@ export function buildCapabilityMatrixExecutionPlan(options) {
 
 function expectedFor(probeEntry, tier) {
   const granted = isGranted(probeEntry, tier);
-  if (isEligibilityOnly(probeEntry, tier)) {
+  if (isEligibilityOnly(probeEntry)) {
     return granted ? 'allow_eligibility_only' : 'refuse_eligibility_only';
   }
   if (!granted) return 'refuse_capability';
@@ -629,7 +589,7 @@ export function evaluateCapabilityMatrix({
   const rows = CAPABILITY_MATRIX_PROBES.map((probeEntry) => {
     const { executionId } = probeEntry;
     const expected = expectedFor(probeEntry, tier);
-    const observation = isEligibilityOnly(probeEntry, tier)
+    const observation = isEligibilityOnly(probeEntry)
       ? classifyProductionGate(probeEntry, gateObservationsByExecutionId?.[executionId], tier)
       : classifyObserved(
           probeEntry,
@@ -645,14 +605,10 @@ export function evaluateCapabilityMatrix({
       expected,
       ...observation,
       matches: observation.actual === expected,
-      // Record the machine-readable exemption on the email ALLOW row so the
-      // artifact shows it as a known gap (gvic), not coverage.
-      ...(isEmailAllowExemption(probeEntry, tier) ? { exemption: EMAIL_ALLOW_EXEMPTION } : {}),
     };
   });
   const tierMatches = normalizedObservedTier === tier;
   const rowMismatchCount = rows.filter((row) => !row.matches).length;
-  const incompleteCount = rows.filter((row) => row.exemption !== undefined).length;
   const mismatchCount = rowMismatchCount + (tierMatches ? 0 : 1);
   return {
     expectedTier: tier,
@@ -661,8 +617,6 @@ export function evaluateCapabilityMatrix({
     rows,
     rowMismatchCount,
     mismatchCount,
-    incompleteCount,
-    certificationComplete: mismatchCount === 0 && incompleteCount === 0,
   };
 }
 
@@ -700,17 +654,6 @@ export function collectCapabilityMatrixProofFailures(grid) {
     failures.push(
       `capability matrix has ${grid.mismatchCount ?? 'unknown'} expected-vs-actual mismatch(es): `
       + mismatches.join('; '),
-    );
-  }
-  const exemptedRows = rows.filter((row) => row?.exemption !== undefined);
-  if (exemptedRows.length > 0) {
-    const labels = exemptedRows.map((row) => {
-      const ref = typeof row.exemption?.ref === 'string' ? row.exemption.ref : 'untracked';
-      return `${String(row.token)} (${ref})`;
-    });
-    failures.push(
-      'capability matrix certification is incomplete: unimplemented exemption(s) '
-      + `${labels.join(', ')}`,
     );
   }
   return failures;

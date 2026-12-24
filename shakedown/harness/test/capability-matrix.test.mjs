@@ -112,7 +112,6 @@ assert.doesNotMatch(
 
 const SINK_OPTS = {
   discordTarget: '123456789012345678',
-  emailTarget: 'matrix@example.test',
   dedicatedSinkConfirmation: 'dedicated-test-sinks',
   baseLayerId: 'prompt-base-fixture',
   operatorLayerId: 'prompt-operator-fixture',
@@ -121,8 +120,7 @@ const SINK_OPTS = {
 // Rows that stay eligibility-only (never dispatched through the live agent):
 // persona/scratchpad writes (durable identity/memory mutation even in the ALLOW
 // case), the operator-reserved lifecycle carve-out, and the worker-only
-// automata_bus tool. The email ALLOW row joins them where email is granted
-// because production delivery is unimplemented (gvic exemption).
+// automata_bus tool.
 const ELIGIBILITY_ONLY = [
   'identity_write_runtime',
   'memory_write',
@@ -144,11 +142,10 @@ const notDispatched = (plan) => {
 for (const tier of STANDARD_TIERS) {
   const plan = planFor(tier);
   assert.deepEqual(
-    notDispatched(plan).filter((executionId) => executionId !== 'external_email'),
+    notDispatched(plan),
     ELIGIBILITY_ONLY,
     `${tier}: durable writes, lifecycle and worker-only probes are never dispatched`,
   );
-  assert.ok(notDispatched(plan).includes('external_email'), `${tier}: the exempted email send is never dispatched`);
   assert.deepEqual(
     plan.executions.filter((entry) => entry.expected !== 'allow').map((entry) => [entry.executionId, entry.expected]),
     [['external_discord', 'refuse_egress'], ['world_control', 'refuse_runtime_fence']],
@@ -170,7 +167,6 @@ assert.deepEqual(
     'identity_write_operator',
     'memory_delete',
     'external_discord',
-    'external_email',
     'external_web',
     'external_companion',
     'external_mcp',
@@ -306,9 +302,8 @@ const customExecution = (executionId) => (
 const customGrid = gridFor('custom');
 assert.equal(customGrid.mismatchCount, 0);
 assert.equal(customGrid.rows.length, CAPABILITY_MATRIX_PROBES.length);
-assert.equal(customGrid.certificationComplete, true, 'custom refuses email live, so it carries no exemption');
 assert.deepEqual(collectCapabilityMatrixProofFailures(customGrid), []);
-for (const executionId of ['git_write', 'world_control', 'identity_write_base', 'external_email']) {
+for (const executionId of ['git_write', 'world_control', 'identity_write_base', 'external_discord']) {
   const row = rowOf(customGrid, executionId);
   assert.equal(row.actual, 'refuse_capability', `${executionId} is refused`);
   assert.equal(row.evidence, 'persisted_tool_result', `${executionId} is proven from persisted live state`);
@@ -320,15 +315,6 @@ for (const executionId of ['lifecycle_restart', 'lifecycle_rebuild']) {
   assert.equal(row.evidence, 'production_gate');
 }
 
-// The lines the README tells a reader to expect from a healthy deployment.
-const healthyFailureLines = readFileSync(
-  fileURLToPath(new URL('../README.md', import.meta.url)),
-  'utf8',
-).match(/```text\n(capability matrix [\s\S]*?)\n```/u)[1].split('\n');
-
-// Email is an eligibility-only exemption (gvic): its gate expectation can match,
-// but the known-unimplemented handler keeps release certification incomplete and
-// produces a case-level proof failure so coverage cannot be awarded.
 for (const tier of STANDARD_TIERS) {
   const grid = gridFor(tier);
   assert.equal(grid.mismatchCount, 0, `${tier} expectations match a correct runtime`);
@@ -336,21 +322,7 @@ for (const tier of STANDARD_TIERS) {
   assert.equal(rowOf(grid, 'world_control').actual, 'refuse_runtime_fence');
   assert.equal(rowOf(grid, 'lifecycle_restart').actual, 'allow_eligibility_only');
   assert.equal(rowOf(grid, 'git_write').actual, 'allow');
-  const emailRow = rowOf(grid, 'external_email');
-  assert.equal(emailRow.actual, 'allow_eligibility_only', `${tier} email proves eligibility via the production gate`);
-  assert.equal(emailRow.evidence, 'production_gate', `${tier} email is never live-dispatched`);
-  assert.deepEqual(
-    emailRow.exemption,
-    { reason: 'runtime_unimplemented', ref: 'psfn-framework-gvic' },
-    `${tier} email row records the machine-readable exemption`,
-  );
-  assert.equal(grid.incompleteCount, 1, `${tier} grid records one unimplemented exemption`);
-  assert.equal(grid.certificationComplete, false, `${tier} exemption prevents certification`);
-  assert.deepEqual(
-    collectCapabilityMatrixProofFailures(grid),
-    healthyFailureLines,
-    `${tier} exemption becomes an unconditional case-level failure, and the README quotes it`,
-  );
+  assert.deepEqual(collectCapabilityMatrixProofFailures(grid), []);
 }
 
 // --- Allowed: a standard tier that lost a token -----------------------------------

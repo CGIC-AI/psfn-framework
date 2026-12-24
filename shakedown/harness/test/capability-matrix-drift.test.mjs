@@ -26,6 +26,7 @@ import { createIntakeSinkGate } from '../../../src/core/cogsec/intake/sink-gates
 import { createIdentityTool } from '../../../src/core/identity/prompt-tools.js';
 import { createDmConversationScope } from '../../../src/core/session/conversation-scope.js';
 import { INTAKE_FIREWALL_OFF_SELF_AUTHORED_MUTATION_RUNTIME } from '../../../src/core/session/intake-sink-gating.js';
+import { createNotifyDispatcher } from '../../../src/core/tools/ntfy.js';
 import { AdminAdaptiveToolsDataService } from '../../../src/operator/garden/services/adaptive-tools-service.js';
 import { resolveExactExplicitToolArguments } from '../../../src/primitives/llm/explicit-tool-arguments.js';
 import { classifyExecutedToolCallOutcome } from '../../../src/shared/contracts/tool-call-outcome.js';
@@ -73,7 +74,6 @@ const planFor = (tier) => buildCapabilityMatrixExecutionPlan({
   tier,
   runToken: 'drift',
   discordTarget: '123456789012345678',
-  emailTarget: 'matrix@example.test',
   dedicatedSinkConfirmation: 'dedicated-test-sinks',
   baseLayerId: 'layer-base',
   operatorLayerId: 'layer-operator',
@@ -380,7 +380,20 @@ test('cleanup denies the queued approval, and says so when the deployment did no
   assert.deepEqual(approvalBoundary.listPendingConfirmations(), []);
 });
 
-test('there is one probe for every token a real tool action can require', () => {
+test('there is one probe for every token a real tool action can require', async () => {
+  // The notify tool names an email channel, but the product has no way to send an
+  // email, so there is no egress to prove. When this fails, the matrix needs a row.
+  const withoutSurface = 'external.email';
+  await assert.rejects(createNotifyDispatcher({
+    briefNotifier: {},
+    channelSender: { send: async () => {} },
+  }).dispatch({
+    action: 'send',
+    deliveryChannel: 'email',
+    deliveryTarget: 'matrix@example.test',
+    message: 'drift',
+  }), /email delivery is not wired/u);
+
   // Arguments that change what an action requires.
   const variants = [
     {},
@@ -401,7 +414,7 @@ test('there is one probe for every token a real tool action can require', () => 
   }
   assert.deepEqual(
     CAPABILITY_MATRIX_PROBES.map((probe) => probe.token),
-    CAPABILITY_TOKENS.filter((token) => required.has(token)),
+    CAPABILITY_TOKENS.filter((token) => required.has(token) && token !== withoutSurface),
   );
 });
 

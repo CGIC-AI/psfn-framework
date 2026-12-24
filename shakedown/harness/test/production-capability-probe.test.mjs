@@ -48,7 +48,6 @@ for (const [tier, probe] of probes) {
       tier,
       runToken: 'unit',
       discordTarget: '123456789012345678',
-      emailTarget: 'matrix@example.test',
       dedicatedSinkConfirmation: 'dedicated-test-sinks',
       baseLayerId: 'layer-base',
       operatorLayerId: 'layer-operator',

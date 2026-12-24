@@ -579,6 +579,8 @@ export function App() {
   }
 
   function sendUserText(text: string) {
+    // The speaker may be on since the last visit; on a phone this is then the first touch of this one.
+    if (display.readAloud) voicePlayback.prepare();
     if (canSend) storeRef.current?.sendUserText(text, { interrupt: true });
   }
 

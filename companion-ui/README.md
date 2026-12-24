@@ -188,8 +188,8 @@ This package builds a PWA; signed native Android/iOS packages are not included.
 
 A companion who has an avatar of her own is shown without any setup. **Avatar**
 opens a view that belongs to her: she stands in front of you, her current reply
-is written under her, and there is one control for voice, one to stop her
-speaking and one to write. Thread is one tap away. She listens, thinks and talks
+is written under her, and there is one control for voice, one to hear her
+replies, one to stop her speaking and one to write. Thread is one tap away. She listens, thinks and talks
 with the conversation, and shows how she feels. Tap or stroke her head,
 double-tap a cheek, or hold the body for a hug; drag to look around her, pinch or
 scroll to come closer. The arrow, plus and minus keys do the same, and the
@@ -469,8 +469,9 @@ Browser voice follows the gateway-owned contract, capability-gated and
 fail-closed:
 
 - Spoken-reply **playback** is wired. When the negotiated session ceiling
-  advertises the `streamed_audio` output capability, the client reassembles the
-  hub's bracketed audio stream (`audio-init` text signal, base64 `audio` frames,
+  advertises the `streamed_audio` output capability, the speaker button asks for
+  every reply to be read aloud; a microphone conversation is answered aloud
+  either way. The client reassembles the bracketed audio stream (`audio-init` text signal, base64 `audio` frames,
   `audio-end` text signal) into whole utterances, decodes them through Web
   Audio, and plays them back. The decoded amplitude drives v1 lipsync — the
   floating sprite's mouth opens on the companion's speech (amplitude only, no
@@ -479,10 +480,8 @@ fail-closed:
   over the size ceiling is dropped, never played. Sessions without the
   `streamed_audio` ceiling buffer no audio at all, so playback stays inert and
   text remains the source of truth.
-- On the gateway transport, those Hub frames arrive only through the
-  authenticated, session-bound audio-output relay. A socket without the
-  server-owned `audio_output` ceiling is never subscribed and receives zero
-  audio frames. Interrupt, pause, or authority loss stops in-flight Web Audio
+- A socket without the server-owned `audio_output` ceiling receives no audio
+  frames. Interrupt, pause, or authority loss stops in-flight Web Audio
   playback and closes both CSS and manifest-art mouth states.
 - While a reply is being written and the composer is empty, Send turns into
   Stop generating, in every session. While a reply is being spoken it is Stop
@@ -497,7 +496,9 @@ fail-closed:
   an AudioWorklet box-filters microphone mono audio to PCM16 16 kHz and feeds
   bounded chunks into the existing same-origin gateway stream. The avatar view
   holds a screen wake lock while hands-free capture is active and releases the
-  lock and microphone on exit. Permission/device loss stops capture loudly and
+  lock and microphone on exit. A lost connection holds the microphone for up to
+  a minute for the same person and companion. Permission/device loss, and speech
+  that cannot be transcribed, stop capture loudly and
   points back to the text composer. No browser frame supplies device, session,
   channel, or companion authority.
 

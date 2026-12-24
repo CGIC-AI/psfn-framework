@@ -252,7 +252,8 @@ claim, and the upgrade is refused.
   `/v1/chat/completions`.
 - **Ceiling** — `companionUiDeviceFreeCeiling`: `text`, `vision`,
   `image_upload`, `touch`, plus `audio_input` and `speech_to_text` where the
-  gateway composes speech recognition. Never `audio_output`. Of the telemetry
+  gateway composes speech recognition, and `audio_output` where
+  [she has a voice](#speaking-with-her). Of the telemetry
   scopes `status`, `approvals`, `artifacts`, `tool_activity` and `emotion` the
   person gets those their role may read.
 - **Continuous authority** — the broker resolves the person again for every
@@ -314,8 +315,7 @@ why.
 A key session has no attachment and no fleet authorization context, so it is
 served by the **operator action broker** instead of the signed child-assertion
 broker: `session.ready` reports device `operator-key`, the same device-free
-ceiling as a signed-in browser (never `audio_output`, which is bound to a
-satellite endpoint) and every relay telemetry scope; `hub.session.renew` is
+ceiling as a signed-in browser and every relay telemetry scope; `hub.session.renew` is
 refused (there is no assertion to renew). Frames dispatch with the key
 principal exactly as the REST API does:
 `conversation.interact`/`audio`/`touch` become an `api` channel turn for that
@@ -329,8 +329,8 @@ agent's key-authenticated shard route (`api.companion-ui.key-shard.action`):
 the agent accepts only an unscoped `api_key` principal, re-applies the key
 ceiling to the exact raw frame, and speaks to the shard as that key principal
 (no contact binding, no Hub attachment). `shards.interrupt` requires
-`audio_output`, which a key session never holds, so it is denied by the
-ceiling, and `embodiment.handoff` is denied (a handoff moves the embodiment
+`audio_output`, so it works where she has a voice, and `embodiment.handoff` is
+denied (a handoff moves the embodiment
 onto the requesting device and stays device-bound).
 
 ```mermaid
@@ -378,7 +378,8 @@ piece), `thread.history.v1` (the browser may read its thread),
 `embodiment.v1` (the browser draws [her body](embodiment.md)) and `speech.v1`
 (the browser wants to hear her replies), each at most once and in this order.
 The server answers with a `session.ready` frame. On a direct connection the page
-may configure again at any time, as it does when it starts or stops drawing her;
+may configure again at any time, as it does when it starts or stops drawing her
+or reading her replies aloud;
 each one is answered in the same way and replaces the one before.
 `session.ready` carries server-owned device and place
 presentation (from the satellite claim's endpoint display name and static
@@ -398,7 +399,8 @@ Hub session. The authenticated gateway sends only:
   [movements of her body](./embodiment.md)) filtered to the negotiated
   telemetry scopes;
 - audio stream control frames (`audio.ready`, `audio.ack`, `audio.turn.*`,
-  `audio.stopped`) when the audio ingress is active.
+  `audio.stopped`, `audio.failed`) when the audio ingress is active;
+- her voice, as `event` frames, where `speech.v1` was granted.
 
 The client parses every one of these strictly (`gateway-protocol.ts`):
 `parseAttachmentReady` requires exact keys, a bounded device/place label, and
@@ -434,12 +436,11 @@ shared by the gateway, the request-capability classifier, and the adapter:
   exceeds it.
 - **Stopping a reply** — `conversation.interrupt` needs `text`, exactly what
   starting the reply needed. That grants nothing new, because a socket can only
-  end a turn it started itself and learns nothing by doing so. Speech exists
-  only behind `audio_output`, so a session without it has none to stop;
-  `shards.interrupt` still requires `audio_output`. `audio.interrupt` is not an
-  action frame and meets no ceiling of its own: it ends the reply to what its
-  open microphone stream said, and opening that stream needed `audio_input` and
-  `speech_to_text`.
+  end a turn it started itself and learns nothing by doing so. It also ends her
+  voice. `shards.interrupt` requires `audio_output`. `audio.interrupt` is not an
+  action frame and meets no ceiling of its own: it ends her voice and the reply
+  to what a microphone stream of this socket said, also after that microphone
+  went off, and opening the stream needed `audio_input` and `speech_to_text`.
 - **Authority rejection** — `rejectAuthorityFields` walks the entire body and
   denies with `authority_forbidden` if any key (case- and
   separator-normalized) matches the forbidden set: `assertion`, `audience`,
@@ -580,9 +581,13 @@ text leaves the module:
 - utterance delivery is serialized on a promise chain with a pending-utterance
   ceiling — exceeding it fails visibly (`onError`) instead of buffering
   unbounded completed utterances;
-- `stop` ends input and drains pending deliveries; `cancel` aborts the
-  controller and cancels the stream; any failure aborts the controller and
-  cancels the stream once.
+- it asks for the first words of a turn while they are being said
+  (`earlyWords`), so that somebody who talks over her is heard within about a
+  second. Words that turn out to be none are taken back with an empty live
+  message;
+- `stop` ends input and waits until the last words are written down; `cancel`
+  aborts the controller and cancels the stream; any failure aborts the
+  controller and cancels the stream once.
 
 The socket-level `CompanionUiAudioSocketSession`
 (`src/channels/api/companion-ui-audio-socket.ts`) owns one socket's optional
@@ -592,14 +597,22 @@ big-endian sequence, even-length PCM) parsed by the shared
 monotonic sequence and respects the pending-frame backpressure ceiling
 (default 32). JSON control frames `audio.start` / `audio.interrupt` /
 `audio.stop` drive the stream; the server acks chunks (`audio.ack`), emits
-`audio.ready`, `audio.turn.started`, `audio.turn.ended`, `audio.stopped`, and
+`audio.ready`, `audio.turn.started`, `audio.turn.ended`, `audio.stopped`,
+`audio.failed`, and
 echoes live (`live: true`) and final user/assistant messages as `message`
 events. Completed utterances are screened through the intake screening
 service (`screenAudioTranscript`, origin ref `companion-ui-audio:...`) before
 being dispatched as a `conversation.audio` action; `audio.interrupt` cancels
-the active interaction and emits an `interrupt` action event; failures
-terminate the socket. Closing the socket ends the listening, not a reply that
-is already being written.
+the active interaction and emits an `interrupt` action event. `audio.stop` ends
+listening and nothing else: what was said is still answered.
+
+Speech that cannot be transcribed ends listening and not the connection.
+`audio.failed` with the stream's `requestId` comes instead of `audio.ready` or
+`audio.stopped`, or at any time between them. What was understood before is still
+answered, sound that is on its way is ignored, and the page may start another
+stream. A refused or failed screening, lost authority and broken framing close
+the socket. Closing the socket ends the listening, not a reply that is already
+being written.
 
 ```mermaid
 sequenceDiagram
@@ -658,6 +671,71 @@ This output relay does not choose a new browser input protocol. Browser speech
 input remains transcript-only here; raw browser capture, downsampling, gesture
 unlock, and hands-free microphone ownership belong to `psfn-framework-7ang.12`.
 The existing badge PCM ingress remains its separately authenticated transport.
+
+## Speaking with her
+
+A browser that is connected directly (signed in or with the operator key) hears
+her replies from the gateway: `src/boundary/gateway/companion-ui-speech.ts` reads
+them aloud with the provider that `ttsProvider` names.
+
+**When she speaks.** `session.ready` lists `audio_output` where a voice provider
+is configured and this companion may use it. The page asks with `speech.v1`, and
+hears her once `session.ready` grants it. She then reads the final reply to
+every turn this socket started: typed, touch or spoken. She never reads text that
+is still being written, a turn of another page or person, or a shard. The app asks
+while **Read replies aloud** is on, and otherwise from microphone-on until
+something is written or touched, or she is stopped after the microphone went off.
+The speaker button is in the chat and in the view with her body. It is off at
+first, and each device remembers it for the person who switched it on.
+
+**What arrives.** Each sentence is one complete audio file, WAV or MP3:
+
+```json
+{"schemaVersion":1,"type":"event","event":{"type":"text","data":"audio-init"}}
+{"schemaVersion":1,"type":"event","event":{"type":"audio","data":"<base64>"}}
+{"schemaVersion":1,"type":"event","event":{"type":"text","data":"audio-end"}}
+```
+
+After an `audio-end` the next `audio-init` follows at once while she has more to
+say. The words are in the chat before the first sound. Links, code, emoji and
+stage directions are not read, and a very long reply is read up to the last whole
+sentence that fits.
+
+**What stops her.** The next turn, `conversation.interrupt`, `audio.interrupt`, a
+`session.configure` without `speech.v1`, lost authority and the end of the socket.
+The request at the provider is cancelled, and a page that already had sound gets
+`{"type":"action","data":"pause-audio"}` once. `audio.stop` does not stop her. The
+app itself falls silent and sends `audio.interrupt` as soon as words are
+recognised while she speaks. Noise without words does not stop her.
+
+**When she cannot be heard.** The reply stays in the chat, and the page gets one
+`error-event` with `scope: "speech"` for it.
+
+| Limit | Value |
+| --- | --- |
+| Read aloud per reply | 3,000 bytes, up to a whole sentence |
+| Sentences made ready ahead of the one she says | 2 |
+| Requests at the provider at once | 1 per socket, 4 per gateway process |
+| One sentence of sound | 4 MiB, in chunks of 32 KiB |
+| First sound of a sentence | 8 seconds, with one retry |
+
+These calls are not counted anywhere, as in Discord voice. What a provider
+charges shows only in its own account.
+
+**What an operator sets.** The gateway needs `sttProvider` to listen and
+`ttsProvider` to speak, both in `settings.json`, and the companion the
+eligibility token `external.web`. Restart the gateway afterwards. The settings
+of each provider are on the
+[voice page](./voice.md#your-own-speech-server):
+
+- your own speech server: `speech_server` for both, `speechServerUrl`,
+  `speechServerSttModel`, `speechServerTtsModel`, `speechServerVoice`, and
+  `SPEECH_SERVER_API_KEY` if it asks for a key;
+- ElevenLabs: `elevenlabs` for both, `ELEVENLABS_API_KEY` and
+  `ELEVENLABS_VOICE_ID`.
+
+Without a voice nothing changes: the button is not shown, and no text goes to a
+provider.
 
 ## Primary embodiment
 
@@ -730,6 +808,14 @@ status who is signed in and decides by the opaque `displayStateBinding`:
   cleared as well, because nothing says who may see it. The app tries again by
   itself, with a back-off of up to 30 seconds.
 
+A microphone that is on outlives the connection for up to a minute. It stays
+open, nobody hears it, and the page says so. On the next connection of the same
+person with the same companion it goes on, with the last second it heard. After a
+minute it is off, and the page says that too. Another person, another companion
+and a signed-out page find it off. A page that listens renews its session in a
+pause: no words are being recognised, no reply is being written and she is not
+speaking.
+
 The thread then comes from `conversation.history`
 (`lib/stream/thread-history.ts`). A `pending` message says that its reply is
 still being written, and the history is read again every 3 seconds until the
@@ -797,6 +883,8 @@ OAuth/Hub lifecycle and proves fresh connections across login and Partner
 switch, authority clearing on logout, revocation and offline transitions,
 uncontrolled fleet/Garden/callback pages, and cache keys/bodies/stores/URLs
 free of authority secrets, plus install/update/rollback/offline reloads.
+`e2e/companion-voice.spec.ts` speaks with her through Chromium's own microphone
+and audio device.
 
 Focused server-side suites cover:
 
@@ -807,7 +895,8 @@ Focused server-side suites cover:
   real sockets and a real agent backend per companion
   (`src/app/gateway/companion-ui-browser-admission.test.ts`,
   `companion-ui-browser-conversation.test.ts`,
-  `companion-ui-browser-audio.test.ts`) — refused upgrades, loss of authority,
+  `companion-ui-browser-audio.test.ts`,
+  `companion-ui-browser-speech.test.ts`) — refused upgrades, loss of authority,
   two people on one companion, one person on two companions, history,
   interrupts, speech;
 - the agent's side of a browser session

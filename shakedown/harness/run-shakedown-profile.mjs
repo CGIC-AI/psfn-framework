@@ -14,9 +14,10 @@
 //       1. run the manifest's preflight verify gates (fail closed on any red);
 //       2. run the SAME matrix sweep on ONE explicit target (PSFN_TARGET), but
 //          with the manifest's ~10 persisted-state smoke cases (selected by
-//          stable id) at the baseline tier and the capability-gate matrix at all
-//          three tiers — so the refusal grid + tier tool-conformance evidence are
-//          collected at nursery/apprentice/autonomous;
+//          stable id) at the baseline tier and the capability-gate matrix at
+//          every tier — so the capability grid + tier tool-conformance evidence
+//          are collected at nursery/apprentice/autonomous (everything allowed)
+//          and custom (a narrow token set, where the gate must refuse);
 //       3. enforce a sub-hour deadline; on deadline OR an operator signal the
 //          matrix child is SIGTERM'd so ITS exit trap restores the pre-sweep tier
 //          (signal-safe restoration, reused — never reimplemented);
@@ -28,6 +29,7 @@
 // required output dir, or a red gate is a hard, named error. No silent fallback.
 
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
@@ -44,9 +46,9 @@ import {
   composeTierCaseSets,
   ProfileManifestError,
 } from './lib/profile.mjs';
+import { CAPABILITY_MATRIX_TIERS } from './lib/capability-matrix.mjs';
 
 const HARNESS_DIR = fileURLToPath(new URL('.', import.meta.url));
-const TIERS = ['nursery', 'apprentice', 'autonomous'];
 
 function log(message) {
   process.stderr.write(`${message}\n`);
@@ -142,7 +144,6 @@ function runMatrixSweep({ scriptPath, env, deadlineMs, graceMs, originalTierReco
     const child = spawn(scriptPath, [], { env, stdio: ['ignore', 'inherit', 'inherit'], detached: true });
     let settled = false;
     let terminating = null;
-    let sigkilled = false;
     let deadlineTimer = null;
     let killTimer = null;
 
@@ -169,7 +170,6 @@ function runMatrixSweep({ scriptPath, env, deadlineMs, graceMs, originalTierReco
       log(`[lite] ${reason}: SIGTERM -> matrix sweep process group so it restores the pre-sweep tier via its exit trap...`);
       signalGroup('SIGTERM');
       killTimer = setTimeout(() => {
-        sigkilled = true;
         log(`[lite] FATAL: matrix sweep did not exit ${graceMs}ms after SIGTERM; sending SIGKILL. `
           + `The tier restore trap may NOT have completed — verify and restore the tier manually from the `
           + `durable record (${originalTierRecord}); see shakedown/harness/README.md "Safety and manual restore".`);
@@ -201,14 +201,13 @@ function runMatrixSweep({ scriptPath, env, deadlineMs, graceMs, originalTierReco
         const cause = terminating === 'deadline'
           ? `lite sub-hour deadline (${deadlineMs}ms) exceeded; matrix sweep terminated`
           : `received ${terminating}; matrix sweep terminated`;
-        // On the SIGKILL path the process group was force-killed, so bash's
-        // deferred EXIT trap may never have run — do NOT claim the tier was
-        // restored. Point at the durable pre-sweep record for a manual restore.
-        const restoreNote = sigkilled
-          ? `. It was force-killed with SIGKILL after the ${graceMs}ms grace, so tier restoration is UNVERIFIED — the exit trap may not have completed. `
-            + `Verify and restore the tier manually from the durable record (${originalTierRecord}); `
+        // The sweep deletes its record only after a verified restore, so a record
+        // still on disk (the restore failed, or SIGKILL skipped the trap) means
+        // the operator's owner object may not be back.
+        const restoreNote = existsSync(originalTierRecord)
+          ? `. Tier restoration is UNVERIFIED: restore the owner manually from the durable record (${originalTierRecord}); `
             + `see shakedown/harness/README.md "Safety and manual restore".`
-          : ` and its exit trap restored the pre-sweep tier.`;
+          : '; the pre-sweep tier is in place.';
         reject(new LiteDeadlineError(terminating, `${cause}${restoreNote}`));
       } else if (code === 0) {
         resolve();
@@ -220,7 +219,7 @@ function runMatrixSweep({ scriptPath, env, deadlineMs, graceMs, originalTierReco
 }
 
 function tierRunJsonPaths(matrixDir) {
-  return TIERS.map((tier) => join(matrixDir, `live-system-shakedown.${tier}.json`));
+  return CAPABILITY_MATRIX_TIERS.map((tier) => join(matrixDir, `live-system-shakedown.${tier}.json`));
 }
 
 function runScorecard({ scorecardScript, env, inputs, jsonOut, mdOut, profile }) {
@@ -259,7 +258,7 @@ async function runLiteProfile(env) {
     throw new InvalidEnvError('PSFN_LITE_DEADLINE_MS', `must be >0 and under the manifest ceiling ${manifest.maxDeadlineMs}ms, got ${deadlineMs}`);
   }
   const graceMs = optionalIntEnv('PSFN_LITE_RESTORE_GRACE_MS', 180000);
-  const originalTierRecord = optionalEnv('PSFN_ORIGINAL_TIER_FILE') ?? join(matrixDir, 'original-capability-tier');
+  const originalTierRecord = optionalEnv('PSFN_ORIGINAL_TIER_FILE') ?? join(matrixDir, 'original-capability-tier.json');
 
   log(`[lite] profile=lite target=${target} deadline=${deadlineMs}ms manifest=${manifest.path}`);
 
@@ -281,7 +280,7 @@ async function runLiteProfile(env) {
   }
 
   const caseSets = composeTierCaseSets(manifest);
-  log(`[lite] tier case sets: ${TIERS.map((tier) => `${tier}=[${caseSets[tier].join(',')}]`).join(' ')}`);
+  log(`[lite] tier case sets: ${CAPABILITY_MATRIX_TIERS.map((tier) => `${tier}=[${caseSets[tier].join(',')}]`).join(' ')}`);
   const matrixEnv = {
     ...env,
     PSFN_NURSERY_CASES: caseSets.nursery.join(','),
@@ -324,7 +323,7 @@ async function runFullProfile(env) {
   // operator Ctrl-C restores the tier via the matrix exit trap.
   const matrixDir = requireEnv('PSFN_MATRIX_DIR', 'output dir for the per-tier run JSONs (also the scorecard input dir)');
   const graceMs = optionalIntEnv('PSFN_LITE_RESTORE_GRACE_MS', 180000);
-  const originalTierRecord = optionalEnv('PSFN_ORIGINAL_TIER_FILE') ?? join(matrixDir, 'original-capability-tier');
+  const originalTierRecord = optionalEnv('PSFN_ORIGINAL_TIER_FILE') ?? join(matrixDir, 'original-capability-tier.json');
 
   log('[full] profile=full — standard scripted Layer A (matrix sweep + scorecard), no profile stamp.');
 
@@ -363,7 +362,7 @@ async function main() {
 }
 
 // Only auto-run when invoked as a script, not when imported by a test.
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (import.meta.main) {
   main().catch((error) => {
     if (error instanceof MissingEnvError || error instanceof InvalidEnvError) {
       failClosedOnEnv(error);

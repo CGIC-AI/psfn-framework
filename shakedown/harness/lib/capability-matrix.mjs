@@ -7,6 +7,7 @@
 // import the product's TypeScript, so capability-matrix-drift.test.mjs compares
 // these expectations with the real tier policy, gate and tool catalogue.
 
+import customOwner from './capability-matrix-custom-owner.json' with { type: 'json' };
 import { InvalidEnvError, MissingEnvError } from './env.mjs';
 
 export const CAPABILITY_MATRIX_TIERS = Object.freeze([
@@ -17,22 +18,10 @@ export const CAPABILITY_MATRIX_TIERS = Object.freeze([
 ]);
 
 // The three standard tiers grant every token, so only `custom` can prove that
-// the gate still refuses. This is the one narrow owner that phase runs with:
-// every probed token it leaves out must be refused.
-export const CAPABILITY_MATRIX_CUSTOM_OWNER = Object.freeze({
-  tier: 'custom',
-  customTokens: Object.freeze([
-    'identity.read',
-    'identity.write.runtime',
-    'memory.write',
-    'automata.bus.read',
-    'automata.bus.write',
-    'git.read',
-    'issue.read',
-    'repl.execute',
-  ]),
-  disabledTools: Object.freeze([]),
-});
+// the gate still refuses. This is the one narrow owner that phase runs with
+// (run-live-shakedown-matrix.sh writes the same file to the deployment): every
+// probed token it leaves out must be refused.
+export const CAPABILITY_MATRIX_CUSTOM_OWNER = customOwner;
 
 const probe = ({ args, ...entry }) => Object.freeze({ ...entry, args: Object.freeze(args) });
 

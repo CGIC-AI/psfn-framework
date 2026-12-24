@@ -2,11 +2,12 @@
 // the harness tier-flip is tested against the same shapes the live Garden
 // enforces (verified empirically against the k3d cluster, 2026-07-17):
 //
-//   GET  /api/admin/settings/capabilities -> 200 JSON {"tier","customTokens":[…]}
+//   GET  /api/admin/settings/capabilities -> 200 JSON
+//        {"tier","customTokens":[…],"disabledTools":[…]}
 //        (the raw capability-tier.json owner object the runtime hot-reloads).
 //   POST /api/admin/settings/capabilities  -> form field configJson=<full owner
 //        JSON>; 200 text "capability-tier.json saved". Rewrites the whole file,
-//        so a flip that drops customTokens is a data-loss bug this stub exposes.
+//        so a flip that drops a field is a data-loss bug this stub exposes.
 //   PATCH /api/admin/settings {capabilityTier} -> 400 wrong_owner. capabilityTier
 //        is an owner-mapped field rejected by validateSettingsPayload before any
 //        mutation — the OLD (buggy) flip path. This stub 400s it so a regression
@@ -27,16 +28,20 @@ function readBody(req) {
 
 /**
  * Start the stub. Returns { baseUrl, log, getState, close }.
- *   state: { tier, customTokens }
+ *   state: { tier, customTokens, disabledTools }
  *   log:   [{ method, path }] in arrival order
+ * `losesDisabledTools` models a deployment that accepts the write but does not
+ * persist the operator's disabledTools.
  */
 export async function startStubSettingsServer({
   tier = 'apprentice',
   customTokens = [],
+  disabledTools = [],
   adminToken = 'stub-admin-token',
   transientCapabilityReadFailures = 0,
+  losesDisabledTools = false,
 } = {}) {
-  const state = { tier, customTokens: [...customTokens] };
+  let state = { tier, customTokens, disabledTools };
   const log = [];
   let remainingCapabilityReadFailures = transientCapabilityReadFailures;
 
@@ -70,7 +75,7 @@ export async function startStubSettingsServer({
           return;
         }
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ tier: state.tier, customTokens: state.customTokens }));
+        res.end(JSON.stringify(state));
         return;
       }
       if (req.method === 'POST') {
@@ -96,8 +101,11 @@ export async function startStubSettingsServer({
           return;
         }
         // Whole-file replace, exactly like saveCapabilityTier.
-        state.tier = parsed.tier;
-        state.customTokens = Array.isArray(parsed.customTokens) ? parsed.customTokens : [];
+        state = {
+          tier: parsed.tier,
+          customTokens: parsed.customTokens ?? [],
+          disabledTools: losesDisabledTools ? [] : parsed.disabledTools ?? [],
+        };
         res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('capability-tier.json saved');
         return;
@@ -114,7 +122,7 @@ export async function startStubSettingsServer({
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     log,
-    getState: () => ({ tier: state.tier, customTokens: [...state.customTokens] }),
+    getState: () => state,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }

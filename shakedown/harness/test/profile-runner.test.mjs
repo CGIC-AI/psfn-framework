@@ -4,8 +4,8 @@
 // In-process unit checks (parseArgs, manifest validation, tier case-set
 // composition) plus integration runs of the REAL runner against STUB matrix +
 // scorecard scripts (no live cluster). Proves the load-bearing behavior:
-//   * lite composes smoke-at-baseline + capability matrix at all three tiers,
-//     by stable id;
+//   * lite composes smoke-at-baseline + the capability matrix at every tier,
+//     custom included, by stable id;
 //   * lite runs the preflight gates before the sweep and stamps the scorecard
 //     PSFN_PROFILE=lite;
 //   * the sub-hour deadline SIGTERMs the sweep so ITS trap restores the tier
@@ -13,12 +13,12 @@
 //   * a single explicit target is required (fail closed);
 //   * full sets NO case overrides and NO PSFN_PROFILE (unchanged behavior).
 
-import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { basename, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import { parseArgs } from '../run-shakedown-profile.mjs';
 import { loadProfileManifest, composeTierCaseSets } from '../lib/profile.mjs';
@@ -64,11 +64,13 @@ console.log('\n[manifest validation]');
     ['deadline >= 1h', mutate((m) => { m.deadlineMs = 3_600_000; })],
     ['deadline above max', mutate((m) => { m.deadlineMs = 3_500_001; m.maxDeadlineMs = 3_500_000; })],
     ['max above ceiling', mutate((m) => { m.maxDeadlineMs = 3_700_000; })],
-    ['missing tier', mutate((m) => { m.requiredTiers = ['nursery', 'apprentice']; })],
+    ['missing tier', mutate((m) => { m.requiredTiers = ['nursery', 'apprentice', 'custom']; })],
+    ['missing refusal tier', mutate((m) => { m.requiredTiers = ['nursery', 'apprentice', 'autonomous']; })],
     ['missing coverage id', mutate((m) => { m.requiredCoverageIds = ['capability_refusal_matrix']; })],
     ['empty smoke', mutate((m) => { m.smoke.caseIds = []; })],
     ['smoke includes matrix case', mutate((m) => { m.smoke.caseIds.push('capability_refusal_matrix'); })],
     ['bad smoke tier', mutate((m) => { m.smoke.tier = 'archon'; })],
+    ['smoke at the narrow tier', mutate((m) => { m.smoke.tier = 'custom'; })],
     ['no gates', mutate((m) => { m.preflightGates = []; })],
     ['profile not lite', mutate((m) => { m.profile = 'full'; })],
   ];
@@ -87,33 +89,22 @@ console.log('\n[manifest validation]');
 console.log('\n[composeTierCaseSets]');
 {
   const manifest = loadProfileManifest(REAL_MANIFEST);
-  const sets = composeTierCaseSets(manifest);
-  check(sets.nursery.includes('capability_refusal_matrix'), 'nursery includes capability matrix');
-  // mfr7t: prompt_stack needs system.read (internal.read), absent at nursery.
-  check(JSON.stringify(sets.apprentice) === JSON.stringify(['prompt_stack', 'capability_refusal_matrix']),
-    'apprentice = prompt_stack (its minimum tier) + capability matrix');
-  check(sets.autonomous.length === 1 && sets.autonomous[0] === 'capability_refusal_matrix', 'autonomous = capability matrix only');
-  check(!sets.nursery.includes('prompt_stack'), 'prompt_stack is never scheduled at nursery');
-  check(JSON.stringify(sets.nursery) === JSON.stringify([
-    ...manifest.smoke.caseIds.filter((id) => id !== 'prompt_stack'),
-    'capability_refusal_matrix',
-  ]), 'every other smoke case runs at the baseline tier, in manifest order');
-  const unsatisfiable = { ...manifest, requiredTiers: ['nursery'], smoke: { ...manifest.smoke } };
-  check((() => {
-    try { composeTierCaseSets(unsatisfiable); return false; } catch (error) {
-      return /requires tier apprentice/.test(String(error?.message));
-    }
-  })(), 'a floored smoke case with no admissible tier fails closed');
-  check(['nursery', 'apprentice', 'autonomous'].every((t) => sets[t].filter((id) => id === 'capability_refusal_matrix').length === 1),
-    'capability matrix runs at all three tiers, exactly once each');
+  check(isDeepStrictEqual(composeTierCaseSets(manifest), {
+    nursery: [...manifest.smoke.caseIds, 'capability_refusal_matrix'],
+    apprentice: ['capability_refusal_matrix'],
+    autonomous: ['capability_refusal_matrix'],
+    custom: ['capability_refusal_matrix'],
+  }), 'smoke runs once at the baseline tier; the capability matrix runs at every tier');
 }
 
 // --- Integration harness: stub matrix + scorecard scripts --------------------
 function writeStubs(dir, { gateExit = 0, gateSleepMs = 0 } = {}) {
   const record = join(dir, 'record');
   mkdirSync(record, { recursive: true });
-  // Stub matrix (bash). STUB_MODE=clean emits 3 tier JSONs and exits 0;
+  // Stub matrix (bash). STUB_MODE=clean emits 4 tier JSONs and exits 0;
   // STUB_MODE=hang installs a TERM/INT trap that records a restore + exits 143;
+  // STUB_MODE=restore-fails does the same but its trap cannot restore the owner,
+  // so the durable record stays;
   // STUB_MODE=ignore-term execs a node process that IGNORES SIGTERM so the grace
   // expires and the runner must escalate to SIGKILL (the forced-kill path, where
   // the trap never ran and restoration is unverified).
@@ -128,24 +119,28 @@ function writeStubs(dir, { gateExit = 0, gateSleepMs = 0 } = {}) {
   // trap runs, and `restored` is recorded within grace.
   const matrix = join(dir, 'stub-matrix.sh');
   writeFileSync(matrix, `#!/usr/bin/env bash
-mkdir -p "$STUB_RECORD_DIR"
+mkdir -p "$STUB_RECORD_DIR" "$PSFN_MATRIX_DIR"
 printf '%s' "\${PSFN_NURSERY_CASES:-<unset>}" > "$STUB_RECORD_DIR/nursery-cases"
 printf '%s' "\${PSFN_APPRENTICE_CASES:-<unset>}" > "$STUB_RECORD_DIR/apprentice-cases"
 printf '%s' "\${PSFN_AUTONOMOUS_CASES:-<unset>}" > "$STUB_RECORD_DIR/autonomous-cases"
-restore() { printf 'restored' > "$STUB_RECORD_DIR/restored"; exit 143; }
+record="$PSFN_MATRIX_DIR/original-capability-tier.json"
+restore() {
+  if [ "$STUB_MODE" = "restore-fails" ]; then exit 1; fi
+  printf 'restored' > "$STUB_RECORD_DIR/restored"; rm "$record"; exit 143
+}
 if [ "\${STUB_MODE:-clean}" = "ignore-term" ]; then
-  printf 'apprentice' > "$PSFN_MATRIX_DIR/original-capability-tier"
+  printf '{}' > "$record"
   printf 'started' > "$STUB_RECORD_DIR/matrix-started"
   # Replace bash with a node process that ignores SIGTERM/SIGINT entirely, so the
   # runner's grace expires and it must send SIGKILL. No restore is ever recorded.
   exec node -e 'process.on("SIGTERM",()=>{});process.on("SIGINT",()=>{});setInterval(()=>{},1000);'
-elif [ "\${STUB_MODE:-clean}" = "hang" ]; then
+elif [ "\${STUB_MODE:-clean}" != "clean" ]; then
   trap restore TERM INT
-  printf 'apprentice' > "$PSFN_MATRIX_DIR/original-capability-tier"
+  printf '{}' > "$record"
   printf 'started' > "$STUB_RECORD_DIR/matrix-started"
   sleep 300
 else
-  for tier in nursery apprentice autonomous; do
+  for tier in nursery apprentice autonomous custom; do
     printf '{"phase":"coverage","results":[]}' > "$PSFN_MATRIX_DIR/live-system-shakedown.$tier.json"
   done
   printf 'ran' > "$STUB_RECORD_DIR/matrix-ran"
@@ -209,17 +204,21 @@ console.log('\n[lite clean run]');
     check(code === 0, `clean lite run exits 0 (got ${code})`);
     check(existsSync(join(stubs.record, 'gates')), 'preflight gate ran');
     check(existsSync(join(stubs.record, 'matrix-ran')), 'matrix sweep ran');
-    const nursery = readFileSync(join(stubs.record, 'nursery-cases'), 'utf8');
-    check(nursery.includes('capability_refusal_matrix') && nursery.includes('l0_baseline')
-      && !nursery.split(',').includes('prompt_stack'),
-      'nursery case set = smoke subset (minus floored prompt_stack) + capability matrix');
-    check(readFileSync(join(stubs.record, 'apprentice-cases'), 'utf8') === 'prompt_stack,capability_refusal_matrix',
-      'apprentice case set = prompt_stack + capability matrix');
+    const nursery = readFileSync(join(stubs.record, 'nursery-cases'), 'utf8').split(',');
+    check(['l0_baseline', 'prompt_stack', 'capability_refusal_matrix'].every((id) => nursery.includes(id)),
+      'nursery case set = smoke subset + capability matrix');
+    check(readFileSync(join(stubs.record, 'apprentice-cases'), 'utf8') === 'capability_refusal_matrix',
+      'apprentice case set = capability matrix only');
     check(readFileSync(join(stubs.record, 'autonomous-cases'), 'utf8') === 'capability_refusal_matrix',
       'autonomous case set = capability matrix only');
     const scEnv = JSON.parse(readFileSync(join(stubs.record, 'scorecard-env.json'), 'utf8'));
     check(scEnv.profile === 'lite', 'scorecard invoked with PSFN_PROFILE=lite');
-    check((scEnv.inputs || '').split(',').length === 3, 'scorecard handed the three tier run JSONs');
+    check((scEnv.inputs || '').split(',').map((path) => basename(path)).join() === [
+      'live-system-shakedown.nursery.json',
+      'live-system-shakedown.apprentice.json',
+      'live-system-shakedown.autonomous.json',
+      'live-system-shakedown.custom.json',
+    ].join(), `scorecard handed the run JSON of every tier (got ${scEnv.inputs})`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -253,6 +252,25 @@ console.log('\n[lite deadline restore]');
     check(code !== 0, `deadline-hit lite run exits non-zero (got ${code})`);
     check(existsSync(join(stubs.record, 'restored')), 'matrix sweep restored the tier via its trap on deadline SIGTERM');
     check(/deadline/i.test(stderr()), 'stderr names the deadline');
+    check(!/unverified/i.test(stderr()), 'a verified restore is not reported as unverified');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// --- Part 6b: a trap that could not restore is never reported as restored -----
+console.log('\n[lite failed restore honesty]');
+{
+  const dir = mkdtempSync(join(tmpdir(), 'runner-norestore-'));
+  try {
+    const stubs = writeStubs(dir);
+    const env = runnerEnv(dir, stubs, { STUB_MODE: 'restore-fails', PSFN_LITE_DEADLINE_MS: '400', PSFN_LITE_RESTORE_GRACE_MS: '5000' });
+    const { exited, stderr } = spawnRunner('lite', env);
+    const { code } = await exited;
+    check(code !== 0, `lite run with a failed restore exits non-zero (got ${code})`);
+    check(!/exit trap restored/i.test(stderr()) && /unverified/i.test(stderr()),
+      'terminal message says tier restoration is UNVERIFIED');
+    check(stderr().includes(join(dir, 'matrix', 'original-capability-tier.json')), 'terminal message names the durable record');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -293,7 +311,7 @@ console.log('\n[lite forced-kill honesty]');
     check(!existsSync(join(stubs.record, 'restored')), 'no restore recorded on the forced-kill path');
     check(/SIGKILL/.test(stderr()), 'stderr names the SIGKILL escalation');
     check(/unverified/i.test(stderr()), 'terminal message says tier restoration is UNVERIFIED (does not claim the trap restored)');
-    check(/original-capability-tier/.test(stderr()) && /manual/i.test(stderr()),
+    check(/original-capability-tier\.json/.test(stderr()) && /manual/i.test(stderr()),
       'terminal message repeats the durable-record manual-restore pointer');
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -5,13 +5,23 @@
 // enforces the empirically-verified contract: PATCH {capabilityTier} -> HTTP 400
 // wrong_owner, POST /capabilities configJson -> 200. The flip must:
 //   1. succeed via POST (not the rejected PATCH),
-//   2. preserve customTokens across the whole-file write,
+//   2. preserve customTokens and disabledTools across the whole-file write,
 //   3. never touch the PATCH /api/admin/settings route.
 //
 // Decisive regression proof: revert setTierAndConfirm to the old
 // `PATCH /api/admin/settings {capabilityTier}` and the stub returns 400 -> the
 // flip throws -> this test FAILS. Drop customTokens from the POST body and the
 // customTokens assertion FAILS.
+//
+// The get-owner / set-owner CLI verbs carry the custom phase and the restore, so
+// they must move the WHOLE owner object and refuse to confirm a partial one.
+
+import { execFile } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import {
   fetchCurrentTier,
@@ -30,11 +40,75 @@ function check(cond, message) {
   }
 }
 
+const adminToken = 'stub-admin-token';
+const TARGET_CLI = fileURLToPath(new URL('../lib/target.mjs', import.meta.url));
+
+/** Run the CLI the sweep script drives; the local target points it at the stub. */
+function targetCli(stub, ...args) {
+  return new Promise((resolve) => {
+    execFile(process.execPath, [TARGET_CLI, ...args], {
+      env: {
+        PATH: process.env.PATH,
+        PSFN_TARGET: 'local',
+        PSFN_API_BASE: stub.baseUrl,
+        PSFN_ADMIN_BASE: stub.baseUrl,
+        ADMIN_TOKEN: adminToken,
+        TESTING_HARNESS_API_KEY: 'stub-testing-harness-key',
+        POSTGRES_DATABASE_URL: 'postgres://stub',
+        PSFN_TIER_FLIP_CONFIRM_TIMEOUT_MS: '100',
+        PSFN_TIER_FLIP_POLL_MS: '10',
+      },
+    }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }));
+  });
+}
+
+async function checkWholeOwnerVerbs() {
+  const original = { tier: 'apprentice', customTokens: ['git.read'], disabledTools: ['web'] };
+  const narrow = { tier: 'custom', customTokens: ['memory.write'], disabledTools: [] };
+  const dir = mkdtempSync(join(tmpdir(), 'target-owner-'));
+  const file = (name, content) => {
+    const path = join(dir, name);
+    writeFileSync(path, content);
+    return path;
+  };
+  const stub = await startStubSettingsServer({ ...original, adminToken });
+  const lossy = await startStubSettingsServer({ ...original, adminToken, losesDisabledTools: true });
+  try {
+    const read = await targetCli(stub, 'get-owner');
+    check(read.code === 0 && isDeepStrictEqual(JSON.parse(read.stdout), original),
+      `get-owner prints the whole owner object (got ${read.stdout.trim() || read.stderr.trim()})`);
+    const record = file('record.json', read.stdout);
+
+    const narrowed = await targetCli(stub, 'set-owner', file('narrow.json', JSON.stringify(narrow)));
+    check(narrowed.code === 0 && narrowed.stdout.trim() === 'custom', `set-owner confirms the tier it set (${narrowed.stderr.trim()})`);
+    check(isDeepStrictEqual(stub.getState(), narrow), 'set-owner replaces the whole owner object');
+
+    const restored = await targetCli(stub, 'set-owner', record);
+    check(restored.code === 0 && isDeepStrictEqual(stub.getState(), original),
+      `set-owner puts a get-owner record back whole (got ${JSON.stringify(stub.getState())})`);
+
+    const partial = await targetCli(lossy, 'set-owner', record);
+    check(partial.code === 1 && /not confirmed/u.test(partial.stderr),
+      `an owner that comes back without disabledTools is not confirmed (exit ${partial.code})`);
+
+    const writes = () => stub.log.filter((request) => request.method === 'POST').length;
+    const before = writes();
+    const malformed = await targetCli(stub, 'set-owner', file('broken.json', '{"tier":'));
+    const missing = await targetCli(stub, 'set-owner');
+    check(malformed.code === 1 && missing.code === 2 && writes() === before,
+      'set-owner writes nothing without a readable owner file');
+  } finally {
+    await stub.close();
+    await lossy.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
-  const adminToken = 'stub-admin-token';
   const stub = await startStubSettingsServer({
     tier: 'apprentice',
     customTokens: ['git.read', 'memory.write'],
+    disabledTools: ['web'],
     adminToken,
   });
   const ctx = { adminBaseUrl: stub.baseUrl, adminToken };
@@ -56,6 +130,10 @@ async function main() {
     check(
       JSON.stringify(state.customTokens) === JSON.stringify(['git.read', 'memory.write']),
       `customTokens preserved across the whole-file write (got ${JSON.stringify(state.customTokens)})`,
+    );
+    check(
+      isDeepStrictEqual(state.disabledTools, ['web']),
+      `disabledTools preserved across the whole-file write (got ${JSON.stringify(state.disabledTools)})`,
     );
 
     const after = await fetchCurrentTier(ctx);
@@ -88,6 +166,8 @@ async function main() {
   } finally {
     await retryStub.close();
   }
+
+  await checkWholeOwnerVerbs();
 
   if (failures.length > 0) {
     console.error(`\nTest A FAILED: ${failures.length} assertion(s) failed.`);

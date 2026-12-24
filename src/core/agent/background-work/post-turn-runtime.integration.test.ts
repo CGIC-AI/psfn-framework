@@ -10,6 +10,8 @@ import { GatewayMcpInvocationAuthority } from '../../../boundary/gateway/mcp/inv
 import { registerLLMMethods } from '../../../boundary/gateway/methods/llm.js';
 import type { GatewayMethodRuntime } from '../../../boundary/gateway/methods/types.js';
 import { createGatewayRpcBoundary } from '../../../boundary/gateway/rpc-boundary.test-support.js';
+import { MemoryExtractor } from '../../../faculties/memory/extraction.js';
+import { createPostgresMemoryStoreFromPool } from '../../../faculties/memory/postgres-store.js';
 import { createPostgresPool } from '../../../persistence/postgres.js';
 import { PostgresBackgroundWorkStore } from '../../../persistence/postgres/background-work-store.js';
 import { PostgresModelUsageStore } from '../../../persistence/postgres/model-usage-store.js';
@@ -35,13 +37,14 @@ import {
   startScriptedOpenAIEndpoint,
   type ScriptedOpenAIEndpoint,
 } from '../../../test-support/scripted-openai-endpoint.js';
+import { createPostgresContactStore } from '../../contacts/postgres-adapter.js';
 import { EmotionObserver } from '../../emotion/observer.js';
 import { EmotionState, type VADVector } from '../../emotion/state.js';
 import { buildInternalStateSnapshotRef } from '../../self-model/state.js';
 import { SessionManager } from '../../session/manager.js';
 import { buildSessionMetadataWithTurn } from '../../session/turn-provenance.js';
 import { createTurnId } from '../../turns/id.js';
-import type { LLMProviderPort, MemoryExtractor } from '../contracts.js';
+import type { LLMProviderPort } from '../contracts.js';
 import { EmotionSelfModelRuntime } from '../substrate-agent/emotion-self-model-runtime.js';
 import { schedulePostTurnWork } from '../substrate-agent/turn-execution/post-turn-scheduling.js';
 import { executePostTurnBackgroundWork } from './post-turn-runtime.js';
@@ -49,8 +52,8 @@ import { BackgroundWorkSupervisor } from './supervisor.js';
 import type { BackgroundWorkKind, EnqueueBackgroundWorkInput } from './types.js';
 
 /**
- * Post-turn background work from a completed turn to its job's terminal row
- * (psfn-framework-qph02). The production scheduler queues the work, the real
+ * Post-turn background work from a completed turn to its job's terminal row and
+ * what the job wrote. The production scheduler queues the work, the real
  * supervisor and executor run it from the Postgres job store, and its model
  * call crosses the agent/gateway RPC into the gateway's LLMClient with the real
  * budget and usage ledger. `startAgent` can be called again over the same
@@ -61,7 +64,6 @@ const INTEGRATION_TIMEOUT_MS = 120_000;
 const SCHEMA = 'companion_lumen';
 const COMPANION_ID = 'companion-lumen';
 const SESSION_ID = 'api:garden-notes';
-const CONTACT_ID = 'contact-ines';
 const API_KEY_ENV = 'PSFN_POST_TURN_RUNTIME_TEST_KEY';
 const OUTPUT_CAP = 4_096;
 /** Below the worst case of any call, so the budget refuses every one of them. */
@@ -97,6 +99,8 @@ interface World {
   pool: Pool;
   endpoint: ScriptedOpenAIEndpoint;
   gateway: LLMProviderPort;
+  /** Whom the turns are with. */
+  contactId: string;
   clock: { now: number };
   setDailyBudgetUsd(limit: number): void;
 }
@@ -194,6 +198,7 @@ async function createWorld(): Promise<World> {
     pool,
     endpoint,
     gateway: boundary.client,
+    contactId: 'contact-ines',
     clock: { now: Date.now() },
     setDailyBudgetUsd: (limit) => { budgetPolicy.dailyUsdLimit = limit; },
   };
@@ -291,7 +296,7 @@ async function startAgent(
       message,
       responseText: replyText,
       trustLevel: 'regular',
-      canonicalContactKey: CONTACT_ID,
+      canonicalContactKey: world.contactId,
       emotionSnapshot: { vad: mood, mood, discrete: {}, confidence: 0.9 },
       toolCallCount: 0,
       sessionChannelId: SESSION_ID,
@@ -317,7 +322,7 @@ async function startAgent(
       contactDeltaRefs: [],
       internalStateSnapshotRef: buildTurnRecordInternalStateSnapshotRef({
         trust: 'regular',
-        contact: CONTACT_ID,
+        contact: world.contactId,
         self: internalStateSnapshotRef,
       }),
       versionPointers: { model: 'scripted-model' },
@@ -367,7 +372,7 @@ async function startAgent(
       memoryContextBlock: '',
       trustLevel: 'regular',
       speakerRole: 'user',
-      canonicalContactKey: CONTACT_ID,
+      canonicalContactKey: world.contactId,
       continuitySubjectKey: 'user-ines',
       turnSnapshot: {},
       internalStateSnapshotRef,
@@ -557,5 +562,66 @@ describe('emotion appraisal after a turn (qph02)', () => {
     });
     expect(await second.store.get(current.jobIds.emotion_appraisal!)).toMatchObject({ state: 'succeeded' });
     expect(await bookedCalls(world)).toEqual([expect.objectContaining({ turn_id: current.turnId })]);
+  }, INTEGRATION_TIMEOUT_MS);
+});
+
+describe('memory extraction after a turn (dnm8e)', () => {
+  it('stores what the user said as a fact about the user when every message triggers an extraction', async () => {
+    const world = await createWorld();
+    expect(world.config.extractionInterval).toBe(1);
+    const pool = createPostgresPool(world.databaseUrl, { schema: SCHEMA, max: 4, allowExitOnIdle: true });
+    cleanups.push(async () => await pool.end());
+    const contacts = await createPostgresContactStore(world.databaseUrl, undefined, { pool });
+    const memories = await createPostgresMemoryStoreFromPool(pool, 8);
+    const user = await contacts.upsert({ displayName: 'Ines', relationshipType: 'friend' });
+    world.contactId = user.id;
+    const agent = await startAgent(world, (sessionManager, sessionStore) => new MemoryExtractor(
+      world.gateway,
+      sessionManager,
+      memories,
+      {
+        dims: 8,
+        embed: async () => new Float32Array(8).fill(0.25),
+        embedBatch: async texts => texts.map(() => new Float32Array(8).fill(0.25)),
+      },
+      new EventBus(),
+      world.config,
+      null,
+      sessionStore,
+      contacts,
+    ));
+
+    // The model can only report what its prompt shows it, and names no subject.
+    const statement = 'I moved to Lisbon for a new job last month.';
+    world.endpoint.enqueue('complete', {
+      reply: prompt => (prompt.includes(statement)
+        ? '<response><fact><text>Ines moved to Lisbon for a new job.</text><type>semantic</type>'
+          + '<importance>0.9</importance><confidence>0.95</confidence></fact></response>'
+        : '<response></response>'),
+    });
+    const { turnId, jobIds } = await agent.completeTurn(statement);
+    await agent.settle();
+
+    expect(await agent.store.get(jobIds.memory_extraction!)).toMatchObject({
+      state: 'succeeded',
+      reasonCode: 'completed',
+    });
+    const stored = await memories.getAllActiveMemories(10);
+    expect(stored).toEqual([expect.objectContaining({
+      text: 'Ines moved to Lisbon for a new job.',
+      contactId: user.id,
+      sourceType: 'turn',
+      provenance: expect.objectContaining({
+        turnId,
+        sourceSpeakerName: 'Ines',
+        sourceContactId: user.id,
+        subjectContactId: user.id,
+      }),
+    })]);
+    expect(await memories.getMemorySubjectClassification(stored[0]!.id)).toMatchObject({
+      status: 'current',
+      subjectClass: 'single_contact',
+      subjectContactIds: [user.id],
+    });
   }, INTEGRATION_TIMEOUT_MS);
 });

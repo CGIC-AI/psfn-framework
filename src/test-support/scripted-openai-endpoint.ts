@@ -26,7 +26,8 @@ export interface ScriptedOpenAIEndpoint {
   readonly requests: number;
   /**
    * Script the next request; `delayMs` holds a `complete` answer that long
-   * after its role chunk, and `usage` replaces its final usage chunk (cached
+   * after its role chunk, `reply` writes its text from the request body (what
+   * the model was shown), and `usage` replaces its final usage chunk (cached
    * prompt tokens, a provider-billed `cost`).
    */
   enqueue(answer: ScriptedEndpointAnswer, options?: ScriptedAnswerOptions): void;
@@ -37,6 +38,7 @@ export interface ScriptedOpenAIEndpoint {
 
 export interface ScriptedAnswerOptions {
   delayMs?: number;
+  reply?: (requestBody: string) => string;
   usage?: Record<string, unknown>;
 }
 
@@ -55,7 +57,8 @@ export async function startScriptedOpenAIEndpoint(): Promise<ScriptedOpenAIEndpo
   let requests = 0;
   const arrived = () => waiters.shift()?.();
   const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
-    req.resume();
+    const body: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => { body.push(chunk); });
     req.on('end', () => {
       requests += 1;
       const next = queue.shift();
@@ -86,9 +89,10 @@ export async function startScriptedOpenAIEndpoint(): Promise<ScriptedOpenAIEndpo
         return;
       }
       arrived();
+      const content = next?.reply?.(Buffer.concat(body).toString('utf8')) ?? SCRIPTED_REPLY;
       setTimeout(() => {
         if (res.destroyed) return;
-        sse(res, { id, choices: [{ index: 0, delta: { content: SCRIPTED_REPLY }, finish_reason: 'stop' }] });
+        sse(res, { id, choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] });
         sse(res, { id, choices: [], usage: next?.usage ?? SCRIPTED_USAGE });
         res.end('data: [DONE]\n\n');
       }, next?.delayMs);

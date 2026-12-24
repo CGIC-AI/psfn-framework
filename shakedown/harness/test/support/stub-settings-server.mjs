@@ -1,128 +1,89 @@
-// Stub Garden settings API that mirrors the REAL capability-tier contract, so
-// the harness tier-flip is tested against the same shapes the live Garden
-// enforces (verified empirically against the k3d cluster, 2026-07-17):
-//
-//   GET  /api/admin/settings/capabilities -> 200 JSON
-//        {"tier","customTokens":[…],"disabledTools":[…]}
-//        (the raw capability-tier.json owner object the runtime hot-reloads).
-//   POST /api/admin/settings/capabilities  -> form field configJson=<full owner
-//        JSON>; 200 text "capability-tier.json saved". Rewrites the whole file,
-//        so a flip that drops a field is a data-loss bug this stub exposes.
-//   PATCH /api/admin/settings {capabilityTier} -> 400 wrong_owner. capabilityTier
-//        is an owner-mapped field rejected by validateSettingsPayload before any
-//        mutation — the OLD (buggy) flip path. This stub 400s it so a regression
-//        back to PATCH fails the test.
+// A deployment's Garden settings API for the tier-flip tests: the product's own
+// settings routes and owner-file save over a throwaway data directory. Whatever
+// the product refuses (PATCH {capabilityTier} -> 400 wrong_owner, the OLD flip
+// path) or normalizes on a save, the harness therefore meets here as well.
 //
 // Every route requires `Authorization: Bearer <adminToken>`. The server records
 // a request log so tests can assert which path the flip actually used.
 
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { text } from 'node:stream/consumers';
 
-function readBody(req) {
-  return new Promise((resolve) => {
-    let data = '';
-    req.on('data', (chunk) => { data += chunk; });
-    req.on('end', () => resolve(data));
-  });
+import { buildAdminSettingsRoutes } from '../../../../src/operator/garden/routes/settings-routes.js';
+import { AdminSettingsDataService } from '../../../../src/operator/garden/services/settings-service.js';
+import { CAPABILITY_TIER_FILE_NAME } from '../../../../src/system/config/capability-tier-config.js';
+import { createOwnerFileConfigStore } from '../../../../src/system/config/config-store.js';
+
+const SETTINGS_SEED = new URL('../../../../config/settings.seed.json', import.meta.url);
+
+function withoutDisabledTools(body) {
+  const owner = JSON.parse(new URLSearchParams(body).get('configJson'));
+  return new URLSearchParams({ configJson: JSON.stringify({ ...owner, disabledTools: [] }) }).toString();
 }
 
 /**
- * Start the stub. Returns { baseUrl, log, getState, close }.
- *   state: { tier, customTokens, disabledTools }
+ * Start the server. Returns { baseUrl, log, getState, close }.
+ *   owner: the capability-tier.json on disk, written exactly as given
  *   log:   [{ method, path }] in arrival order
  * `losesDisabledTools` models a deployment that accepts the write but does not
  * persist the operator's disabledTools.
  */
 export async function startStubSettingsServer({
-  tier = 'apprentice',
-  customTokens = [],
-  disabledTools = [],
-  adminToken = 'stub-admin-token',
-  transientCapabilityReadFailures = 0,
+  owner,
+  adminToken,
+  transientReadFailures = 0,
   losesDisabledTools = false,
-} = {}) {
-  let state = { tier, customTokens, disabledTools };
-  const log = [];
-  let remainingCapabilityReadFailures = transientCapabilityReadFailures;
-
-  const server = createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://127.0.0.1');
-    log.push({ method: req.method, path: url.pathname });
-
-    const auth = req.headers.authorization;
-    if (auth !== `Bearer ${adminToken}`) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'unauthorized' }));
-      return;
-    }
-
-    // OLD buggy path: PATCH the owner-mapped capabilityTier field. Rejected.
-    if (req.method === 'PATCH' && url.pathname === '/api/admin/settings') {
-      res.writeHead(400, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({
-        error: 'capabilityTier is owned by capability-tier.json; edit that canonical config instead',
-        validationErrors: [{ field: 'capabilityTier', code: 'wrong_owner' }],
-      }));
-      return;
-    }
-
-    if (url.pathname === '/api/admin/settings/capabilities') {
-      if (req.method === 'GET') {
-        if (remainingCapabilityReadFailures > 0) {
-          remainingCapabilityReadFailures -= 1;
-          res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ error: 'transient upstream failure' }));
-          return;
-        }
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify(state));
-        return;
-      }
-      if (req.method === 'POST') {
-        const body = await readBody(req);
-        const form = new URLSearchParams(body);
-        const configJson = form.get('configJson');
-        if (typeof configJson !== 'string' || configJson.trim().length === 0) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'Missing configJson form field' }));
-          return;
-        }
-        let parsed;
-        try {
-          parsed = JSON.parse(configJson);
-        } catch {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'configJson must be valid JSON' }));
-          return;
-        }
-        if (typeof parsed?.tier !== 'string' || parsed.tier.trim().length === 0) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'tier is required' }));
-          return;
-        }
-        // Whole-file replace, exactly like saveCapabilityTier.
-        state = {
-          tier: parsed.tier,
-          customTokens: parsed.customTokens ?? [],
-          disabledTools: losesDisabledTools ? [] : parsed.disabledTools ?? [],
-        };
-        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('capability-tier.json saved');
-        return;
-      }
-    }
-
-    res.writeHead(404, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'not found' }));
+}) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'settings-owner-'));
+  const ownerFile = join(dataDir, CAPABILITY_TIER_FILE_NAME);
+  writeFileSync(ownerFile, JSON.stringify(owner));
+  copyFileSync(SETTINGS_SEED, join(dataDir, 'settings.json'));
+  const routes = buildAdminSettingsRoutes({
+    settingsService: new AdminSettingsDataService({
+      config: {},
+      configStore: createOwnerFileConfigStore({ dataDir }),
+    }),
+    withBody: async (req, _res, handle) => {
+      const body = await text(req);
+      handle(losesDisabledTools ? withoutDisabledTools(body) : body);
+    },
   });
+  const log = [];
+  let remainingReadFailures = transientReadFailures;
 
+  const server = createServer((req, res) => {
+    const { pathname } = new URL(req.url, 'http://127.0.0.1');
+    log.push({ method: req.method, path: pathname });
+    if (req.headers.authorization !== `Bearer ${adminToken}`) {
+      res.writeHead(401).end();
+      return;
+    }
+    if (req.method === 'GET' && remainingReadFailures > 0) {
+      remainingReadFailures -= 1;
+      res.writeHead(502).end();
+      return;
+    }
+    for (const route of routes) {
+      const params = route.method === req.method ? route.match(pathname) : null;
+      if (params) {
+        route.handle(req, res, params);
+        return;
+      }
+    }
+    res.writeHead(404).end();
+  });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
 
   return {
-    baseUrl: `http://127.0.0.1:${port}`,
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
     log,
-    getState: () => state,
-    close: () => new Promise((resolve) => server.close(resolve)),
+    getState: () => JSON.parse(readFileSync(ownerFile, 'utf8')),
+    close: async () => {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(dataDir, { recursive: true, force: true });
+    },
   };
 }

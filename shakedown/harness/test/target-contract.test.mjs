@@ -1,23 +1,24 @@
 #!/usr/bin/env node
 // Test A — lib/target.mjs tier flip uses the CANONICAL owner-file editor.
 //
-// Drives the REAL setTierAndConfirm/fetchCurrentTier against a stub Garden that
-// enforces the empirically-verified contract: PATCH {capabilityTier} -> HTTP 400
-// wrong_owner, POST /capabilities configJson -> 200. The flip must:
+// Drives the REAL setTierAndConfirm/fetchCurrentTier against the product's own
+// settings routes: PATCH {capabilityTier} -> HTTP 400 wrong_owner, POST
+// /capabilities configJson -> 200. The flip must:
 //   1. succeed via POST (not the rejected PATCH),
 //   2. preserve customTokens and disabledTools across the whole-file write,
 //   3. never touch the PATCH /api/admin/settings route.
 //
 // Decisive regression proof: revert setTierAndConfirm to the old
-// `PATCH /api/admin/settings {capabilityTier}` and the stub returns 400 -> the
+// `PATCH /api/admin/settings {capabilityTier}` and the route returns 400 -> the
 // flip throws -> this test FAILS. Drop customTokens from the POST body and the
 // customTokens assertion FAILS.
 //
 // The get-owner / set-owner CLI verbs carry the custom phase and the restore, so
-// they must move the WHOLE owner object and refuse to confirm a partial one.
+// they must move the WHOLE owner object, refuse to confirm a partial one, and
+// confirm every owner the product itself accepts.
 
 import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +43,8 @@ function check(cond, message) {
 
 const adminToken = 'stub-admin-token';
 const TARGET_CLI = fileURLToPath(new URL('../lib/target.mjs', import.meta.url));
+const CUSTOM_OWNER_FILE = fileURLToPath(new URL('../lib/capability-matrix-custom-owner.json', import.meta.url));
+const SEED_OWNER = JSON.parse(readFileSync(new URL('../../../config/capability-tier.seed.json', import.meta.url), 'utf8'));
 
 /** Run the CLI the sweep script drives; the local target points it at the stub. */
 function targetCli(stub, ...args) {
@@ -71,8 +74,8 @@ async function checkWholeOwnerVerbs() {
     writeFileSync(path, content);
     return path;
   };
-  const stub = await startStubSettingsServer({ ...original, adminToken });
-  const lossy = await startStubSettingsServer({ ...original, adminToken, losesDisabledTools: true });
+  const stub = await startStubSettingsServer({ owner: original, adminToken });
+  const lossy = await startStubSettingsServer({ owner: original, adminToken, losesDisabledTools: true });
   try {
     const read = await targetCli(stub, 'get-owner');
     check(read.code === 0 && isDeepStrictEqual(JSON.parse(read.stdout), original),
@@ -104,11 +107,31 @@ async function checkWholeOwnerVerbs() {
   }
 }
 
+/** A whole sweep: every flip and the restore must confirm, whatever owner it found. */
+async function checkSweepRoundTrip(name, onDisk) {
+  const dir = mkdtempSync(join(tmpdir(), 'target-sweep-'));
+  const record = join(dir, 'record.json');
+  const stub = await startStubSettingsServer({ owner: onDisk, adminToken });
+  try {
+    const before = await targetCli(stub, 'get-owner');
+    writeFileSync(record, before.stdout);
+    const steps = [];
+    for (const tier of ['nursery', 'apprentice', 'autonomous']) steps.push(await targetCli(stub, 'set-tier', tier));
+    steps.push(await targetCli(stub, 'set-owner', CUSTOM_OWNER_FILE));
+    steps.push(await targetCli(stub, 'set-owner', record));
+    const failed = steps.find((step) => step.code !== 0);
+    check(before.code === 0 && !failed, `${name}: every flip and the restore confirm (${failed?.stderr.trim() ?? 'ok'})`);
+    const after = await targetCli(stub, 'get-owner');
+    check(after.stdout === before.stdout, `${name}: the product reports the owner it reported before the sweep`);
+  } finally {
+    await stub.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const stub = await startStubSettingsServer({
-    tier: 'apprentice',
-    customTokens: ['git.read', 'memory.write'],
-    disabledTools: ['web'],
+    owner: { tier: 'apprentice', customTokens: ['git.read', 'memory.write'], disabledTools: ['web'] },
     adminToken,
   });
   const ctx = { adminBaseUrl: stub.baseUrl, adminToken };
@@ -143,14 +166,21 @@ async function main() {
     const usedPatch = stub.log.some((r) => r.method === 'PATCH');
     check(usedPost, 'flip wrote via POST /api/admin/settings/capabilities');
     check(!usedPatch, 'flip never used the rejected PATCH /api/admin/settings path');
+    const patch = await fetch(`${stub.baseUrl}/api/admin/settings`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ capabilityTier: 'autonomous' }),
+    });
+    check(patch.status === 400 && /wrong_owner/u.test(await patch.text()) && stub.getState().tier === 'nursery',
+      `the product refuses the tier on the general settings route (HTTP ${patch.status})`);
   } finally {
     await stub.close();
   }
 
   const retryStub = await startStubSettingsServer({
-    tier: 'autonomous',
+    owner: SEED_OWNER,
     adminToken,
-    transientCapabilityReadFailures: 1,
+    transientReadFailures: 1,
   });
   try {
     const tier = await fetchCurrentTierWithRetry(
@@ -168,6 +198,9 @@ async function main() {
   }
 
   await checkWholeOwnerVerbs();
+  await checkSweepRoundTrip('the seed of a fresh cluster', SEED_OWNER);
+  // The product accepts a missing list and repeated names, and tidies both.
+  await checkSweepRoundTrip('an owner edited by hand', { disabledTools: ['web', 'north_star', 'web'], tier: 'apprentice' });
 
   if (failures.length > 0) {
     console.error(`\nTest A FAILED: ${failures.length} assertion(s) failed.`);

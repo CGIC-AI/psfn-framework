@@ -38,7 +38,7 @@ export class Companion {
     this.figure = measure(vrm.scene, vrm);
     this.restingHead = this.headPlace();
     this.springs = [...vrm.springBoneManager?.joints ?? []].map(joint => [joint, joint.colliderGroups]);
-    this.body = new Body(vrm);
+    this.body = new Body(vrm, this.figure);
     this.face = new FaceRig(vrm);
     this.add({ id: STANDING, kind: 'idle', loop: true }, standingClip(vrm));
   }

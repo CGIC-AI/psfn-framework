@@ -74,6 +74,24 @@ describe('Companion', () => {
     expect(place(vrm, 'rightHand').y).toBeCloseTo(lowered, 1);
   });
 
+  it.each([
+    ['stands on her own feet in a motion made on longer legs, and can still leave the ground', { rise: 0.08, hop: 0.2 }, [0, 0.2]],
+    ['comes up when the other legs were shorter', { rise: -0.05 }, [0, 0]],
+    ['is left where she is by a motion in which she does not stand', { rise: 0.4 }, [0.4, 0.4]],
+  ])('%s', async (_, made, [lowest = 0, highest = 0]) => {
+    const { vrm, companion } = await open();
+    const standing = place(vrm, 'leftFoot').y;
+    await companion.learn([{ id: 'idle', kind: 'idle', loop: true, data: motionFile({ seconds: 1, ...made }) }], signal);
+    run(companion, 1);
+    const heights: number[] = [];
+    for (let step = 0; step < 60; step += 1) {
+      companion.advance(STEP, WATCHING, false);
+      heights.push(place(vrm, 'leftFoot').y - standing);
+    }
+    expect(Math.min(...heights)).toBeCloseTo(lowest, 2);
+    expect(Math.max(...heights)).toBeCloseTo(highest, 2);
+  });
+
   it('lets two runs of the same gesture blend into each other', async () => {
     const { vrm, companion } = await open();
     await companion.learn([{ id: 'wave', kind: 'gesture', gesture: 'wave', loop: false, data: motionFile({ seconds: 2, lift: 1.4 }) }], signal);

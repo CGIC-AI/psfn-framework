@@ -157,13 +157,16 @@ export function companionModel({ moods = true }: { moods?: boolean } = {}): Arra
 }
 const rigChildren = (node: object | undefined): number[] => (node as { children: number[] }).children;
 
-/** A VRM animation that raises the right arm by `lift` radians and lowers it again, swaying the hips by `sway`. */
-export function motionFile({ seconds = 1, lift = 1, sway = 0 }: { seconds?: number; lift?: number; sway?: number } = {}): ArrayBuffer {
+/**
+ * A VRM animation that raises the right arm by `lift` radians and lowers it again. All the while the body is `rise`
+ * higher and `forward` further to the front than it stands at rest, and at half time `hop` higher still.
+ */
+export function motionFile({ seconds = 1, lift = 1, rise = 0, hop = 0, forward = 0 } = {}): ArrayBuffer {
   const pack = packer();
   const times = pack.add([0, seconds / 2, seconds], 'SCALAR', { min: [0], max: [seconds] });
   const turn = [0, 0, -Math.sin(lift / 2), Math.cos(lift / 2)];
   const rotation = pack.add([0, 0, 0, 1, ...turn, 0, 0, 0, 1], 'VEC4');
-  const translation = pack.add([0, 1, 0, sway, 1, 0, 0, 1, 0], 'VEC3');
+  const translation = pack.add([0, 1 + rise, forward, 0, 1 + rise + hop, forward, 0, 1 + rise, forward], 'VEC3');
   return pack.file({
     scenes: [{ nodes: [0] }], nodes: rig(BONES, 0),
     animations: [{

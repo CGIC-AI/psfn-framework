@@ -41,8 +41,8 @@ const fixture = {
     return { canvas, stage: createEmbodimentStage(canvas, options) };
   },
   graphics,
-  /** Share of the picture that shows the fixture's purple, and how high it reaches, left of her body and in all. */
-  async look(canvas: HTMLCanvasElement): Promise<{ purple: number; hand: number }> {
+  /** Share of the picture that shows the fixture's purple, how high it reaches left of her body, and the darkest spot on the floor before her. */
+  async look(canvas: HTMLCanvasElement): Promise<{ purple: number; hand: number; shade: number }> {
     // Asked for after the stage did, so this runs right after its drawing, before the picture is gone.
     await new Promise(requestAnimationFrame);
     const gl = graphics(canvas);
@@ -50,15 +50,20 @@ const fixture = {
     const pixels = new Uint8Array(width * height * 4);
     gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
     let purple = 0;
+    let shade = 255;
     const heights: number[] = [];
     for (let at = 0; at < pixels.length; at += 4) {
       const [red = 0, green = 0, blue = 0] = pixels.subarray(at, at + 3);
-      if (red < green * 1.3 || blue < green * 1.3 || blue < 40) continue;
-      purple += 1;
       const pixel = at / 4;
-      if (pixel % width < width * 0.42) heights.push(Math.floor(pixel / width) / height);
+      const [across, up] = [pixel % width / width, Math.floor(pixel / width) / height];
+      if (red < green * 1.3 || blue < green * 1.3 || blue < 40) {
+        if (up < 0.1 && Math.abs(across - 0.5) < 0.1) shade = Math.min(shade, green);
+        continue;
+      }
+      purple += 1;
+      if (across < 0.42) heights.push(up);
     }
-    return { purple: purple / (width * height), hand: heights.reduce((sum, value) => sum + value, 0) / heights.length };
+    return { purple: purple / (width * height), hand: heights.reduce((sum, value) => sum + value, 0) / heights.length, shade };
   },
 };
 

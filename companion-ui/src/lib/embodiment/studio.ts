@@ -83,16 +83,17 @@ export class Studio {
     this.key.shadow.radius = 5;
     const wall = gradient(512, 512, [0.5, 0.42], [[0, WALL.glow], [1, WALL.edge]]);
     const pool = gradient(256, 256, [0.5, 0.5], [[0, '#ffffff'], [0.3, '#9c9c9c'], [0.65, '#303030'], [1, '#000000']]);
-    const dim = gradient(128, 128, [0.5, 0.5], [[0, '#2c2c30'], [0.5, '#8c8c90'], [1, '#ffffff']]);
+    const dim = gradient(128, 128, [0.5, 0.5], [[0, '#3c3c42'], [0.35, '#74747a'], [0.7, '#c8c8cc'], [1, '#ffffff']]);
     this.textures = [wall, pool, dim];
-    const shade = (width: number, depth: number, opacity: number): Mesh<PlaneGeometry, MeshBasicMaterial> => flat(width, depth, new MeshBasicMaterial({
+    // Sheets this close together are told apart by their order alone: shadows go over the light.
+    const shade = (width: number, depth: number, opacity: number): Mesh<PlaneGeometry, MeshBasicMaterial> => flat(width, depth, 2, new MeshBasicMaterial({
       map: dim, opacity, blending: MultiplyBlending, premultipliedAlpha: true, transparent: true, depthWrite: false, toneMapped: false,
     }));
     this.floor.add(
-      flat(4, 4, new MeshBasicMaterial({ color: FLOOR, alphaMap: pool, transparent: true, depthWrite: false, toneMapped: false })),
+      flat(4, 4, 1, new MeshBasicMaterial({ color: FLOOR, alphaMap: pool, transparent: true, depthWrite: false, toneMapped: false })),
       shade(0.7, 0.5, 0.4),
     );
-    this.soles = [0, 1].map(() => shade(0.3, 0.5, 1));
+    this.soles = [0, 1].map(() => shade(0.24, 0.42, 1));
     this.scene.background = wall;
     this.scene.environmentIntensity = 0.12;
     this.scene.add(this.rig, new HemisphereLight(new Color(...AROUND.above), new Color(...AROUND.below), 1), this.floor, ...this.soles);
@@ -180,9 +181,9 @@ export class Studio {
 }
 
 /** A sheet lying on the ground. */
-function flat<M extends Material>(width: number, depth: number, material: M): Mesh<PlaneGeometry, M> {
+function flat<M extends Material>(width: number, depth: number, order: number, material: M): Mesh<PlaneGeometry, M> {
   const sheet = new Mesh(new PlaneGeometry(width, depth), material);
   sheet.rotation.x = -Math.PI / 2;
-  sheet.renderOrder = 1;
+  sheet.renderOrder = order;
   return sheet;
 }

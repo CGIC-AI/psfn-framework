@@ -50,6 +50,25 @@ test('shows her, moves her and lets her act once', async ({ page }) => {
   expect(complaints).toEqual([]);
 });
 
+test('keeps the shadow under her feet wherever she stands', async ({ page }) => {
+  await open(page);
+  const [front, back] = await page.evaluate(async () => {
+    const { fixture } = window;
+    const shades: number[] = [];
+    for (const forward of [0.02, -0.02]) {
+      const { canvas, stage } = fixture.open();
+      stage.setView('full');
+      await stage.load({ data: fixture.companionModel(), motions: [{ id: 'idle', kind: 'idle', loop: true, data: fixture.motionFile({ forward }) }] });
+      await new Promise(resolve => { setTimeout(resolve, 300); });
+      shades.push((await fixture.look(canvas)).shade);
+      stage.dispose();
+      canvas.remove();
+    }
+    return shades;
+  });
+  expect(Math.abs(front! - back!)).toBeLessThan(12);
+});
+
 test('draws nothing while nobody looks, and keeps still for people who prefer it', async ({ page }) => {
   await open(page);
   await page.emulateMedia({ reducedMotion: 'reduce' });

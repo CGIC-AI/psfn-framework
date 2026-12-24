@@ -4,11 +4,15 @@ import {
 } from 'three';
 import { VRMLookAtExpressionApplier, type VRM, type VRMHumanBoneName } from '@pixiv/three-vrm';
 import type { MotionLayer } from './director.js';
+import type { Figure } from './framing.js';
 import type { Look } from './gaze.js';
 
 const NECK_SHARE = 0.35;
 /** Bones that turn on top of what the motion gave them. */
 const TURNED = ['neck', 'head', 'leftEye', 'rightEye'] as const;
+const STANDS_ON = ['leftFoot', 'leftToes', 'rightFoot', 'rightToes'] as const;
+/** How far other legs and shoes can carry her from the ground, as a share of the height of her hips. */
+const OTHER_LEGS = 0.15;
 
 interface Turned {
   readonly bone: Object3D;
@@ -26,8 +30,12 @@ export class Body {
   private readonly front: 1 | -1;
   private readonly eyesInHead: Vector3;
   private readonly halfEyeGap: number;
+  /** The same skeleton once more, unseen, to try a motion on. */
+  private readonly double: Object3D;
+  /** What touches the ground when she stands, as points below the bones of her double. */
+  private readonly soles: readonly { readonly bone: Object3D; readonly point: Vector3 }[];
 
-  constructor(private readonly vrm: VRM) {
+  constructor(private readonly vrm: VRM, private readonly figure: Figure) {
     this.mixer = new AnimationMixer(vrm.scene);
     this.front = vrm.meta.metaVersion === '0' ? -1 : 1;
     for (const name of TURNED) {
@@ -37,9 +45,36 @@ export class Body {
     const [left, right] = (['leftEye', 'rightEye'] as const).map(name => this.turned.get(name)?.bone.position);
     this.eyesInHead = left && right ? left.clone().add(right).multiplyScalar(0.5) : new Vector3(0, 0.07, 0.07 * this.front);
     this.halfEyeGap = left && right ? left.distanceTo(right) / 2 : 0;
+    this.double = vrm.humanoid.normalizedHumanBonesRoot.clone();
+    this.soles = STANDS_ON.flatMap((name) => {
+      const bone = this.double.getObjectByName(vrm.humanoid.getNormalizedBoneNode(name)?.name ?? '');
+      return bone ? [{ bone, point: new Vector3(0, figure.floor - bone.getWorldPosition(new Vector3()).y, 0) }] : [];
+    });
   }
 
-  addClip(id: string, clip: AnimationClip): void { this.clips.set(id, clip); }
+  addClip(id: string, clip: AnimationClip): void {
+    this.bringToGround(clip);
+    this.clips.set(id, clip);
+  }
+
+  /** Motions are made on other legs, on which she would hover or sink. Her own soles reach the ground once in each. */
+  private bringToGround({ tracks, duration }: AnimationClip): void {
+    const hips = this.vrm.humanoid.getNormalizedBoneNode('hips');
+    const height = tracks.find(({ name }) => name === `${hips?.name}.position`);
+    if (!height) return;
+    const mixer = new AnimationMixer(this.double);
+    mixer.clipAction(new AnimationClip('', duration, tracks)).play();
+    let lowest = Infinity;
+    for (let step = 0; step < 12; step += 1) {
+      mixer.setTime(duration * step / 12);
+      for (const { bone, point } of this.soles) lowest = Math.min(lowest, bone.localToWorld(point.clone()).y);
+    }
+    mixer.stopAllAction();
+    const gap = lowest - this.figure.floor;
+    // Further away she does not stand but sit, lie or fly.
+    if (Math.abs(gap) > (this.figure.hips - this.figure.floor) * OTHER_LEGS) return;
+    for (let at = 1; at < height.values.length; at += 3) height.values[at]! -= gap;
+  }
 
   pose(layers: readonly MotionLayer[]): void {
     // The mixer writes a bone only when its value changes, so last frame's turns have to go first.

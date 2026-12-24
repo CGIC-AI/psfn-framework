@@ -284,7 +284,7 @@ describe('createMemoryCapabilities session_search', () => {
   });
 
   it('keeps human-DM memories out of the helpers in a companion DM (2dkv1)', async () => {
-    const companionDm = 'companion-dm:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222';
+    const companionDm = 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
     const base: MemorySearchResult = {
       id: 'sibling-memory',
       text: 'We compared our gardens',
@@ -321,7 +321,7 @@ describe('createMemoryCapabilities session_search', () => {
       memoryStore: new SubjectAuthorizedIntrospectionMemoryStore([human, base]).asPort(),
       sessionManager: null,
       pushEvidence: vi.fn(),
-      companionId: '11111111-1111-4111-8111-111111111111',
+      companionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     });
     const recall = (channelId: string, audienceChannelId?: string) => runWithRequestContext({
       channelId,

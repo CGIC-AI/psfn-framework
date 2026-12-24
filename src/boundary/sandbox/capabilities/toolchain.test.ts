@@ -131,7 +131,7 @@ describe('createToolchainCapabilities read_file', () => {
       ...(audienceChannelId ? { audienceChannelId } : {}),
     }, async () => ({ read: await read_file('notes/operation.md'), list: await list_files() }));
 
-    const companionDm = 'companion-dm:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222';
+    const companionDm = 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
     const refused = { error: expect.stringContaining('companion DM') };
     expect(await inRoom(companionDm)).toEqual({ read: refused, list: refused });
     expect(await inRoom('subagent:worker', companionDm)).toEqual({ read: refused, list: refused });

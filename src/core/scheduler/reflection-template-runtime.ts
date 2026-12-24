@@ -52,6 +52,7 @@ import {
   ReflectionDailyJournalStore,
   ReflectionProcessLogStore,
   type ReflectionDailyJournalEntry,
+  type ReflectionProcessLogEntry,
   type ReflectionSubstrateContext,
 } from '../../persistence/journals/reflection-substrate.js';
 import { isBusyTurnError, isPreemptedTurnError } from '../../system/lifecycle/turn-contention.js';
@@ -161,6 +162,8 @@ interface ReflectionRunProgress {
   /** The finished tool turn, used again when a later step was cut off. */
   toolTurn?: Awaited<ReturnType<ReflectionAgent['handleMessage']>>;
   interruptedAt?: number;
+  /** Where the current attempt stands in the process log, once it has started. */
+  startedEntry?: ReflectionProcessLogEntry;
 }
 
 interface DeferredReflectionRunOptions {
@@ -870,7 +873,23 @@ export function createReflectionTemplateRuntime(
     }
   };
 
-  const executeTemplate = async (
+  /** A restart goes on with a run that has started and has no end in the process log. */
+  const recordFailedRun = (startedEntry: ReflectionProcessLogEntry, error: unknown): void => {
+    try {
+      reflectionProcessLog.append({
+        ...startedEntry,
+        stage: 'failed',
+        createdAt: new Date(Date.now()).toISOString(),
+        error: String(error),
+      });
+    } catch (processLogError) {
+      log.warn(`Reflection "${startedEntry.templateId ?? ''}" process-failure log persistence skipped`, {
+        error: String(processLogError),
+      });
+    }
+  };
+
+  const executeAttempt = async (
     template: ReflectionTemplate,
     options: {
       requestedSource?: ReflectionRequestSource;
@@ -1110,7 +1129,7 @@ export function createReflectionTemplateRuntime(
     // Recorded before the tool turn: a restart must know that this run has started and may have acted.
     const processId = buildReflectionProcessId(`${template.id}-${source}`);
     try {
-      reflectionProcessLog.append({
+      options.progress.startedEntry = reflectionProcessLog.append({
         processId,
         processLabel: `${template.name} ${plannedReflectionMode}`,
         processType: plannedReflectionMode === 'deliberation' ? 'reflection_deliberation' : 'reflection_turn',
@@ -1221,82 +1240,58 @@ export function createReflectionTemplateRuntime(
         });
       }
 
+      const deliberationResult = await runTemplateDeliberation(
+        template,
+        reflectionPrompt,
+        source,
+        reflectionChannelId,
+        processId,
+      );
+      reflectionText = normalizeTemplateReflectionOutput(deliberationResult.reflection);
+      deliberationMetadata = deliberationResult.metadata;
+      reflectionMode = 'deliberation';
+      persistenceContext = mergeInternalStateContextMetacognitiveFlags(
+        persistenceContext,
+        deliberationResult.metacognitiveFlags,
+      );
+
       try {
-        const deliberationResult = await runTemplateDeliberation(
-          template,
-          reflectionPrompt,
-          source,
-          reflectionChannelId,
+        reflectionProcessLog.append({
           processId,
-        );
-        reflectionText = normalizeTemplateReflectionOutput(deliberationResult.reflection);
-        deliberationMetadata = deliberationResult.metadata;
-        reflectionMode = 'deliberation';
-        persistenceContext = mergeInternalStateContextMetacognitiveFlags(
-          persistenceContext,
-          deliberationResult.metacognitiveFlags,
-        );
-
-        try {
-          reflectionProcessLog.append({
-            processId,
-            processLabel: `${template.name} deliberation`,
-            processType: 'reflection_deliberation',
-            stage: 'completed',
-            executionSource: source,
-            createdAt: new Date(Date.now()).toISOString(),
-            templateId: template.id,
-            templateName: template.name,
-            channelId: reflectionChannelId,
-            prompt: reflectionPrompt,
-            ...(reflectionText ? { reflection: reflectionText } : {}),
-            deliberation: deliberationMetadata,
-            tags: [template.id, 'reflection', 'deliberation'],
-          });
-        } catch (error) {
-          log.warn(`Reflection "${template.id}" process log persistence skipped`, {
-            error: String(error),
-          });
-        }
-
-        try {
-          await persistDeliberationMemory(template, reflectionText, deliberationMetadata);
-        } catch (error) {
-          const decision = isRecord(error) && isRecord(error.decision) ? error.decision : null;
-          const reasonCodes = Array.isArray(decision?.reasonCodes)
-            ? decision.reasonCodes.filter((code): code is string => typeof code === 'string')
-            : [];
-          log.error(`Reflection "${template.id}" memory persistence skipped`, {
-            templateId: template.id,
-            ...(reasonCodes.length > 0 ? { reasonCodes } : {}),
-            error: String(error),
-          });
-          await emitReflectionHealthDegradation(`reflection:memory_persist:${template.id}`, {
-            failureCount: 1,
-          });
-        }
+          processLabel: `${template.name} deliberation`,
+          processType: 'reflection_deliberation',
+          stage: 'completed',
+          executionSource: source,
+          createdAt: new Date(Date.now()).toISOString(),
+          templateId: template.id,
+          templateName: template.name,
+          channelId: reflectionChannelId,
+          prompt: reflectionPrompt,
+          ...(reflectionText ? { reflection: reflectionText } : {}),
+          deliberation: deliberationMetadata,
+          tags: [template.id, 'reflection', 'deliberation'],
+        });
       } catch (error) {
-        try {
-          reflectionProcessLog.append({
-            processId,
-            processLabel: `${template.name} deliberation`,
-            processType: 'reflection_deliberation',
-            stage: 'failed',
-            executionSource: source,
-            createdAt: new Date(Date.now()).toISOString(),
-            templateId: template.id,
-            templateName: template.name,
-            channelId: reflectionChannelId,
-            prompt: reflectionPrompt,
-            error: String(error),
-            tags: [template.id, 'reflection', 'deliberation'],
-          });
-        } catch (processLogError) {
-          log.warn(`Reflection "${template.id}" process-failure log persistence skipped`, {
-            error: String(processLogError),
-          });
-        }
-        throw error;
+        log.warn(`Reflection "${template.id}" process log persistence skipped`, {
+          error: String(error),
+        });
+      }
+
+      try {
+        await persistDeliberationMemory(template, reflectionText, deliberationMetadata);
+      } catch (error) {
+        const decision = isRecord(error) && isRecord(error.decision) ? error.decision : null;
+        const reasonCodes = Array.isArray(decision?.reasonCodes)
+          ? decision.reasonCodes.filter((code): code is string => typeof code === 'string')
+          : [];
+        log.error(`Reflection "${template.id}" memory persistence skipped`, {
+          templateId: template.id,
+          ...(reasonCodes.length > 0 ? { reasonCodes } : {}),
+          error: String(error),
+        });
+        await emitReflectionHealthDegradation(`reflection:memory_persist:${template.id}`, {
+          failureCount: 1,
+        });
       }
     } else {
       // E1.7: reflection turns enter the same turn pipeline as chat
@@ -1613,6 +1608,17 @@ export function createReflectionTemplateRuntime(
     };
   };
 
+  const executeTemplate: typeof executeAttempt = async (template, options, source) => {
+    const { progress } = options;
+    delete progress.startedEntry;
+    try {
+      return await executeAttempt(template, options, source);
+    } catch (error) {
+      if (progress.startedEntry) recordFailedRun(progress.startedEntry, error);
+      throw error;
+    }
+  };
+
   const executeScheduledTemplate = async (
     template: ReflectionTemplate,
     signal: AbortSignal,
@@ -1863,23 +1869,24 @@ export function createReflectionTemplateRuntime(
 
   /**
    * The runs earlier processes started on schedule: their slots are used, so a restart does not fire them
-   * again. One that ended in its first attempt goes on through the queue, without a tool turn that may
-   * have acted.
+   * again. One whose process was killed goes on through the queue, without a tool turn that may have
+   * acted. One that has failed is over, also when the queue took it on and the operator cancelled it there.
    */
   const recoverStartedRuns = (): void => {
     try {
       const completedAt = resolvePersistedLastRunByTemplate();
-      const started = reflectionProcessLog.listRecent({ stages: ['started'] });
+      const entries = reflectionProcessLog.listRecent({ stages: ['started', 'failed'] });
+      const failed = new Set(entries.filter(entry => entry.stage === 'failed').map(entry => entry.processId));
       for (const template of initialPolicy.templates) {
-        const runs = started.filter(entry => entry.templateId === template.id);
-        const scheduledRun = runs.find(entry => entry.executionSource === 'scheduled');
+        const scheduledRun = entries.find(entry => (
+          entry.stage === 'started' && entry.executionSource === 'scheduled' && entry.templateId === template.id
+        ));
         if (!scheduledRun) continue;
         const startedAt = Date.parse(scheduledRun.createdAt);
         lastScheduledRunAt.set(template.id, startedAt);
-        const isUnfinished = scheduledRun === runs[0] && startedAt > (completedAt.get(template.id) ?? 0);
-        if (isUnfinished && template.enabled && runtimeOptions.postTurnActions) {
-          enqueueScheduledRun(template.id, true);
-        }
+        if (failed.has(scheduledRun.processId) || startedAt <= (completedAt.get(template.id) ?? 0)) continue;
+        if (template.enabled && runtimeOptions.postTurnActions) enqueueScheduledRun(template.id, true);
+        recordFailedRun(scheduledRun, 'The process ended before this run did');
       }
     } catch (error) {
       log.error('Failed to recover the scheduled reflections of earlier processes', { error: String(error) });

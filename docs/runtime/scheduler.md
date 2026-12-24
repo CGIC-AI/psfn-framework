@@ -172,9 +172,10 @@ template as an `every` scheduler task (id `reflection:<templateId>`, availabilit
 recovers each template's last-run anchor from the metacognition journal's
 `reflection_run` entries and from the scheduled starts in the reflection process log, so a
 restart after a missed wall-clock slot fires the missed slot exactly once (`lastRunAt`) or
-falls back to `skipFirstRun`. A slot counts as used once its run has started: after a
-restart, a run that did not finish goes on through the durable queue and is not fired
-again. Execution guards:
+falls back to `skipFirstRun`. A slot counts as used once its run has started. After a
+restart, a run whose process was killed goes on through the durable queue; a run that failed,
+or that the operator cancelled while it waited there, is over until the next slot. Execution
+guards:
 
 - **Rapid-fire loop guard**: non-manual runs are limited to 4 executions per 60 s window;
   exceeding it throws `ReflectionTemplateLoopGuardError` and suppresses the template for a

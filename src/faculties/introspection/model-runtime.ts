@@ -42,10 +42,10 @@ export function createLLMIntrospectionAuditor(
           outputSchema: { stableReply: 'string' },
           publicStimulus: blindPublicStimulus(candidate.publicStimulus),
         },
-        workSpec: BACKGROUND_AUDIT_WORK_SPEC,
+        workSpec: { ...BACKGROUND_AUDIT_WORK_SPEC, maxOutputTokens: config.estimatorMaxTokens },
         exactKeys: ['stableReply'],
         allowMarkdownFence: true,
-        modelHint: { maxTokens: config.estimatorMaxTokens, temperature: 0 },
+        modelHint: { temperature: 0 },
       });
       return {
         stableReply: boundedSealedText(parsed.stableReply, 'stableReply', config.maxSourceChars),
@@ -68,10 +68,10 @@ export function createLLMIntrospectionAuditor(
           stableReply,
           actualReply: candidate.actualReply,
         },
-        workSpec: BACKGROUND_AUDIT_WORK_SPEC,
+        workSpec: { ...BACKGROUND_AUDIT_WORK_SPEC, maxOutputTokens: config.comparisonMaxTokens },
         exactKeys: ['diverged', 'type', 'observation', 'confidence'],
         allowMarkdownFence: true,
-        modelHint: { maxTokens: config.comparisonMaxTokens, temperature: 0 },
+        modelHint: { temperature: 0 },
       });
       if (typeof parsed.diverged !== 'boolean') {
         throw new Error('divergence comparator diverged must be boolean');
@@ -113,10 +113,9 @@ export function createLLMCompanionLandmarkReflector(
           landmark: input,
           outputSchema: { reflection: 'string' },
         },
-        workSpec: BACKGROUND_AUDIT_WORK_SPEC,
+        workSpec: { ...BACKGROUND_AUDIT_WORK_SPEC, maxOutputTokens: config.reflectionMaxTokens },
         exactKeys: ['reflection'],
         allowMarkdownFence: true,
-        modelHint: { maxTokens: config.reflectionMaxTokens },
       });
       return {
         reflection: boundedSealedText(parsed.reflection, 'reflection', 2_000),

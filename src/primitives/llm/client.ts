@@ -394,10 +394,10 @@ export class LLMClient {
    * declared `maxOutputTokens`. Only ever reduces the ceiling (fail closed);
    * absent cap leaves the candidate untouched.
    *
-   * A work-spec cap sizes the visible answer. When the call carries a
-   * reasoning effort, reasoning tokens share the same max_tokens, so the cap
-   * would let the reasoning consume the answer: the candidate keeps its slot
-   * budget instead (owner tuning bounded by catalogue capability through
+   * A work-spec cap sizes the visible answer. When the model reasons on this
+   * call, reasoning tokens share the same max_tokens, so the cap would let the
+   * reasoning consume the answer: the candidate keeps its slot budget instead
+   * (owner tuning bounded by catalogue capability through
    * resolveCompletionTokenBudget). psfn-framework-xzt46.
    */
   private applyWorkSpecOutputCap(
@@ -405,7 +405,7 @@ export class LLMClient {
     outputTokenCap: number | undefined,
   ): RoutingCandidate {
     if (outputTokenCap === undefined) return candidate;
-    if (this.requestCapability.sendsReasoning(candidate)) return candidate;
+    if (this.requestCapability.reasonsOnCall(candidate)) return candidate;
     const capped = Math.max(1, Math.min(candidate.maxTokens, Math.floor(outputTokenCap)));
     if (capped === candidate.maxTokens) return candidate;
     return { ...candidate, maxTokens: capped };

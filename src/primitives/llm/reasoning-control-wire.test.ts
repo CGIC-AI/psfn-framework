@@ -10,6 +10,7 @@ import { normalizeCanonicalModelRegistry } from '../../system/settings/schema-mo
 import { LLMClient } from './client.js';
 import { PiProviderRuntime } from './provider-runtime.js';
 import { openRouterWireConfig, useProviderWire } from './provider-wire.test-fixtures.js';
+import { buildLLMWorkSpec, completeWithWorkSpec } from './work-spec.js';
 
 /**
  * What the two seeded models are told about thinking, read from the whole request body. OpenRouter
@@ -43,7 +44,10 @@ function slot(
 }
 
 function clientFor(config: SubstrateConfig): LLMClient {
-  return new LLMClient(config, { runtime: new PiProviderRuntime(undefined, config) });
+  return new LLMClient(config, {
+    runtime: new PiProviderRuntime(undefined, config),
+    usageRecorder: { recordUsageEvent: async () => {} },
+  });
 }
 
 describe('thinking control on the provider wire', () => {
@@ -141,6 +145,46 @@ describe('thinking control on the provider wire', () => {
       max_completion_tokens: 8192,
       store: false,
       ...(effort === undefined ? {} : { reasoning: { effort } }),
+    });
+  });
+
+  // Reasoning tokens come out of max_tokens before the answer does.
+  describe('a work spec that caps its answer at 200 tokens', () => {
+    const askShortly = async (config: SubstrateConfig): Promise<unknown> => {
+      await completeWithWorkSpec(clientFor(config), CONTEXT, buildLLMWorkSpec({
+        purpose: 'reasoning',
+        durable: false,
+        maxOutputTokens: 200,
+        correlation: { callType: 'background', originType: 'background', originStage: 'answer-cap' },
+      }));
+      return wire.requests[0]!.body;
+    };
+
+    const ROUTED: [name: string, model: string, tuning: Tuning, declared: boolean | undefined, maxTokens: number][] = [
+      ['DeepSeek at its default', DEEPSEEK, {}, undefined, 8192],
+      ['DeepSeek at a requested effort', DEEPSEEK, { thinkingEffort: 'low' }, undefined, 8192],
+      ['DeepSeek switched off', DEEPSEEK, { thinkingEnabled: false }, undefined, 200],
+      ['DeepSeek on a card that declares reasoning and names no effort', DEEPSEEK, {}, true, 200],
+      ['DeepSeek as models.seed.json ships it', DEEPSEEK, { thinkingEffort: 'none' }, true, 200],
+      ['DeepSeek on a card that says it cannot reason', DEEPSEEK, {}, false, 200],
+      ['GLM 5.4 at its default', GLM, {}, undefined, 8192],
+      ['GLM 5.4, which cannot be switched off', GLM, { thinkingEnabled: false }, true, 8192],
+      ['a model nobody describes', 'example/unlisted-model', {}, undefined, 200],
+    ];
+
+    it.each(ROUTED)('%s', async (_name, model, tuning, supportsReasoning, maxTokens) => {
+      const card = slot('openrouter', model, tuning, supportsReasoning === undefined ? {} : { supportsReasoning });
+      expect(await askShortly(openRouterWireConfig(wire.dataDir, [card]))).toMatchObject({ max_tokens: maxTokens });
+    });
+
+    it.each([
+      [DEEPSEEK, 200],
+      [GLM, 8192],
+    ])('%s from the catalogue', async (model, maxTokens) => {
+      expect(await askShortly({
+        ...openRouterWireConfig(wire.dataDir, [slot('openrouter', model, {})]),
+        openRouterApiBaseUrl: undefined,
+      })).toMatchObject({ max_completion_tokens: maxTokens });
     });
   });
 

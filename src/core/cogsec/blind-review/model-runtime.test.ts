@@ -52,17 +52,29 @@ function reviewerOver(provider: CompleteOnlyProvider): ReturnType<typeof createL
   return createLLMBlindReviewer(provider as LLMProviderPort);
 }
 
+interface RecordedCall {
+  signal?: AbortSignal;
+  purpose: string;
+  answerLimit?: number;
+  hintedLimit?: number;
+}
+
 /** A provider that answers with exactly `content`, recording what it was given. */
 function answering(content: string): {
   provider: CompleteOnlyProvider;
-  calls: { signal?: AbortSignal; purpose: string }[];
+  calls: RecordedCall[];
 } {
-  const calls: { signal?: AbortSignal; purpose: string }[] = [];
+  const calls: RecordedCall[] = [];
   return {
     calls,
     provider: {
       complete: (_context, purpose, options) => {
-        calls.push({ purpose, ...(options?.signal ? { signal: options.signal } : {}) });
+        calls.push({
+          purpose,
+          signal: options?.signal,
+          answerLimit: options?.workSpec?.maxOutputTokens,
+          hintedLimit: options?.modelHint?.maxTokens,
+        });
         return Promise.resolve(llmResponse(content));
       },
     },
@@ -112,6 +124,8 @@ describe('blind reviewer model runtime: admitted answers', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]?.purpose).toBe('background');
     expect(calls[0]?.signal).toBeInstanceOf(AbortSignal);
+    // In the model hint the answer's limit would bound the model's reasoning too.
+    expect(calls[0]).toMatchObject({ answerLimit: 256, hintedLimit: undefined });
   });
 
   it('collapses whitespace in a summary rather than refusing a multi-line answer', async () => {

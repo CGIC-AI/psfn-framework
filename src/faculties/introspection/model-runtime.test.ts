@@ -64,7 +64,14 @@ describe('introspection model telemetry', () => {
       expect(call[2]?.correlation).not.toHaveProperty('turnId');
       expect(call[2]?.correlation).not.toHaveProperty('requestId');
       expect(call[2]?.correlation).not.toHaveProperty('channelId');
+      // In the model hint the answer's limit would bound the model's reasoning too.
+      expect(call[2]?.modelHint?.maxTokens).toBeUndefined();
     }
+    expect(complete.mock.calls.map(call => call[2]?.workSpec?.maxOutputTokens)).toEqual([
+      config.estimatorMaxTokens,
+      config.comparisonMaxTokens,
+      config.reflectionMaxTokens,
+    ]);
   });
 
   it('parses markdown-fenced JSON responses from auditor and reflector calls', async () => {

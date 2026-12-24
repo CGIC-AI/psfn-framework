@@ -587,7 +587,7 @@ describe('production Automata Bus reviewer model composition', () => {
       expect.any(Object),
       'background',
       expect.objectContaining({
-        modelHint: { slotKey: 'gpt-5.4-nano', maxTokens: 1_200 },
+        modelHint: { slotKey: 'gpt-5.4-nano' },
         workSpec: expect.objectContaining({
           lane: 'maintenance_reflection',
           durable: true,

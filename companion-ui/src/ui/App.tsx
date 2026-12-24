@@ -73,7 +73,10 @@ import { useCompanionAvatar } from './use-companion-avatar.js';
 import { PresencePanel, presenceOf, turnOf } from './presence-panel.js';
 import { getConnectionTone, presentAccess, websocketPath, type AccessState } from './companion-access.js';
 
-export function App() {
+export function App({ onAccessSettled }: {
+  /** Called once the page knows whether it has a session, and has renewed the one it has. */
+  onAccessSettled?: () => void;
+}) {
   const [runtime, setRuntime] = useState<CompanionUiRuntimeConfig | null>(null);
   const [access, setAccess] = useState<AccessState>({ state: 'loading' });
   const [configError, setConfigError] = useState<string | null>(null);
@@ -225,10 +228,11 @@ export function App() {
     try {
       setRuntime(readCompanionUiRuntimeConfig());
       fleetSessionRef.current = new FleetSessionClient();
-      void refreshAuthority(true);
+      void refreshAuthority(true).finally(onAccessSettled);
     } catch (error) {
       setConfigError(error instanceof Error ? error.message : 'Companion UI configuration is invalid');
       setAccess({ state: 'offline' });
+      onAccessSettled?.();
     }
     const onOffline = () => {
       goOffline('Offline shell: authentication and device authority are unavailable');

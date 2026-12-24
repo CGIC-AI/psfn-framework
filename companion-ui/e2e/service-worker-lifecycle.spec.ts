@@ -32,8 +32,37 @@ class MutableBuildServer {
   private server: Server | null = null;
 
   /** With a `sessionCookie` the app is handed out as the gateway does it: to that session only. */
-  constructor(initialFixture: BuiltFixture, private readonly sessionCookie?: string) {
+  constructor(initialFixture: BuiltFixture, private sessionCookie?: string, private readonly renews = false) {
     this.activeFixture = initialFixture;
+  }
+
+  /** Lets go of whatever waits for the worker to fetch the app. */
+  private precaching: () => void = () => undefined;
+  private readonly precached = new Promise<void>((resolvePrecached) => { this.precaching = resolvePrecached; });
+
+  /** Who is signed in, and a renewal that ends the session it replaces, as in the gateway. */
+  private async answerSession(path: string): Promise<{ body: unknown; cookie?: string } | null> {
+    const csrfToken = 'c'.repeat(43);
+    if (path === '/v1/fleet-auth/session/csrf') return { body: { csrfToken } };
+    if (path === '/v1/fleet-auth/session/status') {
+      return { body: {
+        schemaVersion: 1, state: 'signed_in', displayStateBinding: 'a'.repeat(64),
+        websocketPath: '/companion-ui/companions/11111111-1111-4111-8111-111111111111/ws',
+        human: { provider: 'discord', label: 'Partner', role: 'owner' },
+      } };
+    }
+    if (path !== '/v1/fleet-auth/session/refresh') return null;
+    // A worker that installs meanwhile has asked for the app as the session that ends here.
+    await Promise.race([this.precached, new Promise((waited) => { setTimeout(waited, 1_000); })]);
+    this.sessionCookie = 'session=renewed';
+    return {
+      cookie: `${this.sessionCookie}; Path=/; HttpOnly; SameSite=Strict`,
+      body: {
+        csrfToken, principalStatus: 'active',
+        idleExpiresAt: new Date(Date.now() + 1_800_000).toISOString(),
+        absoluteExpiresAt: new Date(Date.now() + 7_200_000).toISOString(),
+      },
+    };
   }
 
   use(fixture: BuiltFixture): void {
@@ -63,7 +92,21 @@ class MutableBuildServer {
           }).end(outsideScopeBody);
           return;
         }
+        const session = this.renews ? await this.answerSession(requestedPath) : null;
+        if (session) {
+          response.writeHead(200, {
+            'Cache-Control': 'no-store',
+            'Content-Type': 'application/json',
+            ...(session.cookie ? { 'Set-Cookie': session.cookie } : {}),
+          }).end(JSON.stringify(session.body));
+          return;
+        }
         const canonicalRequest = requestedPath.startsWith('/companion-ui/');
+        // The worker asks for the manifest past every cache, and the page never does.
+        if (requestedPath.endsWith('.webmanifest') && request.headers['cache-control'] === 'no-cache') {
+          this.precaching();
+          await new Promise((waited) => { setTimeout(waited, 300); });
+        }
         if (canonicalRequest && this.sessionCookie && request.headers.cookie !== this.sessionCookie) {
           response.writeHead(200, {
             'Cache-Control': 'no-store',
@@ -416,6 +459,24 @@ test('installs behind the sign-in, and still opens after the session has ended',
   } finally {
     await firstVisit.close();
     await context.setOffline(false);
+    await server.stop();
+    await rm(fixture.directory, { force: true, recursive: true });
+  }
+});
+
+test('installs although opening the page renews the session', async ({ context, page }) => {
+  const fixture = await buildFixture('renewed', 'renewed');
+  const server = new MutableBuildServer(fixture, 'session=signed-in', true);
+  const origin = await server.start();
+  const refused: string[] = [];
+  page.on('console', (message) => { if (/service worker/u.test(message.text())) refused.push(message.text()); });
+  try {
+    await context.addCookies([{ name: 'session', value: 'signed-in', url: origin, httpOnly: true, sameSite: 'Strict' }]);
+    await page.goto(`${origin}/companion-ui/`);
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller), undefined, { timeout: 10_000 });
+    expect((await context.cookies()).map(({ value }) => value)).toEqual(['renewed']);
+    expect(refused).toEqual([]);
+  } finally {
     await server.stop();
     await rm(fixture.directory, { force: true, recursive: true });
   }

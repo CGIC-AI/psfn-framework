@@ -33,18 +33,17 @@ import {
 } from '../backplane/voice-provider-runtime.js';
 import type { StreamingSttConnector } from '../../primitives/voice/connectors/stt/index.js';
 import type { IntakeScreeningService } from '../../core/cogsec/intake/screening.js';
-import {
-  MAX_MISSED_FRAMES,
-  type ActiveVoiceTurn,
-  type DiscordVoiceRuntimeContext,
-  type DiscordVoiceRuntimeConfig,
-  type StructuredVoiceError,
-  type VoiceConnectionRecoveryTrigger,
-  type VoiceConnectionStateChange,
-  type VoiceStreamDegradedPhase,
-  type VoiceStreamTranscription,
-  type VoiceTurnErrorStage,
-  type VoiceTurnObservationKind,
+import type {
+  ActiveVoiceTurn,
+  DiscordVoiceRuntimeContext,
+  DiscordVoiceRuntimeConfig,
+  StructuredVoiceError,
+  VoiceConnectionRecoveryTrigger,
+  VoiceConnectionStateChange,
+  VoiceStreamDegradedPhase,
+  VoiceStreamTranscription,
+  VoiceTurnErrorStage,
+  VoiceTurnObservationKind,
 } from './voice-types.js';
 import {
   buildConfiguredTtsConnectors,
@@ -502,7 +501,13 @@ export class DiscordVoiceRuntime {
       return;
     }
 
-    const player = createAudioPlayer({ behaviors: { maxMissedFrames: MAX_MISSED_FRAMES } });
+    const player = createAudioPlayer({
+      behaviors: {
+        // In 20 ms frames: the next sentence of a reply gets as long as the first.
+        // By default 100 ms without audio end the reply.
+        maxMissedFrames: this.reliabilityBudgets.tts_first_byte.timeoutMs / 20,
+      },
+    });
     connection.subscribe(player);
 
     this.player = player;

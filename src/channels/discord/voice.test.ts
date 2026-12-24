@@ -131,7 +131,7 @@ const reliabilityMocks = vi.hoisted(() => {
       ingest: { timeoutMs: 10, maxRetries: 0, baseDelayMs: 0 },
       stt: { timeoutMs: 10, maxRetries: 0, baseDelayMs: 0 },
       llm: { timeoutMs: 10, maxRetries: 0, baseDelayMs: 0 },
-      tts_first_byte: { timeoutMs: 10, maxRetries: 0, baseDelayMs: 0 },
+      tts_first_byte: { timeoutMs: 8_000, maxRetries: 0, baseDelayMs: 0 },
       tts: { timeoutMs: 10, maxRetries: 0, baseDelayMs: 0 },
       output: { timeoutMs: 10, maxRetries: 0, baseDelayMs: 0 },
     })),
@@ -596,7 +596,7 @@ describe('DiscordVoiceRuntime', () => {
       daveEncryption: false,
       decryptionFailureTolerance: 9,
     }));
-    // 8 seconds of 20 ms frames; the player's own default ends a reply after 100 ms without audio.
+    // The 8 s for the first sentence, in 20 ms frames.
     expect(voiceSdkMocks.createAudioPlayer).toHaveBeenCalledWith({ behaviors: { maxMissedFrames: 400 } });
   });
 

@@ -12,7 +12,7 @@ import { mixToPcm, voice } from '../../primitives/voice/connectors/stt/generated
 import { resolveVoiceReliabilityBudgets } from '../../primitives/voice/policy/reliability.js';
 import { DEFAULT_VOICE_SECURITY_LIMITS } from '../../primitives/voice/policy/security.js';
 import { EventBus } from '../../shared/event-bus.js';
-import { MAX_MISSED_FRAMES, type ActiveVoiceTurn, type VoiceTurnRuntimeContext } from './voice-types.js';
+import type { ActiveVoiceTurn, VoiceTurnRuntimeContext } from './voice-types.js';
 import {
   cancelVoiceTurnResources,
   decodeOpusToPcmStream,
@@ -60,7 +60,8 @@ function tone(hz: number, seconds: number): Buffer {
 /** A player that plays into a list of opus packets instead of a Discord call. */
 function recordingPlayer(): { player: AudioPlayer; packets: Buffer[]; resources: AudioResource[] } {
   const player = createAudioPlayer({
-    behaviors: { maxMissedFrames: MAX_MISSED_FRAMES, noSubscriber: NoSubscriberBehavior.Play },
+    // 400 as in DiscordVoiceRuntime; voice.test.ts checks it there.
+    behaviors: { maxMissedFrames: 400, noSubscriber: NoSubscriberBehavior.Play },
   });
   const packets: Buffer[] = [];
   const resources: AudioResource[] = [];

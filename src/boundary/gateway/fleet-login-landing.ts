@@ -13,7 +13,9 @@ export interface FleetBreakGlassLoginRegistration {
 
 /**
  * Where a sign-in was started, and where it returns to. Each has a page of its
- * own, so the target never comes from the request.
+ * own, so a key sign-in never takes its target from the request. The Discord
+ * link passes the target on as `return_to`, which the broker holds to a path on
+ * this origin (`parseReturnPath`).
  */
 export const FLEET_SIGN_INS = Object.freeze({
   portal: Object.freeze({ loginPath: '/fleet/login', homePath: '/fleet' }),

@@ -72,7 +72,7 @@ together.
 
 The browser emits no `hello` and no device/session/channel authority. Partner
 identity comes from the fleet session, while a strict `session.ready` frame
-provides server-owned device/place presentation and the physical capability
+provides server-owned device presentation and the physical capability
 ceiling. Those identities are displayed separately.
 
 Default capabilities are text input; text, subtitle, artifact, and
@@ -347,7 +347,7 @@ npm audit --omit=dev
 
 The browser gate runs full-app companion routing, appearance, playback, account
 replacement, the legacy-root-worker-to-scoped-worker migration, and a
-deterministic fake OAuth/Hub lifecycle in real Chromium. It proves fresh
+deterministic fake OAuth lifecycle in real Chromium. It proves fresh
 connections across login and Partner switch, authority clearing on logout,
 revocation and offline transitions, fleet/Garden/callback pages remain
 uncontrolled, and cache keys, bodies, browser stores, URLs, and protocol frames
@@ -390,8 +390,8 @@ The authenticated gateway sends:
 
 Unknown, replayed, uncorrelated, discriminator-only, or structurally malformed
 frames fail closed and close the socket. Action bodies reject browser-supplied
-Partner, companion, device, place, session, channel, credential, and primary-
-embodiment authority. The retained legacy Hub mirror also validates every
+Partner, companion, device, place, session, channel, and credential
+authority. The retained legacy Hub mirror also validates every
 known inbound and outbound family as an exact structure.
 
 ## Current UI Surfaces

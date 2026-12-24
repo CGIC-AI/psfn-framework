@@ -335,13 +335,12 @@ export interface SatelliteEndpointRuntimeConfig {
 
 /**
  * What an enrolled Hub device projects the companion into (operator rule
- * 2026-09-10: the companion-ui app, Virt-a-Mate and Eidoverse are all
- * "software" devices of the Hub, valid like physical ones but projecting into
- * virtual spaces).
+ * 2026-09-10: Virt-a-Mate and Eidoverse are "software" devices of the Hub,
+ * valid like physical ones but projecting into virtual spaces).
  *
  * - `human_surface` (default): one human at the device: a physical room
- *   device or the companion-ui app. An assertion admits the turn through the
- *   Hub-device attachment path (companion-ui channel, guest or SSO human).
+ *   device. An assertion admits the turn through the Hub-device attachment path
+ *   (companion-ui channel, guest or SSO human).
  * - `virtual_space`: a shared world the companion emanates into (Eidoverse,
  *   Virt-a-Mate). The Hub's world connector is the device. An assertion proves
  *   the caller is this registered surface and the turn then continues on the

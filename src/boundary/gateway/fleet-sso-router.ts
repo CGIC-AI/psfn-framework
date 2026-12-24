@@ -916,6 +916,12 @@ export class GatewayFleetSsoRouter {
         });
         return;
       }
+      if (adminTokenMatched && request.method === 'GET' && companionUiRequest && this.options.companionUi) {
+        // The browser Companion UI works with the ADMIN_TOKEN key alone. As at
+        // its socket, the key wins over a session cookie, which may have ended.
+        await this.serveCompanionUi(request, response, rawPath, rawQuery);
+        return;
+      }
       const sessionToken = readOpaqueSessionCookie(request);
       if (!sessionToken) {
         if (adminTokenMatched && (
@@ -963,11 +969,6 @@ export class GatewayFleetSsoRouter {
           return;
         }
         if (request.method === 'GET' && companionUiRequest) {
-          if (adminTokenMatched && this.options.companionUi) {
-            // The browser Companion UI works with the ADMIN_TOKEN key alone.
-            await this.serveCompanionUi(request, response, rawPath, rawQuery);
-            return;
-          }
           this.loginLanding.send(response, FLEET_SIGN_INS.companionUi);
           return;
         }
@@ -1003,8 +1004,7 @@ export class GatewayFleetSsoRouter {
               action: 'companion.read',
               response,
             });
-            // Signing in again as the same person would only lead back here.
-            this.loginLanding.send(response, FLEET_SIGN_INS.portal);
+            this.loginLanding.send(response, FLEET_SIGN_INS.companionUi);
             return;
           }
           throw error;

@@ -3,7 +3,7 @@
 # Multi-stage build: compile the companion-ui Vite PWA from repo source, then
 # serve the static dist/ tree with a pinned nginx-unprivileged base. This image
 # holds NO server logic; it only serves pre-built static files. Fleet session
-# and Hub attachment paths are derived from the canonical browser origin. It is a
+# and socket paths are derived from the canonical browser origin. It is a
 # stopgap test surface, to be replaced by a packaged app.
 #
 # Build context is the repo root (mirrors docker/Dockerfile.agent), so the

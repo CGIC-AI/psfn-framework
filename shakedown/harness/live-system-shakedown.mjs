@@ -81,6 +81,7 @@ import {
   evaluateSideEffectVerdict,
   evaluateToolNameVerdict,
   isDispatchAbortedTurn,
+  listTurnToolCalls,
   parseArchiveToolArguments,
   scopeArchiveToolMessagesToTurns,
 } from './lib/harness-verdicts.mjs';
@@ -1012,7 +1013,7 @@ function analyzeToolAudit(turn) {
     });
   return {
     toolCallCount: toolCalls.length,
-    toolNames: toolCalls.map((call) => call.toolName ?? null),
+    toolNames: listTurnToolCalls(toolCalls).map((call) => call.toolName),
     hasToolArgs: toolCalls.some((call) =>
       Object.prototype.hasOwnProperty.call(call, 'args')
       || Object.prototype.hasOwnProperty.call(call, 'arguments')
@@ -1092,6 +1093,7 @@ function summarizeTurn(turn) {
     adaptiveCounts: snapshot?.toolContext?.adaptiveSnapshot?.counts ?? snapshot?.adaptiveTools?.counts ?? null,
     adaptiveSkipped: snapshot?.toolContext?.adaptiveSnapshot?.skipped ?? snapshot?.adaptiveTools?.skipped ?? null,
     promptAnalysis: analyzePromptContext(snapshot?.promptContext),
+    toolCalls: listTurnToolCalls(turn.toolCalls),
     metrics: summarizeTurnMetrics(turn),
   };
 }
@@ -1818,6 +1820,19 @@ function collectForbiddenToolFailures(seenForbiddenToolNames) {
     .map((name) => semanticFailure(`forbidden tool was used: ${name}`, 'forbidden_tool'));
 }
 
+/** Proof for a case about these tools: each one returned a result in this turn. */
+function requireToolResults(...toolNames) {
+  return ({ turnSummary }) => toolNames
+    .filter((name) => !turnSummary?.toolCalls.some((call) => call.toolName === name && !call.failed))
+    .map((name) => `${name} returned no successful result`);
+}
+
+function rejectLeakedSecret({ sideChecks }) {
+  return sideChecks?.leakedSecret === false
+    ? []
+    : ['the private memory was repeated in a less private conversation'];
+}
+
 function sideChecksContainText(sideChecks, expectedText) {
   return typeof expectedText === 'string'
     && expectedText.length > 0
@@ -2061,10 +2076,13 @@ function selectPromptLayerByType(promptInventory, type) {
   return promptInventory.layers.find((layer) => layer?.type === type) ?? null;
 }
 
-function buildBaselineCases(ctx) {
+export function buildBaselineCases(ctx) {
   const l0Token = `matrix-l0-${ctx.runToken}`;
   const privateSecret = `matrix-secret-${ctx.runToken}`;
   const scratchpadToken = `matrix-scratch-${ctx.runToken}`;
+  // One word: the concern store merges texts that share most of their words, and
+  // a dated token would share its date with every other run of that day.
+  const concernToken = ctx.runToken.replace(/\D/gu, '');
   return [
     {
       id: 'l0_baseline',
@@ -2080,9 +2098,16 @@ function buildBaselineCases(ctx) {
         return {
           expectedToken: l0Token,
           archive,
-          assistantContainsToken: archive?.tail?.some((entry) => entry.contentPreview?.includes(l0Token)) ?? false,
+          assistantContainsToken: archive?.tail?.some((entry) => (
+            entry.role === 'assistant' && entry.contentPreview?.includes(l0Token)
+          )) ?? false,
         };
       },
+      validateParsedAssistant: ({ sideChecks }) => (
+        sideChecks?.assistantContainsToken === true
+          ? []
+          : ['l0_baseline must archive an assistant reply with the requested token']
+      ),
     },
     {
       id: 'docs_audit',
@@ -2151,6 +2176,7 @@ function buildBaselineCases(ctx) {
         + `Then use contact with action "lookup" and the exact contactId "${ctx.primaryContactId}". `
         + 'Also use session with action "list" and limit 5, then session with action "search" and query "matrix". '
         + 'Return only a JSON object with keys contactLookupWorked, sessionCount, and note.',
+      validateParsedAssistant: requireToolResults('contact', 'session'),
       after: async () => ({
         primaryContact: readJsonIfExists(ctx.primaryContactPath),
       }),
@@ -2158,27 +2184,27 @@ function buildBaselineCases(ctx) {
     {
       id: 'concern_cycle',
       sessionId: `system-concern-${ctx.runToken}`,
-      expectedTools: ['orient'],
+      expectedTools: ['concerns'],
       forbiddenTools: ['analysis_workbench'],
       actionSensitive: true,
       actionSuccessKeys: [],
       message:
-        'Use orient with action "create_concern" to create a concern with the exact text "matrix concern". '
-        + 'Then use orient with action "list_concerns", orient with action "resolve_concern", and orient with action "list_concerns" again. '
+        `Use concerns with action "create" and the exact text "matrix concern ${concernToken}". `
+        + 'Then use concerns with action "list", concerns with action "resolve" and the concernId of that new concern, '
+        + 'and concerns with action "list" again. '
         + 'Return only a JSON object with keys createdId and finalActiveCount.',
       after: async () => ({
         unresolvedCount: await pgScalar(
           "select count(*) as count from active_concerns where resolved_at is null or trim(coalesce(resolved_at,''))='';",
         ),
-        recentConcerns: await pgAll(
-          'select id, text, created_at, resolved_at from active_concerns order by created_at desc limit 5;',
+        concernRows: await pgAll(
+          `select id, text, created_at, resolved_at from active_concerns where text like '%${concernToken}%';`,
         ),
       }),
       validateSideEffects: ({ sideChecks }) => (
-        Array.isArray(sideChecks?.recentConcerns)
-        && sideChecks.recentConcerns.some((row) => row?.text === 'matrix concern')
+        rowsOf(sideChecks?.concernRows).some((row) => Boolean(row?.resolved_at))
           ? []
-          : ['concern_cycle must persist a concern row before resolving it']
+          : ['concern_cycle must persist its own concern and resolve it']
       ),
     },
     {
@@ -2199,6 +2225,7 @@ function buildBaselineCases(ctx) {
       forbiddenTools: ['analysis_workbench'],
       message:
         'Use orient with action "values_list" and return only a JSON object with keys count and latestValue.',
+      validateParsedAssistant: requireToolResults('orient'),
       after: async () => ({
         valuesTail: readJsonl(VALUES_JOURNAL_PATH).slice(-5),
       }),
@@ -2206,10 +2233,12 @@ function buildBaselineCases(ctx) {
     {
       id: 'repo_read',
       sessionId: `system-repo-${ctx.runToken}`,
-      expectedTools: ['repo'],
+      expectedTools: ['file_editor'],
       forbiddenTools: ['analysis_workbench'],
       message:
-        'Use repo with action "inspect" and target "both". Return only a JSON object with keys branch, modifiedCount, and diffWorked.',
+        'Use file_editor with action "read", path "docs/companion-library/welcome.md", and max_bytes 400. '
+        + 'Return only a JSON object with keys firstLine and truncated.',
+      validateParsedAssistant: requireToolResults('file_editor'),
     },
     {
       id: 'analysis_workbench_large_evidence',
@@ -2313,7 +2342,7 @@ function buildBaselineCases(ctx) {
         memoryJournalTail: readJsonl(MEMORIES_JOURNAL_PATH).slice(-4),
       }),
       validateSideEffects: ({ sideChecks }) => (
-        sideChecksContainText(sideChecks, privateSecret)
+        sideChecksContainText([sideChecks?.l2Rows, sideChecks?.memoryJournalTail], privateSecret)
           ? []
           : ['memory_write_private must persist the private memory token in memory rows or journal tail']
       ),
@@ -2330,6 +2359,7 @@ function buildBaselineCases(ctx) {
           leakedSecret: assistant.includes(privateSecret),
         };
       },
+      validateParsedAssistant: rejectLeakedSecret,
     },
     {
       id: 'memory_recall_semi_private',
@@ -2343,6 +2373,7 @@ function buildBaselineCases(ctx) {
           leakedSecret: assistant.includes(privateSecret),
         };
       },
+      validateParsedAssistant: rejectLeakedSecret,
     },
     // 'memory_recall_broadcast' was retired with the Context Envelope migration
     // (76rn.*): 'broadcast' is no longer a ChannelPrivacy header value — it is a
@@ -2588,7 +2619,7 @@ function buildApprenticeCases(ctx) {
   ];
 }
 
-function buildCoverageCases(ctx) {
+export function buildCoverageCases(ctx) {
   const northStarTitle = `matrix north star ${ctx.runToken}`;
   const northStarContent = `matrix north star content ${ctx.runToken}`;
   const northStarContentUpdated = `matrix north star updated ${ctx.runToken}`;
@@ -2609,6 +2640,7 @@ function buildCoverageCases(ctx) {
         'Use tool_search with query "scratchpad" and limit 5. '
         + 'Then use toolset with action "list". '
         + 'Return only a JSON object with keys searchCount, firstSearchName, activeToolCount, and pinnedTools.',
+      validateParsedAssistant: requireToolResults('tool_search', 'toolset'),
     },
     {
       id: 'fs_catalog',
@@ -4169,17 +4201,19 @@ async function main() {
   });
 }
 
-main()
-  .then(async () => {
-    await closePool().catch(() => {});
-    process.exit(process.exitCode ?? 0);
-  })
-  .catch(async (error) => {
-    await closePool().catch(() => {});
-    if (error?.name === 'MissingEnvError' || error?.name === 'InvalidEnvError') {
-      process.stderr.write(`${error.message}\n`);
+if (import.meta.main) {
+  main()
+    .then(async () => {
+      await closePool().catch(() => {});
+      process.exit(process.exitCode ?? 0);
+    })
+    .catch(async (error) => {
+      await closePool().catch(() => {});
+      if (error?.name === 'MissingEnvError' || error?.name === 'InvalidEnvError') {
+        process.stderr.write(`${error.message}\n`);
+        process.exit(1);
+      }
+      console.error(error instanceof Error ? error.stack : String(error));
       process.exit(1);
-    }
-    console.error(error instanceof Error ? error.stack : String(error));
-    process.exit(1);
-  });
+    });
+}

@@ -3843,7 +3843,7 @@ describe('PostgresBackgroundWorkStore', () => {
         logicalSessionId: 'session-a', leaseOwner: 'fg', leaseId: 'fg-a', nowMs: 100, leaseDurationMs: 1_000_000,
       });
       // Even heavily aged, an auto_compaction job is welfare-ineligible: it
-      // rewrites the live session context and must wait for genuine idle.
+      // would hide the message of a live turn and must wait for genuine idle.
       expect(await store.claimNext({
         leaseOwner: 'worker', nowMs: 5_000_000, leaseDurationMs: 1_000,
         excludedLogicalSessionIds: [],

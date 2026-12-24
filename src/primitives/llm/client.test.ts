@@ -87,8 +87,8 @@ import {
   inferCallType,
   LegacyModelHintError,
   LLMClient,
-  SensitiveImportRoutePolicyError,
 } from './client.js';
+import { SensitiveImportRoutePolicyError } from './model-hint-routing.js';
 import {
   createProviderResponseTerminatorFilter,
   stripProviderResponseTerminatorArtifact,

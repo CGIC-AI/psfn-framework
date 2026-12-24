@@ -16,6 +16,8 @@ import {
 } from './model-budget.js';
 import {
   applyGlobalPromptCachePolicy,
+  evaluateImportPolicy,
+  type ImportPolicyAuditRecord,
   resolveCandidateRequestTemperature,
   resolveCandidateTuning,
   resolveGlobalPromptCachePolicy,
@@ -52,6 +54,19 @@ export class LegacyModelHintError extends Error {
     );
     this.name = 'LegacyModelHintError';
     this.modelHint = modelHint;
+  }
+}
+
+export class SensitiveImportRoutePolicyError extends Error {
+  readonly code = 'sensitive_import_route_rejected';
+  readonly audit: ImportPolicyAuditRecord;
+  readonly reason: string;
+
+  constructor(audit: ImportPolicyAuditRecord, reason: string) {
+    super(`Sensitive import route rejected by strict policy: ${reason}`);
+    this.name = 'SensitiveImportRoutePolicyError';
+    this.audit = audit;
+    this.reason = reason;
   }
 }
 
@@ -523,6 +538,26 @@ export function resolveCandidates(
   return wholeCallZdr
     ? dedupeCandidates(candidates.map(candidate => ({ ...candidate, openRouterZdrOnly: true })))
     : candidates;
+}
+
+/**
+ * Refuses a candidate the strict import policy does not allow. The gateway knows a turn only as chat, so
+ * the turn loop asks here as well as LLMClient (psfn-framework-s9z49).
+ */
+export function enforceImportRoutingPolicy(
+  config: SubstrateConfig,
+  purpose: RoutingPurpose,
+  candidate: RoutingCandidate,
+): void {
+  const evaluation = evaluateImportPolicy(config, purpose, candidate);
+  if (evaluation.allowed) return;
+
+  const reason = evaluation.reason ?? 'policy_rejected';
+  log.warn('Sensitive import route rejected by strict policy', {
+    reason,
+    ...evaluation.audit,
+  });
+  throw new SensitiveImportRoutePolicyError(evaluation.audit, reason);
 }
 
 function resolveSlotCandidates(

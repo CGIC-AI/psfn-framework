@@ -37,7 +37,7 @@ import {
   type RoutingCandidate,
   type RoutingPurpose,
 } from '../../primitives/llm/routing.js';
-import { buildCandidateModelHint } from '../../primitives/llm/model-hint-routing.js';
+import { buildCandidateModelHint, enforceImportRoutingPolicy } from '../../primitives/llm/model-hint-routing.js';
 import {
   resolveCompanionStreamRoute,
   resolveCompanionTransportSlotKey,
@@ -211,6 +211,7 @@ export function createSubstrateStreamFn(
       (candidateTarget, attempt) => {
         lastAttemptCandidate = candidateTarget;
         lastAttempt = attempt;
+        enforceImportRoutingPolicy(config, purpose, candidateTarget);
         return executeStreamCandidate({
           candidate: candidateTarget,
           attempt,

@@ -226,10 +226,15 @@ describe('OpenRouter routing of a companion\'s calls on the provider wire', () =
     });
   });
 
+  const chat = slot('chat', 'chat', OTHER);
+  const imports = slot('imports', 'import_processing');
+  const IMPORT_CALLS: [name: string, call: (importing: ReturnType<typeof companion>) => Promise<unknown>][] = [
+    ['turn', importing => importing.turn('agent.import.turn')],
+    ['completion', importing => importing.gateway.complete(CONTEXT, 'import_processing')],
+  ];
+
   describe('importProcessingRouteMode=openrouter_zdr', () => {
     const install: Partial<SubstrateConfig> = { importProcessingRouteMode: 'openrouter_zdr' };
-    const chat = slot('chat', 'chat', OTHER);
-    const imports = slot('imports', 'import_processing');
 
     it('holds an import turn to zero retention, whatever its slot says', async () => {
       const importing = companion([chat, imports], install);
@@ -251,10 +256,7 @@ describe('OpenRouter routing of a companion\'s calls on the provider wire', () =
       expect(bodies()).toEqual([body, body]);
     });
 
-    it.each([
-      ['turn', (importing: ReturnType<typeof companion>) => importing.turn('agent.import.turn')],
-      ['completion', (importing: ReturnType<typeof companion>) => importing.gateway.complete(CONTEXT, 'import_processing')],
-    ])('refuses the %s of a companion that chose another provider for imports, and uses the next slot', async (_name, call) => {
+    it.each(IMPORT_CALLS)('refuses the %s of a companion that chose another provider for imports, and uses the next slot', async (_name, call) => {
       await call(companion([chat, imports, slot('lab', 'import_processing', LAB, false)], {
         ...install,
         modelPurposeSelection: { import_processing: 'lab' },
@@ -280,5 +282,16 @@ describe('OpenRouter routing of a companion\'s calls on the provider wire', () =
       await importing.gateway.complete(CONTEXT, 'import_processing');
       expect(bodies()).toEqual([plainBody(), plainBody()]);
     });
+  });
+
+  it.each(IMPORT_CALLS)('importProcessingStrictPolicy lets an import %s out with the demand only', async (_name, call) => {
+    const strict: Partial<SubstrateConfig> = { importProcessingStrictPolicy: true };
+    await expect(call(companion([chat, imports], strict))).rejects.toThrow(/rejected by strict policy/u);
+    expect(wire.requests).toEqual([]);
+
+    await call(companion([chat, imports], { ...strict, importProcessingRouteMode: 'openrouter_zdr' }));
+    await call(companion([chat, { ...imports, ...ZDR }], strict));
+    const held = { ...plainBody(), provider: { zdr: true } };
+    expect(bodies()).toEqual([held, held]);
   });
 });

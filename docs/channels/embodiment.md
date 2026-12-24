@@ -49,7 +49,9 @@ the last event for a screen that connects later.
 
 **Receiving it.** The event takes the same path as `emotion.snapshot` and needs
 the same telemetry scope, `emotion`, because it reveals the same thing. It goes
-only to screens of the same companion. A screen must also ask for it, because a
+only to screens of the same companion. Unlike a snapshot it is not limited to
+one conversation: she has one body, so everyone who may see her sees it move,
+whoever she was talking to. A screen must also ask for the event, because a
 client drops its connection on an event it does not know:
 
 - Companion UI socket: put `embodiment.v1` last in the `eventCapabilities` of

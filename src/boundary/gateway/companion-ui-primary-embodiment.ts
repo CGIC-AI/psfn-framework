@@ -9,14 +9,14 @@ import type {
 
 function browserProjection(
   state: PrimaryEmbodimentSnapshot,
-  attachment: HubDeviceAttachmentSnapshot | null,
+  attachment: HubDeviceAttachmentSnapshot | undefined,
 ): Readonly<Record<string, unknown>> {
   return Object.freeze({
     generation: state.generation,
     version: state.version,
     primaryPresent: state.current !== null,
-    // A key session has no device, so it is never the primary embodiment.
-    currentDeviceIsPrimary: attachment !== null
+    // A session without a Hub device is never the primary embodiment.
+    currentDeviceIsPrimary: attachment !== undefined
       && state.current !== null
       && state.current.deviceId === attachment.deviceActor.principal.deviceId
       && state.current.enrollmentVersion === attachment.deviceActor.principal.enrollmentVersion
@@ -29,9 +29,14 @@ function browserProjection(
   });
 }
 
+/**
+ * A session without a Hub device (psfn-framework-m1is8) may READ the
+ * primary-embodiment status; a handoff moves the embodiment onto the
+ * requesting device and stays device-bound, so there it is refused.
+ */
 export async function dispatchCompanionUiPrimaryEmbodiment(input: {
   compiled: CompiledCompanionUiAction;
-  attachment: HubDeviceAttachmentSnapshot;
+  attachment?: HubDeviceAttachmentSnapshot;
   authority?: PrimaryEmbodimentAuthorityPort;
 }): Promise<Readonly<{ handled: false }> | Readonly<{ handled: true; result: unknown }>> {
   const resource = input.compiled.frame.resource;
@@ -47,6 +52,7 @@ export async function dispatchCompanionUiPrimaryEmbodiment(input: {
       result: browserProjection(state, input.attachment),
     });
   }
+  if (!input.attachment) throw new CompanionUiActionDeniedError();
   const body = input.compiled.frame.body as Record<string, unknown>;
   const state = await input.authority.handoff({
     companionId,
@@ -59,22 +65,4 @@ export async function dispatchCompanionUiPrimaryEmbodiment(input: {
     handled: true,
     result: browserProjection(state, input.attachment),
   });
-}
-
-/**
- * Key-path embodiment frames (psfn-framework-m1is8). An ADMIN_TOKEN / API_KEY
- * session has no Hub device attachment, so it may READ the primary-embodiment
- * status (never primary itself); a handoff moves the embodiment onto the
- * requesting device and stays device-bound, so it is refused.
- */
-export async function dispatchCompanionUiKeyEmbodiment(input: {
-  compiled: CompiledCompanionUiAction;
-  authority?: PrimaryEmbodimentAuthorityPort;
-}): Promise<Readonly<{ handled: false }> | Readonly<{ handled: true; result: unknown }>> {
-  const resource = input.compiled.frame.resource;
-  if (resource === 'embodiment.handoff') throw new CompanionUiActionDeniedError();
-  if (resource !== 'embodiment.status') return Object.freeze({ handled: false });
-  if (!input.authority) throw new Error('Primary embodiment authority unavailable');
-  const state = await input.authority.read(input.compiled.target.companionId);
-  return Object.freeze({ handled: true, result: browserProjection(state, null) });
 }

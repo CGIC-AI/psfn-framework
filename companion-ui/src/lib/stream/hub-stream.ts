@@ -58,6 +58,8 @@ export interface HubStreamMessage {
   receivedAt: string;
   sessionId?: string;
   channelId?: string;
+  /** A message whose reply this connection will not carry: still being written, or none is coming. */
+  reply?: 'pending' | 'missing';
 }
 
 export interface HubStreamEventLogEntry {
@@ -231,6 +233,7 @@ export interface HubStreamStoreOptions {
 }
 
 const DEFAULT_PREVIEW_TIMEOUT_MS = 15_000;
+const PENDING_REPLY_REREAD_MS = 3_000;
 
 export function createInitialHubStreamState(at = new Date().toISOString()): HubStreamState {
   return {
@@ -367,6 +370,7 @@ export class HubStreamStore {
   private readonly cancelTimeout: (handle: unknown) => void;
   private readonly previewTimeoutMs: number;
   private readonly previewTimers = new Map<string, unknown>();
+  private historyTimer: unknown;
 
   constructor(
     private readonly client: HubStreamClientLike,
@@ -390,7 +394,10 @@ export class HubStreamStore {
       client.on('state', (event) => this.dispatch({ type: 'client.state', event, at: this.now() })),
       client.on('session', (session) => this.dispatch({ type: 'client.session', session, at: this.now() })),
       client.on('error', (event) => this.dispatch({ type: 'client.error', event, at: this.now() })),
-      client.on('history', (event) => this.dispatch({ type: 'client.history', event, at: this.now() })),
+      client.on('history', (event) => {
+        this.dispatch({ type: 'client.history', event, at: this.now() });
+        this.awaitPendingReplies();
+      }),
       client.on('inbound', (event) => this.handleInbound(event.message)),
     ];
   }
@@ -507,11 +514,20 @@ export class HubStreamStore {
     return true;
   }
 
+  /** The reply to a pending message was meant for another connection; the history has it once it is complete. */
+  private awaitPendingReplies(): void {
+    this.cancelTimeout(this.historyTimer);
+    if (!this.state.messages.some(message => message.reply === 'pending')) return;
+    this.historyTimer = this.scheduleTimeout(() => { this.readThreadHistory(); }, PENDING_REPLY_REREAD_MS);
+  }
+
   selectShard(shardId: string | null): void {
     if (!this.client.selectShard) {
       throw new Error('Shard selection is unavailable on this transport');
     }
     this.client.selectShard(shardId);
+    // Changing the thread emptied it; the companion's own thread comes from the history.
+    if (shardId === null) this.readThreadHistory();
   }
 
   /**
@@ -546,6 +562,7 @@ export class HubStreamStore {
     for (const artifactId of [...this.previewTimers.keys()]) {
       this.clearPreviewTimer(artifactId);
     }
+    this.cancelTimeout(this.historyTimer);
     this.listeners.clear();
   }
 

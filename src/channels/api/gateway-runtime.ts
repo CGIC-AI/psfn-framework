@@ -9,7 +9,7 @@ import type {
   ApiHealthSubsystemStatus,
   ApiRuntimeChatRequest,
   ApiCompanionUiKeyShardActionRpcParams,
-  ApiCompanionUiShardActionRpcParams,
+  ApiCompanionUiShardAction,
   ApiServerRuntime,
   ApiTelemetryIngestRpcResult,
 } from './types.js';
@@ -238,6 +238,7 @@ export class GatewayApiRuntime implements ApiServerRuntime {
         ...(input.clientCert ? { clientCert: input.clientCert } : {}),
         ...(input.hubDevicePrincipal ? { hubDevicePrincipal: input.hubDevicePrincipal } : {}),
         ...(input.hubDeviceAttachment ? { hubDeviceAttachment: input.hubDeviceAttachment } : {}),
+        ...(input.browserAttachment ? { browserAttachment: input.browserAttachment } : {}),
         ...(input.companionUiCapability ? { companionUiCapability: input.companionUiCapability } : {}),
         ...(input.fleetGardenContact ? { fleetGardenContact: input.fleetGardenContact } : {}),
         timeoutMs: computeAgentChatTurnTimeoutMs(this.chatRequestTimeoutMs),
@@ -263,7 +264,7 @@ export class GatewayApiRuntime implements ApiServerRuntime {
 
   async handleCompanionUiShardAction(
     companionId: string,
-    input: Omit<ApiCompanionUiShardActionRpcParams, 'requestId'>,
+    input: ApiCompanionUiShardAction,
   ): Promise<ApiCompanionUiShardActionRpcResult> {
     const requestId = `companion-ui-shard-${Date.now()}-${++this.requestCounter}`;
     return await this.gateway.requestCompanionAgent<ApiCompanionUiShardActionRpcResult>(

@@ -3,6 +3,7 @@ import type { HubStreamMessage, HubStreamState } from './hub-stream.js';
 
 /** Local IDs of messages restored from the in-session companion memory. */
 export const REMEMBERED_ID_PREFIX = 'remembered:';
+const HISTORY_ID_PREFIX = 'history:';
 
 /**
  * Hydrate a reconnected main thread from the gateway's authorized durable
@@ -10,24 +11,73 @@ export const REMEMBERED_ID_PREFIX = 'remembered:';
  * in-memory prefix rather than appending to it; messages this connection
  * produced after the read was requested stay after it. A selected shard owns
  * its own server-provided history, so the main thread is left untouched.
+ *
+ * The history is read again while a reply is pending. The thread has moved on
+ * by then, so such a read settles the pending messages and nothing else.
  */
 export function hydrateThreadHistory(
   state: HubStreamState,
   history: SatelliteHubThreadHistoryEvent['messages'],
 ): HubStreamState {
   if (state.session?.activeShardId) return state;
-  const hydrated: HubStreamMessage[] = history.map((message, index) => ({
-    id: `history:${index + 1}:${message.role}`,
+  const read: HubStreamMessage[] = history.map((message, index) => ({
+    id: `${HISTORY_ID_PREFIX}${index + 1}:${message.role}`,
     role: message.role,
     content: message.content,
     live: false,
     final: true,
     sequence: index + 1,
     receivedAt: new Date(message.createdAt).toISOString(),
+    ...(message.pending ? { reply: 'pending' as const } : {}),
   }));
-  const current = state.messages.filter(message => !message.id.startsWith(REMEMBERED_ID_PREFIX));
+  if (state.messages.some(message => message.reply === 'pending')) {
+    return { ...state, messages: state.messages.flatMap(message => settlePending(message, read)) };
+  }
+  const remembered = state.messages.filter(message => message.id.startsWith(REMEMBERED_ID_PREFIX));
+  const current = state.messages.filter(message => !message.id.startsWith(REMEMBERED_ID_PREFIX)
+    && !message.id.startsWith(HISTORY_ID_PREFIX));
   return {
     ...state,
-    messages: [...hydrated, ...current],
+    messages: [...read, ...lostMessages(remembered, read), ...current],
   };
+}
+
+/** The message as the newer read has it: still pending, followed by its reply, or gone. */
+function settlePending(message: HubStreamMessage, read: readonly HubStreamMessage[]): HubStreamMessage[] {
+  if (message.reply !== 'pending') return [message];
+  // The server's time of a message identifies it from one read to the next.
+  const index = read.findIndex(({ role, receivedAt }) => role === 'user' && receivedAt === message.receivedAt);
+  const current = read[index];
+  if (!current) return [{ ...message, reply: 'missing' }];
+  const next = read[index + 1];
+  return [
+    { ...current, id: message.id },
+    ...(next?.role === 'assistant' ? [{ ...next, id: `${message.id}:reply` }] : []),
+  ];
+}
+
+/**
+ * Remembered messages without a reply that the server does not have either:
+ * they were lost with the connection, or their turn failed. A message known
+ * from an earlier read is recognised by its time. One sent since then has only
+ * our own time, so it is recognised by its words, and each new message on the
+ * server accounts for one of ours.
+ */
+function lostMessages(
+  remembered: readonly HubStreamMessage[],
+  read: readonly HubStreamMessage[],
+): HubStreamMessage[] {
+  const lastReply = remembered.map(({ role }) => role).lastIndexOf('assistant');
+  const knownIn = (messages: readonly HubStreamMessage[], { receivedAt }: HubStreamMessage): boolean =>
+    messages.some(message => message.receivedAt === receivedAt);
+  const newWords = read
+    .filter(message => message.role === 'user' && !knownIn(remembered, message))
+    .map(({ content }) => content);
+  return remembered.filter((message, index) => {
+    if (message.role !== 'user' || knownIn(read, message)) return false;
+    const accounted = newWords.indexOf(message.content);
+    if (accounted === -1) return index > lastReply;
+    newWords.splice(accounted, 1);
+    return false;
+  }).map(message => ({ ...message, reply: 'missing' }));
 }

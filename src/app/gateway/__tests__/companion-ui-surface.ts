@@ -1,0 +1,724 @@
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { connect, createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fromAny } from '@total-typescript/shoehorn';
+import WebSocket from 'ws';
+import {
+  createGatewayRequestCapabilitySigner,
+  createRequestCapabilityVerifier,
+} from '../../../boundary/fleet-auth/request-capability.js';
+import { fleetAuthRoleAllowsAction } from '../../../boundary/fleet-auth/role-action-policy.js';
+import { GatewayFleetAuthChildAssertionBroker } from '../../../boundary/gateway/fleet-auth-child-assertions.js';
+import {
+  createImmutableFleetAuthorizationContext,
+  FleetAuthorizationDeniedError,
+  type FleetAuthorizationContext,
+  type FleetAuthorizationDenialReason,
+  type FleetAuthorizationRequest,
+} from '../../../boundary/gateway/fleet-authorization-context.js';
+import { agentMethodParamDecoders } from '../../../boundary/gateway/methods/params/agent.js';
+import { AgentApiBackend } from '../../../channels/api/agent-backend.js';
+import { HUB_DEVICE_ASSERTION_HEADER } from '../../../channels/api/server/hub-device-ingress.js';
+import { deriveApiKeyPrincipalId } from '../../../channels/backplane/http/auth.js';
+import { CLIENT_CERT_HEADER_NAMES, TRUSTED_PROXY_TOKEN_HEADER } from '../../../channels/backplane/http/client-cert.js';
+import { CompanionEventRelay } from '../../../channels/backplane/companion-relay/relay.js';
+import { parseSatelliteRegistryConfig, SATELLITE_CLAIM_HEADERS } from '../../../channels/backplane/satellite-registry.js';
+import { SessionManager } from '../../../core/session/manager.js';
+import { createTurnId } from '../../../core/turns/id.js';
+import { SessionStore } from '../../../persistence/sessions/store.js';
+import type { SubstrateMessage } from '../../../shared/contracts/runtime.js';
+import type { ShardDirectoryPort } from '../../../shared/contracts/shard-directory.js';
+import { EventBus } from '../../../shared/event-bus.js';
+import { createCompanionId, type CompanionId } from '../../../shared/routing/companion-id.js';
+import type { FleetAuthAction, FleetAuthConfig, FleetAuthRole } from '../../../system/config/fleet-auth-config.js';
+import { testShadowIntakeScreening } from '../../../test-support/intake-screening.js';
+import { startOptionalGatewayApiServer } from '../api-surface.js';
+import { createGatewayFleetIcpPosture } from '../fleet-portal-composition.js';
+
+/**
+ * The gateway API surface exactly as production composes it, on a real port, in
+ * front of one real agent backend per companion. Only the edges are fakes: the
+ * fleet authority rows (mutable, so a test can revoke or change them), the
+ * Hub's signed device admission, and the model turn.
+ */
+
+export const SURFACE_ORIGIN = 'https://fleet.example.test';
+export const SURFACE_ADMIN_TOKEN = 'synthetic-admin-token-for-surface-tests';
+export const COMPANION_ONE = createCompanionId('11111111-1111-4111-8111-111111111111');
+export const COMPANION_TWO = createCompanionId('22222222-2222-4222-8222-222222222222');
+
+const SATELLITE_KEY = 'synthetic-satellite-key-for-surface-tests';
+const PROXY_TOKEN = 'synthetic-trusted-proxy-token-for-surface-tests';
+const CERT_DIGEST = 'a'.repeat(64);
+const PLACE_ID = 'office';
+
+export interface SurfacePerson {
+  readonly principalId: string;
+  readonly subjectId: string;
+  readonly contactId: string;
+}
+
+export const PERSON_ONE: SurfacePerson = {
+  principalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  subjectId: '100000000000000001',
+  contactId: 'contact-person-one',
+};
+export const PERSON_TWO: SurfacePerson = {
+  principalId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  subjectId: '100000000000000002',
+  contactId: 'contact-person-two',
+};
+
+type DisabledActionsByRole = FleetAuthConfig['rolePolicy']['disabledActionsByRole'];
+
+/** The rows `resolveAuthorizationContext` reads, held in memory so a test can change them. */
+class SurfaceFleetAuthority {
+  private readonly sessions = new Map<string, {
+    person: SurfacePerson;
+    recordId: string;
+    ended?: FleetAuthorizationDenialReason;
+  }>();
+  private readonly grants = new Map<string, {
+    role: FleetAuthRole;
+    grantId: string;
+    bindingId: string;
+    grantVersion: number;
+  }>();
+  private globalAuthEpoch = 1;
+  private outage = false;
+  readonly resolved: FleetAuthorizationRequest[] = [];
+
+  constructor(private readonly disabledActionsByRole: DisabledActionsByRole) {}
+
+  grant(person: SurfacePerson, companionId: string, role: FleetAuthRole, ids: {
+    grantId?: string;
+    bindingId?: string;
+  } = {}): void {
+    const key = `${person.principalId}:${companionId}`;
+    const previous = this.grants.get(key);
+    this.grants.set(key, {
+      role,
+      grantId: ids.grantId ?? previous?.grantId ?? randomUUID(),
+      bindingId: ids.bindingId ?? previous?.bindingId ?? randomUUID(),
+      grantVersion: (previous?.grantVersion ?? 0) + 1,
+    });
+  }
+
+  removeCompanion(person: SurfacePerson, companionId: string): void {
+    this.grants.delete(`${person.principalId}:${companionId}`);
+  }
+
+  signIn(person: SurfacePerson): string {
+    const token = randomBytes(32).toString('base64url');
+    this.sessions.set(token, { person, recordId: randomUUID() });
+    return token;
+  }
+
+  signOut(token: string): void {
+    this.sessions.get(token)!.ended = 'session_revoked';
+  }
+
+  expire(token: string): void {
+    this.sessions.get(token)!.ended = 'session_expired';
+  }
+
+  advanceGlobalEpoch(): void {
+    this.globalAuthEpoch += 1;
+  }
+
+  /** The store stops answering, as when its database is unreachable. */
+  breakDown(): void {
+    this.outage = true;
+  }
+
+  async resolveAuthorizationContext(input: unknown): Promise<FleetAuthorizationContext> {
+    const request = input as FleetAuthorizationRequest;
+    this.resolved.push(request);
+    if (this.outage) throw new Error('synthetic authority store outage');
+    const session = this.sessions.get(request.sessionToken);
+    if (!session) throw new FleetAuthorizationDeniedError('session_absent');
+    if (session.ended) throw new FleetAuthorizationDeniedError(session.ended);
+    const grant = this.grants.get(`${session.person.principalId}:${request.companionId}`);
+    if (!grant) throw new FleetAuthorizationDeniedError('role_absent');
+    if (!fleetAuthRoleAllowsAction(grant.role, request.action)
+      || this.disabledActionsByRole[grant.role].includes(request.action)) {
+      throw new FleetAuthorizationDeniedError('role_action_denied');
+    }
+    return createImmutableFleetAuthorizationContext({
+      request,
+      facts: {
+        principalId: session.person.principalId,
+        providerSubjectId: session.person.subjectId,
+        companionId: request.companionId,
+        contact: { bindingId: grant.bindingId, contactId: session.person.contactId, bindingVersion: 1 },
+        operator: { grantId: grant.grantId, role: grant.role, grantVersion: grant.grantVersion },
+        session: {
+          recordId: session.recordId,
+          audience: 'fleet',
+          assurance: 'oauth',
+          provider: 'discord',
+          providerSubjectId: session.person.subjectId,
+          authnVersion: 1,
+          authzVersion: 1,
+          bindingVersion: 1,
+          grantVersion: 1,
+          policyVersion: 1,
+        },
+        authority: { authorityGeneration: 1, globalAuthEpoch: this.globalAuthEpoch },
+      },
+      authorizationEventId: randomUUID(),
+      resolvedAt: new Date(),
+    });
+  }
+}
+
+export interface SurfaceModelTurn {
+  readonly message: SubstrateMessage;
+  /** Aborted when the agent was told to stop this turn. */
+  readonly signal: AbortSignal;
+  readonly stream: (text: string) => Promise<void>;
+}
+
+/** One companion's agent process: the real API backend and session store around a scripted model. */
+export class SurfaceAgent {
+  readonly eventBus = new EventBus();
+  readonly turns: SubstrateMessage[] = [];
+  readonly sessions: SessionManager;
+  readonly backend: AgentApiBackend;
+  /** The scripted model; a test replaces it to stream, wait or fail. */
+  respond: (turn: SurfaceModelTurn) => Promise<string> = async ({ message }) => `Reply to: ${message.content}`;
+  /** Runs between the reply and its durable record; a test replaces it to hold the record back. */
+  beforeRecord: () => Promise<void> = async () => undefined;
+  private readonly running = new Map<string, AbortController>();
+  private clock = Date.now();
+
+  constructor(readonly companionId: CompanionId, options: {
+    dataDir: string;
+    verifier: ReturnType<typeof createRequestCapabilityVerifier>;
+    satelliteRegistry: ReturnType<typeof parseSatelliteRegistryConfig>;
+    contactIds: ReadonlySet<string>;
+    shardDirectory?: ShardDirectoryPort;
+    onStreamDelta: (requestId: string, text: string) => void;
+  }) {
+    this.sessions = new SessionManager(new SessionStore(options.dataDir), fromAny({
+      primaryModel: 'test-model',
+      primaryProvider: 'test',
+      sessionHistoryBudgetPct: 6,
+      memoryRetrievalBudgetPct: 2,
+      sessionMessageLimit: 50,
+      defaultContextWindow: 128_000,
+      modelRoster: { chat: { model: 'test-model', provider: 'test', maxTokens: 1024, contextWindow: 128_000 } },
+    }));
+    this.backend = new AgentApiBackend({
+      agentLoop: fromAny({
+        handleMessage: (message: SubstrateMessage) => this.handleMessage(message),
+        abort: (requestId: string) => {
+          const controller = this.running.get(requestId);
+          controller?.abort();
+          return { status: controller ? 'signaled' : 'not_found' };
+        },
+      }),
+      eventBus: this.eventBus,
+      sessionManager: this.sessions,
+      companionId,
+      contactStore: fromAny({
+        getById: async (id: string) => options.contactIds.has(id)
+          ? { id, displayName: 'Synthetic person', trustLevel: 'regular', relationshipType: 'friend' }
+          : undefined,
+        getByChannelIdentity: async () => undefined,
+      }),
+      requestCapabilityVerifier: options.verifier,
+      satelliteRegistry: options.satelliteRegistry,
+      onStreamDelta: options.onStreamDelta,
+      ...(options.shardDirectory ? { shardDirectory: options.shardDirectory } : {}),
+    });
+  }
+
+  private async handleMessage(message: SubstrateMessage) {
+    const controller = new AbortController();
+    this.running.set(message.id, controller);
+    this.turns.push(message);
+    try {
+      const content = await this.respond({
+        message,
+        signal: controller.signal,
+        stream: async text => {
+          await this.eventBus.emit('agent.stream.delta', { channelId: message.channelId, text });
+        },
+      });
+      if (controller.signal.aborted) throw new Error('turn aborted');
+      const response = {
+        content,
+        channelId: message.channelId,
+        metadata: { inputTokens: 1, outputTokens: 1 },
+      };
+      // As in the real turn: the reply goes out before its record is durable.
+      await this.eventBus.emit('agent.turn.end', fromAny({ message, response }));
+      await this.beforeRecord();
+      await this.recordTurn(message, content);
+      return fromAny(response);
+    } catch (error) {
+      await this.eventBus.emit('agent.error', fromAny({ message, error }));
+      throw error;
+    } finally {
+      this.running.delete(message.id);
+    }
+  }
+
+  private async recordTurn(message: SubstrateMessage, reply: string): Promise<void> {
+    const at = this.clock += 10;
+    const turnId = createTurnId();
+    this.sessions.recordUserMessage(
+      message.channelId, message.content, message.authorId, message.authorName, true, undefined,
+      { turnId, requestId: message.id },
+    );
+    await this.sessions.recordTurn({
+      schemaVersion: 1,
+      turnId,
+      requestId: message.id,
+      sessionId: this.sessions.resolveSessionChannelId(message.channelId),
+      channelId: message.channelId,
+      channelType: message.channelType,
+      startedAt: at,
+      completedAt: at + 5,
+      status: 'completed',
+      userMessage: {
+        role: 'user', content: message.content, timestamp: message.timestamp.getTime(), sourceMessageId: message.id,
+      },
+      assistantMessage: { role: 'assistant', content: reply, timestamp: at + 5 },
+      toolCalls: [],
+      extractedMemoryIds: [],
+      concernDeltaRefs: [],
+      contactDeltaRefs: [],
+      versionPointers: { model: 'test/model' },
+      provenanceRefs: [],
+    });
+  }
+}
+
+export type SurfaceFrame = Record<string, unknown>;
+
+/** One browser tab: a real WebSocket whose received frames a test can wait on. */
+export class SurfaceSocket {
+  readonly frames: SurfaceFrame[] = [];
+  readonly closed: Promise<Readonly<{ code: number; reason: string }>>;
+  private requests = 0;
+
+  constructor(readonly socket: WebSocket) {
+    socket.on('message', data => this.frames.push(JSON.parse(data.toString()) as SurfaceFrame));
+    this.closed = new Promise(resolve => {
+      socket.once('close', (code, reason) => resolve({ code, reason: reason.toString() }));
+    });
+  }
+
+  async configure(...optional: string[]): Promise<SurfaceFrame> {
+    this.sendRaw({
+      schemaVersion: 1, type: 'session.configure', eventCapabilities: ['approvals.v2', ...optional],
+    });
+    return await this.next(frame => frame.type === 'session.ready');
+  }
+
+  sendRaw(value: unknown): void {
+    this.socket.send(JSON.stringify(value));
+  }
+
+  /** Sends one action frame and returns its request id. */
+  send(
+    action: FleetAuthAction,
+    resource: string,
+    body: Record<string, unknown> = {},
+    requestId = `request-${++this.requests}`,
+  ): string {
+    this.sendRaw({ schemaVersion: 1, requestId, action, resource, body });
+    return requestId;
+  }
+
+  async result(requestId: string): Promise<SurfaceFrame> {
+    return await this.next(frame => frame.type === 'result' && frame.requestId === requestId);
+  }
+
+  async request(
+    action: FleetAuthAction,
+    resource: string,
+    body: Record<string, unknown> = {},
+  ): Promise<SurfaceFrame> {
+    return await this.result(this.send(action, resource, body));
+  }
+
+  async say(content: string): Promise<SurfaceFrame> {
+    return await this.request('companion.interact', 'conversation.interact', { content });
+  }
+
+  deltas(requestId: string): string {
+    return this.frames
+      .filter(frame => frame.type === 'delta' && frame.requestId === requestId)
+      .map(frame => String(frame.text))
+      .join('');
+  }
+
+  async next(match: (frame: SurfaceFrame) => boolean): Promise<SurfaceFrame> {
+    return await eventually(() => {
+      const found = this.frames.find(match);
+      if (!found) {
+        throw new Error(`frame did not arrive (socket state ${this.socket.readyState}); saw ${JSON.stringify(this.frames)}`);
+      }
+      return found;
+    });
+  }
+
+  async close(): Promise<void> {
+    this.socket.close();
+    await this.closed;
+  }
+}
+
+/** Polls until `read` stops throwing; the last error is the failure. */
+export async function eventually<T>(read: () => T | Promise<T>, timeoutMs = 4_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      return await read();
+    } catch (error) {
+      if (Date.now() >= deadline) throw error;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+  }
+}
+
+async function freePort(): Promise<number> {
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const address = probe.address();
+  if (!address || typeof address === 'string') throw new Error('test port was not allocated');
+  probe.close();
+  await once(probe, 'close');
+  return address.port;
+}
+
+export interface CompanionUiSurfaceOptions {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly config?: Record<string, unknown>;
+  readonly disabledActionsByRole?: DisabledActionsByRole;
+  readonly shardDirectory?: (companionId: CompanionId) => ShardDirectoryPort;
+  readonly confirmations?: readonly unknown[];
+}
+
+export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'ui-surface-'));
+  const disabledActionsByRole = options.disabledActionsByRole ?? { owner: [], admin: [], member: [], guest: [] };
+  const authority = new SurfaceFleetAuthority(disabledActionsByRole);
+  const keys = generateKeyPairSync('ed25519');
+  const signer = createGatewayRequestCapabilitySigner({
+    issuer: 'fleet-auth', kid: 'active-key', ttlSeconds: 30,
+    privateKeyPem: keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+  });
+  const verifier = createRequestCapabilityVerifier({
+    issuer: 'fleet-auth', maxTtlSeconds: 30,
+    keys: [{
+      issuer: 'fleet-auth', kid: 'active-key',
+      publicKeyPem: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      notBefore: '2025-01-01T00:00:00.000Z', notAfter: '2099-01-01T00:00:00.000Z', status: 'active',
+    }],
+  });
+  const childAssertions = new GatewayFleetAuthChildAssertionBroker({
+    signer,
+    verifier,
+    replay: fromAny({
+      consume: async (input: { consumeResult: unknown }) => ({ outcome: 'consumed', result: input.consumeResult }),
+    }),
+    authority: {
+      reauthorize: async input => ({
+        decision: 'allow', decisionId: randomUUID(), versions: input.parent.versions,
+      }),
+    },
+  });
+  const satelliteRegistry = parseSatelliteRegistryConfig({
+    schemaVersion: 1, enabled: true,
+    satellites: [{
+      satelliteId: 'office', displayName: 'Office', mobility: 'static', placeId: PLACE_ID,
+      endpoints: [{
+        endpointId: 'display', displayName: 'Display', claimTypes: ['hub-device'], promptChannelType: 'satellite_hub',
+        auth: {
+          mode: 'mtls', apiKeyPrincipalIds: [deriveApiKeyPrincipalId(SATELLITE_KEY)],
+          clientCertFingerprintSha256: CERT_DIGEST,
+        },
+        defaultIdentity: {
+          authorId: 'unused', authorName: 'Unused', canonicalContactId: 'unused', channelPrivacy: 'private',
+        },
+        maxCapabilities: ['text', 'touch', 'audio_output'],
+        telemetryScopes: ['status'],
+        hubDeviceEnrollment: { deviceId: 'display', enrollmentVersion: 1, enrollmentStatus: 'active' },
+      }],
+    }],
+  });
+
+  const streams = new Map<string, (text: string) => void>();
+  const contactIds = new Set([PERSON_ONE.contactId, PERSON_TWO.contactId]);
+  const agents = new Map([COMPANION_ONE, COMPANION_TWO].map(companionId => [companionId, new SurfaceAgent(companionId, {
+    dataDir: mkdtempSync(join(dataDir, 'agent-')),
+    verifier,
+    satelliteRegistry,
+    contactIds,
+    onStreamDelta: (requestId, text) => streams.get(requestId)?.(text),
+    ...(options.shardDirectory ? { shardDirectory: options.shardDirectory(companionId) } : {}),
+  })]));
+
+  /** The gateway-to-agent RPC: the strict decoder runs on exactly what crossed the wire. */
+  const requestCompanionAgent = async (companionId: string, method: string, params: unknown): Promise<unknown> => {
+    const backend = agents.get(createCompanionId(companionId))?.backend;
+    if (!backend) throw new Error(`No ready agent for ${companionId}`);
+    const decode = agentMethodParamDecoders[method as keyof typeof agentMethodParamDecoders];
+    const decoded: never = fromAny(decode(JSON.parse(JSON.stringify(params))));
+    switch (method) {
+      case 'api.health': return await backend.handleHealth();
+      case 'api.chat.completion': return await backend.handleChatCompletion(decoded);
+      case 'api.chat.cancel': return await backend.cancelChatCompletion(decoded);
+      case 'api.companion-ui.shard.action': return await backend.handleCompanionUiShardAction(decoded);
+      case 'api.companion-ui.key-shard.action': return await backend.handleCompanionUiKeyShardAction(decoded);
+      case 'shard.directory.owner': return backend.handleShardOwner(decoded);
+      default: throw new Error(`unexpected agent method ${method}`);
+    }
+  };
+
+  const eventBus = new EventBus();
+  const previewRoots = new Map([...agents.keys()].map(companionId => [companionId, join(dataDir, `images-${companionId}`)]));
+  for (const root of previewRoots.values()) mkdirSync(root);
+  const relay = new CompanionEventRelay({
+    eventBus,
+    approvalBindingOf: () => ({ companionId: COMPANION_ONE }),
+    previewRootByCompanionId: Object.fromEntries(previewRoots),
+  });
+  const port = await freePort();
+  const companions = [...agents.keys()].map((companionId, index) => ({
+    companionId,
+    companionDataDir: join(dataDir, `companion-${index}`),
+    characterCardPath: join(dataDir, `companion-${index}`, 'character-card.json'),
+    personalWorkspacePath: join(dataDir, `workspace-${index}`),
+    postgresSchema: `companion_${index}`,
+  }));
+  const broker = {
+    resolveAuthorizationContext: (input: unknown) => authority.resolveAuthorizationContext(input),
+    displayStateBinding: (context: FleetAuthorizationContext) => createHash('sha256')
+      .update(`${context.principalId}:${context.authority.globalAuthEpoch}`).digest('base64url'),
+  };
+  const attachHubHuman = async (input: {
+    connection: { companionId: string; connectionId: string };
+    devicePrincipal: unknown;
+    human: { kind: string; sessionToken?: string };
+  }) => {
+    const context = await authority.resolveAuthorizationContext({
+      sessionToken: input.human.sessionToken, audience: 'fleet',
+      companionId: input.connection.companionId, action: 'companion.read',
+    });
+    return {
+      attachmentId: createHash('sha256').update(input.connection.connectionId).digest('hex')
+        .replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/u, '$1-$2-4$3-8$4-$5'),
+      disposition: 'created',
+      deviceActor: {
+        kind: 'hub_device', principal: input.devicePrincipal, connectionId: input.connection.connectionId,
+      },
+      actor: {
+        kind: 'human', principalId: context.principalId, companionId: context.companionId,
+        providerSubject: context.providerSubject, contact: context.contact, operator: context.operator,
+        session: {
+          recordId: context.session.recordId,
+          authorityGeneration: context.authority.authorityGeneration,
+          globalAuthEpoch: context.authority.globalAuthEpoch,
+        },
+      },
+      channel: {
+        source: 'server', companionId: context.companionId,
+        id: `hub-device:${createHash('sha256').update(input.connection.connectionId).digest('hex')}`,
+      },
+    };
+  };
+  const issuedAt = new Date();
+  const env: NodeJS.ProcessEnv = {
+    ADMIN_TOKEN: SURFACE_ADMIN_TOKEN,
+    API_SATELLITE_KEYS: SATELLITE_KEY,
+    API_TRUSTED_PROXY_CLIENT_CERT_TOKEN: PROXY_TOKEN,
+    ...options.env,
+  };
+  const server = await startOptionalGatewayApiServer(fromAny({
+    apiPort: port,
+    apiHost: '127.0.0.1',
+    adminPort: 19_199,
+    env,
+    config: {
+      characterName: 'Synthetic Companion',
+      sttProvider: 'disabled',
+      ttsProvider: 'disabled',
+      fleetAuth: {
+        canonicalOrigin: SURFACE_ORIGIN,
+        callbackPath: '/fleet/callback',
+        provider: { kind: 'discord' },
+        rolePolicy: { disabledActionsByRole },
+      },
+      companionFleet: {
+        persistenceRoot: dataDir, workspacesRoot: dataDir, sharedWorkspacePath: dataDir, companions,
+      },
+      ...options.config,
+    },
+    eligibilityGate: {},
+    multiCompanion: true,
+    intakeScreeningMode: 'shadow',
+    intakeScreeningForCompanion: () => testShadowIntakeScreening(),
+    satelliteRegistry,
+    satelliteRegistryProvider: () => satelliteRegistry,
+    companionRelay: { relay },
+    gateway: {
+      isApiReady: () => true,
+      isIcpAutonomyConfigured: () => false,
+      requestCompanionAgent,
+      // The `api` channel surface belongs to the first companion.
+      requestAgent: (method: string, params: unknown) => requestCompanionAgent(COMPANION_ONE, method, params),
+      subscribeApiStream: (requestId: string, onDelta: (text: string) => void) => {
+        streams.set(requestId, onDelta);
+        return () => streams.delete(requestId);
+      },
+      getFleetConnectionSnapshot: () => ({ generatedAt: 1, connections: [] }),
+      listOperatorConfirmations: () => ({ pending: [] }),
+      listCompanionUiConfirmations: () => options.confirmations ?? [],
+      ownerOfConfirmation: () => COMPANION_ONE,
+      recordSharedSatelliteObservationAudit: async () => undefined,
+    },
+    fleetAuthBroker: broker,
+    fleetAuthEscalation: {},
+    fleetAuthTrustedHostRecovery: {},
+    fleetAuthLifecycleCeremonies: {},
+    fleetAuthOperatorAccountAuthority: {},
+    fleetAuthChildAssertions: childAssertions,
+    fleetAuthRequestCapabilities: signer,
+    fleetAuthRequestCapabilityVerifier: verifier,
+    fleetAuthRequestCapabilityReplay: { consume: async () => ({ outcome: 'consumed' }) },
+    fleetAuthGardenDoorAuthorizationAudit: { record: async () => undefined },
+    fleetPortalAuthorization: { resolve: async () => ({ companions: [] }) },
+    fleetPortalIcpPosture: createGatewayFleetIcpPosture({
+      fleetCompanionIds: [...agents.keys()],
+      reportReadFailure: () => undefined,
+    }).source,
+    fleetModelUsage: {},
+    primaryEmbodiments: {
+      read: async () => ({ generation: 1, version: 1, current: null, lastDecision: null }),
+      handoff: async () => { throw new Error('unexpected embodiment handoff'); },
+    },
+    hubDeviceAssertionVerifier: {
+      verifyAndConsumeHubDeviceAssertion: async (token: string, expected: Record<string, unknown>) => ({
+        kind: 'hub_device', issuer: 'satellite-hub', keyId: 'hub-key', deviceId: expected.deviceId,
+        enrollmentVersion: expected.enrollmentVersion, enrollmentAssurance: 'device_credential',
+        placeId: expected.placeId, audience: SURFACE_ORIGIN, companionId: expected.companionId,
+        sessionId: expected.sessionId, issuedAt, expiresAt: new Date(issuedAt.getTime() + 600_000), jti: token,
+      }),
+      attachHubDeviceHuman: attachHubHuman,
+      fenceHubDeviceAttachment: async () => undefined,
+    },
+  }));
+  if (!server) throw new Error('the gateway API surface did not start');
+
+  const sockets: SurfaceSocket[] = [];
+  /** Opens one raw upgrade; resolves to the socket, or to the HTTP status that refused it. */
+  const upgrade = async (
+    companionId: string,
+    headers: Record<string, string | string[]>,
+  ): Promise<SurfaceSocket | number> => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/companion-ui/companions/${companionId}/ws`, {
+      headers: { Host: new URL(SURFACE_ORIGIN).host, Origin: SURFACE_ORIGIN, ...headers } as Record<string, string>,
+    });
+    const client = new SurfaceSocket(socket);
+    return await new Promise((resolve, reject) => {
+      socket.once('open', () => { sockets.push(client); resolve(client); });
+      socket.once('unexpected-response', (_request, response) => {
+        response.resume();
+        resolve(response.statusCode ?? 0);
+      });
+      socket.once('error', reject);
+    });
+  };
+  /** One upgrade written header by header, for what an HTTP client would merge or refuse to send. */
+  const upgradeRaw = async (companionId: string, headers: readonly string[]): Promise<number> => {
+    const socket = connect(port, '127.0.0.1');
+    socket.write([
+      `GET /companion-ui/companions/${companionId}/ws HTTP/1.1`,
+      'Connection: Upgrade',
+      'Upgrade: websocket',
+      'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+      'Sec-WebSocket-Version: 13',
+      ...headers,
+      '', '',
+    ].join('\r\n'));
+    const [reply] = await once(socket, 'data') as [Buffer];
+    socket.destroy();
+    return Number(/^HTTP\/1\.1 (\d{3}) /u.exec(reply.toString('latin1'))?.[1]);
+  };
+  const open = async (
+    companionId: string,
+    headers: Record<string, string>,
+  ): Promise<SurfaceSocket> => {
+    const outcome = await upgrade(companionId, headers);
+    if (typeof outcome === 'number') throw new Error(`upgrade refused with ${outcome}`);
+    return outcome;
+  };
+
+  return {
+    port,
+    authority,
+    contactIds,
+    eventBus,
+    relay,
+    upgrade,
+    upgradeRaw,
+    /** Announces an image the companion made in one conversation; returns its artifact id. */
+    announceArtifact: async (companionId: CompanionId, channelId: string | undefined, bytes: string): Promise<string> => {
+      const id = `artifact-${randomUUID()}`;
+      const localPath = join(previewRoots.get(companionId)!, `${id}.png`);
+      writeFileSync(localPath, bytes);
+      await eventBus.emit('companion.artifact.created', {
+        payload: {
+          id, label: 'Synthetic image', mediaType: 'image/png', provenance: 'image_generation',
+          createdAt: new Date().toISOString(), previewable: true,
+        },
+        preview: { artifactId: id, localPath, mediaType: 'image/png', sizeBytes: Buffer.byteLength(bytes) },
+        companionId,
+        ...(channelId ? { channelId } : {}),
+        timestamp: Date.now(),
+      });
+      return id;
+    },
+    agent: (companionId: CompanionId): SurfaceAgent => agents.get(companionId)!,
+    sessionCookie: (token: string): string => `__Host-psfn_session=${token}`,
+    /** An ADMIN_TOKEN / API_KEY owner. */
+    openKey: (companionId: CompanionId, key = SURFACE_ADMIN_TOKEN) => open(companionId, {
+      Authorization: `Bearer ${key}`,
+    }),
+    /** A Satellite Hub relaying one signed-in person from its enrolled display. */
+    openHub: (companionId: CompanionId, token: string, hubSessionId = randomUUID()) => open(companionId, {
+      Authorization: `Bearer ${SATELLITE_KEY}`,
+      Cookie: `__Host-psfn_session=${token}`,
+      [HUB_DEVICE_ASSERTION_HEADER]: `assertion-${hubSessionId}`,
+      [SATELLITE_CLAIM_HEADERS.claimType]: 'hub-device',
+      [SATELLITE_CLAIM_HEADERS.satelliteId]: 'office',
+      [SATELLITE_CLAIM_HEADERS.endpointId]: 'display',
+      [SATELLITE_CLAIM_HEADERS.sessionId]: hubSessionId,
+      [SATELLITE_CLAIM_HEADERS.capabilities]: 'text,touch,audio_output',
+      [SATELLITE_CLAIM_HEADERS.telemetryScopes]: 'status',
+      [TRUSTED_PROXY_TOKEN_HEADER]: PROXY_TOKEN,
+      [CLIENT_CERT_HEADER_NAMES.fingerprintSha256]: CERT_DIGEST,
+    }),
+    /** The person's own browser, straight at the gateway. */
+    openBrowser: (companionId: CompanionId, token: string) => open(companionId, {
+      Cookie: `__Host-psfn_session=${token}`,
+    }),
+    close: async (): Promise<void> => {
+      for (const client of sockets) client.socket.terminate();
+      await server.stop();
+      relay.stop();
+      for (const agent of agents.values()) agent.backend.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    },
+  };
+}
+
+export type CompanionUiSurface = Awaited<ReturnType<typeof startCompanionUiSurface>>;

@@ -1,4 +1,5 @@
 import { CompanionUiActionDeniedError } from '../../boundary/gateway/companion-ui-action-broker.js';
+import { FleetAuthorizationDeniedError } from '../../boundary/gateway/fleet-authorization-context.js';
 import { CompanionUiProtocolError } from '../../boundary/fleet-auth/companion-ui-action.js';
 import { HubDeviceAssertionRejectedError } from '../../boundary/fleet-auth/hub-device-assertion.js';
 
@@ -34,7 +35,9 @@ function isDenial(error: unknown): boolean {
   return error instanceof CompanionUiSocketDeniedError
     || error instanceof CompanionUiActionDeniedError
     || error instanceof CompanionUiProtocolError
-    || error instanceof HubDeviceAssertionRejectedError;
+    || error instanceof HubDeviceAssertionRejectedError
+    // A store that cannot answer is our fault, not a refusal.
+    || (error instanceof FleetAuthorizationDeniedError && error.code !== 'authorization_store_error');
 }
 
 /**

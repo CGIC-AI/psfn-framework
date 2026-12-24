@@ -150,7 +150,6 @@ async function fixture(options: {
           stop: async () => undefined, cancel: async () => undefined };
       } },
       screenAudioTranscript: async (input: { transcript: string }) => input.transcript,
-      cancelAudioInteraction: async () => undefined,
     } : {}),
   });
   const socket = new WebSocket(`${gatewayOrigin.replace('http:', 'ws:')}/companion-ui/companions/${companionId}/ws`, {

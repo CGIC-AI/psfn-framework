@@ -1,3 +1,4 @@
+import { COMPANION_UI_THREAD_CHANNEL_PREFIX } from '../../shared/contracts/browser-session-attachment.js';
 import { externalMemoryPolicyChannelId } from '../../shared/routing/external-memory-channel.js';
 // ── Trust Policy Engine ──
 // Canonical precedence matrix for memory access decisions.
@@ -353,6 +354,7 @@ export function evaluateMemoryPolicy(ctx: PolicyContext): PolicyResult {
 //   3. derived default       — adapter-declared runtime metadata and DEMOTED
 //                              prefix heuristics; isDirectMessage → private,
 //                              else invite_only
+// A signed-in person's own browser thread is private ahead of all three.
 // E3.3 deleted the transitional 4-value ChannelVisibility projection: the
 // pair IS the classification.
 //
@@ -446,6 +448,15 @@ export function resolveChannelEnvelopeClassification(
     source,
     needsReview,
   });
+
+  // ── Above every tier: a signed-in person's own browser thread ──
+  // The gateway derives this channel from who the person is, so nobody else is
+  // ever in it. No label, override, default or hint may open it: an operator's
+  // `companion-ui` prefix override is meant for other channels and matches this
+  // one too.
+  if (channelId.startsWith(COMPANION_UI_THREAD_CHANNEL_PREFIX)) {
+    return finalize({ privacy: 'private', broadcast: false }, 'derived_default');
+  }
 
   // ── Tier 1: channel-owned label (channels.json contextEnvelope) ──
   if (label?.broadcast === true) {

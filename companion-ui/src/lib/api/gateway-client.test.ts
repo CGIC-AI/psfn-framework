@@ -171,6 +171,67 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     store.destroy();
   });
 
+  // psfn-framework-glipp: a session without audio output has typed replies to
+  // stop, but no speech to talk over and no right to stop a shard.
+  const TEXT_READY = Object.freeze({ ...STREAMING_READY, capabilities: ['text', 'touch'] });
+
+  it('stops the reply that is running, in the order the companion answers', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['touch-1', 'turn-1', 'stop-1', 'stop-2'], TEXT_READY);
+    const store = new HubStreamStore(client);
+    expect(client.snapshot().session.capabilities?.control).toEqual(['interrupt', 'approvals', 'touch']);
+    client.sendTouchInteraction({ kind: 'headpat', region: 'head', count: 1, durationMs: 20 });
+    client.sendUserText('and a question', { interrupt: true });
+    socket.message(delta('touch-1', 0, 'Purr'));
+    await flushAsyncMessage();
+
+    client.interrupt();
+    client.interrupt();
+    client.interrupt();
+    expect(socket.sent.slice(2).map(frame => JSON.parse(String(frame)))).toMatchObject([
+      { requestId: 'stop-1', resource: 'conversation.interrupt', body: { interactionId: 'touch-1' } },
+      { requestId: 'stop-2', resource: 'conversation.interrupt', body: { interactionId: 'turn-1' } },
+    ]);
+    expect(socket.sent).toHaveLength(4);
+    // Text still in flight for either stopped reply is dropped.
+    socket.message(delta('touch-1', 1, ' purr'));
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'touch-1', ok: false, error: { code: 'cancelled' } });
+    socket.message(delta('turn-1', 0, 'Well'));
+    await flushAsyncMessage();
+    expect(store.snapshot().liveAssistant).toBeNull();
+    expect(socket.closeCalls).toEqual([]);
+    store.destroy();
+  });
+
+  it('has nothing to stop once a text-only reply is complete, and leaves shard replies alone', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['turn-1', 'list-1', 'history-1', 'shard-turn-1'], TEXT_READY);
+    client.sendUserText('hello');
+    socket.message(reply('turn-1', 'Hello there'));
+    await flushAsyncMessage();
+    client.interrupt();
+    expect(socket.sent).toHaveLength(1);
+
+    client.refreshShards();
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'list-1', ok: true, result: [
+      { shardId: 'a', label: 'Shard', purpose: 'Bounded task', availability: 'available', startedAt: 1 },
+    ] });
+    await flushAsyncMessage();
+    client.selectShard('a');
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'history-1', ok: true, result: [] });
+    await flushAsyncMessage();
+    client.sendUserText('question for the shard');
+    client.interrupt();
+    expect(socket.sent.map(frame => (JSON.parse(String(frame)) as { resource: string }).resource)).toEqual([
+      'conversation.interact', 'shards.list', 'shards.history', 'shards.interact',
+    ]);
+  });
+
+  it('offers no stop control to a session that cannot send text', async () => {
+    const client = await connectClient(new FakeSocket(), [], { ...STREAMING_READY, capabilities: ['touch'] });
+    expect(client.snapshot().session.capabilities?.control).toEqual(['approvals', 'touch']);
+  });
+
   it('reads the granted thread history and hydrates the main thread once', async () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, ['history-1'], STREAMING_READY);
@@ -189,6 +250,33 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
       ['history:2:assistant', 'earlier answer'],
     ]);
     store.destroy();
+  });
+
+  it('accepts a pending mark on a message to the companion and nowhere else', async () => {
+    const read = async (message: Record<string, unknown>) => {
+      const socket = new FakeSocket();
+      const client = await connectClient(socket, ['history-1'], STREAMING_READY);
+      const histories: unknown[] = [];
+      client.on('history', event => histories.push(event.messages));
+      client.readThreadHistory();
+      socket.message({ schemaVersion: 1, type: 'result', requestId: 'history-1', ok: true, result: [message] });
+      await flushAsyncMessage();
+      return { histories, closes: socket.closeCalls };
+    };
+    const question = { role: 'user', content: 'still asking', createdAt: 1, pending: true };
+    await expect(read(question)).resolves.toEqual({ histories: [[question]], closes: [] });
+    for (const message of [{ ...question, pending: false }, { ...question, role: 'assistant' }]) {
+      const { histories, closes } = await read(message);
+      expect(histories).toEqual([]);
+      expect(closes.at(-1)?.[0]).toBe(1002);
+    }
+  });
+
+  it('does not ask for the history over a socket that is closing', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['history-1'], STREAMING_READY);
+    socket.readyState = 2;
+    expect(client.canReadThreadHistory()).toBe(false);
   });
 
   it('does not request history unless the gateway granted it, and rejects malformed history', async () => {
@@ -836,6 +924,28 @@ describe('CompanionGatewayClient', () => {
       type: 'message',
       data: { role: 'assistant', content: 'answer from A', final: true },
     });
+  });
+
+  it('accepts the cancelled terminal of a stopped shard reply', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['list-1', 'history-1', 'shard-turn-1', 'stop-1']);
+    client.refreshShards();
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'list-1', ok: true, result: [
+      { shardId: 'a', label: 'Shard', purpose: 'Bounded task', availability: 'available', startedAt: 1 },
+    ] });
+    await flushAsyncMessage();
+    client.selectShard('a');
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'history-1', ok: true, result: [] });
+    await flushAsyncMessage();
+    client.sendUserText('question for the shard');
+    client.interrupt();
+    expect(JSON.parse(String(socket.sent.at(-1)))).toMatchObject({
+      resource: 'shards.interrupt', body: { shardId: 'a', interactionId: 'shard-turn-1' },
+    });
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'shard-turn-1', ok: false, error: { code: 'cancelled' } });
+    await flushAsyncMessage();
+    expect(socket.closeCalls).toEqual([]);
+    expect(client.snapshot().state).toBe('ready');
   });
 
   it('clears the session and authority-bound approval state immediately on an authority close', async () => {

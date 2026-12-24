@@ -98,6 +98,8 @@ export interface SatelliteHubThreadHistoryEvent {
     role: 'user' | 'assistant';
     content: string;
     createdAt: number;
+    /** The companion is not done with this message; its reply may still come. */
+    pending?: true;
   }>>;
 }
 

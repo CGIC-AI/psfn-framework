@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
 import {
   FleetSessionClient,
   FleetSessionProtocolError,
@@ -127,12 +126,12 @@ describe('fleet session protocol', () => {
       }));
     const client = new FleetSessionClient(fetchImpl as typeof fetch);
 
-    await client.renewIfDue();
-    await client.renewIfDue();
+    await expect(client.renewIfDue()).resolves.toBe(true);
+    await expect(client.renewIfDue()).resolves.toBe(false);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
 
     now = Date.parse('2026-08-05T12:20:00.000Z');
-    await client.renewIfDue();
+    await expect(client.renewIfDue()).resolves.toBe(true);
     expect(fetchImpl).toHaveBeenCalledTimes(4);
     expect(fetchImpl).toHaveBeenNthCalledWith(4, '/v1/fleet-auth/session/refresh', expect.objectContaining({
       method: 'POST',
@@ -141,9 +140,26 @@ describe('fleet session protocol', () => {
     }));
   });
 
-  it('wires renewal into initial routing load and the active approvals cadence', () => {
-    const source = readFileSync('src/ui/use-fleet-routing.ts', 'utf8');
-    expect(source.match(/sessionClient\.renewIfDue\(\)/gu)).toHaveLength(2);
+  it('waits for a quiet moment to renew, but not until the session expires', async () => {
+    let now = Date.parse('2026-08-05T12:00:00.000Z');
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const fetchImpl = vi.fn(async (path: string) => json(path.endsWith('/csrf') ? { csrfToken: 'c'.repeat(43) } : {
+      csrfToken: 'd'.repeat(43),
+      principalStatus: 'active',
+      idleExpiresAt: new Date(now + 40 * 60_000).toISOString(),
+      absoluteExpiresAt: '2026-08-05T20:00:00.000Z',
+    }));
+    const client = new FleetSessionClient(fetchImpl as unknown as typeof fetch);
+    await client.renewIfDue();
+
+    now += 20 * 60_000;
+    await expect(client.renewIfDue(true)).resolves.toBe(false);
+    now += 9 * 60_000;
+    await expect(client.renewIfDue(true)).resolves.toBe(false);
+    now += 60_000;
+    await expect(client.renewIfDue(true)).resolves.toBe(true);
+    now += 20 * 60_000;
+    await expect(client.renewIfDue(false)).resolves.toBe(true);
   });
 
   it('fails closed when a browser cannot coordinate origin-wide session transitions', async () => {

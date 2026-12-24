@@ -129,6 +129,8 @@ export function App() {
   const fleet = useFleetRouting({
     accessState: access.state,
     connect,
+    reconnect,
+    renewSession,
     reportError: setConfigError,
     verifyAccount,
   });
@@ -233,10 +235,14 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [overlay]);
 
+  // An unanswered status request leaves a new `offline` value, and so another try.
+  const reconnectFrom = access.state === 'offline' ? access : access.state;
   useEffect(() => {
-    if (manualDisconnectRef.current || !navigator.onLine
-      || (access.state !== 'signed_in' && access.state !== 'guest')
-      || (streamState.connection !== 'disconnected' && streamState.connection !== 'failed')
+    const lost = access.state === 'offline'
+      ? fleetSessionRef.current !== null
+      : (access.state === 'signed_in' || access.state === 'guest')
+        && (streamState.connection === 'disconnected' || streamState.connection === 'failed');
+    if (manualDisconnectRef.current || !navigator.onLine || !lost
       || reconnectTimerRef.current !== null) return undefined;
     const delay = Math.min(30_000, 500 * (2 ** reconnectAttemptRef.current));
     reconnectTimerRef.current = window.setTimeout(() => {
@@ -250,7 +256,7 @@ export function App() {
         reconnectTimerRef.current = null;
       }
     };
-  }, [access.state, streamState.connection]);
+  }, [reconnectFrom, streamState.connection]);
 
   const identityLabel = useMemo(
     () => fleet.roster.find(entry => entry.companionId === fleet.activeCompanionId)?.displayName
@@ -349,7 +355,8 @@ export function App() {
       }
     } catch (error) {
       if (authorityEpoch !== authorityEpochRef.current) return;
-      clearHumanScopedState();
+      // Trying again from offline must not close what the person has opened since.
+      if (access.state !== 'offline' || displayStateBindingRef.current !== null) clearHumanScopedState();
       setAccess({ state: 'offline' });
       setConfigError(error instanceof Error ? error.message : 'Cluster session status failed');
     }
@@ -383,9 +390,7 @@ export function App() {
     if (expectedAuthorityEpoch === undefined) authorityEpochRef.current = authorityEpoch;
     if (authorityEpoch !== authorityEpochRef.current) return false;
     manualDisconnectRef.current = false;
-    touch.reset();
-    void browserMic.stop();
-    z02Link.disconnect();
+    releaseInputs();
     if (path !== websocketPathForSelectedCompanion()) composer.resetInteraction();
     setConnecting(true);
     setStreamState(createInitialHubStreamState());
@@ -397,8 +402,11 @@ export function App() {
       url: resolveCompanionUiWebSocketUrl(path),
       onAuthorityLost: () => {
         if (storeRef.current !== store) return;
-        clearHumanScopedState();
-        // The existing reconnect effect backs off and rechecks fleet authority.
+        // The reconnect effect asks again who is signed in. Until then the same
+        // person keeps thread and draft, and refreshAuthority clears them for
+        // anybody else. A guest cannot be recognised, so nothing is kept.
+        if (displayStateBindingRef.current === null) clearHumanScopedState();
+        else releaseInputs();
         setStreamState(current => ({ ...current, connection: 'disconnected' }));
       },
     });
@@ -438,7 +446,7 @@ export function App() {
         connection: 'failed',
         phase: 'failed',
         failure: {
-          message: error instanceof Error ? error.message : 'Failed to connect to Satellite Hub',
+          message: error instanceof Error ? error.message : 'Failed to connect to the companion',
           recoverable: false,
           at: new Date().toISOString(),
           cause: error,
@@ -450,11 +458,30 @@ export function App() {
     }
   }
 
+  /** The gateway is about to close the socket of the session that was just replaced. */
+  async function reconnect(): Promise<void> {
+    if (streamState.connection === 'ready') await connect(websocketPathForSelectedCompanion());
+  }
+
+  async function renewSession(): Promise<boolean> {
+    const conversing = streamState.phase === 'responding' || streamState.liveUser !== null
+      || browserMic.state.phase === 'requesting' || browserMic.state.phase === 'active'
+      || voicePlayback.active || z02Link.state.phase === 'linked';
+    return await fleetSessionRef.current?.renewIfDue(conversing) ?? false;
+  }
+
+  /** Microphone, badge and touch belong to one connection. */
+  function releaseInputs() {
+    void browserMic.stop();
+    z02Link.disconnect();
+    touch.reset();
+  }
+
   function clearHumanScopedState() {
     authorityEpochRef.current += 1;
     displayStateBindingRef.current = null;
     threadMemoryRef.current.clear();
-    void browserMic.stop();
+    releaseInputs();
     const store = storeRef.current;
     storeRef.current = null;
     store?.destroy();
@@ -463,18 +490,14 @@ export function App() {
     setStreamState(createInitialHubStreamState());
     fleet.clear();
     composer.clearHumanScopedState();
-    touch.reset();
     display.clear();
-    z02Link.disconnect();
     setActiveView('thread');
     setOverlay(null);
   }
 
   function disconnect() {
     manualDisconnectRef.current = true;
-    void browserMic.stop();
-    touch.reset();
-    z02Link.disconnect();
+    releaseInputs();
     storeRef.current?.disconnect();
   }
 
@@ -616,6 +639,7 @@ export function App() {
             <ThreadView
               active={activeView === 'thread'}
               companionLabel={identityLabel}
+              signInPath={access.state === 'signed_out' ? runtime?.loginPath : undefined}
               streamState={streamState}
               targetLabel={streamState.session?.activeShardId
                 ? streamState.session.shards?.find(

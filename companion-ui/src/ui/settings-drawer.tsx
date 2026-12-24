@@ -88,7 +88,7 @@ export function SettingsDrawer({
           <ReadOnlyAuthority
             label="Device"
             value={attached?.deviceName ?? 'Not attached'}
-            detail={attached?.deviceId ? 'Verified by Satellite Hub' : 'No current device authority'}
+            detail={attached?.deviceId ? 'Admitted by the gateway' : 'No current device authority'}
           />
           <ReadOnlyAuthority
             label="Place"
@@ -99,7 +99,7 @@ export function SettingsDrawer({
           <div className="drawer-actions">
             {access.state === 'signed_out' && (
               <button className="primary-action" type="button" onClick={onLogin}>
-                <LogIn aria-hidden /> Sign in with Discord
+                <LogIn aria-hidden /> Sign in
               </button>
             )}
             {access.state === 'signed_out' && access.guestAvailable && (
@@ -122,7 +122,7 @@ export function SettingsDrawer({
 
         <section className="settings-section">
           <h2>Connection</h2>
-          <p>The WebSocket path, device, place, session, and channel are supplied by the same-origin gateway and authenticated Hub. They are never editable here.</p>
+          <p>The WebSocket path, device, place, session, and channel are supplied by the same-origin gateway. They are never editable here.</p>
           <div className="drawer-actions">
             <button
               className="primary-action"

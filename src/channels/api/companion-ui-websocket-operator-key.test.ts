@@ -243,6 +243,29 @@ describe('Companion UI WebSocket operator key path', () => {
     },
   );
 
+  it('names each socket of one key, so that the agent can tell their turns apart', async () => {
+    const f = fixture({ freshSockets: true });
+    for (let index = 0; index < 2; index += 1) {
+      f.adapter.handleUpgrade(keyRequest(), new FakeSocket() as unknown as Duplex, Buffer.alloc(0));
+      await vi.waitFor(() => expect(f.webSockets).toHaveLength(index + 1));
+      f.webSockets[index]!.emit('message', CONFIGURE, false);
+      await vi.waitFor(() => expect(f.webSockets[index]!.sent).toHaveLength(1));
+    }
+    const say = async (socket: number, requestId: string): Promise<unknown> => {
+      const sent = f.webSockets[socket]!.sent.length;
+      f.webSockets[socket]!.emit('message', Buffer.from(JSON.stringify({
+        schemaVersion: 1, requestId, action: 'companion.interact', resource: 'conversation.interact', body: { content: 'hi' },
+      })), false);
+      await vi.waitFor(() => expect(f.webSockets[socket]!.sent).toHaveLength(sent + 1));
+      return (f.operatorExecute.mock.calls.at(-1) as unknown as [{ connectionId: unknown }])[0].connectionId;
+    };
+    const first = await say(0, 'same-id');
+    expect(first).toEqual(expect.any(String));
+    expect(await say(0, 'next-id')).toBe(first);
+    expect(await say(1, 'same-id')).not.toBe(first);
+    await f.adapter.stop();
+  });
+
   it('denies an unknown bearer, and denies a key that borrows cookie, Hub, or identity provenance', async () => {
     await denied(fixture(), keyRequest('not-a-configured-key-at-all-here'));
     await denied(fixture(), keyRequest(adminToken, { cookie: `__Host-psfn_session=${'s'.repeat(43)}` }));

@@ -139,7 +139,6 @@ function fixture(options: {
   const screenAudioTranscript = vi.fn(async (input: { transcript: string }) => (
     input.transcript === 'hello there' ? 'screened speech' : input.transcript
   ));
-  const cancelAudioInteraction = vi.fn(async () => undefined);
   const audioOutputRelay = new CompanionUiAudioOutputRelay(1_048_576);
   const adapter = new CompanionUiWebSocketAdapter({
     canonicalOrigin: 'https://fleet.example.test',
@@ -175,7 +174,6 @@ function fixture(options: {
     ...(audioIngress ? {
       audioIngress,
       screenAudioTranscript,
-      cancelAudioInteraction,
     } : {}),
     eventRelay,
     audioOutputRelay,
@@ -200,7 +198,6 @@ function fixture(options: {
     webSocket,
     audioIngress,
     screenAudioTranscript,
-    cancelAudioInteraction,
     audioOutputRelay,
     attachment,
   };
@@ -861,15 +858,8 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       type: 'audio.interrupt',
       requestId: 'z02-stream-interrupt',
     })), false);
-    await vi.waitFor(() => expect(built.cancelAudioInteraction).toHaveBeenCalledWith(
-      expect.objectContaining({
-        companionId,
-        attachment: expect.objectContaining({ channel: expect.objectContaining({ companionId }) }),
-        interactionId: expect.any(String),
-      }),
-    ));
-    expect(built.cancelAudioInteraction.mock.calls[0]?.[0])
-      .not.toHaveProperty('browserInteractionId');
+    const input = built.execute.mock.calls[0]?.[0] as { signal?: AbortSignal };
+    await vi.waitFor(() => expect(input.signal?.aborted).toBe(true));
     finishAction();
     await delivering;
     await vi.waitFor(() => expect(built.webSocket.sent).toContainEqual(
@@ -926,7 +916,9 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       type: 'audio.interrupt',
       requestId: 'z02-fast-interrupt',
     })), false);
-    await vi.waitFor(() => expect(built.cancelAudioInteraction).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(built.webSocket.sent).toContainEqual(JSON.stringify({
+      schemaVersion: 1, type: 'event', event: { type: 'action', data: 'interrupt' },
+    })));
     releaseDispatchRefresh();
     await vi.waitFor(() => expect(built.execute).toHaveBeenCalledOnce());
     const input = built.execute.mock.calls[0]?.[0] as { signal?: AbortSignal };
@@ -973,7 +965,8 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
 
     built.audioIngress?.callbacks?.onError(new Error('provider disconnected'));
 
-    await vi.waitFor(() => expect(built.cancelAudioInteraction).toHaveBeenCalledOnce());
+    const input = built.execute.mock.calls[0]?.[0] as { signal?: AbortSignal };
+    await vi.waitFor(() => expect(input.signal?.aborted).toBe(true));
     await vi.waitFor(() => expect(built.audioIngress?.cancel)
       .toHaveBeenCalledWith('STT stream failed'));
     expect(built.webSocket.closeArgs[0]).toBe(4403);

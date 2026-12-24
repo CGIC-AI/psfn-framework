@@ -69,7 +69,8 @@ export const agentMethodParamDecoders = {
   'api.chat.completion': agentDecoder('api.chat.completion', strictObject({
     requestId: nonEmptyCanonicalString, request: unknownRecord, principal: apiPrincipal, headers: stringRecord,
     clientCert: Type.Optional(unknownRecord), hubDevicePrincipal: Type.Optional(unknownRecord),
-    hubDeviceAttachment: Type.Optional(unknownRecord), companionUiCapability: Type.Optional(unknownRecord),
+    hubDeviceAttachment: Type.Optional(unknownRecord), browserAttachment: Type.Optional(unknownRecord),
+    companionUiCapability: Type.Optional(unknownRecord),
     fleetGardenContact: Type.Optional(strictObject({
       principalId: nonEmptyCanonicalString, contactId: nonEmptyCanonicalString,
     })),
@@ -78,13 +79,21 @@ export const agentMethodParamDecoders = {
     })),
   })),
   'api.chat.cancel': agentDecoder('api.chat.cancel', strictObject({ requestId: nonEmptyCanonicalString })),
-  'api.companion-ui.shard.action': agentDecoder('api.companion-ui.shard.action', strictObject({
-    requestId: nonEmptyCanonicalString, principal: apiPrincipal, headers: stringRecord,
-    clientCert: Type.Optional(unknownRecord), hubDevicePrincipal: unknownRecord,
-    hubDeviceAttachment: unknownRecord, companionUiCapability: unknownRecord,
-  })),
+  // Behind a Hub device or from the person's own browser, never both.
+  'api.companion-ui.shard.action': agentDecoder('api.companion-ui.shard.action', Type.Union([
+    strictObject({
+      requestId: nonEmptyCanonicalString, principal: apiPrincipal, headers: stringRecord,
+      clientCert: Type.Optional(unknownRecord), hubDevicePrincipal: unknownRecord,
+      hubDeviceAttachment: unknownRecord, companionUiCapability: unknownRecord,
+    }),
+    strictObject({
+      requestId: nonEmptyCanonicalString, principal: apiPrincipal, headers: stringRecord,
+      browserAttachment: unknownRecord, companionUiCapability: unknownRecord,
+    }),
+  ])),
   'api.companion-ui.key-shard.action': agentDecoder('api.companion-ui.key-shard.action', strictObject({
-    requestId: nonEmptyCanonicalString, principal: apiPrincipal, rawBodyBase64Url: nonEmptyCanonicalString,
+    requestId: nonEmptyCanonicalString, principal: apiPrincipal,
+    connectionId: nonEmptyCanonicalString, rawBodyBase64Url: nonEmptyCanonicalString,
   })),
   'shard.directory.owner': agentDecoder('shard.directory.owner', strictObject({ shardId: nonEmptyCanonicalString })),
   'api.telemetry.ingest': agentDecoder('api.telemetry.ingest', strictObject({ event: unknownRecord })),

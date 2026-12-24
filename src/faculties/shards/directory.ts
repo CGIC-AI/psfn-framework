@@ -148,7 +148,8 @@ export class LiveShardDirectory implements ShardDirectoryPort {
       if (!content || content.length > SHARD_DIRECTORY_LIMITS.maxMessageCharacters) {
         throw new ShardDirectoryDeniedError('Selected shard chat content is invalid');
       }
-      runtime.interactions.add(input.requestId);
+      const turnIdentity = shardTurnIdentity(input.author, input.requestId);
+      runtime.interactions.add(turnIdentity);
       const timestamp = Date.now();
       const attribution = Object.freeze({
         parentCompanionId: input.parentCompanionId,
@@ -168,7 +169,7 @@ export class LiveShardDirectory implements ShardDirectoryPort {
             source: 'companion-ui',
             channelPrivacy: 'private',
             ...author.routing,
-            cancellationId: input.requestId,
+            cancellationId: turnIdentity,
             gateway: deriveShardRoutingEnvelope({
               companionId: input.parentCompanionId,
               shardId: input.shardId,
@@ -197,7 +198,7 @@ export class LiveShardDirectory implements ShardDirectoryPort {
           attribution,
         });
       } finally {
-        runtime.interactions.delete(input.requestId);
+        runtime.interactions.delete(turnIdentity);
       }
     });
   }
@@ -206,6 +207,7 @@ export class LiveShardDirectory implements ShardDirectoryPort {
     parentCompanionId: CompanionId;
     shardId: string;
     interactionId: string;
+    author: ShardChatAuthor;
   }>): Readonly<{
     interrupted: boolean;
     interactionId: string;
@@ -213,12 +215,10 @@ export class LiveShardDirectory implements ShardDirectoryPort {
   }> {
     return this.operation(() => {
       const runtime = this.requireLiveRuntime(input.parentCompanionId, input.shardId);
-      const ownsInteraction = runtime.interactions.has(input.interactionId);
-      const result = ownsInteraction
-        ? runtime.agentLoop.cancelTurn(input.interactionId)
-        : { status: 'not_found' as const };
+      const turnIdentity = shardTurnIdentity(input.author, input.interactionId);
       return Object.freeze({
-        interrupted: ownsInteraction && result.status === 'signaled',
+        interrupted: runtime.interactions.has(turnIdentity)
+          && runtime.agentLoop.cancelTurn(turnIdentity).status === 'signaled',
         interactionId: input.interactionId,
         attribution: Object.freeze({
           parentCompanionId: input.parentCompanionId,
@@ -351,7 +351,16 @@ function normalizeDirectoryText(
 }
 
 /**
- * Resolve the speaking identity for a shard chat. A Hub attachment must name a
+ * Browsers choose request ids, so two sockets may choose the same one: a live
+ * turn is named by the connection that started it as well (psfn-framework-13otc).
+ */
+function shardTurnIdentity(author: ShardChatAuthor, requestId: string): string {
+  const { connectionId } = author.kind === 'operator_key' ? author : author.attachment.deviceActor;
+  return JSON.stringify([connectionId, requestId]);
+}
+
+/**
+ * Resolve the speaking identity for a shard chat. An attachment must name a
  * current human of this parent; an operator key speaks as its key principal
  * with no contact binding, exactly like a REST API turn. Anything else denies.
  */
@@ -369,11 +378,11 @@ function resolveShardChatAuthor(
     }
     return { authorId: author.principalId, authorName: 'API Principal', routing: {} };
   }
-  const attachment = author.attachment;
-  const actor = attachment.actor;
+  const { actor, channel } = author.attachment;
   if (actor.kind !== 'human' || actor.companionId !== parentCompanionId
-    || attachment.channel.companionId !== parentCompanionId
-    || attachment.deviceActor.principal.companionId !== parentCompanionId) {
+    || channel.companionId !== parentCompanionId
+    || (author.kind === 'hub_attachment'
+      && author.attachment.deviceActor.principal.companionId !== parentCompanionId)) {
     throw new ShardDirectoryDeniedError(
       'Selected shard chat requires a current human parent attachment',
     );
@@ -381,6 +390,9 @@ function resolveShardChatAuthor(
   return {
     authorId: actor.principalId,
     authorName: 'Authenticated cluster human',
-    routing: { canonicalContactId: actor.contact.contactId, hubDeviceAttachment: attachment },
+    routing: {
+      canonicalContactId: actor.contact.contactId,
+      ...(author.kind === 'hub_attachment' ? { hubDeviceAttachment: author.attachment } : {}),
+    },
   };
 }

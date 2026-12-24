@@ -406,7 +406,9 @@ config, validated fail-closed at load **and** on save
 - `plugins` — fail-closed plugin sections (see
   [plugins.md](plugins.md))
 - `psfnAmica` — `enabled` + optional `defaultIdentity`
-- `companionUi` — `channelPrivacy` (default `private`)
+- `companionUi` — `channelPrivacy` (default `private`) of turns that come
+  through a Satellite Hub; the thread of a signed-in person's own browser is
+  always private
 - `contextEnvelope` — per-channel Context Envelope labels and operator-signed
   classification epochs; a label claiming `classificationSource:
   'operator_confirmed'` is rejected unless a matching invite-only → public

@@ -3,7 +3,7 @@ import type {
   CompanionUiAudioIngressPort,
   CompanionUiAudioIngressSession,
 } from '../../boundary/gateway/companion-ui-audio-ingress.js';
-import type { HubDeviceAttachmentSnapshot } from '../../shared/contracts/hub-device-ingress.js';
+import type { CompanionUiAttachmentSnapshot } from '../../shared/contracts/browser-session-attachment.js';
 import {
   parseCompanionUiAudioChunk,
   parseCompanionUiAudioControlFrame,
@@ -12,6 +12,7 @@ import {
 import { createComponentLogger } from '../../shared/logger.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import { isObjectRecord as isRecord } from '../../shared/utils/types.js';
+import type { CompanionUiInteractions } from './companion-ui-interactions.js';
 
 const log = createComponentLogger('CompanionUiAudioSocket');
 
@@ -22,7 +23,6 @@ interface ActiveAudioStream {
   pendingWrites: number;
   writeChain: Promise<void>;
   interactionId?: string;
-  interactionController?: AbortController;
   interruptedInteractionId?: string;
   stopping: boolean;
 }
@@ -34,28 +34,19 @@ export interface CompanionUiAudioSocketOptions {
   readonly maxPendingFrames: number;
   readonly send: (value: unknown) => void;
   readonly refreshAuthority: () => Promise<void>;
-  /** Hub device attachment behind the session; absent on the operator key path. */
-  readonly attachment: () => HubDeviceAttachmentSnapshot | undefined;
+  /** Whoever stands behind a fleet session; absent on the operator key path. */
+  readonly attachment: () => CompanionUiAttachmentSnapshot | undefined;
   readonly reserveRequestId: (requestId: string) => void;
   readonly dispatchAction: (body: Uint8Array, signal: AbortSignal) => Promise<unknown>;
   readonly screenTranscript: (input: Readonly<{
     companionId: CompanionId;
-    attachment?: HubDeviceAttachmentSnapshot;
+    attachment?: CompanionUiAttachmentSnapshot;
     requestId: string;
     transcript: string;
   }>) => Promise<string>;
-  readonly cancelInteraction: (input: Readonly<{
-    companionId: CompanionId;
-    attachment?: HubDeviceAttachmentSnapshot;
-    interactionId: string;
-  }>) => Promise<void>;
+  /** The turns of the surrounding socket; a spoken turn is one of them. */
+  readonly interactions: CompanionUiInteractions;
   readonly terminateSocket: (reason: string) => void;
-}
-
-function attachmentField(
-  attachment: HubDeviceAttachmentSnapshot | undefined,
-): Readonly<{ attachment?: HubDeviceAttachmentSnapshot }> {
-  return attachment ? { attachment } : {};
 }
 
 function tryParseControl(body: Uint8Array): CompanionUiAudioControlFrame | undefined {
@@ -154,13 +145,14 @@ export class CompanionUiAudioSocketSession {
     return true;
   }
 
+  /** Stops listening. A reply already being written goes on, as it does for a typed message. */
   close(reason: string): void {
     if (this.closed) return;
     this.closed = true;
     this.startingRequestId = null;
     const audio = this.active;
     this.active = null;
-    if (audio) this.cancel(audio, reason);
+    if (audio) this.stopListening(audio, reason);
   }
 
   private async start(requestId: string): Promise<void> {
@@ -212,14 +204,9 @@ export class CompanionUiAudioSocketSession {
   private async interrupt(audio: ActiveAudioStream): Promise<void> {
     const interactionId = audio.interactionId;
     if (!interactionId) return;
-    audio.interactionController?.abort('Companion audio interrupted');
     audio.interruptedInteractionId = interactionId;
+    this.options.interactions.interrupt(interactionId);
     await this.options.refreshAuthority();
-    await this.options.cancelInteraction({
-      companionId: this.options.companionId,
-      ...attachmentField(this.options.attachment()),
-      interactionId,
-    });
   }
 
   private async deliverUtterance(requestId: string, transcript: string): Promise<void> {
@@ -227,9 +214,10 @@ export class CompanionUiAudioSocketSession {
     if (!streamIsActive()) return;
     const actionRequestId = randomUUID();
     await this.options.refreshAuthority();
+    const attachment = this.options.attachment();
     const effectiveTranscript = await this.options.screenTranscript({
       companionId: this.options.companionId,
-      ...attachmentField(this.options.attachment()),
+      ...(attachment ? { attachment } : {}),
       requestId: actionRequestId,
       transcript,
     });
@@ -244,15 +232,13 @@ export class CompanionUiAudioSocketSession {
     }));
     const audio = this.active;
     if (!audio || audio.requestId !== requestId) return;
-    const interactionController = new AbortController();
     audio.interactionId = actionRequestId;
-    audio.interactionController = interactionController;
     this.options.send({ schemaVersion: 1, type: 'audio.turn.started', requestId });
     this.sendConversation('user', effectiveTranscript, { final: true });
     try {
-      const content = responseContent(await this.options.dispatchAction(
-        body,
-        interactionController.signal,
+      const content = responseContent(await this.options.interactions.run(
+        actionRequestId,
+        signal => this.options.dispatchAction(body, signal),
       ));
       if (streamIsActive()
         && audio.interruptedInteractionId !== actionRequestId
@@ -263,9 +249,6 @@ export class CompanionUiAudioSocketSession {
       if (audio.interruptedInteractionId !== actionRequestId) throw error;
     } finally {
       if (audio.interactionId === actionRequestId) delete audio.interactionId;
-      if (audio.interactionController === interactionController) {
-        delete audio.interactionController;
-      }
       if (audio.interruptedInteractionId === actionRequestId) {
         delete audio.interruptedInteractionId;
       }
@@ -286,21 +269,14 @@ export class CompanionUiAudioSocketSession {
       },
     });
     this.active = null;
-    this.cancel(audio, reason);
+    if (audio.interactionId) this.options.interactions.interrupt(audio.interactionId);
+    this.stopListening(audio, reason);
     this.closed = true;
     this.startingRequestId = null;
     this.options.terminateSocket('audio relay failed');
   }
 
-  private cancel(audio: ActiveAudioStream, reason: string): void {
-    audio.interactionController?.abort(reason);
-    if (audio.interactionId) {
-      void this.options.cancelInteraction({
-        companionId: this.options.companionId,
-        ...attachmentField(this.options.attachment()),
-        interactionId: audio.interactionId,
-      }).catch(reportCancellationFailure);
-    }
+  private stopListening(audio: ActiveAudioStream, reason: string): void {
     void audio.session.cancel(reason).catch(reportCancellationFailure);
   }
 

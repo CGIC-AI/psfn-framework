@@ -76,7 +76,11 @@ const RESOURCE_PHYSICAL_CEILING: Readonly<Record<CompanionUiActionResource, Read
   // Reading the text thread needs exactly the capability that wrote it.
   'conversation.history': physicalCeiling(['text'], []),
   'conversation.interact': physicalCeiling(['text'], []),
-  'conversation.interrupt': physicalCeiling(['audio_output'], []),
+  // Stopping a reply needs what starting one needed (psfn-framework-glipp). It
+  // grants nothing new: a socket can only end a turn it started itself, and it
+  // learns nothing by doing so. Speech exists only behind `audio_output`, so a
+  // session without that has none to stop.
+  'conversation.interrupt': physicalCeiling(['text'], []),
   'conversation.touch': physicalCeiling(['touch'], []),
   'conversation.audio': physicalCeiling(['audio_input', 'speech_to_text'], []),
   'shards.list': physicalCeiling([], ['status']),
@@ -150,17 +154,19 @@ export interface CompanionUiPhysicalCapabilityCeiling {
 }
 
 /**
- * Physical ceiling of an operator-key Companion UI session: the bearer is the
- * human authority but has no device, so audio output and device telemetry are
- * never granted. Audio input joins only when the gateway composes audio ingress.
+ * Physical ceiling of a session without a Hub device: an operator key or a
+ * signed-in browser. No device means no audio output and no device telemetry.
+ * Audio input joins only where the gateway composes audio ingress.
  */
-export const COMPANION_UI_OPERATOR_KEY_CEILING = Object.freeze({
-  capabilities: Object.freeze<SatelliteCapability[]>(['text', 'vision', 'image_upload', 'touch']),
-  audioCapabilities: Object.freeze<SatelliteCapability[]>(['audio_input', 'speech_to_text']),
-  telemetryScopes: Object.freeze<SatelliteTelemetryScope[]>([
-    'status', 'approvals', 'artifacts', 'tool_activity', 'emotion',
-  ]),
-});
+export function companionUiDeviceFreeCeiling(audioIngress: boolean): CompanionUiPhysicalCapabilityCeiling {
+  return physicalCeiling(
+    [
+      'text', 'vision', 'image_upload', 'touch',
+      ...(audioIngress ? ['audio_input', 'speech_to_text'] as const : []),
+    ],
+    ['status', 'approvals', 'artifacts', 'tool_activity', 'emotion'],
+  );
+}
 
 export interface CompiledCompanionUiAction {
   readonly frame: CompanionUiActionFrame;

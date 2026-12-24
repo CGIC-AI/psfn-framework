@@ -1,5 +1,10 @@
 # Companion browser transport
 
+This route is optional. Without `FLEET_SSO_COMPANION_UI_HUB_ORIGIN` a signed-in
+browser talks to the gateway directly and no Hub is involved; see
+[Companion UI](../../../docs/channels/companion-ui.md#upgrade-admission). The
+route adds spoken replies, which the direct path does not have yet.
+
 The Companion PWA keeps its same-origin fleet login and websocket URL. The
 gateway forwards browser upgrades to the configured Hub. The Hub authenticates
 its configured app endpoint and opens an independently authenticated websocket

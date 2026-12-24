@@ -1,7 +1,7 @@
 ---
 type: concept
 title: Companion UI
-description: The Companion UI (companion-ui/) — a standalone mobile-first PWA for chatting with the companion through the gateway — covering the canonical /companion-ui/companions/<uuid>/ws websocket path, upgrade admission, the gateway action broker with signed child-assertion dispatch, approvals, PCM audio ingress, primary embodiment handoff, and how the fleet SSO router serves the app.
+description: The Companion UI (companion-ui/) — a standalone mobile-first PWA for chatting with the companion through the gateway — covering the canonical /companion-ui/companions/<uuid>/ws websocket path, the three upgrade admissions (signed-in browser, operator key, Satellite Hub), a person's durable thread, the gateway action broker with signed child-assertion dispatch, approvals, PCM audio ingress, primary embodiment handoff, and how the fleet SSO router serves the app.
 tags: [companion-ui, pwa, websocket, fleet-auth, satellite-hub, action-broker, request-capability, approvals, audio-ingress, primary-embodiment, service-worker, fail-closed, gateway]
 verified:
   - by: openwiki/0.4.3
@@ -91,27 +91,55 @@ generated: { by: "openwiki/0.4.3", at: "2026-08-28T13:30:04.287Z" }
 # Companion UI
 
 The **Companion UI** (`companion-ui/`) is a standalone, mobile-first PWA for
-companion chat. It is a client of the PSFN Satellite Hub: it renders the
-relational chat surface plus presence and operational state, and all realtime
-traffic flows through the gateway-owned Companion UI WebSocket protocol. It
-runs no PSFN server logic, owns no memory or identity, and never calls PSFN
-core or `/api/admin/*` endpoints directly. Protocol changes are coordinated
-with the in-repo Hub source — the package deliberately stays standalone and
-its client-side protocol mirror (`companion-ui/src/lib/protocol/`) is a strictly validated
-view adapter, not the shipped wire contract.
+companion chat. It renders the relational chat surface plus presence and
+operational state, and all realtime traffic flows through the gateway-owned
+Companion UI WebSocket protocol. A signed-in person's browser speaks that
+protocol straight to the gateway; no Satellite Hub is involved. The app runs
+no PSFN server logic, owns no memory or identity, and never calls PSFN core or
+`/api/admin/*` endpoints directly. The package deliberately stays standalone;
+its client-side mirror of the Hub protocol
+(`companion-ui/src/lib/protocol/`) is a strictly validated view adapter, not
+the shipped wire contract.
 
 ## Channel position
 
 `companion-ui` is a **first-class named channel type**, not a header-claimable
 adapter channel. Browser turns that reach the runtime via the Companion UI
 WebSocket enter the agent as ordinary inbound turns of channel type
-`companion-ui`, authenticated server-side by their hub-device attachment
-(never a client-supplied `X-PSFN-Channel-Type` header). A Discord-SSO'd human
-lands bound to their canonical contact through the attachment's contact
-binding. The channel has `scheduledContinuity: false` and `liveWakeup: true`
-in the channel policy table, and the backplane always builds the
-`companion-ui` channel profile so the runtime can source server-authored
-turns.
+`companion-ui`, authenticated server-side by their attachment, which is either
+a signed-in browser session or an enrolled Hub device (never a client-supplied
+`X-PSFN-Channel-Type` header). A Discord-SSO'd human lands bound to their
+canonical contact through the attachment's contact binding. The channel has
+`scheduledContinuity: false` and `liveWakeup: true` in the channel policy
+table, and the backplane always builds the `companion-ui` channel profile so
+the runtime can source server-authored turns.
+
+### One thread per person and companion
+
+A signed-in person's own browser talks on a durable thread:
+
+```text
+companion-ui-thread:<sha256 hex of "companion-ui-thread.v1" NUL companionId NUL principalId>
+```
+
+`companionUiThreadChannelId`
+(`src/shared/contracts/browser-session-attachment.ts`) is the only derivation.
+The gateway builds the attachment with it, and the agent recomputes it from the
+signed authority and refuses an attachment that names another channel. Nothing
+a browser sends can name or influence it. The same person therefore finds the
+same conversation again after a reload and from any other browser or device,
+and another person never does.
+
+The thread is always private: the turn says so, and the id alone classifies as
+private too (`src/system/trust/policy.ts`), so recall, memories and reports
+that only see the channel id treat it the same way. Unlike for other channels,
+no operator label or trust-policy override can change that; a label for the
+thread still sets its contact tracking and delivery style. The
+`companionUi.channelPrivacy` label in `channels.json` applies to Hub turns
+only.
+
+A Hub attachment has no such thread: its channel, `hub-device:<hex>`, lasts as
+long as the connection.
 
 ## How the gateway serves the UI
 
@@ -131,7 +159,9 @@ deployment-authority configuration.
   (`FleetAuthHttpRoutes`), which returns `signed_out` or `signed_in` plus the
   exact server-issued `websocketPath` (`/companion-ui/companions/<uuid>/ws`),
   and in `explicit` guest mode also hands out the guest websocket path in the
-  signed-out response.
+  signed-out response. A guest exists only behind a Hub, so the status reports
+  guest mode as `disabled` unless `FLEET_SSO_COMPANION_UI_HUB_ORIGIN` sends
+  browsers through one.
 - The WebSocket upgrade itself is not proxied by the router: the
   `CompanionUiWebSocketAdapter` inside the gateway-hosted API server owns the
   `/companion-ui/companions/<uuid>/ws` upgrade path.
@@ -146,7 +176,6 @@ sequenceDiagram
   participant R as "Fleet SSO router"
   participant S as "session status API"
   participant W as "WebSocket adapter"
-  participant I as "Hub device ingress"
   participant A as "Action broker"
   participant D as "Gateway dispatch"
   B->>R: GET /companion-ui/ (same-origin HTTPS)
@@ -154,21 +183,21 @@ sequenceDiagram
   R->>D: proxy to companion-ui upstream
   B->>S: GET /v1/fleet-auth/session/status
   S-->>B: signed_in with websocketPath
-  B->>W: WS upgrade with exact server-issued path
-  W->>W: strict metadata checks (origin, host, bearer, client cert)
-  W->>I: admit hub-device assertion plus fleet session
-  I-->>W: HubDeviceAttachmentSnapshot (human or guest)
-  W-->>B: session.ready with device, place, capability ceiling
+  B->>W: WS upgrade with exact server-issued path and session cookie
+  W->>W: strict metadata checks (host, origin, one cookie, no claims)
+  W->>A: admitBrowserSession for this companion
+  A-->>W: BrowserSessionAttachmentSnapshot and capability ceiling
+  W-->>B: session.ready with device and capability ceiling
   B->>W: action frame with schemaVersion, requestId, action, resource, body
-  W->>A: broker execute with current attachment
-  A->>A: exact attachment match, sign operator parent, child exchange
-  A->>D: dispatch child assertion plus human and device provenance
+  W->>A: broker execute with session token and attachment
+  A->>A: resolve authority again, exact attachment match, sign operator parent, child exchange
+  A->>D: dispatch child assertion plus attachment
   D-->>W: result
   W-->>B: correlated result frame
 ```
 
-*Every browser action crosses the same admission, authorization, signed
-capability, and dispatch path; the browser never supplies authority.*
+*A signed-in browser. Every action crosses the same admission, authorization,
+signed capability, and dispatch path; the browser never supplies authority.*
 
 ## The WebSocket path
 
@@ -184,16 +213,67 @@ authorized companion's stream from the roster.
 ## Upgrade admission
 
 `CompanionUiWebSocketAdapter.handleUpgrade` only claims paths under
-`/companion-ui/`; anything else falls through to the rest of the server.
-Admission (`resolveUpgradeAuthority` then `hubDeviceIngress.admit`) is
-fail-closed:
+`/companion-ui/`; anything else falls through to the rest of the server. The
+credential on the upgrade decides which of three admissions it asks for:
 
-- **Strict metadata** — exactly one `Host`, `Origin`, and `Authorization`
-  header, zero `Sec-WebSocket-Protocol`, exact canonical origin and host, no
-  forbidden browser authority headers (a closed set that includes every
-  `x-psfn-*` claim header plus request-capability assertion headers), and
-  exactly one fleet session cookie (or none, only under `explicit` guest
-  mode). Any violation rejects the upgrade.
+| Admission | Credential | Speaks for |
+| --- | --- | --- |
+| Browser session | exactly one `__Host-psfn_session` cookie and no `Authorization` | the signed-in person |
+| Operator key | an `ADMIN_TOKEN` / `API_KEY` bearer, or `ADMIN_TOKEN` in the `psfn_token` cookie | the key |
+| Satellite Hub | a satellite key bearer plus a Hub device assertion, with the person's session cookie or an explicit guest | the person or guest at that device |
+
+All three are fail-closed and need exactly one `Host` and one `Origin`, both
+exactly canonical, no `Sec-WebSocket-Protocol`, and none of the forbidden
+browser authority headers (a closed set of identity, channel, action and
+request-capability headers). Any violation rejects the upgrade with `403`.
+Server shutdown closes open sockets with `1012`.
+
+### Browser session (signed in, no Hub)
+
+The upgrade carries the session cookie and nothing that could speak for
+somebody else: no `Authorization`, no `x-psfn-*` and no `x-identity-claim-*`
+header, and one `Cookie` header with one session cookie in it.
+`GatewayCompanionUiActionBroker.admitBrowserSession` resolves the person's
+`companion.read` authority for this companion before the upgrade completes.
+Without it there is no socket; there is no guest on this path. An authority
+store that cannot answer is logged and answered `503`.
+
+A reverse proxy that asserts client certificates (`x-psfn-client-cert-*`, see
+[Certificates](../operator/certificates.md)) must add those headers to
+satellite requests only: on a browser's upgrade they are a foreign authority
+claim, and the upgrade is refused.
+
+- **Attachment** — a `BrowserSessionAttachmentSnapshot`: a device actor of
+  kind `browser_session` (the session record and a connection id made by the
+  gateway), the human with contact binding and operator grant, and the
+  [thread](#one-thread-per-person-and-companion). No enrolment is invented and
+  no satellite identity borrowed, so it never passes where a Hub device is
+  required, such as `embodiment.handoff` or the device ingress of
+  `/v1/chat/completions`.
+- **Ceiling** — `companionUiDeviceFreeCeiling`: `text`, `vision`,
+  `image_upload`, `touch`, plus `audio_input` and `speech_to_text` where the
+  gateway composes speech recognition. Never `audio_output`. Of the telemetry
+  scopes `status`, `approvals`, `artifacts`, `tool_activity` and `emotion` the
+  person gets those their role may read.
+- **Continuous authority** — the broker resolves the person again for every
+  frame. The 5-second poll and a check before each pushed event cover a quiet
+  socket. Sign-out, revocation, a changed role or a removed companion closes
+  it with `4401 authority changed`. Renewing the session replaces the session,
+  so it closes the socket as well; see [Losing the
+  connection](#losing-the-connection).
+- **Events** — approvals of the companion and the movements of [her
+  body](embodiment.md), and otherwise only what happens on the person's own
+  thread; `artifact.preview` opens only what was made there.
+
+### Satellite Hub
+
+A Hub speaks for an app or display endpoint that it has enrolled. The gateway
+sends browsers through a Hub only where `FLEET_SSO_COMPANION_UI_HUB_ORIGIN`
+names one; the Hub then opens its own authenticated socket back to this
+adapter (`resolveUpgradeAuthority`, then `hubDeviceIngress.admit`):
+
+- **Cookies** — exactly one fleet session cookie, or none, and then only under
+  `explicit` guest mode.
 - **Authenticated backchannel** — the browser bearer must match a configured
   satellite API key (the Hub backchannel principal), the transport must be WSS
   (or a trusted-proxy client cert), and the satellite claim must resolve in
@@ -204,17 +284,18 @@ fail-closed:
   non-human attachment (and vice versa) is rejected.
 - **Continuous authority** — every action dispatch and the 5-second watchdog
   re-run admission; if the refreshed attachment's authority key differs from
-  the initial one, the socket closes with `4401 authority changed`. Server
-  shutdown closes sockets with `1012`.
+  the initial one, the socket closes with `4401 authority changed`.
 
 ### Key path (no Hub, no SSO)
 
-Fleet auth adds the cookie path above; it is never a precondition
+Fleet auth adds the session path above; it is never a precondition
 (operator rule, S13). The same `/companion-ui/companions/<uuid>/ws` upgrade
 also admits an **operator key session**: `Authorization: Bearer <ADMIN_TOKEN>`
 or `<API_KEY>` with the same strict `Host`/`Origin` metadata and nothing
 else — no cookie, no `x-psfn-*` Hub claim or device assertion, no
-`x-identity-claim-*` header. A key that borrows any of those is rejected, and
+`x-identity-claim-*` header. A browser cannot set that header on a WebSocket,
+so it is admitted with `ADMIN_TOKEN` in the HttpOnly `psfn_token` cookie that
+`/fleet/login` sets. A key that borrows any of those claims is rejected, and
 operator keys must be distinct from satellite keys. The socket's origin is
 pinned to the fleet canonical origin when fleet auth is configured, otherwise
 to `COMPANION_UI_ORIGIN` (one exact HTTPS origin, or HTTP on a loopback host,
@@ -222,30 +303,27 @@ the same transport policy as the key-authenticated REST API on that
 listener). Without either the socket is not composed and the gateway logs
 why.
 
-A key session has no Hub device attachment and no fleet authorization
-context, so it is served by the **operator action broker** instead of the
-signed child-assertion broker: `session.ready` reports device
-`operator-key`, the operator ceiling (`text`, `vision`, `image_upload`,
-`touch`, plus `audio_input`/`speech_to_text` when STT is composed; never
-`audio_output`, which is bound to a satellite endpoint) and every relay
-telemetry scope; `hub.session.renew` is refused (there is no assertion to
-renew). Frames dispatch with the key principal exactly as the REST API does:
+A key session has no attachment and no fleet authorization context, so it is
+served by the **operator action broker** instead of the signed child-assertion
+broker: `session.ready` reports device `operator-key`, the same device-free
+ceiling as a signed-in browser (never `audio_output`, which is bound to a
+satellite endpoint) and every relay telemetry scope; `hub.session.renew` is
+refused (there is no assertion to renew). Frames dispatch with the key
+principal exactly as the REST API does:
 `conversation.interact`/`audio`/`touch` become an `api` channel turn for that
 principal (not a `companion-ui` channel turn — that classification comes from
-a Hub attachment), `confirmations.*` use the gateway confirmation queue,
+an attachment), `confirmations.*` use the gateway confirmation queue,
 `artifact.preview`, `conversation.status`, `conversation.interrupt` and
-`tool_activity.subscribe` map onto the key routes, `embodiment.status` reads
-the primary-embodiment state without an attachment (the key session is never
-the primary itself), and `shards.list`/`history`/`interact` go to the
+`tool_activity.subscribe` work as for any other session, `embodiment.status`
+reads the primary-embodiment state without an attachment (the key session is
+never the primary itself), and `shards.list`/`history`/`interact` go to the
 agent's key-authenticated shard route (`api.companion-ui.key-shard.action`):
 the agent accepts only an unscoped `api_key` principal, re-applies the key
 ceiling to the exact raw frame, and speaks to the shard as that key principal
 (no contact binding, no Hub attachment). `shards.interrupt` requires
 `audio_output`, which a key session never holds, so it is denied by the
 ceiling, and `embodiment.handoff` is denied (a handoff moves the embodiment
-onto the requesting device and stays device-bound). The PWA itself still signs in through the Hub; a browser
-that holds an operator key needs a Hub-side intake to use this path, tracked
-separately.
+onto the requesting device and stays device-bound).
 
 ```mermaid
 flowchart TD
@@ -275,7 +353,9 @@ malformed frames fail closed: the adapter sends one `ok: false` result with
 `error.code = denied` and closes the socket. A frame that was admitted and
 then failed inside its dispatcher for a reason other than a typed refusal
 (provider outage, preview crash) is reported as `error.code =
-internal_error` instead. Once the frame's `requestId` was reserved the
+internal_error` instead. A turn that its own socket interrupted ends as
+`error.code = cancelled`; that is an ordinary outcome and the socket stays
+open. Once the frame's `requestId` was reserved the
 failure echoes it (otherwise `requestId: ''`), the gateway logs the error
 with that request id, and no error text reaches the browser.*
 
@@ -284,15 +364,22 @@ with that request id, and no error text reaches the browser.*
 Browser frames have the exact top-level shape
 `{schemaVersion: 1, requestId, action, resource, body}`. The first frame on a
 fresh socket must be `session.configure` with `eventCapabilities`: first
-`approvals.v2`, then any of `reply.deltas.v1`, `thread.history.v1` and
-`embodiment.v1`, each at most once and in this order. Only after that does the
-server send the single `session.ready` frame carrying server-owned device and place
-presentation (from the satellite claim's endpoint display name and static
-location label), the advertised capability ceiling, telemetry scopes, and the
-negotiated event capabilities. The authenticated gateway sends only:
+`approvals.v2`, then any of `reply.deltas.v1` (typed replies arrive piece by
+piece), `thread.history.v1` (the browser may read its thread) and
+`embodiment.v1` (the browser can draw [her body](embodiment.md)), each at most
+once and in this order. Only after that does the server send the single
+`session.ready` frame carrying server-owned device and place presentation (from
+the satellite claim's endpoint display name and static location label; without
+a Hub the device is `browser` or `operator-key` and there is no place), the
+advertised capability ceiling, telemetry scopes, and the granted event
+capabilities. `thread.history.v1` is granted only where the thread outlives the
+connection: to a signed-in browser and to an operator key, not to a Hub
+session. The authenticated gateway sends only:
 
 - one exact server-owned `session.ready` attachment presentation;
 - one exact correlated `result` for each action;
+- correlated `delta` frames with the text of a typed reply that is still being
+  written, where they were negotiated;
 - `event` frames for subscribed companion events (approval lifecycle, artifact
   creation, tool activity, emotion snapshots, and with `embodiment.v1` the
   [movements of her body](./embodiment.md)) filtered to the negotiated
@@ -303,10 +390,11 @@ negotiated event capabilities. The authenticated gateway sends only:
 The client parses every one of these strictly (`gateway-protocol.ts`):
 `parseAttachmentReady` requires exact keys, a bounded device/place label, and
 capability values drawn from closed registry sets; `parseGatewayResult`
-accepts only an empty or well-formed `requestId` with `error.code` `denied` or
-`internal_error` for failures and exact keys for success; `parseGatewayEvent` re-validates the embedded relay event
-through the legacy Hub mirror and additionally requires the v2 approval
-fields when the event is `approval.requested`.
+accepts only an empty or well-formed `requestId` with `error.code` `denied`,
+`internal_error` or `cancelled` for failures and exact keys for success;
+`parseGatewayEvent` re-validates the embedded relay event through the legacy
+Hub mirror and additionally requires the v2 approval fields when the event is
+`approval.requested`.
 
 ## The action contract
 
@@ -314,9 +402,9 @@ The contract lives in `src/boundary/fleet-auth/companion-ui-action.ts` and is
 shared by the gateway, the request-capability classifier, and the adapter:
 
 - **Resources** — the closed `COMPANION_UI_ACTION_RESOURCES` set:
-  `conversation.status`, `conversation.interact`, `conversation.interrupt`,
-  `conversation.touch`, `conversation.audio`, `shards.list`,
-  `shards.history`, `shards.interact`, `shards.interrupt`,
+  `conversation.status`, `conversation.history`, `conversation.interact`,
+  `conversation.interrupt`, `conversation.touch`, `conversation.audio`,
+  `shards.list`, `shards.history`, `shards.interact`, `shards.interrupt`,
   `confirmations.list`, `confirmations.resolve`, `artifact.preview`,
   `tool_activity.subscribe`, `embodiment.status`, `embodiment.handoff`.
 - **Action mapping** — `RESOURCE_ACTION` maps each resource to a fleet action
@@ -329,8 +417,13 @@ shared by the gateway, the request-capability classifier, and the adapter:
   `conversation.interact` needs `text`; `conversation.audio` needs
   `audio_input` + `speech_to_text`; `confirmations.*` needs the `approvals`
   telemetry scope). `compileCompanionUiAction` intersects the server-resolved
-  Hub ceiling and denies with `physical_capability_denied` when a resource
+  ceiling and denies with `physical_capability_denied` when a resource
   exceeds it.
+- **Stopping a reply** — `conversation.interrupt` needs `text`, exactly what
+  starting the reply needed. That grants nothing new, because a socket can only
+  end a turn it started itself and learns nothing by doing so. Speech exists
+  only behind `audio_output`, so a session without it has none to stop;
+  `shards.interrupt` still requires `audio_output`.
 - **Authority rejection** — `rejectAuthorityFields` walks the entire body and
   denies with `authority_forbidden` if any key (case- and
   separator-normalized) matches the forbidden set: `assertion`, `audience`,
@@ -360,9 +453,10 @@ frame it:
 1. compiles the frame against the physical ceiling;
 2. resolves the **current** human fleet authorization context from the session
    token (audience `fleet`, companion, action, correlation id);
-3. requires `exactHumanAttachmentIsCurrent` — the human attachment's
-   companion, principal, provider subject, contact binding, operator grant,
-   and session record must exactly equal the resolved authorization context;
+3. requires the attachment to be current — companion, principal, provider
+   subject, contact binding, operator grant, and session record must exactly
+   equal the resolved authorization context, and for a browser session the
+   thread is derived again as well;
 4. denies `confirmations.resolve` for `guest` operator roles and for approval
    ids the gateway does not attribute to this companion;
 5. for shard resources, resolves the live shard's owner through the agent's
@@ -375,10 +469,17 @@ frame it:
 8. dispatches **only the child** plus separate human/device provenance — the
    operator token never reaches the agent.
 
+For a signed-in browser the agent requires that child assertion: it verifies it
+against the exact raw frame, checks that every human and session field of the
+attachment is the one that was signed, and recomputes the thread
+(`src/channels/api/companion-ui-browser-authority.ts`).
+
 ## Dispatch wiring
 
-`api-surface.ts` composes the adapter with a dispatch port that routes each
-resource:
+`api-surface.ts` composes the adapter with one `CompanionUiFrameDispatcher`
+(`src/boundary/gateway/companion-ui-dispatch.ts`). Each admission only decides
+which authority the agent is told; what a frame then does is decided once, for
+all of them:
 
 - `shards.list` / `shards.history` / `shards.interact` / `shards.interrupt`
   go through `gatewayApiRuntime.handleCompanionUiShardAction`, which forwards
@@ -389,20 +490,31 @@ resource:
 - `confirmations.list` / `confirmations.resolve` go to
   `dispatchCompanionUiApproval`.
 - `conversation.status` returns the gateway runtime health response.
+- `conversation.history` returns the completed turns of the session's thread
+  from the companion's session-history window, oldest first; what does not fit
+  one frame is cut at the old end. A message that is still being answered is in
+  it too, marked `pending: true`, until its turn is on record.
 - `artifact.preview` resolves the relay's preview source and returns
   `artifactId`, `mediaType`, `sizeBytes`, `dataBase64`.
 - `tool_activity.subscribe` returns `{ subscribed: true }`.
-- `conversation.interrupt` aborts the tracked interaction
-  (`activeCompanionUiInteractions`).
-- Prompt-bearing resources run `gatewayApiRuntime.handleChatCompletion` with
-  an interaction `AbortController` (mirroring the socket's signal) so
-  interrupts and socket cancellation propagate into the agent turn.
+- Prompt-bearing resources run `gatewayApiRuntime.handleChatCompletion` inside
+  `CompanionUiInteractions.run` (`src/channels/api/companion-ui-interactions.ts`),
+  whose abort signal propagates into the agent turn.
+- `conversation.interrupt` aborts that signal. Every socket has a
+  `CompanionUiInteractions` of its own, shared by typed, touch, spoken and
+  interrupt frames, so a socket can stop only its own turns and equal request
+  ids on two sockets never collide. The agent names a running shard turn by the
+  same pair: the connection id the gateway gave the socket, and the request id.
+
+A turn belongs to the thread, not to the socket: closing the connection does
+not abort it, and where the thread outlives the connection its reply is found
+in the history.
 
 Under `fleetSsoCompanionUi.guestMode === 'explicit'` a separate
-`guestActionBroker` accepts only `conversation.status`, `conversation.interrupt`,
-`conversation.interact`, `conversation.audio`, and `conversation.touch` on a
-guest attachment — approvals, embodiment, artifacts, and shards are denied for
-guests.
+`guestActionBroker` (Hub path only) accepts only `conversation.status`,
+`conversation.interrupt`, `conversation.interact`, `conversation.audio`, and
+`conversation.touch` on a guest attachment — approvals, embodiment, artifacts,
+and shards are denied for guests.
 
 ## Approvals surface
 
@@ -468,7 +580,8 @@ events. Completed utterances are screened through the intake screening
 service (`screenAudioTranscript`, origin ref `companion-ui-audio:...`) before
 being dispatched as a `conversation.audio` action; `audio.interrupt` cancels
 the active interaction and emits an `interrupt` action event; failures
-terminate the socket.
+terminate the socket. Closing the socket ends the listening, not a reply that
+is already being written.
 
 ```mermaid
 sequenceDiagram
@@ -495,9 +608,9 @@ sequenceDiagram
 ```
 
 *The audio stream is capability-gated end to end: the adapter only advertises
-`audio_input` and `speech_to_text` when the ingress plus screening and
-cancellation ports are configured and the physical ceiling includes both, so
-an absent capability leaves browser capture inert. The client starts a stream
+`audio_input` and `speech_to_text` when the ingress and its screening are
+configured and the physical ceiling includes both, so an absent capability
+leaves browser capture inert. The client starts a stream
 only after `session.ready` advertises `microphone_pcm`, and enforces the same
 1 MiB buffered-byte and 32 pending-ack ceilings on its side.*
 
@@ -545,7 +658,8 @@ The existing badge PCM ingress remains its separately authenticated transport.
   `decisionId`, and a reason from
   `user_requested | device_replacement | recovery`; the authority denies on
   decision replay, cross-companion decisions, stale generations, non-current
-  attachments, missing Partner authority, and already-primary states.
+  attachments, missing Partner authority, and already-primary states. It needs
+  an enrolled Hub device; a session without one is denied.
 
 Neither authentication nor reconnection claims primary embodiment: the
 `session.ready` device/place presentation is displayed separately and the
@@ -576,11 +690,33 @@ The client is a React 19 + Vite PWA rooted at `companion-ui/src`:
 - `lib/stream/hub-stream.ts` is the client state store that derives session,
   message, approval, artifact, tool-activity, and voice-playback state from
   the parsed frames; `fleet-session.ts` reads and validates the status
-  endpoint (no-store required) and serializes login/logout/refresh
-  transitions through `navigator.locks`.
+  endpoint (no-store required), serializes login/logout/refresh
+  transitions through `navigator.locks`, and renews the session at half of its
+  idle time, or at three quarters while somebody is speaking or a reply is
+  being written.
 - The fleet roster (`fleet-roster.ts`) feeds the companion selector: the
   active companion is expressed only by opening that companion's exact
   server-issued websocket path.
+
+### Losing the connection
+
+Connections end often and for ordinary reasons: a renewed session, another tab
+renewing it, a gateway restart, a network change. The app asks the session
+status who is signed in and decides by the opaque `displayStateBinding`:
+
+- the same person keeps thread, draft and view, and is reconnected;
+- another person, or nobody, clears everything the page holds. A guest cannot
+  be recognised and is always cleared;
+- without an answer (the gateway is down, the device is offline) the page is
+  cleared as well, because nothing says who may see it. The app tries again by
+  itself, with a back-off of up to 30 seconds.
+
+The thread then comes from `conversation.history`
+(`lib/stream/thread-history.ts`). A `pending` message says that its reply is
+still being written, and the history is read again every 3 seconds until the
+reply is there. A message that the server does not have, or whose turn ended
+without a reply, stays visible as not answered; it is never sent again by
+itself. Transcripts and drafts are kept in memory only, never on the device.
 
 ## PWA and service worker
 
@@ -607,14 +743,15 @@ container builds, deterministic bundle hash locally):
 
 ## Capability ceiling and fail-closed semantics
 
-The physical capability ceiling is the intersection of the authenticated Hub
-satellite's registry claim (capabilities and telemetry scopes) with the
-per-resource ceiling table, then with the broker's authorization decisions.
-Surfaces stay inert until the hub acks them: approvals require the
-`approvals` telemetry scope plus the `approvals.v2` event capability;
-artifact and tool-activity families are only relayed to satellites that
-advertise them; audio input requires `audio_input` + `speech_to_text` plus
-the gateway ingress wiring. Every fail-closed path is exercised in tests:
+The physical capability ceiling is the intersection of what the session was
+admitted with (the Hub satellite's registry claim, or the device-free ceiling
+of a browser session or operator key) with the per-resource ceiling table, then
+with the broker's authorization decisions. Surfaces stay inert until the server
+acks them: approvals require the `approvals` telemetry scope plus the
+`approvals.v2` event capability; artifact and tool-activity families are only
+relayed to sessions that hold their scope; audio input requires `audio_input` +
+`speech_to_text` plus the gateway ingress wiring. Every fail-closed path is
+exercised in tests:
 malformed frames, forbidden authority fields, duplicate or exhausted request
 ids, sequence or backpressure violations, capability gaps, owner mismatches,
 and authority changes all deny and close the socket.
@@ -645,6 +782,16 @@ Focused server-side suites cover:
 - the websocket adapter (`companion-ui-websocket.test.ts`) — upgrade metadata,
   query-bearing paths rejected, session configure/ready, event projection,
   audio control, authority changes;
+- signed-in browsers against the composed gateway surface, on a real port with
+  real sockets and a real agent backend per companion
+  (`src/app/gateway/companion-ui-browser-admission.test.ts`,
+  `companion-ui-browser-conversation.test.ts`,
+  `companion-ui-browser-audio.test.ts`) — refused upgrades, loss of authority,
+  two people on one companion, one person on two companions, history,
+  interrupts, speech;
+- the agent's side of a browser session
+  (`agent-backend-browser-session.test.ts`) — mismatched attachments refused,
+  and the turn compared field by field with that of a Hub human;
 - the action broker (`companion-ui-action-broker.test.ts`) — exact attachment
   matching, guest denial on resolution, shard ownership, child-assertion
   digest verification;

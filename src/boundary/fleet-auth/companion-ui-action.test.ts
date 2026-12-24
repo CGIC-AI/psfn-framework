@@ -1,5 +1,6 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import type { SatelliteCapability } from '../../shared/contracts/satellite-registry.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import {
   CompanionUiProtocolError,
@@ -134,6 +135,26 @@ describe('Companion UI action target', () => {
       'companion.interact',
       { region: 'head', count: 1, durationMs: 250 },
     ))).toThrow(CompanionUiProtocolError);
+  });
+
+  // psfn-framework-glipp
+  it('lets a text session stop its typed reply and widens no other stop or spoken capability', () => {
+    const text = { capabilities: ['text'] as const, telemetryScopes: [] };
+    const compile = (resource: string, body: unknown, capabilities: readonly SatelliteCapability[]) => (
+      compileCompanionUiAction(raw(resource, 'companion.interact', body), companionId, {
+        ...text, capabilities,
+      }).frame.resource
+    );
+    expect(compile('conversation.interrupt', { interactionId: 'turn-1' }, ['text'])).toBe('conversation.interrupt');
+    for (const [resource, body, capabilities] of [
+      ['conversation.interrupt', { interactionId: 'turn-1' }, ['touch', 'audio_input', 'speech_to_text']],
+      ['shards.interrupt', { shardId: 'shard-live-1', interactionId: 'turn-1' }, ['text']],
+      ['conversation.audio', { transcript: 'hello' }, ['text']],
+      ['conversation.touch', { kind: 'headpat', region: 'head', count: 1, durationMs: 1 }, ['text']],
+    ] as const) {
+      expect(() => compile(resource, body, capabilities), resource)
+        .toThrowError(expect.objectContaining({ code: 'physical_capability_denied' }));
+    }
   });
 
   it('intersects human action with the physical capability ceiling', () => {

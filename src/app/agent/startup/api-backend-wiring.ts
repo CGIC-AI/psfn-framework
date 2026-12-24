@@ -255,7 +255,7 @@ export async function wireAgentApiBackend(
   gateway.onApiChatCompletion((params) => apiBackend.handleChatCompletion(params));
   gateway.onApiChatCancel((params) => apiBackend.cancelChatCompletion(params));
   gateway.onCompanionUiShardActions({
-    hubAttachment: (params) => apiBackend.handleCompanionUiShardAction(params),
+    fleetHuman: (params) => apiBackend.handleCompanionUiShardAction(params),
     operatorKey: (params) => apiBackend.handleCompanionUiKeyShardAction(params),
   });
   gateway.onShardOwner((params) => Promise.resolve(apiBackend.handleShardOwner(params)));

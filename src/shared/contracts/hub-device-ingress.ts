@@ -52,6 +52,21 @@ export interface HubDevicePrincipalSnapshot extends Omit<HubDevicePrincipal, 'is
   expiresAt: string;
 }
 
+/** The fleet human behind an attachment, as the gateway resolved them. */
+export type AttachedHumanSnapshot = Readonly<{
+  kind: 'human';
+  principalId: string;
+  companionId: string;
+  providerSubject: Readonly<{ provider: 'discord'; subjectId: string }>;
+  contact: Readonly<{ bindingId: string; contactId: string; bindingVersion: number }>;
+  operator: Readonly<{
+    grantId: string;
+    role: 'owner' | 'admin' | 'member' | 'guest';
+    grantVersion: number;
+  }>;
+  session: Readonly<{ recordId: string; authorityGeneration: number; globalAuthEpoch: number }>;
+}>;
+
 export interface HubDeviceAttachmentSnapshot {
   readonly attachmentId: string;
   readonly disposition: 'created' | 'retry' | 'guest_created' | 'human_detached';
@@ -60,19 +75,7 @@ export interface HubDeviceAttachmentSnapshot {
     principal: Readonly<HubDevicePrincipalSnapshot>;
     connectionId: string;
   }>;
-  readonly actor: Readonly<{
-    kind: 'human';
-    principalId: string;
-    companionId: string;
-    providerSubject: Readonly<{ provider: 'discord'; subjectId: string }>;
-    contact: Readonly<{ bindingId: string; contactId: string; bindingVersion: number }>;
-    operator: Readonly<{
-      grantId: string;
-      role: 'owner' | 'admin' | 'member' | 'guest';
-      grantVersion: number;
-    }>;
-    session: Readonly<{ recordId: string; authorityGeneration: number; globalAuthEpoch: number }>;
-  } | {
+  readonly actor: AttachedHumanSnapshot | Readonly<{
     kind: 'guest';
     companionId: string;
   }>;
@@ -112,6 +115,45 @@ function isPositiveInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && Number(value) >= 1;
 }
 
+/**
+ * `isAuthorityRecordId` checks the binding and grant ids, the one part that
+ * differs between attachments: not every admitted human has durable rows there.
+ */
+export function isAttachedHumanSnapshot(
+  actor: unknown,
+  isAuthorityRecordId: (id: unknown) => boolean,
+): actor is AttachedHumanSnapshot {
+  return isRecord(actor)
+    && actor.kind === 'human'
+    && hasExactKeys(
+      actor,
+      ['kind', 'principalId', 'companionId', 'providerSubject', 'contact', 'operator', 'session'],
+    )
+    && isRfc4122Uuid(actor.principalId)
+    && isRfc4122Uuid(actor.companionId)
+    && isRecord(actor.providerSubject)
+    && hasExactKeys(actor.providerSubject, ['provider', 'subjectId'])
+    && actor.providerSubject.provider === 'discord'
+    && typeof actor.providerSubject.subjectId === 'string'
+    && /^[1-9][0-9]{16,19}$/u.test(actor.providerSubject.subjectId)
+    && isRecord(actor.contact)
+    && hasExactKeys(actor.contact, ['bindingId', 'contactId', 'bindingVersion'])
+    && isAuthorityRecordId(actor.contact.bindingId)
+    && typeof actor.contact.contactId === 'string'
+    && actor.contact.contactId.length > 0
+    && isPositiveInteger(actor.contact.bindingVersion)
+    && isRecord(actor.operator)
+    && hasExactKeys(actor.operator, ['grantId', 'role', 'grantVersion'])
+    && isAuthorityRecordId(actor.operator.grantId)
+    && ['owner', 'admin', 'member', 'guest'].includes(String(actor.operator.role))
+    && isPositiveInteger(actor.operator.grantVersion)
+    && isRecord(actor.session)
+    && hasExactKeys(actor.session, ['recordId', 'authorityGeneration', 'globalAuthEpoch'])
+    && isRfc4122Uuid(actor.session.recordId)
+    && isPositiveInteger(actor.session.authorityGeneration)
+    && isPositiveInteger(actor.session.globalAuthEpoch);
+}
+
 export function isHubDeviceAttachmentSnapshot(value: unknown): value is HubDeviceAttachmentSnapshot {
   if (!isRecord(value)
     || !hasExactKeys(value, ['attachmentId', 'disposition', 'deviceActor', 'actor', 'channel'])
@@ -135,36 +177,5 @@ export function isHubDeviceAttachmentSnapshot(value: unknown): value is HubDevic
     return hasExactKeys(value.actor, ['kind', 'companionId'])
       && isRfc4122Uuid(value.actor.companionId);
   }
-  if (value.actor.kind !== 'human'
-    || !hasExactKeys(
-      value.actor,
-      ['kind', 'principalId', 'companionId', 'providerSubject', 'contact', 'operator', 'session'],
-    )
-    || !isRfc4122Uuid(value.actor.principalId)
-    || !isRfc4122Uuid(value.actor.companionId)
-    || !isRecord(value.actor.providerSubject)
-    || !hasExactKeys(value.actor.providerSubject, ['provider', 'subjectId'])
-    || value.actor.providerSubject.provider !== 'discord'
-    || typeof value.actor.providerSubject.subjectId !== 'string'
-    || !/^[1-9][0-9]{16,19}$/u.test(value.actor.providerSubject.subjectId)
-    || !isRecord(value.actor.contact)
-    || !hasExactKeys(value.actor.contact, ['bindingId', 'contactId', 'bindingVersion'])
-    || !isRfc4122Uuid(value.actor.contact.bindingId)
-    || typeof value.actor.contact.contactId !== 'string'
-    || value.actor.contact.contactId.length === 0
-    || !isPositiveInteger(value.actor.contact.bindingVersion)
-    || !isRecord(value.actor.operator)
-    || !hasExactKeys(value.actor.operator, ['grantId', 'role', 'grantVersion'])
-    || !isRfc4122Uuid(value.actor.operator.grantId)
-    || !['owner', 'admin', 'member', 'guest'].includes(String(value.actor.operator.role))
-    || !isPositiveInteger(value.actor.operator.grantVersion)
-    || !isRecord(value.actor.session)
-    || !hasExactKeys(
-      value.actor.session,
-      ['recordId', 'authorityGeneration', 'globalAuthEpoch'],
-    )
-    || !isRfc4122Uuid(value.actor.session.recordId)
-    || !isPositiveInteger(value.actor.session.authorityGeneration)
-    || !isPositiveInteger(value.actor.session.globalAuthEpoch)) return false;
-  return true;
+  return isAttachedHumanSnapshot(value.actor, isRfc4122Uuid);
 }

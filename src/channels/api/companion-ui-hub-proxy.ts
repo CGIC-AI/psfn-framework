@@ -1,43 +1,7 @@
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { Duplex } from 'node:stream';
-
-const SESSION_COOKIE_NAME = '__Host-psfn_session';
-const SESSION_COOKIE_VALUE = /^[A-Za-z0-9_-]{43}$/u;
-
-export type CompanionUiSessionCookie =
-  | { state: 'absent' }
-  | { state: 'valid'; cookie: string }
-  | { state: 'invalid' };
-
-/**
- * Browsers send every cookie for the host in one Cookie header, so the session
- * cookie is found by pair, not by matching the whole header. Unrelated cookies
- * are ignored and never forwarded; a duplicated or malformed session cookie,
- * or more than one Cookie header, fails closed.
- */
-export function resolveCompanionUiSessionCookie(
-  cookieHeaderCount: number,
-  header: string | undefined,
-): CompanionUiSessionCookie {
-  if (cookieHeaderCount > 1) return { state: 'invalid' };
-  if (cookieHeaderCount === 0 || header === undefined) return { state: 'absent' };
-  const values = header.split(';')
-    .map(pair => pair.trim())
-    .filter(pair => pair.length > 0)
-    .flatMap((pair) => {
-      const separator = pair.indexOf('=');
-      return separator > 0 && pair.slice(0, separator).trim() === SESSION_COOKIE_NAME
-        ? [pair.slice(separator + 1).trim()]
-        : [];
-    });
-  if (values.length === 0) return { state: 'absent' };
-  const [value] = values;
-  if (values.length !== 1 || value === undefined || !SESSION_COOKIE_VALUE.test(value)) {
-    return { state: 'invalid' };
-  }
-  return { state: 'valid', cookie: `${SESSION_COOKIE_NAME}=${value}` };
-}
+import { FLEET_AUTH_SESSION_COOKIE_NAME, resolveFleetSessionCookie } from './server/fleet-auth-cookie.js';
 
 /** The public leg contains only browser metadata; Hub adds its own authority. */
 export function proxyCompanionUiBrowserUpgrade(input: {
@@ -53,10 +17,7 @@ export function proxyCompanionUiBrowserUpgrade(input: {
   const origin = new URL(input.hubOrigin);
   const canonical = new URL(input.canonicalOrigin);
   const names = request.rawHeaders.filter((_, index) => index % 2 === 0).map(name => name.toLowerCase());
-  const session = resolveCompanionUiSessionCookie(
-    names.filter(name => name === 'cookie').length,
-    request.headers.cookie,
-  );
+  const session = resolveFleetSessionCookie(request);
   if (request.headers.host !== canonical.host || request.headers.origin !== canonical.origin
     || !['host', 'origin'].every(name => names.filter(entry => entry === name).length === 1)
     || names.some(name => name === 'authorization' || name === 'sec-websocket-protocol'
@@ -72,7 +33,7 @@ export function proxyCompanionUiBrowserUpgrade(input: {
       headers: {
         Host: canonical.host,
         Origin: canonical.origin,
-        ...(session.state === 'valid' ? { Cookie: session.cookie } : {}),
+        ...(session.state === 'valid' ? { Cookie: `${FLEET_AUTH_SESSION_COOKIE_NAME}=${session.token}` } : {}),
         Connection: 'Upgrade',
         Upgrade: 'websocket',
         'Sec-WebSocket-Key': String(request.headers['sec-websocket-key'] ?? ''),

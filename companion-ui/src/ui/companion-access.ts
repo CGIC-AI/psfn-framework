@@ -22,7 +22,12 @@ export function presentAccess(access: AccessState): CompanionUiAccessPresentatio
     case 'signed_out':
       return { state: 'signed_out', humanLabel: 'Signed out', humanDetail: 'No Partner attached', guestAvailable: access.guestMode === 'explicit' };
     case 'signed_in':
-      return { state: 'signed_in', humanLabel: access.human.label, humanDetail: `Discord · ${access.human.role}`, guestAvailable: false };
+      return {
+        state: 'signed_in',
+        humanLabel: access.human.label,
+        humanDetail: `${access.human.provider === 'admin_token' ? 'Administrator token' : 'Discord'} · ${access.human.role}`,
+        guestAvailable: false,
+      };
     case 'guest':
       return { state: 'guest', humanLabel: 'Guest', humanDetail: 'No cluster Partner attached', guestAvailable: true };
   }

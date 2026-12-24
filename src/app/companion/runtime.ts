@@ -1399,6 +1399,7 @@ async function composeCompanionRuntime(
     llmProvider,
     promptRegistry: promptState.registry,
     proactiveOutbound,
+    outreachOutbox,
     companionName: card.data.name,
     postTurnActions,
   });

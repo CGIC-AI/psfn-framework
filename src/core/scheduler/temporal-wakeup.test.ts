@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,10 @@ import {
   type TemporalWakeupConfig,
 } from '../../system/config/scheduler-config.js';
 import { ExternalCommunicationRateLimiter } from '../../system/capabilities/safeguards.js';
+import {
+  resetRuntimeChannelEnvelopeLabels,
+  setRuntimeChannelEnvelopeLabels,
+} from '../../system/trust/runtime-channel-labels.js';
 import {
   createApprovedPrimaryChannelPolicy,
   ProactiveOutboundDispatcher,
@@ -115,7 +119,7 @@ function wakeNoteEntry(timestamp: number, source = TEMPORAL_WAKEUP_MORNING_NOTE_
   });
 }
 
-const session = { sessionId: 'api:main', channelType: 'api', timestamp: DAY1_NIGHT };
+const session = { sessionId: 'api:main', channelId: 'api:main', channelType: 'api', timestamp: DAY1_NIGHT };
 
 beforeEach(() => {
   vi.stubEnv('TZ', 'UTC');
@@ -293,7 +297,7 @@ describe('evaluateMorningWakeEligibility', () => {
     })).toMatchObject({ allowed: false, reason: 'no_partner_activity' });
 
     expect(evaluateMorningWakeEligibility({
-      session: { sessionId: 'internal:reflection:daily', channelType: 'api', timestamp: DAY1_NIGHT },
+      session: { sessionId: 'internal:reflection:daily', channelId: 'internal:reflection:daily', channelType: 'api', timestamp: DAY1_NIGHT },
       recentEntries: [entry({ role: 'user', timestamp: DAY1_EVENING })],
       fullTurnMaxIdleMs: 1,
       minPartnerIdleMs: 60 * 60_000,
@@ -301,7 +305,7 @@ describe('evaluateMorningWakeEligibility', () => {
     })).toMatchObject({ allowed: false, reason: 'internal_session' });
 
     expect(evaluateMorningWakeEligibility({
-      session: { sessionId: 'twitter:timeline', channelType: 'api', timestamp: DAY1_NIGHT },
+      session: { sessionId: 'twitter:timeline', channelId: 'twitter:timeline', channelType: 'api', timestamp: DAY1_NIGHT },
       recentEntries: [entry({ channelId: 'twitter:timeline', role: 'user', timestamp: DAY1_EVENING })],
       fullTurnMaxIdleMs: 1,
       minPartnerIdleMs: 60 * 60_000,
@@ -723,6 +727,7 @@ describe('morning wake outward phase', () => {
     const port: TemporalWakeupSessionManagerPort = {
       resolveStartupSessionMetadata: () => ({
         sessionId: input?.sessionId ?? 'api:main',
+        channelId: input?.sessionId ?? 'api:main',
         channelType: input?.channelType ?? 'discord',
         timestamp: partnerAt,
       }),
@@ -1107,6 +1112,7 @@ describe('temporal wake handler entry-read preflights', () => {
       sessionManager: {
         resolveStartupSessionMetadata: () => ({
           sessionId: 'api:main',
+          channelId: 'api:main',
           channelType: 'api',
           timestamp: DAY2_MORNING - 30 * 60_000,
           lastRole: 'user',
@@ -1142,6 +1148,7 @@ describe('temporal wake handler entry-read preflights', () => {
       sessionManager: {
         resolveStartupSessionMetadata: () => ({
           sessionId: 'api:main',
+          channelId: 'api:main',
           channelType: 'api',
           timestamp: DAY2_MORNING - 30 * 60_000,
           lastRole: 'system',
@@ -1178,6 +1185,7 @@ describe('temporal wake handler entry-read preflights', () => {
       sessionManager: {
         resolveStartupSessionMetadata: () => ({
           sessionId: 'api:main',
+          channelId: 'api:main',
           channelType: 'api',
           timestamp: nowMs - 30 * 60_000,
           lastRole: 'assistant',
@@ -1214,6 +1222,7 @@ describe('temporal wake handler entry-read preflights', () => {
       sessionManager: {
         resolveStartupSessionMetadata: () => ({
           sessionId: 'api:main',
+          channelId: 'api:main',
           channelType: 'api',
           timestamp: nowMs - 30 * 60_000,
           lastRole: 'system',
@@ -1254,6 +1263,7 @@ describe('temporal wake handler entry-read preflights', () => {
           const latest = persisted.at(-1);
           return {
             sessionId: 'api:main',
+            channelId: 'api:main',
             channelType: 'api',
             timestamp: latest?.timestamp ?? DAY1_EVENING,
             lastRole: latest?.role ?? 'user',
@@ -1302,6 +1312,7 @@ describe('temporal wake handler entry-read preflights', () => {
           const latest = persisted.at(-1);
           return {
             sessionId: 'api:main',
+            channelId: 'api:main',
             channelType: 'api',
             timestamp: latest?.timestamp ?? lastConversationAt,
             lastRole: latest?.role ?? 'user',
@@ -1334,6 +1345,7 @@ describe('idle refresher lane', () => {
     const port: TemporalWakeupSessionManagerPort = {
       resolveStartupSessionMetadata: () => ({
         sessionId: 'api:main',
+        channelId: 'api:main',
         channelType: 'api',
         timestamp: lastExchangeAt,
         lastRole: 'user',
@@ -1416,6 +1428,7 @@ function makeFanoutPort(channels: readonly FanoutChannelFixture[]): {
   const byId = new Map(channels.map(channel => [channel.sessionId, channel]));
   const metadata = (fixture: FanoutChannelFixture): StartupSessionMetadata => ({
     sessionId: fixture.sessionId,
+    channelId: fixture.sessionId,
     channelType: fixture.channelType,
     timestamp: fixture.entries.reduce((latest, e) => Math.max(latest, e.timestamp), 0),
   });
@@ -1618,7 +1631,7 @@ describe('temporal wake fan-out across channels (2x37.3)', () => {
       entry({ channelId: DISCORD, role: 'user', timestamp: DAY1_EVENING }),
     ];
     const { port, appended } = makeFanoutPort([
-      { sessionId: DISCORD, channelType: 'discord', entries: conversations },
+      { sessionId: DISCORD, channelId: DISCORD, channelType: 'discord', entries: conversations },
     ]);
     let scheduler = new Scheduler(new EventBus(), {
       tickIntervalMs: 60_000,
@@ -1719,6 +1732,187 @@ describe('temporal wake fan-out across channels (2x37.3)', () => {
 
 });
 
+describe('morning wake for a channel split over several journal chains (ik47b.8)', () => {
+  const PRIMARY_DM = '123456789012345678';
+  const OTHER_CHANNEL = '223456789012345678';
+  const APPROVED_WAKE = 'good morning, the kettle is on';
+  let dir: string;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    dir = mkdtempSync(join(tmpdir(), 'psfn-wakeup-chains-'));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function writeChain(filename: string, channelId: string, entries: Array<[SessionEntry['role'], string, number]>): void {
+    writeFileSync(join(dir, filename), entries.map(([role, content, timestamp], index) => `${JSON.stringify({
+      type: 'message',
+      id: index + 1,
+      channelId,
+      role,
+      content,
+      timestamp,
+      ...(role === 'user' ? { authorId: 'user-1', authorName: 'Example Person' } : {}),
+    })}\n`).join(''));
+  }
+
+  /** One process lifetime: a fresh store, session manager and wake lane over the same journals. */
+  function startWakeProcess(): {
+    mgr: SessionManager;
+    scheduler: Scheduler;
+    sent: Array<{ channelId: string; content: string }>;
+    wakeTurns: string[];
+    resolveContactTimeZone: ReturnType<typeof vi.fn>;
+  } {
+    const eventBus = new EventBus();
+    const store = new SessionStore(dir);
+    const mgr = new SessionManager(store, { ...makeConfig(), dataDir: dir }, eventBus);
+    const scheduler = new Scheduler(eventBus, { tickIntervalMs: 60_000, heartbeatIntervalMs: 1_800_000 });
+    const sent: Array<{ channelId: string; content: string }> = [];
+    const wakeTurns: string[] = [];
+    const resolveContactTimeZone = vi.fn(async () => null);
+    const dispatcher = new ProactiveOutboundDispatcher({
+      sender: { send: async (channelId, content) => { sent.push({ channelId, content }); } },
+      rateLimiter: new ExternalCommunicationRateLimiter(),
+      isApprovedPrimaryChannel: createApprovedPrimaryChannelPolicy(PRIMARY_DM),
+    });
+    registerTemporalWakeupTasks({
+      scheduler,
+      sessionManager: mgr,
+      config: makeWakeConfig({ refresher: { enabled: false } }),
+      invokeWakeTurn: async ({ channelId }) => {
+        wakeTurns.push(channelId);
+        return APPROVED_WAKE;
+      },
+      resolveContactTimeZone,
+      dispatchOutbound: input => dispatcher.dispatch(input),
+    });
+    return { mgr, scheduler, sent, wakeTurns, resolveContactTimeZone };
+  }
+
+  function writePrimaryDmChains(): void {
+    writeChain('20260609_primary-dm_example_111111.jsonl', PRIMARY_DM, [
+      ['user', 'the older half of the conversation', DAY1_EVENING - 6 * 60 * 60_000],
+    ]);
+    writeChain('20260610_primary-dm_example_222222.jsonl', PRIMARY_DM, [
+      ['user', 'goodnight', DAY1_EVENING],
+      ['assistant', 'sleep well', DAY1_NIGHT],
+    ]);
+  }
+
+  it('sends the wake message to the approved channel, not to a chain of it', async () => {
+    writePrimaryDmChains();
+    vi.setSystemTime(new Date(DAY2_MORNING));
+    const run = startWakeProcess();
+    // The index really does list this one channel as two chain sessions.
+    const rows = run.mgr.listRecentlyActiveChannels({ lookbackMs: 72 * 60 * 60_000 });
+    expect(rows.map(row => row.sessionId)).toEqual([
+      expect.stringMatching(/^123456789012345678#.*222222$/u),
+      expect.stringMatching(/^123456789012345678#.*111111$/u),
+    ]);
+    expect(rows.map(row => row.channelId)).toEqual([PRIMARY_DM, PRIMARY_DM]);
+
+    await runMorningHandler(run.scheduler);
+
+    expect(run.sent).toEqual([{ channelId: PRIMARY_DM, content: APPROVED_WAKE }]);
+    expect(run.wakeTurns).toEqual([PRIMARY_DM]);
+    expect(run.resolveContactTimeZone.mock.calls).toEqual([[PRIMARY_DM]]);
+  });
+
+  it('wakes the channel once a day even when a restart and a newer chain hide the first wake', async () => {
+    writePrimaryDmChains();
+    vi.setSystemTime(new Date(DAY2_MORNING));
+    const first = startWakeProcess();
+    await runMorningHandler(first.scheduler);
+    expect(first.sent).toHaveLength(1);
+
+    // After the wake the conversation continues in a third chain, so the note
+    // that proves today's wake no longer sits in the newest one.
+    writeChain('20260611_primary-dm_example_333333.jsonl', PRIMARY_DM, [
+      ['user', 'good morning to you too', DAY2_MORNING + 30 * 60_000],
+    ]);
+    vi.setSystemTime(new Date(DAY2_MORNING + 5 * 60 * 60_000));
+    const restarted = startWakeProcess();
+    expect(findLatestTemporalWakeupNoteAt(
+      restarted.mgr.getRecentSessionEntries(PRIMARY_DM, 64),
+    )).toBeUndefined();
+
+    await runMorningHandler(restarted.scheduler);
+
+    expect(restarted.sent).toEqual([]);
+    expect(restarted.wakeTurns).toEqual([]);
+  });
+
+  it('finds the first wake in a chain the partner never wrote in', async () => {
+    // The newest chain holds only the companion's own message, so it is not a
+    // recently-active row, yet it is where the wake note lands.
+    writePrimaryDmChains();
+    writeChain('20260611_primary-dm_example_333333.jsonl', PRIMARY_DM, [
+      ['assistant', 'one more thought before the morning', DAY2_MORNING - 5 * 60 * 60_000],
+    ]);
+    vi.setSystemTime(new Date(DAY2_MORNING));
+    const first = startWakeProcess();
+    await runMorningHandler(first.scheduler);
+    expect(first.sent).toHaveLength(1);
+
+    vi.setSystemTime(new Date(DAY2_MORNING + 5 * 60 * 60_000));
+    const restarted = startWakeProcess();
+    await runMorningHandler(restarted.scheduler);
+
+    expect(restarted.sent).toEqual([]);
+  });
+
+  it('sends to the physical channel after the operator reset its session', async () => {
+    writePrimaryDmChains();
+    vi.setSystemTime(new Date(DAY1_NIGHT + 60_000));
+    const run = startWakeProcess();
+    run.mgr.resetSourceChannelSession({ sourceChannelId: PRIMARY_DM, reason: 'fresh start' });
+    run.mgr.recordUserMessage(PRIMARY_DM, 'first line after the reset', 'user-1', 'Example Person');
+
+    vi.setSystemTime(new Date(DAY2_MORNING));
+    await runMorningHandler(run.scheduler);
+
+    expect(run.sent).toEqual([{ channelId: PRIMARY_DM, content: APPROVED_WAKE }]);
+    expect(findLatestTemporalWakeupNoteAt(
+      run.mgr.getRecentSessionEntries(PRIMARY_DM, 64),
+    )).toBe(DAY2_MORNING);
+  });
+
+  it('still refuses a split channel the operator did not approve, naming the channel', async () => {
+    writeChain('20260609_other_example_111111.jsonl', OTHER_CHANNEL, [
+      ['user', 'older line', DAY1_EVENING - 60 * 60_000],
+    ]);
+    writeChain('20260610_other_example_222222.jsonl', OTHER_CHANNEL, [
+      ['user', 'newer line', DAY1_EVENING],
+    ]);
+    vi.setSystemTime(new Date(DAY2_MORNING));
+    const run = startWakeProcess();
+
+    await expect(runMorningHandler(run.scheduler)).rejects.toThrow(
+      new RegExp(`channel_not_approved_for_primary\\. Refused channel: ${OTHER_CHANNEL}\\. `, 'u'),
+    );
+    expect(run.sent).toEqual([]);
+  });
+
+  it('keeps the wake out of a split channel the operator labelled public', async () => {
+    writePrimaryDmChains();
+    vi.setSystemTime(new Date(DAY2_MORNING));
+    setRuntimeChannelEnvelopeLabels({ [PRIMARY_DM]: { privacy: 'public' } });
+    try {
+      const run = startWakeProcess();
+      await runMorningHandler(run.scheduler);
+
+      expect(run.wakeTurns).toEqual([]);
+      expect(run.sent).toEqual([]);
+    } finally {
+      resetRuntimeChannelEnvelopeLabels();
+    }
+  });
+});
+
 describe('listRecentlyActiveChannels (real session manager)', () => {
   let dir: string;
   let store: SessionStore;
@@ -1796,7 +1990,7 @@ describe('day-scoped catch-up summary (2x37.5)', () => {
       entry({ channelId: 'discord:dm-alpha', role: 'assistant', timestamp: dayCAssistant, content: 'day C reply' }),
     ];
     const { port } = makeFanoutPort([
-      { sessionId: 'discord:dm-alpha', channelType: 'discord', entries: spanning },
+      { sessionId: 'discord:dm-alpha', channelId: 'discord:dm-alpha', channelType: 'discord', entries: spanning },
     ]);
 
     let captured: SessionEntry[] | undefined;

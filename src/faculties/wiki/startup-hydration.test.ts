@@ -17,6 +17,7 @@ describe('hydrateStartupWikiContexts', () => {
     const sessionManager = {
       resolveStartupSessionMetadata: vi.fn(() => ({
         sessionId: 'discord:restored',
+        channelId: 'discord:restored',
         channelType: 'discord' as const,
         timestamp: 1,
       })),
@@ -93,6 +94,7 @@ describe('hydrateStartupWikiContexts', () => {
     const sessionManager = {
       resolveStartupSessionMetadata: vi.fn(() => ({
         sessionId: 'discord:restored',
+        channelId: 'discord:restored',
         channelType: 'discord' as const,
         timestamp: 1,
       })),
@@ -145,6 +147,7 @@ describe('hydrateStartupWikiContexts', () => {
       sessionManager: {
         resolveStartupSessionMetadata: vi.fn((): StartupSessionMetadata => ({
           sessionId: 'discord:restored',
+          channelId: 'discord:restored',
           channelType: 'discord',
           timestamp: 1,
         })),

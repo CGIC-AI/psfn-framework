@@ -378,7 +378,7 @@ function buildRuntime(options: {
   });
 
   const sessionManager: FakeSessionManager = {
-    resolveStartupSessionMetadata: () => ({ sessionId: 'api:main', channelType: 'api', timestamp: lastAt }),
+    resolveStartupSessionMetadata: () => ({ sessionId: 'api:main', channelId: 'api:main', channelType: 'api', timestamp: lastAt }),
     listRecentlyActiveChannels: ({ lookbackMs, nowMs = Date.now() }) => {
       const session = sessionManager.resolveStartupSessionMetadata();
       if (!session) return [];
@@ -467,6 +467,7 @@ describe('registerFreeTimeTasks', () => {
     const getRecentSessionEntries = vi.fn(() => []);
     sessionManager.resolveStartupSessionMetadata = () => ({
       sessionId: 'api:main',
+      channelId: 'api:main',
       channelType: 'api',
       timestamp: nowMs - 30 * 60_000,
       lastRole: 'user',
@@ -501,6 +502,7 @@ describe('registerFreeTimeTasks', () => {
     const getRecentMessages = vi.fn(originalGetRecentMessages);
     sessionManager.resolveStartupSessionMetadata = () => ({
       sessionId: 'api:main',
+      channelId: 'api:main',
       channelType: 'api',
       timestamp: nowMs - 30 * 60_000,
       lastRole: 'system',
@@ -1170,6 +1172,7 @@ describe('free-time continuity identity is lane-independent', () => {
     runtime.resolveWorkspaceChannelId = resolveWorkspaceChannelId;
     sessionManager.resolveStartupSessionMetadata = () => ({
       sessionId: 'api:main',
+      channelId: 'api:main',
       channelType: 'api',
       timestamp: nowMs - 30 * 60_000,
       lastRole: 'user',

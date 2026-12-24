@@ -1706,6 +1706,7 @@ describe('SessionManager', () => {
     const resolved = mgr.resolveStartupSessionMetadata('reuse_latest_session');
     expect(resolved).not.toBeNull();
     expect(resolved?.sessionId).toBe('discord:chan-1');
+    expect(resolved?.channelId).toBe('discord:chan-1');
     expect(resolved?.channelType).toBe('discord');
     expect(typeof resolved?.timestamp).toBe('number');
     expect(resolved?.lastRole).toBe('user');

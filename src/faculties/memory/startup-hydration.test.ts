@@ -9,6 +9,7 @@ describe('hydrateStartupActiveMemoryContexts', () => {
     const sessionManager = {
       resolveStartupSessionMetadata: vi.fn(() => ({
         sessionId: 'discord:restored',
+        channelId: 'discord:restored',
         channelType: 'discord',
         timestamp: 1,
       })),
@@ -99,6 +100,7 @@ describe('hydrateStartupActiveMemoryContexts', () => {
       isSessionRetiredOrQuarantined: vi.fn((logicalSessionId: string) => logicalSessionId === 'discord:room'),
       resolveStartupSessionMetadata: vi.fn(() => ({
         sessionId: 'discord:room',
+        channelId: 'discord:room',
         channelType: 'discord',
         timestamp: 1,
       })),
@@ -167,6 +169,7 @@ describe('hydrateStartupActiveMemoryContexts', () => {
     const sessionManager = {
       resolveStartupSessionMetadata: vi.fn(() => ({
         sessionId: 'discord:restored',
+        channelId: 'discord:restored',
         channelType: 'discord',
         timestamp: 1,
       })),

@@ -336,7 +336,12 @@ frame forward on two complementary paths:
   outward content rides the existing proactive-outbound dispatcher and quiet-hours gate.
   Fan-out enumerates recently-active live channels (group/DM/satellite), each gated by
   its own eligibility and anti-loop state; the single outward target is the most
-  recently active channel, so idle scheduler ticks never fan rows out.
+  recently active channel, so idle scheduler ticks never fan rows out. A channel whose
+  history spans several journal chains, or whose session the operator reset, is one
+  candidate: it is woken once and addressed by its channel id, never by a session id.
+  Where an outward message ended (sent, blocked, held by quiet hours, failed) is
+  recorded in the outreach outbox, which the Garden shows as the proactive outbound
+  ledger on the action pipe page.
 - **Idle refresher + active-turn frame** — after a configured idle gap, the session
   context derives one fresh ephemeral temporal frame when the channel next invokes the
   model (`configureActiveTemporalFrame`); idle frames are prompt-only context, never

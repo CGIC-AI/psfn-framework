@@ -149,7 +149,7 @@ import {
   type CapturedSessionOwnerIdentity,
   type CapturedSessionReadOperations,
 } from './manager/captured-session-owner.js';
-import { isTestingSessionId } from './session-id.js';
+import { inferSessionChannelType, isTestingSessionId } from './session-id.js';
 import {
   resolveCompressionFailureLogPath,
   resolveCompressionGuidelinePath,
@@ -244,6 +244,13 @@ export interface LegacyChatImportRunResult {
 
 export interface StartupSessionMetadata {
   sessionId: string;
+  /**
+   * The real channel this session belongs to. A channel split over several
+   * journal chains, or reset by the operator, has session ids that no router,
+   * approval or channel label knows (ik47b.8).
+   */
+  channelId: string;
+  /** Type of `channelId`. */
   channelType?: string;
   /** Timestamp of the session index's latest entry, regardless of role. */
   timestamp: number;
@@ -450,6 +457,13 @@ export class SessionManager implements SessionManagerTypeSurface {
 
   private resolveSourceChannelId(channelId: string): string {
     return this.sessionRouteStore.resolveSourceChannelId(channelId);
+  }
+
+  private describeSourceChannel(
+    indexedChannelId: string,
+  ): Pick<StartupSessionMetadata, 'channelId' | 'channelType'> {
+    const channelId = this.resolveSourceChannelId(indexedChannelId);
+    return { channelId, channelType: inferSessionChannelType(channelId) };
   }
 
   /**
@@ -748,7 +762,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       if (!this.hasRecentPartnerActivity(summary.sessionId, cutoffMs)) continue;
       active.push({
         sessionId: summary.sessionId,
-        channelType: summary.channelType,
+        ...this.describeSourceChannel(summary.channelId),
         timestamp: summary.lastActivityAt,
         lastRole: summary.lastRole,
       });
@@ -2432,18 +2446,15 @@ export class SessionManager implements SessionManagerTypeSurface {
   ): StartupSessionMetadata | null {
     if (behavior === 'new_session') {
       const timestamp = Date.now();
-      return {
-        sessionId: `api:restart-${timestamp.toString(36)}-${randomUUID().slice(0, 8)}`,
-        channelType: 'api',
-        timestamp,
-      };
+      const channelId = `api:restart-${timestamp.toString(36)}-${randomUUID().slice(0, 8)}`;
+      return { sessionId: channelId, channelId, channelType: 'api', timestamp };
     }
 
     const latest = this.store.getLatestSessionByTimestamp();
     if (!latest || this.store.count(latest.sessionId) <= 0) return null;
     return {
       sessionId: latest.sessionId,
-      channelType: latest.channelType,
+      ...this.describeSourceChannel(latest.channelId),
       timestamp: latest.timestamp,
       lastRole: latest.lastRole,
     };

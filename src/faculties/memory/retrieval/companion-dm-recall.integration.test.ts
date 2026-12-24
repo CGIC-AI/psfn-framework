@@ -19,7 +19,7 @@ import { SessionManager } from '../../../core/session/manager.js';
 import { capConversationScopeToCeiling } from '../../../core/session/viewer-ceiling.js';
 import { createPostgresPool } from '../../../persistence/postgres.js';
 import { SessionStore } from '../../../persistence/sessions/store.js';
-import { getRequestContext, runWithRequestContext } from '../../../primitives/llm/request-context.js';
+import { getRequestContext, isCompanionSelfReflectionContext, runWithRequestContext } from '../../../primitives/llm/request-context.js';
 import { composeCompanionDmChannelId } from '../../../shared/contracts/companion-channels.js';
 import type { CorrelationMetadata } from '../../../shared/contracts/runtime.js';
 import { createCompanionId } from '../../../shared/routing/companion-id.js';
@@ -41,6 +41,9 @@ import {
   memorySubjectAccessContextFromCorrelation,
 } from '../subject-authorized-store.js';
 import { createMemoryTool } from '../tools.js';
+import { createMemoryCapabilities } from '../../../boundary/sandbox/capabilities/memory.js';
+import { EPISODE_SEARCH_DOCUMENT_SCHEMA, EpisodeSemanticIndexer } from '../episodic/episode-index.js';
+import { createHybridEpisodeSearch, type HybridEpisodeSearchPort } from './episode-search.js';
 import type { PurrMemory } from '../types.js';
 import { MemoryWriter } from '../writer.js';
 import { createSharedBackgroundProvider } from './shared-background.js';
@@ -79,6 +82,12 @@ const PRIVATE_FACTS = {
   relationship: 'Morgan is a separate person connected to Vesper',
 };
 const ICP_EPISODE = 'Vesper plans the lantern walk';
+const ICP_LATER_EPISODE = 'Vesper repairs a lantern';
+/** Written by her in the dream pass, which reads the whole day, for episodes of the companion chat itself. */
+const PRIVATE_MEANINGS = {
+  own: 'I kept quiet about how Morgan sobbed over the divorce papers.',
+  linked: 'Morgan begged me not to mention the clinic while we fixed it.',
+};
 
 /** A lantern text points at the topic axis, everything else away from it. */
 function textEmbedding(text: string): Float32Array {
@@ -103,6 +112,7 @@ let directory: string;
 let memoryStore: MemoryStorePort;
 let contactStore: ContactStorePort;
 let episodicStore: PostgresEpisodicStore;
+let episodeSearch: HybridEpisodeSearchPort;
 let retriever: MemoryRetriever;
 let morganId: string;
 let vesperId: string;
@@ -136,10 +146,12 @@ function workerTurn(spawnedFrom: string): Partial<CorrelationMetadata> {
   };
 }
 
-function reflectionTurn(): Partial<CorrelationMetadata> {
+/** Her own review; the nightly one of a companion chat writes for that chat. */
+function reflectionTurn(audienceChannelId?: string): Partial<CorrelationMetadata> {
   return {
     callType: 'chat',
     purpose: 'agent.turn',
+    ...(audienceChannelId ? { audienceChannelId } : {}),
     channelId: REFLECTION_CHANNEL,
     sessionId: REFLECTION_CHANNEL,
     requesterProvenance: 'self_directed',
@@ -187,6 +199,10 @@ function memoryTool() {
     {
       companionId: LOCAL_COMPANION_ID,
       episodicStore,
+      episodeSearch,
+      retrievalAccessScope: () => (
+        isCompanionSelfReflectionContext(getRequestContext()) ? 'companion_self_reflection' : 'channel_participant'
+      ),
       sessionReader: { getEntriesInRange: () => [] } as never,
       sharedBackgroundProvider: createSharedBackgroundProvider({
         memoryStore: store, contactStore, companionId: LOCAL_COMPANION_ID,
@@ -363,11 +379,40 @@ beforeAll(async () => {
     evidenceMemoryIds: ['mem-about-sibling'],
     confidence: 0.9,
   });
-  await episodicStore.createEpisode(episode('ep-icp', ICP_EPISODE, COMPANION_DM, [vesperId]));
+  const icpEpisodes = [
+    { ...episode('ep-icp', ICP_EPISODE, COMPANION_DM, [vesperId]), meaning: PRIVATE_MEANINGS.own },
+    { ...episode('ep-icp-later', ICP_LATER_EPISODE, COMPANION_DM, [vesperId]), meaning: PRIVATE_MEANINGS.linked },
+  ];
+  for (const { meaning, ...icpEpisode } of icpEpisodes) {
+    await episodicStore.createCompanionAuthoredEpisode({
+      ...icpEpisode,
+      threadId: 'thread:lantern-plans',
+      meaning: { text: meaning, recordedAt: '2026-07-11T04:00:00.000Z', source: 'companion_dream_pass' },
+    });
+  }
+  await episodicStore.writeEpisodeArc({
+    id: 'arc-icp',
+    sourceEpisodeId: 'ep-icp',
+    targetEpisodeId: 'ep-icp-later',
+    arcKind: 'continuation',
+    salience: 0.8,
+    confidence: 0.8,
+    themes: ['lantern-walk'],
+    spanRefs: episode('ep-icp', ICP_EPISODE, COMPANION_DM, [vesperId]).spanRefs,
+    artifactRefs: [],
+    provenanceRefs: [{ kind: 'session', refId: COMPANION_DM }],
+  });
   await episodicStore.createEpisode(episode('ep-private', PRIVATE_EPISODES.own, HUMAN_DM, [morganId, vesperId]));
   await episodicStore.createEpisode(
     episode('ep-merged', PRIVATE_EPISODES.merged, COMPANION_DM, [vesperId], [COMPANION_DM, HUMAN_DM]),
   );
+  const embeddingModel = { provider: 'invented-provider', model: 'invented-embedding-model' };
+  await new EpisodeSemanticIndexer(episodicStore, embeddings, embeddingModel).runBackfill({ limit: 10 });
+  episodeSearch = createHybridEpisodeSearch({
+    store: episodicStore,
+    embeddingService: embeddings,
+    profile: { documentSchema: EPISODE_SEARCH_DOCUMENT_SCHEMA, ...embeddingModel, dimensions: EMBEDDING_DIMS },
+  });
 });
 
 afterAll(async () => {
@@ -383,7 +428,10 @@ async function recall(input: {
   trust: TrustLevel;
   room?: ChannelPrivacy;
   spawnedFrom?: string;
+  query?: string;
+  selfReflection?: boolean;
 }): Promise<string[]> {
+  const query = input.query ?? QUERY;
   const channelMeta = input.room ? { isDirectMessage: false, privacyLevel: input.room } : { isDirectMessage: true };
   const roomScope: ConversationScope = resolveConversationScopeFromMetadata({
     channelId: input.channelId,
@@ -397,16 +445,18 @@ async function recall(input: {
     })
     : roomScope;
   const active = await retriever.refreshActiveMemoryContext({
-    contextText: QUERY,
+    contextText: query,
     channelId: input.channelId,
     trustLevel: input.trust,
     channelMeta,
     canonicalContactId: input.contactId,
     conversationScope,
+    ...(input.selfReflection ? { callerContext: { accessScope: 'companion_self_reflection' } } : {}),
   });
   expect(active?.refreshStatus).toBe('ready');
+  if (input.selfReflection) return [active!.contextBlock];
   const direct = await retriever.retrieve(
-    QUERY,
+    query,
     input.channelId,
     input.trust,
     channelMeta,
@@ -418,7 +468,7 @@ async function recall(input: {
 }
 
 function expectNothingPrivate(output: string): void {
-  const material = [PRIVATE, PRIVATE_EPISODES, PRIVATE_FACTS].flatMap(texts => Object.values(texts));
+  const material = [PRIVATE, PRIVATE_EPISODES, PRIVATE_FACTS, PRIVATE_MEANINGS].flatMap(texts => Object.values(texts));
   expect(material.filter(text => output.includes(text))).toEqual([]);
 }
 
@@ -524,6 +574,77 @@ describe('recall into a companion DM', () => {
 
     for (const output of await shardRecall(HUMAN_DM)) expect(output).toContain(PRIVATE_EPISODES.own);
     for (const output of await shardRecall(COMPANION_DM)) expectNothingPrivate(output);
+  });
+});
+
+// The dream pass writes a meaning with her whole day in view (2dkv1).
+describe('her meaning of a companion-chat episode', () => {
+  it('neither shows in the chat nor lets its words find or rank an episode', async () => {
+    const asked = 'Who sobbed about divorce papers on the lantern walk?';
+    for (const output of await recall({ channelId: COMPANION_DM, contactId: vesperId, trust: 'primary', query: asked })) {
+      expect(output).toContain(ICP_EPISODE);
+      expect(output).toMatch(/matched: [^)]*lantern/);
+      expect(output).not.toMatch(/matched: [^)]*(?:sobbed|divorce|papers)/);
+      expect(output).not.toContain('unreviewed');
+      expectNothingPrivate(output);
+    }
+    const context = companionTurn('primary');
+    for (const params of [
+      { action: 'timeline', date: '2026-07-10' },
+      { action: 'episode_search', query: 'lantern walk' },
+      { action: 'get', episode_id: 'ep-icp' },
+    ]) {
+      const output = await useMemoryTool(context, params);
+      expect(output).toContain(ICP_EPISODE);
+      expect(output).toContain('ep-icp-later');
+      expect(output).not.toContain('unreviewed');
+      expectNothingPrivate(output);
+    }
+    expect(await useMemoryTool(context, { action: 'episode_search', query: 'sobbed divorce' }))
+      .toContain('No visible canonical episodes matched');
+  });
+
+  it('stays out of the sandbox episode search', async () => {
+    const sandbox = createMemoryCapabilities({
+      llmProvider: {} as never,
+      embeddingService: null,
+      memoryStore: null,
+      episodeSearch,
+      sessionManager: {
+        isSessionRetiredOrQuarantined: () => false,
+        getRetiredLogicalSessionIds: () => new Set<string>(),
+      } as never,
+      pushEvidence: () => undefined,
+    });
+    const search = async (query: string): Promise<string[]> => (
+      (await runWithRequestContext(companionTurn('primary'), async () => await sandbox.episode_search(query)))
+        .results.map(result => JSON.stringify(result))
+    );
+    const found = await search('lantern walk');
+    expect(found.join()).toContain(ICP_EPISODE);
+    expectNothingPrivate(found.join());
+    expect(await search('sobbed divorce')).toEqual([]);
+  });
+
+  // One review channel serves every conversation, so a review for the owner runs first.
+  it('reaches her own reflections, but not the nightly review that writes for the chat', async () => {
+    const review = async (audience?: string): Promise<string[]> => [
+      ...await runWithRequestContext(reflectionTurn(audience), async () => await recall({
+        channelId: REFLECTION_CHANNEL, trust: 'primary', selfReflection: true,
+        ...(audience ? { spawnedFrom: audience } : {}),
+      })),
+      await useMemoryTool(reflectionTurn(audience), { action: 'get', episode_id: 'ep-icp' }),
+    ];
+    const [ownRecall, ownEpisode] = await review();
+    expect(ownRecall).toContain(PRIVATE.reflection);
+    expect(ownEpisode).toContain(PRIVATE_MEANINGS.own);
+
+    const [recalled, episodeForChat] = await review(COMPANION_DM);
+    expect(recalled).toContain(ICP_EXTRACTED);
+    expectNothingPrivate(recalled!);
+    expect(episodeForChat).toContain(ICP_EPISODE);
+    expect(episodeForChat).not.toContain('unreviewed');
+    expectNothingPrivate(episodeForChat!);
   });
 });
 

@@ -20,6 +20,7 @@ import {
   listEpisodeArcMemberships,
   type EpisodeArcMembership,
 } from './episodic.js';
+import { episodeForAudience, isEpisodeUnreviewed } from './episodic-cloning.js';
 import { readRetained } from './read-retained.js';
 
 export type EpisodeDrilldownStore = Pick<
@@ -113,7 +114,7 @@ export function formatEpisodeDrilldown(result: EpisodeDrilldownResult): string {
   }
   if (episode.meaning?.text) {
     lines.push(`Meaning: ${episode.meaning.text}`);
-  } else {
+  } else if (isEpisodeUnreviewed(episode)) {
     // Candidates, not verdicts (h4fp.6): without her authored meaning the
     // title/landmark are machine-drafted summaries, marked so they never
     // masquerade as her settled lived past.
@@ -149,7 +150,7 @@ export function formatEpisodeDrilldown(result: EpisodeDrilldownResult): string {
       lines.push(
         `- ${sibling.arc.arcKind} via ${sibling.arc.id}: `
         + `${sibling.episode.title} (${sibling.episode.id}) — ${sibling.episode.landmark}`
-        + (sibling.episode.meaning ? '' : ' [unreviewed]'),
+        + (isEpisodeUnreviewed(sibling.episode) ? ' [unreviewed]' : ''),
       );
     }
   }
@@ -161,7 +162,7 @@ export function formatEpisodeDrilldown(result: EpisodeDrilldownResult): string {
     for (const sibling of result.threadSiblings) {
       lines.push(
         `- ${sibling.title} (${sibling.id}) — ${sibling.landmark}`
-        + (sibling.meaning ? '' : ' [unreviewed]'),
+        + (isEpisodeUnreviewed(sibling) ? ' [unreviewed]' : ''),
       );
     }
   }
@@ -182,7 +183,10 @@ export async function retrieveEpisodeDrilldown(
   const storedEpisode = await store.getEpisode(input.episodeId);
   if (!storedEpisode) return null;
 
-  const episode = parseEpisode(storedEpisode);
+  const readEpisode = (stored: Episode): Episode => (
+    episodeForAudience(parseEpisode(stored), input.audienceChannelId)
+  );
+  const episode = readEpisode(storedEpisode);
   const quarantineFilter = input.sessionQuarantineFilter ?? null;
   const visibilityInput = {
     contextText: '',
@@ -202,7 +206,11 @@ export async function retrieveEpisodeDrilldown(
   const limit = input.siblingLimit;
   const memberships = await readRetained({
     limit,
-    readPage: offset => listEpisodeArcMemberships(store, episode.id, { limit, offset }),
+    readPage: offset => listEpisodeArcMemberships(store, episode.id, {
+      audienceChannelId: input.audienceChannelId,
+      limit,
+      offset,
+    }),
     rowId: membership => membership.arc.id,
     isRetained: ({ arc, members }) => (
       !isEpisodeArcQuarantined(quarantineFilter, arc) && members.every(isRecallable)
@@ -214,7 +222,7 @@ export async function retrieveEpisodeDrilldown(
     ? await readRetained({
       limit,
       readPage: async offset => (await store.searchByThread(threadId, { limit, offset }))
-        .map(candidate => parseEpisode(candidate)),
+        .map(readEpisode),
       rowId: candidate => candidate.id,
       isRetained: candidate => candidate.id !== episode.id && isRecallable(candidate),
     })

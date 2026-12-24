@@ -105,6 +105,8 @@ export type { LLMRequestMetadata };
  */
 export interface WikiRetrievalRequest {
   channelId: string;
+  /** The companion chat that receives the reply, when it is not `channelId`. */
+  audienceChannelId?: string;
   queryText: string;
   isDirectMessage: boolean | undefined;
   focusActive: boolean;

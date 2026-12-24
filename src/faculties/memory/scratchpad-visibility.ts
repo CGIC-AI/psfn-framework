@@ -1,3 +1,4 @@
+import { resolveAudienceChannelId } from '../../primitives/llm/request-context.js';
 import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
 import type { TrustLevel } from '../../system/trust/types.js';
 import type { ScratchpadEntry, ScratchpadProvenance } from './scratchpad-types.js';
@@ -26,7 +27,7 @@ export function canViewerSeeScratchpadEntry(entry: ScratchpadEntry, viewer: Scra
       return viewer.channelId !== undefined && entry.provenance.channelId === viewer.channelId;
     case 'unknown':
       return viewer.trustLevel === 'primary'
-        && !isCompanionDmChannel(viewer.audienceChannelId ?? viewer.channelId);
+        && !isCompanionDmChannel(resolveAudienceChannelId(viewer));
   }
 }
 

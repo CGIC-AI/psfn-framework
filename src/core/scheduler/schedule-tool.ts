@@ -2,6 +2,7 @@ import { Type, type Static } from '@sinclair/typebox';
 import {
   assertViewerMayScheduleInto,
   canViewerSeeScheduledItem,
+  canViewerSeeReflectionTemplate,
   canViewerSeeScheduledTask,
   partitionScheduledItemsForViewer,
 } from './schedule-visibility.js';
@@ -629,17 +630,20 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
             const followUps = followUpPartition.visible.map(mapFollowUp);
             const allPlannedTasks = options.scheduler.listTasks().filter(task => task.id.startsWith('planned:'));
             const plannedTasks = allPlannedTasks.filter(canViewerSeeScheduledTask).map(mapPlannedTask);
-            const withheld = reminderPartition.withheldCount + followUpPartition.withheldCount
-              + allPlannedTasks.length - plannedTasks.length;
             const reflectionPolicy = options.reflectionPolicyStore.load();
-            const templates = reflectionPolicy.templates.map(template => ({
-              id: template.id,
-              name: template.name,
-              enabled: template.enabled,
-              intervalMs: template.intervalMs,
-              internalStateInput: template.internalStateInput ?? false,
-              mode: template.mode ?? 'standard',
-            }));
+            const templates = reflectionPolicy.templates
+              .filter(template => canViewerSeeReflectionTemplate(template.id))
+              .map(template => ({
+                id: template.id,
+                name: template.name,
+                enabled: template.enabled,
+                intervalMs: template.intervalMs,
+                internalStateInput: template.internalStateInput ?? false,
+                mode: template.mode ?? 'standard',
+              }));
+            const withheld = reminderPartition.withheldCount + followUpPartition.withheldCount
+              + allPlannedTasks.length - plannedTasks.length
+              + reflectionPolicy.templates.length - templates.length;
 
             return textResult(JSON.stringify({
               action: 'list',
@@ -652,7 +656,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
               ...(withheld > 0
                 ? {
                   withheldByVisibility: withheld,
-                  withheldNote: 'Some reminders, follow-ups or planned prompts may belong to other conversations and are not shown here.',
+                  withheldNote: 'Some reminders, follow-ups, planned prompts or reflection templates may belong to other conversations and are not shown here.',
                 }
                 : {}),
               reflectionPolicy: {
@@ -817,13 +821,18 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
 
           case 'list_templates': {
             const policy = options.reflectionPolicyStore.load();
+            const templates = policy.templates.filter(template => canViewerSeeReflectionTemplate(template.id));
+            const withheld = policy.templates.length - templates.length;
             const lines = [
               `Reflection Schedule Policy (v${policy.version}, updated ${policy.updatedAt} by ${policy.updatedBy})`,
-              `Templates: ${policy.templates.length}`,
+              `Templates: ${templates.length}`,
+              ...(withheld > 0
+                ? [`Withheld: ${withheld} (reflection templates are shown only in the Partner's private conversation)`]
+                : []),
               '',
             ];
 
-            for (const template of policy.templates) {
+            for (const template of templates) {
               lines.push(`[${template.enabled ? 'ON' : 'OFF'}] ${template.id} - "${template.name}"`);
               lines.push(`  Interval: ${formatMs(template.intervalMs)}`);
               lines.push(`  Mode: ${template.mode ?? 'standard'}`);
@@ -953,11 +962,13 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
             const result = await options.runTemplate(requestedTemplateId, {
               deferIfBusy: params.defer_if_busy ?? true,
             });
+            const isVisible = canViewerSeeReflectionTemplate(result.templateId);
+            const ranTemplate = isVisible ? `"${result.templateName}" (${result.templateId})` : `"${result.templateId}"`;
             if (result.queued) {
               return {
                 content: [{
                   type: 'text',
-                  text: `Queued manual reflection run "${result.templateName}" (${result.templateId}) for post-turn execution.`,
+                  text: `Queued manual reflection run ${ranTemplate} for post-turn execution.`,
                 }],
                 details: {
                   ...(result.deferredAction ? { deferredAction: result.deferredAction } : {}),
@@ -965,9 +976,15 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
               };
             }
 
+            if (!isVisible) {
+              return textResult(
+                `Triggered reflection template ${ranTemplate}. `
+                + 'What it wrote is shown only in the Partner\'s private conversation.',
+              );
+            }
             const reflection = result.reflection.trim();
             return textResult(
-              `Triggered reflection template "${result.templateName}" (${result.templateId}).\n\n`
+              `Triggered reflection template ${ranTemplate}.\n\n`
               + (reflection || '[empty reflection output]'),
             );
           }

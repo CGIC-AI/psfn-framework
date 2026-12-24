@@ -18,12 +18,14 @@ import type {
   ActiveMemoryContextRequest,
   ActiveMemoryContextSnapshot,
 } from '../../../../faculties/memory/active-context.js';
+import { isCompanionDmChannel } from '../../../../shared/contracts/companion-channels.js';
 import type { WikiContextSnapshot } from '../../../../shared/contracts/wiki-context.js';
 import type { MemoryProvider, WikiRetrievalRequest } from '../../contracts.js';
 import type { ContextManifestMemorySeed } from '../../../session/context-manifest.js';
 import { formatAttributedSystemContent } from '../../../session/entry-attribution.js';
 import {
   peerCompanionMayBindAsCanonicalContact,
+  resolveCompanionChatAudience,
   type ConversationScope,
 } from '../../../session/conversation-scope.js';
 import type { EmotionStateSnapshot } from '../../../emotion/state.js';
@@ -583,6 +585,14 @@ export async function prepareTurnIdentityState(input: {
     });
   }
 
+  // An internal turn that writes for a companion chat is shown what that chat
+  // would be shown. Only the server starts internal turns, and only a companion
+  // chat is accepted here, so the field can take material away but never add any.
+  const writesFor = message.routing?.audienceChannelId;
+  if (message.channelId.startsWith('internal:') && isCompanionDmChannel(writesFor)) {
+    conversationScope = { ...conversationScope, audienceChannelId: writesFor };
+  }
+
   // A delegated worker's room is never more private than the room that
   // spawned it (psfn-framework-mzytp), and that room receives its result; its
   // trust is already held to the ceiling by resolveAuthorContext.
@@ -813,8 +823,10 @@ export async function computePreTurnState(input: {
   // the narrow conflict rule is rendered as an explicit evidence-priority block
   // rather than enforced by suppression.
   const hasVisionInputs = hasVisionTurnInputs(message);
+  const companionChatAudience = resolveCompanionChatAudience(conversationScope);
   const promptSnapshot = runtime.captureTurnPromptSnapshot({
     channelId: message.channelId,
+    ...(companionChatAudience ? { audienceChannelId: companionChatAudience } : {}),
     channelType,
     taskKind,
   });
@@ -1050,13 +1062,19 @@ export async function computePreTurnState(input: {
   observability.emitPerformanceStage('emotion_observation', {
     durationMs: Math.max(0, performance.now() - emotionObservationStartedAt),
   });
-  const emotionAppraisalChain = runtime.emotionSelfModelRuntime.getEmotionAppraisalChain(emotionSessionId);
+  // An appraisal quotes the conversation it was made in.
+  const emotionAppraisalChain = runtime.emotionSelfModelRuntime.getEmotionAppraisalChain(
+    companionChatAudience ?? emotionSessionId,
+  );
   const turnSnapshotCapturedAt = Date.now();
   const coherenceEntries = sessionReads.getRecentMessages(24);
   const coherenceContext = deriveContextCoherenceSessionContext(
     coherenceEntries,
     message.timestamp.getTime(),
-    runtime.emotionSelfModelRuntime.getActiveConcernCount(authorContext.canonicalContactKey),
+    runtime.emotionSelfModelRuntime.getActiveConcernCount(
+      authorContext.canonicalContactKey,
+      companionChatAudience ?? message.channelId,
+    ),
   );
   const observerEvalPrivacyContext = resolveObserverEvalPrivacyContext(conversationScope);
   const observerSocialContactKey = isObserverSocialContactTurn(message, authorContext, taskKind)
@@ -1213,6 +1231,7 @@ export async function computePreTurnState(input: {
   const wikiRequest: WikiRetrievalRequest | null = wikiRetrieval
     ? {
       channelId: message.channelId,
+      ...(companionChatAudience ? { audienceChannelId: companionChatAudience } : {}),
       queryText: memoryRetrievalContextText,
       isDirectMessage: channelMeta.isDirectMessage,
       focusActive: focusMemoryScopeQuery != null,
@@ -1272,7 +1291,10 @@ export async function computePreTurnState(input: {
   const wikiContextBlock = wikiContext?.block ?? '';
   // Only notes written in this conversation (or marked companion-global)
   // render here (psfn-framework-yy0r2).
-  const scratchpadBlock = runtime.buildScratchpadContextBlock({ channelId: message.channelId, trustLevel });
+  const scratchpadBlock = runtime.buildScratchpadContextBlock({
+    channelId: companionChatAudience ?? message.channelId,
+    trustLevel,
+  });
   observability.emitObservedTurnStage('memory', {
     durationMs: Date.now() - memoryStageStart,
     hasMemoryProvider: memoryProvider != null,

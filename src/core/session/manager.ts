@@ -42,6 +42,7 @@ import {
 import type { EventBus } from '../../shared/event-bus.js';
 import type { InternalRoleEnvelopeLedger } from '../internal-role-envelopes/types.js';
 import { classifyChannelEnvelope, type ChannelMeta } from '../../system/trust/policy.js';
+import type { ChannelPrivacy } from '../../system/trust/context-envelope.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import {
   COMPACTION_SUMMARY_PROMPT_KEY,
@@ -50,6 +51,7 @@ import {
 import type { PromptRegistryStatePort } from '../identity/prompt-state-port.js';
 import type { CoreMemoryFormatContext } from '../../faculties/core-memory/store.js';
 import {
+  resolveCompanionChatAudience,
   resolveConversationScopeFromMetadata,
   type ConversationScope,
   type ConversationScopeContact,
@@ -409,7 +411,13 @@ export class SessionManager implements SessionManagerTypeSurface {
     return this.compressionGuidelineRuntime.buildCompactionPrompt(basePrompt);
   }
 
-  private shouldOverrideSessionContext(channelId: string): boolean {
+  /**
+   * Whether messages on this channel are recorded in the session the companion
+   * switched to. Only such a session may become the active one: every message
+   * the others hold was written for the people in that one conversation
+   * (psfn-framework-2dkv1).
+   */
+  followsActiveContext(channelId: string): boolean {
     // The explicitly configured testing-harness principal is a durable API
     // room, not a transient API request that may inherit mutable UI context.
     if (channelId === `api:${TESTING_HARNESS_API_PRINCIPAL_ID}`) return false;
@@ -506,7 +514,7 @@ export class SessionManager implements SessionManagerTypeSurface {
     this.assertMutableSessionReadAllowed('SessionManager.resolveSessionOfSourceChannel');
     const routedSessionId = this.sessionRouteStore.resolve(sourceChannelId);
     if (routedSessionId) return routedSessionId;
-    if (!this.shouldOverrideSessionContext(sourceChannelId)) return sourceChannelId;
+    if (!this.followsActiveContext(sourceChannelId)) return sourceChannelId;
     const latestSessionId = this.store.getRecentSourceTurnRecords(sourceChannelId, 1).at(-1)?.sessionId;
     return latestSessionId && !this.isSessionRetiredOrQuarantined(latestSessionId)
       ? latestSessionId
@@ -533,7 +541,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       ) {
         return capturedOwner.logicalSessionId;
       }
-      if (this.shouldOverrideSessionContext(channelId)) {
+      if (this.followsActiveContext(channelId)) {
         throw new CapturedSessionOwnerInvariantError(
           'SessionManager.resolveSessionChannelId cannot apply mutable '
           + `active-context resolution for "${channelId}" during an admitted `
@@ -546,7 +554,7 @@ export class SessionManager implements SessionManagerTypeSurface {
     }
     if (isTestingSessionId(channelId)) return channelId;
     if (!this.activeContextSessionId) return channelId;
-    if (!this.shouldOverrideSessionContext(channelId)) return channelId;
+    if (!this.followsActiveContext(channelId)) return channelId;
     return this.activeContextSessionId;
   }
 
@@ -861,6 +869,21 @@ export class SessionManager implements SessionManagerTypeSurface {
       channelId: route?.sourceChannelId ?? named.channelId,
       storedChannelPrivacy: foldStoredChannelPrivacy(null, stored.map(session => session.storedChannelPrivacy)),
     } : null;
+  }
+
+  /**
+   * What is known about the privacy of a session: what its entries say, else
+   * its channel's classification. The derived default for a channel without a
+   * label is a guess, and a stamp would turn it into a fact.
+   */
+  private resolveKnownPrivacy(sessionId: string): ChannelPrivacy | undefined {
+    const stored = this.getSessionStoredPrivacy(sessionId);
+    if (stored?.storedChannelPrivacy) return stored.storedChannelPrivacy;
+    const classification = classifyChannelEnvelope(stored?.channelId ?? sessionId);
+    if (classification.privacy === 'private') return 'private';
+    const guessed = classification.needsReview
+      || (classification.source === 'derived_default' && !classification.broadcast);
+    return guessed ? undefined : classification.privacy;
   }
 
   /** Every journal session of the conversation `sessionId` belongs to (d5e0p.8). */
@@ -1582,7 +1605,7 @@ export class SessionManager implements SessionManagerTypeSurface {
   private mirrorMessageToActiveSessions(params: {
     continuityKey?: string;
     sourceChannelId: string;
-    sourceVisibility: import('../../system/trust/context-envelope.js').ChannelPrivacy;
+    sourceVisibility: ChannelPrivacy;
     sourceRole: 'user' | 'assistant';
     sourceAuthorName?: string;
     content: string;
@@ -1895,6 +1918,7 @@ export class SessionManager implements SessionManagerTypeSurface {
   ): void {
     const { resolvedChannelId, originChannelId } = this.resolveNoteTarget(channelId, sourceChannelId);
     if (!shouldPersistSessionChannel(resolvedChannelId)) return;
+    const channelVisibility = this.resolveKnownPrivacy(resolvedChannelId);
     this.store.append({
       channelId: resolvedChannelId,
       role: 'system',
@@ -1902,6 +1926,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       authorId: 'system',
       authorName: 'System',
       timestamp: Date.now(),
+      ...(channelVisibility ? { channelVisibility } : {}),
       ...(originChannelId ? { originChannelId } : {}),
       metadata: JSON.stringify({
         sessionLane: {
@@ -2147,6 +2172,9 @@ export class SessionManager implements SessionManagerTypeSurface {
   private buildCoreMemoryFormatContext(
     scope: ConversationScope,
   ): CoreMemoryFormatContext {
+    // A turn that writes for a companion chat reads that chat's blocks: those of
+    // its own channel may hold what a human said.
+    const channelId = resolveCompanionChatAudience(scope) ?? scope.channelId;
     if (scope.kind === 'dm') {
       // DM scope: bind the canonical DM partner from the resolved scope, never
       // a history-derived speaker. The rendered block is named for the contact
@@ -2156,7 +2184,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       const participantName = scope.contact.displayName
         ?? scope.recentSpeakers.find(speaker => speaker.authorId === contactId)?.name;
       return {
-        channelId: scope.channelId,
+        channelId,
         isDirectMessage: true,
         participantId: contactId,
         ...(participantName ? { participantName } : {}),
@@ -2167,7 +2195,7 @@ export class SessionManager implements SessionManagerTypeSurface {
     // stays in per-contact Recent Contact Shapes and is never blended into this block.
     const activeParticipantNames = scope.recentSpeakers.map(speaker => speaker.name);
     return {
-      channelId: scope.channelId,
+      channelId,
       isDirectMessage: false,
       ...(scope.roomName ? { roomName: scope.roomName } : {}),
       ...(scope.memberCountHint !== undefined ? { participantCount: scope.memberCountHint } : {}),

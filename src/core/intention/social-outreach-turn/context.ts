@@ -12,6 +12,7 @@ import type { EmotionStateSnapshot } from '../../../shared/contracts/emotion-con
 import { isNonConversationalSessionEntry } from '../../session/manager-primitives.js';
 import { FREE_TIME_CHANNEL_PREFIX, isInternalSessionId, isTestingSessionId } from '../../session/session-id.js';
 import type { SessionEntry } from '../../session/types.js';
+import { isWithheldFromCompanionDm } from '../../../system/trust/policy.js';
 import { parseCompanionChannelId } from '../../../shared/contracts/companion-channels.js';
 import { stripLeadingHistoryStamps } from '../../../shared/utils/history-stamp-hygiene.js';
 
@@ -123,10 +124,12 @@ function latestTalk(contact: Contact, excerpt: readonly SocialOutreachExcerptLin
   return candidates.length > 0 ? Math.max(...candidates) : null;
 }
 
-function describeActivity(channelId: string): string | null {
+function describeActivity(channelId: string, audienceChannelId: string): string | null {
   if (isTestingSessionId(channelId)) return null;
   if (channelId.startsWith(FREE_TIME_CHANNEL_PREFIX)) {
-    const topic = channelId.slice(FREE_TIME_CHANNEL_PREFIX.length).replace(/[:_-]+/g, ' ').trim();
+    const topic = isWithheldFromCompanionDm(audienceChannelId, { channelId })
+      ? ''
+      : channelId.slice(FREE_TIME_CHANNEL_PREFIX.length).replace(/[:_-]+/g, ' ').trim();
     return topic ? `spent free time on ${topic}` : 'had some free time';
   }
   if (parseCompanionChannelId(channelId)) return 'talked with another companion';
@@ -149,7 +152,7 @@ function collectActivitiesSince(
         break;
       }
       if (session.channelId === input.excludeChannelId) continue;
-      const label = describeActivity(session.channelId);
+      const label = describeActivity(session.channelId, input.excludeChannelId);
       if (!label) continue;
       if (!counts.has(label) && counts.size >= pageSize) break;
       counts.set(label, (counts.get(label) ?? 0) + 1);

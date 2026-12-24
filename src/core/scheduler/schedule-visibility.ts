@@ -36,14 +36,19 @@ export function partitionScheduledItemsForViewer<T extends { channelId: string }
 
 /**
  * Whether the viewer may read a scheduled task, that is, its name. Most tasks
- * have a fixed one. The companion names planned prompts and the tasks a
- * workbench run adds; such a name can quote the conversation it was formed in,
- * and nothing records which one that was, so the task counts as an item of an
- * internal channel.
+ * have a fixed one. The companion names planned prompts, reflection templates
+ * and the tasks a workbench run adds; such a name can quote the conversation it
+ * was formed in, and nothing records which one that was, so the task counts as
+ * an item of an internal channel.
  */
 export function canViewerSeeScheduledTask(task: { id: string }): boolean {
-  return !/^(?:planned|repl):/.test(task.id)
+  return !/^(?:planned|reflection(?:-run)?|repl):/.test(task.id)
     || canViewerSeeScheduledItem(undefined, { channelId: `internal:${task.id}` });
+}
+
+/** A template holds the name of its task and the prompt behind it, so both follow the task. */
+export function canViewerSeeReflectionTemplate(templateId: string): boolean {
+  return canViewerSeeScheduledTask({ id: `reflection:${templateId}` });
 }
 
 export function assertViewerMayScheduleInto(

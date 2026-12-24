@@ -24,6 +24,7 @@ import {
   listMemoryWithheldReasonEntries,
   type MemoryWithheldSummary,
 } from '../withheld-summary.js';
+import { isEpisodeUnreviewed } from './episodic-cloning.js';
 import type { EpisodicRetrievalChain } from './episodic.js';
 import type {
   RetrievalContactContext,
@@ -291,7 +292,7 @@ function renderEpisodicLandmarkChains(
       const meaning = episode.meaning?.text.trim();
       if (meaning) {
         lines.push(`  Meaning: ${compactPromptLine(meaning, 200)}`);
-      } else {
+      } else if (isEpisodeUnreviewed(episode)) {
         // Candidates, not verdicts (h4fp.6): an episode she has not yet given
         // meaning to must never read as her settled lived past — the title and
         // landmark above are machine-drafted summaries awaiting her review.

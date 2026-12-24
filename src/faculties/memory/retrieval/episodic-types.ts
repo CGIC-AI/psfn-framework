@@ -4,6 +4,12 @@ import type {
 } from '../../../shared/contracts/episodic-memory.js';
 import type { EpisodicStorePort } from '../episodic/store-port.js';
 
+/**
+ * An episode as one audience reads it. The marker says her meaning was taken
+ * out; the episode contract refuses it, so such a copy can never be stored.
+ */
+export type RecalledEpisode = Episode & { meaningWithheld?: true };
+
 export type EpisodicRetrievalStore = Pick<
   EpisodicStorePort,
   'listEpisodes' | 'searchByTime' | 'getEpisode' | 'listEpisodeArcsForEpisode'

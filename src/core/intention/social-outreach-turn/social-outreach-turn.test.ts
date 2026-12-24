@@ -89,6 +89,16 @@ describe('per-contact outreach turn context and prompt', () => {
     expect(prompt).not.toMatch(/destination|opportunity|room/i);
   });
 
+  it('names no free-time topic to a turn that writes for a companion chat', async () => {
+    const context = await gatherSocialOutreachTurnContext(ports(), {
+      contactId: contact.id,
+      conversationChannelId: 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      companionTarget: true,
+      nowMs: NOW,
+    });
+    expect(context.activitiesSince).toEqual(['had some free time', 'talked with another companion']);
+  });
+
   it('keeps the most recent part of a long exchange inside the character budget', async () => {
     const context = await gatherSocialOutreachTurnContext(
       ports({ limits: { excerptMessages: 6, excerptMaxChars: 20, activityMaxItems: 1 } }),
@@ -151,7 +161,7 @@ describe('outreach turn evaluator', () => {
     expect(handleMessage).toHaveBeenCalledWith(expect.objectContaining({
       channelId: 'internal:social-outreach:contact-human',
       authorId: 'system:social-outreach',
-      routing: { source: 'terminal', privateTurnTrigger: true },
+      routing: { source: 'terminal', privateTurnTrigger: true, audienceChannelId: DM },
     }));
     // The slot is closed after the turn: a late tool call cannot answer it.
     expect(() => drafts.submit('internal:social-outreach:contact-human', { kind: 'later' }))

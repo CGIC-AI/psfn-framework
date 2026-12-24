@@ -1900,7 +1900,7 @@ export class AgentApiBackend {
       claimedCanonicalContactId = undefined;
     }
     // Validated above (Hub) or by `verifyCompanionUiCapability` (browser).
-    const attachment = hubDeviceAttachment ?? browserAttachment;
+    const attachment = hubDevicePrincipal ? hubDeviceAttachment : browserAttachment;
     if (attachment) {
       channelId = attachment.channel.id;
       // 8ora: a validated attachment is the server-side proof that this turn

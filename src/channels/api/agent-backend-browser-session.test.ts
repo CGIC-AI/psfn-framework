@@ -397,6 +397,16 @@ describe('a signed-in browser at the agent', () => {
     expect(handled).toHaveLength(0);
   });
 
+  it('believes a Hub attachment only beside the device principal it belongs to', async () => {
+    const agent = backend();
+    for (const half of ['hubDevicePrincipal', 'hubDeviceAttachment'] as const) {
+      const { [half]: _missing, companionUiCapability: _signed, ...turn } = hubTurn();
+      await expect(agent.handleChatCompletion(turn))
+        .resolves.toMatchObject({ ok: false, error: { type: 'hub_device_attachment_missing' } });
+    }
+    expect(handled).toHaveLength(0);
+  });
+
   it('refuses a person this companion has no contact for, instead of inventing one', async () => {
     const attachment = browser();
     const stranger = { ...attachment, actor: {

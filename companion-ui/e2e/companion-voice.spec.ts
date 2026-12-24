@@ -213,7 +213,12 @@ test('falls silent when somebody talks over her, and goes on listening', async (
   await expect.poll(() => connection.controls.map(control => control.type)).toEqual(['audio.start', 'audio.interrupt']);
   await expect(page.getByRole('button', { name: 'Stop Canopy speaking', exact: true })).toHaveCount(0);
   const heard = connection.chunks;
+  // It was only noise after all.
+  await expect(page.locator('.presence-heard')).toHaveText('No, wait');
+  connection.emit({ type: 'message', data: { role: 'user', content: '', live: true } });
+  await expect(page.locator('.presence-heard')).toHaveCount(0);
   await expect.poll(() => connection.chunks).toBeGreaterThan(heard + 20);
+  expect(connections).toHaveLength(1);
 });
 
 test('renews the session in a pause of the conversation and goes on listening', async ({ page }) => {
@@ -265,7 +270,7 @@ test('says so when speech cannot be transcribed, and can be switched on again', 
   await expect(page.locator('.presence-heard')).toHaveText('Do you');
   connection.deaf = true;
   connection.send({ type: 'audio.failed', requestId: connection.controls[0]!.requestId });
-  await expect(page.getByText('What you said last could not be transcribed. Switch the microphone on and say it again, or write it.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Speech could not be transcribed. If you said something just now, switch the microphone on and say it again, or write it.', { exact: true })).toBeVisible();
   await expect(page.locator('.presence-heard')).toHaveCount(0);
   await expect(microphone(page)).toHaveAttribute('aria-pressed', 'false');
 

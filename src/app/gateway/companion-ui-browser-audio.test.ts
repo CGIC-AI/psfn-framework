@@ -249,6 +249,17 @@ describe('A signed-in browser with a microphone', () => {
     await socket.next(frame => frame.type === 'audio.ready' && frame.requestId === 'second');
   });
 
+  it('still closes when more is said than can wait for an answer', async () => {
+    surface.agent(COMPANION_ONE).respond = async ({ signal }) => {
+      await new Promise<void>(resolve => { signal.addEventListener('abort', () => resolve(), { once: true }); });
+      return '';
+    };
+    const { socket, microphone } = await openMicrophone(PERSON_ONE);
+    for (let utterance = 0; utterance < 200; utterance += 1) microphone.hear(`and another thing, number ${utterance}`);
+    await expect(socket.closed).resolves.toMatchObject({ code: 4403 });
+    expect(JSON.stringify(socket.frames)).not.toContain('audio.failed');
+  });
+
   it('still closes for sound that breaks the protocol', async () => {
     const { socket } = await openMicrophone(PERSON_ONE);
     socket.socket.send(encodeCompanionUiAudioChunk(7, Uint8Array.of(1, 0)));

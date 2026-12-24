@@ -709,6 +709,7 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       companionId,
       onPartial: expect.any(Function),
       onUtterance: expect.any(Function),
+      onProviderError: expect.any(Function),
       onError: expect.any(Function),
     }));
 
@@ -963,7 +964,7 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       }),
     ));
 
-    built.audioIngress?.callbacks?.onError(new Error('provider disconnected'));
+    built.audioIngress?.callbacks?.onProviderError(new Error('provider disconnected'));
 
     const input = built.execute.mock.calls[0]?.[0] as { signal?: AbortSignal };
     await vi.waitFor(() => expect(built.audioIngress?.cancel)

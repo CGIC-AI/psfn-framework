@@ -126,7 +126,9 @@ describe('A browser that hears her', () => {
 
     // Its first words, and the whole question.
     expect(provider.recordings).toHaveLength(2);
-    expect(surface.agent(COMPANION_ONE).turns.map(turn => turn.content)).toEqual([provider.state.hears]);
+    expect(surface.agent(COMPANION_ONE).turns).toMatchObject([
+      { content: provider.state.hears, routing: { companionUiPage: { heard: true, seen: false } } },
+    ]);
     expect(provider.spoken).toEqual(SENTENCES);
     expect(heardLengths(socket)).toEqual(lengths(SENTENCES));
     // The words are in the chat before she says them.

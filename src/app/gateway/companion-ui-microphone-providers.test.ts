@@ -18,7 +18,7 @@ afterEach(async () => {
 });
 
 async function openMicrophone(config: Partial<SubstrateConfig>) {
-  const heard = { onPartial: vi.fn(), onUtterance: vi.fn(async () => undefined), onError: vi.fn() };
+  const heard = { onPartial: vi.fn(), onUtterance: vi.fn(async () => undefined), onProviderError: vi.fn(), onError: vi.fn() };
   const session = await new GatewayCompanionUiAudioIngress({
     createConnector: () => createRuntimeVoiceSttConnector(fromPartial(config))!.connector,
     maxFrameBytes: 262_144,
@@ -67,6 +67,7 @@ describe('companion microphone', () => {
 
     expect(microphone.onPartial).toHaveBeenCalledWith('Are');
     expect(microphone.onUtterance).toHaveBeenCalledTimes(2);
+    expect(microphone.onProviderError).not.toHaveBeenCalled();
     expect(microphone.onError).not.toHaveBeenCalled();
   });
 
@@ -77,9 +78,9 @@ describe('companion microphone', () => {
     });
 
     await microphone.speak(twoTurns()).catch(() => undefined);
-    await vi.waitFor(() => expect(microphone.onError).toHaveBeenCalledOnce(), 5_000);
+    await vi.waitFor(() => expect(microphone.onProviderError).toHaveBeenCalledOnce(), 5_000);
 
-    expect(microphone.onError.mock.calls[0]![0]).toEqual(new Error('Speech server answered HTTP 500'));
+    expect(microphone.onProviderError.mock.calls[0]![0]).toEqual(new Error('Speech server answered HTTP 500'));
     expect(microphone.onUtterance).not.toHaveBeenCalled();
   });
 
@@ -110,6 +111,7 @@ describe('companion microphone', () => {
     await microphone.session.cancel('test complete');
 
     expect(microphone.onPartial).toHaveBeenCalledWith('Are you');
+    expect(microphone.onProviderError).not.toHaveBeenCalled();
     expect(microphone.onError).not.toHaveBeenCalled();
   });
 });

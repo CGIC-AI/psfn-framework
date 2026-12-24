@@ -437,6 +437,27 @@ describe('hearing her replies', () => {
     expect(socket.closeCalls).toEqual([]);
   });
 
+  it('takes live words back when the gateway says that they were none, and no other empty message', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket);
+    const store = new HubStreamStore(client);
+    const message = (data: Record<string, unknown>) => {
+      socket.message({ schemaVersion: 1, type: 'event', event: { type: 'message', data } });
+    };
+    message({ role: 'user', content: 'mm', live: true });
+    await flushAsyncMessage();
+    expect(store.snapshot().liveUser?.content).toBe('mm');
+    message({ role: 'user', content: '', live: true });
+    await flushAsyncMessage();
+    expect(store.snapshot().liveUser).toBeNull();
+    expect(socket.closeCalls).toEqual([]);
+
+    message({ role: 'user', content: '', final: true });
+    await flushAsyncMessage();
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(1002);
+    store.destroy();
+  });
+
   it('waits for the last words before it listens again', async () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, ['mic-1', 'mic-2']);

@@ -193,7 +193,7 @@ export class CompanionUiAudioSocketSession {
           });
           return this.turns;
         },
-        onError: error => {
+        onProviderError: error => {
           if (this.active?.requestId === requestId) {
             const audio = this.active;
             this.active = null;
@@ -202,6 +202,10 @@ export class CompanionUiAudioSocketSession {
           } else {
             state.failure ??= error;
           }
+        },
+        onError: error => {
+          log.warn('Companion UI audio stream failed', { error: toErrorMessage(error) });
+          this.failSocket();
         },
       }).catch((error: unknown) => {
         state.failure ??= toError(error);

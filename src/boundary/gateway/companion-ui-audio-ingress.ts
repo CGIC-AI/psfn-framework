@@ -11,7 +11,9 @@ export interface CompanionUiAudioIngressCallbacks {
   readonly onPartial: (text: string) => void;
   /** Called in the order they were spoken; settles once that utterance has been answered. */
   readonly onUtterance: (text: string) => Promise<void>;
-  /** What was said since the last utterance is lost, and nothing more is heard. */
+  /** The provider failed: what was said since the last utterance is lost, and nothing more is heard. */
+  readonly onProviderError: (error: Error) => void;
+  /** More was said than may wait, or a turn failed. */
   readonly onError: (error: Error) => void;
 }
 
@@ -68,20 +70,21 @@ export class GatewayCompanionUiAudioIngress implements CompanionUiAudioIngressPo
     let pendingUtterances = 0;
     const finalSegments: string[] = [];
 
-    const fail = (error: unknown): Error => {
+    const fail = (error: unknown, tell = callbacks.onError): Error => {
       const resolved = error instanceof Error ? error : new Error(String(error));
       if (!state.failure) {
         state.failure = resolved;
-        callbacks.onError(resolved);
+        tell(resolved);
         controller.abort(resolved);
         void stream.cancel('companion audio ingress failed').catch(cancelError => {
-          callbacks.onError(cancelError instanceof Error
+          tell(cancelError instanceof Error
             ? cancelError
             : new Error('Companion audio ingress cancellation failed'));
         });
       }
       return resolved;
     };
+    const providerFailed = (error: unknown): Error => fail(error, callbacks.onProviderError);
     const bounded = (text: string): string => assertBoundedText(
       'companion.audio.transcript',
       text,
@@ -125,10 +128,17 @@ export class GatewayCompanionUiAudioIngress implements CompanionUiAudioIngressPo
     };
     const pump = (async () => {
       try {
-        for await (const chunk of stream.transcripts) consumeTranscript(chunk);
+        for await (const chunk of stream.transcripts) {
+          try {
+            consumeTranscript(chunk);
+          } catch (error) {
+            fail(error);
+            return;
+          }
+        }
         if (!state.failure && finalSegments.length > 0) flushFinalSegments();
       } catch (error) {
-        if (!controller.signal.aborted) fail(error);
+        if (!controller.signal.aborted) providerFailed(error);
       }
     })();
 
@@ -143,7 +153,7 @@ export class GatewayCompanionUiAudioIngress implements CompanionUiAudioIngressPo
         controller.abort(reason);
         await stream.cancel(reason);
       } else {
-        await stream.endInput().catch(fail);
+        await stream.endInput().catch(providerFailed);
       }
       // Until the last words are written down. What she answers takes its own time.
       await pump;
@@ -161,7 +171,7 @@ export class GatewayCompanionUiAudioIngress implements CompanionUiAudioIngressPo
         try {
           await stream.writeAudio(pcm);
         } catch (error) {
-          throw fail(error);
+          throw providerFailed(error);
         }
       },
       stop: async (reason: string): Promise<void> => finish(reason, false),

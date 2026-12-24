@@ -23,6 +23,7 @@ describe('GatewayCompanionUiAudioIngress', () => {
       companionId: '11111111-1111-4111-8111-111111111111',
       onPartial: partial,
       onUtterance: utterance,
+      onProviderError: vi.fn(),
       onError: vi.fn(),
     });
     await session.writePcm(Uint8Array.of(0x01, 0x00, 0xff, 0xff));
@@ -57,6 +58,7 @@ describe('GatewayCompanionUiAudioIngress', () => {
       companionId: '11111111-1111-4111-8111-111111111111',
       onPartial: partial,
       onUtterance: vi.fn(async () => undefined),
+      onProviderError: vi.fn(),
       onError: vi.fn(),
     });
 
@@ -79,6 +81,7 @@ describe('GatewayCompanionUiAudioIngress', () => {
       companionId: '11111111-1111-4111-8111-111111111111',
       onPartial: vi.fn(),
       onUtterance: vi.fn(async () => undefined),
+      onProviderError: vi.fn(),
       onError: vi.fn(),
     });
 
@@ -106,6 +109,7 @@ describe('GatewayCompanionUiAudioIngress', () => {
       companionId: '11111111-1111-4111-8111-111111111111',
       onPartial: vi.fn(),
       onUtterance,
+      onProviderError: vi.fn(),
       onError,
     });
 

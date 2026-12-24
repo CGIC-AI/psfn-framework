@@ -302,7 +302,7 @@ export function browserMicrophoneSupported(): boolean {
 
 export function describeMicrophoneFailure(error: unknown): string {
   if (error instanceof PcmAudioNotUnderstoodError) {
-    return 'What you said last could not be transcribed. Switch the microphone on and say it again, or write it.';
+    return 'Speech could not be transcribed. If you said something just now, switch the microphone on and say it again, or write it.';
   }
   const resolved = microphoneError(error);
   if (resolved.name === 'NotAllowedError' || /permission|access was lost/iu.test(resolved.message)) {

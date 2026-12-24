@@ -610,8 +610,8 @@ Speech that cannot be transcribed ends listening and not the connection.
 `audio.failed` with the stream's `requestId` comes instead of `audio.ready` or
 `audio.stopped`, or at any time between them. What was understood before is still
 answered, sound that is on its way is ignored, and the page may start another
-stream. A refused or failed screening, lost authority and broken framing close
-the socket. Closing the socket ends the listening, not a reply that is already
+stream. A refused or failed screening, lost authority, broken framing and more
+utterances than may wait close the socket. Closing the socket ends the listening, not a reply that is already
 being written.
 
 ```mermaid

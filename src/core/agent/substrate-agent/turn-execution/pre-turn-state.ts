@@ -470,7 +470,9 @@ export async function prepareTurnIdentityState(input: {
   // insert). A concurrent foreground read therefore sees either the
   // pre-compaction entries (already token-budgeted) or the committed
   // summary+kept form — both internally consistent, no torn read reachable. The
-  // turn builds context on the last-committed revision and carries a
+  // second form can lack a message the summary was not given, such as that of an
+  // overlapping turn (background-work-live-compaction tests). The turn builds
+  // context on the last-committed revision and carries a
   // compactionPending marker (buildContext -> compactionManifest.pending) so it
   // knowingly reflects the pre-compaction form. Do NOT reintroduce a bounded
   // wait here — that is a partial cliff plus nondeterminism; LLM admission /

@@ -16,12 +16,15 @@ import type {
 import { monotonicEpochNowMs } from '../../shared/telemetry/turn-performance.js';
 import type { SatelliteRegistryProvider } from '../../shared/contracts/satellite-registry.js';
 import { resolveSharedSatelliteObservationDeliveries } from '../../shared/telemetry/sensor-ingest-port.js';
+import { createComponentLogger } from '../../shared/logger.js';
 import {
   hasSatelliteClaimHeaders,
   resolveSatelliteClaim,
   type ResolvedSatelliteClaim,
 } from '../backplane/satellite-registry.js';
 import { createCompanionId, type CompanionId } from '../../shared/routing/companion-id.js';
+
+const log = createComponentLogger('GatewayApiRuntime');
 
 const DEFAULT_GATEWAY_CHAT_REQUEST_TIMEOUT_MS = 95_000;
 const GATEWAY_CHAT_REQUEST_TIMEOUT_BUFFER_MS = 5_000;
@@ -76,21 +79,21 @@ export class GatewayApiRuntime implements ApiServerRuntime {
 
   async handleTelemetryIngest(event: ExternalTelemetryEvent): Promise<ApiTelemetryIngestRpcResult> {
     const registry = this.options.satelliteRegistryProvider?.();
-    const deliveries = registry
+    const observation = registry
       ? resolveSharedSatelliteObservationDeliveries({ event, registry })
       : null;
-    if (deliveries !== null) {
-      if (deliveries.length === 0) {
-        return {
-          ok: true,
-          response: {
-            ok: true,
-            id: event.id,
-            acceptedEventType: event.eventType,
-          },
-        };
-      }
-      const results = await Promise.all(deliveries.map(async (delivery) => {
+    if (observation && !observation.ok) {
+      const { type, message } = observation;
+      // The sender is usually a device whose responses nobody reads.
+      log.warn('Refused a satellite observation', {
+        reason: type,
+        source: event.source,
+        principalId: event.auth?.principalId,
+      });
+      return { ok: false, error: { status: 403, type, message } };
+    }
+    if (observation) {
+      const results = await Promise.all(observation.deliveries.map(async (delivery) => {
         const result = await this.gateway.requestCompanionAgent<ApiTelemetryIngestRpcResult>(
           delivery.companionId,
           'api.telemetry.ingest',

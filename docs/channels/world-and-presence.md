@@ -215,6 +215,14 @@ The world-facing surface of the registry:
   observation scope must be permitted by at least one endpoint's
   `telemetryScopes`, and `responseLease` bounds are enforced
   (`durationMs` ≤ 60 s, `activeConversationTtlMs` ≤ 30 min).
+- **Observations** — with the registry enabled, `POST /v1/telemetry/ingest`
+  takes a `presence`, `face` or `location` observation only for a registered
+  satellite, from a principal that one of its endpoints admits and grants the
+  scope, and on a shared device only when a companion may receive it. Anything
+  else is refused with HTTP 403, a `satellite_*` error type and a gateway
+  warning ([`src/shared/telemetry/sensor-ingest-port.ts`](/src/shared/telemetry/sensor-ingest-port.ts)).
+  An accepted observation appears in the Garden audit history under its event
+  id. It informs the companion and never moves it.
 
 The single write path is `saveSatelliteRegistryConfig`: it re-validates the
 wire form through the parser before touching disk, writes via temp file +

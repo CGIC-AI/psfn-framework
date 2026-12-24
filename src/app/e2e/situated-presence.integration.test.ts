@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
@@ -6,13 +7,20 @@ import { fromAny } from '@total-typescript/shoehorn';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { GatewayApiRuntime } from '../../channels/api/gateway-runtime.js';
+import { ApiServer } from '../../channels/api/server.js';
 import { handleCompanionTouchStimulus } from '../../channels/api/server/companion-touch-stimulus-route.js';
-import type { ApiAuthPrincipal } from '../../channels/backplane/http/auth.js';
+import {
+  principalFromApiKeyToken,
+  principalFromSatelliteApiKeyToken,
+  type ApiAuthPrincipal,
+} from '../../channels/backplane/http/auth.js';
 import {
   loadSatelliteRegistryConfig,
   SATELLITE_CLAIM_HEADERS,
 } from '../../channels/backplane/satellite-registry.js';
+import type { AdminAuditHistoryData } from '../../operator/garden/types.js';
 import type { AdminSessionMessagesData } from '../../operator/garden/services/types/sessions.js';
+import { EventBus } from '../../shared/event-bus.js';
 import {
   PGVECTOR_POSTGRES_TEST_IMAGE,
   startPostgresTestHarness,
@@ -25,15 +33,19 @@ import {
 } from './idle-purity-certification/runtime-harness.js';
 
 /**
+ * Where a companion is, as its stored turns and its operator see it. This runs
+ * the production agent process (`src/app/agent/main.ts`) against a real gateway
+ * server and Postgres. Chat enters where the HTTP API hands it over, a touch
+ * and a presence observation enter through their own routes, and what was
+ * stored is read back over the Garden routes of whichever agent is running.
+ *
  * psfn-framework-ok7rb: a plain chat turn has no device and no room of its
  * own, so the room it is stored with is the virtual twin of the last physical
  * room the companion was in. The shakedown reported such turns stored without
  * any room.
  *
- * This runs the production agent process (`src/app/agent/main.ts`) against a
- * real gateway server and Postgres. Chat enters where the HTTP API hands it
- * over, a touch enters through its own route, and every stored turn is read
- * back over the Garden route of whichever agent process is running.
+ * psfn-framework-s2vkl: the shakedown reported presence observations that were
+ * answered with 202 and then left no trace.
  */
 
 const TIMEOUT_MS = 120_000;
@@ -46,6 +58,7 @@ const PLACES = {
   ],
   places: [
     { placeId: 'studio', siteId: 'home', displayName: 'Studio', kind: 'physical', affordances: [] },
+    { placeId: 'hall', siteId: 'home', displayName: 'Hall', kind: 'physical', affordances: [] },
     {
       placeId: 'studio_twin',
       siteId: 'mindspace',
@@ -57,9 +70,12 @@ const PLACES = {
   ],
 };
 
-const OPERATOR: ApiAuthPrincipal = { id: 'api-key-operator', mode: 'api_key' };
-const STUDIO_DISPLAY: ApiAuthPrincipal = { id: 'api-key-studio-display', mode: 'api_key', scope: 'satellite' };
-const PHONE: ApiAuthPrincipal = { id: 'api-key-phone', mode: 'api_key', scope: 'satellite' };
+const OPERATOR_KEY = 'presence-test-operator-key-5c21e7f04b9d';
+const HALL_SENSOR_KEY = 'presence-test-hall-sensor-key-9e36ab70d418';
+const OPERATOR = principalFromApiKeyToken(OPERATOR_KEY);
+const HALL_SENSOR = principalFromSatelliteApiKeyToken(HALL_SENSOR_KEY);
+const STUDIO_DISPLAY = principalFromSatelliteApiKeyToken('presence-test-studio-display-key-17fd0b52');
+const PHONE = principalFromSatelliteApiKeyToken('presence-test-phone-key-83c4d6e2af05');
 
 function satellite(input: {
   satelliteId: string;
@@ -103,6 +119,13 @@ const SATELLITES = {
       placeId: 'studio',
     }),
     satellite({
+      satelliteId: 'hall-sensor',
+      displayName: 'Hall Sensor',
+      principal: HALL_SENSOR,
+      capabilities: ['presence'],
+      placeId: 'hall',
+    }),
+    satellite({
       satelliteId: 'phone',
       displayName: 'Phone',
       principal: PHONE,
@@ -114,6 +137,7 @@ const SATELLITES = {
 let postgres: PostgresTestHarness | null = null;
 let fixture: IcpCertificationFixture | null = null;
 let runtime: IdlePurityRuntimeHarness | null = null;
+let http: ApiServer | null = null;
 
 beforeAll(async () => {
   postgres = await startPostgresTestHarness({ image: PGVECTOR_POSTGRES_TEST_IMAGE });
@@ -121,8 +145,10 @@ beforeAll(async () => {
 
 afterEach(async () => {
   try {
+    await http?.stop();
     await runtime?.stop();
   } finally {
+    http = null;
     runtime = null;
     fixture?.cleanup();
     fixture = null;
@@ -175,6 +201,14 @@ async function startCompanion() {
     return { channelId, presence: await storedPresence(channelId, text) };
   };
 
+  const atTheStudioDisplay = {
+    [SATELLITE_CLAIM_HEADERS.claimType]: 'companion-app',
+    [SATELLITE_CLAIM_HEADERS.satelliteId]: 'studio-display',
+    [SATELLITE_CLAIM_HEADERS.endpointId]: 'main',
+    [SATELLITE_CLAIM_HEADERS.sessionId]: 'easel',
+  };
+  const sayInTheStudio = async (text: string) => await say(text, STUDIO_DISPLAY, atTheStudioDisplay);
+
   const headpatFromPhone = async (): Promise<void> => {
     const body = JSON.stringify({
       satelliteId: 'phone',
@@ -208,38 +242,106 @@ async function startCompanion() {
     expect(delivered).toEqual([expect.stringMatching(/\S/u)]);
   };
 
-  return { restart: live.restartAgent, say, storedPresence, headpatFromPhone };
+  /** The hall sensor reports a person over `POST /v1/telemetry/ingest`. */
+  const reportPersonInTheHall = async (apiKey: string) => {
+    http ??= await startApiServer(api, files.companions[0].companionId);
+    const address = fromAny<{ server: { address(): { port: number } } }, unknown>(http).server.address();
+    const response = await fetch(`http://127.0.0.1:${address.port}/v1/telemetry/ingest`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source: 'hall-sensor',
+        eventType: 'external.telemetry.status',
+        timestamp: new Date().toISOString(),
+        nonce: `hall-${randomUUID()}`,
+        scope: 'presence',
+        payload: { satelliteId: 'hall-sensor', present: true, confidence: 1 },
+      }),
+    });
+    return {
+      status: response.status,
+      body: await response.json() as { id?: string; error?: { type: string } },
+    };
+  };
+
+  /** Garden audit entries that name the ingested telemetry event. */
+  const auditedTelemetry = async (): Promise<string[]> => {
+    const history = await live.readAdminJson(
+      '/api/admin/audit/history?source=garden&query=eventId',
+    ) as AdminAuditHistoryData;
+    return history.entries.map(entry => entry.details ?? '');
+  };
+
+  return {
+    restart: live.restartAgent, say, sayInTheStudio, storedPresence, headpatFromPhone,
+    reportPersonInTheHall, auditedTelemetry,
+  };
 }
+
+async function startApiServer(api: GatewayApiRuntime, companionId: string): Promise<ApiServer> {
+  const server = new ApiServer({
+    port: 0,
+    host: '127.0.0.1',
+    companionId,
+    agentLoop: fromAny({}),
+    eventBus: new EventBus(),
+    sessionManager: fromAny({}),
+    runtime: api,
+    apiKey: OPERATOR_KEY,
+    satelliteApiKeys: [HALL_SENSOR_KEY],
+  });
+  await server.start();
+  return server;
+}
+
+const STUDIO_TWIN = expect.stringContaining('Shared mindspace: Shared Studio (virtual twin of Studio)');
 
 describe('situated presence of a plain chat turn', () => {
   it('names the twin of the last physical room, across restarts and a phone touch (ok7rb)', async () => {
-    const { restart, say, storedPresence, headpatFromPhone } = await startCompanion();
-    const twin = expect.stringContaining('Shared mindspace: Shared Studio (virtual twin of Studio)');
+    const { restart, say, sayInTheStudio, storedPresence, headpatFromPhone } = await startCompanion();
 
     // No physical room is known yet: the turn is stored without one.
     expect((await say('Good morning.')).presence).toEqual([]);
 
-    const atTheDisplay = await say('Look at this sketch.', STUDIO_DISPLAY, {
-      [SATELLITE_CLAIM_HEADERS.claimType]: 'companion-app',
-      [SATELLITE_CLAIM_HEADERS.satelliteId]: 'studio-display',
-      [SATELLITE_CLAIM_HEADERS.endpointId]: 'main',
-      [SATELLITE_CLAIM_HEADERS.sessionId]: 'easel',
-    });
-    expect(atTheDisplay.presence).toEqual([expect.stringContaining('Here: Studio (physical place)')]);
+    expect((await sayInTheStudio('Look at this sketch.')).presence)
+      .toEqual([expect.stringContaining('Here: Studio (physical place)')]);
 
     await restart();
     const afterRestart = await say('How was the afternoon?');
-    expect(afterRestart.presence).toEqual([twin]);
+    expect(afterRestart.presence).toEqual([STUDIO_TWIN]);
 
     // A touch names the phone, not a room, so it moves nobody.
     await headpatFromPhone();
     const afterTouch = await say('That was me.');
-    expect(afterTouch.presence).toEqual([twin]);
+    expect(afterTouch.presence).toEqual([STUDIO_TWIN]);
 
     await restart();
     await expect(storedPresence(afterRestart.channelId, 'How was the afternoon?'))
       .resolves.toEqual(afterRestart.presence);
     await expect(storedPresence(afterTouch.channelId, 'That was me.'))
       .resolves.toEqual(afterTouch.presence);
+  }, TIMEOUT_MS);
+});
+
+describe('a presence observation', () => {
+  it('reaches the companion without moving it, or is refused with a reason (s2vkl)', async () => {
+    const { say, sayInTheStudio, reportPersonInTheHall, auditedTelemetry } = await startCompanion();
+    await sayInTheStudio('Look at this sketch.');
+
+    const observed = await reportPersonInTheHall(HALL_SENSOR_KEY);
+    expect(observed.status).toBe(202);
+    const audited = [expect.stringContaining(`eventId=${observed.body.id}`)];
+    await vi.waitFor(async () => expect(await auditedTelemetry()).toEqual(audited), { timeout: 10_000 });
+
+    // Seeing a person in the hall is information, not a reason to go there.
+    expect((await say('Is anyone home?')).presence).toEqual([STUDIO_TWIN]);
+
+    // The operator's own key is no credential of the hall sensor.
+    const refused = await reportPersonInTheHall(OPERATOR_KEY);
+    expect(refused).toMatchObject({
+      status: 403,
+      body: { error: { type: 'satellite_principal_not_allowed' } },
+    });
+    expect(await auditedTelemetry()).toEqual(audited);
   }, TIMEOUT_MS);
 });

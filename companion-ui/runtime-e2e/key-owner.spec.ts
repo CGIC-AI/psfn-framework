@@ -23,6 +23,52 @@ interface DurableTurn {
   };
 }
 
+/** What crossed the wire for one message the page sent. */
+interface WireTurn {
+  readonly deltas: string[];
+  readonly replies: Reply[];
+  readonly failures: string[];
+}
+
+/** Follows every Companion UI socket the page opens from now on. */
+function watchTurns(page: Page) {
+  const byMessage = new Map<string, WireTurn>();
+  const byRequest = new Map<string, WireTurn>();
+  const watch = {
+    sockets: 0,
+    turn: (message: string): WireTurn => byMessage.get(message) ?? { deltas: [], replies: [], failures: [] },
+  };
+  page.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== SOCKET_PATH) return;
+    watch.sockets += 1;
+    socket.on('framesent', ({ payload }) => {
+      if (typeof payload !== 'string') return;
+      const frame = JSON.parse(payload) as { resource?: string; requestId: string; body?: { content?: string } };
+      if (frame.resource !== 'conversation.interact') return;
+      const turn: WireTurn = { deltas: [], replies: [], failures: [] };
+      byMessage.set(frame.body!.content!, turn);
+      byRequest.set(frame.requestId, turn);
+    });
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string') return;
+      const frame = JSON.parse(payload) as {
+        type?: string; requestId: string; ok?: boolean; result?: Reply; error?: { code: string }; text?: string;
+      };
+      const turn = byRequest.get(frame.requestId);
+      if (!turn) return;
+      if (frame.type === 'delta') turn.deltas.push(frame.text!);
+      if (frame.type === 'result' && frame.ok && frame.result) turn.replies.push(frame.result);
+      if (frame.type === 'result' && !frame.ok) turn.failures.push(frame.error!.code);
+    });
+  });
+  return watch;
+}
+
+async function say(page: Page, message: string): Promise<void> {
+  await page.getByRole('textbox', { name: 'Message your companion' }).fill(message);
+  await page.getByRole('button', { name: 'Send message' }).click();
+}
+
 async function sessionStatus(page: Page): Promise<Record<string, unknown>> {
   return await page.evaluate(async () => {
     const response = await fetch('/v1/fleet-auth/session/status', { cache: 'no-store' });
@@ -93,31 +139,14 @@ test('key owner streams a real reply, rehydrates the durable transcript after re
   const probe = randomUUID();
   const message = `Browser durability probe SMOKE_PROVIDER_STREAM ${probe} please acknowledge.`;
   const partial = `Streamed reply ${probe} begins,`;
-  const requests = new Set<string>();
-  const replies: Reply[] = [];
-  const deltas: string[] = [];
-  page.on('websocket', socket => {
-    socket.on('framesent', ({ payload }) => {
-      if (typeof payload !== 'string') return;
-      const frame = JSON.parse(payload) as { resource?: string; requestId: string; body?: { content?: string } };
-      if (frame.resource === 'conversation.interact' && frame.body?.content === message) requests.add(frame.requestId);
-    });
-    socket.on('framereceived', ({ payload }) => {
-      if (typeof payload !== 'string') return;
-      const frame = JSON.parse(payload) as {
-        type?: string; requestId: string; ok?: boolean; result?: Reply; text?: string;
-      };
-      if (frame.type === 'delta' && requests.has(frame.requestId) && replies.length === 0) deltas.push(frame.text!);
-      if (frame.type === 'result' && requests.has(frame.requestId) && frame.ok && frame.result) replies.push(frame.result);
-    });
-  });
+  const wire = watchTurns(page);
   await signIn(page);
   const authCookie = (await context.cookies()).find(cookie => cookie.name === 'psfn_token');
   expect(authCookie).toMatchObject({ httpOnly: true, secure: true, sameSite: 'Strict' });
-  await page.getByRole('textbox', { name: 'Message your companion' }).fill(message);
-  await page.getByRole('button', { name: 'Send message' }).click();
+  await say(page, message);
   // The partial reply is visible in the browser before the terminal result frame.
   await expect(page.getByRole('log')).toContainText(partial, { timeout: 30_000 });
+  const { deltas, replies } = wire.turn(message);
   const partialVisibleBeforeResult = replies.length === 0;
   expect(partialVisibleBeforeResult).toBe(true);
   await expect.poll(() => replies.length, { timeout: 30_000 }).toBe(1);
@@ -157,6 +186,48 @@ test('key owner streams a real reply, rehydrates the durable transcript after re
       transcriptHydratedAfterReload: true, durableRereadAfterReload: true, logoutDeniedNewSocket: true,
     }, null, 2), contentType: 'application/json',
   });
+});
+
+test('key owner stops a reply that is being written and is answered again over the same socket', async ({ page }) => {
+  const probe = randomUUID();
+  const message = `Browser stop probe SMOKE_PROVIDER_STREAM ${probe} please acknowledge.`;
+  const wire = watchTurns(page);
+  await signIn(page);
+  const log = page.getByRole('log');
+  await say(page, message);
+  await expect(log).toContainText(`Streamed reply ${probe} begins,`, { timeout: 30_000 });
+  await page.getByRole('button', { name: 'Stop generating' }).click();
+  await expect.poll(() => wire.turn(message).failures).toEqual(['cancelled']);
+  const deltasUntilStop = wire.turn(message).deltas.length;
+  await expect(log).not.toContainText(`Streamed reply ${probe}`);
+
+  // One thread answers one message at a time: a stopped turn that went on would finish before this reply.
+  const next = `Browser message after the stop ${probe}.`;
+  await say(page, next);
+  await expect.poll(() => wire.turn(next).replies.length, { timeout: 30_000 }).toBe(1);
+  await expect(log.getByText(wire.turn(next).replies[0]!.content, { exact: true }).last()).toBeVisible();
+  await expect(log).not.toContainText(`Streamed reply ${probe}`);
+  expect(wire.turn(message)).toMatchObject({ replies: [], failures: ['cancelled'] });
+  expect(wire.turn(message).deltas).toHaveLength(deltasUntilStop);
+  expect(wire.sockets).toBe(1);
+});
+
+test('a reload in the middle of a reply does not lose it', async ({ page }) => {
+  const probe = randomUUID();
+  const message = `Browser reload probe SMOKE_PROVIDER_STREAM ${probe} please acknowledge.`;
+  const wire = watchTurns(page);
+  await signIn(page);
+  const log = page.getByRole('log');
+  await say(page, message);
+  await expect(log).toContainText(`Streamed reply ${probe} begins,`, { timeout: 30_000 });
+  await page.reload();
+  // The page that asked never got the reply; the new one finds it on the thread.
+  expect(wire.turn(message).replies).toEqual([]);
+  await expect(log.getByText(message, { exact: true })).toBeVisible();
+  await expect(log.getByText(`Streamed reply ${probe} begins, continues after a pause, and ends here.`, { exact: true }))
+    .toBeVisible({ timeout: 30_000 });
+  await expect(log.getByText('is still writing a reply.')).toHaveCount(0);
+  expect(wire.sockets).toBe(2);
 });
 
 test('signed-out browsers cannot borrow key authority and an unknown companion cannot receive a turn', async ({ page, browser }) => {

@@ -212,9 +212,9 @@ function findMalformedUsageCostFields(value: unknown): string[] {
 /**
  * Token counts of a pi-ai assistant message. pi-ai fills `usage.cost` itself
  * with calculateCost() over the routed model's `cost` (the bundled catalogue
- * snapshot or the owner rates, zeros when unpriced); it never carries what the
- * provider billed, so it is dropped here and provider cost comes only from the
- * gateway's wire capture (lomm1).
+ * snapshot or the owner rates, zeros when unpriced) and only on OpenRouter
+ * replaces the total with the billed one, so it is dropped here and provider
+ * cost comes only from the gateway's wire capture (lomm1).
  */
 export function normalizePiUsageDetails(
   value: unknown,

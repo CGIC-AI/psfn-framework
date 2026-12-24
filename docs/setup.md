@@ -237,6 +237,13 @@ Chat then sends `low`, an own-time medium sends `high`, and `xhigh` sends
 `completion_tokens_details.reasoning_tokens` breakdown is recorded as
 `metadata_json.reasoningTokens` with the sent `reasoningEffort`.
 
+**Switching thinking off.** A slot with `tuning.thinkingEnabled: false` sends
+the model's off control when the model can stop thinking: on OpenRouter,
+`deepseek/deepseek-v4.1-flash-1214` gets `reasoning: {"effort": "none"}`. A
+model that always thinks refuses that control, so the call carries none and the
+provider's default applies. For `z-ai/glm-5.4` that default is `max`, the
+longest and most expensive one; `thinkingEffort: "low"` is the least it takes.
+
 Guarantees:
 
 - **Abort-safe**: aborting at any prompt writes zero files; a failure during

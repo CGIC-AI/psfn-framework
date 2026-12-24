@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { runSessionSearch } from './search-runtime.js';
+import { canViewerReadSessionChannel } from './session-viewer-access.js';
 import type { TranscriptSearchPort } from '../../persistence/sessions/transcript-search-port.js';
 import type { LLMProviderPort } from '../agent/contracts.js';
 import type { PromptRegistryStatePort } from '../identity/prompt-state-port.js';
 import { SESSION_SEARCH_SUMMARY_PROMPT_KEY, getDefaultPromptText } from '../identity/prompt-registry.js';
+import { companionUiThreadChannelId } from '../../shared/contracts/browser-session-attachment.js';
 
 const PUBLIC_HIT = {
   channelId: 'api:public-session',
@@ -99,6 +101,27 @@ describe('runSessionSearch', () => {
     expect(result.gatedOutCount).toBe(0);
     expect(result.hits).toEqual([]);
     expect(result.summary).toContain('No transcript matches found');
+  });
+});
+
+describe('the browser threads of two signed-in people', () => {
+  const companionId = '11111111-1111-4111-8111-111111111111';
+  const own = companionUiThreadChannelId(companionId, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  const others = companionUiThreadChannelId(companionId, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+
+  // The owner's own trust opens every private conversation, here as in any other private room.
+  it.each(['public', 'regular', 'trusted'] as const)('stay apart for a person of %s trust', async trustLevel => {
+    const viewer = { channelId: own, trustLevel, isDirectMessage: true };
+    const result = await runSessionSearch({
+      transcriptSearch: makeTranscriptSearch([{ ...PRIVATE_HIT, channelId: others }]),
+      query: 'Project Orion',
+      summarize: false,
+      viewer,
+    });
+    expect(result).toMatchObject({ hits: [], gatedOutCount: 1 });
+    // Session list, resume, raw messages and focus all ask this.
+    expect(canViewerReadSessionChannel(viewer, own)).toBe(true);
+    expect(canViewerReadSessionChannel(viewer, others)).toBe(false);
   });
 });
 

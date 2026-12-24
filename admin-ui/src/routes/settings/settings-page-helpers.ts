@@ -498,6 +498,11 @@ export interface SettingsSimpleFormState {
   echoTtsPreset: string;
   sttProvider: string;
   deepgramModel: string;
+  elevenLabsSttModelId: string;
+  speechServerUrl: string;
+  speechServerVoice: string;
+  speechServerSttModel: string;
+  speechServerTtsModel: string;
   obsidianVaultName: string;
   obsidianCliPath: string;
   obsidianTimeoutMs: number;
@@ -621,6 +626,11 @@ export function populateSimpleSettingsForm(settingsData: AdminSettingsData): Set
     echoTtsPreset: String(config.echoTtsPreset ?? ''),
     sttProvider: providerSelection.sttProvider,
     deepgramModel: String(config.deepgramModel ?? ''),
+    elevenLabsSttModelId: String(config.elevenLabsSttModelId ?? ''),
+    speechServerUrl: String(config.speechServerUrl ?? ''),
+    speechServerVoice: String(config.speechServerVoice ?? ''),
+    speechServerSttModel: String(config.speechServerSttModel ?? ''),
+    speechServerTtsModel: String(config.speechServerTtsModel ?? ''),
     obsidianVaultName: String(config.obsidianVaultName ?? ''),
     obsidianCliPath: String(config.obsidianCliPath ?? 'obsidian'),
     obsidianTimeoutMs: Number(config.obsidianTimeoutMs ?? 10000),
@@ -699,6 +709,11 @@ export function syncCuratedSettingsField(
     case 'echoTtsPreset': return { echoTtsPreset: stringFromConfigValue(value) };
     case 'sttProvider': return { sttProvider: stringFromConfigValue(value) };
     case 'deepgramModel': return { deepgramModel: stringFromConfigValue(value) };
+    case 'elevenLabsSttModelId': return { elevenLabsSttModelId: stringFromConfigValue(value) };
+    case 'speechServerUrl': return { speechServerUrl: stringFromConfigValue(value) };
+    case 'speechServerVoice': return { speechServerVoice: stringFromConfigValue(value) };
+    case 'speechServerSttModel': return { speechServerSttModel: stringFromConfigValue(value) };
+    case 'speechServerTtsModel': return { speechServerTtsModel: stringFromConfigValue(value) };
     case 'obsidianVaultName': return { obsidianVaultName: stringFromConfigValue(value) };
     case 'obsidianCliPath': return { obsidianCliPath: stringFromConfigValue(value) };
     case 'obsidianTimeoutMs': return { obsidianTimeoutMs: numberFromConfigValue(value, current.obsidianTimeoutMs) };
@@ -765,6 +780,11 @@ export function collectSimpleSettingsPayload(
     echoTtsPreset: state.echoTtsPreset,
     sttProvider: state.sttProvider,
     deepgramModel: state.deepgramModel,
+    elevenLabsSttModelId: state.elevenLabsSttModelId,
+    speechServerUrl: state.speechServerUrl,
+    speechServerVoice: state.speechServerVoice,
+    speechServerSttModel: state.speechServerSttModel,
+    speechServerTtsModel: state.speechServerTtsModel,
     obsidianVaultName: state.obsidianVaultName || undefined,
     obsidianCliPath: state.obsidianCliPath || 'obsidian',
     obsidianTimeoutMs: state.obsidianTimeoutMs,
@@ -950,7 +970,12 @@ export const CURATED_SETTINGS_FIELD_KEYS: ReadonlySet<string> = new Set<string>(
   // Integrations panel
   'ttsProvider',
   'sttProvider',
+  'speechServerUrl',
+  'speechServerVoice',
+  'speechServerSttModel',
+  'speechServerTtsModel',
   'voiceId',
+  'elevenLabsSttModelId',
   'deepgramModel',
   'echoTtsUrl',
   'echoTtsVoice',

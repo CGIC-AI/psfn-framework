@@ -47,7 +47,8 @@ describe('her body on the page', () => {
     const portrait = await view.findByRole('button', { name: 'Show the whole figure' });
     expect(stage.load).toHaveBeenCalledWith({ data: props.avatar, deviceClass: 'phone' }, expect.any(AbortSignal));
     expect(view.queryByRole('status')).toBeNull();
-    expect(stage.setView).toHaveBeenLastCalledWith('portrait', { top: 0, bottom: 0 });
+    // The picture may stand a moment before its effects have run.
+    await waitFor(() => { expect(stage.setView).toHaveBeenLastCalledWith('portrait', { top: 0, bottom: 0 }); });
     fireEvent.click(portrait);
     expect(stage.setView).toHaveBeenLastCalledWith('full', { top: 0, bottom: 0 });
     fireEvent.click(view.getByRole('button', { name: 'Reset view' }));
@@ -75,6 +76,7 @@ describe('her body on the page', () => {
     const turnPage = (away: boolean) => { hidden.mockReturnValue(away); fireEvent(document, new Event('visibilitychange')); };
     const view = render(<CompanionStage {...props} />);
     await view.findByRole('button', { name: 'Show the whole figure' });
+    await waitFor(() => { expect(props.onShown).toHaveBeenLastCalledWith(false); });
     expect(props.onShown).not.toHaveBeenCalledWith(true);
     turnPage(false);
     expect(props.onShown).toHaveBeenLastCalledWith(true);

@@ -605,7 +605,7 @@ service (`screenAudioTranscript`, origin ref `companion-ui-audio:...`) before
 being dispatched as a `conversation.audio` action; `audio.interrupt` cancels
 the active interaction and emits an `interrupt` action event. `audio.stop` ends
 listening and nothing else: what was said is still answered. If words were being
-said, they come as a live user message before `audio.stopped`.
+said, they come as a live message with role `user` before `audio.stopped`.
 
 Speech that cannot be transcribed ends listening and not the connection.
 `audio.failed` with the stream's `requestId` comes instead of `audio.ready` or

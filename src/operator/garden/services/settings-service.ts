@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
 import { EXTERNAL_MEMORY_CHANNEL, externalMemoryPolicyChannelId } from '../../../shared/routing/external-memory-channel.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
@@ -29,10 +28,10 @@ import {
   ACTIVE_MEMORY_RETRIEVAL_MODE_VALUES,
   SETTINGS_BOOLEAN_FIELDS,
   SETTINGS_OWNER_FILE_BY_FIELD,
+  SETTINGS_SAVE_EFFECT,
   SETTINGS_STRING_ARRAY_FIELDS,
-  RESTART_REQUIRED_SETTINGS_FIELDS,
-  type RestartRequiredSettingsField,
   type SettingsContractData,
+  type SettingsFileKey,
 } from '../../../system/config/settings-contract.js';
 import {
   buildSettingsDomainGardenProjection,
@@ -118,6 +117,7 @@ import { resolveChannelEnvelopeClassification } from '../../../system/trust/poli
 import type { GatewayCredentialPresenceResult } from '../../../boundary/gateway/protocol.js';
 import { buildEffectiveFleetAuthOwnerProjection } from './fleet-auth-owner-projection.js';
 import { buildEffectiveModelSelectionProjection } from './effective-model-selection.js';
+import { SettingsInUse } from './settings-in-use.js';
 import type {
   GatewaySystemDataWriterPort,
   SystemOwnerWriteKey,
@@ -146,10 +146,11 @@ const REMOVED_RUNTIME_SETTINGS_MESSAGES: Partial<Record<string, string>> = {
     'discordHeartbeatChannel has been removed from runtime settings; use channels.json -> discord.heartbeatChannelId instead',
 };
 const log = createComponentLogger('AdminSettingsService');
-const COMPANION_GARDEN_SETTINGS_OVERLAY_KEYS = [
+/** The keys the Garden saves for its own companion only; the others go to the shared settings.json. */
+const COMPANION_GARDEN_SETTINGS_OVERLAY_KEYS: readonly string[] = [
   ...COMPANION_MODEL_SELECTION_SETTINGS_OVERLAY_KEYS,
   'emosimProactivity',
-] as const;
+];
 
 type SettingsMutationResult =
   | { ok: true; refreshedKeys: AdminSettingsDivergence['key'][]; divergences: AdminSettingsDivergence[] }
@@ -355,6 +356,7 @@ export async function applyAdminSettingsMutation(options: {
   config: SubstrateConfig;
   configStore: ConfigStorePort;
   settings: EditableSettings;
+  settingsInUse: SettingsInUse;
   systemDataWriter?: GatewaySystemDataWriterPort;
   capabilityCustomTokens?: readonly CapabilityToken[];
   onCapabilityTierChanged?: CapabilityTierChangeHandler;
@@ -363,6 +365,7 @@ export async function applyAdminSettingsMutation(options: {
     config,
     configStore,
     settings,
+    settingsInUse,
     systemDataWriter,
     capabilityCustomTokens,
     onCapabilityTierChanged,
@@ -399,7 +402,9 @@ export async function applyAdminSettingsMutation(options: {
       ),
     );
   }
-  applySettings(config, configStore.loadEffectiveRuntimeSettings());
+  const savedRuntimeSettings = configStore.loadEffectiveRuntimeSettings();
+  applySettings(config, savedRuntimeSettings);
+  settingsInUse.applyLive(savedRuntimeSettings);
   invalidatePromptCacheAfterOwnerMutation(config, 'owner-file:settings');
 
   if (Object.hasOwn(domainSplit.runtime, 'openRouterModelsApiUrl')) {
@@ -532,8 +537,7 @@ export async function applyAdminSettingsMutation(options: {
 
 export class AdminSettingsDataService implements AdminSettingsService {
   private readonly divergences = new Map<AdminSettingsDivergence['key'], AdminSettingsDivergence>();
-  /** Restart-required settings as this process loaded them at startup (y7mjg). */
-  private readonly startupRestartRequiredSettings: ReadonlyMap<RestartRequiredSettingsField, unknown>;
+  private readonly settingsInUse: SettingsInUse;
 
   constructor(private readonly deps: {
     config: SubstrateConfig;
@@ -541,11 +545,11 @@ export class AdminSettingsDataService implements AdminSettingsService {
     systemDataWriter?: GatewaySystemDataWriterPort;
     getCredentialPresence?: () => Promise<GatewayCredentialPresenceResult>;
     effectiveSchedulerConfig?: import('../../../system/config/scheduler-config.js').SchedulerRuntimeConfig;
+    /** The settings this process started with, when `config` says something else by now. */
+    startupRuntimeSettings?: EditableSettings;
     onCapabilityTierChanged?: CapabilityTierChangeHandler;
   }) {
-    this.startupRestartRequiredSettings = new Map(
-      RESTART_REQUIRED_SETTINGS_FIELDS.map(key => [key, structuredClone(deps.config[key])]),
-    );
+    this.settingsInUse = new SettingsInUse(deps.config, deps.startupRuntimeSettings ?? {});
   }
 
   private async persistSystemOwner<T>(
@@ -585,6 +589,7 @@ export class AdminSettingsDataService implements AdminSettingsService {
   private updateDivergences(
     refreshedKeys: readonly AdminSettingsDivergence['key'][],
     divergences: readonly AdminSettingsDivergence[],
+    settingsBeforeSave?: EditableSettings,
   ): AdminSettingsStatus {
     for (const key of refreshedKeys) {
       this.divergences.delete(key);
@@ -592,45 +597,71 @@ export class AdminSettingsDataService implements AdminSettingsService {
     for (const divergence of divergences) {
       this.divergences.set(divergence.key, divergence);
     }
-    return this.buildSettingsStatus();
+    return this.buildSettingsStatus(settingsBeforeSave);
   }
 
   /**
-   * A restart-required setting whose on-disk value differs from the value this
-   * process loaded at startup. The Garden's own config view takes a save at
-   * once, but the gateway and the agents keep their startup copy, so the save
-   * is reported as pending a restart rather than as matching the runtime.
+   * Saved settings that a running process does not use yet, and what a person must restart for
+   * them. Right after a save (`before` holds the previous settings) that includes the ones this
+   * companion took at once: the other companions of a fleet read the same file and did not.
    */
-  private refreshRestartRequiredDivergences(onDisk: EditableSettings): void {
-    const persisted = onDisk as Partial<Record<string, unknown>>;
-    for (const key of RESTART_REQUIRED_SETTINGS_FIELDS) {
-      if (isDeepStrictEqual(persisted[key], this.startupRestartRequiredSettings.get(key))) {
-        this.divergences.delete(key);
-      } else if (this.divergences.get(key)?.state !== 'restart_required') {
-        this.divergences.set(key, {
-          key,
-          state: 'restart_required',
-          detail: `${key} is saved to settings.json, but the gateway and agent processes loaded it at startup; `
-            + 'restart them to apply it.',
-          updatedAt: Date.now(),
-        });
-      }
-    }
+  private findWaitingSettings(saved: EditableSettings, before: EditableSettings): AdminSettingsDivergence[] {
+    const fleet = this.deps.config.multiCompanion === true;
+    const waiting = (key: SettingsFileKey, detail: string): AdminSettingsDivergence => (
+      { key, state: 'restart_required', detail, updatedAt: Date.now() }
+    );
+    const isShared = (key: SettingsFileKey) => !COMPANION_GARDEN_SETTINGS_OVERLAY_KEYS.includes(key);
+    const unused = this.settingsInUse.findUnused(saved);
+    const usedHereOnly = fleet
+      ? this.settingsInUse.findChanged(before, saved).filter(key => (
+          SETTINGS_SAVE_EFFECT[key] === 'live' && isShared(key) && !unused.includes(key)
+        ))
+      : [];
+    return [
+      ...unused.map((key) => {
+        const target = SETTINGS_SAVE_EFFECT[key] === 'live'
+          ? 'this companion'
+          : isShared(key)
+            ? `the gateway, the Garden and ${fleet ? 'all companions' : 'the companion'}`
+            : 'the gateway and this companion';
+        return waiting(key, `saved, but not in use until you restart ${target}.`);
+      }),
+      ...usedHereOnly.map(key => (
+        waiting(key, 'in use by this companion; the others follow when you restart them.')
+      )),
+    ];
   }
 
-  private buildSettingsStatus(): AdminSettingsStatus {
-    const divergences = [...this.divergences.values()].sort((a, b) => a.key.localeCompare(b.key));
+  private buildSettingsStatus(settingsBeforeSave?: EditableSettings): AdminSettingsStatus {
+    const divergences = [...this.divergences.values()];
+    try {
+      const saved = this.deps.configStore.loadEffectiveRuntimeSettings();
+      divergences.push(...this.findWaitingSettings(saved, settingsBeforeSave ?? saved));
+    } catch (error) {
+      // Somebody edited the file. The page must still open, so that it can be repaired here.
+      divergences.push({
+        key: 'settings',
+        state: 'diverged',
+        detail: `No process would start with the saved settings: ${toErrorMessage(error)}`,
+        updatedAt: Date.now(),
+      });
+    }
     if (divergences.length === 0) {
-      return {
-        status: 'healthy',
-        detail: 'Persisted settings match the live Garden runtime.',
-        divergences: [],
-      };
+      return { status: 'healthy', detail: 'All saved settings are in use.', divergences: [] };
     }
 
+    divergences.sort((a, b) => a.key.localeCompare(b.key));
+    // One sentence for all the keys that wait for the same restart.
+    const waitingKeys = new Map<string, string[]>();
+    for (const { key, state, detail } of divergences) {
+      if (state === 'restart_required') waitingKeys.set(detail, [...(waitingKeys.get(detail) ?? []), key]);
+    }
     return {
       status: 'degraded',
-      detail: divergences.map(entry => entry.detail).join(' '),
+      detail: [
+        ...divergences.filter(entry => entry.state === 'diverged').map(entry => entry.detail),
+        ...[...waitingKeys].map(([detail, keys]) => `${keys.join(', ')}: ${detail}`),
+      ].join(' '),
       divergences,
     };
   }
@@ -638,9 +669,7 @@ export class AdminSettingsDataService implements AdminSettingsService {
   private buildSuccessfulSaveResult(baseMessage: string, status: AdminSettingsStatus): ConfigUpdateResult {
     return {
       ok: true,
-      message: status.status === 'degraded'
-        ? `${baseMessage} with divergence: ${status.detail}`
-        : baseMessage,
+      message: status.status === 'degraded' ? `${baseMessage}. ${status.detail}` : baseMessage,
       status,
     };
   }
@@ -1166,7 +1195,6 @@ export class AdminSettingsDataService implements AdminSettingsService {
 
   async getSettingsData(): Promise<AdminSettingsData> {
     const effectiveRuntimeSettings = this.deps.configStore.loadEffectiveRuntimeSettings();
-    this.refreshRestartRequiredDivergences(effectiveRuntimeSettings);
     const runtimeConfig = splitSettingsByDomain(effectiveRuntimeSettings).runtime;
     runtimeConfig.sessionRestartBehavior ??= 'reuse_latest_session';
     const editors = this.loadSettingsConfigEditors();
@@ -1318,6 +1346,7 @@ export class AdminSettingsDataService implements AdminSettingsService {
         config: this.deps.config,
         configStore: this.deps.configStore,
         settings: payload,
+        settingsInUse: this.settingsInUse,
         ...(this.deps.systemDataWriter
           ? { systemDataWriter: this.deps.systemDataWriter }
           : {}),
@@ -1329,8 +1358,7 @@ export class AdminSettingsDataService implements AdminSettingsService {
       if (!mutationResult.ok) {
         return this.ownerWriteFailure(new Error(mutationResult.message));
       }
-      this.refreshRestartRequiredDivergences(this.deps.configStore.loadEffectiveRuntimeSettings());
-      const status = this.updateDivergences(mutationResult.refreshedKeys, mutationResult.divergences);
+      const status = this.updateDivergences(mutationResult.refreshedKeys, mutationResult.divergences, current);
       return this.buildSuccessfulSaveResult('Settings updated', status);
     } catch (error) {
       return this.ownerWriteFailure(error);

@@ -10,8 +10,8 @@ import type { ChannelClassificationSource } from '../../../../system/trust/polic
 import type { CapabilityTierConfig } from '../../../../system/config/capability-tier-config.js';
 import type { ChargePolicyConfig } from '../../../../system/config/charge-policy-config.js';
 import type {
-  RestartRequiredSettingsField,
   SettingsContractData,
+  SettingsFileKey,
 } from '../../../../system/config/settings-contract.js';
 import type { SettingsDomainGardenProjection } from '../../../../system/config/settings-domain-registry.js';
 import type { BackupJsonConfig } from '../../../../system/config/backup-config.js';
@@ -57,12 +57,12 @@ export interface AdminVoiceProviderData {
 export type AdminSettingsStatusLevel = 'healthy' | 'degraded';
 
 /**
- * `diverged`: the live refresh after a save failed. `restart_required`: the
- * owner file on disk differs from what the gateway and agent processes loaded
- * at startup, and they apply it only after a restart (bead y7mjg).
+ * `diverged`: the live refresh after a save failed, or no process would start with the settings.
+ * `restart_required`: this settings.json key is saved, but a running process still uses another
+ * value until it restarts (beads y7mjg, 7e2ms).
  */
 export interface AdminSettingsDivergence {
-  key: 'models' | 'capabilities' | RestartRequiredSettingsField;
+  key: 'models' | 'capabilities' | 'settings' | SettingsFileKey;
   state: 'diverged' | 'restart_required';
   detail: string;
   updatedAt: number;

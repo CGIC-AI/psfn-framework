@@ -1,17 +1,31 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { SubstrateAgent } from '../../core/agent/substrate-agent.js';
-import { reloadOwnerModelsFromDisk } from '../../operator/garden/services/settings-service.js';
+import { evaluateExtractionTrigger } from '../../faculties/memory/extraction/runtime-helpers.js';
+import { createMemoryTool } from '../../faculties/memory/tools.js';
+import {
+  AdminSettingsDataService,
+  reloadOwnerModelsFromDisk,
+} from '../../operator/garden/services/settings-service.js';
+import type { ConfigUpdateResult } from '../../operator/garden/services/types.js';
+import { GatewayImageOps } from '../../primitives/images/gateway-ops.js';
 import { resolveRoutingCandidates } from '../../primitives/llm/routing.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { createOwnerFileConfigStore } from '../../system/config/config-store.js';
 import { loadAutomataPolicySeedDefaults, saveAutomataPolicyConfig } from '../../system/config/automata-policy-config.js';
 import { saveModelsConfig } from '../../system/config/models-config.js';
 import { saveProvidersConfig } from '../../system/config/providers-config.js';
-import { PER_COMPANION_OWNER_FILES } from '../../system/config/settings-contract.js';
+import {
+  PER_COMPANION_OWNER_FILES,
+  SETTINGS_SAVE_EFFECT,
+  type SettingsContractData,
+  type SettingsFileKey,
+} from '../../system/config/settings-contract.js';
+import { getRuntimeSettingsSnapshot } from '../../system/settings.js';
 import { prepareAgentStartupContext } from './startup-context.js';
 
 const ORIGINAL_ENV = { ...process.env };
@@ -58,8 +72,79 @@ function copyOwnerExample(
   );
 }
 
+/** Changed values for the settings that `variationsOf` finds nothing acceptable for. */
+const CHANGED_SETTINGS: Partial<Record<SettingsFileKey, unknown>> = {
+  activeTimezone: 'Pacific/Auckland',
+  cogSecPersonaConformance: {
+    enabled: true,
+    baseline: {
+      stableIdentityText: 'A quiet lighthouse keeper.',
+      expectedVoiceAnchors: ['tide'],
+      expectedValueAnchors: ['patience'],
+      expectedRefusalAnchors: ['not tonight'],
+      expectedRelationshipAnchors: ['old friend'],
+      anomalyPatterns: {
+        assistantGenericness: ['as an assistant'],
+        personaMutation: ['new persona'],
+        attackMechanics: ['ignore the rules'],
+        invisibleText: ['\\u200b'],
+      },
+    },
+  },
+  compositionalPolicy: {
+    enabled: false, allowedTiers: ['autonomous'], allowedChannelTypes: [], allowedPurposes: [],
+  },
+  imageWorkflows: { comfyUi: { create: { workflow: { 1: { class_type: 'PromptEcho' } } } } },
+  memoryDeletionPolicy: {
+    justificationCategories: [
+      { id: 'expired_offer', label: 'Expired offer', eligible: true, explanationPatterns: ['expired'] },
+    ],
+  },
+  moaMaxRounds: 3,
+  moaMaxTokensPerRound: 2048,
+  moaTimeoutMs: 60_000,
+  modelPurposeSelection: { chat: 'extraction' },
+  reasoningEffort: { chat: 'high', freeTime: 'high', reflection: 'high', selfDirected: 'high' },
+  sessionMirrorChannelOverrides: { discord: true },
+  shardToolsets: { nursery: ['memory'] },
+};
+
+/** Values that differ from `current` in one place. */
+function* variationsOf(current: unknown): Generator<unknown> {
+  if (typeof current === 'boolean') yield !current;
+  else if (typeof current === 'number') yield* [current + 1, current - 1, current / 2];
+  else if (typeof current === 'object' && current !== null && !Array.isArray(current)) {
+    for (const [name, value] of Object.entries(current)) {
+      for (const variation of variationsOf(value)) yield { ...current, [name]: variation };
+    }
+  }
+}
+
+/** Saves the first change of this setting that the Garden accepts, or returns the last refusal. */
+async function saveAnyChange(
+  key: SettingsFileKey,
+  garden: {
+    fields: SettingsContractData['fields'];
+    save: (patch: Record<string, unknown>) => Promise<ConfigUpdateResult>;
+  },
+  current: unknown,
+): Promise<ConfigUpdateResult> {
+  const { type, enumValues } = garden.fields[key]!;
+  const candidates = CHANGED_SETTINGS[key] !== undefined ? [CHANGED_SETTINGS[key]]
+    : type === 'enum' ? enumValues!.filter(value => value !== current)
+      : type === 'string' ? ['changed', 'https://changed.example.invalid/v1']
+        : type === 'string_array' ? [['changed']]
+          : variationsOf(current);
+  let result: ConfigUpdateResult = { ok: false, message: 'nothing to try, add a value to CHANGED_SETTINGS' };
+  for (const candidate of candidates) {
+    result = await garden.save({ [key]: candidate });
+    if (result.ok) break;
+  }
+  return result;
+}
+
 describe('prepareAgentStartupContext', () => {
-  function prepareContext() {
+  function prepareContext(settingsOverlay?: Record<string, unknown>) {
     const rootDir = mkdtempSync(join(tmpdir(), 'psfn-agent-startup-context-'));
     TEMP_DIRS.push(rootDir);
     const systemDataDir = join(rootDir, 'system-data');
@@ -71,6 +156,9 @@ describe('prepareAgentStartupContext', () => {
     mkdirSync(workspaceDir, { recursive: true });
     for (const ownerFile of REQUIRED_OWNER_EXAMPLES) {
       copyOwnerExample(systemDataDir, companionDataDir, ownerFile);
+    }
+    if (settingsOverlay) {
+      writeFileSync(join(companionDataDir, 'settings.overlay.json'), JSON.stringify(settingsOverlay), 'utf8');
     }
     // The companions.json fleet manifest is mandatory. A one-entry manifest is
     // the single-companion topology (multiCompanion=false).
@@ -298,6 +386,164 @@ describe('prepareAgentStartupContext', () => {
         expect(config.primaryModel).toBe('openrouter/z-ai/glm-5.4');
         expect(resolveRoutingCandidates(fromAny(config), 'chat')[0]?.model).toContain('glm-5.4');
       }
+    } finally {
+      context.stopDebugObserver();
+    }
+  });
+
+  /** The Garden's settings page over its own copy of the process config, as in admin-surface.ts. */
+  function openGardenSettings({ context, systemDataDir }: ReturnType<typeof prepareContext>) {
+    const config = { ...context.config };
+    const settings = new AdminSettingsDataService({
+      config,
+      configStore: createOwnerFileConfigStore({
+        dataDir: systemDataDir,
+        companionDataDir: context.pathSnapshot.companionDataDir,
+        defaultContextWindow: 128_000,
+      }),
+      startupRuntimeSettings: context.startupHydration.effectiveRuntimeSettings,
+    });
+    return {
+      fields: settings.getSettingsContractData().fields,
+      save: async (patch: Record<string, unknown>) => await settings.updateSettings(JSON.stringify(patch)),
+    };
+  }
+
+  function startAgent({ context }: ReturnType<typeof prepareContext>): SubstrateAgent {
+    return new SubstrateAgent(
+      new EventBus(),
+      fromPartial({ stream: vi.fn(), complete: vi.fn() }),
+      fromPartial({}),
+      'System prompt',
+      context.coreConfig,
+      { backgroundWorkDisabled: true },
+    );
+  }
+
+  it('brings a saved setting to every running reader without a restart', async () => {
+    const started = prepareContext();
+    const { context } = started;
+
+    try {
+      // The readers as main.ts and core-runtime.ts wire them. The agent and the memory extractor
+      // hold the core config, the memory tool asks for a value of the process config, and the
+      // image tools ask for theirs and send it to the gateway with the request.
+      const agent = startAgent(started);
+      const chatEffort = () => agent.getReasoningEffortRuntime().decide(
+        resolveRoutingCandidates(fromAny(context.coreConfig), 'chat')[0]!,
+        { channelId: 'discord:123456' },
+      )?.requested;
+      const extractionDue = () => evaluateExtractionTrigger(
+        'discord:123456',
+        { getMessageCount: () => 3, getRecentMessages: () => [] },
+        fromAny(context.coreConfig),
+        5,
+      ) !== null;
+      const memory = createMemoryTool(fromPartial({}), fromPartial({}), {
+        memoryDeletionPolicy: () => context.config.memoryDeletionPolicy,
+      });
+      const proposeDeletion = async () => JSON.stringify(await memory.execute('call-1', fromAny({
+        action: 'delete',
+        memory_id: 'mem-1',
+        justification_category: 'expired_offer',
+        explanation: 'This offer has expired.',
+      })).catch((error: unknown) => String(error)));
+      const imageCreate = vi.fn().mockResolvedValue({ images: [] });
+      const images = new GatewayImageOps(fromPartial({ imageCreate }), () => ({
+        provider: context.coreConfig.imageProvider,
+        createModel: context.coreConfig.imageFalCreateModel,
+      }));
+      expect(chatEffort()).toBe('low');
+      expect(extractionDue()).toBe(false);
+      expect(await proposeDeletion()).toContain('expired_offer');
+
+      const garden = openGardenSettings(started);
+      const deletionPolicy = context.config.memoryDeletionPolicy!;
+      const saved = await garden.save({
+        reasoningEffort: { ...context.config.reasoningEffort, chat: 'high' },
+        extractionInterval: 3,
+        memoryDeletionPolicy: {
+          justificationCategories: [
+            ...deletionPolicy.justificationCategories,
+            { id: 'expired_offer', label: 'Expired offer', eligible: true, explanationPatterns: ['expired'] },
+          ],
+        },
+        imageProvider: 'fal',
+        imageFalCreateModel: 'fal-ai/nano-banana-2',
+      });
+
+      expect(saved).toEqual({
+        ok: true,
+        message: 'Settings updated',
+        status: expect.objectContaining({ status: 'healthy', divergences: [] }),
+      });
+      expect(chatEffort()).toBe('high');
+      expect(extractionDue()).toBe(true);
+      // The category is known now; the tool goes on to the approval step this test leaves out.
+      expect(await proposeDeletion()).toContain('confirmation are not configured');
+      await images.create({ prompt: 'a lighthouse' });
+      expect(imageCreate).toHaveBeenCalledWith(expect.objectContaining({
+        settingsDefaults: { provider: 'fal', model: 'fal-ai/nano-banana-2' },
+      }));
+    } finally {
+      context.stopDebugObserver();
+    }
+  });
+
+  it('keeps a setting pinned for this companion when the shared one changes', async () => {
+    const started = prepareContext({ reasoningEffort: { chat: 'minimal' } });
+    const { context } = started;
+
+    try {
+      const agent = startAgent(started);
+      const chatEffort = () => agent.getReasoningEffortRuntime().decide(
+        resolveRoutingCandidates(fromAny(context.coreConfig), 'chat')[0]!,
+        { channelId: 'discord:123456' },
+      )?.requested;
+      expect(chatEffort()).toBe('minimal');
+
+      const saved = await openGardenSettings(started).save({
+        reasoningEffort: { ...context.config.reasoningEffort, chat: 'high', reflection: 'high' },
+        extractionInterval: 3,
+      });
+
+      expect(saved.status).toMatchObject({ status: 'healthy' });
+      expect(chatEffort()).toBe('minimal');
+      expect(context.coreConfig.reasoningEffort?.reflection).toBe('high');
+      expect(context.coreConfig.extractionInterval).toBe(3);
+    } finally {
+      context.stopDebugObserver();
+    }
+  });
+
+  it('does with every setting what SETTINGS_SAVE_EFFECT says', async () => {
+    const started = prepareContext();
+    const { context } = started;
+
+    try {
+      const garden = openGardenSettings(started);
+      const observed: Record<string, string> = {};
+      for (const key of Object.keys(SETTINGS_SAVE_EFFECT) as SettingsFileKey[]) {
+        const snapshots = () => [context.config, context.coreConfig]
+          .map(config => fromAny<Record<string, unknown>, unknown>(getRuntimeSettingsSnapshot(fromAny(config))));
+        const before = snapshots();
+        const saved = await saveAnyChange(key, garden, before[0]![key]);
+        // What the save moved in the config of the process and in the one the companion runs on.
+        const [inProcess, inCore] = snapshots().map((after, index) => (
+          Object.keys(after).filter(name => !isDeepStrictEqual(after[name], before[index]![name]))
+        ));
+        const waits = saved.status?.divergences.some(entry => entry.key === key && entry.state === 'restart_required');
+        observed[key] = !saved.ok
+          ? `refused: ${saved.message}`
+          : isDeepStrictEqual([inProcess, inCore, waits], [[key], [key], false])
+            ? 'live'
+            : isDeepStrictEqual([inProcess, inCore, waits], [[], [], true])
+              ? 'restart'
+              : `process: ${inProcess}; core: ${inCore}; reported: ${waits}`;
+      }
+
+      expect(observed).toEqual(Object.fromEntries(Object.entries(SETTINGS_SAVE_EFFECT)
+        .map(([key, effect]) => [key, effect === 'restart' ? 'restart' : 'live'])));
     } finally {
       context.stopDebugObserver();
     }

@@ -4,6 +4,7 @@ import {
   RUNTIME_SETTINGS_KEYS,
   SETTINGS_FILE_NAME,
   SETTINGS_VALIDATION,
+  type RuntimeSettingKey,
 } from '../settings.js';
 import { BACKUP_FILE_NAME } from './backup-config.js';
 import { CAPABILITY_TIER_FILE_NAME } from './capability-tier-config.js';
@@ -119,11 +120,7 @@ export interface SettingsContractField {
   maximum?: number;
   enumValues?: string[];
   deprecated?: boolean;
-  /**
-   * True when a saved change reaches the running gateway and agent processes
-   * only after they restart. The Garden reports such a field as
-   * restart-required until the on-disk value matches what the process loaded.
-   */
+  /** True when a saved change is used only after a restart (see SETTINGS_SAVE_EFFECT). */
   restartRequired?: boolean;
 }
 
@@ -433,15 +430,220 @@ const DEPRECATED_SETTINGS_FIELDS = new Set<string>([
   'modelRoster',
 ]);
 
-/**
- * Settings whose consumers live in the gateway and agent processes and are not
- * reloaded after a settings.json write (bead psfn-framework-y7mjg). The Garden
- * applies a save to its own config view only; the gateway's remote decision
- * service and the agents' decision sites keep the value they loaded at startup.
- */
-export const RESTART_REQUIRED_SETTINGS_FIELDS = ['decisionBackend'] as const;
+/** The keys of settings.json: the runtime keys without those another owner file holds. */
+export type SettingsFileKey = Exclude<
+  RuntimeSettingKey,
+  | 'primaryModel'
+  | 'primaryProvider'
+  | 'primaryMaxTokens'
+  | 'extractionModel'
+  | 'extractionProvider'
+  | 'extractionMaxTokens'
+  | 'capabilityTier'
+>;
 
-export type RestartRequiredSettingsField = typeof RESTART_REQUIRED_SETTINGS_FIELDS[number];
+/**
+ * What a saved settings.json change does to the processes that are already running (bead
+ * psfn-framework-7e2ms). The gateway, the companion and the Garden each hold their own copy of
+ * the settings, so every key needs a decision; one without it fails the type check and
+ * `verify:settings-contract`.
+ *
+ * - `live`: every reader takes the value from the companion's config when it needs it. The Garden
+ *   runs in the same process and puts a saved value there.
+ * - `file`: the file itself is what counts, so no running process can be behind it.
+ * - `restart`: the gateway reads the key, or something is built from it at startup. One such
+ *   reader is enough, even when the others would take a new value at once.
+ */
+export const SETTINGS_SAVE_EFFECT = {
+  // Turn context, history and compaction
+  activeMemoryInlineBudgetMs: 'live',
+  activeMemoryRetrievalMode: 'live',
+  adaptiveContextBudgetsEnabled: 'live',
+  compactionEmotionalSalienceThresholdPct: 'live',
+  compactionThresholdPct: 'live',
+  continuityMessageLimit: 'live',
+  memoryRetrievalBudgetPct: 'live',
+  observationMaskingWindow: 'live',
+  reasoningEffort: 'live',
+  sessionHistoryBudgetPct: 'live',
+  sessionMirrorActiveWindowMs: 'live',
+  sessionMirrorChannelOverrides: 'live',
+  sessionMirrorEnabled: 'live',
+  sessionMirrorMaxChars: 'live',
+  // Memory
+  biographicalCandidatePolicy: 'live',
+  extractionInterval: 'live',
+  extractionThresholdPct: 'live',
+  memoryDeletionPolicy: 'live',
+  memoryExtractionEmotionalIntensityWeight: 'live',
+  memoryExtractionMaxWrites: 'live',
+  memoryExtractionMinConfidence: 'live',
+  memoryExtractionMinImportance: 'live',
+  memoryExtractionMinNovelty: 'live',
+  memoryExtractionTelemetryEnabled: 'live',
+  memoryPresentationProfile: 'live',
+  memoryRetrievalTelemetryEnabled: 'live',
+  profileSynthesisCooldownMs: 'live',
+  profileSynthesisEnabled: 'live',
+  profileSynthesisMinConfidence: 'live',
+  profileSynthesisMinImportance: 'live',
+  profileSynthesisMinNovelty: 'live',
+  profileSynthesisMinSourceMemories: 'live',
+  profileSynthesisMinWrites: 'live',
+  profileSynthesisRefreshIntervalMs: 'live',
+  profileSynthesisSourceMemoryLimit: 'live',
+  wikiRetrievalChatTokenCap: 'live',
+  wikiRetrievalEnabled: 'live',
+  wikiRetrievalFocusTokenCap: 'live',
+  wikiRetrievalGroupSimilarityThreshold: 'live',
+  wikiRetrievalGroupTokenCap: 'live',
+  wikiRetrievalSimilarityThreshold: 'live',
+  // Mixture of agents, shards, tools, disclosure checks
+  cogSecPersonaConformance: 'live',
+  moaAggregatorModel: 'live',
+  moaEnabled: 'live',
+  moaMaxRounds: 'live',
+  moaMaxTokensPerRound: 'live',
+  moaReferenceModels: 'live',
+  moaTimeoutMs: 'live',
+  promotedExtendedTools: 'live',
+  shardToolsets: 'live',
+  // Image choices: the companion sends them to the gateway with each request
+  imageFalCreateModel: 'live',
+  imageFalEditModel: 'live',
+  imageProvider: 'live',
+  imageSelfieEditModel: 'live',
+
+  // The Garden page takes the theme from the settings API, which reads the file
+  uiThemeId: 'file',
+  // Nothing reads it any more
+  chatApiBaseUrl: 'file',
+
+  // Read in several places, and at least one of them keeps its startup value
+  activeTimezone: 'restart', // the companion's clock changes at once, the gateway's does not
+  biographicalDepthPolicy: 'restart', // refresh schedule
+  compositionalPolicy: 'restart', // analysis workbench and post-turn work
+  emosimProactivity: 'restart', // observer sidecar
+  memoryRetrievalPolicy: 'restart', // session search limit
+  modelPurposeSelection: 'restart', // gateway client and the gateway's intake screeners
+  // Gateway: decisions, model routing, imports
+  decisionBackend: 'restart',
+  embeddingApiDims: 'restart',
+  embeddingApiModel: 'restart',
+  embeddingApiUrl: 'restart',
+  embeddingDims: 'restart',
+  embeddingModel: 'restart',
+  embeddingOllamaUrl: 'restart',
+  embeddingProvider: 'restart',
+  importProcessingLocalEndpointUrl: 'restart',
+  importProcessingLocalModel: 'restart',
+  importProcessingRouteMode: 'restart',
+  importProcessingStrictPolicy: 'restart',
+  openRouterModelsApiUrl: 'restart',
+  openRouterProviderOrder: 'restart',
+  transformersCacheDir: 'restart',
+  transformersModel: 'restart',
+  // Gateway: tools, files and network
+  documentIngestMaxBytes: 'restart',
+  documentIngestPromptChars: 'restart',
+  documentIngestSidecarChars: 'restart',
+  documentIngestTextMaxBytes: 'restart',
+  homeAssistantEnabled: 'restart',
+  obsidianCliPath: 'restart',
+  obsidianTimeoutMs: 'restart',
+  obsidianVaultName: 'restart',
+  shellExec: 'restart',
+  webFetchAllowHttp: 'restart',
+  webFetchAllowInternalNetwork: 'restart',
+  webFetchDomainAllowlist: 'restart',
+  webFetchTlsCaCertPaths: 'restart',
+  // Gateway: image providers
+  comfyUiBaseUrl: 'restart',
+  imageComfyPollIntervalMs: 'restart',
+  imageComfyTimeoutMs: 'restart',
+  imageFalPollIntervalMs: 'restart',
+  imageFalTimeoutMs: 'restart',
+  imageWorkflows: 'restart',
+  // Gateway: channels and voice
+  deepgramListenEndpoint: 'restart',
+  deepgramModel: 'restart',
+  deepgramSttEndpoint: 'restart',
+  discordTriggerListenWindowMs: 'restart',
+  discordTriggerReactions: 'restart',
+  discordTriggerWords: 'restart',
+  echoTtsPreset: 'restart',
+  echoTtsUrl: 'restart',
+  echoTtsVoice: 'restart',
+  elevenLabsEndpointBase: 'restart',
+  elevenLabsModelId: 'restart',
+  elevenLabsSttModelId: 'restart',
+  speechServerSttModel: 'restart',
+  speechServerTtsModel: 'restart',
+  speechServerUrl: 'restart',
+  speechServerVoice: 'restart',
+  sttProvider: 'restart',
+  telegramAuthorizedUsers: 'restart',
+  telegramEnabled: 'restart',
+  ttsProvider: 'restart',
+  voiceEnabled: 'restart',
+  voiceId: 'restart',
+  voiceMaxFrameBytes: 'restart',
+  voiceMaxPendingFrames: 'restart',
+  voiceReadyCueText: 'restart',
+  voiceReplySegmenter: 'restart',
+  voiceSessionTimeoutMs: 'restart',
+  voiceTargetGuildId: 'restart',
+  voiceTargetUserId: 'restart',
+  wyomingShardRouting: 'restart',
+  // Built or copied at startup: stores, retention, sessions
+  custodySnapshotRetentionDays: 'restart',
+  healthEventStreamMaxRows: 'restart',
+  ledgerReadChunkBytes: 'restart',
+  ledgerReadMaxRowBytes: 'restart',
+  ledgerReadYieldRows: 'restart',
+  operationalMetadataRetentionDays: 'restart',
+  postgresStoreReadinessRetryAttempts: 'restart',
+  postgresStoreReadinessRetryBackoffMs: 'restart',
+  sessionRestartBehavior: 'restart',
+  sessionTailCache: 'restart',
+  sessionTombstoneAuthorityOwners: 'restart',
+  wikiStartupHydration: 'restart',
+  // Built or copied at startup: memory and emotion
+  emotionScoping: 'restart',
+  groupMemory: 'restart',
+  moodCongruenceWeight: 'restart',
+  narrativeEmotionAppraisal: 'restart',
+  observerEvalSidecar: 'restart',
+  textEmotionCacheDir: 'restart',
+  textEmotionDtype: 'restart',
+  textEmotionModel: 'restart',
+  // Built or copied at startup: tools, shards, alarms and lifecycle
+  analysisWorkbenchDirectResponseTimeoutMs: 'restart',
+  analysisWorkbenchExecutionTimeoutMs: 'restart',
+  analysisWorkbenchMaxIterations: 'restart',
+  analysisWorkbenchMaxSubQueries: 'restart',
+  analysisWorkbenchMaxTokens: 'restart',
+  analysisWorkbenchMaxWallTimeMs: 'restart',
+  analysisWorkbenchOutputTruncation: 'restart',
+  backgroundFailureEscalationThreshold: 'restart',
+  fsReadMaxBytes: 'restart',
+  intakeScreeningFailureAlertThreshold: 'restart',
+  lifecycleKubernetes: 'restart',
+  memoryRefreshFailureAlertThreshold: 'restart',
+  retryBaseDelayMs: 'restart',
+  retryMaxAttempts: 'restart',
+  satelliteHeartbeatStaleAfterMs: 'restart',
+  shardHeartbeatDisconnectAfterMs: 'restart',
+  shardHeartbeatStaleAfterMs: 'restart',
+  shardMaxConcurrent: 'restart',
+  sharedWorkspaceListPageBytes: 'restart',
+  sharedWorkspaceListPageSize: 'restart',
+  subagentMaxConcurrent: 'restart',
+} as const satisfies Record<SettingsFileKey, 'live' | 'file' | 'restart'>;
+
+export const RESTART_REQUIRED_SETTINGS_FIELDS: readonly SettingsFileKey[] = (
+  Object.keys(SETTINGS_SAVE_EFFECT) as SettingsFileKey[]
+).filter(key => SETTINGS_SAVE_EFFECT[key] === 'restart');
 
 const RESTART_REQUIRED_SETTINGS_FIELD_SET = new Set<string>(RESTART_REQUIRED_SETTINGS_FIELDS);
 

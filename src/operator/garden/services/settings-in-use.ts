@@ -1,0 +1,93 @@
+import { isDeepStrictEqual } from 'node:util';
+import { createComponentLogger } from '../../../shared/logger.js';
+import {
+  resolveActiveTimezone,
+  validateActiveTimezone,
+} from '../../../shared/time/active-timezone.js';
+import { toErrorMessage } from '../../../shared/utils/errors.js';
+import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
+import { SETTINGS_SAVE_EFFECT, type SettingsFileKey } from '../../../system/config/settings-contract.js';
+import {
+  applySettings,
+  getRuntimeSettingsSnapshot,
+  type EditableSettings,
+  type RuntimeSettingsSnapshot,
+} from '../../../system/settings.js';
+
+type SettingsFileValues = Partial<Record<SettingsFileKey, unknown>>;
+
+const log = createComponentLogger('SettingsInUse');
+const SETTINGS_FILE_KEYS = Object.keys(SETTINGS_SAVE_EFFECT) as SettingsFileKey[];
+
+/**
+ * The settings the running processes use, next to the ones that are saved (bead
+ * psfn-framework-7e2ms). Every process loads settings.json when it starts. After that only the
+ * companion can take a saved value, through its settings hook, and only for the keys that
+ * SETTINGS_SAVE_EFFECT calls live. The Garden's own config follows the file, so it cannot tell.
+ */
+export class SettingsInUse {
+  private readonly startupConfig: SubstrateConfig;
+
+  constructor(
+    private readonly config: SubstrateConfig,
+    private settings: EditableSettings,
+  ) {
+    this.startupConfig = {
+      ...config,
+      // A process without this setting asks the clock, and the clock follows a save at once.
+      activeTimezone: config.activeTimezone ?? resolveActiveTimezone(),
+    };
+  }
+
+  /** The values a process would start with. Throws when it would refuse these settings. */
+  resolve(settings: EditableSettings): RuntimeSettingsSnapshot {
+    // applySettings would move the clock of this whole process, so the timezone is only checked.
+    const { activeTimezone, ...rest } = settings;
+    const config = { ...this.startupConfig };
+    const timezone = activeTimezone?.trim();
+    if (timezone) {
+      validateActiveTimezone(timezone);
+      config.activeTimezone = timezone;
+    }
+    applySettings(config, rest);
+    return getRuntimeSettingsSnapshot(config);
+  }
+
+  /** Hands the running companion the saved values it can take. */
+  applyLive(saved: EditableSettings): void {
+    const applyLiveSettings = this.config.runtimeHooks?.applyLiveSettings;
+    if (!applyLiveSettings) return;
+    const values: SettingsFileValues = saved;
+    const live = Object.fromEntries(SETTINGS_FILE_KEYS
+      .filter(key => SETTINGS_SAVE_EFFECT[key] !== 'restart' && values[key] !== undefined)
+      .map(key => [key, values[key]]));
+    try {
+      applyLiveSettings(live);
+    } catch (error) {
+      // Not recorded as in use, so the Garden asks for a restart.
+      log.warn('The running companion could not take the saved settings', { error: toErrorMessage(error) });
+      return;
+    }
+    this.settings = { ...this.settings, ...live };
+  }
+
+  /** Keys whose saved value no running process uses yet. */
+  findUnused(saved: EditableSettings): SettingsFileKey[] {
+    // The companion also changes its promoted tools by itself and then saves them, so a list that
+    // did not come from here is no sign that the companion is behind.
+    return this.findChanged(this.settings, saved).filter(key => key !== 'promotedExtendedTools');
+  }
+
+  /** Keys that mean something else after a start with `next` than after one with `previous`. */
+  findChanged(previous: EditableSettings, next: EditableSettings): SettingsFileKey[] {
+    const before = this.resolve(previous);
+    const after = this.resolve(next);
+    // Without a key that was there a start falls back to a default that is not known here.
+    const wasRemoved = (key: SettingsFileKey, from: SettingsFileValues, to: SettingsFileValues) => (
+      from[key] !== undefined && to[key] === undefined
+    );
+    return SETTINGS_FILE_KEYS.filter(key => SETTINGS_SAVE_EFFECT[key] !== 'file' && (
+      !isDeepStrictEqual(before[key], after[key]) || wasRemoved(key, previous, next)
+    ));
+  }
+}

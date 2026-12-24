@@ -737,8 +737,18 @@ restart. In the gateway that covers model routing, which reads the registry per
 call, and the CogSec intake screeners, whose L2/L3/vision models are
 re-resolved and re-verified against the provider backend; a reload that fails
 to parse, or a screener selection that would not start, is logged and the
-running selection stays. Other owner files load at startup and need a restart
-after a direct edit unless their own section says otherwise.
+running selection stays.
+
+`settings.json` is not reloaded. A save in the Garden reaches the companion
+that Garden belongs to at once, but only for the settings the companion reads
+from its config whenever it needs them. For every other setting, and for the
+other companions of a fleet, the Garden says after the save which processes to
+restart, and its settings page keeps naming the waiting settings until then,
+direct edits of the file included. `SETTINGS_SAVE_EFFECT` in
+`src/system/config/settings-contract.ts` holds the decision for each key.
+
+Other owner files load at startup and need a restart after a direct edit unless
+their own section says otherwise.
 
 ## Owner-file contract upgrades
 

@@ -64,6 +64,7 @@ describe('createInProcessGardenAdminContract per-companion dataDir rooting (dnll
     sessionsDir = join(companionDataDir, 'sessions');
     mkdirSync(systemDataDir, { recursive: true });
     mkdirSync(sessionsDir, { recursive: true });
+    writeFileSync(join(systemDataDir, 'settings.json'), '{}\n', 'utf-8');
     // The contract eagerly resolves the companion name from the character card.
     writeFileSync(
       join(companionDataDir, 'character.json'),

@@ -40,6 +40,7 @@ import {
 } from '../../operator/garden/transport-paths.js';
 import type { RunChargeLedger } from '../../shared/telemetry/charge-ledger.js';
 import type { SchedulerRuntimeConfig } from '../../system/config/scheduler-config.js';
+import type { EditableSettings } from '../../system/settings.js';
 import type { IcpInitiationCandidateStorePort } from '../../core/icp/autonomy-store-ports.js';
 import type { IcpAutonomyRuntimeEnablement } from '../../core/icp/runtime-enablement.js';
 import type { IcpFeltImpulseFunnelStorePort } from '../../core/icp/felt-impulse-funnel.js';
@@ -88,6 +89,7 @@ export interface StartOptionalAdminTransportServerOptions {
   automataReindexPort?: AdminAutomataReindexPort;
   scheduler: Scheduler;
   schedulerConfig: SchedulerRuntimeConfig;
+  startupRuntimeSettings: EditableSettings;
   scheduledPromptStore: Pick<ScheduledPromptStorePort, 'listPending'>;
   icpInitiationCandidateStore?: IcpInitiationCandidateStorePort | null;
   icpFeltImpulseFunnelStore?: IcpFeltImpulseFunnelStorePort | null;
@@ -288,6 +290,7 @@ export async function startOptionalAdminTransportServer(
     intakeReleaseConversationTurn,
     scheduler: options.scheduler,
     effectiveSchedulerConfig: options.schedulerConfig,
+    startupRuntimeSettings: options.startupRuntimeSettings,
     pendingFollowUpStore: options.coreRuntime.intentionRuntime.pendingFollowUpStore,
     scheduledPromptStore: options.scheduledPromptStore,
     icpInitiationCandidateStore: options.icpInitiationCandidateStore ?? null,

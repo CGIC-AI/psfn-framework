@@ -48,6 +48,7 @@ describe('settings contract guard', () => {
       scope: 'global',
       minimum: 1,
       maximum: 200_000,
+      restartRequired: true,
     });
     expect(SETTINGS_GARDEN_FIELD_EXPOSURE.fsReadMaxBytes).toEqual({
       sectionId: 'analysis-workbench',
@@ -141,6 +142,7 @@ describe('settings contract guard', () => {
       scope: 'global',
       minimum: 100,
       maximum: 1_000_000,
+      restartRequired: true,
     });
     expect(SETTINGS_GARDEN_FIELD_EXPOSURE.healthEventStreamMaxRows).toEqual({
       sectionId: 'sessions',
@@ -196,6 +198,7 @@ describe('settings contract guard', () => {
       ownerFile: 'settings.json',
       type: 'object',
       scope: 'perCompanion',
+      restartRequired: true,
     });
     expect(SETTINGS_GARDEN_ADVANCED_SECTION_FIELDS.llm).toContain('modelPurposeSelection');
 
@@ -404,6 +407,25 @@ describe('settings contract guard', () => {
     expect(result.errors).toContain('Field "sessionHistoryBudgetPct" is missing Garden UI exposure metadata.');
   });
 
+  it('fails closed when a settings.json key does not say what a save does to the running processes', () => {
+    const contractData = buildSettingsContractData();
+    contractData.fields.inventedSetting = {
+      key: 'inventedSetting',
+      ownerSubsystem: 'runtime',
+      ownerFile: 'settings.json',
+      type: 'integer',
+      scope: 'global',
+    };
+
+    const result = verifySettingsContractGuard({ contractData, verifyDomainRegistry: false });
+
+    expect(result.errors).toEqual([
+      'Field "inventedSetting" is missing from SETTINGS_SAVE_EFFECT: decide whether a save reaches the running '
+      + 'companion or needs a restart.',
+      'Field "inventedSetting" is missing Garden UI exposure metadata.',
+    ]);
+  });
+
   it('fails closed when an advanced Garden field drifts to a non-runtime owner', () => {
     const contractData = buildSettingsContractData();
     contractData.fields.sessionHistoryBudgetPct = {
@@ -448,6 +470,7 @@ describe('memory retrieval policy settings compliance', () => {
       ownerFile: 'settings.json',
       type: 'object',
       scope: 'global',
+      restartRequired: true,
     });
     expect(SETTINGS_GARDEN_FIELD_EXPOSURE.voiceReplySegmenter).toEqual({
       sectionId: 'voice',
@@ -471,6 +494,7 @@ describe('memory retrieval policy settings compliance', () => {
       ownerFile: 'settings.json',
       type: 'object',
       scope: 'global',
+      restartRequired: true,
     });
     expect(SETTINGS_GARDEN_FIELD_EXPOSURE.wikiStartupHydration).toEqual({
       sectionId: 'memory',
@@ -495,6 +519,7 @@ describe('memory retrieval policy settings compliance', () => {
       ownerFile: 'settings.json',
       type: 'object',
       scope: 'global',
+      restartRequired: true,
     });
     expect(SETTINGS_GARDEN_FIELD_EXPOSURE.memoryRetrievalPolicy).toEqual({
       sectionId: 'memory',
@@ -512,6 +537,7 @@ describe('memory retrieval policy settings compliance', () => {
       ownerFile: 'settings.json',
       type: 'object',
       scope: 'global',
+      restartRequired: true,
     });
     expect(SETTINGS_GARDEN_FIELD_EXPOSURE.lifecycleKubernetes).toEqual({
       sectionId: 'sessions',
@@ -592,6 +618,7 @@ describe('home assistant connection settings compliance', () => {
       ownerFile: 'settings.json',
       type: 'boolean',
       scope: 'global',
+      restartRequired: true,
     });
     for (const key of HA_FIELD_KEYS) {
       expect(contractData.fields[key].deprecated).toBeUndefined();

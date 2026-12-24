@@ -371,6 +371,7 @@ export interface InProcessGardenAdminContractOptions {
   /** Runtime log directory for bounded diagnostics reads. Defaults to /app/logs when absent. */
   logsDir?: string;
   effectiveSchedulerConfig?: import('../../system/config/scheduler-config.js').SchedulerRuntimeConfig;
+  startupRuntimeSettings?: import('../../system/settings.js').EditableSettings;
   icpInitiationCandidateStore?: IcpInitiationCandidateStorePort | null;
   icpFeltImpulseFunnelStore?: IcpFeltImpulseFunnelStorePort | null;
   icpAdminProjectionStore?: IcpAdminProjectionStore | null;
@@ -606,6 +607,9 @@ export function createInProcessGardenAdminContract(
     ...(options.getCredentialPresence ? { getCredentialPresence: options.getCredentialPresence } : {}),
     ...(options.effectiveSchedulerConfig
       ? { effectiveSchedulerConfig: options.effectiveSchedulerConfig }
+      : {}),
+    ...(options.startupRuntimeSettings
+      ? { startupRuntimeSettings: options.startupRuntimeSettings }
       : {}),
   });
   // bead nudf: hot-reload models.json when it is edited directly on disk (no

@@ -4,7 +4,6 @@
 
 import type { Api, Model, ThinkingLevelMap } from '@earendil-works/pi-ai';
 import type {
-  LLMSystemPromptTransport,
   LLMSystemRoleCapabilityMetadata,
   ModelApiKind,
   ModelRegistryCostMetadata,
@@ -75,31 +74,9 @@ export function requiresThinkingDisabledForRequiredTools(
   return /^https:\/\/api\.kimi\.com\/coding(?:\/|$)/iu.test(baseUrl.trim());
 }
 
-function supportsOpenAIDeveloperRoleAtEndpoint(provider: string, baseUrl: string): boolean {
-  const normalizedProvider = provider.trim().toLowerCase();
-  const normalizedBaseUrl = baseUrl.trim().toLowerCase();
-  const isZai = normalizedProvider === 'zai' || normalizedBaseUrl.includes('api.z.ai');
-  const isMoonshot = normalizedProvider === 'moonshotai'
-    || normalizedProvider === 'moonshotai-cn'
-    || normalizedBaseUrl.includes('api.moonshot.')
-    || normalizedBaseUrl.includes('api.kimi.com');
-  const isCloudflareWorkersAI = normalizedProvider === 'cloudflare-workers-ai'
-    || normalizedBaseUrl.includes('api.cloudflare.com');
-  const isCloudflareAiGateway = normalizedProvider === 'cloudflare-ai-gateway'
-    || normalizedBaseUrl.includes('gateway.ai.cloudflare.com');
-  const isNonStandard = normalizedProvider === 'cerebras'
-    || normalizedBaseUrl.includes('cerebras.ai')
-    || normalizedProvider === 'xai'
-    || normalizedBaseUrl.includes('api.x.ai')
-    || normalizedBaseUrl.includes('chutes.ai')
-    || normalizedBaseUrl.includes('deepseek.com')
-    || isZai
-    || isMoonshot
-    || normalizedProvider === 'opencode'
-    || normalizedBaseUrl.includes('opencode.ai')
-    || isCloudflareWorkersAI
-    || isCloudflareAiGateway;
-  return !isNonStandard;
+/** OpenAI's own API takes the developer role; other hosts often refuse it, and all of them take `system`. */
+function isOpenAIEndpoint(provider: string, baseUrl: string): boolean {
+  return provider.trim().toLowerCase() === 'openai' || baseUrl.toLowerCase().includes('api.openai.com');
 }
 
 export function resolveRegisteredModel(
@@ -157,9 +134,7 @@ export function createOpenAICompatibleEndpointModel(
     compat: {
       supportsStore: false,
       maxTokensField: 'max_tokens',
-      ...(!supportsOpenAIDeveloperRoleAtEndpoint(config.provider, config.baseUrl)
-        ? { supportsDeveloperRole: false }
-        : {}),
+      ...(isOpenAIEndpoint(config.provider, config.baseUrl) ? {} : { supportsDeveloperRole: false }),
       ...(usesDirectZaiEndpoint(config.baseUrl) ? { zaiToolStream: true } : {}),
       ...(config.reasoning && thinkingFormat
         ? { thinkingFormat }
@@ -171,36 +146,27 @@ export function createOpenAICompatibleEndpointModel(
   };
 }
 
+/** What pi-ai sends: a model's own flag, else developer on every Responses endpoint and on OpenAI's. */
 function supportsOpenAIDeveloperRole(model: Model<any>): boolean {
   const compat = model.compat as { supportsDeveloperRole?: boolean } | undefined;
-  return compat?.supportsDeveloperRole ?? supportsOpenAIDeveloperRoleAtEndpoint(
-    model.provider,
-    typeof model.baseUrl === 'string' ? model.baseUrl : '',
-  );
-}
-
-function resolveOpenAITransport(model: Model<any>): LLMSystemPromptTransport {
-  if (model.api === 'openai-responses') {
-    return model.reasoning ? 'openai_developer' : 'openai_system';
-  }
-  return model.reasoning && supportsOpenAIDeveloperRole(model) ? 'openai_developer' : 'openai_system';
+  const baseUrl = typeof model.baseUrl === 'string' ? model.baseUrl : '';
+  return compat?.supportsDeveloperRole
+    ?? (model.api === 'openai-responses' || isOpenAIEndpoint(model.provider, baseUrl));
 }
 
 export function resolveSystemRoleCapabilityMetadata(model: Model<any>): LLMSystemRoleCapabilityMetadata {
   switch (model.api) {
     case 'openai-completions':
     case 'openai-responses': {
-      const supportsDeveloperRole = model.api === 'openai-responses'
-        ? true
-        : supportsOpenAIDeveloperRole(model);
+      const supportsDeveloperRole = supportsOpenAIDeveloperRole(model);
       return {
-        transport: resolveOpenAITransport(model),
+        transport: model.reasoning && supportsDeveloperRole ? 'openai_developer' : 'openai_system',
         supportsSystemRole: true,
         supportsDeveloperRole,
         usesOutOfBandSystemPrompt: false,
       };
     }
-    case 'anthropic':
+    case 'anthropic-messages':
       return {
         transport: 'anthropic_system',
         supportsSystemRole: true,

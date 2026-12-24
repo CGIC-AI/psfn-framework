@@ -929,6 +929,7 @@ describe('LLMClient provider observability', () => {
         provider,
         name: 'z-ai/glm-5',
         api: 'openai-completions',
+        baseUrl: 'https://openrouter.ai/api/v1',
         input: ['text'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 128_000,
@@ -1089,10 +1090,10 @@ describe('LLMClient provider observability', () => {
       requestedProvider: 'openrouter',
       backendApi: 'openai-completions',
       systemRole: {
-        transport: 'openai_developer',
+        transport: 'openai_system',
       },
       providerWireMessages: [
-        { role: 'developer', source: 'system_prompt', content: 'System prompt' },
+        { role: 'system', source: 'system_prompt', content: 'System prompt' },
         { role: 'user', source: 'message', content: 'Hi' },
       ],
     });
@@ -1379,10 +1380,10 @@ describe('LLMClient provider observability', () => {
       requestedProvider: 'openrouter',
       backendApi: 'openai-completions',
       systemRole: {
-        transport: 'openai_developer',
+        transport: 'openai_system',
       },
       providerWireMessages: [
-        { role: 'developer', source: 'system_prompt', content: 'System prompt' },
+        { role: 'system', source: 'system_prompt', content: 'System prompt' },
         { role: 'user', source: 'message', content: 'Hi' },
       ],
     });
@@ -1409,7 +1410,7 @@ describe('LLMClient provider observability', () => {
     expect(response.providerObservability).toMatchObject({
       providerWireMessages: [
         {
-          role: 'developer',
+          role: 'system',
           source: 'system_prompt',
           content: [
             'System prompt',
@@ -1777,6 +1778,7 @@ describe('LLMClient empty-tool-args completion retry (mihm)', () => {
         provider,
         name: 'z-ai/glm-5',
         api: 'openai-completions',
+        baseUrl: 'https://openrouter.ai/api/v1',
         input: ['text'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 128_000,

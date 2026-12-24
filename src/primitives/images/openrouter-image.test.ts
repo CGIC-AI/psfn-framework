@@ -142,6 +142,29 @@ describe('OpenRouter image provider', () => {
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
+  it('asks for the install\'s OpenRouter providers in their order, and for none when it names none', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', 'test-openrouter-key');
+    const imageUrls = ['data:image/png;base64,AAAA'];
+    const input_references = [{ type: 'image_url', image_url: { url: imageUrls[0] } }];
+    const sent = async (openRouterProviderOrder?: string[]) => {
+      const bodies: unknown[] = [];
+      const service = new ImageService(config({ openRouterProviderOrder }), (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ data: [{ b64_json: PNG_BASE64, media_type: 'image/png' }] }), { status: 200 });
+      }) as typeof fetch);
+      await service.create({ prompt: 'a lighthouse', provider: 'openrouter' });
+      await service.edit({ prompt: 'at night', imageUrls, provider: 'openrouter' });
+      return bodies;
+    };
+    const create = { model: IMAGE_MODEL, prompt: 'a lighthouse' };
+    const edit = { model: EDIT_MODEL, prompt: 'at night', input_references };
+
+    const provider = { order: ['google-vertex', 'google-ai-studio'] };
+    expect(await sent(provider.order)).toEqual([{ ...create, provider }, { ...edit, provider }]);
+    expect(await sent([])).toEqual([create, edit]);
+    expect(await sent()).toEqual([create, edit]);
+  });
+
   it('fails typed without the credential and never spends another provider', async () => {
     vi.stubEnv('OPENROUTER_API_KEY', '');
     vi.stubEnv('FAL_API_KEY', 'fal-key-present');

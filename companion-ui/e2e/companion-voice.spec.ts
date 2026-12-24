@@ -22,6 +22,8 @@ interface Connection {
   /** The last `session.configure` asked for her voice. */
   hears: boolean;
   chunks: number;
+  /** The stream has failed; sound that was on its way is not answered. */
+  deaf: boolean;
   emit(event: unknown): void;
   send(frame: Record<string, unknown>): void;
 }
@@ -51,11 +53,12 @@ async function openPage(page: Page, idleMs = 3_600_000) {
   await page.routeWebSocket('**/companion-ui/companions/*/ws', socket => {
     const send = (frame: Record<string, unknown>) => { socket.send(JSON.stringify({ schemaVersion: 1, ...frame })); };
     const connection: Connection = {
-      socket, controls: [], hears: false, chunks: 0, send, emit: event => { send({ type: 'event', event }); },
+      socket, controls: [], hears: false, chunks: 0, deaf: false, send, emit: event => { send({ type: 'event', event }); },
     };
     connections.push(connection);
     socket.onMessage(raw => {
       if (typeof raw !== 'string') {
+        if (connection.deaf) return;
         connection.chunks += 1;
         send({ type: 'audio.ack', requestId: connection.controls.at(-1)!.requestId, sequence: raw.readUInt32BE(5) });
         return;
@@ -70,6 +73,7 @@ async function openPage(page: Page, idleMs = 3_600_000) {
         });
       } else if (frame.type?.startsWith('audio.')) {
         connection.controls.push(frame);
+        connection.deaf = false;
         const answer = { 'audio.start': 'audio.ready', 'audio.stop': 'audio.stopped' }[frame.type as string];
         if (answer) send({ type: answer, requestId: frame.requestId });
       } else {
@@ -259,6 +263,7 @@ test('says so when speech cannot be transcribed, and can be switched on again', 
   await expect.poll(() => connection.chunks).toBeGreaterThan(5);
   connection.emit({ type: 'message', data: { role: 'user', content: 'Do you', live: true } });
   await expect(page.locator('.presence-heard')).toHaveText('Do you');
+  connection.deaf = true;
   connection.send({ type: 'audio.failed', requestId: connection.controls[0]!.requestId });
   await expect(page.getByText('What you said last could not be transcribed. Switch the microphone on and say it again, or write it.', { exact: true })).toBeVisible();
   await expect(page.locator('.presence-heard')).toHaveCount(0);

@@ -112,7 +112,7 @@
   let saving = $state(false);
   let lastSavedAt = $state<number | null>(null);
   // Persistent save feedback (qq67): a single banner in SettingsPageChrome,
-  // but errors (and successes that skipped owner files) persist until the
+  // but errors (and successes that leave something to do) persist until the
   // operator dismisses them or starts the next save. Only plain successes
   // auto-dismiss. The timer handle is stored so it is cleared on every new
   // flash and on destroy — no leaked timers.
@@ -1119,9 +1119,11 @@
     ok: boolean;
     invalidFieldCount: number;
     message: string;
+    status?: ConfigUpdateResult['status'];
     skippedOwnerFiles: UnifiedSaveOwnerFileKey[];
   }> {
     const hasRuntimePayload = Object.keys(runtimePayload).length > 0;
+    let status: ConfigUpdateResult['status'];
     let invalidFieldCount = 0;
     const dirtyKeys = dirtyRawEditorKeys();
 
@@ -1182,6 +1184,7 @@
           skippedOwnerFiles: ownerConfigPlan.skippedOwnerFiles,
         };
       }
+      status = runtimeResult.status;
     } else {
       applyValidationErrors({ ok: true, message: '' });
     }
@@ -1213,6 +1216,7 @@
       ok: true,
       invalidFieldCount,
       message: `Settings updated.${skippedNote}`,
+      status,
       skippedOwnerFiles: ownerConfigPlan.skippedOwnerFiles,
     };
   }
@@ -1252,6 +1256,7 @@
         ok: result.ok,
         message,
         hasSkippedOwnerFiles: result.skippedOwnerFiles.length > 0,
+        status: result.status,
       }));
     } catch (e) {
       setSaveFeedback(resolveSaveFeedback({
@@ -1285,7 +1290,10 @@
       }
 
       recordConfirmedSave(Date.now());
-      flashRaw('settings', true, result.message || 'settings.json saved');
+      flashRaw('settings', true, 'settings.json saved');
+      if (result.status?.status === 'degraded') {
+        setSaveFeedback(resolveSaveFeedback({ ok: true, message: 'settings.json saved.', status: result.status }));
+      }
       // Rebasing the just-saved editor before the reload keeps it clean (see
       // saveRawConfig); the reload then refreshes it from server state.
       markRawEditorsCommitted(['settings']);
@@ -1408,6 +1416,7 @@
   <SettingsPageChrome
     {dirty}
     feedback={saveFeedback}
+    status={data?.status}
     onDismiss={dismissSaveFeedback}
   />
 

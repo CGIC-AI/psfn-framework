@@ -7,6 +7,7 @@ import {
 import type {
   AdminSettingsData,
   CanonicalProviderRegistry,
+  ConfigUpdateResult,
 } from '$lib/types';
 import { SETTINGS_ADVANCED_SECTIONS } from './settings-section-definitions';
 import { resolveVoiceProviderSelection } from './voice-provider-selection';
@@ -884,9 +885,9 @@ export function buildSettingsSnapshot(input: {
 // Save confirmations and failures share the same banner in SettingsPageChrome,
 // but they must not share the same lifetime: a validation failure vanishing on
 // a 4s timer while the dirty form remains is the bug. Success messages may
-// auto-dismiss; errors — and successes that skipped owner files (they carry an
-// actionable "save/discard your staged raw edits" note) — persist until the
-// operator dismisses them or starts the next save.
+// auto-dismiss; errors — and successes that leave something to do: owner files
+// skipped for staged raw edits, settings that wait for a restart (7e2ms) —
+// persist until the operator dismisses them or starts the next save.
 export const SAVE_SUCCESS_AUTO_DISMISS_MS = 4000;
 export const RAW_SAVE_SUCCESS_AUTO_DISMISS_MS = 4000;
 
@@ -901,9 +902,13 @@ export function resolveSaveFeedback(input: {
   ok: boolean;
   message: string;
   hasSkippedOwnerFiles?: boolean;
+  status?: ConfigUpdateResult['status'];
 }): SaveFeedbackState {
   if (!input.ok) {
     return { tone: 'error', message: input.message, autoDismissMs: null };
+  }
+  if (input.status?.status === 'degraded') {
+    return { tone: 'success', message: `${input.message} ${input.status.detail}`, autoDismissMs: null };
   }
   if (input.hasSkippedOwnerFiles) {
     return { tone: 'success', message: input.message, autoDismissMs: null };

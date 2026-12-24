@@ -34,6 +34,23 @@ test('success that skipped owner files persists so the skipped note stays visibl
   assert.equal(feedback.autoDismissMs, null, 'mixed success+skipped persists until dismissed');
 });
 
+test('a save that leaves settings waiting for a restart says so and stays', () => {
+  const detail = 'fsReadMaxBytes: saved, but not in use until you restart the companion.';
+  const save = { ok: true, message: 'Settings updated.' };
+
+  const waiting = resolveSaveFeedback({ ...save, status: { status: 'degraded', detail, divergences: [] } });
+  assert.equal(waiting.tone, 'success');
+  assert.equal(waiting.message, `Settings updated. ${detail}`);
+  assert.equal(waiting.autoDismissMs, null, 'the operator still has to restart something');
+
+  const done = resolveSaveFeedback({
+    ...save,
+    status: { status: 'healthy', detail: 'All saved settings are in use.', divergences: [] },
+  });
+  assert.equal(done.message, 'Settings updated.');
+  assert.equal(done.autoDismissMs, SAVE_SUCCESS_AUTO_DISMISS_MS);
+});
+
 // ── ybm3: navigate to All Fields only for fields with no curated control ──
 
 test('every invalid field with a curated control keeps the operator on their tab', () => {

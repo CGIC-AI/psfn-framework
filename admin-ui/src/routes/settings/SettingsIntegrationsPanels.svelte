@@ -144,7 +144,7 @@
     </div>
     <div class="mt-4 bg-bark-100 rounded-lg p-4 border border-bark-200">
       <p class="text-sm text-shadow-700">
-        Secrets and API credentials stay server-side in environment variables. Provider changes are applied at runtime wiring points and may require restart for active voice sessions.
+        Secrets and API credentials stay server-side in environment variables. Voice settings are read at startup; after a save this page says what to restart.
       </p>
       <div class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
         <div class="text-sm">
@@ -276,7 +276,7 @@
     <div class="bg-bark-100 rounded-lg p-4 border border-bark-200">
       <p class="text-sm text-shadow-700">
         Channel bindings (ports, tokens, host addresses) are security-sensitive settings configured at the server level.
-        Trigger behavior is saved here, while host/token bindings are set at startup and may require restart to change.
+        Trigger behavior is saved here. Both are read at startup; after a save this page says what to restart.
       </p>
       <div class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
         <div class="text-sm">

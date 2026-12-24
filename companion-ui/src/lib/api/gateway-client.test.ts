@@ -323,10 +323,10 @@ describe('hearing her replies', () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket);
     const asked = () => socket.sent.map(frame => JSON.parse(String(frame)).eventCapabilities.slice(3));
-    client.setSpeechWanted(true);
-    client.setSpeechWanted(true);
+    client.setSpeechWanted('always');
+    client.setSpeechWanted('always');
     client.setBodyShown(true);
-    client.setSpeechWanted(false);
+    client.setSpeechWanted('conversation');
     expect(asked()).toEqual([['speech.v1'], ['embodiment.v1', 'speech.v1'], ['embodiment.v1']]);
     const granted = { ...READY, eventCapabilities: ['approvals.v2', 'speech.v1'] };
     socket.message(granted);
@@ -362,13 +362,24 @@ describe('hearing her replies', () => {
   it('goes on asking after the microphone while replies are read aloud anyway', async () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, ['mic-1', 'typed-1']);
-    client.setSpeechWanted(true);
+    client.setSpeechWanted('always');
     await microphoneOn(client, socket, 'mic-1');
     const stopping = client.pcmAudio.stop();
     socket.message(audioFrame('audio.stopped', 'mic-1'));
     await stopping;
     client.sendUserText('and now in writing');
     expect(speechAsked(socket)).toEqual([true]);
+  });
+
+  it('never asks for a voice that the page cannot play, or that somebody has muted', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1', 'mic-2']);
+    client.setSpeechWanted('never');
+    await microphoneOn(client, socket, 'mic-1');
+    expect(speechAsked(socket)).toEqual([]);
+    client.setSpeechWanted('conversation');
+    client.setSpeechWanted('never');
+    expect(speechAsked(socket)).toEqual([true, false]);
   });
 
   it('stops the spoken turn and her voice after the microphone went off', async () => {

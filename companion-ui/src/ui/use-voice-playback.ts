@@ -14,8 +14,10 @@ export interface VoicePlaybackPresentation {
   readonly active: boolean;
   /** Hears everything she says, for a mouth that follows the sound itself. Null until she may speak. */
   readonly analyser: AnalyserNode | null;
-  /** To be called inside a touch: a phone lets a page make a sound only after one. */
-  readonly prepare: () => void;
+  /** False once it is known that this browser has no audio device for her. */
+  readonly audible: boolean;
+  /** To be called inside a touch: a phone lets a page make a sound only after one. Returns `audible`. */
+  readonly prepare: () => boolean;
 }
 
 /**
@@ -34,13 +36,16 @@ export function useVoicePlayback(
   const [mouthOpen, setMouthOpen] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
+  const [audible, setAudible] = useState(canPlaySpeech);
   const playerRef = useRef<SpeechPlayer | null>(null);
   const resetGenerationRef = useRef(voicePlayback.resetGeneration);
 
   const prepare = useCallback(() => {
     playerRef.current ??= new SpeechPlayer(setPlaying, setMouthOpen);
-    playerRef.current.open();
+    const opened = playerRef.current.open();
+    setAudible(opened);
     setAnalyser(playerRef.current.analyser);
+    return opened;
   }, []);
 
   useEffect(() => {
@@ -69,7 +74,7 @@ export function useVoicePlayback(
     }
   }, [prepare, store, voicePlayback]);
 
-  const moreToCome = canPlaySpeech()
+  const moreToCome = audible
     && (voicePlayback.bracketOpen || voicePlayback.queue.length > 0);
-  return { mouthOpen, active: playing || moreToCome, analyser, prepare };
+  return { mouthOpen, active: playing || moreToCome, analyser, audible, prepare };
 }

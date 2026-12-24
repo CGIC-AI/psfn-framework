@@ -188,7 +188,10 @@ export function App() {
   const [bodyShown, setBodyShown] = useState(false);
   // While she can be seen here, her movements come to this page, and she knows that somebody sees them.
   useEffect(() => { storeRef.current?.setBodyShown(bodyShown); }, [bodyShown, streamState.connection]);
-  useEffect(() => { storeRef.current?.setSpeechWanted(display.readAloud); }, [display.readAloud, streamState.connection]);
+  const readAloud = display.readAloud && voicePlayback.audible;
+  useEffect(() => {
+    storeRef.current?.setSpeechWanted(!voicePlayback.audible ? 'never' : readAloud ? 'always' : 'conversation');
+  }, [readAloud, voicePlayback.audible, streamState.connection]);
   const body = {
     avatar: display.file ?? ownAvatar.avatar,
     quality: display.quality,
@@ -577,8 +580,14 @@ export function App() {
   }
 
   function toggleReadAloud() {
-    voicePlayback.prepare();
-    display.setReadAloud(!display.readAloud);
+    if (prepareVoice()) display.setReadAloud(!readAloud);
+  }
+
+  /** Inside a touch. What nobody can hear is not asked for either, so the person is told. */
+  function prepareVoice(): boolean {
+    const audible = voicePlayback.prepare();
+    composer.setVoiceNotice(audible ? null : 'This browser cannot play her voice. Her replies appear as text.');
+    return audible;
   }
 
   async function toggleBrowserMic(handsFree: boolean) {
@@ -592,8 +601,7 @@ export function App() {
         : browserMic.state.detail);
       return;
     }
-    composer.setVoiceNotice(null);
-    voicePlayback.prepare();
+    prepareVoice();
     microphoneForRef.current = { person: displayStateBindingRef.current, companionId: fleet.activeCompanionIdRef.current };
     await browserMic.startFromUserGesture({ handsFree });
   }
@@ -706,7 +714,7 @@ export function App() {
               onStopGeneration={stopReply}
               onStopVoicePlayback={stopReply}
               onToggleMic={() => { void toggleBrowserMic(false); }}
-              readAloud={display.readAloud}
+              readAloud={readAloud}
               onToggleReadAloud={speaks ? toggleReadAloud : undefined}
               voiceStopActive={voiceStopActive}
               targetLabel={streamState.session?.activeShardId
@@ -743,7 +751,7 @@ export function App() {
                 microphone={browserMic.state}
                 voiceAvailable={captureAuthorized}
                 onToggleVoice={() => { void toggleBrowserMic(true); }}
-                readAloud={display.readAloud}
+                readAloud={readAloud}
                 onToggleReadAloud={speaks ? toggleReadAloud : undefined}
                 composer={composer}
                 onSend={sendUserText}
@@ -762,7 +770,7 @@ export function App() {
         onApprovalDecision={(id, decision) => { void decideApproval(id, decision); }}
         onArtifactPreview={previewArtifact}
         updateReady={updateReady}
-        voiceNotice={activeView === 'avatar' ? null : composer.voiceNotice ?? microphoneNotice}
+        voiceNotice={composer.voiceNotice ?? (activeView === 'avatar' ? null : microphoneNotice)}
       />
       {overlay && (
         <OverlayFrame onClose={() => setOverlay(null)} side={overlay === 'activity' ? 'left' : 'right'}>

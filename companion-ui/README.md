@@ -392,7 +392,7 @@ Unknown, replayed, uncorrelated, discriminator-only, or structurally malformed
 frames fail closed and close the socket. Action bodies reject browser-supplied
 Partner, companion, device, place, session, channel, and credential
 authority. The retained legacy Hub mirror also validates every
-known inbound and outbound family as an exact structure.
+known inbound family as an exact structure.
 
 ## Current UI Surfaces
 
@@ -462,7 +462,8 @@ fail-closed:
 - Spoken-reply **playback** is wired. When the negotiated session ceiling
   advertises the `streamed_audio` output capability, the speaker button asks for
   every reply to be read aloud; a microphone conversation is answered aloud
-  either way. The client reassembles the bracketed audio stream (`audio-init`
+  either way. A browser without an audio device asks for no speech and says so
+  when the button is pressed. The client reassembles the bracketed audio stream (`audio-init`
   text signal, base64 `audio` frames,
   `audio-end` text signal) into whole utterances, decodes them through Web
   Audio, and plays them back. The decoded amplitude drives v1 lipsync — the

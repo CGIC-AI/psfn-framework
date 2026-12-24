@@ -23,6 +23,7 @@ import type {
   SatelliteHubUnsubscribe,
   SatelliteHubWebSocketFactory,
   SatelliteHubWebSocketLike,
+  SpeechWanted,
 } from './client.js';
 import {
   cloneGatewaySession,
@@ -138,9 +139,8 @@ export class CompanionGatewayClient {
   private ready = false;
   /** This page draws her body, and has a use for what it does. */
   private bodyShown = false;
-  /** Whoever is at this page wants to hear every reply. */
-  private speechWanted = false;
-  /** Somebody speaks to her, or waits for the answer to it: she answers aloud. */
+  private speechWanted: SpeechWanted = 'conversation';
+  /** Somebody speaks to her, or waits for the answer to it. */
   private conversingAloud = false;
   /** Every `session.configure` is answered by one `session.ready`. */
   private unansweredConfigures = 0;
@@ -261,7 +261,7 @@ export class CompanionGatewayClient {
         COMPANION_UI_REPLY_DELTAS_CAPABILITY,
         COMPANION_UI_THREAD_HISTORY_CAPABILITY,
         ...(this.bodyShown ? [COMPANION_EMBODIMENT_CAPABILITY] : []),
-        ...(this.speechWanted || this.conversingAloud ? [COMPANION_UI_SPEECH_CAPABILITY] : []),
+        ...(this.asksForSpeech() ? [COMPANION_UI_SPEECH_CAPABILITY] : []),
       ],
     }));
   }
@@ -276,21 +276,21 @@ export class CompanionGatewayClient {
     this.configureAgain();
   }
 
-  /**
-   * Says whether every reply to this page should be read aloud. The session
-   * answers with `speech.v1` where the gateway can speak. A spoken conversation
-   * is heard either way, from microphone-on until the last words are answered.
-   */
-  setSpeechWanted(wanted: boolean): void {
-    if (this.speechWanted === wanted) return;
+  private asksForSpeech(): boolean {
+    return this.speechWanted === 'always' || (this.speechWanted === 'conversation' && this.conversingAloud);
+  }
+
+  /** Says which replies to this page should be read aloud. The session answers with `speech.v1` where the gateway can speak. */
+  setSpeechWanted(wanted: SpeechWanted): void {
+    const asked = this.asksForSpeech();
     this.speechWanted = wanted;
-    if (!this.conversingAloud) this.configureAgain();
+    if (this.asksForSpeech() !== asked) this.configureAgain();
   }
 
   private converseAloud(aloud: boolean): void {
-    if (this.conversingAloud === aloud) return;
+    const asked = this.asksForSpeech();
     this.conversingAloud = aloud;
-    if (!this.speechWanted) this.configureAgain();
+    if (this.asksForSpeech() !== asked) this.configureAgain();
   }
 
   /** What is written, or a touch, ends a spoken conversation, unless the last words are still to be answered. */

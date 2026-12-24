@@ -7,6 +7,7 @@ import type {
   SatelliteHubSnapshot,
   SatelliteHubStateEvent,
   SatelliteHubThreadHistoryEvent,
+  SpeechWanted,
 } from '../api/client.js';
 import type { PcmAudioStreamPort } from '../api/pcm-audio.js';
 import type {
@@ -223,8 +224,8 @@ export interface HubStreamClientLike {
   supportsDeviceLocation?(): boolean;
   /** Gateway transport only: this page shows her body, and wants its movements. */
   setBodyShown?(shown: boolean): void;
-  /** Gateway transport only: whether her replies to this page should be read aloud. */
-  setSpeechWanted?(wanted: boolean): void;
+  /** Gateway transport only: which of her replies to this page should be read aloud. */
+  setSpeechWanted?(wanted: SpeechWanted): void;
   refreshShards?(): void;
   selectShard?(shardId: string | null): void;
   /** Gateway transport only: whether the server granted the history read. */
@@ -518,7 +519,7 @@ export class HubStreamStore {
     this.client.setBodyShown?.(shown);
   }
 
-  setSpeechWanted(wanted: boolean): void {
+  setSpeechWanted(wanted: SpeechWanted): void {
     this.client.setSpeechWanted?.(wanted);
   }
 

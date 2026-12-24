@@ -27,15 +27,18 @@ export class SpeechPlayer {
     private readonly onMouthOpen: (open: boolean) => void = () => undefined,
   ) {}
 
-  /** To be called inside a touch: a phone lets a page make a sound only after one. */
-  open(): void {
+  /**
+   * To be called inside a touch: a phone lets a page make a sound only after one.
+   * False without an audio device: nobody can hear her on this page.
+   */
+  open(): boolean {
     if (!this.controller) {
       const Device = audioDevice();
-      if (!Device) return;
+      if (!Device) return false;
       try {
         this.device = new Device();
       } catch {
-        return;
+        return false;
       }
       this.analyser = this.device.createAnalyser?.() ?? null;
       this.analyser?.connect(this.device.destination as AudioNode);
@@ -46,6 +49,7 @@ export class SpeechPlayer {
       });
     }
     void this.device?.resume?.();
+    return true;
   }
 
   play(clip: CompletedUtterance): void {

@@ -6,6 +6,12 @@ import type {
 } from '../protocol/events.js';
 import type { ShardDirectoryEntry } from '../../../../src/shared/contracts/shard-directory.js';
 
+/**
+ * When a page wants to hear her: every reply; only the answers in a spoken conversation, from
+ * microphone-on until the last words are answered; or none, muted or without an audio device.
+ */
+export type SpeechWanted = 'always' | 'conversation' | 'never';
+
 export type SatelliteHubConnectionState =
   | 'idle'
   | 'connecting'

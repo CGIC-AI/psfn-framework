@@ -84,7 +84,6 @@ async function openPage(page: Page, idleMs = 3_600_000) {
       } else {
         const results: Record<string, unknown> = {
           'conversation.interact': { content: 'I was thinking of you.', channelId: 'thread', inputTokens: 1, outputTokens: 1 },
-          'embodiment.status': { generation: 0, version: 0, primaryPresent: false, currentDeviceIsPrimary: false, lastDecision: null },
         };
         send({ type: 'result', requestId: frame.requestId, ok: true, result: results[frame.resource] ?? [] });
       }
@@ -202,6 +201,21 @@ test('reads a reply aloud when asked to, and her mouth follows the sound', async
   expect(await canBeHeard()).toBe(false);
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();
   expect(await canBeHeard()).toBe(true);
+});
+
+test('says that nothing can be heard without an audio device, and asks for no voice', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.AudioContext = class { constructor() { throw new Error('no device'); } } as unknown as typeof AudioContext;
+  });
+  const { connections } = await openPage(page);
+  const speaker = page.getByRole('button', { name: 'Read replies aloud', exact: true });
+  const notice = page.getByText('This browser cannot play her voice. Her replies appear as text.', { exact: true });
+  await speaker.click();
+  await expect(notice).toBeVisible();
+  await expect(speaker).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+  await expect(notice).toBeVisible();
+  expect(connections[0]!.hears).toBe(false);
 });
 
 test('falls silent when somebody talks over her, and goes on listening', async ({ page }) => {

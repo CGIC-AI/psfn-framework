@@ -56,13 +56,14 @@ function setup(options: { access?: () => Promise<Access>; hasVoice?: boolean; ca
   const sockets: FakeSocket[] = [];
   const capture = { startFromUserGesture: vi.fn(async () => undefined), stop: vi.fn(async () => undefined) };
   let failCapture: (error: Error) => void = () => undefined;
+  let audio: Parameters<PresenceEnvironment['createCapture']>[0];
   let setSpeaking: (speaking: boolean) => void = () => undefined;
   let audible = false;
   // Like the real player it reports a change, not a state.
   const speak = (speaking: boolean) => {
     if (speaking !== audible) setSpeaking(audible = speaking);
   };
-  const player = { open: vi.fn(), play: vi.fn(), stop: vi.fn(() => { speak(false); }), close: vi.fn(), analyser: null };
+  const player = { open: vi.fn(() => true), play: vi.fn(), stop: vi.fn(() => { speak(false); }), close: vi.fn(), analyser: null };
   const environment: PresenceEnvironment = {
     access: options.access ?? (async () => 'allowed'),
     openSocket: () => {
@@ -71,7 +72,7 @@ function setup(options: { access?: () => Promise<Access>; hasVoice?: boolean; ca
       return socket;
     },
     microphoneSupported: true,
-    createCapture: (_audio, onFailure) => { failCapture = onFailure; return capture; },
+    createCapture: (port, onFailure) => { audio = port; failCapture = onFailure; return capture; },
     createPlayer: (onSpeaking) => { setSpeaking = onSpeaking; return player; },
   };
   const views: PresenceView[] = [];
@@ -97,6 +98,15 @@ function setup(options: { access?: () => Promise<Access>; hasVoice?: boolean; ca
   };
   return {
     session, sockets, views, view, flush, answer, openLine, capture, player,
+    /** From now on the microphone opens its stream as the real one does. */
+    streamFromMicrophone: () => {
+      capture.startFromUserGesture.mockImplementation(async () => {
+        const starting = audio.start();
+        const { requestId } = sockets.at(-1)!.frames('audio.start').at(-1)!;
+        sockets.at(-1)!.message({ type: 'audio.ready', requestId });
+        await starting;
+      });
+    },
     failCapture: (error: Error) => { failCapture(error); },
     speak,
   };
@@ -421,6 +431,46 @@ describe('hearing her', () => {
     clip(page.sockets[0]!);
     await page.flush();
     expect(page.player.play).toHaveBeenCalledTimes(2);
+  });
+
+  it('answers a microphone aloud, and no longer once she is muted', async () => {
+    const page = setup({ hasVoice: true });
+    await page.openLine();
+    page.streamFromMicrophone();
+    const [socket] = page.sockets;
+    const asked = () => socket!.frames('session.configure').at(-1)!.eventCapabilities.includes('speech.v1');
+    await page.session.toggleMicrophone();
+    // Inside the touch: a phone opens no audio device later.
+    expect(page.player.open.mock.invocationCallOrder[0]).toBeLessThan(page.capture.startFromUserGesture.mock.invocationCallOrder[0]!);
+    await page.answer();
+    expect([asked(), page.view().speech]).toEqual([true, 'on']);
+    clip(socket!);
+    await page.flush();
+    expect(page.player.play).toHaveBeenCalledTimes(1);
+
+    page.session.toggleSpeech();
+    await page.answer();
+    expect([asked(), page.view().speech, page.view().microphone]).toEqual([false, 'off', 'on']);
+  });
+
+  it('leaves her muted where the microphone does not start', async () => {
+    const page = setup({ hasVoice: true });
+    await page.openLine();
+    page.capture.startFromUserGesture.mockRejectedValue(new Error('Microphone permission was denied'));
+    await page.session.toggleMicrophone();
+    expect(page.view()).toMatchObject({ microphone: 'off', speech: 'off' });
+  });
+
+  it('asks for no voice where the browser has no audio device', async () => {
+    const page = setup({ hasVoice: true });
+    await page.openLine();
+    page.streamFromMicrophone();
+    page.player.open.mockReturnValue(false);
+    page.session.toggleSpeech();
+    await page.session.toggleMicrophone();
+    await page.flush();
+    expect(page.view()).toMatchObject({ microphone: 'on', speech: 'unavailable' });
+    expect(page.sockets[0]!.frames('session.configure').some(frame => frame.eventCapabilities.includes('speech.v1'))).toBe(false);
   });
 
   it('says that she has no voice where the gateway does not answer with one', async () => {

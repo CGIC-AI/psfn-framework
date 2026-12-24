@@ -46,7 +46,8 @@ const DEFAULT_TRUSTED_CONFIDENCE = 0.6;
 export const DEFAULT_EMOTION_TELEMETRY_STALE_AFTER_MS = 10 * 60_000;
 
 const SIGNAL_EPSILON = 1e-4;
-const UNCERTAIN_WEIGHT = 0.25;
+/** What an uncertain reading keeps of its numbers. It loses its discrete labels altogether. */
+export const UNCERTAIN_WEIGHT = 0.25;
 
 const POSITIVE_DISCRETE_LABELS = new Set([
   'admiration',

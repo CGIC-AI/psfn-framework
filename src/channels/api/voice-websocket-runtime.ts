@@ -778,6 +778,7 @@ export function createApiVoiceWebSocketRuntime(
       hasDeepgramApiKey: Boolean(options.config.deepgramApiKey),
       hasElevenLabsApiKey: Boolean(options.config.elevenLabsApiKey),
       hasElevenLabsVoiceId: Boolean(options.config.elevenLabsVoiceId),
+      hasSpeechServerUrl: Boolean(options.config.speechServerUrl),
     });
     return undefined;
   }

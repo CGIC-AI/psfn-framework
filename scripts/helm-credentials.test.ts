@@ -35,7 +35,8 @@ const bootstrapKeyMappings: Record<string, string> = parse(readFileSync(join(cha
 const roles = ['apiKey', 'adminToken', 'gatewaySessionHmacKey', 'gatewaySessionIntegrityAuthToken',
   'gatewayCompanionAuthToken', 'backupEncryptionKey', 'satelliteHubApiKey', 'satelliteHubControlToken',
   'homeAssistantToken', 'voxtaAuthToken', 'eidoverseJoinToken', 'providerApiKey', 'openRouterApiKey', 'openAiApiKey',
-  'embeddingApiKey', 'hfToken', 'discordToken', 'deepgramApiKey', 'elevenLabsApiKey', 'falApiKey', 'ntfyToken'];
+  'embeddingApiKey', 'hfToken', 'discordToken', 'deepgramApiKey', 'elevenLabsApiKey', 'speechServerApiKey',
+  'falApiKey', 'ntfyToken'];
 
 function render(values: unknown, command = 'template') {
   const directory = mkdtempSync(join(tmpdir(), 'helm-credentials-'));

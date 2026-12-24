@@ -320,6 +320,15 @@ function main(): number {
       'disabled render carries no hub control channel',
     );
 
+    const gatewayEnv = extractContainerEnv(disabled.stdout, `${RELEASE_NAME}-gateway`, 'gateway');
+    const agentEnv = extractContainerEnv(disabled.stdout, `${RELEASE_NAME}-agent`, 'agent');
+    for (const name of ['DEEPGRAM_API_KEY', 'ELEVENLABS_API_KEY', 'SPEECH_SERVER_API_KEY']) {
+      check(
+        gatewayEnv.get(name)?.secretKeyRef?.key === name && agentEnv.size > 0 && !agentEnv.has(name),
+        `${name} reaches the gateway from the app Secret, and never the agent`,
+      );
+    }
+
     const gatewayContainer = findContainer(disabled.stdout, `${RELEASE_NAME}-gateway`, 'gateway');
     const gatewayReadiness = isRecord(gatewayContainer?.readinessProbe)
       ? gatewayContainer.readinessProbe : undefined;

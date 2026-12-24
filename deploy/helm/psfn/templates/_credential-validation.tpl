@@ -30,7 +30,7 @@
 {{- range $role := list "apiKey" "adminToken" "gatewaySessionHmacKey" "gatewaySessionIntegrityAuthToken" "gatewayCompanionAuthToken" "backupEncryptionKey" -}}
 {{- $_ := set $credentials (printf "secrets.values.%s" $role) (get $root.Values.secrets.values $role | default "") -}}
 {{- end -}}
-{{- range $role := list "satelliteHubApiKey" "satelliteHubControlToken" "homeAssistantToken" "voxtaAuthToken" "eidoverseJoinToken" "providerApiKey" "openRouterApiKey" "openAiApiKey" "embeddingApiKey" "hfToken" "discordToken" "deepgramApiKey" "elevenLabsApiKey" "falApiKey" "ntfyToken" -}}
+{{- range $role := list "satelliteHubApiKey" "satelliteHubControlToken" "homeAssistantToken" "voxtaAuthToken" "eidoverseJoinToken" "providerApiKey" "openRouterApiKey" "openAiApiKey" "embeddingApiKey" "hfToken" "discordToken" "deepgramApiKey" "elevenLabsApiKey" "speechServerApiKey" "falApiKey" "ntfyToken" -}}
 {{- with get $root.Values.secrets.values $role -}}{{- $_ := set $credentials (printf "secrets.values.%s" $role) . -}}{{- end -}}
 {{- end -}}
 {{- if .Values.satelliteHub.enabled -}}

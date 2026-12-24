@@ -1973,6 +1973,18 @@
       "contains": "psfn.health.condition",
       "reason": "Stable correlation-id namespace prefix for health conditions names the framework, not a companion identity.",
       "pattern": "identity-legacy-slug"
+    },
+    {
+      "path": "scripts/ci/run-osv-scan.mjs",
+      "contains": "relay/psfn-voxta-relay",
+      "reason": "The OSV gate names the two NuGet lockfiles under the repository's public relay directory apps/satellite-hub/relay/psfn-voxta-relay, not a companion identity.",
+      "pattern": "identity-legacy-slug"
+    },
+    {
+      "path": "src/shared/security/credentials.ts",
+      "contains": "deploy/helm/psfn/files/credential-policy.json",
+      "reason": "The credential policy import names the repository's generic public Helm chart directory deploy/helm/psfn, not a companion identity.",
+      "pattern": "identity-legacy-slug"
     }
   ]
 }

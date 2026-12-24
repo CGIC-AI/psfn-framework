@@ -68,9 +68,7 @@ export const EMBODIMENT_POSES = ['mood', 'listening', 'thinking', 'idle'] as con
 export type EmbodimentPose = typeof EMBODIMENT_POSES[number];
 
 /** `chosen`: she did it on purpose. `automatic`: it follows from her emotional state. */
-export const EMBODIMENT_PROVENANCES = ['chosen', 'automatic'] as const;
-
-export type EmbodimentProvenance = typeof EMBODIMENT_PROVENANCES[number];
+const PROVENANCES = ['chosen', 'automatic'] as const;
 
 /** Bounds of `holdMs`. */
 export const EMBODIMENT_HOLD_MS = Object.freeze({ shortest: 500, longest: 30_000 });
@@ -85,7 +83,7 @@ export const EMBODIMENT_HOLD_MS = Object.freeze({ shortest: 500, longest: 30_000
  */
 export interface EmbodimentActionPayload {
   id: string;
-  provenance: EmbodimentProvenance;
+  provenance: typeof PROVENANCES[number];
   expression: EmbodimentExpression;
   /** `[0, 1]`, two decimals. */
   intensity: number;
@@ -128,7 +126,7 @@ export function parseEmbodimentAction(value: unknown): EmbodimentActionPayload {
   if (!Number.isInteger(holdMs)) throw new Error('embodiment.action: holdMs must be whole milliseconds');
   return {
     id: value.id,
-    provenance: word(value.provenance, 'provenance', EMBODIMENT_PROVENANCES),
+    provenance: word(value.provenance, 'provenance', PROVENANCES),
     expression: word(value.expression, 'expression', EMBODIMENT_EXPRESSIONS),
     intensity: Math.round(numberWithin(value.intensity, 'intensity', 0, 1) * 100) / 100,
     ...(value.gesture !== undefined

@@ -459,7 +459,7 @@ export function resolveFleetSsoBrowserOrigin(
   return canonical.origin;
 }
 
-function readOpaqueSessionCookie(request: IncomingMessage): string | undefined {
+export function readOpaqueSessionCookie(request: IncomingMessage): string | undefined {
   const raw = singleHeader(request.headers.cookie);
   if (!raw) return undefined;
   const values: string[] = [];

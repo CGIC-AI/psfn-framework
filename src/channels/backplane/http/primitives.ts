@@ -232,7 +232,7 @@ function cacheControlForbidsStorage(headers: Record<string, string> | undefined)
   return false;
 }
 
-function ifNoneMatchSatisfied(header: string | string[] | undefined, etag: string): boolean {
+export function ifNoneMatchSatisfied(header: string | string[] | undefined, etag: string): boolean {
   if (!header) return false;
   const raw = Array.isArray(header) ? header.join(',') : header;
   for (const part of raw.split(',')) {

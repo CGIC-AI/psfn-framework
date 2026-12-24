@@ -1561,6 +1561,12 @@
       "pattern": "identity-legacy-slug"
     },
     {
+      "path": "src/shared/contracts/avatar-manifest.ts",
+      "contains": "const SCHEMA = 'psfn.avatar/1'",
+      "reason": "The avatar manifest names its versioned file format in the framework's namespace, not a companion identity.",
+      "pattern": "identity-legacy-slug"
+    },
+    {
       "path": "src/shared/contracts/channel-types.ts",
       "contains": "'psfn-amica'",
       "reason": "The channel type registry preserves the stable psfn-amica external channel identifier.",

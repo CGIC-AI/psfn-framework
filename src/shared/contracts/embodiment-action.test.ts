@@ -80,7 +80,7 @@ describe('embodiment.action contract', () => {
     expect(() => parseEmbodimentAction(value)).toThrow(/embodiment\.action/u);
   });
 
-  it('can be imported by the browser: no server module in its import graph', () => {
+  it.each(['embodiment-action', 'avatar-manifest'])('lets the browser import %s: no server module in its import graph', (contract) => {
     const seen = new Set<string>();
     const outside: string[] = [];
     const visit = (file: string): void => {
@@ -92,7 +92,7 @@ describe('embodiment.action contract', () => {
         else visit(resolve(dirname(file), specifier!.replace(/\.js$/u, '.ts')));
       }
     };
-    visit(fileURLToPath(new URL('./embodiment-action.ts', import.meta.url)));
+    visit(fileURLToPath(new URL(`./${contract}.ts`, import.meta.url)));
     expect(outside).toEqual([]);
   });
 });

@@ -103,16 +103,16 @@ describe('validateToolArguments', () => {
   it('tells the model which type each refused field needs and what it sent', () => {
     expect(() => validate({ text: null, count: 3.5, flag: null }, REQUIRED)).toThrow([
       'Validation failed for tool "probe":',
-      '  - text: must be sent as a string, got null',
-      '  - count: must be sent as an integer, got 3.5',
-      '  - flag: must be sent as a boolean, got null',
+      '  - text: must be sent as a string',
+      '  - count: must be sent as an integer',
+      '  - flag: must be sent as a boolean',
       '',
       'Received arguments:',
       '{',
     ].join('\n'));
     expect(() => validate({ ratio: '', tags: 'all' })).toThrow([
-      '  - ratio: must be sent as a number, got ""',
-      '  - tags: must be sent as an array, got "all"',
+      '  - ratio: must be sent as a number',
+      '  - tags: must be sent as an array',
     ].join('\n'));
   });
 

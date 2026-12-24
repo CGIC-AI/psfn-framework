@@ -13,7 +13,6 @@ import {
 import { isRecord } from '../../shared/utils/types.js';
 
 const REFUSAL_PREFIX = 'Validation failed for tool ';
-const MAX_ECHOED_VALUE_CHARS = 80;
 
 /** The arguments to execute a tool with. Throws `Validation failed for tool "…"` when there are none. */
 export function validateToolArguments(
@@ -106,11 +105,9 @@ function findInventedValues(
   }
   if (sent === converted) return [];
   const types = schemas.flatMap(withBranches).flatMap(schema => schema.type);
-  if (isSameValue(sent, converted, types)) return [];
-  const received = String(JSON.stringify(sent)).slice(0, MAX_ECHOED_VALUE_CHARS);
-  return [
-    `  - ${path.slice(0, -1) || 'root'}: must be sent as ${describeType(converted, types)}, got ${received}`,
-  ];
+  return isSameValue(sent, converted, types)
+    ? []
+    : [`  - ${path.slice(0, -1) || 'root'}: must be sent as ${describeType(converted, types)}`];
 }
 
 function describeType(converted: unknown, types: readonly unknown[]): string {

@@ -46,7 +46,7 @@ export function chatCompletionStream(
 export function useProviderWire(): { requests: ProviderWireRequest[]; reply: ProviderReply; dataDir: string } {
   const wire = { requests: [] as ProviderWireRequest[], reply: undefined as unknown as ProviderReply, dataDir: '' };
   beforeEach(() => {
-    wire.dataDir = mkdtempSync(join(tmpdir(), 'psfn-provider-wire-'));
+    wire.dataDir = mkdtempSync(join(tmpdir(), 'provider-wire-'));
     wire.requests.length = 0;
     wire.reply = () => chatCompletionStream([{ role: 'assistant', content: 'ok' }]);
     vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
@@ -79,8 +79,6 @@ export function openRouterWireConfig(
     dataDir,
     databasePath: join(dataDir, 'test.db'),
     defaultContextWindow: 128_000,
-    retryMaxAttempts: 0,
-    retryBaseDelayMs: 0,
     openRouterApiBaseUrl: 'https://openrouter.ai/api/v1',
     openRouterApiKeyRef: envCredential(KEY_ENV),
     credentialVault: VAULT,

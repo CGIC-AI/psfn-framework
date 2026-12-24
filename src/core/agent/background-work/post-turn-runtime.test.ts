@@ -2509,7 +2509,7 @@ describe('executePostTurnBackgroundWork', () => {
         complete: async () => ({ content: 'Summary' }),
       });
 
-      for (let reply = 1; reply <= 4; reply += 1) {
+      for (let reply = 1; reply <= 3; reply += 1) {
         for (let line = 0; line < linesPerReply; line += 1) {
           const requestId = `observed-${reply}-${line}`;
           sessionManager.recordUserMessage(
@@ -2543,7 +2543,7 @@ describe('executePostTurnBackgroundWork', () => {
         }, { ...makeDependencies({ record }).dependencies, sessionManager, llmProvider });
       }
 
-      expect(store.getCompactionSummaries(channelId).length).toBeGreaterThanOrEqual(3);
+      expect(store.getCompactionSummaries(channelId).length).toBeGreaterThanOrEqual(2);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

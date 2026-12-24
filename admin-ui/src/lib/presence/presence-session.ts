@@ -7,13 +7,13 @@ import {
   ScreenWakeLockController,
 } from '$companion/audio/browser-microphone.js';
 import type { PcmAudioStreamPort } from '$companion/api/pcm-audio.js';
-import { FleetSessionClient } from '$companion/fleet-session.js';
-import { CompanionThreadMemory } from '$companion/stream/companion-thread-memory.js';
+import { parseFleetRoster } from '$companion/fleet-roster.js';
 import {
   createInitialHubStreamState,
   HubStreamStore,
   type HubStreamState,
 } from '$companion/stream/hub-stream.js';
+import { withFleetSessionRequestLock } from '$lib/api/fleet-session';
 import { COMPANION_UI_SPEECH_CAPABILITY } from '../../../../src/shared/contracts/companion-relay.js';
 import { SpeechPlayer } from './speech-player';
 import { heardOf, phaseOf, subtitleOf, type PresenceLink, type PresencePhase } from './view';
@@ -25,7 +25,10 @@ const HELD_MS = 30_000;
 /** The answer to "may I hear you?" comes with one of the next `session.ready` frames. */
 const SPEECH_ANSWER_MS = 2_000;
 
-/** The gateway's close for a person whose role may not do this. Its other closes are worth another try. */
+/**
+ * The gateway's close for a frame it did not carry out: the role does not allow it, or the session
+ * it came in on was renewed or ended a moment ago.
+ */
 const DENIED = { code: 4403, reason: 'action denied' };
 
 export interface PresenceView {
@@ -40,6 +43,8 @@ export interface PresenceView {
   readonly canStop: boolean;
   /** Something the person has to know or do. */
   readonly notice: string | null;
+  /** Words the gateway did not accept, told once: they go back to the person. */
+  readonly returned: string | null;
 }
 
 interface Capture {
@@ -47,22 +52,39 @@ interface Capture {
   stop(): Promise<void>;
 }
 
+type PresenceAccess = 'allowed' | 'signed_out' | 'no_permission';
+
 export interface PresenceEnvironment {
-  /** Who is signed in, as an opaque value that only serves to recognise the same person; null for nobody. */
-  person(): Promise<string | null>;
+  /** Whether whoever is signed in may be with this companion. Throws when the gateway cannot say. */
+  access(): Promise<PresenceAccess>;
   openSocket(url: string): SatelliteHubWebSocketLike;
   readonly microphoneSupported: boolean;
   createCapture(audio: PcmAudioStreamPort, onFailure: (error: Error) => void): Capture;
   createPlayer(onSpeaking: (speaking: boolean) => void): Pick<SpeechPlayer, 'open' | 'play' | 'stop' | 'close' | 'analyser'>;
 }
 
-export function browserEnvironment(): PresenceEnvironment {
-  const session = new FleetSessionClient();
+/**
+ * Reads it from the list of companions this session may open. The gateway decides both with the same
+ * rule, and has the list with or without the PWA. A refused socket tells a browser no reason.
+ */
+export async function readAccess(
+  companionId: string,
+  request: typeof fetch = (...args) => fetch(...args),
+): Promise<PresenceAccess> {
+  return await withFleetSessionRequestLock(async (signal) => {
+    const response = await request('/v1/fleet-auth/companions', {
+      cache: 'no-store', credentials: 'include', headers: { Accept: 'application/json' }, signal,
+    });
+    if (response.status === 401) return 'signed_out';
+    if (!response.ok) throw new Error(`The gateway answered ${response.status}`);
+    const { companions } = parseFleetRoster(await response.json());
+    return companions.some(companion => companion.companionId === companionId) ? 'allowed' : 'no_permission';
+  });
+}
+
+export function browserEnvironment(companionId: string): PresenceEnvironment {
   return {
-    async person() {
-      const status = await session.readStatus();
-      return status.state === 'signed_in' ? status.displayStateBinding : null;
-    },
+    access: () => readAccess(companionId),
     openSocket: url => new WebSocket(url) as SatelliteHubWebSocketLike,
     microphoneSupported: browserMicrophoneSupported(),
     createCapture: (audio, onFailure) => new BrowserMicrophoneCapture(audio, { onFailure }),
@@ -76,8 +98,9 @@ export function browserSocketUrl(companionId: string, { protocol, host }: Pick<L
 
 /**
  * One person being with one companion: the browser socket of the PWA, so the
- * same person in the same thread, with a microphone and her voice. Like the PWA
- * it opens a new client and store for every connection.
+ * same person in the same thread, with a microphone and her voice. Every
+ * connection has a new client and store, and starts from the gateway's record of
+ * the thread: another person may have signed in since the last one.
  */
 export class PresenceSession {
   private link: PresenceLink = 'connecting';
@@ -89,8 +112,8 @@ export class PresenceSession {
   private failures = 0;
   private openedAtMs = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
-  private person: string | null = null;
-  private readonly memory = new CompanionThreadMemory();
+  /** The gateway refused what was asked last, and has answered nothing since. */
+  private refused = false;
 
   private bodyShown = false;
   private capture: Capture | null = null;
@@ -108,10 +131,9 @@ export class PresenceSession {
   private notice: string | null = null;
 
   constructor(
-    private readonly companionId: string,
     private readonly url: string,
     private readonly onChange: (view: PresenceView) => void,
-    private readonly environment: PresenceEnvironment = browserEnvironment(),
+    private readonly environment: PresenceEnvironment,
   ) {
     this.player = environment.createPlayer((speaking) => {
       this.speaking = speaking;
@@ -128,7 +150,7 @@ export class PresenceSession {
   }
 
   retry(): void {
-    if (this.link !== 'lost') return;
+    if (this.link !== 'lost' && this.link !== 'no_permission') return;
     this.link = 'connecting';
     void this.connect();
   }
@@ -206,7 +228,6 @@ export class PresenceSession {
   dispose(): void {
     this.release();
     this.player.close();
-    this.memory.clear();
     clearTimeout(this.subtitleTimer);
   }
 
@@ -218,14 +239,12 @@ export class PresenceSession {
     let denied = false;
     const lose = (): void => { if (current()) this.lose(denied); };
     try {
-      const person = await this.environment.person();
+      const access = await this.environment.access();
       if (!current()) return;
-      if (person === null) {
-        this.end('signed_out');
+      if (access !== 'allowed') {
+        this.end(access);
         return;
       }
-      if (person !== this.person) this.memory.clear();
-      this.person = person;
 
       const client = new CompanionGatewayClient({
         url: this.url,
@@ -240,17 +259,12 @@ export class PresenceSession {
         },
         onAuthorityLost: lose,
       });
-      const store = new HubStreamStore(client, this.memory.restore(this.companionId));
+      const store = new HubStreamStore(client);
       this.client = client;
       this.store = store;
       store.setBodyShown(this.bodyShown);
       store.setSpeechWanted(this.speech === 'on' || this.speech === 'asking');
       await store.connect();
-      // The remembered words belong to the person who was signed in before the socket opened.
-      if (current() && await this.environment.person() !== person) {
-        if (current()) void this.connect();
-        return;
-      }
       if (!current()) return;
       this.link = 'open';
       this.openedAtMs = Date.now();
@@ -264,9 +278,11 @@ export class PresenceSession {
 
   /** One step of the conversation. Taking a clip leads to the next step, so that comes last. */
   private follow(stream: HubStreamState, store: HubStreamStore): void {
-    this.stream = stream;
+    // A line that closes empties its stream, and lose() still has to know what was going on.
     if (stream.connection !== 'ready') return;
-    this.memory.save(this.companionId, stream);
+    const asked = this.stream.phase === 'responding';
+    this.stream = stream;
+    if (stream.liveAssistant || (asked && stream.messages.at(-1)?.role === 'assistant')) this.refused = false;
     if (stream.failure?.scope === 'speech') this.notice = stream.failure.message;
     if (stream.voicePlayback.resetGeneration !== this.playbackGeneration) {
       this.playbackGeneration = stream.voicePlayback.resetGeneration;
@@ -331,30 +347,35 @@ export class PresenceSession {
     await Promise.allSettled([capture?.stop(), this.wakeLock.release()]);
   }
 
-  /** The line is gone. Only a denial is final; the pause before another try grows. */
+  /**
+   * The line is gone, and the pause before another try grows. A denial is final only when the next
+   * line is denied as well: the first one may have met a session that had just been renewed.
+   */
   private lose(denied: boolean): void {
+    const last = this.stream.messages.at(-1);
+    const returned = denied && this.phase() === 'thinking' && last?.role === 'user' ? last.content : null;
     const wasListening = this.capture !== null;
     const held = this.link === 'open' && Date.now() - this.openedAtMs >= HELD_MS;
     this.release();
-    if (denied) {
-      this.end('no_permission');
+    if (denied && this.refused) {
+      this.end('no_permission', returned);
       return;
     }
+    this.refused ||= denied;
     if (held) this.failures = 0;
     const pause = Math.min(RETRY_LAST_MS, RETRY_FIRST_MS * 2 ** this.failures);
     this.failures += 1;
     this.link = 'lost';
     if (wasListening) this.notice = 'The connection was renewed or lost, and the microphone is off. Turn it on to go on talking.';
+    if (returned !== null) this.notice = 'Your message did not go through. Send it again once the connection is back.';
     this.retryTimer = setTimeout(() => { void this.connect(); }, pause);
-    this.publish();
+    this.publish(returned);
   }
 
-  private end(link: 'signed_out' | 'no_permission'): void {
+  private end(link: 'signed_out' | 'no_permission', returned: string | null = null): void {
     this.link = link;
-    this.stream = createInitialHubStreamState();
-    this.memory.clear();
     this.notice = null;
-    this.publish();
+    this.publish(returned);
   }
 
   /** Lets go of the connection and of everything that hears or plays through it. */
@@ -368,6 +389,7 @@ export class PresenceSession {
     const { store } = this;
     this.store = null;
     this.client = null;
+    this.stream = createInitialHubStreamState();
     store?.destroy();
     store?.disconnect();
   }
@@ -378,7 +400,7 @@ export class PresenceSession {
     });
   }
 
-  private publish(): void {
+  private publish(returned: string | null = null): void {
     const phase = this.phase();
     const subtitle = subtitleOf(this.stream, this.speaking, this.lastSpokeAtMs);
     clearTimeout(this.subtitleTimer);
@@ -393,6 +415,7 @@ export class PresenceSession {
       voice: this.player.analyser,
       canStop: phase === 'speaking' || phase === 'thinking',
       notice: this.notice,
+      returned,
     });
   }
 }

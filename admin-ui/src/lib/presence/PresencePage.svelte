@@ -10,16 +10,21 @@
   let { companionId }: { companionId: string } = $props();
 
   const label = $derived(getCompanionName());
-  const browser = browserEnvironment();
   let view = $state.raw<PresenceView>()!;
+  let text = $state('');
   // The layout keys this page by companion, so the id never changes under it.
   // svelte-ignore state_referenced_locally
-  const session = new PresenceSession(companionId, browserSocketUrl(companionId, location), (next) => { view = next; }, {
+  const browser = browserEnvironment(companionId);
+  // svelte-ignore state_referenced_locally
+  const session = new PresenceSession(browserSocketUrl(companionId, location), (next) => {
+    view = next;
+    if (next.returned) text = [next.returned, text].filter(Boolean).join(' ');
+  }, {
     ...browser,
     // A new session closes the sockets of the one before, so let a renewal under way finish first.
-    person: async () => {
+    access: async () => {
       await serverSessionSettled();
-      return await browser.person();
+      return await browser.access();
     },
   });
   setServerSessionBusy(() => session.busy);
@@ -33,7 +38,6 @@
   }
   onDestroy(leave);
 
-  let text = $state('');
   function submit(event: SubmitEvent): void {
     event.preventDefault();
     if (text.trim() && session.send(text)) text = '';
@@ -79,6 +83,7 @@
           <a class="garden-action garden-action--primary" href="/fleet/login" rel="external">Sign in</a>
         {:else}
           <p>Your account may not talk to {label} here. Ask the owner of this cluster if you should be able to.</p>
+          <button type="button" class="garden-action" onclick={() => { session.retry(); }}>Try again</button>
         {/if}
       </div>
     {:else if present}

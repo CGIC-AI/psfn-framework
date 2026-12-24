@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SatelliteHubWebSocketLike } from '$companion/api/client.js';
-import { browserSocketUrl, PresenceSession, type PresenceEnvironment, type PresenceView } from './presence-session';
+import { browserSocketUrl, PresenceSession, readAccess, type PresenceEnvironment, type PresenceView } from './presence-session';
 import { turnOf } from './view';
 
 const COMPANION = '11111111-1111-4111-8111-111111111111';
@@ -46,7 +46,9 @@ class FakeSocket implements SatelliteHubWebSocketLike {
   }
 }
 
-function setup(options: { person?: () => Promise<string | null>; hasVoice?: boolean; capabilities?: string[] } = {}) {
+type Access = Awaited<ReturnType<PresenceEnvironment['access']>>;
+
+function setup(options: { access?: () => Promise<Access>; hasVoice?: boolean; capabilities?: string[] } = {}) {
   const sockets: FakeSocket[] = [];
   const capture = { startFromUserGesture: vi.fn(async () => undefined), stop: vi.fn(async () => undefined) };
   let failCapture: (error: Error) => void = () => undefined;
@@ -58,7 +60,7 @@ function setup(options: { person?: () => Promise<string | null>; hasVoice?: bool
   };
   const player = { open: vi.fn(), play: vi.fn(), stop: vi.fn(() => { speak(false); }), close: vi.fn(), analyser: null };
   const environment: PresenceEnvironment = {
-    person: options.person ?? (async () => 'owner'),
+    access: options.access ?? (async () => 'allowed'),
     openSocket: () => {
       const socket = new FakeSocket();
       sockets.push(socket);
@@ -69,7 +71,7 @@ function setup(options: { person?: () => Promise<string | null>; hasVoice?: bool
     createPlayer: (onSpeaking) => { setSpeaking = onSpeaking; return player; },
   };
   const views: PresenceView[] = [];
-  const session = new PresenceSession(COMPANION, 'wss://garden.example.test/ws', view => { views.push(view); }, environment);
+  const session = new PresenceSession('wss://garden.example.test/ws', view => { views.push(view); }, environment);
   const view = () => views.at(-1)!;
   const flush = () => vi.advanceTimersByTimeAsync(0);
   /** Answers the newest `session.configure` as the gateway does. */
@@ -141,23 +143,83 @@ describe('the line to her', () => {
     expect(socket!.frames('session.configure').at(-1)!.eventCapabilities).not.toContain('embodiment.v1');
   });
 
-  it('opens nothing for somebody who is signed out', async () => {
-    const page = setup({ person: async () => null });
+  it.each(['signed_out', 'no_permission'] as const)('opens nothing where the answer is %s', async (answer) => {
+    const page = setup({ access: async () => answer });
     await page.flush();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(page.view().phase).toBe('signed_out');
+    expect(page.view().phase).toBe(answer);
     expect(page.sockets).toHaveLength(0);
   });
 
-  it('takes a denied action as the end', async () => {
+  it('asks again who may be here before it opens another line', async () => {
+    let access: Access = 'allowed';
+    const page = setup({ access: async () => access });
+    await page.openLine();
+    access = 'no_permission';
+    page.sockets[0]!.end(4401, 'authority changed');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(page.view().phase).toBe('no_permission');
+    expect(page.sockets).toHaveLength(1);
+
+    access = 'allowed';
+    page.session.retry();
+    await page.openLine();
+    expect(page.view().phase).toBe('here');
+  });
+
+  it('keeps trying while the gateway cannot say who may be here', async () => {
+    const answers: Array<() => Access> = [() => { throw new Error('503'); }, () => 'allowed'];
+    const page = setup({ access: async () => answers.shift()!() });
+    await page.flush();
+    expect(page.view().phase).toBe('lost');
+    await vi.advanceTimersByTimeAsync(500);
+    await page.openLine();
+    expect(page.view().phase).toBe('here');
+  });
+
+  it('gives denied words back, and goes on with the session that has replaced the old one', async () => {
     const page = setup();
     await page.openLine();
     page.session.send('Hello');
     page.sockets[0]!.end(4403, 'action denied');
+    expect(page.view()).toMatchObject({ phase: 'lost', heard: null, returned: 'Hello', notice: expect.stringMatching(/did not go through/u) });
+    await vi.advanceTimersByTimeAsync(500);
+    await page.openLine();
+    expect(page.view()).toMatchObject({ phase: 'here', returned: null });
+
+    // Her answer proves that this person may talk to her, so the next denial is a first one again.
+    page.session.send('Hello');
+    reply(page.sockets[1]!, 'There you are.');
+    await page.flush();
+    page.session.send('Yes');
+    page.sockets[1]!.end(4403, 'action denied');
+    expect(page.view()).toMatchObject({ phase: 'lost', returned: 'Yes' });
+  });
+
+  it('takes a second denial without an answer in between as the end', async () => {
+    const page = setup();
+    await page.openLine();
+    page.session.send('Hello');
+    page.sockets[0]!.end(4403, 'action denied');
+    await vi.advanceTimersByTimeAsync(500);
+    await page.openLine();
+    page.session.send('Hello');
+    page.sockets[1]!.end(4403, 'action denied');
+    expect(page.view()).toMatchObject({ phase: 'no_permission', heard: null, returned: 'Hello' });
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(page.view().phase).toBe('no_permission');
-    expect(page.view().heard).toBeNull();
-    expect(page.sockets).toHaveLength(1);
+    expect(page.sockets).toHaveLength(2);
+  });
+
+  it('does not give back what she is already answering', async () => {
+    const page = setup();
+    await page.openLine();
+    page.session.send('Tell me a story');
+    const { requestId } = page.sockets[0]!.frames('conversation.interact')[0]!;
+    page.sockets[0]!.message({ type: 'delta', requestId, sequence: 0, text: 'Once ' });
+    await page.flush();
+    page.session.stop();
+    page.sockets[0]!.end(4403, 'action denied');
+    expect(page.view()).toMatchObject({ phase: 'lost', returned: null });
   });
 
   it.each([[4403, 'action failed'], [4401, 'authority changed'], [1012, 'server shutdown'], [1006, '']])(
@@ -192,31 +254,50 @@ describe('the line to her', () => {
     expect(page.sockets).toHaveLength(length + 1);
   });
 
-  it('forgets the words of one person before another one comes', async () => {
-    let person = 'owner';
-    const page = setup({ person: async () => person });
+  it('takes no words along to the next line: another person may have signed in', async () => {
+    const page = setup();
     await page.openLine();
     page.session.send('Only for you');
     reply(page.sockets[0]!, 'Our secret');
     await page.flush();
     expect(page.view().subtitle).toBe('Our secret');
 
-    person = 'visitor';
     page.sockets[0]!.end(4401, 'authority changed');
+    expect(page.view()).toMatchObject({ subtitle: null, heard: null });
     await vi.advanceTimersByTimeAsync(500);
     await page.openLine();
     expect(page.view()).toMatchObject({ phase: 'here', subtitle: null, heard: null });
   });
 
-  it('shows nothing of a line that opened after the person had changed', async () => {
-    const answers = ['owner', 'visitor', 'visitor', 'visitor'];
-    const page = setup({ person: async () => answers.shift() ?? 'visitor' });
+  it('shows her last words again once the thread has been read', async () => {
+    const page = setup();
     await page.openLine();
-    expect(page.sockets).toHaveLength(2);
-    expect(page.sockets[0]!.readyState).toBe(3);
-    expect(page.view().phase).not.toBe('here');
+    page.sockets[0]!.end(4401, 'authority changed');
+    await vi.advanceTimersByTimeAsync(500);
     await page.openLine();
-    expect(page.view().phase).toBe('here');
+    const { requestId } = page.sockets[1]!.frames('conversation.history')[0]!;
+    page.sockets[1]!.message({
+      type: 'result', requestId, ok: true, result: [{ role: 'assistant', content: 'As I said', createdAt: Date.now() - 1_000 }],
+    });
+    await page.flush();
+    expect(page.view().subtitle).toBe('As I said');
+  });
+});
+
+describe('who may be with her', () => {
+  const answered = (status: number, companions: string[] = []) => readAccess(COMPANION, async () => Response.json({
+    schemaVersion: 1,
+    companions: companions.map(companionId => ({
+      companionId, displayName: 'Orchid', websocketPath: `/companion-ui/companions/${companionId}/ws`,
+    })),
+  }, { status }));
+  const OTHER = '22222222-2222-4222-8222-222222222222';
+
+  it('is what the gateway says of the selected companion', async () => {
+    await expect(answered(200, [OTHER, COMPANION])).resolves.toBe('allowed');
+    await expect(answered(200, [OTHER])).resolves.toBe('no_permission');
+    await expect(answered(401)).resolves.toBe('signed_out');
+    await expect(answered(503)).rejects.toThrow('503');
   });
 });
 

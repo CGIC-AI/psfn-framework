@@ -111,12 +111,13 @@ const SHAPES: Readonly<Record<string, readonly [mouth: number, lids: number, bro
   happy: [.01, -.004, .006], sad: [-.006, 0, .01], joy: [.012, 0, .01], grief: [0, -.02, -.01],
 };
 
-/** A small companion with a face, eyes, an ear and a tail; `moods: false` leaves only the VRM presets. */
+/** A small companion with a face, eyes, a right hand, an ear and a tail; `moods: false` leaves only the VRM presets. */
 export function companionModel({ moods = true }: { moods?: boolean } = {}): ArrayBuffer {
   const pack = packer();
   const body = pack.add([-.2, 0, 0, .2, 0, 0, 0, 1.9, 0], 'VEC3', { min: [-.2, 0, 0], max: [.2, 1.9, 0] });
   const face = pack.add([-.04, 0, .1, .04, 0, .1, -.04, .06, .1, .04, .06, .1, -.04, .1, .1, .04, .1, .1], 'VEC3', { min: [-.04, 0, .1], max: [.04, .1, .1] });
   const indices = pack.indices([0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]);
+  const hand = pack.add([-.06, -.06, 0, .06, -.06, 0, 0, .06, 0], 'VEC3', { min: [-.06, -.06, 0], max: [.06, .06, 0] });
   const names = Object.keys(SHAPES);
   const targets = Object.values(SHAPES).map(rows => ({
     POSITION: pack.add(rows.flatMap(move => [0, move, 0, 0, move, 0]), 'VEC3', { min: [0, Math.min(...rows), 0], max: [0, Math.max(...rows), 0] }),
@@ -125,14 +126,16 @@ export function companionModel({ moods = true }: { moods?: boolean } = {}): Arra
   const node = (name: string): number => nodeOf(bones, 1, name);
   const expression = (name: string): object => ({ morphTargetBinds: [{ node: bones.length + 1, index: names.indexOf(name), weight: 1 }] });
   const pick = (...chosen: string[]): object => Object.fromEntries(chosen.map(name => [name, expression(name)]));
-  const nodes = [{ mesh: 0 }, ...rig(bones, 1), { name: 'face', mesh: 1 }];
+  const nodes = [{ mesh: 0 }, ...rig(bones, 1), { name: 'face', mesh: 1 }, { name: 'hand', mesh: 2 }];
   rigChildren(nodes[node('head')]).push(bones.length + 1);
+  rigChildren(nodes[node('rightHand')]).push(bones.length + 2);
   const turned = Math.SQRT1_2;
   return pack.file({
     scenes: [{ nodes: [0, 1] }], nodes, materials: MATERIALS,
     meshes: [
       { primitives: [{ attributes: { POSITION: body }, material: 0 }] },
       { primitives: [{ attributes: { POSITION: face }, indices, targets, material: 0 }], extras: { targetNames: names } },
+      { primitives: [{ attributes: { POSITION: hand }, material: 0 }] },
     ],
     extensionsUsed: ['VRMC_vrm', 'VRMC_springBone'],
     extensions: {

@@ -65,6 +65,10 @@ connection alone clears nothing for the same account. The app reconnects, reads
 the thread from the gateway, and shows under a message that its reply is still
 being written, or that it was not answered.
 
+A renewal replaces the session for every open page of the browser, the Garden's
+too. The pages keep the time of the last one in browser storage and renew only
+when it is due, and not into a conversation on another page while that can wait.
+
 The public browser connection contains cookies only. The gateway derives the
 rest from the session: which companion, what the app may do, and the thread. A
 Satellite Hub has no part in it. Serve the matching gateway and app revisions

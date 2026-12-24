@@ -231,6 +231,8 @@ test('falls silent when somebody talks over her, and goes on listening', async (
   connection.send({ type: 'audio.turn.ended', requestId });
   say(connection, clip([10, 0.5]));
   await expect(page.locator('.avatar-stage.mouth-open')).toBeVisible();
+  // No other page renews the session into this.
+  expect(await page.evaluate(async () => (await navigator.locks.query()).held?.map(({ name }) => name))).toEqual(['fleet-session-conversation']);
 
   connection.emit({ type: 'message', data: { role: 'user', content: 'No, wait', live: true } });
   await expect(page.locator('.avatar-stage.mouth-open')).toHaveCount(0, { timeout: 1_000 });

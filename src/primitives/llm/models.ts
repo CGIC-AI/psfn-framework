@@ -85,6 +85,10 @@ function isOpenAIEndpoint(provider: string, baseUrl: string): boolean {
   return provider.trim().toLowerCase() === 'openai' || baseUrl.toLowerCase().includes('api.openai.com');
 }
 
+/**
+ * The catalogue's entry for a provider/model. It lists Claude on OpenRouter for Anthropic's format, but
+ * every other call to OpenRouter uses chat completions, and only there can a requested tool be forced.
+ */
 export function resolveRegisteredModel(
   runtime: ModelLookupRuntime,
   provider: string,
@@ -92,7 +96,14 @@ export function resolveRegisteredModel(
 ): Model<Api> | null {
   const models = runtime.getModels(provider);
   if (!Array.isArray(models)) return null;
-  return models.find((model) => model.id === modelId) ?? null;
+  const model = models.find((model) => model.id === modelId) ?? null;
+  if (provider !== 'openrouter' || model?.api !== 'anthropic-messages') return model;
+  return {
+    ...model,
+    api: 'openai-completions',
+    baseUrl: `${model.baseUrl}/v1`,
+    compat: { cacheControlFormat: 'anthropic' },
+  };
 }
 
 /**

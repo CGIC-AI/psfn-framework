@@ -41,7 +41,21 @@ describe('the chat entry of a catalogue id', () => {
     expect(found.filter(entry => entry.found !== (entry.types.includes('chat') ? 'chat' : null))).toEqual([]);
   });
 
-  it.each(repeated.filter(({ provider }) => provider === 'openrouter'))('$id is sent as a chat call', async ({ id }) => {
+  // The catalogue lists Claude there for Anthropic's format.
+  it('is called through chat completions for every model on OpenRouter', () => {
+    const runtime = new PiProviderRuntime();
+    const routes = runtime.getModels('openrouter').map(({ id }) => {
+      const { api, baseUrl } = resolveRegisteredModel(runtime, 'openrouter', id)!;
+      return `${api} ${baseUrl}`;
+    });
+
+    expect([...new Set(routes)]).toEqual(['openai-completions https://openrouter.ai/api/v1']);
+  });
+
+  it.each([
+    ...repeated.filter(({ provider }) => provider === 'openrouter'),
+    { id: 'anthropic/claude-sonnet-4.6' },
+  ])('$id is sent as a chat call', async ({ id }) => {
     const config = {
       ...openRouterWireConfig(wire.dataDir, [{
         id: 'slot',

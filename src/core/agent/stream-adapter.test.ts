@@ -9,7 +9,7 @@ import type { Context } from '@earendil-works/pi-ai';
 import { Type } from '@sinclair/typebox';
 import type { CanonicalModelRegistry, LLMContext, LLMResponse, ModelRegistryEntry, ModelSlot, StreamCallbacks } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
-import { createSubstrateStreamFn, resolveModel } from './stream-adapter.js';
+import { createSubstrateStreamFn, resolveExplicitModel, resolveModel } from './stream-adapter.js';
 import { validateToolArguments } from '../../primitives/llm/tool-argument-validation.js';
 import * as models from '../../primitives/llm/models.js';
 import { runWithRequestContext } from '../../primitives/llm/request-context.js';
@@ -1449,6 +1449,35 @@ describe('createSubstrateStreamFn', () => {
       retryable: false,
     });
     expect(streamAdapterMocks.transportStream).not.toHaveBeenCalled();
+  });
+
+  it('forces a requested tool when a message or shard names Claude on OpenRouter as its model', async () => {
+    const config = makeChatFallbackConfig({ retryMaxAttempts: 0, retryBaseDelayMs: 0 });
+    streamAdapterMocks.transportStream.mockResolvedValue({
+      content: '',
+      toolCalls: [{ id: 'repo-inspect', name: 'repo', input: { action: 'inspect' } }],
+      model: 'openrouter/anthropic/claude-sonnet-4.6',
+      inputTokens: 1,
+      outputTokens: 1,
+      stopReason: 'toolUse',
+    });
+
+    const named = resolveExplicitModel(config, makeRuntime(), {
+      provider: 'openrouter',
+      model: 'anthropic/claude-sonnet-4.6',
+    });
+    const stream = await makeStreamFn(config)(named, fromAny({
+      systemPrompt: 'System',
+      messages: [{ role: 'user', content: 'Call repo now.' }],
+      tools: [{
+        name: 'repo',
+        description: 'Repository operations.',
+        parameters: Type.Object({ action: Type.Literal('inspect') }),
+      }],
+    }), {});
+    const events = await collectStreamEvents(stream as AsyncIterable<unknown>);
+
+    expect(JSON.stringify(events.at(-1))).toContain('repo-inspect');
   });
 
   it('does not treat a runtime-authored trailing system note as an explicit tool request (3pye5)', async () => {

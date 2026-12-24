@@ -49,7 +49,7 @@ const ROUTES: Route[] = [
   ['OpenRouter', 'openrouter', 'z-ai/glm-5.4', {}, ['x-session-id'], ['prompt_cache_key']],
   ['Claude on OpenRouter', 'openrouter', 'anthropic/claude-sonnet-4.6', {}, ['x-session-id'], ['prompt_cache_key']],
   ['OpenRouter, from the catalogue', 'openrouter', 'z-ai/glm-5.4', FROM_CATALOGUE, ['x-session-id'], ['prompt_cache_key']],
-  ['Claude on OpenRouter, from the catalogue', 'openrouter', 'anthropic/claude-sonnet-4.6', FROM_CATALOGUE, ['x-session-id'], []],
+  ['Claude on OpenRouter, from the catalogue', 'openrouter', 'anthropic/claude-sonnet-4.6', FROM_CATALOGUE, ['x-session-id'], ['prompt_cache_key']],
   ['OpenAI', 'openai', 'gpt-5.4-nano', {}, ['prompt_cache_key', 'session-id', 'x-client-request-id'], []],
   ['Anthropic', 'anthropic', 'claude-sonnet-4-6', {}, [], []],
   ['Google', 'google', 'gemini-2.5-flash', {}, [], []],

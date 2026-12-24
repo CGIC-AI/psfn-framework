@@ -361,6 +361,42 @@ describe('A signed-in browser and its conversation', () => {
     await expect(kinds(elsewhere)).resolves.toEqual(['tool.activity']);
   });
 
+  it('starts and stops showing her body on an open connection', async () => {
+    const feels = async (id: string, expression: 'joy' | 'relief'): Promise<void> => {
+      await surface.eventBus.emit('companion.embodiment.action', {
+        payload: {
+          id, provenance: 'automatic', expression, intensity: 0.7, pose: 'mood', holdMs: 12_000, timestamp: new Date().toISOString(),
+        },
+        companionId: COMPANION_ONE,
+        timestamp: Date.now(),
+      });
+    };
+    const page = await open(PERSON_ONE);
+    expect(surface.relay.hasEmbodimentScreen(COMPANION_ONE)).toBe(false);
+    await feels('8c1f0a52-6d3b-4e0e-9a55-2f7d1c9b4e10', 'joy');
+    await expect(page.configure('reply.deltas.v1', 'thread.history.v1', 'embodiment.v1')).resolves.toMatchObject({
+      eventCapabilities: ['approvals.v2', 'reply.deltas.v1', 'thread.history.v1', 'embodiment.v1'],
+    });
+    expect(surface.relay.hasEmbodimentScreen(COMPANION_ONE)).toBe(true);
+    // How she looks now arrives by itself; what her body did has passed.
+    await eventually(() => expect(events(page)).toEqual([{
+      schemaVersion: 1, type: 'event', event: { type: 'embodiment.action', data: {
+        id: '8c1f0a52-6d3b-4e0e-9a55-2f7d1c9b4e10', provenance: 'automatic', expression: 'joy', intensity: 0.7,
+        holdMs: 500, timestamp: expect.any(String),
+      } },
+    }]));
+
+    await expect(page.configure('reply.deltas.v1', 'thread.history.v1')).resolves.toMatchObject({
+      eventCapabilities: ['approvals.v2', 'reply.deltas.v1', 'thread.history.v1'],
+    });
+    expect(surface.relay.hasEmbodimentScreen(COMPANION_ONE)).toBe(false);
+    await feels('0d9f3f0e-2f0b-4c55-8a3a-5c4f6f1f0a11', 'relief');
+    // The conversation went on all the while.
+    await page.say('still here');
+    await expect(history(page)).resolves.toEqual(['still here', 'Reply to: still here']);
+    expect(events(page)).toHaveLength(1);
+  });
+
   it('opens only the images made in this person\'s conversation', async () => {
     const mine = await open(PERSON_ONE);
     const theirs = await open(PERSON_TWO);

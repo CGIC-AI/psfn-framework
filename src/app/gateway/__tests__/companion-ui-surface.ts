@@ -315,10 +315,11 @@ export class SurfaceSocket {
   }
 
   async configure(...optional: string[]): Promise<SurfaceFrame> {
+    const before = this.frames.length;
     this.sendRaw({
       schemaVersion: 1, type: 'session.configure', eventCapabilities: ['approvals.v2', ...optional],
     });
-    return await this.next(frame => frame.type === 'session.ready');
+    return await this.next((frame, index) => index >= before && frame.type === 'session.ready');
   }
 
   sendRaw(value: unknown): void {
@@ -359,7 +360,7 @@ export class SurfaceSocket {
       .join('');
   }
 
-  async next(match: (frame: SurfaceFrame) => boolean): Promise<SurfaceFrame> {
+  async next(match: (frame: SurfaceFrame, index: number) => boolean): Promise<SurfaceFrame> {
     return await eventually(() => {
       const found = this.frames.find(match);
       if (!found) {

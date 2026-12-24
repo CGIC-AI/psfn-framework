@@ -334,11 +334,12 @@ flowchart TD
   AC -- yes --> P["parse PSZA audio chunk"]
   P -- invalid --> C2["close 4403 invalid audio frame"]
   P -- valid --> W["write PCM with sequence and backpressure checks"]
-  BIN -- no --> CFG{"configured?"}
-  CFG -- no --> CF["parse session.configure frame"]
+  BIN -- no --> CFG{"session.configure?"}
+  CFG -- "yes, first or on a direct connection" --> CF["validate it"]
   CF -- invalid --> DENY["send denied result and close 4403"]
   CF -- valid --> RD["send session.ready"]
-  CFG -- yes --> CT["try audio control frame"]
+  CFG -- "no, and none came before" --> DENY
+  CFG -- no --> CT["try audio control frame"]
   CT -- control --> CH["handle audio control"]
   CT -- action --> PA["parse action frame"]
   PA -- invalid --> DENY
@@ -367,17 +368,20 @@ Browser frames have the exact top-level shape
 fresh socket must be `session.configure` with `eventCapabilities`: first
 `approvals.v2`, then any of `reply.deltas.v1` (typed replies arrive piece by
 piece), `thread.history.v1` (the browser may read its thread) and
-`embodiment.v1` (the browser can draw [her body](embodiment.md)), each at most
-once and in this order. Only after that does the server send the single
-`session.ready` frame carrying server-owned device and place presentation (from
-the satellite claim's endpoint display name and static location label; without
-a Hub the device is `browser` or `operator-key` and there is no place), the
-advertised capability ceiling, telemetry scopes, and the granted event
-capabilities. `thread.history.v1` is granted only where the thread outlives the
-connection: to a signed-in browser and to an operator key, not to a Hub
-session. The authenticated gateway sends only:
+`embodiment.v1` (the browser draws [her body](embodiment.md)), each at most
+once and in this order. The server answers with a `session.ready` frame. On a
+direct connection the page may configure again at any time, as it does when it
+starts or stops drawing her; each one is answered in the same way and replaces
+the one before. `session.ready` carries server-owned device and place
+presentation (from the satellite claim's endpoint display name and static
+location label; without a Hub the device is `browser` or `operator-key` and
+there is no place), the advertised capability ceiling, telemetry scopes, and the
+granted event capabilities. `thread.history.v1` is granted only where the thread
+outlives the connection: to a signed-in browser and to an operator key, not to a
+Hub session. The authenticated gateway sends only:
 
-- one exact server-owned `session.ready` attachment presentation;
+- one exact server-owned `session.ready` attachment presentation for each
+  `session.configure`;
 - one exact correlated `result` for each action;
 - correlated `delta` frames with the text of a typed reply that is still being
   written, where they were negotiated;
@@ -685,7 +689,8 @@ The client is a React 19 + Vite PWA rooted at `companion-ui/src`:
   connect sends `session.configure`, waits for `session.ready`, validates
   request ids (`validCompanionRequestId`), correlates results, tracks the
   active interaction and authorized shard, and implements the PCM audio
-  stream with per-frame backpressure. It deliberately reuses the view
+  stream with per-frame backpressure. It asks for the movements of her body
+  only while the page shows her. It deliberately reuses the view
   store's event port but never emits the legacy Hub hello protocol and never
   places device/session/channel authority in a browser frame.
 - `lib/stream/hub-stream.ts` is the client state store that derives session,

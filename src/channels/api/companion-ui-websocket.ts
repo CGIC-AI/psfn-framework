@@ -31,6 +31,7 @@ import {
   companionUiPromptContent,
   parseCompanionUiActionFrame,
   parseCompanionUiSessionConfigureFrame,
+  type CompanionUiSessionConfigureFrame,
   type CompanionUiPhysicalCapabilityCeiling,
 } from '../../boundary/fleet-auth/companion-ui-action.js';
 import {
@@ -867,6 +868,7 @@ export class CompanionUiWebSocketAdapter {
       void (async () => {
         if (!configured) {
           const negotiated = parseCompanionUiSessionConfigureFrame(body);
+          if (!negotiated) throw new CompanionUiSocketDeniedError('session not configured');
           replyDeltas = negotiated.replyDeltas;
           configured = true;
           const eventCapabilities = authority.sessionToken
@@ -1083,6 +1085,47 @@ export class CompanionUiWebSocketAdapter {
     const eventCapabilities = physicalCeiling.telemetryScopes.includes('approvals')
       ? [COMPANION_APPROVALS_V2_CAPABILITY] as const
       : [];
+    /** A page may ask again at any time: it does when it starts or stops drawing her body. */
+    const configure = (wanted: CompanionUiSessionConfigureFrame): void => {
+      configured = true;
+      replyDeltas = wanted.replyDeltas;
+      const allowedKinds = companionEventKindsForScopes(physicalCeiling.telemetryScopes, wanted);
+      unsubscribeEvents?.();
+      unsubscribeEvents = this.config.eventRelay.subscribe({
+        companionId,
+        allowedKinds,
+        // The operator follows everything the companion does; a person only
+        // what it does with them.
+        ...(attachment ? { channelId: attachment.channel.id } : {}),
+        onEvent: (envelope) => {
+          eventDelivery = eventDelivery.then(async () => {
+            try {
+              await session.refresh?.();
+            } catch (error) {
+              authorityLost(error);
+            }
+            if (!closed) sendJson(output, projectCompanionEventFrame(envelope, eventCapabilities));
+          }).catch(() => {
+            close(CLOSE.denied, 'event projection failed');
+          });
+        },
+      });
+      readyCapabilities = readyEventCapabilities({
+        approvals: eventCapabilities.length > 0,
+        replyDeltas,
+        threadHistory: wanted.threadHistory,
+        durableThread: true,
+        embodiment: allowedKinds.includes('embodiment.action'),
+      });
+      sendJson(output, {
+        schemaVersion: 1,
+        type: 'session.ready',
+        device: session.device,
+        capabilities: physicalCeiling.capabilities,
+        telemetryScopes: physicalCeiling.telemetryScopes,
+        eventCapabilities: readyCapabilities,
+      });
+    };
     socket.on('message', (raw, isBinary) => {
       if (isBinary) {
         if (!configured || !audioSocket) {
@@ -1099,47 +1142,14 @@ export class CompanionUiWebSocketAdapter {
       const body = rawDataBytes(raw);
       const failure: ActionFailureContext = { requestId: '', dispatching: false };
       void (async () => {
-        if (!configured) {
-          const negotiated = parseCompanionUiSessionConfigureFrame(body);
-          replyDeltas = negotiated.replyDeltas;
-          configured = true;
-          const allowedKinds = companionEventKindsForScopes(physicalCeiling.telemetryScopes, negotiated);
-          unsubscribeEvents = this.config.eventRelay.subscribe({
-            companionId,
-            allowedKinds,
-            // The operator follows everything the companion does; a person only
-            // what it does with them.
-            ...(attachment ? { channelId: attachment.channel.id } : {}),
-            onEvent: (envelope) => {
-              eventDelivery = eventDelivery.then(async () => {
-                try {
-                  await session.refresh?.();
-                } catch (error) {
-                  authorityLost(error);
-                }
-                if (!closed) sendJson(output, projectCompanionEventFrame(envelope, eventCapabilities));
-              }).catch(() => {
-                close(CLOSE.denied, 'event projection failed');
-              });
-            },
-          });
-          readyCapabilities = readyEventCapabilities({
-            approvals: eventCapabilities.length > 0,
-            replyDeltas,
-            threadHistory: negotiated.threadHistory,
-            durableThread: true,
-            embodiment: allowedKinds.includes('embodiment.action'),
-          });
-          sendJson(output, {
-            schemaVersion: 1,
-            type: 'session.ready',
-            device: session.device,
-            capabilities: physicalCeiling.capabilities,
-            telemetryScopes: physicalCeiling.telemetryScopes,
-            eventCapabilities: readyCapabilities,
-          });
+        const wanted = parseCompanionUiSessionConfigureFrame(body);
+        if (wanted) {
+          // Counts towards the frames of a socket; no request can carry this name.
+          reserveRequestId(`session.configure ${seenRequestIds.size}`);
+          configure(wanted);
           return;
         }
+        if (!configured) throw new CompanionUiSocketDeniedError('session not configured');
         if (parseCompanionUiSessionRenewal(body)) throw new CompanionUiSocketDeniedError('direct sessions do not renew');
         if (audioSocket && await audioSocket.tryHandleControl(body)) return;
         const frame = parseCompanionUiActionFrame(body);

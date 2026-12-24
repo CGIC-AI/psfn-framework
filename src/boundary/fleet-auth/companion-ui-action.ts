@@ -314,10 +314,11 @@ export function parseCompanionUiActionFrame(rawBody: Uint8Array): CompanionUiAct
 /**
  * First browser frame on the gateway-owned WebSocket. Event versions are
  * negotiated explicitly before the server sends session.ready or any event.
+ * Undefined for any other frame.
  */
 export function parseCompanionUiSessionConfigureFrame(
   rawBody: Uint8Array,
-): CompanionUiSessionConfigureFrame {
+): CompanionUiSessionConfigureFrame | undefined {
   if (rawBody.byteLength === 0 || rawBody.byteLength > COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes) deny();
   let value: unknown;
   try {
@@ -325,10 +326,9 @@ export function parseCompanionUiSessionConfigureFrame(
   } catch {
     return deny();
   }
-  if (!isRecord(value)
-    || !hasExactKeys(value, ['schemaVersion', 'type', 'eventCapabilities'])
+  if (!isRecord(value) || value.type !== 'session.configure') return undefined;
+  if (!hasExactKeys(value, ['schemaVersion', 'type', 'eventCapabilities'])
     || value.schemaVersion !== 1
-    || value.type !== 'session.configure'
     || !Array.isArray(value.eventCapabilities)) {
     deny();
   }

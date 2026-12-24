@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventBus } from '../../../shared/event-bus.js';
 import type { CompanionEventEnvelope } from '../../../shared/contracts/companion-relay.js';
+import type { EmbodimentActionPayload } from '../../../shared/contracts/embodiment-action.js';
 import { companionEventKindsForScopes } from '../../../shared/contracts/companion-relay.js';
 import {
   CompanionEventRelay,
@@ -104,6 +105,30 @@ describe('CompanionEventRelay', () => {
     expect(toolsOnly).toHaveLength(1);
     expect(toolsOnly[0].kind).toBe('tool.activity');
     expect(toolsOnly[0].channelId).toBe('chan-1');
+  });
+
+  it('tells a screen that connects later how she looks, but not what she did', async () => {
+    const action = (fields: Partial<EmbodimentActionPayload>): EmbodimentActionPayload => ({
+      id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301', provenance: 'automatic', expression: 'sadness', intensity: 0.6,
+      gaze: 'down', holdMs: 12_000, timestamp: '2026-01-02T03:04:05.000Z', ...fields,
+    });
+    const act = (payload: EmbodimentActionPayload) =>
+      eventBus.emit('companion.embodiment.action', { payload, timestamp: Date.now() });
+    await act(action({ pose: 'mood' }));
+    await act(action({ provenance: 'chosen', expression: 'joy', gesture: 'wave' }));
+
+    const screen = collect(['emotion.snapshot', 'embodiment.action']);
+    const other = collect(['emotion.snapshot']);
+    const left: CompanionEventEnvelope[] = [];
+    relay.subscribe({ companionId: 'test-companion', allowedKinds: ['embodiment.action'], onEvent: e => left.push(e) })();
+    const stranger: CompanionEventEnvelope[] = [];
+    relay.subscribe({ companionId: 'other-companion', allowedKinds: ['embodiment.action'], onEvent: e => stranger.push(e) });
+    // Whoever subscribed answers its client first.
+    expect(screen).toEqual([]);
+    await Promise.resolve();
+    expect(screen).toMatchObject([{ kind: 'embodiment.action', companionId: 'test-companion' }]);
+    expect(screen[0]?.payload).toEqual(action({ holdMs: 500 }));
+    expect([other, left, stranger]).toEqual([[], [], []]);
   });
 
   it('fans emotion snapshots only to subscribers granted the emotion scope', async () => {

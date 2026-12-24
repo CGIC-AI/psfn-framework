@@ -2,8 +2,8 @@
 
 A companion can have a body: a 3D figure that a screen draws from private files.
 The agent decides what the body does, the gateway delivers that and serves the
-files, and a screen draws it. This page is the contract between the three. No
-screen in this repository draws the body yet.
+files, and a screen draws it. This page is the contract between the three. The
+screen in this repository is the [Companion UI](companion-ui.md).
 
 The names, types and addresses are in two files that browser code can import:
 [`embodiment-action.ts`](../../src/shared/contracts/embodiment-action.ts) and
@@ -45,8 +45,9 @@ until the next event; `holdMs` ends only its pose. A `chosen` event lies on top
 for `holdMs`, then her body returns to the resting expression, or to `neutral`
 before the first automatic event. The newest event replaces the one before it,
 and a gesture plays once. A resting expression can last for minutes, so play it
-in full during `holdMs` and more lightly after that. The gateway does not repeat
-the last event for a screen that connects later.
+in full during `holdMs` and more lightly after that. A screen that starts to
+receive events gets her last `automatic` one again, with its own `id` but without
+a pose and with the shortest hold: how she looks now, not what she did.
 
 **Receiving it.** The event takes the same path as `emotion.snapshot` and needs
 the same telemetry scope, `emotion`, because it reveals the same thing. It goes
@@ -58,7 +59,9 @@ client drops its connection on an event it does not know:
 - Companion UI socket: put `embodiment.v1` last in the `eventCapabilities` of
   `session.configure`. `session.ready` repeats it. The event arrives as
   `{"schemaVersion":1,"type":"event","event":{"type":"embodiment.action","data":{…}}}`.
-  A Satellite Hub between browser and gateway passes both on unchanged.
+  A browser connected directly to the gateway may send `session.configure` again
+  at any time, with or without `embodiment.v1`. A Satellite Hub between browser
+  and gateway passes both on unchanged, but only once for each connection.
 - Event stream (`GET /v1/companion/events`), which the Hub reads for its own
   devices: add `embodiment.v1` to the `caps` parameter.
 

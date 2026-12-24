@@ -1833,6 +1833,15 @@ export class GatewayClient implements
     this.reverseRpcRuntime.publishCompanionEvent(params);
   }
 
+  /** Whether a screen that can show this companion's body is connected right now. */
+  async hasEmbodimentScreen(): Promise<boolean> {
+    const screen = await this.transportRuntime
+      .request<import('./protocol.js').GatewayMethods['companion.embodiment.screen'][1]>(
+        'companion.embodiment.screen', {},
+      );
+    return screen.connected;
+  }
+
   private handleChunkNotification(params: unknown): void {
     const chunk = params as LLMChunkNotification;
     const handler = chunk.requestId

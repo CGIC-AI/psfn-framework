@@ -1,0 +1,188 @@
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fromAny } from '@total-typescript/shoehorn';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { attachCompanionEventForwarder } from '../../channels/backplane/companion-relay/agent-forwarder.js';
+import { CompanionEventRelay } from '../../channels/backplane/companion-relay/relay.js';
+import {
+  companionEventKindsForScopes,
+  type CompanionEventEnvelope,
+} from '../../shared/contracts/companion-relay.js';
+import type { EmbodimentActionPayload } from '../../shared/contracts/embodiment-action.js';
+import type { SatelliteTelemetryScope } from '../../shared/contracts/satellite-registry.js';
+import { EventBus } from '../../shared/event-bus.js';
+import { createCompanionId, type CompanionId } from '../../shared/routing/companion-id.js';
+import { testShadowIntakeScreening } from '../../test-support/intake-screening.js';
+import type { GatewayAuditStorePort } from './audit-port.js';
+import { GatewayClient } from './client.js';
+import { deriveCompanionAuthToken } from './companion-auth.js';
+import { GatewayServer } from './server.js';
+import { createSocketClient } from './transport.js';
+
+// The whole way of an embodiment action, over a real Unix socket: agent bus,
+// forwarder, JSON-RPC, validation at the gateway, gateway bus, relay, screen.
+
+const HER = createCompanionId('11111111-1111-4111-8111-111111111111');
+const OTHER = createCompanionId('22222222-2222-4222-8222-222222222222');
+const KEYRING = { activeVersion: 'v1', keys: { v1: 'invented-test-session-secret' } };
+
+function action(overrides: Partial<EmbodimentActionPayload> = {}): EmbodimentActionPayload {
+  return {
+    id: randomUUID(),
+    provenance: 'chosen',
+    expression: 'joy',
+    intensity: 0.7,
+    gesture: 'wave',
+    holdMs: 6_000,
+    timestamp: '2026-01-02T03:04:05.000Z',
+    ...overrides,
+  };
+}
+
+describe('embodiment.action delivery', () => {
+  let server: GatewayServer;
+  let relay: CompanionEventRelay;
+  let socketPath: string;
+  let cleanups: Array<() => void>;
+
+  beforeEach(() => {
+    cleanups = [];
+    socketPath = join(tmpdir(), `embody-${randomUUID()}.sock`);
+    const gatewayBus = new EventBus();
+    relay = new CompanionEventRelay({ eventBus: gatewayBus });
+    const auditStore: GatewayAuditStorePort = {
+      append: async () => 1,
+      complete: async () => undefined,
+      recordSummary: async () => 1,
+      createSummaryHook: () => async () => undefined,
+      enforceRotation: async () => undefined,
+      getRecent: async () => [],
+      getByMethod: async () => [],
+      getApprovalEvents: async () => [],
+      count: async () => 0,
+    };
+    server = new GatewayServer({
+      socketPath,
+      llmProvider: fromAny({ stream: vi.fn(), complete: vi.fn() }),
+      embeddingService: fromAny({ embed: vi.fn(), embedBatch: vi.fn(), dims: 8 }),
+      discordAdapter: fromAny({ id: 'discord', outbound: { textChunkLimit: 2_000, sendText: vi.fn() } }),
+      policyConfig: { workspacePath: '/workspace' },
+      sessionHmacKeyring: KEYRING,
+      wyomingShardRouting: { enabled: false },
+      eventBus: gatewayBus,
+      auditStore,
+      intakeScreeningMode: 'shadow',
+      intakeScreeningProvider: testShadowIntakeScreening,
+      visionIntakeProvider: () => null,
+      multiCompanion: {
+        enabled: true,
+        fleetCompanionIds: [HER, OTHER],
+        channelRouting: {},
+        discordAccounts: {},
+        pluginAccounts: {},
+        personalWorkspaceByCompanionId: { [HER]: '/workspace/a', [OTHER]: '/workspace/b' },
+      },
+      hasEmbodimentScreen: companionId => relay.hasEmbodimentScreen(companionId),
+    });
+    server.start();
+  });
+
+  afterEach(async () => {
+    for (const cleanup of cleanups.reverse()) cleanup();
+    relay.stop();
+    await server.stop();
+  });
+
+  async function connectAgent(companionId: CompanionId): Promise<{ bus: EventBus; client: GatewayClient }> {
+    const client = new GatewayClient(await createSocketClient({ socketPath }), 16, {
+      companionId,
+      companionAuthToken: deriveCompanionAuthToken(companionId, 'agent', KEYRING),
+      keepaliveIntervalMs: 60_000,
+    });
+    cleanups.push(() => client.destroy());
+    await client.identifyAsAgent();
+    await client.declareRuntimeReady();
+    const bus = new EventBus();
+    cleanups.push(attachCompanionEventForwarder({ eventBus: bus, publisher: client }));
+    return { bus, client };
+  }
+
+  function openScreen(
+    companionId: CompanionId,
+    scopes: readonly SatelliteTelemetryScope[],
+    embodiment = true,
+  ): { received: CompanionEventEnvelope[]; close: () => void } {
+    const received: CompanionEventEnvelope[] = [];
+    const close = relay.subscribe({
+      companionId,
+      allowedKinds: companionEventKindsForScopes(scopes, { embodiment }),
+      onEvent: envelope => { received.push(envelope); },
+    });
+    return { received, close };
+  }
+
+  it('reaches only a screen of the same companion that holds the emotion scope and asked for it', async () => {
+    const her = await connectAgent(HER);
+    const other = await connectAgent(OTHER);
+    const screen = openScreen(HER, ['emotion']);
+    const withoutScope = openScreen(HER, ['approvals', 'artifacts', 'tool_activity']);
+    const withoutCapability = openScreen(HER, ['emotion', 'tool_activity'], false);
+    const otherScreen = openScreen(OTHER, ['emotion', 'tool_activity']);
+
+    const sent = action();
+    await her.bus.emit('agent.embodiment.action', fromAny({
+      ...sent,
+      reason: 'private words',
+      channelId: 'private-room',
+    }));
+    await vi.waitFor(() => expect(screen.received).toHaveLength(1));
+    // A second event on the same connection arrives after the first, so the
+    // screens below had their chance to receive the embodiment action.
+    await her.bus.emit('agent.tool.start', { channelId: 'room', toolCallId: 'call-1', toolName: 'embody' });
+    await vi.waitFor(() => expect(withoutScope.received).toHaveLength(1));
+
+    expect(screen.received).toEqual([{
+      kind: 'embodiment.action',
+      payload: sent,
+      companionId: HER,
+      emittedAt: expect.any(String),
+    }]);
+    expect(withoutScope.received.map(envelope => envelope.kind)).toEqual(['tool.activity']);
+    expect(withoutCapability.received.map(envelope => envelope.kind)).toEqual(['tool.activity']);
+    expect(otherScreen.received).toEqual([]);
+
+    await other.bus.emit('agent.embodiment.action', action({ expression: 'sadness' }));
+    await vi.waitFor(() => expect(otherScreen.received).toHaveLength(1));
+    expect(otherScreen.received[0]!.companionId).toBe(OTHER);
+    expect(screen.received).toHaveLength(1);
+  });
+
+  it('refuses a malformed action at the gateway even when the agent process sends it', async () => {
+    const her = await connectAgent(HER);
+    const screen = openScreen(HER, ['emotion']);
+    her.client.publishCompanionEvent(fromAny({
+      kind: 'embodiment.action',
+      payload: { ...action(), expression: 'words she never chose' },
+    }));
+    const valid = action({ expression: 'relief' });
+    her.client.publishCompanionEvent({ kind: 'embodiment.action', payload: valid });
+    await vi.waitFor(() => expect(screen.received).toHaveLength(1));
+    expect(screen.received[0]!.payload).toEqual(valid);
+  });
+
+  it('tells the agent whether a screen that can show her body is connected', async () => {
+    const her = await connectAgent(HER);
+    expect(await her.client.hasEmbodimentScreen()).toBe(false);
+
+    openScreen(OTHER, ['emotion']);
+    openScreen(HER, ['tool_activity']);
+    openScreen(HER, ['emotion'], false);
+    expect(await her.client.hasEmbodimentScreen()).toBe(false);
+
+    const screen = openScreen(HER, ['emotion']);
+    expect(await her.client.hasEmbodimentScreen()).toBe(true);
+    screen.close();
+    expect(await her.client.hasEmbodimentScreen()).toBe(false);
+  });
+});

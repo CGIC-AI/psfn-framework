@@ -159,6 +159,7 @@ export interface GatewayPrivilegedCore {
     confirmationEscalation?: ConfirmationEscalationProducerOptions<NotifyNtfyParams>;
     sharedSatelliteQuietHoursAllows?: (nowMs: number, companionId: string) => boolean;
     credentialPresence?: GatewayCredentialPresenceResult;
+    hasEmbodimentScreen: (companionId: string | undefined) => boolean;
   }): GatewayServer;
 }
 
@@ -596,6 +597,7 @@ export async function buildGatewayPrivilegedCore(
       confirmationEscalation,
       sharedSatelliteQuietHoursAllows,
       credentialPresence,
+      hasEmbodimentScreen,
     }) => new GatewayServer({
       ...(discordAccountDocks ? { discordAccountDocks } : {}),
       ...(companionChannels ? { companionChannels } : {}),
@@ -607,6 +609,7 @@ export async function buildGatewayPrivilegedCore(
       ...(confirmationEscalation ? { confirmationEscalation } : {}),
       ...(sharedSatelliteQuietHoursAllows ? { sharedSatelliteQuietHoursAllows } : {}),
       ...(credentialPresence ? { credentialPresence } : {}),
+      hasEmbodimentScreen,
       systemDataWriter,
       ...(mcp.broker ? { mcpBroker: mcp.broker } : {}),
       socketPath: input.bootstrap.socketPath,

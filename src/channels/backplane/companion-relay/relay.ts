@@ -1,5 +1,9 @@
 import { realpathSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
+import {
+  parseEmbodimentAction,
+  type EmbodimentActionPayload,
+} from '../../../shared/contracts/embodiment-action.js';
 import type { EventBus } from '../../../shared/event-bus.js';
 import type {
   CompanionArtifactCreatedPayload,
@@ -161,6 +165,15 @@ export class CompanionEventRelay {
           emittedAt: new Date().toISOString(),
         });
       }),
+      options.eventBus.on('companion.embodiment.action', ({ payload, companionId }) => {
+        const owner = companionId ?? this.defaultCompanionId;
+        this.publish(owner, {
+          kind: 'embodiment.action',
+          payload,
+          ...(owner ? { companionId: owner } : {}),
+          emittedAt: new Date().toISOString(),
+        });
+      }),
     );
   }
 
@@ -184,6 +197,13 @@ export class CompanionEventRelay {
 
   subscriberCount(): number {
     return this.subscribers.size;
+  }
+
+  /** Whether a connected screen receives this companion's embodiment actions. */
+  hasEmbodimentScreen(companionId?: string): boolean {
+    const owner = companionId ?? this.defaultCompanionId;
+    return [...this.subscribers].some(subscriber => subscriber.companionId === owner
+      && subscriber.allowedKinds.includes('embodiment.action'));
   }
 
   getPreviewSource(artifactId: string, companionId?: string): CompanionArtifactPreviewEntry | null {
@@ -340,6 +360,10 @@ export type CompanionRelayPublishParams =
     kind: 'emotion.snapshot';
     payload: CompanionEmotionSnapshotPayload;
     channelId?: string;
+  }
+  | {
+    kind: 'embodiment.action';
+    payload: EmbodimentActionPayload;
   };
 
 function requireString(record: Record<string, unknown>, field: string, maxLength: number): string {
@@ -452,9 +476,11 @@ export function parseCompanionRelayPublishParams(params: unknown): CompanionRela
     throw new Error('companion.event.publish: params must be an object');
   }
   const kind = params.kind;
+  if (kind === 'embodiment.action') return { kind, payload: parseEmbodimentAction(params.payload) };
   if (kind !== 'artifact.created' && kind !== 'tool.activity' && kind !== 'emotion.snapshot') {
     throw new Error(
-      'companion.event.publish: kind must be artifact.created, tool.activity, or emotion.snapshot',
+      'companion.event.publish: kind must be artifact.created, tool.activity, emotion.snapshot, '
+      + 'or embodiment.action',
     );
   }
   if (!isRecord(params.payload)) {

@@ -9,6 +9,7 @@ import { FLEET_AUTH_ACTION_BASE_ROLE } from './role-action-policy.js';
 import { PRIMARY_EMBODIMENT_HANDOFF_REASONS } from './primary-embodiment.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
+  COMPANION_EMBODIMENT_CAPABILITY,
   COMPANION_UI_OPTIONAL_EVENT_CAPABILITIES,
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
@@ -139,6 +140,8 @@ export interface CompanionUiSessionConfigureFrame {
   readonly replyDeltas: boolean;
   /** The browser asked to read its main-thread history (granted only to a durable thread). */
   readonly threadHistory: boolean;
+  /** The browser can draw her body and asked for `embodiment.action` events. */
+  readonly embodiment: boolean;
 }
 
 export interface CompanionUiPhysicalCapabilityCeiling {
@@ -338,6 +341,7 @@ export function parseCompanionUiSessionConfigureFrame(
     eventCapabilities: Object.freeze([COMPANION_APPROVALS_V2_CAPABILITY] as const),
     replyDeltas: optional.includes(COMPANION_UI_REPLY_DELTAS_CAPABILITY),
     threadHistory: optional.includes(COMPANION_UI_THREAD_HISTORY_CAPABILITY),
+    embodiment: optional.includes(COMPANION_EMBODIMENT_CAPABILITY),
   });
 }
 

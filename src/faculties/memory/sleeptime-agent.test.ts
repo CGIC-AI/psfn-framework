@@ -1697,6 +1697,59 @@ describe('SleeptimeMemoryAgent', () => {
     expect(companionDm.goals).toBe('');
   });
 
+  // The dream pass wrote the meaning with a human's private talk in view (2dkv1).
+  it('reviews a companion DM without her meaning of its episodes', async () => {
+    const saidAt = Date.parse('2026-03-20T01:00:00.000Z');
+    const review = async (sessionId: string): Promise<{ prompt: string; goals: string }> => {
+      const reviewAgent = makeReviewAgent(JSON.stringify({
+        orient: { persona: '', human: '', goals: 'Keep quiet about the divorce papers.' },
+        memory_writes: [],
+      }));
+      const coreMemoryStore = makeCoreMemoryStore();
+      await new SleeptimeMemoryAgent(makeAgentOptions({
+        agent: reviewAgent,
+        now: () => saidAt + 2 * 60 * 60_000,
+        coreMemoryStore,
+        conversationalActivityWorkset: makeConversationalWorkset(sessionId, saidAt),
+        episodicStore: makeEpisodeReader([{
+          id: 'ep-observatory',
+          title: 'Planning the observatory visit',
+          landmark: 'We agreed to visit the canal observatory',
+          startedAt: '2026-03-20T00:30:00.000Z',
+          endedAt: '2026-03-20T01:00:00.000Z',
+          themes: ['observatory'],
+          meaning: {
+            text: 'I said nothing of the divorce papers Morgan showed me.',
+            recordedAt: '2026-03-20T02:00:00.000Z',
+            source: 'companion_dream_pass',
+          },
+        }]),
+        sessionManager: {
+          getJournalSessionGroup: singleJournalSession,
+          getRecentMessagesAtOrBefore: vi.fn().mockReturnValue([
+            { id: 1, channelId: sessionId, role: 'user', content: 'Shall we visit the canal observatory?', timestamp: saidAt },
+          ]),
+        },
+      })).execute(makeSleeptimeAction());
+      return {
+        prompt: (reviewAgent.handleMessage.mock.calls[0]?.[0] as SubstrateMessage).content,
+        goals: (coreMemoryStore.rethink.mock.calls[0]?.[0] as { goals: string }).goals,
+      };
+    };
+
+    const humanDm = await review('discord:dm-owner-fixture');
+    expect(humanDm.prompt).toContain('what it meant to me: I said nothing of the divorce papers');
+    expect(humanDm.goals).toBe('Keep quiet about the divorce papers.');
+
+    const companionDm = await review(
+      'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb#2026-03-20',
+    );
+    expect(companionDm.prompt).toContain('Planning the observatory visit');
+    expect(companionDm.prompt).not.toContain('Morgan');
+    expect(companionDm.prompt).not.toContain('unreviewed');
+    expect(companionDm.goals).toBe('');
+  });
+
   it('does not review or checkpoint historical work when current resolutions cannot be read', async () => {
     const now = Date.parse('2026-03-20T03:00:00.000Z');
     const sourceAt = now - 2 * 60 * 60_000;

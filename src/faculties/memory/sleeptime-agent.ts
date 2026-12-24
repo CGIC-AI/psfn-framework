@@ -53,6 +53,7 @@ import type {
   MemoryStorePort,
 } from './memory-store-port.js';
 import type { MemoryWriteOptions, MemoryWriter, WriteResult } from './writer.js';
+import { episodeForAudience, isEpisodeUnreviewed } from './retrieval/episodic-cloning.js';
 import type { SleepCycleEpisodeConsolidator } from './episodic/sleep-consolidation.js';
 import type { EpisodeArcWeaver } from './episodic/arc-formation.js';
 import type { DreamMeaningPass } from './episodic/dream-meaning-pass.js';
@@ -654,7 +655,9 @@ function formatEpisodeReviewBlock(episodes: readonly Episode[]): string {
     // writes, so an unmarked machine draft would read as settled ground truth.
     const meaning = episode.meaning
       ? `\n  what it meant to me: ${episode.meaning.text}`
-      : '\n  (unreviewed: machine-drafted summary — you have not yet given this episode its meaning)';
+      : isEpisodeUnreviewed(episode)
+        ? '\n  (unreviewed: machine-drafted summary — you have not yet given this episode its meaning)'
+        : '';
     return `- (${episode.startedAt} - ${episode.endedAt}) ${episode.title}: ${episode.landmark}${themes}${meaning}`;
   });
   return ['Consolidated episodes from the source window:', ...lines].join('\n');
@@ -1355,7 +1358,10 @@ export class SleeptimeMemoryAgent {
       to: toIsoInstant(throughOccurredAtMs),
       limit: EPISODE_REVIEW_LIMIT,
     });
-    return [...episodes].sort((left, right) => left.startedAt.localeCompare(right.startedAt));
+    // What she writes from this review becomes part of the conversation it is for.
+    return episodes
+      .map(episode => episodeForAudience(episode, sessionId))
+      .sort((left, right) => left.startedAt.localeCompare(right.startedAt));
   }
 
   /**

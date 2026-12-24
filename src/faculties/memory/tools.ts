@@ -63,6 +63,7 @@ import {
   resolveMemoryRetrievalPolicy,
   type MemoryRetrievalPolicy,
 } from '../../system/config/memory-retrieval-policy.js';
+import { isEpisodeUnreviewed } from './retrieval/episodic-cloning.js';
 import type { SharedBackgroundProvider } from './retrieval/shared-background.js';
 import type { RetrievalAccessOptions } from './retrieval/access.js';
 import { resolveAuthorizedRetrievalAccessScope } from './retrieval/access-scope.js';
@@ -405,7 +406,7 @@ function formatEpisodicTimeline(
     }
     if (episode.meaning?.text) {
       lines.push(`  Meaning: ${truncateTimelineText(episode.meaning.text, 180)}`);
-    } else {
+    } else if (isEpisodeUnreviewed(episode)) {
       // Candidates, not verdicts (h4fp.6): an episode she has not yet given
       // meaning to must never read as her settled lived past — the title and
       // landmark above are machine-drafted summaries awaiting her review.

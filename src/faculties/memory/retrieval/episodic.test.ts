@@ -71,7 +71,7 @@ describe('listEpisodeArcMemberships', () => {
       provenanceRefs: [],
     });
 
-    const memberships = await listEpisodeArcMemberships(store, 'wednesday');
+    const memberships = await listEpisodeArcMemberships(store, 'wednesday', { audienceChannelId: undefined });
 
     expect(memberships).toHaveLength(2);
     for (const membership of memberships) {
@@ -102,10 +102,10 @@ describe('listEpisodeArcMemberships', () => {
       provenanceRefs: [],
     });
 
-    expect(await listEpisodeArcMemberships(store, 'a', { arcKind: 'same_theme' })).toEqual([]);
-    expect(await listEpisodeArcMemberships(store, 'a', { arcKind: 'causal' })).toHaveLength(1);
+    expect(await listEpisodeArcMemberships(store, 'a', { audienceChannelId: undefined, arcKind: 'same_theme' })).toEqual([]);
+    expect(await listEpisodeArcMemberships(store, 'a', { audienceChannelId: undefined, arcKind: 'causal' })).toHaveLength(1);
     const unlinked = await store.createCompanionAuthoredEpisode(episode('c', '2026-06-05T20:00:00.000Z', '2026-06-05T21:00:00.000Z'));
-    expect(await listEpisodeArcMemberships(store, unlinked.id)).toEqual([]);
+    expect(await listEpisodeArcMemberships(store, unlinked.id, { audienceChannelId: undefined })).toEqual([]);
   });
 
   it('keeps arcs reachable from the consolidated episode after supersession', async () => {
@@ -132,10 +132,10 @@ describe('listEpisodeArcMemberships', () => {
       reason: 'nightly consolidation',
     });
 
-    const memberships = await listEpisodeArcMemberships(store, 'consolidated');
+    const memberships = await listEpisodeArcMemberships(store, 'consolidated', { audienceChannelId: undefined });
     expect(memberships).toHaveLength(1);
     expect(memberships[0].members.map(member => member.id)).toEqual(['canon', 'consolidated']);
-    expect(await listEpisodeArcMemberships(store, 'candidate')).toEqual([]);
+    expect(await listEpisodeArcMemberships(store, 'candidate', { audienceChannelId: undefined })).toEqual([]);
   });
 
   it('fails closed when an arc references an unavailable member episode', async () => {
@@ -158,7 +158,7 @@ describe('listEpisodeArcMemberships', () => {
       listEpisodeArcsForEpisode: store.listEpisodeArcsForEpisode.bind(store),
       getEpisodesByIds: () => [],
     };
-    await expect(listEpisodeArcMemberships(brokenStore, 'a'))
+    await expect(listEpisodeArcMemberships(brokenStore, 'a', { audienceChannelId: undefined }))
       .rejects.toThrow(`episode arc "${written.id}" references unavailable episode`);
   });
 });

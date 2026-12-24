@@ -4,6 +4,7 @@ import { createServer, get, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { clearDiagnosticLogRingBufferForTests, getRecentDiagnosticLogRecords } from '../../shared/logger.js';
+import { WEBSOCKET_OUTPUT_LIMITS } from '../../shared/net/bounded-websocket-output.js';
 import type { FleetAuthRole } from '../../system/config/fleet-auth-config.js';
 import {
   COMPANION_ONE,
@@ -166,6 +167,26 @@ describe('A signed-in browser at the gateway', () => {
     expect(getRecentDiagnosticLogRecords()).toEqual([
       expect.objectContaining({ level: 'error', message: 'Companion UI upgrade failed' }),
     ]);
+  });
+
+  it('leaves nothing behind when a stranger resets the connection before being known', async () => {
+    surface.authority.hang();
+    const stranger = [
+      `Host: ${HOST}`, `Origin: ${SURFACE_ORIGIN}`,
+      `Cookie: ${surface.sessionCookie(randomBytes(32).toString('base64url'))}`,
+    ];
+    const places = WEBSOCKET_OUTPUT_LIMITS.maxConnections;
+    const strangers = Array.from({ length: places }, () => surface.askRaw(COMPANION_ONE, stranger));
+    await eventually(() => expect(surface.authority.resolved).toHaveLength(places));
+    await expect(surface.upgradeRaw(COMPANION_ONE, stranger), 'every place is taken').resolves.toBe(503);
+
+    // An error nobody listens for would end the gateway, and this test run.
+    for (const connection of strangers) connection.resetAndDestroy();
+    surface.authority.recover();
+    await eventually(async () => {
+      await expect(surface.upgrade(COMPANION_ONE, { Cookie: surface.sessionCookie(token) }))
+        .resolves.not.toBeTypeOf('number');
+    });
   });
 
   it('goes through a Hub where the deployment names one for browsers', async () => {

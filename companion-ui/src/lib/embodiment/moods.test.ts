@@ -70,6 +70,16 @@ describe('mood timeline', () => {
     expect(moods.moving).toBe(false);
   });
 
+  it('returns to the resting face, from a neutral one too', () => {
+    const moods = new MoodTimeline();
+    moods.settle('sadness', 1);
+    moods.show('neutral', 1, 1);
+    run(moods, 0.9);
+    expect(moods.weights().size).toBe(0);
+    run(moods, 0.7);
+    expect(moods.weights()).toEqual(new Map([['sadness', 0.5]]));
+  });
+
   it('keeps the face while a longer body still acts it out', () => {
     const moods = new MoodTimeline();
     moods.show('grief', 1, 0.5);

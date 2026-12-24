@@ -5,8 +5,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { touchAction } from '../lib/embodiment-actions.js';
-import type { EmbodimentAction } from '../lib/embodiment/actions.js';
+import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
 import type { TurnState } from '../lib/embodiment/director.js';
 import type { QualityChoice } from '../lib/embodiment/quality.js';
 import {
@@ -66,11 +65,15 @@ export interface BodyInputs {
   readonly avatar: OwnAvatar | File | null;
   readonly quality: QualityChoice;
   readonly turn: TurnState;
-  readonly action: EmbodimentAction | null;
+  readonly movements: readonly EmbodimentActionPayload[];
   readonly voice: AnalyserNode | null;
   /** False while another device is her primary embodiment: there she acts, here she only waits. */
   readonly acts: boolean;
+  /** Told whenever she comes into sight here or leaves it. */
+  readonly onShown: (shown: boolean) => void;
 }
+
+const NO_MOVEMENTS: readonly EmbodimentActionPayload[] = [];
 
 export function AvatarView({
   animated,
@@ -120,14 +123,10 @@ export function AvatarView({
   const reactionSequenceRef = useRef(0);
   const strokeRef = useRef<AbortController | null>(null);
   const [reaction, setReaction] = useState<LocalReaction | null>(null);
-  /** The newest thing to act out, whether it came from her or from a touch. */
-  const [acting, setActing] = useState<EmbodimentAction | null>(null);
   // Her body is large. It is fetched when somebody opens this view, and then it stays.
   const [opened, setOpened] = useState(active);
 
   useEffect(() => { if (active) setOpened(true); }, [active]);
-  const action = body?.action ?? null;
-  useEffect(() => { setActing(action); }, [action]);
   useEffect(() => () => {
     strokeRef.current?.abort();
     if (reactionTimerRef.current !== null) window.clearTimeout(reactionTimerRef.current);
@@ -220,7 +219,6 @@ export function AvatarView({
   }
 
   function showReaction(kind: TouchStimulusKind) {
-    setActing(touchAction(kind));
     reactionSequenceRef.current += 1;
     setReaction({ key: reactionSequenceRef.current, kind });
     if (reactionTimerRef.current !== null) window.clearTimeout(reactionTimerRef.current);
@@ -290,8 +288,9 @@ export function AvatarView({
           </span>
         </div> : body && avatar ? opened && (
           <CompanionStage avatar={avatar} label={label} active={active} animated={animated} quality={body.quality}
-            turn={body.acts ? body.turn : 'idle'} action={body.acts ? acting : null} voice={body.voice}
-            onTouch={touchBody} onOtherAppearance={onChooseAppearance} />
+            turn={body.acts ? body.turn : 'idle'} movements={body.acts ? body.movements : NO_MOVEMENTS}
+            touch={body.acts ? reaction : null} voice={body.voice}
+            onShown={body.onShown} onTouch={touchBody} onOtherAppearance={onChooseAppearance} />
         ) : (
           <div className="avatar-no-model">
             <span className="avatar-initial" aria-hidden>{label.trim().charAt(0).toUpperCase()}</span>

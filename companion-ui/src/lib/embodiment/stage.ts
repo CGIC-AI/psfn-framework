@@ -1,7 +1,7 @@
 import { AnimationMixer, Raycaster, Texture, Vector2, Vector3, WebGLRenderer, type Object3D } from 'three';
-import type { EmbodimentAction } from './actions.js';
+import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
 import { Companion, measure, type StageMotion } from './companion.js';
-import type { TurnState } from './director.js';
+import type { Reaction, TurnState } from './director.js';
 import type { Figure, StageInsets, StageView } from './framing.js';
 import { loadModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
@@ -38,8 +38,10 @@ export interface EmbodimentStage {
   load: (model: StageModel, signal?: AbortSignal) => Promise<void>;
   addMotions: (motions: readonly StageMotion[], signal?: AbortSignal) => Promise<void>;
   setTurn: (turn: TurnState) => void;
-  /** False when the action was a repeat, or something she chose herself is still being acted out. */
-  act: (action: EmbodimentAction) => boolean;
+  /** What she does, as the gateway sends it. False when it was a repeat or nobody stands here yet. */
+  act: (action: EmbodimentActionPayload) => boolean;
+  /** Her first answer to a touch. False while she acts out something she chose herself. */
+  react: (reaction: Reaction) => boolean;
   /** What she is heard saying: a Web Audio analyser on the sound, or a function that returns its loudness. */
   setSpeech: (source: SpeechSource | null) => void;
   /** `insets` are the parts of the canvas that the page covers with its own controls. */
@@ -270,6 +272,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     addMotions: (motions, signal) => queue(async (own) => { await performer?.companion?.learn(motions, own); }, signal),
     setTurn(next) { turn = next; performer?.companion?.setTurn(next); },
     act: action => performer?.companion?.act(action) ?? false,
+    react: reaction => performer?.companion?.react(reaction) ?? false,
     setSpeech(source) { speech = source; performer?.companion?.mouth.hear(source); },
     setView(next, insets = NO_INSETS) { view.setView(next, insets); },
     resetView() { view.reset(); },

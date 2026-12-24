@@ -68,6 +68,8 @@ async function attachCluster(page: Page, initial: Partial<Cluster> = {}) {
   const opened: WebSocketRoute[] = [];
   const requests: string[] = [];
   const frames: Array<{ companionId: string; resource: string; body: unknown }> = [];
+  /** For every `session.configure`, whether the page wants to hear what her body does. */
+  const bodyShown: boolean[] = [];
   const cluster: Cluster = {
     available: true, provider: 'discord', idleMs: 3600_000, history: null,
     reply: (content, companion) => `Reply from ${companion}: ${content}`, ...initial,
@@ -108,9 +110,11 @@ async function attachCluster(page: Page, initial: Partial<Cluster> = {}) {
     socket.onMessage(raw => {
       const frame = JSON.parse(String(raw));
       if (frame.type === 'session.configure') {
+        const shown = frame.eventCapabilities.includes('embodiment.v1');
+        bodyShown.push(shown);
         socket.send(JSON.stringify({ schemaVersion: 1, type: 'session.ready', device: { id: 'shared-display', label: 'Shared display' },
           capabilities: ['text', 'audio_output', 'touch'], telemetryScopes: ['status', 'approvals'],
-          eventCapabilities: ['approvals.v2', ...(cluster.history ? ['thread.history.v1'] : [])] }));
+          eventCapabilities: ['approvals.v2', ...(cluster.history ? ['thread.history.v1'] : []), ...(shown ? ['embodiment.v1'] : [])] }));
         return;
       }
       frames.push({ companionId, resource: frame.resource, body: frame.body });
@@ -136,7 +140,7 @@ async function attachCluster(page: Page, initial: Partial<Cluster> = {}) {
   await page.goto(`${origin}/companion-ui/`);
   await expect(page.getByLabel('Message your companion', { exact: true })).toBeEnabled();
   return {
-    cluster, sockets, opened, requests, frames,
+    cluster, sockets, opened, requests, frames, bodyShown,
     switchAccount: () => { displayStateBinding = 'b'.repeat(64); },
     signOut: () => { signedIn = false; },
   };
@@ -214,10 +218,10 @@ test('loads a local VRM for one companion and clears it for another companion an
 
 test('shows a companion’s own body without any setup, and a local file only in its place', async ({ page }) => {
   const avatar = keptAvatar();
-  await page.route('**/companion-ui/companions/*/avatar/**', route => avatar.answer(route));
+  await page.route('**/v1/companions/*/avatar/**', route => avatar.answer(route));
   await page.setViewportSize({ width: 1280, height: 720 });
   const { sockets } = await attachCluster(page);
-  await expect.poll(() => avatar.asked).toEqual([`/companion-ui/companions/${CANOPY}/avatar/manifest.json`]);
+  await expect.poll(() => avatar.asked).toEqual([`/v1/companions/${CANOPY}/avatar/manifest.json`]);
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toBeEnabled();
   const body = page.getByRole('img', { name: /^Canopy in 3D/ });
@@ -246,9 +250,31 @@ test('shows a companion’s own body without any setup, and a local file only in
   await expect(page.locator('.companion-stage canvas')).toHaveCount(0);
 });
 
+test('shows how she feels while her view is open, and asks for nothing of it otherwise', async ({ page }) => {
+  await page.route('**/v1/companions/*/avatar/**', route => keptAvatar().answer(route));
+  // Then nothing but her face can change the picture.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const { sockets, opened, bodyShown } = await attachCluster(page);
+  expect(bodyShown).toEqual([false]);
+  await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+  await expect.poll(() => bodyShown).toEqual([false, true]);
+  const body = page.getByRole('img', { name: /^Canopy in 3D/ });
+  const look = async () => (await body.screenshot()).toString('base64');
+  let calm = '';
+  await expect.poll(async () => { const before = calm; calm = await look(); return calm === before; }).toBe(true);
+  sockets.get(CANOPY)!.send(JSON.stringify({ schemaVersion: 1, type: 'event', event: { type: 'embodiment.action', data: {
+    id: '33333333-3333-4333-8333-333333333333', provenance: 'chosen', expression: 'joy', intensity: 1, holdMs: 3000, timestamp: new Date().toISOString(),
+  } } }));
+  await expect.poll(look).not.toBe(calm);
+  await expect.poll(look, { timeout: 10_000 }).toBe(calm);
+  await page.getByRole('button', { name: 'Thread', exact: true }).click();
+  await expect.poll(() => bodyShown).toEqual([false, true, false]);
+  expect(opened).toHaveLength(1);
+});
+
 test('keeps a long answer off her face on a small phone, and the controls in reach', async ({ page }) => {
   const avatar = keptAvatar();
-  await page.route('**/companion-ui/companions/*/avatar/**', route => avatar.answer(route));
+  await page.route('**/v1/companions/*/avatar/**', route => avatar.answer(route));
   await page.setViewportSize({ width: 360, height: 640 });
   const { sockets } = await attachCluster(page);
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();
@@ -264,7 +290,7 @@ test('keeps a long answer off her face on a small phone, and the controls in rea
 test('never shows a body that arrived damaged, and gets it on the next try', async ({ page }) => {
   const avatar = keptAvatar();
   avatar.damage(true);
-  await page.route('**/companion-ui/companions/*/avatar/**', route => avatar.answer(route));
+  await page.route('**/v1/companions/*/avatar/**', route => avatar.answer(route));
   await attachCluster(page);
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('arrived damaged');
@@ -276,7 +302,7 @@ test('never shows a body that arrived damaged, and gets it on the next try', asy
 
 test('keeps words and drawn sprites on a device without 3D', async ({ page }) => {
   const avatar = keptAvatar();
-  await page.route('**/companion-ui/companions/*/avatar/**', route => avatar.answer(route));
+  await page.route('**/v1/companions/*/avatar/**', route => avatar.answer(route));
   await page.addInitScript(() => { HTMLCanvasElement.prototype.getContext = () => null; });
   const { sockets } = await attachCluster(page);
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();

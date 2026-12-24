@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { EmbodimentGaze } from './actions.js';
+import type { EmbodimentGaze } from '../../../../src/shared/contracts/embodiment-action.js';
 import type { TurnState } from './director.js';
 import { Gaze, type Look } from './gaze.js';
 

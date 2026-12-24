@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EmbodimentAction } from '../lib/embodiment/actions.js';
+import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
 import { AvatarSource, showAvatar } from '../lib/embodiment/avatar-source.js';
 import type { EmbodimentStage, StageOptions } from '../lib/embodiment/index.js';
 import { AvatarModelError } from '../lib/embodiment/model-file.js';
@@ -13,7 +13,7 @@ const show = vi.mocked(showAvatar);
 
 const stageHandle = () => ({
   deviceClass: vi.fn(() => 'phone' as const), load: vi.fn(async () => undefined), addMotions: vi.fn(async () => undefined),
-  setTurn: vi.fn(), act: vi.fn(() => true), setSpeech: vi.fn(), setView: vi.fn(), resetView: vi.fn(),
+  setTurn: vi.fn(), act: vi.fn(() => true), react: vi.fn(() => true), setSpeech: vi.fn(), setView: vi.fn(), resetView: vi.fn(),
   setPaused: vi.fn(), setStill: vi.fn(), dispose: vi.fn(),
 }) satisfies EmbodimentStage;
 /** The stage that the component builds next, and what it tells the component. */
@@ -22,17 +22,18 @@ function nextStage(stage = stageHandle()) {
   engine.create.mockImplementationOnce((_canvas: HTMLCanvasElement, given: StageOptions) => { options = given; return stage; });
   return { stage, tell: () => options };
 }
-const own = () => ({ source: new AvatarSource('/nova', vi.fn()), manifest: { name: 'Nova', models: [], motions: [] } });
-const action: EmbodimentAction = {
+const own = () => ({ source: new AvatarSource('nova', vi.fn()), manifest: { name: 'Nova', models: [], motions: [] } });
+const movement: EmbodimentActionPayload = {
   id: 'one', provenance: 'automatic', expression: 'joy', intensity: 1, holdMs: 1000, timestamp: '2026-01-01T00:00:00.000Z',
 };
 const props = {
   avatar: new File(['a model'], 'nova.vrm'), label: 'Nova', active: true, animated: true, quality: 'auto', turn: 'idle',
-  action: null, voice: null, onTouch: vi.fn(() => true), onOtherAppearance: vi.fn(),
+  movements: [], touch: null, voice: null, onShown: vi.fn(), onTouch: vi.fn(() => true), onOtherAppearance: vi.fn(),
 } as const;
 
 beforeEach(() => {
   engine.create.mockReset();
+  props.onShown.mockReset();
   show.mockReset();
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
 });
@@ -51,12 +52,16 @@ describe('her body on the page', () => {
     expect(stage.setView).toHaveBeenLastCalledWith('full', { top: 0, bottom: 0 });
     fireEvent.click(view.getByRole('button', { name: 'Reset view' }));
     expect(stage.resetView).toHaveBeenCalledOnce();
+    expect(props.onShown).toHaveBeenCalledExactlyOnceWith(true);
 
     const voice = {} as AnalyserNode;
-    view.rerender(<CompanionStage {...props} turn="talking" voice={voice} action={action} active={false} animated={false} />);
+    view.rerender(<CompanionStage {...props} turn="talking" voice={voice} movements={[movement]} touch={{ kind: 'hug' }}
+      active={false} animated={false} />);
     expect(stage.setTurn).toHaveBeenLastCalledWith('talking');
     expect(stage.setSpeech).toHaveBeenLastCalledWith(voice);
-    expect(stage.act).toHaveBeenLastCalledWith(action);
+    expect(stage.act).toHaveBeenLastCalledWith(movement);
+    expect(stage.react).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expression: 'love', gaze: 'partner' }));
+    expect(props.onShown).toHaveBeenLastCalledWith(false);
     expect(stage.setPaused).toHaveBeenLastCalledWith(true);
     expect(stage.setStill).toHaveBeenLastCalledWith(true);
     expect(engine.create).toHaveBeenCalledOnce();
@@ -72,12 +77,13 @@ describe('her body on the page', () => {
       await new Promise<void>((resolve) => { arrive = resolve; });
     });
     const avatar = own();
-    const view = render(<CompanionStage {...props} avatar={avatar} quality="light" action={action} />);
+    const view = render(<CompanionStage {...props} avatar={avatar} quality="light" movements={[movement]} />);
     await waitFor(() => { expect(view.getByRole('progressbar').getAttribute('value')).toBe('42'); });
     expect(show).toHaveBeenCalledWith(stage, avatar.source, avatar.manifest, expect.objectContaining({ quality: 'light' }));
-    expect(stage.act).not.toHaveBeenCalled();
+    expect([stage.act, props.onShown].map(({ mock }) => mock.calls)).toEqual([[], []]);
     await act(async () => { arrive(); });
-    expect(stage.act).toHaveBeenCalledExactlyOnceWith(action);
+    expect(stage.act).toHaveBeenCalledExactlyOnceWith(movement);
+    expect(props.onShown).toHaveBeenCalledExactlyOnceWith(true);
   });
 
   it('gives another model a new canvas and forgets the one before', async () => {
@@ -143,6 +149,7 @@ describe('her body on the page', () => {
     expect(view.getByRole('status').textContent).toContain('interrupted');
     act(() => { tell().onInterrupted?.(false); });
     expect(view.getByRole('button', { name: 'Reset view' })).toBeTruthy();
+    expect(props.onShown.mock.calls).toEqual([[true], [false], [true]]);
     act(() => { tell().onFailed?.(new AvatarModelError('The 3D view was interrupted.')); });
     expect(view.getByRole('alert').textContent).toContain('The 3D view was interrupted.');
   });

@@ -14,9 +14,6 @@ type Finding = { readonly state: 'unknown' | 'none' | 'failed'; readonly avatar:
 
 const UNKNOWN: Finding = { state: 'unknown', avatar: null };
 
-// psfn-framework-h4fp.19: the gateway decides where avatars live; this line is the only one that knows.
-const companionBase = (companionId: string): string => `/companion-ui/companions/${companionId}`;
-
 /** Asks once per companion, when `connected`, whether she has a body of her own. Pass null while signed out. */
 export function useCompanionAvatar(companionId: string | null, connected: boolean): Finding & { retry: () => void } {
   const [found, setFound] = useState<{ companionId: string; finding: Finding } | null>(null);
@@ -26,7 +23,7 @@ export function useCompanionAvatar(companionId: string | null, connected: boolea
   useEffect(() => {
     if (!companionId || !asking) return;
     const life = new AbortController();
-    const source = new AvatarSource(companionBase(companionId), openWithFleetSession);
+    const source = new AvatarSource(companionId, openWithFleetSession);
     const settle = (next: Finding): void => { if (!life.signal.aborted) setFound({ companionId, finding: next }); };
     source.manifest(life.signal).then(
       manifest => { settle(manifest ? { state: 'ready', avatar: { source, manifest } } : { state: 'none', avatar: null }); },

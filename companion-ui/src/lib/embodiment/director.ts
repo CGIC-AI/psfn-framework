@@ -1,4 +1,6 @@
-import type { EmbodimentAction, EmbodimentExpression, EmbodimentGaze, EmbodimentGesture } from './actions.js';
+import type {
+  EmbodimentActionPayload, EmbodimentExpression, EmbodimentGaze, EmbodimentGesture,
+} from '../../../../src/shared/contracts/embodiment-action.js';
 import { smoothstep } from './ease.js';
 import { MoodTimeline, RELEASE_SECONDS } from './moods.js';
 
@@ -25,11 +27,14 @@ export interface MotionLayer {
   weight: number;
 }
 
+type Movement = Pick<EmbodimentActionPayload, 'expression' | 'intensity' | 'gesture' | 'gaze' | 'pose' | 'holdMs'>;
+
+/** Her first answer to something that happens on this screen, before the conversation knows of it. */
+export type Reaction = Omit<Movement, 'gesture'>;
+
 export type HeadGesture = Extract<EmbodimentGesture, 'nod' | 'head_shake'>;
 
 const FADE_SECONDS = 0.4;
-/** From here on a feeling takes the whole body, not only the face. */
-const STRONG = 0.6;
 /** A variant plays twice before the next one, and only ever changes where its loop closes. */
 const LOOPS_PER_VARIANT = 2;
 const MAX_OUTGOING = 4;
@@ -51,18 +56,19 @@ export class Director {
   private loops = 0;
   private queue: MotionInfo[] = [];
   private turn: TurnState = 'idle';
-  private acting: { action: EmbodimentAction; left: number } | null = null;
-  private lastActionId: string | null = null;
+  private acting: { movement: Movement; chosen: boolean; left: number } | null = null;
+  /** The last action of each kind; a delivery can come twice. */
+  private readonly known = new Map<EmbodimentActionPayload['provenance'], string>();
   private head: { gesture: HeadGesture; time: number } | null = null;
 
   get layers(): readonly MotionLayer[] { return this.live; }
 
   /** Where she was asked to look, or null when her eyes follow the conversation. */
-  get gaze(): EmbodimentGaze | null { return this.acting?.action.gaze ?? null; }
+  get gaze(): EmbodimentGaze | null { return this.acting?.movement.gaze ?? null; }
 
   /** The state her body and eyes express: an asked-for pose first, otherwise the conversation. */
   get state(): TurnState {
-    const pose = this.acting?.action.pose;
+    const pose = this.acting?.movement.pose;
     return pose === undefined || pose === 'mood' ? this.turn : pose;
   }
 
@@ -87,28 +93,36 @@ export class Director {
 
   setTurn(turn: TurnState): void { this.turn = turn; }
 
-  /** False when the action is a repeat, or automatic while something she chose is still being acted out. */
-  act(action: EmbodimentAction): boolean {
-    if (action.id === this.lastActionId) return false;
-    if (action.provenance === 'automatic' && this.acting?.action.provenance === 'chosen') return false;
-    this.lastActionId = action.id;
-    const holdSeconds = action.holdMs / 1000;
-    // The same automatic feeling again is a longer feeling, not a second performance.
-    const showing = action.provenance === 'automatic' && this.moods.weight(action.expression) > 0.5;
-    this.acting = { action, left: holdSeconds };
-    this.moods.show(action.expression, action.intensity, holdSeconds);
+  /** The newest action replaces the one before it. False when it is a repeat. */
+  act(action: EmbodimentActionPayload): boolean {
+    const { id, provenance } = action;
+    if (this.known.get(provenance) === id) return false;
+    this.known.set(provenance, id);
+    if (provenance === 'automatic') this.moods.settle(action.expression, action.intensity);
+    this.perform(action, provenance === 'chosen');
+    return true;
+  }
 
-    const gesture = this.motions.find(motion => motion.kind === 'gesture' && motion.gesture === action.gesture);
-    if (!gesture && isHeadGesture(action.gesture)) this.head = { gesture: action.gesture, time: 0 };
-    const wholeBody = action.pose === 'mood'
-      || (action.pose === undefined && action.gesture === undefined && action.intensity >= STRONG && !showing);
-    const mood = wholeBody
-      ? this.motions.find(motion => motion.kind === 'mood' && motion.expression === action.expression)
+  /** False while she acts out something she chose herself. */
+  react(reaction: Reaction): boolean {
+    if (this.acting?.chosen) return false;
+    this.perform(reaction, false);
+    return true;
+  }
+
+  private perform(movement: Movement, chosen: boolean): void {
+    const holdSeconds = movement.holdMs / 1000;
+    this.acting = { movement, chosen, left: holdSeconds };
+    this.moods.show(movement.expression, movement.intensity, holdSeconds);
+
+    const gesture = this.motions.find(motion => motion.kind === 'gesture' && motion.gesture === movement.gesture);
+    if (!gesture && isHeadGesture(movement.gesture)) this.head = { gesture: movement.gesture, time: 0 };
+    const mood = movement.pose === 'mood'
+      ? this.motions.find(motion => motion.kind === 'mood' && motion.expression === movement.expression)
       : undefined;
     this.queue = [gesture, mood].filter(motion => motion !== undefined);
     const next = this.queue.shift();
     if (next) this.start(next);
-    return true;
   }
 
   /** `still` keeps one relaxed pose while feelings come and go on the face. */

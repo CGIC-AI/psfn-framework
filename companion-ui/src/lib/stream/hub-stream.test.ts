@@ -11,6 +11,7 @@ import {
   HubStreamStore,
   reduceHubStreamState,
   type HubStreamClientLike,
+  type HubStreamReducerEvent,
   type HubStreamState,
 } from './hub-stream.js';
 
@@ -524,6 +525,26 @@ describe('hub stream reducer', () => {
       event: { previous: 'ready', current: 'closed' },
     });
     expect(state.deviceLocation).toBeNull();
+  });
+
+  it('keeps her last movement of each kind while the page receives them', () => {
+    const movement = (id: string, provenance: 'automatic' | 'chosen'): HubStreamReducerEvent => ({
+      type: 'hub.inbound', at: '2026-06-17T00:00:01.000Z', event: { message: { type: 'embodiment.action', data: {
+        id, provenance, expression: 'joy', intensity: 1, holdMs: 1_000, timestamp: '2026-06-17T00:00:01.000Z',
+      } } },
+    });
+    const session = (...eventCapabilities: string[]): HubStreamReducerEvent =>
+      ({ type: 'client.session', session: { eventCapabilities }, at: '2026-06-17T00:00:00.000Z' });
+    const ids = (events: HubStreamReducerEvent[]) =>
+      events.reduce(reduceHubStreamState, createInitialHubStreamState('2026-06-17T00:00:00.000Z')).movements.map(({ id }) => id);
+
+    const watched = [
+      session('approvals.v2', 'embodiment.v1'),
+      movement('feels', 'automatic'), movement('waves', 'chosen'), movement('feels again', 'automatic'),
+    ];
+    expect(ids(watched)).toEqual(['waves', 'feels again']);
+    expect(ids([...watched, session('approvals.v2'), movement('late', 'chosen')])).toEqual([]);
+    expect(ids([...watched, { type: 'client.state', at: '2026-06-17T00:00:02.000Z', event: { previous: 'ready', current: 'closed' } }])).toEqual([]);
   });
 
   it('clears emotion affect when connection authority is lost', () => {

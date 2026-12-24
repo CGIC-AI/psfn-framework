@@ -23,7 +23,7 @@ describe('the avatar a companion brings along', () => {
     expect(open).not.toHaveBeenCalled();
     rerender({ id: 'nova', connected: true });
     await waitFor(() => { expect(result.current.state).toBe('ready'); });
-    expect(open).toHaveBeenCalledWith('/companion-ui/companions/nova/avatar/manifest.json', expect.any(AbortSignal));
+    expect(open).toHaveBeenCalledWith('/v1/companions/nova/avatar/manifest.json', expect.any(AbortSignal));
     rerender({ id: 'nova', connected: false });
     rerender({ id: 'nova', connected: true });
     expect(result.current.avatar?.manifest.name).toBe('Nova');

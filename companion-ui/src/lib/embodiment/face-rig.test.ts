@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Mesh } from 'three';
 import type { VRM } from '@pixiv/three-vrm';
-import type { EmbodimentExpression } from './actions.js';
+import type { EmbodimentExpression } from '../../../../src/shared/contracts/embodiment-action.js';
 import { FaceRig } from './face-rig.js';
 import { loadModel } from './load-model.js';
 import { companionModel, FACE } from './model-fixture.js';

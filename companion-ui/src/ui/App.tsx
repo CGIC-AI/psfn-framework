@@ -22,7 +22,6 @@ import {
   routeFleetApprovalDecision,
 } from '../lib/fleet-approval-routing.js';
 import { deriveArtifactShelfState, readArtifactPreview } from '../lib/artifacts.js';
-import { embodimentAction } from '../lib/embodiment-actions.js';
 import { FleetSessionClient } from '../lib/fleet-session.js';
 import {
   getServiceWorkerUpdateReady,
@@ -184,18 +183,17 @@ export function App() {
     stream: streamState,
   });
   const actsHere = useActsHere(storeRef.current?.primaryEmbodiment, activeView === 'avatar' && overlay === null);
-  // Worked out anew when her view opens, so that a mood from long ago is not acted out then.
-  const bodyAction = useMemo(
-    () => activeView === 'avatar' ? embodimentAction(streamState) : null,
-    [activeView, streamState.emotion],
-  );
+  const [bodyShown, setBodyShown] = useState(false);
+  // While she can be seen here, her movements come to this page, and she knows that somebody sees them.
+  useEffect(() => { storeRef.current?.setBodyShown(bodyShown && actsHere); }, [bodyShown, actsHere, streamState.connection]);
   const body = {
     avatar: display.file ?? ownAvatar.avatar,
     quality: display.quality,
     turn: turnOf(presence),
-    action: bodyAction,
+    movements: streamState.movements,
     voice: voicePlayback.analyser,
     acts: actsHere,
+    onShown: setBodyShown,
   };
 
   useEffect(() => {

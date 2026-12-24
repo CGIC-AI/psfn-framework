@@ -35,6 +35,8 @@ import {
 } from '../audio/frame-reassembly.js';
 import type { DeviceLocationSample } from '../geolocation.js';
 import { hydrateThreadHistory } from './thread-history.js';
+import { COMPANION_EMBODIMENT_CAPABILITY } from '../../../../src/shared/contracts/companion-relay.js';
+import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
 
 export type { VoicePlaybackState, CompletedUtterance } from '../audio/frame-reassembly.js';
 
@@ -182,6 +184,8 @@ export interface HubStreamState {
   toolActivity: ToolActivityStreamEntry[];
   /** Latest redacted emotion snapshot, or null when none received / authority cleared. */
   emotion: EmotionSnapshotStreamEntry | null;
+  /** Her last automatic expression and the last thing she chose to do, in the order they came. */
+  movements: readonly EmbodimentActionPayload[];
   /** Latest coordinate-free location resolution result from the Hub. */
   deviceLocation: DeviceLocationStreamStatus | null;
   voicePlayback: VoicePlaybackState;
@@ -216,6 +220,8 @@ export interface HubStreamClientLike {
   sendDeviceLocation(sample: DeviceLocationSample): void;
   /** Whether this transport can terminate raw coordinates at a hub. */
   supportsDeviceLocation?(): boolean;
+  /** Gateway transport only: this page shows her body, and wants its movements. */
+  setBodyShown?(shown: boolean): void;
   refreshShards?(): void;
   selectShard?(shardId: string | null): void;
   /** Gateway transport only: whether the server granted the history read. */
@@ -252,6 +258,7 @@ export function createInitialHubStreamState(at = new Date().toISOString()): HubS
     artifactPreviews: {},
     toolActivity: [],
     emotion: null,
+    movements: [],
     deviceLocation: null,
     voicePlayback: createVoicePlaybackState(false),
     sequence: 0,
@@ -262,6 +269,10 @@ export function createInitialHubStreamState(at = new Date().toISOString()): HubS
 /** True when a session's advertised output ceiling includes streamed audio. */
 function sessionSupportsStreamedAudio(session: SatelliteHubSession | null | undefined): boolean {
   return Boolean(session?.capabilities?.output?.includes('streamed_audio'));
+}
+
+function receivesMovements(session: SatelliteHubSession | null): boolean {
+  return Boolean(session?.eventCapabilities?.includes(COMPANION_EMBODIMENT_CAPABILITY));
 }
 
 /** Re-derive the playback support flag for a session, resetting on any change. */
@@ -297,6 +308,7 @@ export function reduceHubStreamState(
       return {
         ...state,
         session: cloneSession(event.session) ?? null,
+        movements: receivesMovements(event.session) ? state.movements : [],
         deviceLocation: authorityChanged ? null : state.deviceLocation,
         voicePlayback,
         ...(shardSelectionChanged ? {
@@ -503,6 +515,10 @@ export class HubStreamStore {
     this.client.sendDeviceLocation(sample);
   }
 
+  setBodyShown(shown: boolean): void {
+    this.client.setBodyShown?.(shown);
+  }
+
   refreshShards(): void {
     this.client.refreshShards?.();
   }
@@ -621,6 +637,7 @@ function applyConnectionState(
           // Drop stale companion affect on lost authority so the sprite falls
           // back to a neutral default rather than freezing a past expression.
           emotion: null,
+          movements: [],
           deviceLocation: null,
           voicePlayback: createVoicePlaybackState(
             false,
@@ -857,6 +874,12 @@ function applyInboundMessage(
         receivedAt: at,
       };
       return { ...base, emotion: entry };
+    }
+    case 'embodiment.action': {
+      // Whatever was still on its way when the page stopped showing her is over by the time it does again.
+      if (!receivesMovements(base.session)) return base;
+      const { data } = message;
+      return { ...base, movements: [...base.movements.filter(({ provenance }) => provenance !== data.provenance), data] };
     }
     case 'device.location.status':
       return {

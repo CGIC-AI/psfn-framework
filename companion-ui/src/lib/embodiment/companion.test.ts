@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Mesh, Quaternion, Ray, Vector3 } from 'three';
 import type { VRM, VRMHumanBoneName, VRMSpringBoneJoint } from '@pixiv/three-vrm';
-import type { EmbodimentAction } from './actions.js';
+import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
 import { Companion, measure } from './companion.js';
 import { loadModel } from './load-model.js';
 import { companionModel, humanoidModel, motionFile, triangleModel } from './model-fixture.js';
@@ -22,7 +22,7 @@ const place = (vrm: VRM, bone: VRMHumanBoneName): Vector3 => vrm.humanoid.getRaw
 /** Where a bone faces in the world. */
 const facing = (vrm: VRM, bone: VRMHumanBoneName): Vector3 =>
   new Vector3(0, 0, 1).applyQuaternion(vrm.humanoid.getRawBoneNode(bone)!.getWorldQuaternion(new Quaternion()));
-const action = (fields: Partial<EmbodimentAction>): EmbodimentAction => ({
+const action = (fields: Partial<EmbodimentActionPayload>): EmbodimentActionPayload => ({
   id: 'a', provenance: 'chosen', expression: 'neutral', intensity: 1, holdMs: 1000, timestamp: '2026-01-01T00:00:00.000Z', ...fields,
 });
 
@@ -163,7 +163,7 @@ describe('Companion', () => {
     for (const joint of joints()) joint.colliderGroups = [shoulder];
     const companion = await Companion.from(model, model.vrm!);
     await companion.learn([{ id: 'sorrow', kind: 'mood', expression: 'grief', loop: false, data: motionFile({ seconds: 1 }) }], signal);
-    companion.act(action({ expression: 'grief' }));
+    companion.act(action({ expression: 'grief', pose: 'mood' }));
 
     run(companion, 0.9);
     expect(joints().every(joint => joint.colliderGroups.includes(shoulder))).toBe(true);

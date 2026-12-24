@@ -445,6 +445,7 @@ export class SatelliteHubClient {
       case 'artifact.preview.error':
       case 'tool.activity':
       case 'emotion.snapshot':
+      case 'embodiment.action':
       case 'device.location.status':
         return;
     }

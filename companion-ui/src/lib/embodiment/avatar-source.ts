@@ -1,4 +1,5 @@
-import { EMBODIMENT_EXPRESSIONS, EMBODIMENT_GESTURES } from './actions.js';
+import { avatarFilePath, avatarManifestPath } from '../../../../src/shared/contracts/avatar-manifest.js';
+import { EMBODIMENT_EXPRESSIONS, EMBODIMENT_GESTURES } from '../../../../src/shared/contracts/embodiment-action.js';
 import type { StageMotion } from './companion.js';
 import { asObject } from './json.js';
 import { AvatarModelError, MAX_MODEL_BYTES } from './model-file.js';
@@ -8,7 +9,8 @@ import type { EmbodimentStage } from './stage.js';
 /**
  * Where a companion's own body comes from: a manifest and files named after their own fingerprints.
  * Nothing here needs three.js, so a page can ask whether there is an avatar before it loads the stage.
- * The files are private to the signed-in person. They are never cached and live only in memory.
+ * The files are private to the signed-in person. Only their browser may keep them, as the gateway's
+ * headers say; a file never changes, because its fingerprint is its address.
  */
 
 const SCHEMA = 'psfn.avatar/1';
@@ -76,12 +78,11 @@ export function parseAvatarManifest(value: unknown): AvatarManifest {
 }
 
 export class AvatarSource {
-  /** `base` is the companion's own address, without `/avatar`. */
-  constructor(private readonly base: string, private readonly open: OpenAvatarFile) {}
+  constructor(private readonly companionId: string, private readonly open: OpenAvatarFile) {}
 
   /** Null when this companion has no avatar. */
   async manifest(signal: AbortSignal): Promise<AvatarManifest | null> {
-    const response = await this.open(`${this.base}/avatar/manifest.json`, signal);
+    const response = await this.open(avatarManifestPath(this.companionId), signal);
     // A server that does not know the address may answer with the app's own page.
     const json = response.headers.get('content-type')?.toLowerCase().startsWith('application/json') === true;
     if (response.status === 404 || (response.ok && !json)) {
@@ -101,7 +102,7 @@ export class AvatarSource {
   }
 
   private async download({ sha256, bytes }: AvatarFile, signal: AbortSignal, onBytes?: (count: number) => void): Promise<ArrayBuffer> {
-    const response = await this.open(`${this.base}/avatar/files/${sha256}`, signal);
+    const response = await this.open(avatarFilePath(this.companionId, sha256), signal);
     if (!response.ok || !response.body) throw new AvatarModelError('A part of the avatar could not be downloaded.');
     const data = new Uint8Array(bytes);
     const reader = response.body.getReader();

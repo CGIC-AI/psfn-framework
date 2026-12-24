@@ -24,7 +24,7 @@ function server(answers: Record<string, () => Response> = {}) {
     const name = files.get(url.split('/').at(-1)!) ?? 'manifest';
     return answers[name]?.() ?? (name === 'manifest' ? Response.json(MANIFEST) : new Response(body(name)));
   });
-  return { open, source: new AvatarSource('/somewhere/nova', open) };
+  return { open, source: new AvatarSource('nova', open) };
 }
 
 const signal = () => new AbortController().signal;
@@ -33,7 +33,7 @@ describe('the description of an avatar', () => {
   it('is read from the address of the companion', async () => {
     const { open, source } = server();
     const manifest = await source.manifest(signal());
-    expect(open).toHaveBeenCalledWith('/somewhere/nova/avatar/manifest.json', expect.any(AbortSignal));
+    expect(open).toHaveBeenCalledWith('/v1/companions/nova/avatar/manifest.json', expect.any(AbortSignal));
     expect(manifest?.models.map(({ id, deviceClass }) => [id, deviceClass])).toEqual([['large', 'desktop'], ['small', 'phone']]);
     expect(manifest?.motions.map(({ id }) => id)).toEqual(['stand', 'joy-body', 'wave-hand']);
   });
@@ -77,7 +77,7 @@ describe('a file of an avatar', () => {
     const data = await source.file(large!, signal(), count => seen.push(count));
     expect(new TextDecoder().decode(data)).toBe('large');
     expect(seen.reduce((sum, count) => sum + count, 0)).toBe(5);
-    expect(open).toHaveBeenCalledWith(`/somewhere/nova/avatar/files/${large!.sha256}`, expect.any(AbortSignal));
+    expect(open).toHaveBeenCalledWith(`/v1/companions/nova/avatar/files/${large!.sha256}`, expect.any(AbortSignal));
   });
 
   it.each([['other content', 'LARGE'], ['too little', 'larg'], ['too much', 'larger']])('is refused with %s', async (_, content) => {

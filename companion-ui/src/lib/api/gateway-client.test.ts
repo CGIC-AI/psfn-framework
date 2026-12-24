@@ -298,6 +298,48 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
   });
 });
 
+describe('showing her body', () => {
+  const configured = (socket: FakeSocket) => socket.sent.map(frame => JSON.parse(String(frame)).eventCapabilities.includes('embodiment.v1'));
+  const ANSWER = { ...READY, eventCapabilities: ['approvals.v2', 'embodiment.v1'] };
+
+  it('asks for her movements while the page shows her, on the same connection', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket);
+    const port = client.primaryEmbodiment;
+    client.setBodyShown(true);
+    client.setBodyShown(true);
+    client.setBodyShown(false);
+    expect(configured(socket)).toEqual([true, false]);
+    socket.message(ANSWER);
+    await flushAsyncMessage();
+    expect(client.snapshot().session.eventCapabilities).toEqual(ANSWER.eventCapabilities);
+    socket.message(READY);
+    await flushAsyncMessage();
+    expect(client.snapshot().session.eventCapabilities).toEqual(READY.eventCapabilities);
+    expect(client.primaryEmbodiment).toBe(port);
+    expect(socket.closeCalls).toEqual([]);
+    socket.message(READY);
+    await flushAsyncMessage();
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(1002);
+  });
+
+  it('says so from the start when the page already shows her', async () => {
+    const socket = new FakeSocket();
+    const client = new CompanionGatewayClient({ url: 'wss://fleet.example.test/ws', webSocketFactory: () => socket });
+    const connecting = client.connect();
+    client.setBodyShown(true);
+    socket.open();
+    expect(configured(socket)).toEqual([true]);
+    client.setBodyShown(false);
+    expect(configured(socket)).toEqual([true, false]);
+    socket.message(ANSWER);
+    socket.message(READY);
+    await connecting;
+    await flushAsyncMessage();
+    expect(client.snapshot()).toMatchObject({ ready: true, session: { eventCapabilities: READY.eventCapabilities } });
+  });
+});
+
 describe('CompanionGatewayClient', () => {
   it('reads redacted embodiment status and sends only an explicit generation-checked handoff', async () => {
     const socket = new FakeSocket();

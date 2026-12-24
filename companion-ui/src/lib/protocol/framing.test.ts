@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { COMPANION_TOOL_ACTIVITY_PHASES } from '../../../../src/shared/contracts/companion-relay.js';
+import { COMPANION_EVENT_KINDS, COMPANION_TOOL_ACTIVITY_PHASES } from '../../../../src/shared/contracts/companion-relay.js';
 import { TOOL_CALL_OUTCOMES } from '../../../../src/shared/contracts/tool-call-outcome.js';
 import type { ClientToHubMessage, HubToClientMessage } from './events.js';
 import {
@@ -158,6 +158,20 @@ describe('hub websocket framing', () => {
         timestamp: '2026-06-17T00:00:04.000Z',
       },
     },
+    {
+      type: 'embodiment.action',
+      data: {
+        id: '11111111-1111-4111-8111-111111111111',
+        provenance: 'chosen',
+        expression: 'joy',
+        intensity: 0.75,
+        gesture: 'wave',
+        gaze: 'partner',
+        pose: 'mood',
+        holdMs: 4_000,
+        timestamp: '2026-06-17T00:00:05.000Z',
+      },
+    },
     { type: 'device.location.status', status: 'located' },
     { type: 'device.location.status', status: 'unzoned' },
     { type: 'device.location.status', status: 'poor_accuracy' },
@@ -192,6 +206,10 @@ describe('hub websocket framing', () => {
 
   it.each(hubMessages)('parses known hub message %s', (message) => {
     expect(parseHubToClientMessage(JSON.stringify(message))).toEqual(message);
+  });
+
+  it('knows every event the gateway relays', () => {
+    expect(hubMessages.map(({ type }) => type)).toEqual(expect.arrayContaining([...COMPANION_EVENT_KINDS]));
   });
 
   it.each(clientMessages)('serializes known client message %s', (message) => {
@@ -303,6 +321,8 @@ describe('hub websocket framing', () => {
     ['emotion.snapshot unknown acac axis', '{"type":"emotion.snapshot","data":{"trigger":"post_turn","vad":{"valence":0,"arousal":0,"dominance":0},"mood":{"valence":0,"arousal":0,"dominance":0},"discrete":[],"confidence":0,"acacAxes":[{"axis":"vengeance","score":0.5}],"timestamp":"2026-06-17T00:00:03.000Z"}}'],
     ['emotion.snapshot extra key', '{"type":"emotion.snapshot","data":{"trigger":"post_turn","vad":{"valence":0,"arousal":0,"dominance":0},"mood":{"valence":0,"arousal":0,"dominance":0},"discrete":[],"confidence":0,"timestamp":"2026-06-17T00:00:03.000Z","rationale":"secret"}}'],
     ['emotion.snapshot missing data', '{"type":"emotion.snapshot"}'],
+    ['embodiment.action unknown expression', '{"type":"embodiment.action","data":{"id":"11111111-1111-4111-8111-111111111111","provenance":"chosen","expression":"smug","intensity":1,"holdMs":1000,"timestamp":"2026-06-17T00:00:03.000Z"}}'],
+    ['embodiment.action extra key', '{"type":"embodiment.action","channelId":"private","data":{"id":"11111111-1111-4111-8111-111111111111","provenance":"chosen","expression":"joy","intensity":1,"holdMs":1000,"timestamp":"2026-06-17T00:00:03.000Z"}}'],
   ];
 
   it.each(malformedHubFrames)('fails closed on malformed hub frame: %s', (_label, frame) => {

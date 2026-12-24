@@ -214,11 +214,11 @@ Settings → Appearance changes what this device shows for the selected companio
 
 Models and sprite packs stay in memory for the open account and are released on
 removal, sign-out, or authority loss. Her own avatar is private: the app fetches it
-with the session, checks every file against its fingerprint, and neither the
-service worker nor the browser cache keeps a copy. Local files are never
-uploaded. Drawing pauses while the view is hidden, and reduced motion keeps one
-pose and changes only her face. Without WebGL, or after an error, the sprite and
-the text still work.
+with the session and checks every file against its fingerprint. The browser may
+keep the files for the next visit; the service worker never does. Local files are
+never uploaded. Drawing pauses while the view is hidden, and reduced motion keeps
+one pose and changes only her face. Without WebGL, or after an error, the sprite
+and the text still work.
 
 Settings → Embodiment reports whether this device is primary. Selecting **Use
 this device as primary** sends an explicit handoff against the observed server
@@ -237,9 +237,13 @@ const stage = createEmbodimentStage(canvas, { onFailed: showText });
 await showAvatar(stage, source, manifest, { signal });
 stage.setTurn('talking');
 stage.setSpeech(analyser); // a Web Audio AnalyserNode on what she says
-stage.act(action);
+stage.act(action); // an `embodiment.action` as the gateway sends it
+stage.react(reaction); // her first answer to a touch on this screen
 stage.dispose();
 ```
+
+[Her body on a screen](../docs/channels/embodiment.md) describes the action, how
+to receive it, and the files that `AvatarSource` fetches.
 
 Motions are VRM animations (`.vrma`) and may be made on another body: each one is
 raised or lowered until her own soles meet the floor. In a close view the picture

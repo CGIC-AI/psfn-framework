@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { EmbodimentAction } from '../lib/embodiment/actions.js';
+import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
 import { buildSpriteManifest } from '../lib/sprites/manifest.js';
 import { AvatarView } from './avatar-view.js';
 import type { CompanionStage } from './companion-stage.js';
@@ -138,10 +138,11 @@ describe('avatar view interactions', () => {
 
 describe('touching her 3D body', () => {
   const inputs = {
-    avatar: new File(['a model'], 'canopy.vrm'), quality: 'auto', turn: 'listening', action: null, voice: null, acts: true,
+    avatar: new File(['a model'], 'canopy.vrm'), quality: 'auto', turn: 'listening', voice: null, acts: true, onShown: vi.fn(),
+    movements: [{
+      id: 'one', provenance: 'automatic', expression: 'curiosity', intensity: 1, holdMs: 1000, timestamp: '2026-01-01T00:00:00.000Z',
+    }] satisfies EmbodimentActionPayload[],
   } as const;
-  const mood = (id: string): EmbodimentAction =>
-    ({ id, provenance: 'automatic', expression: 'curiosity', intensity: 1, holdMs: 1000, timestamp: '2026-01-01T00:00:00.000Z' });
 
   function renderBody(fields: Partial<ComponentProps<typeof AvatarView>> = {}) {
     const clock = { now: 10_000 };
@@ -177,7 +178,7 @@ describe('touching her 3D body', () => {
     then('pointerup', 80);
     expect(onInteraction).toHaveBeenLastCalledWith({ kind: 'headpat', region: 'head', durationMs: 80 });
     expect(getByRole('status').dataset.reaction).toBe('headpat');
-    expect(body().action).toMatchObject({ provenance: 'automatic', expression: 'joy', gaze: 'partner' });
+    expect(body().touch).toMatchObject({ kind: 'headpat' });
     touch('head');
     then('pointermove', 100, { clientX: 140 });
     then('pointerup', 100, { clientX: 150 });
@@ -211,20 +212,12 @@ describe('touching her 3D body', () => {
     expect(onInteraction).toHaveBeenCalledOnce();
   });
 
-  it('acts out whatever came last, her mood or a touch', () => {
-    const { getByRole, again } = renderBody({ body: { ...inputs, action: mood('first') } });
-    expect(body().action?.id).toBe('first');
+  it('acts here on what she does and feels, or only waits while she acts on another device', () => {
+    const { getByRole, again } = renderBody();
     fireEvent.click(getByRole('button', { name: 'Hug' }));
-    expect(body().action).toMatchObject({ expression: 'love' });
-    again({ body: { ...inputs, action: mood('second') } });
-    expect(body().action?.id).toBe('second');
-    again({ body: inputs });
-    expect(body().action).toBeNull();
-  });
-
-  it('only waits here while she acts on another device', () => {
-    renderBody({ body: { ...inputs, action: mood('first'), acts: false } });
-    expect(body()).toMatchObject({ turn: 'idle', action: null });
+    expect(body()).toMatchObject({ turn: 'listening', movements: inputs.movements, touch: { kind: 'hug' } });
+    again({ body: { ...inputs, acts: false } });
+    expect(body()).toMatchObject({ turn: 'idle', movements: [], touch: null });
   });
 
   it('is fetched when somebody first looks, and then stays', () => {

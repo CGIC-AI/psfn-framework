@@ -6,6 +6,7 @@ import type { HubToClientMessage } from '../protocol/events.js';
 import { buildSatelliteHello } from './auth.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
+  COMPANION_EMBODIMENT_CAPABILITY,
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
 } from '../../../../src/shared/contracts/companion-relay.js';
@@ -136,6 +137,10 @@ export class CompanionGatewayClient {
   private socket: SatelliteHubWebSocketLike | null = null;
   private state: SatelliteHubConnectionState = 'idle';
   private ready = false;
+  /** This page draws her body, and has a use for what it does. */
+  private bodyShown = false;
+  /** Every `session.configure` is answered by one `session.ready`. */
+  private unansweredConfigures = 0;
   // Speech can outlive the text result; keep its selector only for an explicit Stop.
   private lastSpokenInteraction: PromptInteraction | null = null;
   private activeAudio: ActiveAudioStream | null = null;
@@ -225,15 +230,8 @@ export class CompanionGatewayClient {
       this.attachSocketListener(socket, 'open', () => {
         if (this.socket !== socket) return;
         this.setState('connected');
-        socket.send(JSON.stringify({
-          schemaVersion: 1,
-          type: 'session.configure',
-          eventCapabilities: [
-            COMPANION_APPROVALS_V2_CAPABILITY,
-            COMPANION_UI_REPLY_DELTAS_CAPABILITY,
-            COMPANION_UI_THREAD_HISTORY_CAPABILITY,
-          ],
-        }));
+        this.unansweredConfigures = 0;
+        this.configure(socket);
       });
       this.attachSocketListener(socket, 'message', (raw) => {
         void this.handleRawSocketMessage(raw, socket).then((becameReady) => {
@@ -265,6 +263,32 @@ export class CompanionGatewayClient {
         this.options.onAuthorityLost?.();
       });
     });
+  }
+
+  private configure(socket: SatelliteHubWebSocketLike): void {
+    this.unansweredConfigures += 1;
+    socket.send(JSON.stringify({
+      schemaVersion: 1,
+      type: 'session.configure',
+      eventCapabilities: [
+        COMPANION_APPROVALS_V2_CAPABILITY,
+        COMPANION_UI_REPLY_DELTAS_CAPABILITY,
+        COMPANION_UI_THREAD_HISTORY_CAPABILITY,
+        ...(this.bodyShown ? [COMPANION_EMBODIMENT_CAPABILITY] : []),
+      ],
+    }));
+  }
+
+  /**
+   * Says whether this page draws her body. While it does, her movements arrive as
+   * `embodiment.action`, beginning with how she looks now, and she knows that somebody can see them.
+   */
+  setBodyShown(shown: boolean): void {
+    if (this.bodyShown === shown) return;
+    this.bodyShown = shown;
+    const { socket } = this;
+    // Before that the first configure will say it.
+    if (socket?.readyState === SOCKET_OPEN && (this.ready || this.unansweredConfigures > 0)) this.configure(socket);
   }
 
   disconnect(): void {
@@ -577,9 +601,12 @@ export class CompanionGatewayClient {
     }
     const ready = parseAttachmentReady(value);
     if (ready) {
-      if (this.ready) return this.failProtocol('Duplicate attachment-ready frame');
-      this.applyReady(ready);
-      return true;
+      if (this.unansweredConfigures === 0) return this.failProtocol('Duplicate attachment-ready frame');
+      this.unansweredConfigures -= 1;
+      if (!this.ready) { this.applyReady(ready); return true; }
+      this.session = { ...this.session, eventCapabilities: [...ready.eventCapabilities] };
+      this.emit('session', cloneGatewaySession(this.session));
+      return false;
     }
     const audioFrame = parseCompanionUiAudioServerFrame(value);
     if (audioFrame) return this.consumeAudioFrame(audioFrame);

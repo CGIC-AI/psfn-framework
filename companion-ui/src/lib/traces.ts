@@ -264,6 +264,18 @@ function eventToTrace(
         },
       };
     }
+    case 'embodiment.action':
+      return {
+        ...common,
+        operationClass: 'embodiment_action',
+        status: 'info',
+        summary: `Body: ${message.data.expression}`,
+        metadata: {
+          provenance: message.data.provenance,
+          intensity: message.data.intensity,
+          ...(message.data.gesture ? { gesture: message.data.gesture } : {}),
+        },
+      };
   }
 }
 

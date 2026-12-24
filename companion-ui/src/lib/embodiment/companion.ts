@@ -1,10 +1,10 @@
 import { Box3, Mesh, SkinnedMesh, Vector3, type AnimationClip, type Object3D, type Ray } from 'three';
 import type { VRM, VRMHumanBoneName, VRMSpringBoneColliderGroup, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import { Accessories } from './accessories.js';
-import type { EmbodimentAction } from './actions.js';
+import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
 import { Blink } from './blink.js';
 import { Body, standingClip } from './body.js';
-import { Director, type MotionInfo, type TurnState } from './director.js';
+import { Director, type MotionInfo, type Reaction, type TurnState } from './director.js';
 import { clamp } from './ease.js';
 import { FaceRig } from './face-rig.js';
 import type { Figure } from './framing.js';
@@ -62,7 +62,9 @@ export class Companion {
 
   setTurn(turn: TurnState): void { this.director.setTurn(turn); }
 
-  act(action: EmbodimentAction): boolean { return this.director.act(action); }
+  act(action: EmbodimentActionPayload): boolean { return this.director.act(action); }
+
+  react(reaction: Reaction): boolean { return this.director.react(reaction); }
 
   touched(ray: Ray): BodyRegion | null {
     return touchedRegion(ray, this.vrm, this.figure.crown - this.restingHead.y);

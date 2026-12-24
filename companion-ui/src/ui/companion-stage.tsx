@@ -1,9 +1,11 @@
 import { PersonStanding, RotateCcw, UserRound } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { EmbodimentAction } from '../lib/embodiment/actions.js';
+import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
 import { showAvatar } from '../lib/embodiment/avatar-source.js';
 import type { BodyRegion, EmbodimentStage, QualityChoice, StageView, TurnState } from '../lib/embodiment/index.js';
 import { AvatarModelError } from '../lib/embodiment/model-file.js';
+import type { TouchStimulusKind } from '../lib/touch-interactions.js';
+import { TOUCH_REACTIONS } from '../lib/touch-reactions.js';
 import type { OwnAvatar } from './use-companion-avatar.js';
 import '../styles/companion-stage.css';
 
@@ -13,7 +15,7 @@ type Status = { readonly phase: 'loading'; readonly percent: number }
 
 /** Her body on the page: loads the stage when it is needed and hands on what the conversation knows. */
 export function CompanionStage({
-  avatar, label, active, animated, quality, turn, action, voice, onTouch, onOtherAppearance,
+  avatar, label, active, animated, quality, turn, movements, touch, voice, onShown, onTouch, onOtherAppearance,
 }: {
   /** Her own avatar, or a file chosen on this device. */
   avatar: OwnAvatar | File;
@@ -22,8 +24,13 @@ export function CompanionStage({
   animated: boolean;
   quality: QualityChoice;
   turn: TurnState;
-  action: EmbodimentAction | null;
+  /** What the gateway says her body does, in the order it came. */
+  movements: readonly EmbodimentActionPayload[];
+  /** The touch she has just felt here. */
+  touch: { readonly kind: TouchStimulusKind } | null;
   voice: AnalyserNode | null;
+  /** Whether somebody can see her here now. */
+  onShown: (shown: boolean) => void;
   /** Returns true to keep the stroke; otherwise it turns the view. */
   onTouch: (region: BodyRegion, event: PointerEvent) => boolean;
   onOtherAppearance: () => void;
@@ -89,8 +96,14 @@ export function CompanionStage({
   useEffect(() => { stage?.setPaused(!active); }, [stage, active]);
   useEffect(() => { stage?.setStill(!animated); }, [stage, animated]);
   const ready = status.phase === 'ready';
-  // She arrives in the mood she is in; the stage ignores what it has acted out before.
-  useEffect(() => { if (ready && action) stage?.act(action); }, [stage, action, ready]);
+  useEffect(() => {
+    if (!ready || !active) return;
+    onShown(true);
+    return () => { onShown(false); };
+  }, [ready, active, onShown]);
+  // The stage ignores what it has acted out before.
+  useEffect(() => { if (ready) for (const movement of movements) stage?.act(movement); }, [stage, movements, ready]);
+  useEffect(() => { if (ready && touch) stage?.react(TOUCH_REACTIONS[touch.kind]); }, [stage, touch, ready]);
   useEffect(() => {
     const frame = frameRef.current;
     if (!stage || !frame) return;

@@ -1,4 +1,4 @@
-import type { EmbodimentGaze } from './actions.js';
+import type { EmbodimentGaze } from '../../../../src/shared/contracts/embodiment-action.js';
 import type { TurnState } from './director.js';
 import { approach, clamp } from './ease.js';
 

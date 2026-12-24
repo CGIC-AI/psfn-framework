@@ -31,6 +31,7 @@ import {
   COMPANION_APPROVALS_V2_CAPABILITY,
   type CompanionToolActivityPhase,
 } from '../../../../src/shared/contracts/companion-relay.js';
+import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
 import type { AcacAxis } from '../../../../src/shared/contracts/emotion-contracts.js';
 import type { ToolCallOutcome } from '../../../../src/shared/contracts/tool-call-outcome.js';
 
@@ -213,6 +214,7 @@ export type HubToClientMessage =
   | ArtifactPreviewErrorMessage
   | ToolActivityMessage
   | EmotionSnapshotMessage
+  | EmbodimentActionMessage
   | DeviceLocationStatusMessage;
 
 export interface SessionReadyMessage {
@@ -469,6 +471,12 @@ export interface EmotionSnapshotMessage {
     /** ISO timestamp of the snapshot sample. */
     timestamp: string;
   };
+}
+
+/** What her body does. Only a page that said it draws her receives it (`embodiment.v1`). */
+export interface EmbodimentActionMessage {
+  type: 'embodiment.action';
+  data: EmbodimentActionPayload;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

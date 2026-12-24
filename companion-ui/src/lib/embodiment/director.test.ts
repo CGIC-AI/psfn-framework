@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { EmbodimentAction } from './actions.js';
-import { Director, type MotionInfo } from './director.js';
+import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
+import { Director, type MotionInfo, type Reaction } from './director.js';
 
 const STEP = 1 / 60;
 const LIBRARY: readonly MotionInfo[] = [
@@ -22,7 +22,7 @@ function director(motions = LIBRARY): Director {
 }
 
 let serial = 0;
-function action(fields: Partial<EmbodimentAction> = {}): EmbodimentAction {
+function action(fields: Partial<EmbodimentActionPayload> = {}): EmbodimentActionPayload {
   serial += 1;
   return {
     id: `action-${serial}`, provenance: 'chosen', expression: 'neutral', intensity: 0.5, holdMs: 2000,
@@ -115,20 +115,20 @@ describe('director', () => {
     expect(main(subject)).toBe('talking-1');
   });
 
-  it('gives a strong feeling the whole body and a mild one only the face', () => {
-    const mild = director();
-    mild.act(action({ expression: 'joy', intensity: 0.4 }));
-    run(mild, 0.5);
-    expect(main(mild)).toBe('idle-1');
-    expect(mild.moods.weight('joy')).toBe(0.4);
-    const strong = director();
-    strong.act(action({ expression: 'joy', intensity: 0.9, holdMs: 500 }));
-    run(strong, 4);
-    expect(main(strong)).toBe('mood-joy');
-    expect(strong.moods.weight('joy')).toBe(0.9);
-    run(strong, 1.5);
-    expect(main(strong)).toBe('idle-1');
-    expect(strong.moods.weights().size).toBe(0);
+  it('acts out a feeling with the whole body only when the action says so', () => {
+    const face = director();
+    face.act(action({ expression: 'joy', intensity: 1 }));
+    run(face, 0.5);
+    expect(main(face)).toBe('idle-1');
+    expect(face.moods.weight('joy')).toBe(1);
+    const body = director();
+    body.act(action({ expression: 'joy', intensity: 0.9, pose: 'mood', holdMs: 500 }));
+    run(body, 4);
+    expect(main(body)).toBe('mood-joy');
+    expect(body.moods.weight('joy')).toBe(0.9);
+    run(body, 1.5);
+    expect(main(body)).toBe('idle-1');
+    expect(body.moods.weights().size).toBe(0);
   });
 
   it('plays the gesture first when an action asks for a gesture and the mood pose', () => {
@@ -142,30 +142,44 @@ describe('director', () => {
     expect(main(subject)).toBe('idle-1');
   });
 
-  it('lets what she chose win over what is automatic until its hold ends', () => {
+  it('replaces one action by the next, and ignores a second delivery of either', () => {
     const subject = director();
-    subject.act(action({ expression: 'joy', intensity: 0.5, holdMs: 1500 }));
-    run(subject, 1);
-    const automatic = action({ provenance: 'automatic', expression: 'anger', intensity: 1 });
-    expect(subject.act(automatic)).toBe(false);
-    run(subject, 0.3);
-    expect(subject.moods.weight('joy')).toBe(0.5);
-    run(subject, 0.4);
+    const chosen = action({ expression: 'joy' });
+    const automatic = action({ provenance: 'automatic', expression: 'anger', pose: 'mood' });
+    expect(subject.act(chosen)).toBe(true);
+    run(subject, 0.5);
     expect(subject.act(automatic)).toBe(true);
+    run(subject, 0.5);
     expect(main(subject)).toBe('mood-anger');
+    expect([...subject.moods.weights().keys()]).toEqual(['anger']);
+    expect([subject.act(chosen), subject.act(automatic)]).toEqual([false, false]);
   });
 
-  it('ignores a repeated delivery and does not perform the same automatic feeling twice', () => {
+  it('keeps how she feels on her face, more lightly, and returns to it from what she chose', () => {
     const subject = director();
-    const first = action({ provenance: 'automatic', expression: 'joy', intensity: 0.9, holdMs: 8000 });
-    expect(subject.act(first)).toBe(true);
-    expect(subject.act(first)).toBe(false);
-    run(subject, 6);
-    expect(main(subject)).toBe('idle-1');
-    subject.act(action({ provenance: 'automatic', expression: 'joy', intensity: 0.9, holdMs: 8000 }));
-    run(subject, 3);
-    expect(main(subject)).toBe('idle-1');
-    expect(subject.moods.weight('joy')).toBe(0.9);
+    subject.act(action({ provenance: 'automatic', expression: 'sadness', intensity: 0.8, holdMs: 500 }));
+    run(subject, 1.1);
+    expect(subject.moods.weights()).toEqual(new Map([['sadness', 0.4]]));
+    subject.act(action({ expression: 'joy', intensity: 1, holdMs: 1000 }));
+    run(subject, 0.9);
+    expect(subject.moods.weights()).toEqual(new Map([['joy', 1]]));
+    run(subject, 0.7);
+    expect(subject.moods.weights()).toEqual(new Map([['sadness', 0.4]]));
+  });
+
+  it('answers a touch, unless she is doing something she chose herself', () => {
+    const subject = director();
+    const reaction: Reaction = { expression: 'joy', intensity: 0.9, pose: 'mood', gaze: 'partner', holdMs: 1000 };
+    expect(subject.react(reaction)).toBe(true);
+    run(subject, 0.5);
+    expect(main(subject)).toBe('mood-joy');
+    expect(subject.gaze).toBe('partner');
+    subject.act(action({ expression: 'anger', holdMs: 1000 }));
+    expect(subject.react(reaction)).toBe(false);
+    run(subject, 0.9);
+    expect(subject.moods.weights()).toEqual(new Map([['anger', 0.5]]));
+    run(subject, 0.2);
+    expect(subject.react(reaction)).toBe(true);
   });
 
   it('cross-fades a gesture into itself when it is asked for again', () => {

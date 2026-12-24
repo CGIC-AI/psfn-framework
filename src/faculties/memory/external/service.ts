@@ -208,6 +208,7 @@ export class ExternalMemoryService {
       const current = filterQuarantinedMemories(this.options.quarantine,
         candidates.filter(isCurrentMemory)).memories;
       const visible = partitionVisibleMemories(current, {
+        audienceChannelId: channelId,
         trustLevel: contact.trustLevel, ...disclosure,
         canonicalContactId: contact.id,
       }).visible.map(({ id, text, type }) => ({ id, text, type }));

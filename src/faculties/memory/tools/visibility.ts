@@ -2,7 +2,6 @@ import type { MemoryStorePort } from '../memory-store-port.js';
 import { collectActiveMemories } from '../active-memory-scan.js';
 import type {
   MemoryScopeKind,
-  RetrievalAccessScope,
   MemoryScopeQuery,
   PurrMemory,
 } from '../types.js';
@@ -25,6 +24,7 @@ import { getRequestContext } from '../../../primitives/llm/request-context.js';
 import {
   evaluateRetrievalAccessDecision,
   summarizeWithheldMemories,
+  type RetrievalAccessOptions,
 } from '../retrieval/access.js';
 import type {
   SharedBackgroundResult,
@@ -64,17 +64,17 @@ type MemoryVisibilityParams = {
   canonicalContactId?: unknown;
 };
 
-type TimelineVisibilityResult =
-  | {
-    ok: true;
-    channelId: string;
-    trustLevel: TrustLevel;
-    channelVisibility: ChannelPrivacy;
-    /** Broadcast flag from channel classification (viewer context carries privacy only). */
-    broadcast: boolean;
-    canonicalContactId?: string;
-  }
-  | { ok: false; error: string };
+export interface MemoryToolVisibility {
+  ok: true;
+  channelId: string;
+  trustLevel: TrustLevel;
+  channelVisibility: ChannelPrivacy;
+  /** Broadcast flag from channel classification (viewer context carries privacy only). */
+  broadcast: boolean;
+  canonicalContactId?: string;
+}
+
+type TimelineVisibilityResult = MemoryToolVisibility | { ok: false; error: string };
 
 export type MemoryVisibilityAction =
   | 'search'
@@ -110,14 +110,6 @@ type MemoryScopeFilterResult =
 export interface MemoryVisibilityFilter {
   contactId?: string;
   scopeQuery?: MemoryScopeQuery;
-}
-
-export interface MemoryAccessOptions {
-  accessScope?: RetrievalAccessScope;
-  trustLevel: TrustLevel;
-  channelPrivacy: ChannelPrivacy;
-  broadcast: boolean;
-  canonicalContactId?: string;
 }
 
 export interface MemoryAccessPartition<T extends PurrMemory = PurrMemory> {
@@ -423,7 +415,7 @@ export async function listFilteredMemories(
 
 export function partitionVisibleMemories<T extends PurrMemory & { similarity?: number }>(
   memories: readonly T[],
-  access: MemoryAccessOptions,
+  access: RetrievalAccessOptions,
 ): MemoryAccessPartition<T> {
   const visible: T[] = [];
   const withheld: T[] = [];

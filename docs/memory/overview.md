@@ -331,6 +331,16 @@ Memory access is not similarity-only:
   surfaces); a product caller accidentally wired to the raw store throws instead
   of leaking unscoped rows (`postgres-store.ts`, `memory-store-port.ts`,
   `subject-authorized-store.ts`).
+- **Companion DMs recall by source.** In a `companion-dm:` turn a memory,
+  episode or contact shape is recalled only when the conversation it was formed
+  in may be read there (`isWithheldFromCompanionDm` in
+  `src/system/trust/policy.ts`, applied first by
+  `evaluateRetrievalAccessDecision` and `isEpisodeVisibleForTurn`). Private
+  human conversations are withheld at every sibling trust level, whatever the
+  record's sensitivity label. So is an unknown source: no recorded
+  conversation, a channel without a privacy label, or a label that awaits
+  review. Relationship facts record no source, so none are shown. The trust
+  ceilings still apply to what remains.
 - **CogSec candidacy.** Every write asserts `evaluateCogSecMemoryCandidacy`
   (risk classes, disposition allow/review/reject), optionally consuming an
   intake sink-gate decision for the `memory_write` sink; rejection throws

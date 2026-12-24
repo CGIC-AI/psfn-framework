@@ -9,7 +9,10 @@ import {
   type EpisodeSpanRef,
 } from '../../../shared/contracts/episodic-memory.js';
 import { trustAtLeast, type TrustLevel } from '../../../system/trust/types.js';
-import type { ChannelDisclosureContext } from '../../../system/trust/policy.js';
+import {
+  isWithheldFromCompanionDm,
+  type ChannelDisclosureContext,
+} from '../../../system/trust/policy.js';
 import {
   resolveMemoryRetrievalPolicy,
   type MemoryRetrievalPolicy,
@@ -846,6 +849,14 @@ function isRelatedEpisodeUseful(
 }
 
 export function isEpisodeVisibleForTurn(episode: Episode, input: EpisodicRetrievalInput): boolean {
+  // A merged episode can hold turns of another conversation, so every span counts.
+  const isWithheldSource = (channelId: string | undefined): boolean => (
+    isWithheldFromCompanionDm(input.channelId, { channelId })
+  );
+  if (isWithheldSource(episode.channelId)
+    || episode.spanRefs.some(span => isWithheldSource(span.channelId ?? episode.channelId))) {
+    return false;
+  }
   if (input.accessScope === 'companion_self_reflection' || input.accessScope === 'companion_self_creation') {
     return input.scopeQuery?.mode !== 'only'
       || episodeMatchesScopeQuery(episode, input.scopeQuery);

@@ -5,7 +5,7 @@ import { classifyChannelDisclosure, getAllowedSensitivities } from '../../system
 import type { SensitivityLevel, TrustLevel } from '../../system/trust/types.js';
 import type { ChannelPrivacy } from '../../system/trust/context-envelope.js';
 import { decodeStoredChannelVisibility } from '../../system/trust/types.js';
-import { COMPANION_DM_CHANNEL_PREFIX } from '../../shared/contracts/companion-channels.js';
+import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
 import type { TranscriptSearchPort } from '../../persistence/sessions/transcript-search-port.js';
 import { isCogSecTombstoneSessionEntry } from '../cogsec/tombstones.js';
 import { SESSION_SEARCH_SUMMARY_PROMPT_KEY } from '../identity/prompt-registry.js';
@@ -83,10 +83,6 @@ export function resolveSessionSearchViewerTrustLevel(input?: TrustLevel): TrustL
     default:
       return 'regular';
   }
-}
-
-function isCompanionDmChannel(channelId: string | undefined): boolean {
-  return channelId?.startsWith(COMPANION_DM_CHANNEL_PREFIX) === true;
 }
 
 export function resolveSessionSearchHitVisibility(

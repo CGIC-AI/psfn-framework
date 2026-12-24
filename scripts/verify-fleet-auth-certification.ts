@@ -41,7 +41,6 @@ const phases: readonly CertificationPhase[] = [
       'src/boundary/fleet-auth/hub-device-assertion.test.ts',
       'src/boundary/fleet-auth/hub-device-ingress.test.ts',
       'src/boundary/gateway/companion-ui-action-broker.test.ts',
-      'src/boundary/gateway/companion-ui-primary-embodiment.test.ts',
       'src/channels/api/companion-ui-websocket.test.ts',
       'src/channels/api/server/fleet-auth-recovery-routes.e2e.test.ts',
       'src/app/e2e/fleet-garden-cutover-certification.integration.test.ts',

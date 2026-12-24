@@ -4,12 +4,16 @@
 //   -> passive-name candidate -> SpeakingReservationPhase (Postgres arbiter
 //      store + Postgres social pot) -> ParticipationAppraiser on the decision
 //      runtime (Jev answer stubbed at the transport)
-//   -> SpeakingEgressLeasePhase (same stores) -> gateway room-reply outbound
-//   -> adapter outbound queue (channel_pull_outbound).
+//   -> SpeakingEgressLeasePhase (same stores) -> reply sender (generated text
+//      stubbed) -> gateway room-reply outbound
+//   -> adapter outbound queue (channel_pull_outbound) and the room's session.
 // Shakedown r3 showed Jev three-way `reply` argmaxes of 0.33 / 0.43 all
 // dropped as `below_confidence_bar` against minReplyConfidence 0.5; the
 // verdict and the arbiter outcome must also be visible at info level.
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../../shared/event-bus.js';
 import type { AgentResponse, SubstrateMessage } from '../../shared/contracts/runtime.js';
@@ -27,10 +31,10 @@ import { PassiveNameCandidateBuilder } from '../../core/participation/passive-na
 import { ParticipationAppraiser } from '../../core/participation/appraiser.js';
 import { RoomMessageFeatureExtractor } from '../../core/participation/room-signal.js';
 import { SpeakingReservationPhase } from '../../core/agent/arbiter/reservation-phase.js';
-import {
-  SpeakingEgressLeasePhase,
-  type EgressReplySender,
-} from '../../core/agent/arbiter/egress-lease-phase.js';
+import { SpeakingEgressLeasePhase } from '../../core/agent/arbiter/egress-lease-phase.js';
+import { isSessionEntryWithoutTurnRecord } from '../../core/session/turn-provenance.js';
+import { SessionStore } from '../../persistence/sessions/store.js';
+import { OutboundReplyDeduper } from '../../system/lifecycle/outbound-reply-dedupe.js';
 import { PostgresSpeakingArbiterStore } from '../../persistence/postgres/speaking-arbiter-store.js';
 import { PostgresSocialPotStore } from '../../persistence/postgres/social-pot-store.js';
 import { bootstrapSharedSchema } from '../../persistence/postgres/shared-schema.js';
@@ -49,6 +53,7 @@ import {
   EXTERNAL_CHANNEL_TEST_COMPANION_ID,
   EXTERNAL_CHANNEL_TEST_LIMITS,
 } from '../../test-support/external-channel-conformance.js';
+import { createAgentLoopEgressReplySender, createSessionRoomTranscript } from './egress-reply-sender.js';
 import { registerGatewayMessageHandlers } from './gateway-message-handlers.js';
 
 const TEST_IMAGE = 'postgres:16-alpine';
@@ -173,19 +178,31 @@ async function createRig(jevAnswer: DecisionOutcome) {
       wrapUpThreshold: 60,
     },
   });
-  // The generation step is the agent loop's; the delivery is the real
-  // gateway `channel.sendRoomReply` outbound onto the adapter queue.
-  const sender: EgressReplySender = {
-    deliver: async (request) => {
-      await roomReplyOutbound.send({
-        channelType: 'external',
-        channelId: request.trigger.channelId,
-        content: `${COMPANION_NAME}: mint does well in shade.`,
-        companionId: EXTERNAL_CHANNEL_TEST_COMPANION_ID,
-      });
-      return { outcome: 'delivered' };
+  const sessionDir = mkdtempSync(join(tmpdir(), 'arbiter-room-'));
+  const sessionStore = new SessionStore(sessionDir);
+  // Only the generated text is stubbed; the delivery is the real gateway
+  // `channel.sendRoomReply` outbound onto the adapter queue.
+  const sender = createAgentLoopEgressReplySender({
+    generator: {
+      handleMessage: async () => (
+        { content: `${COMPANION_NAME}: mint does well in shade.` } as AgentResponse
+      ),
     },
-  };
+    delivery: {
+      send: async (channelType, channelId, content) => {
+        await roomReplyOutbound.send({
+          channelType,
+          channelId,
+          content,
+          companionId: EXTERNAL_CHANNEL_TEST_COMPANION_ID,
+        });
+      },
+    },
+    companionName: COMPANION_NAME,
+    outboundReplyGuard: new OutboundReplyDeduper(),
+    resolveDestinationDisclosure: () => ({ channelPrivacy: 'public', broadcast: false }),
+    roomTranscript: createSessionRoomTranscript(sessionStore),
+  });
   const egressLeasePhase = new SpeakingEgressLeasePhase({
     store: arbiterStore,
     socialPot,
@@ -273,7 +290,9 @@ async function createRig(jevAnswer: DecisionOutcome) {
   return {
     adapter,
     info,
+    sessionStore,
     close: async () => {
+      rmSync(sessionDir, { recursive: true, force: true });
       await adapter.stop();
       await arbiterStore.close();
       await socialPot.close();
@@ -326,6 +345,12 @@ describe('external group room through the real speaking arbiter (znqh6)', () => 
       expect(rig.adapter.pullOutbound({ protocolVersion: 1 }).messages).toMatchObject([
         { conversationId: ROOM, text: 'Selene: mint does well in shade.' },
       ]);
+      const stored = rig.sessionStore.getRecent(`external:loopback:${ROOM}`, 10);
+      expect(stored).toMatchObject([
+        { role: 'assistant', content: 'Selene: mint does well in shade.' },
+      ]);
+      // Without this statement the next compaction of the room would swallow it.
+      expect(stored.map(isSessionEntryWithoutTurnRecord)).toEqual([true]);
     } finally {
       await rig.close();
     }

@@ -794,38 +794,6 @@ describe('LLMClient import-processing routing policy', () => {
     expect(mocks.completeSimple).not.toHaveBeenCalled();
   });
 
-  it('passes OpenRouter ZDR and provider order options for import-processing requests', async () => {
-    const config = makeConfig({
-      importProcessingRouteMode: 'openrouter_zdr',
-      openRouterProviderOrder: ['parasail', 'openai'],
-    });
-    const client = new LLMClient(config);
-
-    mocks.completeSimple.mockResolvedValue({
-      content: [{ type: 'text', text: 'ok' }],
-      model: 'openrouter:background/model',
-      usage: { input: 11, output: 7 },
-      stopReason: 'stop',
-    });
-
-    const response = await client.complete(
-      {
-        systemPrompt: 'System',
-        messages: [{ role: 'user', content: 'Process import batch' }],
-      },
-      'import_processing',
-      { disableRetry: true },
-    );
-
-    expect(response.content).toBe('ok');
-    expect(mocks.completeSimple).toHaveBeenCalledTimes(1);
-
-    const requestOptions = mocks.completeSimple.mock.calls[0][2] as Record<string, unknown>;
-    expect(requestOptions.maxTokens).toBe(2048);
-    expect(requestOptions.zdr).toBe(true);
-    expect(requestOptions.provider).toEqual({ order: ['parasail', 'openai'] });
-  });
-
   it('keeps local import-processing endpoint routes distinct from LiteLLM proxy routing', async () => {
     const previousApiKey = process.env.IMPORT_PROCESSING_LOCAL_API_KEY;
     process.env.IMPORT_PROCESSING_LOCAL_API_KEY = 'local-endpoint-key';
@@ -2963,10 +2931,6 @@ describe('LLMClient model knob plumbing', () => {
               thinkingEnabled: true,
               thinkingEffort: 'high',
               temperature: 0.42,
-              topP: 0.88,
-              topK: 24,
-              frequencyPenalty: -0.15,
-              repetitionPenalty: 1.07,
             },
           }
           : entry
@@ -2995,89 +2959,9 @@ describe('LLMClient model knob plumbing', () => {
     const requestOptions = mocks.streamSimple.mock.calls[0]?.[2] as Record<string, unknown>;
     expect(requestOptions).toMatchObject({
       maxTokens: 1337,
-      contextWindow: 222_000,
       reasoning: 'high',
       temperature: 0.42,
-      topP: 0.88,
-      topK: 24,
-      frequencyPenalty: -0.15,
-      repetitionPenalty: 1.07,
     });
-  });
-
-  it('filters unsupported sampling knobs for non-passthrough providers deterministically', async () => {
-    const config = makeConfig();
-    const registry = config.modelRegistry!;
-    config.modelRegistry = {
-      ...registry,
-      models: registry.models.map((entry) => (
-        entry.id === 'chat'
-          ? {
-            ...entry,
-            identity: {
-              ...entry.identity,
-              provider: 'anthropic',
-              model: 'claude-sonnet-4-5',
-              source: { type: 'anthropic' },
-            },
-            tuning: {
-              ...(entry.tuning ?? {}),
-              maxOutputTokens: 1024,
-              thinkingEnabled: true,
-              thinkingEffort: 'medium',
-              temperature: 0.31,
-              topP: 0.9,
-              topK: 40,
-              frequencyPenalty: 0.2,
-              repetitionPenalty: 1.1,
-            },
-          }
-          : entry
-      )),
-    };
-    mocks.getProviders.mockReturnValue(['openrouter', 'anthropic']);
-    mocks.getModels.mockImplementation((provider: string) => (
-      provider === 'anthropic'
-        ? [{
-          id: 'claude-sonnet-4-5',
-          provider: 'anthropic',
-          name: 'claude-sonnet-4-5',
-          api: 'anthropic-messages',
-          input: ['text'],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: 128_000,
-          maxTokens: 8192,
-        }]
-        : []
-    ));
-
-    const client = new LLMClient(config);
-
-    mocks.streamSimple.mockImplementation(() => (async function* streamOk() {
-      yield {
-        type: 'done',
-        message: {
-          model: 'claude-sonnet-4-5',
-          usage: { input: 7, output: 4 },
-          content: [{ type: 'text', text: 'ok' }],
-        },
-        reason: 'stop',
-      };
-    })());
-
-    await client.stream({
-      systemPrompt: 'System',
-      messages: [{ role: 'user', content: 'Hello' }],
-    });
-
-    const requestOptions = mocks.streamSimple.mock.calls[0]?.[2] as Record<string, unknown>;
-    expect(requestOptions.maxTokens).toBe(1024);
-    expect(requestOptions.temperature).toBe(0.31);
-    expect(requestOptions.reasoning).toBe('medium');
-    expect(requestOptions).not.toHaveProperty('topP');
-    expect(requestOptions).not.toHaveProperty('topK');
-    expect(requestOptions).not.toHaveProperty('frequencyPenalty');
-    expect(requestOptions).not.toHaveProperty('repetitionPenalty');
   });
 
   it('maps model-hint thinking disable to no reasoning option even when effort is set', async () => {

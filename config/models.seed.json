@@ -75,8 +75,7 @@
       ],
       "capabilities": {
         "maxOutputTokens": 393216,
-        "contextWindow": 128000,
-        "supportsReasoning": true
+        "contextWindow": 128000
       },
       "tuning": {
         "maxOutputTokens": 32768,
@@ -124,7 +123,7 @@
         "source": { "type": "openrouter" }
       },
       "purposes": [{ "purpose": "chat", "primary": false }],
-      "capabilities": { "maxOutputTokens": 393216, "contextWindow": 128000, "supportsReasoning": true },
+      "capabilities": { "maxOutputTokens": 393216, "contextWindow": 128000 },
       "tuning": { "maxOutputTokens": 32768, "thinkingEffort": "none" }
     },
     {

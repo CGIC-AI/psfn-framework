@@ -1,11 +1,23 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import fields, is_dataclass
 from datetime import datetime, timezone
 from enum import Enum
 import json
 from pathlib import Path
 from typing import Any
+
+
+async def join_task(task: asyncio.Future[Any]) -> Any:
+    """Await ``task`` without passing our own cancellation on to it.
+
+    Same contract as ``asyncio.shield``, except that a failure raised after the
+    waiter was cancelled is left for whoever joins the task next. Since Python
+    3.14 ``shield`` hands that failure to the event loop, which logs its text.
+    """
+    await asyncio.wait({task})
+    return task.result()
 
 
 def utc_now() -> datetime:

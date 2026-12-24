@@ -402,7 +402,7 @@ async def test_cli_joins_active_esphome_turn_tasks_before_closing_providers(
             turn_tasks.append(response)
             await asyncio.wait_for(response_entered.wait(), 2)
         task.cancel()
-        await asyncio.sleep(0.02)
+        await asyncio.wait({task}, timeout=2)
         assert task.done(), "CLI reconnected after a shutdown failure"
         if cleanup_failure is not None:
             with pytest.raises(ExceptionGroup, match="TaskGroup"):

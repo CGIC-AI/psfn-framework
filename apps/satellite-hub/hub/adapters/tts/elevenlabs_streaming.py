@@ -13,6 +13,7 @@ from websockets.protocol import State
 from hub.adapters.bounds import ProviderLimits, ProviderLimitError, bounded_request, decode_json
 from hub.adapters.provider_socket import ProviderSocketConnect
 from hub.devices.realtime_output import RealtimeOutputLimits
+from hub.util import join_task
 
 
 @dataclass(slots=True)
@@ -137,7 +138,7 @@ class ElevenLabsStreamingTTS:
             cleanup = asyncio.create_task(self._settle_context(ctx_id, state, sender_task))
             self._context_cleanups.add(cleanup)
             cleanup.add_done_callback(self._context_cleanups.discard)
-            await asyncio.shield(cleanup)
+            await join_task(cleanup)
 
     async def _settle_context(self, ctx_id, state, sender_task) -> None:
         if sender_task is not None:
@@ -166,7 +167,7 @@ class ElevenLabsStreamingTTS:
                 await ws.close()
                 reader = self._reader_task
                 if reader is not None:
-                    await asyncio.shield(reader)
+                    await join_task(reader)
         if self._contexts.get(ctx_id) is state:
             self._contexts.pop(ctx_id)
 
@@ -185,7 +186,7 @@ class ElevenLabsStreamingTTS:
             self._close_task = asyncio.create_task(self._settle_close())
         task = self._close_task
         try:
-            await asyncio.shield(task)
+            await join_task(task)
         finally:
             if task.done() and self._close_task is task:
                 self._close_task = None
@@ -242,7 +243,7 @@ class ElevenLabsStreamingTTS:
             if _is_open(self._ws):
                 return
             if self._reader_task is not None:
-                await asyncio.shield(self._reader_task)
+                await join_task(self._reader_task)
             uri = (f"wss://api.elevenlabs.io/v1/text-to-speech/{voice_id}/multi-stream-input"
                    f"?model_id={self._model_id}&output_format=mp3_44100_128"
                    "&inactivity_timeout=180&auto_mode=true")

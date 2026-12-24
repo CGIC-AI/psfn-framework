@@ -15,6 +15,7 @@ from hub.adapters.interfaces import TranscriptResult
 from hub.adapters.bounds import ProviderLimits, ProviderLimitError
 from hub.adapters.provider_socket import ProviderSocketConnect
 from hub.devices.realtime_output import RealtimeOutputLimits
+from hub.util import join_task
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -298,7 +299,7 @@ class DeepgramLiveSTTProvider:
             self._disconnect_task = asyncio.create_task(self._settle_disconnect())
         task = self._disconnect_task
         try:
-            await asyncio.shield(task)
+            await join_task(task)
         finally:
             if task.done() and self._disconnect_task is task:
                 self._disconnect_task = None

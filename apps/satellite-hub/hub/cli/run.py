@@ -29,6 +29,7 @@ from hub.runtime import load_runtime_config
 from hub.security.device_assertion import HubDeviceAssertionIssuer
 from hub.storage.session_cache import SessionCache
 from hub.storage.artifacts import ArtifactStore
+from hub.util import join_task
 
 
 class _VoiceCallbacks:
@@ -274,7 +275,7 @@ async def _artifact_cleanup(stores: tuple[ArtifactStore, ...], interval_seconds:
         for store in stores:
             cleanup = asyncio.create_task(asyncio.to_thread(store.cleanup))
             try:
-                await asyncio.shield(cleanup)
+                await join_task(cleanup)
             except asyncio.CancelledError:
                 try:
                     await cleanup
@@ -289,7 +290,7 @@ async def _finish_shutdown(shutdown: asyncio.Task[None]) -> None:
     cancelled = False
     while not shutdown.done():
         try:
-            await asyncio.shield(shutdown)
+            await join_task(shutdown)
         except asyncio.CancelledError:
             cancelled = True
     shutdown.result()
@@ -367,7 +368,7 @@ async def _run_runtime(project_root: Path, *, artifact_cleanup_interval_seconds:
             _run_endpoints(config=config, audio_server=audio_server, session_cache=session_cache),
             name="hub-endpoints",
         )
-        await asyncio.shield(endpoints)
+        await join_task(endpoints)
     finally:
         shutdown = asyncio.create_task(
             _shutdown_runtime(

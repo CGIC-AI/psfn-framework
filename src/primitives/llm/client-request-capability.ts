@@ -368,10 +368,9 @@ export class LLMRequestCapability {
       || !!candidate.requestBaseUrl;
   }
 
+  /** A routed endpoint's API. OpenRouter gets chat completions: pi has no other OpenAI API for it. */
   private resolveOpenAICompatibleApi(candidate: RoutingCandidate): OpenAICompatibleApi {
-    return candidate.apiKind ?? (candidate.promptCacheStrategy === 'openai_responses'
-      ? 'openai-responses'
-      : 'openai-completions');
+    return candidate.provider === 'openrouter' ? 'openai-completions' : candidate.apiKind ?? 'openai-completions';
   }
 
   private toProviderWireMessages(

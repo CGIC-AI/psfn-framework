@@ -94,7 +94,7 @@ export interface RoutingCandidate {
   /**
    * Model-agnostic provider cache engagement (E2.4): true when the
    * models.json registry-wide promptCaching policy is enabled. Distinct from
-   * the per-model `promptCacheStrategy` (openai_responses API selection).
+   * the per-model `promptCacheStrategy`, which engages it for one card.
    */
   promptCacheEnabled?: boolean;
   slotKey?: string;

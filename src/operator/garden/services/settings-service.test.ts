@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
@@ -1917,5 +1917,30 @@ describe('settings the running processes do not use yet', () => {
     expect(config.activeTimezone).toBe('Mars/Olympus');
     expect(status).toMatchObject({ status: 'degraded', divergences: [{ key: 'settings', state: 'diverged' }] });
     expect(status.detail).toContain('Mars/Olympus');
+  });
+});
+
+describe('a settings save that is refused', () => {
+  it.each<[string, Record<string, unknown>, string]>([
+    ['an unknown timezone', { activeTimezone: 'Mars/Olympus' }, 'activeTimezone'],
+    ['a timezone that is no name', { activeTimezone: 5 }, 'activeTimezone'],
+    ['an address that is none', { openRouterModelsApiUrl: 'not a url' }, 'openRouterModelsApiUrl'],
+    ['a bad value in the file of this companion', { emosimProactivity: { mode: 'sometimes' } }, '$root'],
+    ['a value of models.json', { modelRegistry: { schemaVersion: 1, models: [] } }, 'modelRegistry'],
+    ['a value of capability-tier.json', { capabilityTier: 'autonomous' }, 'capabilityTier'],
+  ])('changes nothing: %s', async (_case, refused, field) => {
+    const root = makeTempDir();
+    const applyLiveSettings = vi.fn();
+    const config = buildConfig(root, { applyLiveSettings });
+    const service = buildService(config);
+    const files = () => readdirSync(root).map(name => [name, readFileSync(join(root, name), 'utf8')]);
+    const before = { files: files(), config: { ...config } };
+
+    const result = await service.updateSettings(JSON.stringify({ extractionInterval: 9, ...refused }));
+
+    expect(result).toMatchObject({ ok: false, validationErrors: [{ field }] });
+    expect(files()).toEqual(before.files);
+    expect(config).toEqual(before.config);
+    expect(applyLiveSettings).not.toHaveBeenCalled();
   });
 });

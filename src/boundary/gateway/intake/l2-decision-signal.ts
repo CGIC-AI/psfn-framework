@@ -110,6 +110,9 @@ export function createL2DecisionSignal(deps: {
       },
       questions: INJECTION_QUESTION,
       ...(deps.companionId ? { companionId: deps.companionId } : {}),
+      // Screening has no turn of its own to take a lane from (d5e0p.26). This
+      // reaches the usage row only, never Jev.
+      usageAttribution: { chargeLane: 'background' },
     }).catch((error: unknown) => {
       log.warn('Remote intake.l2 decision unavailable', {
         mode,

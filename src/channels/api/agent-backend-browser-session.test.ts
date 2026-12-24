@@ -13,6 +13,7 @@ import { resolveConversationScopeFromMetadata } from '../../core/session/convers
 import type { SessionManager } from '../../core/session/manager.js';
 import {
   companionUiThreadChannelId,
+  isBrowserSessionAttachmentSnapshot,
   type BrowserSessionAttachmentSnapshot,
 } from '../../shared/contracts/browser-session-attachment.js';
 import type { SubstrateMessage } from '../../shared/contracts/runtime.js';
@@ -322,14 +323,17 @@ describe('a signed-in browser at the agent', () => {
   it('refuses a consistent attachment that nobody signed for', async () => {
     const agent = backend();
     const attachment = browser();
-    const other = {
-      ...attachment,
-      actor: { ...attachment.actor, principalId: OTHER_PERSON },
-      channel: { ...attachment.channel, id: companionUiThreadChannelId(COMPANION, OTHER_PERSON) },
-    };
-    await expect(agent.handleChatCompletion(browserTurn('hello', {
-      browserAttachment: other, principal: { id: OTHER_PERSON, mode: 'api_key' },
-    }))).resolves.toMatchObject({ ok: false, error: { type: 'companion_ui_capability_denied' } });
+    for (const [companionId, principalId] of [[COMPANION, OTHER_PERSON], [OTHER_COMPANION, PERSON]] as const) {
+      const other = {
+        ...attachment,
+        actor: { ...attachment.actor, companionId, principalId },
+        channel: { ...attachment.channel, companionId, id: companionUiThreadChannelId(companionId, principalId) },
+      };
+      expect(isBrowserSessionAttachmentSnapshot(other)).toBe(true);
+      await expect(agent.handleChatCompletion(browserTurn('hello', {
+        browserAttachment: other, principal: { id: principalId, mode: 'api_key' },
+      }))).resolves.toMatchObject({ ok: false, error: { type: 'companion_ui_capability_denied' } });
+    }
     await expect(agent.handleChatCompletion(browserTurn('hello', {
       companionUiCapability: undefined,
     }))).resolves.toMatchObject({ ok: false, error: { type: 'companion_ui_capability_denied' } });

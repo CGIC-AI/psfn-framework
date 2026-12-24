@@ -88,7 +88,7 @@ interface WirePostTurnRuntimeOptions {
   scheduler: Scheduler;
   agentLoop: ReflectionAgent;
   sender: MessageSender;
-  templateRuntime: Pick<ReflectionTemplateRuntime, 'runDeferredTemplate'>;
+  templateRuntime: Pick<ReflectionTemplateRuntime, 'runDeferredTemplate' | 'resolveDeferredRunWait'>;
   runtimeOptions?: ReflectionRuntimeOptions;
 }
 
@@ -500,10 +500,16 @@ export function wirePostTurnRuntime(
         throw new Error(`Deferred reflection action "${action.id}" is missing payload.templateId`);
       }
       const templateId = templateIdRaw.trim();
-      // The template run itself is unchanged. The queued post-turn action
-      // carries no durable attempt counter, so each retry opens its own bounded
-      // run rather than colliding with a previous failed one; the wrapper's
-      // idempotency key still binds class, run, and attempt exactly once.
+      const run = {
+        dedupeKey: action.dedupeKey,
+        requestedSource: action.payload.requestedSource === 'scheduled' ? 'scheduled' as const : 'manual' as const,
+        toolTurnSpent: action.payload.toolTurnSpent === true,
+      };
+      const wait = templateRuntime.resolveDeferredRunWait(templateId, run);
+      if (wait) return wait;
+      // Each retry opens its own bounded run rather than colliding with a
+      // previous failed one; the wrapper's idempotency key still binds class,
+      // run, and attempt exactly once.
       await runGovernedAutomataClass({
         runtime: runtimeOptions.automataClassLifecycle,
         spec: {
@@ -516,9 +522,7 @@ export function wirePostTurnRuntime(
         },
         briefingQuery: SCHEDULER_REFLECTION_BRIEFING_QUERY,
         work: async () => {
-          const result = await templateRuntime.runDeferredTemplate(templateId, {
-            actionId: action.id,
-          });
+          const result = await templateRuntime.runDeferredTemplate(templateId, run);
           // Template identity and status only: reflection content stays out of
           // the Bus, which carries process findings and not companion material.
           return {

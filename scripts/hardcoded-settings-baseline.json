@@ -5940,13 +5940,6 @@
     },
     {
       "file": "src/core/scheduler/reflection-template-runtime.ts",
-      "name": "createReflectionTemplateRuntime.queueDeferredTemplateRun.scheduler.register.arg0.intervalMs",
-      "value": "0",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate createReflectionTemplateRuntime.queueDeferredTemplateRun.scheduler.register.arg0.intervalMs; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/core/scheduler/reflection-template-runtime.ts",
       "name": "createReflectionTemplateRuntime.resolveReflectionSubstratePromptContext.context.recentProcessLogEntries.limit",
       "value": "2",
       "form": "object-member",

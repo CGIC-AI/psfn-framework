@@ -170,25 +170,39 @@ disabled by default so a blind cadence cannot manufacture a divergence.
 template as an `every` scheduler task (id `reflection:<templateId>`, availability
 `do_not_disturb`). `syncReflectionTasks()` unregisters stale `reflection:` tasks and
 recovers each template's last-run anchor from the metacognition journal's
-`reflection_run` entries, so a restart after a missed wall-clock slot fires the missed
-slot exactly once (`lastRunAt`) or falls back to `skipFirstRun`. Execution guards:
+`reflection_run` entries and from the scheduled starts in the reflection process log, so a
+restart after a missed wall-clock slot fires the missed slot exactly once (`lastRunAt`) or
+falls back to `skipFirstRun`. A slot counts as used once its run has started: after a
+restart, a run that did not finish goes on through the durable queue and is not fired
+again. Execution guards:
 
 - **Rapid-fire loop guard**: non-manual runs are limited to 4 executions per 60 s window;
   exceeding it throws `ReflectionTemplateLoopGuardError` and suppresses the template for a
   10-minute cooldown. Manual `run_template` always bypasses.
-- **Busy deferral**: a scheduled run that hits a busy-turn error is queued as a
-  `one-shot` deferred task (250 ms out, `waitForIdle` before execution) or, when the
-  post-turn runtime is wired, as a `DEFERRED_REFLECTION_ACTION_KIND` post-turn action
-  (`heartbeat.run_template` — a deliberately legacy spelling for durable queue rows).
+- **Busy deferral**: a run that hits a busy-turn error goes on as a
+  `DEFERRED_REFLECTION_ACTION_KIND` post-turn action (`heartbeat.run_template` — a
+  deliberately legacy spelling for durable queue rows). Scheduled and manual runs of one
+  template have separate queue entries. Without the durable queue the run fails.
+- **Quiet window**: a deferred scheduled run, or a manual run that was cut off once, waits
+  until nobody has written for the owner's episodic `inactivityThresholdMinutes`; starting
+  earlier would only get it cut off again. A deferred run has three attempts, and waiting
+  does not use one up. When all three are cut off, or the next slot comes while a scheduled
+  run still waits, it ends as failed with an error log and a terminal
+  `reflection:preempted:<id>` health event, and the next slot starts a new run.
+- **One tool turn per run**: each run has one turn with tools, and those tools can act. The
+  turn is repeated only when it was cut off before its first tool. A finished turn is kept
+  in memory for the next attempt. A turn cut off after a tool started, or lost in a
+  restart, is not repeated: a deliberation goes on from its starter evidence and is marked
+  degraded, an agent-mode run fails.
 - **Novelty gate**: only cadence-fired runs pass the reflection novelty watermark gate;
   explicit manual runs are their own justification and bypass it.
 
 Each template runs on the internal `internal:reflection:<templateId>` channel in one of
 two modes:
 
-- **Agent mode** — one `agentLoop.handleMessage` turn through the ordinary pipeline with a
-  bounded read-only introspection policy (companion-self memory scope, no overlay tools).
-- **Deliberation mode** — a read-only tool-grounding turn first, then `runDeliberation`
+- **Agent mode** — one `agentLoop.handleMessage` turn through the ordinary pipeline with
+  the companion's full configured toolset and companion-self memory scope.
+- **Deliberation mode** — a tool-grounding turn first, with the same toolset, then `runDeliberation`
   with the template's `deliberation` caps (rounds, total tokens, wall time, voices,
   USD-per-token). Recoverable evidence-grounding exhaustion degrades the run with
   metacognitive flags instead of failing it.

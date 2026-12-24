@@ -949,11 +949,10 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
               deferIfBusy: params.defer_if_busy ?? true,
             });
             if (result.queued) {
-              const queueDetail = result.deferredAction ? 'for post-turn execution.' : 'on the deferred reflection queue.';
               return {
                 content: [{
                   type: 'text',
-                  text: `Queued manual reflection run "${result.templateName}" (${result.templateId}) ${queueDetail}`,
+                  text: `Queued manual reflection run "${result.templateName}" (${result.templateId}) for post-turn execution.`,
                 }],
                 details: {
                   ...(result.deferredAction ? { deferredAction: result.deferredAction } : {}),

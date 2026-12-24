@@ -141,7 +141,10 @@ export interface ReflectionRuntimeOptions {
   reflectionStore?: ReflectionMetacognitionJournalStore;
   sessionManager?: Pick<SessionManager, 'resolveSessionChannelId' | 'getRecentMessages' | 'getRecentMessagesAtOrBefore' | 'getJournalSessionGroup'> & Partial<Pick<
     SessionManager,
-    'getConversationEvidenceWindow' | 'recordSystemMessage' | 'recordAssistantMessage'
+    | 'getConversationEvidenceWindow'
+    | 'listRecentlyActiveChannels'
+    | 'recordSystemMessage'
+    | 'recordAssistantMessage'
   >>;
   conversationalActivityWorkset?: RecoverableConversationalActivityWorksetPort;
   emotionState?: { getState(): EmotionStateSnapshot };
@@ -405,6 +408,5 @@ export interface ReflectionRunTemplateResult {
    */
   internalStateUnavailableSkipped?: boolean;
   queued?: boolean;
-  queuedVia?: 'scheduler' | 'post_turn';
   deferredAction?: PostTurnActionCandidate;
 }

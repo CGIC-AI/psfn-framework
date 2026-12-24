@@ -66,18 +66,14 @@ the thread from the gateway, and shows under a message that its reply is still
 being written, or that it was not answered.
 
 The public browser connection contains cookies only. The gateway derives the
-rest from the session: which companion, what the app may do, and the thread. No
-Satellite Hub is needed. A deployment can still send browsers through one, which
-adds spoken replies; that bridge and its explicit, server-held enrollment
-configuration are documented in
-[Satellite Hub browser routing](../apps/satellite-hub/docs/companion-browser.md).
-Serve the matching gateway, Hub, and app revisions together.
+rest from the session: which companion, what the app may do, and the thread. A
+Satellite Hub has no part in it. Serve the matching gateway and app revisions
+together.
 
 The browser emits no `hello` and no device/session/channel authority. Partner
 identity comes from the fleet session, while a strict `session.ready` frame
 provides server-owned device/place presentation and the physical capability
-ceiling. Those identities are displayed separately and neither authentication
-nor reconnection claims primary embodiment.
+ceiling. Those identities are displayed separately.
 
 Default capabilities are text input; text, subtitle, artifact, and
 tool-activity output; interrupt, presence, session-attach, approvals, and touch
@@ -87,8 +83,7 @@ their scope, so absent an ack those surfaces stay fail-closed.
 
 Microphone input is not in that default list on purpose. `microphone_pcm` is
 negotiated server-side: the gateway advertises audio input in `session.ready`
-where it has speech recognition, and for a Hub device only within that device's
-registered physical ceiling. The client maps that ceiling onto `microphone_pcm`,
+where it has speech recognition. The client maps that ceiling onto `microphone_pcm`,
 and capture is gated on the result. The browser never self-declares audio input.
 
 ## Development
@@ -220,11 +215,7 @@ never uploaded. Drawing pauses while the view is hidden, and reduced motion keep
 one pose and changes only her face. Without WebGL, or after an error, the sprite
 and the text still work.
 
-Settings → Embodiment reports whether this device is primary. Selecting **Use
-this device as primary** sends an explicit handoff against the observed server
-generation. Connecting, opening settings, and choosing an avatar never claim
-primary embodiment. Only the primary device acts out what she feels and does;
-she stands quietly on every other one.
+Every page that shows her acts out what she feels and does.
 
 ### The stage
 
@@ -387,7 +378,6 @@ Browser action frames have the exact top-level shape
 - `shards.list`, `shards.history`, `shards.interact`, `shards.interrupt`
 - `confirmations.resolve`
 - `artifact.preview`
-- `embodiment.status`, `embodiment.handoff`
 
 The authenticated gateway sends:
 
@@ -470,7 +460,7 @@ fail-closed:
 
 - Spoken-reply **playback** is wired. When the negotiated session ceiling
   advertises the `streamed_audio` output capability, the client reassembles the
-  hub's bracketed audio stream (`audio-init` text signal, base64 `audio` frames,
+  bracketed audio stream (`audio-init` text signal, base64 `audio` frames,
   `audio-end` text signal) into whole utterances, decodes them through Web
   Audio, and plays them back. The decoded amplitude drives v1 lipsync — the
   floating sprite's mouth opens on the companion's speech (amplitude only, no
@@ -479,10 +469,8 @@ fail-closed:
   over the size ceiling is dropped, never played. Sessions without the
   `streamed_audio` ceiling buffer no audio at all, so playback stays inert and
   text remains the source of truth.
-- On the gateway transport, those Hub frames arrive only through the
-  authenticated, session-bound audio-output relay. A socket without the
-  server-owned `audio_output` ceiling is never subscribed and receives zero
-  audio frames. Interrupt, pause, or authority loss stops in-flight Web Audio
+- The gateway grants no browser the `audio_output` ceiling, so the app is
+  silent today. Interrupt, pause, or authority loss stops in-flight Web Audio
   playback and closes both CSS and manifest-art mouth states.
 - While a reply is being written and the composer is empty, Send turns into
   Stop generating, in every session. While a reply is being spoken it is Stop

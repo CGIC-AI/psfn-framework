@@ -257,7 +257,7 @@ describe('AdminSubjectVisibleAuditService', () => {
 
   it('never tells a chat with another companion why the operator acted', () => {
     const { service, appendContextSystemNote } = harness({
-      recentSessionId: 'companion-dm:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222',
+      recentSessionId: 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
     });
 
     service.recordMemoryReveal({

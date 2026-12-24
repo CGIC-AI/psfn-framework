@@ -24,7 +24,7 @@ import type {
 
 export type IcpIntentionCandidateAdapterResult =
   | { kind: 'not_companion' }
-  | { kind: 'blocked'; reason: 'stale_provenance' | 'ambiguous_contact' }
+  | { kind: 'blocked'; reason: 'stale_provenance' | 'ambiguous_contact' | 'formed_outside_companion_chat' }
   | { kind: 'submitted'; result: IcpInitiationSourceResult };
 
 export interface IcpIntentionCandidateAdapter {
@@ -155,7 +155,7 @@ export function createIcpIntentionCandidateAdapter(input: {
 
       // A thread formed in another conversation is never raised with a companion.
       if (!citedConcerns.every(concern => isCompanionExchangeThread(concern, contactId))) {
-        return { kind: 'blocked', reason: 'stale_provenance' };
+        return { kind: 'blocked', reason: 'formed_outside_companion_chat' };
       }
 
       const parsedChannel = parseCompanionChannelId(payload.channelId);

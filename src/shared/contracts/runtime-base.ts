@@ -621,7 +621,8 @@ export interface MessageRoutingMetadata {
   /**
    * The conversation an internal turn writes for. Set only by the server code
    * that starts such a turn. The turn pipeline honours it on `internal:`
-   * channels and for companion chats alone, so it can only take material away.
+   * channels and for companion chats alone; the turn then sees what that chat
+   * would see.
    */
   audienceChannelId?: string;
   /**

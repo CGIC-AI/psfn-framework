@@ -103,6 +103,8 @@ describe('browser session attachment', () => {
       { ...browser, deviceActor: { ...browser.deviceActor, deviceId: 'office' } },
       { ...browser, disposition: 'created' },
       { ...browser, channel: { ...browser.channel, source: 'browser' } },
+      { ...browser, channel: { ...browser.channel, companionId: OTHER_COMPANION } },
+      { ...browser, channel: { ...browser.channel, label: 'Office' } },
       { ...browser, actor: withoutContact },
       { ...browser, actor: { ...browser.actor, contact: { ...browser.actor.contact, contactId: '' } } },
       { ...browser, actor: { ...browser.actor, operator: { ...browser.actor.operator, role: 'superuser' } } },

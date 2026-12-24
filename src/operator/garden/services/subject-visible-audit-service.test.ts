@@ -65,7 +65,7 @@ function context(
   };
 }
 
-function harness(input: { appendFails?: boolean } = {}) {
+function harness(input: { appendFails?: boolean; recentSessionId?: string } = {}) {
   const appendGardenEntry = input.appendFails
     ? vi.fn(() => { throw new Error('audit store unavailable'); })
     : vi.fn();
@@ -74,7 +74,7 @@ function harness(input: { appendFails?: boolean } = {}) {
     auditHistory: { appendGardenEntry } as unknown as AdminAuditHistoryService,
     sessionManager: {
       appendContextSystemNote,
-      listRecentSessions: vi.fn(() => [{ sessionId: 'discord:subject-home' }]),
+      listRecentSessions: vi.fn(() => [{ sessionId: input.recentSessionId ?? 'discord:subject-home' }]),
     },
     companionDataDir: '/nonexistent/subject-audit-test',
     now: () => NOW,
@@ -253,6 +253,22 @@ describe('AdminSubjectVisibleAuditService', () => {
     expect(visibleRecord).toContain('Cognitive Security quarantine item');
     expect(visibleRecord).toContain(reason);
     expect(visibleRecord).not.toContain('envelope-id-must-not-be-visible');
+  });
+
+  it('never tells a chat with another companion why the operator acted', () => {
+    const { service, appendContextSystemNote } = harness({
+      recentSessionId: 'companion-dm:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222',
+    });
+
+    service.recordMemoryReveal({
+      context: context({
+        action: 'memory.reveal',
+        resource: { ...context().resource, routeId: 'POST /api/admin/memory/:id/reveal', area: 'memory' },
+      }),
+      reason: 'Read a welfare-critical memory body to triage a report',
+    });
+
+    expect(appendContextSystemNote.mock.calls.map(([sessionId]) => sessionId as string)).toEqual(['api:companion-home']);
   });
 
   it('keeps release-raw companion-visible while discard remains operator-only', () => {

@@ -237,7 +237,7 @@ describe('ICP intention candidate adapter', () => {
       await expect(adapter.submit({
         action,
         payload: { channelId: 'human-dm', channelType: 'discord', content: 'Hi', concernIds: ['concern-1'] },
-      })).resolves.toEqual({ kind: 'blocked', reason: 'stale_provenance' });
+      })).resolves.toEqual({ kind: 'blocked', reason: 'formed_outside_companion_chat' });
       expect(submit).not.toHaveBeenCalled();
     }
   });

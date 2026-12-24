@@ -1,5 +1,6 @@
 import { checkedEscalationReason } from '../../../boundary/fleet-auth/escalation.js';
 import type { SessionManager } from '../../../core/session/manager.js';
+import { isCompanionDmChannel } from '../../../shared/contracts/companion-channels.js';
 import { readLastActiveSession } from '../../../system/lifecycle/notifications.js';
 import type { FleetAuthAction } from '../../../system/config/fleet-auth-config.js';
 import {
@@ -181,9 +182,12 @@ export class AdminSubjectVisibleAuditService {
     });
 
     if (input.companionNotice) {
-      const sessionId = readLastActiveSession(this.options.companionDataDir)?.sessionId
-        ?? this.options.sessionManager.listRecentSessions(1).at(0)?.sessionId
-        ?? COMPANION_HOME_SESSION;
+      const recentSessionId = readLastActiveSession(this.options.companionDataDir)?.sessionId
+        ?? this.options.sessionManager.listRecentSessions(1).at(0)?.sessionId;
+      // The reason is the operator's own words; a chat with another companion is not told.
+      const sessionId = recentSessionId && !isCompanionDmChannel(recentSessionId)
+        ? recentSessionId
+        : COMPANION_HOME_SESSION;
       this.options.sessionManager.appendContextSystemNote(
         sessionId,
         `[System notice: protected administration] ${narrative} `

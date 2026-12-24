@@ -293,7 +293,8 @@ describe('what a companion chat may show, and a turn that writes for one', () =>
   it.each([
     ['the nightly review', nightlyReview],
     ['the turn that writes a message', outreachTurn],
-  ])('shows %s the same', async (_name, turn) => {
+  ])('shows %s the same, also right after one for a human conversation', async (_name, turn) => {
+    expect(shown(await promptOf(turn()), 'private')).toEqual(Object.keys(SOURCES));
     const text = await promptOf(turn(CHAT));
     expect(shown(text, 'private')).toEqual([]);
     expect(shown(text, 'own')).toEqual(own.filter(([, entry]) => !entry.chatOnly).map(([name]) => name));

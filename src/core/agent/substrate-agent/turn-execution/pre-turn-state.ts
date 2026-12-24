@@ -586,8 +586,9 @@ export async function prepareTurnIdentityState(input: {
   }
 
   // An internal turn that writes for a companion chat is shown what that chat
-  // would be shown. Only the server starts internal turns, and only a companion
-  // chat is accepted here, so the field can take material away but never add any.
+  // would be shown: its own blocks, notes and appraisals, and nothing withheld
+  // from it. Only the server starts internal turns, and only a companion chat is
+  // accepted here, so the field opens no human conversation.
   const writesFor = message.routing?.audienceChannelId;
   if (message.channelId.startsWith('internal:') && isCompanionDmChannel(writesFor)) {
     conversationScope = { ...conversationScope, audienceChannelId: writesFor };

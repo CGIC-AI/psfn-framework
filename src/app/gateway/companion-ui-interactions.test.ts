@@ -80,4 +80,32 @@ describe('Companion UI interactions belong to one socket', () => {
     await expect(first.request('companion.interact', 'conversation.interrupt', { interactionId: 'same-id' }))
       .resolves.toMatchObject({ ok: true, result: { interrupted: false, interactionId: 'same-id' } });
   });
+
+  // psfn-framework-glipp
+  it('lets a key owner stop a streaming typed reply and go on in the same socket', async () => {
+    const agent = surface.agent(COMPANION_ONE);
+    let late: () => Promise<void> = async () => undefined;
+    let stopped = false;
+    agent.respond = async ({ signal, stream }) => {
+      late = () => stream(' must not arrive');
+      await stream('A long story');
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      stopped = true;
+      return '';
+    };
+    const owner = await surface.openKey(COMPANION_ONE);
+    await owner.configure('reply.deltas.v1');
+
+    const turn = owner.send('companion.interact', 'conversation.interact', { content: 'tell me a story' });
+    await eventually(() => expect(owner.deltas(turn)).toBe('A long story'));
+    await expect(owner.request('companion.interact', 'conversation.interrupt', { interactionId: turn }))
+      .resolves.toMatchObject({ ok: true, result: { interrupted: true, interactionId: turn } });
+    await expect(owner.result(turn)).resolves.toMatchObject({ ok: false, error: { code: 'cancelled' } });
+    expect(stopped).toBe(true);
+
+    await late();
+    agent.respond = async () => 'Of course.';
+    await expect(owner.say('something shorter')).resolves.toMatchObject({ ok: true, result: { content: 'Of course.' } });
+    expect(owner.deltas(turn)).toBe('A long story');
+  });
 });

@@ -75,7 +75,11 @@ const RESOURCE_PHYSICAL_CEILING: Readonly<Record<CompanionUiActionResource, Read
   // Reading the text thread needs exactly the capability that wrote it.
   'conversation.history': physicalCeiling(['text'], []),
   'conversation.interact': physicalCeiling(['text'], []),
-  'conversation.interrupt': physicalCeiling(['audio_output'], []),
+  // Stopping a reply needs what starting one needed (psfn-framework-glipp). It
+  // grants nothing new: a socket can only end a turn it started itself, and it
+  // learns nothing by doing so. Speech exists only behind `audio_output`, so a
+  // session without that has none to stop.
+  'conversation.interrupt': physicalCeiling(['text'], []),
   'conversation.touch': physicalCeiling(['touch'], []),
   'conversation.audio': physicalCeiling(['audio_input', 'speech_to_text'], []),
   'shards.list': physicalCeiling([], ['status']),

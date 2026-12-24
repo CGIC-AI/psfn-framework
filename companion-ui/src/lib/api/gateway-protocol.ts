@@ -381,7 +381,7 @@ export function mapCapabilities(
     input,
     output,
     control: [
-      ...(physical.includes('audio_output') ? ['interrupt' as const] : []),
+      ...(physical.includes('text') ? ['interrupt' as const] : []),
       ...(telemetry.includes('approvals') ? ['approvals' as const] : []),
       ...(physical.includes('touch') ? ['touch' as const] : []),
     ],

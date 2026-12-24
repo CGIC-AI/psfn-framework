@@ -12,7 +12,6 @@ import {
   createDefaultObserverEvalSidecarLeverSettings,
   createDefaultObserverEvalSidecarSettings,
   type SubstrateConfig,
-  sanitizeCoreSubstrateConfig,
 } from '../../../system/config/runtime-config-contracts.js';
 import {
   createEligibilityGate,
@@ -36,6 +35,7 @@ import {
   createRuntimeVoiceSttConnector,
   createRuntimeVoiceTtsConnector,
   hydrateCanonicalStartupConfig,
+  createCompanionCoreConfig,
   installPromotedToolsPersistenceHook,
   resolveRuntimeVoiceProviderGate,
   resolveRuntimeVoiceSttProvider,
@@ -1065,8 +1065,8 @@ describe('installPromotedToolsPersistenceHook', () => {
     const config = fromPartial<SubstrateConfig>({ dataDir: '/runtime/system-data' });
     // Startup hydration installs the file-backed hook first ...
     installPromotedToolsPersistenceHook(config, { configStore });
-    // ... then the agent runtime is built from a sanitized shallow copy ...
-    const coreConfig = sanitizeCoreSubstrateConfig(config);
+    // ... then the agent runtime is built from a sanitized copy ...
+    const coreConfig = createCompanionCoreConfig(config);
     // ... and only afterwards is the gateway writer installed.
     const writeSystemData = vi.fn(async () => ({ ok: true as const }));
     installPromotedToolsPersistenceHook(config, { configStore, systemDataWriter: { writeSystemData } });

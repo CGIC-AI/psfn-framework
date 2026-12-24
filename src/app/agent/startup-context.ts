@@ -34,13 +34,13 @@ import { setRuntimeChannelClassificationEpochs } from '../../system/trust/runtim
 import { CHARGE_POLICY_FILE_NAME } from '../../system/config/charge-policy-config.js';
 import {
   buildRuntimeChannelsConfigOverrides,
+  createCompanionCoreConfig,
 } from '../startup/support/bootstrap-helpers.js';
 import { resolveStartupPreflightBundle } from '../startup/support/startup-preflight.js';
 import { emitEligibilityDecisionTelemetry } from '../startup/support/eligibility-telemetry.js';
-import {
-  sanitizeCoreSubstrateConfig,
-  type CoreSubstrateConfig,
-  type SubstrateConfig,
+import type {
+  CoreSubstrateConfig,
+  SubstrateConfig,
 } from '../../system/config/runtime-config-contracts.js';
 import type { RuntimeChannelsConfig } from '../../channels/backplane/config.js';
 import type { RuntimePathSnapshot } from '../../persistence/layout.js';
@@ -109,7 +109,7 @@ export function prepareAgentStartupContext(input: {
     secretAuthority: 'agent',
     logger: input.log,
   });
-  const coreConfig = sanitizeCoreSubstrateConfig(config);
+  const coreConfig = createCompanionCoreConfig(config);
   logAgentStartupHydrationDiagnostics(input.log, startupHydration.diagnostics);
 
   const { pathSnapshot, trustPolicyConfig, schedulerConfig, chargePolicyConfig } = startupHydration;

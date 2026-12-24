@@ -678,9 +678,10 @@ fleetAuth:
   # credentials.*Ref); the gateway fails closed at startup when a referenced
   # env var is unset. List every env-kind reference here so the chart owns
   # the wiring (never kubectl set env). Each entry supplies an uppercase env
-  # name plus exactly one of a Secret reference (secretRef.name +
-  # secretRef.key) or a plain non-secret value. The authority-floor root is
-  # reserved to authorityFloor above and must not be repeated here.
+  # name plus a Secret reference (secretRef.name + secretRef.key). Only
+  # API_CORS_ALLOWLIST and NODE_EXTRA_CA_CERTS, which are not secret, may set
+  # value instead. The authority-floor root is reserved to authorityFloor
+  # above and must not be repeated here.
   # References resolved from the credential vault instead of env need no
   # entry.
   credentialEnv: []

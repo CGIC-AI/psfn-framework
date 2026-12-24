@@ -167,3 +167,22 @@ test('comes back after the graphics card dropped the picture', async ({ page }) 
   expect(found.drawnWithoutCard).toBe(0);
   expect(found.after.purple).toBeGreaterThan(found.before.purple * 0.9);
 });
+
+test('is sharp although the graphics card went away while she was loading', async ({ page }) => {
+  await open(page);
+  const size = await page.evaluate(async () => {
+    const { fixture } = window;
+    const { canvas, stage } = fixture.open();
+    const settle = () => new Promise(resolve => { setTimeout(resolve, 200); });
+    const loss = fixture.graphics(canvas).getExtension('WEBGL_lose_context')!;
+    loss.loseContext();
+    await settle();
+    await stage.load({ data: fixture.companionModel() });
+    loss.restoreContext();
+    await settle();
+    const { width, height, clientWidth, clientHeight } = canvas;
+    stage.dispose();
+    return { drawn: [width, height], shown: [clientWidth, clientHeight] };
+  });
+  expect(size.drawn).toEqual(size.shown);
+});

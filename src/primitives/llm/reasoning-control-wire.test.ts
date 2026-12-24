@@ -188,7 +188,7 @@ describe('thinking control on the provider wire', () => {
       ['DeepSeek at a requested effort', DEEPSEEK, { thinkingEffort: 'low' }, {}, { limit: 8192, reasoning: { effort: 'low' } }],
       ['DeepSeek switched off', DEEPSEEK, { thinkingEnabled: false }, {}, SWITCHED_OFF],
       ['DeepSeek on a card that declares reasoning and names no effort', DEEPSEEK, {}, { supportsReasoning: true }, SWITCHED_OFF],
-      ['DeepSeek as models.seed.json ships it', DEEPSEEK, { thinkingEffort: 'none' }, { supportsReasoning: true }, SWITCHED_OFF],
+      ['DeepSeek as models.seed.json ships it', DEEPSEEK, { thinkingEffort: 'none' }, {}, SWITCHED_OFF],
       ['DeepSeek on a card that says it cannot reason', DEEPSEEK, {}, { supportsReasoning: false }, { limit: 200 }],
       ['GLM 5.4 at its default', GLM, {}, {}, { limit: 8192 }],
       ['GLM 5.4, which cannot be switched off', GLM, { thinkingEnabled: false }, { supportsReasoning: true }, { limit: 8192 }],

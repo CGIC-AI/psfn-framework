@@ -6,7 +6,10 @@ import {
   COMPANION_PCM_WORKLET_NAME,
 } from './pcm16-downsampler.js';
 
-const MAX_QUEUED_PCM_CHUNKS = 8;
+/** Chunks of 20 ms under way at once: a round trip may last longer than one. The gateway accepts 32. */
+const MAX_UNANSWERED_PCM_CHUNKS = 16;
+/** Two seconds of speech may wait while the page or the line is busy. */
+const MAX_QUEUED_PCM_CHUNKS = 100;
 
 interface MicrophoneTrackLike {
   addEventListener(type: 'ended', listener: () => void): void;
@@ -68,7 +71,7 @@ export class BrowserMicrophoneCapture {
   private opened: OpenBrowserMicrophone | null = null;
   private relayStarted = false;
   private readonly queued: Uint8Array[] = [];
-  private pumpTask: Promise<void> | null = null;
+  private readonly unanswered = new Set<Promise<void>>();
   private failureReported = false;
 
   constructor(
@@ -76,7 +79,6 @@ export class BrowserMicrophoneCapture {
     private readonly options: {
       readonly openMicrophone?: BrowserMicrophoneOpener;
       readonly onFailure: (error: Error) => void;
-      readonly maxQueuedChunks?: number;
     },
   ) {}
 
@@ -124,28 +126,26 @@ export class BrowserMicrophoneCapture {
       this.fail(new Error('Browser microphone produced a malformed PCM chunk'));
       return;
     }
-    const maxQueuedChunks = this.options.maxQueuedChunks ?? MAX_QUEUED_PCM_CHUNKS;
-    if (this.queued.length >= maxQueuedChunks) {
+    if (this.queued.length >= MAX_QUEUED_PCM_CHUNKS) {
       this.fail(new Error('Browser microphone relay backlog was exceeded'));
       return;
     }
     this.queued.push(chunk.slice());
-    this.pumpTask ??= this.pump();
+    this.pump();
   }
 
-  private async pump(): Promise<void> {
-    try {
-      while (this.phase === 'active' && this.queued.length > 0) {
-        const chunk = this.queued.shift();
-        if (chunk) await this.relay.write(chunk);
-      }
-    } catch (error) {
-      this.fail(microphoneError(error));
-    } finally {
-      this.pumpTask = null;
-      if (this.phase === 'active' && this.queued.length > 0) {
-        this.pumpTask = this.pump();
-      }
+  /** Sends what waits, in order, for as long as the gateway keeps answering. */
+  private pump(): void {
+    while (this.phase === 'active' && this.unanswered.size < MAX_UNANSWERED_PCM_CHUNKS) {
+      const chunk = this.queued.shift();
+      if (!chunk) return;
+      const answer = (async () => this.relay.write(chunk))()
+        .catch((error: unknown) => { this.fail(microphoneError(error)); })
+        .finally(() => {
+          this.unanswered.delete(answer);
+          this.pump();
+        });
+      this.unanswered.add(answer);
     }
   }
 
@@ -163,7 +163,7 @@ export class BrowserMicrophoneCapture {
     this.opened = null;
     this.queued.length = 0;
     await opened?.close().catch(() => undefined);
-    await this.pumpTask?.catch(() => undefined);
+    await Promise.all(this.unanswered);
     if (this.relayStarted) {
       this.relayStarted = false;
       await this.relay.stop();

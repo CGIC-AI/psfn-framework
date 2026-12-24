@@ -48,6 +48,7 @@ import {
   buildApprovalRoutingExecution,
   buildCapabilityMatrixExecutionPlan,
   collectDisabledToolProofFailures,
+  denyScopedApprovals,
   evaluateApprovalRoutingProbe,
   evaluateCapabilityMatrix,
 } from '../lib/capability-matrix.mjs';
@@ -265,6 +266,7 @@ async function approvalEvidence(tier, { path = APPROVAL.args.path, isolated = tr
   try {
     const { content, details } = await tool.execute('approval', args);
     return {
+      approvalBoundary,
       scope: path,
       gatewayAuditRows,
       confirmationSurface: {
@@ -354,6 +356,28 @@ test('a gateway that routes the approval probe any other way turns it red', asyn
     approvalVerdict('apprentice', queued),
     'route_approval -> approval_route_without_gateway_code',
   );
+});
+
+test('cleanup denies the queued approval, and says so when the deployment did not', async () => {
+  const { approvalBoundary, scope } = await approvalEvidence('apprentice');
+  // The Garden answers both routes with HTTP 200, also when it finds no approval of this companion.
+  const cleanUpAs = (companionId) => denyScopedApprovals({
+    scope,
+    gardenRequest: async (_path, init) => ({
+      ok: true,
+      status: 200,
+      body: init
+        ? await approvalBoundary.resolveConfirmationForOwner(companionId, JSON.parse(init.body))
+        : { available: true, entries: approvalBoundary.listPendingConfirmations() },
+    }),
+  });
+
+  await assert.rejects(cleanUpAs('companion-other'), /could not deny disposable approval .* status not_found/u);
+  assert.equal(approvalBoundary.listPendingConfirmations().length, 1);
+
+  const [{ id }] = approvalBoundary.listPendingConfirmations();
+  assert.deepEqual(await cleanUpAs('companion-drift'), [{ id, status: 'denied' }]);
+  assert.deepEqual(approvalBoundary.listPendingConfirmations(), []);
 });
 
 test('there is one probe for every token a real tool action can require', () => {

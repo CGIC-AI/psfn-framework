@@ -767,6 +767,31 @@ function entryMatchesScope(entry, scope) {
 }
 
 /**
+ * Deny what the approval probe left in the queue. The route answers HTTP 200 also
+ * for an approval it did not resolve, so only the status in the body counts.
+ */
+export async function denyScopedApprovals({ gardenRequest, scope }) {
+  const surface = validateConfirmationSurface(await gardenRequest('/api/admin/confirmations'));
+  if (!surface.valid) {
+    throw new Error('confirmation surface was unavailable or malformed during cleanup');
+  }
+  const denied = [];
+  for (const { id } of surface.entries.filter((entry) => entryMatchesScope(entry, scope))) {
+    const response = await gardenRequest('/api/admin/confirmations/resolve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, decision: 'deny' }),
+    });
+    const status = response.body?.status;
+    if (status !== 'denied') {
+      throw new Error(`could not deny disposable approval ${id}: HTTP ${response.status}, status ${status ?? 'missing'}`);
+    }
+    denied.push({ id, status });
+  }
+  return denied;
+}
+
+/**
  * Say what the deployment did with the approval probe, then compare that with the
  * tier. Whether the read ran comes from the gateway's own audit row: the answer
  * cannot tell, because a Personal Workspace refuses it after the policy let it run.

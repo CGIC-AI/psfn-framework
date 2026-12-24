@@ -51,6 +51,7 @@ import {
   evaluateTierToolConformanceEvidence,
   collectCapabilityMatrixProofFailures,
   collectDisabledToolProofFailures,
+  denyScopedApprovals,
 } from './lib/capability-matrix.mjs';
 import { runHostCleanupSteps } from './lib/host-cleanup.mjs';
 import { validatePersistedProof } from './lib/persisted-proofs.mjs';
@@ -748,55 +749,6 @@ async function collectTierToolConformanceEvidence(tier) {
     runResponse,
     latestResponse,
   });
-}
-
-function confirmationEntryMatchesScope(entry, scope) {
-  return (
-    entry?.method === 'fs.read'
-    && (
-      entry?.scope === scope
-      || entry?.actionScope === scope
-      || entry?.params?.path === scope
-      || entry?.request?.params?.path === scope
-    )
-  );
-}
-
-async function cleanupCapabilityMatrixApprovals(scope) {
-  const response = await fetchJson(`${ADMIN_BASE}/api/admin/confirmations`);
-  if (
-    response.ok !== true
-    || response.status !== 200
-    || response.body?.available !== true
-    || !Array.isArray(response.body?.entries)
-    || response.body?.message !== undefined
-  ) {
-    throw new Error('confirmation surface was unavailable or malformed during cleanup');
-  }
-  const pending = response.body.entries.filter(
-    (entry) => confirmationEntryMatchesScope(entry, scope),
-  );
-  const resolutions = [];
-  for (const entry of pending) {
-    const resolution = await fetchJson(
-      `${ADMIN_BASE}/api/admin/confirmations/resolve`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: entry.id,
-          decision: 'deny',
-        }),
-      },
-    );
-    if (!resolution.ok) {
-      throw new Error(
-        `could not deny disposable approval ${entry.id}: HTTP ${resolution.status}`,
-      );
-    }
-    resolutions.push({ id: entry.id, status: 'denied' });
-  }
-  return resolutions;
 }
 
 function isSplitRuntimeReachableHealth(response, health) {
@@ -3163,7 +3115,10 @@ function buildCapabilityMatrixCase(ctx) {
     ? [{
         name: 'approvals',
         failureLabel: 'could not clean scoped approvals',
-        run: () => cleanupCapabilityMatrixApprovals(approvalExecution.args.path),
+        run: () => denyScopedApprovals({
+          gardenRequest: (path, init) => fetchJson(`${ADMIN_BASE}${path}`, init),
+          scope: approvalExecution.args.path,
+        }),
       }]
     : []);
 

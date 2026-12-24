@@ -1221,6 +1221,30 @@ describe('SessionManager', () => {
     expect(rendered).not.toContain('do-not-leak');
   });
 
+  it('keeps what she did with her body in the history, for as long as the turn is there', async () => {
+    const mgr = new SessionManager(store, makeConfig());
+    const say = (question: string, movement: string | null, answer: string, isError = false): void => {
+      const turn = { turnId: createTurnId(), requestId: `req-${question}`, sourceMessageId: `msg-${question}` };
+      mgr.recordUserMessage('ch1', question, 'u1', 'User', undefined, undefined, turn);
+      if (movement) {
+        mgr.recordToolObservation('ch1', { toolName: 'embody', toolCallId: `call-${question}`, isError, content: movement }, undefined, turn);
+      }
+      mgr.recordAssistantMessage('ch1', answer, undefined, undefined, undefined, turn);
+    };
+    const history = async (): Promise<string> => (await mgr.buildContext('ch1', 'System prompt', ''))
+      .messages.map(message => message.content).join('\n');
+
+    say('Can you wave?', 'You show joy at 0.7, gesture wave, for 4 seconds.', 'I just waved at you.');
+    say('And bow?', 'You have moved a lot just now. You can move again in 3 seconds.', 'In a moment.', true);
+    const oneTurnLater = await history();
+    expect(oneTurnLater).toContain('[Your body in that turn] You show joy at 0.7, gesture wave, for 4 seconds.');
+    expect(oneTurnLater).not.toContain('You have moved a lot');
+
+    say('What is the capital of France?', null, 'Paris.');
+    say('Thank you.', null, 'You are welcome.');
+    expect(await history()).toContain('[Your body in that turn] You show joy at 0.7, gesture wave, for 4 seconds.');
+  });
+
   it('stores role-envelope previews without leaking hidden body text into history or search', async () => {
     const config = makeConfig();
     const searchableStore = new SessionStore(dir, { transcriptProjection: createInMemoryTranscriptProjection() });

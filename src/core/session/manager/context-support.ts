@@ -69,6 +69,13 @@ function renderImageToolHistoryProvenance(
     + `Assistant text alone never creates an attachment; ${nextRequest}.`;
 }
 
+/** Without a trace of it she takes a wave back one turn later. The stored summary outlives masking. */
+function renderBodyMovementHistory(metadata: ToolObservationMetadata): string | null {
+  return metadata.toolName === 'embody' && metadata.isError === false && metadata.contextSummary
+    ? `[Your body in that turn] ${metadata.contextSummary}`
+    : null;
+}
+
 // Minute-resolution provenance stamp for rendered history. Returns undefined on
 // missing/invalid timestamps so context assembly never crashes on bad data.
 function entryStampLabel(timestamp: number): string | undefined {
@@ -366,7 +373,8 @@ export function entriesToMessages(
     if (entry.role === 'tool') {
       const toolObservation = parseToolObservationMetadata(entry.metadata);
       if (toolObservation) {
-        const content = renderImageToolHistoryProvenance(entry, toolObservation);
+        const content = renderImageToolHistoryProvenance(entry, toolObservation)
+          ?? renderBodyMovementHistory(toolObservation);
         if (!content) continue;
         const stampLabel = entryStampLabel(entry.timestamp);
         messages.push({

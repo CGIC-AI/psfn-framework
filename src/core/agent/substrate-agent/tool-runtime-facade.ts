@@ -597,9 +597,9 @@ export class ToolRuntimeFacade {
    * Compact Hybrid Code Mode provider wire projection for the exact async turn.
    * When `execute` is active on this turn, ships only the minimal wire set
    * (`tool_search`, `execute`, permit-bound egress tools, plus any active tool
-   * explicitly demanded by the participant message) while keeping the full
-   * gated active tool set executable inside `execute`'s `sdk` namespace and via
-   * the scheduler.
+   * explicitly demanded by the participant message, plus her body while the
+   * participant sees it) while keeping the full gated active tool set executable
+   * inside `execute`'s `sdk` namespace and via the scheduler.
    */
   resolveOwnedTurnProviderWireTools(): readonly AgentTool<any>[] | undefined {
     const activeTools = this.resolveOwnedTurnTools();
@@ -608,14 +608,12 @@ export class ToolRuntimeFacade {
     const messageContent = typeof context?.message.content === 'string'
       ? context.message.content
       : '';
-    const explicitlyRequestedToolNames = messageContent.length > 0
+    const directToolNames = messageContent.length > 0
       ? resolveExplicitlyRequestedToolNames(messageContent, activeTools.map(tool => tool.name))
-      : undefined;
-    return selectHybridCodeModeWireTools(activeTools, {
-      ...(explicitlyRequestedToolNames && explicitlyRequestedToolNames.length > 0
-        ? { explicitlyRequestedToolNames }
-        : {}),
-    });
+      : [];
+    // A smile that has to be searched for and scripted first comes seconds late, or not at all.
+    if (context?.message.routing?.companionUiPage?.seen) directToolNames.push('embody');
+    return selectHybridCodeModeWireTools(activeTools, { directToolNames });
   }
 
   getActiveTurnTools(): readonly AgentTool<any>[] {

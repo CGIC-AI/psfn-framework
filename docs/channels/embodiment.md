@@ -68,8 +68,9 @@ client drops its connection on an event it does not know:
 Ask only while something can draw her, and stop while the page is in the
 background: it is how her tool knows whether a screen can show her. For a message from a page that is connected directly and has
 `embodiment.v1` right then, her prompt also says that the person sees her body
-now and that she can wave or smile with `embody`. A page whose replies are read
-aloud (`speech.v1`) has her write words that can be spoken.
+now and that she can wave or smile with `embody`, and the model gets that tool
+directly instead of having to find it through `tool_search` and `execute`. A page
+whose replies are read aloud (`speech.v1`) has her write words that can be spoken.
 
 ## What moves her
 
@@ -77,8 +78,9 @@ aloud (`speech.v1`) has her write words that can be spoken.
 exists on every capability tier. Every field is optional, but one must be given.
 What she leaves out stays as it is. Her choice shows at once and holds for 6
 seconds, or for 0.5 to 30 seconds as she likes. The result says whether a screen
-that can show it is connected, and never claims that anyone looked. After six
-movements in 30 seconds she has to wait. Shards and subagents cannot move her.
+that can show it is connected, and never claims that anyone looked. What she did
+stays in the conversation, so that a turn later she still knows she waved. After
+six movements in 30 seconds she has to wait. Shards and subagents cannot move her.
 
 **Her feelings do**, in between. After each turn, fixed rules pick an expression
 for her emotional state; no model is asked. The labels of that state decide. If

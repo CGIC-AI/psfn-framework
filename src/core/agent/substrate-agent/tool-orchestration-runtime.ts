@@ -412,12 +412,8 @@ export function applyActiveToolsToAgent(
 }
 
 interface SelectHybridCodeModeWireToolsOptions {
-  /**
-   * Active tool names explicitly commanded by the participant message (e.g.
-   * "call memory with ..."), kept directly on the provider wire alongside the
-   * core Hybrid Code Mode surface so explicit-tool contracts remain satisfied.
-   */
-  explicitlyRequestedToolNames?: readonly string[];
+  /** Active tools this turn needs directly on the provider wire, alongside the core Hybrid Code Mode surface. */
+  directToolNames?: readonly string[];
 }
 
 /**
@@ -426,7 +422,7 @@ interface SelectHybridCodeModeWireToolsOptions {
  *
  * - Keeps `tool_search`, `execute`, and direct permit-bound egress / turn
  *   control tools (`notify`, `mcp`, `publication`, `response_control`).
- * - Preserves explicitly requested active tools from participant directives.
+ * - Preserves the active tools this turn needs directly, such as those the participant names.
  * - Falls back transparently to the full active tool list on turns where
  *   `execute` is not active (0-tool turns, ICP candidate notify-only turns,
  *   maintenance read-only turns, or `disabledTools: ['execute']`).
@@ -438,13 +434,8 @@ export function selectHybridCodeModeWireTools(
   if (!activeTools.some(tool => tool.name === 'execute')) {
     return [...activeTools];
   }
-  const explicit = options.explicitlyRequestedToolNames && options.explicitlyRequestedToolNames.length > 0
-    ? new Set(options.explicitlyRequestedToolNames)
-    : null;
-  return activeTools.filter(tool => (
-    HYBRID_CODE_MODE_DIRECT_WIRE_TOOLS.has(tool.name)
-    || (explicit !== null && explicit.has(tool.name))
-  ));
+  const direct = new Set(options.directToolNames);
+  return activeTools.filter(tool => HYBRID_CODE_MODE_DIRECT_WIRE_TOOLS.has(tool.name) || direct.has(tool.name));
 }
 
 interface BuildAdaptiveToolSnapshotParams {

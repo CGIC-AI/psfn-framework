@@ -74,8 +74,8 @@ export function expressionOfFeeling(
   present: EmbodimentExpression,
 ): FeltExpression {
   // Only an uncertain reading can come in this low. Its certainty is not her
-  // feeling: with the weight taken out again, her face does not jump each time
-  // a conversation crosses the certainty line of the telemetry rules.
+  // feeling: with the weight taken out again, her face seldom changes just
+  // because a conversation crosses the certainty line of the telemetry rules.
   const weight = confidence <= UNCERTAIN_WEIGHT ? UNCERTAIN_WEIGHT : 1;
   // Dominance colours a feeling but is not one: alone it moves nothing.
   const strength = (Math.abs(vad.valence) + Math.abs(vad.arousal)) / 2 / weight;

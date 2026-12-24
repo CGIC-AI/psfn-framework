@@ -12,14 +12,18 @@ const hub = {
 };
 
 /** The Companion UI behind the sign-in of the canonical origin. */
-function render(overrides: { satelliteHub?: unknown; ingress?: Record<string, unknown> } = {}): string {
+function render(overrides: { satelliteHub?: unknown; ingress?: Record<string, unknown>; guestMode?: string } = {}): string {
   const result = spawnSync('helm', ['template', 'psfn', 'deploy/helm/psfn', '--values', '-'], {
     encoding: 'utf8',
     input: JSON.stringify({
       secrets: { create: false, existingSecret: 'companion-ui-test-app' },
       postgres: { auth: { existingSecret: 'companion-ui-test-postgres' } },
       fleetAuth: { enabled: true },
-      companionUiTest: { enabled: true, image: { repository: 'registry.example/companion-ui', tag: '1.2.3' } },
+      companionUiTest: {
+        enabled: true,
+        image: { repository: 'registry.example/companion-ui', tag: '1.2.3' },
+        ...(overrides.guestMode ? { guestMode: overrides.guestMode } : {}),
+      },
       ...(overrides.satelliteHub ? { satelliteHub: overrides.satelliteHub } : {}),
       ingress: {
         enabled: true,
@@ -38,6 +42,10 @@ describe('Companion UI in the chart', () => {
     expect(findObject(manifest, 'Deployment', 'psfn-satellite-hub')).toBeUndefined();
     expect(extractContainerEnv(manifest, 'psfn-gateway', 'gateway').get('FLEET_SSO_COMPANION_UI_ORIGIN')?.value)
       .toMatch(/^http:\/\/psfn-/u);
+  });
+
+  it('ignores the guest mode that values of a deployment may still carry', () => {
+    expect(render({ guestMode: 'explicit' })).toBe(render());
   });
 
   it('sends everything on the canonical origin, the browser socket included, to the gateway', () => {

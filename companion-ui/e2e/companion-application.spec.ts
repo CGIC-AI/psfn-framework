@@ -85,8 +85,8 @@ async function attachCluster(page: Page, initial: Partial<Cluster> = {}) {
     let body: unknown;
     switch (pathname) {
       case '/v1/fleet-auth/session/status':
-        body = signedIn ? { schemaVersion: 1, state: 'signed_in', displayStateBinding, guestMode: 'disabled', websocketPath: pathFor(CANOPY), human: { provider: cluster.provider, label: 'Partner', role: 'owner' } }
-          : { schemaVersion: 1, state: 'signed_out', guestMode: 'disabled' };
+        body = signedIn ? { schemaVersion: 1, state: 'signed_in', displayStateBinding, websocketPath: pathFor(CANOPY), human: { provider: cluster.provider, label: 'Partner', role: 'owner' } }
+          : { schemaVersion: 1, state: 'signed_out' };
         break;
       case '/v1/fleet-auth/session/csrf': body = { csrfToken: 'c'.repeat(43) }; break;
       case '/v1/fleet-auth/session/refresh': body = { csrfToken: 'c'.repeat(43), principalStatus: 'active', idleExpiresAt: new Date(Date.now() + cluster.idleMs).toISOString(), absoluteExpiresAt: new Date(Date.now() + 7200_000).toISOString() }; break;
@@ -130,8 +130,6 @@ async function attachCluster(page: Page, initial: Partial<Cluster> = {}) {
         }
         case 'conversation.interrupt': result = { interrupted: true, interactionId: frame.body.interactionId }; break;
         case 'confirmations.resolve': result = { id: frame.body.id, status: frame.body.decision === 'approve' ? 'approved' : 'denied', message: 'Recorded', executed: false }; break;
-        case 'embodiment.status': result = { generation: 0, version: 0, primaryPresent: false, currentDeviceIsPrimary: false, lastDecision: null }; break;
-        case 'embodiment.handoff': result = { generation: 1, version: 1, primaryPresent: true, currentDeviceIsPrimary: true, lastDecision: { decision: 'handoff', reason: 'user_requested', decidedAt: new Date().toISOString() } }; break;
         default: return;
       }
       socket.send(JSON.stringify({ schemaVersion: 1, type: 'result', requestId: frame.requestId, ok: true, result }));
@@ -315,18 +313,6 @@ test('keeps words and drawn sprites on a device without 3D', async ({ page }) =>
   await expect(page.locator('.avatar-view .avatar-character')).toBeVisible();
 });
 
-test('claims primary embodiment only after an explicit device handoff', async ({ page }) => {
-  const { frames } = await attachCluster(page);
-  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
-  await expect(page.getByText('No device is currently the primary embodiment.', { exact: true })).toBeVisible();
-  expect(frames.some(frame => frame.resource === 'embodiment.handoff')).toBe(false);
-  await page.getByRole('button', { name: 'Use this device as primary', exact: true }).click();
-  await expect(page.getByText('This device is the primary embodiment.', { exact: true })).toBeVisible();
-  expect(frames.find(frame => frame.resource === 'embodiment.handoff')).toEqual({
-    companionId: CANOPY, resource: 'embodiment.handoff', body: { expectedGeneration: 0, decisionId: expect.any(String), reason: 'user_requested' },
-  });
-});
-
 for (const boundary of ['companion selection', 'socket loss', 'approval polling'] as const) {
   test(`clears another tab’s same-label account state on ${boundary}`, async ({ page }) => {
   const { switchAccount, sockets } = await attachCluster(page);
@@ -440,7 +426,7 @@ test('says when nobody is signed in and offers the sign-in page', async ({ page 
   signOut();
   sockets.get(CANOPY)!.close({ code: 4401, reason: 'authority changed' });
   await expect(page.getByText('You are signed out. Sign in to talk with your companion.', { exact: true })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toHaveAttribute('href', '/fleet/login');
+  await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toHaveAttribute('href', '/fleet/login/companion-ui');
   await expect(page.getByText('Private words', { exact: true })).toHaveCount(0);
   await expect(page.getByLabel('Message your companion', { exact: true })).toBeDisabled();
 });

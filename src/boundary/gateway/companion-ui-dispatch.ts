@@ -4,71 +4,38 @@ import type { CompanionEventRelay } from '../../channels/backplane/companion-rel
 import {
   companionUiPromptContent,
   compileCompanionUiAction,
-  type CompanionUiActionResource,
   type CompiledCompanionUiAction,
 } from '../fleet-auth/companion-ui-action.js';
-import type { PrimaryEmbodimentAuthorityPort } from '../fleet-auth/primary-embodiment.js';
 import {
   CompanionUiActionDeniedError,
   type CompanionUiAgentDispatchInput,
   type CompanionUiAgentDispatchPort,
-  type CompanionUiFleetOrigin,
-  type CompanionUiHubOrigin,
   type CompanionUiSocketFrame,
   type CompanionUiSocketHooks,
 } from './companion-ui-action-broker.js';
 import { dispatchCompanionUiApproval, type CompanionUiApprovalGatewayPort } from './companion-ui-approvals.js';
 import { runCompanionUiConversationTurn, type CompanionUiTurnAuthority } from './companion-ui-conversation-turn.js';
-import { dispatchCompanionUiPrimaryEmbodiment } from './companion-ui-primary-embodiment.js';
 import { dispatchCompanionUiShard, type CompanionUiShardRuntimePort } from './companion-ui-shards.js';
 
-/** All a Hub guest may send: talk, and stop its own reply. */
-const GUEST_RESOURCES: ReadonlySet<CompanionUiActionResource> = new Set([
-  'conversation.status',
-  'conversation.interact',
-  'conversation.interrupt',
-  'conversation.touch',
-  'conversation.audio',
-]);
-
-/** Who the agent is told is speaking, and through what they reached the gateway. */
-function fleetAuthority(origin: CompanionUiFleetOrigin): CompanionUiTurnAuthority {
-  if (!origin.deviceTransport) {
-    const { attachment } = origin;
-    return {
-      principal: { id: attachment.actor.principalId, mode: 'api_key' },
-      headers: {},
-      browserAttachment: attachment,
-    };
-  }
-  const { attachment, deviceTransport } = origin;
-  return {
-    principal: deviceTransport.principal,
-    headers: { ...deviceTransport.headers },
-    ...(deviceTransport.clientCert ? { clientCert: deviceTransport.clientCert } : {}),
-    hubDevicePrincipal: attachment.deviceActor.principal,
-    hubDeviceAttachment: attachment,
-  };
-}
-
 /**
- * Carries out Companion UI frames. Each admission (operator key, fleet human,
- * Hub guest) only decides the authority the agent is told; what a frame then
- * does is decided once, in `carryOut`.
+ * Carries out Companion UI frames. Each admission (operator key, fleet human)
+ * only decides the authority the agent is told; what a frame then does is
+ * decided once, in `carryOut`.
  */
 export class CompanionUiFrameDispatcher implements CompanionUiAgentDispatchPort {
   constructor(private readonly options: Readonly<{
     runtime: Pick<ApiServerRuntime, 'handleHealth' | 'handleChatCompletion'> & CompanionUiShardRuntimePort;
     gateway: CompanionUiApprovalGatewayPort;
     relay: Pick<CompanionEventRelay, 'getPreviewSource'>;
-    primaryEmbodiments?: PrimaryEmbodimentAuthorityPort;
   }>) {}
 
   /** A frame the action broker authorized for a current fleet human. */
   async dispatch(input: CompanionUiAgentDispatchInput): Promise<unknown> {
-    const { childAssertion, compiled } = input;
+    const { attachment, childAssertion, compiled } = input;
     return await this.carryOut(compiled, {
-      ...fleetAuthority(input),
+      principal: { id: attachment.actor.principalId, mode: 'api_key' },
+      headers: {},
+      browserAttachment: attachment,
       companionUiCapability: {
         token: childAssertion.token,
         requestId: childAssertion.requestId,
@@ -91,21 +58,12 @@ export class CompanionUiFrameDispatcher implements CompanionUiAgentDispatchPort 
     return await this.carryOut(compiled, { principal: input.principal, headers: {} }, input);
   }
 
-  /** An anonymous guest behind an authenticated Hub device. */
-  async dispatchGuest(input: CompanionUiSocketFrame & CompanionUiHubOrigin): Promise<unknown> {
-    const compiled = compileCompanionUiAction(input.rawBody, input.companionId, input.physicalCeiling);
-    if (input.attachment.actor.kind !== 'guest' || !GUEST_RESOURCES.has(compiled.frame.resource)) {
-      throw new CompanionUiActionDeniedError();
-    }
-    return await this.carryOut(compiled, fleetAuthority(input), input);
-  }
-
   private async carryOut(
     compiled: CompiledCompanionUiAction,
     authority: CompanionUiTurnAuthority,
     socket: CompanionUiSocketHooks,
   ): Promise<unknown> {
-    const { runtime, gateway, primaryEmbodiments } = this.options;
+    const { runtime, gateway } = this.options;
     const { frame, target } = compiled;
     if (frame.resource === 'conversation.status') return await runtime.handleHealth();
     if (frame.resource === 'tool_activity.subscribe') return { subscribed: true };
@@ -122,12 +80,6 @@ export class CompanionUiFrameDispatcher implements CompanionUiAgentDispatchPort 
     }
     const shard = await dispatchCompanionUiShard({ compiled, authority, socket, runtime });
     if (shard.handled) return shard.result;
-    const embodiment = await dispatchCompanionUiPrimaryEmbodiment({
-      compiled,
-      ...(authority.hubDeviceAttachment ? { attachment: authority.hubDeviceAttachment } : {}),
-      ...(primaryEmbodiments ? { authority: primaryEmbodiments } : {}),
-    });
-    if (embodiment.handled) return embodiment.result;
     const approval = await dispatchCompanionUiApproval({ compiled, gateway });
     if (approval.handled) return approval.result;
     const content = companionUiPromptContent(frame);

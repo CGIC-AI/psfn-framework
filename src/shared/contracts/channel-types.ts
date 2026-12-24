@@ -4,8 +4,8 @@
 // messages routed by the gateway enter the receiving agent as ordinary inbound
 // channel turns so fatigue/trust apply with zero new mechanism.
 // 'companion-ui' is the first-class named channel for the companion-ui PWA
-// (bead 8ora): browser turns that reach the runtime over the companion-ui
-// WebSocket, straight from a signed-in browser or relayed by the satellite hub.
+// (bead 8ora): turns of a signed-in browser over the companion-ui WebSocket. The
+// turns of an enrolled Hub device, over /v1/chat/completions, share its name.
 // The gateway authenticates them by their browser-session or hub-device
 // attachment (never a client-supplied channel-type header), and that attachment
 // binds a Discord-SSO'd human to their canonical contact.

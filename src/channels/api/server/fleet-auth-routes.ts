@@ -49,6 +49,8 @@ const DISCORD_OAUTH_ISSUER = 'https://discord.com';
 const CSRF_HEADER_NAME = 'x-psfn-csrf';
 const MUTATION_BODY_LIMIT = 2048;
 const LIFECYCLE_CORS_ALLOWED_HEADERS = 'Content-Type, X-PSFN-CSRF';
+/** Nobody comes in as a guest. A page loaded before an update still asks, and takes a status without it for broken. */
+const NO_GUESTS = 'disabled';
 
 export type FleetAuthLifecycleCorsDisposition = 'not_applicable' | 'continue' | 'handled';
 
@@ -154,10 +156,7 @@ export class FleetAuthHttpRoutes {
   private readonly callbackPath: string;
   private readonly trustProxy: boolean;
   private readonly escalationRoutes?: FleetAuthEscalationHttpRoutes;
-  private readonly companionUi?: Readonly<{
-    companionId: string;
-    guestMode: 'disabled' | 'explicit';
-  }>;
+  private readonly companionUi?: Readonly<{ companionId: string }>;
   private readonly rosterSource?: FleetAuthRosterSource;
   private readonly approvalsSource?: FleetAuthApprovalsSource;
   private readonly recoveryRoutes?: FleetAuthRecoveryHttpRoutes;
@@ -173,10 +172,7 @@ export class FleetAuthHttpRoutes {
     trustedHostRecovery?: GatewayTrustedHostGardenRecoveryService;
     lifecycleCeremonies?: GatewayFleetAuthLifecycleCeremonyService;
     trustProxy?: boolean;
-    companionUi?: Readonly<{
-      companionId: string;
-      guestMode: 'disabled' | 'explicit';
-    }>;
+    companionUi?: Readonly<{ companionId: string }>;
     /**
      * Authenticated fleet roster projection. Backs `GET .../companions` and the
      * companion attribution + non-enumeration filter of `GET .../approvals`.
@@ -484,7 +480,7 @@ export class FleetAuthHttpRoutes {
               principalId: 'admin-token-operator',
               authority: { authorityGeneration: 0, globalAuthEpoch: 0 },
             }),
-            guestMode: this.companionUi.guestMode,
+            guestMode: NO_GUESTS,
             websocketPath: `/companion-ui/companions/${this.companionUi.companionId}/ws`,
             human: { provider: 'admin_token', label: 'Administrator', role: 'owner' },
           }, { 'Cache-Control': 'no-store, private' });
@@ -495,10 +491,7 @@ export class FleetAuthHttpRoutes {
           sendJson(response, 200, {
             schemaVersion: 1,
             state: 'signed_out',
-            guestMode: this.companionUi.guestMode,
-            ...(this.companionUi.guestMode === 'explicit'
-              ? { websocketPath: `/companion-ui/companions/${this.companionUi.companionId}/ws` }
-              : {}),
+            guestMode: NO_GUESTS,
           }, { 'Cache-Control': 'no-store, private' });
           return;
         }
@@ -517,7 +510,7 @@ export class FleetAuthHttpRoutes {
             schemaVersion: 1,
             state: 'signed_in',
             displayStateBinding: this.broker.displayStateBinding(context),
-            guestMode: this.companionUi.guestMode,
+            guestMode: NO_GUESTS,
             websocketPath: `/companion-ui/companions/${this.companionUi.companionId}/ws`,
             human: {
               provider: context.providerSubject.provider,
@@ -538,10 +531,7 @@ export class FleetAuthHttpRoutes {
           sendJson(response, 200, {
             schemaVersion: 1,
             state: 'signed_out',
-            guestMode: this.companionUi.guestMode,
-            ...(this.companionUi.guestMode === 'explicit'
-              ? { websocketPath: `/companion-ui/companions/${this.companionUi.companionId}/ws` }
-              : {}),
+            guestMode: NO_GUESTS,
           }, { 'Cache-Control': 'no-store, private' });
           return;
         }

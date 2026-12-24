@@ -56,6 +56,7 @@ const HUB_ENV_KEYS = [
   "PSFN_VOICE_ATTEMPT_TIMEOUT_MS",
   "PSFN_TEXT_REPLY_DEADLINE_MS",
   "PSFN_TEXT_ATTEMPT_TIMEOUT_MS",
+  "HUB_COMPANION_UI_CONFIG_PATH",
   "PSFN_COMPANION_BASE_URL",
   "PSFN_COMPANION_API_KEY",
   "PSFN_COMPANION_PREVIEW_MAX_BYTES",
@@ -446,6 +447,8 @@ test("loadHubConfig supports text-only mode without voice provider secrets", () 
     PSFN_API_BASE_URL: "http://127.0.0.1:10053/v1",
     PSFN_MODEL: "companion",
     PSFN_CAPABILITY_PROFILE: "text-only",
+    // Set by deployments from before browsers talked to the gateway themselves.
+    HUB_COMPANION_UI_CONFIG_PATH: "/does/not/exist.json",
   }, () => {
     const config = loadHubConfig(projectRoot);
 

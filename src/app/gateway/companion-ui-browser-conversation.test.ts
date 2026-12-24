@@ -260,17 +260,14 @@ describe('A signed-in browser and its conversation', () => {
     expect(right.deltas('turn-1')).toBe('streamed for right');
   });
 
-  it('is not the operator\'s or a Hub display\'s conversation', async () => {
+  it('is not the operator\'s conversation', async () => {
     const browser = await open(PERSON_ONE);
     await browser.say('from my browser');
     const owner = await surface.openKey(COMPANION_ONE);
     await owner.configure('thread.history.v1');
     await owner.say('from the key');
-    const display = await surface.openHub(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
-    await display.configure();
-    await display.say('from the display');
 
-    expect(new Set(surface.agent(COMPANION_ONE).turns.map(turn => turn.channelId)).size).toBe(3);
+    expect(new Set(surface.agent(COMPANION_ONE).turns.map(turn => turn.channelId)).size).toBe(2);
     await expect(history(browser)).resolves.toEqual(['from my browser', 'Reply to: from my browser']);
     await expect(history(owner)).resolves.toEqual(['from the key', 'Reply to: from the key']);
   });
@@ -505,14 +502,6 @@ describe('A signed-in browser and its conversation', () => {
     expect(heard).toEqual(['the operator secret']);
     expect(guest.frames.filter(frame => frame.type === 'event')).toEqual([]);
     await expect(guest.say('hello'), 'its own thread goes on').resolves.toMatchObject({ ok: true });
-  });
-
-  it('never stands in for a Hub device', async () => {
-    const browser = await open(PERSON_ONE);
-    await expect(browser.request('companion.read', 'embodiment.status')).resolves.toMatchObject({ ok: true });
-    await expect(browser.request('embodiment.handoff', 'embodiment.handoff', {
-      expectedGeneration: 1, decisionId: '99999999-9999-4999-8999-999999999999', reason: 'user_requested',
-    })).resolves.toMatchObject({ ok: false, error: { code: 'denied' } });
   });
 
   it('reports a person the companion does not know as a fault, not as a conversation', async () => {

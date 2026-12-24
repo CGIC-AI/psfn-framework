@@ -79,18 +79,10 @@ export const agentMethodParamDecoders = {
     })),
   })),
   'api.chat.cancel': agentDecoder('api.chat.cancel', strictObject({ requestId: nonEmptyCanonicalString })),
-  // Behind a Hub device or from the person's own browser, never both.
-  'api.companion-ui.shard.action': agentDecoder('api.companion-ui.shard.action', Type.Union([
-    strictObject({
-      requestId: nonEmptyCanonicalString, principal: apiPrincipal, headers: stringRecord,
-      clientCert: Type.Optional(unknownRecord), hubDevicePrincipal: unknownRecord,
-      hubDeviceAttachment: unknownRecord, companionUiCapability: unknownRecord,
-    }),
-    strictObject({
-      requestId: nonEmptyCanonicalString, principal: apiPrincipal, headers: stringRecord,
-      browserAttachment: unknownRecord, companionUiCapability: unknownRecord,
-    }),
-  ])),
+  'api.companion-ui.shard.action': agentDecoder('api.companion-ui.shard.action', strictObject({
+    requestId: nonEmptyCanonicalString, principal: apiPrincipal, headers: stringRecord,
+    browserAttachment: unknownRecord, companionUiCapability: unknownRecord,
+  })),
   'api.companion-ui.key-shard.action': agentDecoder('api.companion-ui.key-shard.action', strictObject({
     requestId: nonEmptyCanonicalString, principal: apiPrincipal,
     connectionId: nonEmptyCanonicalString, rawBodyBase64Url: nonEmptyCanonicalString,

@@ -7,7 +7,6 @@ import { ExternalChannelMcpRoute } from '../../channels/external/mcp-route.js';
 import type { SubstrateMessage } from '../../shared/contracts/runtime.js';
 import type {
   SatelliteClientCertIdentity,
-  SatelliteRegistryConfig,
   SatelliteRegistryProvider,
 } from '../../shared/contracts/satellite-registry.js';
 import { ApiServer } from '../../channels/api/server.js';
@@ -69,7 +68,6 @@ import type {
   RequestCapabilityVerifier,
 } from '../../boundary/fleet-auth/request-capability.js';
 import { CompanionUiWebSocketAdapter } from '../../channels/api/companion-ui-websocket.js';
-import { CompanionUiAudioOutputRelay } from '../../channels/backplane/companion-ui-audio-output-relay.js';
 import type { RequestCapabilityReplayPort } from '../../boundary/fleet-auth/request-capability-replay.js';
 import {
   GatewayFleetSsoRouter,
@@ -79,9 +77,6 @@ import {
   requireFleetSsoFleetManifest,
   resolveFleetSsoGardenUpstreams,
 } from '../../boundary/fleet-auth/fleet-sso-transport.js';
-import type {
-  PrimaryEmbodimentAuthorityPort,
-} from '../../boundary/fleet-auth/primary-embodiment.js';
 import { CompanionAvatarRoute } from '../../boundary/gateway/companion-avatar-route.js';
 import { CompanionUiFrameDispatcher } from '../../boundary/gateway/companion-ui-dispatch.js';
 import { FleetAuthHttpRoutes } from '../../channels/api/server/fleet-auth-routes.js';
@@ -153,7 +148,6 @@ export interface StartOptionalGatewayApiServerOptions extends GatewayApiSurfaceB
   /** Loaded external channel adapters; served only when the API server runs. */
   externalChannelAdapters?: readonly ExternalChannelAdapter[];
   satelliteRegistryProvider: SatelliteRegistryProvider;
-  satelliteRegistry?: SatelliteRegistryConfig;
   /**
    * htm9.9: intake screening for voice transcripts (sourceClass
    * 'audio_transcript') — a transcript becomes prompt text, so audio is a
@@ -187,7 +181,6 @@ export interface StartOptionalGatewayApiServerOptions extends GatewayApiSurfaceB
   fleetLifecycle?: FleetLifecycleCommandPort;
   /** Canonical fleet-scoped model-attempt ledger used by the authenticated budget projection. */
   fleetModelUsage?: FleetModelUsageSummaryQueryPort;
-  primaryEmbodiments?: PrimaryEmbodimentAuthorityPort;
   /** Persistence-backed verifier/consumer required by authenticated Hub device ingress. */
   hubDeviceAssertionVerifier?: {
     verifyAndConsumeHubDeviceAssertion(
@@ -286,7 +279,6 @@ function resolveFleetSsoCompanionUi(
 ): {
   companionId: ReturnType<typeof createCompanionId>;
   origin: URL;
-  guestMode: 'disabled' | 'explicit';
 } | undefined {
   const rawOrigin = env.FLEET_SSO_COMPANION_UI_ORIGIN?.trim();
   if (!rawOrigin) return undefined;
@@ -303,14 +295,9 @@ function resolveFleetSsoCompanionUi(
     || origin.password || origin.pathname !== '/' || origin.search || origin.hash) {
     throw new Error('FLEET_SSO_COMPANION_UI_ORIGIN must be one exact internal HTTP origin');
   }
-  const rawGuestMode = env.FLEET_SSO_COMPANION_UI_GUEST_MODE?.trim() || 'disabled';
-  if (rawGuestMode !== 'disabled' && rawGuestMode !== 'explicit') {
-    throw new Error('FLEET_SSO_COMPANION_UI_GUEST_MODE must be disabled or explicit');
-  }
   return {
     companionId: createCompanionId(rawCompanionId, 'Fleet SSO Companion UI companion binding'),
     origin,
-    guestMode: rawGuestMode,
   };
 }
 
@@ -590,8 +577,7 @@ export async function startOptionalGatewayApiServer(
     && options.fleetAuthRequestCapabilities !== undefined
     && options.fleetAuthRequestCapabilityVerifier !== undefined
     && options.fleetAuthRequestCapabilityReplay !== undefined
-    && options.fleetPortalAuthorization !== undefined
-    && options.primaryEmbodiments !== undefined;
+    && options.fleetPortalAuthorization !== undefined;
   if (fleetAuthEnabled && !fleetSsoCompositionWired) {
     throw new Error(
       'Fleet-auth principal composition is incomplete; refusing to expose the gateway API',
@@ -766,41 +752,26 @@ export async function startOptionalGatewayApiServer(
     selectableCompanionIds: options.channelsConfig?.api.selectableCompanionIds,
   });
   const companionUiVoiceLimits = buildVoiceWebSocketServerOptions(options.config);
-  // The audio output relay feeds the key-authenticated companion relay routes
-  // (`/v1/companion/*` audio) as well as the SSO Companion UI socket, so it is
-  // wired whenever the relay exists — never keyed on fleet auth.
-  const companionUiAudioOutputRelay = options.companionRelay
-    ? new CompanionUiAudioOutputRelay(companionUiVoiceLimits.maxFrameBytes!)
-    : undefined;
-  // The Companion UI WebSocket has three admission paths, and any one of them
-  // is enough to compose it: a signed-in person's own browser (fleet SSO
-  // cookie), the operator's key (ADMIN_TOKEN / API_KEY, psfn-framework-7oh9y)
-  // and a Satellite Hub (satellite key + Hub device assertion relaying a fleet
-  // SSO cookie or an explicit guest). The socket is pinned to the fleet
-  // canonical origin when fleet auth exists, otherwise to COMPANION_UI_ORIGIN.
-  // Its STT ingress is built whenever the socket can exist.
+  // The Companion UI WebSocket has two admission paths, and either is enough to
+  // compose it: a signed-in person's own browser (fleet SSO cookie) and the
+  // operator's key (ADMIN_TOKEN / API_KEY, psfn-framework-7oh9y). The socket is
+  // pinned to the fleet canonical origin when fleet auth exists, otherwise to
+  // COMPANION_UI_ORIGIN. Its STT ingress is built whenever the socket can exist.
   const companionUiOrigin = options.config.fleetAuth?.canonicalOrigin
     ?? resolveStandaloneCompanionUiOrigin(env);
   const companionUiOperatorKeys = [env.ADMIN_TOKEN, env.API_KEY]
     .filter((key): key is string => Boolean(key?.trim()));
-  const companionUiHubPathComposable = hubDeviceIngress !== undefined
-    && options.satelliteRegistry !== undefined
-    && satelliteApiKeys.length > 0;
   const companionUiSsoComposable = options.config.fleetAuth !== undefined
     && options.fleetAuthBroker !== undefined
     && options.fleetAuthChildAssertions !== undefined
     && options.fleetAuthRequestCapabilities !== undefined;
-  // Browsers are sent through a Hub only where one is named for them.
-  const companionUiBrowserHubOrigin = companionUiHubPathComposable
-    ? env.FLEET_SSO_COMPANION_UI_HUB_ORIGIN?.trim() || undefined
-    : undefined;
   const companionUiWebSocketComposable = companionUiOrigin !== undefined
     && options.companionRelay !== undefined
-    && (companionUiSsoComposable || companionUiHubPathComposable || companionUiOperatorKeys.length > 0);
+    && (companionUiSsoComposable || companionUiOperatorKeys.length > 0);
   if (!companionUiWebSocketComposable && companionUiOrigin === undefined && options.companionRelay) {
     log.info(
       'Companion UI WebSocket not composed: set COMPANION_UI_ORIGIN (or fleet auth) to pin its origin; '
-      + 'ADMIN_TOKEN / API_KEY then admit key sessions and a Hub device verifier admits Hub sessions',
+      + 'ADMIN_TOKEN / API_KEY then admit key sessions',
     );
   }
   const companionUiStt = companionUiWebSocketComposable
@@ -856,26 +827,13 @@ export async function startOptionalGatewayApiServer(
         runtime: gatewayApiRuntime,
         gateway: options.gateway,
         relay: options.companionRelay.relay,
-        ...(options.primaryEmbodiments ? { primaryEmbodiments: options.primaryEmbodiments } : {}),
       })
     : undefined;
   const companionUiWebSocket = companionUiWebSocketComposable && companionUiOrigin
     && options.companionRelay && companionUiDispatcher
     ? new CompanionUiWebSocketAdapter({
-        ...(companionUiBrowserHubOrigin
-          ? { browserHubOrigin: companionUiBrowserHubOrigin,
-              browserHubTimeoutMs: GATEWAY_API_REQUEST_TIMEOUT_MS }
-          : {}),
         canonicalOrigin: companionUiOrigin,
-        ...(hubDeviceIngress && options.satelliteRegistry && satelliteApiKeys.length > 0 ? {
-          satelliteApiKeys,
-          satelliteRegistry: options.satelliteRegistry,
-          hubDeviceIngress,
-        } : {}),
-        guestMode: fleetSsoCompanionUi?.guestMode ?? 'disabled',
-        ...(trustedProxyClientCertToken ? { trustedProxyClientCertToken } : {}),
         eventRelay: options.companionRelay.relay,
-        ...(companionUiAudioOutputRelay ? { audioOutputRelay: companionUiAudioOutputRelay } : {}),
         ...(companionUiAudioIngress ? {
           audioIngress: companionUiAudioIngress,
           maxPendingAudioFrames: companionUiVoiceLimits.maxPendingFrames,
@@ -916,9 +874,6 @@ export async function startOptionalGatewayApiServer(
           },
           dispatch: companionUiDispatcher,
         }) } : {}),
-        ...(fleetSsoCompanionUi?.guestMode === 'explicit' ? {
-          guestActionBroker: { execute: async input => await companionUiDispatcher.dispatchGuest(input) },
-        } : {}),
       })
     : undefined;
   const voiceWebSocketRuntime = createApiVoiceWebSocketRuntime({
@@ -960,7 +915,6 @@ export async function startOptionalGatewayApiServer(
   const companionRelay: CompanionRelayHttpDeps | undefined = options.companionRelay
     ? {
         ...options.companionRelay,
-        ...(companionUiAudioOutputRelay ? { audioOutput: companionUiAudioOutputRelay } : {}),
         stimuli: new CompanionStimulusIngress({
           cooldownMs: COMPANION_STIMULUS_COOLDOWN_MS,
           deliver: async (message) => {
@@ -1135,11 +1089,7 @@ export async function startOptionalGatewayApiServer(
             ...(env.ADMIN_TOKEN ? { adminToken: env.ADMIN_TOKEN } : {}),
             trustProxy: isExplicitTrue(env.FLEET_SSO_TRUST_PROXY),
             ...(fleetSsoCompanionUi ? {
-              companionUi: {
-                companionId: fleetSsoCompanionUi.companionId,
-                // A guest can only come in through a Hub.
-                guestMode: companionUiBrowserHubOrigin ? fleetSsoCompanionUi.guestMode : 'disabled',
-              },
+              companionUi: { companionId: fleetSsoCompanionUi.companionId },
             } : {}),
             // Companion roster wire: the authenticated fleet portal projection
             // is the single least-authority, non-enumerating roster source, and

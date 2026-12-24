@@ -104,13 +104,13 @@ import {
   compileCompanionUiAction,
   type CompiledCompanionUiAction,
 } from '../../boundary/fleet-auth/companion-ui-action.js';
-import { resolveSatelliteClaim, SATELLITE_CLAIM_HEADERS } from '../backplane/satellite-registry.js';
+import { SATELLITE_CLAIM_HEADERS } from '../backplane/satellite-registry.js';
 import {
   claimedSatelliteIsTestingHarnessDevice,
   type TestingHarnessDevicesConfig,
 } from '../backplane/testing-harness-devices.js';
 import type { ShardDirectoryPort } from '../../shared/contracts/shard-directory.js';
-import { compileSignedBrowserFrame, compileSignedCompanionUiFrame } from './companion-ui-browser-authority.js';
+import { compileSignedBrowserFrame } from './companion-ui-browser-authority.js';
 import { classifyCompanionUiShardActionFailure } from './companion-ui-shard-action-error.js';
 import { dispatchCompanionUiShardFrame } from './companion-ui-shard-dispatch.js';
 import { readCompanionUiThreadHistory, type UnsettledThreadMessage } from './companion-ui-thread-history.js';
@@ -415,39 +415,17 @@ export class AgentApiBackend {
   ): Promise<ApiCompanionUiShardActionRpcResult> {
     let compiled: CompiledCompanionUiAction | undefined;
     try {
-      if (params.browserAttachment) {
-        compiled = compileSignedBrowserFrame(params, this.agentCapabilityContext());
-        // Their own thread only: everybody shares the one conversation a shard has.
-        if (compiled.frame.resource !== 'conversation.history') throw new Error('browser shard action denied');
-        return {
-          ok: true,
-          response: readCompanionUiThreadHistory(
-            this.sessionManager,
-            params.browserAttachment.channel.id,
-            this.unsettledMessages,
-          ),
-        };
-      }
-      if (!isHubDevicePrincipalSnapshot(params.hubDevicePrincipal)
-        || !isHubDeviceAttachmentSnapshot(params.hubDeviceAttachment)
-        || !sameHubDevicePrincipal(
-          params.hubDeviceAttachment.deviceActor.principal,
-          params.hubDevicePrincipal,
-        )
-        || params.hubDeviceAttachment.actor.kind !== 'human'
-        || params.hubDeviceAttachment.actor.companionId !== this.companionId
-        || params.hubDeviceAttachment.channel.companionId !== this.companionId
-        || params.hubDevicePrincipal.companionId !== this.companionId) {
-        throw new Error('shard action attachment denied');
-      }
-      compiled = this.compileVerifiedCompanionUiCapability(params);
-      if (!this.shardDirectory) throw new Error('shard action directory unavailable');
-      return await dispatchCompanionUiShardFrame({
-        directory: this.shardDirectory,
-        parentCompanionId: this.companionId as CompanionId,
-        frame: compiled.frame,
-        author: { kind: 'hub_attachment', attachment: params.hubDeviceAttachment },
-      });
+      compiled = compileSignedBrowserFrame(params, this.agentCapabilityContext());
+      // Their own thread only: everybody shares the one conversation a shard has.
+      if (compiled.frame.resource !== 'conversation.history') throw new Error('browser shard action denied');
+      return {
+        ok: true,
+        response: readCompanionUiThreadHistory(
+          this.sessionManager,
+          params.browserAttachment.channel.id,
+          this.unsettledMessages,
+        ),
+      };
     } catch (error) {
       const failure = classifyCompanionUiShardActionFailure(error);
       log.warn(failure.logMessage, {
@@ -462,9 +440,9 @@ export class AgentApiBackend {
   /**
    * Operator-key path (psfn-framework-m1is8): the gateway authenticated the
    * key session and applied its physical ceiling; the key principal is the
-   * human authority exactly as on the REST API. No Hub attachment and no
-   * fleet child assertion exist here, so this route accepts only an api_key
-   * principal and re-parses the raw frame for this companion.
+   * human authority exactly as on the REST API. No fleet child assertion exists
+   * here, so this route accepts only an api_key principal and re-parses the raw
+   * frame for this companion.
    */
   async handleCompanionUiKeyShardAction(
     params: ApiCompanionUiKeyShardActionRpcParams,
@@ -1575,16 +1553,14 @@ export class AgentApiBackend {
     return { companionId: this.companionId, verifier: this.requestCapabilityVerifier };
   }
 
-  /** A browser turn exists only as a signed frame; a Hub turn may also be plain device chat. */
+  /** A browser turn exists only as a signed frame, and only a browser turn may carry one. */
   private verifyCompanionUiCapability(
     params: Omit<ApiChatCompletionRpcParams, 'requestId'>,
   ): ApiRpcFailure | undefined {
     const capability = params.companionUiCapability;
     if (!capability && !params.browserAttachment) return undefined;
     try {
-      const compiled = params.browserAttachment
-        ? compileSignedBrowserFrame(params, this.agentCapabilityContext())
-        : this.compileVerifiedCompanionUiCapability(params);
+      const compiled = compileSignedBrowserFrame(params, this.agentCapabilityContext());
       if (compiled.frame.resource !== 'conversation.interact'
         && compiled.frame.resource !== 'conversation.audio'
         && compiled.frame.resource !== 'conversation.touch') {
@@ -1604,37 +1580,6 @@ export class AgentApiBackend {
       return this.fail(403, 'companion_ui_capability_denied', 'Companion UI child capability was denied');
     }
     return undefined;
-  }
-
-  private compileVerifiedCompanionUiCapability(
-    params: Omit<ApiChatCompletionRpcParams, 'requestId' | 'request'>,
-  ): CompiledCompanionUiAction {
-    const { companionUiCapability, hubDevicePrincipal: principal, hubDeviceAttachment: attachment } = params;
-    if (!companionUiCapability || !principal || !attachment) throw new Error('hub-device authority missing');
-    const satellite = resolveSatelliteClaim({
-      headers: params.headers,
-      principal: params.principal,
-      registry: this.satelliteRegistry,
-      ...(params.clientCert ? { clientCert: params.clientCert } : {}),
-    });
-    if (!satellite.ok) throw new Error('satellite authority denied');
-    const claimed = satellite.value.satellite;
-    const enrollment = this.satelliteRegistry?.satellites
-      .find(candidate => candidate.satelliteId === claimed.satelliteId)
-      ?.endpoints.find(candidate => candidate.endpointId === claimed.endpointId)
-      ?.hubDeviceEnrollment;
-    if (enrollment?.enrollmentStatus !== 'active'
-      || principal.deviceId !== enrollment.deviceId
-      || principal.enrollmentVersion !== enrollment.enrollmentVersion
-      || principal.sessionId !== claimed.sessionId
-      || principal.placeId !== claimed.placeId
-      || !sameHubDevicePrincipal(attachment.deviceActor.principal, principal)) {
-      throw new Error('hub-device authority changed');
-    }
-    return compileSignedCompanionUiFrame(companionUiCapability, {
-      capabilities: claimed.capabilities.effective,
-      telemetryScopes: claimed.telemetryScopes,
-    }, this.agentCapabilityContext()).compiled;
   }
 
   private buildSubstrateMessage(params: {

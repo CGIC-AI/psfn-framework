@@ -18,14 +18,11 @@ const DISPLAY_STATE_BINDING_PATTERN = /^[0-9a-f]{64}$/u;
 export type FleetSessionStatus = Readonly<{
   schemaVersion: 1;
   state: 'signed_out';
-  guestMode: 'disabled' | 'explicit';
-  websocketPath?: string;
 }> | Readonly<{
   schemaVersion: 1;
   state: 'signed_in';
   /** Opaque local display ownership comparison; never sent as action authority. */
   displayStateBinding: string;
-  guestMode: 'disabled' | 'explicit';
   websocketPath: string;
   human: Readonly<{
     /** `admin_token`: the deployment ADMIN_TOKEN key, no SSO (key-or-SSO ruling). */
@@ -55,27 +52,15 @@ export function validWebsocketPath(value: unknown): value is string {
 }
 
 export function parseFleetSessionStatus(value: unknown): FleetSessionStatus {
-  if (!isRecord(value) || value.schemaVersion !== 1
-    || (value.guestMode !== 'disabled' && value.guestMode !== 'explicit')) {
-    throw new FleetSessionProtocolError();
-  }
+  if (!isRecord(value) || value.schemaVersion !== 1) throw new FleetSessionProtocolError();
+  // The gateway says that there are no guests, for pages that still ask. This page does not need it.
+  const unasked = value.guestMode === 'disabled' ? ['guestMode'] : [];
   if (value.state === 'signed_out') {
-    const explicit = value.guestMode === 'explicit';
-    if (!hasExactKeys(value, explicit
-      ? ['schemaVersion', 'state', 'guestMode', 'websocketPath']
-      : ['schemaVersion', 'state', 'guestMode'])
-      || (explicit && !validWebsocketPath(value.websocketPath))) {
-      throw new FleetSessionProtocolError();
-    }
-    return Object.freeze({
-      schemaVersion: 1,
-      state: 'signed_out',
-      guestMode: value.guestMode,
-      ...(explicit ? { websocketPath: String(value.websocketPath) } : {}),
-    });
+    if (!hasExactKeys(value, ['schemaVersion', 'state', ...unasked])) throw new FleetSessionProtocolError();
+    return Object.freeze({ schemaVersion: 1, state: 'signed_out' });
   }
   if (value.state !== 'signed_in'
-    || !hasExactKeys(value, ['schemaVersion', 'state', 'guestMode', 'websocketPath', 'human', 'displayStateBinding'])
+    || !hasExactKeys(value, ['schemaVersion', 'state', 'websocketPath', 'human', 'displayStateBinding', ...unasked])
     || typeof value.displayStateBinding !== 'string'
     || !DISPLAY_STATE_BINDING_PATTERN.test(value.displayStateBinding)
     || !validWebsocketPath(value.websocketPath)
@@ -92,7 +77,6 @@ export function parseFleetSessionStatus(value: unknown): FleetSessionStatus {
     schemaVersion: 1,
     state: 'signed_in',
     displayStateBinding: value.displayStateBinding,
-    guestMode: value.guestMode,
     websocketPath: value.websocketPath,
     human: Object.freeze({
       provider: value.human.provider,

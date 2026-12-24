@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { fromAny } from '@total-typescript/shoehorn';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { compileCompanionUiAction, companionUiDeviceFreeCeiling } from '../../boundary/fleet-auth/companion-ui-action.js';
 import {
   createGatewayRequestCapabilitySigner,
@@ -239,52 +239,56 @@ function hubTurn(content = 'hello'): TurnParams {
 }
 
 beforeEach(() => {
-  // Screening stamps the time it resolved a contact; one instant keeps turns comparable.
-  vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
   handled.length = 0;
   screened.length = 0;
   historyReads.length = 0;
 });
-afterEach(() => vi.useRealTimers());
 
 describe('a signed-in browser at the agent', () => {
-  it('speaks as the same person, with the same privacy and screening, as through a Hub', async () => {
-    const agent = backend();
-    await expect(agent.handleChatCompletion(hubTurn())).resolves.toMatchObject({ ok: true });
-    await expect(agent.handleChatCompletion(browserTurn())).resolves.toMatchObject({
+  it('speaks as the person, privately, and is screened as somebody she knows', async () => {
+    await expect(backend().handleChatCompletion(browserTurn())).resolves.toMatchObject({
       ok: true, response: { content: 'reply', channelId: companionUiThreadChannelId(COMPANION, PERSON) },
     });
 
-    // Only the device facts and the channel differ; everything that decides
-    // whose memory is used and who may see it is the same.
-    const [hub, own] = handled as [SubstrateMessage, SubstrateMessage];
-    const { satellite, hubDeviceAttachment, ...hubRouting } = hub.routing!;
-    expect(satellite).toBeDefined();
-    expect(hubDeviceAttachment).toBeDefined();
-    expect(own).toEqual({
-      ...hub,
-      id: own.id,
-      timestamp: own.timestamp,
+    // The whole message: everything that decides whose memory is used and who may see it.
+    const [message] = handled as [SubstrateMessage];
+    expect(message).toEqual({
+      id: message.id,
+      timestamp: message.timestamp,
       channelId: companionUiThreadChannelId(COMPANION, PERSON),
-      routing: hubRouting,
+      channelType: 'companion-ui',
+      authorId: PERSON,
+      authorName: 'Authenticated cluster human',
+      content: 'hello',
+      isDirectMessage: true,
+      routing: {
+        source: 'companion-ui',
+        channelPrivacy: 'private',
+        canonicalContactId: CONTACT,
+        intakeEnvelopes: [expect.objectContaining({ sourceClass: 'primary_user', state: 'released' })],
+        bufferedTextDelivery: true,
+      },
     });
-    expect(own).toMatchObject({
-      channelType: 'companion-ui', authorId: PERSON, isDirectMessage: true,
-      routing: { source: 'companion-ui', channelPrivacy: 'private', canonicalContactId: CONTACT },
-    });
-
-    const [hubScreening, ownScreening] = JSON.parse(
-      JSON.stringify(screened)
-        .replaceAll(`hub-device:${'a'.repeat(64)}`, 'CHANNEL')
-        .replaceAll(companionUiThreadChannelId(COMPANION, PERSON), 'CHANNEL')
-        .replaceAll(hub.id, 'MESSAGE')
-        .replaceAll(own.id, 'MESSAGE'),
-    ) as unknown[];
-    expect(ownScreening).toEqual(hubScreening);
-    expect(ownScreening).toMatchObject({
+    expect(screened).toMatchObject([{
       sourceClass: 'primary_user',
-      chatBodyContext: { channelClass: 'companion_ui', contactTrust: { contactId: CONTACT, trustLevel: 'trusted' } },
-    });
+      canonicalContactId: CONTACT,
+      channelPrivacy: 'private',
+      surface: { channelClass: 'private_direct' },
+      chatBodyContext: {
+        channelClass: 'companion_ui',
+        conversationScope: {
+          kind: 'dm', key: `dm:${CONTACT}`,
+          envelope: { channelPrivacy: 'private', broadcast: false, audienceScope: 'one' },
+        },
+        contactTrust: { contactId: CONTACT, trustLevel: 'trusted' },
+      },
+    }]);
+  });
+
+  it('is the only one whose turn may be a signed frame, not a device behind a Hub', async () => {
+    await expect(backend().handleChatCompletion(hubTurn()))
+      .resolves.toMatchObject({ ok: false, error: { status: 403, type: 'companion_ui_capability_denied' } });
+    expect(handled).toHaveLength(0);
   });
 
   it('is always a private conversation, whatever a shared display is configured to be', async () => {
@@ -451,6 +455,7 @@ describe('agent-owned frames of a signed-in browser', () => {
       ],
     });
     const attachment = browser();
+    const { companionUiCapability: _signedTurn, ...hubDevice } = hubTurn();
     for (const overrides of [
       { browserAttachment: {
         ...attachment, channel: { ...attachment.channel, id: companionUiThreadChannelId(COMPANION, OTHER_PERSON) },
@@ -459,6 +464,7 @@ describe('agent-owned frames of a signed-in browser', () => {
       { principal: { id: OTHER_PERSON, mode: 'api_key' } },
       { headers: { 'x-session-id': 'another-thread' } },
       { companionUiCapability: undefined },
+      { ...hubDevice, browserAttachment: undefined },
     ]) {
       await expect(agent.handleCompanionUiShardAction(frame('conversation.history', {}, overrides)))
         .resolves.toMatchObject({ ok: false, error: { status: 403 } });

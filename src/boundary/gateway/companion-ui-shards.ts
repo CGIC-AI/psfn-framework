@@ -74,26 +74,11 @@ async function requestAgent(input: Readonly<{
 }>): Promise<ApiCompanionUiShardActionRpcResult> {
   const { compiled, authority, socket, runtime } = input;
   const { companionId } = compiled.target;
-  const { browserAttachment, companionUiCapability, hubDevicePrincipal, hubDeviceAttachment } = authority;
-  const fleetHuman = { principal: authority.principal, headers: authority.headers };
+  const { browserAttachment, companionUiCapability } = authority;
   if (browserAttachment) {
     if (!companionUiCapability) throw new CompanionUiActionDeniedError();
     return await runtime.handleCompanionUiShardAction(companionId, {
-      ...fleetHuman, browserAttachment, companionUiCapability,
-    });
-  }
-  if (hubDeviceAttachment) {
-    // A Hub attachment channel is per connection, so it has no durable thread
-    // to read (the gateway never grants one).
-    if (compiled.frame.resource === 'conversation.history'
-      || !hubDevicePrincipal
-      || !companionUiCapability) throw new CompanionUiActionDeniedError();
-    return await runtime.handleCompanionUiShardAction(companionId, {
-      ...fleetHuman,
-      ...(authority.clientCert ? { clientCert: authority.clientCert } : {}),
-      hubDevicePrincipal,
-      hubDeviceAttachment,
-      companionUiCapability,
+      principal: authority.principal, headers: authority.headers, browserAttachment, companionUiCapability,
     });
   }
   if (authority.principal.mode !== 'api_key' || !socket.connectionId) {

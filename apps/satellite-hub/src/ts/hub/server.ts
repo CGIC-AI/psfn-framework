@@ -38,7 +38,6 @@ import type { FrameworkAgentAdapter, FrameworkReplyInputMode } from "./framework
 import {
   CompanionBridge,
   CompanionRequestError,
-  type CompanionAudioOutputFrame,
   type CompanionEvent,
 } from "./companion-bridge.js";
 import { ElevenLabsStream, type StreamingTtsAdapter } from "./elevenlabs-stream.js";
@@ -85,13 +84,11 @@ import {
 import { HubAccess, rejectHubUpgrade } from "./hub-auth.js";
 import { HubAudioBuffer, HubResources, HubSocketFlow, rejectHttp, type HubSocketAdmission } from "./transport-resources.js";
 import type { PsfnChannelContext } from "./embodied-session.js";
-import { CompanionBrowserBridge } from "./companion-browser-bridge.js";
 import {
   HubLocationGeofence,
   validateLocationSample,
 } from "./location-geofence.js";
 
-const COMPANION_AUDIO_OUTPUT_PUBLISH_WARNING = "Companion audio output publish failed";
 
 export class RealtimeHubServer {
   private readonly httpServer: http.Server;
@@ -115,7 +112,6 @@ export class RealtimeHubServer {
    */
   private readonly eidoverseSupportsTravel: boolean;
   private readonly locationGeofence: HubLocationGeofence | null;
-  private readonly companionBrowser: CompanionBrowserBridge | null;
   private readonly access: HubAccess;
   private readonly stopArtifactRetention: () => void;
 
@@ -191,13 +187,6 @@ export class RealtimeHubServer {
       config.elevenlabsVoiceId ?? "",
       config.limits,
     );
-    if (config.companionBrowser && !config.deviceRegistry) {
-      throw new Error("Companion browser bridge requires the Hub device registry");
-    }
-    this.companionBrowser = config.companionBrowser && config.deviceRegistry
-      ? new CompanionBrowserBridge(config.companionBrowser, config.psfn, config.deviceRegistry,
-          config.elevenlabsApiKey && config.elevenlabsVoiceId ? this.tts : null, undefined, this.resources)
-      : null;
     const voxtaTts = options.voxtaTts === null
       ? undefined
       : options.voxtaTts
@@ -281,7 +270,6 @@ export class RealtimeHubServer {
         rejectHubUpgrade(socket, 403);
         return;
       }
-      if (this.companionBrowser?.handleUpgrade(request, socket, head)) return;
       if (this.voxta.shouldHandleUpgrade(request)) {
         this.voxta.handleUpgrade(request, socket, head);
         return;
@@ -420,7 +408,6 @@ export class RealtimeHubServer {
     const steps: Array<() => unknown> = [
       this.stopArtifactRetention,
       () => this.eidoverse?.disconnect(),
-      () => this.companionBrowser?.close(),
       () => this.companion?.stop(),
       () => this.agent.close(),
       () => this.tts.close(),
@@ -517,7 +504,6 @@ class RealtimeConnection {
   private authenticatedDevice: HubDeviceIdentity | null = null;
   private attachmentOwnership: SatelliteAttachmentOwnership | null = null;
   private unsubscribeCompanion: (() => void) | null = null;
-  private companionAudioPublishChain: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly socket: WebSocket,
@@ -1436,7 +1422,7 @@ class RealtimeConnection {
             throwIfAborted(signal);
             this.assertReplyActive(replyId, replyAbortController);
             if (!emittedAudio) {
-              await this.deliverSpokenAudioFrame({
+              await this.send({
                 type: "text",
                 data: "audio-init",
               });
@@ -1444,7 +1430,7 @@ class RealtimeConnection {
               this.assertReplyActive(replyId, replyAbortController);
             }
             emittedAudio = true;
-            await this.deliverSpokenAudioFrame({
+            await this.send({
               type: "audio",
               data: encodeAudioChunk(audioChunk),
             });
@@ -1453,7 +1439,7 @@ class RealtimeConnection {
         } finally {
           if (emittedAudio) {
             this.assertReplyActive(replyId, replyAbortController);
-            await this.deliverSpokenAudioFrame({
+            await this.send({
               type: "text",
               data: "audio-end",
             });
@@ -1590,32 +1576,12 @@ class RealtimeConnection {
       appendEvent(this.activeTurn, "reply.cancel", { reason });
     }
     if (shouldResetAudio) {
-      await this.deliverSpokenAudioFrame({
+      await this.send({
         type: "assistant.interrupted",
         sessionId: this.sessionId,
       });
     }
     return shouldResetAudio;
-  }
-
-  private async deliverSpokenAudioFrame(frame: CompanionAudioOutputFrame): Promise<void> {
-    await this.send(frame);
-    if (!this.companion || !canReceiveStreamingAudio(this.capabilities)) {
-      return;
-    }
-    const publish = this.companionAudioPublishChain.then(async () => {
-      await this.companion?.publishAudioOutput({
-        sessionId: this.sessionId,
-        capabilities: this.capabilities,
-        frame,
-      });
-    });
-    this.companionAudioPublishChain = publish.catch(() => undefined);
-    try {
-      await publish;
-    } catch {
-      console.warn(COMPANION_AUDIO_OUTPUT_PUBLISH_WARNING);
-    }
   }
 
   private assertReplyActive(replyId: number, controller: AbortController): void {

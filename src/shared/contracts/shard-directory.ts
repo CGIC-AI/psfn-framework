@@ -1,4 +1,3 @@
-import type { HubDeviceAttachmentSnapshot } from './hub-device-ingress.js';
 import type { CompanionId } from '../routing/companion-id.js';
 
 export const SHARD_DIRECTORY_LIMITS = Object.freeze({
@@ -58,15 +57,16 @@ export interface ShardChatResponse {
 }
 
 /**
- * Who is speaking to a selected shard. A Hub-attached human carries the
- * verified device attachment; an operator-key session is the human authority
- * itself (the bearer, exactly as on the REST API) and carries only the
- * gateway-authenticated key principal id (psfn-framework-m1is8). Each names the
+ * Who is speaking to a selected shard. An operator-key session is the human
+ * authority itself (the bearer, exactly as on the REST API) and carries only the
+ * gateway-authenticated key principal id (psfn-framework-m1is8). It names the
  * connection it speaks through, which owns the turns it starts.
  */
-export type ShardChatAuthor =
-  | Readonly<{ kind: 'hub_attachment'; attachment: HubDeviceAttachmentSnapshot }>
-  | Readonly<{ kind: 'operator_key'; principalId: string; connectionId: string }>;
+export type ShardChatAuthor = Readonly<{
+  kind: 'operator_key';
+  principalId: string;
+  connectionId: string;
+}>;
 
 /**
  * Server-owned live-shard surface. Callers must provide both the authenticated

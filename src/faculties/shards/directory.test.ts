@@ -8,15 +8,9 @@ import { LiveShardDirectory } from './directory.js';
 const parentCompanionId = createCompanionId('11111111-1111-4111-8111-111111111111');
 const shardId = 'shard-1';
 
-function person(name: string): ShardChatAuthor {
-  return {
-    kind: 'hub_attachment',
-    attachment: fromAny({
-      deviceActor: { kind: 'hub_device', principal: { companionId: parentCompanionId }, connectionId: `connection-${name}` },
-      actor: { kind: 'human', principalId: name, companionId: parentCompanionId, contact: { contactId: `contact-${name}` } },
-      channel: { source: 'server', id: `hub-device:${name}`, companionId: parentCompanionId },
-    }),
-  };
+/** The one socket of the holder of this operator key. */
+function keyHolder(name: string): ShardChatAuthor {
+  return { kind: 'operator_key', principalId: name, connectionId: `connection-${name}` };
 }
 
 /** One of the sockets the holder of an operator key has open. */
@@ -62,19 +56,19 @@ function fixture() {
 describe('LiveShardDirectory interruption (psfn-framework-13otc)', () => {
   it('stops only the turn of the connection that asks, even when two chose the same request id', async () => {
     const { say, interrupt, stopped, running } = fixture();
-    const first = say(person('one'), 'same-id');
-    const second = say(person('two'), 'same-id');
+    const first = say(keyHolder('one'), 'same-id');
+    const second = say(keyHolder('two'), 'same-id');
     expect(running.size).toBe(2);
 
-    expect(interrupt(person('three'), 'same-id')).toBe(false);
+    expect(interrupt(keyHolder('three'), 'same-id')).toBe(false);
     expect(stopped).toEqual([]);
 
-    expect(interrupt(person('two'), 'same-id')).toBe(true);
+    expect(interrupt(keyHolder('two'), 'same-id')).toBe(true);
     await second;
     expect(stopped).toEqual(['two']);
-    expect(interrupt(person('two'), 'same-id')).toBe(false);
+    expect(interrupt(keyHolder('two'), 'same-id')).toBe(false);
 
-    expect(interrupt(person('one'), 'same-id')).toBe(true);
+    expect(interrupt(keyHolder('one'), 'same-id')).toBe(true);
     await first;
     expect(stopped).toEqual(['two', 'one']);
   });

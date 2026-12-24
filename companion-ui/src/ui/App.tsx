@@ -71,7 +71,6 @@ import { useCompanionTouch } from './use-companion-touch.js';
 import { useCompanionDisplay } from './use-companion-display.js';
 import { CompanionThreadMemory } from '../lib/stream/companion-thread-memory.js';
 import { useCompanionAvatar } from './use-companion-avatar.js';
-import { useActsHere } from './use-primary-embodiment.js';
 import { PresencePanel, presenceOf, turnOf } from './presence-panel.js';
 import { getConnectionTone, presentAccess, websocketPath, type AccessState } from './companion-access.js';
 
@@ -123,7 +122,7 @@ export function App() {
   }), []);
   const browserMic = useBrowserMicrophone(browserAudioRelay);
   const captureAuthorized = browserMic.supported
-    && (access.state === 'signed_in' || access.state === 'guest')
+    && access.state === 'signed_in'
     && streamState.connection === 'ready'
     && Boolean(streamState.session?.capabilities?.input?.includes('microphone_pcm'))
     && Boolean(streamState.session?.capabilities?.input?.includes('final_transcript'));
@@ -135,20 +134,20 @@ export function App() {
     reportError: setConfigError,
     verifyAccount,
   });
-  const composer = useComposerController(`${fleet.activeCompanionId ?? 'guest'}:${streamState.session?.activeShardId ?? 'companion'}`);
+  const composer = useComposerController(`${fleet.activeCompanionId ?? 'none'}:${streamState.session?.activeShardId ?? 'companion'}`);
   const ownAvatar = useCompanionAvatar(
     access.state === 'signed_in' ? fleet.activeCompanionId : null,
     streamState.connection === 'ready',
   );
   const display = useCompanionDisplay(
-    fleet.activeCompanionId ?? (access.state === 'guest' ? access.websocketPath : null),
+    fleet.activeCompanionId,
     ownAvatar.state === 'ready',
   );
   const spriteEnabled = display.mode === 'sprite';
   const spriteManifest = useSpriteManifest(spriteEnabled && !display.spritePack);
   const selectedSpriteManifest = display.spritePack?.manifest
     ?? (spriteManifest.state === 'ready' ? spriteManifest.manifest : null);
-  const canSend = (access.state === 'signed_in' || access.state === 'guest')
+  const canSend = access.state === 'signed_in'
     && streamState.connection === 'ready' && !connecting;
   useEffect(() => {
     threadMemoryRef.current.retain(fleet.roster.map(companion => companion.companionId));
@@ -182,17 +181,15 @@ export function App() {
     speaking: voicePlayback.active,
     stream: streamState,
   });
-  const actsHere = useActsHere(storeRef.current?.primaryEmbodiment, activeView === 'avatar' && overlay === null);
   const [bodyShown, setBodyShown] = useState(false);
   // While she can be seen here, her movements come to this page, and she knows that somebody sees them.
-  useEffect(() => { storeRef.current?.setBodyShown(bodyShown && actsHere); }, [bodyShown, actsHere, streamState.connection]);
+  useEffect(() => { storeRef.current?.setBodyShown(bodyShown); }, [bodyShown, streamState.connection]);
   const body = {
     avatar: display.file ?? ownAvatar.avatar,
     quality: display.quality,
     turn: turnOf(presence),
     movements: streamState.movements,
     voice: voicePlayback.analyser,
-    acts: actsHere,
     onShown: setBodyShown,
   };
 
@@ -267,7 +264,7 @@ export function App() {
   useEffect(() => {
     const lost = access.state === 'offline'
       ? fleetSessionRef.current !== null
-      : (access.state === 'signed_in' || access.state === 'guest')
+      : access.state === 'signed_in'
         && (streamState.connection === 'disconnected' || streamState.connection === 'failed');
     if (manualDisconnectRef.current || !navigator.onLine || !lost
       || reconnectTimerRef.current !== null) return undefined;
@@ -431,7 +428,7 @@ export function App() {
         if (storeRef.current !== store) return;
         // The reconnect effect asks again who is signed in. Until then the same
         // person keeps thread and draft, and refreshAuthority clears them for
-        // anybody else. A guest cannot be recognised, so nothing is kept.
+        // anybody else. Without a known person nothing is kept.
         if (displayStateBindingRef.current === null) clearHumanScopedState();
         else releaseInputs();
         setStreamState(current => ({ ...current, connection: 'disconnected' }));
@@ -533,16 +530,8 @@ export function App() {
   }
 
   async function logout() {
-    const wasGuest = access.state === 'guest';
-    const guestPath = (access.state === 'guest'
-      || (access.state === 'signed_in' && access.guestMode === 'explicit'))
-      ? access.websocketPath
-      : undefined;
     clearHumanScopedState();
-    setAccess(guestPath
-      ? { schemaVersion: 1, state: 'signed_out', guestMode: 'explicit', websocketPath: guestPath }
-      : { schemaVersion: 1, state: 'signed_out', guestMode: 'disabled' });
-    if (wasGuest) return;
+    setAccess({ schemaVersion: 1, state: 'signed_out' });
     try {
       await fleetSessionRef.current?.logout();
       await refreshAuthority(false);
@@ -559,16 +548,6 @@ export function App() {
     } catch (error) {
       setConfigError(error instanceof Error ? error.message : 'Partner switch failed');
     }
-  }
-
-  function continueAsGuest() {
-    if (access.state !== 'signed_out' || access.guestMode !== 'explicit' || !access.websocketPath) return;
-    clearHumanScopedState();
-    const guest: AccessState = {
-      state: 'guest', guestMode: 'explicit', websocketPath: access.websocketPath,
-    };
-    setAccess(guest);
-    void connect(guest.websocketPath);
   }
 
   function sendUserText(text: string) {
@@ -760,7 +739,6 @@ export function App() {
           {overlay === 'settings' ? (
             <SettingsDrawer
               access={accessPresentation}
-              activeStream={storeRef.current}
               activeCompanionId={fleet.activeCompanionId}
               companions={fleet.roster}
               connecting={connecting}
@@ -775,10 +753,6 @@ export function App() {
               onLocationEnabledChange={setLocationEnabled}
               onConnect={() => void refreshAuthority(true)}
               onDisconnect={disconnect}
-              onGuest={() => {
-                setOverlay(null);
-                continueAsGuest();
-              }}
               onLogin={login}
               onLogout={() => {
                 setOverlay(null);

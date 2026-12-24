@@ -116,7 +116,6 @@ import {
   handleCompanionApprovalDecision,
   handleCompanionArtifactPreview,
   handleCompanionEventsStream,
-  handleCompanionUiAudioOutput,
   matchCompanionRelayRoute,
   type CompanionRelayHttpDeps,
 } from './server/companion-relay-routes.js';
@@ -523,7 +522,7 @@ export interface ApiServerConfig {
   hubDeviceCompanionId?: string;
   /** Pinned target plus optional per-request Bearer selector entitlement. */
   bearerCompanionRouting?: BearerCompanionRoutingConfig;
-  /** Fleet-SSO exact same-origin Companion UI WebSocket broker (an SSO-only surface). */
+  /** Same-origin Companion UI WebSocket for a signed-in browser or an operator key. */
   companionUiWebSocket?: CompanionUiWebSocketAdapter;
 }
 
@@ -1315,15 +1314,6 @@ export class ApiServer implements ChannelAdapterPort {
         log.error('Companion touch stimulus handler failed', { error: toErrorMessage(error) });
         if (canWriteResponse(res)) {
           sendApiError(res, 500, 'internal_error', 'Touch stimulus delivery failed');
-        }
-      });
-      return;
-    }
-    if (route.route === 'audio_output') {
-      void handleCompanionUiAudioOutput(ctx).catch((error) => {
-        log.error('Companion UI audio output handler failed', { error: toErrorMessage(error) });
-        if (canWriteResponse(res)) {
-          sendApiError(res, 500, 'internal_error', 'Companion UI audio output delivery failed');
         }
       });
       return;

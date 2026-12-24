@@ -1,7 +1,6 @@
 import type { TouchInteraction } from '../touch-interactions.js';
 import type { DeviceLocationSample } from '../geolocation.js';
 import type { PcmAudioStreamPort } from './pcm-audio.js';
-import { BrowserEmbodimentRequests, type BrowserEmbodimentPort } from './primary-embodiment.js';
 import type { HubToClientMessage } from '../protocol/events.js';
 import { buildSatelliteHello } from './auth.js';
 import {
@@ -121,8 +120,6 @@ type Listener = (event: SatelliteHubClientEventMap[keyof SatelliteHubClientEvent
  * browser frame.
  */
 export class CompanionGatewayClient {
-  private readonly embodimentRequests: BrowserEmbodimentRequests;
-  private embodimentPort: BrowserEmbodimentPort | undefined;
   readonly pcmAudio: PcmAudioStreamPort = Object.freeze({
     start: () => this.startPcmAudioStream(),
     write: (pcm: Uint8Array) => this.sendPcmAudio(pcm),
@@ -157,14 +154,6 @@ export class CompanionGatewayClient {
     this.clock = options.clock ?? (() => new Date());
     this.requestIdFactory = options.requestIdFactory ?? (() => globalThis.crypto.randomUUID());
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000;
-    this.embodimentRequests = new BrowserEmbodimentRequests({
-      requestId: this.requestIdFactory,
-      timeoutMs: this.handshakeTimeoutMs,
-      send: (requestId, resource, body) => {
-        this.sendAction(resource, resource === 'embodiment.status' ? 'companion.read' : 'embodiment.handoff', body, { requestId });
-      },
-      abandon: requestId => { this.pending.delete(requestId); },
-    });
     this.maxBufferedAudioBytes = options.maxBufferedAudioBytes
       ?? DEFAULT_MAX_BUFFERED_AUDIO_BYTES;
     this.maxPendingAudioFrames = options.maxPendingAudioFrames
@@ -189,10 +178,6 @@ export class CompanionGatewayClient {
     const wrapped = listener as Listener;
     listeners.add(wrapped);
     return () => listeners?.delete(wrapped);
-  }
-
-  get primaryEmbodiment(): BrowserEmbodimentPort | undefined {
-    return this.ready ? this.embodimentPort : undefined;
   }
 
   snapshot(): SatelliteHubSnapshot {
@@ -251,7 +236,6 @@ export class CompanionGatewayClient {
           settle(new Error('Companion gateway closed before attachment was ready'));
           return;
         }
-        this.embodimentRequests.reset(new Error('The companion disconnected. Reconnect to read its embodiment status.'));
         this.clearAudio(new Error('Companion gateway closed during audio startup'));
         this.socket = null;
         this.ready = false;
@@ -310,7 +294,6 @@ export class CompanionGatewayClient {
   }
 
   disconnect(): void {
-    this.embodimentRequests.reset(new Error('The companion disconnected. Reconnect to read its embodiment status.'));
     const socket = this.socket;
     this.socket = null;
     this.ready = false;
@@ -573,7 +556,7 @@ export class CompanionGatewayClient {
 
   private sendAction(
     resource: CompanionUiResource,
-    action: 'companion.read' | 'companion.interact' | 'confirmations.resolve' | 'artifacts.read' | 'embodiment.handoff',
+    action: 'companion.read' | 'companion.interact' | 'confirmations.resolve' | 'artifacts.read',
     body: Record<string, unknown>,
     options: SendActionOptions = {},
   ): string {
@@ -644,10 +627,8 @@ export class CompanionGatewayClient {
     if (!result.ok && result.failure === 'cancelled') return this.consumeCancelled(result.requestId);
     if (!result.ok) {
       if (result.failure === 'internal_error') {
-        this.embodimentRequests.reset(new Error('The embodiment request failed on the server. Refresh its status before trying again.'));
         this.emitLocalError('Companion action failed on the server', true);
       } else {
-        this.embodimentRequests.reset(new Error('The embodiment request was denied. Refresh its status before trying again.'));
         this.emitLocalError('Companion action was denied', true);
       }
       return false;
@@ -715,15 +696,6 @@ export class CompanionGatewayClient {
       eventCapabilities: [...ready.eventCapabilities],
       canListShards: ready.telemetryScopes.includes('status'),
     };
-    const port: BrowserEmbodimentPort = Object.freeze({
-      read: () => this.primaryEmbodiment === port
-        ? this.embodimentRequests.read()
-        : Promise.reject(new Error('This companion attachment is no longer current.')),
-      handoff: (expectedGeneration: number) => this.primaryEmbodiment === port
-        ? this.embodimentRequests.handoff(expectedGeneration)
-        : Promise.reject(new Error('This companion attachment is no longer current.')),
-    });
-    this.embodimentPort = port;
     this.ready = true;
     this.setState('ready');
     this.emit('session', cloneGatewaySession(this.session));
@@ -793,12 +765,6 @@ export class CompanionGatewayClient {
 
   private consumeResult(requestId: string, pending: PendingAction, result: unknown): void {
     switch (pending.resource) {
-      case 'embodiment.status':
-      case 'embodiment.handoff':
-        if (!this.embodimentRequests.consume(requestId, result)) {
-          this.failProtocol('Primary embodiment result was malformed');
-        }
-        return;
       case 'conversation.history': {
         const messages = parseThreadHistory(result);
         if (!messages) {
@@ -989,7 +955,6 @@ export class CompanionGatewayClient {
   private emitLocalError(message: string, recoverable: boolean, cause?: unknown): Error {
     const error = cause instanceof Error ? cause : new Error(message);
     if (!recoverable) {
-      this.embodimentRequests.reset(new Error('The companion connection failed. Reconnect to read its embodiment status.'));
       this.ready = false;
       this.setState('error');
     }

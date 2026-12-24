@@ -50,25 +50,11 @@ const context = Object.freeze({
   }),
 }) satisfies FleetAuthorizationContext;
 
-const hubPrincipal = Object.freeze({
-  kind: 'hub_device' as const,
-  issuer: 'satellite-hub',
-  keyId: 'hub-key',
-  deviceId: 'office-display',
-  enrollmentVersion: 7,
-  enrollmentAssurance: 'device_credential' as const,
-  placeId: 'office',
-  audience: 'https://fleet.example.test',
-  companionId,
-  sessionId: 'hub-session-1',
-  issuedAt: new Date().toISOString(),
-  expiresAt: new Date(Date.now() + 60_000).toISOString(),
-  jti: randomUUID(),
-});
+const connectionId = '99999999-9999-4999-8999-999999999999';
 const attachment = Object.freeze({
-  attachmentId: '88888888-8888-4888-8888-888888888888',
-  disposition: 'created' as const,
-  deviceActor: Object.freeze({ kind: 'hub_device' as const, principal: hubPrincipal, connectionId: 'connection-1' }),
+  deviceActor: Object.freeze({
+    kind: 'browser_session' as const, sessionRecordId: context.session.recordId, connectionId,
+  }),
   actor: Object.freeze({
     kind: 'human' as const,
     principalId,
@@ -82,7 +68,9 @@ const attachment = Object.freeze({
       globalAuthEpoch: context.authority.globalAuthEpoch,
     }),
   }),
-  channel: Object.freeze({ source: 'server' as const, id: `hub-device:${'a'.repeat(64)}`, companionId }),
+  channel: Object.freeze({
+    source: 'server' as const, id: companionUiThreadChannelId(companionId, principalId), companionId,
+  }),
 });
 
 function actionBody(resource = 'conversation.interact', action = 'companion.interact'): Buffer {
@@ -149,7 +137,6 @@ function fixture(
 
 describe('GatewayCompanionUiActionBroker', () => {
   describe('for a person\'s own browser', () => {
-    const connectionId = '99999999-9999-4999-8999-999999999999';
     const physicalCeiling = {
       capabilities: ['text'], telemetryScopes: ['status', 'approvals', 'artifacts', 'tool_activity', 'emotion', 'battery'],
     } as const;
@@ -180,7 +167,7 @@ describe('GatewayCompanionUiActionBroker', () => {
       const built = fixture(rostered);
       const { attachment: browser } = await built.broker.admitBrowserSession(admission);
       await expect(built.broker.execute({ ...frame, attachment: browser })).resolves.toHaveProperty('targetDigest');
-      expect(built.dispatch.dispatch.mock.calls[0]![0]).not.toHaveProperty('deviceTransport');
+      expect(built.dispatch.dispatch).toHaveBeenCalledOnce();
     });
 
     it.each(['admin_token', 'testing_harness'] as const)('admits no %s authority', async provider => {
@@ -197,8 +184,8 @@ describe('GatewayCompanionUiActionBroker', () => {
         { ...browser, actor: { ...browser.actor, principalId: somebody } },
         { ...browser, actor: { ...browser.actor, operator: { ...browser.actor.operator, role: 'owner' as const } } },
         { ...browser, extra: true },
-        // A Hub device without its transport is not a browser either.
-        { ...attachment, deviceActor: { ...attachment.deviceActor, connectionId } } as never,
+        // A device behind a Hub is not a browser.
+        { ...browser, deviceActor: { kind: 'hub_device', connectionId } } as never,
       ]) {
         await expect(built.broker.execute({ ...frame, attachment: forged }))
           .rejects.toBeInstanceOf(CompanionUiActionDeniedError);
@@ -217,10 +204,6 @@ describe('GatewayCompanionUiActionBroker', () => {
       sessionToken: 's'.repeat(43),
       attachment,
       physicalCeiling: { capabilities: ['text'], telemetryScopes: [] },
-      deviceTransport: {
-        principal: { id: 'satellite-principal', mode: 'api_key', scope: 'satellite' },
-        headers: {},
-      },
       signal: controller.signal,
       interrupt,
     })).resolves.toHaveProperty('targetDigest');
@@ -263,7 +246,6 @@ describe('GatewayCompanionUiActionBroker', () => {
     await expect(built.broker.execute({
       rawBody: actionBody(), companionId, sessionToken: 's'.repeat(43), attachment,
       physicalCeiling: { capabilities: ['text'], telemetryScopes: [] },
-      deviceTransport: { principal: { id: 'satellite-principal', mode: 'api_key', scope: 'satellite' }, headers: {} },
     })).rejects.toBeInstanceOf(CompanionUiActionDeniedError);
     expect(built.dispatch.dispatch).not.toHaveBeenCalled();
   });
@@ -285,7 +267,6 @@ describe('GatewayCompanionUiActionBroker', () => {
       sessionToken: 's'.repeat(43),
       attachment: guestAttachment,
       physicalCeiling: { capabilities: [], telemetryScopes: ['approvals'] },
-      deviceTransport: { principal: { id: 'satellite-principal', mode: 'api_key', scope: 'satellite' }, headers: {} },
     })).rejects.toBeInstanceOf(CompanionUiActionDeniedError);
     expect(built.dispatch.dispatch).not.toHaveBeenCalled();
   });
@@ -306,10 +287,6 @@ describe('GatewayCompanionUiActionBroker', () => {
       sessionToken: 's'.repeat(43),
       attachment,
       physicalCeiling: { capabilities: [], telemetryScopes: ['approvals'] },
-      deviceTransport: {
-        principal: { id: 'satellite-principal', mode: 'api_key', scope: 'satellite' },
-        headers: {},
-      },
     })).rejects.toBeInstanceOf(CompanionUiActionDeniedError);
     expect(built.dispatch.dispatch).not.toHaveBeenCalled();
   });
@@ -323,10 +300,6 @@ describe('GatewayCompanionUiActionBroker', () => {
       sessionToken: 's'.repeat(43),
       attachment,
       physicalCeiling: { capabilities: ['text'], telemetryScopes: [] },
-      deviceTransport: {
-        principal: { id: 'satellite-principal', mode: 'api_key', scope: 'satellite' },
-        headers: {},
-      },
     })).rejects.toBeInstanceOf(CompanionUiActionDeniedError);
     expect(ownerOfLiveShard).toHaveBeenCalledWith('shard-live-1', companionId);
     expect(built.dispatch.dispatch).not.toHaveBeenCalled();

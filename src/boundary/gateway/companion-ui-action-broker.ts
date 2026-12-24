@@ -6,11 +6,7 @@ import {
   isBrowserSessionAttachmentSnapshot,
   type BrowserSessionAttachmentSnapshot,
 } from '../../shared/contracts/browser-session-attachment.js';
-import type { HubDeviceAttachmentSnapshot } from '../../shared/contracts/hub-device-ingress.js';
-import type {
-  SatelliteClientCertIdentity,
-  SatelliteTelemetryScope,
-} from '../../shared/contracts/satellite-registry.js';
+import type { SatelliteTelemetryScope } from '../../shared/contracts/satellite-registry.js';
 import type { FleetAuthAction, FleetAuthConfig, FleetAuthRole } from '../../system/config/fleet-auth-config.js';
 import { fleetAuthRoleAllowsAction } from '../fleet-auth/role-action-policy.js';
 import {
@@ -54,25 +50,8 @@ export interface CompanionUiSocketFrame extends CompanionUiSocketHooks {
   readonly physicalCeiling: CompanionUiPhysicalCapabilityCeiling;
 }
 
-/** An enrolled device and the authenticated Hub transport that speaks for it. */
-export interface CompanionUiHubOrigin {
-  readonly attachment: HubDeviceAttachmentSnapshot;
-  readonly deviceTransport: Readonly<{
-    principal: Readonly<{ id: string; mode: 'api_key'; scope: 'satellite' }>;
-    headers: Readonly<Record<string, string | undefined>>;
-    clientCert?: SatelliteClientCertIdentity;
-  }>;
-}
-
-/** A signed-in person's own browser. No device and no transport stands behind it. */
-interface CompanionUiBrowserOrigin {
-  readonly attachment: BrowserSessionAttachmentSnapshot;
-  readonly deviceTransport?: undefined;
-}
-
-export type CompanionUiFleetOrigin = CompanionUiHubOrigin | CompanionUiBrowserOrigin;
-
-export type CompanionUiAgentDispatchInput = CompanionUiSocketHooks & CompanionUiFleetOrigin & Readonly<{
+export type CompanionUiAgentDispatchInput = CompanionUiSocketHooks & Readonly<{
+  attachment: BrowserSessionAttachmentSnapshot;
   compiled: CompiledCompanionUiAction;
   /** Agent-only assertion. The operator token is deliberately absent. */
   childAssertion: GatewayChildAssertionExchangeResult;
@@ -82,7 +61,8 @@ export interface CompanionUiAgentDispatchPort {
   dispatch(input: CompanionUiAgentDispatchInput): Promise<unknown>;
 }
 
-export type CompanionUiActionBrokerInput = CompanionUiSocketFrame & CompanionUiFleetOrigin & Readonly<{
+export type CompanionUiActionBrokerInput = CompanionUiSocketFrame & Readonly<{
+  attachment: BrowserSessionAttachmentSnapshot;
   sessionToken: string;
 }>;
 
@@ -159,42 +139,21 @@ function browserSessionAttachment(
   return attachment;
 }
 
-function attachmentIsCurrent(origin: CompanionUiFleetOrigin, context: FleetAuthorizationContext): boolean {
-  if (origin.deviceTransport) return exactHumanAttachmentIsCurrent(origin.attachment, context);
-  const { attachment } = origin;
+function attachmentIsCurrent(
+  attachment: BrowserSessionAttachmentSnapshot,
+  context: FleetAuthorizationContext,
+): boolean {
   return isDeepStrictEqual(
     attachment,
     browserSessionAttachment(context, attachment.deviceActor.connectionId),
   );
 }
 
-function exactHumanAttachmentIsCurrent(
-  attachment: HubDeviceAttachmentSnapshot,
-  context: FleetAuthorizationContext,
-): boolean {
-  const actor = attachment.actor;
-  return actor.kind === 'human'
-    && attachment.channel.companionId === context.companionId
-    && attachment.deviceActor.principal.companionId === context.companionId
-    && actor.companionId === context.companionId
-    && actor.principalId === context.principalId
-    && actor.providerSubject.subjectId === context.providerSubject.subjectId
-    && actor.contact.bindingId === context.contact.bindingId
-    && actor.contact.contactId === context.contact.contactId
-    && actor.contact.bindingVersion === context.contact.bindingVersion
-    && actor.operator.grantId === context.operator.grantId
-    && actor.operator.role === context.operator.role
-    && actor.operator.grantVersion === context.operator.grantVersion
-    && actor.session.recordId === context.session.recordId
-    && actor.session.authorityGeneration === context.authority.authorityGeneration
-    && actor.session.globalAuthEpoch === context.authority.globalAuthEpoch;
-}
-
 /**
  * Gateway-owned browser action broker. It resolves current human authority for
  * every frame, intersects it with the server-resolved ceiling, signs an
  * operator parent, exchanges that parent for a linked agent-only child, and
- * dispatches only the child plus separate human/device provenance.
+ * dispatches only the child plus the person's own attachment.
  */
 export class GatewayCompanionUiActionBroker {
   constructor(private readonly options: {
@@ -210,10 +169,9 @@ export class GatewayCompanionUiActionBroker {
   }) {}
 
   /**
-   * Who a browser that reached the gateway by itself speaks for, and the part
-   * of `physicalCeiling` their role may use. The socket calls this again, with
-   * the event of its admission, to learn that nothing changed; `execute` checks
-   * on its own for every frame.
+   * Who a browser speaks for, and the part of `physicalCeiling` their role may
+   * use. The socket calls this again, with the event of its admission, to learn
+   * that nothing changed; `execute` checks on its own for every frame.
    */
   async admitBrowserSession(input: Readonly<{
     sessionToken: string;
@@ -263,7 +221,7 @@ export class GatewayCompanionUiActionBroker {
       action: compiled.frame.action,
       correlationId: compiled.frame.requestId,
     });
-    if (!attachmentIsCurrent(input, context)) throw new CompanionUiActionDeniedError();
+    if (!attachmentIsCurrent(input.attachment, context)) throw new CompanionUiActionDeniedError();
     if (compiled.frame.resource === 'confirmations.resolve' && context.operator.role === 'guest') {
       throw new CompanionUiActionDeniedError();
     }
@@ -314,9 +272,7 @@ export class GatewayCompanionUiActionBroker {
     return await this.options.dispatch.dispatch({
       compiled,
       childAssertion,
-      ...(input.deviceTransport
-        ? { attachment: input.attachment, deviceTransport: input.deviceTransport }
-        : { attachment: input.attachment }),
+      attachment: input.attachment,
       interrupt: input.interrupt,
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.onReplyDelta ? { onReplyDelta: input.onReplyDelta } : {}),

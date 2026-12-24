@@ -64,7 +64,7 @@ describe('createSignalShutdownHandler', () => {
       'Graceful shutdown failed; exiting with failure status',
       expect.objectContaining({
         signal: 'SIGTERM',
-        error: 'Error: boom',
+        error: new Error('boom'),
       }),
     );
 
@@ -165,7 +165,7 @@ describe('registerProcessErrorHandlers', () => {
 
     expect(logger.error).toHaveBeenCalledWith(
       'Unhandled promise rejection',
-      expect.objectContaining({ reason: expect.stringContaining('async boom') }),
+      { error: new Error('async boom') },
     );
     expect(logger.error).toHaveBeenCalledTimes(1);
     expect(requestShutdown).not.toHaveBeenCalled();
@@ -251,7 +251,7 @@ describe('registerProcessErrorHandlers', () => {
 
     expect(logger.error).toHaveBeenCalledWith(
       'Uncaught exception',
-      expect.objectContaining({ error: expect.stringContaining('sync boom') }),
+      { error: new Error('sync boom') },
     );
     expect(requestShutdown).toHaveBeenCalledTimes(1);
   });
@@ -278,7 +278,7 @@ describe('installSignalHandlers', () => {
       expect(shutdown).toHaveBeenCalledWith('SIGINT');
       expect(logger.error).toHaveBeenCalledWith(
         'Unhandled SIGINT shutdown error',
-        { error: 'Error: shutdown rejected' },
+        { error: new Error('shutdown rejected') },
       );
     } finally {
       if (listener) process.removeListener('SIGINT', listener);

@@ -157,6 +157,22 @@ describe('facts an operator needs from a log line', () => {
     expect(sanitizeOperationalMetadata(described)).toEqual(described);
   });
 
+  it('names the SQLSTATE of a database error, and leaves a system code a system code', () => {
+    const described = sanitizeOperationalMetadata({
+      error: Object.assign(new Error('duplicate key value violates "private words"'), { name: 'error', code: '23505' }),
+      saveError: new Error('private words', { cause: Object.assign(new Error('private words'), { code: '57P01' }) }),
+      err: Object.assign(new Error('private words'), { code: 'EPIPE' }),
+      lastError: 'private words 23505',
+    });
+    expect(described).toEqual({
+      error: 'sqlstate_23505 [REDACTED_ERROR_DETAIL]',
+      saveError: 'sqlstate_57P01 [REDACTED_ERROR_DETAIL]',
+      err: 'EPIPE [REDACTED_ERROR_DETAIL]',
+      lastError: '[REDACTED_ERROR_DETAIL]',
+    });
+    expect(sanitizeOperationalMetadata(described)).toEqual(described);
+  });
+
   it('hides a value the secret filter changes, the same after every sink', () => {
     const printed = sanitizeOperationalMetadata({ reason: 'token:expired', status: 'Bearer example.credential' });
     expect(printed).toEqual({ reason: '[REDACTED_CONTENT]', status: '[REDACTED_CONTENT]' });

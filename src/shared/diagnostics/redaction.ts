@@ -96,6 +96,8 @@ const ERROR_CODE = /^(?=.{1,64}$)[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
 const ERROR_NAME = /^[A-Z][A-Za-z]{2,47}Error$/;
 // `String(error)` puts one class before a colon; a described error starts with all of its classes.
 const LEADING_ERROR_NAMES = /^[A-Z][A-Za-z]{2,47}Error(?=:|$)|^(?:[A-Z][A-Za-z]{2,47}Error )+(?=.*\[REDACTED_ERROR_DETAIL\]$)/;
+// Five characters; unlike a system code, its class starts with a digit, F, H, P or X.
+const SQLSTATE = /^[0-9FHPX][0-9A-Z]{4}$/;
 const ERROR_SIGNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\btimed? ?out\b|\bdeadline exceeded\b/i, 'timeout'],
   [/\b(?:aborted|cancell?ed)\b/i, 'cancelled'],
@@ -105,9 +107,9 @@ const ERROR_SIGNS: ReadonlyArray<readonly [RegExp, string]> = [
 
 /**
  * What a log may say about an error: the class names it starts with, a system
- * error code, the HTTP status and a few known signs. Nothing else is taken from
- * the text, which can quote a prompt, a reply or a file. The result describes
- * itself unchanged, because a record is sanitized once per sink.
+ * error code or SQLSTATE, the HTTP status and a few known signs. Nothing else is
+ * taken from the text, which can quote a prompt, a reply or a file. The result
+ * describes itself unchanged, because a record is sanitized once per sink.
  */
 function describeErrorText(
   text: string,
@@ -117,6 +119,7 @@ function describeErrorText(
   for (const code of text.match(/\bE[A-Z0-9]{2,20}\b/g) ?? []) {
     if (Object.hasOwn(constants.errno, code)) facts.add(code);
   }
+  for (const state of text.match(/\bsqlstate_[0-9A-Z]{5}\b/g) ?? []) facts.add(state);
   const status = /\b(?:http|status(?: code)?)[ :=_]{0,3}([1-5]\d{2})\b/i.exec(text)?.[1];
   if (status) facts.add(`http_${status}`);
   for (const [sign, fact] of ERROR_SIGNS) if (sign.test(text)) facts.add(fact);
@@ -137,7 +140,11 @@ function describeError(error: Error): string {
   const names = chain.map(entry => entry.name).filter(name => ERROR_NAME.test(name));
   const details = chain.map(entry => {
     const { code, status } = entry as { code?: unknown; status?: unknown };
-    return `${typeof code === 'string' ? code : ''}\n${typeof status === 'number' ? `status ${status}` : ''}\n${entry.message}`;
+    return [
+      typeof code === 'string' ? code.replace(SQLSTATE, 'sqlstate_$&') : '',
+      typeof status === 'number' ? `status ${status}` : '',
+      entry.message,
+    ].join('\n');
   });
   return describeErrorText(details.join('\n'), names);
 }

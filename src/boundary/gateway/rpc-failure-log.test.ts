@@ -17,8 +17,13 @@ describe('failures of methods the gateway calls on the agent', () => {
     const printed = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const wire = new EventEmitter();
     const answers: Array<{ id?: number; error?: { message: string } }> = [];
+    let sendFailure: Error | undefined;
     const { target } = new GatewayClientTransportRuntime({
-      send(frame: unknown) { answers.push(frame as typeof answers[number]); return true; },
+      send(frame: unknown) {
+        if (sendFailure) throw sendFailure;
+        answers.push(frame as typeof answers[number]);
+        return true;
+      },
       sendHeartbeat: () => true,
       onHeartbeat: () => undefined,
       onMessage: (handler: (message: unknown) => void) => wire.on('message', handler),
@@ -37,10 +42,15 @@ describe('failures of methods the gateway calls on the agent', () => {
       wire.emit('message', { jsonrpc: '2.0', id: 2, method: 'test.refused', params: {} });
       wire.emit('message', { jsonrpc: '1.0', private: 'private frame' });
       await vi.waitFor(() => expect(lines).toHaveLength(4));
+      sendFailure = Object.assign(new RangeError('private socket'), { code: 'EPIPE' });
+      target.addMethod('test.answered', () => 'private answer');
+      wire.emit('message', { jsonrpc: '2.0', id: 3, method: 'test.answered', params: {} });
+      await vi.waitFor(() => expect(lines).toHaveLength(5));
       const output = lines.join('');
       expect(output).toMatch(/ERROR \[GatewayClient\] Gateway RPC method execution failed \{"method":"test\.broken","error":"TypeError ECONNRESET \[REDACTED_ERROR_DETAIL\]"\}/);
       expect(output).toMatch(/WARN {2}\[GatewayClient\] Gateway RPC method execution failed \{"method":"test\.refused"/);
       expect(output).toContain('Gateway RPC message processing failed');
+      expect(output).toContain('Gateway RPC dispatch failed {"error":"RangeError EPIPE [REDACTED_ERROR_DETAIL]"}');
       expect(output).not.toMatch(/private/);
       expect(printed).not.toHaveBeenCalled();
       // The caller still gets the full answer; only the log is reduced.

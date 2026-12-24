@@ -9,7 +9,7 @@ import {
 export const COMPANION_UI_THREAD_CHANNEL_PREFIX = 'companion-ui-thread:';
 
 /** Changing this label gives every person a new, empty thread. */
-const THREAD_DERIVATION_LABEL = 'psfn.companion-ui-thread.v1';
+const THREAD_DERIVATION_LABEL = 'companion-ui-thread.v1';
 
 /**
  * The durable channel of one person talking to one companion in their own

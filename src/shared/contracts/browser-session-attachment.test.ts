@@ -37,7 +37,7 @@ describe('Companion UI thread channel', () => {
     // A changed derivation silently abandons every existing conversation, so
     // the value itself is pinned, not only its properties.
     expect(companionUiThreadChannelId(COMPANION, PERSON))
-      .toBe('companion-ui-thread:ad9b6a5cfc04f0164e6131cf6481cb5d1d29b6aff143a00d533e3828fa6f5ab4');
+      .toBe('companion-ui-thread:c1602a32b3db4482b72e2c6880507bc7549c88b715214f0ff4f0b51a16e78782');
     expect(new Set([
       companionUiThreadChannelId(COMPANION, PERSON),
       companionUiThreadChannelId(COMPANION, OTHER_PERSON),

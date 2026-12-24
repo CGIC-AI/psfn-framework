@@ -21,9 +21,11 @@ import {
 } from '../../boundary/gateway/fleet-authorization-context.js';
 import { agentMethodParamDecoders } from '../../boundary/gateway/methods/params/agent.js';
 import { AgentApiBackend } from '../../channels/api/agent-backend.js';
+import { HUB_DEVICE_ASSERTION_HEADER } from '../../channels/api/server/hub-device-ingress.js';
 import { deriveApiKeyPrincipalId } from '../../channels/backplane/http/auth.js';
+import { CLIENT_CERT_HEADER_NAMES, TRUSTED_PROXY_TOKEN_HEADER } from '../../channels/backplane/http/client-cert.js';
 import { CompanionEventRelay } from '../../channels/backplane/companion-relay/relay.js';
-import { parseSatelliteRegistryConfig } from '../../channels/backplane/satellite-registry.js';
+import { parseSatelliteRegistryConfig, SATELLITE_CLAIM_HEADERS } from '../../channels/backplane/satellite-registry.js';
 import { SessionManager } from '../../core/session/manager.js';
 import { createTurnId } from '../../core/turns/id.js';
 import { SessionStore } from '../../persistence/sessions/store.js';
@@ -688,15 +690,15 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     openHub: (companionId: CompanionId, token: string, hubSessionId = randomUUID()) => open(companionId, {
       Authorization: `Bearer ${SATELLITE_KEY}`,
       Cookie: `__Host-psfn_session=${token}`,
-      'x-psfn-hub-device-assertion': `assertion-${hubSessionId}`,
-      'x-psfn-satellite-claim-type': 'hub-device',
-      'x-psfn-satellite-id': 'office',
-      'x-psfn-satellite-endpoint-id': 'display',
-      'x-psfn-satellite-session-id': hubSessionId,
-      'x-psfn-satellite-capabilities': 'text,touch,audio_output',
-      'x-psfn-satellite-telemetry-scopes': 'status',
-      'x-psfn-trusted-proxy-token': PROXY_TOKEN,
-      'x-psfn-client-cert-fingerprint-sha256': CERT_DIGEST,
+      [HUB_DEVICE_ASSERTION_HEADER]: `assertion-${hubSessionId}`,
+      [SATELLITE_CLAIM_HEADERS.claimType]: 'hub-device',
+      [SATELLITE_CLAIM_HEADERS.satelliteId]: 'office',
+      [SATELLITE_CLAIM_HEADERS.endpointId]: 'display',
+      [SATELLITE_CLAIM_HEADERS.sessionId]: hubSessionId,
+      [SATELLITE_CLAIM_HEADERS.capabilities]: 'text,touch,audio_output',
+      [SATELLITE_CLAIM_HEADERS.telemetryScopes]: 'status',
+      [TRUSTED_PROXY_TOKEN_HEADER]: PROXY_TOKEN,
+      [CLIENT_CERT_HEADER_NAMES.fingerprintSha256]: CERT_DIGEST,
     }),
     /** The person's own browser, straight at the gateway. */
     openBrowser: (companionId: CompanionId, token: string) => open(companionId, {

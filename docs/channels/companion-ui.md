@@ -118,7 +118,7 @@ the runtime can source server-authored turns.
 A signed-in person's own browser talks on a durable thread:
 
 ```text
-companion-ui-thread:<sha256 hex of "psfn.companion-ui-thread.v1" NUL companionId NUL principalId>
+companion-ui-thread:<sha256 hex of "companion-ui-thread.v1" NUL companionId NUL principalId>
 ```
 
 `companionUiThreadChannelId`

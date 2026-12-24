@@ -212,6 +212,22 @@ describe('CompanionBody', () => {
       expect(shown[4]).toMatchObject({ expression: 'joy', intensity: 0.63, gaze: 'away' });
     });
 
+    it('keeps where she looks and how she stands when she adds something, until her hold ends', async () => {
+      body.move({ gaze: 'away', pose: 'thinking', gesture: 'shrug', holdMs: 20 * SECOND });
+      await vi.advanceTimersByTimeAsync(2 * SECOND);
+      body.move({ gesture: 'nod' });
+      expect(shown[1]).toMatchObject({ gaze: 'away', pose: 'thinking', gesture: 'nod' });
+
+      body.move({ expression: 'pride', gaze: 'partner' });
+      expect(shown[2]).toMatchObject({ expression: 'pride', gaze: 'partner', pose: 'thinking' });
+      expect(shown[2]).not.toHaveProperty('gesture');
+
+      await vi.advanceTimersByTimeAsync(6 * SECOND);
+      body.move({ gesture: 'wave' });
+      expect(shown[3]).not.toHaveProperty('gaze');
+      expect(shown[3]).not.toHaveProperty('pose');
+    });
+
     it('beats the automatic face for as long as she holds it, then lets go', async () => {
       await feel('joy', 0.9);
       await vi.advanceTimersByTimeAsync(MINUTE);

@@ -52,7 +52,7 @@ export class CompanionBody {
   /** The expression she returns to: the last automatic one. Null before the first. */
   private resting: FeltExpression | null = null;
   private restedAt = -Infinity;
-  private chosen: FeltExpression = AT_REST;
+  private chosen: EmbodimentActionPayload | null = null;
   private chosenUntil = -Infinity;
   private movedAt: number[] = [];
   private nextLook: ReturnType<typeof setTimeout> | undefined;
@@ -69,8 +69,12 @@ export class CompanionBody {
     if (first !== undefined && this.movedAt.length >= MOVES_PER_WINDOW) {
       return { waitMs: first + MOVE_WINDOW_MS - now };
     }
-    const present = now < this.chosenUntil ? this.chosen : this.resting ?? AT_REST;
+    const held = now < this.chosenUntil ? this.chosen : null;
+    const present = held ?? this.resting ?? AT_REST;
     const shown = this.show({
+      // Not the gesture: she makes it once.
+      gaze: held?.gaze,
+      pose: held?.pose,
       ...choice,
       provenance: 'chosen',
       expression: choice.expression ?? present.expression,

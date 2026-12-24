@@ -618,55 +618,6 @@ export async function invokeAgentForTurn(input: {
 
   const agentMessages: AgentMessage[] = piMessages;
 
-  let providerFirstOutputAt: number | null = null;
-  const unsubscribeFirstToken = runtime.eventBus.on('agent.provider.first_output', (event) => {
-    if (event.requestId !== requestId
-      || (event.channelId !== undefined && event.channelId !== message.channelId)
-      || providerFirstOutputAt != null) return;
-    providerFirstOutputAt = event.timestampMs;
-    markProviderFirstToken(event);
-    observability.emitObservedTurnStage('first-token', {
-      ttftMs: Math.max(0, event.timestampMs - startTime),
-      source: 'stream',
-    });
-  });
-
-  // The true provider wire body captured as-sent (bead hgw3-80f6). Keep the
-  // FIRST provider call of this turn — it carries the full initial context
-  // (system + history + current message + tools) that the recorded wire view
-  // represents; later tool-loop calls and the runtime-contradiction retry
-  // (a distinct requestId) are ignored.
-  let capturedWirePayload: LLMCapturedProviderWirePayload | undefined;
-  const unsubscribePayloadCaptured = runtime.eventBus.on('agent.provider.payload_captured', (event) => {
-    if (event.requestId !== requestId
-      || (event.channelId !== undefined && event.channelId !== message.channelId)
-      || capturedWirePayload !== undefined) return;
-    capturedWirePayload = event.payload;
-  });
-
-  const bridgeToken = runtime.bridge.setChannel(message.channelId, {
-    turnId,
-    requestId,
-    callType: turnCallType,
-    originType: turnCallType,
-    originStage: 'agent.turn.prompt',
-    purpose: 'agent.turn.prompt',
-  }, registeredToolNames);
-  runtime.setActiveTurnContext(
-    turnCorrelationBase,
-    taskKind ?? null,
-    toolTurnOutcome.intent,
-    turnSessionIdentity,
-  );
-  let initialBridgeActive = true;
-  const clearInitialPromptContext = (): void => {
-    if (!initialBridgeActive) return;
-    initialBridgeActive = false;
-    unsubscribeFirstToken();
-    unsubscribePayloadCaptured();
-    runtime.bridge.clearChannel(bridgeToken);
-    runtime.clearActiveTurnContext();
-  };
   let promptVisionDeadlineAt = visionTurnDeadlineAt;
   let runtimeFallbackModel: string | null = null;
   let turnUserContentBuildResult: Awaited<ReturnType<typeof buildTurnUserContent>>;
@@ -692,10 +643,7 @@ export async function invokeAgentForTurn(input: {
       });
     }
   } catch (error) {
-    if (!isVisionTurn) {
-      clearInitialPromptContext();
-      throw error;
-    }
+    if (!isVisionTurn) throw error;
     const errorMessage = sanitizeDiagnosticText(toErrorMessage(error));
     log.warn('Vision content build failed; falling back to a text-only unavailable-image prompt', {
       channelId: message.channelId,
@@ -745,7 +693,9 @@ export async function invokeAgentForTurn(input: {
   // replaces the running turn's system prompt and transcript; replacing them
   // emptied the running turn's recorded tool calls, so the success-claim guard
   // rejected true completions (psfn-framework-97epu). No await separates this
-  // check from agent.prompt(), which claims the run synchronously.
+  // check from agent.prompt(), which claims the run synchronously. The stream
+  // bridge and the active turn context belong to the run as well: a refused
+  // turn that had entered them received the rest of the running turn's reply.
   if (isAgentRunActive(runtime.agent)) {
     throw new Error('Agent is already processing.');
   }
@@ -782,6 +732,46 @@ export async function invokeAgentForTurn(input: {
     turnSnapshot.capturedAt = Date.now();
     observability.emitTurnSnapshotInBackground(turnSnapshot);
   }
+  let providerFirstOutputAt: number | null = null;
+  const unsubscribeFirstToken = runtime.eventBus.on('agent.provider.first_output', (event) => {
+    if (event.requestId !== requestId
+      || (event.channelId !== undefined && event.channelId !== message.channelId)
+      || providerFirstOutputAt != null) return;
+    providerFirstOutputAt = event.timestampMs;
+    markProviderFirstToken(event);
+    observability.emitObservedTurnStage('first-token', {
+      ttftMs: Math.max(0, event.timestampMs - startTime),
+      source: 'stream',
+    });
+  });
+
+  // The true provider wire body captured as-sent (bead hgw3-80f6). Keep the
+  // FIRST provider call of this turn — it carries the full initial context
+  // (system + history + current message + tools) that the recorded wire view
+  // represents; later tool-loop calls and the runtime-contradiction retry
+  // (a distinct requestId) are ignored.
+  let capturedWirePayload: LLMCapturedProviderWirePayload | undefined;
+  const unsubscribePayloadCaptured = runtime.eventBus.on('agent.provider.payload_captured', (event) => {
+    if (event.requestId !== requestId
+      || (event.channelId !== undefined && event.channelId !== message.channelId)
+      || capturedWirePayload !== undefined) return;
+    capturedWirePayload = event.payload;
+  });
+
+  const bridgeToken = runtime.bridge.setChannel(message.channelId, {
+    turnId,
+    requestId,
+    callType: turnCallType,
+    originType: turnCallType,
+    originStage: 'agent.turn.prompt',
+    purpose: 'agent.turn.prompt',
+  }, registeredToolNames);
+  runtime.setActiveTurnContext(
+    turnCorrelationBase,
+    taskKind ?? null,
+    toolTurnOutcome.intent,
+    turnSessionIdentity,
+  );
   try {
     markProviderRequest();
     await runWithVisionTurnTimeout({
@@ -826,7 +816,10 @@ export async function invokeAgentForTurn(input: {
       },
     };
   } finally {
-    clearInitialPromptContext();
+    unsubscribeFirstToken();
+    unsubscribePayloadCaptured();
+    runtime.bridge.clearChannel(bridgeToken);
+    runtime.clearActiveTurnContext();
   }
   mutableState.turnMessages = runtime.agent.state.messages.slice(mutableState.turnStartMessageIndex);
   turnUsage = runtime.accumulateTurnUsage(mutableState.turnMessages);

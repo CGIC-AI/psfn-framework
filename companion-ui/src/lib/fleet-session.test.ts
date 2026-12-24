@@ -266,7 +266,7 @@ describe('private downloads', () => {
     vi.stubGlobal('fetch', fetchImpl);
     const response = await openWithFleetSession('/private/file', new AbortController().signal);
     expect(holding).toBe(false);
-    expect(fetchImpl).toHaveBeenCalledWith('/private/file', expect.objectContaining({ credentials: 'include', cache: 'no-store', redirect: 'error' }));
+    expect(fetchImpl).toHaveBeenCalledWith('/private/file', expect.objectContaining({ credentials: 'include', redirect: 'error' }));
     finish();
     await expect(response.text()).resolves.toBe('');
   });

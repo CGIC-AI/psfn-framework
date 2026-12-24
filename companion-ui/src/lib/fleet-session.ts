@@ -152,7 +152,6 @@ export async function openWithFleetSession(url: string, signal: AbortSignal): Pr
     try {
       return await fetch(url, {
         credentials: 'include',
-        cache: 'no-store',
         redirect: 'error',
         signal: AbortSignal.any([signal, unanswered.signal]),
       });

@@ -178,6 +178,55 @@ describe('Garden admin session auth guard', () => {
     auth.stopServerSessionRefresh();
   });
 
+  it('waits for a pause in a conversation before it renews, but not past the time to spare', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-03T12:00:00.000Z'));
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const path = String(input);
+      if (path.endsWith('/api/admin/dashboard')) return new Response('{}', { status: 200 });
+      if (path === '/v1/fleet-auth/session/csrf') {
+        return new Response(JSON.stringify({ csrfToken: CSRF_TOKEN }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        csrfToken: 'd'.repeat(43),
+        principalStatus: 'active',
+        idleExpiresAt: new Date(Date.now() + 40 * 60_000).toISOString(),
+        absoluteExpiresAt: '2026-08-03T20:00:00.000Z',
+      }), { status: 200 });
+    });
+    const auth = await loadAuthStore(fetchImpl as typeof fetch, {
+      pathname: `/companions/${COMPANION_ID}/garden/presence`,
+      documentRef: new FakeVisibilityDocument(),
+    });
+    const renewals = () => fetchImpl.mock.calls.filter(([path]) => String(path).endsWith('/session/refresh')).length;
+    let busy = true;
+    auth.setServerSessionBusy(() => busy);
+    auth.startServerSessionRefresh();
+    await auth.ensureAuthResolved();
+    let settled = false;
+    void auth.serverSessionSettled().then(() => { settled = true; });
+    expect(settled).toBe(false);
+    await vi.waitFor(() => expect(renewals()).toBe(1));
+    await vi.waitFor(() => expect(settled).toBe(true));
+
+    // Due after 20 of 40 minutes. The conversation goes on until minute 25.
+    await vi.advanceTimersByTimeAsync(25 * 60_000);
+    expect(renewals()).toBe(1);
+    busy = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() => expect(renewals()).toBe(2));
+
+    // This one never pauses, so the renewal comes at minute 30.
+    busy = true;
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    expect(renewals()).toBe(2);
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    await vi.waitFor(() => expect(renewals()).toBe(3));
+
+    auth.setServerSessionBusy(null);
+    auth.stopServerSessionRefresh();
+  });
+
   it('defers fleet session traffic while hidden and refreshes once when visible', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-08-03T12:00:00.000Z'));

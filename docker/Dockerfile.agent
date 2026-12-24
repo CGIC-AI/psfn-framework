@@ -43,6 +43,8 @@ COPY scripts/preflight-startup-owner-files.ts ./scripts/preflight-startup-owner-
 COPY scripts/preflight-owner-file-modes.ts ./scripts/preflight-owner-file-modes.ts
 COPY scripts/provision-injection-model.ts ./scripts/provision-injection-model.ts
 COPY admin-ui/ ./admin-ui/
+# The Garden's Presence page is built from the PWA's own files.
+COPY companion-ui/src/lib/ ./companion-ui/src/lib/
 
 # Contract-surface hash for per-component rollout skew detection: agent and
 # gateway may run different image tags ONLY while this hash matches. The

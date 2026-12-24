@@ -14,7 +14,8 @@ export { EVALS_INPUT_PATTERNS, ROOT_DTS_ENTRYPOINTS, affectsEvals } from './chan
 
 export function detectChangeScope(paths) {
   const matches = (pattern) => paths.some((path) => pattern.test(path));
-  const adminUi = matches(/^admin-ui\//);
+  // The Garden's Presence page is built from the PWA's own files.
+  const adminUi = matches(/^(?:admin-ui\/|companion-ui\/(?:src\/lib\/|package(?:-lock)?\.json$))/);
   const companionUi = matches(/^companion-ui\//);
   const satelliteHub = matches(
     /^(?:apps\/satellite-hub\/|docker\/satellite-hub\/|companion-ui\/src\/lib\/protocol\/)/,

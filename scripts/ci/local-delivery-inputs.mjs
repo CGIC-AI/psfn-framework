@@ -87,12 +87,13 @@ export const EVALS_INPUTS = Object.freeze({
   ],
 });
 
-export function specialistInputs(projectPath, { rootSource = true } = {}) {
+export function specialistInputs(projectPath, { rootSource = true, shared = [] } = {}) {
   const escapedProjectPath = projectPath.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
   return {
     include: [
       new RegExp(`^${escapedProjectPath}\\/`),
       ...(rootSource ? [/^src\//] : []),
+      ...shared,
       /^package\.json$/,
       /^scripts\/ci\/bootstrap-worktree\.mjs$/,
       /^scripts\/verify-knip-baseline\.mjs$/,

@@ -315,7 +315,9 @@ export function buildGatePlan({
   }
   if (adminUi) {
     plan.push(command('garden-ui', 'npm', ['run', 'verify:garden-ui'], {
-      contentInputs: specialistInputs('admin-ui'),
+      contentInputs: specialistInputs('admin-ui', {
+        shared: [/^companion-ui\/(?:src\/lib\/|package\.json$)/, /^docker\/Dockerfile\.agent$/],
+      }),
     }));
   }
   if (

@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import '../app.css';
   import { page } from '$app/state';
-  import { goto } from '$app/navigation';
+  import { beforeNavigate, goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   const base = resolve('/').replace(/\/$/, '');
   import { navGroups } from '$lib/nav';
@@ -62,8 +62,15 @@
   import { apiFetch } from '$lib/api/client';
   import { canonicalGardenDestination } from '$lib/nav/canonical-routes';
   import { requestCommandPalette } from '$lib/page-design/command-palette';
+  import { crossesPresenceBoundary } from '$lib/presence/page-policy';
 
   let { children } = $props();
+
+  beforeNavigate(({ from, to, willUnload, cancel }) => {
+    if (willUnload || !crossesPresenceBoundary(from, to)) return;
+    cancel();
+    window.location.assign(to!.url);
+  });
 
   let mobileNavOpen = $state(false);
   let fleetProjection = $state<FleetPortalProjection | null>(null);
@@ -166,7 +173,7 @@
     attention: group.items.reduce((sum, item) => (
       item.indicatorTone === 'waiting' ? sum : sum + (attentionCounts[item.path] ?? 0)
     ), 0),
-    items: group.items.map((item) => {
+    items: group.items.filter(item => companionScope || !item.gatewayOnly).map((item) => {
       const labels = resolveThemeMenuLabel(activeTheme, item.id, item.defaultLabel, { companionName });
       return {
         id: item.id,

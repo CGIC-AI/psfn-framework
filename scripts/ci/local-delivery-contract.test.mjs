@@ -245,6 +245,7 @@ test('delivery and product gates validate only their owned change surface', () =
   for (const [path, specialist] of [
     ['admin-ui/src/routes/+page.svelte', 'garden-ui'],
     ['companion-ui/src/App.tsx', 'companion-ui'],
+    ['companion-ui/src/lib/embodiment/stage.ts', 'garden-ui'],
     ['apps/satellite-hub/src/ts/hub/main.ts', 'satellite-hub'],
     ['tools/evals/eval/src/validation.ts', 'evals'],
   ]) {

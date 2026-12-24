@@ -7,10 +7,11 @@
 // operation there — cannot delay, cancel or alter a turn, because nothing on
 // the turn path ever calls it.
 //
-// The Postgres window is connected LAZILY, on the first due run. A disabled
-// reviewer therefore costs one config read and nothing else, and a database
-// that is briefly unavailable at startup does not turn an observability lane
-// into a boot failure.
+// An enabled reviewer opens its Postgres window during startup, because its
+// tables can only be created before the process is Ready. The window is an
+// OPTIONAL store: if it cannot be opened, the start goes on, readiness names
+// the store and the reason, and every due run fails. A disabled reviewer costs
+// one config read and nothing else.
 
 import type { Logger } from 'winston';
 
@@ -19,6 +20,7 @@ import { createLLMBlindReviewer } from '../../../core/cogsec/blind-review/model-
 import { createTurnRecordBlindReviewEvidenceSource } from '../../../core/cogsec/blind-review/evidence-source.js';
 import { CogSecEventStore } from '../../../core/cogsec/events.js';
 import { PostgresCogSecBlindReviewStore } from '../../../persistence/postgres/cogsec-blind-review-store.js';
+import { awaitOptionalPostgresStoreReadiness } from '../../../persistence/postgres/runtime-readiness.js';
 import { resolveConfigTenantPoolScope } from '../../../persistence/postgres/tenant-pool-scope.js';
 import { resolveCogSecEventsPath } from '../../../persistence/layout.js';
 import { DEFAULT_BLIND_REVIEWER_CONFIG } from '../../../system/config/scheduler-config/blind-review.js';
@@ -51,9 +53,8 @@ export interface BlindReviewLaneRuntime {
    * The READER methods of the same window, for the Garden state projection
    * (33xah). Deliberately the reads and not the store: an operator surface must
    * not be able to append, mark, pin or prune the evidence it renders. It goes
-   * through the same lazy `openStore`, so opening the Garden section connects
-   * the window exactly as the first due pass would — and a database that is
-   * down answers with an error rather than an empty-looking healthy window.
+   * through the same `openStore`, so a window that could not be opened answers
+   * with an error rather than an empty-looking healthy window.
    */
   readonly reader: Pick<
     BlindReviewStorePort,
@@ -107,23 +108,18 @@ export function wireBlindReviewLane(deps: BlindReviewLaneDeps): BlindReviewLaneR
     },
   });
 
-  let store: BlindReviewStorePort | null = null;
-  let connecting: Promise<BlindReviewStorePort> | null = null;
-  const openStore = async (): Promise<BlindReviewStorePort> => {
-    if (store) return store;
-    connecting ??= PostgresCogSecBlindReviewStore.connect(databaseUrl, {
+  const opened = awaitOptionalPostgresStoreReadiness(
+    'cogsec_blind_review',
+    () => PostgresCogSecBlindReviewStore.connect(databaseUrl, {
       ...(tenantScope ? { schema: tenantScope.schema, role: tenantScope.role } : {}),
-    }).then((connected) => {
-      store = connected;
-      return connected;
-    }).catch((error: unknown) => {
-      // Clear the memo so a failed connect is retried on the next due tick.
-      // Caching the rejected promise would turn one transient database outage
-      // into a lane that is dead until the process restarts.
-      connecting = null;
-      throw error;
-    });
-    return connecting;
+    }),
+  );
+  const openStore = async (): Promise<BlindReviewStorePort> => {
+    const store = await opened;
+    if (!store) {
+      throw new Error('CogSec Blind Reviewer has no review window: it could not be opened at startup');
+    }
+    return store;
   };
 
   let lane: BlindReviewLane | null = null;

@@ -1,7 +1,8 @@
 // Wiring proof for the passive Blind Reviewer lane: it stays off unless the
 // operator turns it on and a durable window is actually reachable, it never
-// touches the database while disabled, and a transient connect failure is
-// retried on the next due tick rather than killing the lane for the process.
+// touches the database while disabled, it opens its window while the process
+// may still create tables, and a window that cannot be opened is reported by
+// every run without stopping the start.
 
 import { fromPartial } from '@total-typescript/shoehorn';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -11,6 +12,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { wireBlindReviewLane } from './blind-review-lane.js';
 import { PostgresCogSecBlindReviewStore } from '../../../persistence/postgres/cogsec-blind-review-store.js';
+import {
+  PostgresRuntimeReadiness,
+  runtimePostgresReadiness,
+} from '../../../persistence/postgres/runtime-readiness.js';
 import {
   InMemoryBlindReviewStore,
   blindReviewTestConfig,
@@ -54,6 +59,13 @@ function deps(overrides: { enabled?: boolean; postgresDatabaseUrl?: string } = {
   };
 }
 
+/** The process-wide ledger is sealed once; each test gets its own. */
+function freshReadinessLedger(): PostgresRuntimeReadiness {
+  const ledger = new PostgresRuntimeReadiness();
+  vi.spyOn(runtimePostgresReadiness, 'start').mockImplementation((...args) => ledger.start(...args));
+  return ledger;
+}
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'psfn-blind-review-wiring-'));
 });
@@ -78,14 +90,17 @@ describe('wireBlindReviewLane', () => {
     expect(log.error).toHaveBeenCalledWith(expect.stringContaining('NOT wired'));
   });
 
-  it('connects lazily, only on the first due run', async () => {
-    const connect = vi.spyOn(PostgresCogSecBlindReviewStore, 'connect')
-      .mockResolvedValue(fromPartial<PostgresCogSecBlindReviewStore>(new InMemoryBlindReviewStore()));
-    const { input } = deps();
-    const lane = wireBlindReviewLane(input);
-    expect(lane).not.toBeNull();
-    expect(connect).not.toHaveBeenCalled();
+  it('opens its window during startup, so that the first due run after Ready finds it open', async () => {
+    const readiness = freshReadinessLedger();
+    // The real store creates its tables on connect, and the runtime refuses that after Ready.
+    const connect = vi.spyOn(PostgresCogSecBlindReviewStore, 'connect').mockImplementation(async () => {
+      readiness.assertStartupWorkAllowed('ensure schema');
+      return fromPartial<PostgresCogSecBlindReviewStore>(new InMemoryBlindReviewStore());
+    });
+    const lane = wireBlindReviewLane(deps().input);
+    await expect(readiness.sealBeforeReady()).resolves.toMatchObject({ phase: 'ready', degraded: [] });
     await expect(lane?.runIfDue()).resolves.toBe(true);
+    await expect(lane?.reader.countRows()).resolves.toMatchObject({ total: 0 });
     expect(connect).toHaveBeenCalledTimes(1);
   });
 
@@ -100,14 +115,16 @@ describe('wireBlindReviewLane', () => {
     await expect(lane?.runIfDue(startedAtMs + 4_000_000)).resolves.toBe(true);
   });
 
-  it('retries a failed connect on the next due tick instead of dying for the process', async () => {
-    const connect = vi.spyOn(PostgresCogSecBlindReviewStore, 'connect')
-      .mockRejectedValueOnce(new Error('database is starting up'))
-      .mockResolvedValue(fromPartial<PostgresCogSecBlindReviewStore>(new InMemoryBlindReviewStore()));
-    const { input } = deps();
-    const lane = wireBlindReviewLane(input);
-    await expect(lane?.runIfDue(1_700_000_000_000)).rejects.toThrow('database is starting up');
-    await expect(lane?.runIfDue(1_700_000_000_000)).resolves.toBe(true);
-    expect(connect).toHaveBeenCalledTimes(2);
+  it('does not stop the start when its window cannot be opened, and says so on every run', async () => {
+    const readiness = freshReadinessLedger();
+    vi.spyOn(PostgresCogSecBlindReviewStore, 'connect').mockRejectedValue(new Error('permission denied for schema'));
+    const lane = wireBlindReviewLane(deps().input);
+    await expect(readiness.sealBeforeReady()).resolves.toMatchObject({
+      phase: 'ready',
+      degraded: [{ store: 'cogsec_blind_review', requirement: 'optional', mismatch: 'permission denied for schema' }],
+    });
+    await expect(lane?.runIfDue()).rejects.toThrow('could not be opened at startup');
+    await expect(lane?.runIfDue()).rejects.toThrow('could not be opened at startup');
+    await expect(lane?.reader.readState()).rejects.toThrow('could not be opened at startup');
   });
 });

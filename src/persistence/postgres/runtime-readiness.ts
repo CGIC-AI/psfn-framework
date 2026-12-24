@@ -142,6 +142,14 @@ export const POSTGRES_STORE_READINESS_CATALOG = {
       message: 'Gateway CogSec admission receipt schema migration failed',
     },
   },
+  cogsec_blind_review: {
+    label: 'CogSec blind review window',
+    requirement: 'optional',
+    failureDiagnostic: {
+      component: 'CogSecBlindReviewStore',
+      message: 'CogSec blind review window schema migration failed',
+    },
+  },
   custody_snapshots: {
     label: 'CogSec turn custody snapshots',
     requirement: 'required',

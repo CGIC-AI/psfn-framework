@@ -116,7 +116,7 @@ export interface StartOptionalAdminTransportServerOptions {
   /**
    * The Blind Reviewer window's reader methods, for the Garden reviewer state
    * section (33xah). Supplied by the composed lane so the projection reads the
-   * same lazily-opened, tenant-pinned window the lane writes.
+   * same tenant-pinned window the lane writes.
    */
   blindReviewReader?: BlindReviewLaneRuntime['reader'] | null;
   /**

@@ -37,7 +37,8 @@ export function buildWorldCases(ctx, services, env) {
       const { apiKey } = requireSatelliteDispatchAuth(env, physicalPrefix, 's10_world_read_telemetry');
       const telemetry = await postPresenceTelemetry(
         services,
-        envText(env, `${physicalPrefix}_ID`),
+        env,
+        physicalPrefix,
         apiKey,
         'presence',
         { present: true, confidence: 1, occupancyCount: 1 },

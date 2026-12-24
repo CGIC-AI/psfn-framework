@@ -168,9 +168,10 @@ it found.
 `s10_world_read_telemetry` and `s10_hub_identity_presence_follow` report presence
 observations with the bearer in `PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_API_KEY`. The
 physical satellite (and, for the hub case, the hub satellite) must admit that
-bearer's principal and grant `presence` on the same endpoint. The gateway refuses
-any other observation with HTTP 403 and the reason. An accepted observation never
-moves the companion.
+bearer's principal and grant `presence` on the same endpoint, and must be bound to
+a place. Each observation names the satellite's own conversation, from its claim
+type and session id variables. Any other observation is refused with the reason. An
+accepted observation never moves the companion.
 
 The world case also calls `perceive` on the physical place. That reads Home
 Assistant for every affordance with `"backend": "ha"`, and the gateway answers

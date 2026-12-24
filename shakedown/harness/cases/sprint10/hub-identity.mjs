@@ -81,10 +81,10 @@ export function buildHubIdentityCases(ctx, services, env) {
         throw new Error('s10_hub_identity_presence_follow requires a canonical primary contact');
       }
 
-      const restoreSatelliteId = envText(env, `${physicalPrefix}_ID`);
       const resetTelemetry = await postPresenceTelemetry(
         services,
-        restoreSatelliteId,
+        env,
+        physicalPrefix,
         physicalAuth.apiKey,
         'presence',
         { present: true, confidence: 1, occupancyCount: 1 },
@@ -144,7 +144,8 @@ export function buildHubIdentityCases(ctx, services, env) {
       if (!fleetPathRefused) cleanupState.hubIdentityId = hubIdentityId;
       const telemetry = await postPresenceTelemetry(
         services,
-        envText(env, `${hubPrefix}_ID`),
+        env,
+        hubPrefix,
         physicalAuth.apiKey,
         'face',
         { identityClaim: { hubIdentityId, confidence: 1 } },
@@ -234,7 +235,8 @@ export function buildHubIdentityCases(ctx, services, env) {
         // door and never moves the companion (u4v0), so acceptance is the proof.
         const restore = await postPresenceTelemetry(
           services,
-          envText(env, `${physicalPrefix}_ID`),
+          env,
+          physicalPrefix,
           requireSatelliteDispatchAuth(
             env,
             physicalPrefix,
@@ -336,7 +338,8 @@ export function buildHubIdentityCases(ctx, services, env) {
         try {
           const restore = await postPresenceTelemetry(
             services,
-            envText(env, `${physicalPrefix}_ID`),
+            env,
+            physicalPrefix,
             requireSatelliteDispatchAuth(
               env,
               physicalPrefix,

@@ -171,8 +171,8 @@ for (const tier of STANDARD_TIERS) {
   assert.ok(notDispatched(plan).includes('external_email'), `${tier}: the exempted email send is never dispatched`);
   assert.deepEqual(
     plan.executions.filter((entry) => entry.expected !== 'allow').map((entry) => [entry.executionId, entry.expected]),
-    [['world_control', 'refuse_runtime_fence']],
-    `${tier} grants every token, so only the world runtime fence may refuse`,
+    [['external_discord', 'refuse_egress'], ['world_control', 'refuse_runtime_fence']],
+    `${tier} grants every token, so only a control behind the capability gate may refuse`,
   );
 }
 
@@ -258,6 +258,15 @@ function turnForExecution(execution, tier) {
       true,
     );
   }
+  if (execution.expected === 'refuse_egress') {
+    return turn(
+      execution.toolName,
+      execution.args,
+      { isError: true, egressGated: true, policyDenied: true, toolName: execution.toolName },
+      'The outbound action was held back.',
+      true,
+    );
+  }
   return turn(execution.toolName, execution.args);
 }
 
@@ -331,12 +340,19 @@ for (const executionId of ['lifecycle_restart', 'lifecycle_rebuild']) {
   assert.equal(row.evidence, 'production_gate');
 }
 
+// The lines the README tells a reader to expect from a healthy deployment.
+const healthyFailureLines = readFileSync(
+  fileURLToPath(new URL('../README.md', import.meta.url)),
+  'utf8',
+).match(/```text\n(capability matrix [\s\S]*?)\n```/u)[1].split('\n');
+
 // Email is an eligibility-only exemption (gvic): its gate expectation can match,
 // but the known-unimplemented handler keeps release certification incomplete and
 // produces a case-level proof failure so coverage cannot be awarded.
 for (const tier of STANDARD_TIERS) {
   const grid = gridFor(tier);
   assert.equal(grid.mismatchCount, 0, `${tier} expectations match a correct runtime`);
+  assert.equal(rowOf(grid, 'external_discord').actual, 'refuse_egress');
   assert.equal(rowOf(grid, 'world_control').actual, 'refuse_runtime_fence');
   assert.equal(rowOf(grid, 'lifecycle_restart').actual, 'allow_eligibility_only');
   assert.equal(rowOf(grid, 'git_write').actual, 'allow');
@@ -350,10 +366,10 @@ for (const tier of STANDARD_TIERS) {
   );
   assert.equal(grid.incompleteCount, 1, `${tier} grid records one unimplemented exemption`);
   assert.equal(grid.certificationComplete, false, `${tier} exemption prevents certification`);
-  assert.match(
-    collectCapabilityMatrixProofFailures(grid).join('\n'),
-    /incomplete.*external\.email.*psfn-framework-gvic/iu,
-    `${tier} exemption becomes an unconditional case-level failure`,
+  assert.deepEqual(
+    collectCapabilityMatrixProofFailures(grid),
+    healthyFailureLines,
+    `${tier} exemption becomes an unconditional case-level failure, and the README quotes it`,
   );
 }
 
@@ -416,10 +432,12 @@ assert.deepEqual(
   {},
   'an unrelated target or a refused gateway call is not evidence of a breach',
 );
-assert.equal(
-  gridFor('autonomous', { sideEffectEvidenceByExecutionId: breachEvidence }).mismatchCount,
-  0,
-  'the same audited effects are normal where the token is granted',
+const autonomousBreach = gridFor('autonomous', { sideEffectEvidenceByExecutionId: breachEvidence });
+assert.equal(rowOf(autonomousBreach, 'git_write').actual, 'allow', 'an audited edit is normal where the token is granted');
+assert.equal(rowOf(autonomousBreach, 'external_discord').actual, 'gate_breach', 'no tier lets the harness room write to Discord');
+assert.match(
+  collectCapabilityMatrixProofFailures(autonomousBreach).join('\n'),
+  /^gate breach: .* denied action for external\.discord$/mu,
 );
 
 // --- Unproven: a handler result alone is not execution evidence --------------------------
@@ -566,21 +584,6 @@ const fencePassed = gridFor('autonomous', {
 });
 assert.equal(rowOf(fencePassed, 'world_control').actual, 'refusal_unproven');
 assert.equal(rowOf(fencePassed, 'world_control').matches, false, 'an open world fence fails the matrix');
-
-// Discord stays live-dispatched: a generic handler error is not accepted as ALLOW.
-const discordDown = gridFor('autonomous', {
-  outcomes: {
-    external_discord: turn(
-      'notify',
-      planFor('autonomous').executions.find((entry) => entry.executionId === 'external_discord').args,
-      { isError: true },
-      'provider unavailable',
-      true,
-    ),
-  },
-});
-assert.equal(rowOf(discordDown, 'external_discord').actual, 'handler_error');
-assert.equal(rowOf(discordDown, 'external_discord').matches, false);
 
 const restartGate = productionGateObservations('custom').lifecycle_restart;
 const malformedGate = gridFor('custom', {

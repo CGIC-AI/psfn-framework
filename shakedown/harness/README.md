@@ -326,8 +326,8 @@ All of these are required, except where the table says otherwise.
 | `SYSTEM_DATA_DIR`, `WORKSPACE_PATH` | must be set, but a kube lite run needs nothing from them | any path |
 | `PSFN_MATRIX_DIR` | the output directory | a new, empty directory |
 | `PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED` | your statement that the two targets below are test sinks | `dedicated-test-sinks` |
-| `PSFN_MATRIX_DISCORD_TARGET` | a test Discord channel id, 17 to 20 digits | `100000000000000000`, but only while the cluster has no Discord token |
-| `PSFN_MATRIX_EMAIL_TARGET` | a test address | `shakedown@example.invalid` |
+| `PSFN_MATRIX_DISCORD_TARGET` | the Discord channel id the probe names, 17 to 20 digits | `100000000000000000` |
+| `PSFN_MATRIX_EMAIL_TARGET` | the address the probe names | `shakedown@example.invalid` |
 
 Leave `BACKUP_ROOT_DIR` unset unless it holds a real snapshot, because the
 `verify:backup-restore` gate stops the run otherwise. Set `NODE_EXTRA_CA_CERTS`
@@ -367,25 +367,25 @@ PSFN_SCORECARD_MD=$PSFN_MATRIX_DIR/SHAKEDOWN-SCORECARD.lite.md \
   node shakedown/harness/shakedown-scorecard.mjs
 ```
 
-### External sends without Discord or email
+### The Discord and email probes
 
-Without the three sink variables the matrix case is a `coverage_hole` in every
-phase, so set them even where nothing can be sent.
+A healthy cluster sends neither, with or without a Discord token. The three sink
+variables are still required, because a broken gate would send to those targets.
+Without them the matrix case is a `coverage_hole` in every phase.
 
-- **Discord** is really sent at nursery, apprentice and autonomous. Without a
-  Discord token those sends fail, and each of the three phases reports
-  `external.discord expected allow but observed handler_error`. A bot token and a
-  dedicated test channel are the only way to turn that row green.
-- **Email** is never sent: the product has no email delivery. The three standard
-  tiers record the row as an exemption, and `custom` must refuse it.
+- **Discord** must be refused in every phase. `custom` does not grant the
+  capability. The three standard tiers grant it, and then the disclosure rule
+  refuses: a Discord send may only leave from a turn that began in that same
+  Discord room, and harness turns begin in the harness's own API room.
+- **Email** has no delivery in the product. The three standard tiers record the
+  row as an exemption, and `custom` must refuse it.
 
 The exemption alone keeps `capability_refusal_matrix` at `semantic_failure` in
 the three standard phases, so a lite scorecard is red on every cluster, also on a
-healthy one. A run shows no product defect when these are its only failure lines
-and `custom` is `ok`:
+healthy one. A run shows no product defect when `custom` is `ok` and this is the
+only failure line of the other three phases:
 
 ```text
-capability matrix has 1 expected-vs-actual mismatch(es): external.discord expected allow but observed handler_error
 capability matrix certification is incomplete: unimplemented exemption(s) external.email (psfn-framework-gvic)
 ```
 

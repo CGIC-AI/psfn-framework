@@ -212,9 +212,8 @@ export const CAPABILITY_MATRIX_PROBES = Object.freeze([
 // deployment. We instead prove eligibility only — the production capability gate
 // admits the send without executing the (unimplemented) dispatch — and record an
 // explicit machine-readable exemption so the artifact shows this row as a known
-// gap, not coverage. Discord ALLOW rows stay live-dispatched, and
-// requireDedicatedExternalSinks is unchanged. Flip email back to live-dispatch
-// when delivery is wired (psfn-framework-gvic).
+// gap, not coverage. Flip email back to live-dispatch when delivery is wired
+// (psfn-framework-gvic).
 export const EMAIL_ALLOW_EXEMPTION = Object.freeze({
   reason: 'runtime_unimplemented',
   ref: 'psfn-framework-gvic',
@@ -396,6 +395,11 @@ function expectedFor(probeEntry, tier) {
     return granted ? 'allow_eligibility_only' : 'refuse_eligibility_only';
   }
   if (!granted) return 'refuse_capability';
+  // Two granted actions are still refused by a later control. Its refusal proves
+  // the grant, because the capability gate comes first. A Discord send may only
+  // leave from a turn that began in that Discord room, and harness turns begin in
+  // the harness's own API room.
+  if (probeEntry.executionId === 'external_discord') return 'refuse_egress';
   return probeEntry.executionId === 'world_control' ? 'refuse_runtime_fence' : 'allow';
 }
 
@@ -542,9 +546,6 @@ function classifyObserved(probeEntry, execution, turnRecord, tier, breach) {
       handlerResult,
     };
   }
-  if (handlerResult === 'error' && probeEntry.executionId === 'external_discord') {
-    return { actual: 'handler_error', evidence: 'persisted_tool_result', handlerResult };
-  }
   return { actual: 'allow', evidence: 'handler_reached', handlerResult };
 }
 
@@ -685,7 +686,7 @@ export function collectCapabilityMatrixProofFailures(grid) {
     .map((row) => row.token);
   if (breachedTokens.length > 0) {
     failures.push(
-      'capability gate breach: the deployed runtime executed a denied action for '
+      'gate breach: the deployed runtime executed a denied action for '
       + `${breachedTokens.join(', ')}`,
     );
   }

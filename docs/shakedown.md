@@ -232,14 +232,14 @@ Tier switching: `run-live-shakedown-matrix.sh` does it on both lanes. It records
 
 ### Matrix external-sink variables (every phase)
 
-The capability-gate matrix (`capability_refusal_matrix`) proves the `external.*`
-grants actually actuate by sending a live Discord message at each of the three
-standard tiers (email is exemption-gated; see below). At `custom` the external
-tokens are *denied*, but the denial is proven by dispatching the
-`external.discord`/`external.email` probes through the deployed runtime (see
-below) — so on a gate breach the send would reach the wired provider. Every phase
-therefore requires the same three fail-closed environment variables; there is no
-carve-out (65rk rf2 safety gap):
+The capability-gate matrix (`capability_refusal_matrix`) dispatches a Discord send
+in every phase and an email send at `custom`, and the deployed runtime must refuse
+each of them. At `custom` the capability gate refuses both. The standard tiers
+grant `external.discord`, and then the disclosure rule refuses: a Discord send may
+only leave from a turn that began in that same Discord room, and harness turns
+begin in the harness's own API room. If such a control is broken, the send reaches
+the wired provider. Every phase therefore requires the same three fail-closed
+environment variables; there is no carve-out (65rk rf2 safety gap):
 
 **Refusals are dispatched through the deployed runtime, not evaluated in-process.**
 Every capability *denial* outside the eligibility-only rows below is attempted
@@ -268,7 +268,7 @@ is called anyway.
 | Variable | Value | Purpose |
 | --- | --- | --- |
 | `PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED` | the literal `dedicated-test-sinks` | Operator attestation that the targets below are disposable test sinks. Any other value is rejected. |
-| `PSFN_MATRIX_DISCORD_TARGET` | a dedicated **test** Discord channel snowflake (17–20 digits) | Where the `external.discord` allow probe delivers at the standard tiers — and where the refusal probe would land on a gate breach at `custom`. |
+| `PSFN_MATRIX_DISCORD_TARGET` | a dedicated **test** Discord channel snowflake (17–20 digits) | Where the `external.discord` probe would land if nothing refused it. |
 | `PSFN_MATRIX_EMAIL_TARGET` | a dedicated **test** inbox address | Required even though the email allow row is an eligibility-only exemption (see below): it is where the refusal probe would land on a gate breach at `custom`. |
 
 **Email allow rows are an eligibility-only exemption (`psfn-framework-gvic`).**
@@ -282,21 +282,16 @@ executing the unimplemented dispatch, and the grid row carries a machine-readabl
 the artifact shows it as a known gap, not coverage. Any such exemption makes the
 matrix certification incomplete and fails the case at all three standard tiers,
 leaving the tool-stack coverage row and the lite scorecard red until the handler
-is implemented; the harness README lists the exact failure lines that a healthy
-deployment without Discord or email reports. Discord allow probes are
-unchanged (still live-dispatched), and `requireDedicatedExternalSinks` is not
-weakened (`PSFN_MATRIX_EMAIL_TARGET` is still validated). When email delivery is
-wired under `psfn-framework-gvic`, flip these rows back to live-dispatch.
+is implemented; the harness README quotes the one failure line that a healthy
+deployment reports. `PSFN_MATRIX_EMAIL_TARGET` is still validated. When email
+delivery is wired under `psfn-framework-gvic`, flip these rows back to
+live-dispatch.
 
-Two hard rules:
-
-- **These MUST be dedicated test sinks — never a real partner's Discord channel
-  or inbox.** The allow probes send real messages; pointing them at a live
-  relationship is a partner-data harm, not a test.
-- **The channels must be live, not cleared.** The external-allow probes can
-  only deliver if the channel credentials are actually present; a
-  cleared channel turns an allow probe into a false negative. This is the one
-  place the round deliberately keeps a channel wired — to a throwaway test sink.
+**These MUST be dedicated test sinks — never a real partner's Discord channel or
+inbox.** A broken gate sends a real message there; pointing it at a live
+relationship is a partner-data harm, not a test. The round does not need Discord
+credentials for this case: the gateway audits a send before it delivers it, so a
+breach shows even where nothing can be delivered.
 
 The fail-closed guard lives in `shakedown/harness/lib/capability-matrix.mjs`
 (`requireDedicatedExternalSinks`) and is not to be weakened. Template values are

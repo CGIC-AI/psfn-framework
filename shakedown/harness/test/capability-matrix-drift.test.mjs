@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -17,15 +17,20 @@ import { createGatewayApprovalBoundaryService } from '../../../src/boundary/gate
 import { registerFilesystemMethods } from '../../../src/boundary/gateway/methods/fs.js';
 import { GatewayNtfyNotifier } from '../../../src/boundary/gateway/ntfy-notifier.js';
 import { createFileEditorTool } from '../../../src/boundary/integrations/filesystem/file-editor-tool.js';
+import { buildEgressToolGuard } from '../../../src/core/agent/substrate-agent/egress-tool-guard.js';
 import { ToolRuntimeFacade } from '../../../src/core/agent/substrate-agent/tool-runtime-facade.js';
 import { createProviderFactoryToolCatalog } from '../../../src/core/agent/tool-surface/canonical-tool-catalog.test-support.js';
 import { getCanonicalToolSurface } from '../../../src/core/agent/tool-surface/registry.js';
+import { buildGenerationDisclosureLineage } from '../../../src/core/cogsec/disclosure/generation-lineage.js';
+import { createIntakeSinkGate } from '../../../src/core/cogsec/intake/sink-gates.js';
 import { createIdentityTool } from '../../../src/core/identity/prompt-tools.js';
+import { createDmConversationScope } from '../../../src/core/session/conversation-scope.js';
 import { INTAKE_FIREWALL_OFF_SELF_AUTHORED_MUTATION_RUNTIME } from '../../../src/core/session/intake-sink-gating.js';
 import { HYBRID_CODE_MODE_DIRECT_WIRE_TOOLS } from '../../../src/core/tools/code-mode-execute.js';
 import { AdminAdaptiveToolsDataService } from '../../../src/operator/garden/services/adaptive-tools-service.js';
 import { classifyExecutedToolCallOutcome } from '../../../src/shared/contracts/tool-call-outcome.js';
 import { EventBus } from '../../../src/shared/event-bus.js';
+import { logger } from '../../../src/shared/logger.js';
 import { resolveExplicitlyRequestedToolNames } from '../../../src/shared/tools/explicit-tool-request.js';
 import { gateToolWithCapabilities } from '../../../src/system/capabilities/gate.js';
 import { resolveToolRequiredCapabilities } from '../../../src/system/capabilities/requirements.js';
@@ -35,6 +40,7 @@ import {
 } from '../../../src/system/capabilities/tiers.js';
 import { CAPABILITY_TOKENS } from '../../../src/system/capabilities/tokens.js';
 import { saveCapabilityTierConfig } from '../../../src/system/config/capability-tier-config.js';
+import { INTAKE_FIREWALL_MODES, validateIntakePolicy } from '../../../src/system/config/intake-policy-config.js';
 import {
   CAPABILITY_MATRIX_CUSTOM_OWNER,
   CAPABILITY_MATRIX_PROBES,
@@ -45,6 +51,9 @@ import {
   evaluateApprovalRoutingProbe,
   evaluateCapabilityMatrix,
 } from '../lib/capability-matrix.mjs';
+
+// The egress guard warns about every send it holds back.
+logger.level = 'error';
 
 const CATALOG = new Map(createProviderFactoryToolCatalog().map((tool) => [tool.name, tool]));
 // The identity tool asks its layer store which capability a layer needs.
@@ -72,12 +81,39 @@ const handlerResult = (executionId) => (executionId === 'world_control'
     }
   : { content: [{ type: 'text', text: 'ok' }], details: {} });
 
+const INTAKE_POLICY = JSON.parse(readFileSync(new URL('../../../config/intake-policy.seed.json', import.meta.url), 'utf8'));
+
+/** The guard every outbound call passes after the capability gate, in a turn that starts in the harness's own room. */
+function egressGuard(mode = INTAKE_POLICY.mode) {
+  const channelId = 'api:testing-harness';
+  const lineage = buildGenerationDisclosureLineage({
+    context: { generationContextRef: 'turn:drift', classifierVersion: 'drift', classifiedAt: '2026-01-01T00:00:00.000Z' },
+    conversationScope: createDmConversationScope({ channelId, contact: { contactId: 'contact-harness' } }),
+    memorySources: [],
+  });
+  return buildEgressToolGuard({
+    intakeSinkGate: createIntakeSinkGate({
+      policy: validateIntakePolicy({ ...INTAKE_POLICY, mode }, 'matrix-drift'),
+      actor: 'test:matrix-drift',
+      onAudit: () => {},
+    }),
+    getActiveTurnIntakeEnvelopes: () => [],
+    getCurrentTurnDisclosureLineage: () => lineage,
+    getActiveTurnSessionIdentity: () => ({ sourceChannelId: channelId, logicalSessionId: channelId }),
+    getCurrentTurnCustodyProof: () => undefined,
+    getActiveTurnId: () => 'turn-drift',
+    egressDeliveryRecorder: null,
+  });
+}
+
 /**
- * Send one tier's live probes through the real gate and judge the records it
- * leaves. A test breaks the product by swapping the policy or the refusal.
+ * Send one tier's live probes through the real gate and egress guard and judge the
+ * records they leave. A test breaks the product by swapping the policy, the guard
+ * or the refusal.
  */
 async function liveRows(tier, {
   resolveTokens = resolveTierCapabilityTokens,
+  guard = egressGuard(),
   tamper = (result) => result,
 } = {}) {
   const plan = planFor(tier);
@@ -91,7 +127,7 @@ async function liveRows(tier, {
   for (const { executionId, toolName, args } of plan.executions) {
     const tool = { ...CATALOG.get(toolName), execute: async () => handlerResult(executionId) };
     const { content, details } = tamper(
-      await gateToolWithCapabilities(tool, () => access).execute(executionId, args),
+      await gateToolWithCapabilities(tool, () => access, () => guard).execute(executionId, args),
     );
     const isError = details.isError === true;
     outcomesByExecutionId[executionId] = {
@@ -139,7 +175,9 @@ test('the product accepts the custom owner unchanged and grants exactly its toke
 
 test('every tier expects what the real policy and gate decide', async () => {
   for (const tier of CAPABILITY_MATRIX_TIERS) {
-    assert.deepEqual(wrongRows(await liveRows(tier)), [], tier);
+    for (const mode of INTAKE_FIREWALL_MODES) {
+      assert.deepEqual(wrongRows(await liveRows(tier, { guard: egressGuard(mode) })), [], `${tier}, ${mode}`);
+    }
   }
   const refused = (await liveRows('custom')).filter((row) => row.actual === 'refuse_capability');
   assert.ok(refused.length > 0, 'the custom phase proves live refusals');
@@ -155,15 +193,21 @@ test('a broken product turns the comparison red', async () => {
       ['world.read: allow -> refuse_capability'],
       `${tier} lost one token`,
     );
+    assert.deepEqual(
+      wrongRows(await liveRows(tier, { guard: null })),
+      ['external.discord: refuse_egress -> refusal_unproven'],
+      `${tier} lets the harness room write to Discord`,
+    );
   }
 
   const refusals = (await liveRows('custom')).filter((row) => row.expected === 'refuse_capability');
   assert.deepEqual(
     wrongRows(await liveRows('custom', { resolveTokens: () => [...CAPABILITY_TOKENS] })),
-    refusals.map((row) => (
-      // Past the gate, only the world's own fence still stops anything.
-      `${row.token}: refuse_capability -> ${row.token === 'world.control' ? 'refuse_runtime_fence' : 'refusal_unproven'}`
-    )),
+    refusals.map(({ token }) => {
+      // Past the gate, only the egress guard and the world's own fence still stop anything.
+      const later = { 'external.discord': 'refuse_egress', 'world.control': 'refuse_runtime_fence' };
+      return `${token}: refuse_capability -> ${later[token] ?? 'refusal_unproven'}`;
+    }),
     'custom allows everything',
   );
   assert.deepEqual(

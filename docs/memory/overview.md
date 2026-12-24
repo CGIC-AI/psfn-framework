@@ -340,6 +340,13 @@ Memory access is not similarity-only:
   ceilings still apply to what remains. A subagent or shard runs in a channel of
   its own, so its turn also names the conversation that spawned it
   (`audienceChannelId`), and that conversation decides.
+- **Companion DMs never read her meaning of an episode.** The dream pass writes
+  the meaning with her whole day in view, so it can hold what a human told her,
+  also on an episode of the companion DM itself. `episodeForAudience`
+  (`src/faculties/memory/retrieval/episodic-cloning.ts`) takes it out where an
+  episode is read, before scoring, so it neither shows nor matches. The stored
+  embedding was made with the meaning in it, so there such an episode is found
+  by lexical search only.
 - **Companion DMs get no record without a source conversation.** Wiki pages,
   workspace files, projects, the values journal, human contacts, restricted
   journal notes and the companion's physical place do not say which
@@ -352,13 +359,17 @@ Memory access is not similarity-only:
   only when every source may be recalled there. What the companion released to
   every room stays visible: a `companion_global` scratchpad note, a published
   biographical claim, her North Star and her skills.
-- **The nightly review of a companion DM reads no open threads.** The review
-  writes the orientation block of that conversation, so a resolved thread or a
-  pending candidate, which may come from another conversation, neither reaches
-  its prompt nor grounds its text (`sleeptime-agent.ts`). The candidates stay
-  pending for her free time and the review of another conversation. The review
-  turn and the dream pass are still her own reflections with full recall: what
-  she writes there is held to the conversation only by the grounding checks.
+- **An internal turn that writes for a companion DM reads what that DM reads.**
+  The nightly review writes the orientation block of its conversation, and a
+  social-outreach turn writes a message into one. Both run on an `internal:`
+  channel, so the code that starts them names the conversation in
+  `routing.audienceChannelId`. `prepareTurnIdentityState` honours that field on
+  `internal:` channels and for companion DMs only; from there it is the audience
+  of the whole turn. No open thread reaches such a review or grounds its text,
+  because the threads may come from other conversations; the candidates stay
+  pending for her free time and the review of another conversation. The dream
+  pass is still her own reflection with full recall. Text an earlier review
+  wrote for a companion DM is not repaired.
 - **CogSec candidacy.** Every write asserts `evaluateCogSecMemoryCandidacy`
   (risk classes, disposition allow/review/reject), optionally consuming an
   intake sink-gate decision for the `memory_write` sink; rejection throws

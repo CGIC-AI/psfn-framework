@@ -847,17 +847,10 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
     expect(capturedPrompts[0]).not.toContain('SCENARIO_SENTINEL');
     expect(capturedPrompts[1]).toContain('Stage: synthesis');
     expect(capturedPrompts[2]).toContain('Stage: contradiction');
-    expect(capturedSystemPrompts).toHaveLength(3);
-    for (const systemPrompt of capturedSystemPrompts) {
-      expect(systemPrompt.startsWith(authoritativeDeliberationSystemPrompt)).toBe(true);
-      expect(systemPrompt).toContain('IMMUTABLE_POLICY_SENTINEL');
-      expect(systemPrompt).toContain('CHARACTER_IDENTITY_SENTINEL');
-      expect(systemPrompt).toContain('PERSONALITY_SENTINEL');
-      expect(systemPrompt).toContain('CURRENT_AFFECT_SENTINEL');
-    }
-    expect(capturedSystemPrompts[0]).toContain('evidence pass');
-    expect(capturedSystemPrompts[1]).toContain('synthesis pass');
-    expect(capturedSystemPrompts[2]).toContain('contradiction pass');
+    expect(capturedSystemPrompts).toEqual(Array(3).fill(authoritativeDeliberationSystemPrompt));
+    expect(capturedPrompts[0]).toContain('evidence pass');
+    expect(capturedPrompts[1]).toContain('synthesis pass');
+    expect(capturedPrompts[2]).toContain('contradiction pass');
     for (const userPrompt of capturedPrompts) {
       expect(userPrompt).not.toContain('PERSONALITY_SENTINEL');
       expect(userPrompt).not.toContain('DESCRIPTION_SENTINEL');
@@ -1009,18 +1002,14 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
 
     expect(providerContexts).toHaveLength(2);
     for (const context of providerContexts) {
-      expect(context.systemPrompt.startsWith(authoritativeDeliberationSystemPrompt)).toBe(true);
-      expect(context.systemPrompt).toContain('IMMUTABLE_POLICY_SENTINEL');
-      expect(context.systemPrompt).toContain('CHARACTER_IDENTITY_SENTINEL');
-      expect(context.systemPrompt).toContain('PERSONALITY_SENTINEL');
-      expect(context.systemPrompt).toContain('CURRENT_AFFECT_SENTINEL');
+      expect(context.systemPrompt).toBe(authoritativeDeliberationSystemPrompt);
       const userPrompt = context.messages.map(message => message.content).join('\n\n');
       expect(userPrompt).not.toContain('CHARACTER_IDENTITY_SENTINEL');
       expect(userPrompt).not.toContain('PERSONALITY_SENTINEL');
       expect(userPrompt).not.toContain('CURRENT_AFFECT_SENTINEL');
     }
-    expect(providerContexts[0]?.systemPrompt).toContain('analytical inner voice');
-    expect(providerContexts[1]?.systemPrompt).toContain('inner synthesis layer');
+    expect(providerContexts[0]?.messages.at(-1)?.content).toContain('analytical inner voice');
+    expect(providerContexts[1]?.messages.at(-1)?.content).toContain('inner synthesis layer');
   });
 
   it('does not inject appearance context into deliberation reflection prompts', async () => {

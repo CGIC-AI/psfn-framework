@@ -128,10 +128,15 @@ export interface DeliberationStageTurnContext {
 export interface DeliberationStageDefinition {
   readonly name: string;
   readonly purpose: DeliberationPurpose;
-  buildTurn(context: DeliberationStageTurnContext): {
-    systemPrompt: string;
-    messages: ContextMessage[];
-  };
+  buildTurn(context: DeliberationStageTurnContext): DeliberationTurn;
+}
+
+/** What one call adds to the prompt that every call of the run shares. */
+export interface DeliberationTurn {
+  /** What earlier calls wrote, in the order they wrote it. */
+  earlierOutputs: string[];
+  /** What this call has to do. */
+  instruction: string;
 }
 
 export interface DeliberationResult {
@@ -155,9 +160,9 @@ export interface DeliberationOptions {
   sessionId?: string;
   episode?: DeliberationEpisodeOptions;
   /**
-   * Canonical agent-owned identity and policy prompt. When present, it is
-   * prepended to every provider system prompt while each voice/stage keeps its
-   * own deliberation instruction as the lower-priority suffix.
+   * Canonical agent-owned identity and policy prompt: the whole system prompt
+   * of every call. The instruction of a voice or stage is sent as the last
+   * user message.
    */
   authoritativeSystemPrompt?: string;
   voices?: DeliberationPurpose[];
@@ -353,74 +358,47 @@ function resolveDeliberationConfig(options: DeliberationOptions = {}): ResolvedD
   };
 }
 
-function buildProviderSystemPrompt(
+/**
+ * The provider context of one call. A provider serves from its prefix cache only what is the same from
+ * the first byte on, so what the calls of a run share comes first, and the call's own instruction last
+ * (psfn-framework-39q92). The prompt and the outputs can quote memories and people: they stay user text.
+ */
+function buildCallContext(
   authoritativeSystemPrompt: string | undefined,
-  deliberationInstruction: string,
-): string {
-  return [authoritativeSystemPrompt, deliberationInstruction.trim()]
-    .filter((section): section is string => typeof section === 'string' && section.length > 0)
-    .join('\n\n');
+  prompt: string,
+  turn: DeliberationTurn,
+): { systemPrompt: string; messages: ContextMessage[] } {
+  return {
+    systemPrompt: authoritativeSystemPrompt ?? '',
+    messages: [`Reflection context:\n\n${prompt}`, ...turn.earlierOutputs, turn.instruction]
+      .map(content => ({ role: 'user', content })),
+  };
 }
 
-function buildVoiceMessages(
-  prompt: string,
-  previousSynthesis: string | null,
+function buildVoiceInstruction(
+  purpose: DeliberationPurpose,
   roundIndex: number,
-): ContextMessage[] {
-  const messages: ContextMessage[] = [
-    {
-      role: 'user',
-      content: `Reflection topic:\n${prompt}`,
-    },
-  ];
-
-  if (previousSynthesis) {
-    messages.push({
-      role: 'assistant',
-      content: `Previous round synthesis:\n${previousSynthesis}`,
-    });
-    messages.push({
-      role: 'user',
-      content: `Round ${roundIndex}: contribute only genuinely new angles or tensions.`,
-    });
-  } else {
-    messages.push({
-      role: 'user',
-      content: `Round ${roundIndex}: share a strong perspective in 2-4 sentences.`,
-    });
-  }
-
-  return messages;
+  hasPreviousSynthesis: boolean,
+): string {
+  return [
+    purpose === 'background'
+      ? 'You are an intuitive inner voice. Focus on feelings, lived context, and practical implications. Keep it concise.'
+      : 'You are an analytical inner voice. Focus on structure, tradeoffs, and contradiction checks. Keep it concise.',
+    hasPreviousSynthesis
+      ? `Round ${roundIndex}: contribute only genuinely new angles or tensions.`
+      : `Round ${roundIndex}: share a strong perspective in 2-4 sentences.`,
+  ].join('\n\n');
 }
 
-function buildVoiceSystemPrompt(purpose: DeliberationPurpose): string {
-  if (purpose === 'background') {
-    return 'You are an intuitive inner voice. Focus on feelings, lived context, and practical implications. Keep it concise.';
-  }
-  return 'You are an analytical inner voice. Focus on structure, tradeoffs, and contradiction checks. Keep it concise.';
-}
+const AGGREGATOR_INSTRUCTION = [
+  'You are an inner synthesis layer. Merge multiple perspectives into a single reflection that preserves nuance and avoids repetition.',
+  'Synthesize the strongest insights into one coherent reflection (2-5 sentences).',
+].join('\n\n');
 
-function buildAggregatorMessages(
-  prompt: string,
-  voiceTurns: DeliberationVoiceTurn[],
-  previousSynthesis: string | null,
-): ContextMessage[] {
-  const voiceBlock = voiceTurns
+function formatVoiceTurns(voiceTurns: DeliberationVoiceTurn[]): string {
+  return voiceTurns
     .map((voice, index) => `Voice ${index + 1} (${voice.purpose}):\n${voice.content}`)
     .join('\n\n');
-
-  const content = [
-    `Original reflection topic:\n${prompt}`,
-    voiceBlock,
-    previousSynthesis
-      ? `Previous synthesis:\n${previousSynthesis}`
-      : null,
-    'Synthesize the strongest insights into one coherent reflection (2-5 sentences).',
-  ]
-    .filter(section => section != null)
-    .join('\n\n');
-
-  return [{ role: 'user', content }];
 }
 
 interface DeliberationCompletionProvider {
@@ -611,13 +589,13 @@ async function runStagedDeliberation(
     }
 
     const roundStartedAt = config.now();
-    const { systemPrompt, messages } = stage.buildTurn({ prompt, stageIndex, stageOutputs });
     const response = await completeForDeliberation(
       llmProvider,
-      {
-        systemPrompt: buildProviderSystemPrompt(config.authoritativeSystemPrompt, systemPrompt),
-        messages,
-      },
+      buildCallContext(
+        config.authoritativeSystemPrompt,
+        prompt,
+        stage.buildTurn({ prompt, stageIndex, stageOutputs }),
+      ),
       stage.purpose,
       buildCompletionOptions(
         undefined,
@@ -738,6 +716,7 @@ export async function runDeliberation(
 
     const roundStartedAt = config.now();
     const voices: DeliberationVoiceTurn[] = [];
+    const earlierOutputs = previousSynthesis ? [`Previous round synthesis:\n${previousSynthesis}`] : [];
     let roundInputTokens = 0;
     let roundOutputTokens = 0;
     let aggregatorModel: string | undefined;
@@ -753,13 +732,10 @@ export async function runDeliberation(
 
       const response = await completeForDeliberation(
         llmProvider,
-        {
-          systemPrompt: buildProviderSystemPrompt(
-            config.authoritativeSystemPrompt,
-            buildVoiceSystemPrompt(voice.purpose),
-          ),
-          messages: buildVoiceMessages(prompt, previousSynthesis, roundIndex),
-        },
+        buildCallContext(config.authoritativeSystemPrompt, prompt, {
+          earlierOutputs,
+          instruction: buildVoiceInstruction(voice.purpose, roundIndex, earlierOutputs.length > 0),
+        }),
         voice.purpose,
         buildCompletionOptions(
           voice.requestedModel,
@@ -821,13 +797,10 @@ export async function runDeliberation(
       } else {
         const synthesisResponse = await completeForDeliberation(
           llmProvider,
-          {
-            systemPrompt: buildProviderSystemPrompt(
-              config.authoritativeSystemPrompt,
-              'You are an inner synthesis layer. Merge multiple perspectives into a single reflection that preserves nuance and avoids repetition.',
-            ),
-            messages: buildAggregatorMessages(prompt, voices, previousSynthesis),
-          },
+          buildCallContext(config.authoritativeSystemPrompt, prompt, {
+            earlierOutputs: [...earlierOutputs, formatVoiceTurns(voices)],
+            instruction: AGGREGATOR_INSTRUCTION,
+          }),
           config.aggregatorPurpose,
           buildCompletionOptions(
             config.aggregatorModel,

@@ -16,11 +16,13 @@ import type { GatewayHubDeviceIngressService } from '../../boundary/fleet-auth/h
 import type { HubDeviceAttachmentSnapshot } from '../../shared/contracts/hub-device-ingress.js';
 import type {
   CompanionUiActionBrokerInput,
+  CompanionUiSocketHooks,
   GatewayCompanionUiActionBroker,
 } from '../../boundary/gateway/companion-ui-action-broker.js';
 import type { CompanionUiAudioIngressPort } from '../../boundary/gateway/companion-ui-audio-ingress.js';
 import {
   COMPANION_UI_OPERATOR_KEY_CEILING,
+  companionUiPromptContent,
   parseCompanionUiActionFrame,
   parseCompanionUiSessionConfigureFrame,
 } from '../../boundary/fleet-auth/companion-ui-action.js';
@@ -56,6 +58,7 @@ import {
 import { readExclusiveFleetSessionCookie } from './server/fleet-auth-cookie.js';
 import { REQUEST_CAPABILITY_ASSERTION_HEADERS } from '../../boundary/fleet-auth/request-capability-transport.js';
 import { CompanionUiAudioSocketSession } from './companion-ui-audio-socket.js';
+import { CompanionUiInteractions } from './companion-ui-interactions.js';
 import {
   classifyCompanionUiActionFailure,
   companionUiActionFailureFrame,
@@ -106,7 +109,7 @@ const FORBIDDEN_BROWSER_AUTHORITY_HEADERS = new Set([
  * principal exactly as the REST API would.
  */
 interface CompanionUiOperatorActionBroker {
-  execute(input: Readonly<{
+  execute(input: CompanionUiSocketHooks & Readonly<{
     rawBody: Uint8Array;
     companionId: CompanionId;
     principal: UnscopedApiAuthPrincipal;
@@ -114,10 +117,6 @@ interface CompanionUiOperatorActionBroker {
       capabilities: readonly SatelliteCapability[];
       telemetryScopes: readonly SatelliteTelemetryScope[];
     }>;
-    /** Server-owned cancellation only; never parsed from the browser frame. */
-    signal?: AbortSignal;
-    /** Server-owned reply-delta sink of the requesting socket. */
-    onReplyDelta?: (text: string) => void;
   }>): Promise<unknown>;
 }
 
@@ -164,13 +163,6 @@ export interface CompanionUiWebSocketConfig {
       transcript: string;
     }>,
   ) => Promise<string>;
-  readonly cancelAudioInteraction?: (
-    input: Readonly<{
-      companionId: CompanionId;
-      attachment?: HubDeviceAttachmentSnapshot;
-      interactionId: string;
-    }>,
-  ) => Promise<void>;
   readonly eventRelay: CompanionEventRelay;
   readonly audioOutputRelay?: CompanionUiAudioOutputRelay;
   readonly guestMode?: 'disabled' | 'explicit';
@@ -391,9 +383,8 @@ export class CompanionUiWebSocketAdapter {
     )) {
       throw new Error('Companion UI operator keys must be distinct from satellite keys');
     }
-    if (Boolean(config.audioIngress) !== Boolean(config.screenAudioTranscript)
-      || Boolean(config.audioIngress) !== Boolean(config.cancelAudioInteraction)) {
-      throw new Error('Companion UI audio ingress requires screening and interruption');
+    if (Boolean(config.audioIngress) !== Boolean(config.screenAudioTranscript)) {
+      throw new Error('Companion UI audio ingress requires screening');
     }
     this.expectedOrigin = origin.origin;
     if (config.browserHubOrigin) {
@@ -598,8 +589,7 @@ export class CompanionUiWebSocketAdapter {
     delete request.headers.authorization;
     delete request.headers.cookie;
     const audio = this.config.audioIngress !== undefined
-      && this.config.screenAudioTranscript !== undefined
-      && this.config.cancelAudioInteraction !== undefined;
+      && this.config.screenAudioTranscript !== undefined;
     return Object.freeze({
       kind: 'operator_key' as const,
       companionId,
@@ -713,10 +703,10 @@ export class CompanionUiWebSocketAdapter {
     let audioOutputDelivery = Promise.resolve();
     let pendingAudioOutputFrames = 0;
     const seenRequestIds = new Set<string>();
+    const interactions = new CompanionUiInteractions();
     const audioCapable = Boolean(
       this.config.audioIngress
       && this.config.screenAudioTranscript
-      && this.config.cancelAudioInteraction
       && authority.physicalCeiling.capabilities.includes('audio_input')
       && authority.physicalCeiling.capabilities.includes('speech_to_text'),
     );
@@ -781,6 +771,7 @@ export class CompanionUiWebSocketAdapter {
         attachment: sessionAuthority.attachment,
         physicalCeiling: authority.physicalCeiling,
         deviceTransport: authority.deviceTransport as CompanionUiActionBrokerInput['deviceTransport'],
+        interrupt: interactionId => interactions.interrupt(interactionId),
         ...(signal ? { signal } : {}),
         ...(onReplyDelta ? { onReplyDelta } : {}),
       };
@@ -792,9 +783,7 @@ export class CompanionUiWebSocketAdapter {
       }
       return result;
     };
-    if (this.config.audioIngress
-      && this.config.screenAudioTranscript
-      && this.config.cancelAudioInteraction) {
+    if (this.config.audioIngress && this.config.screenAudioTranscript) {
       audioSocket = new CompanionUiAudioSocketSession({
         enabled: audioCapable,
         companionId: authority.companionId,
@@ -806,7 +795,7 @@ export class CompanionUiWebSocketAdapter {
         reserveRequestId,
         dispatchAction,
         screenTranscript: this.config.screenAudioTranscript,
-        cancelInteraction: this.config.cancelAudioInteraction,
+        interactions,
         terminateSocket: reason => close(CLOSE.denied, reason),
       });
     }
@@ -925,7 +914,10 @@ export class CompanionUiWebSocketAdapter {
           send: value => { if (!closed) sendJson(output, value); },
         });
         failure.deltas = deltas;
-        const result = await dispatchAction(body, undefined, deltas?.push);
+        const run = (signal?: AbortSignal) => dispatchAction(body, signal, deltas?.push);
+        const result = companionUiPromptContent(frame) === undefined
+          ? await run()
+          : await interactions.run(frame.requestId, run);
         deltas?.close();
         sendJson(output, {
           schemaVersion: 1,
@@ -966,6 +958,7 @@ export class CompanionUiWebSocketAdapter {
     let unsubscribeEvents: (() => void) | null = null;
     let eventDelivery = Promise.resolve();
     const seenRequestIds = new Set<string>();
+    const interactions = new CompanionUiInteractions();
     let output!: BoundedWebSocketOutput;
     const close = (code: number, reason: string): void => {
       if (closed) return;
@@ -999,6 +992,7 @@ export class CompanionUiWebSocketAdapter {
         companionId: authority.companionId,
         principal: authority.principal,
         physicalCeiling: authority.physicalCeiling,
+        interrupt: interactionId => interactions.interrupt(interactionId),
         ...(signal ? { signal } : {}),
         ...(onReplyDelta ? { onReplyDelta } : {}),
       });
@@ -1018,7 +1012,7 @@ export class CompanionUiWebSocketAdapter {
         reserveRequestId,
         dispatchAction,
         screenTranscript: this.config.screenAudioTranscript!,
-        cancelInteraction: this.config.cancelAudioInteraction!,
+        interactions,
         terminateSocket: reason => close(CLOSE.denied, reason),
       });
     }
@@ -1084,7 +1078,10 @@ export class CompanionUiWebSocketAdapter {
           send: value => { if (!closed) sendJson(output, value); },
         });
         failure.deltas = deltas;
-        const result = await dispatchAction(body, undefined, deltas?.push);
+        const run = (signal?: AbortSignal) => dispatchAction(body, signal, deltas?.push);
+        const result = companionUiPromptContent(frame) === undefined
+          ? await run()
+          : await interactions.run(frame.requestId, run);
         deltas?.close();
         sendJson(output, {
           schemaVersion: 1,

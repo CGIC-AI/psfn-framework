@@ -12,6 +12,7 @@ import {
 import { createComponentLogger } from '../../shared/logger.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import { isObjectRecord as isRecord } from '../../shared/utils/types.js';
+import type { CompanionUiInteractions } from './companion-ui-interactions.js';
 
 const log = createComponentLogger('CompanionUiAudioSocket');
 
@@ -22,7 +23,6 @@ interface ActiveAudioStream {
   pendingWrites: number;
   writeChain: Promise<void>;
   interactionId?: string;
-  interactionController?: AbortController;
   interruptedInteractionId?: string;
   stopping: boolean;
 }
@@ -44,18 +44,9 @@ export interface CompanionUiAudioSocketOptions {
     requestId: string;
     transcript: string;
   }>) => Promise<string>;
-  readonly cancelInteraction: (input: Readonly<{
-    companionId: CompanionId;
-    attachment?: HubDeviceAttachmentSnapshot;
-    interactionId: string;
-  }>) => Promise<void>;
+  /** The turns of the surrounding socket; a spoken turn is one of them. */
+  readonly interactions: CompanionUiInteractions;
   readonly terminateSocket: (reason: string) => void;
-}
-
-function attachmentField(
-  attachment: HubDeviceAttachmentSnapshot | undefined,
-): Readonly<{ attachment?: HubDeviceAttachmentSnapshot }> {
-  return attachment ? { attachment } : {};
 }
 
 function tryParseControl(body: Uint8Array): CompanionUiAudioControlFrame | undefined {
@@ -212,14 +203,9 @@ export class CompanionUiAudioSocketSession {
   private async interrupt(audio: ActiveAudioStream): Promise<void> {
     const interactionId = audio.interactionId;
     if (!interactionId) return;
-    audio.interactionController?.abort('Companion audio interrupted');
     audio.interruptedInteractionId = interactionId;
+    this.options.interactions.interrupt(interactionId);
     await this.options.refreshAuthority();
-    await this.options.cancelInteraction({
-      companionId: this.options.companionId,
-      ...attachmentField(this.options.attachment()),
-      interactionId,
-    });
   }
 
   private async deliverUtterance(requestId: string, transcript: string): Promise<void> {
@@ -227,9 +213,10 @@ export class CompanionUiAudioSocketSession {
     if (!streamIsActive()) return;
     const actionRequestId = randomUUID();
     await this.options.refreshAuthority();
+    const attachment = this.options.attachment();
     const effectiveTranscript = await this.options.screenTranscript({
       companionId: this.options.companionId,
-      ...attachmentField(this.options.attachment()),
+      ...(attachment ? { attachment } : {}),
       requestId: actionRequestId,
       transcript,
     });
@@ -244,15 +231,13 @@ export class CompanionUiAudioSocketSession {
     }));
     const audio = this.active;
     if (!audio || audio.requestId !== requestId) return;
-    const interactionController = new AbortController();
     audio.interactionId = actionRequestId;
-    audio.interactionController = interactionController;
     this.options.send({ schemaVersion: 1, type: 'audio.turn.started', requestId });
     this.sendConversation('user', effectiveTranscript, { final: true });
     try {
-      const content = responseContent(await this.options.dispatchAction(
-        body,
-        interactionController.signal,
+      const content = responseContent(await this.options.interactions.run(
+        actionRequestId,
+        signal => this.options.dispatchAction(body, signal),
       ));
       if (streamIsActive()
         && audio.interruptedInteractionId !== actionRequestId
@@ -263,9 +248,6 @@ export class CompanionUiAudioSocketSession {
       if (audio.interruptedInteractionId !== actionRequestId) throw error;
     } finally {
       if (audio.interactionId === actionRequestId) delete audio.interactionId;
-      if (audio.interactionController === interactionController) {
-        delete audio.interactionController;
-      }
       if (audio.interruptedInteractionId === actionRequestId) {
         delete audio.interruptedInteractionId;
       }
@@ -293,14 +275,7 @@ export class CompanionUiAudioSocketSession {
   }
 
   private cancel(audio: ActiveAudioStream, reason: string): void {
-    audio.interactionController?.abort(reason);
-    if (audio.interactionId) {
-      void this.options.cancelInteraction({
-        companionId: this.options.companionId,
-        ...attachmentField(this.options.attachment()),
-        interactionId: audio.interactionId,
-      }).catch(reportCancellationFailure);
-    }
+    if (audio.interactionId) this.options.interactions.interrupt(audio.interactionId);
     void audio.session.cancel(reason).catch(reportCancellationFailure);
   }
 

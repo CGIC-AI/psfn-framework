@@ -147,6 +147,7 @@ describe('GatewayCompanionUiActionBroker', () => {
   it('resolves current human authority and dispatches only a linked agent child with sibling provenance', async () => {
     const built = fixture();
     const controller = new AbortController();
+    const interrupt = () => false;
     await expect(built.broker.execute({
       rawBody: actionBody(),
       companionId,
@@ -158,12 +159,14 @@ describe('GatewayCompanionUiActionBroker', () => {
         headers: {},
       },
       signal: controller.signal,
+      interrupt,
     })).resolves.toHaveProperty('targetDigest');
     expect(built.dispatch.dispatch).toHaveBeenCalledOnce();
     const dispatched = built.dispatch.dispatch.mock.calls[0]![0];
     expect(dispatched.attachment.actor).toEqual(attachment.actor);
     expect(dispatched.attachment.deviceActor).toEqual(attachment.deviceActor);
     expect(dispatched.signal).toBe(controller.signal);
+    expect(dispatched.interrupt).toBe(interrupt);
     expect(dispatched).not.toHaveProperty('parentToken');
     const verifiedChild = built.verifier.verifyAgent({
       token: dispatched.childAssertion.token,

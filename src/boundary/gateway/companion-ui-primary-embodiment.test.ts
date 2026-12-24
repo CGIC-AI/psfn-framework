@@ -2,10 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { compileCompanionUiAction } from '../fleet-auth/companion-ui-action.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import type { HubDeviceAttachmentSnapshot } from '../../shared/contracts/hub-device-ingress.js';
-import {
-  dispatchCompanionUiKeyEmbodiment,
-  dispatchCompanionUiPrimaryEmbodiment,
-} from './companion-ui-primary-embodiment.js';
+import { dispatchCompanionUiPrimaryEmbodiment } from './companion-ui-primary-embodiment.js';
 import { CompanionUiActionDeniedError } from './companion-ui-action-broker.js';
 
 const companionId = createCompanionId('11111111-1111-4111-8111-111111111111');
@@ -113,14 +110,14 @@ describe('Companion UI primary embodiment dispatch', () => {
   });
 });
 
-describe('Companion UI key-path embodiment dispatch (psfn-framework-m1is8)', () => {
+describe('Companion UI embodiment dispatch without a Hub device (psfn-framework-m1is8)', () => {
   const primary = { companionId, generation: 3, version: 4, lastDecision: null,
     current: { attachmentId: '99999999-9999-4999-8999-999999999999',
       deviceId: 'server-device', enrollmentVersion: 2, hubSessionId: 'server-session' } };
 
   it('reads status without an attachment and is never the primary itself', async () => {
     const authority = { read: vi.fn(async () => primary), handoff: vi.fn() };
-    await expect(dispatchCompanionUiKeyEmbodiment({
+    await expect(dispatchCompanionUiPrimaryEmbodiment({
       compiled: compiled('embodiment.status', {}), authority,
     })).resolves.toEqual({
       handled: true,
@@ -131,7 +128,7 @@ describe('Companion UI key-path embodiment dispatch (psfn-framework-m1is8)', () 
 
   it('refuses a device-bound handoff and leaves other frames to their dispatchers', async () => {
     const authority = { read: vi.fn(), handoff: vi.fn() };
-    await expect(dispatchCompanionUiKeyEmbodiment({
+    await expect(dispatchCompanionUiPrimaryEmbodiment({
       compiled: compiled('embodiment.handoff', {
         expectedGeneration: 3,
         decisionId: '88888888-8888-4888-8888-888888888888',
@@ -139,11 +136,11 @@ describe('Companion UI key-path embodiment dispatch (psfn-framework-m1is8)', () 
       }),
       authority,
     })).rejects.toBeInstanceOf(CompanionUiActionDeniedError);
-    await expect(dispatchCompanionUiKeyEmbodiment({
+    await expect(dispatchCompanionUiPrimaryEmbodiment({
       compiled: compiled('conversation.interact', { content: 'hello' }), authority,
     })).resolves.toEqual({ handled: false });
     expect(authority.handoff).not.toHaveBeenCalled();
-    await expect(dispatchCompanionUiKeyEmbodiment({ compiled: compiled('embodiment.status', {}) }))
+    await expect(dispatchCompanionUiPrimaryEmbodiment({ compiled: compiled('embodiment.status', {}) }))
       .rejects.toThrow(/authority unavailable/);
   });
 });

@@ -90,6 +90,8 @@ export interface ShardDirectoryPort {
     parentCompanionId: CompanionId;
     shardId: string;
     interactionId: string;
+    /** Who asks: only the connection that started a turn may stop it. */
+    author: ShardChatAuthor;
   }>): Readonly<{
     interrupted: boolean;
     interactionId: string;

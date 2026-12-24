@@ -21,12 +21,22 @@ import type {
   GatewayFleetAuthChildAssertionBroker,
 } from './fleet-auth-child-assertions.js';
 
-export interface CompanionUiAgentDispatchInput {
+/**
+ * What the socket that sent a frame lends to its dispatch. The gateway owns
+ * all of it; none of it is parsed from the browser frame.
+ */
+export interface CompanionUiSocketHooks {
+  /** Present for a prompt turn; aborted when this socket interrupts it. */
+  readonly signal?: AbortSignal;
+  /** Reply-delta sink; present only when the socket negotiated deltas. */
+  readonly onReplyDelta?: (text: string) => void;
+  /** Stops one of this socket's own turns; false when it is not running that turn. */
+  readonly interrupt: (interactionId: string) => boolean;
+}
+
+export interface CompanionUiAgentDispatchInput extends CompanionUiSocketHooks {
   readonly compiled: CompiledCompanionUiAction;
   readonly attachment: HubDeviceAttachmentSnapshot;
-  readonly signal?: AbortSignal;
-  /** Server-owned reply-delta sink of the socket that sent this frame. */
-  readonly onReplyDelta?: (text: string) => void;
   /** Agent-only assertion. The operator token is deliberately absent. */
   readonly childAssertion: GatewayChildAssertionExchangeResult;
   readonly deviceTransport: Readonly<{
@@ -40,17 +50,13 @@ export interface CompanionUiAgentDispatchPort {
   dispatch(input: CompanionUiAgentDispatchInput): Promise<unknown>;
 }
 
-export interface CompanionUiActionBrokerInput {
+export interface CompanionUiActionBrokerInput extends CompanionUiSocketHooks {
   readonly rawBody: Uint8Array;
   readonly companionId: CompanionId;
   readonly sessionToken: string;
   readonly attachment: HubDeviceAttachmentSnapshot;
   readonly physicalCeiling: CompanionUiPhysicalCapabilityCeiling;
   readonly deviceTransport: CompanionUiAgentDispatchInput['deviceTransport'];
-  /** Server-owned cancellation only; never parsed from the browser frame. */
-  readonly signal?: AbortSignal;
-  /** Server-owned reply-delta sink; present only when the socket negotiated deltas. */
-  readonly onReplyDelta?: (text: string) => void;
 }
 
 export class CompanionUiActionDeniedError extends Error {
@@ -180,6 +186,7 @@ export class GatewayCompanionUiActionBroker {
       attachment: input.attachment,
       childAssertion,
       deviceTransport: input.deviceTransport,
+      interrupt: input.interrupt,
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.onReplyDelta ? { onReplyDelta: input.onReplyDelta } : {}),
     });

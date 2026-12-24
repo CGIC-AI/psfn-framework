@@ -47,6 +47,7 @@ export async function dispatchCompanionUiShardFrame(input: Readonly<{
           parentCompanionId,
           shardId: String(body.shardId),
           interactionId: String(body.interactionId),
+          author: input.author,
         }),
       };
     default:

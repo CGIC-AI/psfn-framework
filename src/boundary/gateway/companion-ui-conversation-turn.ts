@@ -4,8 +4,10 @@ import type {
   ApiServerRuntime,
 } from '../../channels/api/types.js';
 import { CompanionUiInteractionCancelledError } from '../../channels/api/companion-ui-action-failure.js';
+import type { CompanionUiSocketHooks } from './companion-ui-action-broker.js';
 
-type CompanionUiTurnAuthority = Omit<
+/** Who the agent is told is speaking; each admission derives its own. */
+export type CompanionUiTurnAuthority = Omit<
   ApiRuntimeChatRequest,
   'request' | 'signal' | 'onDelta' | 'companionId'
 >;
@@ -21,31 +23,29 @@ type CompanionUiTurnAuthority = Omit<
  */
 export async function runCompanionUiConversationTurn(input: Readonly<{
   runtime: Pick<ApiServerRuntime, 'handleChatCompletion'>;
-  /** Model selector: the companion the frame was compiled for. */
+  /** The companion the frame was compiled for; the turn is routed to its agent only. */
   companionId: string;
-  /** Present only when the gateway routes this turn by explicit companion. */
-  routeCompanionId?: string;
   content: string;
   authority: CompanionUiTurnAuthority;
-  signal: AbortSignal;
-  onReplyDelta?: (text: string) => void;
+  socket: CompanionUiSocketHooks;
 }>): Promise<Omit<ApiChatCompletionRpcSuccess['response'], 'companionId'>> {
+  const { signal, onReplyDelta } = input.socket;
   const result = await input.runtime.handleChatCompletion({
     ...input.authority,
-    ...(input.routeCompanionId ? { companionId: input.routeCompanionId } : {}),
+    companionId: input.companionId,
     request: {
       model: input.companionId,
       messages: [{ role: 'user', content: input.content }],
       system_prompt_mode: 'default',
-      ...(input.onReplyDelta ? { stream: true } : {}),
+      ...(onReplyDelta ? { stream: true } : {}),
     },
-    signal: input.signal,
-    ...(input.onReplyDelta ? { onDelta: input.onReplyDelta } : {}),
+    ...(signal ? { signal } : {}),
+    ...(onReplyDelta ? { onDelta: onReplyDelta } : {}),
   });
   if (!result.ok) {
     // An interrupted turn may end as a cancellation or as the error its
     // aborted run produced; either way the browser asked for it to stop.
-    if (input.signal.aborted) throw new CompanionUiInteractionCancelledError();
+    if (signal?.aborted) throw new CompanionUiInteractionCancelledError();
     throw new Error(result.error.type);
   }
   // Routing provenance stays at the gateway; the browser receives only its

@@ -5,12 +5,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { SubstrateAgent } from '../../core/agent/substrate-agent.js';
 import { reloadOwnerModelsFromDisk } from '../../operator/garden/services/settings-service.js';
+import { resolveCandidates } from '../../primitives/llm/model-hint-routing.js';
 import { resolveRoutingCandidates } from '../../primitives/llm/routing.js';
+import { createMemoryAppCache } from '../../shared/cache/memory-cache.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { createOwnerFileConfigStore } from '../../system/config/config-store.js';
 import { loadAutomataPolicySeedDefaults, saveAutomataPolicyConfig } from '../../system/config/automata-policy-config.js';
 import { saveModelsConfig } from '../../system/config/models-config.js';
 import { saveProvidersConfig } from '../../system/config/providers-config.js';
+import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { PER_COMPANION_OWNER_FILES } from '../../system/config/settings-contract.js';
 import { prepareAgentStartupContext } from './startup-context.js';
 
@@ -59,7 +62,7 @@ function copyOwnerExample(
 }
 
 describe('prepareAgentStartupContext', () => {
-  function prepareContext() {
+  function prepareContext(settingsOverlay?: Record<string, unknown>) {
     const rootDir = mkdtempSync(join(tmpdir(), 'psfn-agent-startup-context-'));
     TEMP_DIRS.push(rootDir);
     const systemDataDir = join(rootDir, 'system-data');
@@ -72,6 +75,7 @@ describe('prepareAgentStartupContext', () => {
     for (const ownerFile of REQUIRED_OWNER_EXAMPLES) {
       copyOwnerExample(systemDataDir, companionDataDir, ownerFile);
     }
+    if (settingsOverlay) writeFileSync(join(companionDataDir, 'settings.overlay.json'), JSON.stringify(settingsOverlay), 'utf8');
     // The companions.json fleet manifest is mandatory. A one-entry manifest is
     // the single-companion topology (multiCompanion=false).
     writeFileSync(join(systemDataDir, 'companions.json'), `${JSON.stringify({
@@ -241,7 +245,34 @@ describe('prepareAgentStartupContext', () => {
         error: () => undefined,
       },
     });
-    return { context, systemDataDir };
+    return { context, systemDataDir, companionDataDir };
+  }
+
+  function runCompanion(coreConfig: ReturnType<typeof prepareContext>['context']['coreConfig'], appCache = createMemoryAppCache({ name: 'test' })) {
+    const agent = new SubstrateAgent(
+      new EventBus(),
+      fromPartial({ stream: vi.fn(), complete: vi.fn() }),
+      fromPartial({}),
+      'System prompt',
+      coreConfig,
+      { backgroundWorkDisabled: true, appCache },
+    );
+    return {
+      agent,
+      currentModel: () => fromAny<{ agent: { state: { model: { id: string } } } }, unknown>(agent).agent.state.model.id,
+    };
+  }
+
+  function editModelsFile(systemDataDir: string, gardenConfig: SubstrateConfig, edit: (text: string) => string) {
+    const modelsPath = join(systemDataDir, 'models.json');
+    const before = readFileSync(modelsPath, 'utf8');
+    const after = edit(before);
+    expect(after).not.toBe(before);
+    writeFileSync(modelsPath, after, 'utf8');
+    return reloadOwnerModelsFromDisk({
+      config: gardenConfig,
+      configStore: createOwnerFileConfigStore({ dataDir: systemDataDir, defaultContextWindow: 128_000 }),
+    });
   }
 
   it('hydrates owner-file model settings before freezing core runtime config', () => {
@@ -272,25 +303,12 @@ describe('prepareAgentStartupContext', () => {
     const { context, systemDataDir } = prepareContext();
 
     try {
-      const agent = new SubstrateAgent(
-        new EventBus(),
-        fromPartial({ stream: vi.fn(), complete: vi.fn() }),
-        fromPartial({}),
-        'System prompt',
-        context.coreConfig,
-        { backgroundWorkDisabled: true },
-      );
-      const currentModel = () => fromAny<{ agent: { state: { model: { id: string } } } }, unknown>(agent).agent.state.model.id;
+      const { currentModel } = runCompanion(context.coreConfig);
       expect(currentModel()).toContain('glm-5.1');
 
       // The Garden works on its own copy of the process config, as in admin-surface.ts.
       const gardenConfig = { ...context.config };
-      const modelsPath = join(systemDataDir, 'models.json');
-      writeFileSync(modelsPath, readFileSync(modelsPath, 'utf8').replaceAll('z-ai/glm-5.1', 'z-ai/glm-5.4'), 'utf8');
-      const reloaded = reloadOwnerModelsFromDisk({
-        config: gardenConfig,
-        configStore: createOwnerFileConfigStore({ dataDir: systemDataDir, defaultContextWindow: 128_000 }),
-      });
+      const reloaded = editModelsFile(systemDataDir, gardenConfig, text => text.replaceAll('z-ai/glm-5.1', 'z-ai/glm-5.4'));
 
       expect(reloaded).toMatchObject({ ok: true, divergences: [] });
       expect(currentModel()).toContain('glm-5.4');
@@ -298,6 +316,42 @@ describe('prepareAgentStartupContext', () => {
         expect(config.primaryModel).toBe('openrouter/z-ai/glm-5.4');
         expect(resolveRoutingCandidates(fromAny(config), 'chat')[0]?.model).toContain('glm-5.4');
       }
+    } finally {
+      context.stopDebugObserver();
+    }
+  });
+
+  it('keeps the companion on its model, and says so, when its selection points at a slot the change removes', () => {
+    const { context, systemDataDir } = prepareContext({ modelPurposeSelection: { chat: 'vision' } });
+
+    try {
+      runCompanion(context.coreConfig);
+      const chatModel = () => resolveCandidates(fromAny(context.coreConfig), 'chat', undefined)[0]?.model;
+      expect(chatModel()).toContain('gemini-3.1-flash-lite');
+
+      const reloaded = editModelsFile(systemDataDir, { ...context.config }, text => text.replace('"id": "vision"', '"id": "seeing"'));
+
+      expect(reloaded).toMatchObject({
+        ok: true,
+        divergences: [{ key: 'models', state: 'diverged', detail: expect.stringContaining('modelPurposeSelection.chat references slot "vision"') }],
+      });
+      expect(chatModel()).toContain('gemini-3.1-flash-lite');
+    } finally {
+      context.stopDebugObserver();
+    }
+  });
+
+  it('drops the cached prompt prefix of the running companion when a prompt changes', () => {
+    const { context } = prepareContext();
+
+    try {
+      const appCache = createMemoryAppCache({ name: 'test' });
+      const invalidatePrefix = vi.spyOn(appCache, 'invalidatePrefix');
+      runCompanion(context.coreConfig, appCache);
+
+      context.config.runtimeHooks?.invalidatePromptPrefixCache?.('test');
+
+      expect(invalidatePrefix).toHaveBeenCalledOnce();
     } finally {
       context.stopDebugObserver();
     }

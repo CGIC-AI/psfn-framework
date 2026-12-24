@@ -1,21 +1,20 @@
 /**
  * Finds where speech starts and ends in a PCM16LE mono 16 kHz stream, for
- * speech-to-text servers that only take whole recordings.
+ * speech-to-text services that have to be told where a turn ends.
  *
  * The measure is loudness above the room: the level of each 20 ms frame against
  * the quietest moment of the last few seconds. It cannot tell a person from a
- * television, so the server's empty answer for noise is the second filter.
+ * television, so the service's empty answer for noise is the second filter.
  */
 
 export const TURN_SAMPLE_RATE_HZ = 16_000;
-/** Silence after which a person has finished. Shorter gaps are mid-sentence. */
-export const TURN_PAUSE_MS = 700;
 
 const FRAME_MS = 20;
 const FRAME_SAMPLES = (TURN_SAMPLE_RATE_HZ * FRAME_MS) / 1_000;
 const FRAME_BYTES = FRAME_SAMPLES * 2;
 
-const PAUSE_FRAMES = TURN_PAUSE_MS / FRAME_MS;
+/** Silence after which a person has finished: 700 ms. Shorter gaps are mid-sentence. */
+const PAUSE_FRAMES = 35;
 /** Audio kept around speech, so soft first and last sounds are not cut: 300 ms. */
 const PADDING_FRAMES = 15;
 /** Less loud audio than this is a cough, a click or a knock: 160 ms. */
@@ -88,6 +87,11 @@ export class SpeechTurnDetector {
     voiceLevel: number;
     pieces: number;
   } | null = null;
+
+  /** True from the first sound of a turn until the pause after it is long enough. */
+  get speaking(): boolean {
+    return this.speech !== null;
+  }
 
   /** Takes whole samples in any amount and returns the recordings they complete. */
   push(pcm: Buffer): SpeechPiece[] {

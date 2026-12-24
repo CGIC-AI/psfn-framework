@@ -89,11 +89,12 @@ describe('companion microphone', () => {
     });
     server.on('connection', socket => {
       const say = (message_type: string, text?: string): void => socket.send(JSON.stringify({ message_type, text }));
+      const texts = ['Are you there?', 'Good morning.'];
       say('session_started');
-      socket.once('message', () => {
-        say('partial_transcript', 'Are you');
-        say('committed_transcript', 'Are you there?');
-        say('committed_transcript', 'Good morning.');
+      socket.once('message', () => say('partial_transcript', 'Are you'));
+      socket.on('message', data => {
+        const { commit } = JSON.parse(String(data)) as { commit: boolean };
+        if (commit) say('committed_transcript', texts.shift());
       });
     });
     const microphone = await openMicrophone({

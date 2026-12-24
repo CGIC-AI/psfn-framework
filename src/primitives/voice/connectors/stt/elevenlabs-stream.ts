@@ -1,13 +1,10 @@
-import { createComponentLogger } from '../../../../shared/logger.js';
 import { isRecord } from '../../../../shared/utils/types.js';
 import { createPcm16leMonoConverter } from '../../audio.js';
 import { DEFAULT_VOICE_RELIABILITY_BUDGETS } from '../../policy/reliability.js';
 import { DEFAULT_VOICE_SECURITY_LIMITS } from '../../policy/security.js';
-import { TURN_PAUSE_MS, TURN_SAMPLE_RATE_HZ } from './speech-turn-detector.js';
+import { SpeechTurnDetector, TURN_SAMPLE_RATE_HZ } from './speech-turn-detector.js';
 import { TranscriptQueue } from './transcript-queue.js';
 import type { StreamingSttConnector } from './types.js';
-
-const log = createComponentLogger('ElevenLabsStreamingSttConnector');
 
 export interface ElevenLabsStreamingSttConfig {
   apiKey: string;
@@ -16,13 +13,17 @@ export interface ElevenLabsStreamingSttConfig {
 }
 
 const SECOND_BYTES = TURN_SAMPLE_RATE_HZ * 2;
-/** Scribe has this long to start the session, and later to answer the last commit. */
+const MESSAGE_BYTES = SECOND_BYTES / 10;
+/** Scribe has this long to start the session, and to answer each commit. */
 const ANSWER_MS = DEFAULT_VOICE_RELIABILITY_BUDGETS.ingest.timeoutMs;
+/** Scribe hangs up on a commit of less audio than this. */
+const SHORTEST_SEGMENT_BYTES = (SECOND_BYTES * 3) / 10;
 /**
- * Scribe ends turns on its own, so the first answer after the last commit may
- * belong to the turn before. The other one follows within this time.
+ * After about 36 s Scribe commits on its own, and that answer would pass for the
+ * answer to a commit of ours. So we commit first, and early while nobody speaks.
  */
-const NEXT_ANSWER_MS = 300;
+const LONGEST_SEGMENT_BYTES = SECOND_BYTES * 30;
+const LONGEST_SILENCE_BYTES = SECOND_BYTES * 10;
 /** Scribe says something about once per second of audio; keep one voice turn's worth for a slow reader. */
 const UNREAD_ANSWERS = Math.floor(DEFAULT_VOICE_SECURITY_LIMITS.maxPcmBytes / SECOND_BYTES);
 /** A transcript is short; escaped as JSON it can take several times its size. */
@@ -35,8 +36,7 @@ function openSocket(config: ElevenLabsStreamingSttConfig, language?: string): We
   const query = new URLSearchParams({
     model_id: config.model,
     audio_format: `pcm_${TURN_SAMPLE_RATE_HZ}`,
-    commit_strategy: 'vad',
-    vad_silence_threshold_secs: String(TURN_PAUSE_MS / 1_000),
+    commit_strategy: 'manual',
     ...(language ? { language_code: language } : {}),
   });
   const base = config.endpointBase.replace(/^http/, 'ws').replace(/\/+$/, '');
@@ -61,8 +61,10 @@ function readMessage(data: unknown): Record<string, unknown> | null {
 }
 
 /**
- * ElevenLabs Scribe over its realtime socket. Scribe hears the pauses itself: a
- * committed transcript is the end of an utterance.
+ * ElevenLabs Scribe over its realtime socket. We commit in the pause after each
+ * turn, and Scribe answers every commit with one committed transcript: the end of
+ * an utterance. Counting those answers tells us when nothing is missing. Scribe
+ * can find the pauses itself, but then nobody knows how many answers are to come.
  * https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime
  */
 export function createElevenLabsStreamingSttConnector(config: ElevenLabsStreamingSttConfig): StreamingSttConnector {
@@ -79,7 +81,10 @@ export function createElevenLabsStreamingSttConnector(config: ElevenLabsStreamin
       const transcripts = new TranscriptQueue(UNREAD_ANSWERS, 'fail');
       const started = Promise.withResolvers<void>();
       const socket = openSocket(config, stream.language);
+      const detector = new SpeechTurnDetector();
       let unsent = Buffer.alloc(0);
+      let uncommittedBytes = 0;
+      let unansweredCommits = 0;
       let ended = false;
       let stopped = false;
       let timer: NodeJS.Timeout | undefined;
@@ -95,11 +100,14 @@ export function createElevenLabsStreamingSttConnector(config: ElevenLabsStreamin
         socket.close(1000);
       };
       const cancel = (): void => stop();
-      const after = (delayMs: number, act: () => void): void => {
+      const awaitAnswer = (): void => {
         clearTimeout(timer);
-        timer = setTimeout(act, delayMs);
+        timer = setTimeout(() => {
+          stop(new Error(`ElevenLabs STT timed out after ${ANSWER_MS / 1_000} s`));
+        }, ANSWER_MS);
       };
-      const send = (audio: Buffer, commit: boolean): void => {
+      const send = (audio: Buffer, commit = false): void => {
+        uncommittedBytes += audio.length;
         socket.send(JSON.stringify({
           message_type: 'input_audio_chunk',
           audio_base_64: audio.toString('base64'),
@@ -110,12 +118,18 @@ export function createElevenLabsStreamingSttConnector(config: ElevenLabsStreamin
           stop(new Error('ElevenLabs STT fell behind the audio'));
         }
       };
+      const commit = (): void => {
+        uncommittedBytes = 0;
+        unansweredCommits += 1;
+        if (unansweredCommits === 1) awaitAnswer();
+        send(Buffer.alloc(0), true);
+      };
 
       signal?.addEventListener('abort', cancel, { once: true });
-      after(ANSWER_MS, () => stop(new Error(`ElevenLabs STT timed out after ${ANSWER_MS / 1_000} s`)));
+      awaitAnswer();
 
       socket.addEventListener('close', ({ code }) => {
-        stop(ended ? undefined : new Error(`ElevenLabs STT connection closed (${code})`));
+        stop(new Error(`ElevenLabs STT connection closed (${code})`));
       });
       socket.addEventListener('message', ({ data }) => {
         if (stopped) return;
@@ -133,9 +147,10 @@ export function createElevenLabsStreamingSttConnector(config: ElevenLabsStreamin
           if (text && stream.interimResults !== false) transcripts.push({ type: 'partial', text });
         } else if (type === 'committed_transcript') {
           if (text) transcripts.push({ type: 'final', text, utteranceFinal: true });
-          if (ended) after(NEXT_ANSWER_MS, stop);
-        } else if (type === 'commit_throttled' && ended) {
-          after(NEXT_ANSWER_MS, stop);
+          unansweredCommits = Math.max(0, unansweredCommits - 1);
+          if (unansweredCommits > 0) awaitAnswer();
+          else if (ended) stop();
+          else clearTimeout(timer);
         } else if ('error' in message) {
           // The rest of the message may repeat what was said.
           stop(new Error(`ElevenLabs STT failed: ${String(type).slice(0, 40)}`));
@@ -148,19 +163,26 @@ export function createElevenLabsStreamingSttConnector(config: ElevenLabsStreamin
         writeAudio: async (chunk) => {
           if (ended || stopped) throw new Error('ElevenLabs STT stream is closed');
           unsent = Buffer.concat([unsent, toMono(chunk)]);
-          while (unsent.length >= SECOND_BYTES / 10) {
-            send(unsent.subarray(0, SECOND_BYTES), false);
-            unsent = unsent.subarray(SECOND_BYTES);
+          while (unsent.length >= MESSAGE_BYTES) {
+            const audio = unsent.subarray(0, MESSAGE_BYTES);
+            unsent = unsent.subarray(MESSAGE_BYTES);
+            const turnEnded = detector.push(audio).some(piece => piece.endsTurn);
+            const longest = detector.speaking ? LONGEST_SEGMENT_BYTES : LONGEST_SILENCE_BYTES;
+            // Before this audio, not after it: a word that begins here stays whole.
+            if (uncommittedBytes >= (turnEnded ? SHORTEST_SEGMENT_BYTES : longest)) commit();
+            send(audio);
           }
         },
         endInput: async () => {
           if (ended || stopped) return;
           ended = true;
-          after(ANSWER_MS, () => {
-            log.warn('Scribe did not answer the last commit; its text may be missing');
-            stop();
-          });
-          send(unsent, true);
+          const lastWords = [...detector.push(unsent), ...detector.flush()];
+          if (unsent.length > 0) send(unsent);
+          const missing = SHORTEST_SEGMENT_BYTES - uncommittedBytes;
+          if (lastWords.length > 0 && missing > 0) send(Buffer.alloc(missing));
+          // Without words we still ask: Scribe may have heard what we did not.
+          if (uncommittedBytes >= SHORTEST_SEGMENT_BYTES) commit();
+          else if (unansweredCommits === 0) stop();
         },
         cancel: async () => stop(),
       };

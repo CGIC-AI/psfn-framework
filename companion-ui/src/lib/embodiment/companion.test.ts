@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Quaternion, Ray, Vector3 } from 'three';
+import { Mesh, Quaternion, Ray, Vector3 } from 'three';
 import type { VRM, VRMHumanBoneName, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import type { EmbodimentAction } from './actions.js';
 import { Companion, measure } from './companion.js';
@@ -148,10 +148,19 @@ describe('Companion', () => {
     expect(companion.touched(from(place(vrm, 'chest')))).toBe('body');
     expect(companion.touched(from(place(vrm, 'leftHand')))).toBe('body');
     expect(companion.touched(from(eyes.clone().add(new Vector3(0.6, 0, 0))))).toBeNull();
+    expect(companion.touched(from(new Vector3(0, 2.05, 0)))).toBeNull();
     // From behind there is no cheek to kiss.
     const behind = new Vector3(0.042, eyes.y - 0.045, -3);
     expect(companion.touched(new Ray(behind, new Vector3(0, 0, 1)))).toBe('head');
   });
+});
+
+it('feels a touch on ears that stand high above the head', async () => {
+  const model = await loadModel(companionModel(), signal);
+  model.gltf.scene.traverse((object) => { if (object instanceof Mesh) object.geometry.boundingBox?.max.setY(2.15); });
+  const companion = await Companion.from(model, model.vrm!);
+  companion.advance(STEP, WATCHING, true);
+  expect(companion.touched(new Ray(new Vector3(0.08, 2.05, 3), new Vector3(0, 0, -1)))).toBe('head');
 });
 
 describe('measure', () => {

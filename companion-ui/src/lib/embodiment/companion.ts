@@ -64,7 +64,9 @@ export class Companion {
 
   act(action: EmbodimentAction): boolean { return this.director.act(action); }
 
-  touched(ray: Ray): BodyRegion | null { return touchedRegion(ray, this.vrm); }
+  touched(ray: Ray): BodyRegion | null {
+    return touchedRegion(ray, this.vrm, this.figure.crown - this.restingHead.y);
+  }
 
   /** Poses her for the next frame. `eye` is where the person watching looks from. */
   advance(dt: number, eye: Vector3, still: boolean): void {

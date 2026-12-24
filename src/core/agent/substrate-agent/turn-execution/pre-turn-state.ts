@@ -810,7 +810,11 @@ export async function computePreTurnState(input: {
   // the narrow conflict rule is rendered as an explicit evidence-priority block
   // rather than enforced by suppression.
   const hasVisionInputs = hasVisionTurnInputs(message);
-  const promptSnapshot = runtime.captureTurnPromptSnapshot({ channelType, taskKind });
+  const promptSnapshot = runtime.captureTurnPromptSnapshot({
+    channelId: message.channelId,
+    channelType,
+    taskKind,
+  });
   // Single session-context derivation for the turn (E2.2): captured once here,
   // it feeds the retrieval query, the live context build (assembleTurnPrompt
   // passes it to buildContext), and the persisted PromptPlan turn snapshot.

@@ -25,7 +25,7 @@ import type {
   DisclosureSourceContribution,
 } from '../../../core/cogsec/disclosure/contracts.js';
 import type { MessageAddressingMetadata } from '../../../shared/contracts/message-addressing.js';
-import { evaluateMemoryPolicy } from '../../../system/trust/policy.js';
+import { evaluateMemoryPolicy, isWithheldFromCompanionDm } from '../../../system/trust/policy.js';
 import {
   sensitivityOrd,
   type SensitivityLevel,
@@ -622,6 +622,21 @@ export async function projectBiographicalContext(
         claimId: claim.id,
         reason: 'portability-origin-only',
         detail: 'no reviewer made this claim portable beyond its origin room',
+      });
+      continue;
+    }
+    // Portability never carries a human DM into a companion DM; only a
+    // publication choice for this exact claim does (psfn-framework-2dkv1).
+    if (
+      appliedGrant?.grantedSensitivity !== 'public'
+      && currentSources.some(source => (
+        isWithheldFromCompanionDm(destinationChannelId, { channelId: source.sourceChannelId })
+      ))
+    ) {
+      withheld.push({
+        claimId: claim.id,
+        reason: 'destination-disallowed',
+        detail: 'a source may be a private human DM, which never reaches a companion DM',
       });
       continue;
     }

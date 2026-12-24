@@ -341,6 +341,18 @@ Memory access is not similarity-only:
   conversation, a channel without a privacy label, or a label that awaits
   review. Relationship facts record no source, so none are shown. The trust
   ceilings still apply to what remains.
+- **Companion DMs get no record without a source conversation.** Wiki pages,
+  workspace files, projects, the values journal, human contacts, restricted
+  journal notes and the companion's physical place do not say which
+  conversation they came from, so a companion DM reads none of them, at any
+  sibling trust: `viewerAdmitsSensitivity`
+  (`src/core/session/session-viewer-access.ts`) is false there, and the prompt
+  carries no wiki block and no values section. An open thread shows only when
+  the appraisal of an exchange with that sibling formed it (it carries the ICP
+  root), and that appraisal reads no other thread. A biographical claim shows
+  only when every source may be recalled there. What the companion released to
+  every room stays visible: a `companion_global` scratchpad note, a published
+  biographical claim, her North Star and her skills.
 - **CogSec candidacy.** Every write asserts `evaluateCogSecMemoryCandidacy`
   (risk classes, disposition allow/review/reject), optionally consuming an
   intake sink-gate decision for the `memory_write` sink; rejection throws

@@ -1,3 +1,4 @@
+import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
 import type { EmbeddingProviderPort } from '../../shared/contracts/embedding-provider.js';
 import type { EventBus } from '../../shared/event-bus.js';
 import type { CorrelationMetadata } from '../../shared/contracts/runtime.js';
@@ -421,6 +422,9 @@ export class WikiRetrievalService {
   }
 
   private resolveWikiRetrievalPlan(request: WikiRetrievalRequest): WikiRetrievalPlan | null {
+    // A page does not say which conversation it came from, so a companion DM
+    // gets none, as with the wiki tool's reads (psfn-framework-2dkv1).
+    if (isCompanionDmChannel(request.channelId)) return null;
     return resolveWikiRetrievalPlan({
       settings: this.deps.getSettings(),
       isDirectMessage: request.isDirectMessage,

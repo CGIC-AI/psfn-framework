@@ -51,6 +51,7 @@ export interface PromptLayer {
 }
 
 export interface ComposeContext {
+  channelId?: string;
   channelType?: string;
   taskKind?: string;
 }

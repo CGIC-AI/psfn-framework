@@ -1969,6 +1969,18 @@ describe('runtime subject identity', () => {
     const primaryView = render('primary');
     expect(primaryView).toContain('LEGACY note without provenance');
     expect(primaryView).not.toContain('PRIVATE note from another room');
+
+    // A note that does not say where it was written never reaches a sibling (2dkv1).
+    const siblingView = buildScratchpadContextBlock({
+      scratchpadProvider: { listScratchpadEntries: () => entries },
+      viewer: {
+        channelId: 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        trustLevel: 'primary',
+      },
+      logger: TEST_RUNTIME_CONTEXT_LOGGER,
+    });
+    expect(siblingView).toContain('note for every room');
+    expect(siblingView).not.toContain('LEGACY note without provenance');
   });
 
   it('warns when scratchpad context injection degrades after a provider failure', () => {
@@ -2350,6 +2362,19 @@ describe('runtime subject identity', () => {
       trustLevel: 'primary',
     }));
     expect(partner.runtime_situated_location_label).toBe('the living room');
+
+    const sibling = buildDynamicPromptTemplateVariables(withConversationScope({
+      ...baseInput,
+      message: makeMessage({
+        channelId: 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        channelType: 'companion',
+        isDirectMessage: true,
+        content: 'where are you?',
+      }),
+      trustLevel: 'primary',
+    }));
+    expect(sibling.runtime_situated_location_present).toBe('false');
+    expect(Object.values(sibling).join('\n')).not.toContain('the living room');
   });
 
   it('substitutes atomic internal-state macros using the existing describe helper labels', () => {

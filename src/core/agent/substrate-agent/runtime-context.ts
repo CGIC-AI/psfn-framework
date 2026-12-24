@@ -12,6 +12,7 @@ import type {
   ResponseStyle,
 } from '../../../shared/contracts/runtime.js';
 import type { ApiHealthResponse } from '../../../shared/contracts/api-health.js';
+import { isCompanionDmChannel } from '../../../shared/contracts/companion-channels.js';
 import type { CapabilityTier } from '../../../system/config/runtime-config-contracts.js';
 import type { CapabilityToken } from '../../../system/capabilities/tokens.js';
 import type { TrustLevel } from '../../../system/trust/types.js';
@@ -412,9 +413,11 @@ export function buildDynamicPromptTemplateVariables(
     ...buildInternalStatePromptVariables(input.internalState),
     // The companion's physical place (often a room in the partner's home) is
     // set by a satellite turn and carried companion-wide; it renders only
-    // where personal material is admitted (o5wf5 sweep).
+    // where personal material is admitted (o5wf5 sweep), and never in a
+    // companion DM (2dkv1).
     ...buildSituatedLocationPromptVariables(
-      getAllowedSensitivities(input.trustLevel, {
+      !isCompanionDmChannel(input.message.channelId)
+      && getAllowedSensitivities(input.trustLevel, {
         channelPrivacy: input.conversationScope.envelope.channelPrivacy,
         broadcast: input.conversationScope.envelope.broadcast,
       }).includes('personal')

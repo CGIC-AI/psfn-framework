@@ -228,15 +228,17 @@ export function createIntentionAppraisalHooks(
     throw new Error('nearTermFollowUpHorizonMs must be a positive safe integer');
   }
   return {
-    getActiveConcerns: async ({ canonicalContactKey }) => (
+    getActiveConcerns: async ({ channelId, canonicalContactKey }) => (
       await getActiveConcernSnapshots({
         concernStore,
+        channelId,
         ...(canonicalContactKey !== undefined ? { contactId: canonicalContactKey } : {}),
       })
     ),
-    getRecentResolvedConcerns: async ({ canonicalContactKey }) => (
+    getRecentResolvedConcerns: async ({ channelId, canonicalContactKey }) => (
       await getRecentlyResolvedConcernSnapshots({
         concernStore,
+        channelId,
         ...(canonicalContactKey !== undefined ? { contactId: canonicalContactKey } : {}),
       })
     ),

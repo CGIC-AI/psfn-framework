@@ -8,8 +8,8 @@ import type { SensitivityLevel } from '../../../system/trust/types.js';
  *
  * - `sensitivity`: the records carry no source conversation, so the action is
  *   available only where the viewer's trust and room admit material of this
- *   sensitivity (viewerAdmitsSensitivity). Enforced centrally by the tool
- *   runtime facade before the tool runs.
+ *   sensitivity, and never in a companion DM (viewerAdmitsSensitivity).
+ *   Enforced centrally by the tool runtime facade before the tool runs.
  * - `in_tool`: the tool filters by per-record provenance itself (the reason
  *   names the gate).
  * - `not_applicable`: the action returns no companion-wide conversation

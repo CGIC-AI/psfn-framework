@@ -203,6 +203,23 @@ describe('journal tool', () => {
       expect((fromAny(fromKitchenAsTrusted.details)).isError).toBe(true);
     });
 
+    it('a companion DM reads its own notes but no restricted note, even at primary trust (2dkv1)', async () => {
+      const COMPANION_DM = 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const tool = createJournalTool(new JournalOps(root));
+      await inRoom('internal:reflection:dream-pass', 'primary', () => tool.execute('dream', {
+        action: 'write', path: 'dream', content: 'Rowan is moving out in spring.',
+      }), { requesterProvenance: 'self_directed' });
+      await inRoom(COMPANION_DM, 'primary', () => tool.execute('own', {
+        action: 'write', path: 'sibling-chat', content: 'We compared our gardens.',
+      }));
+
+      const dream = await inRoom(COMPANION_DM, 'primary', () => tool.execute('r1', { action: 'read', path: 'dream' }));
+      expect((fromAny(dream.details)).isError).toBe(true);
+      expect(resultText(fromAny(dream))).not.toContain('Rowan');
+      const own = resultText(fromAny(await inRoom(COMPANION_DM, 'primary', () => tool.execute('r2', { action: 'read', path: 'sibling-chat' }))));
+      expect(own).toContain('We compared our gardens.');
+    });
+
     it('treats legacy notes without provenance as restricted', async () => {
       writeFileSync(join(root, 'legacy.md'), 'written before provenance existed\n', 'utf8');
       const tool = createJournalTool(new JournalOps(root));

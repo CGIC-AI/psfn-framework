@@ -3,6 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
+import {
+  createAgentLoopEgressReplySender,
+  createSessionRoomTranscript,
+} from '../../app/agent/egress-reply-sender.js';
+import type { EgressReplyDeliveryRequest } from '../../core/agent/arbiter/egress-lease-phase.js';
 import type { LLMProviderPort } from '../../core/agent/contracts.js';
 import { executePostTurnBackgroundWork } from '../../core/agent/background-work/post-turn-runtime.js';
 import { BackgroundWorkSupervisor } from '../../core/agent/background-work/supervisor.js';
@@ -13,11 +18,19 @@ import {
   type AutoCompactionBackgroundPayload,
   type EnqueueBackgroundWorkInput,
 } from '../../core/agent/background-work/types.js';
+import { createPostTurnOutboundGates } from '../../core/scheduler/post-turn-outbound-gates.js';
 import { SessionManager } from '../../core/session/manager.js';
+import { resolveSessionEntryTurnContext } from '../../core/session/turn-provenance.js';
 import { createTurnId } from '../../core/turns/id.js';
-import type { LLMContext, TurnID, TurnRecord } from '../../shared/contracts/runtime.js';
+import type {
+  AgentResponse,
+  LLMContext,
+  TurnID,
+  TurnRecord,
+} from '../../shared/contracts/runtime.js';
 import { EventBus } from '../../shared/event-bus.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
+import { OutboundReplyDeduper } from '../../system/lifecycle/outbound-reply-dedupe.js';
 import {
   DEFAULT_POSTGRES_TEST_IMAGE,
   startPostgresTestHarness,
@@ -198,8 +211,11 @@ describe('auto-compaction next to a live chat turn', () => {
 
     return {
       supervisor,
+      sessionManager,
+      sessionStore,
       summaryRequested,
       releaseSummary,
+      nextText,
       user,
       assistant,
       record,
@@ -269,6 +285,13 @@ describe('auto-compaction next to a live chat turn', () => {
     return await rig.record(turnId);
   }
 
+  async function compact(rig: Rig, sourceTurn: TurnRecord): Promise<void> {
+    await rig.supervisor.enqueue([rig.compactionJob(sourceTurn)]);
+    await rig.summaryRequested;
+    rig.releaseSummary();
+    await rig.supervisor.waitForIdle();
+  }
+
   it.each(['message', 'capture', 'prompt', 'reply', 'record', 'end'] as const)(
     'keeps every message once and in order when it commits before the %s of a later turn',
     async (instant) => {
@@ -311,10 +334,7 @@ describe('auto-compaction next to a live chat turn', () => {
   it.fails('keeps the reply that follows a cut behind a user message', async () => {
     const rig = await setupRig();
     for (let turn = 0; turn < 4; turn += 1) await completeTurn(rig);
-    await rig.supervisor.enqueue([rig.compactionJob(await completeTurn(rig))]);
-    await rig.summaryRequested;
-    rig.releaseSummary();
-    await rig.supervisor.waitForIdle();
+    await compact(rig, await completeTurn(rig));
 
     expect(await rig.nextPrompt()).toEqual(upTo(10));
   });
@@ -392,5 +412,126 @@ describe('auto-compaction next to a live chat turn', () => {
     await rig.supervisor.waitForIdle();
 
     expect(outcome).toBe('recorded');
+  });
+
+  /**
+   * What she sends on her own and what she answers in a room is stored without
+   * a turn, so no TurnRecord ever exists for it (psfn-framework-eemsr).
+   */
+  describe('with a message that never had a turn of its own', () => {
+    /** What the outreach handler stores once the message is sent. */
+    function sendOutreach(rig: Rig): void {
+      const gates = createPostTurnOutboundGates({
+        runtimeOptions: { sessionManager: rig.sessionManager },
+        telemetryEventBus: undefined,
+        lastIntentionFollowUpActivationByChannel: new Map(),
+      });
+      const action = { id: 'outreach-1', dedupeKey: 'outreach:1', sourceMessageId: 'thought-1' };
+      const payload = { channelId: SESSION, channelType: 'api' as const, content: rig.nextText() };
+      gates.recordOutreachCompanionMessage(action, payload);
+      gates.recordOutreachSessionAudit(action, payload, 'sent', 'sent');
+    }
+
+    async function replyInRoom(rig: Rig): Promise<void> {
+      const sender = createAgentLoopEgressReplySender({
+        generator: {
+          handleMessage: async () => ({ content: rig.nextText() } as AgentResponse),
+        },
+        delivery: { send: async () => undefined },
+        companionName: 'Juniper',
+        outboundReplyGuard: new OutboundReplyDeduper(),
+        resolveDestinationDisclosure: () => ({ channelPrivacy: 'public', broadcast: false }),
+        roomTranscript: createSessionRoomTranscript(rig.sessionStore),
+      });
+      const { outcome } = await sender.deliver({
+        reservation: {} as EgressReplyDeliveryRequest['reservation'],
+        lease: {} as EgressReplyDeliveryRequest['lease'],
+        appraisal: { action: 'reply', reasonCode: 'addressed', confidence: 0.9 },
+        trigger: {
+          kind: 'inbound_room_message',
+          channelId: SESSION,
+          channelType: 'discord',
+          sourceEventId: 'event-1',
+          authorId: 'user-1',
+          authorName: 'Robin',
+          content: 'Juniper, are you there?',
+          occurredAtMs: 1_000,
+        },
+        nowMs: 1_000,
+      });
+      expect(outcome).toBe('delivered');
+    }
+
+    it.fails.each([
+      ['sent on her own', sendOutreach],
+      ['answered in a room', replyInRoom],
+    ])('summarizes what she %s', async (_case, store) => {
+      const rig = await setupRig();
+      await completeTurn(rig);
+      await store(rig); // MSG(3)
+      rig.observe(); // The cut falls behind this one, MSG(4).
+      await completeTurn(rig);
+      await compact(rig, await completeTurn(rig));
+
+      expect(rig.summaries().map(summary => summary.markers)).toEqual([upTo(4)]);
+      expect(await rig.nextPrompt()).toEqual(upTo(8));
+    });
+
+    /** Everything a model still reads of the session: the summary and the prompt. */
+    async function readAfterCompaction(rig: Rig): Promise<number[]> {
+      await completeTurn(rig);
+      rig.observe();
+      await compact(rig, await completeTurn(rig));
+      const summaries = rig.summaries();
+      expect(summaries).toHaveLength(1);
+      return [...summaries.flatMap(summary => summary.markers), ...await rig.nextPrompt()];
+    }
+
+    it('still withholds a turn that was withdrawn next to it', async () => {
+      const rig = await setupRig();
+      const withdrawn = await completeTurn(rig);
+      sendOutreach(rig);
+      await rig.sessionStore.redactTurn(SESSION, withdrawn.turnId, {
+        actor: 'operator:test', reason: 'withdrawn',
+      });
+
+      const read = await readAfterCompaction(rig);
+      expect(read).toContain(4);
+      expect(read).not.toContain(1);
+      expect(read).not.toContain(2);
+    });
+
+    it('still withholds the message itself once it is withdrawn', async () => {
+      const rig = await setupRig();
+      await completeTurn(rig);
+      sendOutreach(rig);
+      const sent = rig.sessionStore.getEntriesInRange(SESSION, 1, Number.MAX_SAFE_INTEGER)
+        .find(entry => markersIn(entry.content).includes(3))!;
+      await rig.sessionStore.redactTurn(SESSION, resolveSessionEntryTurnContext(sent).turnId, {
+        actor: 'operator:test', reason: 'withdrawn',
+      });
+
+      const read = await readAfterCompaction(rig);
+      expect(read).toContain(4);
+      expect(read).not.toContain(3);
+    });
+
+    // Stored before the writers said anything about a turn, or by a writer that
+    // cannot vouch for the text: Discord messages collected at startup are
+    // other people's words that no intake screening has seen.
+    it.each(['assistant', 'user'] as const)(
+      'still withholds a message of the %s from the summary when its writer states nothing',
+      async (role) => {
+        const rig = await setupRig();
+        await completeTurn(rig);
+        rig.sessionStore.append({
+          channelId: SESSION, role, content: rig.nextText(), timestamp: 1_000,
+        });
+        await readAfterCompaction(rig);
+
+        expect(rig.summaries()[0]!.markers).toContain(4);
+        expect(rig.summaries()[0]!.markers).not.toContain(3);
+      },
+    );
   });
 });

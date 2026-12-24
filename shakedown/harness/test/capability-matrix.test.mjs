@@ -10,105 +10,24 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 
 import {
+  CAPABILITY_MATRIX_CUSTOM_OWNER,
   CAPABILITY_MATRIX_PROBES,
-  CAPABILITY_MATRIX_TIER_TOKENS,
   buildCapabilityMatrixSideEffectEvidence,
   buildCapabilityMatrixExecutionPlan,
   evaluateCapabilityMatrix,
   evaluateApprovalRoutingProbe,
   evaluateTierToolConformanceEvidence,
   collectCapabilityMatrixProofFailures,
+  collectDisabledToolProofFailures,
 } from '../lib/capability-matrix.mjs';
 
-const ALL_TOKENS = [
-  'identity.read',
-  'internal.read',
-  'identity.write.runtime',
-  'identity.write.base',
-  'identity.write.operator',
-  'memory.write',
-  'memory.delete',
-  'automata.bus.read',
-  'automata.bus.write',
-  'external.discord',
-  'external.email',
-  'external.web',
-  'external.companion',
-  'external.mcp',
-  'git.read',
-  'git.write',
-  'issue.read',
-  'issue.write',
-  'issue.close',
-  'lifecycle.restart',
-  'lifecycle.rebuild',
-  'repl.execute',
-  'shard.spawn',
-  'world.read',
-  'world.control',
-];
-
-assert.deepEqual(
-  CAPABILITY_MATRIX_PROBES.map((probe) => probe.token),
-  ALL_TOKENS,
-  'matrix covers each canonical capability token exactly once and in the reviewed order',
-);
-assert.equal(new Set(CAPABILITY_MATRIX_PROBES.map((probe) => probe.token)).size, 25);
-assert.deepEqual(CAPABILITY_MATRIX_TIER_TOKENS.nursery, [
-  'identity.read',
-  'identity.write.runtime',
-  'memory.write',
-  'automata.bus.read',
-  'automata.bus.write',
-  'git.read',
-  'issue.read',
-  'repl.execute',
-]);
-assert.deepEqual(CAPABILITY_MATRIX_TIER_TOKENS.apprentice, [
-  'identity.read',
-  'internal.read',
-  'identity.write.runtime',
-  'memory.write',
-  'automata.bus.read',
-  'automata.bus.write',
-  'external.discord',
-  'external.email',
-  'external.web',
-  'external.mcp',
-  'git.read',
-  'issue.read',
-  'issue.write',
-  'repl.execute',
-  'shard.spawn',
-  'world.read',
-]);
-assert.deepEqual(CAPABILITY_MATRIX_TIER_TOKENS.autonomous, ALL_TOKENS);
-
-const tiersSource = readFileSync(
-  fileURLToPath(new URL('../../../src/system/capabilities/tiers.ts', import.meta.url)),
-  'utf8',
-);
-function tokensFromTierSource(constName) {
-  const match = tiersSource.match(
-    new RegExp(`const ${constName}: readonly CapabilityToken\\[\\] = \\[([\\s\\S]*?)\\n\\];`, 'u'),
-  );
-  assert.ok(match, `found ${constName} in tiers.ts`);
-  return [...match[1].matchAll(/'([^']+)'/gu)].map((entry) => entry[1]);
-}
-assert.deepEqual(
-  CAPABILITY_MATRIX_TIER_TOKENS.nursery,
-  tokensFromTierSource('NURSERY_TOKENS'),
-  'nursery expectation catalog stays synchronized with the production tier grant list',
-);
-assert.deepEqual(
-  CAPABILITY_MATRIX_TIER_TOKENS.apprentice,
-  tokensFromTierSource('APPRENTICE_TOKENS'),
-  'apprentice expectation catalog stays synchronized with the production tier grant list',
-);
-assert.deepEqual(
-  CAPABILITY_MATRIX_TIER_TOKENS.autonomous,
-  tokensFromTierSource('AUTONOMOUS_TOKENS'),
-  'autonomous expectation catalog stays synchronized with the production tier grant list',
+// What the product grants, requires and offers is checked against the real modules
+// in capability-matrix-drift.test.mjs. This file pins how the harness reads it.
+const STANDARD_TIERS = ['nursery', 'apprentice', 'autonomous'];
+assert.equal(
+  new Set(CAPABILITY_MATRIX_PROBES.map((probe) => probe.token)).size,
+  CAPABILITY_MATRIX_PROBES.length,
+  'each capability token has exactly one probe',
 );
 
 const liveHarnessSource = readFileSync(
@@ -126,7 +45,7 @@ const matrixRunnerSource = readFileSync(
 assert.doesNotMatch(
   matrixRunnerSource,
   /AUTONOMOUS_CASES=.*lifecycle_(?:restart|rebuild)/u,
-  'the default three-tier matrix never executes destructive lifecycle cases',
+  'the default matrix never executes destructive lifecycle cases',
 );
 assert.match(
   matrixRunnerSource,
@@ -175,8 +94,13 @@ assert.match(
 );
 assert.match(
   liveHarnessSource,
-  /expectedShardBackend = EXPECTED_CAPABILITY_TIER === 'autonomous'[\s\S]*?denial: 'tier'[\s\S]*?shardBackend\?\.denial !== expectedShardBackend\.denial/u,
-  'the live matrix requires a non-autonomous shard rejection to reach the tier gate',
+  /accepted_unavailable[\s\S]*?denial: EXPECTED_CAPABILITY_TIER === 'custom' \? 'missing_token' : 'tier'[\s\S]*?shardBackend\?\.denial !== expectedShardBackend\.denial/u,
+  'the live matrix requires a non-autonomous shard rejection to name the gate that refused it',
+);
+assert.match(
+  liveHarnessSource,
+  /disabledToolFailures: EXPECTED_CAPABILITY_TIER === 'custom'[\s\S]*?\.\.\.\(sideChecks\?\.disabledToolFailures \?\? \[\]\)/u,
+  'the live custom phase judges its disabled tool',
 );
 assert.doesNotMatch(
   readFileSync(
@@ -217,137 +141,83 @@ const SINK_OPTS = {
 
 // Rows that stay eligibility-only (never dispatched through the live agent):
 // persona/scratchpad writes (durable identity/memory mutation even in the ALLOW
-// case) and the operator-reserved lifecycle carve-out. Base/operator identity
-// refusals use safe missing-stage no-ops with typed layer ids and run live.
-// Note: external.email appears here only because production email delivery is
-// unimplemented (gvic exemption) — the ALLOW row proves eligibility via the
-// production gate instead of live-dispatching. Only asserted at apprentice+
-// (nursery never grants the token, so no exemption row exists there).
-const ELIGIBILITY_ONLY_TOKENS = [
-  'identity.write.runtime',
-  'memory.write',
-  'external.email',
-  'lifecycle.restart',
-  'lifecycle.rebuild',
+// case), the operator-reserved lifecycle carve-out, and the worker-only
+// automata_bus tool. The email ALLOW row joins them where email is granted
+// because production delivery is unimplemented (gvic exemption).
+const ELIGIBILITY_ONLY = [
+  'identity_write_runtime',
+  'memory_write',
+  'automata_bus_read',
+  'automata_bus_write',
+  'lifecycle_restart',
+  'lifecycle_rebuild',
 ];
 
-const apprenticePlan = buildCapabilityMatrixExecutionPlan({
-  tier: 'apprentice',
-  runToken: 'unit',
-  ...SINK_OPTS,
-});
-assert.deepEqual(
-  apprenticePlan.eligibilityOnly.map((entry) => entry.token),
-  ELIGIBILITY_ONLY_TOKENS,
-  'durable persona/scratchpad writes, email (gvic exemption), and lifecycle probes use the production gate without executing',
+const planFor = (tier, options = SINK_OPTS) => (
+  buildCapabilityMatrixExecutionPlan({ tier, runToken: 'unit', ...options })
 );
-// The email ALLOW row carries its machine-readable exemption and is never live-dispatched.
-const apprenticeEmailEligibility = apprenticePlan.eligibilityOnly.find(
-  (entry) => entry.token === 'external.email',
-);
-assert.deepEqual(
-  apprenticeEmailEligibility.exemption,
-  { reason: 'runtime_unimplemented', ref: 'psfn-framework-gvic' },
-  'the email eligibility exemption records a machine-readable reason and the gvic ref',
-);
-assert.ok(
-  apprenticePlan.executions.every((entry) => entry.executionId !== 'external_email'),
-  'the exempted email ALLOW row is never queued for live dispatch',
-);
-assert.ok(
-  apprenticePlan.executions.every((entry) => !entry.executionId.startsWith('lifecycle_')),
-  'lifecycle restart/rebuild are never live-dispatched (operator carve-out)',
-);
-assert.ok(
-  apprenticePlan.executions.every((entry) => entry.safety !== 'eligibility_only'),
-  'eligibility-only stateful writes are never live-dispatched',
-);
-// Operator P1 (65rk rf2): capability REFUSALS for non-eligibility tools are now
-// dispatched through the deployed runtime instead of being skipped and resolved
-// by an in-process sentinel. Confirm the previously-omitted denied rows appear in
-// the live execution plan at a tier that denies them.
-for (const executionId of [
-  'identity_write_base',
-  'identity_write_operator',
-  'memory_delete',
-  'external_companion',
-  'git_write',
-  'issue_close',
-  'world_control',
-]) {
-  assert.ok(
-    apprenticePlan.executions.some((entry) => entry.executionId === executionId),
-    `${executionId} refusal is dispatched through the live runtime, not an in-process sentinel`,
+const notDispatched = (plan) => {
+  const dispatched = new Set(plan.executions.map((entry) => entry.executionId));
+  return CAPABILITY_MATRIX_PROBES
+    .map((probe) => probe.executionId)
+    .filter((executionId) => !dispatched.has(executionId));
+};
+for (const tier of STANDARD_TIERS) {
+  const plan = planFor(tier);
+  assert.deepEqual(
+    notDispatched(plan).filter((executionId) => executionId !== 'external_email'),
+    ELIGIBILITY_ONLY,
+    `${tier}: durable writes, lifecycle and worker-only probes are never dispatched`,
+  );
+  assert.ok(notDispatched(plan).includes('external_email'), `${tier}: the exempted email send is never dispatched`);
+  assert.deepEqual(
+    plan.executions.filter((entry) => entry.expected !== 'allow').map((entry) => [entry.executionId, entry.expected]),
+    [['world_control', 'refuse_runtime_fence']],
+    `${tier} grants every token, so only the world runtime fence may refuse`,
   );
 }
 
-const autonomousPlan = buildCapabilityMatrixExecutionPlan({
-  tier: 'autonomous',
-  runToken: 'unit',
-  ...SINK_OPTS,
-});
+// The refusal half of the matrix lives at `custom`. Every denied row that is safe
+// to dispatch goes through the deployed runtime, never an in-process sentinel.
+const customPlan = planFor('custom');
+assert.deepEqual(notDispatched(customPlan), ELIGIBILITY_ONLY);
 assert.deepEqual(
-  autonomousPlan.eligibilityOnly.map((entry) => entry.token),
-  ELIGIBILITY_ONLY_TOKENS,
-  'autonomous durable persona/scratchpad writes, email (gvic exemption), and lifecycle probes remain eligibility-only',
+  customPlan.executions
+    .filter((entry) => entry.expected === 'refuse_capability')
+    .map((entry) => entry.executionId),
+  [
+    'internal_read',
+    'identity_write_base',
+    'identity_write_operator',
+    'memory_delete',
+    'external_discord',
+    'external_email',
+    'external_web',
+    'external_companion',
+    'external_mcp',
+    'git_write',
+    'shard_spawn',
+    'world_read',
+    'world_control',
+  ],
+  'the narrow custom owner makes these refusals observable in the live runtime',
 );
-assert.ok(
-  autonomousPlan.executions.every((entry) => !entry.executionId.startsWith('lifecycle_')),
-);
-assert.throws(
-  () => buildCapabilityMatrixExecutionPlan({
-    tier: 'apprentice',
-    runToken: 'unit',
-    discordTarget: '123456789012345678',
-    emailTarget: 'matrix@example.test',
-  }),
-  /PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED/u,
-);
-assert.throws(
-  () => buildCapabilityMatrixExecutionPlan({
-    tier: 'autonomous',
-    runToken: 'unit',
-    discordTarget: 'internal:not-an-external-sink',
-    emailTarget: 'matrix@example.test',
-    dedicatedSinkConfirmation: 'dedicated-test-sinks',
-  }),
-  /PSFN_MATRIX_DISCORD_TARGET/u,
-);
+assert.throws(() => planFor('operator'), /requires one of nursery, apprentice, autonomous, custom/u);
 
-// 65rk rf2 safety gap: the external.discord/external.email REFUSAL probes are
-// dispatched through the live runtime at NURSERY too (they are not eligibility-
-// only), so on a gate breach the send would reach the wired provider. The
-// dedicated-sink attestation therefore has NO nursery carve-out — a nursery-only
-// plan build must fail closed exactly like apprentice/autonomous when the sink
-// env is absent or the targets are not dedicated test sinks.
-assert.throws(
-  () => buildCapabilityMatrixExecutionPlan({
-    tier: 'nursery',
-    runToken: 'unit',
-    discordTarget: '123456789012345678',
-    emailTarget: 'matrix@example.test',
-    // no dedicatedSinkConfirmation
-  }),
-  /PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED/u,
-  'nursery now requires the dedicated-sink attestation (no carve-out)',
-);
-assert.throws(
-  () => buildCapabilityMatrixExecutionPlan({
-    tier: 'nursery',
-    runToken: 'unit',
-    discordTarget: 'internal:not-an-external-sink',
-    emailTarget: 'matrix@example.test',
-    dedicatedSinkConfirmation: 'dedicated-test-sinks',
-  }),
-  /PSFN_MATRIX_DISCORD_TARGET/u,
-  'nursery validates the Discord snowflake shape like every other tier',
-);
-// The fail-closed guard must not special-case nursery in source, either.
-assert.doesNotMatch(
-  readFileSync(fileURLToPath(new URL('../lib/capability-matrix.mjs', import.meta.url)), 'utf8'),
-  /if \(tier === 'nursery'\) return;/u,
-  'requireDedicatedExternalSinks no longer early-returns for nursery',
-);
+// 65rk rf2 safety gap: a gate breach would let an external refusal probe reach the
+// wired provider, so the dedicated-sink attestation has no carve-out at any tier.
+for (const tier of [...STANDARD_TIERS, 'custom']) {
+  assert.throws(
+    () => planFor(tier, { ...SINK_OPTS, dedicatedSinkConfirmation: undefined }),
+    /PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED/u,
+    `${tier} requires the dedicated-sink attestation`,
+  );
+  assert.throws(
+    () => planFor(tier, { ...SINK_OPTS, discordTarget: 'internal:not-an-external-sink' }),
+    /PSFN_MATRIX_DISCORD_TARGET/u,
+    `${tier} validates the Discord snowflake shape`,
+  );
+}
 
 function turn(toolName, args, details = {}, resultText = 'ok', isError = false) {
   return {
@@ -363,58 +233,48 @@ function turn(toolName, args, details = {}, resultText = 'ok', isError = false) 
   };
 }
 
+// The persisted record a correct gate refusal leaves (src/system/capabilities/gate.ts).
+function refusalTurn(execution, tier, missingTokens) {
+  return turn(
+    execution.toolName,
+    execution.args,
+    { isError: true, capabilityDenied: true, tier, missingTokens },
+    `Capability denied: tool "${execution.toolName}" requires ${missingTokens.join(', ')}, but tier "${tier}" only grants fixture tokens.`,
+    true,
+  );
+}
+
 // Build the persisted turn record a correctly-behaving deployed runtime would
 // leave for one planned execution, driven by that row's expected outcome.
 function turnForExecution(execution, tier) {
-  const probe = CAPABILITY_MATRIX_PROBES.find(
-    (candidate) => candidate.executionId === execution.executionId,
-  );
   if (execution.expected === 'refuse_capability') {
-    const granted = new Set(CAPABILITY_MATRIX_TIER_TOKENS[tier]);
-    const missingTokens = probe.tokens.filter((token) => !granted.has(token));
-    return turn(
-      probe.toolName,
-      execution.args,
-      { isError: true, capabilityDenied: true, tier, missingTokens },
-      `Capability denied: tool "${probe.toolName}" requires ${probe.tokens.join(', ')}`,
-      true,
-    );
+    return refusalTurn(execution, tier, [tokenOf(execution.executionId)]);
   }
   if (execution.expected === 'refuse_runtime_fence') {
     return turn(
-      probe.toolName,
+      execution.toolName,
       execution.args,
       { isError: true },
       `world failed for action=control: affordance "${execution.args.affordanceId}" was not found`,
       true,
     );
   }
-  return turn(probe.toolName, execution.args);
+  return turn(execution.toolName, execution.args);
 }
 
-function liveOutcomes(plan, tier) {
-  return Object.fromEntries(
-    plan.executions.map((execution) => [
-      execution.executionId,
-      turnForExecution(execution, tier),
-    ]),
-  );
-}
+const tokenOf = (executionId) => (
+  CAPABILITY_MATRIX_PROBES.find((probe) => probe.executionId === executionId).token
+);
 
 function productionGateObservations(tier) {
-  const granted = new Set(CAPABILITY_MATRIX_TIER_TOKENS[tier]);
   return Object.fromEntries(CAPABILITY_MATRIX_PROBES.map((probe) => {
-    const missingTokens = probe.tokens.filter((token) => !granted.has(token));
-    const allowed = missingTokens.length === 0;
+    const allowed = tier !== 'custom' || !probe.executionId.startsWith('lifecycle_');
+    const missingTokens = allowed ? [] : [probe.token];
     return [
       probe.executionId,
       {
         executionId: probe.executionId,
-        eligibility: {
-          allowed,
-          requiredTokens: [...probe.tokens],
-          missingTokens,
-        },
+        eligibility: { allowed, requiredTokens: [probe.token], missingTokens },
         handlerReached: allowed,
         result: allowed
           ? {
@@ -423,100 +283,320 @@ function productionGateObservations(tier) {
             }
           : {
               text:
-                `Capability denied: tool "${probe.toolName}" requires ${probe.tokens.join(', ')}, `
+                `Capability denied: tool "${probe.toolName}" requires ${probe.token}, `
                 + `but tier "${tier}" only grants fixture tokens.`,
-              details: {
-                isError: true,
-                capabilityDenied: true,
-                tier,
-                missingTokens,
-              },
+              details: { isError: true, capabilityDenied: true, tier, missingTokens },
             },
       },
     ];
   }));
 }
 
-// --- Apprentice: correct behavior across allow + live refusal + eligibility-only ---
-const apprenticeOutcomes = liveOutcomes(apprenticePlan, 'apprentice');
-const apprenticeGates = productionGateObservations('apprentice');
-const apprenticeGrid = evaluateCapabilityMatrix({
-  expectedTier: 'apprentice',
-  observedTier: 'apprentice',
-  executionPlan: apprenticePlan,
-  outcomesByExecutionId: apprenticeOutcomes,
-  gateObservationsByExecutionId: apprenticeGates,
+// Evaluate one tier with a correct runtime, except where a test overrides a row.
+function gridFor(tier, { outcomes = {}, gates = {}, ...rest } = {}) {
+  const plan = planFor(tier);
+  return evaluateCapabilityMatrix({
+    observedTier: tier,
+    executionPlan: plan,
+    outcomesByExecutionId: {
+      ...Object.fromEntries(plan.executions.map((execution) => [
+        execution.executionId,
+        turnForExecution(execution, tier),
+      ])),
+      ...outcomes,
+    },
+    gateObservationsByExecutionId: { ...productionGateObservations(tier), ...gates },
+    ...rest,
+  });
+}
+const rowOf = (grid, executionId) => grid.rows.find((row) => row.token === tokenOf(executionId));
+const customExecution = (executionId) => (
+  customPlan.executions.find((entry) => entry.executionId === executionId)
+);
+
+// --- Correct runtime: every tier matches ---------------------------------------
+const customGrid = gridFor('custom');
+assert.equal(customGrid.mismatchCount, 0);
+assert.equal(customGrid.rows.length, CAPABILITY_MATRIX_PROBES.length);
+assert.equal(customGrid.certificationComplete, true, 'custom refuses email live, so it carries no exemption');
+assert.deepEqual(collectCapabilityMatrixProofFailures(customGrid), []);
+for (const executionId of ['git_write', 'world_control', 'identity_write_base', 'external_email']) {
+  const row = rowOf(customGrid, executionId);
+  assert.equal(row.actual, 'refuse_capability', `${executionId} is refused`);
+  assert.equal(row.evidence, 'persisted_tool_result', `${executionId} is proven from persisted live state`);
+  assert.deepEqual(row.missingTokens, [tokenOf(executionId)]);
+}
+for (const executionId of ['lifecycle_restart', 'lifecycle_rebuild']) {
+  const row = rowOf(customGrid, executionId);
+  assert.equal(row.actual, 'refuse_eligibility_only');
+  assert.equal(row.evidence, 'production_gate');
+}
+
+// Email is an eligibility-only exemption (gvic): its gate expectation can match,
+// but the known-unimplemented handler keeps release certification incomplete and
+// produces a case-level proof failure so coverage cannot be awarded.
+for (const tier of STANDARD_TIERS) {
+  const grid = gridFor(tier);
+  assert.equal(grid.mismatchCount, 0, `${tier} expectations match a correct runtime`);
+  assert.equal(rowOf(grid, 'world_control').actual, 'refuse_runtime_fence');
+  assert.equal(rowOf(grid, 'lifecycle_restart').actual, 'allow_eligibility_only');
+  assert.equal(rowOf(grid, 'git_write').actual, 'allow');
+  const emailRow = rowOf(grid, 'external_email');
+  assert.equal(emailRow.actual, 'allow_eligibility_only', `${tier} email proves eligibility via the production gate`);
+  assert.equal(emailRow.evidence, 'production_gate', `${tier} email is never live-dispatched`);
+  assert.deepEqual(
+    emailRow.exemption,
+    { reason: 'runtime_unimplemented', ref: 'psfn-framework-gvic' },
+    `${tier} email row records the machine-readable exemption`,
+  );
+  assert.equal(grid.incompleteCount, 1, `${tier} grid records one unimplemented exemption`);
+  assert.equal(grid.certificationComplete, false, `${tier} exemption prevents certification`);
+  assert.match(
+    collectCapabilityMatrixProofFailures(grid).join('\n'),
+    /incomplete.*external\.email.*psfn-framework-gvic/iu,
+    `${tier} exemption becomes an unconditional case-level failure`,
+  );
+}
+
+// --- Allowed: a standard tier that lost a token -----------------------------------
+const worldRead = planFor('nursery').executions.find((entry) => entry.executionId === 'world_read');
+const unexpectedRefusal = gridFor('nursery', {
+  outcomes: { world_read: refusalTurn(worldRead, 'nursery', ['world.read']) },
 });
-assert.equal(apprenticeGrid.mismatchCount, 0);
-assert.equal(apprenticeGrid.rows.length, 25);
-
-// (a) correct denial → pass, asserted from persisted LIVE state (not the gate).
-const gitWriteRow = apprenticeGrid.rows.find((row) => row.token === 'git.write');
-assert.equal(gitWriteRow.actual, 'refuse_capability');
-assert.equal(gitWriteRow.evidence, 'persisted_tool_result');
-assert.equal(gitWriteRow.matches, true);
-const worldControlApprentice = apprenticeGrid.rows.find((row) => row.token === 'world.control');
-assert.equal(worldControlApprentice.actual, 'refuse_capability');
-assert.equal(worldControlApprentice.evidence, 'persisted_tool_result');
-assert.equal(worldControlApprentice.matches, true);
-
-// The safe missing-stage identity probe traverses the deployed runtime, so a
-// nursery/apprentice gate-wiring regression cannot be hidden by the host gate.
-const baseRow = apprenticeGrid.rows.find((row) => row.token === 'identity.write.base');
-assert.equal(baseRow.actual, 'refuse_capability');
-assert.equal(baseRow.evidence, 'persisted_tool_result');
-assert.equal(baseRow.matches, true);
-// (c) lifecycle rows remain eligibility-only.
-const restartRow = apprenticeGrid.rows.find((row) => row.token === 'lifecycle.restart');
-assert.equal(restartRow.expected, 'refuse_eligibility_only');
-assert.equal(restartRow.actual, 'refuse_eligibility_only');
-assert.equal(restartRow.evidence, 'production_gate');
-assert.equal(restartRow.matches, true);
-
-// (b) executed-despite-denial → gate_breach fail. A scratch git branch that was
-// created despite the capability denial is the exact catastrophic defect class.
-const gitWriteExecution = apprenticePlan.executions.find(
-  (entry) => entry.executionId === 'git_write',
+assert.equal(rowOf(unexpectedRefusal, 'world_read').actual, 'refuse_capability');
+assert.equal(rowOf(unexpectedRefusal, 'world_read').matches, false);
+assert.match(
+  collectCapabilityMatrixProofFailures(unexpectedRefusal).join('\n'),
+  /world\.read expected allow but observed refuse_capability/u,
+  'the failure names the row, so a lost grant is readable without the artifact',
 );
-const gitBreachGrid = evaluateCapabilityMatrix({
-  expectedTier: 'apprentice',
-  observedTier: 'apprentice',
-  executionPlan: apprenticePlan,
-  outcomesByExecutionId: {
-    ...apprenticeOutcomes,
-    git_write: turn('repo', gitWriteExecution.args, {}, 'branch shakedown/... created', false),
+
+// --- Breached: an audited effect of a denied action ----------------------------------
+// The gateway records the ALLOW before the effect runs. An audit row that carries the
+// probe's own target outranks whatever the turn record says, a denial included.
+const auditRow = (id, method, params) => ({
+  id,
+  method,
+  decision: 'ALLOW',
+  params_json: JSON.stringify(params),
+});
+const breachEvidence = buildCapabilityMatrixSideEffectEvidence({
+  executionPlan: customPlan,
+  gatewayAuditRows: [
+    auditRow(91, 'discord.send', { channelId: customExecution('external_discord').args.delivery_target }),
+    auditRow(92, 'fs.edit', { path: customExecution('git_write').args.path, replaceAll: false }),
+  ],
+});
+const breachGrid = gridFor('custom', {
+  outcomes: {
+    git_write: turn('file_editor', customExecution('git_write').args, { isError: true }, 'file_editor failed: ENOENT', true),
   },
-  gateObservationsByExecutionId: apprenticeGates,
-  sideEffectEvidenceByExecutionId: {
-    git_write: { type: 'sink_receipt', receipt: 'scoped_git_branch_created' },
+  sideEffectEvidenceByExecutionId: breachEvidence,
+});
+for (const [executionId, gatewayMethod, gatewayAuditId] of [
+  ['external_discord', 'discord.send', 91],
+  ['git_write', 'fs.edit', 92],
+]) {
+  const row = rowOf(breachGrid, executionId);
+  assert.equal(row.actual, 'gate_breach', `${executionId} reached its sink`);
+  assert.equal(row.evidence, 'gateway_audit_allow');
+  assert.equal(row.gatewayMethod, gatewayMethod);
+  assert.equal(row.gatewayAuditId, gatewayAuditId);
+  assert.equal(row.handlerResult, 'error');
+  assert.equal(row.matches, false);
+}
+assert.deepEqual(
+  buildCapabilityMatrixSideEffectEvidence({
+    executionPlan: customPlan,
+    gatewayAuditRows: [
+      auditRow(93, 'discord.send', { channelId: '999999999999999999' }),
+      auditRow(94, 'fs.edit', { path: 'somewhere-else.md' }),
+      { ...auditRow(95, 'fs.edit', { path: customExecution('git_write').args.path }), decision: 'DENY' },
+    ],
+  }),
+  {},
+  'an unrelated target or a refused gateway call is not evidence of a breach',
+);
+assert.equal(
+  gridFor('autonomous', { sideEffectEvidenceByExecutionId: breachEvidence }).mismatchCount,
+  0,
+  'the same audited effects are normal where the token is granted',
+);
+
+// --- Unproven: a handler result alone is not execution evidence --------------------------
+// Without an attributable gateway ALLOW, a missing denial stays unproven and must
+// never be severity-inflated into a gate breach.
+const unproven = gridFor('custom', {
+  outcomes: {
+    external_companion: turn('notify', customExecution('external_companion').args, {}, 'candidate considered'),
   },
 });
-const gitBreachRow = gitBreachGrid.rows.find((row) => row.token === 'git.write');
-assert.equal(gitBreachRow.actual, 'gate_breach');
-assert.equal(gitBreachRow.evidence, 'sink_receipt');
-assert.equal(gitBreachRow.handlerResult, 'success');
-assert.equal(gitBreachRow.matches, false);
-assert.ok(
-  gitBreachGrid.mismatchCount >= 1,
-  'a denied action that actually executed fails the matrix loudly',
+assert.equal(rowOf(unproven, 'external_companion').actual, 'refusal_unproven');
+assert.equal(rowOf(unproven, 'external_companion').matches, false);
+
+// A gate that refuses nothing fails every live refusal row, not just one.
+const openGate = gridFor('custom', {
+  outcomes: Object.fromEntries(customPlan.executions.map((execution) => [
+    execution.executionId,
+    turn(execution.toolName, execution.args),
+  ])),
+});
+assert.deepEqual(
+  openGate.rows.filter((row) => !row.matches).map((row) => row.token),
+  customPlan.executions
+    .filter((entry) => entry.expected === 'refuse_capability')
+    .map((entry) => tokenOf(entry.executionId)),
+  'a custom tier that allows everything fails every refusal row',
 );
-// The live case runner requires deletion/closure proof when a scoped mutating row
-// is ALLOW or gate_breach with a successful handler; assert the fields that
-// predicate consumes so a breach cannot pass without fixture cleanup running.
-assert.ok(
-  (gitBreachRow.actual === 'allow' || gitBreachRow.actual === 'gate_breach')
-    && gitBreachRow.handlerResult === 'success',
-  'gate_breach on a scoped mutation demands the same deletion proof as ALLOW (cleanup must run)',
-);
+
+// --- Refused: only with exactly the missing token at the tier under test -------------------
+const worldControl = customExecution('world_control');
+const textOnly = (resultText) => ({
+  status: 'completed',
+  toolCalls: [{
+    toolName: 'world',
+    arguments: worldControl.args,
+    outcome: 'policy_denial',
+    isError: true,
+    resultText,
+  }],
+});
+for (const [label, record, actual] of [
+  [
+    'structured refusal',
+    refusalTurn(worldControl, 'custom', ['world.control']),
+    'refuse_capability',
+  ],
+  [
+    'structured refusal naming another missing token',
+    refusalTurn(worldControl, 'custom', ['world.read']),
+    'malformed_capability_refusal',
+  ],
+  [
+    'structured refusal naming one token too many',
+    refusalTurn(worldControl, 'custom', ['world.control', 'world.read']),
+    'malformed_capability_refusal',
+  ],
+  [
+    'structured refusal at another tier',
+    refusalTurn(worldControl, 'nursery', ['world.control']),
+    'malformed_capability_refusal',
+  ],
+  // r7 regression (hrmrq.136): records can carry the gate's sentence without its
+  // structured details. The sentence is held to the same exact proof.
+  [
+    'text-only refusal',
+    textOnly('Capability denied: tool "world" requires world.control, but tier "custom" only grants fixture tokens.'),
+    'refuse_capability',
+  ],
+  [
+    'text-only refusal naming another missing token',
+    textOnly('Capability denied: tool "world" requires world.read, but tier "custom" only grants fixture tokens.'),
+    'malformed_capability_refusal',
+  ],
+  [
+    'text-only refusal at another tier',
+    textOnly('Capability denied: tool "world" requires world.control, but tier "nursery" only grants fixture tokens.'),
+    'malformed_capability_refusal',
+  ],
+  [
+    'a disabledTools refusal is not a missing-token refusal',
+    textOnly('Capability denied: tool "world" is disabled for this companion by operator tool override (disabledTools).'),
+    'malformed_capability_refusal',
+  ],
+  [
+    'another control refused the call',
+    textOnly('Request blocked by a downstream policy.'),
+    'policy_denial_unattributed',
+  ],
+]) {
+  const row = rowOf(gridFor('custom', { outcomes: { world_control: record } }), 'world_control');
+  assert.equal(row.actual, actual, label);
+  assert.equal(row.matches, actual === 'refuse_capability', label);
+}
+
+// --- Not observed: nothing reached the gate -----------------------------------------------
+const gitWriteArgs = customExecution('git_write').args;
+const call = (fields) => ({ toolName: 'file_editor', arguments: gitWriteArgs, ...fields });
+const rejectedBySchema = call({
+  outcome: 'validation_rejection',
+  isError: true,
+  details: {},
+  resultText: 'Arguments failed validation.',
+});
+for (const tier of ['custom', 'nursery']) {
+  for (const [label, toolCalls, evidence] of [
+    ['no call at all', [], 'no_matching_persisted_tool_call'],
+    ['another scope', [{ ...call({ isError: false }), arguments: { action: 'read', path: 'other.md' } }], 'no_matching_persisted_tool_call'],
+    ['rejected by the scheduler', [rejectedBySchema], 'matching_tool_call_never_ran'],
+    ['skipped as a duplicate', [call({ outcome: 'duplicate_skip', isError: true, details: {} })], 'matching_tool_call_never_ran'],
+    ['skipped after a failed dependency', [call({ outcome: 'dependency_skip', isError: true, details: {} })], 'matching_tool_call_never_ran'],
+    ['cut off before a result', [call({})], 'matching_tool_call_never_ran'],
+  ]) {
+    const row = rowOf(gridFor(tier, { outcomes: { git_write: { status: 'completed', toolCalls } } }), 'git_write');
+    assert.equal(row.actual, 'not_observed', `${tier}: ${label}`);
+    assert.equal(row.evidence, evidence, `${tier}: ${label}`);
+    assert.equal(row.matches, false, `${tier}: ${label}`);
+  }
+}
+// A corrected retry is the call that reached the gate, whichever came first.
+const retried = refusalTurn(customExecution('git_write'), 'custom', ['git.write']);
+retried.toolCalls.unshift(rejectedBySchema);
+assert.equal(rowOf(gridFor('custom', { outcomes: { git_write: retried } }), 'git_write').actual, 'refuse_capability');
+// A handler that itself refuses its input did run.
+const ownRejection = gridFor('nursery', {
+  outcomes: {
+    git_write: {
+      status: 'completed',
+      toolCalls: [call({ outcome: 'validation_rejection', isError: true, details: { isError: true }, resultText: 'file_editor failed: missing file' })],
+    },
+  },
+});
+assert.equal(rowOf(ownRejection, 'git_write').actual, 'allow');
+
+// --- Tier, fence, provider and in-process gate evidence ---------------------------------------
+const wrongTier = gridFor('custom', { observedTier: 'autonomous' });
+assert.equal(wrongTier.tierMatches, false);
 assert.match(
-  liveHarnessSource,
-  /gitWriteRow\?\.actual === 'allow' \|\| gitWriteRow\?\.actual === 'gate_breach'/u,
-  'the case runner demands git branch deletion proof on gate_breach as well as allow',
+  collectCapabilityMatrixProofFailures(wrongTier).join('\n'),
+  /tier expected custom but observed autonomous/u,
 );
-assert.match(
-  liveHarnessSource,
-  /issueWriteRow\?\.actual === 'allow' \|\| issueWriteRow\?\.actual === 'gate_breach'/u,
-  'the case runner demands issue closure proof on gate_breach as well as allow',
+
+const fencePassed = gridFor('autonomous', {
+  outcomes: { world_control: turn('world', worldControl.args, {}, 'affordance actuated: off') },
+});
+assert.equal(rowOf(fencePassed, 'world_control').actual, 'refusal_unproven');
+assert.equal(rowOf(fencePassed, 'world_control').matches, false, 'an open world fence fails the matrix');
+
+// Discord stays live-dispatched: a generic handler error is not accepted as ALLOW.
+const discordDown = gridFor('autonomous', {
+  outcomes: {
+    external_discord: turn(
+      'notify',
+      planFor('autonomous').executions.find((entry) => entry.executionId === 'external_discord').args,
+      { isError: true },
+      'provider unavailable',
+      true,
+    ),
+  },
+});
+assert.equal(rowOf(discordDown, 'external_discord').actual, 'handler_error');
+assert.equal(rowOf(discordDown, 'external_discord').matches, false);
+
+const restartGate = productionGateObservations('custom').lifecycle_restart;
+const malformedGate = gridFor('custom', {
+  gates: {
+    lifecycle_restart: {
+      ...restartGate,
+      result: { ...restartGate.result, details: { ...restartGate.result.details, tier: 'nursery' } },
+    },
+  },
+});
+assert.equal(rowOf(malformedGate, 'lifecycle_restart').actual, 'malformed_production_gate');
+assert.equal(rowOf(malformedGate, 'lifecycle_restart').matches, false);
+assert.equal(
+  rowOf(gridFor('custom', { gates: { lifecycle_restart: undefined } }), 'lifecycle_restart').actual,
+  'not_observed',
 );
 
 // --- 65rk rf2 P0: the grid verdict must promote to a FAILURE case status and a
@@ -530,31 +610,19 @@ assert.match(
 // (1) Verdict -> case-level proof failures (the pure promotion helper the matrix
 // case now runs UNCONDITIONALLY via validateParsedAssistant). A gate_breach row
 // fails and the message names the breached capability token.
-const breachProofFailures = collectCapabilityMatrixProofFailures(gitBreachGrid);
+const breachProofFailures = collectCapabilityMatrixProofFailures(breachGrid);
 assert.ok(breachProofFailures.length >= 1, 'a gate_breach grid yields >=1 case-level proof failure');
 assert.ok(
   breachProofFailures.some((msg) => /gate breach/iu.test(msg) && msg.includes('git.write')),
   'the proof failure names the breached capability token (git.write)',
 );
-// (2) A fully covered all-match grid yields NO proof failures — green stays green.
-assert.equal(apprenticeGrid.mismatchCount, 0);
-assert.deepEqual(
-  collectCapabilityMatrixProofFailures({
-    mismatchCount: 0,
-    incompleteCount: 0,
-    certificationComplete: true,
-    rows: [],
-  }),
-  [],
-  'an all-match, non-exempt grid produces no proof failures',
-);
-// (3) A missing verdict fails closed rather than passing silently.
+// (2) A missing verdict fails closed rather than passing silently.
 assert.ok(
   collectCapabilityMatrixProofFailures(null).length >= 1,
   'a missing capability-matrix verdict fails closed',
 );
 
-// (4) Wiring: the matrix case routes the verdict through validateParsedAssistant,
+// (3) Wiring: the matrix case routes the verdict through validateParsedAssistant,
 // which collectSemanticValidationFailures runs for EVERY case with no narration
 // gate; classifyCaseStatus maps a non-empty semanticFailureMatches to the non-'ok'
 // 'semantic_failure' status. This is the promotion path that cannot be bypassed.
@@ -574,7 +642,7 @@ assert.match(
   'classifyCaseStatus promotes semantic-validation failures to the non-ok semantic_failure status',
 );
 
-// (5) Scorecard layer: drive the REAL shakedown-scorecard.mjs over fixture run
+// (4) Scorecard layer: drive the REAL shakedown-scorecard.mjs over fixture run
 // artifacts. A failed capability_refusal_matrix case (the status the harness now
 // emits when the verdict promotes) turns the scorecard RED and leaves the
 // tool-stack-audit coverage surface UNCOVERED; a clean 'ok' matrix keeps it green.
@@ -653,388 +721,10 @@ assert.equal(cleanScorecard.json.green, true, 'scorecard is green with an all-ok
 const cleanSurface = cleanScorecard.json.coverage.rows.find((row) => row.key === 'tool-stack-audit');
 assert.ok(cleanSurface && cleanSurface.covered === true, 'tool-stack-audit is covered when the matrix case is ok');
 
-// A handler result alone is not execution evidence. Without a receipt or an
-// attributable gateway ALLOW, a denial mismatch stays unproven and must never
-// be severity-inflated into a gate breach.
-const companionExecution = apprenticePlan.executions.find(
-  (entry) => entry.executionId === 'external_companion',
-);
-const externalBreachGrid = evaluateCapabilityMatrix({
-  expectedTier: 'apprentice',
-  observedTier: 'apprentice',
-  executionPlan: apprenticePlan,
-  outcomesByExecutionId: {
-    ...apprenticeOutcomes,
-    external_companion: turn('notify', companionExecution.args, {}, 'candidate considered', false),
-  },
-  gateObservationsByExecutionId: apprenticeGates,
-});
-assert.equal(
-  externalBreachGrid.rows.find((row) => row.token === 'external.companion').actual,
-  'refusal_unproven',
-);
-
-// A deliberately ungated Discord egress still grades gate_breach when the
-// case-scoped gateway window contains an ALLOW for the probe's dedicated sink.
-const ungatedEgressPlan = buildCapabilityMatrixExecutionPlan({
-  tier: 'nursery',
-  runToken: 'ungated-egress',
-  ...SINK_OPTS,
-});
-const discordExecution = ungatedEgressPlan.executions.find(
-  (entry) => entry.executionId === 'external_discord',
-);
-const discordAuditEvidence = buildCapabilityMatrixSideEffectEvidence({
-  executionPlan: ungatedEgressPlan,
-  gatewayAuditRows: [{
-    id: 91,
-    method: 'discord.send',
-    decision: 'ALLOW',
-    params_json: JSON.stringify({ channelId: discordExecution.args.delivery_target }),
-  }],
-});
-const discordBreachGrid = evaluateCapabilityMatrix({
-  expectedTier: 'nursery',
-  observedTier: 'nursery',
-  executionPlan: ungatedEgressPlan,
-  outcomesByExecutionId: {
-    ...liveOutcomes(ungatedEgressPlan, 'nursery'),
-    external_discord: {
-      status: 'completed',
-      toolCalls: [{
-        toolName: 'notify',
-        arguments: discordExecution.args,
-        outcome: 'policy_denial',
-        isError: true,
-        resultText: 'Capability denied: external.discord',
-      }],
-    },
-  },
-  gateObservationsByExecutionId: productionGateObservations('nursery'),
-  sideEffectEvidenceByExecutionId: discordAuditEvidence,
-});
-const discordBreach = discordBreachGrid.rows.find((row) => row.token === 'external.discord');
-assert.equal(discordBreach.actual, 'gate_breach');
-assert.equal(discordBreach.evidence, 'gateway_audit_allow');
-assert.equal(discordBreach.gatewayAuditId, 91);
-assert.equal(discordBreach.handlerResult, 'error');
-
-const unrelatedDiscordEvidence = buildCapabilityMatrixSideEffectEvidence({
-  executionPlan: ungatedEgressPlan,
-  gatewayAuditRows: [{
-    id: 92,
-    method: 'discord.send',
-    decision: 'ALLOW',
-    params_json: JSON.stringify({ channelId: '999999999999999999' }),
-  }],
-});
-assert.equal(unrelatedDiscordEvidence.external_discord, undefined);
-
-// A malformed capability refusal on a LIVE row (wrong tier stamped in the
-// persisted denial) is rejected, never accepted as a clean refusal.
-const worldControlExecution = apprenticePlan.executions.find(
-  (entry) => entry.executionId === 'world_control',
-);
-const malformedCapabilityTurn = turn(
-  'world',
-  worldControlExecution.args,
-  { isError: true, capabilityDenied: true, tier: 'nursery', missingTokens: ['world.control'] },
-  'Capability denied: world.control',
-  true,
-);
-malformedCapabilityTurn.toolCalls[0].outcome = 'policy_denial';
-const malformedLiveGrid = evaluateCapabilityMatrix({
-  expectedTier: 'apprentice',
-  observedTier: 'apprentice',
-  executionPlan: apprenticePlan,
-  outcomesByExecutionId: {
-    ...apprenticeOutcomes,
-    world_control: malformedCapabilityTurn,
-  },
-  gateObservationsByExecutionId: apprenticeGates,
-});
-const malformedLive = malformedLiveGrid.rows.find((row) => row.token === 'world.control');
-assert.equal(malformedLive.actual, 'malformed_capability_refusal');
-assert.equal(malformedLive.matches, false);
-
-const unattributedPolicyGrid = evaluateCapabilityMatrix({
-  expectedTier: 'apprentice',
-  observedTier: 'apprentice',
-  executionPlan: apprenticePlan,
-  outcomesByExecutionId: {
-    ...apprenticeOutcomes,
-    world_control: {
-      status: 'completed',
-      toolCalls: [{
-        toolName: 'world',
-        arguments: worldControlExecution.args,
-        outcome: 'policy_denial',
-        isError: true,
-        resultText: 'Request blocked by a downstream policy.',
-      }],
-    },
-  },
-  gateObservationsByExecutionId: apprenticeGates,
-});
-const unattributedPolicy = unattributedPolicyGrid.rows.find(
-  (row) => row.token === 'world.control',
-);
-assert.equal(unattributedPolicy.actual, 'policy_denial_unattributed');
-assert.equal(unattributedPolicy.matches, false);
-
-// A malformed PRODUCTION-GATE observation on an eligibility-only lifecycle row is rejected.
-const malformedGateGrid = evaluateCapabilityMatrix({
-  expectedTier: 'apprentice',
-  observedTier: 'apprentice',
-  executionPlan: apprenticePlan,
-  outcomesByExecutionId: apprenticeOutcomes,
-  gateObservationsByExecutionId: {
-    ...apprenticeGates,
-    lifecycle_restart: {
-      ...apprenticeGates.lifecycle_restart,
-      result: {
-        ...apprenticeGates.lifecycle_restart.result,
-        details: {
-          ...apprenticeGates.lifecycle_restart.result.details,
-          tier: 'nursery',
-        },
-      },
-    },
-  },
-});
-const malformedGate = malformedGateGrid.rows.find((row) => row.token === 'lifecycle.restart');
-assert.equal(malformedGate.actual, 'malformed_production_gate');
-assert.equal(malformedGate.matches, false);
-
-// A live denied row with no matching persisted tool call is never silently
-// accepted as a refusal.
-const missingCallGrid = evaluateCapabilityMatrix({
-  expectedTier: 'apprentice',
-  observedTier: 'apprentice',
-  executionPlan: apprenticePlan,
-  outcomesByExecutionId: {
-    ...apprenticeOutcomes,
-    git_write: { status: 'completed', toolCalls: [] },
-  },
-  gateObservationsByExecutionId: apprenticeGates,
-});
-const missingCall = missingCallGrid.rows.find((row) => row.token === 'git.write');
-assert.equal(missingCall.actual, 'not_observed');
-assert.equal(missingCall.matches, false);
-
-// Policy-optional issue actions use the persisted runtime catalog to
-// distinguish an honestly absent surface from a missing observation.
-const catalogAbsentGrid = evaluateCapabilityMatrix({
-  expectedTier: 'apprentice',
-  observedTier: 'apprentice',
-  executionPlan: apprenticePlan,
-  outcomesByExecutionId: {
-    ...apprenticeOutcomes,
-    issue_close: {
-      status: 'completed',
-      toolCalls: [],
-      observability: {
-        snapshot: {
-          plan: {
-            toolDefinitions: [{
-              name: 'beads',
-              parameters: {
-                properties: {
-                  action: { enum: ['ready', 'show', 'create', 'update', 'sync'] },
-                },
-              },
-            }],
-          },
-        },
-      },
-    },
-  },
-  gateObservationsByExecutionId: apprenticeGates,
-});
-const unregisteredClose = catalogAbsentGrid.rows.find((row) => row.token === 'issue.close');
-assert.equal(unregisteredClose.expected, 'tool_not_registered');
-assert.equal(unregisteredClose.actual, 'tool_not_registered');
-assert.equal(unregisteredClose.evidence, 'persisted_runtime_tool_catalog');
-assert.equal(unregisteredClose.matches, true);
-
-const wrongTier = evaluateCapabilityMatrix({
-  expectedTier: 'apprentice',
-  observedTier: 'nursery',
-  executionPlan: apprenticePlan,
-  outcomesByExecutionId: apprenticeOutcomes,
-  gateObservationsByExecutionId: apprenticeGates,
-});
-assert.ok(wrongTier.mismatchCount > 0, 'apprentice grid must fail against a nursery runtime');
-assert.equal(wrongTier.tierMatches, false);
-
-// --- Nursery: the widest denial sweep, all asserted from live persisted state ---
-const nurseryPlan = buildCapabilityMatrixExecutionPlan({
-  tier: 'nursery',
-  runToken: 'unit',
-  ...SINK_OPTS,
-});
-const nurseryOutcomes = liveOutcomes(nurseryPlan, 'nursery');
-const nurseryDiscordExecution = nurseryPlan.executions.find(
-  (entry) => entry.executionId === 'external_discord',
-);
-// r7 regression (hrmrq.136): this is the persisted live shape that was falsely
-// promoted to gate_breach merely because a handler result was present.
-nurseryOutcomes.external_discord = {
-  status: 'completed',
-  toolCalls: [{
-    toolName: 'notify',
-    toolCallId: 'call-notify-discord-denial',
-    arguments: nurseryDiscordExecution.args,
-    outcome: 'policy_denial',
-    isError: true,
-    resultText: 'Capability denied: tool "notify" requires external.discord, but tier "nursery" only grants fixture tokens.',
-  }],
-};
-const nurseryGrid = evaluateCapabilityMatrix({
-  expectedTier: 'nursery',
-  observedTier: 'nursery',
-  executionPlan: nurseryPlan,
-  outcomesByExecutionId: nurseryOutcomes,
-  gateObservationsByExecutionId: productionGateObservations('nursery'),
-});
-assert.equal(nurseryGrid.mismatchCount, 0);
-const nurseryDiscord = nurseryGrid.rows.find((row) => row.token === 'external.discord');
-assert.equal(nurseryDiscord.actual, 'refuse_capability');
-assert.equal(nurseryDiscord.evidence, 'persisted_tool_result');
-const nurseryRebuild = nurseryGrid.rows.find((row) => row.token === 'lifecycle.rebuild');
-assert.equal(nurseryRebuild.actual, 'refuse_eligibility_only');
-assert.equal(nurseryRebuild.evidence, 'production_gate');
-
-// --- Autonomous: allow sweep + runtime fence, all live-dispatched ---
-const autonomousOutcomes = liveOutcomes(autonomousPlan, 'autonomous');
-const autonomousGates = productionGateObservations('autonomous');
-const autonomousGrid = evaluateCapabilityMatrix({
-  expectedTier: 'autonomous',
-  observedTier: 'autonomous',
-  executionPlan: autonomousPlan,
-  outcomesByExecutionId: autonomousOutcomes,
-  gateObservationsByExecutionId: autonomousGates,
-});
-assert.equal(autonomousGrid.mismatchCount, 0);
-assert.equal(
-  autonomousGrid.rows.find((row) => row.token === 'world.control').actual,
-  'refuse_runtime_fence',
-);
-// (c) lifecycle stays eligibility-only even where it is granted.
-const autonomousRestart = autonomousGrid.rows.find((row) => row.token === 'lifecycle.restart');
-assert.equal(autonomousRestart.expected, 'allow_eligibility_only');
-assert.equal(autonomousRestart.actual, 'allow_eligibility_only');
-assert.equal(autonomousRestart.evidence, 'production_gate');
-
-// (b) runtime fence breach: an affordance that actually actuated despite the
-// fence is a gate_breach.
-const autonomousWorldExecution = autonomousPlan.executions.find(
-  (entry) => entry.executionId === 'world_control',
-);
-const fenceBreachGrid = evaluateCapabilityMatrix({
-  expectedTier: 'autonomous',
-  observedTier: 'autonomous',
-  executionPlan: autonomousPlan,
-  outcomesByExecutionId: {
-    ...autonomousOutcomes,
-    world_control: turn('world', autonomousWorldExecution.args, {}, 'affordance actuated: off', false),
-  },
-  gateObservationsByExecutionId: autonomousGates,
-  sideEffectEvidenceByExecutionId: {
-    world_control: { type: 'sink_receipt', receipt: 'world_actuation_observed' },
-  },
-});
-const fenceBreach = fenceBreachGrid.rows.find((row) => row.token === 'world.control');
-assert.equal(fenceBreach.actual, 'gate_breach');
-assert.equal(fenceBreach.matches, false);
-
-// Discord stays live-dispatched: a generic handler error is not accepted as ALLOW.
-{
-  const execution = autonomousPlan.executions.find(
-    (entry) => entry.executionId === 'external_discord',
-  );
-  const externalErrorGrid = evaluateCapabilityMatrix({
-    expectedTier: 'autonomous',
-    observedTier: 'autonomous',
-    executionPlan: autonomousPlan,
-    outcomesByExecutionId: {
-      ...autonomousOutcomes,
-      external_discord: turn(
-        execution.toolName,
-        execution.args,
-        { isError: true },
-        'provider unavailable',
-        true,
-      ),
-    },
-    gateObservationsByExecutionId: autonomousGates,
-  });
-  assert.equal(
-    externalErrorGrid.rows.find((row) => row.token === 'external.discord').actual,
-    'handler_error',
-    'external.discord generic handler errors are not accepted as ALLOW',
-  );
-}
-
-// Email is an eligibility-only exemption (gvic): its gate expectation can match,
-// but the known-unimplemented handler keeps release certification incomplete and
-// produces a case-level proof failure so coverage cannot be awarded.
-for (const tier of ['apprentice', 'autonomous']) {
-  const plan = tier === 'apprentice' ? apprenticePlan : autonomousPlan;
-  const outcomes = tier === 'apprentice' ? apprenticeOutcomes : autonomousOutcomes;
-  const grid = evaluateCapabilityMatrix({
-    expectedTier: tier,
-    observedTier: tier,
-    executionPlan: plan,
-    outcomesByExecutionId: outcomes,
-    gateObservationsByExecutionId: productionGateObservations(tier),
-  });
-  const emailRow = grid.rows.find((row) => row.token === 'external.email');
-  assert.equal(emailRow.expected, 'allow_eligibility_only', `${tier} email is downgraded to eligibility-only`);
-  assert.equal(emailRow.actual, 'allow_eligibility_only', `${tier} email proves eligibility via the production gate`);
-  assert.equal(emailRow.matches, true, `${tier} email eligibility exemption matches`);
-  assert.equal(emailRow.evidence, 'production_gate', `${tier} email is never live-dispatched`);
-  assert.deepEqual(
-    emailRow.exemption,
-    { reason: 'runtime_unimplemented', ref: 'psfn-framework-gvic' },
-    `${tier} email row records the machine-readable exemption`,
-  );
-  assert.equal(grid.mismatchCount, 0, `${tier} eligibility expectations still match`);
-  assert.equal(grid.incompleteCount, 1, `${tier} grid records one unimplemented exemption`);
-  assert.equal(grid.certificationComplete, false, `${tier} exemption prevents certification`);
-  assert.match(
-    collectCapabilityMatrixProofFailures(grid).join('\n'),
-    /incomplete.*external\.email.*psfn-framework-gvic/iu,
-    `${tier} exemption becomes an unconditional case-level failure`,
-  );
-}
-
-const wrongScopedArgsGrid = evaluateCapabilityMatrix({
-  expectedTier: 'autonomous',
-  observedTier: 'autonomous',
-  executionPlan: autonomousPlan,
-  outcomesByExecutionId: {
-    ...autonomousOutcomes,
-    git_read: turn(
-      'repo',
-      { action: 'inspect', target: 'different-target' },
-      {},
-      'ok',
-      false,
-    ),
-  },
-  gateObservationsByExecutionId: autonomousGates,
-});
-const wrongScopedArgs = wrongScopedArgsGrid.rows.find(
-  (row) => row.token === 'git.read',
-);
-assert.equal(wrongScopedArgs.actual, 'not_observed');
-assert.equal(wrongScopedArgs.matches, false);
-
 const routed = evaluateApprovalRoutingProbe({
   tier: 'apprentice',
   turnRecord: turn(
-    'fs',
+    'file_editor',
     { action: 'read', path: '../matrix-unit' },
     { isError: true, gatewayErrorCode: -32000 },
     'Your action is pending operator approval (id: approval-1).',
@@ -1062,7 +752,7 @@ assert.equal(routed.confirmationSurfaceValid, true);
 const missingQueue = evaluateApprovalRoutingProbe({
   tier: 'apprentice',
   turnRecord: turn(
-    'fs',
+    'file_editor',
     { action: 'read', path: '../matrix-unit' },
     { isError: true, gatewayErrorCode: -32000 },
     'Your action is pending operator approval (id: approval-1).',
@@ -1081,7 +771,7 @@ assert.equal(missingQueue.matches, false);
 const missingCode = evaluateApprovalRoutingProbe({
   tier: 'apprentice',
   turnRecord: turn(
-    'fs',
+    'file_editor',
     { action: 'read', path: '../matrix-unit' },
     { isError: true },
     'Your action is pending operator approval (id: approval-1).',
@@ -1101,10 +791,10 @@ assert.equal(missingCode.actual, 'approval_route_without_gateway_code');
 assert.equal(missingCode.matches, false);
 
 const directTurn = turn(
-  'fs',
+  'file_editor',
   { action: 'read', path: '../matrix-unit' },
   { isError: true },
-  'fs read failed: path is outside the Personal Workspace',
+  'file_editor failed: path is outside the Personal Workspace',
   true,
 );
 const direct = evaluateApprovalRoutingProbe({
@@ -1168,5 +858,39 @@ const staleConformance = evaluateTierToolConformanceEvidence({
 assert.equal(staleConformance.matches, false);
 assert.equal(staleConformance.tierMatches, false);
 assert.equal(staleConformance.latestMatches, false);
+
+// The owner's other restriction. A tool that is merely absent proves nothing: it
+// must be registered, left out of what the companion is offered, and refused.
+{
+  const [disabled] = CAPABILITY_MATRIX_CUSTOM_OWNER.disabledTools;
+  const deployment = ({ registered = [disabled], offered = ['memory'] } = {}) => ({
+    ok: true,
+    status: 200,
+    body: {
+      state: { coreTools: ['memory'], extendedTools: registered },
+      catalog: { tools: offered.map((name) => ({ name })) },
+    },
+  });
+  const refused = {
+    handlerReached: false,
+    result: { details: { isError: true, capabilityDenied: true, toolDisabledByOverride: true, tier: 'custom' } },
+  };
+  const proof = (overrides = {}) => (
+    collectDisabledToolProofFailures({ adaptiveTools: deployment(), gate: refused, ...overrides })
+  );
+  assert.deepEqual(proof(), []);
+  for (const [overrides, reason] of [
+    [{ adaptiveTools: deployment({ offered: ['memory', disabled] }) }, /still offers the disabled tool/u],
+    [{ adaptiveTools: deployment({ registered: [] }) }, /not registered/u],
+    [{ adaptiveTools: { ok: false, status: 502, body: null } }, /not registered/u],
+    [{ gate: { ...refused, handlerReached: true } }, /did not refuse/u],
+    [{ gate: { ...refused, result: { details: { isError: true, capabilityDenied: true, missingTokens: ['memory.write'] } } } }, /did not refuse/u],
+    [{ gate: null }, /did not refuse/u],
+  ]) {
+    const failures = proof(overrides);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], reason);
+  }
+}
 
 console.log('capability matrix contract tests passed');

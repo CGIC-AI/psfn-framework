@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -37,7 +38,7 @@ test('real child processes receive only their role credentials and stop together
     const env = {
       PSFN_TEMP_DIR: root,
       PSFN_BACKUP_ENCRYPTION_KEY: 'fixture-backup-key',
-      GATEWAY_SESSION_HMAC_KEY: 'fixture-hmac-key',
+      GATEWAY_SESSION_HMAC_KEY: randomBytes(32).toString('base64url'),
       OPENROUTER_API_KEY: 'fixture-provider-secret',
       ADMIN_TOKEN: 'fixture-admin-token',
       API_KEY: 'fixture-edge-token',

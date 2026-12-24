@@ -2,19 +2,21 @@
 // Stub of lib/target.mjs's CLI, for the shell-level revert / flip-abort tests.
 // It isolates the run-live-shakedown-matrix.sh trap + fail-closed control flow
 // from the HTTP contract (which target-contract.test.mjs covers) by backing the
-// tier with a plain state file and recording every set-tier to a log.
+// capability-tier owner object with a plain JSON file and recording every write
+// to a log.
 //
-//   get-tier        -> print the tier in STUB_STATE_FILE (fail-closed if unset)
-//   set-tier <tier> -> if <tier> == STUB_FAIL_SET_TIER: log a FAIL line and exit
-//                      non-zero (models an unconfirmed flip); else persist it,
-//                      log an "ok" line, and print the confirmed tier.
-//   check-gateway   -> "ok"
-//   check-postgres  -> "ok"
+//   get-tier         -> print .tier of the owner in STUB_STATE_FILE
+//   get-owner        -> print the whole owner in STUB_STATE_FILE
+//   set-tier <tier>  -> swap .tier, keep the rest, log and print the tier
+//   set-owner <file> -> replace the whole owner, log and print its tier
+//   check-gateway / check-postgres -> "ok"
 //
 // Env:
-//   STUB_STATE_FILE      (required for get-tier/set-tier) — holds the tier
-//   STUB_SETTIER_LOG     (required for set-tier)          — append-only call log
-//   STUB_FAIL_SET_TIER   (optional) — a tier value whose set-tier must fail
+//   STUB_STATE_FILE      (required) — holds the owner object
+//   STUB_SETTIER_LOG     (required for writes) — append-only call log
+//   STUB_FAIL_SET_TIER   (optional) — a tier whose flip must fail (models an
+//                        unconfirmed flip): logs a FAIL line, exits non-zero
+//   STUB_SET_OWNER_MS    (optional) — how long set-owner takes before it writes
 
 import { readFileSync, appendFileSync, writeFileSync } from 'node:fs';
 
@@ -27,40 +29,39 @@ function requireEnv(name) {
   return value;
 }
 
-const [command, ...rest] = process.argv.slice(2);
+const readOwner = (path) => JSON.parse(readFileSync(path, 'utf8'));
+
+function writeOwner(command, owner) {
+  const logFile = requireEnv('STUB_SETTIER_LOG');
+  if (process.env.STUB_FAIL_SET_TIER === owner.tier) {
+    appendFileSync(logFile, `${command} ${owner.tier} FAIL\n`);
+    process.stderr.write(`stub-target-lib: forced failure flipping to '${owner.tier}' (unconfirmed)\n`);
+    process.exit(1);
+  }
+  writeFileSync(requireEnv('STUB_STATE_FILE'), JSON.stringify(owner));
+  appendFileSync(logFile, `${command} ${owner.tier} ok\n`);
+  process.stdout.write(`${owner.tier}\n`);
+}
+
+const [command, argument] = process.argv.slice(2);
 
 switch (command) {
   case 'check-gateway':
   case 'check-postgres':
     process.stdout.write('ok\n');
     break;
-  case 'get-tier': {
-    const stateFile = requireEnv('STUB_STATE_FILE');
-    const tier = readFileSync(stateFile, 'utf8').trim();
-    if (tier.length === 0) {
-      process.stderr.write('stub-target-lib: state file is empty\n');
-      process.exit(1);
-    }
-    process.stdout.write(`${tier}\n`);
+  case 'get-tier':
+    process.stdout.write(`${readOwner(requireEnv('STUB_STATE_FILE')).tier}\n`);
     break;
-  }
-  case 'set-tier': {
-    const tier = rest[0];
-    if (typeof tier !== 'string' || tier.trim().length === 0) {
-      process.stderr.write('stub-target-lib: set-tier requires a tier\n');
-      process.exit(2);
-    }
-    const stateFile = requireEnv('STUB_STATE_FILE');
-    const logFile = requireEnv('STUB_SETTIER_LOG');
-    const failOn = process.env.STUB_FAIL_SET_TIER;
-    if (typeof failOn === 'string' && failOn.trim().length > 0 && tier === failOn) {
-      appendFileSync(logFile, `set-tier ${tier} FAIL\n`);
-      process.stderr.write(`stub-target-lib: forced failure flipping to '${tier}' (unconfirmed)\n`);
-      process.exit(1);
-    }
-    writeFileSync(stateFile, `${tier}\n`);
-    appendFileSync(logFile, `set-tier ${tier} ok\n`);
-    process.stdout.write(`${tier}\n`);
+  case 'get-owner':
+    process.stdout.write(`${JSON.stringify(readOwner(requireEnv('STUB_STATE_FILE')))}\n`);
+    break;
+  case 'set-tier':
+    writeOwner(command, { ...readOwner(requireEnv('STUB_STATE_FILE')), tier: argument });
+    break;
+  case 'set-owner': {
+    const owner = readOwner(argument);
+    setTimeout(() => writeOwner(command, owner), Number(process.env.STUB_SET_OWNER_MS ?? 0));
     break;
   }
   default:

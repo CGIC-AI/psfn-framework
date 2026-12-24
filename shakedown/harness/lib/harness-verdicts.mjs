@@ -192,11 +192,14 @@ export function classifyCaseStatus(caseResult) {
     caseResult.resolvedFromTurnRecord === true
     && isCompletedSuccessfulTurnSummary(caseResult.turnSummary)
   );
+  const expectedToolMissing = (caseResult.missingExpectedTools?.length ?? 0) > 0;
   const recoveredToolValidationError = (
     (caseResult.toolValidationErrors?.length ?? 0) > 0
-    && (caseResult.missingExpectedTools?.length ?? 0) === 0
+    && !expectedToolMissing
     && caseResult.turnSummary?.status === 'completed'
   );
+  // An answer without the tool the case is about proves nothing about that tool.
+  const completedStatus = expectedToolMissing ? 'missing_expected_tools' : 'ok';
   if (caseResult.staleTurnRecord === true) return 'runtime_stale';
   if (caseResult.dispatchAborted === true) return 'dispatch_aborted';
   if (isChargeBudgetExhausted(caseResult)) return 'budget_exhausted';
@@ -215,14 +218,14 @@ export function classifyCaseStatus(caseResult) {
     return 'ok';
   }
   if (caseResult.response?.fetchError) {
-    if (recoveredCompletedSuccessfulTurn) return 'ok';
+    if (recoveredCompletedSuccessfulTurn) return completedStatus;
     if (caseResult.turnSummary?.status === 'completed') return 'completed_after_fetch_abort';
     return 'fetch_error';
   }
   if (caseResult.agentBusyResponse === true && !caseResult.acceptedWhileBusy) {
     return caseResult.resolvedFromTurnRecord ? 'accepted_during_busy' : 'agent_busy';
   }
-  if (!caseResult.response?.ok && recoveredCompletedSuccessfulTurn) return 'ok';
+  if (!caseResult.response?.ok && recoveredCompletedSuccessfulTurn) return completedStatus;
   if (!caseResult.response?.ok && caseResult.turnSummary?.status === 'completed') {
     return 'completed_after_http_error';
   }
@@ -232,7 +235,7 @@ export function classifyCaseStatus(caseResult) {
   if (caseResult.turnSummary.status && caseResult.turnSummary.status !== 'completed') {
     return `turn_${caseResult.turnSummary.status}`;
   }
-  return caseResult.response?.ok ? 'ok' : 'http_error';
+  return caseResult.response?.ok ? completedStatus : 'http_error';
 }
 
 export function collectSideEffectSemanticFailures(sideEffectVerdict) {
@@ -293,6 +296,18 @@ export function collectNarrationWithoutExecutionFailures({
       sideEffectFailures.length > 0 ? `side-effect proof failed: ${sideEffectFailures.join('; ')}` : null,
     ].filter(Boolean).join(' | '),
   }];
+}
+
+/**
+ * The tool calls one turn record holds. A tool that a Code Mode script called is
+ * recorded only in the details of its `execute` call, so those are listed too.
+ */
+export function listTurnToolCalls(toolCalls) {
+  return (Array.isArray(toolCalls) ? toolCalls : []).flatMap((call) => [
+    { toolName: call?.toolName ?? null, failed: call?.isError === true },
+    ...(Array.isArray(call?.details?.innerCalls) ? call.details.innerCalls : [])
+      .map((inner) => ({ toolName: inner?.tool ?? null, failed: inner?.ok !== true })),
+  ]);
 }
 
 export function collectCaseSeenToolNames({

@@ -12,7 +12,11 @@ import {
   type CapabilityAccess,
 } from '../../../src/system/capabilities/gate.js';
 import { withCapabilityRequirement } from '../../../src/system/capabilities/requirements.js';
-import { resolveTierCapabilityTokens } from '../../../src/system/capabilities/tiers.js';
+import {
+  CAPABILITY_TIER_VALUES,
+  isCapabilityTier,
+  resolveTierCapabilityTokens,
+} from '../../../src/system/capabilities/tiers.js';
 import { deriveShardCapabilityGrant } from '../../../src/system/capabilities/shard-derivation.js';
 import { createSelfStatusTool } from '../../../src/core/tools/self-status.js';
 import {
@@ -20,29 +24,44 @@ import {
   formatCapabilityTierChangeNotice,
 } from '../../../src/system/capabilities/change-notice.js';
 import {
+  CAPABILITY_MATRIX_CUSTOM_OWNER,
   CAPABILITY_MATRIX_PROBES,
   type CapabilityMatrixProbe,
 } from './capability-matrix.mjs';
 
-function parseTier(argv: string[]): Exclude<CapabilityTier, 'custom'> {
+function parseTier(argv: string[]): CapabilityTier {
   const index = argv.indexOf('--tier');
   const value = index >= 0 ? argv[index + 1] : undefined;
-  if (value === 'nursery' || value === 'apprentice' || value === 'autonomous') {
-    return value;
-  }
-  throw new Error(`--tier must be nursery, apprentice, or autonomous; got ${JSON.stringify(value)}`);
+  if (isCapabilityTier(value)) return value;
+  throw new Error(`--tier must be one of ${CAPABILITY_TIER_VALUES.join(', ')}; got ${JSON.stringify(value)}`);
 }
 
-function accessForTier(tier: Exclude<CapabilityTier, 'custom'>): CapabilityAccess {
-  const granted = new Set(resolveTierCapabilityTokens(tier));
+// `custom` always means the matrix's one fixed owner.
+const DISABLED_TOOL = CAPABILITY_MATRIX_CUSTOM_OWNER.disabledTools[0];
+
+/** The grant a matrix phase runs with. */
+function grantForTier(tier: CapabilityTier) {
+  const customTokens = tier === 'custom' ? CAPABILITY_MATRIX_CUSTOM_OWNER.customTokens : [];
+  return {
+    tier,
+    customTokens: [...customTokens],
+    grantedTokens: resolveTierCapabilityTokens(tier, customTokens),
+  };
+}
+
+function accessForTier(tier: CapabilityTier): CapabilityAccess {
+  const granted = new Set(grantForTier(tier).grantedTokens);
   return {
     getTier: () => tier,
     getGrantedTokens: () => granted,
     has: (token) => granted.has(token),
+    isToolDisabled: (toolName) => tier === 'custom' && toolName === DISABLED_TOOL,
   };
 }
 
-function gateArgs(probe: CapabilityMatrixProbe): Record<string, unknown> {
+type GateProbe = Pick<CapabilityMatrixProbe, 'executionId' | 'toolName' | 'args'>;
+
+function gateArgs(probe: GateProbe): Record<string, unknown> {
   if (probe.executionId === 'identity_write_runtime') {
     return { action: 'update_persona' };
   }
@@ -50,7 +69,7 @@ function gateArgs(probe: CapabilityMatrixProbe): Record<string, unknown> {
 }
 
 function createSentinelTool(
-  probe: CapabilityMatrixProbe,
+  probe: GateProbe,
   markReached: () => void,
 ): AgentTool<any> {
   const tool: AgentTool<any> = {
@@ -76,8 +95,8 @@ function createSentinelTool(
 }
 
 async function probeCapabilityGate(
-  probe: CapabilityMatrixProbe,
-  tier: Exclude<CapabilityTier, 'custom'>,
+  probe: GateProbe,
+  tier: CapabilityTier,
 ): Promise<Record<string, unknown>> {
   let handlerReached = false;
   const tool = createSentinelTool(probe, () => {
@@ -105,14 +124,10 @@ async function probeCapabilityGate(
 }
 
 async function probeShardBackend(
-  tier: Exclude<CapabilityTier, 'custom'>,
+  tier: CapabilityTier,
 ): Promise<Record<string, unknown>> {
   const companionId = 'capability-matrix-probe';
-  const capabilitySnapshot = Object.freeze({
-    tier,
-    customTokens: [],
-    grantedTokens: resolveTierCapabilityTokens(tier),
-  });
+  const capabilitySnapshot = Object.freeze(grantForTier(tier));
   const grant = deriveShardCapabilityGrant({
     companionId,
     tier,
@@ -191,17 +206,13 @@ async function probeShardBackend(
 }
 
 async function probeCompanionCapabilitySelfInspection(
-  tier: Exclude<CapabilityTier, 'custom'>,
+  tier: CapabilityTier,
 ): Promise<Record<string, unknown>> {
-  const grantedTokens = resolveTierCapabilityTokens(tier);
+  const grant = grantForTier(tier);
   const tool = createSelfStatusTool({
     config: {},
     now: () => 1_700_000_000_000,
-    getCapabilityGrantSnapshot: () => ({
-      tier,
-      customTokens: [],
-      grantedTokens,
-    }),
+    getCapabilityGrantSnapshot: () => grant,
   });
   const gated = gateToolWithCapabilities(tool, () => accessForTier(tier));
   const result = await gated.execute(`self-inspection-${tier}`, { action: 'capabilities' });
@@ -222,28 +233,17 @@ async function probeCompanionCapabilitySelfInspection(
   return {
     matches: payload.capability?.status === 'available'
       && payload.capability.tier === tier
-      && JSON.stringify(observedTokens) === JSON.stringify(grantedTokens),
+      && JSON.stringify(observedTokens) === JSON.stringify(grant.grantedTokens),
     tier: payload.capability?.tier ?? null,
     grantedTokens: observedTokens,
   };
 }
 
 function probeTierChangeNotice(
-  tier: Exclude<CapabilityTier, 'custom'>,
+  tier: CapabilityTier,
 ): Record<string, unknown> {
   const previousTier = tier === 'nursery' ? 'autonomous' : 'nursery';
-  const change = buildCapabilityTierChange(
-    {
-      tier: previousTier,
-      customTokens: [],
-      grantedTokens: resolveTierCapabilityTokens(previousTier),
-    },
-    {
-      tier,
-      customTokens: [],
-      grantedTokens: resolveTierCapabilityTokens(tier),
-    },
-  );
+  const change = buildCapabilityTierChange(grantForTier(previousTier), grantForTier(tier));
   if (!change) throw new Error('Tier-change notice probe unexpectedly produced no change');
   const notice = formatCapabilityTierChangeNotice(change);
   return {
@@ -267,12 +267,16 @@ async function main(): Promise<void> {
   for (const probe of CAPABILITY_MATRIX_PROBES) {
     gates.push(await probeCapabilityGate(probe, tier));
   }
+  const disabledTool = tier === 'custom'
+    ? await probeCapabilityGate({ executionId: 'disabled_tool', toolName: DISABLED_TOOL, args: {} }, tier)
+    : null;
   const shardBackend = await probeShardBackend(tier);
   const selfInspection = await probeCompanionCapabilitySelfInspection(tier);
   const tierChangeNotice = probeTierChangeNotice(tier);
   process.stdout.write(`${JSON.stringify({
     tier,
     gates,
+    disabledTool,
     shardBackend,
     selfInspection,
     tierChangeNotice,

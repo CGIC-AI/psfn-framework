@@ -136,6 +136,11 @@ try {
   assert.match(shippedTemplate, /^PSFN_LIVE_DATA_ROOTS=$/mu);
   assert.match(shippedTemplate, /^CONFIG_DIR=\$PSFN_REPO_ROOT\/config$/mu);
   assert.match(shippedTemplate, /^PSFN_SHAKEDOWN_EXTERNAL_CHANNELS=false$/mu);
+  assert.match(
+    shippedTemplate,
+    /^PSFN_GATEWAY_PG_SCHEMA=\$COMPANION_PG_SCHEMA$/mu,
+    'the harness refuses a companion schema without the gateway schema (lib/postgres.mjs)',
+  );
   for (const name of [
     'DISCORD_TOKEN',
     'DISCORD_BOT_ID',

@@ -60,14 +60,19 @@ export class SettingsInUse {
     return config;
   }
 
-  /** Hands the running companion the saved values it can take. */
-  applyLive(saved: EditableSettings): void {
+  /** After a save, hands the running companion the values it can take. `before` was saved until then. */
+  applyLive(saved: EditableSettings, before: EditableSettings): void {
     const applyLiveSettings = this.config.runtimeHooks?.applyLiveSettings;
     if (!applyLiveSettings) return;
     const values: SettingsFileValues = saved;
     const live = Object.fromEntries(LIVE_SETTINGS_FIELDS
       .filter(key => values[key] !== undefined)
       .map(key => [key, values[key]]));
+    // The companion promotes tools by itself, and in a fleet the file holds the list of the one that
+    // did so last. It keeps its own list, unless this save changed the saved one.
+    if (isDeepStrictEqual(saved.promotedExtendedTools, before.promotedExtendedTools)) {
+      delete live.promotedExtendedTools;
+    }
     try {
       applyLiveSettings(live);
     } catch (error) {
@@ -80,8 +85,7 @@ export class SettingsInUse {
 
   /** Keys whose saved value no running process uses yet. */
   findUnused(saved: EditableSettings): SettingsFileKey[] {
-    // The companion also changes its promoted tools by itself and then saves them, so a list that
-    // did not come from here is no sign that the companion is behind.
+    // The companion promotes tools by itself, so another list in the file does not mean it is behind.
     return this.findChanged(this.settings, saved).filter(key => key !== 'promotedExtendedTools');
   }
 

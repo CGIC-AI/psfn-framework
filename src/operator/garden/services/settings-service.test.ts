@@ -1890,6 +1890,21 @@ describe('settings the running processes do not use yet', () => {
     expect((await service.getSettingsData()).status).toMatchObject({ status: 'healthy' });
   });
 
+  it('leaves the tools the companion promoted alone when something else is saved', async () => {
+    const root = makeTempDir();
+    const applyLiveSettings = vi.fn();
+    const service = buildService(buildConfig(root, { applyLiveSettings }));
+    // In a fleet the file holds the list of the companion that promoted a tool last.
+    editSettingsFile(root, { promotedExtendedTools: ['repo_status'] });
+
+    await service.updateSettings(JSON.stringify({ extractionInterval: 9 }));
+    expect(applyLiveSettings.mock.lastCall![0]).toMatchObject({ extractionInterval: 9 });
+    expect(applyLiveSettings.mock.lastCall![0]).not.toHaveProperty('promotedExtendedTools');
+
+    await service.updateSettings(JSON.stringify({ promotedExtendedTools: ['repo_diff'] }));
+    expect(applyLiveSettings.mock.lastCall![0]).toMatchObject({ promotedExtendedTools: ['repo_diff'] });
+  });
+
   it('keeps showing the chat model the companion uses after another one was chosen', async () => {
     const root = makeTempDir();
     const service = buildService(buildConfig(root));

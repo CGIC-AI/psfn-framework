@@ -1180,7 +1180,10 @@ export class AdminSettingsDataService implements AdminSettingsService {
     };
   }
 
-  private async writeSettingsSave({ settings, overlay, providers }: SettingsSaveFiles): Promise<void> {
+  private async writeSettingsSave(
+    { settings, overlay, providers }: SettingsSaveFiles,
+    before: EditableSettings,
+  ): Promise<void> {
     const { config, configStore } = this.deps;
     if (settings) {
       await this.persistSystemOwner(
@@ -1193,7 +1196,7 @@ export class AdminSettingsDataService implements AdminSettingsService {
     if (overlay) configStore.saveCompanionSettingsOverlay(overlay);
     const saved = configStore.loadEffectiveRuntimeSettings();
     applySettings(config, saved);
-    this.settingsInUse.applyLive(saved);
+    this.settingsInUse.applyLive(saved, before);
     invalidatePromptCacheAfterOwnerMutation(config, 'owner-file:settings');
 
     if (!providers) return;
@@ -1245,7 +1248,7 @@ export class AdminSettingsDataService implements AdminSettingsService {
           { field: '$root', message: toErrorMessage(error), code: 'invalid_settings' },
         ]);
       }
-      await this.writeSettingsSave(files);
+      await this.writeSettingsSave(files, current);
       return this.buildSuccessfulSaveResult('Settings updated', this.buildSettingsStatus(current));
     } catch (error) {
       return this.ownerWriteFailure(error);

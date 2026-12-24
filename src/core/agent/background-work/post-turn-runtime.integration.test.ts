@@ -477,6 +477,7 @@ describe('emotion appraisal after a turn (qph02)', () => {
 
     world.setDailyBudgetUsd(NO_BUDGET_USD);
     const { turnId, jobIds } = await first.completeTurn('The storm wrecked the greenhouse.', SHAKEN);
+    const feltAt = world.clock.now;
     const jobId = jobIds.emotion_appraisal!;
     await first.settle();
     const refused = { state: 'deferred', reasonCode: 'model_budget_refused', attemptCount: 0 };
@@ -506,7 +507,7 @@ describe('emotion appraisal after a turn (qph02)', () => {
       status: 'success',
     }]);
     expect(third.emotion.getEmotionAppraisalChain(SESSION_ID)).toEqual([
-      expect.objectContaining({ turnId, trigger: 'vad_shift', summary: 'done' }),
+      expect.objectContaining({ turnId, trigger: 'vad_shift', summary: 'done', timestamp: feltAt }),
     ]);
   }, INTEGRATION_TIMEOUT_MS);
 
@@ -567,6 +568,27 @@ describe('emotion appraisal after a turn (qph02)', () => {
       attemptCount: 0,
     });
     expect((await agent.completeTurn('The roof is gone.', SHAKEN)).jobIds.emotion_appraisal).toBeDefined();
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('appraises the newest mood shift when the budget opens, not the first one it refused', async () => {
+    const world = await createWorld();
+    const agent = await startAgent(world);
+    await agent.completeTurn('We planted the beans today.', CONTENT);
+    world.setDailyBudgetUsd(NO_BUDGET_USD);
+    const first = await agent.completeTurn('The storm wrecked the greenhouse.', SHAKEN);
+    await agent.settle();
+    const latest = await agent.completeTurn('The beans survived!', { valence: 0.9, arousal: 0.4, dominance: 0.4 });
+    await agent.settle();
+    world.setDailyBudgetUsd(100);
+    await agent.elapse(SUPERVISOR_TUNING.retryMaxDelayMs);
+
+    expect(await agent.store.get(first.jobIds.emotion_appraisal!)).toMatchObject({
+      state: 'stale_discarded',
+      reasonCode: 'superseded',
+    });
+    expect(latest.jobIds.emotion_appraisal).toBeDefined();
+    expect(await agent.store.get(latest.jobIds.emotion_appraisal!)).toMatchObject({ state: 'succeeded' });
+    expect(await bookedCalls(world)).toEqual([expect.objectContaining({ turn_id: latest.turnId })]);
   }, INTEGRATION_TIMEOUT_MS);
 
   it('ends an appraisal a newer mood shift replaced as superseded, not as completed', async () => {

@@ -376,7 +376,10 @@ appraisal state's VAD, and stale/duplicate decisions are skipped
 that a restart only seeded does not make a queued decision stale: nothing was
 appraised since, so the decision still runs.
 `releaseNarrativeAppraisal` clears a reservation only on exact decision match,
-so an older failed job cannot release a newer reservation.
+so an older failed job cannot release a newer reservation. While a job waits
+because its model call was refused, a mood that has moved on by another
+`vadDeltaThreshold` replaces its reservation, and the older job ends superseded.
+A chain entry carries the time its source turn ended, however late it was written.
 
 Every queued appraisal ends in a state that says what happened to it.
 `succeeded` means it was written, and its model call is booked against the

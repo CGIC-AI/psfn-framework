@@ -549,6 +549,7 @@ export class EmotionSelfModelRuntime {
   async triggerEmotionAppraisal(params: {
     sessionChannelId: string;
     turnId: TurnID;
+    turnCompletedAtMs: number;
     appraisalState: EmotionAppraisalStateSnapshot;
     templateVariables: Record<string, string> | undefined;
     // E1.5: turn ConversationScope, plumbed as an available input for the
@@ -600,6 +601,7 @@ export class EmotionSelfModelRuntime {
     const result = await this.emotionAppraisal.maybeAppraise({
       sessionId: params.sessionChannelId,
       turnId: params.turnId,
+      turnCompletedAtMs: params.turnCompletedAtMs,
       appraisalState: params.appraisalState,
       recentMessages,
       personalityTraits: this.resolveEmotionPersonalityTraits(params.templateVariables),

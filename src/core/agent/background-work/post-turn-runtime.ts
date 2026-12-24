@@ -444,6 +444,7 @@ async function runPostTurnBackgroundWork(
             const appraisal = await dependencies.emotionRuntime.triggerEmotionAppraisal({
               sessionChannelId: payload.emotionSessionId,
               turnId: record.turnId,
+              turnCompletedAtMs: record.completedAt,
               appraisalState: payload.appraisalState,
               templateVariables: canonicalTemplateVariables,
               assertEffectAllowed: assertOwned,

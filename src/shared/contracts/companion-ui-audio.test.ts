@@ -80,6 +80,11 @@ describe('Companion UI audio wire contract', () => {
     })).toEqual({ schemaVersion: 1, type: 'audio.stopped', requestId: 'z02-stream-1' });
     expect(parseCompanionUiAudioServerFrame({
       schemaVersion: 1,
+      type: 'audio.failed',
+      requestId: 'z02-stream-1',
+    })).toEqual({ schemaVersion: 1, type: 'audio.failed', requestId: 'z02-stream-1' });
+    expect(parseCompanionUiAudioServerFrame({
+      schemaVersion: 1,
       type: 'audio.ready',
       requestId: 'z02-stream-1',
       deviceId: 'smuggled',

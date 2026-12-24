@@ -10,7 +10,7 @@ import {
   type CompanionUiAudioControlFrame,
 } from '../../shared/contracts/companion-ui-audio.js';
 import { createComponentLogger } from '../../shared/logger.js';
-import { toErrorMessage } from '../../shared/utils/errors.js';
+import { toError, toErrorMessage } from '../../shared/utils/errors.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import { isObjectRecord as isRecord } from '../../shared/utils/types.js';
 import type { CompanionUiInteractions } from './companion-ui-interactions.js';
@@ -81,6 +81,8 @@ export class CompanionUiAudioSocketSession {
   private closed = false;
   private startingRequestId: string | null = null;
   private active: ActiveAudioStream | null = null;
+  /** The last stream, if it failed: its page may still send what it recorded before it heard of that. */
+  private failed: string | null = null;
   /** The streams of this socket. The last words of one are answered after its microphone went off. */
   private readonly streams = new Set<string>();
   /** Spoken turns run one after another, whichever of the streams they came from. */
@@ -91,6 +93,7 @@ export class CompanionUiAudioSocketSession {
 
   handleBinary(raw: Uint8Array): void {
     const audio = this.active;
+    if (!audio && this.failed) return;
     if (this.closed || !audio || audio.stopping) {
       throw new Error('audio stream not ready');
     }
@@ -134,6 +137,7 @@ export class CompanionUiAudioSocketSession {
       });
       return true;
     }
+    if (control.requestId === this.failed) return true;
     const audio = this.active;
     if (!audio || audio.requestId !== control.requestId || audio.stopping) {
       throw new Error('audio stream mismatch');
@@ -169,7 +173,8 @@ export class CompanionUiAudioSocketSession {
     }
     this.options.reserveRequestId(requestId);
     this.startingRequestId = requestId;
-    const state = { failed: false };
+    this.failed = null;
+    const state: { failure: Error | null } = { failure: null };
     const isCurrent = () => !this.closed && this.startingRequestId === requestId;
     try {
       await this.options.refreshAuthority();
@@ -188,17 +193,23 @@ export class CompanionUiAudioSocketSession {
           });
           return this.turns;
         },
-        onError: () => {
+        onError: error => {
           if (this.active?.requestId === requestId) {
-            this.fail(this.active, 'STT stream failed');
-          } else if (this.startingRequestId === requestId) {
-            state.failed = true;
+            const audio = this.active;
+            this.active = null;
+            this.stopListening(audio, 'transcription failed');
+            this.reportFailure(requestId, error);
+          } else {
+            state.failure ??= error;
           }
         },
+      }).catch((error: unknown) => {
+        state.failure ??= toError(error);
+        return null;
       });
-      if (!isCurrent() || state.failed) {
-        await session.cancel('audio start superseded').catch(reportCancellationFailure);
-        if (state.failed) throw new Error('audio stream failed during startup');
+      if (!session || !isCurrent() || state.failure) {
+        await session?.cancel('audio start superseded').catch(reportCancellationFailure);
+        if (isCurrent() && state.failure) this.reportFailure(requestId, state.failure);
         return;
       }
       this.active = {
@@ -269,6 +280,13 @@ export class CompanionUiAudioSocketSession {
         this.options.send({ schemaVersion: 1, type: 'audio.turn.ended', requestId });
       }
     }
+  }
+
+  /** Ends listening and nothing else: what was understood is still answered, and the page may try again. */
+  private reportFailure(requestId: string, error: Error): void {
+    log.warn('Companion UI speech could not be transcribed', { error: toErrorMessage(error) });
+    this.failed = requestId;
+    this.options.send({ schemaVersion: 1, type: 'audio.failed', requestId });
   }
 
   private fail(audio: ActiveAudioStream, reason: string): void {

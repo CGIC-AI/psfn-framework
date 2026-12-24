@@ -11,6 +11,7 @@ export interface CompanionUiAudioIngressCallbacks {
   readonly onPartial: (text: string) => void;
   /** Called in the order they were spoken; settles once that utterance has been answered. */
   readonly onUtterance: (text: string) => Promise<void>;
+  /** What was said since the last utterance is lost, and nothing more is heard. */
   readonly onError: (error: Error) => void;
 }
 
@@ -127,7 +128,7 @@ export class GatewayCompanionUiAudioIngress implements CompanionUiAudioIngressPo
         for await (const chunk of stream.transcripts) consumeTranscript(chunk);
         if (!state.failure && finalSegments.length > 0) flushFinalSegments();
       } catch (error) {
-        if (!state.stopped && !controller.signal.aborted) fail(error);
+        if (!controller.signal.aborted) fail(error);
       }
     })();
 
@@ -142,7 +143,7 @@ export class GatewayCompanionUiAudioIngress implements CompanionUiAudioIngressPo
         controller.abort(reason);
         await stream.cancel(reason);
       } else {
-        await stream.endInput();
+        await stream.endInput().catch(fail);
       }
       // Until the last words are written down. What she answers takes its own time.
       await pump;
@@ -157,7 +158,11 @@ export class GatewayCompanionUiAudioIngress implements CompanionUiAudioIngressPo
         if (pcm.byteLength > this.options.maxFrameBytes) {
           throw new Error(`Companion audio frame limit exceeded (${pcm.byteLength})`);
         }
-        await stream.writeAudio(pcm);
+        try {
+          await stream.writeAudio(pcm);
+        } catch (error) {
+          throw fail(error);
+        }
       },
       stop: async (reason: string): Promise<void> => finish(reason, false),
       cancel: async (reason: string): Promise<void> => finish(reason, true),

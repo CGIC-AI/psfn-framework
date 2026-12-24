@@ -426,7 +426,10 @@ shared by the gateway, the request-capability classifier, and the adapter:
   starting the reply needed. That grants nothing new, because a socket can only
   end a turn it started itself and learns nothing by doing so. Speech exists
   only behind `audio_output`, so a session without it has none to stop;
-  `shards.interrupt` still requires `audio_output`.
+  `shards.interrupt` still requires `audio_output`. `audio.interrupt` is not an
+  action frame and meets no ceiling of its own: it ends the reply to what its
+  open microphone stream said, and opening that stream needed `audio_input` and
+  `speech_to_text`.
 - **Authority rejection** — `rejectAuthorityFields` walks the entire body and
   denies with `authority_forbidden` if any key (case- and
   separator-normalized) matches the forbidden set: `assertion`, `audience`,

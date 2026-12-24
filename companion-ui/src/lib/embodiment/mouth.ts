@@ -79,6 +79,8 @@ export class Mouth {
   readonly shape: MouthShape = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
   /** How far the mouth is open, 0 to 1. */
   open = 0;
+  /** 1 throughout a sentence and 0 between two, without the ups and downs of every syllable. */
+  talking = 0;
   private listen: (() => Sound) | null = null;
   private speaking = false;
   private width = 0.5;
@@ -98,6 +100,7 @@ export class Mouth {
       this.width = approach(this.width, sound.width, dt, 0.05);
       this.spread = approach(this.spread, sound.spread, dt, 0.05);
     } else this.open = Math.max(0, this.open - dt / CLOSE_SECONDS);
+    this.talking = approach(this.talking, this.speaking ? 1 : 0, dt, this.speaking ? 0.1 : 0.35);
 
     // Two axes, five shapes: ah is wide; eh and oh are half open; ee and oo are narrow.
     const { shape, open, width, spread } = this;

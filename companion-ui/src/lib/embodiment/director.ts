@@ -44,7 +44,7 @@ const isHeadGesture = (gesture: EmbodimentGesture | undefined): gesture is HeadG
  */
 export class Director {
   readonly moods = new MoodTimeline();
-  private readonly motions: MotionInfo[] = [];
+  private motions: MotionInfo[] = [];
   private readonly lastVariant = new Map<string, string>();
   private live: (MotionLayer & { from: number })[] = [];
   private fade = FADE_SECONDS;
@@ -74,6 +74,9 @@ export class Director {
   /** Motions may arrive while she is already on screen; the next one that fits is used at once. */
   addMotion(motion: MotionInfo): void { this.motions.push(motion); }
 
+  /** A motion that is playing right now fades out as soon as something else fits. */
+  dropMotion(id: string): void { this.motions = this.motions.filter(motion => motion.id !== id); }
+
   setTurn(turn: TurnState): void { this.turn = turn; }
 
   /** False when the action is a repeat, or automatic while something she chose is still being acted out. */
@@ -100,20 +103,21 @@ export class Director {
     return true;
   }
 
-  advance(dt: number): void {
+  /** `still` keeps one relaxed pose while feelings come and go on the face. */
+  advance(dt: number, still = false): void {
     this.moods.advance(dt);
     if (this.head && (this.head.time += dt) >= HEAD_GESTURE_SECONDS[this.head.gesture]) this.head = null;
     if (this.acting && (this.acting.left -= dt) <= 0) {
       this.acting = null;
       this.queue = [];
     }
+    if (still) { this.rest(); return; }
     for (const layer of this.live) this.play(layer, dt);
     this.crossFade(dt);
     this.choose();
   }
 
-  /** Reduced motion: one still, relaxed pose. */
-  rest(): void {
+  private rest(): void {
     this.queue = [];
     this.head = null;
     const idle = this.motions.find(motion => motion.kind === 'idle');
@@ -151,7 +155,7 @@ export class Director {
     const choices = fitting.length ? fitting : this.motions.filter(motion => motion.kind === 'idle' && motion.loop);
     const kind = choices[0]?.kind;
     if (kind === undefined) return;
-    const same = playing?.motion.kind === kind;
+    const same = playing !== undefined && choices.includes(playing.motion);
     if (same && (this.loops < LOOPS_PER_VARIANT || choices.length < 2)) return;
     const last = choices.findIndex(motion => motion.id === this.lastVariant.get(kind));
     const next = choices[(last + 1) % choices.length]!;

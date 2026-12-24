@@ -215,11 +215,26 @@ describe('director', () => {
     expect(main(subject)).toBe('talking-1');
   });
 
-  it('rests in one still pose', () => {
+  it('hands over to a real motion when the stand-in is dropped', () => {
+    const subject = director([{ id: 'standing', kind: 'idle', loop: true, duration: 4 }]);
+    run(subject, 1);
+    subject.addMotion(LIBRARY[0]!);
+    subject.dropMotion('standing');
+    run(subject, 0.2);
+    expect(subject.layers.map(layer => layer.motion.id)).toEqual(['standing', 'idle-1']);
+    run(subject, 0.3);
+    expect(subject.layers).toMatchObject([{ motion: { id: 'idle-1' }, weight: 1 }]);
+  });
+
+  it('can hold one still pose while the face keeps changing', () => {
     const subject = director();
-    subject.act(action({ gesture: 'wave' }));
-    run(subject, 0.1);
-    subject.rest();
+    subject.act(action({ expression: 'joy', intensity: 1, gesture: 'wave', gaze: 'down', holdMs: 1000 }));
+    for (let step = 0; step < 30; step += 1) subject.advance(STEP, true);
     expect(subject.layers).toMatchObject([{ motion: { id: 'idle-1' }, time: 0, weight: 1 }]);
+    expect(subject.moods.weight('joy')).toBeCloseTo(1, 5);
+    expect(subject.gaze).toBe('down');
+    for (let step = 0; step < 100; step += 1) subject.advance(STEP, true);
+    expect(subject.moods.weight('joy')).toBe(0);
+    expect(subject.gaze).toBeNull();
   });
 });

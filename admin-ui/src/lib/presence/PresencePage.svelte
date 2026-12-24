@@ -112,12 +112,14 @@
         disabled={!view.canStop} onclick={() => { session.stop(); }}>
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" /></svg>
       </button>
-      <input bind:value={text} disabled={!connected} placeholder="Write to {label}…" aria-label="Write to {label}" autocomplete="off" />
-      {#if view.phase === 'lost'}
-        <button type="button" class="garden-action" onclick={() => { session.retry(); }}>Try now</button>
-      {:else}
-        <button type="submit" class="garden-action garden-action--primary" disabled={!connected || !text.trim()}>Send</button>
-      {/if}
+      <div class="presence-write">
+        <input bind:value={text} disabled={!connected} placeholder="Write to {label}…" aria-label="Write to {label}" autocomplete="off" />
+        {#if view.phase === 'lost'}
+          <button type="button" class="garden-action" onclick={() => { session.retry(); }}>Try now</button>
+        {:else}
+          <button type="submit" class="garden-action garden-action--primary" disabled={!connected || !text.trim()}>Send</button>
+        {/if}
+      </div>
     </form>
     {#if view.speech === 'unavailable'}<p class="presence-notice" role="status">{speechTitle}. Replies appear as text.</p>{/if}
   {/if}
@@ -188,18 +190,21 @@
 
   .presence-notice { color: var(--color-muted); font-size: 0.8125rem; }
 
-  .presence-controls {
+  .presence-controls,
+  .presence-write {
     display: flex;
-    flex-wrap: wrap;
     gap: 0.5rem;
   }
+  .presence-controls { flex-wrap: wrap; }
+  /* Moves to a row of its own where the buttons leave too little room. */
+  .presence-write { flex: 1 1 16rem; }
   .presence-controls svg { width: 1.25rem; height: 1.25rem; }
   .presence-controls button { min-width: 2.75rem; }
   .presence-controls button:disabled { cursor: not-allowed; opacity: 0.45; }
   .presence-controls input {
     min-width: 0;
     min-height: 2.75rem;
-    flex: 1 1 12rem;
+    flex: 1;
     border: 1px solid var(--color-line);
     border-radius: var(--radius-control);
     background: var(--color-surface);

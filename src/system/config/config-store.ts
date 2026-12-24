@@ -100,10 +100,9 @@ import {
 export interface ConfigStorePort {
   loadRuntimeSettings(): EditableSettings;
   saveRuntimeSettings(settings: EditableSettings): void;
-  /**
-   * The settings a process starts with: the file, the defaults for what the file does not have
-   * yet, and the companion's overlay.
-   */
+  /** The settings all companions share: the file, and the defaults for what it does not have yet. */
+  loadSharedRuntimeSettings(): EditableSettings;
+  /** The settings a process starts with: the shared ones and the companion's overlay. */
   loadEffectiveRuntimeSettings(): EditableSettings;
   loadCompanionSettingsOverlay(): EditableSettings | undefined;
   saveCompanionSettingsOverlay(settings: EditableSettings): EditableSettings;
@@ -179,15 +178,17 @@ export function createOwnerFileConfigStore(
   // Whole-file per-companion owners are routed at the companion root, not the
   // shared system root. Their membership is governed by settings-contract.ts.
   const companionDataDir = options.companionDataDir ?? options.dataDir;
+  const loadSharedRuntimeSettings = () => applyMissingRuntimeSettingsDefaults(
+    loadSettings(options.dataDir, loadOptions),
+    { seedDir: options.seedDir, sourceLabel: SETTINGS_FILE_NAME },
+  );
 
   return {
     loadRuntimeSettings: () => loadSettings(options.dataDir, loadOptions),
     saveRuntimeSettings: (settings) => saveSettings(options.dataDir, settings),
+    loadSharedRuntimeSettings,
     loadEffectiveRuntimeSettings: () => resolveEffectiveRuntimeSettings(
-      applyMissingRuntimeSettingsDefaults(
-        loadSettings(options.dataDir, loadOptions),
-        { seedDir: options.seedDir, sourceLabel: SETTINGS_FILE_NAME },
-      ),
+      loadSharedRuntimeSettings(),
       companionDataDir,
     ),
     loadCompanionSettingsOverlay: () => loadCompanionSettingsOverlay(companionDataDir),

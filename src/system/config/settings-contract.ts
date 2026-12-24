@@ -449,7 +449,8 @@ export type SettingsFileKey = Exclude<
  * or the one for a restart. `verify:settings-contract` fails on a key that is not.
  *
  * Live: every reader takes the value from the companion's config when it needs it. The Garden
- * runs in the same process and puts a saved value there.
+ * runs in the same process and puts a saved value there. No test sees a reader that copies the value
+ * when it is built, so read every use of a key before adding it here.
  */
 export const LIVE_SETTINGS_FIELDS: readonly SettingsFileKey[] = [
   // Turn context, history and compaction

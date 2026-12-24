@@ -742,17 +742,26 @@ A companion does not take over an edit that drops a slot its
 `modelPurposeSelection` uses: its Garden shows `models` as diverged and names the
 slot. The gateway has taken the edit over by then and refuses the calls that ask
 for that slot, so put the slot back, or change the selection and restart the
-agent. A Garden refuses such a save while its own companion's saved selection
-uses the slot.
+agent. A Garden refuses such a save while its own companion uses the slot, by its
+saved selection or by the one it still runs on until its restart.
 
 `settings.json` is not reloaded. A save in the Garden reaches the companion
 that Garden belongs to at once, but only for the settings the companion reads
 from its config whenever it needs them. For every other setting, and for the
 other companions of a fleet, the Garden says after the save which processes to
-restart, and its settings page keeps naming the waiting settings until then,
-direct edits of the file included. `LIVE_SETTINGS_FIELDS` and
-`RESTART_REQUIRED_SETTINGS_FIELDS` in `src/system/config/settings-contract.ts`
-say which is which.
+restart.
+
+After that, each settings page speaks for its own companion only. It names the
+settings that companion does not use yet, direct edits of the file included,
+until that companion restarts. It does not know what the gateway or another
+companion loaded: once its own companion is back, it is silent even if the
+gateway was not restarted. So restart everything the notice names. A companion
+that is still behind says so on its own page. A value pinned in a companion's
+`settings.overlay.json` stays in use there, and changing another part of the same
+setting does not copy it into `settings.json`.
+
+`LIVE_SETTINGS_FIELDS` and `RESTART_REQUIRED_SETTINGS_FIELDS` in
+`src/system/config/settings-contract.ts` say which setting is which.
 
 Other owner files load at startup and need a restart after a direct edit unless
 their own section says otherwise.

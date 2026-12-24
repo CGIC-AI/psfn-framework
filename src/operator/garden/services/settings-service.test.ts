@@ -16,6 +16,7 @@ import {
 import { loadSchedulerConfig } from '../../../system/config/scheduler-config.js';
 import { createOwnerFileConfigStore } from '../../../system/config/config-store.js';
 import { loadCompanionSettingsOverlay } from '../../../system/config/settings-overlay.js';
+import { createDefaultEmotionScopingSettings } from '../../../system/config/emotion-scoping-config.js';
 import { createDefaultGroupMemorySettings } from '../../../system/config/group-memory-config.js';
 import { createDefaultMemoryRetrievalPolicy } from '../../../system/config/memory-retrieval-policy.js';
 import { loadSettings, type EditableSettings } from '../../../system/settings.js';
@@ -33,6 +34,9 @@ import type { GatewaySystemDataWriterPort } from '../../../boundary/gateway/syst
 import { INTAKE_POLICY_SCHEMA_VERSION } from '../../../system/config/intake-policy-config.js';
 
 let tempDir: string | null = null;
+
+/** Ends every notice about a setting the gateway reads: it goes away when only the companion restarts. */
+const GATEWAY_NOT_SEEN = 'This page cannot see whether the gateway was restarted.';
 
 function makeTempDir(): string {
   tempDir = mkdtempSync(join(tmpdir(), 'psfn-settings-service-'));
@@ -589,6 +593,29 @@ describe('AdminSettingsDataService', () => {
     expect(loadModelsConfig(root).modelRegistry).not.toEqual(before);
   });
 
+  it('refuses a models.json save without the slot the companion still runs on after another one was chosen', async () => {
+    const root = makeTempDir();
+    const [running, chosen] = loadModelsConfig(root).modelRegistry.models
+      .filter(model => model.enabled !== false)
+      .map(model => model.id);
+    editSettingsFile(root, { modelPurposeSelection: { chat: running } });
+    const service = buildService(buildConfig(root));
+    await service.updateSettings(JSON.stringify({ modelPurposeSelection: { chat: chosen } }));
+    const before = loadModelsConfig(root).modelRegistry;
+    const without = JSON.stringify(before).replace(`"id":"${running}"`, '"id":"renamed"');
+    expect(without).toContain('"id":"renamed"');
+
+    expect(await service.saveSubConfigJson('models', without)).toEqual({
+      ok: false,
+      message: `The companion still runs on model slot "${running}", which this models.json does not offer. `
+        + 'Restart the companion first, so that it takes over the saved model selection.',
+    });
+    expect(loadModelsConfig(root).modelRegistry).toEqual(before);
+
+    const restarted = buildService(buildConfig(root));
+    expect(await restarted.saveSubConfigJson('models', without)).toMatchObject({ ok: true });
+  });
+
   it('rejects model purpose selections with unknown purpose keys (23pp)', async () => {
     const root = makeTempDir();
     const service = buildService(buildConfig(root));
@@ -788,7 +815,7 @@ describe('AdminSettingsDataService', () => {
       ok: true,
       message: 'Settings updated. analysisWorkbenchMaxSubQueries, analysisWorkbenchMaxTokens, '
         + 'analysisWorkbenchMaxWallTimeMs, openRouterProviderOrder: saved, but not in use until you restart '
-        + 'the gateway, the Garden and the companion.',
+        + `the gateway, the Garden and the companion. ${GATEWAY_NOT_SEEN}`,
       status: { status: 'degraded' },
     });
     expect(refreshModelsSpy).toHaveBeenCalledTimes(0);
@@ -907,7 +934,7 @@ describe('AdminSettingsDataService', () => {
       message: 'Settings updated',
       status: {
         status: 'healthy',
-        detail: 'All saved settings are in use.',
+        detail: 'This companion uses all saved settings.',
         divergences: [],
       },
     });
@@ -1050,7 +1077,7 @@ describe('AdminSettingsDataService', () => {
       message: 'capability-tier.json saved',
       status: {
         status: 'healthy',
-        detail: 'All saved settings are in use.',
+        detail: 'This companion uses all saved settings.',
         divergences: [],
       },
     });
@@ -1278,7 +1305,7 @@ describe('AdminSettingsDataService', () => {
       message: 'models.json saved',
       status: {
         status: 'healthy',
-        detail: 'All saved settings are in use.',
+        detail: 'This companion uses all saved settings.',
         divergences: [],
       },
     });
@@ -1786,7 +1813,7 @@ describe('AdminSettingsDataService', () => {
       message: 'providers.json saved',
       status: {
         status: 'healthy',
-        detail: 'All saved settings are in use.',
+        detail: 'This companion uses all saved settings.',
         divergences: [],
       },
     });
@@ -1813,7 +1840,7 @@ describe('settings the running processes do not use yet', () => {
     }));
 
     const detail = 'fsReadMaxBytes, shardMaxConcurrent: saved, but not in use until you restart '
-      + 'the gateway, the Garden and the companion.';
+      + `the gateway, the Garden and the companion. ${GATEWAY_NOT_SEEN}`;
     expect(saved).toMatchObject({
       ok: true,
       message: `Settings updated. ${detail}`,
@@ -1827,6 +1854,9 @@ describe('settings the running processes do not use yet', () => {
       },
     });
     expect((await service.getSettingsData()).status.detail).toBe(detail);
+    // Only the companion was restarted. The gateway may still use the old values, so it is left out.
+    expect((await buildService(buildConfig(root)).getSettingsData()).status.detail)
+      .toBe('This companion uses all saved settings.');
 
     const reverted = await service.updateSettings(JSON.stringify({ fsReadMaxBytes, shardMaxConcurrent }));
 
@@ -1904,7 +1934,7 @@ describe('settings the running processes do not use yet', () => {
     expect((await service.getSettingsData()).status.detail).toBe(
       'extractionInterval: saved, but not in use until you restart this companion. '
       + 'fsReadMaxBytes, satelliteHeartbeatStaleAfterMs: saved, but not in use until you restart '
-      + 'the gateway, the Garden and the companion.',
+      + `the gateway, the Garden and the companion. ${GATEWAY_NOT_SEEN}`,
     );
   });
 
@@ -1936,13 +1966,16 @@ describe('settings the running processes do not use yet', () => {
     const service = buildService(buildConfig(root));
     const chatModel = async () => (await service.getSettingsData()).effectiveModelSelection.chat;
     const inUse = await chatModel();
+    const other = loadModelsConfig(root).modelRegistry.models.find(model => (
+      model.enabled !== false && !model.purposes.some(({ purpose, primary }) => purpose === 'chat' && primary)
+    ))!.id;
 
-    const saved = await service.updateSettings(JSON.stringify({ modelPurposeSelection: { chat: 'kimi-k2.5' } }));
+    const saved = await service.updateSettings(JSON.stringify({ modelPurposeSelection: { chat: other } }));
 
     expect(saved.status?.divergences).toMatchObject([{ key: 'modelPurposeSelection', state: 'restart_required' }]);
     expect(await chatModel()).toEqual(inUse);
     expect(await buildService(buildConfig(root)).getSettingsData()).toMatchObject({
-      effectiveModelSelection: { chat: { source: 'companion_selection', slotKey: 'kimi-k2.5' } },
+      effectiveModelSelection: { chat: { source: 'companion_selection', slotKey: other } },
       status: { status: 'healthy' },
     });
   });
@@ -1969,9 +2002,10 @@ describe('settings the running processes do not use yet', () => {
       unused[0],
       'extractionInterval, promotedExtendedTools: in use by this companion; the others follow when you restart them.',
       unused[1],
+      GATEWAY_NOT_SEEN,
     ].join(' '));
     // From here on each of the others says so in its own Garden.
-    expect((await service.getSettingsData()).status.detail).toBe(unused.join(' '));
+    expect((await service.getSettingsData()).status.detail).toBe([...unused, GATEWAY_NOT_SEEN].join(' '));
   });
 
   it('opens the page when the file holds a value no process would start with', async () => {
@@ -1984,6 +2018,99 @@ describe('settings the running processes do not use yet', () => {
     expect(config.activeTimezone).toBe('Mars/Olympus');
     expect(status).toMatchObject({ status: 'degraded', divergences: [{ key: 'settings', state: 'diverged' }] });
     expect(status.detail).toContain('Mars/Olympus');
+  });
+});
+
+describe('a setting this companion has pinned in its own file', () => {
+  /** Two companions of a fleet over one settings.json; the first one has `overlay`. */
+  function buildFleet(overlay: EditableSettings) {
+    const root = makeTempDir();
+    const open = (name: string, ownSettings?: EditableSettings) => {
+      const companionDataDir = join(root, name);
+      mkdirSync(companionDataDir);
+      for (const file of ['scheduler.json', 'capability-tier.json', 'skills.json', 'charge-policy.json']) {
+        writeFileSync(join(companionDataDir, file), readFileSync(join(root, file), 'utf8'), 'utf8');
+      }
+      if (ownSettings) writeFileSync(join(companionDataDir, 'settings.overlay.json'), JSON.stringify(ownSettings), 'utf8');
+      const configStore = createOwnerFileConfigStore({ dataDir: root, companionDataDir, defaultContextWindow: 128_000 });
+      const startupRuntimeSettings = configStore.loadEffectiveRuntimeSettings();
+      const service = new AdminSettingsDataService({
+        config: { ...buildConfig(root), multiCompanion: true },
+        configStore,
+        startupRuntimeSettings,
+      });
+      return {
+        /** What the settings page shows and, with a change, sends back. */
+        shown: startupRuntimeSettings,
+        save: async (patch: EditableSettings) => await service.updateSettings(JSON.stringify(patch)),
+        statusDetail: async () => (await service.getSettingsData()).status.detail,
+      };
+    };
+    return { root, pinned: open('pinned', overlay), other: open('other') };
+  }
+
+  it('does not go into the shared file when another part of the setting is changed', async () => {
+    const { root, pinned } = buildFleet({
+      reasoningEffort: { chat: 'minimal' },
+      observerEvalSidecar: { queue: { maxQueuedTurns: 7 } },
+    } as EditableSettings);
+    const { reasoningEffort, observerEvalSidecar } = pinned.shown;
+    expect([reasoningEffort!.chat, observerEvalSidecar!.queue.maxQueuedTurns]).toEqual(['minimal', 7]);
+    const before = loadSettings(root);
+
+    const saved = await pinned.save({
+      reasoningEffort: { ...reasoningEffort!, reflection: 'high' },
+      observerEvalSidecar: {
+        ...observerEvalSidecar!,
+        queue: { ...observerEvalSidecar!.queue, observerTimeoutMs: 6_000 },
+      },
+    });
+
+    expect(saved.ok).toBe(true);
+    expect(loadSettings(root)).toEqual({
+      ...before,
+      reasoningEffort: { ...before.reasoningEffort, reflection: 'high' },
+      observerEvalSidecar: {
+        ...before.observerEvalSidecar,
+        queue: { ...before.observerEvalSidecar!.queue, observerTimeoutMs: 6_000 },
+      },
+    });
+  });
+
+  it('does not go into a shared file that has no value for it yet', async () => {
+    const { root, pinned } = buildFleet({ emotionScoping: { carryOver: { enabled: false } } } as EditableSettings);
+    expect(loadSettings(root).emotionScoping).toBeUndefined();
+    const { carryOver, ...shown } = pinned.shown.emotionScoping!;
+
+    await pinned.save({ emotionScoping: { ...shown, carryOver: { ...carryOver, halfLifeSeconds: 60 } } });
+
+    expect(loadSettings(root).emotionScoping!.carryOver).toEqual({
+      ...createDefaultEmotionScopingSettings().carryOver,
+      halfLifeSeconds: 60,
+    });
+  });
+
+  it('can still be changed for the others, and says that they wait for a restart', async () => {
+    const { root, pinned, other } = buildFleet({
+      reasoningEffort: { chat: 'minimal' },
+      discordTriggerWords: 'lantern',
+    } as EditableSettings);
+
+    const saved = await pinned.save({
+      reasoningEffort: { ...pinned.shown.reasoningEffort!, chat: 'high' },
+      discordTriggerWords: 'harbour',
+    });
+
+    expect(loadSettings(root)).toMatchObject({ reasoningEffort: { chat: 'high' }, discordTriggerWords: 'harbour' });
+    expect(saved.status?.detail).toBe(
+      'discordTriggerWords: saved, but not in use until you restart the gateway, the Garden and the other companions. '
+      + 'This companion keeps its own value. '
+      + 'reasoningEffort: saved, but not in use until you restart the other companions. '
+      + `This companion keeps its own value. ${GATEWAY_NOT_SEEN}`,
+    );
+    // From here on each of the others says so in its own Garden.
+    expect(await pinned.statusDetail()).toBe('This companion uses all saved settings.');
+    expect(await other.statusDetail()).toContain('reasoningEffort: saved, but not in use until you restart this companion.');
   });
 });
 

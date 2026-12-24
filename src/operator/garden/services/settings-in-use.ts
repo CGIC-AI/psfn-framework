@@ -22,10 +22,11 @@ type SettingsFileValues = Partial<Record<SettingsFileKey, unknown>>;
 const log = createComponentLogger('SettingsInUse');
 
 /**
- * The settings the running processes use, next to the ones that are saved (bead
- * psfn-framework-7e2ms). Every process loads settings.json when it starts. After that only the
- * companion can take a saved value, through its settings hook, and only for the keys in
- * LIVE_SETTINGS_FIELDS. The Garden's own config follows the file, so it cannot tell.
+ * The settings this companion uses, next to the ones that are saved (bead psfn-framework-7e2ms).
+ * Every process loads settings.json when it starts. After that only the companion can take a saved
+ * value, through its settings hook, and only for the keys in LIVE_SETTINGS_FIELDS. The Garden's own
+ * config follows the file, so it cannot tell. What the gateway and the other companions of a fleet
+ * loaded is not known here.
  */
 export class SettingsInUse {
   private readonly startupConfig: SubstrateConfig;
@@ -83,7 +84,7 @@ export class SettingsInUse {
     this.settings = { ...this.settings, ...live };
   }
 
-  /** Keys whose saved value no running process uses yet. */
+  /** Keys whose saved value this companion does not use yet. */
   findUnused(saved: EditableSettings): SettingsFileKey[] {
     // The companion promotes tools by itself, so another list in the file does not mean it is behind.
     return this.findChanged(this.settings, saved).filter(key => key !== 'promotedExtendedTools');

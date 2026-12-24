@@ -13,8 +13,8 @@ function page(props: Partial<Parameters<typeof SettingsPageChrome>[1]>): string 
 
 it('names the settings that wait for a restart for as long as they do', () => {
   expect(page({ status: degraded })).toContain(waiting);
-  expect(page({ status: { status: 'healthy', detail: 'All saved settings are in use.', divergences: [] } }))
-    .not.toContain('All saved settings');
+  expect(page({ status: { status: 'healthy', detail: 'This companion uses all saved settings.', divergences: [] } }))
+    .not.toContain('all saved settings');
 });
 
 it('says it once while the message of the last save is on the page', () => {

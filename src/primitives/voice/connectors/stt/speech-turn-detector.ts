@@ -34,7 +34,8 @@ const CONTINUE_ABOVE_ROOM_DB = 7;
 /**
  * Sound this far below the turn's own voice does not keep the turn open, so a
  * television in the next room cannot hold back the answer. A softer second
- * person is still heard: they start a turn of their own.
+ * person is still heard: at the end of the turn the pause is judged again
+ * without this rule, and what still goes on becomes a turn of its own.
  */
 const CONTINUE_BELOW_VOICE_DB = 20;
 /** Three loud frames in five: one crackle neither starts nor extends speech. */
@@ -76,6 +77,7 @@ export class SpeechTurnDetector {
   private highPassed = 0;
   private roomBlocks: number[] = [];
   private roomBlock = Infinity;
+  private room = ASSUMED_ROOM_DBFS;
 
   /** The last frames as bits, 1 for loud, newest in the lowest bit. */
   private votes = 0;
@@ -102,57 +104,82 @@ export class SpeechTurnDetector {
 
   /** The stream has ended: whatever is being said ends with it. */
   flush(): SpeechPiece[] {
-    const piece = this.speech ? this.finishTurn(this.speech) : null;
-    return piece ? [piece] : [];
+    const pieces: SpeechPiece[] = [];
+    while (this.speech) {
+      const piece = this.finishTurn(this.speech);
+      if (piece) pieces.push(piece);
+    }
+    return pieces;
   }
 
   private acceptFrame(frame: Buffer): SpeechPiece | null {
-    const level = this.measure(frame);
     this.frames.push(frame);
-    this.levels.push(level);
+    this.levels.push(this.measure(frame));
     const now = this.firstFrame + this.frames.length - 1;
+    this.room = this.hearRoom(now);
+    this.judge(now);
 
-    const room = this.hearRoom(now);
-    const loud = level > (this.speech
-      ? Math.max(room + CONTINUE_ABOVE_ROOM_DB, this.speech.voiceLevel - CONTINUE_BELOW_VOICE_DB)
-      : room + START_ABOVE_ROOM_DB);
+    const { speech } = this;
+    if (!speech) {
+      this.forget(this.frames.length - PADDING_FRAMES - VOTING_FRAMES);
+      return null;
+    }
+    if (now - speech.endFrame >= PAUSE_FRAMES) return this.finishTurn(speech);
+    return this.frames.length >= PIECE_FRAMES ? this.splitTurn(speech) : null;
+  }
+
+  /** Decides whether speech starts or goes on in this frame. */
+  private judge(frame: number): void {
+    const heard = frame + 1 - this.firstFrame;
+    const sustained = this.levels.slice(Math.max(0, heard - SUSTAINED_FRAMES), heard);
+    const loud = sustained.at(-1)! > (this.speech
+      ? Math.max(this.room + CONTINUE_ABOVE_ROOM_DB, this.speech.voiceLevel - CONTINUE_BELOW_VOICE_DB)
+      : this.room + START_ABOVE_ROOM_DB);
     this.votes = ((this.votes << 1) | Number(loud)) & ((1 << VOTING_FRAMES) - 1);
     let votes = 0;
     for (let bits = this.votes; bits > 0; bits >>= 1) votes += bits & 1;
     const speaking = votes >= VOTES_NEEDED;
 
-    if (!this.speech) {
-      if (speaking) {
-        // The oldest loud frame of the vote is where the sound began.
-        const startFrame = now - (31 - Math.clz32(this.votes));
-        this.speech = { startFrame, endFrame: now, loudFrames: votes, voiceLevel: -Infinity, pieces: 0 };
-      } else {
-        this.forget(this.frames.length - PADDING_FRAMES - VOTING_FRAMES);
-      }
-      return null;
+    const { speech } = this;
+    if (speech) {
+      speech.voiceLevel = Math.max(speech.voiceLevel, Math.min(...sustained));
+      if (speaking && loud) speech.endFrame = frame;
+      if (loud) speech.loudFrames += 1;
+    } else if (speaking) {
+      // The oldest loud frame of the vote is where the sound began.
+      const startFrame = frame - (31 - Math.clz32(this.votes));
+      this.speech = { startFrame, endFrame: frame, loudFrames: votes, voiceLevel: -Infinity, pieces: 0 };
     }
-
-    const speech = this.speech;
-    speech.voiceLevel = Math.max(speech.voiceLevel, Math.min(...this.levels.slice(-SUSTAINED_FRAMES)));
-    if (speaking && loud) speech.endFrame = now;
-    if (loud) speech.loudFrames += 1;
-    if (now - speech.endFrame >= PAUSE_FRAMES) return this.finishTurn(speech);
-    return this.frames.length >= PIECE_FRAMES ? this.splitTurn(speech) : null;
   }
 
   private finishTurn(speech: NonNullable<SpeechTurnDetector['speech']>): SpeechPiece | null {
-    this.speech = null;
-    this.votes = 0;
-    const end = speech.endFrame + 1 + PADDING_FRAMES - this.firstFrame;
-    const pcm = this.takeFrames(speech.startFrame, end);
     // The rest of a split turn is always sent: something has to end that turn.
-    if (speech.loudFrames < SHORTEST_SPEECH_FRAMES && speech.pieces === 0) return null;
-    return {
+    const send = speech.loudFrames >= SHORTEST_SPEECH_FRAMES || speech.pieces > 0;
+    const softer = this.judgeAgain(speech.endFrame + 1);
+    if (send && softer && softer.endFrame - speech.endFrame <= PAUSE_FRAMES - VOTING_FRAMES) {
+      // It was over before the pause was: this voice fading, not somebody else.
+      speech.endFrame = softer.endFrame;
+      this.speech = null;
+    }
+
+    const end = speech.endFrame + 1;
+    const pcm = this.recording(speech.startFrame, end + PADDING_FRAMES);
+    this.forget(end - this.firstFrame);
+    return send ? {
       pcm,
       startMs: speech.startFrame * FRAME_MS,
-      endMs: (speech.endFrame + 1) * FRAME_MS,
+      endMs: end * FRAME_MS,
       endsTurn: true,
-    };
+    } : null;
+  }
+
+  /** Looks for speech from `start` on that was too soft to belong to the turn before it. */
+  private judgeAgain(start: number): SpeechTurnDetector['speech'] {
+    this.speech = null;
+    this.votes = 0;
+    const end = this.firstFrame + this.frames.length;
+    for (let frame = start; frame < end; frame += 1) this.judge(frame);
+    return this.speech;
   }
 
   /** Cuts at the quietest 100 ms of the last seconds, which is rarely inside a word. */
@@ -170,7 +197,8 @@ export class SpeechTurnDetector {
 
     const cutFrame = this.firstFrame + cut;
     const startMs = speech.startFrame * FRAME_MS;
-    const pcm = this.takeFrames(speech.startFrame, cut);
+    const pcm = this.recording(speech.startFrame, cutFrame);
+    this.forget(cut);
     speech.pieces += 1;
     const endsTurn = speech.pieces === PIECES_PER_TURN;
     if (endsTurn) speech.pieces = 0;
@@ -179,12 +207,10 @@ export class SpeechTurnDetector {
     return { pcm, startMs, endMs: cutFrame * FRAME_MS, endsTurn };
   }
 
-  /** Removes the frames before `end` and returns them from the lead-in onwards. */
-  private takeFrames(startFrame: number, end: number): Buffer {
+  /** The frames before `endFrame`, from the lead-in onwards. */
+  private recording(startFrame: number, endFrame: number): Buffer {
     const start = Math.max(0, startFrame - PADDING_FRAMES - this.firstFrame);
-    const pcm = Buffer.concat(this.frames.slice(start, end));
-    this.forget(end);
-    return pcm;
+    return Buffer.concat(this.frames.slice(start, endFrame - this.firstFrame));
   }
 
   private forget(count: number): void {

@@ -199,6 +199,9 @@ for `speech_server` (`stt/speech-turn-detector.ts`, `stt/batch-stt.ts`):
   counts as speech.
 - A turn ends after 0.7 seconds of pause and keeps 0.3 seconds of audio before
   and after it. Sounds shorter than 0.16 seconds are dropped.
+- Sound 20 dB softer than the voice counts as pause, so a television does not
+  hold back the answer. If it still goes on when the pause is over, it becomes a
+  turn of its own; otherwise it was the voice fading and stays in its turn.
 - Speech longer than 30 seconds is sent in pieces, split at a quiet point. The
   pieces come back as one transcript, for up to two minutes without a pause.
 - Transcripts arrive in the order the turns were spoken. A request that fails

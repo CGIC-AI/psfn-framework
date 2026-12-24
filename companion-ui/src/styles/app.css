@@ -370,7 +370,7 @@ button:focus-visible {
   height: 100%;
   display: grid;
   place-items: center;
-  padding: calc(max(1rem, env(safe-area-inset-top)) + 6.7rem) 1rem calc(3.5rem + env(safe-area-inset-bottom));
+  padding: calc(max(1rem, env(safe-area-inset-top)) + 6.7rem) 1rem calc(9.6rem + env(safe-area-inset-bottom));
 }
 
 .avatar-character {
@@ -522,8 +522,8 @@ button:focus-visible {
 .avatar-reaction {
   position: absolute;
   left: 50%;
-  bottom: calc(2.5rem + env(safe-area-inset-bottom));
-  z-index: 6;
+  bottom: calc(10.6rem + env(safe-area-inset-bottom));
+  z-index: 8;
   padding: 0.45rem 0.8rem;
   border: 1px solid rgba(201, 163, 90, 0.42);
   border-radius: 999px;
@@ -581,46 +581,13 @@ button:focus-visible {
 .avatar-gesture-hint {
   position: absolute;
   left: 50%;
-  bottom: calc(0.35rem + env(safe-area-inset-bottom));
+  bottom: calc(8.2rem + env(safe-area-inset-bottom));
   width: min(92vw, 520px);
   margin: 0;
   color: var(--color-muted);
   font-size: 0.75rem;
   text-align: center;
   transform: translateX(-50%);
-}
-
-.avatar-voice-control {
-  position: absolute;
-  right: max(1rem, env(safe-area-inset-right));
-  bottom: calc(2.5rem + env(safe-area-inset-bottom));
-  z-index: 7;
-  display: grid;
-  justify-items: end;
-  gap: 0.35rem;
-  max-width: min(72vw, 340px);
-}
-
-.avatar-voice-control button {
-  min-height: 44px;
-  border-radius: 999px;
-  background: rgba(255, 253, 248, 0.94);
-  color: var(--color-ink);
-}
-
-.avatar-voice-control button.active {
-  background: var(--color-blue-soft);
-  box-shadow: 0 0 0 3px rgba(143, 187, 232, 0.2);
-}
-
-.avatar-voice-control p {
-  margin: 0;
-  padding: 0.35rem 0.55rem;
-  border-radius: 0.7rem;
-  background: rgba(255, 253, 248, 0.9);
-  color: var(--color-muted);
-  font-size: 0.72rem;
-  text-align: right;
 }
 
 @keyframes avatar-breathe {

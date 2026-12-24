@@ -9,36 +9,36 @@ const manifest = (name: string) => Response.json({
   schema: 'psfn.avatar/1', name, motions: [],
   models: [{ id: 'one', sha256: 'a'.repeat(64), bytes: 10, deviceClass: 'desktop', materialRoles: {} }],
 });
-const find = (initialProps: { id: string | null; wanted: boolean }) =>
-  renderHook(({ id, wanted }) => useCompanionAvatar(id, wanted), { initialProps });
+const find = (initialProps: { id: string | null; connected: boolean }) =>
+  renderHook(({ id, connected }) => useCompanionAvatar(id, connected), { initialProps });
 
 beforeEach(() => { open.mockReset(); });
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('the avatar a companion brings along', () => {
-  it('is asked for once, when somebody wants to see her', async () => {
+  it('is asked for once, as soon as she is connected', async () => {
     open.mockImplementation(async () => manifest('Nova'));
-    const { result, rerender } = find({ id: 'nova', wanted: false });
+    const { result, rerender } = find({ id: 'nova', connected: false });
     expect(result.current.state).toBe('unknown');
     expect(open).not.toHaveBeenCalled();
-    rerender({ id: 'nova', wanted: true });
+    rerender({ id: 'nova', connected: true });
     await waitFor(() => { expect(result.current.state).toBe('ready'); });
     expect(open).toHaveBeenCalledWith('/companion-ui/companions/nova/avatar/manifest.json', expect.any(AbortSignal));
-    rerender({ id: 'nova', wanted: false });
-    rerender({ id: 'nova', wanted: true });
+    rerender({ id: 'nova', connected: false });
+    rerender({ id: 'nova', connected: true });
     expect(result.current.avatar?.manifest.name).toBe('Nova');
     expect(open).toHaveBeenCalledOnce();
   });
 
   it('is nobody’s business while signed out, and gone after signing out', async () => {
     open.mockImplementation(async () => manifest('Nova'));
-    const { result, rerender } = find({ id: null, wanted: true });
+    const { result, rerender } = find({ id: null, connected: true });
     expect(open).not.toHaveBeenCalled();
-    rerender({ id: 'nova', wanted: true });
+    rerender({ id: 'nova', connected: true });
     await waitFor(() => { expect(result.current.state).toBe('ready'); });
-    rerender({ id: null, wanted: true });
+    rerender({ id: null, connected: true });
     expect(result.current).toMatchObject({ state: 'unknown', avatar: null });
-    rerender({ id: 'nova', wanted: false });
+    rerender({ id: 'nova', connected: false });
     expect(result.current.state).toBe('unknown');
   });
 
@@ -46,8 +46,8 @@ describe('the avatar a companion brings along', () => {
     let answerNova: (response: Response) => void = () => undefined;
     open.mockImplementationOnce(() => new Promise((resolve) => { answerNova = resolve; }));
     open.mockImplementationOnce(async () => new Response('', { status: 404 }));
-    const { result, rerender } = find({ id: 'nova', wanted: true });
-    rerender({ id: 'meadow', wanted: true });
+    const { result, rerender } = find({ id: 'nova', connected: true });
+    rerender({ id: 'meadow', connected: true });
     await waitFor(() => { expect(result.current.state).toBe('none'); });
     await act(async () => { answerNova(manifest('Nova')); });
     expect(result.current).toMatchObject({ state: 'none', avatar: null });
@@ -57,7 +57,7 @@ describe('the avatar a companion brings along', () => {
   it('tells a failure from a companion without an avatar, and asks again on request', async () => {
     open.mockImplementationOnce(async () => new Response('', { status: 503 }));
     open.mockImplementationOnce(async () => manifest('Nova'));
-    const { result } = find({ id: 'nova', wanted: true });
+    const { result } = find({ id: 'nova', connected: true });
     await waitFor(() => { expect(result.current.state).toBe('failed'); });
     act(() => { result.current.retry(); });
     await waitFor(() => { expect(result.current.state).toBe('ready'); });

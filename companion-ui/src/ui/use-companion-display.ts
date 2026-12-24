@@ -61,6 +61,7 @@ export function useCompanionDisplay(companionId: string | null, hasOwnAvatar = f
   return {
     ...selected,
     mode: selected.mode ?? (hasOwnAvatar ? 'model' as const : 'none' as const),
+    hasOwnAvatar,
     quality,
     setQuality,
     available: companionId !== null,

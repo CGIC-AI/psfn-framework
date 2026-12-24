@@ -1,0 +1,141 @@
+import { PersonStanding, RotateCcw, UserRound } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import type { EmbodimentAction } from '../lib/embodiment/actions.js';
+import { showAvatar } from '../lib/embodiment/avatar-source.js';
+import type { BodyRegion, EmbodimentStage, QualityChoice, StageView, TurnState } from '../lib/embodiment/index.js';
+import { AvatarModelError } from '../lib/embodiment/model-file.js';
+import type { OwnAvatar } from './use-companion-avatar.js';
+import '../styles/companion-stage.css';
+
+type Status = { readonly phase: 'loading'; readonly percent: number }
+  | { readonly phase: 'ready' | 'interrupted' }
+  | { readonly phase: 'failed'; readonly message: string };
+
+/** Her body on the page: loads the stage when it is needed and hands on what the conversation knows. */
+export function CompanionStage({
+  avatar, label, active, animated, quality, turn, action, voice, onTouch, onOtherAppearance,
+}: {
+  /** Her own avatar, or a file chosen on this device. */
+  avatar: OwnAvatar | File;
+  label: string;
+  active: boolean;
+  animated: boolean;
+  quality: QualityChoice;
+  turn: TurnState;
+  action: EmbodimentAction | null;
+  voice: AnalyserNode | null;
+  /** Returns true to keep the stroke; otherwise it turns the view. */
+  onTouch: (region: BodyRegion, event: PointerEvent) => boolean;
+  onOtherAppearance: () => void;
+}) {
+  const frameRef = useRef<HTMLDivElement>(null);
+  const onTouchRef = useRef(onTouch);
+  onTouchRef.current = onTouch;
+  const [stage, setStage] = useState<EmbodimentStage | null>(null);
+  const [status, setStatus] = useState<Status>({ phase: 'loading', percent: 0 });
+  const [view, setView] = useState<StageView>('portrait');
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const life = new AbortController();
+    // A canvas that has given up its graphics context never draws again, so every stage gets a new one.
+    const canvas = document.createElement('canvas');
+    canvas.tabIndex = 0;
+    canvas.setAttribute('role', 'img');
+    canvas.addEventListener('contextmenu', (event) => { event.preventDefault(); });
+    frameRef.current?.append(canvas);
+    let created: EmbodimentStage | null = null;
+    let shown = false;
+    const report = (next: Status): void => { if (!life.signal.aborted) setStatus(next); };
+    const loading = (share: number): void => {
+      const percent = Math.floor(share * 100);
+      if (!life.signal.aborted) setStatus(current => current.phase === 'loading' && current.percent === percent ? current : { phase: 'loading', percent });
+    };
+    const fail = (error: unknown): void => {
+      report({ phase: 'failed', message: error instanceof AvatarModelError ? error.message : `${label} could not be shown in 3D.` });
+    };
+    loading(0);
+    // Keeps three.js out of the bundle that opens the chat.
+    import('../lib/embodiment/index.js').then(async ({ createEmbodimentStage }) => {
+      if (life.signal.aborted) return;
+      created = createEmbodimentStage(canvas, {
+        onTouch: (region, event) => onTouchRef.current(region, event),
+        onInterrupted: (interrupted) => {
+          if (interrupted) report({ phase: 'interrupted' });
+          else if (shown) report({ phase: 'ready' });
+          else loading(1);
+        },
+        onFailed: fail,
+      });
+      setStage(created);
+      if (avatar instanceof File) await created.load({ data: avatar, deviceClass: created.deviceClass(quality) }, life.signal);
+      else await showAvatar(created, avatar.source, avatar.manifest, { quality, signal: life.signal, onProgress: loading });
+      shown = true;
+      report({ phase: 'ready' });
+    }).catch(fail);
+    return () => {
+      life.abort();
+      created?.dispose();
+      setStage(null);
+      canvas.remove();
+    };
+  }, [avatar, quality, attempt]);
+
+  useEffect(() => {
+    frameRef.current?.querySelector('canvas')?.setAttribute('aria-label',
+      `${label} in 3D. Drag to look around, pinch or scroll to come closer. Arrow keys, plus and minus do the same.`);
+  }, [label, stage]);
+  useEffect(() => { stage?.setTurn(turn); }, [stage, turn]);
+  useEffect(() => { stage?.setSpeech(voice); }, [stage, voice]);
+  useEffect(() => { stage?.setPaused(!active); }, [stage, active]);
+  useEffect(() => { stage?.setStill(!animated); }, [stage, animated]);
+  const ready = status.phase === 'ready';
+  // She arrives in the mood she is in; the stage ignores what it has acted out before.
+  useEffect(() => { if (ready && action) stage?.act(action); }, [stage, action, ready]);
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!stage || !frame) return;
+    // The padding of the frame is what the page covers with its own controls; the picture runs under it.
+    const fit = (): void => {
+      const { paddingTop, paddingBottom } = getComputedStyle(frame);
+      const height = frame.clientHeight || 1;
+      stage.setView(view, { top: Number.parseFloat(paddingTop) / height || 0, bottom: Number.parseFloat(paddingBottom) / height || 0 });
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(frame);
+    return () => { observer.disconnect(); };
+  }, [stage, view]);
+
+  return (
+    <section className="companion-stage" data-phase={status.phase} aria-label={`${label} 3D avatar`}>
+      <div className="companion-stage-frame" ref={frameRef} />
+      {status.phase === 'loading' && (
+        <div className="companion-stage-notice" role="status">
+          <span className="companion-stage-glow" aria-hidden />
+          <p>{status.percent < 100 ? `${label} is on the way…` : 'Almost there…'}</p>
+          <progress max={100} value={status.percent} aria-label="Loading" />
+        </div>
+      )}
+      {status.phase === 'interrupted' && <div className="companion-stage-notice" role="status"><p>The picture was interrupted. One moment…</p></div>}
+      {status.phase === 'failed' && (
+        <div className="companion-stage-notice" role="alert">
+          <p>{status.message}</p>
+          <div className="companion-stage-choices">
+            <button type="button" onClick={() => { setAttempt(attempt + 1); }}>Try again</button>
+            <button type="button" onClick={onOtherAppearance}>Choose another appearance</button>
+          </div>
+        </div>
+      )}
+      {ready && (
+        <div className="companion-stage-views">
+          <button type="button" aria-label={view === 'portrait' ? 'Show the whole figure' : 'Show a portrait'}
+            onClick={() => { setView(view === 'portrait' ? 'full' : 'portrait'); }}>
+            {view === 'portrait' ? <PersonStanding aria-hidden /> : <UserRound aria-hidden />}
+          </button>
+          <button type="button" aria-label="Reset view" onClick={() => { stage?.resetView(); }}><RotateCcw aria-hidden /></button>
+        </div>
+      )}
+    </section>
+  );
+}

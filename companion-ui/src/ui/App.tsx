@@ -22,6 +22,7 @@ import {
   routeFleetApprovalDecision,
 } from '../lib/fleet-approval-routing.js';
 import { deriveArtifactShelfState, readArtifactPreview } from '../lib/artifacts.js';
+import { embodimentAction } from '../lib/embodiment-actions.js';
 import { FleetSessionClient } from '../lib/fleet-session.js';
 import {
   getServiceWorkerUpdateReady,
@@ -70,8 +71,9 @@ import { WishlistDrawer } from './wishlist-drawer.js';
 import { useCompanionTouch } from './use-companion-touch.js';
 import { useCompanionDisplay } from './use-companion-display.js';
 import { CompanionThreadMemory } from '../lib/stream/companion-thread-memory.js';
-import { VrmAvatarPlayer } from './vrm-avatar-player.js';
-import { useSpriteInputs } from './use-sprite-inputs.js';
+import { useCompanionAvatar } from './use-companion-avatar.js';
+import { useActsHere } from './use-primary-embodiment.js';
+import { PresencePanel, presenceOf, turnOf } from './presence-panel.js';
 import { getConnectionTone, presentAccess, websocketPath, type AccessState } from './companion-access.js';
 
 export function App() {
@@ -133,8 +135,14 @@ export function App() {
     verifyAccount,
   });
   const composer = useComposerController(`${fleet.activeCompanionId ?? 'guest'}:${streamState.session?.activeShardId ?? 'companion'}`);
-  const display = useCompanionDisplay(fleet.activeCompanionId ?? (access.state === 'guest' ? access.websocketPath : null));
-  const { base: avatarEmotion } = useSpriteInputs(streamState.emotion, null, activeView === 'avatar' && display.mode === 'model');
+  const ownAvatar = useCompanionAvatar(
+    access.state === 'signed_in' ? fleet.activeCompanionId : null,
+    streamState.connection === 'ready',
+  );
+  const display = useCompanionDisplay(
+    fleet.activeCompanionId ?? (access.state === 'guest' ? access.websocketPath : null),
+    ownAvatar.state === 'ready',
+  );
   const spriteEnabled = display.mode === 'sprite';
   const spriteManifest = useSpriteManifest(spriteEnabled && !display.spritePack);
   const selectedSpriteManifest = display.spritePack?.manifest
@@ -166,6 +174,27 @@ export function App() {
   const z02Link = useZ02Link(undefined, { audioRelay: z02AudioRelay });
   const voicePlayback = useVoicePlayback(streamState.voicePlayback, storeRef.current);
   const mouthOpen = voicePlayback.mouthOpen;
+  const presence = presenceOf({
+    access: access.state,
+    connecting,
+    hearing: browserMic.state.phase === 'active',
+    speaking: voicePlayback.active,
+    stream: streamState,
+  });
+  const actsHere = useActsHere(storeRef.current?.primaryEmbodiment, activeView === 'avatar' && overlay === null);
+  // Worked out anew when her view opens, so that a mood from long ago is not acted out then.
+  const bodyAction = useMemo(
+    () => activeView === 'avatar' ? embodimentAction(streamState) : null,
+    [activeView, streamState.emotion],
+  );
+  const body = {
+    avatar: display.file ?? ownAvatar.avatar,
+    quality: display.quality,
+    turn: turnOf(presence),
+    action: bodyAction,
+    voice: voicePlayback.analyser,
+    acts: actsHere,
+  };
 
   useEffect(() => {
     const { phase, detail } = browserMic.state;
@@ -525,6 +554,11 @@ export function App() {
     if (canSend) storeRef.current?.sendUserText(text, { interrupt: true });
   }
 
+  function stopReply() {
+    voicePlayback.stop();
+    storeRef.current?.interrupt();
+  }
+
   async function toggleBrowserMic(handsFree: boolean) {
     if (browserMic.state.phase === 'active' || browserMic.state.phase === 'requesting') {
       await browserMic.stop();
@@ -571,7 +605,7 @@ export function App() {
   }
 
   return (
-    <main className="app-shell">
+    <main className={`app-shell ${activeView === 'avatar' && display.mode === 'model' && body.avatar ? 'in-studio' : ''}`}>
       <div className="ornament ornament-left" aria-hidden />
       <div className="ornament ornament-right" aria-hidden />
       <button className="floating-button activity-button" type="button" onClick={() => setOverlay('activity')} aria-label="Open activity and events">
@@ -643,10 +677,7 @@ export function App() {
               generationStopActive={generationStopActive}
               onSendText={sendUserText}
               onStopGeneration={() => storeRef.current?.interrupt()}
-              onStopVoicePlayback={() => {
-                voicePlayback.stop();
-                storeRef.current?.interrupt();
-              }}
+              onStopVoicePlayback={stopReply}
               onToggleMic={() => { void toggleBrowserMic(false); }}
               voiceStopActive={voiceStopActive}
               targetLabel={streamState.session?.activeShardId
@@ -664,23 +695,31 @@ export function App() {
             animated={spriteAnimations}
             active={activeView === 'avatar'}
             displayMode={display.mode}
-            model={display.mode === 'model' && display.file ? (
-              <VrmAvatarPlayer file={display.file} active={activeView === 'avatar'}
-                animated={spriteAnimations} mouthOpen={mouthOpen} emotionalBase={avatarEmotion} label={identityLabel} />
-            ) : undefined}
+            body={body}
             mouthOpen={mouthOpen}
             toolActivity={latestToolActivity}
+            looking={access.state === 'signed_in' && ownAvatar.state === 'unknown'}
             onChooseAppearance={() => setOverlay('settings')}
+            onRetry={ownAvatar.state === 'failed' ? ownAvatar.retry : undefined}
             label={identityLabel}
             manifest={selectedSpriteManifest}
             emotion={streamState.emotion}
-            handsFreeActive={browserMic.state.phase === 'active' && browserMic.state.handsFree}
-            handsFreeAvailable={captureAuthorized}
-            handsFreeDetail={browserMic.state.handsFree || browserMic.state.phase === 'error'
-              ? browserMic.state.detail
-              : undefined}
             onInteraction={touch.interact}
-            onToggleHandsFree={() => { void toggleBrowserMic(true); }}
+            panel={(
+              <PresencePanel
+                label={identityLabel}
+                presence={presence}
+                stream={streamState}
+                speaking={voicePlayback.active}
+                microphone={browserMic.state}
+                voiceAvailable={captureAuthorized}
+                onToggleVoice={() => { void toggleBrowserMic(true); }}
+                composer={composer}
+                onSend={sendUserText}
+                onSignIn={login}
+                onStop={voiceStopActive || generationStopActive ? stopReply : undefined}
+              />
+            )}
           />
         )}
       />
@@ -692,7 +731,7 @@ export function App() {
         onApprovalDecision={(id, decision) => { void decideApproval(id, decision); }}
         onArtifactPreview={previewArtifact}
         updateReady={updateReady}
-        voiceNotice={composer.voiceNotice}
+        voiceNotice={activeView === 'avatar' ? null : composer.voiceNotice}
       />
       {overlay && (
         <OverlayFrame onClose={() => setOverlay(null)} side={overlay === 'activity' ? 'left' : 'right'}>

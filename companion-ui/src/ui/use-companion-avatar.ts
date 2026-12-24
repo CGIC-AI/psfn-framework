@@ -8,7 +8,7 @@ export interface OwnAvatar {
   readonly manifest: AvatarManifest;
 }
 
-/** `unknown` until somebody wants to see her. */
+/** `unknown` until the gateway has answered. */
 type Finding = { readonly state: 'unknown' | 'none' | 'failed'; readonly avatar: null }
   | { readonly state: 'ready'; readonly avatar: OwnAvatar };
 
@@ -17,11 +17,11 @@ const UNKNOWN: Finding = { state: 'unknown', avatar: null };
 // psfn-framework-h4fp.19: the gateway decides where avatars live; this line is the only one that knows.
 const companionBase = (companionId: string): string => `/companion-ui/companions/${companionId}`;
 
-/** Asks once per companion, when `wanted`, whether she has a body of her own. Pass null while signed out. */
-export function useCompanionAvatar(companionId: string | null, wanted: boolean): Finding & { retry: () => void } {
+/** Asks once per companion, when `connected`, whether she has a body of her own. Pass null while signed out. */
+export function useCompanionAvatar(companionId: string | null, connected: boolean): Finding & { retry: () => void } {
   const [found, setFound] = useState<{ companionId: string; finding: Finding } | null>(null);
   const finding = found?.companionId === companionId ? found.finding : UNKNOWN;
-  const asking = wanted && finding.state === 'unknown';
+  const asking = connected && finding.state === 'unknown';
 
   useEffect(() => {
     if (!companionId || !asking) return;

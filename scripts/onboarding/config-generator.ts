@@ -192,6 +192,13 @@ export function buildProvidersRegistry(plan: OnboardingPlan): unknown {
   };
 }
 
+/** A seed entry for another model: what it says about the seed's own price source and reasoning does not hold. */
+function withoutSeedModelClaims({ pricing: _pricing, ...entry }: Record<string, unknown>): Record<string, unknown> {
+  if (!isRecord(entry.capabilities)) return entry;
+  const { supportsReasoning: _supportsReasoning, ...capabilities } = entry.capabilities;
+  return { ...entry, capabilities };
+}
+
 /**
  * Re-point the seed's selected primary, extraction, and vision entries at the
  * chosen provider and operator-confirmed slugs. The dedicated vision entry
@@ -250,8 +257,10 @@ export function buildModelsRegistry(plan: OnboardingPlan): unknown {
     { entry: vision, slug: plan.models.visionModelSlug, provider: primaryProvider },
   ].map(({ entry, slug, provider }) => {
       const identity = isRecord(entry.identity) ? entry.identity : {};
+      // The seed's slugs are OpenRouter's.
+      const isSeedModel = provider.type === 'openrouter' && slug === identity.model;
       return {
-        ...entry,
+        ...(isSeedModel ? entry : withoutSeedModelClaims(entry)),
         ...(provider.type === 'generic_openai' ? { apiKind: 'openai-completions' } : {}),
         identity: {
           ...identity,
@@ -263,6 +272,7 @@ export function buildModelsRegistry(plan: OnboardingPlan): unknown {
     });
   return {
     schemaVersion: 1,
+    ...(isRecord(seed.pricing) ? { pricing: seed.pricing } : {}),
     promptCaching: isRecord(seed.promptCaching) ? seed.promptCaching : { enabled: true },
     models,
   };

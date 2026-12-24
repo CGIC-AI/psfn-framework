@@ -83,6 +83,7 @@
     resolveUnifiedSaveSettingsJsonConflict,
     normalizeStringList,
     parseBackupSettings,
+    pickChangedSettings,
     populateSimpleSettingsForm,
     rebaselineRawJsonByKey,
     resolveRawEditorOwnerFile,
@@ -126,6 +127,7 @@
   // ── Dirty tracking ──
   let initialSnapshot = $state('');
   let initialAdvancedSnapshot = $state('');
+  let initialPayloadJson = '{}';
   let dirty = $state(false);
   let curatedDirty = $state(false);
   let advancedDirty = $state(false);
@@ -905,6 +907,7 @@
   function resetDirtyTracking(preserveRawKeys: readonly RawEditorKey[] = []): void {
     initialSnapshot = computeSnapshot();
     initialAdvancedSnapshot = computeAdvancedSnapshot();
+    initialPayloadJson = JSON.stringify(collectCanonicalPayload());
     initialRawJsonByKey = rebaselineRawJsonByKey({
       currentJsonByKey: currentRawJsonByKey(),
       initialJsonByKey: initialRawJsonByKey,
@@ -1223,9 +1226,7 @@
 
   // One save action for the whole page: whatever is dirty — curated fields,
   // advanced canonical fields, and the provider registry — is routed through
-  // saveSettingsContract to the owner file each field belongs to. When the
-  // advanced canonical editor is dirty the full canonical payload is sent so
-  // advanced keys reach settings.json; otherwise only the curated payload goes.
+  // saveSettingsContract to the owner file each field belongs to.
   // Raw owner-file editors save directly to their files via their own scoped
   // actions. A raw editor with staged (dirty) edits is preserved across this
   // save's reload, and its owner file is skipped by the structured owner-file
@@ -1236,7 +1237,7 @@
     saving = true;
     try {
       const result = await saveSettingsContract(
-        advancedDirty ? collectCanonicalPayload() : collectSimplePayload(),
+        pickChangedSettings(collectCanonicalPayload(), JSON.parse(initialPayloadJson)),
       );
       let message = result.message;
       // Validation failures render inline at the curated control for each
@@ -1269,6 +1270,8 @@
   }
 
   async function saveRawSettings() {
+    // A new save attempt supersedes any lingering feedback.
+    setSaveFeedback(null);
     saving = true;
     try {
       const parsed = JSON.parse(settingsJson);
@@ -1282,7 +1285,9 @@
         return;
       }
 
-      const result = await updateSettings(parsed as Record<string, unknown>);
+      const result = await updateSettings(
+        pickChangedSettings(parsed as Record<string, unknown>, JSON.parse(initialAdvancedSnapshot)),
+      );
       applyValidationErrors(result);
       if (!result.ok) {
         flashRaw('settings', false, result.message || 'Failed to save settings.json');

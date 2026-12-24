@@ -797,6 +797,19 @@ export function collectSimpleSettingsPayload(
   };
 }
 
+/**
+ * What a save sends: the settings the operator changed since the page loaded. A save takes effect
+ * at once, and the rest of an open page can be older than the settings in use. It also shows what
+ * this companion has pinned for itself, which does not belong in the file all companions share.
+ */
+export function pickChangedSettings(
+  settings: Record<string, unknown>,
+  loaded: Record<string, unknown>,
+): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(settings)
+    .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(loaded[key])));
+}
+
 export function parseBackupSettings(json: string): Pick<
   SettingsSimpleFormState,
   'backupIntervalHours' | 'backupMaxRotating' | 'backupMaxWeekly' | 'backupMaxMonthly' | 'backupMirrorDir' | 'backupVerifyRestore'

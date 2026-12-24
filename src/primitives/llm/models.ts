@@ -47,6 +47,8 @@ export interface OpenAICompatibleEndpointModelConfig {
    * reach z.ai as `thinking: enabled` with no level. psfn-framework-rb7v1.
    */
   supportsReasoningEffort?: boolean;
+  /** Earlier assistant messages must carry `reasoning_content`, empty if need be (DeepSeek V4). */
+  requiresReasoningContent?: boolean;
 }
 
 function resolveRoutedThinkingFormat(
@@ -91,18 +93,21 @@ export function resolveRegisteredModel(
 
 /**
  * The catalogue's reasoning metadata for a provider/model, without handing out
- * a transport-capable Model: whether it reasons and its provider level names.
+ * a transport-capable Model: whether it reasons, its provider level names, and
+ * whether earlier assistant messages must carry `reasoning_content`.
  */
 export function resolveRegisteredReasoningMetadata(
   runtime: ModelLookupRuntime,
   provider: string,
   modelId: string,
-): { reasoning: boolean; thinkingLevelMap?: ThinkingLevelMap } | null {
+): { reasoning: boolean; thinkingLevelMap?: ThinkingLevelMap; requiresReasoningContent?: boolean } | null {
   const model = resolveRegisteredModel(runtime, provider, modelId);
   if (!model) return null;
+  const compat = model.compat as Model<'openai-completions'>['compat'];
   return {
     reasoning: model.reasoning === true,
     ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
+    ...(compat?.requiresReasoningContentOnAssistantMessages ? { requiresReasoningContent: true } : {}),
   };
 }
 
@@ -142,6 +147,7 @@ export function createOpenAICompatibleEndpointModel(
       ...(config.reasoning && config.supportsReasoningEffort
         ? { supportsReasoningEffort: true }
         : {}),
+      ...(config.requiresReasoningContent ? { requiresReasoningContentOnAssistantMessages: true } : {}),
     },
   };
 }

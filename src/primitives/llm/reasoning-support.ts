@@ -9,7 +9,12 @@ import {
   MODEL_THINKING_EFFORT_VALUES,
   type ModelThinkingEffort,
 } from '../../shared/contracts/runtime-base.js';
-import { resolveRegisteredReasoningMetadata, type ModelLookupRuntime } from './models.js';
+import { reasoningCannotBeDisabled } from './declared-reasoning.js';
+import {
+  resolveRegisteredReasoningMetadata,
+  type ModelLookupRuntime,
+  type OpenAICompatibleEndpointModelConfig,
+} from './models.js';
 import type { RoutingCandidate } from './routing.js';
 
 export type ReasoningSupportSource =
@@ -76,6 +81,46 @@ export function resolveCandidateReasoningSupport(
   if (candidate.thinkingEnabled === true) return supported('tuning_enabled');
   if (catalogueModel?.reasoning === true) return supported('catalogue');
   return { reasoning: false, levels: [], source: 'undeclared' };
+}
+
+/**
+ * How a routed call describes its model's reasoning to pi-ai, which then sends the requested effort or,
+ * without one, the model's off control. The off control goes out only when the card asks for no reasoning
+ * (`thinkingEnabled: false`, or a declared reasoning model that names no effort) and the model can stop:
+ * one that always reasons refuses it. Any other call without an effort carries no control and keeps the
+ * provider default (psfn-framework-xzt46, psfn-framework-rb7v1).
+ */
+export function resolveRoutedReasoning(
+  catalogue: ModelLookupRuntime,
+  candidate: ReasoningCandidate,
+  effortRequested: boolean,
+): Pick<
+  OpenAICompatibleEndpointModelConfig,
+  'reasoning' | 'thinkingLevelMap' | 'supportsReasoningEffort' | 'requiresReasoningContent'
+> {
+  const registered = resolveRegisteredReasoningMetadata(catalogue, candidate.provider, candidate.model);
+  const requiresReasoningContent = registered?.requiresReasoningContent === true;
+  const thinkingLevelMap = candidate.thinkingLevelMap ?? registered?.thinkingLevelMap;
+  const describe = (levels: ThinkingLevelMap | undefined) => ({
+    reasoning: true,
+    ...(levels ? { thinkingLevelMap: levels } : {}),
+    ...(candidate.thinkingLevelMap ? { supportsReasoningEffort: true } : {}),
+    ...(requiresReasoningContent ? { requiresReasoningContent } : {}),
+  });
+
+  if (effortRequested) {
+    return resolveCandidateReasoningSupport(catalogue, candidate).reasoning
+      ? describe(thinkingLevelMap)
+      : { reasoning: false };
+  }
+  const asksForNone = candidate.supportsReasoning
+    ?? (candidate.thinkingEnabled === false && registered?.reasoning === true);
+  if (asksForNone && !reasoningCannotBeDisabled(thinkingLevelMap)) return describe(thinkingLevelMap);
+  // Kept at its default the model may well reason, and pi-ai adds the content such a model requires only
+  // when it is described as reasoning; `off: null` then keeps the off control out.
+  return requiresReasoningContent && candidate.supportsReasoning !== false
+    ? describe({ ...thinkingLevelMap, off: null })
+    : { reasoning: false };
 }
 
 /** Bound a requested level to what the model accepts (pi-ai's own clamping order). */

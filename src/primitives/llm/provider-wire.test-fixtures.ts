@@ -67,7 +67,10 @@ export function useProviderWire(): { requests: ProviderWireRequest[]; reply: Pro
   return wire;
 }
 
-/** A gateway config whose models are reached through OpenRouter with a vault-held test key. */
+/**
+ * A gateway config whose models are reached through OpenRouter with a vault-held test key, the way
+ * providers.seed.json sets it up. Without `openRouterApiBaseUrl` pi's own catalogue entry is dispatched.
+ */
 export function openRouterWireConfig(
   dataDir: string,
   models: CanonicalModelRegistry['models'],
@@ -78,6 +81,7 @@ export function openRouterWireConfig(
     defaultContextWindow: 128_000,
     retryMaxAttempts: 0,
     retryBaseDelayMs: 0,
+    openRouterApiBaseUrl: 'https://openrouter.ai/api/v1',
     openRouterApiKeyRef: envCredential(KEY_ENV),
     credentialVault: VAULT,
     modelRegistry: { schemaVersion: 1, models },

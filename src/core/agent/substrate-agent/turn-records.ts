@@ -471,6 +471,7 @@ export function buildTurnRecord(input: {
   ])];
   const status = input.status ?? 'completed';
   const assistantMessageContent = (input.assistantMessageContent ?? input.response?.content ?? '').trim();
+  const authorName = input.message.authorName.trim();
   const model = input.response?.metadata.model ?? input.model?.trim();
   if (!model) {
     throw new Error('Turn record requires response metadata model or explicit model');
@@ -511,13 +512,15 @@ export function buildTurnRecord(input: {
       input.introspectionSensitivityDecision,
     ),
     ...(channelPrivacy ? { channelPrivacy } : {}),
+    // Text and name as the store keeps them: the background queue binds its jobs
+    // to this record and refuses a stored one that reads differently.
     userMessage: {
       role: input.speakerRole,
-      content: input.persistedUserMessageContent ?? input.message.content,
+      content: (input.persistedUserMessageContent ?? input.message.content).trim(),
       timestamp: input.message.timestamp.getTime(),
       sourceMessageId: input.message.id,
       authorId: input.message.authorId,
-      authorName: input.message.authorName,
+      ...(authorName ? { authorName } : {}),
       ...(input.message.replyToMessageId
         ? { replyToMessageId: input.message.replyToMessageId }
         : {}),

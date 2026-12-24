@@ -11,6 +11,8 @@ import {
 } from './turn-records.js';
 import type { AgentMessage } from '../../../boundary/pi-agent/index.js';
 import { executeToolCallsWithScheduler } from '../tool-call-scheduler.js';
+import { fingerprintBackgroundWorkTurnRecord } from '../background-work/types.js';
+import { normalizeTurnRecord } from '../../../persistence/sessions/turn-records.js';
 import type { ToolResultMessage } from '@earendil-works/pi-ai';
 import { createHash } from 'node:crypto';
 import {
@@ -368,6 +370,54 @@ describe('turn-records tool persistence', () => {
 
     expect(record.userMessage.content).toContain('Description: A catgirl sits on a server rack.');
     expect(record.userMessage.content).not.toBe('what did i send?');
+  });
+
+  // The background queue binds a turn's jobs to this record and refuses the
+  // stored one for good when it reads differently.
+  it.each([
+    ['a text that ends with a line break', { content: 'Where are the keys?\n' }],
+    ['a text that starts with a space', { content: ' Where are the keys?' }],
+    ['an author name with outer spaces', { authorName: ' User ' }],
+    ['an author without a name', { authorName: '' }],
+    ['a description added to a text with a line break', {}, 'what did i send?\n---\n'],
+  ])('reads the same before and after it is stored: %s', (_label, message, persistedUserMessageContent?: string) => {
+    const record = buildTurnRecord({
+      message: {
+        id: 'source-message-outer-space',
+        channelId: 'api:test',
+        channelType: 'api',
+        authorId: 'user-1',
+        authorName: 'User',
+        content: 'Where are the keys?',
+        timestamp: new Date(1_700_000_000_000),
+        ...message,
+      },
+      turnId: '019d2326-d9e1-701d-bcee-250d2cbb0e4e',
+      requestId: 'req-turn-records-outer-space',
+      startedAt: 1_700_000_000_000,
+      completedAt: 1_700_000_000_250,
+      userSessionEntryId: 1,
+      assistantSessionEntryId: 2,
+      response: {
+        content: 'On the shelf.\n',
+        channelId: 'api:test',
+        metadata: { model: 'test-model', inputTokens: 10, outputTokens: 6, durationMs: 250 },
+      },
+      turnMessages: [],
+      promptMode: 'default',
+      promptText: 'prompt',
+      contextMessageCount: 1,
+      memoryContextChars: 0,
+      trustLevel: 'regular',
+      speakerRole: 'user',
+      retrievalProvenanceRefs: [],
+      ...(persistedUserMessageContent ? { persistedUserMessageContent } : {}),
+      hashPromptText: () => 'prompt-hash',
+    });
+    const stored = normalizeTurnRecord(JSON.parse(JSON.stringify(record)), 'api:test');
+
+    expect(stored.userMessage).toEqual(record.userMessage);
+    expect(fingerprintBackgroundWorkTurnRecord(stored)).toBe(fingerprintBackgroundWorkTurnRecord(record));
   });
 
   it('records a durable location when the turn carried a bound satellite placeId', () => {

@@ -516,7 +516,6 @@ export async function transcribeOpusStream(
           sampleRateHz: 48_000,
           channels: 2,
           encoding: 'pcm_s16le',
-          model: runtime.config.deepgramModel,
           interimResults: true,
         }, signal);
         sessionRef.current = started;
@@ -546,7 +545,8 @@ export async function transcribeOpusStream(
     }
   })();
 
-  let finalTranscript = '';
+  // A provider may close several segments in one turn; together they are what was said.
+  const finalSegments: string[] = [];
   let latestPartial = '';
   let streamError: unknown;
 
@@ -580,9 +580,7 @@ export async function transcribeOpusStream(
           continue;
         }
 
-        if (transcriptText.length >= finalTranscript.length) {
-          finalTranscript = transcriptText;
-        }
+        finalSegments.push(transcriptText);
       }
     } catch (error) {
       streamError = error;
@@ -608,7 +606,7 @@ export async function transcribeOpusStream(
     });
   }
 
-  return { transcript: finalTranscript || latestPartial, pcmBytes };
+  return { transcript: finalSegments.join(' ') || latestPartial, pcmBytes };
 }
 
 type TtsStreamSession = { audio: AsyncIterable<{ audio: Uint8Array }>; cancel(reason: string): Promise<void> };

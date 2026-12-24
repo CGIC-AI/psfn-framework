@@ -444,7 +444,7 @@ export class DeepgramStreamingSttConnector implements StreamingSttConnector {
 
   private openSocket(config: SttStreamConfig): WebSocketLike {
     const url = new URL(this.endpoint);
-    url.searchParams.set('model', config.model ?? this.model);
+    url.searchParams.set('model', this.model);
     url.searchParams.set('encoding', mapEncodingToDeepgram(config.encoding));
     url.searchParams.set('sample_rate', String(config.sampleRateHz));
     url.searchParams.set('channels', String(config.channels));

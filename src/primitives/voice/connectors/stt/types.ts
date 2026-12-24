@@ -6,7 +6,6 @@ export interface SttStreamConfig {
   encoding: SttAudioEncoding;
   language?: string;
   interimResults?: boolean;
-  model?: string;
 }
 
 export interface SttTranscriptChunk {

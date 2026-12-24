@@ -872,7 +872,6 @@ export function createApiVoiceWebSocketRuntime(
       sampleRateHz: 48_000,
       channels: 1,
       encoding: 'pcm_s16le',
-      model: options.config.deepgramModel,
       interimResults: true,
     },
     ttsRequest: {

@@ -68,10 +68,28 @@ describe('Companion', () => {
     const lowered = place(vrm, 'rightHand').y;
     await companion.learn([{ id: 'wave', kind: 'gesture', gesture: 'wave', loop: false, data: motionFile({ seconds: 2, lift: 1.4 }) }], signal);
     companion.act(action({ gesture: 'wave' }));
-    run(companion, 1);
+    expect(companion.liftedHands()).toEqual([]);
+    run(companion, 0.4);
+    // Half way up the arm only passes by.
+    expect(place(vrm, 'rightHand').y).toBeGreaterThan(place(vrm, 'rightLowerArm').y);
+    expect(companion.liftedHands()).toEqual([]);
+    run(companion, 0.6);
     expect(place(vrm, 'rightHand').y).toBeGreaterThan(lowered + 0.6);
+    // The camera has to see how far she reaches, fingers included.
+    expect(companion.liftedHands()).toHaveLength(1);
+    expect(companion.liftedHands()![0]!.y).toBeGreaterThan(place(vrm, 'rightHand').y);
     run(companion, 2);
     expect(place(vrm, 'rightHand').y).toBeCloseTo(lowered, 1);
+    expect(companion.liftedHands()).toBeNull();
+  });
+
+  it('does not ask for room while she only talks with her hands', async () => {
+    const { vrm, companion } = await open();
+    await companion.learn([{ id: 'talk', kind: 'talking', loop: true, data: motionFile({ seconds: 2, lift: 1.4 }) }], signal);
+    companion.setTurn('talking');
+    run(companion, 1);
+    expect(place(vrm, 'rightHand').y).toBeGreaterThan(place(vrm, 'rightLowerArm').y);
+    expect(companion.liftedHands()).toBeNull();
   });
 
   it.each([

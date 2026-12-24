@@ -124,7 +124,8 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     if (governor.frame(elapsed)) sharpen(governor);
     const calm = still || lessMotion.matches;
     const expressing = (): boolean => companion?.expressing ?? false;
-    const changing = [view.advance(elapsed, companion?.headMoved ?? new Vector3()), stale, !calm, expressing()];
+    const moved = view.advance(elapsed, companion?.headMoved ?? new Vector3(), companion?.liftedHands() ?? null);
+    const changing = [moved, stale, !calm, expressing()];
     current.advance(elapsed, view.camera.position, calm);
     if (!changing.includes(true) && !expressing()) return;
     stale = false;

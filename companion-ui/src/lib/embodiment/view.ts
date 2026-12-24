@@ -7,6 +7,9 @@ const GLIDE_SECONDS = 0.7;
 const FOLLOW_SECONDS = 0.4;
 /** Metres her head moves by breathing and shifting her weight; the camera ignores that much. */
 const SWAY = 0.06;
+/** How near the edge of the picture a lifted hand may come, and how far the lens opens for it at most. */
+const EDGE = 0.92;
+const WIDEST = 0.5;
 const DEGREE = Math.PI / 180;
 /** Level with her, a little above at most, and never from under the floor. */
 const POLAR = { min: 58 * DEGREE, max: 97 * DEGREE };
@@ -62,10 +65,14 @@ export class View {
 
   reset(): void { this.reframe('glide home'); }
 
-  /** Moves the camera on; true while anything changes. `headMoved` is how far her head is from where it rests. */
-  advance(dt: number, headMoved: Vector3): boolean {
+  /**
+   * Moves the camera on; true while anything changes. `headMoved` is how far her head is from where it
+   * rests, `hands` are the ones she lifts right now, or null while she makes no gesture.
+   */
+  advance(dt: number, headMoved: Vector3, hands: readonly Vector3[] | null): boolean {
     const { controls, glide, shot } = this;
     if (!shot) return false;
+    const opened = this.makeRoom(dt, hands);
     const { radius, height } = this.here();
     const step = this.follow(dt, headMoved, radius);
     if (glide) {
@@ -81,7 +88,7 @@ export class View {
       controls.target.add(step);
       this.camera.position.add(step);
     }
-    return controls.update() || glide !== null;
+    return controls.update() || glide !== null || opened;
   }
 
   dispose(): void {
@@ -139,6 +146,20 @@ export class View {
     const step = headMoved.clone().multiplyScalar(share).sub(this.followed).multiplyScalar(1 - Math.exp(-dt / FOLLOW_SECONDS));
     this.followed.add(step);
     return step;
+  }
+
+  /** Opens the lens for a hand that would leave a close picture, and closes it once the gesture is over. */
+  private makeRoom(dt: number, hands: readonly Vector3[] | null): boolean {
+    const { camera } = this;
+    const fits = (hand: Vector3): number => {
+      const { x, y } = hand.clone().project(camera);
+      return camera.zoom * EDGE / Math.max(Math.abs(x), Math.abs(y));
+    };
+    const wanted = hands ? Math.max(WIDEST, Math.min(camera.zoom, ...hands.map(fits))) : 1;
+    if (Math.abs(wanted - camera.zoom) < 1e-3) return false;
+    camera.zoom = approach(camera.zoom, wanted, dt, FOLLOW_SECONDS);
+    camera.updateProjectionMatrix();
+    return true;
   }
 
   private heightAt(radius: number, shot: Shot): number {

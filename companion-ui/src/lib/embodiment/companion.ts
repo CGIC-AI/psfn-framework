@@ -115,6 +115,17 @@ export class Companion {
     });
   }
 
+  /** The fingertips of the hands she lifts, for a camera that wants to show them; null while she makes no gesture. */
+  liftedHands(): Vector3[] | null {
+    if (!this.director.performing) return null;
+    return (['left', 'right'] as const).flatMap((side) => {
+      const elbow = this.place(`${side}LowerArm`);
+      const forearm = elbow && this.place(`${side}Hand`)?.sub(elbow);
+      // An arm on its way up or down sweeps far out to the side; only a hand held up is meant to be seen.
+      return forearm && forearm.y > forearm.length() * 0.6 ? [elbow.addScaledVector(forearm, 1.6)] : [];
+    });
+  }
+
   dispose(): void { this.body.dispose(); }
 
   private headPlace(): Vector3 { return this.place('head') ?? new Vector3(0, this.figure.eyes, 0); }

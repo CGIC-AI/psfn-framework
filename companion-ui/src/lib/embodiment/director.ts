@@ -71,7 +71,10 @@ export class Director {
     return this.head && { gesture: this.head.gesture, progress: this.head.time / HEAD_GESTURE_SECONDS[this.head.gesture] };
   }
 
-  /** True while she comes back from a gesture or from the body of a strong mood. */
+  /** True during a gesture or the body of a strong mood. */
+  get performing(): boolean { return this.current?.motion.loop === false; }
+
+  /** True while she comes back from it. */
   get recovering(): boolean {
     return this.current?.motion.loop === true && this.live.some(({ motion }) => !motion.loop);
   }

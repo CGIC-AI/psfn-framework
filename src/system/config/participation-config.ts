@@ -232,32 +232,26 @@ export function createDefaultReservationPhaseSettings(): ReservationPhaseSetting
   };
 }
 
+/** `shadow` runs the decision without delivering; `on` may bind a lease and send. */
+type EgressLeaseMode = 'off' | 'shadow' | 'on';
+
 /**
- * Tunables for the speaking-arbiter egress-lease phase (bible §8.5/§12.2, §18,
- * §20.1, jp36.5.1.3). This is phase 2: the exclusive send-once binding at
- * delivery ("bind only at egress"). It is the ONLY place the social pot is
- * actually drawn and the fenced egress lease is acquired, after the Law-36
- * single-probe breaker gate, the lease-threshold-bias confidence bar, and
- * speak-least fairness admit the turn.
+ * Owner-file settings of the speaking arbiter's egress lease (bible §8.5/§12.2,
+ * §18, §20.1): the exclusive send-once binding at delivery ("bind only at
+ * egress"). It is the only place where the social pot is drawn and the fenced
+ * lease is acquired, after the Law-36 single-probe breaker gate, the confidence
+ * bar and speak-least fairness admit the turn.
  */
-interface EgressLeasePhaseSettings {
-  /**
-   * Whether the arbiter actually binds a lease and delivers autonomous room
-   * replies. Defaults to OFF: promoting an observed candidate to a real
-   * autonomous send is a new, CogSec-sensitive surface, so it is opt-in and
-   * fail-closed — with it disabled the observe/appraise path is unchanged and no
-   * autonomous reply is sent.
-   */
-  enabled: boolean;
+export interface EgressLeaseTunables {
+  mode: EgressLeaseMode;
   /**
    * Egress lease deadline window. A crashed holder's lease is reclaimable by
    * another turn once it lapses (bible §18 "lease expires during generation").
    */
   leaseTtlMs: number;
   /**
-   * The REAL social-pot draw amount bound at egress (charge-policy units) — the
-   * fatigue actually spent to speak (§8.5 "bind only at egress"), distinct from
-   * the phase-1 non-mutating funding peek.
+   * The social-pot draw bound at egress (charge-policy units): the fatigue
+   * actually spent to speak, unlike the funding peek of phase 1.
    */
   egressDrawUnits: number;
   /**
@@ -268,35 +262,13 @@ interface EgressLeasePhaseSettings {
   minReplyConfidence: number;
 }
 
-/**
- * Defaults factory (owner-file / settings pattern). All numeric tunables live
- * inside the function body — never as module-level tuning constants — so the
- * hardcoded-settings gate stays satisfied and Garden/config can own overrides.
- */
-function createDefaultEgressLeasePhaseSettings(): EgressLeasePhaseSettings {
+export function createDefaultEgressLeaseTunables(): EgressLeaseTunables {
   return {
-    enabled: false,
+    mode: 'on',
     leaseTtlMs: 60 * 1000,
     egressDrawUnits: 1,
     minReplyConfidence: 0.5,
   };
-}
-
-/** Operator-owned room-egress posture. Public defaults stay fail-closed. */
-type EgressLeaseMode = 'off' | 'shadow' | 'on';
-
-/**
- * Owner-file-exposed egress-lease policy (jp36.8.2 / jp36.5). `mode` replaces
- * the never-exposed boolean after qgqw.3 hardened the sender. `shadow` runs the
- * decision path without delivering; `on` may bind and send through the arbiter.
- */
-export interface EgressLeaseTunables extends Omit<EgressLeasePhaseSettings, 'enabled'> {
-  mode: EgressLeaseMode;
-}
-
-export function createDefaultEgressLeaseTunables(): EgressLeaseTunables {
-  const { enabled: _enabled, ...tunables } = createDefaultEgressLeasePhaseSettings();
-  return { mode: 'on', ...tunables };
 }
 
 // ── Owner-file parsers (jp36.8.2) ────────────────────────────────────────────

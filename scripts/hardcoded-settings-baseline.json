@@ -13323,10 +13323,10 @@
     },
     {
       "file": "src/system/config/participation-config.ts",
-      "name": "createDefaultEgressLeasePhaseSettings.minReplyConfidence",
+      "name": "createDefaultEgressLeaseTunables.minReplyConfidence",
       "value": "0.5",
       "form": "object-member",
-      "note": "Canonical owner-file/schema metadata createDefaultEgressLeasePhaseSettings.minReplyConfidence; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
+      "note": "Canonical owner-file/schema metadata createDefaultEgressLeaseTunables.minReplyConfidence; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
     },
     {
       "file": "src/system/config/participation-config.ts",

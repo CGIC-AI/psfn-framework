@@ -321,6 +321,26 @@ describe('episodic recall with quarantined roots and relationships (ik47b.4)', (
     }
   });
 
+  // The clean root is the third newest clean episode, behind thirty quarantined ones.
+  it('recall and lexical search: quarantined episodes never use up a scan', async () => {
+    const { subjectStore, controlStore } = stores();
+    const request = { ...visibility, sessionQuarantineFilter: quarantine, scanLimit: 3 };
+    const recall = async (store: PostgresEpisodicStore) => ({
+      foreground: await resolveEpisodicChains({
+        episodicStore: store,
+        sessionQuarantineFilter: quarantine,
+        request: { contextText: 'visit', ...request },
+        wrapError: error => (error instanceof Error ? error : new Error(String(error))),
+      }),
+      lexical: await searchEpisodicEpisodesLexically(store, { query: 'visit', ...request }),
+    });
+    const recalled = await recall(subjectStore);
+    expect(recalled).toEqual(await recall(controlStore));
+    expect(recalled.foreground.map(chain => chain.rootEpisodeId)).toEqual(['ep-mill-visit']);
+    expect(recalled.lexical.map(result => result.episode.id)).toEqual(['ep-mill-visit']);
+    expectNoQuarantinedMaterial(recalled);
+  });
+
   it('hybrid semantic + lexical search drops the quarantined root from both modes', async () => {
     const { subjectStore, controlStore } = stores();
     const search = async (store: PostgresEpisodicStore, withheld?: Set<string>) => (

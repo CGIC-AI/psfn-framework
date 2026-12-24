@@ -267,25 +267,29 @@ async function retrieveRankedEpisodicChains(
     episodicPolicy.maxEpisodesPerChain,
   );
   const quarantineFilter = input.sessionQuarantineFilter ?? null;
-  const episodes = (await store.listEpisodes({
-    limit: positiveIntegerOr(input.scanLimit, episodicPolicy.scanLimit),
-    order: 'desc',
-  })).map(episode => readEpisode(episode, input));
-  const episodeIndex = new Map(episodes.map(episode => [episode.id, episode]));
+  const scanLimit = positiveIntegerOr(input.scanLimit, episodicPolicy.scanLimit);
   const isRootCandidate = (candidate: EpisodeCandidate | null): candidate is EpisodeCandidate => (
     candidate !== null && candidate.score >= episodicPolicy.minRootMatchScore
   );
+  const episodes = await readRetained({
+    limit: scanLimit,
+    readPage: async offset => (await store.listEpisodes({ limit: scanLimit, offset, order: 'desc' }))
+      .map(episode => readEpisode(episode, input)),
+    rowId: episode => episode.id,
+    isRetained: (episode) => {
+      if (!isEpisodeQuarantined(quarantineFilter, episode)) return true;
+      if (
+        input.onQuarantineWithheld
+        && isRootCandidate(scoreEpisode(episode, queryTokens, normalizedQuery, input.scopeQuery))
+      ) {
+        input.onQuarantineWithheld({ kind: 'episode', id: episode.id });
+      }
+      return false;
+    },
+  });
+  const episodeIndex = new Map(episodes.map(episode => [episode.id, episode]));
   const roots = episodes
     .filter((episode) => {
-      if (isEpisodeQuarantined(quarantineFilter, episode)) {
-        if (
-          input.onQuarantineWithheld
-          && isRootCandidate(scoreEpisode(episode, queryTokens, normalizedQuery, input.scopeQuery))
-        ) {
-          input.onQuarantineWithheld({ kind: 'episode', id: episode.id });
-        }
-        return false;
-      }
       if (isEpisodeVisibleForTurn(episode, input)) return true;
       // Report only withheld episodes that would have matched the query.
       if (
@@ -409,15 +413,6 @@ export async function buildEpisodicChainFromRoot(
     ...(input.matchedTerms ?? []),
     ...(lexicalEvidence?.matchedTerms ?? []),
   ]);
-  const episodes = await store.listEpisodes({
-    limit: positiveIntegerOr(input.scanLimit, episodicPolicy.scanLimit),
-    order: 'desc',
-  });
-  const episodeIndex = new Map(
-    episodes.map(episode => [episode.id, readEpisode(episode, input)]),
-  );
-  episodeIndex.set(parsedRoot.id, parsedRoot);
-
   return await buildEpisodeChain({
     store,
     root: {
@@ -432,7 +427,8 @@ export async function buildEpisodicChainFromRoot(
     },
     queryTokens,
     normalizedQuery,
-    episodeIndex,
+    // The walk reads each episode it reaches from the store.
+    episodeIndex: new Map([[parsedRoot.id, parsedRoot]]),
     maxDepth: normalizeNonNegativeInteger(input.maxDepth, episodicPolicy.maxDepth),
     maxEpisodesPerChain: positiveIntegerOr(
       input.maxEpisodesPerChain,

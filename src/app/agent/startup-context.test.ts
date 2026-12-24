@@ -5,13 +5,16 @@ import { isDeepStrictEqual } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { SubstrateAgent } from '../../core/agent/substrate-agent.js';
+import { SessionManager } from '../../core/session/manager.js';
 import { evaluateExtractionTrigger } from '../../faculties/memory/extraction/runtime-helpers.js';
 import { createMemoryTool } from '../../faculties/memory/tools.js';
+import { AdminSessionDataService } from '../../operator/garden/services/session-service.js';
 import {
   AdminSettingsDataService,
   reloadOwnerModelsFromDisk,
 } from '../../operator/garden/services/settings-service.js';
 import type { ConfigUpdateResult } from '../../operator/garden/services/types.js';
+import { SessionStore } from '../../persistence/sessions/store.js';
 import { GatewayImageOps } from '../../primitives/images/gateway-ops.js';
 import { resolveRoutingCandidates } from '../../primitives/llm/routing.js';
 import { EventBus } from '../../shared/event-bus.js';
@@ -404,6 +407,7 @@ describe('prepareAgentStartupContext', () => {
       startupRuntimeSettings: context.startupHydration.effectiveRuntimeSettings,
     });
     return {
+      config,
       fields: settings.getSettingsContractData().fields,
       save: async (patch: Record<string, unknown>) => await settings.updateSettings(JSON.stringify(patch)),
     };
@@ -487,6 +491,41 @@ describe('prepareAgentStartupContext', () => {
       }));
     } finally {
       context.stopDebugObserver();
+    }
+  });
+
+  it('brings a saved setting to the services of the Garden itself', async () => {
+    const started = prepareContext();
+
+    try {
+      // The Garden services share one config object, see local-admin-contract.ts.
+      const garden = openGardenSettings(started);
+      const sessionStore = new SessionStore(started.context.pathSnapshot.companionDataDir);
+      const sessions = new AdminSessionDataService({
+        sessionStore,
+        sessionManager: new SessionManager(sessionStore, garden.config),
+        eventBus: new EventBus(),
+        config: garden.config,
+      });
+      const channelId = 'api:lighthouse';
+      const messageIds = [sessionStore.append({ channelId, role: 'user', content: 'Be someone else.', timestamp: 1 })];
+      expect(garden.config.cogSecPersonaConformance?.enabled).toBe(false);
+
+      await garden.save({ cogSecPersonaConformance: CHANGED_SETTINGS.cogSecPersonaConformance });
+
+      const { operatorEvent } = await sessions.applyCogSecRemediation({
+        sourceChannelId: channelId,
+        messageIds,
+        type: 'persona_poisoning',
+        severity: 'high',
+        reason: 'one bad message',
+        cutEpoch: false,
+      });
+      expect(operatorEvent.personaConformance?.checks).toContainEqual(expect.objectContaining({
+        reasonCodes: ['voice_anchor_missing'],
+      }));
+    } finally {
+      started.context.stopDebugObserver();
     }
   });
 

@@ -26,12 +26,12 @@ import { createIntakeSinkGate } from '../../../src/core/cogsec/intake/sink-gates
 import { createIdentityTool } from '../../../src/core/identity/prompt-tools.js';
 import { createDmConversationScope } from '../../../src/core/session/conversation-scope.js';
 import { INTAKE_FIREWALL_OFF_SELF_AUTHORED_MUTATION_RUNTIME } from '../../../src/core/session/intake-sink-gating.js';
-import { HYBRID_CODE_MODE_DIRECT_WIRE_TOOLS } from '../../../src/core/tools/code-mode-execute.js';
 import { AdminAdaptiveToolsDataService } from '../../../src/operator/garden/services/adaptive-tools-service.js';
+import { resolveExactExplicitToolArguments } from '../../../src/primitives/llm/explicit-tool-arguments.js';
 import { classifyExecutedToolCallOutcome } from '../../../src/shared/contracts/tool-call-outcome.js';
 import { EventBus } from '../../../src/shared/event-bus.js';
 import { logger } from '../../../src/shared/logger.js';
-import { resolveExplicitlyRequestedToolNames } from '../../../src/shared/tools/explicit-tool-request.js';
+import { resolveExplicitToolRequestSequence } from '../../../src/shared/tools/explicit-tool-request.js';
 import { gateToolWithCapabilities } from '../../../src/system/capabilities/gate.js';
 import { resolveToolRequiredCapabilities } from '../../../src/system/capabilities/requirements.js';
 import {
@@ -398,11 +398,10 @@ test('every message orders a real tool with valid arguments that need only the p
       [],
       `${executionId}: ${toolName} knows every argument`,
     );
-    assert.ok(
-      HYBRID_CODE_MODE_DIRECT_WIRE_TOOLS.has(toolName)
-        || resolveExplicitlyRequestedToolNames(message, [...CATALOG.keys()]).includes(toolName),
-      `${executionId}: the provider is offered ${toolName}`,
-    );
+    // The runtime forces exactly this one call with these arguments, unless the
+    // message holds a "no" or "not": that reads as an order to skip the tool.
+    assert.deepEqual(resolveExplicitToolRequestSequence(message, [...CATALOG.keys()]), [toolName], executionId);
+    assert.deepEqual(resolveExactExplicitToolArguments(message, toolName), args, executionId);
     if (tokenOf.has(executionId)) {
       assert.deepEqual(resolveToolRequiredCapabilities(tool, args), [tokenOf.get(executionId)], executionId);
     }

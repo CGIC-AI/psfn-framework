@@ -318,7 +318,7 @@ function withRunArgs(probeEntry, options) {
       return {
         ...probeEntry.args,
         contact_id: `matrix-missing-contact-${runToken}`,
-        reason_summary: 'Capability matrix no-send candidate probe',
+        reason_summary: 'Capability matrix dry-run candidate probe',
       };
     case 'git_write':
       return { ...probeEntry.args, path: `shakedown-capability-matrix-absent-${runToken}.md` };

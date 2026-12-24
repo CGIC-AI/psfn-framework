@@ -153,6 +153,33 @@ export function turnRecordPath(turnRecordsDir, sessionId, apiUserId) {
   return `${turnRecordsDir}/${encodeURIComponent(resolveSessionChannelId(sessionId, apiUserId))}.jsonl`;
 }
 
+export function extractHealthSnapshot(response) {
+  const envelope = response.body?.body ?? response.body ?? null;
+  return {
+    bodyStatus: envelope?.status ?? null,
+    uptimeSeconds: typeof envelope?.uptimeSeconds === 'number' ? envelope.uptimeSeconds : null,
+    healthCheckedAt: typeof envelope?.checkedAt === 'string' ? envelope.checkedAt : null,
+  };
+}
+
+export function inferProcessStartedAtMs(health) {
+  const checkedAtMs = Date.parse(health?.healthCheckedAt ?? '');
+  if (!Number.isFinite(checkedAtMs) || typeof health?.uptimeSeconds !== 'number') {
+    return null;
+  }
+  return checkedAtMs - (health.uptimeSeconds * 1000);
+}
+
+/**
+ * When the agent behind the gateway started, or null when /health does not say.
+ * Without its agent the gateway answers with its own uptime.
+ */
+export function agentStartedAtMs(response) {
+  const health = response.body?.body ?? response.body;
+  if (health?.continuity?.checks?.gatewayLink?.meta?.agentConnected !== true) return null;
+  return inferProcessStartedAtMs(extractHealthSnapshot(response));
+}
+
 /** Generic JSONL reader: tolerant of blank lines and partial trailing writes. */
 export function readJsonl(path) {
   if (!existsSync(path)) return [];

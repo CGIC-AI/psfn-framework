@@ -10,6 +10,7 @@
 import { join } from 'node:path';
 
 import {
+  agentStartedAtMs,
   describeChatDispatchFailure,
   postChatCompletion,
   requireCaseChatHeaders,
@@ -105,7 +106,7 @@ const UNKNOWN_EMBEDDING_ATTRIBUTION_QUERY = `
 // call, and one from an inter-companion conversation is charged to that
 // conversation's lane.
 const ORDINARY_APPRAISAL_QUERY = `
-  select job_id, source_turn_id, state, reason_code
+  select job_id, source_turn_id, state, reason_code, completed_at_ms
   from agent_background_work_jobs
   where kind = 'emotion_appraisal'
     and state in ('succeeded', 'failed')
@@ -114,7 +115,8 @@ const ORDINARY_APPRAISAL_QUERY = `
   order by completed_at_ms desc
   limit 1
 `;
-// An older call may predate the running build or its models.json.
+// A call from before the agent's last start says nothing about the running build
+// or its models.json, so the case takes the later of that start and this age.
 const ORDINARY_APPRAISAL_MAX_AGE_MS = 24 * 60 * 60_000;
 
 export const MODEL_LANE_DISPATCH_TIMEOUT_MS = 120_000;
@@ -376,11 +378,17 @@ export function buildHardeningCases(ctx, services, options = {}) {
               }
             };
             // (3) Background lane: the newest appraisal an ordinary turn caused.
-            const [ordinaryAppraisal = null] = await readProof(
+            const [agentStartMs = null] = await readProof('agent_start_read', async () => [
+              agentStartedAtMs(await services.fetchJson(
+                `${services.apiBase}/health`,
+                { signal: dispatchSignal },
+              )),
+            ]);
+            const [ordinaryAppraisal = null] = agentStartMs === null ? [] : await readProof(
               'ordinary_appraisal_read',
               () => services.pgAll(
                 ORDINARY_APPRAISAL_QUERY,
-                [Date.now() - ORDINARY_APPRAISAL_MAX_AGE_MS],
+                [Math.max(agentStartMs, Date.now() - ORDINARY_APPRAISAL_MAX_AGE_MS)],
               ),
             );
             const ledgerRows = await readProof('ledger_read', () => services.gatewayPgAll(
@@ -412,8 +420,12 @@ export function buildHardeningCases(ctx, services, options = {}) {
             if (!ordinaryAppraisal && proofQueryFailures.length + ownTurnFailures.length === 0) {
               throw new CaseConfigurationError(
                 'unmet_precondition:ordinary_appraisal',
-                'model_lane_attribution found no emotion appraisal of an ordinary turn from the last 24 hours, '
-                  + 'and testing-harness turns never cause one; its interactive and vision charges are right',
+                `${agentStartMs === null
+                  ? 'model_lane_attribution cannot tell when the running agent started, so no emotion appraisal '
+                    + 'counts as its own'
+                  : 'model_lane_attribution found no emotion appraisal of an ordinary turn from the last 24 hours '
+                    + 'and since the agent started, and testing-harness turns never cause one'
+                }; its interactive and vision charges are right`,
               );
             }
             return normalizeCustomOutcome({

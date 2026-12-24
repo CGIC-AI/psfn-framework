@@ -78,18 +78,25 @@ export class GatewayApiRuntime implements ApiServerRuntime {
   }
 
   async handleTelemetryIngest(event: ExternalTelemetryEvent): Promise<ApiTelemetryIngestRpcResult> {
+    const result = await this.routeTelemetry(event);
+    if (!result.ok) {
+      // The sender is usually a device whose responses nobody reads.
+      log.warn('Refused a telemetry event', {
+        reason: result.error.type,
+        source: event.source,
+        principalId: event.auth?.principalId,
+      });
+    }
+    return result;
+  }
+
+  private async routeTelemetry(event: ExternalTelemetryEvent): Promise<ApiTelemetryIngestRpcResult> {
     const registry = this.options.satelliteRegistryProvider?.();
     const observation = registry
       ? resolveSharedSatelliteObservationDeliveries({ event, registry })
       : null;
     if (observation && !observation.ok) {
       const { type, message } = observation;
-      // The sender is usually a device whose responses nobody reads.
-      log.warn('Refused a satellite observation', {
-        reason: type,
-        source: event.source,
-        principalId: event.auth?.principalId,
-      });
       return { ok: false, error: { status: 403, type, message } };
     }
     if (observation) {

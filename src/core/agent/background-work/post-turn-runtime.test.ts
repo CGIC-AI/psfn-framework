@@ -708,6 +708,11 @@ describe('executePostTurnBackgroundWork', () => {
       await expect(drain).resolves.toBeUndefined();
 
       expect(complete).toHaveBeenCalledTimes(1);
+      expect(complete.mock.calls[0]?.[2]?.correlation).toMatchObject({
+        turnId: record.turnId,
+        callType: 'summary',
+        originStage: 'session.compaction.summary',
+      });
       expect(store.getCompactionSummaries(capturedOwner)).toHaveLength(1);
       expect(store.getCompactionSummaries(futureOwner)).toHaveLength(0);
     } finally {

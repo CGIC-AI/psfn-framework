@@ -97,17 +97,22 @@ export function requireSatelliteDispatchAuth(env, prefix, caseId) {
 
 /**
  * Report one observation as the satellite itself. The gateway refuses an
- * observation sent with any other credential, so the harness bearer cannot.
+ * observation sent with any other credential, so the harness bearer cannot. The
+ * agent refuses one that names no conversation of that satellite, so it names
+ * the one the satellite's chat turns use.
  */
 export async function postPresenceTelemetry(
   services,
-  satelliteId,
+  env,
+  prefix,
   apiKey,
   scope,
   payload,
   nonce,
   signal,
 ) {
+  const names = satelliteEnvNames(prefix);
+  const satelliteId = envText(env, names.satelliteId);
   return services.fetchJson(`${services.apiBase}/v1/telemetry/ingest`, {
     method: 'POST',
     headers: {
@@ -120,6 +125,7 @@ export async function postPresenceTelemetry(
       timestamp: new Date().toISOString(),
       nonce,
       scope,
+      channelId: `satellite:${envText(env, names.claimType)}:${envText(env, names.sessionId)}`,
       payload: { satelliteId, ...payload },
     }),
     signal,

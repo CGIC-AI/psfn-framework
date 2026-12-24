@@ -30,6 +30,8 @@ import {
 import * as probe from './lib/probe.mjs';
 import {
   createChatHeaderBuilder,
+  extractHealthSnapshot,
+  inferProcessStartedAtMs,
   withTestingHarnessProvenance,
 } from './lib/probe.mjs';
 import {
@@ -591,24 +593,6 @@ function readJson(path) {
 function readJsonIfExists(path) {
   if (!existsSync(path)) return null;
   return readJson(path);
-}
-
-
-function extractHealthSnapshot(response) {
-  const envelope = response.body?.body ?? response.body ?? null;
-  return {
-    bodyStatus: envelope?.status ?? null,
-    uptimeSeconds: typeof envelope?.uptimeSeconds === 'number' ? envelope.uptimeSeconds : null,
-    healthCheckedAt: typeof envelope?.checkedAt === 'string' ? envelope.checkedAt : null,
-  };
-}
-
-function inferProcessStartedAtMs(health) {
-  const checkedAtMs = Date.parse(health?.healthCheckedAt ?? '');
-  if (!Number.isFinite(checkedAtMs) || typeof health?.uptimeSeconds !== 'number') {
-    return null;
-  }
-  return checkedAtMs - (health.uptimeSeconds * 1000);
 }
 
 function extractJsonObjectFromText(raw) {

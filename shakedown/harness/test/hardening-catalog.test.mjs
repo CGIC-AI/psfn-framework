@@ -20,6 +20,21 @@ const context = {
   primaryApiUserId: 'api-key-fixture',
 };
 
+const DAY_MS = 24 * 60 * 60_000;
+
+// What the gateway answers on /health while its agent has been up this long.
+function agentHealth(uptimeMs, agentConnected = true) {
+  return {
+    ok: true,
+    status: 200,
+    body: {
+      checkedAt: new Date().toISOString(),
+      uptimeSeconds: Math.floor(uptimeMs / 1000),
+      continuity: { checks: { gatewayLink: { meta: { agentConnected } } } },
+    },
+  };
+}
+
 const services = {
   apiBase: 'http://127.0.0.1:10153',
   apiUrl: 'http://127.0.0.1:10153/v1/chat/completions',
@@ -28,7 +43,7 @@ const services = {
   chatHeaders: fixtureChatHeaders,
   companionDataDir: '/round/companion-data',
   systemDataDir: '/round/system-data',
-  fetchJson: async () => ({ ok: true, status: 200, body: {} }),
+  fetchJson: async () => agentHealth(2 * DAY_MS),
   pgAll: async () => [],
   pgScalar: async () => 0,
   gatewayPgAll: async () => [],
@@ -323,11 +338,12 @@ const ORDINARY_APPRAISAL = {
   source_turn_id: 'turn-ordinary',
   state: 'succeeded',
   reason_code: 'completed',
+  completed_at_ms: Date.now() - 60 * 60_000,
 };
 
 // Run the case against a spend ledger and the appraisals that ordinary
 // conversation left in the companion database.
-async function runModelLaneCase({ ledger, appraisals }) {
+async function runModelLaneCase({ ledger, appraisals, health = agentHealth(2 * DAY_MS) }) {
   const originalFetch = globalThis.fetch;
   const reads = { appraisals: [], ledger: [], ledgerSql: '' };
   let dispatches = 0;
@@ -338,12 +354,16 @@ async function runModelLaneCase({ ledger, appraisals }) {
   const attribution = buildHardeningCases(context, {
     ...services,
     readJsonIfExists: () => LANE_MODELS,
+    fetchJson: async (url) => {
+      assert.equal(url, `${services.apiBase}/health`);
+      return health;
+    },
     waitForTurnRecord: async () => ({
       turnId: `turn-lane-${dispatches}`, status: 'completed', assistantMessage: { content: 'ok' },
     }),
     pgAll: async (_sql, params) => {
       reads.appraisals.push(params);
-      return appraisals;
+      return appraisals.filter((job) => job.completed_at_ms >= params[0]);
     },
     gatewayPgAll: async (sql, params) => {
       if (/call_kind = 'embedding'/u.test(sql)) return [];
@@ -395,9 +415,52 @@ test('model attribution proves its own turns and the newest ordinary appraisal b
   );
   // Whom the ordinary turn was with is none of the round's business.
   assert.doesNotMatch(reads.ledgerSql, /session_id|channel_id/u);
-  // An older call may predate the running build or its models.json.
   const [[finishedAfterMs]] = reads.appraisals;
-  assert.ok(Math.abs(startedAtMs - finishedAfterMs - 24 * 60 * 60_000) < 60_000);
+  assert.ok(Math.abs(startedAtMs - finishedAfterMs - DAY_MS) < 60_000);
+  assert.equal(
+    outcome.sideChecks.modelLane.ordinaryAppraisal.completed_at_ms,
+    ORDINARY_APPRAISAL.completed_at_ms,
+  );
+});
+
+test('an appraisal charged before the running agent started is no evidence about it (qph02)', async () => {
+  const ledger = [
+    ...OWN_TURN_ROWS,
+    laneRow('turn-ordinary', 'background', 'background', 'emotion.appraisal'),
+  ];
+  // The appraisal is an hour old in every run.
+  const younger = await runModelLaneCase({
+    ledger, appraisals: [ORDINARY_APPRAISAL], health: agentHealth(60_000),
+  });
+  assert.deepEqual(classifyCaseFailure(younger.error), {
+    status: 'coverage_hole',
+    reason: 'unmet_precondition:ordinary_appraisal',
+  });
+
+  const older = await runModelLaneCase({
+    ledger, appraisals: [ORDINARY_APPRAISAL], health: agentHealth(2 * 60 * 60_000),
+  });
+  assert.deepEqual(older.failures, []);
+});
+
+test('model attribution never passes while the start of the agent is unknown (qph02)', async () => {
+  const ledger = [
+    ...OWN_TURN_ROWS,
+    laneRow('turn-ordinary', 'background', 'background', 'emotion.appraisal'),
+  ];
+  for (const health of [
+    // Without its agent the gateway answers with its own uptime.
+    agentHealth(2 * DAY_MS, false),
+    { ok: false, status: 503, body: null },
+    { ok: true, status: 200, body: {} },
+  ]) {
+    const { error } = await runModelLaneCase({ ledger, appraisals: [ORDINARY_APPRAISAL], health });
+    assert.deepEqual(classifyCaseFailure(error), {
+      status: 'coverage_hole',
+      reason: 'unmet_precondition:ordinary_appraisal',
+    });
+    assert.match(error.message, /when the running agent started/u);
+  }
 });
 
 test('model attribution is a named coverage hole while no ordinary turn left an appraisal (qph02)', async () => {

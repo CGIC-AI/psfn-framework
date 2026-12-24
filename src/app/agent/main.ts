@@ -1566,6 +1566,7 @@ async function main(): Promise<void> {
     capabilityRuntime,
     backgroundWorkStore,
     fatigueLedger: coreRuntime.fatigueLedger,
+    observationRefusal: coreRuntime.observationRefusal,
     intakeScreening,
     icpRuntimeEnablement,
     runtimeStatusMeta,

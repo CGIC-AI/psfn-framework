@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { EventBus, type ExternalTelemetryEvent } from '../../../shared/event-bus.js';
 import type { PlacesRegistryConfig } from '../../../shared/contracts/places-registry.js';
 import type { SatelliteRegistryConfig } from '../../../shared/contracts/satellite-registry.js';
+import { createCompanionId } from '../../../shared/routing/companion-id.js';
 import {
   createSensorCognitionBridge,
   normalizeExternalTelemetryToPerceptionEvent,
+  resolveObservationRefusal,
   type PerceptionEvent,
 } from './sensor-cognition-bridge.js';
 
@@ -78,7 +80,7 @@ function telemetryEvent(overrides: Partial<ExternalTelemetryEvent> = {}): Extern
     occurredAt: '2026-07-08T12:00:00.000Z',
     receivedAt: '2026-07-08T12:00:01.000Z',
     nonce: 'nonce-12345678',
-    channelId: 'satellite:living:test-session',
+    channelId: 'satellite:sensor-telemetry:test-session',
     scope: 'presence',
     auth: {
       principalId: 'api-key-fixture-shared',
@@ -149,7 +151,6 @@ describe('sensor cognition bridge normalization', () => {
     const result = normalize(telemetryEvent({
       id: 'event-location',
       scope: 'location',
-      channelId: 'satellite-observation:sat.living',
       payload: {
         satelliteId: 'sat.living',
         placeId: 'place.living',
@@ -165,7 +166,7 @@ describe('sensor cognition bridge normalization', () => {
         satelliteId: 'sat.living',
         placeId: 'place.living',
         placeDisplayName: 'Living Area',
-        channelId: 'satellite-observation:sat.living',
+        channelId: 'satellite:sensor-telemetry:test-session',
       },
     });
   });
@@ -382,7 +383,7 @@ describe('sensor cognition bridge subscription', () => {
     expect(logger.warn).toHaveBeenCalledWith(
       'Sensor cognition bridge dropped telemetry event',
       expect.objectContaining({
-        reason: 'missing_satellite_origin',
+        reason: 'unregistered_satellite_origin',
         eventId: 'event-malformed',
         scope: 'presence',
       }),
@@ -390,7 +391,7 @@ describe('sensor cognition bridge subscription', () => {
     expect(counters).toEqual([
       expect.objectContaining({
         counter: 'malformed',
-        reason: 'missing_satellite_origin',
+        reason: 'unregistered_satellite_origin',
         eventId: 'event-malformed',
         timestamp: 456,
       }),
@@ -523,6 +524,29 @@ describe('authenticated satellite origin binding (Sprint-10 04-M1)', () => {
     });
   });
 
+  it('reports the satellite whose scope the gateway checked, not the declared source', () => {
+    const [living] = SATELLITE_REGISTRY.satellites;
+    const [place] = PLACES_REGISTRY.places;
+    const result = normalizeExternalTelemetryToPerceptionEvent({
+      event: telemetryEvent({
+        source: 'sat.studio',
+        payload: { origin: {}, satellite: { satelliteId: 'sat.living' }, present: true },
+      }),
+      satelliteRegistry: {
+        ...SATELLITE_REGISTRY,
+        satellites: [living!, { ...living!, satelliteId: 'sat.studio', placeId: 'place.studio' }],
+      },
+      placesRegistry: {
+        ...PLACES_REGISTRY,
+        places: [place!, { ...place!, placeId: 'place.studio', displayName: 'Studio' }],
+      },
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      event: { satelliteId: 'sat.living', placeDisplayName: 'Living Area' },
+    });
+  });
+
   it('rejects non-api-key principals claiming a satellite origin', () => {
     const result = normalize(telemetryEvent({
       auth: {
@@ -606,5 +630,102 @@ describe('authenticated satellite origin binding (Sprint-10 04-M1)', () => {
       placesRegistry: PLACES_REGISTRY,
     });
     expect(withCert).toMatchObject({ ok: true });
+  });
+});
+
+describe('the answer to the sender of an observation', () => {
+  const RECIPIENT = createCompanionId('11111111-1111-4111-8111-111111111111');
+  const OUTSIDER = createCompanionId('33333333-3333-4333-8333-333333333333');
+  const context = { satelliteRegistry: SATELLITE_REGISTRY, placesRegistry: PLACES_REGISTRY };
+  const [living] = SATELLITE_REGISTRY.satellites;
+
+  it('is yes when the companion can be told, also about a repeated event', () => {
+    const event = telemetryEvent();
+    expect(resolveObservationRefusal(event, context)).toBeNull();
+    expect(resolveObservationRefusal(event, context)).toBeNull();
+  });
+
+  it.each<[string, Partial<ExternalTelemetryEvent>]>([
+    ['observation_names_no_conversation', { channelId: undefined }],
+    ['observation_names_foreign_conversation', { channelId: 'api:operator' }],
+    ['observation_names_foreign_conversation', { channelId: 'satellite-observation:sat.living' }],
+    ['unrecognized_presence_event_shape', { payload: { satelliteId: 'sat.living', confidence: 1 } }],
+    ['claimed_place_does_not_match_satellite_binding', {
+      payload: { satelliteId: 'sat.living', placeId: 'place.other', present: true },
+    }],
+  ])('is no, with the reason, for an event the bridge drops: %s', (reason, overrides) => {
+    expect(resolveObservationRefusal(telemetryEvent(overrides), context)).toBe(reason);
+  });
+
+  it('is no for the conversation of an endpoint that does not admit the sender', () => {
+    const [sensor] = living!.endpoints;
+    const satelliteRegistry: SatelliteRegistryConfig = {
+      ...SATELLITE_REGISTRY,
+      satellites: [{
+        ...living!,
+        endpoints: [sensor!, {
+          ...sensor!,
+          endpointId: 'panel',
+          claimTypes: ['wall-panel'],
+          auth: { mode: 'api_key', apiKeyPrincipalIds: ['api-key-panel'] },
+        }],
+      }],
+    };
+    expect(resolveObservationRefusal(
+      telemetryEvent({ channelId: 'satellite:wall-panel:hallway' }),
+      { ...context, satelliteRegistry },
+    )).toBe('observation_names_foreign_conversation');
+  });
+
+  it('is no when the satellite stands nowhere or no registry is in force', () => {
+    expect(resolveObservationRefusal(telemetryEvent(), {
+      ...context,
+      satelliteRegistry: { ...SATELLITE_REGISTRY, satellites: [{ ...living!, placeId: undefined }] },
+    })).toBe('satellite_has_no_place_binding');
+    expect(resolveObservationRefusal(telemetryEvent(), {
+      ...context,
+      satelliteRegistry: { ...SATELLITE_REGISTRY, enabled: false },
+    })).toBe('unregistered_satellite_origin');
+  });
+
+  it.each<[string, Partial<ExternalTelemetryEvent>]>([
+    ['a scope only the operator sees', { scope: 'cluster-a' }],
+    ['a heartbeat', { eventType: 'external.telemetry.heartbeat', payload: { satelliteId: 'sat.living', healthy: true } }],
+    ['a partner-affect observation', { eventType: 'external.telemetry.partner_affect.observation', payload: {} }],
+  ])('leaves what other parts of the agent read alone: %s', (_name, overrides) => {
+    expect(resolveObservationRefusal(telemetryEvent({ channelId: undefined, ...overrides }), context)).toBeNull();
+  });
+
+  it('is yes on a shared device only for a companion its policy lets observe', () => {
+    const satelliteRegistry: SatelliteRegistryConfig = {
+      ...SATELLITE_REGISTRY,
+      satellites: [{
+        ...living!,
+        sharedDevice: {
+          primaryCompanionId: RECIPIENT,
+          observationRecipients: [{ companionId: RECIPIENT, scopes: ['presence'] }],
+          emanationMemberIds: [RECIPIENT],
+          responseLease: { durationMs: 5_000, activeConversationTtlMs: 60_000 },
+        },
+      }],
+    };
+    const event = telemetryEvent({ channelId: 'satellite-observation:sat.living' });
+    const claim = {
+      ...event,
+      scope: 'face',
+      payload: { satelliteId: 'sat.living', claim: { hubIdentityId: 'opaque', confidence: 0.9 } },
+    };
+    const answer = (sent: ExternalTelemetryEvent, companionId?: typeof RECIPIENT) => (
+      resolveObservationRefusal(sent, { ...context, satelliteRegistry, companionId })
+    );
+
+    expect(answer(event, RECIPIENT)).toBeNull();
+    expect(answer(claim, RECIPIENT)).toBeNull();
+    for (const refused of [
+      answer(event, OUTSIDER),
+      answer(claim, OUTSIDER),
+      answer(event),
+      answer({ ...event, scope: 'location' }, RECIPIENT),
+    ]) expect(refused).toBe('companion_is_no_observation_recipient');
   });
 });

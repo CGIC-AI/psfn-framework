@@ -188,11 +188,9 @@ export interface CompanionToolActivityPayload {
 
 /**
  * What caused an `emotion.snapshot` to be emitted (bead psfn-framework-7ang.1):
- * either the steady per-turn cadence (`post_turn`) or a large enough VAD
- * movement detected by the emotion appraisal gate (`vad_shift`). Descriptive
- * only — never an authorization signal.
+ * a finished turn. Descriptive only — never an authorization signal.
  */
-export const COMPANION_EMOTION_SNAPSHOT_TRIGGERS = ['post_turn', 'vad_shift'] as const;
+export const COMPANION_EMOTION_SNAPSHOT_TRIGGERS = ['post_turn'] as const;
 
 export type CompanionEmotionSnapshotTrigger = typeof COMPANION_EMOTION_SNAPSHOT_TRIGGERS[number];
 

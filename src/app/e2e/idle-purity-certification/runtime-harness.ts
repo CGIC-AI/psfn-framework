@@ -120,6 +120,8 @@ class IdlePurityProductionAgent {
 export interface IdlePurityRuntimeHarness {
   readonly gateway: GatewayServer;
   readonly modelRequestCount: number;
+  /** Every prompt the model provider received, oldest first. */
+  readonly modelPrompts: readonly string[];
   /** Read one Garden route as the running agent process serves it. */
   readAdminJson(path: string): Promise<unknown>;
   /** Replace the agent process; the gateway, the files and the database stay. */
@@ -275,6 +277,9 @@ export async function startIdlePurityRuntimeHarness(input: {
       gateway,
       get modelRequestCount() {
         return modelServer.requests.length;
+      },
+      get modelPrompts() {
+        return modelServer.requests.map(request => request.prompt);
       },
       readAdminJson: async path => await adminProxy.requestJson(path, {}),
       async restartAgent() {

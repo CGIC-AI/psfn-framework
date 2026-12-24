@@ -43,7 +43,7 @@ function readNonEmptyString(
 /**
  * Best-effort satellite identity of one telemetry event: an explicit payload id,
  * a nested origin/sensor id, else the declared source. Shared with the device
- * health tracker so both surfaces key on exactly the same identity.
+ * health tracker and the perception bridge so all key on exactly the same identity.
  */
 export function resolveTelemetrySatelliteId(event: ExternalTelemetryEvent): string | undefined {
   const direct = readNonEmptyString(event.payload, ['satelliteId', 'satellite_id']);
@@ -69,6 +69,11 @@ function copyScalar(
       return;
     }
   }
+}
+
+/** The lane a shared device's observations land in, whatever channel its sender names. */
+export function sharedSatelliteObservationChannelId(satelliteId: string): string {
+  return `satellite-observation:${satelliteId}`;
 }
 
 /**
@@ -156,7 +161,7 @@ export function resolveSharedSatelliteObservationDeliveries(input: {
   const event: ExternalTelemetryEvent = {
     ...input.event,
     payload,
-    channelId: `satellite-observation:${satellite.satelliteId}`,
+    channelId: sharedSatelliteObservationChannelId(satellite.satelliteId),
     scope: rawScope === 'face' ? 'face' : scope,
   };
   return {

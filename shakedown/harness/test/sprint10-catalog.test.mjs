@@ -347,6 +347,11 @@ test('hub presence telemetry uses the enrolled satellite bearer and keeps it out
   assert.equal(telemetryRequests.length, 2);
   assert.equal(telemetryRequests[0].init.headers.Authorization, `Bearer ${physicalKey}`);
   assert.equal(telemetryRequests[1].init.headers.Authorization, `Bearer ${physicalKey}`);
+  // The agent refuses an observation that names no conversation of its satellite.
+  assert.deepEqual(telemetryRequests.map(({ init }) => JSON.parse(init.body).channelId), [
+    'satellite:satellite-endpoint:physical-session',
+    'satellite:satellite-endpoint:hub-session',
+  ]);
   assert.equal(JSON.stringify(beforeChecks).includes(physicalKey), false);
 });
 
@@ -377,6 +382,10 @@ test('world telemetry is sent as the enrolled physical satellite and keeps its b
   const accepted = await setUp(enrolled, { status: 202, body: { id: 'telemetry-fixture' } });
   assert.equal(requests[0].init.headers.Authorization, `Bearer ${physicalKey}`);
   assert.equal(JSON.parse(requests[0].init.body).payload.satelliteId, 'physical-satellite');
+  assert.equal(
+    JSON.parse(requests[0].init.body).channelId,
+    'satellite:satellite-endpoint:physical-session',
+  );
   assert.deepEqual(accepted.telemetry, { status: 202, eventId: 'telemetry-fixture', refusal: null });
   assert.equal(JSON.stringify(accepted).includes(physicalKey), false);
 

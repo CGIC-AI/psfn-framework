@@ -462,10 +462,6 @@ satellites, redacted at the source:
   emits `agent.emotion.snapshot` with `trigger: 'post_turn'`, VAD, mood,
   discrete, confidence, and the ACAC axis scores — fire-and-forget, so a relay
   failure can never break the turn.
-- A second emitter fires on a significant movement: when a post-turn appraisal
-  succeeds on a `vad_shift` and the runtime's `onEmotionSnapshot` sink is
-  wired, a content-free snapshot (`EmotionSnapshotRelayInput`: VAD, mood,
-  discrete, confidence, channelId) is relayed (`src/core/agent/substrate-agent.ts`).
 - The `agent-forwarder` (`src/channels/backplane/companion-relay/agent-forwarder.ts`)
   redacts again via `redactEmotionSnapshot` — VAD + mood vectors, top-K
   discrete scores, aggregate confidence, and ACAC axis scores only, no

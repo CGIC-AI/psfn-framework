@@ -82,7 +82,7 @@ type AdmittedPostTurnBackgroundRuntimeDependencies = Omit<
 function runWithPostTurnUsageAttribution<T>(
   record: TurnRecord,
   source: BackgroundWorkSourceRef,
-  originStage: 'extraction' | 'emotion.appraisal',
+  originStage: 'extraction' | 'emotion.appraisal' | 'session.compaction.summary',
   operation: () => Promise<T>,
 ): Promise<T> {
   return runWithRequestContext({
@@ -444,6 +444,7 @@ async function runPostTurnBackgroundWork(
             const appraisal = await dependencies.emotionRuntime.triggerEmotionAppraisal({
               sessionChannelId: payload.emotionSessionId,
               turnId: record.turnId,
+              turnCompletedAtMs: record.completedAt,
               appraisalState: payload.appraisalState,
               templateVariables: canonicalTemplateVariables,
               assertEffectAllowed: assertOwned,
@@ -480,23 +481,28 @@ async function runPostTurnBackgroundWork(
       () => sessionReads.captureAutoCompactionRecentEntries(captureParams),
       async (recentEntries) => {
         await input.effects.assertOwned();
-        await requireCanonicalTurnRecord(payload.source, dependencies);
+        const record = await requireCanonicalTurnRecord(payload.source, dependencies);
         requireSourceSessionEntry(recentEntries, maxSessionEntryId);
-        await input.effects.run('auto-compaction', async (assertOwned) => {
-          await sessionReads.scheduleAutoCompactionBetweenTurns({
-            systemPromptTokenCount: payload.systemPromptTokenCount,
-            memoriesTokenCount: payload.memoriesTokenCount,
-            adaptiveProfile: payload.adaptiveProfile,
-            turnBudgetCharacteristics: payload.turnBudgetCharacteristics,
-            llmProvider: dependencies.llmProvider,
-            throwOnFailure: true,
-            assertEffectAllowed: assertOwned,
-            capturedRecentEntries: recentEntries,
-            ...(payload.channelMeta ? { channelMeta: payload.channelMeta } : {}),
-            ...(payload.userId ? { userId: payload.userId } : {}),
-            ...(payload.icpCorrelation ? { icpCorrelation: payload.icpCorrelation } : {}),
-          });
-        });
+        await runWithPostTurnUsageAttribution(
+          record,
+          payload.source,
+          'session.compaction.summary',
+          () => input.effects.run('auto-compaction', async (assertOwned) => {
+            await sessionReads.scheduleAutoCompactionBetweenTurns({
+              systemPromptTokenCount: payload.systemPromptTokenCount,
+              memoriesTokenCount: payload.memoriesTokenCount,
+              adaptiveProfile: payload.adaptiveProfile,
+              turnBudgetCharacteristics: payload.turnBudgetCharacteristics,
+              llmProvider: dependencies.llmProvider,
+              throwOnFailure: true,
+              assertEffectAllowed: assertOwned,
+              capturedRecentEntries: recentEntries,
+              ...(payload.channelMeta ? { channelMeta: payload.channelMeta } : {}),
+              ...(payload.userId ? { userId: payload.userId } : {}),
+              ...(payload.icpCorrelation ? { icpCorrelation: payload.icpCorrelation } : {}),
+            });
+          }),
+        );
       },
     );
     return;

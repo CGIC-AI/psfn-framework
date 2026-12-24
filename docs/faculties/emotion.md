@@ -345,7 +345,6 @@ sequenceDiagram
     Worker->>RW: triggerEmotionAppraisal(driftDecision, assertEffectAllowed)
     RW->>Appr: maybeAppraise with admitDurableDecision
     Appr-->>RW: chain entry appended, gate event emitted
-    RW-->>Worker: vad_shift relay snapshot (when wired)
 ```
 
 Caption: the drift decision is reserved on the foreground turn, persisted
@@ -376,7 +375,10 @@ appraisal state's VAD, and stale/duplicate decisions are skipped
 that a restart only seeded does not make a queued decision stale: nothing was
 appraised since, so the decision still runs.
 `releaseNarrativeAppraisal` clears a reservation only on exact decision match,
-so an older failed job cannot release a newer reservation.
+so an older failed job cannot release a newer reservation. While a job waits
+because its model call was refused, a mood that has moved on by another
+`vadDeltaThreshold` replaces its reservation, and the older job ends superseded.
+A chain entry carries the time its source turn ended, however late it was written.
 
 Every queued appraisal ends in a state that says what happened to it.
 `succeeded` means it was written, and its model call is booked against the
@@ -446,10 +448,9 @@ this group into the turn prompt (`runtime-context.ts#L394-L399`).
   `DeterministicGateEvent`s (lane `emotion_appraisal`, outcomes `ran`/`skipped`
   with reason and inputs) through `onGateEvent`, surfaced on the Garden
   subsystem-health lane (jpvd.4).
-- **Companion relay**: after a `vad_shift` appraisal, the runtime fires
-  `onEmotionSnapshot` with a content-free VAD/mood/discrete/confidence
-  projection so the companion relay receives a responsive emotion update
-  (psfn-framework-7ang.1, `emotion-self-model-runtime.ts#L606-L625`).
+- **Companion relay**: every finished turn sends its emotion snapshot. An
+  appraisal sends none, because it can run long after its turn and would show an
+  old mood as the current one.
 
 ## Configuration and operations
 

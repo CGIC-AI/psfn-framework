@@ -176,7 +176,7 @@ describe('CompanionEventRelay', () => {
     // The throwing subscriber must not reject the publisher's emit.
     await expect(eventBus.emit('companion.emotion.snapshot', {
       payload: {
-        trigger: 'vad_shift',
+        trigger: 'post_turn',
         vad: { valence: 0.1, arousal: 0.2, dominance: -0.3 },
         mood: { valence: 0, arousal: 0, dominance: 0 },
         discrete: [{ label: 'joy', score: 0.8 }],
@@ -576,7 +576,7 @@ describe('parseCompanionRelayPublishParams', () => {
       kind: 'emotion.snapshot',
       channelId: 'chan-e',
       payload: {
-        trigger: 'vad_shift',
+        trigger: 'post_turn',
         vad: { valence: 0.1, arousal: 0.2, dominance: -0.3 },
         mood: { valence: 0, arousal: 0, dominance: 0 },
         discrete: [{ label: 'joy', score: 0.8 }],

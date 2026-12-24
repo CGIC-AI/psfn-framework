@@ -13,8 +13,6 @@
 // `anonymous` presence stays generic and NEVER fabricates an identity.
 //
 // Fail-closed / no-noise posture:
-//   - a presence event with no session channel scope delivers NOTHING (there is
-//     no place session to post into);
 //   - a `cleared` event with no prior `detected`/arrival for that channel
 //     delivers NOTHING (never announces a departure that never had an arrival);
 //   - a repeated `detected` while a channel is already occupied is de-duped so a
@@ -124,9 +122,6 @@ export function createPerceptionNoteDeliverer(sink: PerceptionNoteSink): Percept
 
   function handleResolvedPresence(presence: ResolvedPresence): void {
     const { channelId, placeDisplayName } = presence.event;
-    // No session scope to post into — fail closed, deliver nothing.
-    if (!channelId) return;
-
     const note = presence.kind === 'known'
       ? composeKnownArrivalNote(presence.displayName, placeDisplayName)
       : composeAnonymousPresenceNote(placeDisplayName);
@@ -140,7 +135,6 @@ export function createPerceptionNoteDeliverer(sink: PerceptionNoteSink): Percept
     // Identity claims are handled through handleResolvedPresence (the .13 seam).
     if (event.kind === 'identity_claim') return;
     const { channelId, placeDisplayName } = event;
-    if (!channelId) return;
     if (event.kind === 'location') {
       deliver(channelId, composeLocationObservationNote(placeDisplayName));
       return;

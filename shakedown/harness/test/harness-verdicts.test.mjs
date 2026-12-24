@@ -82,13 +82,15 @@ describe('tool calls of one turn record', () => {
         isError: false,
         details: { innerCalls: [{ tool: 'contact', ok: true }, { tool: 'session', ok: false }] },
       },
-      { toolName: 'orient', isError: true },
+      { toolName: 'orient', arguments: { action: 'values_list' }, isError: true },
+      { toolName: 'orient', arguments: { action: 'values_list' } },
     ])).toEqual([
-      { toolName: 'tool_search', failed: false },
-      { toolName: 'execute', failed: false },
-      { toolName: 'contact', failed: false },
-      { toolName: 'session', failed: true },
-      { toolName: 'orient', failed: true },
+      { toolName: 'tool_search', action: null, failed: false },
+      { toolName: 'execute', action: null, failed: false },
+      { toolName: 'contact', action: null, failed: false },
+      { toolName: 'session', action: null, failed: true },
+      { toolName: 'orient', action: 'values_list', failed: true },
+      { toolName: 'orient', action: 'values_list', failed: true },
     ]);
     expect(listTurnToolCalls(undefined)).toEqual([]);
   });

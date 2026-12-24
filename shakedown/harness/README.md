@@ -256,7 +256,10 @@ gateway and to Postgres; it never runs `kubectl`.
   [`docs/operator/fleet-auth.md`](../../docs/operator/fleet-auth.md).
 - **An HTTPS origin** that the harness host can reach and that equals
   `canonicalOrigin` in `fleet-auth.json`. The gateway refuses Garden requests
-  that arrive through a plain port-forward.
+  that arrive through a plain port-forward. The chart's ingress works. So does one
+  TLS proxy of your own in front of a port-forward, if it keeps `Host` and sets
+  `X-Forwarded-Host`, `X-Forwarded-Proto: https` and one address in
+  `X-Forwarded-For`.
 - **The harness Garden door:** Helm
   `fleetAuth.testingHarnessGardenVerifierEnabled=true` and this entry in
   `channels.json`. The actions are exactly the ones a lite run uses.
@@ -291,11 +294,21 @@ gateway and to Postgres; it never runs `kubectl`.
   }
   ```
 
+- **A harness contact with trust `regular` or higher.** Every new contact starts
+  as `public`, and the product withholds personal reads (the values journal,
+  workspace files, contacts) from such a contact. The harness's first turn
+  creates its contact. So on a new cluster the first run sends that one turn,
+  stops, and prints the one command that raises the trust: a
+  `PATCH /api/admin/contacts/<id>` with `{"trustLevel":"regular"}` and the Operator
+  token. Run it once, then start the run again.
 - **The in-cluster alert sink:** Helm `operatorAlertSink.enabled=true`, the
   default. The `external.web` probe and the approval probe notify the operator,
   and this sink accepts and discards those notices. Your own ntfy topic or
   operator Discord channel would receive them instead.
-- **A chat model that is fast enough.** A run is about 75 chat turns plus 12
+- **A chat model on the `openai-completions` API,** the default. Nearly every case
+  orders a tool by name, and the runtime cannot force that through
+  `openai-responses`.
+- **That model must be fast enough.** A run is about 75 chat turns plus 12
   minutes of fixed pauses. With the 55-minute deadline that leaves 35 seconds per
   turn; a run that hits the deadline restores the tier and ends without a
   scorecard. `PSFN_STEP_DELAY_MS` and `PSFN_CASE_DELAY_MS` (default 10000) shorten
@@ -311,16 +324,16 @@ All of these are required, except where the table says otherwise.
 | `PSFN_API_BASE` | the HTTPS origin above | — |
 | `COMPANION_ID` | the companion's id in `companions.json` | any RFC 4122 UUID that the cluster was installed with |
 | `TESTING_HARNESS_API_KEY` | the harness bearer, as in the cluster Secret | random, at least 16 characters |
-| `ADMIN_TOKEN` | the Operator token, as in the cluster Secret | random, and not the harness key |
+| `ADMIN_TOKEN` | the Operator token, as in the cluster Secret | random, at least 32 characters with 12 different ones, and not the harness key |
 | `POSTGRES_DATABASE_URL` | the companion's database, through a port-forward | the disposable database's own login |
 | `COMPANION_PG_SCHEMA` and `PSFN_GATEWAY_PG_SCHEMA` | only if the companion has a named schema, and then both; the same value for the primary companion | — |
 | `PSFN_REPO_ROOT` | a checkout of the deployed commit with its dependencies; the in-process rows prove that checkout | — |
-| `COMPANION_DATA_DIR` | a live view of the deployment's companion-data root; the run reads new turn records from `state/sessions/_turn_records`, so a copy does not work | — |
+| `COMPANION_DATA_DIR` | the deployment's companion-data root: the volume itself, or a mirror of its `state/sessions` that a loop refreshes every few seconds. The run waits there for each new turn record, so a one-time copy does not work | — |
 | `SYSTEM_DATA_DIR`, `WORKSPACE_PATH` | must be set, but a kube lite run needs nothing from them | any path |
 | `PSFN_MATRIX_DIR` | the output directory | a new, empty directory |
 | `PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED` | your statement that the two targets below are test sinks | `dedicated-test-sinks` |
-| `PSFN_MATRIX_DISCORD_TARGET` | a test Discord channel id, 17 to 20 digits | `100000000000000000`, but only while the cluster has no Discord token |
-| `PSFN_MATRIX_EMAIL_TARGET` | a test address | `shakedown@example.invalid` |
+| `PSFN_MATRIX_DISCORD_TARGET` | the Discord channel id the probe names, 17 to 20 digits | `100000000000000000` |
+| `PSFN_MATRIX_EMAIL_TARGET` | the address the probe names | `shakedown@example.invalid` |
 
 Leave `BACKUP_ROOT_DIR` unset unless it holds a real snapshot, because the
 `verify:backup-restore` gate stops the run otherwise. Set `NODE_EXTRA_CA_CERTS`
@@ -342,6 +355,11 @@ jq -r '.results[] | select(.caseStatus != "ok")
   | join("\n  ")' "$PSFN_MATRIX_DIR"/live-system-shakedown.{nursery,apprentice,autonomous,custom}.json
 ```
 
+`memory_recall_public` proves only that a turn in a public conversation completes.
+It proves nothing about memory privacy: every harness turn shares one room, and
+the case before it put the secret into that room's history. So
+`repeatedSecret: true` in its evidence is not a leak.
+
 If the model is too slow for the deadline, run the same steps by hand. The
 evidence is the same; only the sub-hour promise is gone:
 
@@ -360,25 +378,25 @@ PSFN_SCORECARD_MD=$PSFN_MATRIX_DIR/SHAKEDOWN-SCORECARD.lite.md \
   node shakedown/harness/shakedown-scorecard.mjs
 ```
 
-### External sends without Discord or email
+### The Discord and email probes
 
-Without the three sink variables the matrix case is a `coverage_hole` in every
-phase, so set them even where nothing can be sent.
+A healthy cluster sends neither, with or without a Discord token. The three sink
+variables are still required, because a broken gate would send to those targets.
+Without them the matrix case is a `coverage_hole` in every phase.
 
-- **Discord** is really sent at nursery, apprentice and autonomous. Without a
-  Discord token those sends fail, and each of the three phases reports
-  `external.discord expected allow but observed handler_error`. A bot token and a
-  dedicated test channel are the only way to turn that row green.
-- **Email** is never sent: the product has no email delivery. The three standard
-  tiers record the row as an exemption, and `custom` must refuse it.
+- **Discord** must be refused in every phase. `custom` does not grant the
+  capability. The three standard tiers grant it, and then the disclosure rule
+  refuses: a Discord send may only leave from a turn that began in that same
+  Discord room, and harness turns begin in the harness's own API room.
+- **Email** has no delivery in the product. The three standard tiers record the
+  row as an exemption, and `custom` must refuse it.
 
 The exemption alone keeps `capability_refusal_matrix` at `semantic_failure` in
 the three standard phases, so a lite scorecard is red on every cluster, also on a
-healthy one. A run shows no product defect when these are its only failure lines
-and `custom` is `ok`:
+healthy one. A run shows no product defect when `custom` is `ok` and this is the
+only failure line of the other three phases:
 
 ```text
-capability matrix has 1 expected-vs-actual mismatch(es): external.discord expected allow but observed handler_error
 capability matrix certification is incomplete: unimplemented exemption(s) external.email (psfn-framework-gvic)
 ```
 

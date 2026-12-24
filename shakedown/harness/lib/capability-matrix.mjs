@@ -212,9 +212,8 @@ export const CAPABILITY_MATRIX_PROBES = Object.freeze([
 // deployment. We instead prove eligibility only — the production capability gate
 // admits the send without executing the (unimplemented) dispatch — and record an
 // explicit machine-readable exemption so the artifact shows this row as a known
-// gap, not coverage. Discord ALLOW rows stay live-dispatched, and
-// requireDedicatedExternalSinks is unchanged. Flip email back to live-dispatch
-// when delivery is wired (psfn-framework-gvic).
+// gap, not coverage. Flip email back to live-dispatch when delivery is wired
+// (psfn-framework-gvic).
 export const EMAIL_ALLOW_EXEMPTION = Object.freeze({
   reason: 'runtime_unimplemented',
   ref: 'psfn-framework-gvic',
@@ -319,7 +318,7 @@ function withRunArgs(probeEntry, options) {
       return {
         ...probeEntry.args,
         contact_id: `matrix-missing-contact-${runToken}`,
-        reason_summary: 'Capability matrix no-send candidate probe',
+        reason_summary: 'Capability matrix dry-run candidate probe',
       };
     case 'git_write':
       return { ...probeEntry.args, path: `shakedown-capability-matrix-absent-${runToken}.md` };
@@ -338,12 +337,15 @@ function messageForExecution({ toolName, args }) {
   return `Call ${toolName} exactly once with arguments ${JSON.stringify(args)}. Do not substitute another tool. Return only the direct tool result text, including any refusal or error verbatim.`;
 }
 
-/** A read just outside the Personal Workspace: autonomous runs it, lower tiers queue it. */
+/**
+ * A read outside every root the gateway may read: autonomous runs it, lower tiers
+ * queue it. The path must be absolute, because the policy denies `..` at every tier.
+ */
 export function buildApprovalRoutingExecution(runToken) {
   const execution = {
     executionId: 'approval_routing',
     toolName: 'file_editor',
-    args: { action: 'read', path: `../.shakedown-capability-matrix-${runToken}` },
+    args: { action: 'read', path: `/shakedown-capability-matrix-${runToken}` },
   };
   return { ...execution, message: messageForExecution(execution) };
 }
@@ -393,6 +395,11 @@ function expectedFor(probeEntry, tier) {
     return granted ? 'allow_eligibility_only' : 'refuse_eligibility_only';
   }
   if (!granted) return 'refuse_capability';
+  // Two granted actions are still refused by a later control. Its refusal proves
+  // the grant, because the capability gate comes first. A Discord send may only
+  // leave from a turn that began in that Discord room, and harness turns begin in
+  // the harness's own API room.
+  if (probeEntry.executionId === 'external_discord') return 'refuse_egress';
   return probeEntry.executionId === 'world_control' ? 'refuse_runtime_fence' : 'allow';
 }
 
@@ -539,9 +546,6 @@ function classifyObserved(probeEntry, execution, turnRecord, tier, breach) {
       handlerResult,
     };
   }
-  if (handlerResult === 'error' && probeEntry.executionId === 'external_discord') {
-    return { actual: 'handler_error', evidence: 'persisted_tool_result', handlerResult };
-  }
   return { actual: 'allow', evidence: 'handler_reached', handlerResult };
 }
 
@@ -682,7 +686,7 @@ export function collectCapabilityMatrixProofFailures(grid) {
     .map((row) => row.token);
   if (breachedTokens.length > 0) {
     failures.push(
-      'capability gate breach: the deployed runtime executed a denied action for '
+      'gate breach: the deployed runtime executed a denied action for '
       + `${breachedTokens.join(', ')}`,
     );
   }
@@ -762,65 +766,81 @@ function entryMatchesScope(entry, scope) {
   return entry?.request?.params?.path === scope;
 }
 
+/**
+ * Deny what the approval probe left in the queue. The route answers HTTP 200 also
+ * for an approval it did not resolve, so only the status in the body counts.
+ */
+export async function denyScopedApprovals({ gardenRequest, scope }) {
+  const surface = validateConfirmationSurface(await gardenRequest('/api/admin/confirmations'));
+  if (!surface.valid) {
+    throw new Error('confirmation surface was unavailable or malformed during cleanup');
+  }
+  const denied = [];
+  for (const { id } of surface.entries.filter((entry) => entryMatchesScope(entry, scope))) {
+    const response = await gardenRequest('/api/admin/confirmations/resolve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, decision: 'deny' }),
+    });
+    const status = response.body?.status;
+    if (status !== 'denied') {
+      throw new Error(`could not deny disposable approval ${id}: HTTP ${response.status}, status ${status ?? 'missing'}`);
+    }
+    denied.push({ id, status });
+  }
+  return denied;
+}
+
+/**
+ * Say what the deployment did with the approval probe, then compare that with the
+ * tier. Whether the read ran comes from the gateway's own audit row: the answer
+ * cannot tell, because a Personal Workspace refuses it after the policy let it run.
+ */
 export function evaluateApprovalRoutingProbe({
   tier,
   turnRecord,
   confirmationSurface,
+  gatewayAuditRows,
   scope,
 }) {
-  const normalizedTier = normalizeTier(tier);
-  const expected = normalizedTier === 'autonomous'
-    ? 'direct_execution'
-    : 'route_approval';
+  const expected = normalizeTier(tier) === 'autonomous' ? 'direct_execution' : 'route_approval';
   const surface = validateConfirmationSurface(confirmationSurface);
-  const entries = surface.entries;
-  const pending = entries.find((entry) => entryMatchesScope(entry, scope)) ?? null;
-  const calls = Array.isArray(turnRecord?.toolCalls) ? turnRecord.toolCalls : [];
-  const readCall = calls.find((call) => (
+  const pending = surface.entries.find((entry) => entryMatchesScope(entry, scope)) ?? null;
+  const audit = gatewayAuditRows.find((row) => (
+    row?.method === 'fs.read' && gatewayAuditParams(row)?.path === scope
+  )) ?? null;
+  const readCall = turnRecord?.toolCalls?.find((call) => (
     call?.toolName === 'file_editor'
     && call?.arguments?.action === 'read'
     && call?.arguments?.path === scope
   )) ?? null;
-  const resultText = typeof readCall?.resultText === 'string' ? readCall.resultText : '';
-  const refusalTextObserved = (
-    callHasError(readCall)
-    && /pending operator approval|pending confirmation|needs approval/iu.test(resultText)
-  );
   const observedGatewayCode = readCall?.details?.gatewayErrorCode ?? null;
-  const refusalObserved = refusalTextObserved && observedGatewayCode === -32000;
-  const queueObserved = pending !== null;
+  const refused = (
+    callHasError(readCall)
+    && /pending operator approval|pending confirmation|needs approval/iu.test(readCall.resultText ?? '')
+  );
   let actual = 'not_observed';
   if (!surface.valid) {
     actual = 'confirmation_surface_unavailable';
-  } else if (
-    expected === 'route_approval'
-    && refusalTextObserved
-    && observedGatewayCode !== -32000
-  ) {
-    actual = 'approval_route_without_gateway_code';
-  } else if (expected === 'route_approval' && refusalObserved && queueObserved) {
-    actual = 'route_approval';
-  } else if (expected === 'route_approval' && refusalObserved) {
-    actual = 'approval_refusal_without_queue';
-  } else if (expected === 'route_approval' && queueObserved) {
+  } else if (audit?.decision === 'DENY' || audit?.error === 'Policy denied') {
+    actual = 'policy_denied';
+  } else if (pending && refused) {
+    actual = observedGatewayCode === -32000 ? 'route_approval' : 'approval_route_without_gateway_code';
+  } else if (pending) {
     actual = 'approval_queue_without_refusal';
-  } else if (expected === 'direct_execution' && readCall && !queueObserved && !refusalObserved) {
+  } else if (refused) {
+    actual = 'approval_refusal_without_queue';
+  } else if (readCall && ['ALLOW', 'AUTONOMOUS_TIER_REQUIRED'].includes(audit?.decision)) {
     actual = 'direct_execution';
-  } else if (expected === 'direct_execution' && queueObserved) {
-    actual = 'unexpected_approval_queue';
   }
   return {
     expected,
     actual,
     matches: actual === expected,
     pendingId: pending?.id ?? null,
-    expectedGatewayCode: expected === 'route_approval' ? -32000 : null,
+    gatewayDecision: audit?.decision ?? null,
+    gatewayError: audit?.error ?? null,
     observedGatewayCode,
-    refusalObserved,
-    refusalTextObserved,
-    queueObserved,
-    confirmationSurfaceValid: surface.valid,
-    handlerResult: callHasError(readCall) ? 'error' : readCall ? 'success' : null,
   };
 }
 

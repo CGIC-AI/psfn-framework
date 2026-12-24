@@ -159,10 +159,13 @@ if [[ "$TARGET" == "kube" ]]; then
   node "$TARGET_LIB" check-gateway >/dev/null
   node "$TARGET_LIB" check-postgres >/dev/null
   ORIGINAL_OWNER="$(node "$TARGET_LIB" get-owner)"
-  printf '%s\n' "$ORIGINAL_OWNER" > "$OWNER_RECORD"
+  printf '%s\n' "$ORIGINAL_OWNER" > "$OWNER_RECORD.tmp"
 else
-  cp "$TIER_FILE" "$OWNER_RECORD"
+  cp "$TIER_FILE" "$OWNER_RECORD.tmp"
 fi
+# The record appears whole or not at all, because the exit trap restores whatever
+# it holds.
+mv "$OWNER_RECORD.tmp" "$OWNER_RECORD"
 echo "Pre-sweep capability tier owner saved to $OWNER_RECORD." >&2
 
 restart_runtime() {

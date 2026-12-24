@@ -62,15 +62,11 @@
   import { apiFetch } from '$lib/api/client';
   import { canonicalGardenDestination } from '$lib/nav/canonical-routes';
   import { requestCommandPalette } from '$lib/page-design/command-palette';
-  import { crossesPresenceBoundary } from '$lib/presence/page-policy';
+  import { loadDocumentAcrossPresence } from '$lib/presence/page-policy';
 
   let { children } = $props();
 
-  beforeNavigate(({ from, to, willUnload, cancel }) => {
-    if (willUnload || !crossesPresenceBoundary(from, to)) return;
-    cancel();
-    window.location.assign(to!.url);
-  });
+  beforeNavigate((navigation) => { loadDocumentAcrossPresence(navigation); });
 
   let mobileNavOpen = $state(false);
   let fleetProjection = $state<FleetPortalProjection | null>(null);

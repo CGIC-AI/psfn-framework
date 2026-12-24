@@ -442,7 +442,9 @@ deployed on the same origin.
 It is the browser channel, not an operator tool. The page opens the same socket
 as the Companion UI with the signed-in person's session, so it is the same
 thread with the same permissions, and nothing is ever written as the operator.
-A person who may not talk to her is told so. She also acts out
+A person who may not talk to her is told so. Words the gateway refused, for
+example because the session was renewed in another tab at that moment, come back
+to the text field. She also acts out
 [what her body does](../channels/embodiment.md) here, but only while the page is
 visible and she stands on it. A companion without an avatar can still be talked
 to.
@@ -459,6 +461,9 @@ to.
 - **Where it works.** Behind the gateway only, which serves the Garden, the
   socket and the avatar files from one origin. The server of a single companion
   and the Vite dev server have no browser socket; the entry is hidden there.
+  Except for the **Full conversation** link it does not need the Companion UI:
+  who may be here comes from `/v1/fleet-auth/companions`, the list of companions
+  the session may open.
 - **Her voice.** The button asks the gateway for `speech.v1`. If the gateway
   does not grant it, the page says that she has no voice here, and replies
   appear as text.

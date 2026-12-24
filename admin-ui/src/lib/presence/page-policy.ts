@@ -3,15 +3,20 @@ const RELOADED_KEY = 'garden.presence.reloaded';
 /** The smallest WebAssembly module there is. */
 const EMPTY_MODULE = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
 
-type RouteTarget = { readonly route: { readonly id: string | null } } | null;
+type RouteTarget = { readonly route: { readonly id: string | null }; readonly url: URL } | null;
 
 /**
  * Presence has a wider page policy than the rest of the Garden, and a document
  * keeps the policy it was loaded with. So going there and leaving again are
  * both page loads.
  */
-export function crossesPresenceBoundary(from: RouteTarget, to: RouteTarget): boolean {
-  return to !== null && (from?.route.id === PRESENCE_ROUTE) !== (to.route.id === PRESENCE_ROUTE);
+export function loadDocumentAcrossPresence(
+  { from, to, willUnload, cancel }: { from: RouteTarget; to: RouteTarget; willUnload: boolean; cancel: () => void },
+  load: (url: URL) => void = (url) => { window.location.assign(url); },
+): void {
+  if (willUnload || !to || (from?.route.id === PRESENCE_ROUTE) === (to.route.id === PRESENCE_ROUTE)) return;
+  cancel();
+  load(to.url);
 }
 
 /** Whether this document may compile the decoder of her model. */

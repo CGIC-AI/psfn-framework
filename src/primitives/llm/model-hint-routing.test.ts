@@ -8,6 +8,7 @@ import {
   UnknownModelSelectionSlotError,
 } from './model-hint-routing.js';
 import { ModelBudgetController, resolveModelUsageCostRatesForIdentity } from './model-budget.js';
+import { resolveRoutingCandidateForRegistryEntry } from './routing.js';
 
 interface RegistryModelInput {
   id: string;
@@ -393,6 +394,74 @@ describe('resolveCandidates per-companion model selection (23pp)', () => {
       model: 'chat/model',
       importRouteMode: 'background',
     });
+  });
+});
+
+describe('resolveCandidates hinted reasoning', () => {
+  const CARDS: Record<string, Pick<ModelRegistryEntry, 'capabilities' | 'tuning'>> = {
+    silent: {},
+    low: { tuning: { thinkingEffort: 'low' } },
+    none: { tuning: { thinkingEffort: 'none' } },
+    'switched-on': { tuning: { thinkingEnabled: true } },
+    'switched-off': { tuning: { thinkingEnabled: false } },
+    reasons: { capabilities: { supportsReasoning: true } },
+    'reasons-at-none': { capabilities: { supportsReasoning: true }, tuning: { thinkingEffort: 'none' } },
+    'cannot-reason': { capabilities: { supportsReasoning: false } },
+    'names-levels': { capabilities: { thinkingLevelMap: { off: null, high: 'high' } } },
+  };
+
+  /** A chat lane whose primary says what the given card says, with every card registered beside it. */
+  function makeReasoningConfig(primary: string): SubstrateConfig {
+    const entry = (id: string, card: string, purposes: ModelRegistryEntry['purposes']): ModelRegistryEntry => ({
+      id,
+      rank: 10,
+      identity: { provider: 'openrouter', model: `vendor/${id}`, source: { type: 'openrouter' } },
+      purposes,
+      capabilities: { maxOutputTokens: 4096, contextWindow: 64_000, ...CARDS[card]!.capabilities },
+      tuning: { maxOutputTokens: 4096, ...CARDS[card]!.tuning },
+    });
+    return makeConfig({
+      modelRegistry: {
+        schemaVersion: 1,
+        models: [
+          entry('lane-primary', primary, [{ purpose: 'chat', primary: true }]),
+          ...Object.keys(CARDS).map(id => entry(id, id, [{ purpose: 'background', primary: false }])),
+        ],
+      },
+    });
+  }
+
+  it.each(Object.keys(CARDS))('routes a named model by its own card, whatever a "%s" lane primary says', (primary) => {
+    const config = makeReasoningConfig(primary);
+    for (const entry of config.modelRegistry!.models) {
+      const { provider, model } = entry.identity;
+      expect(resolveCandidates(config, 'chat', { provider, model, pin: true }))
+        .toEqual([resolveRoutingCandidateForRegistryEntry(config, entry)]);
+    }
+  });
+
+  it.each([
+    ['low', { thinkingEffort: 'low' }],
+    ['none', { thinkingOffByDefault: true }],
+    ['switched-off', { thinkingEnabled: false }],
+    ['reasons', {}],
+    ['cannot-reason', {}],
+    ['names-levels', {}],
+  ])('gives a named model without a card the tuning of a "%s" lane, not its capabilities', (primary, tuning) => {
+    const [hinted] = resolveCandidates(makeReasoningConfig(primary), 'chat', {
+      provider: 'openrouter',
+      model: 'vendor/unregistered',
+      pin: true,
+    });
+    const { supportsReasoning, thinkingLevelMap, thinkingEnabled, thinkingEffort, thinkingOffByDefault } = hinted!;
+    expect({ supportsReasoning, thinkingLevelMap, thinkingEnabled, thinkingEffort, thinkingOffByDefault })
+      .toEqual(tuning);
+  });
+
+  it.each(Object.keys(CARDS))('keeps what a "%s" lane primary says for a hint that names no model', (primary) => {
+    const config = makeReasoningConfig(primary);
+    const [lane] = resolveCandidates(config, 'chat', undefined);
+    expect(resolveCandidates(config, 'chat', { maxTokens: 512, pin: true })).toEqual([{ ...lane, maxTokens: 512 }]);
   });
 });
 

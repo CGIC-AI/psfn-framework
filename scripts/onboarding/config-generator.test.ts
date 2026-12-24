@@ -176,23 +176,24 @@ describe('config generation passes the real settings-contract guard', () => {
     expect(vision?.capabilities?.supportsVision).toBe(true);
   });
 
-  it('keeps what the seed says about its own model only while that model serves the slot', () => {
+  it('asks another model for the thinking level of its slot, but does not price it as the seed\'s own', () => {
     const { fallbackChat: _fallbackChat, ...slugs } = defaultModelSlugs(SEED_DIR);
     const kept = { primaryModelSlug: slugs.primary, extractionModelSlug: slugs.extraction, visionModelSlug: slugs.vision };
-    const claims = (plan: OnboardingPlan) => normalizeCanonicalModelRegistry(buildModelsRegistry(plan)).models
+    const slots = (plan: OnboardingPlan) => normalizeCanonicalModelRegistry(buildModelsRegistry(plan)).models
       .filter(entry => entry.id !== 'chat-fallback')
-      .map(entry => ({ reasons: entry.capabilities?.supportsReasoning, priceFrom: entry.pricing?.upstreamProvider }));
+      .map(entry => ({ thinking: entry.tuning?.thinkingEffort, priceFrom: entry.pricing?.upstreamProvider }));
 
-    expect(claims(makePlan({ models: kept }))).toEqual([
-      { reasons: undefined, priceFrom: undefined },
-      { reasons: true, priceFrom: undefined },
-      { reasons: undefined, priceFrom: 'google-ai-studio' },
+    const seeded = slots(makePlan({ models: kept }));
+    expect(seeded).toEqual([
+      { thinking: 'low', priceFrom: undefined },
+      { thinking: 'none', priceFrom: undefined },
+      { thinking: undefined, priceFrom: 'google-ai-studio' },
     ]);
-    const none = Array.from({ length: 3 }, () => ({ reasons: undefined, priceFrom: undefined }));
-    expect(claims(makePlan({
+    const unpriced = seeded.map(({ thinking }) => ({ thinking, priceFrom: undefined }));
+    expect(slots(makePlan({
       models: { primaryModelSlug: 'example/chat', extractionModelSlug: 'example/background', visionModelSlug: 'example/vision' },
-    }))).toEqual(none);
-    expect(claims(makePlan({
+    }))).toEqual(unpriced);
+    expect(slots(makePlan({
       models: kept,
       provider: {
         id: 'local-endpoint',
@@ -202,7 +203,7 @@ describe('config generation passes the real settings-contract guard', () => {
         apiKeyEnvName: 'PSFN_PROVIDER_API_KEY',
         apiKeyValue: 'test-key',
       },
-    }))).toEqual(none);
+    }))).toEqual(unpriced);
   });
 
   it('keeps the price refresh, without which a generated install prices nothing', () => {

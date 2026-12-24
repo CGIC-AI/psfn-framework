@@ -83,6 +83,8 @@ export interface RoutingCandidate {
   rejectsTemperature?: boolean;
   thinkingEnabled?: boolean;
   thinkingEffort?: ModelThinkingEffort;
+  /** The card's `thinkingEffort` is `none`: thinking is switched off unless a call or its lane names an effort. */
+  thinkingOffByDefault?: true;
   temperature?: number;
   topP?: number;
   topK?: number;
@@ -170,6 +172,7 @@ function uniquePush(
     String(candidate.supportsReasoning ?? ''),
     String(candidate.thinkingEnabled ?? ''),
     candidate.thinkingEffort ?? '',
+    candidate.thinkingOffByDefault ? 'thinking_off' : '',
     String(candidate.temperature ?? ''),
     String(candidate.topP ?? ''),
     String(candidate.topK ?? ''),
@@ -211,16 +214,21 @@ function toUnitInterval(value: unknown): number | undefined {
 }
 
 
-function resolveThinkingEffort(value: unknown): ModelThinkingEffort | undefined {
+function resolveThinkingEffort(
+  value: unknown,
+): Pick<RoutingCandidate, 'thinkingEffort' | 'thinkingOffByDefault'> {
   switch (value) {
     case 'minimal':
     case 'low':
     case 'medium':
     case 'high':
     case 'xhigh':
-      return value;
+      return { thinkingEffort: value };
+    case 'none':
+    case 'off':
+      return { thinkingOffByDefault: true };
     default:
-      return undefined;
+      return {};
   }
 }
 
@@ -345,6 +353,7 @@ export function resolveCandidateTuning(entry: ModelRegistryEntry): Pick<
   RoutingCandidate,
   'thinkingEnabled'
   | 'thinkingEffort'
+  | 'thinkingOffByDefault'
   | 'temperature'
   | 'topP'
   | 'topK'
@@ -360,7 +369,6 @@ export function resolveCandidateTuning(entry: ModelRegistryEntry): Pick<
   const thinkingEnabled = typeof tuning.thinkingEnabled === 'boolean'
     ? tuning.thinkingEnabled
     : undefined;
-  const thinkingEffort = resolveThinkingEffort(tuning.thinkingEffort);
   const temperature = toFiniteNumber(tuning.temperature);
   const topP = toUnitInterval(tuning.topP);
   const topK = toFlooredPositiveInteger(tuning.topK);
@@ -369,7 +377,7 @@ export function resolveCandidateTuning(entry: ModelRegistryEntry): Pick<
 
   return {
     ...(thinkingEnabled !== undefined ? { thinkingEnabled } : {}),
-    ...(thinkingEffort ? { thinkingEffort } : {}),
+    ...resolveThinkingEffort(tuning.thinkingEffort),
     ...(temperature !== undefined ? { temperature } : {}),
     ...(topP !== undefined ? { topP } : {}),
     ...(topK !== undefined ? { topK } : {}),

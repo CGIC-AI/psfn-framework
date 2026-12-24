@@ -226,6 +226,7 @@ function candidateKey(candidate: RoutingCandidate): string {
     String(candidate.supportsReasoning ?? ''),
     String(candidate.thinkingEnabled ?? ''),
     candidate.thinkingEffort ?? '',
+    candidate.thinkingOffByDefault ? 'thinking_off' : '',
     String(candidate.temperature ?? ''),
     String(candidate.topP ?? ''),
     String(candidate.topK ?? ''),
@@ -301,26 +302,30 @@ function resolveModelHintCandidate(
   // same-runtime traffic-class harness). modelHint still wins; baseCandidate is
   // the final fallback for unregistered explicit overrides.
   const registryTuning = registryEntry ? resolveCandidateTuning(registryEntry) : {};
-  const thinkingEnabled = modelHint.thinkingEnabled ?? registryTuning.thinkingEnabled ?? baseCandidate.thinkingEnabled;
-  const thinkingEffort = modelHint.thinkingEffort ?? registryTuning.thinkingEffort ?? baseCandidate.thinkingEffort;
+  const hasExplicitIdentityHint = hintedModel !== undefined || modelHint.provider !== undefined;
+  // A card without a thinking level has none: the base lane's is about a different model.
+  const baseThinking = registryEntry && hasExplicitIdentityHint ? undefined : baseCandidate;
+  const thinkingEnabled = modelHint.thinkingEnabled ?? registryTuning.thinkingEnabled ?? baseThinking?.thinkingEnabled;
+  const thinkingEffort = modelHint.thinkingEffort ?? registryTuning.thinkingEffort ?? baseThinking?.thinkingEffort;
+  const thinkingOffByDefault = registryTuning.thinkingOffByDefault ?? baseThinking?.thinkingOffByDefault;
   const temperature = modelHint.temperature ?? registryTuning.temperature ?? baseCandidate.temperature;
   const topP = modelHint.topP ?? registryTuning.topP ?? baseCandidate.topP;
   const topK = modelHint.topK ?? registryTuning.topK ?? baseCandidate.topK;
   const frequencyPenalty = modelHint.frequencyPenalty ?? registryTuning.frequencyPenalty ?? baseCandidate.frequencyPenalty;
   const repetitionPenalty = modelHint.repetitionPenalty ?? registryTuning.repetitionPenalty ?? baseCandidate.repetitionPenalty;
-  const hasExplicitIdentityHint = hintedModel !== undefined || modelHint.provider !== undefined;
   const supportsVision = typeof registryEntry?.capabilities?.supportsVision === 'boolean'
     ? registryEntry.capabilities.supportsVision
     : hasExplicitIdentityHint
       ? undefined
       : baseCandidate.supportsVision;
   // The matched card's declared reasoning, map included (psfn-framework-rb7v1);
-  // the lane's base candidate only when no card matched.
+  // the lane's base candidate only when the hint names no other identity.
+  const baseReasoning = hasExplicitIdentityHint ? undefined : baseCandidate;
   const declaredReasoning = registryEntry
     ? resolveDeclaredReasoningCapability(registryEntry.capabilities)
-    : { supportsReasoning: baseCandidate.supportsReasoning, thinkingLevelMap: baseCandidate.thinkingLevelMap };
-  const supportsReasoning = declaredReasoning.supportsReasoning ?? baseCandidate.supportsReasoning;
-  const thinkingLevelMap = declaredReasoning.thinkingLevelMap;
+    : baseReasoning;
+  const supportsReasoning = declaredReasoning?.supportsReasoning ?? baseReasoning?.supportsReasoning;
+  const thinkingLevelMap = declaredReasoning?.thinkingLevelMap;
   // psfn-framework-glst7: the sampling constraint belongs to the hinted model's
   // own card. The base lane's flag describes a different model unless the hint
   // names no other identity.
@@ -357,6 +362,7 @@ function resolveModelHintCandidate(
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
     ...(thinkingEnabled !== undefined ? { thinkingEnabled } : {}),
     ...(thinkingEffort !== undefined ? { thinkingEffort } : {}),
+    ...(thinkingOffByDefault ? { thinkingOffByDefault } : {}),
     ...(temperature !== undefined ? { temperature } : {}),
     ...(topP !== undefined ? { topP } : {}),
     ...(topK !== undefined ? { topK } : {}),

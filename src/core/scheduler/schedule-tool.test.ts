@@ -216,6 +216,9 @@ describe('schedule tool', () => {
   it.each([
     ['a prefixed destination', 'discord:dm:not-a-snowflake'],
     ['a value outside the unsigned 64-bit range', '18446744073709551616'],
+    // Argument validation turns these two into text.
+    ['a short number', 123],
+    ['a boolean', true],
   ])('fails closed before enqueueing %s as a Discord channel id', async (_case, channelId) => {
     const pendingFollowUpStore = createPendingFollowUpStore();
     const { tool } = createTool({ pendingFollowUpStore });

@@ -72,12 +72,18 @@ export function createReplySegmenter(config: SegmenterConfig): ReplySegmenter {
     const normalized = raw.replace(/\./g, '').toLowerCase();
     if (normalized) abbreviations.add(normalized);
   }
+  const longestAbbreviation = Math.max(...[...abbreviations].map(abbreviation => abbreviation.length));
 
   let buffer = '';
 
   function isAbbreviationBefore(dotIndex: number): boolean {
     let p = dotIndex - 1;
-    while (p >= 0 && (isLetter(buffer[p]) || buffer[p] === '.')) p--;
+    let letters = 0;
+    while (p >= 0 && (isLetter(buffer[p]) || buffer[p] === '.')) {
+      if (buffer[p] !== '.') letters++;
+      if (letters > longestAbbreviation) return false;
+      p--;
+    }
     const token = buffer.slice(p + 1, dotIndex).replace(/\./g, '').toLowerCase();
     if (token.length === 0) return false;
     if (abbreviations.has(token)) return true;
@@ -88,7 +94,9 @@ export function createReplySegmenter(config: SegmenterConfig): ReplySegmenter {
   /**
    * If a confirmed sentence boundary starts at index `i`, return the cut index
    * (exclusive end of the segment, including trailing closers + whitespace);
-   * otherwise -1. `final` treats a terminator at end-of-buffer as confirmed.
+   * otherwise the index to look on from, negated. A row of marks is judged as
+   * one: marks looked at one by one would each walk the rest of the row again.
+   * `final` treats a terminator at end-of-buffer as confirmed.
    */
   function trySentenceCut(i: number, final: boolean): number {
     const len = buffer.length;
@@ -100,11 +108,15 @@ export function createReplySegmenter(config: SegmenterConfig): ReplySegmenter {
       return k;
     }
 
-    if (!SENTENCE_TERMINATORS.has(ch!)) return -1;
+    if (!SENTENCE_TERMINATORS.has(ch!)) return -(i + 1);
 
     if (ch === '.') {
-      if (isDigit(buffer[i - 1]) && isDigit(buffer[i + 1])) return -1; // decimal
-      if (isAbbreviationBefore(i)) return -1;
+      if (isDigit(buffer[i - 1]) && isDigit(buffer[i + 1])) return -(i + 1); // decimal
+      if (isAbbreviationBefore(i)) {
+        let next = i + 1;
+        while (buffer[next] === '.') next++;
+        return -next;
+      }
     }
 
     let j = i;
@@ -115,7 +127,7 @@ export function createReplySegmenter(config: SegmenterConfig): ReplySegmenter {
     while (k < len && isSpace(buffer[k])) k++;
     if (k > j + 1) return k; // whitespace confirms the boundary
     if (final && j + 1 === len) return len; // terminator at very end, round done
-    return -1;
+    return -(j + 1);
   }
 
   /** Force a break under runaway: last clause boundary, else last word boundary. */
@@ -149,17 +161,13 @@ export function createReplySegmenter(config: SegmenterConfig): ReplySegmenter {
     let i = 0;
     while (i < len) {
       const cut = trySentenceCut(i, final);
-      if (cut !== -1) {
-        if (final || cut >= minSegmentLength) {
-          const seg = buffer.slice(0, cut);
-          buffer = buffer.slice(cut);
-          return seg;
-        }
-        // Boundary too short mid-stream: merge forward, keep scanning past it.
-        i = cut;
-        continue;
+      if (cut > 0 && (final || cut >= minSegmentLength)) {
+        const seg = buffer.slice(0, cut);
+        buffer = buffer.slice(cut);
+        return seg;
       }
-      i++;
+      // No boundary, or one too short mid-stream: merge forward, keep scanning past it.
+      i = Math.abs(cut);
     }
 
     if (final) {

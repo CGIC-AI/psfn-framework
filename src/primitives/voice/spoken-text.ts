@@ -31,7 +31,6 @@ export function spokenText(reply: string): string {
     .replace(/\r\n?/gu, '\n')
     // A code block that is never closed runs to the end.
     .replace(/^[ \t]*(```|~~~)[^\n]*(?:\n(?![ \t]*\1)[^\n]*)*(?:\n[ \t]*\1[^\n]*)?/gmu, '')
-    .replace(/(`+)([^`\n]{1,300})\1/gu, '$2')
     .replace(/`+/gu, '')
     .replace(IMAGE, '')
     .replace(LINK, '$1')
@@ -61,7 +60,7 @@ export function spokenText(reply: string): string {
     .replace(/[([]\s*[)\]]/gu, '')
     .replace(/[^\S\n]+/gu, ' ')
     .replace(/ (?=[\n,.;:!?])|(?<=\n) /gu, '')
-    .replace(/[,;:]+(?=[.!?])|^[,;:]+ */gmu, '')
+    .replace(/(?<![,;:])[,;:]+(?=[.!?])|^[,;:]+ */gmu, '')
     // The sentence splitter looks for a space, which these languages do not write.
     .replace(/([。！？])(?=[\p{L}\p{N}])/gu, '$1\n')
     .replace(/\n{3,}/gu, '\n\n')

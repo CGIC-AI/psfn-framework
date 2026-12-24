@@ -66,11 +66,13 @@ describe('spokenText', () => {
     expect(spokenText(written)).toBe(spoken);
   });
 
-  it('takes a hostile text in its stride', () => {
+  it.each([
+    ...['*', '* a', '[', '](', '`', '<a ', '_a', '| ', '~~', '\\', '![', '**a ', 'a*b '],
+    ...['.', ',', ':', '!?', 'a.', ' ,', '```\n'],
+  ])('is done at once with a long row of %j', piece => {
+    const text = `So ${piece.repeat(20_000 / piece.length)}`;
     const started = performance.now();
-    for (const piece of ['*', '* a', '[', '](', '`', '<a ', '_a', '| ', '~~', '\\', '![', '**a ', 'a*b ']) {
-      spokenText(piece.repeat(20_000));
-    }
-    expect(performance.now() - started).toBeLessThan(5_000);
+    spokenText(text);
+    expect(performance.now() - started).toBeLessThan(300);
   });
 });

@@ -99,15 +99,18 @@ export class GatewayCompanionUiSpeech {
 
   /** The sentences of a reply that are read aloud: whole ones, up to what a voice turn may say. */
   sentences(text: string): readonly string[] {
+    const { maxTtsChars } = DEFAULT_VOICE_SECURITY_LIMITS;
     const splitter = createReplySegmenter(this.options.sentences);
+    // Twice what fits: the end of this is a torn sentence, and always beyond the limit below.
+    const start = text.slice(0, 2 * maxTtsChars);
     // Word by word, so that text without an end of sentence is cut at its length as well.
-    const all = [...text.split(/(?<=\s)/u).flatMap(word => splitter.push(word)), ...splitter.flush()]
+    const all = [...start.split(/(?<=\s)/u).flatMap(word => splitter.push(word)), ...splitter.flush()]
       .map(sentence => sentence.trim())
       .filter(Boolean);
     let bytes = 0;
     const tooMuch = all.findIndex(sentence => {
       bytes += Buffer.byteLength(sentence);
-      return bytes > DEFAULT_VOICE_SECURITY_LIMITS.maxTtsChars;
+      return bytes > maxTtsChars;
     });
     // A first sentence that does not fit is refused below, where its failure is told.
     return tooMuch === -1 ? all : all.slice(0, Math.max(1, tooMuch));

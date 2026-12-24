@@ -5,6 +5,7 @@ import {
   VOICE_PLAYBACK_LIMITS,
 } from '../../../companion-ui/src/lib/audio/frame-reassembly.js';
 import type { StreamingTtsConnector } from '../../primitives/voice/connectors/tts/types.js';
+import { DEFAULT_VOICE_SECURITY_LIMITS } from '../../primitives/voice/policy/security.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import { WEBSOCKET_OUTPUT_LIMITS } from '../../shared/net/bounded-websocket-output.js';
 import {
@@ -364,5 +365,28 @@ describe('Her voice on one Companion UI socket', () => {
     });
     expect(speech.available(COMPANION)).toBe(true);
     expect(speech.available(createCompanionId('22222222-2222-4222-8222-222222222222'))).toBe(false);
+  });
+});
+
+describe('What is said of a very long reply', () => {
+  const { maxTtsChars } = DEFAULT_VOICE_SECURITY_LIMITS;
+
+  it('looks no further than what may be said', () => {
+    const speech = service(new FakeVoice());
+    const sheep = 'She counts one more sheep now.';
+    const sentences = speech.sentences(`${sheep} `.repeat(20_000));
+    expect(new Set(sentences)).toEqual(new Set([sheep]));
+    expect(sentences).toHaveLength(Math.floor(maxTtsChars / sheep.length));
+  });
+
+  /** The gateway is one process for every companion: while it works on one reply, all of them wait. */
+  it.each(['.', '!', '!?', 'a.', 'a.a.', ',', ', ', 'a ', 'a'])('holds nobody up over a row of %j', piece => {
+    const speech = service(new FakeVoice());
+    const text = `Well ${piece.repeat(20_000 / piece.length)}`;
+    const started = performance.now();
+    const sentences = speech.sentences(text);
+    expect(performance.now() - started).toBeLessThan(300);
+    // Something is always tried, so that what cannot be said is not passed over in silence.
+    expect(sentences.length).toBeGreaterThan(0);
   });
 });

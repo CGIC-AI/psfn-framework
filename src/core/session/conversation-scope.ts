@@ -55,6 +55,12 @@ export type ConversationScopeKey = `dm:${string}` | `room:${string}`;
 interface ConversationScopeBase {
   readonly channelId: string;
   /**
+   * Only on a delegated worker's turn: the conversation that spawned it and
+   * receives its result (capConversationScopeToCeiling). Otherwise the answer
+   * stays in `channelId`.
+   */
+  readonly audienceChannelId?: string;
+  /**
    * The Context Envelope for this conversation (ContextEnvelopeCarrier seam,
    * executed in E3.3): deterministic pre-prompt disclosure state derived once
    * at scope resolution from channel classification, topology, the

@@ -2313,6 +2313,19 @@ describe('scratchpad tools', () => {
     expect(primary).not.toContain('Private note from another room');
   });
 
+  it('shows them to nobody who answers into a companion DM, not even to a shard (2dkv1)', async () => {
+    const companionDm = 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const tool = createScratchpadTool(seededStore().asPort());
+    for (const turn of [{ channelId: companionDm }, { channelId: 'shard:errand:human', audienceChannelId: companionDm }]) {
+      const text = resultText(fromAny(await runWithRequestContext(
+        { callType: 'tool', purpose: 'agent.turn', viewerTrustLevel: 'primary', ...turn },
+        () => tool.execute('scratchpad-list', { action: 'list' }),
+      )));
+      expect(text).toContain('Everywhere note');
+      expect(text).not.toContain('Pre-provenance note');
+    }
+  });
+
   it('records the writing conversation, or companion_global only when asked', async () => {
     const store = new InMemoryMemoryStore();
     const tool = createScratchpadTool(store.asPort());

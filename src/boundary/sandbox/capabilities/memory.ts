@@ -3,7 +3,7 @@ import type { LLMProviderPort } from '../../../core/agent/contracts.js';
 import type { EmbeddingProviderPort } from '../../../shared/contracts/embedding-provider.js';
 import type { MemoryStorePort } from '../../../faculties/memory/memory-store-port.js';
 import type { SessionManager } from '../../../core/session/manager.js';
-import type { MemoryType, MemoryRedactionOperation } from '../../../faculties/memory/types.js';
+import type { MemoryType, MemoryRedactionOperation, PurrMemory } from '../../../faculties/memory/types.js';
 import type { SessionSearchHit } from '../../../persistence/sessions/transcript-projection-port.js';
 import {
   VALID_MEMORY_TYPES,
@@ -18,7 +18,7 @@ import {
   canViewerReadStoredSession,
   resolveViewerContextFromRequest,
 } from '../../../core/session/session-viewer-access.js';
-import { getRequestContext } from '../../../primitives/llm/request-context.js';
+import { getRequestContext, resolveAudienceChannelId } from '../../../primitives/llm/request-context.js';
 import {
   createSubjectAuthorizedMemoryStore,
   memorySubjectAccessContextFromCorrelation,
@@ -34,6 +34,7 @@ import type {
 } from '../../../faculties/memory/retrieval/episode-search.js';
 import { resolveMemoryVisibility } from '../../../faculties/memory/tools/visibility.js';
 import { isMemoryOwnedByCompanion } from '../../../faculties/memory/companion-provenance.js';
+import { isMemoryWithheldFromCompanionDm } from '../../../faculties/memory/retrieval/access.js';
 
 /**
  * Caller-supplied session_search options. `channelId` only narrows the search
@@ -293,6 +294,14 @@ export function createMemoryCapabilities(options: CreateMemoryCapabilitiesOption
       })
     : null;
 
+  // What a helper returns lands in the conversation that runs the code, so a
+  // companion DM gets no memory that may come from a human DM
+  // (psfn-framework-2dkv1).
+  const isReadable = (memory: PurrMemory): boolean => (
+    isMemoryOwnedByCompanion(memory, options.companionId)
+    && !isMemoryWithheldFromCompanionDm(memory, resolveAudienceChannelId())
+  );
+
   const memory_search = async (
     query: string,
     limit = 10,
@@ -314,7 +323,7 @@ export function createMemoryCapabilities(options: CreateMemoryCapabilitiesOption
       await memoryStore.searchByEmbedding(embedding, 0.3, limit, undefined, {
         authorization: 'subject-enforced',
       }),
-    ).memories.filter(memory => isMemoryOwnedByCompanion(memory, options.companionId));
+    ).memories.filter(isReadable);
 
     addEvidence(options.pushEvidence, {
       source: 'memory_search',
@@ -354,6 +363,7 @@ export function createMemoryCapabilities(options: CreateMemoryCapabilitiesOption
       query: normalizedQuery,
       limit,
       channelId: visibility.channelId,
+      audienceChannelId: visibility.audienceChannelId,
       trustLevel: visibility.trustLevel,
       channelDisclosure: {
         channelPrivacy: visibility.channelVisibility,
@@ -572,7 +582,7 @@ export function createMemoryCapabilities(options: CreateMemoryCapabilitiesOption
     const memory = await memoryStore.getById(id);
     if (!memory
       || isMemoryQuarantined(sessionQuarantineFilter, memory)
-      || !isMemoryOwnedByCompanion(memory, options.companionId)) {
+      || !isReadable(memory)) {
       return null;
     }
 

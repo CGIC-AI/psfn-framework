@@ -12,6 +12,7 @@ import { externalMemoryPolicyChannelId } from '../../shared/routing/external-mem
 //   5. Visibility gate (channel-level restriction)
 //   6. Default: allow
 
+import { isCompanionChannelId, isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
 import type { PolicyReasonTag } from '../../shared/contracts/trust-contracts.js';
 import type {
   TrustLevel,
@@ -543,6 +544,33 @@ export function classifyChannelDisclosure(
 ): ChannelDisclosureContext {
   const classification = classifyChannelEnvelope(channelId, meta);
   return { channelPrivacy: classification.privacy, broadcast: classification.broadcast };
+}
+
+/**
+ * Whether `source` material must stay out of the audience's conversation
+ * because that is a companion DM (psfn-framework-2dkv1). Private human
+ * conversations never flow into one, whatever trust the sibling holds, so the
+ * source decides, never a sensitivity label. An unknown source is withheld: no
+ * channel at all, an unlabelled one (the derived default calls a human DM
+ * invite-only too), or a label that still awaits review. Every other audience
+ * is left to its own gates.
+ */
+export function isWithheldFromCompanionDm(
+  audienceChannelId: string | undefined,
+  source: { channelId: string | undefined; storedPrivacy?: ChannelPrivacy },
+): boolean {
+  if (!isCompanionDmChannel(audienceChannelId)) return false;
+  const { channelId, storedPrivacy } = source;
+  if (!channelId) return true;
+  if (channelId === audienceChannelId) return false;
+  const classification = classifyChannelEnvelope(channelId);
+  if (classification.privacy === 'private' || classification.needsReview) return true;
+  // Every entry of a companion DM is stamped private as a DM; its channel decides.
+  if (isCompanionDmChannel(channelId)) return false;
+  if (storedPrivacy) return storedPrivacy === 'private';
+  return classification.source === 'derived_default'
+    && !classification.broadcast
+    && !isCompanionChannelId(channelId);
 }
 
 function resolvePrefixStyleOverride(

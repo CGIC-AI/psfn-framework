@@ -582,8 +582,8 @@ export async function prepareTurnIdentityState(input: {
   }
 
   // A delegated worker's room is never more private than the room that
-  // spawned it (psfn-framework-mzytp); its trust is already held to the
-  // ceiling by resolveAuthorContext.
+  // spawned it (psfn-framework-mzytp), and that room receives its result; its
+  // trust is already held to the ceiling by resolveAuthorContext.
   const viewerCeiling = runtime.viewerCeiling();
   if (viewerCeiling) {
     conversationScope = capConversationScopeToCeiling(conversationScope, viewerCeiling);
@@ -618,6 +618,7 @@ export async function prepareTurnIdentityState(input: {
     // Human-in-the-loop effector gates (world.control Gate 2) read THIS, not trust.
     requesterProvenance,
     ...(requestAudience ? { requestAudience } : {}),
+    ...(conversationScope.audienceChannelId ? { audienceChannelId: conversationScope.audienceChannelId } : {}),
     viewerChannelPrivacy: conversationScope.envelope.channelPrivacy,
     ...(authorContext.canonicalContactKey
       ? { viewerMemorySubjectContactId: authorContext.canonicalContactKey }
@@ -810,7 +811,11 @@ export async function computePreTurnState(input: {
   // the narrow conflict rule is rendered as an explicit evidence-priority block
   // rather than enforced by suppression.
   const hasVisionInputs = hasVisionTurnInputs(message);
-  const promptSnapshot = runtime.captureTurnPromptSnapshot({ channelType, taskKind });
+  const promptSnapshot = runtime.captureTurnPromptSnapshot({
+    channelId: message.channelId,
+    channelType,
+    taskKind,
+  });
   // Single session-context derivation for the turn (E2.2): captured once here,
   // it feeds the retrieval query, the live context build (assembleTurnPrompt
   // passes it to buildContext), and the persisted PromptPlan turn snapshot.

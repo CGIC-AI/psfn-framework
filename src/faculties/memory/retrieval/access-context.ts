@@ -1,15 +1,10 @@
-import type { ChannelPrivacy } from '../../../system/trust/context-envelope.js';
-import type { TrustLevel } from '../../../system/trust/types.js';
-import type { ChannelMeta } from '../../../system/trust/policy.js';
 import type { ContactStorePort } from '../../../core/contacts/contact-store-port.js';
 import type { Contact } from '../../../core/contacts/types.js';
 import type { ConversationScope } from '../../../core/session/conversation-scope.js';
 import { cloneRecentContactShapeArtifact } from '../../../core/turns/snapshot.js';
+import { isCompanionDmChannel } from '../../../shared/contracts/companion-channels.js';
 import type { RecentContactShapeArtifact, MemoryStorePort } from '../memory-store-port.js';
 import type { PurrMemory } from '../types.js';
-import type {
-  RetrievalAccessScope,
-} from '../types.js';
 import { resolveMemoriesByIds } from './memory-batch.js';
 import {
   type MemoryWithheldSummary,
@@ -17,6 +12,7 @@ import {
 import {
   mergeMemoryWithheldSummaries,
   summarizeWithheldMemories,
+  type RetrievalAccessOptions,
   type RetrievalRoomVisibilityContext,
 } from './access.js';
 import {
@@ -82,16 +78,7 @@ export async function resolveRecentContactShapeAccess(input: {
   memoryStore: MemoryStorePort;
   sessionQuarantineFilter: MemorySessionQuarantineFilter | null;
   recentContactShape: RecentContactShapeArtifact | undefined;
-  options: {
-    accessScope?: RetrievalAccessScope;
-    trustLevel: TrustLevel;
-    channelPrivacy: ChannelPrivacy;
-    broadcast: boolean;
-    channelMeta?: ChannelMeta;
-    canonicalContactId?: string;
-    operatorApproval?: boolean;
-    roomVisibility?: RetrievalRoomVisibilityContext;
-  };
+  options: RetrievalAccessOptions;
   now?: number;
 }): Promise<RecentContactShapeAccessResult> {
   const shape = input.recentContactShape;
@@ -156,7 +143,11 @@ export async function resolveRecentContactShapeAccess(input: {
   const authorizedSourceMemories = sourceMemories
     .filter(memory => !blockedSet.has(memory.id))
     .map(memory => ({ ...memory }));
-  if (authorizedSourceMemories.length === 0) {
+  // The summary is one text written over every source, so a companion DM may
+  // read it only when none of them is withheld there.
+  const summaryWithheld = blockedIds.length > 0
+    && isCompanionDmChannel(input.options.audienceChannelId);
+  if (authorizedSourceMemories.length === 0 || summaryWithheld) {
     return {
       authorizedSourceMemories: [],
       ...(withheldSummary ? { withheldSummary } : {}),

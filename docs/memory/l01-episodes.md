@@ -132,7 +132,7 @@ column projections. Key fields:
 | `salience` | `score` plus optional `novelty`, `emotionalIntensity` — all unit-interval. |
 | `affect` | The companion's felt affect. **Born empty** (`{ labels: [] }`) from synthesis; machine heuristics never write here. |
 | `machineSignals` | v2-only sidecar: `source`, `topicTags`, optional machine `vad` — retrieval hints, never felt affect. |
-| `themes` | Topic tags; deterministic synthesis produces the top-5 keywords (fallback `['conversation']`). |
+| `themes` | Topic tags, at most five from synthesis (merges union them): the topic label from segmentation, if it ran, then life categories from the decision model. Without a decision model the rest are the conversation's most frequent words (fallback `['conversation']`). |
 | `spanRefs`, `artifactRefs` | L0 span references (`l0-session-span:<hash>` with channel/session/turn ids and instants) and artifact references inferred from entry metadata. |
 | `provenanceRefs` | Kinds `l0_span`, `l0_artifact`, `turn`, `session`, `operator_note` — the durable link to L0. |
 | `meaning` | Companion-authored prose: `{ text, recordedAt, source }` where source is `companion_dream_pass` or `companion_direct`. |
@@ -185,7 +185,7 @@ flowchart TD
     I --> M["Claim source messages, persist candidate decision, commit watermark"]
     K --> M
     L --> M
-    M --> N["Link arc to related prior episode, union topic threads, write lineage"]
+    M --> N["Link arc to related prior episode, union topic threads if it forms one, write lineage"]
 ```
 
 *Daytime synthesis control flow: grouping, verdict resolution, durable claim + decision + watermark writes, then arc linking.*
@@ -274,11 +274,17 @@ related prior episode in a 30-day window (`findRelatedSource`): a deterministic
 arc is written (`buildArcInput` classifies
 `continuation | causal | contrast | resolution | recurrence | same_theme |
 operator_defined` with per-kind confidence), the two episodes' topic threads
-are unioned (apq0), and a `derived_from` lineage row is recorded. The arc write
-and the thread union are deliberately two steps — if the process dies between
-them, `EpisodeArcWeaver` replays every persisted arc's thread assignment before
-judging new arcs, so the write is retryable even though the candidate's source
-turns are already claimed.
+are unioned if the arc is thread-forming (apq0, see below), and a
+`derived_from` lineage row is recorded. The arc write and the thread union are
+deliberately two steps — if the process dies between them, `EpisodeArcWeaver`
+replays every persisted arc's thread assignment before judging new arcs, so the
+write is retryable even though the candidate's source turns are already claimed.
+
+Only concrete evidence makes two episodes one topic here: the same topic label
+from segmentation, a shared artifact, or a thread they already share. Shared
+themes alone, whether life categories or frequent words such as "update", give
+at most a `same_theme` arc. With segmentation off, episodes without a shared
+artifact therefore keep their own threads until the arc weaver links them.
 
 ### Two-phase processing watermark
 
@@ -389,13 +395,16 @@ an empty arcs array is a valid answer). Arc membership is mutable
 (`written | repointed | removed`, actor, reason).
 
 **Topic-thread identity (apq0).** An episode's `threadId` is the connected
-component of the arc graph: each episode starts as its own singleton thread,
-and every arc between two episodes unions their threads onto the
-lexicographically-smallest episode id — deterministic and order-independent, so
-a global recompute over the same arc set reproduces the live assignment
-exactly. A single union is bounded by `maxThreadEpisodes` (default 500); an
-oversize losing thread is left unmerged fail-safe and surfaced via a typed
-`memory.episodic.thread_assignment` event, never silently mis-threaded.
+component of the arc graph over **thread-forming** arcs, the kinds that assert
+one effort progressing (`continuation`, `causal`, `resolution`, `contrast`,
+`operator_defined`). Each episode starts as its own singleton thread, and such
+an arc unions two threads onto the lexicographically-smallest episode id.
+`same_theme` and `recurrence` arcs only say that a subject comes back; they
+never merge threads. A union whose merged thread would exceed
+`maxThreadEpisodes` (default 500) is refused and surfaced via a typed
+`memory.episodic.thread_assignment` event, never silently mis-threaded. That
+cap makes the result depend on arc order: a global recompute replays arcs in
+creation order and approximates the live assignment.
 Pre-apq0 legacy rows carry `threadId = sessionId` (the unbounded per-channel
 mega-thread); when an arc touches such an endpoint, that single episode is
 first extracted into its own singleton thread so the mega-thread is neither

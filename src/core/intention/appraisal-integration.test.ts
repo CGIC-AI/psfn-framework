@@ -11,10 +11,12 @@ import { Scheduler } from '../scheduler/scheduler.js';
 import { InternalStateComputer } from '../self-model/state.js';
 import type { AgentResponse, InferredPostTurnAction, SubstrateMessage } from '../../shared/contracts/runtime.js';
 import type { CapturedSessionReads } from '../session/manager/captured-session-owner.js';
+import { SessionRouteStore } from '../session/session-routes.js';
 import type { SessionEntry } from '../session/types.js';
 import { POST_TURN_APPRAISAL_RUNTIME_CLASS } from '../agent/worker-lanes.js';
 import { INTENTION_OUTBOUND_MESSAGE_ACTION_KIND } from './appraisal.js';
 import type { OutreachOutboxAppendInput, OutreachOutboxRecord } from './outreach-outbox.js';
+import { createIntentionAppraisalHooks } from './runtime-wiring.js';
 import { MAX_NEAR_TERM_FOLLOW_UP_HORIZON_MS } from '../../system/config/scheduler-config.js';
 
 // Post-turn inferers run inside the turn's admitted captured-owner scope, so the
@@ -1005,6 +1007,93 @@ describe('intention appraisal runtime integration', () => {
       }));
     } finally {
       nowSpy.mockRestore();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { change: 'a session switch', reset: false, offered: ['formed-earlier', 'formed-later'] },
+    { change: 'a session reset', reset: true, offered: ['formed-later'] },
+  ])('still offers the follow-ups of a channel after $change', async ({ reset, offered }) => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'psfn-intention-resurface-'));
+    try {
+      const now = Date.now();
+      const eventBus = new EventBus();
+      const scheduler = new Scheduler(eventBus, { tickIntervalMs: 50, heartbeatIntervalMs: 1_000 });
+      const inferers: PostTurnActionInferer[] = [];
+      const inferred = vi.fn();
+      eventBus.on('agent.post_turn.actions.inferred', ({ actions }) => inferred(actions));
+      const routes = new SessionRouteStore(join(tempDir, 'session-routes.json'), {
+        now: () => new Date(now - 60_000),
+      });
+      if (reset) routes.resetSourceChannel({ sourceChannelId: 'api:test', reason: 'fresh start' });
+      const followUp = (id: string, ageMs: number) => ({
+        ...makePendingFollowUp(),
+        id,
+        channelId: 'api:test',
+        channelType: 'api' as const,
+        dueAt: undefined,
+        createdAt: new Date(now - ageMs).toISOString(),
+        wakeConditions: ['next_user_turn' as const],
+      });
+
+      void wireReflectionRuntime(
+        { registerTool: vi.fn() },
+        scheduler,
+        fromAny({
+          handleMessage: vi.fn(),
+          followUp: vi.fn(),
+          waitForIdle: vi.fn(),
+          registerPostTurnActionInferer: vi.fn((inferer: PostTurnActionInferer) => {
+            inferers.push(inferer);
+            return () => {};
+          }),
+        }),
+        { send: vi.fn() },
+        tempDir,
+        undefined,
+        {
+          eventBus,
+          postTurnActions: fromAny({
+            registerHandler: vi.fn(() => () => {}),
+            listQueued: vi.fn().mockReturnValue([]),
+            getStatus: vi.fn(),
+          }),
+          llmProvider: fromAny({
+            stream: vi.fn(),
+            complete: vi.fn().mockResolvedValue({
+              content: JSON.stringify({ decisions: [] }),
+              model: 'background-model',
+              toolCalls: [],
+              inputTokens: 1,
+              outputTokens: 1,
+              stopReason: 'stop',
+            }),
+          }),
+          sessionManager: fromAny({
+            resolveSessionChannelId: (channelId: string) => routes.resolve(channelId) ?? 'api:session-other',
+            getSessionRoute: (channelId: string) => routes.getRoute(channelId),
+            getRecentMessages: vi.fn().mockReturnValue([]),
+          }),
+          getPendingFollowUpsForResurfacing: createIntentionAppraisalHooks(fromAny({}), fromAny({
+            list: async () => [followUp('formed-earlier', 120_000), followUp('formed-later', 30_000)],
+          })).getPendingFollowUpsForResurfacing,
+        },
+      );
+
+      await inferers[0]!(fromAny({
+        message: makeMessage(),
+        response: makeResponse(),
+        turnMessages: [],
+        turnId: fromAny('turn-intention-resurface-1'),
+        completedAt: now,
+        capturedSessionReads: makeCapturedSessionReads(),
+      }));
+      await vi.waitFor(() => expect(inferred).toHaveBeenCalled());
+
+      expect(inferred.mock.calls.flatMap(([actions]) => actions)
+        .map((action: InferredPostTurnAction) => action.payload.pendingFollowUpId)).toEqual(offered);
+    } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });

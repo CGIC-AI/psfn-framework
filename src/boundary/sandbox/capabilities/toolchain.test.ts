@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runWithRequestContext } from '../../../primitives/llm/request-context.js';
 import { readUtf8TextFilePage } from '../../integrations/filesystem/text-file-paging.js';
 import type { SandboxFileRead } from '../../../shared/contracts/sandbox-analysis-contracts.js';
 import { createToolchainCapabilities } from './toolchain.js';
@@ -114,5 +115,28 @@ describe('createToolchainCapabilities read_file', () => {
     expect(fileRead).not.toHaveBeenCalled();
     expect(fsWrite).not.toHaveBeenCalled();
     expect(await list_files('**/*.md')).toEqual({ paths: ['docs/a.md'] });
+  });
+
+  it('reads and lists no workspace file in a companion DM, whatever the sibling trust (2dkv1)', async () => {
+    const page = { content: 'notes', offsetBytes: 0, nextOffsetBytes: null, eof: true, truncated: false };
+    const fileRead = vi.fn(async () => fromAny(page));
+    const fsList = vi.fn(async () => ({ paths: ['notes/operation.md'] }));
+    const { read_file, list_files } = createToolchainCapabilities({
+      gatewayCaps: fromAny({ fsList }),
+      fileRead,
+      fsReadMaxBytes: 123_456,
+    });
+    const inRoom = (channelId: string, audienceChannelId?: string) => runWithRequestContext({
+      callType: 'tool', purpose: 'agent.turn', channelId, viewerTrustLevel: 'primary', viewerChannelPrivacy: 'private',
+      ...(audienceChannelId ? { audienceChannelId } : {}),
+    }, async () => ({ read: await read_file('notes/operation.md'), list: await list_files() }));
+
+    const companionDm = 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const refused = { error: expect.stringContaining('companion DM') };
+    expect(await inRoom(companionDm)).toEqual({ read: refused, list: refused });
+    expect(await inRoom('subagent:worker', companionDm)).toEqual({ read: refused, list: refused });
+    expect(fileRead).not.toHaveBeenCalled();
+    expect(fsList).not.toHaveBeenCalled();
+    expect(await inRoom('api:owner')).toEqual({ read: page, list: { paths: ['notes/operation.md'] } });
   });
 });

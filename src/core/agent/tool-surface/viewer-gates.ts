@@ -8,8 +8,8 @@ import type { SensitivityLevel } from '../../../system/trust/types.js';
  *
  * - `sensitivity`: the records carry no source conversation, so the action is
  *   available only where the viewer's trust and room admit material of this
- *   sensitivity (viewerAdmitsSensitivity). Enforced centrally by the tool
- *   runtime facade before the tool runs.
+ *   sensitivity, and never in a companion DM (viewerAdmitsSensitivity).
+ *   Enforced centrally by the tool runtime facade before the tool runs.
  * - `in_tool`: the tool filters by per-record provenance itself (the reason
  *   names the gate).
  * - `not_applicable`: the action returns no companion-wide conversation
@@ -68,7 +68,7 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     act: write('world plane'),
   },
   analysis_workbench: {
-    [TOOL_WITHOUT_ACTIONS]: inTool('sandbox session helpers use the request-context viewer gate (k0sr0); read_file refuses the journal; memory helpers use memory visibility'),
+    [TOOL_WITHOUT_ACTIONS]: inTool('sandbox session helpers use the request-context viewer gate (k0sr0); read_file refuses the journal; memory helpers use memory visibility; workspace files and human-DM memories stay out of companion DMs (2dkv1)'),
   },
   orient: {
     append: write('core memory block of this conversation'),
@@ -208,7 +208,7 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     wardrobe_revise: write('wardrobe'),
   },
   schedule: {
-    list: inTool('follow-ups and reminders only where canViewerReadStoredSession admits their conversation (schedule-visibility)'),
+    list: inTool('follow-ups and reminders only where canViewerReadStoredSession admits their conversation (schedule-visibility); no planned prompt in a companion DM'),
     create_follow_up: inTool('refuses a target conversation the viewer cannot read'),
     activate_follow_up: inTool('only follow-ups visible to this conversation'),
     create_reminder: inTool('refuses a target conversation the viewer cannot read'),
@@ -248,7 +248,7 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     status: na('publication status of this companion'),
   },
   subagent: {
-    spawn: inTool('the worker runs at no more than the spawning viewer (viewer-ceiling)'),
+    spawn: inTool('the worker runs at no more than the spawning viewer and answers to its conversation (viewer-ceiling)'),
     message: VISIBLE_WORKERS,
     wait: VISIBLE_WORKERS,
     cancel: VISIBLE_WORKERS,

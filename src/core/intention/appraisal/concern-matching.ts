@@ -1,11 +1,14 @@
+import { isCompanionDmChannel } from '../../../shared/contracts/companion-channels.js';
 import type { EventBus } from '../../../shared/event-bus.js';
 import {
   isConcernTerminalStatus,
+  type ActiveConcern,
   type ActiveConcernEvidenceRef,
   type ActiveConcernPriority,
   type ActiveConcernVAD,
 } from '../concerns.js';
 import type { ConcernStorePort } from '../concern-store-port.js';
+import { isCompanionExchangeThread } from '../concern-visibility.js';
 import type {
   ActiveConcernSnapshot,
   IntentionActionDecision,
@@ -125,21 +128,36 @@ export async function createConcernFromDecision(input: {
   });
 }
 
-export async function getActiveConcernSnapshots(input: {
+interface ConcernSnapshotScope {
   concernStore: ConcernStorePort;
+  /** The conversation the threads are read for. */
+  channelId: string;
   contactId?: string;
-}): Promise<readonly ActiveConcernSnapshot[]> {
-  return (await input.concernStore.getActiveConcerns(input.contactId))
+}
+
+/**
+ * What the appraisal of a companion DM reads, it can write into a new thread
+ * of that exchange, so it reads no other thread (psfn-framework-2dkv1).
+ */
+function selectForConversation(concerns: readonly ActiveConcern[], scope: ConcernSnapshotScope): readonly ActiveConcern[] {
+  return isCompanionDmChannel(scope.channelId)
+    ? concerns.filter(concern => isCompanionExchangeThread(concern, scope.contactId))
+    : concerns;
+}
+
+export async function getActiveConcernSnapshots(
+  input: ConcernSnapshotScope,
+): Promise<readonly ActiveConcernSnapshot[]> {
+  return selectForConversation(await input.concernStore.getActiveConcerns(input.contactId), input)
     .map(concern => toActiveConcernSnapshot(concern));
 }
 
-export async function getRecentlyResolvedConcernSnapshots(input: {
-  concernStore: ConcernStorePort;
-  contactId?: string;
-}): Promise<readonly ActiveConcernSnapshot[]> {
-  return (await input.concernStore.listRecentlyResolvedConcerns(input.contactId, {
+export async function getRecentlyResolvedConcernSnapshots(
+  input: ConcernSnapshotScope,
+): Promise<readonly ActiveConcernSnapshot[]> {
+  return selectForConversation(await input.concernStore.listRecentlyResolvedConcerns(input.contactId, {
     withinMs: RECENT_RESOLVED_CONCERN_WINDOW_MS,
     limit: RECENT_RESOLVED_CONCERN_SNAPSHOT_LIMIT,
-  }))
+  }), input)
     .map(concern => toRecentlyResolvedConcernSnapshot(concern));
 }

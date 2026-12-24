@@ -1,19 +1,14 @@
-import type { ChannelPrivacy } from '../../../system/trust/context-envelope.js';
-import type { TrustLevel } from '../../../system/trust/types.js';
+import { isCompanionDmChannel } from '../../../shared/contracts/companion-channels.js';
 import { isHighTierTrustLevel } from '../../../system/trust/types.js';
-import type { ChannelDisclosureContext, ChannelMeta } from '../../../system/trust/policy.js';
 import type { ContactStorePort } from '../../../core/contacts/contact-store-port.js';
 import type { Contact, SocialRelationshipEdge } from '../../../core/contacts/types.js';
 import type { EmotionalSnapshot } from '../../../core/contacts/store/emotional-baseline.js';
 import { cloneMemory } from '../../../core/turns/snapshot.js';
 import type { MemoryStorePort } from '../memory-store-port.js';
-import type {
-  PurrMemory,
-  RetrievalAccessScope,
-} from '../types.js';
+import type { PurrMemory } from '../types.js';
 import { isInternalMemoryArtifact } from '../internal-artifacts.js';
 import { resolveMemoriesByIds } from './memory-batch.js';
-import { evaluateRetrievalAccessDecision, type RetrievalRoomVisibilityContext } from './access.js';
+import { evaluateRetrievalAccessDecision, type RetrievalAccessOptions } from './access.js';
 import {
   mergeRetrievalContactContext,
   normalizeRelationCue,
@@ -76,15 +71,17 @@ export async function resolveEmotionalSnapshot(
 export async function resolveRetrievalSocialContext(
   contactStore: ContactStorePort | null,
   canonicalContactId: string,
-  trustLevel: TrustLevel,
-  channelPrivacy: ChannelPrivacy,
+  access: RetrievalAccessOptions,
 ): Promise<RetrievalSocialContext | undefined> {
   if (!contactStore) return undefined;
 
   const canonicalContact = await contactStore.getById(canonicalContactId);
   if (!canonicalContact) return undefined;
 
-  const canonicalEntity = await contactStore.getSocialGraphEntityByContactId(canonicalContactId);
+  // Relationship facts record no source conversation, so a companion DM gets none.
+  const canonicalEntity = isCompanionDmChannel(access.audienceChannelId)
+    ? undefined
+    : await contactStore.getSocialGraphEntityByContactId(canonicalContactId);
   if (!canonicalEntity) {
     return {
       canonicalContactId,
@@ -95,8 +92,8 @@ export async function resolveRetrievalSocialContext(
 
   const edges = await contactStore.listSocialRelationshipEdges({
     contactId: canonicalContactId,
-    viewerTrustLevel: trustLevel,
-    viewerChannelPrivacy: channelPrivacy,
+    viewerTrustLevel: access.trustLevel,
+    viewerChannelPrivacy: access.channelPrivacy,
   });
   const relatedContactsById = new Map<string, RetrievalContactContext>();
   for (const edge of edges) {
@@ -127,9 +124,10 @@ export async function resolveRetrievalSocialContext(
 export async function buildSelectedContactContext(
   contactStore: ContactStorePort | null,
   selected: readonly ScoredMemory[],
+  audienceChannelId: string | undefined,
   socialContext?: RetrievalSocialContext,
 ): Promise<ReadonlyMap<string, RetrievalContactContext> | undefined> {
-  if (!contactStore) {
+  if (!contactStore || isCompanionDmChannel(audienceChannelId)) {
     return socialContext?.relatedContactsById;
   }
 
@@ -157,20 +155,11 @@ export async function buildSelectedContactContext(
 export async function attachEvolutionChains(
   memoryStore: MemoryStorePort,
   selected: readonly ScoredMemory[],
-  options: {
-    contextText: string;
-    accessScope?: RetrievalAccessScope;
-    trustLevel: TrustLevel;
-    channelPrivacy: ChannelPrivacy;
-    broadcast: boolean;
-    channelMeta?: ChannelMeta;
-    canonicalContactId?: string;
-    operatorApproval: boolean;
-    roomVisibility?: RetrievalRoomVisibilityContext;
-  },
+  contextText: string,
+  access: RetrievalAccessOptions,
   isMemoryQuarantined: (memory: PurrMemory) => boolean,
 ): Promise<ScoredMemory[]> {
-  if (!shouldExpandEvolutionChains(options)) {
+  if (!shouldExpandEvolutionChains(contextText, access)) {
     return [...selected];
   }
 
@@ -197,17 +186,7 @@ export async function attachEvolutionChains(
       const target = targetsById.get(link.targetMemoryId);
       if (!target || target.deletedAt !== undefined) continue;
       if (isMemoryQuarantined(target)) continue;
-      const accessDecision = evaluateRetrievalAccessDecision(target, {
-        accessScope: options.accessScope,
-        trustLevel: options.trustLevel,
-        channelPrivacy: options.channelPrivacy,
-        broadcast: options.broadcast,
-        channelMeta: options.channelMeta,
-        canonicalContactId: options.canonicalContactId,
-        operatorApproval: options.operatorApproval,
-        roomVisibility: options.roomVisibility,
-      });
-      if (!accessDecision.allowed) continue;
+      if (!evaluateRetrievalAccessDecision(target, access).allowed) continue;
       chain.push({
         relation: link.relation,
         confidence: link.confidence,
@@ -250,15 +229,10 @@ export async function applySocialContextRankingAdjustments(
 export async function collectEmotionalContinuityMemories(
   memoryStore: MemoryStorePort,
   canonicalContactId: string,
-  trustLevel: TrustLevel,
-  channelDisclosure: ChannelDisclosureContext,
+  access: RetrievalAccessOptions,
   selectedIds: ReadonlySet<string>,
-  operatorApproval: boolean,
-  channelMeta: ChannelMeta | undefined,
   sourceOverride: readonly PurrMemory[] | undefined,
-  roomVisibility: RetrievalRoomVisibilityContext | undefined,
   filterQuarantinedMemories: (memories: readonly PurrMemory[]) => PurrMemory[],
-  accessScope: RetrievalAccessScope = 'channel_participant',
 ): Promise<PurrMemory[]> {
   const source = filterQuarantinedMemories(
     (sourceOverride?.map(cloneMemory) ?? await collectContactEmotionalMemories(memoryStore, canonicalContactId))
@@ -269,16 +243,7 @@ export async function collectEmotionalContinuityMemories(
   return source
     .filter(memory => memory.type === 'emotional')
     .filter(memory => !selectedIds.has(memory.id))
-    .filter((memory) => evaluateRetrievalAccessDecision(memory, {
-      accessScope,
-      trustLevel,
-      channelPrivacy: channelDisclosure.channelPrivacy,
-      broadcast: channelDisclosure.broadcast,
-      channelMeta,
-      canonicalContactId,
-      operatorApproval,
-      roomVisibility,
-    }).allowed)
+    .filter(memory => evaluateRetrievalAccessDecision(memory, access).allowed)
     .sort((left, right) => right.extractedAt - left.extractedAt)
     .slice(0, 3);
 }
@@ -316,14 +281,13 @@ export async function collectProactiveRecallCandidates(
     .filter(memory => !isInternalMemoryArtifact(memory));
 }
 
-function shouldExpandEvolutionChains(input: {
-  contextText: string;
-  trustLevel: TrustLevel;
-  channelPrivacy: ChannelPrivacy;
-}): boolean {
-  return input.channelPrivacy === 'private'
-    && isHighTierTrustLevel(input.trustLevel)
-    && EVOLUTION_CHAIN_USEFUL_HINT.test(input.contextText);
+function shouldExpandEvolutionChains(
+  contextText: string,
+  access: Pick<RetrievalAccessOptions, 'trustLevel' | 'channelPrivacy'>,
+): boolean {
+  return access.channelPrivacy === 'private'
+    && isHighTierTrustLevel(access.trustLevel)
+    && EVOLUTION_CHAIN_USEFUL_HINT.test(contextText);
 }
 
 async function resolveRelatedContactFromEdge(

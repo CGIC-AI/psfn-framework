@@ -231,6 +231,7 @@ export class PromptContextBuilder {
       coreToolNames,
       skillsContext,
       activeConcerns: this.resolveActiveConcernsRuntimeData(canonicalContactKey, {
+        channelId: message.channelId,
         trustLevel,
         channelDisclosure: {
           channelPrivacy: conversationScope.envelope.channelPrivacy,

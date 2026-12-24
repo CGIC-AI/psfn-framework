@@ -118,8 +118,12 @@ export function parseCompanionChannelId(channelId: string): ParsedCompanionChann
   return null;
 }
 
+/** True when the channelId is a companion pair's DM (ICP). */
+export function isCompanionDmChannel(channelId: string | undefined): boolean {
+  return channelId?.startsWith(COMPANION_DM_CHANNEL_PREFIX) === true;
+}
+
 /** True when the channelId belongs to the inter-companion lane. */
 export function isCompanionChannelId(channelId: string): boolean {
-  return channelId.startsWith(COMPANION_ROOM_CHANNEL_PREFIX)
-    || channelId.startsWith(COMPANION_DM_CHANNEL_PREFIX);
+  return channelId.startsWith(COMPANION_ROOM_CHANNEL_PREFIX) || isCompanionDmChannel(channelId);
 }

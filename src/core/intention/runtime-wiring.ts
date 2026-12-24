@@ -85,6 +85,7 @@ export interface IntentionAppraisalHooks {
   }): Promise<IntentionFollowUpDisposition | undefined>;
   getPendingFollowUpsForResurfacing(input: {
     channelId: string;
+    channelResetAt?: string;
     canonicalContactKey?: string;
     sourceMessageId: string;
     isBackgroundTurn: boolean;
@@ -228,15 +229,17 @@ export function createIntentionAppraisalHooks(
     throw new Error('nearTermFollowUpHorizonMs must be a positive safe integer');
   }
   return {
-    getActiveConcerns: async ({ canonicalContactKey }) => (
+    getActiveConcerns: async ({ channelId, canonicalContactKey }) => (
       await getActiveConcernSnapshots({
         concernStore,
+        channelId,
         ...(canonicalContactKey !== undefined ? { contactId: canonicalContactKey } : {}),
       })
     ),
-    getRecentResolvedConcerns: async ({ canonicalContactKey }) => (
+    getRecentResolvedConcerns: async ({ channelId, canonicalContactKey }) => (
       await getRecentlyResolvedConcernSnapshots({
         concernStore,
+        channelId,
         ...(canonicalContactKey !== undefined ? { contactId: canonicalContactKey } : {}),
       })
     ),
@@ -334,6 +337,7 @@ export function createIntentionAppraisalHooks(
     },
     getPendingFollowUpsForResurfacing: async ({
       channelId,
+      channelResetAt,
       canonicalContactKey,
       sourceMessageId,
       isBackgroundTurn,
@@ -351,7 +355,7 @@ export function createIntentionAppraisalHooks(
         includeExpired: false,
         asOf,
       });
-      return filterPendingFollowUpsForActiveChannel(pendingFollowUps, channelId)
+      return filterPendingFollowUpsForActiveChannel(pendingFollowUps, channelId, channelResetAt)
         .filter(followUp => followUp.sourceMessageId !== sourceMessageId)
         .filter(followUp => evaluatePendingFollowUpActivationState(followUp, {
           now,

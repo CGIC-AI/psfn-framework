@@ -5,6 +5,7 @@ import {
 import type { ChannelPrivacy } from '../../../system/trust/context-envelope.js';
 import {
   evaluateMemoryPolicy,
+  isWithheldFromCompanionDm,
   type ChannelMeta,
   type DisclosureBoundaryDirective,
 } from '../../../system/trust/policy.js';
@@ -65,12 +66,21 @@ function isScopeDirectMessage(roomVisibility: RetrievalRoomVisibilityContext | u
   return roomVisibility?.conversationScope?.kind === 'dm';
 }
 
-interface RetrievalParticipantAccessContext {
+/** The asking viewer's gates, applied to every memory read. */
+export interface RetrievalAccessOptions {
+  /**
+   * The conversation that receives the result. Required, so that no read can
+   * leave it out: a companion DM admits memories by their source.
+   */
+  audienceChannelId: string | undefined;
   accessScope?: RetrievalAccessScope;
   trustLevel: TrustLevel;
+  /** Context Envelope disclosure pair (E3.3 re-key). */
   channelPrivacy: ChannelPrivacy;
   broadcast: boolean;
+  channelMeta?: ChannelMeta;
   canonicalContactId?: string;
+  operatorApproval?: boolean;
   roomVisibility?: RetrievalRoomVisibilityContext;
 }
 
@@ -163,7 +173,7 @@ function isSameBoundExternalRoom(
   sourceRoomId: string,
   currentRoomId: string,
   memory: Pick<PurrMemory, 'contactId' | 'provenance'>,
-  options: RetrievalParticipantAccessContext,
+  options: RetrievalAccessOptions,
 ): boolean {
   if (externalMemoryPolicyChannelId(sourceRoomId) !== EXTERNAL_MEMORY_CHANNEL
     || externalMemoryPolicyChannelId(currentRoomId) !== EXTERNAL_MEMORY_CHANNEL) {
@@ -181,7 +191,7 @@ function isSameBoundExternalRoom(
 
 function isPrimaryPrivateDmSubject(
   memory: Pick<PurrMemory, 'sensitivity' | 'contactId' | 'tags' | 'provenance' | 'scopeRef' | 'scopeTags'>,
-  options: RetrievalParticipantAccessContext,
+  options: RetrievalAccessOptions,
 ): boolean {
   const canonicalContactId = normalizeContactId(options.canonicalContactId);
   const subjectContactId = resolveMemorySubjectContactId(memory);
@@ -214,7 +224,7 @@ function isPrimaryPrivateDmSubject(
 
 function violatesHighIntimacyContactScope(
   memory: Pick<PurrMemory, 'sensitivity' | 'contactId' | 'tags' | 'provenance' | 'scopeRef' | 'scopeTags'>,
-  options: RetrievalParticipantAccessContext,
+  options: RetrievalAccessOptions,
 ): boolean {
   if (!isHighIntimacySensitivityLevel(memory.sensitivity)) return false;
   const canonicalContactId = normalizeContactId(options.canonicalContactId);
@@ -232,7 +242,7 @@ function requiresRoomProofWhenSourceMissing(
 
 function evaluateRoomVisibilityDecision(
   memory: Pick<PurrMemory, 'sensitivity' | 'contactId' | 'tags' | 'provenance' | 'scopeRef' | 'scopeTags'>,
-  options: RetrievalParticipantAccessContext,
+  options: RetrievalAccessOptions,
 ): RetrievalAccessDecision | undefined {
   const roomVisibility = options.roomVisibility;
   const currentRoomId = normalizeRoomId(roomVisibility?.currentChannelId);
@@ -284,20 +294,35 @@ function evaluateRoomVisibilityDecision(
   };
 }
 
+/**
+ * The companion-DM source rule for a memory (psfn-framework-2dkv1). A memory
+ * tool write records only the session it was made in, so that stands in for a
+ * missing room.
+ */
+export function isMemoryWithheldFromCompanionDm(
+  memory: Pick<PurrMemory, 'provenance' | 'scopeRef'>,
+  audienceChannelId: string | undefined,
+): boolean {
+  const source = resolveMemorySourceRoom(memory);
+  return isWithheldFromCompanionDm(audienceChannelId, {
+    channelId: source.inconsistent
+      ? undefined
+      : source.roomId ?? normalizeRoomId(memory.provenance?.sessionId),
+  });
+}
+
 export function evaluateRetrievalAccessDecision(
   memory: Pick<PurrMemory, 'sensitivity' | 'contactId' | 'consentFlags' | 'tags' | 'provenance' | 'scopeRef' | 'scopeTags'>,
-  options: {
-    accessScope?: RetrievalAccessScope;
-    trustLevel: TrustLevel;
-    /** Context Envelope disclosure pair (E3.3 re-key). */
-    channelPrivacy: ChannelPrivacy;
-    broadcast: boolean;
-    channelMeta?: ChannelMeta;
-    canonicalContactId?: string;
-    operatorApproval?: boolean;
-    roomVisibility?: RetrievalRoomVisibilityContext;
-  },
+  options: RetrievalAccessOptions,
 ): RetrievalAccessDecision {
+  if (isMemoryWithheldFromCompanionDm(memory, options.audienceChannelId)) {
+    return {
+      allowed: false,
+      rejectionKind: 'room_visibility',
+      withheldReason: 'room_visibility.blocked',
+    };
+  }
+
   const companionSelfAccess = options.accessScope === 'companion_self_reflection'
     || options.accessScope === 'companion_self_creation';
   if (companionSelfAccess) return { allowed: true };
@@ -350,17 +375,7 @@ export function evaluateRetrievalAccessDecision(
 
 export function summarizeWithheldMemories<T extends Pick<PurrMemory, 'id' | 'sensitivity' | 'contactId' | 'consentFlags' | 'tags' | 'provenance' | 'scopeRef' | 'scopeTags'> & { similarity?: number }>(
   memories: readonly T[],
-  options: {
-    accessScope?: RetrievalAccessScope;
-    trustLevel: TrustLevel;
-    /** Context Envelope disclosure pair (E3.3 re-key). */
-    channelPrivacy: ChannelPrivacy;
-    broadcast: boolean;
-    channelMeta?: ChannelMeta;
-    canonicalContactId?: string;
-    operatorApproval?: boolean;
-    roomVisibility?: RetrievalRoomVisibilityContext;
-  },
+  options: RetrievalAccessOptions,
 ): { summary?: MemoryWithheldSummary; withheldIds: string[] } {
   const summary = createEmptyMemoryWithheldSummary();
   const withheldIds = new Set<string>();

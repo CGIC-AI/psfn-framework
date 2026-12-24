@@ -1,15 +1,11 @@
 import { getRequestContext } from '../../../primitives/llm/request-context.js';
-import { getAllowedSensitivities } from '../../../system/trust/policy.js';
 import {
   canViewerReadStoredSession,
   resolveViewerContextFromRequest,
   type SessionPrivacyLookup,
+  viewerAdmitsSensitivity,
 } from '../../../core/session/session-viewer-access.js';
-import {
-  resolveSessionSearchViewerTrustLevel,
-  resolveSessionSearchViewerVisibility,
-  type SessionSearchViewerContext,
-} from '../../../core/session/search-runtime.js';
+import type { SessionSearchViewerContext } from '../../../core/session/search-runtime.js';
 
 /**
  * Visibility provenance for Personal Workspace journal notes
@@ -24,7 +20,7 @@ import {
  *   conversation's content is readable (canViewerReadStoredSession).
  * - `restricted`: written by self-directed or internal synthesis, merged from
  *   several sources, or legacy (no header); readable only where confidential
- *   material is (primary trust in a private room).
+ *   material is (primary trust in a private room, never a companion DM).
  *
  * The provenance lives in a first-line header the journal writer stamps. The
  * header is never taken from model-supplied content (forged headers are
@@ -114,14 +110,6 @@ export function resolveWriterJournalProvenance(): JournalProvenance {
   return { scope: 'conversation', channelId };
 }
 
-function viewerAdmitsConfidential(viewer: SessionSearchViewerContext): boolean {
-  const allowed = getAllowedSensitivities(
-    resolveSessionSearchViewerTrustLevel(viewer.trustLevel),
-    { channelPrivacy: resolveSessionSearchViewerVisibility(viewer), broadcast: false },
-  );
-  return allowed.includes('confidential');
-}
-
 export function canViewerReadJournalNote(
   sessions: SessionPrivacyLookup,
   provenance: JournalProvenance,
@@ -130,5 +118,5 @@ export function canViewerReadJournalNote(
   if (provenance.scope === 'conversation') {
     return canViewerReadStoredSession(viewer, sessions, provenance.channelId);
   }
-  return viewerAdmitsConfidential(viewer);
+  return viewerAdmitsSensitivity('confidential', viewer);
 }

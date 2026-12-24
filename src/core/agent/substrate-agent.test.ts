@@ -4251,6 +4251,7 @@ describe('SubstrateAgent.handleMessage', () => {
     }));
 
     expect(composeSplit).toHaveBeenCalledWith({
+      channelId: 'internal:heartbeat',
       channelType: 'internal',
       taskKind: 'heartbeat',
     });
@@ -4314,6 +4315,7 @@ describe('SubstrateAgent.handleMessage', () => {
         }));
 
         expect(composeSplit).toHaveBeenCalledWith({
+          channelId,
           channelType: 'internal',
           taskKind,
         });
@@ -4363,6 +4365,7 @@ describe('SubstrateAgent.handleMessage', () => {
     }));
 
     expect(composeSplit).toHaveBeenCalledWith({
+      channelId: 'discord-channel-1',
       channelType: 'discord_text',
       taskKind: undefined,
     });
@@ -4428,6 +4431,7 @@ describe('SubstrateAgent.handleMessage', () => {
     }));
 
     expect(composeSplit).toHaveBeenCalledWith({
+      channelId: 'discord-channel-2',
       channelType: 'discord_registry_prompt',
       taskKind: undefined,
     });
@@ -4464,6 +4468,7 @@ describe('SubstrateAgent.handleMessage', () => {
     }));
 
     expect(composeSplit).toHaveBeenCalledWith({
+      channelId: 'api:session-77',
       channelType: 'api_capability',
       taskKind: undefined,
     });

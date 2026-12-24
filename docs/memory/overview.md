@@ -328,6 +328,37 @@ Memory access is not similarity-only:
   surfaces); a product caller accidentally wired to the raw store throws instead
   of leaking unscoped rows (`postgres-store.ts`, `memory-store-port.ts`,
   `subject-authorized-store.ts`).
+- **Companion DMs recall by source.** In a `companion-dm:` turn a memory,
+  episode or contact shape is recalled only when the conversation it was formed
+  in may be read there (`isWithheldFromCompanionDm` in
+  `src/system/trust/policy.ts`, applied first by
+  `evaluateRetrievalAccessDecision` and `isEpisodeVisibleForTurn`). Private
+  human conversations are withheld at every sibling trust level, whatever the
+  record's sensitivity label. So is an unknown source: no recorded
+  conversation, a channel without a privacy label, or a label that awaits
+  review. Relationship facts record no source, so none are shown. The trust
+  ceilings still apply to what remains. A subagent or shard runs in a channel of
+  its own, so its turn also names the conversation that spawned it
+  (`audienceChannelId`), and that conversation decides.
+- **Companion DMs get no record without a source conversation.** Wiki pages,
+  workspace files, projects, the values journal, human contacts, restricted
+  journal notes and the companion's physical place do not say which
+  conversation they came from, so a companion DM reads none of them, at any
+  sibling trust: `viewerAdmitsSensitivity`
+  (`src/core/session/session-viewer-access.ts`) is false there, and the prompt
+  carries no wiki block and no values section. An open thread shows only when
+  the appraisal of an exchange with that sibling formed it (it carries the ICP
+  root), and that appraisal reads no other thread. A biographical claim shows
+  only when every source may be recalled there. What the companion released to
+  every room stays visible: a `companion_global` scratchpad note, a published
+  biographical claim, her North Star and her skills.
+- **The nightly review of a companion DM reads no open threads.** The review
+  writes the orientation block of that conversation, so a resolved thread or a
+  pending candidate, which may come from another conversation, neither reaches
+  its prompt nor grounds its text (`sleeptime-agent.ts`). The candidates stay
+  pending for her free time and the review of another conversation. The review
+  turn and the dream pass are still her own reflections with full recall: what
+  she writes there is held to the conversation only by the grounding checks.
 - **CogSec candidacy.** Every write asserts `evaluateCogSecMemoryCandidacy`
   (risk classes, disposition allow/review/reject), optionally consuming an
   intake sink-gate decision for the `memory_write` sink; rejection throws

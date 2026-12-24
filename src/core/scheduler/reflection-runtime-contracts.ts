@@ -139,7 +139,7 @@ export interface ReflectionRuntimeOptions {
   memoryWriter?: Pick<MemoryWriter, 'write'>;
   promptRegistry?: PromptRegistryStatePort | null;
   reflectionStore?: ReflectionMetacognitionJournalStore;
-  sessionManager?: Pick<SessionManager, 'resolveSessionChannelId' | 'getRecentMessages' | 'getRecentMessagesAtOrBefore' | 'getJournalSessionGroup' | 'getSessionStoredPrivacy'> & Partial<Pick<
+  sessionManager?: Pick<SessionManager, 'resolveSessionChannelId' | 'getSessionRoute' | 'getRecentMessages' | 'getRecentMessagesAtOrBefore' | 'getJournalSessionGroup' | 'getSessionStoredPrivacy'> & Partial<Pick<
     SessionManager,
     'getConversationEvidenceWindow' | 'recordSystemMessage' | 'recordAssistantMessage'
   >>;
@@ -192,6 +192,8 @@ export interface ReflectionRuntimeOptions {
   resolveIntentionFollowUpDestination?: IntentionFollowUpDestinationResolver;
   getPendingFollowUpsForResurfacing?: (input: {
     channelId: string;
+    /** Last session reset of that channel; earlier follow-ups stay retired. */
+    channelResetAt?: string;
     canonicalContactKey?: string;
     sourceMessageId: string;
     isBackgroundTurn: boolean;

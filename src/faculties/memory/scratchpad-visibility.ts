@@ -1,3 +1,4 @@
+import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
 import type { TrustLevel } from '../../system/trust/types.js';
 import type { ScratchpadEntry, ScratchpadProvenance } from './scratchpad-types.js';
 
@@ -5,12 +6,15 @@ import type { ScratchpadEntry, ScratchpadProvenance } from './scratchpad-types.j
  * Viewer gate for scratchpad notes (psfn-framework-yy0r2). A note renders in,
  * and is readable or mutable from, only the conversation it was written in,
  * unless the companion marked it companion-global. Notes without provenance
- * (written before it was recorded) are visible only at primary trust. Fails
- * closed: a viewer without a conversation id sees only companion-global notes
- * (and unknown ones at primary trust).
+ * (written before it was recorded) are visible only at primary trust, and
+ * never in a companion DM (psfn-framework-2dkv1). Fails closed: a viewer
+ * without a conversation id sees only companion-global notes (and unknown ones
+ * at primary trust).
  */
 export interface ScratchpadViewer {
   channelId?: string;
+  /** The conversation that receives the result, when it is not `channelId` (a delegated worker). */
+  audienceChannelId?: string;
   trustLevel?: TrustLevel;
 }
 
@@ -21,7 +25,8 @@ export function canViewerSeeScratchpadEntry(entry: ScratchpadEntry, viewer: Scra
     case 'conversation':
       return viewer.channelId !== undefined && entry.provenance.channelId === viewer.channelId;
     case 'unknown':
-      return viewer.trustLevel === 'primary';
+      return viewer.trustLevel === 'primary'
+        && !isCompanionDmChannel(viewer.audienceChannelId ?? viewer.channelId);
   }
 }
 

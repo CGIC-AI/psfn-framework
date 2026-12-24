@@ -15,6 +15,7 @@ import type {
 } from './prompt-types.js';
 import type { PromptLayerStatePort } from './prompt-state-port.js';
 import { PromptManager } from './prompt-manager.js';
+import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { writeJsonAtomic } from '../../shared/utils/fs.js';
 import {
@@ -309,7 +310,9 @@ export class PromptComposer {
     const constitutionSection = this.enableConstitution
       ? buildCompanionConstitutionSection()
       : '';
-    const companionValuesSection = this.enableConstitution
+    // A values reflection draws on every conversation and names none, so a
+    // companion DM never gets it (psfn-framework-2dkv1).
+    const companionValuesSection = this.enableConstitution && !isCompanionDmChannel(ctx?.channelId)
       ? this.resolveCompanionValuesLayer()
       : null;
     const northStarSection = this.enableConstitution

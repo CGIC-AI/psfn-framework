@@ -9,7 +9,10 @@ import {
   type EpisodeSpanRef,
 } from '../../../shared/contracts/episodic-memory.js';
 import { trustAtLeast, type TrustLevel } from '../../../system/trust/types.js';
-import type { ChannelDisclosureContext } from '../../../system/trust/policy.js';
+import {
+  isWithheldFromCompanionDm,
+  type ChannelDisclosureContext,
+} from '../../../system/trust/policy.js';
 import {
   resolveMemoryRetrievalPolicy,
   type MemoryRetrievalPolicy,
@@ -70,6 +73,8 @@ export interface EpisodicTimelineEntry {
 export interface EpisodicRetrievalInput {
   contextText: string;
   channelId: string;
+  /** The conversation that receives the result; see RetrievalAccessOptions. */
+  audienceChannelId: string | undefined;
   rolledOutSessionBoundary?: RolledOutSessionBoundary;
   trustLevel: TrustLevel;
   channelDisclosure: ChannelDisclosureContext;
@@ -124,6 +129,7 @@ export interface EpisodicTimelineInput {
   from?: string;
   to?: string;
   channelId: string;
+  audienceChannelId: string | undefined;
   trustLevel: TrustLevel;
   channelDisclosure: ChannelDisclosureContext;
   canonicalContactId?: string;
@@ -463,6 +469,7 @@ export async function retrieveEpisodicTimeline(
   const visibilityInput: EpisodicRetrievalInput = {
     contextText: '',
     channelId: input.channelId,
+    audienceChannelId: input.audienceChannelId,
     trustLevel: input.trustLevel,
     channelDisclosure: input.channelDisclosure,
     ...(input.canonicalContactId ? { canonicalContactId: input.canonicalContactId } : {}),
@@ -846,6 +853,14 @@ function isRelatedEpisodeUseful(
 }
 
 export function isEpisodeVisibleForTurn(episode: Episode, input: EpisodicRetrievalInput): boolean {
+  // A merged episode can hold turns of another conversation, so every span counts.
+  const isWithheldSource = (channelId: string | undefined): boolean => (
+    isWithheldFromCompanionDm(input.audienceChannelId, { channelId })
+  );
+  if (isWithheldSource(episode.channelId)
+    || episode.spanRefs.some(span => isWithheldSource(span.channelId ?? episode.channelId))) {
+    return false;
+  }
   if (input.accessScope === 'companion_self_reflection' || input.accessScope === 'companion_self_creation') {
     return input.scopeQuery?.mode !== 'only'
       || episodeMatchesScopeQuery(episode, input.scopeQuery);

@@ -10,8 +10,8 @@ import type {
   FirstPersonPreservingEpisodeUpdateInput,
 } from '../store-port.js';
 import {
-  isBroadTaxonomyTheme,
   isNonSubstantiveTheme,
+  normalizeTopicThemeSlug,
 } from '../theme-classification.js';
 
 type EpisodeArcWriteInput = Omit<
@@ -45,16 +45,6 @@ function substantiveThemes(themes: readonly string[]): string[] {
   return themes
     .map(theme => theme.trim().toLowerCase())
     .filter(theme => !isNonSubstantiveTheme(theme));
-}
-
-function specificThemeOverlap(left: readonly string[], right: readonly string[]): number {
-  const leftSpecific = new Set(substantiveThemes(left).filter(theme => !isBroadTaxonomyTheme(theme)));
-  const rightSpecific = new Set(substantiveThemes(right).filter(theme => !isBroadTaxonomyTheme(theme)));
-  let count = 0;
-  for (const theme of leftSpecific) {
-    if (rightSpecific.has(theme)) count += 1;
-  }
-  return count;
 }
 
 function themeOverlap(left: readonly string[], right: readonly string[]): number {
@@ -313,17 +303,17 @@ function hasOperatorEvidence(episode: Episode): boolean {
 }
 
 function classifyArcKind(source: Episode, target: Episode, related: RelatedSource): EpisodeArcWriteInput['arcKind'] {
+  // d5e0p.1: every kind below asserts one effort progressing, and most merge
+  // topic threads. Words like "update" or "operator" are near-universal, so
+  // without concrete shared evidence the link only says the episodes share
+  // themes: that is same_theme.
+  if (!related.concreteEvidence) {
+    return 'same_theme';
+  }
   const targetText = episodeEvidenceText(target);
   const combinedText = `${episodeEvidenceText(source)} ${targetText}`;
   if (hasOperatorEvidence(source) || hasOperatorEvidence(target)) {
     return 'operator_defined';
-  }
-  // d5e0p.1: the keyword kinds below assert one effort progressing and merge
-  // topic threads. Words like "update" or "again" are near-universal, so
-  // without concrete shared evidence the link only says the episodes share
-  // broad themes: that is same_theme.
-  if (!related.concreteEvidence) {
-    return 'same_theme';
   }
   if (/\b(resolved|resolution|fixed|completed|closed|done|finali[sz]ed|shipped|settled|unblocked)\b/.test(targetText)) {
     return 'resolution';
@@ -387,46 +377,42 @@ export interface RelatedSource {
   episode: Episode;
   overlap: number;
   /**
-   * The link rests on more than shared broad themes: a shared specific
-   * (non-taxonomy) theme such as a topic slug, a shared artifact, or an
-   * already-shared thread.
+   * The link rests on more than shared themes: the same topic label, a shared
+   * artifact, or an already-shared thread. Without a decision model the other
+   * themes are just frequent words of the transcript (kwt13), so sharing them
+   * never counts.
    */
   concreteEvidence: boolean;
 }
 
+/** `topic` is the label topic segmentation gave the target, if it ran. */
 export function findRelatedSource(
   target: Episode,
   candidates: readonly Episode[],
+  topic?: string,
 ): RelatedSource | null {
   let best: (RelatedSource & { distanceMs: number }) | null = null;
   const targetStart = Date.parse(target.startedAt);
   const targetSubstantive = new Set(substantiveThemes(target.themes));
+  const topicSlug = normalizeTopicThemeSlug(topic);
 
   for (const candidate of candidates) {
     if (candidate.id === target.id || candidate.startedAt > target.startedAt) continue;
     if (!episodesShareLinkableScope(target, candidate)) continue;
     const overlap = themeOverlap(candidate.themes, target.themes);
-    const specificOverlap = specificThemeOverlap(candidate.themes, target.themes);
+    const sameTopic = topicSlug !== null && candidate.themes.includes(topicSlug);
     const sameThread = candidate.threadId !== undefined && candidate.threadId === target.threadId;
     const sharedArtifact = artifactOverlap(candidate.artifactRefs, target.artifactRefs) > 0;
+    const concreteEvidence = sameTopic || sharedArtifact || sameThread;
     const candidateSubstantive = new Set(substantiveThemes(candidate.themes));
     const exactSingleTopicMatch = overlap === 1
       && targetSubstantive.size === 1
       && candidateSubstantive.size === 1;
-    if (
-      overlap < MIN_RELATED_THEME_OVERLAP
-      && specificOverlap < 1
-      && !exactSingleTopicMatch
-      && !sharedArtifact
-      && !sameThread
-    ) {
-      continue;
-    }
+    if (!concreteEvidence && overlap < MIN_RELATED_THEME_OVERLAP && !exactSingleTopicMatch) continue;
 
     const distanceMs = Math.max(0, targetStart - Date.parse(candidate.endedAt));
-    const concreteEvidence = specificOverlap > 0 || sharedArtifact || sameThread;
     // A concretely related episode beats a closer one that only shares
-    // broad themes; within a class, more overlap then the nearest wins.
+    // themes; within a class, more overlap then the nearest wins.
     if (
       !best
       || (concreteEvidence && !best.concreteEvidence)

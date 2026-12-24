@@ -440,8 +440,9 @@ describe('schedule tool', () => {
   describe('viewer visibility (o5wf5)', () => {
     const TRUSTED_ROOM = 'api:api-key-owner:kitchen-room';
     const PUBLIC_ROOM = 'api:api-key-stranger:checkin-room';
+    const COMPANION_DM = 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
-    function inRoom<T>(channelId: string, trust: 'trusted' | 'public', fn: () => Promise<T>): Promise<T> {
+    function inRoom<T>(channelId: string, trust: 'primary' | 'trusted' | 'public', fn: () => Promise<T>): Promise<T> {
       return runWithRequestContext({
         callType: 'tool', purpose: 'agent.turn', channelId,
         viewerTrustLevel: trust, viewerChannelPrivacy: 'private',
@@ -489,6 +490,43 @@ describe('schedule tool', () => {
       }));
       expect(planted.isError).toBe(true);
       expect(pendingFollowUpStore.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('treats a room without a privacy label as a human DM in a companion DM (2dkv1)', async () => {
+      const UNLABELLED_ROOM = 'discord:100000000000000001';
+      const pendingFollowUpStore = createPendingFollowUpStore();
+      const followUp = { priority: 'medium', timing: 'next_conversation', authorId: 'system:intention', authorName: 'Whisper' } as const;
+      await pendingFollowUpStore.enqueue(
+        { ...followUp, content: 'Ask how the biopsy went.', channelId: UNLABELLED_ROOM, channelType: 'discord' } as PendingFollowUpCreateInput,
+      );
+      await pendingFollowUpStore.enqueue(
+        { ...followUp, content: 'Swap the seed list.', channelId: COMPANION_DM, channelType: 'companion' } as PendingFollowUpCreateInput,
+      );
+      const { tool } = createTool({ pendingFollowUpStore });
+
+      const siblingList = resultText(await inRoom(COMPANION_DM, 'primary', () => executeScheduleCallAsViewer(tool, { action: 'list' })));
+      expect(siblingList).not.toContain('biopsy');
+      expect(siblingList).toContain('Swap the seed list.');
+      expect(JSON.parse(siblingList)).toMatchObject({ counts: { followUps: 1 }, withheldByVisibility: 1 });
+
+      const ownerList = resultText(await executeScheduleCall(tool, { action: 'list' }));
+      expect(ownerList).toContain('biopsy');
+      expect(ownerList).toContain('Swap the seed list.');
+    });
+
+    it('names no planned prompt in a companion DM, since none records where it came from (2dkv1)', async () => {
+      const task = { type: 'one-shot', state: 'idle', intervalMs: 0, handler: vi.fn() };
+      const { tool } = createTool({
+        scheduler: fromPartial({
+          listTasks: vi.fn(() => [{ ...task, id: 'planned:1', name: 'Ask how the biopsy went' }]),
+        }),
+      });
+
+      const siblingList = resultText(await inRoom(COMPANION_DM, 'primary', () => executeScheduleCallAsViewer(tool, { action: 'list' })));
+      expect(JSON.parse(siblingList)).toMatchObject({ plannedTasks: [], withheldByVisibility: 1 });
+      expect(siblingList).not.toContain('biopsy');
+
+      expect(resultText(await executeScheduleCall(tool, { action: 'list' }))).toContain('Ask how the biopsy went');
     });
   });
 });

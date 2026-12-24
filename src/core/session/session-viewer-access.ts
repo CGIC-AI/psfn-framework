@@ -1,4 +1,5 @@
 import { getRequestContext } from '../../primitives/llm/request-context.js';
+import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
 import {
   morePrivateChannelPrivacy,
   normalizeChannelPrivacy,
@@ -48,6 +49,7 @@ export function resolveViewerContextFromRequest(): SessionSearchViewerContext {
   const channelVisibility = normalizeChannelPrivacy(requestContext?.viewerChannelPrivacy);
   return {
     ...(channelId ? { channelId } : {}),
+    ...(requestContext?.audienceChannelId ? { audienceChannelId: requestContext.audienceChannelId } : {}),
     ...(trustLevel ? { trustLevel } : {}),
     ...(channelVisibility ? { channelVisibility } : {}),
     ...(typeof requestContext?.viewerIsDirectMessage === 'boolean'
@@ -141,12 +143,15 @@ export function gateSessionSummariesForViewer<T extends { channelId: string; sto
  * Whether the viewer's trust and room admit material of this sensitivity
  * (the getAllowedSensitivities policy memory retrieval uses). Used for
  * companion-wide records that carry no source conversation: they are
- * readable only where their sensitivity class is (psfn-framework-o5wf5).
+ * readable only where their sensitivity class is (psfn-framework-o5wf5), and
+ * never in a companion DM, because any of them may come from a human's private
+ * DM (isWithheldFromCompanionDm; psfn-framework-2dkv1).
  */
 export function viewerAdmitsSensitivity(
   level: SensitivityLevel,
   viewer: SessionSearchViewerContext = resolveViewerContextFromRequest(),
 ): boolean {
+  if (isCompanionDmChannel(viewer.audienceChannelId ?? viewer.channelId)) return false;
   return getAllowedSensitivities(
     resolveSessionSearchViewerTrustLevel(viewer.trustLevel),
     { channelPrivacy: resolveSessionSearchViewerVisibility(viewer), broadcast: false },

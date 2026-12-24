@@ -387,6 +387,7 @@ function productionShapedSnapshot(index = 0) {
     Object.assign(adaptiveSnapshot, {
       subagentId: `subagent-${index}`,
       workloadType: 'subagent',
+      audienceChannelId: 'api:dm',
     });
   }
   const sessionContext: Record<string, unknown> = {

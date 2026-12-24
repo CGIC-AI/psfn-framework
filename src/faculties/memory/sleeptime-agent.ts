@@ -22,6 +22,7 @@ import type { PromptRegistryStatePort } from '../../core/identity/prompt-state-p
 import { coreMemoryChannelScope } from '../core-memory/store.js';
 import { evaluateRestWindowEligibility } from '../../core/scheduler/rest-window.js';
 import type { InferredPostTurnAction, PostTurnActionCandidate, SubstrateMessage } from '../../shared/contracts/runtime.js';
+import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import type { SessionEntry } from '../../core/session/types.js';
 import { isRuntimeAuthoredFallbackSessionEntry } from '../../core/session/runtime-fallback-provenance.js';
@@ -1104,7 +1105,11 @@ export class SleeptimeMemoryAgent {
       entries: recentEntries,
       reviewedAtMs: this.now(),
       concernStore: this.resolvedConcernStore,
-      supportsConcernText: text => countSupportingTranscriptEntries(text, orientationCorpus) > 0,
+      // The orientation is part of every later turn of its conversation. A
+      // resolved thread may come from a human's DM, so the review of a
+      // companion DM neither reads one nor counts it as evidence (2dkv1).
+      supportsConcernText: text => !isCompanionDmChannel(sessionId)
+        && countSupportingTranscriptEntries(text, orientationCorpus) > 0,
     });
     const reviewOutcome = await this.runReviewConversation({
       sessionId,
@@ -1368,7 +1373,10 @@ export class SleeptimeMemoryAgent {
     temporalGrounding: string;
     throughOccurredAtMs: number;
   }): Promise<{ plan: NormalizedSleeptimePlan } | { plan: null; lastError: string }> {
-    const pendingConcerns = this.concernCandidates ? await this.concernCandidates.list() : [];
+    // Candidates come from every conversation; a companion DM is offered none (2dkv1).
+    const pendingConcerns = this.concernCandidates && !isCompanionDmChannel(input.sessionId)
+      ? await this.concernCandidates.list()
+      : [];
     const offeredConcernIds = new Set(pendingConcerns.map(candidate => candidate.id));
     const pendingConcernSection = renderPendingConcernCandidatesSection(pendingConcerns, 'sleeptime_plan');
     let prompt = [

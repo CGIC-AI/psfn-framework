@@ -1,4 +1,4 @@
-import { getRequestContext } from '../../primitives/llm/request-context.js';
+import { getRequestContext, resolveAudienceChannelId } from '../../primitives/llm/request-context.js';
 import { normalizeChannelPrivacy, type ChannelPrivacy } from '../../system/trust/context-envelope.js';
 import type { TrustLevel } from '../../system/trust/types.js';
 import { TRUST_LEVELS, trustOrd } from '../../system/trust/types.js';
@@ -13,13 +13,15 @@ import type { ConversationScope } from './conversation-scope.js';
  * from a public room could read personal or private companion-wide material
  * and hand it back into that room. The spawning conversation's viewer is
  * captured at spawn and every worker turn runs at no more than it: the lower
- * trust level and the more restrictive room privacy. A spawn without an
- * admitted viewer context is refused.
+ * trust level and the more restrictive room privacy. Its turn also names that
+ * conversation as its audience, because some rooms admit material by source
+ * and not by sensitivity (isWithheldFromCompanionDm; psfn-framework-2dkv1). A
+ * spawn without an admitted viewer context is refused.
  */
 export interface ViewerCeiling {
   readonly trustLevel: TrustLevel;
   readonly channelPrivacy: ChannelPrivacy;
-  /** The conversation the worker was spawned from. */
+  /** The conversation the worker was spawned from, and that receives its result. */
   readonly sourceChannelId: string;
 }
 
@@ -43,7 +45,7 @@ export function captureViewerCeilingFromRequest(workerKind: string): ViewerCeili
   const context = getRequestContext();
   const trustLevel = normalizeTrustLevel(context?.viewerTrustLevel);
   const channelPrivacy = normalizeChannelPrivacy(context?.viewerChannelPrivacy);
-  const sourceChannelId = typeof context?.channelId === 'string' ? context.channelId.trim() : '';
+  const sourceChannelId = resolveAudienceChannelId(context)?.trim() ?? '';
   if (!trustLevel || !channelPrivacy || sourceChannelId.length === 0) {
     throw new Error(
       `${workerKind} refused: the spawning conversation has no admitted viewer context, `
@@ -70,12 +72,17 @@ export function capChannelPrivacyToCeiling(privacy: ChannelPrivacy, ceiling: Vie
     : ceiling.channelPrivacy;
 }
 
-/** The turn's conversation scope with its room privacy held to the ceiling. */
+/** The worker turn's conversation scope: its audience, and room privacy held to the ceiling. */
 export function capConversationScopeToCeiling(
   scope: ConversationScope,
   ceiling: ViewerCeiling,
 ): ConversationScope {
-  const channelPrivacy = capChannelPrivacyToCeiling(scope.envelope.channelPrivacy, ceiling);
-  if (channelPrivacy === scope.envelope.channelPrivacy) return scope;
-  return { ...scope, envelope: { ...scope.envelope, channelPrivacy } };
+  return {
+    ...scope,
+    audienceChannelId: ceiling.sourceChannelId,
+    envelope: {
+      ...scope.envelope,
+      channelPrivacy: capChannelPrivacyToCeiling(scope.envelope.channelPrivacy, ceiling),
+    },
+  };
 }

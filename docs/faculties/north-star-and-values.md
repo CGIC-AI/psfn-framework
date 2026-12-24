@@ -334,7 +334,8 @@ When `enableConstitution` is on (`composeSplit`, `prompt-composer.ts#L302-L339`)
   in the cached, low-volatility prefix;
 - the companion-values section is emitted as a **dynamic** section
   (`identifier: 'companion.values'`, `required: false`) so static-prefix
-  caching does not churn as the journal ages.
+  caching does not churn as the journal ages. A companion DM gets no values
+  section: a reflection draws on every conversation and names none.
 
 Both provider resolutions fail closed: a malformed snapshot payload throws
 inside the resolver, is caught, logged, and yields `null` (no section)

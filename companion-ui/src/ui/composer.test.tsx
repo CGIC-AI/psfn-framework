@@ -11,10 +11,9 @@ function makeController(overrides: Partial<ComposerController> = {}): ComposerCo
     resetInteraction: vi.fn(),
     input: '',
     inputRef: { current: null },
-    micActive: false,
     setAttachmentMenuOpen: vi.fn(),
     setInput: vi.fn(),
-    syncMicCapture: vi.fn(),
+    setVoiceNotice: vi.fn(),
     voiceNotice: null,
     ...overrides,
   };
@@ -23,6 +22,7 @@ function makeController(overrides: Partial<ComposerController> = {}): ComposerCo
 function renderComposer(props: {
   controller?: ComposerController;
   canSend?: boolean;
+  micActive?: boolean;
   voiceStopActive?: boolean;
   generationStopActive?: boolean;
   onSendText?: (text: string) => void;
@@ -37,6 +37,7 @@ function renderComposer(props: {
   render(
     <Composer
       canSend={props.canSend ?? true}
+      micActive={props.micActive ?? false}
       controller={controller}
       generationStopActive={props.generationStopActive ?? false}
       onSendText={onSendText}
@@ -69,6 +70,15 @@ describe('Composer stop-generation control', () => {
     expect(onToggleMic).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Toggle voice chat' }));
     expect(onToggleMic).toHaveBeenCalledTimes(1);
+  });
+
+  it('can always switch off a microphone that is on, and none on without a connection', () => {
+    const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Toggle voice chat' });
+    renderComposer({ canSend: false });
+    expect(button().disabled).toBe(true);
+    cleanup();
+    renderComposer({ canSend: false, micActive: true });
+    expect(button().disabled).toBe(false);
   });
 
   it('offers to read replies aloud only where she has a voice', () => {

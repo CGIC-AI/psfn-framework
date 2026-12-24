@@ -124,11 +124,62 @@ describe('BrowserMicrophoneCapture', () => {
     expect(fixture.failures[0]?.message).toMatch(/backlog/u);
     expect(answers.length).toBeLessThan(32);
 
-    // The gateway may close the stream only after it has answered every chunk it got.
+    // The gateway answers every chunk it got before it says that the stream has stopped.
+    expect(fixture.relay.stop).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(fixture.opened.close).toHaveBeenCalled());
-    expect(fixture.relay.stop).not.toHaveBeenCalled();
-    for (const answer of answers) answer();
-    await vi.waitFor(() => expect(fixture.relay.stop).toHaveBeenCalledTimes(1));
+  });
+
+  const chunk = (value: number) => new Uint8Array(COMPANION_PCM_CHUNK_BYTES).fill(value);
+  const sent = (relay: PcmAudioStreamPort) => vi.mocked(relay.write).mock.calls.map(([pcm]) => pcm[0]);
+
+  it('goes on after a lost connection with the last second it heard, in order', async () => {
+    const fixture = captureFixture();
+    await fixture.capture.startFromUserGesture();
+    let lose!: (error: Error) => void;
+    vi.mocked(fixture.relay.write).mockImplementationOnce(() => new Promise((_, reject) => { lose = reject; }));
+    fixture.callbacks?.pcm(chunk(200));
+
+    expect(fixture.capture.hold()).toBe(true);
+    expect(fixture.capture.hold()).toBe(false);
+    lose(new Error('closed'));
+    for (let index = 0; index < 120; index += 1) fixture.callbacks?.pcm(chunk(index));
+    expect(sent(fixture.relay)).toEqual([200]);
+
+    await expect(fixture.capture.resume()).resolves.toBe(true);
+    fixture.callbacks?.pcm(chunk(120));
+    await vi.waitFor(() => expect(sent(fixture.relay)).toEqual([200, ...Array.from({ length: 51 }, (_, index) => 70 + index)]));
+    expect(fixture.openMicrophone).toHaveBeenCalledTimes(1);
+    expect(fixture.failures).toEqual([]);
+  });
+
+  it('waits on when the next connection is lost as well, and gives up when that one refuses', async () => {
+    const fixture = captureFixture();
+    await expect(fixture.capture.resume()).resolves.toBe(false);
+    await fixture.capture.startFromUserGesture();
+    fixture.capture.hold();
+    vi.mocked(fixture.relay.start).mockImplementationOnce(async () => {
+      fixture.capture.hold();
+      throw new Error('closed');
+    });
+    await expect(fixture.capture.resume()).resolves.toBe(false);
+
+    vi.mocked(fixture.relay.start).mockRejectedValueOnce(new Error('not authorized'));
+    await expect(fixture.capture.resume()).rejects.toThrow('not authorized');
+  });
+
+  it('is not switched on by a connection that comes after it was switched off', async () => {
+    const fixture = captureFixture();
+    await fixture.capture.startFromUserGesture();
+    fixture.capture.hold();
+    let ready!: () => void;
+    vi.mocked(fixture.relay.start).mockImplementationOnce(() => new Promise(resolve => { ready = resolve; }));
+    const resuming = fixture.capture.resume();
+    await fixture.capture.stop();
+    expect(fixture.opened.close).toHaveBeenCalledTimes(1);
+    ready();
+    await expect(resuming).resolves.toBe(false);
+    expect(fixture.relay.stop).toHaveBeenCalledTimes(1);
+    expect(fixture.capture.isActive()).toBe(false);
   });
 });
 

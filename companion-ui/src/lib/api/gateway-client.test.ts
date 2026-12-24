@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SatelliteHubWebSocketLike } from './client.js';
 import { HubStreamStore } from '../stream/hub-stream.js';
 import { CompanionGatewayClient } from './gateway-client.js';
@@ -395,6 +395,46 @@ describe('hearing her replies', () => {
     await flushAsyncMessage();
     client.interrupt();
     expect(framesOf(socket).at(-1)).toMatchObject({ resource: 'conversation.interrupt', body: { interactionId: 'touch-1' } });
+  });
+
+  it('loses the microphone, not the connection, when speech cannot be transcribed', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1', 'mic-2', 'mic-3', 'mic-4', 'typed-1']);
+    const inbound = vi.fn();
+    client.on('inbound', ({ message }) => inbound(message));
+    const failed = (requestId: string) => { socket.message(audioFrame('audio.failed', requestId)); };
+    const lost = { name: 'PcmAudioNotUnderstoodError' };
+
+    // It could not even begin.
+    const starting = client.pcmAudio.start();
+    failed('mic-1');
+    await expect(starting).rejects.toMatchObject(lost);
+
+    // While it listens: every chunk on its way, the next one, and the page that switches it off.
+    await microphoneOn(client, socket, 'mic-2');
+    const chunk = client.pcmAudio.write(new Uint8Array(640));
+    failed('mic-2');
+    await expect(chunk).rejects.toMatchObject(lost);
+    await expect(client.pcmAudio.write(new Uint8Array(640))).rejects.toMatchObject(lost);
+    await expect(client.pcmAudio.stop()).rejects.toMatchObject(lost);
+    expect(inbound).toHaveBeenLastCalledWith({ type: 'message', data: { role: 'user', content: '', live: true } });
+
+    // After it went off, with the next one waiting for it.
+    await microphoneOn(client, socket, 'mic-3');
+    const last = client.pcmAudio.write(new Uint8Array(640));
+    const stopping = client.pcmAudio.stop();
+    const again = client.pcmAudio.start();
+    socket.message({ ...audioFrame('audio.ack', 'mic-3'), sequence: 0 });
+    await last;
+    failed('mic-3');
+    await expect(stopping).rejects.toMatchObject(lost);
+    await flushAsyncMessage();
+    socket.message(audioFrame('audio.ready', 'mic-4'));
+    await again;
+
+    client.sendUserText('and in writing');
+    expect(framesOf(socket).at(-1)).toMatchObject({ requestId: 'typed-1' });
+    expect(socket.closeCalls).toEqual([]);
   });
 
   it('waits for the last words before it listens again', async () => {

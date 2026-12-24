@@ -95,7 +95,8 @@ export function PresencePanel({
   const connected = !['signed_out', 'apart', 'connecting'].includes(presence);
   const hearing = microphone.phase === 'active';
   // That she listens is said already. This is left for what somebody has to know or do.
-  const microphoneDetail = microphone.phase === 'requesting' || microphone.phase === 'error' || (hearing && !microphone.wakeLockHeld)
+  const microphoneDetail = microphone.phase === 'requesting' || microphone.phase === 'error'
+    || (hearing && (!microphone.wakeLockHeld || !connected))
     ? microphone.detail : null;
 
   function submit(event?: FormEvent<HTMLFormElement>) {

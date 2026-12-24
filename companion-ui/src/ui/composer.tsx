@@ -17,6 +17,7 @@ export function Composer({
   voiceStopActive,
   generationStopActive,
   controller,
+  micActive,
   onSendText,
   onStopGeneration,
   onStopVoicePlayback,
@@ -29,6 +30,7 @@ export function Composer({
   voiceStopActive: boolean;
   generationStopActive: boolean;
   controller: ComposerController;
+  micActive: boolean;
   onSendText: (text: string) => void;
   onStopGeneration: () => void;
   onStopVoicePlayback: () => void;
@@ -82,10 +84,10 @@ export function Composer({
         )}
         <div className="mic-control">
           <button
-            className={`composer-button mic-button ${controller.micActive ? 'active' : ''} voice`}
+            className={`composer-button mic-button ${micActive ? 'active' : ''} voice`}
             type="button"
             onClick={onToggleMic}
-            disabled={!canSend}
+            disabled={!canSend && !micActive}
             title="Voice chat sends spoken turns to your companion"
             aria-label="Toggle voice chat"
           >

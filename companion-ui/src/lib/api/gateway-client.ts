@@ -1,6 +1,6 @@
 import type { TouchInteraction } from '../touch-interactions.js';
 import type { DeviceLocationSample } from '../geolocation.js';
-import type { PcmAudioStreamPort } from './pcm-audio.js';
+import { PcmAudioNotUnderstoodError, type PcmAudioStreamPort } from './pcm-audio.js';
 import { BrowserEmbodimentRequests, type BrowserEmbodimentPort } from './primary-embodiment.js';
 import type { HubToClientMessage } from '../protocol/events.js';
 import { buildSatelliteHello } from './auth.js';
@@ -63,7 +63,7 @@ interface Deferred {
 interface ActiveAudioStream {
   readonly requestId: string;
   readonly started: Deferred;
-  phase: 'starting' | 'ready' | 'stopping';
+  phase: 'starting' | 'ready' | 'stopping' | 'failed';
   nextSequence: number;
   nextAckSequence: number;
   readonly pendingAcks: Map<number, Deferred>;
@@ -369,10 +369,10 @@ export class CompanionGatewayClient {
     if (!this.session.capabilities?.input?.includes('microphone_pcm')) {
       throw this.emitLocalError('Companion gateway did not authorize microphone audio', true);
     }
-    if (this.activeAudio) {
+    if (this.activeAudio && this.activeAudio.phase !== 'failed') {
       // Off and on again: the last words of the first stream are still being written down.
       const { stopped } = this.activeAudio;
-      if (stopped) return stopped.promise.then(() => this.startPcmAudioStream());
+      if (stopped) return stopped.promise.catch(() => undefined).then(() => this.startPcmAudioStream());
       throw this.emitLocalError('Companion audio stream is already active', true);
     }
     const requestId = this.requestIdFactory();
@@ -404,6 +404,7 @@ export class CompanionGatewayClient {
   private sendPcmAudio(pcm: Uint8Array): Promise<void> {
     const socket = this.socket;
     const audio = this.activeAudio;
+    if (audio?.phase === 'failed') return Promise.reject(new PcmAudioNotUnderstoodError());
     if (!this.ready || !socket || socket.readyState !== SOCKET_OPEN
       || !audio || audio.phase !== 'ready') {
       throw this.emitLocalError('Companion audio stream is not ready', true);
@@ -435,6 +436,10 @@ export class CompanionGatewayClient {
       return audio.started.promise.then(() => this.stopPcmAudioStream());
     }
     if (audio.phase === 'stopping') return audio.stopped?.promise ?? Promise.resolve();
+    if (audio.phase === 'failed') {
+      this.activeAudio = null;
+      return Promise.reject(new PcmAudioNotUnderstoodError());
+    }
     const socket = this.socket;
     if (!socket || socket.readyState !== SOCKET_OPEN) {
       this.clearAudio(new Error('Companion gateway closed before audio could stop'));
@@ -783,8 +788,20 @@ export class CompanionGatewayClient {
       audio.started.resolve();
       return false;
     }
+    if (frame.type === 'audio.failed') {
+      if (audio.phase === 'failed') return this.failProtocol('Companion audio stream failed twice');
+      const running = audio.phase === 'ready';
+      this.clearAudio(new PcmAudioNotUnderstoodError());
+      if (running) {
+        // Whoever holds the microphone learns it with the next chunk, or when it is switched off.
+        audio.phase = 'failed';
+        this.activeAudio = audio;
+      }
+      this.emitInbound({ type: 'message', data: { role: 'user', content: '', live: true } });
+      return false;
+    }
     if (frame.type === 'audio.ack') {
-      if (audio.phase !== 'ready' || frame.sequence !== audio.nextAckSequence
+      if ((audio.phase !== 'ready' && audio.phase !== 'stopping') || frame.sequence !== audio.nextAckSequence
         || frame.sequence >= audio.nextSequence) {
         return this.failProtocol('Companion audio acknowledgement was out of order');
       }

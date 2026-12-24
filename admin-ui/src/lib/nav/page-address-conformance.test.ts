@@ -5,7 +5,7 @@ import { resolveWikiDeepLink } from '../../routes/wiki/wiki-navigation';
 import { accountingPageSearch, createDefaultAccountingState } from '../accounting/query-state';
 import { buildDashboardAccountingPath } from '../dashboard/cost-window';
 import { buildFleetCompanionCostPath, fleetCostPageSearch } from '../fleet/fleet-costs';
-import { canonicalGardenDestination } from './canonical-routes';
+import { canonicalGardenDestination, canonicalMemoryPath, memoryDetailPath } from './canonical-routes';
 
 const searchText = "Reader's notes + (draft)! ~ café";
 const accounting = createDefaultAccountingState();
@@ -37,6 +37,8 @@ describe('addresses the Garden pages write themselves', () => {
     ['the personal wiki', `/wiki${resolveWikiDeepLink('', []).canonicalSearch}`],
     ['a shared wiki', `/wiki${resolveWikiDeepLink('?scope=shared&site=garden', ['garden']).canonicalSearch}`],
     ['an older tools link', '/tools?surface=toolsets'],
+    ['another view of the memories', canonicalMemoryPath('episodes')],
+    ['the link from a contact to one memory', memoryDetailPath('mem 1/a&b')],
   ])('can be reloaded: %s', (_name, address) => {
     expect(() => validateGardenRequestMetadata({ rawTarget: reload(address), method: 'GET' })).not.toThrow();
   });

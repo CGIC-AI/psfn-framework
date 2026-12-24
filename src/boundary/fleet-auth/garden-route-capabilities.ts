@@ -85,7 +85,7 @@ const queryPolicies: Readonly<Partial<Record<string, Readonly<Partial<Record<str
     '/contacts': singleton(['tab']),
     '/identity': singleton(['tab']),
     '/inbox': singleton(['tab']),
-    '/memory': singleton(['tab']),
+    '/memory': singleton(['tab', 'id']),
     '/models': accountingPageQuery,
     '/places': singleton(['tab']),
     '/subsystem-health': singleton(['tab']),

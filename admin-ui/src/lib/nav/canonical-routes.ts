@@ -65,6 +65,11 @@ export function canonicalMemoryPath(tab: MemoryTabId): string {
   return tab === 'memories' ? '/memory' : `/memory?tab=${tab}`;
 }
 
+/** The memory page with this memory open. */
+export function memoryDetailPath(id: string): string {
+  return `/memory?id=${encodeURIComponent(id)}`;
+}
+
 export const IDENTITY_TABS = [
   { id: 'card', label: 'Character Card' },
   { id: 'prompts', label: 'Prompt Layers' },

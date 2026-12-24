@@ -124,6 +124,8 @@ import {
   createShareCapsuleCustodyStore,
 } from '../../core/cogsec/disclosure/index.js';
 import { createPublicationTool } from '../../core/cogsec/disclosure/publication-tool.js';
+import { CompanionBody } from '../../core/embodiment/body.js';
+import { createEmbodyTool } from '../../core/embodiment/embody-tool.js';
 import { IntrospectionConsentStore } from '../../faculties/introspection/consent-store.js';
 import { IntrospectionTurnSensitivityDecisions } from '../../faculties/introspection/turn-sensitivity.js';
 import { ContactBlockListStore } from '../../core/cogsec/contact-block-list.js';
@@ -807,6 +809,10 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   agentLoop.intakeSinkGate = intakeSinkGate;
   agentLoop.setCapabilityRuntime(capabilityRuntime);
   agentLoop.registerTool(createMcpTool({ gateway }), 'core');
+  agentLoop.registerTool(createEmbodyTool({
+    body: new CompanionBody(eventBus),
+    hasScreen: () => gateway.hasEmbodimentScreen(),
+  }), 'core');
   wireDiagnosticsRuntime(eventBus);
   // E5.5: persistent active-memory refresh failure raises an operator alert
   // through the system-derived gateway notification path. The threshold is

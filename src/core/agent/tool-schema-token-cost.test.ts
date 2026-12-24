@@ -73,9 +73,9 @@ describe('full callable catalog schema token cost', () => {
       parameterSchemaHash: sha256(parameterSchemas),
     }).toEqual({
       fixture: 'agent-state-tools-provider-v2',
-      coreTools: 27,
+      coreTools: 28,
       extendedTools: 4,
-      totalTools: 31,
+      totalTools: 32,
       includesLibrary: false,
       // n66dn.3 (Eidoverse plane: world move/perceive/act) +1440 bytes / +383 tokens pre, +2096 / +545 post.
       // psfn-framework-lpxg3.3 added the optional skill `base_version` binding:
@@ -129,13 +129,16 @@ describe('full callable catalog schema token cost', () => {
       // reasoning_clear and their level / scope fields:
       // +680 bytes / +154 tokens before, +933 bytes / +211 tokens after.
       // Both together (shakedown candidate): the sum of the two deltas.
-      beforeTokens: 18_265,
-      afterTokens: 22_383,
+      // psfn-framework-h4fp.19 added embody, most of it the vocabulary of her
+      // body: +1876 bytes / +452 tokens on both payloads. It is not on the
+      // upfront Hybrid Code Mode wire (measured below).
+      beforeTokens: 18_717,
+      afterTokens: 22_835,
       deltaTokens: 4_118,
-      beforeBytes: 85_731,
-      afterBytes: 101_968,
-      providerSchemaHash: 'be7d0982337fea6021f1bf769015008c26a6b7b00ae491167f04dde861dcf765',
-      parameterSchemaHash: 'f5af75020f79afb8d9606aeecca784a11402cfc581d8480cbbfb1553bee18ba1',
+      beforeBytes: 87_607,
+      afterBytes: 103_844,
+      providerSchemaHash: '537b3ebb963e5caf0f385edf39d3ba1218544364988e85a30d68f766bc5aecdc',
+      parameterSchemaHash: '7f9e48d9d2fe86c912d3de3776a221d3cc19a77725670a88072f1460e50ccf44',
     });
 
     // The additional description tokens affect an uncached request. A stable

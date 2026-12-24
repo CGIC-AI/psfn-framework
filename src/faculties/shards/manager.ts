@@ -171,7 +171,7 @@ const BLOCKED_SHARD_TOOL_NAMES = new Set([
   'contact_link_identity',
   'contact_set_channel_privacy',
   'contact_set_machine_intelligence',
-  SHARD_PARENT_ICP_TOOL_NAME,
+  SHARD_PARENT_ICP_TOOL_NAME, 'embody', // She has one body, and only she moves it.
 ]);
 const APPRENTICE_SHARD_TOOL_EXTRAS = [
 ] as const;

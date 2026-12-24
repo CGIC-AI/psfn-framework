@@ -5,6 +5,8 @@ import { fromAny } from '@total-typescript/shoehorn';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { attachCompanionEventForwarder } from '../../channels/backplane/companion-relay/agent-forwarder.js';
 import { CompanionEventRelay } from '../../channels/backplane/companion-relay/relay.js';
+import { CompanionBody } from '../../core/embodiment/body.js';
+import { createEmbodyTool } from '../../core/embodiment/embody-tool.js';
 import {
   companionEventKindsForScopes,
   type CompanionEventEnvelope,
@@ -20,8 +22,9 @@ import { deriveCompanionAuthToken } from './companion-auth.js';
 import { GatewayServer } from './server.js';
 import { createSocketClient } from './transport.js';
 
-// The whole way of an embodiment action, over a real Unix socket: agent bus,
-// forwarder, JSON-RPC, validation at the gateway, gateway bus, relay, screen.
+// The whole way of an embodiment action, over a real Unix socket: her tool or her
+// feeling, agent bus, forwarder, JSON-RPC, validation at the gateway, gateway
+// bus, relay, screen.
 
 const HER = createCompanionId('11111111-1111-4111-8111-111111111111');
 const OTHER = createCompanionId('22222222-2222-4222-8222-222222222222');
@@ -156,6 +159,52 @@ describe('embodiment.action delivery', () => {
     await vi.waitFor(() => expect(otherScreen.received).toHaveLength(1));
     expect(otherScreen.received[0]!.companionId).toBe(OTHER);
     expect(screen.received).toHaveLength(1);
+  });
+
+  it('shows what she chooses and how she feels, and tells her honestly whether a screen is there', async () => {
+    const her = await connectAgent(HER);
+    const embody = createEmbodyTool({
+      body: new CompanionBody(her.bus),
+      hasScreen: () => her.client.hasEmbodimentScreen(),
+    });
+    const text = async (params: Record<string, unknown>): Promise<string> => (
+      JSON.stringify((await embody.execute('call-1', params)).content)
+    );
+    openScreen(OTHER, ['emotion']);
+    expect(await text({ gesture: 'shrug' })).toContain('No screen that can show it is connected right now');
+
+    const screen = openScreen(HER, ['emotion']);
+    expect(await text({ expression: 'amusement', gesture: 'laugh', hold_seconds: 0.5 }))
+      .toContain('A screen that can show it is connected right now');
+    await her.bus.emit('agent.emotion.snapshot', {
+      trigger: 'post_turn',
+      vad: { valence: 0.7, arousal: 0.5, dominance: 0.2 },
+      mood: { valence: 0.3, arousal: 0.2, dominance: 0.1 },
+      discrete: { joy: 0.8 },
+      confidence: 0.8,
+      channelId: 'private-room',
+      timestamp: Date.now(),
+    });
+
+    // Her choice comes first and holds for half a second. Her feeling is known
+    // to the screen in the meantime, but shows on her only after that.
+    await vi.waitFor(() => expect(screen.received).toHaveLength(3), { timeout: 5_000 });
+    expect(screen.received).toEqual([
+      expect.objectContaining({
+        kind: 'embodiment.action',
+        payload: expect.objectContaining({
+          provenance: 'chosen', expression: 'amusement', gesture: 'laugh', holdMs: 500,
+        }),
+      }),
+      expect.objectContaining({ kind: 'emotion.snapshot' }),
+      expect.objectContaining({
+        kind: 'embodiment.action',
+        payload: expect.objectContaining({ provenance: 'automatic', expression: 'joy' }),
+      }),
+    ]);
+    // Unlike the snapshot, the action does not say where the feeling came from.
+    const [chosen, , automatic] = screen.received;
+    expect(JSON.stringify([chosen, automatic])).not.toContain('private-room');
   });
 
   it('refuses a malformed action at the gateway even when the agent process sends it', async () => {

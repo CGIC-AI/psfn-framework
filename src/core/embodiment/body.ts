@@ -20,8 +20,8 @@ const STRONG_FEELING = 0.8;
 /** The same expression counts as changed from this step in its intensity. */
 const VISIBLE_STEP = 0.2;
 
-const CHOSEN_HOLD_MS = 6_000;
-const CHOSEN_INTENSITY = 0.7;
+export const CHOSEN_HOLD_MS = 6_000;
+export const CHOSEN_INTENSITY = 0.7;
 /** Enough for a lively conversation. A loop runs into it at once. */
 const MOVES_PER_WINDOW = 6;
 const MOVE_WINDOW_MS = 30_000;

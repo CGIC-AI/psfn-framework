@@ -169,6 +169,9 @@ const MAINTENANCE_TOOL_POLICIES = new Map<string, MaintenanceToolPolicy>([
   ['selfie_create', {
     allowedTaskKinds: MAINTENANCE_EXPRESSIVE_TASK_KINDS,
   }],
+  ['embody', {
+    allowedTaskKinds: MAINTENANCE_EXPRESSIVE_TASK_KINDS,
+  }],
 ]);
 
 const SATELLITE_VISUAL_TOOL_NAMES = new Set([

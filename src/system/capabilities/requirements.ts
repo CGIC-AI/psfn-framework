@@ -352,6 +352,8 @@ const UNIFIED_TOOL_REQUIREMENT_RESOLVERS: Readonly<Partial<Record<string, Unifie
   shard: () => 'shard.spawn',
   generate_image: () => NO_CAPABILITY_REQUIREMENT,
   selfie_create: () => NO_CAPABILITY_REQUIREMENT,
+  // Her body is hers at every tier: free, reversible and limited in rate.
+  embody: () => NO_CAPABILITY_REQUIREMENT,
   file_editor: (action) => resolveFileEditorRequirement(action),
   world: resolveWorldRequirement,
   mcp: (action) => resolveMcpRequirement(action),

@@ -449,6 +449,14 @@ export const CANONICAL_FIRST_PARTY_TOOL_SURFACES: readonly CanonicalToolSurfaceE
     retiredAliases: [],
   },
   {
+    name: 'embody',
+    domain: 'self_expression',
+    exposure: 'core',
+    description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.embody,
+    capabilityMetadata: { kind: 'static', source: CAPABILITIES_REQUIREMENTS },
+    retiredAliases: [],
+  },
+  {
     name: 'publication',
     domain: 'self_expression',
     exposure: 'core',

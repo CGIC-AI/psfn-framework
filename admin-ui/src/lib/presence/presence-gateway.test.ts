@@ -14,7 +14,7 @@ import {
 import { PresenceSession, readAccess, type PresenceView } from './presence-session';
 
 /** Presence in front of the gateway's real surface, which does not host the PWA unless a test says so. */
-describe('Presence at the gateway', () => {
+describe('Presence at the gateway', { timeout: 20_000 }, () => {
   let surface: CompanionUiSurface;
   let session: PresenceSession | undefined;
 

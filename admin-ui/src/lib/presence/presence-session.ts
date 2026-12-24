@@ -367,7 +367,7 @@ export class PresenceSession {
     this.failures += 1;
     this.link = 'lost';
     if (wasListening) this.notice = 'The connection was renewed or lost, and the microphone is off. Turn it on to go on talking.';
-    if (returned !== null) this.notice = 'Your message did not go through. Send it again once the connection is back.';
+    if (returned !== null) this.notice = 'Your message did not go through. You can send it again.';
     this.retryTimer = setTimeout(() => { void this.connect(); }, pause);
     this.publish(returned);
   }

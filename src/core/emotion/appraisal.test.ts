@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, type Mock } from 'vitest';
 import type { LLMProviderPort } from '../agent/contracts.js';
 import type { CompletionPurpose, LLMContext, LLMResponse } from '../../shared/contracts/runtime.js';
 import { EmotionAppraisal } from './appraisal.js';
@@ -25,7 +25,7 @@ function makeSnapshot(
   };
 }
 
-function makeMockProvider(responses: string[]): { provider: LLMProviderPort; complete: ReturnType<typeof vi.fn> } {
+function makeMockProvider(responses: string[]): { provider: LLMProviderPort; complete: Mock<LLMProviderPort['complete']> } {
   let index = 0;
   const complete = vi.fn(async (
     _context: LLMContext,

@@ -10,6 +10,10 @@ import type {
 } from '../../shared/contracts/runtime.js';
 
 export interface ModelLookupRuntime {
+  /**
+   * A provider's chat models. The catalogue lists some ids a second time for another operation
+   * (image, classifier); those entries cannot answer a chat call and must not be returned here.
+   */
   getModels(provider: string): readonly Model<Api>[];
 }
 

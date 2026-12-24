@@ -38,6 +38,7 @@ import {
   COMPANION_APPROVALS_V2_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
+  COMPANION_UI_SPEECH_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
   companionEventKindsForScopes,
   type CompanionApprovalRequestedPayload,
@@ -313,12 +314,14 @@ function readyEventCapabilities(input: Readonly<{
   threadHistory: boolean;
   durableThread: boolean;
   embodiment: boolean;
+  speech: boolean;
 }>): readonly string[] {
   return [
     ...(input.approvals ? [COMPANION_APPROVALS_V2_CAPABILITY] : []),
     ...(input.replyDeltas ? [COMPANION_UI_REPLY_DELTAS_CAPABILITY] : []),
     ...(input.threadHistory && input.durableThread ? [COMPANION_UI_THREAD_HISTORY_CAPABILITY] : []),
     ...(input.embodiment ? [COMPANION_EMBODIMENT_CAPABILITY] : []),
+    ...(input.speech ? [COMPANION_UI_SPEECH_CAPABILITY] : []),
   ];
 }
 
@@ -930,6 +933,8 @@ export class CompanionUiWebSocketAdapter {
             threadHistory: negotiated.threadHistory,
             durableThread: false,
             embodiment: allowedKinds.includes('embodiment.action'),
+            // A Hub speaks to its own browsers without being asked.
+            speech: false,
           });
           sendJson(output, {
             schemaVersion: 1,
@@ -1119,6 +1124,7 @@ export class CompanionUiWebSocketAdapter {
         threadHistory: wanted.threadHistory,
         durableThread: true,
         embodiment: allowedKinds.includes('embodiment.action'),
+        speech: wanted.speech && physicalCeiling.capabilities.includes('audio_output'),
       });
       sendJson(output, {
         schemaVersion: 1,

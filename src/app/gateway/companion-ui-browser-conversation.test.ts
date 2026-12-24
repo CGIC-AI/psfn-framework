@@ -377,7 +377,8 @@ describe('A signed-in browser and its conversation', () => {
     const page = await open(PERSON_ONE);
     expect(surface.relay.hasEmbodimentScreen(COMPANION_ONE)).toBe(false);
     await feels('8c1f0a52-6d3b-4e0e-9a55-2f7d1c9b4e10', 'joy');
-    await expect(page.configure('reply.deltas.v1', 'thread.history.v1', 'embodiment.v1')).resolves.toMatchObject({
+    // This gateway has no voice, so it does not promise to speak.
+    await expect(page.configure('reply.deltas.v1', 'thread.history.v1', 'embodiment.v1', 'speech.v1')).resolves.toMatchObject({
       eventCapabilities: ['approvals.v2', 'reply.deltas.v1', 'thread.history.v1', 'embodiment.v1'],
     });
     expect(surface.relay.hasEmbodimentScreen(COMPANION_ONE)).toBe(true);

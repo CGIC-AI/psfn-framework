@@ -8,6 +8,7 @@ import {
   COMPANION_APPROVALS_V2_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
+  COMPANION_UI_SPEECH_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
 } from '../../../../src/shared/contracts/companion-relay.js';
 import {
@@ -139,6 +140,8 @@ export class CompanionGatewayClient {
   private ready = false;
   /** This page draws her body, and has a use for what it does. */
   private bodyShown = false;
+  /** Whoever is at this page wants to hear her replies. */
+  private speechWanted = false;
   /** Every `session.configure` is answered by one `session.ready`. */
   private unansweredConfigures = 0;
   // Speech can outlive the text result; keep its selector only for an explicit Stop.
@@ -275,6 +278,7 @@ export class CompanionGatewayClient {
         COMPANION_UI_REPLY_DELTAS_CAPABILITY,
         COMPANION_UI_THREAD_HISTORY_CAPABILITY,
         ...(this.bodyShown ? [COMPANION_EMBODIMENT_CAPABILITY] : []),
+        ...(this.speechWanted ? [COMPANION_UI_SPEECH_CAPABILITY] : []),
       ],
     }));
   }
@@ -286,6 +290,20 @@ export class CompanionGatewayClient {
   setBodyShown(shown: boolean): void {
     if (this.bodyShown === shown) return;
     this.bodyShown = shown;
+    this.configureAgain();
+  }
+
+  /**
+   * Says whether her replies to this page should be read aloud. The session
+   * answers with `speech.v1` where the gateway can speak.
+   */
+  setSpeechWanted(wanted: boolean): void {
+    if (this.speechWanted === wanted) return;
+    this.speechWanted = wanted;
+    this.configureAgain();
+  }
+
+  private configureAgain(): void {
     const { socket } = this;
     // Before that the first configure will say it.
     if (socket?.readyState === SOCKET_OPEN && (this.ready || this.unansweredConfigures > 0)) this.configure(socket);

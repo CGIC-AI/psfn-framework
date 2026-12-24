@@ -73,11 +73,19 @@ export const COMPANION_UI_THREAD_HISTORY_CAPABILITY = 'thread.history.v1' as con
  */
 export const COMPANION_EMBODIMENT_CAPABILITY = 'embodiment.v1' as const;
 
+/**
+ * Opt-in Companion UI wire capability for spoken replies: this page wants to
+ * hear the companion's answers to it. The server echoes it in `session.ready`
+ * only where it can speak (`audio_output`); without it a page gets text alone.
+ */
+export const COMPANION_UI_SPEECH_CAPABILITY = 'speech.v1' as const;
+
 /** Optional Companion UI capabilities, in their canonical negotiation order. */
 export const COMPANION_UI_OPTIONAL_EVENT_CAPABILITIES = Object.freeze([
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
+  COMPANION_UI_SPEECH_CAPABILITY,
 ] as const);
 
 export const COMPANION_APPROVAL_RESOLUTION_STATUSES = [

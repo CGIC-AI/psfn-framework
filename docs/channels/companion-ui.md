@@ -374,12 +374,13 @@ Browser frames have the exact top-level shape
 `{schemaVersion: 1, requestId, action, resource, body}`. The first frame on a
 fresh socket must be `session.configure` with `eventCapabilities`: first
 `approvals.v2`, then any of `reply.deltas.v1` (typed replies arrive piece by
-piece), `thread.history.v1` (the browser may read its thread) and
-`embodiment.v1` (the browser draws [her body](embodiment.md)), each at most
-once and in this order. The server answers with a `session.ready` frame. On a
-direct connection the page may configure again at any time, as it does when it
-starts or stops drawing her; each one is answered in the same way and replaces
-the one before. `session.ready` carries server-owned device and place
+piece), `thread.history.v1` (the browser may read its thread),
+`embodiment.v1` (the browser draws [her body](embodiment.md)) and `speech.v1`
+(the browser wants to hear her replies), each at most once and in this order.
+The server answers with a `session.ready` frame. On a direct connection the page
+may configure again at any time, as it does when it starts or stops drawing her;
+each one is answered in the same way and replaces the one before.
+`session.ready` carries server-owned device and place
 presentation (from the satellite claim's endpoint display name and static
 location label; without a Hub the device is `browser` or `operator-key` and
 there is no place), the advertised capability ceiling, telemetry scopes, and the

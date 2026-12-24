@@ -12,6 +12,7 @@ import {
   COMPANION_EMBODIMENT_CAPABILITY,
   COMPANION_UI_OPTIONAL_EVENT_CAPABILITIES,
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
+  COMPANION_UI_SPEECH_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
 } from '../../shared/contracts/companion-relay.js';
 
@@ -146,6 +147,8 @@ export interface CompanionUiSessionConfigureFrame {
   readonly threadHistory: boolean;
   /** The browser can draw her body and asked for `embodiment.action` events. */
   readonly embodiment: boolean;
+  /** The page wants to hear her replies (granted only where the gateway can speak). */
+  readonly speech: boolean;
 }
 
 export interface CompanionUiPhysicalCapabilityCeiling {
@@ -348,6 +351,7 @@ export function parseCompanionUiSessionConfigureFrame(
     replyDeltas: optional.includes(COMPANION_UI_REPLY_DELTAS_CAPABILITY),
     threadHistory: optional.includes(COMPANION_UI_THREAD_HISTORY_CAPABILITY),
     embodiment: optional.includes(COMPANION_EMBODIMENT_CAPABILITY),
+    speech: optional.includes(COMPANION_UI_SPEECH_CAPABILITY),
   });
 }
 

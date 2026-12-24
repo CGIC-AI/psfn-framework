@@ -56,8 +56,8 @@ one conversation: she has one body, so everyone who may see her sees it move,
 whoever she was talking to. A screen must also ask for the event, because a
 client drops its connection on an event it does not know:
 
-- Companion UI socket: put `embodiment.v1` last in the `eventCapabilities` of
-  `session.configure`. `session.ready` repeats it. The event arrives as
+- Companion UI socket: put `embodiment.v1` into the `eventCapabilities` of
+  `session.configure`, after `thread.history.v1` and before `speech.v1`. `session.ready` repeats it. The event arrives as
   `{"schemaVersion":1,"type":"event","event":{"type":"embodiment.action","data":{…}}}`.
   A browser connected directly to the gateway may send `session.configure` again
   at any time, with or without `embodiment.v1`. A Satellite Hub between browser

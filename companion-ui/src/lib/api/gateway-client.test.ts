@@ -298,6 +298,24 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
   });
 });
 
+describe('hearing her replies', () => {
+  it('asks for them only while the page wants them, beside her movements', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket);
+    const asked = () => socket.sent.map(frame => JSON.parse(String(frame)).eventCapabilities.slice(3));
+    client.setSpeechWanted(true);
+    client.setSpeechWanted(true);
+    client.setBodyShown(true);
+    client.setSpeechWanted(false);
+    expect(asked()).toEqual([['speech.v1'], ['embodiment.v1', 'speech.v1'], ['embodiment.v1']]);
+    const granted = { ...READY, eventCapabilities: ['approvals.v2', 'speech.v1'] };
+    socket.message(granted);
+    await flushAsyncMessage();
+    expect(client.snapshot().session.eventCapabilities).toEqual(granted.eventCapabilities);
+    expect(socket.closeCalls).toEqual([]);
+  });
+});
+
 describe('showing her body', () => {
   const configured = (socket: FakeSocket) => socket.sent.map(frame => JSON.parse(String(frame)).eventCapabilities.includes('embodiment.v1'));
   const ANSWER = { ...READY, eventCapabilities: ['approvals.v2', 'embodiment.v1'] };

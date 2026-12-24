@@ -88,7 +88,7 @@ export class Companion {
     const moods = director.moods.weights();
     // The upper lid follows an eye that looks down.
     this.face.apply(moods, mouth, Math.max(blink.value, clamp(eyes.pitch / 11, 0, 1) * 0.25));
-    this.accessories.apply(moods, dt);
+    this.accessories.apply(moods, dt, still);
     // Hair that fell over a shoulder while she bent down would stay there. It slips past as she rises.
     for (const [joint, obstacles] of this.springs) joint.colliderGroups = director.recovering ? [] : obstacles;
     this.vrm.update(dt);

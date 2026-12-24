@@ -449,7 +449,8 @@ export function wirePostTurnRuntime(
         );
         const resurfacedPendingFollowUps = runtimeOptions.getPendingFollowUpsForResurfacing
           ? await runtimeOptions.getPendingFollowUpsForResurfacing({
-            channelId: resolvedSessionId,
+            channelId: context.message.channelId,
+            channelResetAt: runtimeOptions.sessionManager?.getSessionRoute(context.message.channelId)?.updatedAt,
             canonicalContactKey: context.canonicalContactKey,
             sourceMessageId: context.message.id,
             isBackgroundTurn: isBackgroundAppraisalChannel(context.message.channelId),

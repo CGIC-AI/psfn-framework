@@ -405,7 +405,8 @@ export class EmotionSelfModelRuntime {
     const pendingFollowUps = await resolveInternalStatePendingFollowUps(
       this.getPendingFollowUpProvider(),
       input.canonicalContactKey,
-      input.sessionChannelId,
+      input.message.channelId,
+      this.sessionManager,
     );
     const [contactEmotionalSnapshot, lastSeenDeltaSeconds] = await Promise.all([
       this.resolveContactEmotionalSnapshot(input.canonicalContactKey),

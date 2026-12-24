@@ -1,9 +1,11 @@
+import { fromAny } from '@total-typescript/shoehorn';
 import { describe, expect, it, vi } from 'vitest';
 import type {
   PendingFollowUp,
   PendingFollowUpContextProvider,
 } from '../../intention/pending-follow-ups.js';
 import { InternalStateComputer } from '../../self-model/state.js';
+import { EmotionSelfModelRuntime } from './emotion-self-model-runtime.js';
 import { resolveInternalStatePendingFollowUps } from './internal-state-pending-follow-ups.js';
 
 const PEER_A = 'a7100000-0000-4000-8000-000000000001';
@@ -36,6 +38,10 @@ function providerOf(
   };
 }
 
+function sessionsReset(updatedAt: string | null): Parameters<typeof resolveInternalStatePendingFollowUps>[3] {
+  return fromAny({ getSessionRoute: () => (updatedAt ? { updatedAt } : null) });
+}
+
 describe('resolveInternalStatePendingFollowUps', () => {
   it('accepts an ICP follow-up on the companion channel and builds InternalState from it', async () => {
     const quarantine = vi.fn(async () => ({}));
@@ -43,6 +49,7 @@ describe('resolveInternalStatePendingFollowUps', () => {
       providerOf([makeFollowUp()], quarantine),
       'peer-contact',
       PEER_CHANNEL_ID,
+      sessionsReset(null),
     );
 
     expect(followUps.map(followUp => followUp.id)).toEqual(['follow-up-1']);
@@ -62,6 +69,20 @@ describe('resolveInternalStatePendingFollowUps', () => {
     expect(state.attention.pendingFollowUps?.[0]?.channelType).toBe('companion');
   });
 
+  it('leaves a follow-up from before the last reset of the channel retired', async () => {
+    const followUps = await resolveInternalStatePendingFollowUps(
+      providerOf([
+        makeFollowUp({ id: 'formed-earlier' }),
+        makeFollowUp({ id: 'formed-later', createdAt: '2026-09-25T12:00:00.000Z' }),
+      ]),
+      'peer-contact',
+      PEER_CHANNEL_ID,
+      sessionsReset('2026-09-25T11:00:00.000Z'),
+    );
+
+    expect(followUps.map(followUp => followUp.id)).toEqual(['formed-later']);
+  });
+
   it('quarantines one invalid row and keeps the rest of the state', async () => {
     const quarantine = vi.fn(async () => ({}));
     const bad = makeFollowUp({ id: 'follow-up-bad', channelType: 'pager' as PendingFollowUp['channelType'] });
@@ -71,6 +92,7 @@ describe('resolveInternalStatePendingFollowUps', () => {
       providerOf([bad, good], quarantine),
       'peer-contact',
       PEER_CHANNEL_ID,
+      sessionsReset(null),
     );
 
     expect(followUps.map(followUp => followUp.id)).toEqual(['follow-up-good']);
@@ -90,6 +112,7 @@ describe('resolveInternalStatePendingFollowUps', () => {
       providerOf([bad]),
       'peer-contact',
       PEER_CHANNEL_ID,
+      sessionsReset(null),
     )).rejects.toThrow(/priority/);
   });
 
@@ -103,6 +126,40 @@ describe('resolveInternalStatePendingFollowUps', () => {
       providerOf([bad], quarantine),
       'peer-contact',
       PEER_CHANNEL_ID,
+      sessionsReset(null),
     )).rejects.toThrow('quarantine insert failed');
+  });
+});
+
+describe('EmotionSelfModelRuntime pending follow-ups', () => {
+  it('asks for the channel of the turn, whatever logical session runs there', async () => {
+    const runtime = new EmotionSelfModelRuntime({
+      sessionManager: fromAny({ getSessionRoute: () => null, getRecentMessages: () => [] }),
+      llmProvider: fromAny({}),
+      getActiveConcernProvider: () => null,
+      getPendingFollowUpProvider: () => providerOf([makeFollowUp({ channelId: 'api:owner', channelType: 'api' })]),
+      getContactStore: () => null,
+      getSelfModelRuntimeRequired: () => false,
+      logger: fromAny({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+    });
+
+    const state = await runtime.computeInternalStateForTurn({
+      message: {
+        id: 'message-1',
+        channelId: 'api:owner',
+        channelType: 'api',
+        authorId: 'owner',
+        authorName: 'Owner',
+        content: 'hello',
+        timestamp: new Date('2026-09-26T09:00:00.000Z'),
+      },
+      responseText: 'hi',
+      trustLevel: 'primary',
+      emotionSnapshot: null,
+      toolCallCount: 0,
+      sessionChannelId: 'api:session-other',
+    });
+
+    expect(state.attention.pendingFollowUps?.map(followUp => followUp.id)).toEqual(['follow-up-1']);
   });
 });

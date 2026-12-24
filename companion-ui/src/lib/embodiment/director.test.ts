@@ -215,6 +215,19 @@ describe('director', () => {
     expect(subject.headGesture).toBeNull();
   });
 
+  it('finishes one gesture of the head before the next, because the head is at rest only between them', () => {
+    const subject = new Director();
+    subject.act(action({ id: 'first', gesture: 'head_shake' }));
+    subject.advance(0.5);
+    subject.act(action({ id: 'second', gesture: 'nod' }));
+    subject.act(action({ id: 'third', gesture: 'head_shake' }));
+    expect(subject.headGesture).toEqual({ gesture: 'head_shake', progress: 0.5 / 1.4 });
+    subject.advance(0.9);
+    expect(subject.headGesture).toEqual({ gesture: 'head_shake', progress: 0 });
+    subject.advance(1.4);
+    expect(subject.headGesture).toBeNull();
+  });
+
   it('uses motions that arrive later and works without any', () => {
     const subject = director([]);
     subject.setTurn('talking');

@@ -60,6 +60,8 @@ export class Director {
   /** The last action of each kind; a delivery can come twice. */
   private readonly known = new Map<EmbodimentActionPayload['provenance'], string>();
   private head: { gesture: HeadGesture; time: number } | null = null;
+  /** The head is at rest only between two gestures, so the newest waits for the one under way. */
+  private nextHead: HeadGesture | null = null;
 
   get layers(): readonly MotionLayer[] { return this.live; }
 
@@ -116,7 +118,8 @@ export class Director {
     this.moods.show(movement.expression, movement.intensity, holdSeconds);
 
     const gesture = this.motions.find(motion => motion.kind === 'gesture' && motion.gesture === movement.gesture);
-    if (!gesture && isHeadGesture(movement.gesture)) this.head = { gesture: movement.gesture, time: 0 };
+    if (!gesture && isHeadGesture(movement.gesture)) this.nextHead = movement.gesture;
+    if (!this.head) this.startHead();
     const mood = movement.pose === 'mood'
       ? this.motions.find(motion => motion.kind === 'mood' && motion.expression === movement.expression)
       : undefined;
@@ -128,7 +131,7 @@ export class Director {
   /** `still` keeps one relaxed pose while feelings come and go on the face. */
   advance(dt: number, still = false): void {
     this.moods.advance(dt);
-    if (this.head && (this.head.time += dt) >= HEAD_GESTURE_SECONDS[this.head.gesture]) this.head = null;
+    if (this.head && (this.head.time += dt) >= HEAD_GESTURE_SECONDS[this.head.gesture]) this.startHead();
     if (this.acting && (this.acting.left -= dt) <= 0) {
       this.acting = null;
       this.queue = [];
@@ -139,9 +142,14 @@ export class Director {
     this.choose();
   }
 
+  private startHead(): void {
+    this.head = this.nextHead && { gesture: this.nextHead, time: 0 };
+    this.nextHead = null;
+  }
+
   private rest(): void {
     this.queue = [];
-    this.head = null;
+    this.head = this.nextHead = null;
     const idle = this.motions.find(motion => motion.kind === 'idle');
     this.live = idle ? [{ motion: idle, slot: 0, time: 0, weight: 1, from: 1 }] : [];
   }

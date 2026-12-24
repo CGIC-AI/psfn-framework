@@ -40,6 +40,7 @@
     // A canvas that has given up its graphics context never draws again, so every stage gets a new one.
     const canvas = document.createElement('canvas');
     let shown = false;
+    let interrupted = false;
     const report = (next: Status): void => { if (!signal.aborted) status = next; };
     const fail = (error: unknown): void => {
       report({
@@ -66,14 +67,15 @@
       let created: EmbodimentStage;
       try {
         created = createEmbodimentStage(canvas, {
-          onInterrupted: (interrupted) => {
-            report(interrupted ? { phase: 'interrupted' } : shown ? { phase: 'ready' } : { phase: 'loading', percent: 100 });
+          onInterrupted: (now) => {
+            interrupted = now;
+            report(now ? { phase: 'interrupted' } : shown ? { phase: 'ready' } : { phase: 'loading', percent: 100 });
           },
           onFailed: fail,
         });
       } catch {
         canvas.remove();
-        report({ phase: 'failed', message: `This browser cannot draw ${label} in 3D (WebGL is off or missing). You can still talk with her.` });
+        report({ phase: 'failed', message: `This browser cannot draw ${label} in 3D (WebGL is off or missing). You can still talk with ${label}.` });
         return;
       }
       signal.addEventListener('abort', () => {
@@ -90,7 +92,7 @@
         },
       });
       shown = true;
-      report({ phase: 'ready' });
+      if (!interrupted) report({ phase: 'ready' });
     } catch (error) {
       fail(error);
     }
@@ -131,7 +133,7 @@
   {:else if status.phase === 'no_avatar'}
     <div class="presence-stage-notice" role="status">
       <span class="presence-initial" aria-hidden="true">{label.trim().charAt(0).toUpperCase()}</span>
-      <p>{label} has no avatar yet. You can still talk with her here.</p>
+      <p>{label} has no avatar yet. You can still talk here.</p>
     </div>
   {:else if status.phase === 'failed'}
     <div class="presence-stage-notice" role="alert">

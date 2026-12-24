@@ -5,7 +5,7 @@ The agent decides what the body does, the gateway delivers that and serves the
 files, and a screen draws it. This page is the contract between the three. No
 screen in this repository draws the body yet.
 
-The names and the validators are in two files that browser code can import:
+The names, types and addresses are in two files that browser code can import:
 [`embodiment-action.ts`](../../src/shared/contracts/embodiment-action.ts) and
 [`avatar-manifest.ts`](../../src/shared/contracts/avatar-manifest.ts).
 
@@ -37,7 +37,8 @@ Everything her body does is one `embodiment.action`:
 | `holdMs` | 500 to 30000 |
 | `id`, `timestamp` | A UUID and an ISO time |
 
-It never holds free text, a reason or a channel.
+It never holds free text, a reason or a channel. Read it with
+`parseEmbodimentAction`: it keeps these fields alone and throws on a wrong value.
 
 **Reading it.** An `automatic` event sets her resting expression, which stays
 until the next event; `holdMs` ends only its pose. A `chosen` event lies on top
@@ -165,6 +166,10 @@ To replace files, copy the new ones under new names, then move the new
 | --- | --- |
 | `/v1/companions/<companion id>/avatar/manifest.json` | The manifest without the `file` names. `Cache-Control: private, no-cache` with an `ETag` |
 | `/v1/companions/<companion id>/avatar/files/<sha256>` | The file, as `model/gltf-binary`. `Cache-Control: private, max-age=31536000, immutable` with an `ETag` |
+
+`avatarManifestPath` and `avatarFilePath` build these addresses, and
+`AvatarManifest` is the type of the first answer. `parseAvatarManifest` is not
+for a screen: it reads the operator's form, with the `file` names.
 
 Everything else is the same `404 Not found`, whether the companion, the folder,
 the file or the permission is missing. A screen that gets it for a file reads the

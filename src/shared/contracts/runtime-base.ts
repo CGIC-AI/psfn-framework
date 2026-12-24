@@ -273,6 +273,12 @@ export interface LLMModelHint extends ModelControlKnobs {
    * slot selection when both are present.
    */
   slotKey?: string;
+  /**
+   * The whole call may only use zero-retention endpoints. A hint can add this
+   * demand to what the serving registry says, never lift it, so only `true`
+   * means anything.
+   */
+  zdrOnly?: boolean;
 }
 
 export interface LLMCallAccountingContext {
@@ -1594,10 +1600,10 @@ export interface CanonicalProviderRegistry {
  * An OpenRouter slot defaults to its own model id; any other route (a coding
  * plan, a direct vendor endpoint) names the catalogue model it serves.
  * `upstreamProvider` is the OpenRouter endpoint tag whose price applies —
- * unless set, the first provider the slot's `routing.providerOrder` pins, else
- * the model's own vendor (the model id's author slug). A bare slug matches
- * that provider's endpoints (its standard `slug` endpoint first) and a full
- * tag (`slug/variant`) exactly one.
+ * unless set, the first provider in the slot's `routing.providerOrder`, which
+ * OpenRouter tries first, else the model's own vendor (the model id's author
+ * slug). A bare slug matches that provider's endpoints (its standard `slug`
+ * endpoint first) and a full tag (`slug/variant`) exactly one.
  */
 export interface ModelRegistryPricingReference {
   catalogModel?: string;

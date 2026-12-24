@@ -62,6 +62,7 @@ export interface OpenRouterWebBackendPolicy {
   apiBaseUrl: string;
   apiKey: string;
   model: string;
+  providerOrder?: string[];
 }
 
 /**

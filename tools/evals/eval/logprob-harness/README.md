@@ -12,7 +12,7 @@ This directory runs the Path 1 API calibration pass. It consumes the shipped sce
 ## Usage
 
 ```bash
-npm run eval:logprob:collect -- --model moonshotai/kimi-k2.5 --max-scenarios 3
+npm run eval:logprob:collect -- --model moonshotai/kimi-k2.6 --max-scenarios 3
 ```
 
 Required env:

@@ -189,7 +189,7 @@ export const GLOBAL_PROMPT_RUNTIME_MACRO_HINTS: PromptRuntimeMacroHint[] = [
   createPromptRuntimeMacroHint('global_aliases', '{{channel_visibility}}', 'session_stable', SESSION_BASE_PRODUCER, 'Resolved channelPrivacy classification for the session channel (private | invite_only | public; broadcast is {{runtime_broadcast}}).', 'private'),
   createPromptRuntimeMacroHint('global_aliases', '{{trust_level}}', 'session_stable', SESSION_BASE_PRODUCER, 'Current trust tier for the author/context.', 'primary'),
   createPromptRuntimeMacroHint('global_aliases', '{{canonical_contact_id}}', 'session_stable', SESSION_BASE_PRODUCER, 'Canonical contact identity key for the current author when resolved.', 'contact-1234'),
-  createPromptRuntimeMacroHint('global_aliases', '{{model}}', 'session_stable', SESSION_BASE_PRODUCER, 'Current active model identifier.', 'moonshotai/kimi-k2.5'),
+  createPromptRuntimeMacroHint('global_aliases', '{{model}}', 'session_stable', SESSION_BASE_PRODUCER, 'Current active model identifier.', 'moonshotai/kimi-k2.6'),
   createPromptRuntimeMacroHint('global_aliases', '{{active_timezone}}', 'static', SESSION_BASE_PRODUCER, 'Active runtime timezone identifier.', 'America/New_York'),
 ];
 

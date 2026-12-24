@@ -16,6 +16,7 @@ vi.mock('../../core/agent/stream-adapter.js', () => ({
     maxTokens: 6144,
     input: ['text', 'image'],
   })),
+  resolveModelSelection: vi.fn(() => ({ provider: 'openrouter', model: 'vision-model', maxTokens: 6144 })),
 }));
 
 describe('DefaultImageVisionReviewer', () => {

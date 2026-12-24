@@ -250,6 +250,34 @@ describe('resolveGatewayBootstrapInput', () => {
     });
   });
 
+  it.each([
+    [['azure', 'openai'], { providerOrder: ['azure', 'openai'] }],
+    [[], {}],
+    [undefined, {}],
+  ])('gives the OpenRouter web tools the install\'s provider order %j', (openRouterProviderOrder, order) => {
+    const bootstrap = resolveGatewayBootstrapInput({
+      config: {
+        ...createConfig(),
+        openRouterWebTools: { enabled: true, model: 'test/model' },
+        openRouterApiBaseUrl: 'https://openrouter.example/api/v1',
+        openRouterApiKeyRef: { kind: 'env', envName: 'OPENROUTER_API_KEY' },
+        openRouterProviderOrder,
+      },
+      satelliteRegistryConfig: EMPTY_SATELLITE_REGISTRY,
+      env: {
+        PSFN_RUNTIME_MODE: 'gateway-agent',
+        GATEWAY_SESSION_HMAC_KEY: 'v1:test-session-secret-3150d9be47ac628f',
+        OPENROUTER_API_KEY: 'test-key',
+      },
+      startupHydration: createStartupHydration(),
+    });
+
+    expect(bootstrap.policyConfig.webBackend).toEqual({
+      kind: 'openrouter',
+      openRouter: { apiBaseUrl: 'https://openrouter.example/api/v1', apiKey: 'test-key', model: 'test/model', ...order },
+    });
+  });
+
   it('honors an explicit BEADS_TOOLS_ENABLED=false override', () => {
     const bootstrap = resolveGatewayBootstrapInput({
       config: createConfig(),

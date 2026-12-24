@@ -15,6 +15,7 @@ import type {
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import type { ResolvedCorrelationMetadata } from './correlation.js';
 import { resolveCandidateRequestTemperature, type RoutingCandidate } from './routing.js';
+import { buildCandidateModelHint } from './model-hint-routing.js';
 import {
   createOpenAICompatibleEndpointModel,
   requiresThinkingDisabledForRequiredTools,
@@ -55,17 +56,47 @@ const FULL_KNOB_PASSTHROUGH_PROVIDERS = new Set([
 ]);
 
 export interface LLMRequestOptions extends SimpleStreamOptions {
-  zdr?: boolean;
-  provider?: { order?: string[]; require_parameters?: boolean };
-  contextWindow?: number;
-  topP?: number;
-  topK?: number;
-  frequencyPenalty?: number;
-  repetitionPenalty?: number;
   /** Runtime postcondition, deliberately separate from provider wire formatting. */
   explicitToolContract?: ExplicitToolContract;
   /** Exact tool contract paired with a provider-generic `required` choice. */
   requiredToolName?: string;
+}
+
+/** A call that may only use zero-retention endpoints was routed to a provider that cannot be told so. */
+export class ZeroRetentionUnsupportedError extends Error {
+  readonly code = 'zero_retention_unsupported';
+
+  constructor(candidate: Pick<RoutingCandidate, 'provider' | 'model' | 'slotKey'>) {
+    super(
+      `zero_retention_unsupported: "${candidate.provider}/${candidate.model}"`
+      + `${candidate.slotKey ? ` (slot "${candidate.slotKey}")` : ''} may only be called on zero-retention `
+      + 'endpoints, and only an OpenRouter request can ask for them; nothing was sent. The demand comes from '
+      + 'routing.zdrOnly in models.json or importProcessingRouteMode=openrouter_zdr.',
+    );
+    this.name = 'ZeroRetentionUnsupportedError';
+  }
+}
+
+/**
+ * Puts the slot's OpenRouter routing on the model, which pi sends as the body's `provider`. Only its chat
+ * completions carry it, so a zero-retention demand on any other route is refused here, where every request
+ * gets its model (psfn-framework-s9z49).
+ */
+export function withOpenRouterRouting(model: Model<any>, candidate: RoutingCandidate): Model<any> {
+  const zdr = candidate.openRouterZdrOnly === true;
+  if (candidate.provider !== 'openrouter' || model.api !== 'openai-completions') {
+    if (zdr) throw new ZeroRetentionUnsupportedError(candidate);
+    return model;
+  }
+  const order = candidate.openRouterProviderOrder ?? [];
+  if (!zdr && order.length === 0) return model;
+  return {
+    ...model,
+    compat: {
+      ...model.compat,
+      openRouterRouting: { ...(zdr ? { zdr } : {}), ...(order.length > 0 ? { order: [...order] } : {}) },
+    },
+  };
 }
 
 /** Owns provider model resolution, request construction, and as-sent capture. */
@@ -79,13 +110,14 @@ export class LLMRequestCapability {
     model: Model<any>;
     apiKey: string | undefined;
   } {
-    const model = this.resolveModel(candidate);
-    if (!model) {
+    const described = this.resolveModel(candidate);
+    if (!described) {
       throw new Error(
         `Unknown model "${candidate.model}" for provider "${candidate.provider}". `
         + 'Configure the provider in providers.json or update the canonical model config in models.json.',
       );
     }
+    const model = withOpenRouterRouting(described, candidate);
     if (!candidate.requestBaseUrl) {
       return { model, apiKey: this.runtime.resolveProviderApiKey(candidate.provider) };
     }
@@ -145,9 +177,6 @@ export class LLMRequestCapability {
       ...(extra.signal ? { signal: extra.signal } : {}),
     };
 
-    if (candidate.contextWindow !== undefined) {
-      requestOptions.contextWindow = candidate.contextWindow;
-    }
     const temperature = resolveCandidateRequestTemperature(candidate);
     if (temperature !== undefined) {
       requestOptions.temperature = temperature;
@@ -157,14 +186,13 @@ export class LLMRequestCapability {
       requestOptions.reasoning = reasoning;
     }
     if (this.supportsFullKnobPassthrough(candidate)) {
-      if (candidate.topP !== undefined) requestOptions.topP = candidate.topP;
-      if (candidate.topK !== undefined) requestOptions.topK = candidate.topK;
-      if (candidate.frequencyPenalty !== undefined) {
-        requestOptions.frequencyPenalty = candidate.frequencyPenalty;
-      }
-      if (candidate.repetitionPenalty !== undefined) {
-        requestOptions.repetitionPenalty = candidate.repetitionPenalty;
-      }
+      // pi merges these into the body as they are named here.
+      requestOptions.samplingParams = {
+        ...(candidate.topP !== undefined ? { top_p: candidate.topP } : {}),
+        ...(candidate.topK !== undefined ? { top_k: candidate.topK } : {}),
+        ...(candidate.frequencyPenalty !== undefined ? { frequency_penalty: candidate.frequencyPenalty } : {}),
+        ...(candidate.repetitionPenalty !== undefined ? { repetition_penalty: candidate.repetitionPenalty } : {}),
+      };
     }
 
     const promptCaching = buildPromptCacheObservability({
@@ -177,15 +205,6 @@ export class LLMRequestCapability {
       requestOptions.cacheRetention = promptCaching.retention;
       requestOptions.sessionId = promptCaching.sessionId;
     }
-
-    if (candidate.provider === 'openrouter') {
-      if (candidate.openRouterZdrOnly) {
-        requestOptions.zdr = true;
-      }
-      if (candidate.openRouterProviderOrder && candidate.openRouterProviderOrder.length > 0) {
-        requestOptions.provider = { order: [...candidate.openRouterProviderOrder] };
-      }
-    }
     return requestOptions;
   }
 
@@ -195,7 +214,6 @@ export class LLMRequestCapability {
     correlation: ResolvedCorrelationMetadata | undefined,
     accounting?: LLMCallAccountingContext,
   ): LLMContext {
-    const temperature = resolveCandidateRequestTemperature(candidate);
     return {
       systemPrompt: context.systemPrompt,
       messages: context.messages,
@@ -203,28 +221,7 @@ export class LLMRequestCapability {
       ...(context.promptCacheBoundaries
         ? { promptCacheBoundaries: context.promptCacheBoundaries }
         : {}),
-      modelHint: {
-        model: candidate.model,
-        provider: candidate.provider,
-        pin: true,
-        maxTokens: candidate.maxTokens,
-        ...(candidate.contextWindow !== undefined
-          ? { contextWindow: candidate.contextWindow }
-          : {}),
-        ...(candidate.thinkingEnabled !== undefined
-          ? { thinkingEnabled: candidate.thinkingEnabled }
-          : {}),
-        ...(candidate.thinkingEffort ? { thinkingEffort: candidate.thinkingEffort } : {}),
-        ...(temperature !== undefined ? { temperature } : {}),
-        ...(candidate.topP !== undefined ? { topP: candidate.topP } : {}),
-        ...(candidate.topK !== undefined ? { topK: candidate.topK } : {}),
-        ...(candidate.frequencyPenalty !== undefined
-          ? { frequencyPenalty: candidate.frequencyPenalty }
-          : {}),
-        ...(candidate.repetitionPenalty !== undefined
-          ? { repetitionPenalty: candidate.repetitionPenalty }
-          : {}),
-      },
+      modelHint: buildCandidateModelHint(candidate),
       ...(correlation ? { correlation } : {}),
       ...(accounting ? { accounting } : {}),
     };

@@ -641,6 +641,7 @@ export class GatewayClient implements
       );
       const mcpDisclosureLineage = getMcpTurnDisclosureContext()?.getLineage();
       const requestParams = {
+        ...modelHint,
         model,  // gateway resolves roster defaults when hint fields are unset
         provider,
         ...usageCorrelation,
@@ -649,20 +650,10 @@ export class GatewayClient implements
         // identifiers have been collapsed.
         requestId: streamRequestId,
         ...(selectionSlotKey !== undefined ? { slotKey: selectionSlotKey } : {}),
-        ...(modelHint?.pin !== undefined ? { pin: modelHint.pin } : {}),
         messages: referencedMessages.messages,
         systemPrompt: context.systemPrompt,
         ...(context.promptCacheBoundaries ? { promptCacheBoundaries: context.promptCacheBoundaries } : {}),
         stream: Boolean(callbacks?.onText || callbacks?.onFirstOutput),
-        ...(modelHint?.maxTokens !== undefined ? { maxTokens: modelHint.maxTokens } : {}),
-        ...(modelHint?.contextWindow !== undefined ? { contextWindow: modelHint.contextWindow } : {}),
-        ...(modelHint?.thinkingEnabled !== undefined ? { thinkingEnabled: modelHint.thinkingEnabled } : {}),
-        ...(modelHint?.thinkingEffort !== undefined ? { thinkingEffort: modelHint.thinkingEffort } : {}),
-        ...(modelHint?.temperature !== undefined ? { temperature: modelHint.temperature } : {}),
-        ...(modelHint?.topP !== undefined ? { topP: modelHint.topP } : {}),
-        ...(modelHint?.topK !== undefined ? { topK: modelHint.topK } : {}),
-        ...(modelHint?.frequencyPenalty !== undefined ? { frequencyPenalty: modelHint.frequencyPenalty } : {}),
-        ...(modelHint?.repetitionPenalty !== undefined ? { repetitionPenalty: modelHint.repetitionPenalty } : {}),
         ...(context.tools?.length ? { tools: context.tools } : {}),
         ...(mcpDisclosureLineage
           ? { mcpOutboundSensitivity: mcpDisclosureLineage.effectiveSensitivity }
@@ -779,24 +770,15 @@ export class GatewayClient implements
       correlation.turnId,
     );
     const requestParams = {
+      ...modelHint,
       model,
       provider,
       ...usageCorrelation,
       ...(selectionSlotKey !== undefined ? { slotKey: selectionSlotKey } : {}),
-      ...(modelHint?.pin !== undefined ? { pin: modelHint.pin } : {}),
       messages: referencedMessages.messages,
       systemPrompt: context.systemPrompt,
       ...(context.promptCacheBoundaries ? { promptCacheBoundaries: context.promptCacheBoundaries } : {}),
       purpose,
-      ...(modelHint?.maxTokens !== undefined ? { maxTokens: modelHint.maxTokens } : {}),
-      ...(modelHint?.contextWindow !== undefined ? { contextWindow: modelHint.contextWindow } : {}),
-      ...(modelHint?.thinkingEnabled !== undefined ? { thinkingEnabled: modelHint.thinkingEnabled } : {}),
-      ...(modelHint?.thinkingEffort !== undefined ? { thinkingEffort: modelHint.thinkingEffort } : {}),
-      ...(modelHint?.temperature !== undefined ? { temperature: modelHint.temperature } : {}),
-      ...(modelHint?.topP !== undefined ? { topP: modelHint.topP } : {}),
-      ...(modelHint?.topK !== undefined ? { topK: modelHint.topK } : {}),
-      ...(modelHint?.frequencyPenalty !== undefined ? { frequencyPenalty: modelHint.frequencyPenalty } : {}),
-      ...(modelHint?.repetitionPenalty !== undefined ? { repetitionPenalty: modelHint.repetitionPenalty } : {}),
       ...(context.accounting ? { accounting: context.accounting } : {}),
       // d8vq.2: carry the declared work spec (minus its
       // correlation, which rides the flat correlation params) so the

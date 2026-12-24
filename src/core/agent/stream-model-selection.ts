@@ -1,12 +1,9 @@
-import type { ModelThinkingEffort } from '../../shared/contracts/runtime.js';
-import type { LLMModelHint } from '../../shared/contracts/runtime.js';
 import type { CoreSubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import {
   resolveCandidates,
   resolveModelSelectionSlotForPurpose,
 } from '../../primitives/llm/model-hint-routing.js';
 import {
-  resolveCandidateRequestTemperature,
   resolveRoutingCandidates,
   type RoutingCandidate,
   type RoutingPurpose,
@@ -48,28 +45,4 @@ export function resolveCompanionTransportSlotKey(
   return resolveModelSelectionSlotForPurpose(config.modelPurposeSelection, purpose)
     ? candidate.slotKey
     : undefined;
-}
-
-export function buildStreamTransportModelHint(
-  candidate: RoutingCandidate,
-  requestOptions: Record<string, unknown>,
-  transportSlotKey: string | undefined,
-): LLMModelHint {
-  const reasoning = requestOptions.reasoning;
-  const temperature = resolveCandidateRequestTemperature(candidate);
-  return {
-    model: candidate.model,
-    provider: candidate.provider,
-    ...(transportSlotKey ? { slotKey: transportSlotKey } : {}),
-    pin: true,
-    maxTokens: candidate.maxTokens,
-    ...(candidate.contextWindow !== undefined ? { contextWindow: candidate.contextWindow } : {}),
-    ...(temperature !== undefined ? { temperature } : {}),
-    ...(candidate.topP !== undefined ? { topP: candidate.topP } : {}),
-    ...(candidate.topK !== undefined ? { topK: candidate.topK } : {}),
-    ...(candidate.frequencyPenalty !== undefined ? { frequencyPenalty: candidate.frequencyPenalty } : {}),
-    ...(candidate.repetitionPenalty !== undefined ? { repetitionPenalty: candidate.repetitionPenalty } : {}),
-    ...(candidate.thinkingEnabled !== undefined ? { thinkingEnabled: candidate.thinkingEnabled } : {}),
-    ...(typeof reasoning === 'string' ? { thinkingEffort: reasoning as ModelThinkingEffort } : {}),
-  };
 }

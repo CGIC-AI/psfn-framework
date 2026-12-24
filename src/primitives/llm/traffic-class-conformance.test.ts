@@ -497,12 +497,9 @@ describe('LLM traffic-class conformance through one injected pi-ai runtime', () 
     expect(options.cacheRetention).toBe('short');
     expect(typeof options.sessionId).toBe('string');
     expect(String(options.sessionId).startsWith('psfnpc-')).toBe(true);
-    // OpenRouter-specific routing prefs (ZDR/provider order) are attached only
-    // for direct openrouter candidates; the generic shared-router endpoint
-    // forwards the wire model id instead. Those prefs are covered by the
-    // direct-openrouter conformance cases below.
-    expect(options.provider).toBeUndefined();
-    expect(options.zdr).toBeUndefined();
+    // OpenRouter routing (zero retention, provider order) goes only to
+    // OpenRouter; the generic shared-router endpoint gets the model id alone.
+    expect(dispatch.model.compat).not.toHaveProperty('openRouterRouting');
   });
 
   it('external-router: carries the nitro wire id with reasoning disabled', async () => {
@@ -524,18 +521,16 @@ describe('LLM traffic-class conformance through one injected pi-ai runtime', () 
     const dispatch = runtime.completeCalls[0]!;
     expect(dispatch.model.provider).toBe('openrouter');
     expect(dispatch.model.baseUrl).toBe('https://openrouter.ai/api/v1');
-    const options = dispatch.options as Record<string, unknown>;
-    expect(options.zdr).toBe(true);
-    expect(options.provider).toEqual({ order: ['parasail'] });
+    expect(dispatch.model.compat).toMatchObject({ openRouterRouting: { zdr: true, order: ['parasail'] } });
   });
 
   it('import processing: OpenRouter ZDR route passes the strict policy through the runtime', async () => {
     const { client, runtime } = makeHarness();
     await client.complete(makeContext(), 'import_processing', { disableRetry: true });
     expect(runtime.completeCalls).toHaveLength(1);
-    const options = runtime.completeCalls[0]!.options as Record<string, unknown>;
-    expect(options.zdr).toBe(true);
-    expect(options.provider).toEqual({ order: ['parasail', 'openai'] });
+    expect(runtime.completeCalls[0]!.model.compat).toMatchObject({
+      openRouterRouting: { zdr: true, order: ['parasail', 'openai'] },
+    });
   });
 
   it('direct built-in/faux provider: resolves the registered model through the runtime registry', async () => {

@@ -30,11 +30,8 @@ import {
   NonRecoverableFallbackError,
   type CredentialRejectedEvent,
 } from './fallback.js';
-import type { ImportPolicyAuditRecord, RoutingCandidate, RoutingPurpose } from './routing.js';
-import {
-  evaluateImportPolicy,
-  toCompletionRoutingPurpose,
-} from './routing.js';
+import type { RoutingCandidate, RoutingPurpose } from './routing.js';
+import { toCompletionRoutingPurpose } from './routing.js';
 import { applyModelAgnosticPromptCache } from './client-prompt-cache.js';
 import {
   EligibilityDeniedError,
@@ -98,6 +95,7 @@ import {
   stripProviderResponseTerminatorArtifact,
 } from './client-response-helpers.js';
 import {
+  enforceImportRoutingPolicy,
   mergeModelHints,
   resolveCandidates as resolveModelHintCandidates,
 } from './model-hint-routing.js';
@@ -190,19 +188,6 @@ export interface LLMClientRuntimeOptions {
   onCredentialRejected?: (event: CredentialRejectedEvent) => void;
 }
 
-export class SensitiveImportRoutePolicyError extends Error {
-  readonly code = 'sensitive_import_route_rejected';
-  readonly audit: ImportPolicyAuditRecord;
-  readonly reason: string;
-
-  constructor(audit: ImportPolicyAuditRecord, reason: string) {
-    super(`Sensitive import route rejected by strict policy: ${reason}`);
-    this.name = 'SensitiveImportRoutePolicyError';
-    this.audit = audit;
-    this.reason = reason;
-  }
-}
-
 export class LLMClient {
   private config: SubstrateConfig;
   private requestCapability: LLMRequestCapability;
@@ -260,19 +245,6 @@ export class LLMClient {
       windowMs: LLM_CIRCUIT_BREAKER_WINDOW_MS,
       cooldownMs: LLM_CIRCUIT_BREAKER_COOLDOWN_MS,
     });
-  }
-
-  private enforceImportRoutingPolicy(purpose: RoutingPurpose, candidate: RoutingCandidate): void {
-    const evaluation = evaluateImportPolicy(this.config, purpose, candidate);
-    if (evaluation.allowed) return;
-
-    const reason = evaluation.reason ?? 'policy_rejected';
-    log.warn('Sensitive import route rejected by strict policy', {
-      reason,
-      ...evaluation.audit,
-    });
-
-    throw new SensitiveImportRoutePolicyError(evaluation.audit, reason);
   }
 
   private resolveCandidates(
@@ -1679,7 +1651,7 @@ export class LLMClient {
           options.correlation,
         );
         try {
-          this.enforceImportRoutingPolicy(purpose, effectiveCandidate);
+          enforceImportRoutingPolicy(this.config, purpose, effectiveCandidate);
           // `execute` books every attempt's usage before it settles, so the
           // hold is released only once the ledger carries the call.
           const result = await this.runWithModelCallGate(

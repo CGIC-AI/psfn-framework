@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CanonicalModelPurpose, CanonicalModelRegistry, ModelRegistryEntry } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import {
+  mergeModelHints,
   normalizeModelHint,
   resolveCandidates,
   resolveModelSelectionSlotForPurpose,
@@ -133,6 +134,18 @@ describe('normalizeModelHint slotKey', () => {
 
   it('still collapses fully empty hints', () => {
     expect(normalizeModelHint({ slotKey: '  ' })).toBeNull();
+  });
+});
+
+describe('model hint zdrOnly', () => {
+  it('means something only when true', () => {
+    expect(normalizeModelHint({ zdrOnly: true })).toEqual({ zdrOnly: true });
+    expect(normalizeModelHint({ zdrOnly: false })).toBeNull();
+  });
+
+  it('cannot be lifted by a later hint', () => {
+    expect(mergeModelHints({ zdrOnly: true }, { model: 'chat/model', zdrOnly: false }))
+      .toEqual({ model: 'chat/model', zdrOnly: true });
   });
 });
 
@@ -462,6 +475,64 @@ describe('resolveCandidates hinted reasoning', () => {
     const config = makeReasoningConfig(primary);
     const [lane] = resolveCandidates(config, 'chat', undefined);
     expect(resolveCandidates(config, 'chat', { maxTokens: 512, pin: true })).toEqual([{ ...lane, maxTokens: 512 }]);
+  });
+});
+
+describe('resolveCandidates zero-retention demand (s9z49)', () => {
+  /** The base registry with a demand on the named slots, plus a disabled slot that makes one. */
+  function makeZdrConfig(zdrSlots: string[], overrides: Partial<SubstrateConfig> = {}): SubstrateConfig {
+    const registry = makeBaseRegistry();
+    const models = [...registry.models, {
+      ...registry.models[0]!, id: 'retired', enabled: false, identity: { ...registry.models[0]!.identity, model: 'retired/model' },
+    }];
+    return makeConfig({
+      modelRegistry: {
+        ...registry,
+        models: models.map(entry => (zdrSlots.includes(entry.id) ? { ...entry, routing: { zdrOnly: true } } : entry)),
+      },
+      ...overrides,
+    });
+  }
+  const demands = (...args: Parameters<typeof resolveCandidates>) => resolveCandidates(...args)
+    .map(candidate => [candidate.model, candidate.openRouterZdrOnly === true]);
+
+  it('leaves each registered slot its own terms, hinted or not', () => {
+    const config = makeZdrConfig(['vision-primary']);
+    expect(demands(config, 'vision', undefined)).toEqual([['vision/primary', true], ['vision/flash', false]]);
+    expect(demands(config, 'vision', { provider: 'openrouter', model: 'vision/flash' }))
+      .toEqual([['vision/flash', false], ['vision/primary', true]]);
+    expect(demands(config, 'vision', { slotKey: 'vision-flash' }))
+      .toEqual([['vision/flash', false], ['vision/primary', true]]);
+  });
+
+  it('keeps a slot\'s demand whatever the hint says about it', () => {
+    const config = makeZdrConfig(['background-primary', 'retired']);
+    const hinted = (model: string) => demands(config, 'chat', { provider: 'openrouter', model, pin: true, zdrOnly: false });
+    expect(hinted('background/model')).toEqual([['background/model', true]]);
+    expect(hinted('retired/model')).toEqual([['retired/model', true]]);
+  });
+
+  it('holds a model that is no slot to the demand of its lane', () => {
+    const config = makeZdrConfig(['chat-primary']);
+    for (const provider of ['openrouter', 'another-provider']) {
+      expect(demands(config, 'chat', { provider, model: 'not/registered', pin: true })).toEqual([['not/registered', true]]);
+      expect(demands(config, 'background', { provider, model: 'not/registered', pin: true }))
+        .toEqual([['not/registered', false]]);
+    }
+  });
+
+  it('puts a demand on the whole call on the hinted model and on every fallback', () => {
+    const everySlot = [['vision/flash', true], ['vision/primary', true]];
+    expect(demands(makeZdrConfig([]), 'vision', { slotKey: 'vision-flash', zdrOnly: true })).toEqual(everySlot);
+    expect(demands(makeZdrConfig([]), 'vision', { zdrOnly: true })).toEqual([...everySlot].reverse());
+  });
+
+  it('puts the import route mode on every import candidate, and on nothing else', () => {
+    const config = makeZdrConfig([], { importProcessingRouteMode: 'openrouter_zdr' });
+    expect(demands(config, 'import_processing', { provider: 'another-provider', model: 'chat/model' }))
+      .toEqual([['chat/model', true], ['background/model', true]]);
+    expect(demands(config, 'import_processing', { slotKey: 'background-primary' })).toEqual([['background/model', true]]);
+    expect(demands(config, 'background', undefined)[0]).toEqual(['background/model', false]);
   });
 });
 

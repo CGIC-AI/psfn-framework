@@ -618,7 +618,8 @@ function compareScoredCandidates(a: ScoredSelectorCandidate, b: ScoredSelectorCa
   return aKey.localeCompare(bKey);
 }
 
-function withOpenRouterPreferences(
+/** The slot's own provider order, or the install's when the slot names none. */
+export function withOpenRouterPreferences(
   candidate: RoutingCandidate,
   config: SubstrateConfig,
 ): RoutingCandidate {

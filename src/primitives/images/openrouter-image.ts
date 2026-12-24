@@ -48,6 +48,7 @@ interface OpenRouterImageTarget {
   readonly model: string;
   readonly endpoint: string;
   readonly apiKey: string;
+  readonly providerOrder?: readonly string[];
 }
 
 export function resolveOpenRouterImageTarget(
@@ -88,6 +89,7 @@ export function resolveOpenRouterImageTarget(
     model: entry.model,
     endpoint: OPENROUTER_IMAGE_ENDPOINT,
     apiKey,
+    ...(config.openRouterProviderOrder?.length ? { providerOrder: [...config.openRouterProviderOrder] } : {}),
   } as OpenRouterImageTarget;
   Object.defineProperty(target, OPENROUTER_IMAGE_TARGET, {
     value: true,
@@ -98,13 +100,14 @@ export function resolveOpenRouterImageTarget(
 
 function requestBody(
   mode: ImageMode,
-  model: string,
+  target: OpenRouterImageTarget,
   params: ImageCreateParams | ImageEditParams,
 ): Record<string, unknown> {
   const outputFormat = params.outputFormat?.trim().toLowerCase();
   return {
-    model,
+    model: target.model,
     prompt: params.prompt,
+    ...(target.providerOrder ? { provider: { order: target.providerOrder } } : {}),
     ...(params.aspectRatio && params.aspectRatio !== 'auto' ? { aspect_ratio: params.aspectRatio } : {}),
     ...(outputFormat && OUTPUT_FORMATS.has(outputFormat) ? { output_format: outputFormat } : {}),
     ...(mode === 'edit'
@@ -176,7 +179,7 @@ export async function runOpenRouterImage(input: {
           Authorization: `Bearer ${input.target.apiKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify(requestBody(input.mode, input.target.model, input.params)),
+        body: JSON.stringify(requestBody(input.mode, input.target, input.params)),
       },
       maxBytes: IMAGE_PROVIDER_INLINE_RESPONSE_MAX_BYTES,
     });

@@ -7,7 +7,8 @@ import type {
   SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
 import type { LLMProviderPort } from '../../core/agent/contracts.js';
-import { resolveModel } from '../../core/agent/stream-adapter.js';
+import { resolveModel, resolveModelSelection } from '../../core/agent/stream-adapter.js';
+import { withOpenRouterRouting } from '../llm/client-request-capability.js';
 import type { ProviderRuntime } from '../llm/provider-runtime.js';
 import { PiProviderRuntime } from '../llm/provider-runtime.js';
 import { getRequestContext } from '../llm/request-context.js';
@@ -321,7 +322,11 @@ export class DefaultImageVisionReviewer implements ImageVisionReviewer {
       }
     }
 
-    const model = resolveModel(sanitizeCoreSubstrateConfig(this.config), this.runtime, 'vision');
+    const coreConfig = sanitizeCoreSubstrateConfig(this.config);
+    const model = withOpenRouterRouting(
+      resolveModel(coreConfig, this.runtime, 'vision'),
+      resolveModelSelection(coreConfig, this.runtime, 'vision'),
+    );
     const response = await this.completeImpl(
       model,
       context as unknown as PiContext,

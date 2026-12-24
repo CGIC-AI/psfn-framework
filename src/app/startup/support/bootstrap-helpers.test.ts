@@ -1887,7 +1887,7 @@ describe('hydrateCanonicalStartupConfig', () => {
         uiThemeId: 'dusk',
         imageProvider: 'comfyui',
         imageSelfieEditModel: 'xai/grok-imagine-image/quality/edit',
-        modelPurposeSelection: { chat: 'kimi-k2.5' },
+        modelPurposeSelection: { chat: 'kimi-k2.6' },
         observerEvalSidecar: { adapter: { sessionLabel: 'psfn-companion' } },
       }),
       'utf-8',
@@ -1913,7 +1913,7 @@ describe('hydrateCanonicalStartupConfig', () => {
     // untouched background selection deep-merges through from settings.json,
     // and both validated against the seeded models.json registry.
     expect(config.modelPurposeSelection).toEqual({
-      chat: 'kimi-k2.5',
+      chat: 'kimi-k2.6',
       background: 'extraction',
     });
     // Nested deep-merge: only sessionLabel changes; global sidecar fields survive.

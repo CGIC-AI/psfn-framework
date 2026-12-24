@@ -11,7 +11,6 @@ import {
   applySettings,
   getRuntimeSettingsSnapshot,
   type EditableSettings,
-  type RuntimeSettingsSnapshot,
 } from '../../../system/settings.js';
 
 type SettingsFileValues = Partial<Record<SettingsFileKey, unknown>>;
@@ -39,8 +38,13 @@ export class SettingsInUse {
     };
   }
 
-  /** The values a process would start with. Throws when it would refuse these settings. */
-  resolve(settings: EditableSettings): RuntimeSettingsSnapshot {
+  /** The config the companion runs on, as far as settings.json decides it. */
+  current(): SubstrateConfig {
+    return this.resolve(this.settings);
+  }
+
+  /** The config a process would start with. Throws when it would refuse these settings. */
+  resolve(settings: EditableSettings): SubstrateConfig {
     // applySettings would move the clock of this whole process, so the timezone is only checked.
     const { activeTimezone, ...rest } = settings;
     const config = { ...this.startupConfig };
@@ -50,7 +54,7 @@ export class SettingsInUse {
       config.activeTimezone = timezone;
     }
     applySettings(config, rest);
-    return getRuntimeSettingsSnapshot(config);
+    return config;
   }
 
   /** Hands the running companion the saved values it can take. */
@@ -80,8 +84,8 @@ export class SettingsInUse {
 
   /** Keys that mean something else after a start with `next` than after one with `previous`. */
   findChanged(previous: EditableSettings, next: EditableSettings): SettingsFileKey[] {
-    const before = this.resolve(previous);
-    const after = this.resolve(next);
+    const before = getRuntimeSettingsSnapshot(this.resolve(previous));
+    const after = getRuntimeSettingsSnapshot(this.resolve(next));
     // Without a key that was there a start falls back to a default that is not known here.
     const wasRemoved = (key: SettingsFileKey, from: SettingsFileValues, to: SettingsFileValues) => (
       from[key] !== undefined && to[key] === undefined

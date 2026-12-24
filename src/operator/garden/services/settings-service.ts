@@ -1033,7 +1033,10 @@ export class AdminSettingsDataService implements AdminSettingsService {
       config: runtimeConfig,
       env: await this.getEnvInfo(),
       editors,
-      effectiveModelSelection: buildEffectiveModelSelectionProjection(this.deps.config, effectiveRuntimeSettings),
+      effectiveModelSelection: buildEffectiveModelSelectionProjection({
+        ...this.deps.config,
+        modelPurposeSelection: this.settingsInUse.current().modelPurposeSelection,
+      }),
       voiceProviders: this.loadVoiceProviderData(),
       status: this.buildSettingsStatus(),
       effectiveChargeQuota: this.buildEffectiveChargeQuotaState(editors.chargePolicy),

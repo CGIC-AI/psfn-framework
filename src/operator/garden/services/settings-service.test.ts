@@ -106,16 +106,17 @@ function buildService(
   getCredentialPresence?: () => Promise<GatewayCredentialPresenceResult>,
   onCapabilityTierChanged?: CapabilityTierChangeHandler,
   systemDataWriter?: GatewaySystemDataWriterPort,
-  startupRuntimeSettings: EditableSettings = loadSettings(config.dataDir),
+  startupRuntimeSettings?: EditableSettings,
 ): AdminSettingsDataService {
+  const configStore = createOwnerFileConfigStore({
+    dataDir: config.dataDir,
+    defaultContextWindow: config.defaultContextWindow,
+  });
   return new AdminSettingsDataService({
     config,
-    configStore: createOwnerFileConfigStore({
-      dataDir: config.dataDir,
-      defaultContextWindow: config.defaultContextWindow,
-    }),
+    configStore,
     effectiveSchedulerConfig: loadSchedulerConfig(config.dataDir),
-    startupRuntimeSettings,
+    startupRuntimeSettings: startupRuntimeSettings ?? configStore.loadEffectiveRuntimeSettings(),
     ...(getCredentialPresence ? { getCredentialPresence } : {}),
     ...(onCapabilityTierChanged ? { onCapabilityTierChanged } : {}),
     ...(systemDataWriter ? { systemDataWriter } : {}),
@@ -1878,6 +1879,22 @@ describe('settings the running processes do not use yet', () => {
     editSettingsFile(root, { promotedExtendedTools: ['repo_status'] });
 
     expect((await service.getSettingsData()).status).toMatchObject({ status: 'healthy' });
+  });
+
+  it('keeps showing the chat model the companion uses after another one was chosen', async () => {
+    const root = makeTempDir();
+    const service = buildService(buildConfig(root));
+    const chatModel = async () => (await service.getSettingsData()).effectiveModelSelection.chat;
+    const inUse = await chatModel();
+
+    const saved = await service.updateSettings(JSON.stringify({ modelPurposeSelection: { chat: 'kimi-k2.5' } }));
+
+    expect(saved.status?.divergences).toMatchObject([{ key: 'modelPurposeSelection', state: 'restart_required' }]);
+    expect(await chatModel()).toEqual(inUse);
+    expect(await buildService(buildConfig(root)).getSettingsData()).toMatchObject({
+      effectiveModelSelection: { chat: { source: 'companion_selection', slotKey: 'kimi-k2.5' } },
+      status: { status: 'healthy' },
+    });
   });
 
   it('tells a fleet which companions to restart', async () => {

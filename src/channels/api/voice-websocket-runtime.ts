@@ -875,7 +875,7 @@ export function createApiVoiceWebSocketRuntime(
       interimResults: true,
     },
     ttsRequest: {
-      encoding: 'mp3',
+      encoding: tts.pcmSampleRateHz ? 'pcm_s16le' : 'mp3',
       allowBufferFallback: false,
     },
     security: {

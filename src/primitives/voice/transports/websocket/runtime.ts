@@ -193,20 +193,14 @@ export class WebSocketVoiceRuntime {
     const key = toSessionKey(transportSession, frameSessionId);
     const existing = this.sessions.get(key);
     if (existing) {
-      await this.emitOutbound(transportSession, frameSessionId, {
-        type: 'ack',
-        ackType: 'session.start',
-      });
+      await this.ackSessionStart(transportSession, frameSessionId);
       return;
     }
 
     const pendingStart = this.startsInFlight.get(key);
     if (pendingStart) {
       await pendingStart.promise;
-      await this.emitOutbound(transportSession, frameSessionId, {
-        type: 'ack',
-        ackType: 'session.start',
-      });
+      await this.ackSessionStart(transportSession, frameSessionId);
       return;
     }
 
@@ -240,16 +234,22 @@ export class WebSocketVoiceRuntime {
 
     try {
       await pending.promise;
-      await this.emitOutbound(transportSession, frameSessionId, {
-        type: 'ack',
-        ackType: 'session.start',
-      });
+      await this.ackSessionStart(transportSession, frameSessionId);
     } finally {
       const current = this.startsInFlight.get(key);
       if (current === pending) {
         this.startsInFlight.delete(key);
       }
     }
+  }
+
+  private async ackSessionStart(transportSession: WebSocketVoiceSession, frameSessionId: string): Promise<void> {
+    const encoding = this.ttsRequest?.encoding;
+    await this.emitOutbound(transportSession, frameSessionId, {
+      type: 'ack',
+      ackType: 'session.start',
+      ...(encoding ? { playback: { encoding, sampleRateHz: this.tts.pcmSampleRateHz } } : {}),
+    });
   }
 
   private async startSessionState(
@@ -782,58 +782,12 @@ export class WebSocketVoiceRuntime {
     frameSessionId: string,
     frame: VoiceWireOutboundPayload,
   ): Promise<void> {
-    const timestampMs = this.now();
-    let outbound: VoiceWireOutboundFrame;
-    switch (frame.type) {
-      case 'ack':
-        outbound = {
-          wire: VOICE_WIRE_PROTOCOL,
-          sessionId: frameSessionId,
-          timestampMs,
-          type: 'ack',
-          ackType: frame.ackType,
-        };
-        break;
-      case 'transcript.partial':
-      case 'transcript.final':
-        outbound = {
-          wire: VOICE_WIRE_PROTOCOL,
-          sessionId: frameSessionId,
-          timestampMs,
-          type: frame.type,
-          text: frame.text,
-        };
-        break;
-      case 'playback.chunk':
-        outbound = {
-          wire: VOICE_WIRE_PROTOCOL,
-          sessionId: frameSessionId,
-          timestampMs,
-          type: 'playback.chunk',
-          seq: frame.seq,
-          audio: frame.audio,
-        };
-        break;
-      case 'pong':
-        outbound = {
-          wire: VOICE_WIRE_PROTOCOL,
-          sessionId: frameSessionId,
-          timestampMs,
-          type: 'pong',
-        };
-        break;
-      case 'error':
-        outbound = {
-          wire: VOICE_WIRE_PROTOCOL,
-          sessionId: frameSessionId,
-          timestampMs,
-          type: 'error',
-          code: frame.code,
-          message: frame.message,
-        };
-        break;
-    }
-
+    const outbound: VoiceWireOutboundFrame = {
+      wire: VOICE_WIRE_PROTOCOL,
+      sessionId: frameSessionId,
+      timestampMs: this.now(),
+      ...frame,
+    };
     await Promise.resolve(this.emitFrame(transportSession, outbound));
   }
 

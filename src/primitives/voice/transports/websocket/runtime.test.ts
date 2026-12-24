@@ -121,6 +121,24 @@ describe('WebSocketVoiceRuntime', () => {
     expect(findAckFrame(harness.outboundFrames, 'session.start')).toBeDefined();
   });
 
+  it('says in every session.start ack how the playback is encoded', async () => {
+    const harness = createHarness({
+      ttsRequest: { encoding: 'pcm_s16le' },
+      tts: { id: 'tts-test', pcmSampleRateHz: 24_000, synthesizeStream: vi.fn(), synthesizeBuffer: vi.fn() },
+    });
+    const start = { wire: VOICE_WIRE_PROTOCOL, type: 'session.start', sessionId: 'voice-1' } as const;
+
+    await harness.runtime.handleFrame(harness.transportSession, start);
+    await harness.runtime.handleFrame(harness.transportSession, start);
+
+    expect(harness.outboundFrames).toHaveLength(2);
+    for (const frame of harness.outboundFrames) {
+      expect(frame).toMatchObject({
+        type: 'ack', ackType: 'session.start', playback: { encoding: 'pcm_s16le', sampleRateHz: 24_000 },
+      });
+    }
+  });
+
   it('treats duplicate session.start as idempotent while start is in progress', async () => {
     const harness = createHarness();
     const startGate = createDeferred<void>();

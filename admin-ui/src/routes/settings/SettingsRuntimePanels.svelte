@@ -112,6 +112,10 @@
             <option value={option}>{formatSettingOptionLabel('importProcessingRouteMode', option)}</option>
           {/each}
         </select>
+        <p class="text-sm text-shadow-500 mt-1">
+          Applies to the import_processing lane only, and no import job uses that lane yet. To keep imported
+          text on zero-retention endpoints, set routing.zdrOnly in models.json on the slots that read it.
+        </p>
       </div>
       <div>
         <SettingFieldLabel label="Strict Policy" keys="importProcessingStrictPolicy" labelId={settingLabelId('importProcessingStrictPolicy')} class={labelClass} />

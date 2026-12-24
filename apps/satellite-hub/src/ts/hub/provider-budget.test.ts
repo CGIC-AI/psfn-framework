@@ -11,7 +11,6 @@ import { createHubDeviceAssertionIssuer } from "./device-assertion.js";
 import { createHubDeviceRegistryAuthority } from "./device-registry.js";
 import type { FrameworkAgentAdapter } from "./framework-agent.js";
 import { RealtimeHubServer } from "./server.js";
-import { CompanionBrowserSpeech } from "./companion-browser-speech.js";
 import { HubResources } from "./transport-resources.js";
 import { normalizeSatelliteClaimConfig } from "./satellite-claim.js";
 
@@ -250,14 +249,11 @@ for (const surface of ["realtime", "voxta"] as const) {
   });
 }
 
-test("browser speech and world-agent turns contend with the authenticated realtime model slot", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hub-provider-browser-world-"));
+test("world-agent turns contend with the authenticated realtime model slot", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hub-provider-world-"));
   const config = runtime(root); const resources = new HubResources(config.limits); const model = stalledModel();
   config.psfn.satelliteClaim = normalizeSatelliteClaimConfig({ capabilityProfile: "world-avatar", satelliteId: "world", endpointId: "world" });
-  let speechCalls = 0; let lookCalls = 0; let sayCalls = 0;
-  const events: unknown[] = [];
-  const speech = new CompanionBrowserSpeech({ async *streamText() { speechCalls += 1; yield Buffer.from("audio"); }, async close() {} },
-    event => events.push(event), resources);
+  let lookCalls = 0; let sayCalls = 0;
   const server = new RealtimeHubServer(config, { resources, agent: model.agent, eidoverse: {
     worldName: "demo-world", agentName: "Example", look: { async look() { lookCalls += 1; return "A room."; } },
     say: { async say() { sayCalls += 1; } },
@@ -265,17 +261,12 @@ test("browser speech and world-agent turns contend with the authenticated realti
   await server.start(); const client = await connect(server, "realtime");
   try {
     client.send("hold realtime"); await until(() => model.calls.length === 1); await delay(120);
-    speech.observeGateway({ type: "session.ready", capabilities: ["audio_output"] });
-    speech.observeBrowser({ requestId: "test", resource: "conversation.interact" });
-    speech.observeGateway({ type: "result", requestId: "test", ok: true, result: { content: "Authorized reply" } });
-    await until(() => events.some(event => JSON.stringify(event).includes("error-event")));
-    assert.equal(speechCalls, 0);
     await assert.rejects(server.handleEidoverseAddressedUtterance({ utteranceId: "rejected-world", userText: "rejected world" }), /provider quota/);
     assert.equal(model.calls.length, 1); assert.equal(lookCalls, 0); assert.equal(sayCalls, 0);
     model.release(); await delay(20);
     await server.handleEidoverseAddressedUtterance({ utteranceId: "recovered-world", userText: "world recovery" });
     assert.equal(model.calls.length, 2); assert.equal(lookCalls, 1); assert.equal(sayCalls, 1);
-  } finally { model.release(); speech.stop(false); client.socket.terminate(); await server.close(); fs.rmSync(root, { recursive: true, force: true }); }
+  } finally { model.release(); client.socket.terminate(); await server.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test("overlapping realtime model and speech need separate slots and speech rejection cancels generation", async () => {

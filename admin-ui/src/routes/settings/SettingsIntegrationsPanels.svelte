@@ -99,7 +99,7 @@
       <div>
         <SettingFieldLabel label="Speech Server URL" keys="speechServerUrl" forId={settingControlId('speechServerUrl')} class={labelClass} />
         <input id={settingControlId('speechServerUrl')} type="text" bind:value={speechServerUrl} class={inputClass} placeholder="http://speech.example.test:19200" />
-        <p class="text-sm text-shadow-500 mt-1">Your own speech server, for the speech_server TTS and STT provider.</p>
+        <p class="text-sm text-shadow-500 mt-1">Address of your own speech server without /v1, for the speech_server TTS and STT provider.</p>
       </div>
       <div>
         <SettingFieldLabel label="Speech Server Voice" keys="speechServerVoice" forId={settingControlId('speechServerVoice')} class={labelClass} />

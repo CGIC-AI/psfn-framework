@@ -207,8 +207,9 @@ finds the turns (`stt/speech-turn-detector.ts`):
 - It gets the turns, each with 0.3 seconds of audio before and after it.
 - Speech longer than 30 seconds is sent in pieces, split at a quiet point. The
   pieces come back as one transcript, for up to two minutes without a pause.
-- Transcripts arrive in the order the turns were spoken. A request that fails
-  is repeated once; a second failure ends the stream.
+- Transcripts arrive in the order the turns were spoken. A request is repeated
+  once when the server resets the connection, takes longer than 20 seconds, or
+  answers 408, 429 or 5xx. Any other failure, or a second one, ends the stream.
 
 Scribe hears everything while it is spoken (`stt/elevenlabs-stream.ts`):
 

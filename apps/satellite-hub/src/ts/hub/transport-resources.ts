@@ -261,7 +261,8 @@ export class HubSocketFlow {
   touch(): void { if (!this.stopped) this.idle.refresh(); }
   /**
    * Keep a device that only listens connected while it answers pings. `check`
-   * runs on an answer, in order with the device's messages and never queued twice.
+   * runs on an answer, in order with the device's messages. Only one ever waits,
+   * so it takes no place in the bounded queue.
    */
   keepAlive(check: () => Promise<void>): void {
     let waiting = false;
@@ -269,7 +270,7 @@ export class HubSocketFlow {
       this.touch();
       if (waiting) return;
       waiting = true;
-      this.enqueue(Buffer.alloc(0), async () => { waiting = false; await check(); });
+      this.runInOrder(async () => { waiting = false; await check(); });
     });
     this.keepAliveTimer = setInterval(() => {
       try { this.output.ping(); }
@@ -283,9 +284,12 @@ export class HubSocketFlow {
       this.fail(1008, "Hub message queue exceeded"); return;
     }
     this.idle.refresh(); this.queued += 1; this.bytes += bytes;
+    this.runInOrder(handler);
+    this.chain = this.chain.finally(() => { this.queued -= 1; this.bytes -= bytes; });
+  }
+  private runInOrder(handler: () => Promise<void>): void {
     this.chain = this.chain.then(async () => { if (!this.stopped) await handler(); })
-      .catch(() => this.fail(1008, "Invalid Hub frame"))
-      .finally(() => { this.queued -= 1; this.bytes -= bytes; });
+      .catch(() => this.fail(1008, "Invalid Hub frame"));
   }
   async send(data: string | Buffer): Promise<void> {
     if (this.stopped || this.socket.readyState !== WebSocket.OPEN) throw new Error("Hub output is closed");

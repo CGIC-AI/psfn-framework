@@ -739,6 +739,13 @@ to parse, or a screener selection that would not start, is logged and the
 running selection stays. Other owner files load at startup and need a restart
 after a direct edit unless their own section says otherwise.
 
+A companion does not take over an edit that drops a slot its
+`modelPurposeSelection` uses: its Garden shows `models` as diverged and names the
+slot. The gateway has taken the edit over by then and refuses the calls that ask
+for that slot, so put the slot back, or change the selection and restart the
+agent. A Garden refuses such a save while its own companion's saved selection
+uses the slot.
+
 ## Owner-file contract upgrades
 
 A release that adds a required owner-file field ships two things: the field's
@@ -953,17 +960,34 @@ the same lifecycle command.
 
 ## What a log line keeps
 
-Logs never carry message text, names, or the text of an error, because an error
-can quote a prompt, a reply, or a file. A field keeps its value only when
-`src/shared/diagnostics/redaction.ts` lists its key and the value is one word in
-the expected shape: ids that join log lines, codes our own source writes, and
-model names. Everything else reads `[REDACTED_CONTENT]`. To log a new field, add
-its key there; do not put the value into the message instead.
+A text value can name a person or quote a prompt, a reply, or a file, so
+`src/shared/diagnostics/redaction.ts` decides by key which ones a log line shows.
+A key it does not list reads `[REDACTED_CONTENT]`. The listed ones read:
 
-An error reads as its kind followed by `[REDACTED_ERROR_DETAIL]`, for example
-`PostgresError connection_lost [REDACTED_ERROR_DETAIL]`. The full text stays
-where only the operator can read it: the failure record of the job, session, or
-action that the line's ids point to.
+- Codes and ids our own source writes, and model names: as they are, if the value
+  is one word in the expected shape. The oldest keys, such as `status`, `phase`,
+  `source`, `runId`, and `taskId`, also accept a short phrase.
+- Ids that can spell out a person, a room, or a typed name: the start of their
+  SHA-256, for example `sha256:57eaafbdf83134a9`. The same id reads the same on
+  every line, and the Satellite Hub logs that digest under `<key>Tag`. A bare
+  UUID stays as it is.
+- Errors: their kind and `[REDACTED_ERROR_DETAIL]`, for example
+  `TypeError ECONNREFUSED [REDACTED_ERROR_DETAIL]`, or
+  `sqlstate_23505 [REDACTED_ERROR_DETAIL]` from PostgreSQL. The full text stays
+  where only the operator can read it: the failure record of the job, session, or
+  action that the line's ids point to.
+
+To find the lines about an id, hash it:
+`printf %s '<id>' | sha256sum | cut -c1-16`. To find the record behind a line,
+compare its digest with
+`left(encode(sha256(convert_to(<column>, 'UTF8')), 'hex'), 16)` in PostgreSQL.
+Keep logs private all the same: whoever can guess an id, such as a phone number
+or a name, can confirm the guess.
+
+To log a new field, add its key there. Do not put the value into the message: a
+message is checked only for credentials and a few known phrases. Some older
+messages still name a companion, a channel, a task, a prompt layer, a template,
+or a URL, or quote an error (psfn-framework-zbbxj.5).
 
 A process that stops at startup logs `Fatal error` and no reason. The owner-file
 check prints the refused setting: `npm run preflight:startup-owner-files` in a

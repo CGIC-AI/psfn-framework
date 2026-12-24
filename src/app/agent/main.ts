@@ -1877,7 +1877,7 @@ async function main(): Promise<void> {
       ...(coreRuntime.automataClassLifecycle
         ? { automataClassLifecycle: coreRuntime.automataClassLifecycle }
         : {}),
-      capabilityTier: config.capabilityTier,
+      get capabilityTier() { return config.capabilityTier; },
       compositionalPolicy: config.compositionalPolicy,
       characterPromptVariablesProvider: buildCharacterPromptVariablesProvider(cardVersionStore),
       memoryWriter,

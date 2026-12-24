@@ -76,7 +76,7 @@ export class GatewayClientTransportRuntime {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       void this.target.receiveAndSend(msg as any).catch((error: unknown) => {
         const normalized = error instanceof Error ? error : new Error(String(error));
-        log.error('Gateway RPC dispatch failed', { error: normalized.message });
+        log.error('Gateway RPC dispatch failed', { error: normalized });
         options.onClose({ source: 'error', error: normalized });
       });
     });

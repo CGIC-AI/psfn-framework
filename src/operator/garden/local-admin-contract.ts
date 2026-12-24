@@ -165,7 +165,7 @@ import { createAdminToolConformanceService } from './services/tool-conformance-s
 import type { ToolConformanceRunner } from '../../core/agent/tool-conformance/runner.js';
 import type { GatewaySystemDataWriterPort } from '../../boundary/gateway/system-data-writer.js';
 import { AdminSessionDataService } from './services/session-service.js';
-import { AdminSettingsDataService, reloadOwnerModelsFromDisk } from './services/settings-service.js';
+import { AdminSettingsDataService } from './services/settings-service.js';
 import {
   enqueuePendingCapabilityTierChangeNotice,
   formatCapabilityTierChangeNotice,
@@ -617,12 +617,7 @@ export function createInProcessGardenAdminContract(
     files: [{
       ownerFile: 'models.json',
       path: join(options.config.dataDir, 'models.json'),
-      reload: () => {
-        const result = reloadOwnerModelsFromDisk({ config: options.config, configStore });
-        if (!result.ok) {
-          throw new Error(`models.json disk reload failed: ${result.message}`);
-        }
-      },
+      reload: () => settingsService.reloadModelsFromDisk(),
     }],
   });
   ownerFileReloadWatcher.start();

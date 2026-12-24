@@ -232,6 +232,9 @@ one companion can never inherit another companion's policy owner file.
 - `verifyStartupFleetOwnerFiles` validates global owners once, then **every
   exact root from the resolved fleet** — the guard an operator runs against a
   cluster before rollout.
+- When every file is valid on its own, both also resolve each companion's
+  settings overlay and refuse a `modelPurposeSelection` slot that `models.json`
+  does not offer, as startup does.
 - `seedCompanionStartupOwnerFiles` seeds one new companion root from the
   canonical per-companion registry: existing destinations fail closed, and if a
   copy or validation fails only files created by that invocation are removed.

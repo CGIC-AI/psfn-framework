@@ -1449,7 +1449,7 @@ export function registerGatewayMessageHandlers(
           },
         };
       }
-      log.info(`Voice message from ${message.authorName}: ${message.content.slice(0, 50)}...`);
+      log.info('Message received', { channelId: message.channelId, channelType: message.channelType });
       const routingDecision = satelliteRouting.evaluateDelegation(
         message,
         config,
@@ -1687,7 +1687,7 @@ export function registerGatewayMessageHandlers(
   };
   gateway.onDiscordMessage(message => {
     const attachments = message.attachments ?? [];
-    log.info(`Message from ${message.authorName}: ${message.content.slice(0, 50)}...`, {
+    log.info('Message received', {
       channelId: message.channelId,
       attachmentCount: attachments.length,
       attachmentTypes: attachments.map((attachment) => attachment.contentType),
@@ -2003,7 +2003,7 @@ export function registerGatewayMessageHandlers(
         return;
       }
 
-      log.info(`Companion message from ${message.authorName}: ${message.content.slice(0, 50)}...`, {
+      log.info('Companion message received', {
         channelId: message.channelId,
         authorId: message.authorId,
       });

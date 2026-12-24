@@ -151,12 +151,22 @@ export function createCompanionCoreConfig(config: SubstrateConfig): CoreSubstrat
   };
   hooks.refreshModels = (registry) => {
     if (registry) {
+      // Startup refuses a selection the registry cannot serve, and so does the gateway
+      // on every call. Refused before anything changes, the change is reported as
+      // diverged, with the slot to fix, and not as applied.
+      assertModelPurposeSelectionResolvable({ modelPurposeSelection: coreConfig.modelPurposeSelection, modelRegistry: registry });
       applySettings(config, { modelRegistry: registry });
       applySettings(coreConfig, { modelRegistry: registry });
     }
     coreConfig.runtimeHooks?.refreshModels?.(registry);
   };
-  hooks.refreshCapabilities = () => coreConfig.runtimeHooks?.refreshCapabilities?.();
+  hooks.refreshCapabilities = () => {
+    coreConfig.runtimeHooks?.refreshCapabilities?.();
+    // The agent re-reads the owner file into its own copy; shards and subagents
+    // take their tier from the process config.
+    config.capabilityTier = coreConfig.capabilityTier;
+    config.disabledTools = coreConfig.disabledTools;
+  };
   hooks.invalidatePromptPrefixCache = reason => coreConfig.runtimeHooks?.invalidatePromptPrefixCache?.(reason);
   return coreConfig;
 }

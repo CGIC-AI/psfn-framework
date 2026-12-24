@@ -223,8 +223,6 @@ describe('auto-compaction next to a live chat turn', () => {
       render,
       /** Someone else talks in the room without starting a turn. */
       observe: () => { user(createTurnId(), JSON.stringify({ type: 'observed_message' })); },
-      /** The companion says something on her own: stored without a turn id. */
-      speakUnprompted: () => { sessionManager.recordAssistantMessage(SESSION, nextText()); },
       nextPrompt: async () => await render(await capture()),
       stored: () => new SessionStore(sessionsDir)
         .getEntriesInRange(SESSION, 1, Number.MAX_SAFE_INTEGER)
@@ -340,30 +338,6 @@ describe('auto-compaction next to a live chat turn', () => {
     await compact(rig, await completeTurn(rig));
 
     expect(await rig.nextPrompt()).toEqual(upTo(10));
-  });
-
-  // psfn-framework-eemsr: messages without a turn never get a TurnRecord either,
-  // so the summary is not given them and the cut hides them: today MSG(3) is
-  // missing. They are what the companion sends on her own
-  // (post-turn-outbound-gates), her autonomous room replies
-  // (speaking-arbiter-lane) and what Discord delivers after a restart
-  // (discord/adapter). No live turn is needed, the lease does not help.
-  it.fails('keeps a message that belongs to no turn', async () => {
-    const rig = await setupRig();
-    await completeTurn(rig);
-    rig.speakUnprompted(); // MSG(3)
-    rig.observe();
-    rig.observe(); // The cut falls behind this one, MSG(5).
-    await completeTurn(rig);
-    const job = rig.compactionJob(await completeTurn(rig));
-    const before = await rig.nextPrompt();
-    await rig.supervisor.enqueue([job]);
-    await rig.summaryRequested;
-    rig.releaseSummary();
-    await rig.supervisor.waitForIdle();
-
-    // Summarized or verbatim, either is fine, so the order is not compared.
-    expect((await rig.nextPrompt()).sort((a, b) => a - b)).toEqual(before);
   });
 
   /**

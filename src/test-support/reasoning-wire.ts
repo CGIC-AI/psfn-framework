@@ -83,7 +83,8 @@ export function makeZaiReasoningWireConfig(
 }
 
 export interface WireReply {
-  content: string;
+  /** The answer as one delta, or in parts: one delta each, sent when the source yields it. */
+  content: string | readonly string[] | AsyncIterable<string>;
   promptTokens: number;
   completionTokens: number;
   reasoningTokens?: number;
@@ -91,27 +92,38 @@ export interface WireReply {
   reasoningContent?: string;
 }
 
-function sseReply(reply: WireReply): string {
-  return [
-    ...(reply.reasoningContent !== undefined
-      ? [`data: ${JSON.stringify({ id: 'gen-1', choices: [{ index: 0, delta: { reasoning_content: reply.reasoningContent }, finish_reason: null }] })}`]
-      : []),
-    `data: ${JSON.stringify({ id: 'gen-1', choices: [{ index: 0, delta: { content: reply.content }, finish_reason: null }] })}`,
-    `data: ${JSON.stringify({
-      id: 'gen-1',
-      choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-      usage: {
-        prompt_tokens: reply.promptTokens,
-        completion_tokens: reply.completionTokens,
-        total_tokens: reply.promptTokens + reply.completionTokens,
-        ...(reply.reasoningTokens !== undefined
-          ? { completion_tokens_details: { reasoning_tokens: reply.reasoningTokens } }
-          : {}),
-      },
-    })}`,
-    'data: [DONE]',
-    '',
-  ].join('\n\n');
+async function* sseFrames(reply: WireReply): AsyncGenerator<string> {
+  const frame = (event: object) => `data: ${JSON.stringify({ id: 'gen-1', ...event })}\n\n`;
+  if (reply.reasoningContent !== undefined) {
+    yield frame({ choices: [{ index: 0, delta: { reasoning_content: reply.reasoningContent }, finish_reason: null }] });
+  }
+  for await (const content of typeof reply.content === 'string' ? [reply.content] : reply.content) {
+    yield frame({ choices: [{ index: 0, delta: { content }, finish_reason: null }] });
+  }
+  yield frame({
+    choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+    usage: {
+      prompt_tokens: reply.promptTokens,
+      completion_tokens: reply.completionTokens,
+      total_tokens: reply.promptTokens + reply.completionTokens,
+      ...(reply.reasoningTokens !== undefined
+        ? { completion_tokens_details: { reasoning_tokens: reply.reasoningTokens } }
+        : {}),
+    },
+  });
+  yield 'data: [DONE]\n\n';
+}
+
+function sseBody(reply: WireReply): ReadableStream<Uint8Array> {
+  const frames = sseFrames(reply);
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    async pull(controller) {
+      const next = await frames.next();
+      if (next.done) controller.close();
+      else controller.enqueue(encoder.encode(next.value));
+    },
+  });
 }
 
 /**
@@ -135,7 +147,7 @@ export function captureWire(options: {
       await new Promise(resolve => setTimeout(resolve, options.latencyMs));
     }
     const reply = options.reply?.(index, body) ?? { content: 'ok', promptTokens: 3, completionTokens: 1 };
-    return new Response(sseReply(reply), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    return new Response(sseBody(reply), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   }));
   return bodies;
 }

@@ -595,6 +595,10 @@ export async function invokeAgentForTurn(input: {
   const activeTools = readActiveTurnToolSchemas({
     state: { tools: runtime.getActiveTurnTools() },
   });
+  const registeredToolNames = [...new Set([
+    ...activeTools.map(tool => tool.name),
+    ...CANONICAL_FIRST_PARTY_TOOL_SURFACES.map(tool => tool.name),
+  ])];
   if (turnSnapshot.plan) {
     // Bind resolved tool definitions to the assembled context plan before the
     // snapshot is (re-)emitted and persisted. The current message is supplied
@@ -647,7 +651,7 @@ export async function invokeAgentForTurn(input: {
     originType: turnCallType,
     originStage: 'agent.turn.prompt',
     purpose: 'agent.turn.prompt',
-  });
+  }, registeredToolNames);
   runtime.setActiveTurnContext(
     turnCorrelationBase,
     taskKind ?? null,
@@ -876,6 +880,7 @@ export async function invokeAgentForTurn(input: {
       requestId: `${requestId}:runtime-contradiction-retry`,
       callType: turnCallType,
       originStage: 'agent.turn.runtime_contradiction_retry',
+      registeredToolNames,
       timeoutStage: 'agent_turn_runtime_contradiction_retry',
       deadlineAt: visionTurnDeadlineAt,
       onTimeout: () => runtime.agent.abort(),
@@ -967,10 +972,6 @@ export async function invokeAgentForTurn(input: {
   // gets one corrective prompt in the SAME turn (history is not reset, so
   // calls that already ran are never replayed). Text is never executed; a
   // second pseudo call is replaced by a non-fabricating runtime notice.
-  const registeredToolNames = [...new Set([
-    ...activeTools.map(tool => tool.name),
-    ...CANONICAL_FIRST_PARTY_TOOL_SURFACES.map(tool => tool.name),
-  ])];
   const pseudoToolCalls = runtimeFallbackModel === null
     ? detectPseudoToolCalls(responseText, registeredToolNames)
     : [];
@@ -989,6 +990,7 @@ export async function invokeAgentForTurn(input: {
       requestId: `${requestId}:pseudo-tool-call-correction`,
       callType: turnCallType,
       originStage: PSEUDO_TOOL_CALL_CORRECTION_STAGE,
+      registeredToolNames,
       timeoutStage: PSEUDO_TOOL_CALL_CORRECTION_STAGE,
       deadlineAt: visionTurnDeadlineAt,
       onTimeout: () => runtime.agent.abort(),
@@ -1090,6 +1092,7 @@ export async function invokeAgentForTurn(input: {
       requestId: `${requestId}:image-tool-correction`,
       callType: turnCallType,
       originStage: IMAGE_TOOL_CORRECTION_STAGE,
+      registeredToolNames,
       timeoutStage: IMAGE_TOOL_CORRECTION_STAGE,
       deadlineAt: visionTurnDeadlineAt,
       onTimeout: () => runtime.agent.abort(),
@@ -1170,6 +1173,7 @@ export async function invokeAgentForTurn(input: {
         requestId: `${requestId}:${requestSuffix}`,
         callType: turnCallType,
         originStage,
+        registeredToolNames,
         timeoutStage: originStage,
         deadlineAt: Date.now() + VISION_TURN_TIMEOUT_MS,
         onTimeout: () => runtime.agent.abort(),

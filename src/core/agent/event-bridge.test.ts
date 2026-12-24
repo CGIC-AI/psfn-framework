@@ -240,6 +240,46 @@ describe('createEventBridge', () => {
     expect(deltas.join('')).toBe('fresh block');
   });
 
+  describe('a tool call written as text (psfn-framework-kdn5s)', () => {
+    const text = (delta: string) => ({
+      type: 'message_update', message: {}, assistantMessageEvent: { type: 'text_delta', delta },
+    });
+
+    function streamed(...events: Array<Record<string, unknown>>): string[] {
+      const bridge = createEventBridge(agent, eventBus);
+      const deltas: string[] = [];
+      eventBus.on('agent.stream.delta', ({ text: delta }) => { deltas.push(delta); });
+      bridge.setChannel('test-channel', {}, ['garden_ledger']);
+      for (const event of events) emitAgentEvent(event);
+      return deltas;
+    }
+
+    it('is left out of the stream; a call to an unknown tool is just text', () => {
+      expect(streamed(
+        { type: 'message_start', message: {} },
+        text('Noted. <tool_'), text('call>garden_led'), text('ger.append({})</tool_call> Done!'),
+        { type: 'message_end', message: {} },
+        { type: 'message_start', message: {} },
+        text('<tool_call>gar'), text('age({})'),
+        { type: 'message_end', message: {} },
+      )).toEqual(['Noted. ', '<tool_call>garage({})']);
+    });
+
+    it('gives out at the end of the message what never became a call', () => {
+      expect(streamed(text('Three <'), { type: 'message_end', message: {} })).toEqual(['Three ', '<']);
+    });
+
+    it('does not carry the start of a call from a message that broke off into the next one', () => {
+      expect(streamed(
+        { type: 'message_start', message: {} },
+        text('One moment. <tool_call>garden'),
+        { type: 'message_start', message: {} },
+        text('_ledger is a tool.'),
+        { type: 'message_end', message: {} },
+      )).toEqual(['One moment. ', '_ledger is a tool.']);
+    });
+  });
+
   it('emits agent.toolcall.start/delta/end for toolcall message events', async () => {
     const bridge = createEventBridge(agent, eventBus);
     const starts: any[] = [];

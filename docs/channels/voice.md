@@ -325,9 +325,11 @@ home automation fires, nothing is stripped — while `agent.stream.delta` text i
 bridged through `createAgentReplyStreamBridge` into committed reply segments
 that are spoken as they finalize, so first audio lands before the turn
 completes. The `agent.toolcall.*` channel is never consumed, so tool-call JSON
-never reaches TTS; a genuine system withhold (no-reply / broadcast hold /
-notification-ack / empty) resolves to `bridge.withhold` — stop, don't speak
-the tail — and only a `send` disposition flushes the segmenter tail.
+never reaches TTS, and a call the model writes into its *text* is taken out
+before the text becomes a delta (`createPseudoToolCallStreamGuard`, in the event
+bridge every live reader shares). A genuine system withhold (no-reply /
+broadcast hold / notification-ack / empty) resolves to `bridge.withhold` — stop,
+don't speak the tail — and only a `send` disposition flushes the segmenter tail.
 
 ### Gateway-mode composition
 

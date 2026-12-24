@@ -35,6 +35,7 @@ export interface CorrectivePromptBridge {
       originStage: string;
       purpose: string;
     },
+    registeredToolNames: readonly string[],
   ): number;
   clearChannel(token?: number): void;
 }
@@ -56,6 +57,8 @@ export interface CorrectivePromptLifecycleParams {
   callType: ObservabilityCallType;
   /** Bridge origin stage / purpose and request-context purpose for this prompt. */
   originStage: string;
+  /** The turn's tools: a call to one that is written as text is not streamed. */
+  registeredToolNames: readonly string[];
   /** Timeout stage label (may differ from originStage, e.g. underscore variant). */
   timeoutStage: string;
   deadlineAt: number | null;
@@ -88,7 +91,7 @@ export async function runCorrectivePromptLifecycle(
     originType: params.callType,
     originStage: params.originStage,
     purpose: params.originStage,
-  });
+  }, params.registeredToolNames);
   params.enterActiveTurn();
   try {
     await params.runWithVisionTurnTimeout({

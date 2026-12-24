@@ -3,6 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { resolve } from 'node:path';
+import type { Pool } from 'pg';
 
 import { GatewayServer } from '../../../boundary/gateway/server.js';
 import { createPostgresPool } from '../../../persistence/postgres.js';
@@ -136,28 +137,6 @@ function deterministicEmbedding(text: string): Float32Array {
   return values;
 }
 
-/**
- * The production gateway migrates the usage ledger before an agent reads it.
- * Without the tables each agent start spends its whole readiness retry budget
- * (25 s) and boots degraded.
- */
-async function migrateModelUsageLedger(
-  databaseUrl: string,
-  companion: IcpCertificationCompanionFixture,
-): Promise<void> {
-  const pool = createPostgresPool(databaseUrl, {
-    applicationName: 'psfn-idle-purity-model-usage-migration',
-    max: 1,
-    schema: companion.postgresSchema,
-    role: companion.postgresRole,
-  });
-  try {
-    await new PostgresModelUsageStore(pool, { companionId: companion.companionId }).waitUntilReady();
-  } finally {
-    await pool.end();
-  }
-}
-
 async function waitForSocket(path: string): Promise<void> {
   const deadline = Date.now() + START_TIMEOUT_MS;
   while (Date.now() < deadline) {
@@ -203,6 +182,7 @@ export async function startIdlePurityRuntimeHarness(input: {
   await provisionIcpCertificationDatabase(input.databaseUrl, input.fixture);
   const previousOpenRouterApiKey = process.env.OPENROUTER_API_KEY;
   const modelServer = await startIcpCertificationModelServer();
+  let modelUsagePool: Pool | undefined;
   let gateway: GatewayServer | undefined;
   let gatewayStarted = false;
   let agent: IdlePurityProductionAgent | undefined;
@@ -227,6 +207,11 @@ export async function startIdlePurityRuntimeHarness(input: {
       }
     }
     try {
+      await modelUsagePool?.end();
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
       await modelServer.stop();
     } catch (error) {
       errors.push(error);
@@ -244,10 +229,19 @@ export async function startIdlePurityRuntimeHarness(input: {
       loadAgentConfig(companion.env),
       { seedDir: companion.env.CONFIG_DIR },
     );
-    await migrateModelUsageLedger(input.databaseUrl, companion);
+    // The production gateway owns the usage ledger. Without it background model
+    // calls are refused as unaccounted, and each agent start spends its whole
+    // readiness retry budget (25 s) on the missing tables.
+    modelUsagePool = createPostgresPool(input.databaseUrl, {
+      applicationName: 'idle-purity-model-usage',
+      schema: companion.postgresSchema,
+      role: companion.postgresRole,
+    });
+    const modelUsage = new PostgresModelUsageStore(modelUsagePool, { companionId: companion.companionId });
+    await modelUsage.waitUntilReady();
     gateway = new GatewayServer({
       socketPath: input.fixture.gatewaySocketPath,
-      llmProvider: new LLMClient(config),
+      llmProvider: new LLMClient(config, { usageRecorder: modelUsage, usageBudgetQuery: modelUsage }),
       embeddingService: {
         dims: CERTIFICATION_EMBEDDING_DIMS,
         embed: async text => deterministicEmbedding(text),

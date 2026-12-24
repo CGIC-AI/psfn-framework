@@ -98,6 +98,13 @@
       "note": "rzuq quiet-runtime certification with a 65s startup-statistics warm-up and the default 60s measured idle window. Baseline 137.83s file wall (rebased real gateway/agent plus transaction-coupled DML/DDL audit and disposable pgvector Postgres, this host, 2026-08-11); 300000/137830 = 2.18x headroom for cold-start and shared-heavy harness variance."
     },
     {
+      "file": "src/app/e2e/post-turn-work.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 7200,
+      "baselineSource": "measured",
+      "note": "psfn-framework-qph02: two ordinary turns through the production agent process against a real gateway server and pgvector PostgreSQL. Focused file wall time measured 6.4-7.2s over 7 runs on 2026-12-24 with a warm harness slot; 120s matches the repo integration cap and leaves headroom for a cold image start and shared harness-slot contention."
+    },
+    {
       "file": "src/app/e2e/situated-presence.integration.test.ts",
       "timeoutMs": 120000,
       "measuredBaselineMs": 9300,

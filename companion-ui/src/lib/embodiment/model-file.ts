@@ -1,7 +1,7 @@
 import { asObject } from './json.js';
 
 // Browser memory protection, not a runtime setting.
-const MAX_MODEL_BYTES = 128 * 1024 * 1024;
+export const MAX_MODEL_BYTES = 128 * 1024 * 1024;
 const GLB_MAGIC = 0x46546c67;
 const JSON_CHUNK = 0x4e4f534a;
 const BIN_CHUNK = 0x004e4942;

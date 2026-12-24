@@ -1,0 +1,158 @@
+import { EMBODIMENT_EXPRESSIONS, EMBODIMENT_GESTURES } from './actions.js';
+import type { StageMotion } from './companion.js';
+import { asObject } from './json.js';
+import { AvatarModelError, MAX_MODEL_BYTES } from './model-file.js';
+import type { DeviceClass, QualityChoice } from './quality.js';
+import type { EmbodimentStage } from './stage.js';
+
+/**
+ * Where a companion's own body comes from: a manifest and files named after their own fingerprints.
+ * Nothing here needs three.js, so a page can ask whether there is an avatar before it loads the stage.
+ * The files are private to the signed-in person. They are never cached and live only in memory.
+ */
+
+const SCHEMA = 'psfn.avatar/1';
+const FINGERPRINT = /^[0-9a-f]{64}$/;
+const MOTION_KINDS: readonly unknown[] = ['idle', 'listening', 'thinking', 'talking', 'mood', 'gesture'] satisfies StageMotion['kind'][];
+/** Motions fetched at the same time once she is on screen. */
+const LANES = 4;
+
+interface AvatarFile {
+  readonly sha256: string;
+  readonly bytes: number;
+}
+
+export interface AvatarModel extends AvatarFile {
+  readonly id: string;
+  readonly deviceClass: DeviceClass;
+  readonly materialRoles: Readonly<Record<string, string>>;
+}
+
+export type AvatarMotion = AvatarFile & Omit<StageMotion, 'data'>;
+
+export interface AvatarManifest {
+  readonly name: string;
+  readonly models: readonly AvatarModel[];
+  readonly motions: readonly AvatarMotion[];
+}
+
+/** Opens an address with the page's session. Resolves when the answer begins, not when it is complete. */
+export type OpenAvatarFile = (url: string, signal: AbortSignal) => Promise<Response>;
+
+const isFile = (value: Record<string, unknown>): value is Record<string, unknown> & AvatarFile =>
+  typeof value.sha256 === 'string' && FINGERPRINT.test(value.sha256)
+  && Number.isSafeInteger(value.bytes) && Number(value.bytes) > 0 && Number(value.bytes) <= MAX_MODEL_BYTES;
+const isKnown = (value: unknown, vocabulary: readonly unknown[], wanted: boolean): boolean =>
+  wanted ? vocabulary.includes(value) : value === undefined;
+
+export function parseAvatarManifest(value: unknown): AvatarManifest {
+  const manifest = asObject(value);
+  const { name, models, motions } = manifest ?? {};
+  if (manifest?.schema !== SCHEMA || typeof name !== 'string' || !Array.isArray(models) || !Array.isArray(motions)) {
+    throw new AvatarModelError('The description of this avatar could not be read.');
+  }
+  const usable = models.flatMap((entry: unknown): AvatarModel[] => {
+    const model = asObject(entry);
+    if (!model || !isFile(model) || typeof model.id !== 'string'
+      || (model.deviceClass !== 'desktop' && model.deviceClass !== 'phone')) return [];
+    const { id, sha256, bytes, deviceClass } = model;
+    const roles = Object.entries(asObject(model.materialRoles) ?? {})
+      .filter((role): role is [string, string] => typeof role[1] === 'string');
+    return [{ id, sha256, bytes, deviceClass, materialRoles: Object.fromEntries(roles) }];
+  });
+  if (usable.length === 0) throw new AvatarModelError('This avatar does not contain a model that this app can show.');
+  return {
+    name,
+    models: usable,
+    // A motion from a newer package that this version does not understand is one she does not use here.
+    motions: motions.filter((entry: unknown): entry is AvatarMotion => {
+      const motion = asObject(entry);
+      return motion !== null && isFile(motion) && typeof motion.id === 'string' && typeof motion.loop === 'boolean'
+        && MOTION_KINDS.includes(motion.kind)
+        && isKnown(motion.expression, EMBODIMENT_EXPRESSIONS, motion.kind === 'mood')
+        && isKnown(motion.gesture, EMBODIMENT_GESTURES, motion.kind === 'gesture');
+    }),
+  };
+}
+
+export class AvatarSource {
+  /** `base` is the companion's own address, without `/avatar`. */
+  constructor(private readonly base: string, private readonly open: OpenAvatarFile) {}
+
+  /** Null when this companion has no avatar. */
+  async manifest(signal: AbortSignal): Promise<AvatarManifest | null> {
+    const response = await this.open(`${this.base}/avatar/manifest.json`, signal);
+    // A server that does not know the address may answer with the app's own page.
+    const json = response.headers.get('content-type')?.toLowerCase().startsWith('application/json') === true;
+    if (response.status === 404 || (response.ok && !json)) {
+      await response.body?.cancel();
+      return null;
+    }
+    if (!response.ok) throw new AvatarModelError('The avatar is not available right now.');
+    return parseAvatarManifest(await response.json());
+  }
+
+  /** Downloads one file and proves that it is the one the manifest promised. */
+  async file({ sha256, bytes }: AvatarFile, signal: AbortSignal, onBytes?: (count: number) => void): Promise<ArrayBuffer> {
+    const response = await this.open(`${this.base}/avatar/files/${sha256}`, signal);
+    if (!response.ok || !response.body) throw new AvatarModelError('A part of the avatar could not be downloaded.');
+    const data = new Uint8Array(bytes);
+    const reader = response.body.getReader();
+    let received = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (received + value.length > bytes) {
+        await reader.cancel();
+        throw damaged();
+      }
+      data.set(value, received);
+      received += value.length;
+      onBytes?.(value.length);
+    }
+    signal.throwIfAborted();
+    if (received !== bytes || await fingerprint(data) !== sha256) throw damaged();
+    return data.buffer;
+  }
+}
+
+/**
+ * Brings her on stage. Resolves when she stands there and moves; the rest of what she can do follows
+ * in the background, and a motion that does not arrive is one she does not use.
+ */
+export async function showAvatar(stage: EmbodimentStage, source: AvatarSource, manifest: AvatarManifest, {
+  quality = 'auto', signal, onProgress,
+}: {
+  quality?: QualityChoice;
+  signal: AbortSignal;
+  /** Share of the download, from 0 to 1. */
+  onProgress?: (share: number) => void;
+}): Promise<void> {
+  const deviceClass = stage.deviceClass(quality);
+  const model = manifest.models.find(candidate => candidate.deviceClass === deviceClass) ?? manifest.models[0]!;
+  const standing = manifest.motions.filter(motion => motion.kind === 'idle');
+  const total = [model, ...standing].reduce((sum, file) => sum + file.bytes, 0);
+  let arrived = 0;
+  const count = (bytes: number): void => { onProgress?.((arrived += bytes) / total); };
+  const fetchMotion = async ({ sha256, bytes, ...motion }: AvatarMotion, onBytes?: typeof count): Promise<StageMotion> =>
+    ({ ...motion, data: await source.file({ sha256, bytes }, signal, onBytes) });
+  const [data, ...motions] = await Promise.all([
+    source.file(model, signal, count), ...standing.map(motion => fetchMotion(motion, count)),
+  ]);
+  await stage.load({ data, motions, deviceClass: model.deviceClass, materialRoles: model.materialRoles }, signal);
+
+  const waiting = manifest.motions.filter(motion => motion.kind !== 'idle');
+  const lane = async (): Promise<void> => {
+    for (let motion = waiting.shift(); motion && !signal.aborted; motion = waiting.shift()) {
+      await fetchMotion(motion).then(ready => stage.addMotions([ready], signal)).catch(() => undefined);
+    }
+  };
+  for (let index = 0; index < LANES; index += 1) void lane();
+}
+
+const damaged = (): AvatarModelError => new AvatarModelError('A part of the avatar arrived damaged. Try again.');
+
+async function fingerprint(data: Uint8Array<ArrayBuffer>): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+}

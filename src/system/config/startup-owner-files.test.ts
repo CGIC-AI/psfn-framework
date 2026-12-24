@@ -619,6 +619,33 @@ describe('startup owner-file loaders', () => {
     ))).toBe(false);
   });
 
+  it('reports a model slot startup would refuse, whether settings.json or a companion overlay pins it', () => {
+    const fixture = createFleetOwnerFixture();
+    const options = { dataDir: fixture.systemDataDir, seedDir: join(process.cwd(), 'config'), defaultContextWindow: 128_000, fleetAuth: false };
+    const pin = JSON.stringify({ modelPurposeSelection: { chat: 'nope' } });
+    const overlayPath = join(fixture.companionB, 'settings.overlay.json');
+
+    writeFileSync(overlayPath, pin, 'utf8');
+    const overlayErrors = [expect.stringMatching(/model selection .*modelPurposeSelection\.chat references slot "nope"/)];
+    const overlayResult = verifyStartupFleetOwnerFiles({ ...options, fleet: fixture.fleet });
+    expect(overlayResult.errors).toEqual(overlayErrors);
+    expect(overlayResult.errors[0]).toContain(fixture.companionBId);
+    expect(verifyStartupOwnerFiles({ ...options, companionDataDir: fixture.companionB }).errors).toEqual(overlayErrors);
+    expect(verifyStartupOwnerFiles({ ...options, companionDataDir: fixture.companionA })).toEqual({ ok: true, errors: [] });
+
+    writeFileSync(overlayPath, '{', 'utf8');
+    expect(verifyStartupFleetOwnerFiles({ ...options, fleet: fixture.fleet }).errors)
+      .toEqual([expect.stringContaining('Invalid companion settings overlay')]);
+
+    rmSync(overlayPath);
+    const settingsPath = join(fixture.systemDataDir, 'settings.json');
+    writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, 'utf8')), ...JSON.parse(pin) }), 'utf8');
+    expect(verifyStartupFleetOwnerFiles({ ...options, fleet: fixture.fleet }).errors).toEqual([
+      expect.stringContaining(fixture.companionAId),
+      expect.stringContaining(fixture.companionBId),
+    ]);
+  });
+
   it('requires the fleet to pass canonical unknown, duplicate, and overlap validation first', () => {
     const baseEntry = {
       companionId: '11111111-1111-4111-8111-111111111111',

@@ -12,6 +12,7 @@ import {
   type ModelsLoadResult,
   MODELS_FILE_NAME,
 } from './models-config.js';
+import { assertModelPurposeSelectionResolvable } from './model-selection-config.js';
 import {
   loadStartupProvidersConfig,
   type ProvidersLoadResult,
@@ -74,6 +75,7 @@ import {
 } from './fleet-auth-config.js';
 import { PER_COMPANION_OWNER_FILES } from './settings-contract.js';
 import { canonicalOwnerFileMode } from './owner-file-modes.js';
+import { resolveEffectiveRuntimeSettings } from './settings-overlay.js';
 import {
   applyMissingRuntimeSettingsDefaults,
   backfillMissingRuntimeSettingsDefaults,
@@ -504,7 +506,7 @@ export function describeStartupOwnerFileChecks(): OwnerFileSeedDescriptor[] {
   return [...system, ...companion];
 }
 
-function runOwnerFileChecks(checks: readonly OwnerFileCheck[]): StartupOwnerFileVerificationResult {
+function runOwnerFileChecks(checks: ReadonlyArray<Omit<OwnerFileCheck, 'seedPath'>>): StartupOwnerFileVerificationResult {
   const errors: string[] = [];
   for (const check of checks) {
     try {
@@ -518,6 +520,29 @@ function runOwnerFileChecks(checks: readonly OwnerFileCheck[]): StartupOwnerFile
     ok: errors.length === 0,
     errors,
   };
+}
+
+/**
+ * Startup also refuses a companion whose settings overlay does not load, or whose
+ * settings pin a purpose to a slot models.json does not offer. This reads several
+ * files together, so it waits until each of them has passed on its own.
+ */
+function verifyModelSelections(
+  files: StartupOwnerFileVerificationResult,
+  options: Omit<StartupOwnerFileLoadOptions, 'companionDataDir'>,
+  companions: ReadonlyArray<{ companionDataDir: string; companionId?: string }>,
+): StartupOwnerFileVerificationResult {
+  if (!files.ok) return files;
+  const { runtime } = loadStartupRuntimeSettingsOwnerFile(options).settingsDomains;
+  const { modelRegistry } = loadStartupModelsOwnerFile(options).config;
+  return runOwnerFileChecks(companions.map(({ companionDataDir, companionId }) => ({
+    label: companionId ? `companion ${companionId} model selection` : 'model selection',
+    dataPath: companionDataDir,
+    run: () => assertModelPurposeSelectionResolvable({
+      modelPurposeSelection: resolveEffectiveRuntimeSettings(runtime, companionDataDir).modelPurposeSelection,
+      modelRegistry,
+    }),
+  })));
 }
 
 /** Validate exactly the owner files rooted at one companion's data directory. */
@@ -588,7 +613,7 @@ export function verifyStartupOwnerFiles(
   // Whole-file per-companion owners are verified at the companion root.
   // Defaults to dataDir only for the legacy shared-root layout.
   const companionDataDir = options.companionDataDir ?? options.dataDir;
-  return runOwnerFileChecks([
+  const files = runOwnerFileChecks([
     ...systemOwnerFileChecks(options, seedDir),
     ...companionOwnerFileChecks({
       companionDataDir,
@@ -596,6 +621,7 @@ export function verifyStartupOwnerFiles(
       configuredSeedDir: options.seedDir,
     }),
   ]);
+  return verifyModelSelections(files, options, [{ companionDataDir }]);
 }
 
 /** Verify global owners once, then every exact root from the resolved fleet. */
@@ -603,7 +629,7 @@ export function verifyStartupFleetOwnerFiles(
   options: StartupFleetOwnerFileVerificationOptions,
 ): StartupOwnerFileVerificationResult {
   const seedDir = ownerFileSeedDir(options);
-  return runOwnerFileChecks([
+  const files = runOwnerFileChecks([
     ...systemOwnerFileChecks({
       dataDir: options.dataDir,
       seedDir: options.seedDir,
@@ -617,4 +643,5 @@ export function verifyStartupFleetOwnerFiles(
       configuredSeedDir: options.seedDir,
     })),
   ]);
+  return verifyModelSelections(files, options, options.fleet.companions);
 }

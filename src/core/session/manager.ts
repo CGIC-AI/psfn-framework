@@ -843,7 +843,8 @@ export class SessionManager implements SessionManagerTypeSurface {
    * It is the most private stamp over every session of that conversation: the
    * empty session an operator reset opens, or a journal chain that holds only
    * a runtime note, carries no stamp and would pass a private DM off as a room
-   * (psfn-framework-w2ap8).
+   * (psfn-framework-w2ap8). The answer names the channel the conversation is
+   * on, which is how a viewer knows its own.
    */
   getSessionStoredPrivacy(channelId: string): SessionStoredPrivacy | null {
     const sessionId = this.resolveStoredSessionId(channelId);
@@ -857,7 +858,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       .flatMap(id => this.store.getSessionStoredPrivacy(id) ?? []);
     const named = stored.at(0);
     return named ? {
-      channelId: named.channelId,
+      channelId: route?.sourceChannelId ?? named.channelId,
       storedChannelPrivacy: foldStoredChannelPrivacy(null, stored.map(session => session.storedChannelPrivacy)),
     } : null;
   }

@@ -5,6 +5,7 @@ from dataclasses import fields, is_dataclass
 from datetime import datetime, timezone
 from enum import Enum
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -12,12 +13,22 @@ from typing import Any
 async def join_task(task: asyncio.Future[Any]) -> Any:
     """Await ``task`` without passing our own cancellation on to it.
 
-    Same contract as ``asyncio.shield``, except that a failure raised after the
-    waiter was cancelled is left for whoever joins the task next. Since Python
-    3.14 ``shield`` hands that failure to the event loop, which logs its text.
+    Same contract as ``asyncio.shield``, except for a failure raised after the
+    waiter was cancelled. ``shield`` leaves that to the event loop, which logs
+    the failure's text; here only the fact is logged. Joining again raises it.
     """
-    await asyncio.wait({task})
+    try:
+        await asyncio.wait({task})
+    except asyncio.CancelledError:
+        task.remove_done_callback(_report_late_failure)
+        task.add_done_callback(_report_late_failure)
+        raise
     return task.result()
+
+
+def _report_late_failure(task: asyncio.Future[Any]) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        logging.getLogger(__name__).error("Background task failed after its caller was cancelled")
 
 
 def utc_now() -> datetime:

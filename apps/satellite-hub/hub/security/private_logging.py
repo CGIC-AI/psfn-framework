@@ -16,7 +16,7 @@ _EVENTS = frozenset({
     "Voice transport started", "Voice transport stopped",
     "Dropping audio chunk because no active conversation exists", "Received stop without an active conversation",
     "Resetting lingering Deepgram turn", "Ignoring non-JSON PSFN stream payload",
-    "Artifact cleanup failed",
+    "Artifact cleanup failed", "Background task failed after its caller was cancelled",
 })
 
 

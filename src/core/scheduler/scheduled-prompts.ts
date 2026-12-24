@@ -143,7 +143,6 @@ export async function rehydrateScheduledPromptTasks(
     if (runAt <= now) {
       log.warn('Rehydrating past-due scheduled prompt; it will fire on the next scheduler tick', {
         id: record.id,
-        name: record.name,
         scheduledFor: record.runAt,
         rehydratedAt: new Date(now).toISOString(),
       });

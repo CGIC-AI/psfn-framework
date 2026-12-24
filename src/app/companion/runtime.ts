@@ -1491,8 +1491,6 @@ async function composeCompanionRuntime(
       llmRetry: llmRetryConfig(config),
       decisionRuntime,
       automataClassLifecycle,
-      capabilityTier: config.capabilityTier,
-      compositionalPolicy: config.compositionalPolicy,
       characterPromptVariablesProvider: buildCharacterPromptVariablesProvider(cardVersionStore),
       memoryWriter,
       promptRegistry: promptState.registry,

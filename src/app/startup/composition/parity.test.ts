@@ -772,7 +772,7 @@ describe('wireReflectionRuntime', () => {
     expect(experientialCall?.[0]?.content).not.toContain('[Active Concerns]');
   });
 
-  it('wires post-turn inference/handler runtime when manual run is busy', async () => {
+  it('queues a manual run that finds the companion busy, and its handler runs it', async () => {
     const eventBus = new EventBus();
     const scheduler = new Scheduler(eventBus, {
       tickIntervalMs: 100,
@@ -798,6 +798,7 @@ describe('wireReflectionRuntime', () => {
       send: vi.fn().mockResolvedValue(undefined),
     };
     const postTurnActions = {
+      enqueue: vi.fn().mockReturnValue('queued'),
       registerHandler: vi.fn().mockReturnValue(() => {}),
       listQueued: vi.fn().mockReturnValue([]),
       getActionStatus: vi.fn(),
@@ -823,37 +824,6 @@ describe('wireReflectionRuntime', () => {
     );
     expect(reflectionRegisterCall).toBeDefined();
     expect(registerPostTurnActionInferer).toHaveBeenCalledTimes(1);
-    const inferer = registerPostTurnActionInferer.mock.calls[0]?.[0] as (
-      context: {
-        message: { id: string; channelId: string };
-        response: { content: string };
-        turnMessages: unknown[];
-      },
-    ) => Promise<Array<{ kind: string; dedupeKey?: string; payload?: Record<string, unknown> }>>;
-    const inferredActions = await inferer({
-      message: { id: 'msg-1', channelId: 'test-channel' },
-      response: { content: 'ok' },
-      turnMessages: [{
-        role: 'toolResult',
-        toolName: 'schedule',
-        result: {
-          details: {
-            deferredAction: {
-              kind: 'heartbeat.run_template',
-              payload: { templateId: 'daily-review' },
-              dedupeKey: 'heartbeat.run_template:daily-review',
-              maxRetries: 2,
-            },
-          },
-        },
-      }],
-    });
-    expect(inferredActions).toEqual([{
-      kind: 'heartbeat.run_template',
-      payload: { templateId: 'daily-review' },
-      dedupeKey: 'heartbeat.run_template:daily-review',
-      maxRetries: 2,
-    }]);
 
     const registeredTools = target.registerTool.mock.calls.map(call => call[0]);
     const runTemplateTool = registeredTools.find((tool: { name?: string }) => tool.name === 'schedule');
@@ -866,8 +836,12 @@ describe('wireReflectionRuntime', () => {
     ));
     const runText = runResult.content.map((part: { text: string }) => part.text).join('');
     expect(runText).toContain('Queued manual reflection run "Daily Reflection" (daily-review) for post-turn execution.');
-    expect((runResult.details as { deferredAction?: { kind?: string } }).deferredAction?.kind)
-      .toBe('heartbeat.run_template');
+    expect(postTurnActions.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      kind: 'heartbeat.run_template',
+      payload: { templateId: 'daily-review', requestedSource: 'manual', toolTurnSpent: false },
+      dedupeKey: 'heartbeat.run_template:daily-review',
+      maxRetries: 2,
+    }));
 
     const deferredHandler = reflectionRegisterCall?.[1] as (
       action: {
@@ -892,112 +866,6 @@ describe('wireReflectionRuntime', () => {
 
     expect(agentLoop.handleMessage).toHaveBeenCalledTimes(2);
     expect(agentLoop.handleMessage.mock.calls[1]?.[0]?.channelId).toBe('internal:reflection:daily-review');
-  });
-
-  it('gates composed post-turn appraisal by compositional policy', async () => {
-    const eventBus = new EventBus();
-    const scheduler = new Scheduler(eventBus, {
-      tickIntervalMs: 100,
-      heartbeatIntervalMs: 1_000,
-    });
-    const duplicateTurnMessages = [{
-      role: 'toolResult',
-      toolName: 'schedule',
-      result: {
-        details: {
-          deferredAction: {
-            kind: 'heartbeat.run_template',
-            payload: { templateId: 'daily-review' },
-            dedupeKey: 'heartbeat.run_template:daily-review',
-            maxRetries: 2,
-          },
-        },
-      },
-    }, {
-      role: 'toolResult',
-      toolName: 'schedule',
-      result: {
-        details: {
-          deferredAction: {
-            kind: 'heartbeat.run_template',
-            payload: { templateId: 'daily-review' },
-            dedupeKey: 'heartbeat.run_template:daily-review',
-            maxRetries: 2,
-          },
-        },
-      },
-    }];
-    const message = {
-      id: 'msg-dup-1',
-      channelId: 'api:test',
-      channelType: 'terminal' as const,
-      authorId: 'user-1',
-      authorName: 'Test User',
-      content: 'hello',
-      timestamp: new Date(),
-    };
-    const buildInferer = (allowedPurposes: string[]) => {
-      const target = { registerTool: vi.fn() };
-      const registerPostTurnActionInferer = vi.fn().mockReturnValue(() => {});
-      const agentLoop = {
-        handleMessage: vi.fn().mockResolvedValue({ content: 'ok' }),
-        waitForIdle: vi.fn().mockResolvedValue(undefined),
-        registerPostTurnActionInferer,
-      };
-      const sender = {
-        send: vi.fn().mockResolvedValue(undefined),
-      };
-      const postTurnActions = {
-        registerHandler: vi.fn().mockReturnValue(() => {}),
-        listQueued: vi.fn().mockReturnValue([]),
-        getStatus: vi.fn(),
-      };
-
-      void wireReflectionRuntime(
-        target,
-        scheduler,
-        agentLoop,
-        sender,
-        tempDir,
-        undefined,
-        {
-          eventBus,
-          postTurnActions,
-          capabilityTier: 'autonomous',
-          compositionalPolicy: {
-            enabled: true,
-            allowedTiers: ['autonomous'],
-            allowedChannelTypes: ['api'],
-            allowedPurposes,
-          },
-        },
-      );
-
-      return registerPostTurnActionInferer.mock.calls[0]?.[0] as (
-        context: {
-          message: typeof message;
-          response: { content: string };
-          turnMessages: unknown[];
-        },
-      ) => Promise<Array<any>>;
-    };
-
-    const composedInferer = buildInferer(['appraisal']);
-    const legacyInferer = buildInferer(['retrieval']);
-
-    const composedActions = await composedInferer({
-      message,
-      response: { content: 'ok' },
-      turnMessages: duplicateTurnMessages,
-    });
-    const legacyActions = await legacyInferer({
-      message,
-      response: { content: 'ok' },
-      turnMessages: duplicateTurnMessages,
-    });
-
-    expect(composedActions).toHaveLength(1);
-    expect(legacyActions).toHaveLength(2);
   });
 
   it('suppresses rapid-fire deferred reflection template execution loops', async () => {

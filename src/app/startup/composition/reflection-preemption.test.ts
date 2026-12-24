@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SubstrateAgent, type LLMProviderPort, type LLMResponse } from '../../../core/agent/substrate-agent.js';
 import { ReflectionPolicyStore } from '../../../core/scheduler/reflection-policy.js';
 import { Scheduler } from '../../../core/scheduler/scheduler.js';
+import { InternalStateComputer, INTERNAL_STATE_NEUTRAL_EMOTION } from '../../../core/self-model/state.js';
 import { SessionManager } from '../../../core/session/manager.js';
 import { ReflectionMetacognitionJournalStore } from '../../../persistence/journals/reflection-metacognition-journal.js';
 import {
@@ -25,6 +26,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const REFLECTION_CHANNEL = 'internal:reflection:daily-review';
 const SCHEDULED_RUN = 'heartbeat.run_template:scheduled:daily-review';
+const REQUESTED_RUN = 'heartbeat.run_template:daily-review';
 /** What the reflection's tool turn does before it answers in its third model call. */
 const TOOL_TURN = [
   ['memory', { action: 'timeline' }],
@@ -77,6 +79,14 @@ describe('scheduled reflection cut off by a chat turn', () => {
     const agent = new SubstrateAgent(
       eventBus, model.provider, sessions, 'You are Companion.', config, { backgroundWorkDisabled: true },
     );
+    // She knows whom she is talking to, so a run looks that person's session up.
+    vi.spyOn(agent, 'getCurrentInternalState').mockReturnValue(new InternalStateComputer().computeState({
+      emotionState: INTERNAL_STATE_NEUTRAL_EMOTION,
+      activeConcerns: [],
+      trustLevel: 'regular',
+      contactId: 'partner-1',
+      sessionMetrics: { userMessageText: '', responseText: '', toolCallCount: 0, recentTurnCount: 0 },
+    }));
     for (const name of ['memory', 'journal']) agent.registerTool(model.tool(name), 'core');
     const queue = wirePostTurnActionRuntime({
       eventBus, scheduler, agentLoop: agent, persistencePath: join(dataDir, 'post-turn-actions.json'),
@@ -85,7 +95,11 @@ describe('scheduled reflection cut off by a chat turn', () => {
     const registrar = {
       registerTool: (...[tool, category]: Parameters<SubstrateAgent['registerTool']>) => {
         tools.set(tool.name, tool);
-        agent.registerTool(tool, category);
+        // Like the companion's sandbox: a turn sees only the text a nested call answers with.
+        agent.registerTool({
+          ...tool,
+          execute: async (...call) => ({ content: (await tool.execute(...call)).content, details: {} }),
+        }, category);
       },
     };
     void wireReflectionRuntime(registrar, scheduler, agent, { send: async () => undefined }, dataDir, undefined, {
@@ -131,20 +145,14 @@ describe('scheduled reflection cut off by a chat turn', () => {
     return { scheduler, queue, chat, pass, schedule, healthEvents };
   }
 
-  /** The companion asks for the reflection during a chat turn, so it is refused and queued. */
-  const askDuringChat = async (companion: ReturnType<typeof startCompanion>, id: string): Promise<string> => {
-    model.chatTakes = new Promise((resolve) => { model.answerChat = resolve; });
-    const chatsBefore = model.chatCalls;
-    const chat = companion.chat();
-    await vi.waitFor(() => expect(model.chatCalls).toBe(chatsBefore + 1));
-    const { details } = await companion.schedule({ action: 'run_template', template_id: 'daily-review' });
-    const enqueued = companion.queue.enqueue({
-      ...details.deferredAction,
-      id, channelId: 'api:partner:session-1', sourceMessageId: id, inferredAt: Date.now(),
-    });
-    model.answerChat();
-    await chat;
-    return enqueued;
+  /** The companion asks for the reflection in a chat turn, and reads there what became of it. */
+  const askDuringChat = async (
+    companion: ReturnType<typeof startCompanion>,
+    params: Record<string, unknown> = {},
+  ): Promise<string> => {
+    model.chatAsksFor = { action: 'run_template', template_id: 'daily-review', ...params };
+    await companion.chat();
+    return model.chatWasTold;
   };
 
   const completedRuns = () => new ReflectionMetacognitionJournalStore(
@@ -271,9 +279,38 @@ describe('scheduled reflection cut off by a chat turn', () => {
     expect(completedRuns()).toHaveLength(1);
   });
 
+  it('queues a run asked for in a chat turn, and starts it when that turn has ended', async () => {
+    const companion = startCompanion();
+    model.chatTakes = new Promise((resolve) => { model.answerChat = resolve; });
+    const asked = askDuringChat(companion);
+    await vi.waitFor(() => expect(model.chatCalls).toBe(1));
+    expect(companion.queue.listQueued()).toEqual([expect.objectContaining({ dedupeKey: REQUESTED_RUN })]);
+    const passed = companion.pass(MINUTE);
+    expect(model.toolTurnCalls).toBe(0);
+    model.answerChat();
+    expect(await asked).toContain('Queued manual reflection run');
+    await passed;
+    await companion.pass(MINUTE);
+
+    expect(model.toolRuns).toEqual(TOOL_TURN_RUNS);
+    expect(completedRuns()).toEqual([expect.objectContaining({
+      executionSource: 'deferred_post_turn', initiatedBy: 'companion',
+    })]);
+    expect(companion.queue.listQueued()).toEqual([]);
+  });
+
+  it('refuses a run asked for in a chat turn when it may not wait', async () => {
+    const companion = startCompanion();
+    expect(await askDuringChat(companion, { defer_if_busy: false }))
+      .toContain('cannot start before the running turn has ended');
+    expect(companion.queue.listQueued()).toEqual([]);
+    await companion.pass(MINUTE);
+    expect(model.toolTurnCalls).toBe(0);
+  });
+
   it('starts a run somebody asked for right after the chat turn, and waits only once it was cut off', async () => {
     const companion = startCompanion();
-    await askDuringChat(companion, 'asked-for');
+    await askDuringChat(companion);
 
     model.partnerWritesDuringCall = 3;
     await companion.pass(MINUTE);
@@ -446,14 +483,15 @@ describe('scheduled reflection cut off by a chat turn', () => {
 
   it.each(['the same process', 'a restarted process'])('keeps what a waiting run has done when the companion is asked for it again in %s', async (process) => {
     let companion = startCompanion();
-    expect(await askDuringChat(companion, 'asked-first')).toBe('queued');
+    await askDuringChat(companion);
     model.partnerWritesDuringCall = 3;
     await companion.pass(MINUTE);
     model.partnerWritesDuringCall = 0;
     expect(model.toolRuns).toEqual(TOOL_TURN_RUNS);
 
     if (process === 'a restarted process') companion = startCompanion();
-    expect(await askDuringChat(companion, 'asked-again')).toBe('deduplicated');
+    await askDuringChat(companion);
+    expect(companion.queue.listQueued()).toHaveLength(1);
     await companion.pass(4 * HOUR, 10 * MINUTE);
 
     expect(model.toolTurnCalls).toBe(3);
@@ -463,12 +501,13 @@ describe('scheduled reflection cut off by a chat turn', () => {
 
   it('does not repeat the tools of a second request that joined a waiting run', async () => {
     const companion = startCompanion();
-    expect(await askDuringChat(companion, 'asked-first')).toBe('queued');
+    await askDuringChat(companion);
     // Asked for again while nobody is being answered: this one starts, and is cut off after its tools.
     model.partnerWritesDuringCall = 3;
-    const { details } = await companion.schedule({ action: 'run_template', template_id: 'daily-review' });
+    await companion.schedule({ action: 'run_template', template_id: 'daily-review' });
     model.partnerWritesDuringCall = 0;
-    expect(details.deferredAction).toMatchObject({ dedupeKey: companion.queue.listQueued()[0]!.dedupeKey });
+    expect(model.toolRuns).toEqual(TOOL_TURN_RUNS);
+    expect(companion.queue.listQueued()).toHaveLength(1);
     await companion.pass(4 * HOUR, 10 * MINUTE);
 
     expect(model.toolRuns).toEqual(TOOL_TURN_RUNS);
@@ -512,6 +551,9 @@ class ScriptedModel {
   deliberationIsPreempted = false;
   deliberationError: Error | undefined;
   chatCalls = 0;
+  /** What the companion asks `schedule` for before she answers the next chat turn. */
+  chatAsksFor: Record<string, unknown> | undefined;
+  chatWasTold = '';
   /** Holds a chat turn open until `answerChat`. */
   chatTakes: Promise<void> | undefined;
   answerChat: () => void = () => undefined;
@@ -527,6 +569,10 @@ class ScriptedModel {
         return response;
       };
       if (context.correlation?.channelId !== REFLECTION_CHANNEL) {
+        const asksFor = this.chatAsksFor;
+        this.chatAsksFor = undefined;
+        if (asksFor) return answer('', [{ id: 'ask', name: 'schedule', input: asksFor }]);
+        this.chatWasTold = JSON.stringify(context.messages.findLast(message => message.role === 'toolResult')?.content);
         this.chatCalls += 1;
         await this.chatTakes;
         return answer('I am here.');

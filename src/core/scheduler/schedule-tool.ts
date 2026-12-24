@@ -34,11 +34,7 @@ import {
 import type { PendingFollowUpStorePort } from '../intention/pending-follow-up-store-port.js';
 import { createApprovedPrimaryChannelPolicy } from '../intention/proactive-outbound.js';
 import type { LongHorizonFollowUpInput } from '../intention/runtime-wiring.js';
-import {
-  CHANNEL_TYPES,
-  type ChannelType,
-  type PostTurnActionCandidate,
-} from '../../shared/contracts/runtime.js';
+import { CHANNEL_TYPES, type ChannelType } from '../../shared/contracts/runtime.js';
 import { supportsScheduledContinuity } from '../../shared/contracts/channel-types.js';
 import type { MessageSender } from '../../system/lifecycle/notifications.js';
 import { textResult, textResultWithError } from '../tools/results.js';
@@ -112,12 +108,10 @@ interface ReflectionRunTemplateResult {
   templateName: string;
   reflection: string;
   queued?: boolean;
-  deferredAction?: PostTurnActionCandidate;
 }
 
 interface ScheduleToolResultDetails {
   isError?: boolean;
-  deferredAction?: PostTurnActionCandidate;
 }
 
 export interface ScheduleToolOptions {
@@ -965,15 +959,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
             const isVisible = canViewerSeeReflectionTemplate(result.templateId);
             const ranTemplate = isVisible ? `"${result.templateName}" (${result.templateId})` : `"${result.templateId}"`;
             if (result.queued) {
-              return {
-                content: [{
-                  type: 'text',
-                  text: `Queued manual reflection run ${ranTemplate} for post-turn execution.`,
-                }],
-                details: {
-                  ...(result.deferredAction ? { deferredAction: result.deferredAction } : {}),
-                },
-              };
+              return textResult(`Queued manual reflection run ${ranTemplate} for post-turn execution.`);
             }
 
             if (!isVisible) {

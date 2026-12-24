@@ -5906,10 +5906,10 @@
     },
     {
       "file": "src/core/scheduler/reflection-template-runtime.ts",
-      "name": "createReflectionTemplateRuntime.buildDeferredReflectionAction.maxRetries",
+      "name": "createReflectionTemplateRuntime.enqueueRun.result.maxRetries",
       "value": "2",
       "form": "object-member",
-      "note": "Existing mutable policy candidate createReflectionTemplateRuntime.buildDeferredReflectionAction.maxRetries; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+      "note": "Existing mutable policy candidate createReflectionTemplateRuntime.enqueueRun.result.maxRetries; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/core/scheduler/reflection-template-runtime.ts",

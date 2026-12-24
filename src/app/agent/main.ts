@@ -1880,8 +1880,6 @@ async function main(): Promise<void> {
       ...(coreRuntime.automataClassLifecycle
         ? { automataClassLifecycle: coreRuntime.automataClassLifecycle }
         : {}),
-      get capabilityTier() { return config.capabilityTier; },
-      compositionalPolicy: config.compositionalPolicy,
       characterPromptVariablesProvider: buildCharacterPromptVariablesProvider(cardVersionStore),
       memoryWriter,
       promptRegistry: promptState.registry,

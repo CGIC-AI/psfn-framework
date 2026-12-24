@@ -3,11 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { createComponentLogger } from '../../shared/logger.js';
 import type { MessageSender } from '../../system/lifecycle/notifications.js';
 import {
-  inferComposedDeferredPostTurnActions,
-  inferDeferredPostTurnActions as inferDeferredPostTurnActionsFromMessages,
-} from '../agent/deferred-post-turn-inference.js';
-import { evaluateCompositionalPolicyForChannelId } from '../../system/capabilities/compositional-policy.js';
-import {
   IntentionAppraisal,
   INTENTION_FOLLOW_UP_ACTION_KIND,
   INTENTION_OUTBOUND_MESSAGE_ACTION_KIND,
@@ -38,6 +33,7 @@ import {
   POST_TURN_APPRAISAL_RUNTIME_CLASS,
 } from '../agent/worker-lanes.js';
 import type { PostTurnActionInferer } from '../agent/substrate-agent.js';
+import type { PostTurnActionCandidate } from '../../shared/contracts/runtime.js';
 import type {
   ReflectionAgent,
   ReflectionRuntimeOptions,
@@ -116,14 +112,6 @@ export function wirePostTurnRuntime(
     disposition: 'sent' | 'terminal_block';
     detail: string;
   }>();
-  const shouldUseCompositionalAppraisal = (channelId: string): boolean => (
-    evaluateCompositionalPolicyForChannelId({
-      policy: runtimeOptions.compositionalPolicy,
-      capabilityTier: runtimeOptions.capabilityTier,
-      channelId,
-      purpose: 'appraisal',
-    }).allowed
-  );
   const schedulerOwnedLanes = createSchedulerOwnedPostTurnLanes({
     agentLoop,
     runtimeOptions,
@@ -1238,24 +1226,13 @@ export function wirePostTurnRuntime(
   });
 
   if (agentLoop.registerPostTurnActionInferer) {
-    const inferDeferredPostTurnActions: PostTurnActionInferer = async ({
+    const inferPostTurnActions: PostTurnActionInferer = async ({
       message,
       response,
-      turnMessages,
       canonicalContactKey,
       capturedSessionReads,
     }) => {
-      const inferred = shouldUseCompositionalAppraisal(message.channelId)
-        ? await inferComposedDeferredPostTurnActions({
-          message,
-          turnMessages,
-          deferredReflectionActionKind: DEFERRED_REFLECTION_ACTION_KIND,
-        })
-        : inferDeferredPostTurnActionsFromMessages({
-          message,
-          turnMessages,
-          deferredReflectionActionKind: DEFERRED_REFLECTION_ACTION_KIND,
-        });
+      const inferred: PostTurnActionCandidate[] = [];
       // Heavy sleeptime work is intentionally absent here: no code path from
       // turn cadence may reach consolidation, arc weaving, or the dream pass.
       if (nearTurnLane) {
@@ -1276,7 +1253,7 @@ export function wirePostTurnRuntime(
       });
       return inferred;
     };
-    agentLoop.registerPostTurnActionInferer(inferDeferredPostTurnActions);
+    agentLoop.registerPostTurnActionInferer(inferPostTurnActions);
   } else {
     log.warn('Post-turn action runtime enabled but inferer registration is unavailable');
   }

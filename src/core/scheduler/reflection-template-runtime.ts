@@ -17,12 +17,12 @@ import type {
 } from '../../faculties/values/store.js';
 import type {
   ObservabilityCallType,
-  PostTurnActionCandidate,
   ReflectionScopeHint,
   SubstrateMessage,
 } from '../../shared/contracts/runtime.js';
 import type { PostTurnActionHandlerResult } from '../agent/post-turn-action-runtime.js';
 import type { ConversationScope } from '../session/conversation-scope.js';
+import { getCapturedSessionOwnerIdentity } from '../session/manager/captured-session-owner.js';
 import { hasRecentFreeTimePartnerActivity } from './free-time-activity.js';
 import {
   DEFERRED_REFLECTION_ACTION_KIND,
@@ -903,7 +903,7 @@ export function createReflectionTemplateRuntime(
       conversationScope?: ConversationScope;
     },
     source: ReflectionExecutionSource,
-  ): Promise<Omit<ReflectionRunTemplateResult, 'queued' | 'deferredAction'>> => {
+  ): Promise<Omit<ReflectionRunTemplateResult, 'queued'>> => {
     delete options.progress.startedEntry;
     assertTemplateExecutionAllowed(template.id, source);
 
@@ -1650,7 +1650,7 @@ export function createReflectionTemplateRuntime(
         throw error;
       }
       deferRun(template.id, 'scheduled', progress, error);
-      enqueueScheduledRun(template.id, progress.toolTurnSpent);
+      enqueueRun(template.id, 'scheduled', progress.toolTurnSpent);
     }
   };
 
@@ -1661,17 +1661,6 @@ export function createReflectionTemplateRuntime(
       : `${DEFERRED_REFLECTION_ACTION_KIND}:${templateId}`
   );
 
-  const buildDeferredReflectionAction = (
-    templateId: string,
-    requestedSource: ReflectionRequestSource,
-    toolTurnSpent: boolean,
-  ) => ({
-    kind: DEFERRED_REFLECTION_ACTION_KIND,
-    payload: { templateId, requestedSource, toolTurnSpent },
-    dedupeKey: deferredRunKey(templateId, requestedSource),
-    maxRetries: 2,
-  }) satisfies PostTurnActionCandidate;
-
   /**
    * Keep what a run has done until its next attempt. A second request joins the entry that still waits in
    * the queue, and that entry goes on with what it has done itself, unless only the second has used its tools.
@@ -1680,7 +1669,7 @@ export function createReflectionTemplateRuntime(
     templateId: string,
     requestedSource: ReflectionRequestSource,
     progress: ReflectionRunProgress,
-    error: unknown,
+    error?: unknown,
   ): void => {
     if (isPreemptedTurnError(error)) progress.interruptedAt = Date.now();
     const dedupeKey = deferredRunKey(templateId, requestedSource);
@@ -1690,12 +1679,19 @@ export function createReflectionTemplateRuntime(
   };
 
   /** The durable queue takes the run over, so a restart does not lose it (tpkqi). */
-  const enqueueScheduledRun = (templateId: string, toolTurnSpent: boolean): void => {
-    const action = buildDeferredReflectionAction(templateId, 'scheduled', toolTurnSpent);
+  const enqueueRun = (
+    templateId: string,
+    requestedSource: ReflectionRequestSource,
+    toolTurnSpent: boolean,
+  ): void => {
+    const dedupeKey = deferredRunKey(templateId, requestedSource);
     const inferredAt = Date.now();
     const result = runtimeOptions.postTurnActions?.enqueue({
-      ...action,
-      id: `${action.dedupeKey}:${String(inferredAt)}`,
+      kind: DEFERRED_REFLECTION_ACTION_KIND,
+      payload: { templateId, requestedSource, toolTurnSpent },
+      dedupeKey,
+      maxRetries: 2,
+      id: `${dedupeKey}:${String(inferredAt)}`,
       channelId: 'internal:scheduler',
       sourceMessageId: `reflection:${templateId}:${String(inferredAt)}`,
       inferredAt,
@@ -1703,8 +1699,9 @@ export function createReflectionTemplateRuntime(
     if (result === 'dropped_budget') {
       throw new Error(`Deferred reflection "${templateId}" could not be queued durably`);
     }
-    log.info('Deferred scheduled reflection template execution through the durable queue', {
+    log.info('Deferred reflection template execution through the durable queue', {
       templateId,
+      requestedSource,
       enqueue: result,
       toolTurnSpent,
     });
@@ -1733,25 +1730,23 @@ export function createReflectionTemplateRuntime(
       throw new Error(`Template "${templateId}" not found`);
     }
     const progress: ReflectionRunProgress = { toolTurnSpent: false };
+    const mayWait = options.deferIfBusy !== false && runtimeOptions.postTurnActions !== undefined;
+    const queueRun = (error?: unknown): ReflectionRunTemplateResult => {
+      deferRun(template.id, 'manual', progress, error);
+      enqueueRun(template.id, 'manual', progress.toolTurnSpent);
+      return { templateId: template.id, templateName: template.name, reflection: '', queued: true };
+    };
+    // The companion asks for it from within a turn, and that one has to end first.
+    const { sessionManager } = runtimeOptions;
+    if (sessionManager && getCapturedSessionOwnerIdentity(sessionManager)) {
+      if (!mayWait) throw new Error(`Reflection "${template.id}" cannot start before the running turn has ended`);
+      return queueRun();
+    }
     try {
       return await executeTemplate(template, { ...options, requestedSource: 'manual', progress }, 'manual');
     } catch (error) {
-      if (options.deferIfBusy === false || !isBusyTurnError(error) || !runtimeOptions.postTurnActions) {
-        throw error;
-      }
-      deferRun(template.id, 'manual', progress, error);
-      const deferredAction = buildDeferredReflectionAction(template.id, 'manual', progress.toolTurnSpent);
-      log.info('Inferred deferred reflection action from busy template execution', {
-        templateId: template.id,
-        dedupeKey: deferredAction.dedupeKey,
-      });
-      return {
-        templateId: template.id,
-        templateName: template.name,
-        reflection: '',
-        queued: true,
-        deferredAction,
-      };
+      if (!mayWait || !isBusyTurnError(error)) throw error;
+      return queueRun(error);
     }
   };
 
@@ -1890,7 +1885,7 @@ export function createReflectionTemplateRuntime(
         const startedAt = Date.parse(scheduledRun.createdAt);
         lastScheduledRunAt.set(template.id, startedAt);
         if (failed.has(scheduledRun.processId) || startedAt <= (completedAt.get(template.id) ?? 0)) continue;
-        if (template.enabled && runtimeOptions.postTurnActions) enqueueScheduledRun(template.id, true);
+        if (template.enabled && runtimeOptions.postTurnActions) enqueueRun(template.id, 'scheduled', true);
         recordFailedRun(scheduledRun, 'The process ended before this run did');
       }
     } catch (error) {

@@ -182,7 +182,9 @@ guards:
   10-minute cooldown. Manual `run_template` always bypasses.
 - **Busy deferral**: a run that hits a busy-turn error goes on as a
   `DEFERRED_REFLECTION_ACTION_KIND` post-turn action (`heartbeat.run_template` — a
-  deliberately legacy spelling for durable queue rows). Scheduled and manual runs of one
+  deliberately legacy spelling for durable queue rows). So does every run the companion asks
+  for with `run_template`: she asks from within a turn, and that one has to end first. With
+  `defer_if_busy: false` such a request is refused. Scheduled and manual runs of one
   template have separate queue entries. A second manual request joins the entry that still
   waits, and its tool turn is not repeated. Without the durable queue the run fails.
 - **Quiet window**: a deferred scheduled run, or a manual run that was cut off once, waits
@@ -222,8 +224,8 @@ room instead of a single canonical contact.
 ## Post-turn runtime and scheduler-owned lanes
 
 `wirePostTurnRuntime` (`post-turn-runtime.ts`) registers the post-turn action inferer on
-the agent loop. After each turn it infers deferred reflection actions, near-turn memory
-actions, and episode-synthesis threshold actions, and fires the **intention post-turn
+the agent loop. After each turn it infers near-turn memory
+actions and episode-synthesis threshold actions, and fires the **intention post-turn
 appraisal**: an `IntentionAppraisal` over the turn's internal-state snapshot, recent
 messages, active/recently-resolved concerns, contact emotional snapshot, and a motivation
 bridge assessment. Decisions normalize into `PostTurnActionCandidates` for concern,

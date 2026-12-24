@@ -1172,7 +1172,7 @@ async function main(): Promise<void> {
         message: `Garden: /confirmations, confirmation ${entry.id}`,
       }),
     },
-    // Late-bound: the relay is composed right after `gateway.start()`, before
+    // Late-bound: the relay is composed as soon as the gateway listens, before
     // any agent can ask.
     hasEmbodimentScreen: companionId => companionRelay.hasEmbodimentScreen(companionId),
   });

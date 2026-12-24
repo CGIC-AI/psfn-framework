@@ -47,8 +47,6 @@ import {
 import {
   filterQuarantinedMemories,
   filterQuarantinedEpisodicChains,
-  isEpisodeArcQuarantined,
-  isEpisodeQuarantined,
   type MemorySessionQuarantineFilter,
 } from './retrieval/session-quarantine.js';
 import type {
@@ -1512,14 +1510,7 @@ export function createMemoryTool(
               },
               ...(visibility.canonicalContactId ? { canonicalContactId: visibility.canonicalContactId } : {}),
               accessScope,
-              includeEpisode: episode => !isEpisodeQuarantined(
-                options.sessionQuarantineFilter ?? null,
-                episode,
-              ),
-              includeArc: arc => !isEpisodeArcQuarantined(
-                options.sessionQuarantineFilter ?? null,
-                arc,
-              ),
+              sessionQuarantineFilter: options.sessionQuarantineFilter ?? null,
               ...(explicitLimit !== undefined ? { limit: explicitLimit } : {}),
               memoryRetrievalPolicy,
               onVisibilityWithheld: (episodeId) => { withheldEpisodeIds.add(episodeId); },

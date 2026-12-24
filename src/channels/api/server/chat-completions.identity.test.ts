@@ -155,6 +155,7 @@ describe('ApiChatCompletionsHandler response identity', () => {
       eventBus: new EventBus(),
       sessionManager: fromAny({
         getMessageCount: vi.fn(() => 0),
+        resolveSessionForIngress: vi.fn((channelId: string) => channelId),
         recordUserMessage: vi.fn(),
         recordAssistantMessage: vi.fn(),
         resolveConversationScope: vi.fn((

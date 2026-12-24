@@ -87,7 +87,9 @@ describe('intake screener usage ledger (1fyyi)', () => {
       outputTokens: 1_000_000,
       estimatedCostUsd: 3,
       costSource: 'estimate',
-      attribution: { companionId: 'companion-b', purpose: 'background', originStage: 'intake:l2' },
+      attribution: {
+        companionId: 'companion-b', purpose: 'background', originStage: 'intake:l2', chargeLane: 'background',
+      },
     });
   });
 

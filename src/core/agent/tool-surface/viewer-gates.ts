@@ -35,6 +35,8 @@ const na = (reason: string): ToolViewerGateDecision => ({ kind: 'not_applicable'
 const inTool = (reason: string): ToolViewerGateDecision => ({ kind: 'in_tool', reason });
 
 const CATALOG = na('tool catalog and pin state; no conversation content');
+const VISIBLE_WORKERS = inTool('the spawning conversation always sees its own workers; other conversations\' workers only where canViewerReadStoredSession admits that conversation (task-visibility)');
+const VISIBLE_NOTES = inTool('journal note provenance; a note of another conversation only where canViewerReadStoredSession admits that conversation');
 
 export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record<string, ToolViewerGateDecision>>>> = {
   tool_search: { [TOOL_WITHOUT_ACTIONS]: CATALOG },
@@ -206,7 +208,7 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     wardrobe_revise: write('wardrobe'),
   },
   schedule: {
-    list: inTool('follow-ups and reminders gated by their conversation (schedule-visibility)'),
+    list: inTool('follow-ups and reminders only where canViewerReadStoredSession admits their conversation (schedule-visibility)'),
     create_follow_up: inTool('refuses a target conversation the viewer cannot read'),
     activate_follow_up: inTool('only follow-ups visible to this conversation'),
     create_reminder: inTool('refuses a target conversation the viewer cannot read'),
@@ -247,19 +249,19 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
   },
   subagent: {
     spawn: inTool('the worker runs at no more than the spawning viewer (viewer-ceiling)'),
-    message: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
-    wait: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
-    cancel: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
-    status: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
-    discover: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
-    inspect: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
+    message: VISIBLE_WORKERS,
+    wait: VISIBLE_WORKERS,
+    cancel: VISIBLE_WORKERS,
+    status: VISIBLE_WORKERS,
+    discover: VISIBLE_WORKERS,
+    inspect: VISIBLE_WORKERS,
   },
   journal: {
-    list: inTool('journal note provenance'),
-    read: inTool('journal note provenance'),
+    list: VISIBLE_NOTES,
+    read: VISIBLE_NOTES,
     write: inTool('stamps provenance; refuses notes the viewer cannot read'),
     append: inTool('stamps provenance; refuses notes the viewer cannot read'),
-    search: inTool('journal note provenance'),
+    search: VISIBLE_NOTES,
   },
 };
 

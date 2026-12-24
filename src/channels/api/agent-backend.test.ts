@@ -22,6 +22,7 @@ import { ExplicitToolContractError, ExplicitToolRequestError } from '../../primi
 function createSessionManagerStub() {
   return {
     getMessageCount: vi.fn(() => 0),
+    resolveSessionForIngress: vi.fn((channelId: string) => channelId),
     recordUserMessage: vi.fn(),
     recordAssistantMessage: vi.fn(),
     resolveConversationScope: vi.fn((

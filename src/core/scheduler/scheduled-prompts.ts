@@ -1,6 +1,7 @@
 import { createComponentLogger } from '../../shared/logger.js';
 import type { MessageSender } from '../../system/lifecycle/notifications.js';
 import { isBusyTurnError } from '../../system/lifecycle/turn-contention.js';
+import type { ProactiveOutboundDispatcherOptions } from '../intention/proactive-outbound.js';
 import type { Scheduler } from './scheduler.js';
 import type {
   ScheduledPromptRecord,
@@ -28,7 +29,8 @@ export interface ScheduledPromptRuntimeOptions {
   agentLoop: ScheduledPromptAgentLoop;
   sender: MessageSender;
   scheduledPromptStore: Pick<ScheduledPromptStorePort, 'listPending' | 'markCompleted'>;
-  heartbeatChannelId?: string;
+  /** Permission only. It never names a destination: that comes from the record. */
+  isApprovedPrimaryChannel: ProactiveOutboundDispatcherOptions['isApprovedPrimaryChannel'];
   now?: () => number;
 }
 
@@ -61,6 +63,20 @@ function buildPromptContent(
   ].join('\n');
 }
 
+/**
+ * The record alone decides where its reply goes, so a restart cannot redirect
+ * it: the destination it was stored with, or else the conversation it belongs
+ * to when autonomous text may be sent there. Any other reply stays recorded in
+ * its own conversation and is not sent.
+ */
+async function resolveDeliveryChannelId(
+  options: RegisterScheduledPromptTaskOptions,
+): Promise<string | undefined> {
+  const { channelId, deliveryChannelId } = options.record;
+  if (deliveryChannelId) return deliveryChannelId;
+  return await options.isApprovedPrimaryChannel(channelId) ? channelId : undefined;
+}
+
 export function registerScheduledPromptTask(options: RegisterScheduledPromptTaskOptions): void {
   const runAt = parseRunAt(options.record);
   options.scheduler.register({
@@ -82,7 +98,7 @@ export function registerScheduledPromptTask(options: RegisterScheduledPromptTask
           timestamp: new Date(deliveredAtMs),
         });
 
-        const deliveryChannelId = options.heartbeatChannelId ?? options.record.deliveryChannelId;
+        const deliveryChannelId = await resolveDeliveryChannelId(options);
         if (deliveryChannelId) {
           await options.sender.send(deliveryChannelId, response.content);
         }
@@ -139,7 +155,7 @@ export async function rehydrateScheduledPromptTasks(
       scheduledPromptStore: options.scheduledPromptStore,
       record,
       rehydrated: true,
-      ...(options.heartbeatChannelId ? { heartbeatChannelId: options.heartbeatChannelId } : {}),
+      isApprovedPrimaryChannel: options.isApprovedPrimaryChannel,
       ...(options.now ? { now: options.now } : {}),
     });
   }

@@ -749,12 +749,13 @@ export class FakeEpisodicPool {
     }
 
     const limit = Number(values[cursor++] ?? rows.length);
+    const offset = Number(values[cursor++] ?? 0);
     return rows
       .sort((left, right) => (
         right.updated_at.localeCompare(left.updated_at)
         || left.id.localeCompare(right.id)
       ))
-      .slice(0, limit)
+      .slice(offset, offset + limit)
       .map(row => ({ id: row.id, arc_json: row.arc_json }));
   }
 

@@ -23,7 +23,12 @@ import { createPostgresMemoryStoreFromPool } from '../postgres-store.js';
 import { MemoryRetriever } from '../retrieval.js';
 import { retrieveEpisodeDrilldown } from './episode-drilldown.js';
 import { createHybridEpisodeSearch } from './episode-search.js';
-import { collectEpisodicChainProvenanceRefs, searchEpisodicEpisodesLexically } from './episodic.js';
+import {
+  collectEpisodicChainProvenanceRefs,
+  retrieveEpisodicTimeline,
+  searchEpisodicEpisodesLexically,
+  type EpisodicTimelineInput,
+} from './episodic.js';
 import { resolveEpisodicChains } from './episodic-resolution.js';
 import type { EpisodicQuarantineWithheld } from './episodic-types.js';
 import {
@@ -49,19 +54,23 @@ const visibility = {
   canonicalContactId: 'contact:alex',
 };
 
-function episode(id: string, title: string, options: { retired?: boolean; hour: number }): EpisodeCreateInput {
+function episode(
+  id: string,
+  title: string,
+  options: { retired?: boolean; hour: number; threadId?: string; channelId?: string; contactId?: string },
+): EpisodeCreateInput {
   const sessionId = options.retired ? RETIRED_SESSION : CLEAN_SESSION;
   const startedAt = `2026-07-${String(10 + options.hour).padStart(2, '0')}T10:00:00.000Z`;
   const endedAt = `2026-07-${String(10 + options.hour).padStart(2, '0')}T10:15:00.000Z`;
   return {
     id,
-    threadId: `thread:${id}`,
-    channelId: CHANNEL,
+    threadId: options.threadId ?? `thread:${id}`,
+    channelId: options.channelId ?? CHANNEL,
     title,
     landmark: `${title} landmark`,
     startedAt,
     endedAt,
-    participantContactIds: ['contact:alex'],
+    participantContactIds: [options.contactId ?? 'contact:alex'],
     salience: { score: 0.7 },
     affect: { labels: [] },
     themes: ['quarantine-integration'],
@@ -71,7 +80,13 @@ function episode(id: string, title: string, options: { retired?: boolean; hour: 
   };
 }
 
-function arc(id: string, source: string, target: string, retired = false): EpisodeArcWriteInput {
+function arc(
+  id: string,
+  source: string,
+  target: string,
+  retired = false,
+  overrides: Partial<Pick<EpisodeArcWriteInput, 'salience' | 'confidence' | 'createdAt' | 'updatedAt'>> = {},
+): EpisodeArcWriteInput {
   const sessionId = retired ? RETIRED_SESSION : CLEAN_SESSION;
   return {
     id,
@@ -84,8 +99,19 @@ function arc(id: string, source: string, target: string, retired = false): Episo
     spanRefs: [{ spanId: `span:${id}`, channelId: CHANNEL, sessionId }],
     artifactRefs: [],
     provenanceRefs: [{ kind: 'session', refId: sessionId }],
+    ...overrides,
   };
 }
+
+const WEAK = { salience: 0.5, confidence: 0.5 };
+const STRONG = { salience: 0.95, confidence: 0.95 };
+/** Older than every arc written at NOW, so a newest-first scan reaches it last. */
+const OLDEST = { createdAt: '2026-07-27T12:00:00.000Z', updatedAt: '2026-07-27T12:00:00.000Z' };
+const MILL_THREAD = 'thread:watermill';
+/** More quarantined links than two pages at the tool's default sibling limit (12). */
+const QUARANTINED_MILL_LINKS = Array.from({ length: 30 }, (_, index) => (
+  `ep-mill-retired-${String(index + 1).padStart(2, '0')}`
+));
 
 // Clean material, present in both databases.
 const CLEAN_EPISODES = [
@@ -100,14 +126,36 @@ const CLEAN_EPISODES = [
   // A clean root with one clean leaf and one quarantined leaf.
   episode('ep-greenhouse-build', 'Greenhouse frame build', { hour: 6 }),
   episode('ep-greenhouse-glass', 'Greenhouse glass panes', { hour: 7 }),
+  // A clean root with one weakly linked clean neighbor.
+  episode('ep-canal-walk', 'Canal towpath walk', { hour: 11 }),
+  episode('ep-canal-bridge', 'Canal bridge photographs', { hour: 12 }),
+  // A clean episode only a quarantined one links to the canal.
+  episode('ep-canal-lock', 'Canal lock keeper', { hour: 13 }),
+  // A clean root whose clean siblings are its oldest arc and its latest thread member.
+  episode('ep-mill-visit', 'Watermill visit', { hour: 14, threadId: MILL_THREAD }),
+  episode('ep-mill-wheel', 'Watermill wheel turning', { hour: 17 }),
+  episode('ep-mill-race', 'Watermill race walk', { hour: 18, threadId: MILL_THREAD }),
 ];
-const CLEAN_ARCS = [arc('arc-greenhouse-glass', 'ep-greenhouse-glass', 'ep-greenhouse-build')];
+const CLEAN_ARCS = [
+  arc('arc-greenhouse-glass', 'ep-greenhouse-glass', 'ep-greenhouse-build'),
+  arc('arc-canal-bridge', 'ep-canal-bridge', 'ep-canal-walk', false, WEAK),
+  arc('arc-mill-wheel', 'ep-mill-wheel', 'ep-mill-visit', false, OLDEST),
+];
 
 // Quarantined material, present only in the subject database.
 const QUARANTINED_EPISODES = [
   episode('ep-lamp-root', 'Lighthouse restoration plan lighthouse restoration', { hour: 8, retired: true }),
   episode('ep-orchard-notes', 'Orchard harvest notes', { hour: 9, retired: true }),
   episode('ep-greenhouse-zeppelin', 'Greenhouse zeppelin sketch', { hour: 10, retired: true }),
+  episode('ep-canal-retired-a', 'Canal retired chat one', { hour: 12, retired: true }),
+  episode('ep-canal-retired-b', 'Canal retired chat two', { hour: 12, retired: true }),
+  // Quarantined and also outside what this turn may see.
+  episode('ep-canal-retired-elsewhere', 'Canal retired chat elsewhere', {
+    hour: 11, retired: true, channelId: 'discord:other-room', contactId: 'contact:sam',
+  }),
+  ...QUARANTINED_MILL_LINKS.map(id => episode(id, 'Watermill retired chat', {
+    hour: 15, retired: true, threadId: MILL_THREAD,
+  })),
 ];
 const QUARANTINED_ARCS = [
   // Clean arcs incident to a quarantined root are removed with it.
@@ -117,6 +165,13 @@ const QUARANTINED_ARCS = [
   arc('arc-ferry-retired', 'ep-ferry-tickets', 'ep-ferry-schedule', true),
   // A clean arc to a quarantined leaf.
   arc('arc-greenhouse-zeppelin', 'ep-greenhouse-zeppelin', 'ep-greenhouse-build'),
+  // Two quarantined neighbors with stronger links than the clean one.
+  arc('arc-canal-retired-a', 'ep-canal-retired-a', 'ep-canal-walk', false, STRONG),
+  arc('arc-canal-retired-b', 'ep-canal-retired-b', 'ep-canal-walk', false, STRONG),
+  // The only path to a clean episode leads through a quarantined one.
+  arc('arc-canal-lock', 'ep-canal-lock', 'ep-canal-retired-a', false, STRONG),
+  // Newer than the clean mill arc, and more of them than one page holds.
+  ...QUARANTINED_MILL_LINKS.map(id => arc(`arc-${id}`, id, 'ep-mill-visit')),
 ];
 const QUARANTINED_MARKERS = [
   ...QUARANTINED_EPISODES.map(entry => entry.id as string),
@@ -125,6 +180,7 @@ const QUARANTINED_MARKERS = [
   'restoration',
   'zeppelin',
   'Orchard harvest notes',
+  'retired chat',
 ];
 
 /** Deterministic topic vectors so the semantic path ranks real candidates. */
@@ -213,6 +269,7 @@ describe('episodic recall with quarantined roots and relationships (ik47b.4)', (
     ['quarantine on an arc only', 'harbor ferry', ['ep-ferry-schedule', 'ep-ferry-tickets']],
     ['disconnected members', 'orchard harvest', ['ep-orchard-day']],
     ['a clean root with one quarantined leaf', 'greenhouse zeppelin', ['ep-greenhouse-build', 'ep-greenhouse-glass']],
+    ['a clean root with more quarantined links than one scan', 'visit', ['ep-mill-visit', 'ep-mill-wheel']],
   ])('foreground recall: %s keeps only independently clean evidence', async (_name, query, cleanIds) => {
     const { subjectStore, controlStore } = stores();
     const withheld = new Set<string>();
@@ -315,6 +372,68 @@ describe('episodic recall with quarantined roots and relationships (ik47b.4)', (
       });
       expect(bounded?.arcSiblings.map(sibling => sibling.episode.id)).toEqual(['ep-greenhouse-glass']);
     }
+  });
+
+  /** The timeline of a window, with the ids it reports as withheld by visibility. */
+  async function timeline(store: PostgresEpisodicStore, input: Partial<EpisodicTimelineInput>) {
+    const withheldIds: string[] = [];
+    const entries = await retrieveEpisodicTimeline(store, {
+      ...visibility,
+      sessionQuarantineFilter: quarantine,
+      onVisibilityWithheld: episodeId => { withheldIds.push(episodeId); },
+      ...input,
+    });
+    return { entries, withheldIds };
+  }
+  const CANAL_DAY = { from: '2026-07-21T00:00:00.000Z', to: '2026-07-21T23:59:59.000Z' };
+  const MILL_DAY = { from: '2026-07-24T00:00:00.000Z', to: '2026-07-24T23:59:59.000Z' };
+
+  it('timeline: stronger quarantined neighbors never take a clean linked episode\'s place', async () => {
+    const { subjectStore, controlStore } = stores();
+    const result = await timeline(subjectStore, CANAL_DAY);
+
+    expect(result).toEqual(await timeline(controlStore, CANAL_DAY));
+    expect(result.entries.map(entry => entry.episode.id)).toEqual(['ep-canal-walk', 'ep-canal-bridge']);
+    // The quarantined episode this turn may not see is not counted either.
+    expect(result.withheldIds).toEqual([]);
+    expectNoQuarantinedMaterial(result);
+  });
+
+  it('timeline: never reaches a clean episode through a quarantined one, or names it as the link', async () => {
+    const { subjectStore, controlStore } = stores();
+    const deep = { ...CANAL_DAY, maxDepth: 2, maxEpisodesPerRoot: 6 };
+    const result = await timeline(subjectStore, deep);
+
+    expect(result).toEqual(await timeline(controlStore, deep));
+    expect(result.entries.map(entry => entry.episode.id)).not.toContain('ep-canal-lock');
+    expectNoQuarantinedMaterial(result);
+  });
+
+  it('timeline: quarantined links and episodes never use up a scan', async () => {
+    const { subjectStore, controlStore } = stores();
+    const linked = await timeline(subjectStore, MILL_DAY);
+    expect(linked).toEqual(await timeline(controlStore, MILL_DAY));
+    expect(linked.entries.map(entry => entry.episode.id)).toEqual(['ep-mill-visit', 'ep-mill-wheel']);
+
+    const window = { from: '2026-07-25T00:00:00.000Z', scanLimit: 5, maxDepth: 0 };
+    const ranged = await timeline(subjectStore, window);
+    expect(ranged).toEqual(await timeline(controlStore, window));
+    expect(ranged.entries.map(entry => entry.episode.id)).toEqual(['ep-mill-wheel', 'ep-mill-race']);
+  });
+
+  it.each([1, 2, 12, 25])('drilldown: newer quarantined links never hide a clean sibling (limit %i)', async (siblingLimit) => {
+    const { subjectStore, controlStore } = stores();
+    const drill = (store: PostgresEpisodicStore) => retrieveEpisodeDrilldown(
+      store,
+      { getRecent: () => [] },
+      { episodeId: 'ep-mill-visit', ...visibility, sessionQuarantineFilter: quarantine, siblingLimit },
+    );
+    const result = await drill(subjectStore);
+
+    expect(result).toEqual(await drill(controlStore));
+    expect(result?.arcSiblings.map(sibling => sibling.episode.id)).toEqual(['ep-mill-wheel']);
+    expect(result?.threadSiblings.map(sibling => sibling.id)).toEqual(['ep-mill-race']);
+    expectNoQuarantinedMaterial(result);
   });
 
   it('turn snapshots and retrieval telemetry count quarantined episodes as withheld', async () => {

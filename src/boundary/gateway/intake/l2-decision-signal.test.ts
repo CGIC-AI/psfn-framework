@@ -8,8 +8,13 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { IntakeEscalationRequest } from '../../../core/cogsec/intake/screening.js';
-import type { DecisionsFetch } from '../../../primitives/llm/decision/jev-transport.js';
+import {
+  buildJevDecisionsRequestBody,
+  type DecisionsFetch,
+} from '../../../primitives/llm/decision/jev-transport.js';
 import type { DecisionShadowRecord } from '../../../primitives/llm/decision/shadow-record.js';
+import type { ModelUsageEventInput } from '../../../shared/telemetry/model-usage.js';
+import { normalizeModelUsageAttribution } from '../../../shared/telemetry/model-usage-attribution.js';
 import {
   createDefaultDecisionBackendSettings,
   type DecisionBackendSettings,
@@ -95,7 +100,13 @@ function decisionSettings(mode: DecisionBackendSettings['mode'], threshold = 0.8
 function signalFor(
   mode: DecisionBackendSettings['mode'],
   fetch: DecisionsFetch,
-  options: { threshold?: number; enabled?: boolean; companionId?: string; records?: DecisionShadowRecord[] } = {},
+  options: {
+    threshold?: number;
+    enabled?: boolean;
+    companionId?: string;
+    records?: DecisionShadowRecord[];
+    usageRows?: ModelUsageEventInput[];
+  } = {},
 ) {
   const decisionBackend = decisionSettings(mode, options.threshold, options.enabled);
   const config = {
@@ -104,8 +115,13 @@ function signalFor(
     openRouterApiKeyRef: { source: 'env', envName: 'OPENROUTER_API_KEY' } as SubstrateConfig['openRouterApiKeyRef'],
     credentialVault: { resolveOptional: () => 'sk-or-test-key' } as unknown as SubstrateConfig['credentialVault'],
   };
-  const jev = createGatewayJevDecisionService({ config, requireCompanionAttribution: false, fetch });
-  const records = options.records;
+  const { records, usageRows } = options;
+  const jev = createGatewayJevDecisionService({
+    config,
+    requireCompanionAttribution: false,
+    fetch,
+    ...(usageRows ? { usageRecorder: { recordUsageEvent: async (event) => { usageRows.push(event); } } } : {}),
+  });
   return createL2DecisionSignal({
     config: { decisionBackend },
     jev,
@@ -232,24 +248,35 @@ describe('intake.l2 decision site: Jev as the L2 verdict in jev mode', () => {
     }
   });
 
-  it('attributes the remote call to the composition companion', async () => {
-    const calls: unknown[] = [];
-    const jev = {
-      decide: vi.fn(async (request: unknown) => {
-        calls.push(request);
-        return { ok: false as const, reason: 'error' as const, backend: 'jev' as const, latencyMs: 1 };
-      }),
-    };
-    const signal = createL2DecisionSignal({
-      config: { decisionBackend: decisionSettings('jev') },
-      jev,
-      companionId: 'companion-b',
-    });
+  // d5e0p.26: a call without a lane was ledgered as `unknown`, with one WARN per call.
+  it('ledgers the call under the background lane and sends Jev only the state and question', async () => {
+    const fetch = jevFetch(0.04);
+    const usageRows: ModelUsageEventInput[] = [];
     await evaluateL2(input({
-      testCompletion: screeners({ [L2_MODEL]: { verdict: L2_CLEAN } }).completion,
-      decisionSignal: signal,
+      testCompletion: screeners({}).completion,
+      decisionSignal: signalFor('jev', fetch, { companionId: 'companion-b', usageRows }),
     }));
-    expect(calls[0]).toMatchObject({ siteId: 'intake.l2', companionId: 'companion-b' });
+
+    expect(usageRows).toHaveLength(1);
+    expect(normalizeModelUsageAttribution(usageRows[0]!.attribution)).toMatchObject({
+      companionId: 'companion-b',
+      callType: 'background',
+      originStage: 'decision:intake.l2',
+      chargeLane: 'background',
+    });
+
+    const [url, init] = fetch.mock.calls[0]!;
+    const { questions } = JSON.parse(init.body) as { questions: Parameters<typeof buildJevDecisionsRequestBody>[2] };
+    expect(Object.keys(questions)).toEqual(['injection']);
+    expect(init.body).toBe(JSON.stringify(buildJevDecisionsRequestBody(
+      createDefaultDecisionBackendSettings().jev.model,
+      { content: HOSTILE, source_class: 'web_fetch', source_risk_tier: 'untrusted' },
+      questions,
+    )));
+    const outbound = `${url}\n${JSON.stringify(init.headers)}\n${init.body}`;
+    for (const attribution of ['companion-b', 'background', 'Lane', 'attribution']) {
+      expect(outbound).not.toContain(attribution);
+    }
   });
 });
 

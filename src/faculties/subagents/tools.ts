@@ -8,6 +8,7 @@ import type { SubagentControlPort } from './port.js';
 import { textResult, textResultWithError } from '../../core/tools/results.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import { getRequestContext } from '../../primitives/llm/request-context.js';
+import { createListingPrivacyLookup, type SessionPrivacyLookup } from '../../core/session/session-viewer-access.js';
 import { buildSubagentWorkSpec } from './work-spec.js';
 import {
   canViewerSeeSubagentTask,
@@ -34,7 +35,10 @@ interface SubagentToolParams {
   task_query?: string;
 }
 
-export function createSubagentTool(port: SubagentControlPort): SubstrateAgentTool {
+export function createSubagentTool(
+  port: SubagentControlPort,
+  sessions: SessionPrivacyLookup,
+): SubstrateAgentTool {
   const tool: SubstrateAgentTool = {
     name: 'subagent',
     label: 'subagent',
@@ -145,7 +149,7 @@ export function createSubagentTool(port: SubagentControlPort): SubstrateAgentToo
 
           case 'message': {
             const subagentId = normalizeRequiredText(params.subagent_id, 'subagent_id');
-            await requireVisibleSubagentTask(port, subagentId);
+            await requireVisibleSubagentTask(sessions, port, subagentId);
             const view = await port.message(
               subagentId,
               normalizeRequiredText(params.message, 'message'),
@@ -160,8 +164,8 @@ export function createSubagentTool(port: SubagentControlPort): SubstrateAgentToo
           }
 
           case 'wait': {
-            const subagentId = resolveWaitSubagentId(port, params.subagent_id);
-            await requireVisibleSubagentTask(port, subagentId);
+            const subagentId = resolveWaitSubagentId(sessions, port, params.subagent_id);
+            await requireVisibleSubagentTask(sessions, port, subagentId);
             const result = await port.wait(subagentId);
             const payload = formatPayload({
               action,
@@ -176,7 +180,7 @@ export function createSubagentTool(port: SubagentControlPort): SubstrateAgentToo
 
           case 'cancel': {
             const subagentId = normalizeRequiredText(params.subagent_id, 'subagent_id');
-            await requireVisibleSubagentTask(port, subagentId);
+            await requireVisibleSubagentTask(sessions, port, subagentId);
             const result = await port.cancel(subagentId, params.reason);
             return textResult(formatPayload({
               action,
@@ -192,7 +196,7 @@ export function createSubagentTool(port: SubagentControlPort): SubstrateAgentToo
               const detail = port.getRuntimeTaskDetail(params.subagent_id, {
                 ...(typeof transcriptLimit === 'number' ? { transcriptLimit } : {}),
               });
-              if (!detail || !canViewerSeeSubagentTask(detail.view.task)) {
+              if (!detail || !canViewerSeeSubagentTask(sessions, detail.view.task)) {
                 return textResultWithError(`Unknown automaton task "${params.subagent_id}".`, true);
               }
               return textResult(formatPayload({
@@ -207,8 +211,8 @@ export function createSubagentTool(port: SubagentControlPort): SubstrateAgentToo
               ...(typeof params.task_limit === 'number' ? { taskLimit: params.task_limit } : {}),
               ...(typeof transcriptLimit === 'number' ? { transcriptLimit } : {}),
             });
-            const active = partitionSubagentTaskViews(snapshot.activeTasks);
-            const recent = partitionSubagentTaskViews(snapshot.recentTasks);
+            const active = partitionSubagentTaskViews(sessions, snapshot.activeTasks);
+            const recent = partitionSubagentTaskViews(sessions, snapshot.recentTasks);
             const withheld = active.withheldCount + recent.withheldCount;
             return textResult(formatPayload({
               action,
@@ -231,7 +235,8 @@ export function createSubagentTool(port: SubagentControlPort): SubstrateAgentToo
               normalizeRequiredText(params.task_query, 'task_query'),
               params.task_limit,
             );
-            const tasks = discovered.filter(task => canViewerSeeSubagentTask(task));
+            const lookup = createListingPrivacyLookup(sessions);
+            const tasks = discovered.filter(task => canViewerSeeSubagentTask(lookup, task));
             const withheld = discovered.length - tasks.length;
             return textResult(formatPayload({
               action,
@@ -248,7 +253,7 @@ export function createSubagentTool(port: SubagentControlPort): SubstrateAgentToo
             const detail = await port.inspect(
               normalizeRequiredText(params.subagent_id, 'subagent_id'),
             );
-            if (!detail || !canViewerSeeSubagentTask(detail.task)) {
+            if (!detail || !canViewerSeeSubagentTask(sessions, detail.task)) {
               return textResultWithError(`Unknown automaton task "${params.subagent_id}".`, true);
             }
             return textResult(formatPayload({
@@ -304,7 +309,11 @@ function normalizeRequiredText(value: string | undefined, field: string): string
   return normalized;
 }
 
-function resolveWaitSubagentId(port: SubagentControlPort, value: string | undefined): string {
+function resolveWaitSubagentId(
+  sessions: SessionPrivacyLookup,
+  port: SubagentControlPort,
+  value: string | undefined,
+): string {
   const normalized = value?.trim();
   if (normalized) {
     return normalized;
@@ -312,7 +321,7 @@ function resolveWaitSubagentId(port: SubagentControlPort, value: string | undefi
 
   const snapshot = port.getRuntimeSnapshot({ taskLimit: 2 });
   const candidates = new Set<string>();
-  const views = partitionSubagentTaskViews([...snapshot.activeTasks, ...snapshot.recentTasks]).visible;
+  const views = partitionSubagentTaskViews(sessions, [...snapshot.activeTasks, ...snapshot.recentTasks]).visible;
   for (const view of views) {
     const subagentId = view.task.subagentId.trim();
     if (subagentId) {

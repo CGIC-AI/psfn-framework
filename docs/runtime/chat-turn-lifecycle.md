@@ -498,8 +498,9 @@ concrete sender used when the lease is granted. It is fail-closed by design:
   content-level `OutboundReplyDeduper` (5-minute window), and the egress sender's
   per-event fence.
 - **Fail-closed participation**: appraiser and egress phases never throw into the
-  observe path; a failure can only suppress participation, never invent it;
-  autonomous send is off by default.
+  observe path; a failure can only suppress participation, never invent it.
+  Autonomous send is on by default; an explicit `off` or `shadow` mode, or a
+  missing prerequisite, withholds it (section 9).
 - **Firewall integrity**: intake envelopes persist only when screening is wired;
   tool results are screened at the scheduler seam before they enter the turn, and
   quarantined content never reaches context assembly, memory extraction, or

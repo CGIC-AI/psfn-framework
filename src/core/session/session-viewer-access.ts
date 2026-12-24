@@ -85,18 +85,39 @@ export interface SessionPrivacyLookup {
 }
 
 /**
+ * The lookup for one listing. Its items mostly share a few conversations and
+ * every answer reads the session index anew, so each is asked for once.
+ */
+export function createListingPrivacyLookup(sessions: SessionPrivacyLookup): SessionPrivacyLookup {
+  const answers = new Map<string, ReturnType<SessionPrivacyLookup['getSessionStoredPrivacy']>>();
+  return {
+    getSessionStoredPrivacy: (channelId) => {
+      const known = answers.get(channelId);
+      if (known !== undefined) return known;
+      const answer = sessions.getSessionStoredPrivacy(channelId);
+      answers.set(channelId, answer);
+      return answer;
+    },
+  };
+}
+
+/**
  * Gate for a surface that reads one persisted session by channel or session
- * id (raw recent messages, focus transcripts, wake_return writes). The lookup
- * routes the id exactly as the read does and returns the reached session's
- * logical channel and stored privacy; an id with no persisted session is
- * gated on its channel classification.
+ * id (raw recent messages, focus transcripts, wake_return writes), or a record
+ * that belongs to one (scheduled items, automata tasks, journal notes). The
+ * lookup returns the logical channel of the session the id names and the stored
+ * privacy of its whole conversation; an id with no persisted session is gated
+ * on its channel classification. Without a lookup nothing says that a
+ * conversation is not a private one, so every other conversation counts as
+ * private.
  */
 export function canViewerReadStoredSession(
   viewer: SessionSearchViewerContext,
-  sessions: SessionPrivacyLookup,
+  sessions: SessionPrivacyLookup | undefined,
   channelId: string,
 ): boolean {
   if (viewer.channelId !== undefined && viewer.channelId === channelId) return true;
+  if (!sessions) return canViewerReadSessionChannel(viewer, channelId, 'private');
   const stored = sessions.getSessionStoredPrivacy(channelId);
   return canViewerReadSessionChannel(viewer, stored?.channelId ?? channelId, stored?.storedChannelPrivacy ?? undefined);
 }

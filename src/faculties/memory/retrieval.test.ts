@@ -1398,6 +1398,7 @@ describe('MemoryRetriever trust-gated filtering', () => {
     expect(episodicStore.listEpisodeArcsForEpisode).toHaveBeenCalledWith(vacationStart.id, {
       direction: 'both',
       limit: 8,
+      offset: 0,
     });
   });
 

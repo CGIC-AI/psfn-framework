@@ -312,7 +312,7 @@ describe('SubagentFaculty', () => {
     it('lets a public room wait on and inspect its own subagent, not another room\'s (3o6zu)', async () => {
       mockSubagentContent = 'worker finished';
       const { faculty } = makeWikiFaculty();
-      const tool = withViewerReadGate(createSubagentTool(faculty));
+      const tool = withViewerReadGate(createSubagentTool(faculty, sessionStore));
       const asRoom = <T,>(channelId: string, fn: () => Promise<T>) => runWithRequestContext({
         callType: 'tool', purpose: 'agent.turn', channelId, viewerTrustLevel: 'public', viewerChannelPrivacy: 'public',
       }, fn);
@@ -2962,7 +2962,7 @@ describe('SubagentFaculty core-authoritative tool governance (p0le)', () => {
         config,
         parentSystemPrompt: 'You are Companion, warm and precise.',
       });
-      const tool = createSubagentTool(faculty);
+      const tool = createSubagentTool(faculty, sessionStore);
       const spawnResult = await tool.execute('call-e2e', {
         action: 'spawn',
         name: 'r',

@@ -304,7 +304,7 @@ export function wireShardAndThinkRuntime(options: ToolRuntimeOptions): ShardExec
     automataLifecyclePort: options.automataLifecyclePort,
   });
   const shardExecutionPort = createShardExecutionPort(shardManager);
-  options.agentLoop.registerTool(createSubagentTool(subagentFaculty), 'core');
+  options.agentLoop.registerTool(createSubagentTool(subagentFaculty, options.sessionManager), 'core');
 
   options.agentLoop.registerTool(createAnalysisWorkbenchTool({
     llmProvider: options.llmProvider,

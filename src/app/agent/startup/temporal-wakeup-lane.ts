@@ -10,6 +10,7 @@
 import type { SubstrateAgent } from '../../../core/agent/substrate-agent.js';
 import type { LLMProviderPort } from '../../../core/agent/contracts.js';
 import type { ProactiveOutboundDispatcher } from '../../../core/intention/proactive-outbound.js';
+import type { OutreachOutboxStore } from '../../../core/intention/outreach-outbox.js';
 import {
   registerTemporalWakeupTasks,
   TEMPORAL_WAKEUP_MORNING_TASK_NAME,
@@ -19,7 +20,6 @@ import { REFLECTION_SILENT_TOKEN } from '../../../core/scheduler/reflection-poli
 import { summarizeRecentSessionEntries } from '../../../core/session/manager/compaction-service.js';
 import type { PromptRegistryStatePort } from '../../../core/identity/prompt-state-port.js';
 import type { EventBus } from '../../../shared/event-bus.js';
-import type { ChannelType } from '../../../shared/contracts/runtime.js';
 
 export interface TemporalWakeupLaneDeps {
   scheduler: TemporalWakeupRuntimeOptions['scheduler'];
@@ -31,6 +31,7 @@ export interface TemporalWakeupLaneDeps {
   llmProvider: LLMProviderPort;
   promptRegistry: PromptRegistryStatePort | null;
   proactiveOutbound: ProactiveOutboundDispatcher | null;
+  outreachOutbox: OutreachOutboxStore;
   companionName: string;
   fleetScheduleStagger?: TemporalWakeupRuntimeOptions['fleetScheduleStagger'];
   /** Durable queue that keeps a preempted morning wake's retry across restarts. */
@@ -61,6 +62,7 @@ export function registerTemporalWakeupLane(deps: TemporalWakeupLaneDeps): void {
     llmProvider,
     promptRegistry,
     proactiveOutbound,
+    outreachOutbox,
     companionName,
     fleetScheduleStagger,
     postTurnActions,
@@ -72,6 +74,7 @@ export function registerTemporalWakeupLane(deps: TemporalWakeupLaneDeps): void {
     config,
     quietHours,
     postTurnActions,
+    outreachOutbox,
     ...(fleetScheduleStagger ? { fleetScheduleStagger } : {}),
     // Surface how the morning wake slot was resolved (E7.2): fixed, habit
     // estimate, or habit fallback with a reason. Typed event + Garden read route.
@@ -121,15 +124,10 @@ export function registerTemporalWakeupLane(deps: TemporalWakeupLaneDeps): void {
     },
     ...(proactiveOutbound
       ? {
-        dispatchOutbound: async ({ channelId, channelType, content }: {
-          channelId: string;
-          channelType: ChannelType;
-          content: string;
-        }) => proactiveOutbound.dispatch({
-          actionId: `temporal-wakeup-${Date.now()}`,
-          channelId,
-          channelType,
-          content,
+        dispatchOutbound: async (
+          input: Parameters<NonNullable<TemporalWakeupRuntimeOptions['dispatchOutbound']>>[0],
+        ) => proactiveOutbound.dispatch({
+          ...input,
           reason: 'temporal_wakeup_morning',
         }),
       }

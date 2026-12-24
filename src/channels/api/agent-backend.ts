@@ -205,6 +205,7 @@ export interface AgentApiBackendConfig {
     | 'recordUserMessage'
     | 'recordAssistantMessage'
     | 'resolveConversationScope'
+    | 'resolveSessionForIngress'
     | 'getSourceTurnRecordsInHistoryWindow'
   >;
   /** Required for direct (raw) model completions that bypass the companion turn pipeline. */
@@ -236,6 +237,7 @@ export class AgentApiBackend {
     | 'recordUserMessage'
     | 'recordAssistantMessage'
     | 'resolveConversationScope'
+    | 'resolveSessionForIngress'
     | 'getSourceTurnRecordsInHistoryWindow'
   >;
   private readonly llmProvider: LLMProviderPort | null;
@@ -1180,7 +1182,7 @@ export class AgentApiBackend {
     channelPrivacy?: ChannelPrivacy,
     testingHarness?: TestingHarnessRunProvenance,
   ): void {
-    const count = this.sessionManager.getMessageCount(channelId);
+    const count = this.sessionManager.getMessageCount(this.sessionManager.resolveSessionForIngress(channelId));
     if (count > 0) return;
 
     const prior = messages.slice(0, -1);

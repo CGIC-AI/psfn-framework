@@ -1,4 +1,5 @@
 import type { SubstrateAgent } from '../../core/agent/substrate-agent.js';
+import type { SessionPrivacyLookup } from '../../core/session/session-viewer-access.js';
 import { JournalOps } from '../../boundary/integrations/journal/ops.js';
 import { registerJournalTools } from '../../boundary/integrations/journal/runtime-wiring.js';
 import { JournalAutoPublisher } from '../../boundary/integrations/journal/auto-publish.js';
@@ -11,10 +12,11 @@ const log = createComponentLogger('JournalRuntime');
 export function registerMarkdownJournalTools(
   agentLoop: SubstrateAgent,
   workspaceRoot: string,
+  sessions: SessionPrivacyLookup,
 ): JournalOps {
   const journalRoot = resolvePersonalJournalDir(workspaceRoot);
   const journalOps = new JournalOps(journalRoot);
-  registerJournalTools(agentLoop, journalOps);
+  registerJournalTools(agentLoop, journalOps, sessions);
   log.info('Markdown journal tool enabled', { journalRoot });
   return journalOps;
 }

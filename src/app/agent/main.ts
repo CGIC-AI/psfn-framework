@@ -1252,7 +1252,7 @@ async function main(): Promise<void> {
       },
     },
   });
-  const sleepConsolidator = new SleepCycleEpisodeConsolidator(firstPersonPreservingEpisodicStore, sessionManager.storedSessionTranscriptReader, llmProvider, {
+  const sleepConsolidator = new SleepCycleEpisodeConsolidator(firstPersonPreservingEpisodicStore, sessionManager, llmProvider, {
     reviewWindowMs: schedulerConfig.sleepConsolidation.reviewWindowDays * DAY_MS,
     refinementWindowMs: schedulerConfig.sleepConsolidation.refinementWindowHours * HOUR_MS,
     adjacencyGapMs: schedulerConfig.sleepConsolidation.adjacencyGapMinutes * MINUTE_MS,
@@ -1304,8 +1304,8 @@ async function main(): Promise<void> {
     ),
   }, agentLoop, {
     // Ground each meaning in the actual attributed turns, not the auto-summarized
-    // title/landmark (bead dtym). Same stored-session reader sleep consolidation uses.
-    transcriptReader: sessionManager.storedSessionTranscriptReader,
+    // title/landmark (bead dtym). Same session reader sleep consolidation uses.
+    transcriptReader: sessionManager,
     // Prioritized nightly budget (h4fp.6): rank participants by contact trust
     // so high-trust episodes land inside the capped pass first. Unknown
     // participant ids simply rank 0.
@@ -1508,7 +1508,7 @@ async function main(): Promise<void> {
   });
 
   // Journal tools — durable markdown notes in the personal workspace.
-  registerMarkdownJournalTools(agentLoop, pathSnapshot.workspaceRoot);
+  registerMarkdownJournalTools(agentLoop, pathSnapshot.workspaceRoot, sessionManager);
 
   // Validate tool wiring — catch misconfigured tools before they crash at invocation
   agentLoop.validateToolWiring('gateway', gateway, DEFAULT_GATEWAY_TOOL_METADATA_COVERAGE);
@@ -1528,6 +1528,8 @@ async function main(): Promise<void> {
     sender: {
       send: (channelId: string, content: string) => gateway.discordSend(channelId, content),
     },
+    // Asked when a follow-up fires: the scheduler starts after the channel view below exists.
+    isApprovedPrimaryChannel: channelId => channelId === discordChannelView.heartbeatChannel?.channelId,
   });
   agentLoop.validateToolWiring('gateway', gateway, DEFAULT_GATEWAY_TOOL_METADATA_COVERAGE);
 

@@ -67,6 +67,7 @@ describe('writeStartupSessionMetadata', () => {
       getMessageCount: vi.fn(() => 0),
       resolveStartupSessionMetadata: vi.fn(() => ({
         sessionId: 'api:computed',
+        channelId: 'api:computed',
         channelType: 'api',
         timestamp: 456,
       })),

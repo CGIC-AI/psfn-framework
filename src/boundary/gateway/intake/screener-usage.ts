@@ -90,6 +90,7 @@ export function createIntakeScreenerUsageLedger(options: {
         attribution: {
           ...(options.companionId ? { companionId: options.companionId } : {}),
           callType: 'background',
+          chargeLane: 'background',
           purpose: TIER_PURPOSE[tier],
           originType: 'background',
           originStage: `intake:${tier}`,

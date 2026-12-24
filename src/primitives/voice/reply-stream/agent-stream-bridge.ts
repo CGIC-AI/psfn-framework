@@ -8,9 +8,10 @@
 //   - text            → `agent.stream.delta`   (this bridge CONSUMES it)
 //   - tool-call JSON   → `agent.toolcall.*`     (this bridge NEVER subscribes)
 // Blocking the tool-call JSON from TTS is therefore structural: it is simply
-// never fed in. Tools still execute on the normal agent loop while the text is
-// spoken — home automation, selfie, work-delegation, search all keep working on
-// voice. This module strips NO tools and gates NO capability.
+// never fed in. (A call the model writes as text is taken out upstream, by the
+// agent's event bridge.) Tools still execute on the normal agent loop while the
+// text is spoken — home automation, selfie, work-delegation, search all keep
+// working on voice. This module strips NO tools and gates NO capability.
 //
 // Text deltas flow into the mmo9.8.1 VoiceReplyStream (segmenter + per-segment
 // content gates), and committed segments are surfaced as an async iterable that

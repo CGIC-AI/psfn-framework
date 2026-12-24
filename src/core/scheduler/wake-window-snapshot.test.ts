@@ -85,6 +85,7 @@ describe('buildWakeWindowSnapshot', () => {
 function stubSessionManager(entries: SessionEntry[]): TemporalWakeupSessionManagerPort {
   const session: StartupSessionMetadata = {
     sessionId: 'api:habit-test',
+    channelId: 'api:habit-test',
     channelType: 'api',
   } as StartupSessionMetadata;
   return {
@@ -114,6 +115,7 @@ function multiChannelSessionManager(input: {
 }): TemporalWakeupSessionManagerPort {
   const latest: StartupSessionMetadata = {
     sessionId: input.latestId,
+    channelId: input.latestId,
     channelType: 'api',
   } as StartupSessionMetadata;
   const port: TemporalWakeupSessionManagerPort = {
@@ -180,8 +182,8 @@ describe('resolveMorningWakeSnapshot', () => {
           [CHANNEL_B]: userEntries(regularSleeperTimestamps(20, 7)),
         },
         activeChannels: [
-          { sessionId: CHANNEL_B, channelType: 'discord' } as StartupSessionMetadata,
-          { sessionId: CHANNEL_A, channelType: 'api' } as StartupSessionMetadata,
+          { sessionId: CHANNEL_B, channelId: CHANNEL_B, channelType: 'discord' } as StartupSessionMetadata,
+          { sessionId: CHANNEL_A, channelId: CHANNEL_A, channelType: 'api' } as StartupSessionMetadata,
         ],
       });
       const snapshot = resolveMorningWakeSnapshot({

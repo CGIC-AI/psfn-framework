@@ -319,6 +319,7 @@ export class GatewayServer {
     this.ntfyNotifier = new GatewayNtfyNotifier(options.ntfy);
     this.operatorAlertDispatcher = new GatewayOperatorAlertDispatcher({
       ntfy: this.ntfyNotifier,
+      healthEvents: options.eventBus,
       ...(options.telegramDock ? { telegramDock: options.telegramDock } : {}),
       ...(options.operatorTelegramChatId
         ? { telegramChatId: options.operatorTelegramChatId }

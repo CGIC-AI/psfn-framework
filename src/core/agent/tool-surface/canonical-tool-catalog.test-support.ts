@@ -97,7 +97,7 @@ export function createProviderFactoryToolCatalog(): AgentTool<any>[] {
     }), createProjectsTool(inert), createScheduleTool(inert),
     createNorthStarTool(inert), createNotifyTool(inert),
     createGenerateImageTool(inert), createSelfieTool(inert), createEmbodyTool(inert),
-    createSubagentTool(inert),
-    createJournalTool(inert), createPublicationTool(inert),
+    createSubagentTool(inert, inert),
+    createJournalTool(inert, inert), createPublicationTool(inert),
   ];
 }

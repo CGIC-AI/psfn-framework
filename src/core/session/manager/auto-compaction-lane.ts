@@ -22,6 +22,7 @@ import { shouldPersistSessionChannel } from './compaction-boundary-store.js';
 import { collectRecentEntriesWithinTokenBudget, isNonConversationalSessionEntry } from '../manager-primitives.js';
 import { applyObservationMasking, DEFAULT_OBSERVATION_MASKING_WINDOW } from './context-builder.js';
 import { runAutoCompaction } from './compaction-service.js';
+import { resolveSessionEntryTurnContext } from '../turn-provenance.js';
 import { applyFocusCompactionRanges, type FocusCompactionRange } from '../focus-knowledge.js';
 import { roomContentWindowFloorMs, type RoomContentWindow } from '../room-content-window.js';
 import type {
@@ -30,14 +31,13 @@ import type {
 } from './session-manager-type-surface.js';
 import type { SessionEntry } from '../types.js';
 import type { SessionStore } from '../../../persistence/sessions/store.js';
+import { MAX_TURN_RECORD_ELIGIBILITY_SNAPSHOT_FENCES } from '../../../persistence/sessions/store/turn-record-operations.js';
 import type { ConversationScope } from '../conversation-scope.js';
 import type { PreCompactionExtractionHandler } from './contracts.js';
 import type { CoreMemoryFormatContext } from '../../../faculties/core-memory/store.js';
 import type { createComponentLogger } from '../../../shared/logger.js';
 
 type Log = ReturnType<typeof createComponentLogger>;
-
-const MAX_ENTRIES_BEHIND_WINDOW = 512;
 
 export interface AutoCompactionLaneDeps {
   config: SubstrateConfig;
@@ -258,10 +258,24 @@ export class AutoCompactionLane {
       recent,
       this.deps.getFocusCompactionRanges(resolvedChannelId),
     ).entries;
-    return applyObservationMasking(
+    recent = applyObservationMasking(
       recent,
       this.deps.config.observationMaskingWindow ?? DEFAULT_OBSERVATION_MASKING_WINDOW,
     ).entries;
+    // The background job locks every turn in here plus its source turn, and fails
+    // for good above the limit. In a room each observed line is a turn of its own.
+    const turnIds = new Set<string>();
+    const lastLeftOut = recent.findLastIndex(entry => (
+      turnIds.add(resolveSessionEntryTurnContext(entry).turnId).size
+        >= MAX_TURN_RECORD_ELIGIBILITY_SNAPSHOT_FENCES
+    ));
+    if (lastLeftOut >= 0) {
+      this.deps.log.warn('Compaction is given only the newest turns; older messages stay out of its summary', {
+        channelId: resolvedChannelId,
+        atLeast: lastLeftOut + 1,
+      });
+    }
+    return recent.slice(lastLeftOut + 1);
   }
 
   /**
@@ -279,7 +293,7 @@ export class AutoCompactionLane {
     if (first === undefined) return [];
     const behind = applyObservationMasking(
       this.deps.compactionBoundaryStore
-        .getEntriesBefore(channelId, first.id, MAX_ENTRIES_BEHIND_WINDOW)
+        .getEntriesBefore(channelId, first.id, MAX_TURN_RECORD_ELIGIBILITY_SNAPSHOT_FENCES)
         .filter(entry => !isNonConversationalSessionEntry(entry)),
       0,
     ).entries;

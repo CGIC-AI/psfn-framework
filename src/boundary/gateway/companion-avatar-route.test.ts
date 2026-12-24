@@ -192,6 +192,7 @@ describe('companion avatar route', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     // Served, refused or broken off: no request leaves a file open.
     await vi.waitFor(() => { expect(openFiles()).toBe(0); });
     await server?.stop();
@@ -561,7 +562,22 @@ describe('companion avatar route', () => {
       }
     };
 
+    /** Stops the clock this long after the file was written. */
+    const stopClockAfter = (ms: number): void => {
+      vi.setSystemTime(statSync(avatarPath(HERS, 'models', 'desk.vrm')).ctimeMs + ms);
+    };
+
+    it('hashes it again for every request while it is only just written', async () => {
+      stopClockAfter(900);
+      const reads = await countReads(async () => {
+        await ask(bigFile);
+        await ask(bigFile);
+      });
+      expect(reads.bytes).toBe(4 * big.byteLength);
+    });
+
     it('hashes it once and never holds more than 64 KiB of it at a time', async () => {
+      stopClockAfter(1_100);
       const first = await countReads(async () => {
         const replies = await Promise.all([ask(bigFile), ask(bigFile), ask(bigFile)]);
         for (const reply of replies) expect(reply.body.equals(big)).toBe(true);

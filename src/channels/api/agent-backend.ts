@@ -505,7 +505,7 @@ export class AgentApiBackend {
         directory: this.shardDirectory,
         parentCompanionId: this.companionId as CompanionId,
         frame,
-        author: { kind: 'operator_key', principalId: params.principal.id },
+        author: { kind: 'operator_key', principalId: params.principal.id, connectionId: params.connectionId },
       });
     } catch (error) {
       const failure = classifyCompanionUiShardActionFailure(error);

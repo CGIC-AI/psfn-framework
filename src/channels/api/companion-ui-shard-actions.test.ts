@@ -222,6 +222,7 @@ function keyBackend(directory: LiveShardDirectory): AgentApiBackend {
 }
 
 const KEY_PRINCIPAL = { id: 'operator-key-principal', mode: 'api_key' as const };
+const KEY_SOCKET = { principal: KEY_PRINCIPAL, connectionId: 'key-socket' };
 const DENIED = {
   ok: false,
   error: {
@@ -241,12 +242,12 @@ describe('AgentApiBackend operator-key Companion UI shard actions (m1is8)', () =
     const instance = keyBackend(shardDirectory(fromAny(handleMessage)));
 
     await expect(instance.handleCompanionUiKeyShardAction({
-      requestId: 'r1', principal: KEY_PRINCIPAL, rawBodyBase64Url: keyFrame('shards.list', {}),
+      requestId: 'r1', ...KEY_SOCKET, rawBodyBase64Url: keyFrame('shards.list', {}),
     })).resolves.toMatchObject({ ok: true, response: [{ shardId: SHARD_ID, availability: 'available' }] });
 
     await expect(instance.handleCompanionUiKeyShardAction({
       requestId: 'r2',
-      principal: KEY_PRINCIPAL,
+      ...KEY_SOCKET,
       rawBodyBase64Url: keyFrame('shards.interact', { shardId: SHARD_ID, content: 'bounded question' }),
     })).resolves.toMatchObject({ ok: true, response: { content: 'shard reply' } });
     expect(handleMessage).toHaveBeenCalledWith(expect.objectContaining({
@@ -257,12 +258,28 @@ describe('AgentApiBackend operator-key Companion UI shard actions (m1is8)', () =
 
     await expect(instance.handleCompanionUiKeyShardAction({
       requestId: 'r3',
-      principal: KEY_PRINCIPAL,
+      ...KEY_SOCKET,
       rawBodyBase64Url: keyFrame('shards.history', { shardId: SHARD_ID }),
     })).resolves.toMatchObject({
       ok: true,
       response: [{ role: 'user', content: 'bounded question' }, { role: 'assistant', content: 'shard reply' }],
     });
+  });
+
+  it('names a turn by the socket that sent it, not by the request id a browser chose', async () => {
+    const handleMessage = vi.fn(async () => ({
+      content: 'shard reply', channelId: `shard:${SHARD_ID}:human`, metadata: { inputTokens: 3, outputTokens: 4 },
+    }));
+    const instance = keyBackend(shardDirectory(fromAny(handleMessage)));
+    for (const connectionId of ['key-socket', 'other-key-socket']) {
+      await expect(instance.handleCompanionUiKeyShardAction({
+        requestId: 'r1', principal: KEY_PRINCIPAL, connectionId,
+        rawBodyBase64Url: keyFrame('shards.interact', { shardId: SHARD_ID, content: 'the same request id' }),
+      })).resolves.toMatchObject({ ok: true });
+    }
+    const identities = (handleMessage.mock.calls as unknown as Array<[{ routing: { cancellationId: string } }]>)
+      .map(([message]) => message.routing.cancellationId);
+    expect(new Set(identities).size).toBe(2);
   });
 
   it('denies non-key principals, scoped keys, non-canonical bodies, and interrupts beyond the key ceiling', async () => {
@@ -271,22 +288,22 @@ describe('AgentApiBackend operator-key Companion UI shard actions (m1is8)', () =
     const list = keyFrame('shards.list', {});
 
     await expect(instance.handleCompanionUiKeyShardAction({
-      requestId: 'r1', principal: { id: 'local', mode: 'insecure_local' }, rawBodyBase64Url: list,
+      requestId: 'r1', ...KEY_SOCKET, principal: { id: 'local', mode: 'insecure_local' }, rawBodyBase64Url: list,
     })).resolves.toEqual(DENIED);
     await expect(instance.handleCompanionUiKeyShardAction({
-      requestId: 'r2', principal: { ...KEY_PRINCIPAL, scope: 'satellite' }, rawBodyBase64Url: list,
+      requestId: 'r2', ...KEY_SOCKET, principal: { ...KEY_PRINCIPAL, scope: 'satellite' }, rawBodyBase64Url: list,
     })).resolves.toEqual(DENIED);
     await expect(instance.handleCompanionUiKeyShardAction({
-      requestId: 'r3', principal: KEY_PRINCIPAL, rawBodyBase64Url: `${list}=`,
+      requestId: 'r3', ...KEY_SOCKET, rawBodyBase64Url: `${list}=`,
     })).resolves.toEqual(DENIED);
     await expect(instance.handleCompanionUiKeyShardAction({
       requestId: 'r4',
-      principal: KEY_PRINCIPAL,
+      ...KEY_SOCKET,
       rawBodyBase64Url: keyFrame('shards.interrupt', { shardId: SHARD_ID, interactionId: 'interaction-1' }),
     })).resolves.toEqual(DENIED);
     await expect(instance.handleCompanionUiKeyShardAction({
       requestId: 'r5',
-      principal: KEY_PRINCIPAL,
+      ...KEY_SOCKET,
       rawBodyBase64Url: keyFrame('shards.history', { shardId: 'unknown-shard' }),
     })).resolves.toEqual(DENIED);
     expect(handleMessage).not.toHaveBeenCalled();

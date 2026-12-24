@@ -62,12 +62,13 @@ export interface ShardChatResponse {
  * Who is speaking to a selected shard. A fleet human carries the verified
  * attachment of their Hub device or browser; an operator-key session is the
  * human authority itself (the bearer, exactly as on the REST API) and carries
- * only the gateway-authenticated key principal id (psfn-framework-m1is8).
+ * only the gateway-authenticated key principal id (psfn-framework-m1is8). Each
+ * names the connection it speaks through, which owns the turns it starts.
  */
 export type ShardChatAuthor =
   | Readonly<{ kind: 'hub_attachment'; attachment: HubDeviceAttachmentSnapshot }>
   | Readonly<{ kind: 'browser_session'; attachment: BrowserSessionAttachmentSnapshot }>
-  | Readonly<{ kind: 'operator_key'; principalId: string }>;
+  | Readonly<{ kind: 'operator_key'; principalId: string; connectionId: string }>;
 
 /**
  * Server-owned live-shard surface. Callers must provide both the authenticated

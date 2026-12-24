@@ -39,13 +39,15 @@ function runtime(result: unknown = { ok: true, response: [] }) {
 const socket = { interrupt: () => false };
 
 describe('Companion UI agent-owned frames', () => {
-  it('sends an operator key frame as its principal and the exact raw body', async () => {
+  it('sends an operator key frame as its principal, its socket and the exact raw body', async () => {
     const port = runtime();
     const frame = compiled('shards.list');
-    await expect(dispatchCompanionUiShard({ compiled: frame, authority: operatorKey, socket, runtime: port }))
-      .resolves.toEqual({ handled: true, result: [] });
+    await expect(dispatchCompanionUiShard({
+      compiled: frame, authority: operatorKey, socket: { ...socket, connectionId: 'key-socket' }, runtime: port,
+    })).resolves.toEqual({ handled: true, result: [] });
     expect(port.handleCompanionUiKeyShardAction).toHaveBeenCalledWith(companionId, {
       principal: operatorKey.principal,
+      connectionId: 'key-socket',
       rawBodyBase64Url: Buffer.from(frame.target.body).toString('base64url'),
     });
     expect(port.handleCompanionUiShardAction).not.toHaveBeenCalled();
@@ -78,18 +80,21 @@ describe('Companion UI agent-owned frames', () => {
     expect(port.handleCompanionUiKeyShardAction).not.toHaveBeenCalled();
   });
 
-  it('fails closed on an agent denial and on a principal that is not a key', async () => {
+  it('fails closed on an agent denial and on anything but a key on a named socket', async () => {
     await expect(dispatchCompanionUiShard({
-      compiled: compiled('shards.list'), authority: operatorKey, socket,
+      compiled: compiled('shards.list'), authority: operatorKey, socket: { ...socket, connectionId: 'key-socket' },
       runtime: runtime({ ok: false, error: { status: 403, type: 'companion_ui_shard_action_denied', message: 'no' } }),
     })).rejects.toThrow('companion_ui_shard_action_denied');
     const port = runtime();
     await expect(dispatchCompanionUiShard({
       compiled: compiled('shards.list'),
       authority: { principal: { id: 'local', mode: 'insecure_local' }, headers: {} },
-      socket,
+      socket: { ...socket, connectionId: 'key-socket' },
       runtime: port,
     })).rejects.toThrow('api_key principal');
+    await expect(dispatchCompanionUiShard({
+      compiled: compiled('shards.list'), authority: operatorKey, socket, runtime: port,
+    }), 'a key whose socket has no name').rejects.toThrow('named socket');
     expect(port.handleCompanionUiKeyShardAction).not.toHaveBeenCalled();
   });
 

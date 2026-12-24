@@ -31,6 +31,11 @@ function browserTab(name: string, tab: string, companionId: string = parentCompa
   };
 }
 
+/** One of the sockets the holder of an operator key has open. */
+function keySocket(socket: string): ShardChatAuthor {
+  return { kind: 'operator_key', principalId: 'operator-key', connectionId: socket };
+}
+
 function fixture() {
   const messages: SubstrateMessage[] = [];
   /** Running turns by the identity the shard's agent was told to cancel them by. */
@@ -88,13 +93,21 @@ describe('LiveShardDirectory interruption (psfn-framework-13otc)', () => {
     expect(stopped).toEqual(['two', 'one']);
   });
 
-  it('lets one tab of a person stop only what that tab started', async () => {
-    const { say, interrupt, stopped } = fixture();
-    const reply = say(browserTab('one', 'first'), 'request');
-    expect(interrupt(browserTab('one', 'second'), 'request')).toBe(false);
-    expect(stopped).toEqual([]);
-    expect(interrupt(browserTab('one', 'first'), 'request')).toBe(true);
-    await reply;
+  it.each([
+    ['tab of a person', (tab: string) => browserTab('one', tab)],
+    ['socket of a key owner', keySocket],
+  ])('lets one %s stop only what it started', async (_name, socket) => {
+    const { say, interrupt, running } = fixture();
+    const first = say(socket('first'), 'same-id');
+    expect(interrupt(socket('second'), 'same-id')).toBe(false);
+    const second = say(socket('second'), 'same-id');
+    expect(running.size).toBe(2);
+
+    expect(interrupt(socket('first'), 'same-id')).toBe(true);
+    await first;
+    expect(running.size).toBe(1);
+    expect(interrupt(socket('second'), 'same-id')).toBe(true);
+    await second;
   });
 });
 

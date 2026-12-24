@@ -351,14 +351,12 @@ function normalizeDirectoryText(
 }
 
 /**
- * Browsers choose request ids, so two people may choose the same one: a live
+ * Browsers choose request ids, so two sockets may choose the same one: a live
  * turn is named by the connection that started it as well (psfn-framework-13otc).
  */
 function shardTurnIdentity(author: ShardChatAuthor, requestId: string): string {
-  const sender = author.kind === 'operator_key'
-    ? author.principalId
-    : author.attachment.deviceActor.connectionId;
-  return JSON.stringify([sender, requestId]);
+  const { connectionId } = author.kind === 'operator_key' ? author : author.attachment.deviceActor;
+  return JSON.stringify([connectionId, requestId]);
 }
 
 /**

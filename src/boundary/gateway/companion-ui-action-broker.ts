@@ -43,6 +43,8 @@ export interface CompanionUiSocketHooks {
   readonly onReplyDelta?: (text: string) => void;
   /** Stops one of this socket's own turns; false when it is not running that turn. */
   readonly interrupt: (interactionId: string) => boolean;
+  /** Names an operator key's socket to the agent; for a fleet human the attachment does. */
+  readonly connectionId?: string;
 }
 
 /** One frame as its socket hands it on, not yet authorized. */

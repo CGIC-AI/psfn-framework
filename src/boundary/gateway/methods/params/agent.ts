@@ -92,7 +92,8 @@ export const agentMethodParamDecoders = {
     }),
   ])),
   'api.companion-ui.key-shard.action': agentDecoder('api.companion-ui.key-shard.action', strictObject({
-    requestId: nonEmptyCanonicalString, principal: apiPrincipal, rawBodyBase64Url: nonEmptyCanonicalString,
+    requestId: nonEmptyCanonicalString, principal: apiPrincipal,
+    connectionId: nonEmptyCanonicalString, rawBodyBase64Url: nonEmptyCanonicalString,
   })),
   'shard.directory.owner': agentDecoder('shard.directory.owner', strictObject({ shardId: nonEmptyCanonicalString })),
   'api.telemetry.ingest': agentDecoder('api.telemetry.ingest', strictObject({ event: unknownRecord })),

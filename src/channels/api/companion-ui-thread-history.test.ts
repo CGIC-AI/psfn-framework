@@ -196,7 +196,7 @@ describe('Companion UI main-thread history (jtr6e)', () => {
       }),
     });
     const history = async (): Promise<unknown> => await instance.handleCompanionUiKeyShardAction({
-      requestId: 'history', principal: KEY_A, rawBodyBase64Url: keyFrame('conversation.history'),
+      requestId: 'history', principal: KEY_A, connectionId: 'key-socket', rawBodyBase64Url: keyFrame('conversation.history'),
     });
     const reply = instance.handleChatCompletion({
       requestId: 'message-1',
@@ -227,7 +227,7 @@ describe('Companion UI main-thread history (jtr6e)', () => {
     const instance = backend(manager);
 
     await expect(instance.handleCompanionUiKeyShardAction({
-      requestId: 'r1', principal: KEY_A, rawBodyBase64Url: keyFrame('conversation.history'),
+      requestId: 'r1', principal: KEY_A, connectionId: 'key-socket', rawBodyBase64Url: keyFrame('conversation.history'),
     })).resolves.toEqual({
       ok: true,
       response: [
@@ -236,7 +236,7 @@ describe('Companion UI main-thread history (jtr6e)', () => {
       ],
     });
     await expect(instance.handleCompanionUiKeyShardAction({
-      requestId: 'r2', principal: KEY_B, rawBodyBase64Url: keyFrame('conversation.history'),
+      requestId: 'r2', principal: KEY_B, connectionId: 'key-socket', rawBodyBase64Url: keyFrame('conversation.history'),
     })).resolves.toMatchObject({ ok: true, response: [{ content: 'theirs' }, { content: 'their reply' }] });
   });
 
@@ -246,13 +246,13 @@ describe('Companion UI main-thread history (jtr6e)', () => {
     const denied = { ok: false, error: expect.objectContaining({ status: 403 }) };
 
     await expect(instance.handleCompanionUiKeyShardAction({
-      requestId: 'r1', principal: { ...KEY_A, scope: 'satellite' }, rawBodyBase64Url: keyFrame('conversation.history'),
+      requestId: 'r1', principal: { ...KEY_A, scope: 'satellite' }, connectionId: 'key-socket', rawBodyBase64Url: keyFrame('conversation.history'),
     })).resolves.toMatchObject(denied);
     await expect(instance.handleCompanionUiKeyShardAction({
-      requestId: 'r2', principal: { id: 'local', mode: 'insecure_local' }, rawBodyBase64Url: keyFrame('conversation.history'),
+      requestId: 'r2', principal: { id: 'local', mode: 'insecure_local' }, connectionId: 'key-socket', rawBodyBase64Url: keyFrame('conversation.history'),
     })).resolves.toMatchObject(denied);
     await expect(instance.handleCompanionUiKeyShardAction({
-      requestId: 'r3', principal: KEY_A, rawBodyBase64Url: keyFrame('conversation.history', { limit: 1000 }),
+      requestId: 'r3', principal: KEY_A, connectionId: 'key-socket', rawBodyBase64Url: keyFrame('conversation.history', { limit: 1000 }),
     })).resolves.toMatchObject(denied);
   });
 

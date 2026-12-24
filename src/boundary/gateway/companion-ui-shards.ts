@@ -39,8 +39,7 @@ export async function dispatchCompanionUiShard(input: Readonly<{
   }
   if (frame.resource === 'shards.interrupt') {
     const { shardId, interactionId } = frame.body as Readonly<{ shardId: string; interactionId: string }>;
-    // The agent knows a shard turn only by its browser-chosen id, so the
-    // socket that started it is checked here.
+    // Ends this socket's own wait for the reply; the agent then stops the turn.
     if (!socket.interrupt(interactionId)) {
       return Object.freeze({
         handled: true,
@@ -63,9 +62,10 @@ export async function dispatchCompanionUiShard(input: Readonly<{
 async function requestAgent(input: Readonly<{
   compiled: CompiledCompanionUiAction;
   authority: CompanionUiTurnAuthority;
+  socket: CompanionUiSocketHooks;
   runtime: CompanionUiShardRuntimePort;
 }>): Promise<ApiCompanionUiShardActionRpcResult> {
-  const { compiled, authority, runtime } = input;
+  const { compiled, authority, socket, runtime } = input;
   const { companionId } = compiled.target;
   const { browserAttachment, companionUiCapability, hubDevicePrincipal, hubDeviceAttachment } = authority;
   const fleetHuman = { principal: authority.principal, headers: authority.headers };
@@ -89,11 +89,12 @@ async function requestAgent(input: Readonly<{
       companionUiCapability,
     });
   }
-  if (authority.principal.mode !== 'api_key') {
-    throw new Error('Companion UI key shard action requires an api_key principal');
+  if (authority.principal.mode !== 'api_key' || !socket.connectionId) {
+    throw new Error('Companion UI key shard action requires an api_key principal on a named socket');
   }
   return await runtime.handleCompanionUiKeyShardAction(companionId, {
     principal: authority.principal,
+    connectionId: socket.connectionId,
     rawBodyBase64Url: Buffer.from(compiled.target.body).toString('base64url'),
   });
 }

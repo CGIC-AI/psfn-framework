@@ -288,6 +288,8 @@ export type ApiCompanionUiShardActionRpcParams = ApiCompanionUiShardAction & Rea
 export interface ApiCompanionUiKeyShardActionRpcParams {
   requestId: string;
   principal: ApiAuthPrincipal;
+  /** The key session's socket, made by the gateway; one key may have several open. */
+  connectionId: string;
   rawBodyBase64Url: string;
 }
 

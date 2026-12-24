@@ -499,7 +499,8 @@ all of them:
 - `conversation.interrupt` aborts that signal. Every socket has a
   `CompanionUiInteractions` of its own, shared by typed, touch, spoken and
   interrupt frames, so a socket can stop only its own turns and equal request
-  ids on two sockets never collide.
+  ids on two sockets never collide. The agent names a running shard turn by the
+  same pair: the connection id the gateway gave the socket, and the request id.
 
 A turn belongs to the thread, not to the socket: closing the connection does
 not abort it, and where the thread outlives the connection its reply is found

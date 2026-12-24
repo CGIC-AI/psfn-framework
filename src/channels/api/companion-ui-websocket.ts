@@ -599,12 +599,13 @@ export class CompanionUiWebSocketAdapter {
   /** Key path: the key IS the human authority. */
   private operatorKeySession(companionId: CompanionId, operatorKey: string): DirectSession {
     const principal = principalFromApiKeyToken(operatorKey);
+    const connectionId = randomUUID();
     return {
       device: OPERATOR_KEY_DEVICE,
       companionId,
       principalId: principal.id,
       physicalCeiling: this.directCeiling,
-      execute: frame => this.config.operatorActionBroker!.execute({ ...frame, principal }),
+      execute: frame => this.config.operatorActionBroker!.execute({ ...frame, principal, connectionId }),
     };
   }
 

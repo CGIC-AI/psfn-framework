@@ -513,7 +513,7 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
   const broker = {
     resolveAuthorizationContext: (input: unknown) => authority.resolveAuthorizationContext(input),
     displayStateBinding: (context: FleetAuthorizationContext) => createHash('sha256')
-      .update(`${context.principalId}:${context.authority.globalAuthEpoch}`).digest('base64url'),
+      .update(`${context.principalId}:${context.authority.globalAuthEpoch}`).digest('hex'),
   };
   const attachHubHuman = async (input: {
     connection: { companionId: string; connectionId: string };

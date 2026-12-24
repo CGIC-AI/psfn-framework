@@ -91,8 +91,11 @@ function digestId(id: string): string {
 }
 
 const ERROR_KEY = /^(?:error|err|cause)$|Error$/;
+// The underscore tells a code of ours from a single word or a typed name.
+const ERROR_CODE = /^(?=.{1,64}$)[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
 const ERROR_NAME = /^[A-Z][A-Za-z]{2,47}Error$/;
-const LEADING_ERROR_NAMES = /^(?:[A-Z][A-Za-z]{2,47}Error\b\W*)+/;
+// `String(error)` puts one class before a colon; a described error starts with all of its classes.
+const LEADING_ERROR_NAMES = /^[A-Z][A-Za-z]{2,47}Error(?=:|$)|^(?:[A-Z][A-Za-z]{2,47}Error )+(?=.*\[REDACTED_ERROR_DETAIL\]$)/;
 const ERROR_SIGNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\btimed? ?out\b|\bdeadline exceeded\b/i, 'timeout'],
   [/\b(?:aborted|cancell?ed)\b/i, 'cancelled'],
@@ -106,8 +109,11 @@ const ERROR_SIGNS: ReadonlyArray<readonly [RegExp, string]> = [
  * the text, which can quote a prompt, a reply or a file. The result describes
  * itself unchanged, because a record is sanitized once per sink.
  */
-function describeErrorText(text: string): string {
-  const facts = new Set(LEADING_ERROR_NAMES.exec(text)?.[0].match(/\w+/g));
+function describeErrorText(
+  text: string,
+  names: readonly string[] = LEADING_ERROR_NAMES.exec(text)?.[0].match(/\w+/g) ?? [],
+): string {
+  const facts = new Set(names);
   for (const code of text.match(/\bE[A-Z0-9]{2,20}\b/g) ?? []) {
     if (Object.hasOwn(constants.errno, code)) facts.add(code);
   }
@@ -133,7 +139,7 @@ function describeError(error: Error): string {
     const { code, status } = entry as { code?: unknown; status?: unknown };
     return `${typeof code === 'string' ? code : ''}\n${typeof status === 'number' ? `status ${status}` : ''}\n${entry.message}`;
   });
-  return describeErrorText([...names, ...details].join('\n'));
+  return describeErrorText(details.join('\n'), names);
 }
 
 function isOperationalString(key: string, value: string): boolean {
@@ -242,9 +248,11 @@ export function sanitizeOperationalMetadata(value: unknown): unknown {
       return sanitizeDiagnosticValue(entry, key);
     }
     if (typeof entry === 'string') {
-      if (ERROR_KEY.test(key)) return REASON_CODE.test(entry) ? entry : describeErrorText(entry);
       if (DIGESTED_ID_KEYS.has(key)) return digestId(entry);
-      return isOperationalString(key, entry) ? sanitizeDiagnosticText(entry) : CONTENT_VALUE;
+      const isError = ERROR_KEY.test(key);
+      const text = sanitizeDiagnosticText(entry);
+      if (isError ? ERROR_CODE.test(text) : isOperationalString(key, text)) return text;
+      return isError || entry.endsWith(ERROR_DETAIL_VALUE) ? describeErrorText(entry) : CONTENT_VALUE;
     }
     if (entry === null || typeof entry !== 'object') return sanitizeDiagnosticValue(entry, key);
     if (seen.has(entry)) return '[CIRCULAR]';

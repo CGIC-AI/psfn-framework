@@ -136,8 +136,31 @@ describe('facts an operator needs from a log line', () => {
       cause: 'read_failed',
       parseError: '[REDACTED_ERROR_DETAIL]',
     });
-    const { failures: _objects, ...strings } = described as Record<string, unknown>;
-    expect(sanitizeOperationalMetadata(strings)).toEqual(strings);
+    expect(sanitizeOperationalMetadata(described)).toEqual(described);
+  });
+
+  it('takes a word of an error text for a code or a class name only in the form our own source writes', () => {
+    const hidden = {
+      error: 'sk-invented-for-this-test', err: 'sk_invented_for_this_test', cause: 'token:expired',
+      lastError: 'example-surprise-party', saveError: 'example', loadError: 'ExampleIsIllError TellNobodyError and more',
+    };
+    const described = sanitizeOperationalMetadata(hidden);
+    expect(described).toEqual(Object.fromEntries(Object.keys(hidden).map(key => [key, '[REDACTED_ERROR_DETAIL]'])));
+    expect(sanitizeOperationalMetadata(described)).toEqual(described);
+  });
+
+  it('names every class of a long cause chain, the same after every sink', () => {
+    const names = ['FirstError', 'SecondError', 'ThirdError', 'FourthError', 'FifthError', 'SixthError'];
+    const error = names.reduceRight<Error | undefined>((cause, name) => Object.assign(new Error('private words', { cause }), { name }), undefined);
+    const described = sanitizeOperationalMetadata({ error });
+    expect(described).toEqual({ error: `${names.join(' ')} [REDACTED_ERROR_DETAIL]` });
+    expect(sanitizeOperationalMetadata(described)).toEqual(described);
+  });
+
+  it('hides a value the secret filter changes, the same after every sink', () => {
+    const printed = sanitizeOperationalMetadata({ reason: 'token:expired', status: 'Bearer example.credential' });
+    expect(printed).toEqual({ reason: '[REDACTED_CONTENT]', status: '[REDACTED_CONTENT]' });
+    expect(sanitizeOperationalMetadata(printed)).toEqual(printed);
   });
 
   it('finishes on an error that is its own cause', () => {

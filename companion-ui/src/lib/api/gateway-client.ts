@@ -46,6 +46,8 @@ import {
   type CompanionUiResource,
 } from './gateway-protocol.js';
 
+/** A browser lets a page close with 1000 or 3000 to 4999 only, and throws for the 1002 of the protocol. */
+const PROTOCOL_ERROR = 4002;
 const SOCKET_OPEN = 1;
 const SOCKET_CLOSING = 2;
 const SOCKET_CLOSED = 3;
@@ -214,8 +216,8 @@ export class CompanionGatewayClient {
           return;
         }
         const error = this.emitLocalError('Companion attachment handshake timed out', false);
-        socket.close(1002, 'Handshake timeout');
         settle(error);
+        socket.close(PROTOCOL_ERROR, 'Handshake timeout');
       }, this.handshakeTimeoutMs);
       const socket = this.createSocket(this.options.url);
       this.socket = socket;
@@ -950,7 +952,7 @@ export class CompanionGatewayClient {
 
   private failProtocol(message: string, cause?: unknown): false {
     this.emitLocalError(message, false, cause);
-    this.socket?.close(1002, 'Protocol error');
+    this.socket?.close(PROTOCOL_ERROR, 'Protocol error');
     return false;
   }
 

@@ -19,7 +19,11 @@ class FakeSocket implements SatelliteHubWebSocketLike {
   private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
 
   send(data: string | ArrayBuffer | ArrayBufferView): void { this.sent.push(String(data)); }
-  close(code?: number, reason?: string): void { this.end(code ?? 1005, reason ?? ''); }
+  close(code?: number, reason?: string): void {
+    // As a browser does. Thrown out of a timer or a message, it is seen by nobody.
+    if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) throw new DOMException(`${code} may not be sent`, 'InvalidAccessError');
+    this.end(code ?? 1005, reason ?? '');
+  }
   addEventListener(type: string, listener: (event: unknown) => void): void {
     this.listeners.set(type, [...this.listeners.get(type) ?? [], listener]);
   }
@@ -234,6 +238,18 @@ describe('the line to her', () => {
       expect(page.view().phase).toBe('here');
     },
   );
+
+  it('tries again after a line that nobody answers, and after a frame it does not know', async () => {
+    const page = setup();
+    await page.flush();
+    await vi.advanceTimersByTimeAsync(10_500);
+    expect(page.sockets).toHaveLength(2);
+    await page.openLine();
+    expect(page.view().phase).toBe('here');
+    page.sockets[1]!.message({ type: 'surprise' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(page.sockets).toHaveLength(3);
+  });
 
   it('waits longer each time, also when the line opens and closes at once', async () => {
     const page = setup();

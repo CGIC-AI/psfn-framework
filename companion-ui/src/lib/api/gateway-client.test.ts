@@ -16,6 +16,8 @@ class FakeSocket implements SatelliteHubWebSocketLike {
   }
 
   close(code?: number, reason?: string): void {
+    // As a browser does. Thrown out of a timer or a message, it is seen by nobody.
+    if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) throw new DOMException(`${code} may not be sent`, 'InvalidAccessError');
     this.closeCalls.push([code, reason]);
     this.readyState = 3;
     this.dispatch('close');
@@ -145,7 +147,7 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     client.sendUserText('hello');
     for (const frame of frames) socket.message(frame);
     await flushAsyncMessage();
-    expect(socket.closeCalls.at(-1)?.[0]).toBe(1002);
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(4002);
   });
 
   it('fails closed on a delta after the terminal result', async () => {
@@ -155,7 +157,7 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     socket.message(reply('turn-1', 'done'));
     socket.message(delta('turn-1', 0, 'stale'));
     await flushAsyncMessage();
-    expect(socket.closeCalls.at(-1)?.[0]).toBe(1002);
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(4002);
   });
 
   it('stops rendering an interrupted reply, accepts its cancelled terminal and serves the next request', async () => {
@@ -286,7 +288,7 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     for (const message of [{ ...question, pending: false }, { ...question, role: 'assistant' }]) {
       const { histories, closes } = await read(message);
       expect(histories).toEqual([]);
-      expect(closes.at(-1)?.[0]).toBe(1002);
+      expect(closes.at(-1)?.[0]).toBe(4002);
     }
   });
 
@@ -312,7 +314,7 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
       { role: 'system', content: 'not a thread message', createdAt: 1 },
     ] });
     await flushAsyncMessage();
-    expect(socket.closeCalls.at(-1)?.[0]).toBe(1002);
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(4002);
   });
 });
 
@@ -454,7 +456,7 @@ describe('hearing her replies', () => {
 
     message({ role: 'user', content: '', final: true });
     await flushAsyncMessage();
-    expect(socket.closeCalls.at(-1)?.[0]).toBe(1002);
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(4002);
     store.destroy();
   });
 
@@ -487,7 +489,7 @@ describe('hearing her replies', () => {
     await microphoneOn(client, socket, 'mic-1');
     for (const frame of frames) socket.message(frame);
     await flushAsyncMessage();
-    expect(socket.closeCalls.at(-1)?.[0]).toBe(1002);
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(4002);
   });
 });
 
@@ -511,7 +513,7 @@ describe('showing her body', () => {
     expect(socket.closeCalls).toEqual([]);
     socket.message(READY);
     await flushAsyncMessage();
-    expect(socket.closeCalls.at(-1)?.[0]).toBe(1002);
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(4002);
   });
 
   it('says so from the start when the page already shows her', async () => {
@@ -1201,7 +1203,21 @@ describe('CompanionGatewayClient', () => {
     socket.message(malformed);
 
     await expect(connecting).rejects.toThrow(/closed before attachment was ready/u);
-    expect(socket.closeCalls).toContainEqual([1002, 'Protocol error']);
+    expect(socket.closeCalls).toContainEqual([4002, 'Protocol error']);
+  });
+
+  it('gives up on a gateway that never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      const socket = new FakeSocket();
+      const client = new CompanionGatewayClient({ url: 'wss://fleet.example.test/ws', webSocketFactory: () => socket });
+      const connecting = expect(client.connect()).rejects.toThrow('Companion attachment handshake timed out');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await connecting;
+      expect(socket.closeCalls).toEqual([[4002, 'Handshake timeout']]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('fails closed on replayed, uncorrelated, or structurally incomplete results', async () => {
@@ -1211,7 +1227,7 @@ describe('CompanionGatewayClient', () => {
     socket.message({ schemaVersion: 1, type: 'result', requestId: 'request-replayed', ok: true });
     await flushAsyncMessage();
 
-    expect(socket.closeCalls).toContainEqual([1002, 'Protocol error']);
+    expect(socket.closeCalls).toContainEqual([4002, 'Protocol error']);
   });
 
   it('uses exact confirmation, artifact, interrupt, and touch action families', async () => {

@@ -16,6 +16,7 @@ function captureFixture() {
   return {
     startFromUserGesture: vi.fn(async () => undefined),
     hold: vi.fn(() => true),
+    pause: vi.fn(async () => true),
     resume: vi.fn(async () => true),
     stop: vi.fn(async () => undefined),
   };
@@ -115,7 +116,6 @@ describe('useBrowserMicrophone', () => {
       act(() => { result.current.hold(); });
       act(() => { vi.advanceTimersByTime(30_000); });
       // Lost once more while it waits: that starts no new minute.
-      capture.hold.mockReturnValue(false);
       capture.resume.mockResolvedValue(false);
       await act(() => result.current.resume());
       act(() => { result.current.hold(); });

@@ -65,8 +65,8 @@ client drops its connection on an event it does not know:
 - Event stream (`GET /v1/companion/events`), which the Hub reads for its own
   devices: add `embodiment.v1` to the `caps` parameter.
 
-Ask only while something can draw her: it is how her tool knows whether a screen
-can show her. For a message from a page that is connected directly and has
+Ask only while something can draw her, and stop while the page is in the
+background: it is how her tool knows whether a screen can show her. For a message from a page that is connected directly and has
 `embodiment.v1` right then, her prompt also says that the person sees her body
 now and that she can wave or smile with `embody`. A page whose replies are read
 aloud (`speech.v1`) has her write words that can be spoken.

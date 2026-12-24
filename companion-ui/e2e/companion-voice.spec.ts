@@ -24,6 +24,8 @@ interface Connection {
   chunks: number;
   /** The stream has failed; sound that was on its way is not answered. */
   deaf: boolean;
+  /** What was being said when the microphone goes off. */
+  lastWords: string;
   emit(event: unknown): void;
   send(frame: Record<string, unknown>): void;
 }
@@ -53,7 +55,7 @@ async function openPage(page: Page, idleMs = 3_600_000) {
   await page.routeWebSocket('**/companion-ui/companions/*/ws', socket => {
     const send = (frame: Record<string, unknown>) => { socket.send(JSON.stringify({ schemaVersion: 1, ...frame })); };
     const connection: Connection = {
-      socket, controls: [], hears: false, chunks: 0, deaf: false, send, emit: event => { send({ type: 'event', event }); },
+      socket, controls: [], hears: false, chunks: 0, deaf: false, lastWords: '', send, emit: event => { send({ type: 'event', event }); },
     };
     connections.push(connection);
     socket.onMessage(raw => {
@@ -75,6 +77,9 @@ async function openPage(page: Page, idleMs = 3_600_000) {
         connection.controls.push(frame);
         connection.deaf = false;
         const answer = { 'audio.start': 'audio.ready', 'audio.stop': 'audio.stopped' }[frame.type as string];
+        if (frame.type === 'audio.stop' && connection.lastWords) {
+          connection.emit({ type: 'message', data: { role: 'user', content: connection.lastWords, live: true } });
+        }
         if (answer) send({ type: answer, requestId: frame.requestId });
       } else {
         const results: Record<string, unknown> = {
@@ -232,6 +237,8 @@ test('renews the session in a pause of the conversation and goes on listening', 
   await expect.poll(() => connections[0]!.chunks).toBeGreaterThan(20);
   // Due after four seconds. A page that thought a microphone too busy for it would wait for ten.
   await expect.poll(() => connections.length, { timeout: 8_000 }).toBe(2);
+  // What was said so far had been written down first.
+  expect(connections[0]!.controls.map(control => control.type)).toEqual(['audio.start', 'audio.stop']);
   await expect.poll(() => connections[1]!.chunks).toBeGreaterThan(50);
   expect(connections[1]!.controls.map(control => control.type)).toEqual(['audio.start']);
   expect(connections[1]!.hears).toBe(true);
@@ -244,6 +251,28 @@ test('renews the session in a pause of the conversation and goes on listening', 
   await expect.poll(() => connections.length, { timeout: 12_000 }).toBe(3);
   await expect(page.getByRole('button', { name: 'Start hands-free voice', exact: true })).toBeEnabled();
   expect(connections[2]!.controls).toEqual([]);
+});
+
+test('answers words that were being said when the session was due, and renews after that', async ({ page }) => {
+  const { connections } = await openPage(page, 8_000);
+  const connection = connections[0]!;
+  await handsFree(page);
+  connection.lastWords = 'What day is it';
+  const types = () => connection.controls.map(control => control.type);
+  await expect.poll(types, { timeout: 8_000 }).toEqual(['audio.start', 'audio.stop', 'audio.start']);
+  expect(connections).toHaveLength(1);
+  const heard = connection.chunks;
+  const { requestId } = connection.controls[0]!;
+  connection.send({ type: 'audio.turn.started', requestId });
+  connection.emit({ type: 'message', data: { role: 'user', content: 'What day is it', final: true } });
+  connection.emit({ type: 'message', data: { role: 'assistant', content: 'It is Friday.', final: true } });
+  connection.send({ type: 'audio.turn.ended', requestId });
+  connection.lastWords = '';
+  // It goes on listening on the same connection meanwhile.
+  await expect.poll(() => connection.chunks).toBeGreaterThan(heard + 20);
+  await expect.poll(() => connections.length, { timeout: 8_000 }).toBe(2);
+  await expect.poll(() => connections[1]!.chunks).toBeGreaterThan(20);
+  await expect(microphone(page)).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('listens again after a short loss of the network, to the same person only', async ({ page, context }) => {

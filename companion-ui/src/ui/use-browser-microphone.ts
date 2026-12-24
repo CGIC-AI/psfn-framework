@@ -29,6 +29,7 @@ export function shouldInterruptForMicrophoneSpeech(input: {
 interface CaptureLike {
   startFromUserGesture(): Promise<void>;
   hold(): boolean;
+  pause(): Promise<boolean>;
   resume(): Promise<boolean>;
   stop(): Promise<void>;
 }
@@ -81,9 +82,14 @@ export function useBrowserMicrophone(
   const createWakeLockRef = useRef(options.createWakeLock);
   createWakeLockRef.current = options.createWakeLock;
 
+  const endHold = useCallback(() => {
+    window.clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = undefined;
+  }, []);
+
   const stop = useCallback(async () => {
     const attempt = ++attemptRef.current;
-    window.clearTimeout(holdTimerRef.current);
+    endHold();
     const capture = captureRef.current;
     const wakeLock = wakeLockRef.current;
     captureRef.current = null;
@@ -99,18 +105,25 @@ export function useBrowserMicrophone(
   const hold = useCallback(() => {
     if (!captureRef.current?.hold()) return;
     setState(current => ({ ...current, detail: 'The connection was lost. The microphone goes on when it is back.' }));
-    holdTimerRef.current = window.setTimeout(() => {
+    // Lost once more while it waits: that starts no new minute.
+    holdTimerRef.current ??= window.setTimeout(() => {
       void stop();
       setState(failedState('The connection was gone for a minute, so the microphone is off. Switch it on to go on talking.'));
     }, HOLD_MS);
   }, [stop]);
+
+  /**
+   * Has what was said so far written down, before the page gives up its connection. The microphone stays on.
+   * True when it now waits for `resume`.
+   */
+  const pause = useCallback(async () => await captureRef.current?.pause() ?? false, []);
 
   /** Lets a held microphone listen on the connection that is there now. */
   const resume = useCallback(async () => {
     const capture = captureRef.current;
     try {
       if (!await capture?.resume()) return;
-      window.clearTimeout(holdTimerRef.current);
+      endHold();
       setState(current => ({ ...current, detail: listeningRef.current }));
     } catch (error) {
       if (captureRef.current !== capture) return;
@@ -132,7 +145,7 @@ export function useBrowserMicrophone(
     const onFailure = (error: Error) => {
       if (!capture || attemptRef.current !== attempt || captureRef.current !== capture) return;
       captureRef.current = null;
-      window.clearTimeout(holdTimerRef.current);
+      endHold();
       const wakeLock = wakeLockRef.current;
       wakeLockRef.current = null;
       void wakeLock?.release();
@@ -190,5 +203,5 @@ export function useBrowserMicrophone(
     wakeLockRef.current = null;
   }, []);
 
-  return { state, startFromUserGesture, hold, resume, stop, supported } as const;
+  return { state, startFromUserGesture, hold, pause, resume, stop, supported } as const;
 }

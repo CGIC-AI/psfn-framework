@@ -8,10 +8,10 @@ import {
 
 /** Chunks of 20 ms under way at once: a round trip may last longer than one. The gateway accepts 32. */
 const MAX_UNANSWERED_PCM_CHUNKS = 16;
-/** Two seconds of speech may wait while the page or the line is busy. */
-const MAX_QUEUED_PCM_CHUNKS = 100;
-/** The last second heard without a connection is sent on the next one, so a renewal takes no words. */
-const HELD_PCM_CHUNKS = 50;
+/** Three seconds of speech may wait while the page or the line is busy. */
+const MAX_QUEUED_PCM_CHUNKS = 150;
+/** The last two seconds heard without a stream are sent on the next one: a renewal takes about one, and no words. */
+const HELD_PCM_CHUNKS = 100;
 
 interface MicrophoneTrackLike {
   addEventListener(type: 'ended', listener: () => void): void;
@@ -130,13 +130,30 @@ export class BrowserMicrophoneCapture {
   /** The connection is gone, or about to go. True when a microphone is on that now waits for the next one. */
   hold(): boolean {
     this.holds += 1;
-    if (this.phase !== 'active') return false;
-    this.phase = 'held';
-    this.relayStarted = false;
-    return true;
+    if (this.phase === 'active') {
+      this.phase = 'held';
+      this.relayStarted = false;
+    }
+    return this.phase === 'held';
   }
 
-  /** Goes on with a new connection. False when nothing was held, or that connection is gone too. */
+  /**
+   * Like `hold`, while the connection is still there: what was said so far is written down first.
+   * False when no microphone is on, or none waits any more once that is done.
+   */
+  async pause(): Promise<boolean> {
+    if (!this.isActive()) return false;
+    this.hold();
+    const { holds } = this;
+    try {
+      await this.relay.stop();
+    } catch (error) {
+      if (this.holds === holds) this.fail(microphoneError(error));
+    }
+    return this.phase === 'held' && this.holds === holds;
+  }
+
+  /** Goes on with a new stream. False when nothing was held, or its connection is gone too. */
   async resume(): Promise<boolean> {
     if (this.phase !== 'held') return false;
     const { holds } = this;

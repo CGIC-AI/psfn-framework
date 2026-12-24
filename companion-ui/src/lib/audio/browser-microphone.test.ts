@@ -119,8 +119,8 @@ describe('BrowserMicrophoneCapture', () => {
       fixture.callbacks?.pcm(new Uint8Array(COMPANION_PCM_CHUNK_BYTES));
       taken += 1;
     }
-    // Two seconds may wait, and no more than the gateway accepts are on their way.
-    expect(taken).toBeLessThan(150);
+    // Three seconds may wait, and no more than the gateway accepts are on their way.
+    expect(taken).toBeLessThan(200);
     expect(fixture.failures[0]?.message).toMatch(/backlog/u);
     expect(answers.length).toBeLessThan(32);
 
@@ -132,7 +132,7 @@ describe('BrowserMicrophoneCapture', () => {
   const chunk = (value: number) => new Uint8Array(COMPANION_PCM_CHUNK_BYTES).fill(value);
   const sent = (relay: PcmAudioStreamPort) => vi.mocked(relay.write).mock.calls.map(([pcm]) => pcm[0]);
 
-  it('goes on after a lost connection with the last second it heard, in order', async () => {
+  it('goes on after a lost connection with the last two seconds it heard, in order', async () => {
     const fixture = captureFixture();
     await fixture.capture.startFromUserGesture();
     let lose!: (error: Error) => void;
@@ -140,16 +140,56 @@ describe('BrowserMicrophoneCapture', () => {
     fixture.callbacks?.pcm(chunk(200));
 
     expect(fixture.capture.hold()).toBe(true);
-    expect(fixture.capture.hold()).toBe(false);
+    // Lost once more while it waits.
+    expect(fixture.capture.hold()).toBe(true);
     lose(new Error('closed'));
-    for (let index = 0; index < 120; index += 1) fixture.callbacks?.pcm(chunk(index));
+    for (let index = 0; index < 140; index += 1) fixture.callbacks?.pcm(chunk(index));
     expect(sent(fixture.relay)).toEqual([200]);
 
     await expect(fixture.capture.resume()).resolves.toBe(true);
-    fixture.callbacks?.pcm(chunk(120));
-    await vi.waitFor(() => expect(sent(fixture.relay)).toEqual([200, ...Array.from({ length: 51 }, (_, index) => 70 + index)]));
+    fixture.callbacks?.pcm(chunk(140));
+    await vi.waitFor(() => expect(sent(fixture.relay)).toEqual([200, ...Array.from({ length: 101 }, (_, index) => 40 + index)]));
     expect(fixture.openMicrophone).toHaveBeenCalledTimes(1);
     expect(fixture.failures).toEqual([]);
+  });
+
+  it('has what was said written down before it waits, and goes on with what came after', async () => {
+    const fixture = captureFixture();
+    await expect(fixture.capture.pause()).resolves.toBe(false);
+    await fixture.capture.startFromUserGesture();
+    fixture.callbacks?.pcm(chunk(1));
+    let written!: () => void;
+    vi.mocked(fixture.relay.stop).mockImplementationOnce(() => new Promise(resolve => { written = resolve; }));
+    const pausing = fixture.capture.pause();
+    expect(fixture.relay.stop).toHaveBeenCalledTimes(1);
+    fixture.callbacks?.pcm(chunk(2));
+    written();
+    await expect(pausing).resolves.toBe(true);
+    expect(sent(fixture.relay)).toEqual([1]);
+
+    await expect(fixture.capture.resume()).resolves.toBe(true);
+    expect(sent(fixture.relay)).toEqual([1, 2]);
+    expect(fixture.relay.start).toHaveBeenCalledTimes(2);
+    expect(fixture.opened.close).not.toHaveBeenCalled();
+  });
+
+  it('waits on when the connection is lost while the last words are written down, and fails when they are not understood', async () => {
+    const lost = captureFixture();
+    await lost.capture.startFromUserGesture();
+    vi.mocked(lost.relay.stop).mockImplementationOnce(async () => {
+      lost.capture.hold();
+      throw new Error('closed');
+    });
+    await expect(lost.capture.pause()).resolves.toBe(false);
+    expect(lost.failures).toEqual([]);
+    await expect(lost.capture.resume()).resolves.toBe(true);
+
+    const misunderstood = captureFixture();
+    await misunderstood.capture.startFromUserGesture();
+    vi.mocked(misunderstood.relay.stop).mockRejectedValueOnce(new Error('Speech could not be transcribed'));
+    await expect(misunderstood.capture.pause()).resolves.toBe(false);
+    expect(misunderstood.failures).toHaveLength(1);
+    expect(misunderstood.opened.close).toHaveBeenCalledTimes(1);
   });
 
   it('waits on when the next connection is lost as well, and gives up when that one refuses', async () => {

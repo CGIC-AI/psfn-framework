@@ -604,7 +604,8 @@ events. Completed utterances are screened through the intake screening
 service (`screenAudioTranscript`, origin ref `companion-ui-audio:...`) before
 being dispatched as a `conversation.audio` action; `audio.interrupt` cancels
 the active interaction and emits an `interrupt` action event. `audio.stop` ends
-listening and nothing else: what was said is still answered.
+listening and nothing else: what was said is still answered. If words were being
+said, they come as a live user message before `audio.stopped`.
 
 Speech that cannot be transcribed ends listening and not the connection.
 `audio.failed` with the stream's `requestId` comes instead of `audio.ready` or
@@ -811,11 +812,14 @@ status who is signed in and decides by the opaque `displayStateBinding`:
 
 A microphone that is on outlives the connection for up to a minute. It stays
 open, nobody hears it, and the page says so. On the next connection of the same
-person with the same companion it goes on, with the last second it heard. After a
+person with the same companion it goes on, with the last two seconds it heard. After a
 minute it is off, and the page says that too. Another person, another companion
 and a signed-out page find it off. A page that listens renews its session in a
 pause: no words are being recognised, no reply is being written and she is not
-speaking.
+speaking. It first sends `audio.stop`, so that words nobody knew of yet are
+written down. If there were any, it goes on listening on the same connection and
+renews after the answer. A conversation without any pause is cut when three
+quarters of the session's idle time are over.
 
 The thread then comes from `conversation.history`
 (`lib/stream/thread-history.ts`). A `pending` message says that its reply is

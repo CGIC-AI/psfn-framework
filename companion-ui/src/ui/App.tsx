@@ -498,9 +498,21 @@ export function App() {
   }
 
   async function renewSession(): Promise<boolean> {
-    const conversing = streamState.phase === 'responding' || streamState.liveUser !== null
+    const session = fleetSessionRef.current;
+    const store = storeRef.current;
+    const conversing = ({ phase, liveUser }: HubStreamState) => phase === 'responding' || liveUser !== null
       || browserMic.state.phase === 'requesting' || voicePlayback.active || z02Link.state.phase === 'linked';
-    return await fleetSessionRef.current?.renewIfDue(conversing) ?? false;
+    if (!session?.renewalDue(conversing(streamState))) return false;
+    // Somebody may have begun to speak, and no word of it is known yet. Listening ends first, and shows whether there was one.
+    const paused = await browserMic.pause();
+    let renewed = false;
+    try {
+      renewed = await session.renewIfDue(conversing(store?.snapshot() ?? streamState));
+    } finally {
+      // After a renewal the next connection goes on listening, and after a loss too.
+      if (paused && !renewed && storeRef.current === store && store?.snapshot().connection === 'ready') void browserMic.resume();
+    }
+    return renewed;
   }
 
   /** Badge and touch belong to one connection. A microphone may wait for the next one of the same person. */

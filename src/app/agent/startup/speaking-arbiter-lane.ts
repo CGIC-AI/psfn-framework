@@ -21,7 +21,11 @@ import { SpeakingReservationPhase, type IcpSocialPrecedenceResolver } from '../.
 import { SpeakingEgressLeasePhase } from '../../../core/agent/arbiter/egress-lease-phase.js';
 import { createIcpSpeakingPrecedenceResolver } from '../../../core/icp/speaking-precedence-resolver.js';
 import { readRoomEpisodePressureFromLedger } from '../../../core/agent/fatigue/room-episode-pressure.js';
-import { createAgentLoopEgressReplySender, type EgressReplyDelivery } from '../egress-reply-sender.js';
+import {
+  createAgentLoopEgressReplySender,
+  createSessionRoomTranscript,
+  type EgressReplyDelivery,
+} from '../egress-reply-sender.js';
 import type { ObservedGroupMemoryScheduler } from '../../../faculties/memory/extraction/group-observed-scheduler.js';
 import type { SessionStore } from '../../../persistence/sessions/store.js';
 import type { OutboundReplyDeduper } from '../../../system/lifecycle/outbound-reply-dedupe.js';
@@ -308,17 +312,7 @@ export function wireSpeakingArbiterLane(deps: SpeakingArbiterLaneDeps): Speaking
         // `internal:egress-reply:*` channel and both adapters drop self
         // messages, so without this append the room's continuation transcript
         // would show every participant except the companion.
-        roomTranscript: {
-          recordCompanionRoomReply: (entry) => {
-            sessionStore.append({
-              channelId: entry.channelId,
-              role: 'assistant',
-              content: entry.content,
-              timestamp: entry.timestampMs,
-              channelVisibility: entry.channelVisibility,
-            });
-          },
-        },
+        roomTranscript: createSessionRoomTranscript(sessionStore),
       }),
       config: {
         mode: egressLeaseSettings.mode,

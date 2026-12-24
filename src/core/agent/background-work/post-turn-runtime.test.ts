@@ -12,6 +12,7 @@ import {
   type CapturedSessionReadOperations,
 } from '../../session/manager/captured-session-owner.js';
 import type { TurnRecord } from '../../../shared/contracts/runtime.js';
+import { buildTurnRecordInternalStateSnapshotRef } from '../../../shared/contracts/turn-record-internal-state-ref.js';
 import {
   SessionStore,
   type SourceTurnRecordEligibility,
@@ -25,7 +26,10 @@ import {
   correlation as icpCorrelation,
   recoveryResponse as icpRecoveryResponse,
 } from '../../session/icp-recovery.test-fixtures.js';
-import { buildSessionMetadataWithTurn } from '../../session/turn-provenance.js';
+import {
+  buildSessionMetadataWithoutTurnRecord,
+  buildSessionMetadataWithTurn,
+} from '../../session/turn-provenance.js';
 import { createTurnId } from '../../turns/id.js';
 import {
   __test as extractionTestUtils,
@@ -1511,6 +1515,49 @@ describe('executePostTurnBackgroundWork', () => {
         channelId: record.sessionId,
         capturedRecentEntries: recentEntries,
       }),
+    );
+  });
+
+  it('gives a message that never had a turn to the compaction only', async () => {
+    const selfSnapshotRef = 'internal-state-v1:test-snapshot';
+    const record = makeTurnRecord({
+      internalStateSnapshotRef: buildTurnRecordInternalStateSnapshotRef({
+        trust: 'regular', self: selfSnapshotRef,
+      }),
+    });
+    const ofTurn: SessionEntry = {
+      id: 2,
+      channelId: record.sessionId!,
+      role: 'assistant',
+      content: record.assistantMessage!.content,
+      timestamp: record.completedAt,
+      metadata: buildSessionMetadataWithTurn(undefined, {
+        turnId: record.turnId,
+        requestId: record.requestId,
+        role: 'assistant',
+        actorKind: 'machine_intelligence',
+      }),
+    };
+    const withoutTurn: SessionEntry = {
+      id: 1,
+      channelId: record.sessionId!,
+      role: 'assistant',
+      content: 'sent on her own',
+      timestamp: 10,
+      metadata: buildSessionMetadataWithoutTurnRecord(undefined),
+    };
+    const fixture = makeDependencies({ record, recentEntries: [withoutTurn, ofTurn] });
+
+    await executePostTurnBackgroundWork(makeExecution(record), fixture.dependencies);
+    await executePostTurnBackgroundWork(makeEmotionExecution(record, selfSnapshotRef), fixture.dependencies);
+    await executePostTurnBackgroundWork(makeAutoCompactionExecution(record), fixture.dependencies);
+
+    expect(fixture.maybeExtract.mock.calls[0]?.at(-3)).toEqual([ofTurn]);
+    expect(fixture.triggerEmotionAppraisal).toHaveBeenCalledWith(
+      expect.objectContaining({ recentEntries: [ofTurn] }),
+    );
+    expect(fixture.scheduleAutoCompactionBetweenTurns).toHaveBeenCalledWith(
+      expect.objectContaining({ capturedRecentEntries: [withoutTurn, ofTurn] }),
     );
   });
 

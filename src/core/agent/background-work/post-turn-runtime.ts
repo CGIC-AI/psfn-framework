@@ -24,6 +24,7 @@ import {
   type BackgroundWorkSourceRef,
 } from './types.js';
 import { assertMemorySourceIsNotTestingHarness } from '../../session/testing-harness-provenance.js';
+import { isSessionEntryWithoutTurnRecord } from '../../session/turn-provenance.js';
 import type { BackgroundWorkPostTurnTuning } from './config.js';
 import { intentionPostTurnHooksRunId } from './automata-run-redelivery.js';
 import { buildSubsystemOutputRef } from '../../../shared/contracts/subsystem-output-refs.js';
@@ -223,7 +224,11 @@ async function withStableConsumedSnapshot<T>(
       input.payload.source.logicalSessionId,
       [input.payload.source.turnId],
       readSnapshot,
-      async entries => operation([...entries]),
+      // A compaction hides what it covers, so it has to be given a message that
+      // never had a turn. The other consumers work on turns and never saw one.
+      async entries => operation(entries.filter(entry => (
+        input.payload.kind === 'auto_compaction' || !isSessionEntryWithoutTurnRecord(entry)
+      ))),
       // Lease loss and graceful shutdown abort this signal; without it a fence
       // wait outlives the claim it was protecting (bead psfn-framework-52epa).
       input.signal,

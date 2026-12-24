@@ -742,6 +742,7 @@ describe('intention appraisal runtime integration', () => {
       expect(blockedHarness.outboxRecords[1]).toMatchObject({
         reason: 'channel_not_approved_for_primary',
       });
+      expect(blockedHarness.sessionAssistant).not.toHaveBeenCalled();
     } finally {
       blockedHarness.cleanup();
     }
@@ -764,6 +765,7 @@ describe('intention appraisal runtime integration', () => {
       expect(failedHarness.outboxRecords[1]).toMatchObject({
         error: 'Error: gateway unavailable',
       });
+      expect(failedHarness.sessionAssistant).not.toHaveBeenCalled();
     } finally {
       failedHarness.cleanup();
     }

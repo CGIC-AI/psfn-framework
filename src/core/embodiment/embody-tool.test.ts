@@ -49,11 +49,11 @@ describe('embody tool', () => {
   });
 
   it.each([
-    ['a screen is connected', async () => true, 'A screen that can show it is connected right now.'],
+    ['a screen is connected', async () => true, 'A screen that can show it was connected at that moment.'],
     ['no screen is connected', async () => false,
-      'No screen that can show it is connected right now, so nobody can see it.'],
+      'No screen that can show it was connected at that moment, so nobody could see it.'],
     ['the gateway does not answer', async () => { throw new Error('gateway socket closed: /run/example.sock'); },
-      'Whether a screen is connected could not be checked just now.'],
+      'Whether a screen was connected at that moment could not be checked.'],
   ])('says honestly when %s', async (_case, answer, sentence) => {
     hasScreen.mockImplementation(answer);
 

@@ -50,15 +50,18 @@ function describeAction(action: EmbodimentActionPayload): string {
   ].join(', ');
 }
 
-/** Claims only what the gateway knows: that a screen is connected, not that anyone looked. */
+/**
+ * Claims only what the gateway knows: that a screen was connected, not that anyone looked.
+ * She reads the sentence again in the history of later turns, so it speaks of the moment she moved.
+ */
 async function describeScreen(hasScreen: () => Promise<boolean>): Promise<string> {
   try {
     return await hasScreen()
-      ? 'A screen that can show it is connected right now.'
-      : 'No screen that can show it is connected right now, so nobody can see it.';
+      ? 'A screen that can show it was connected at that moment.'
+      : 'No screen that can show it was connected at that moment, so nobody could see it.';
   } catch (error) {
     log.warn('Could not ask the gateway whether a screen shows her body', { error: toErrorMessage(error) });
-    return 'Whether a screen is connected could not be checked just now.';
+    return 'Whether a screen was connected at that moment could not be checked.';
   }
 }
 

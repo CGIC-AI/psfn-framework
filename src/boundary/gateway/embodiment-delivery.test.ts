@@ -183,11 +183,11 @@ describe('embodiment.action delivery', () => {
       JSON.stringify((await embody.execute('call-1', params)).content)
     );
     openScreen(OTHER, ['emotion']);
-    expect(await text({ gesture: 'shrug' })).toContain('No screen that can show it is connected right now');
+    expect(await text({ gesture: 'shrug' })).toContain('No screen that can show it was connected at that moment');
 
     const screen = openScreen(HER, ['emotion']);
     expect(await text({ expression: 'amusement', gesture: 'laugh', hold_seconds: 0.5 }))
-      .toContain('A screen that can show it is connected right now');
+      .toContain('A screen that can show it was connected at that moment');
     await her.bus.emit('agent.emotion.snapshot', {
       trigger: 'post_turn',
       vad: { valence: 0.7, arousal: 0.5, dominance: 0.2 },

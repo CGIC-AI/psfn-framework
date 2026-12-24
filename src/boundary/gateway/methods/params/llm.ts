@@ -82,6 +82,7 @@ const gatewayLLMContentBlock = Type.Union([
     id: Type.String(),
     name: Type.String(),
     arguments: unknownRecord,
+    argumentsError: optionalString,
     thoughtSignature: optionalString,
   }),
   strictObject({

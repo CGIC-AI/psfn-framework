@@ -211,6 +211,11 @@ describe('GatewayClient MCP transport', () => {
           name: 'mcp',
           input: { action: 'catalog' },
           gatewayMcpPermit: 'de305d54-75b4-431b-adb2-eb6b9e546099',
+        }, {
+          id: 'cut-off-call',
+          name: 'notify',
+          input: {},
+          argumentsError: 'Unexpected end of JSON input',
         }],
         model: 'model',
         inputTokens: 1,
@@ -218,9 +223,10 @@ describe('GatewayClient MCP transport', () => {
         stopReason: 'tool_use',
       },
     });
-    await expect(pending).resolves.toMatchObject({
-      toolCalls: [{ id: 'mcp-model-call', name: 'mcp', input: { action: 'catalog' } }],
-    });
+    expect((await pending).toolCalls).toEqual([
+      { id: 'mcp-model-call', name: 'mcp', input: { action: 'catalog' } },
+      { id: 'cut-off-call', name: 'notify', input: {}, argumentsError: 'Unexpected end of JSON input' },
+    ]);
     const permits = Reflect.get(client, 'mcpPermitByToolCallId') as Map<string, string>;
     expect(permits.get('mcp-model-call')).toBe('de305d54-75b4-431b-adb2-eb6b9e546099');
   });

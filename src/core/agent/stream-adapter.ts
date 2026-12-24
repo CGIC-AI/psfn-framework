@@ -835,23 +835,20 @@ function enqueueToolCallEvents(
       tools: toolSchemas,
     });
     const contentIndex = state.partial.content.length;
-    state.partial.content.push({
-      type: 'toolCall',
+    const block = {
+      type: 'toolCall' as const,
       id: toolCall.id,
       name: toolCall.name,
       arguments: repairedInput as JsonObject,
-    });
+      ...(toolCall.argumentsError !== undefined ? { argumentsError: toolCall.argumentsError } : {}),
+    };
+    state.partial.content.push(block);
     queue.push({
       type: 'toolcall_end',
       contentIndex,
       partial: cloneAssistantMessage(state.partial),
-      toolCall: {
-        type: 'toolCall',
-        id: toolCall.id,
-        name: toolCall.name,
-        arguments: repairedInput,
-      },
-    } as AssistantMessageEvent);
+      toolCall: { ...block },
+    });
   }
 }
 

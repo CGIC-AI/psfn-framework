@@ -474,8 +474,8 @@ async function executeSingleToolCall(
         toolCall.name,
         descriptor.resolveAvailableToolNames(),
       );
-    } else if (isMalformedToolArguments(toolCall.arguments)) {
-      correction = buildMalformedArgumentsCorrection(toolCall.name, toolCall.arguments);
+    } else if (toolCall.argumentsError !== undefined || isMalformedToolArguments(toolCall.arguments)) {
+      correction = buildMalformedArgumentsCorrection(toolCall.name, toolCall.arguments, toolCall.argumentsError);
     } else {
       const validatedArgs = validateToolArguments(tool, toolCall.arguments);
       result = await tool.execute(toolCall.id, validatedArgs, context.signal, (partialResult) => {
@@ -822,7 +822,7 @@ function buildToolResultInvocationAudit(
 }
 
 function buildToolCallSignature(toolCall: ToolCall): string {
-  return `${String(toolCall.name)}:${stableStringify(toolCall.arguments)}`;
+  return `${String(toolCall.name)}:${toolCall.argumentsError ?? stableStringify(toolCall.arguments)}`;
 }
 
 function resolveToolCallAction(toolCall: ToolCall): string {

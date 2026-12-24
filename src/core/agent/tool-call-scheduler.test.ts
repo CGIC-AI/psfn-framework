@@ -1240,6 +1240,33 @@ describe('tool-call-scheduler', () => {
     );
   });
 
+  it('sends back unreadable argument text instead of running the tool or calling it a duplicate', async () => {
+    const execute = vi.fn(async () => ({ content: [{ type: 'text', text: 'ok' }], details: {} }));
+    const listing = makeTool('listing', execute, { concurrency: makeConcurrencyMeta('exclusive') });
+    declareToolCallIdempotency(listing, { default: 'idempotent' });
+    const call = { type: 'toolCall', name: 'listing', arguments: {} };
+
+    const result = await executeToolCallsWithScheduler(
+      [listing],
+      {
+        role: 'assistant',
+        content: [
+          { ...call, id: 'call-1' },
+          { ...call, id: 'call-2', argumentsError: 'Unexpected end of JSON input' },
+        ],
+        stopReason: 'length',
+      },
+      undefined,
+      { stream: { push: () => undefined } },
+      { maxParallelToolCalls: 1, guard: createToolCallExecutionGuard() },
+    );
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    const unreadable = result.toolResults[1] as ToolResultMessage;
+    expect((unreadable as ObservedToolResult).outcome).toBe('validation_rejection');
+    expect(unreadable.content[0]?.text).toContain('malformed arguments (Unexpected end of JSON input)');
+  });
+
   it('reprompts schema-invalid arguments and preserves the validation detail', async () => {
     const execute = vi.fn(async () => ({ content: [{ type: 'text', text: 'ok' }], details: {} }));
     const memory = makeTool('memory', execute, { concurrency: makeConcurrencyMeta('exclusive') });

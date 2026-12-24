@@ -778,11 +778,7 @@ export class GatewayClient implements
         content: result.content,
         ...(result.reasoning ? { reasoning: result.reasoning } : {}),
         ...(result.providerObservability ? { providerObservability: result.providerObservability } : {}),
-        toolCalls: resultToolCalls.map((toolCall) => ({
-          id: toolCall.id,
-          name: toolCall.name,
-          input: toolCall.input,
-        })),
+        toolCalls: resultToolCalls.map(({ gatewayMcpPermit: _permit, ...toolCall }) => toolCall),
         model: result.model,
         inputTokens: result.inputTokens,
         outputTokens: result.outputTokens,

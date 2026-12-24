@@ -340,7 +340,7 @@ export interface SatelliteEndpointRuntimeConfig {
  * virtual spaces).
  *
  * - `human_surface` (default): one human at the device: a physical room
- *   device or the companion-ui app. An assertion admits the turn through the
+ *   device. An assertion admits the turn through the
  *   Hub-device attachment path (companion-ui channel, guest or SSO human).
  * - `virtual_space`: a shared world the companion emanates into (Eidoverse,
  *   Virt-a-Mate). The Hub's world connector is the device. An assertion proves

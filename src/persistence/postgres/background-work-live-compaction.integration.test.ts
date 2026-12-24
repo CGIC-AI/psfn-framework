@@ -207,6 +207,8 @@ describe('auto-compaction next to a live chat turn', () => {
       render,
       /** Someone else talks in the room without starting a turn. */
       observe: () => { user(createTurnId(), JSON.stringify({ type: 'observed_message' })); },
+      /** The companion says something on her own: stored without a turn id. */
+      speakUnprompted: () => { sessionManager.recordAssistantMessage(SESSION, nextText()); },
       nextPrompt: async () => await render(await capture()),
       stored: () => new SessionStore(sessionsDir)
         .getEntriesInRange(SESSION, 1, Number.MAX_SAFE_INTEGER)
@@ -305,9 +307,10 @@ describe('auto-compaction next to a live chat turn', () => {
     },
   );
 
-  // A prompt never opens with an assistant message, so a cut behind a user
-  // message hides the reply to it until the next compaction summarizes it:
-  // today MSG(6) is missing. No live turn is needed, the lease does not help.
+  // psfn-framework-somsi: a prompt never opens with an assistant message, so a
+  // cut behind a user message hides the reply to it until the next compaction
+  // summarizes it: today MSG(6) is missing. No live turn is needed, the lease
+  // does not help.
   it.fails('keeps the reply that follows a cut behind a user message', async () => {
     const rig = await setupRig();
     for (let turn = 0; turn < 4; turn += 1) await completeTurn(rig);
@@ -317,6 +320,30 @@ describe('auto-compaction next to a live chat turn', () => {
     await rig.supervisor.waitForIdle();
 
     expect(await rig.nextPrompt()).toEqual(upTo(10));
+  });
+
+  // Messages without a turn never get a TurnRecord either, so the summary is not
+  // given them and the cut hides them: today MSG(3) is missing. They are what the
+  // companion sends on her own (post-turn-outbound-gates), her autonomous room
+  // replies (speaking-arbiter-lane) and what Discord delivers after a restart
+  // (discord/adapter). No live turn is needed, the lease does not help; the way
+  // out is part of the decision in psfn-framework-hwars.15.
+  it.fails('keeps a message that belongs to no turn', async () => {
+    const rig = await setupRig();
+    await completeTurn(rig);
+    rig.speakUnprompted(); // MSG(3)
+    rig.observe();
+    rig.observe(); // The cut falls behind this one, MSG(5).
+    await completeTurn(rig);
+    const job = rig.compactionJob(await completeTurn(rig));
+    const before = await rig.nextPrompt();
+    await rig.supervisor.enqueue([job]);
+    await rig.summaryRequested;
+    rig.releaseSummary();
+    await rig.supervisor.waitForIdle();
+
+    // Summarized or verbatim, either is fine, so the order is not compared.
+    expect((await rig.nextPrompt()).sort((a, b) => a - b)).toEqual(before);
   });
 
   /**
@@ -356,9 +383,9 @@ describe('auto-compaction next to a live chat turn', () => {
     expect(await rig.nextPrompt()).toEqual(upTo(9));
   });
 
-  // The overlapping turn has no TurnRecord yet, so its message is withheld from
-  // the summary. The cut is an id behind it and hides it as covered all the
-  // same: today MSG(4) is missing.
+  // psfn-framework-hwars.15: the overlapping turn has no TurnRecord yet, so its
+  // message is withheld from the summary. The cut is an id behind it and hides
+  // it as covered all the same: today MSG(4) is missing.
   it.fails('keeps the message of an overlapping turn without the foreground lease', async () => {
     const rig = await setupRig();
     const { second, firstJob } = await overlapTurns(rig);
@@ -372,10 +399,11 @@ describe('auto-compaction next to a live chat turn', () => {
     expect(await rig.nextPrompt()).toEqual(upTo(9));
   });
 
-  // The compaction fences every turn id in its window, that of the overlapping
-  // turn included, until the summary is written. Recording a turn needs the same
-  // fence and gives up after 30 seconds. Memory extraction fences the same way,
-  // and the lease does not hold that back.
+  // psfn-framework-hwars.15: the compaction fences every turn id in its window,
+  // that of the overlapping turn included, until the summary is written.
+  // Recording a turn needs the same fence and gives up after 30 seconds. Memory
+  // extraction fences the same way, and the lease does not hold that back
+  // (psfn-framework-s98ep).
   it.fails('lets an overlapping turn finish during the summary call without the foreground lease', async () => {
     const rig = await setupRig();
     const { second, firstJob } = await overlapTurns(rig);

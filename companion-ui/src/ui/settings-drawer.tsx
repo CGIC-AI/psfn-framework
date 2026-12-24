@@ -144,6 +144,7 @@ export function SettingsDrawer({
               <select
                 aria-label="Active companion"
                 value={activeCompanionId ?? ''}
+                disabled={connecting}
                 onChange={(event) => onCompanionChange(event.target.value)}
               >
                 {companions.map(companion => (

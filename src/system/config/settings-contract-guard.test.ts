@@ -420,8 +420,8 @@ describe('settings contract guard', () => {
     const result = verifySettingsContractGuard({ contractData, verifyDomainRegistry: false });
 
     expect(result.errors).toEqual([
-      'Field "inventedSetting" is missing from SETTINGS_SAVE_EFFECT: decide whether a save reaches the running '
-      + 'companion or needs a restart.',
+      'Field "inventedSetting" must be in exactly one of LIVE_SETTINGS_FIELDS, FILE_ONLY_SETTINGS_FIELDS and '
+      + 'RESTART_REQUIRED_SETTINGS_FIELDS: decide whether a save reaches the running companion.',
       'Field "inventedSetting" is missing Garden UI exposure metadata.',
     ]);
   });

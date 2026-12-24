@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  SETTINGS_SAVE_EFFECT,
+  FILE_ONLY_SETTINGS_FIELDS,
+  LIVE_SETTINGS_FIELDS,
+  RESTART_REQUIRED_SETTINGS_FIELDS,
   buildSettingsContractData,
   ownerFileScope,
   type SettingsContractData,
@@ -168,6 +170,9 @@ export function verifySettingsContractGuard(
     }
   }
 
+  const saveDecisions: readonly string[] = [
+    ...LIVE_SETTINGS_FIELDS, ...FILE_ONLY_SETTINGS_FIELDS, ...RESTART_REQUIRED_SETTINGS_FIELDS,
+  ];
   for (const [fieldKey, field] of Object.entries(contractData.fields)) {
     const exposure = (SETTINGS_GARDEN_FIELD_EXPOSURE as Partial<
       Record<string, { surface: string }>
@@ -183,10 +188,10 @@ export function verifySettingsContractGuard(
         + `"${field.ownerSubsystem}" owner file "${subsystem.ownerFile}".`,
       );
     }
-    if (field.ownerFile === SETTINGS_FILE_NAME && !Object.hasOwn(SETTINGS_SAVE_EFFECT, fieldKey)) {
+    if (field.ownerFile === SETTINGS_FILE_NAME && saveDecisions.filter(key => key === fieldKey).length !== 1) {
       errors.push(
-        `Field "${fieldKey}" is missing from SETTINGS_SAVE_EFFECT: decide whether a save reaches the running `
-        + 'companion or needs a restart.',
+        `Field "${fieldKey}" must be in exactly one of LIVE_SETTINGS_FIELDS, FILE_ONLY_SETTINGS_FIELDS and `
+        + 'RESTART_REQUIRED_SETTINGS_FIELDS: decide whether a save reaches the running companion.',
       );
     }
     if (field.deprecated) {

@@ -5,8 +5,9 @@
 // background call. Settings are read per call from this process's runtime
 // config, but the gateway's remote decision service keeps its startup copy. A
 // decisionBackend change is therefore not put on this config while the process
-// runs (SETTINGS_SAVE_EFFECT): it takes effect after the gateway and agents
-// restart, and the Garden says so after a save (bead psfn-framework-y7mjg).
+// runs (RESTART_REQUIRED_SETTINGS_FIELDS): it takes effect after the gateway
+// and agents restart, and the Garden says so after a save (bead
+// psfn-framework-y7mjg).
 
 import type { LLMProviderPort } from '../../../core/agent/contracts.js';
 import type { GatewayClient } from '../../../boundary/gateway/client.js';

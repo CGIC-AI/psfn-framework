@@ -6,7 +6,11 @@ import {
 } from '../../../shared/time/active-timezone.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
-import { SETTINGS_SAVE_EFFECT, type SettingsFileKey } from '../../../system/config/settings-contract.js';
+import {
+  LIVE_SETTINGS_FIELDS,
+  RESTART_REQUIRED_SETTINGS_FIELDS,
+  type SettingsFileKey,
+} from '../../../system/config/settings-contract.js';
 import {
   applySettings,
   getRuntimeSettingsSnapshot,
@@ -16,13 +20,12 @@ import {
 type SettingsFileValues = Partial<Record<SettingsFileKey, unknown>>;
 
 const log = createComponentLogger('SettingsInUse');
-const SETTINGS_FILE_KEYS = Object.keys(SETTINGS_SAVE_EFFECT) as SettingsFileKey[];
 
 /**
  * The settings the running processes use, next to the ones that are saved (bead
  * psfn-framework-7e2ms). Every process loads settings.json when it starts. After that only the
- * companion can take a saved value, through its settings hook, and only for the keys that
- * SETTINGS_SAVE_EFFECT calls live. The Garden's own config follows the file, so it cannot tell.
+ * companion can take a saved value, through its settings hook, and only for the keys in
+ * LIVE_SETTINGS_FIELDS. The Garden's own config follows the file, so it cannot tell.
  */
 export class SettingsInUse {
   private readonly startupConfig: SubstrateConfig;
@@ -62,8 +65,8 @@ export class SettingsInUse {
     const applyLiveSettings = this.config.runtimeHooks?.applyLiveSettings;
     if (!applyLiveSettings) return;
     const values: SettingsFileValues = saved;
-    const live = Object.fromEntries(SETTINGS_FILE_KEYS
-      .filter(key => SETTINGS_SAVE_EFFECT[key] !== 'restart' && values[key] !== undefined)
+    const live = Object.fromEntries(LIVE_SETTINGS_FIELDS
+      .filter(key => values[key] !== undefined)
       .map(key => [key, values[key]]));
     try {
       applyLiveSettings(live);
@@ -90,7 +93,7 @@ export class SettingsInUse {
     const wasRemoved = (key: SettingsFileKey, from: SettingsFileValues, to: SettingsFileValues) => (
       from[key] !== undefined && to[key] === undefined
     );
-    return SETTINGS_FILE_KEYS.filter(key => SETTINGS_SAVE_EFFECT[key] !== 'file' && (
+    return [...LIVE_SETTINGS_FIELDS, ...RESTART_REQUIRED_SETTINGS_FIELDS].filter(key => (
       !isDeepStrictEqual(before[key], after[key]) || wasRemoved(key, previous, next)
     ));
   }

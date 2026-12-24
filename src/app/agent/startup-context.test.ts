@@ -23,8 +23,10 @@ import { loadAutomataPolicySeedDefaults, saveAutomataPolicyConfig } from '../../
 import { saveModelsConfig } from '../../system/config/models-config.js';
 import { saveProvidersConfig } from '../../system/config/providers-config.js';
 import {
+  FILE_ONLY_SETTINGS_FIELDS,
+  LIVE_SETTINGS_FIELDS,
   PER_COMPANION_OWNER_FILES,
-  SETTINGS_SAVE_EFFECT,
+  RESTART_REQUIRED_SETTINGS_FIELDS,
   type SettingsContractData,
   type SettingsFileKey,
 } from '../../system/config/settings-contract.js';
@@ -570,14 +572,19 @@ describe('prepareAgentStartupContext', () => {
     }
   });
 
-  it('does with every setting what SETTINGS_SAVE_EFFECT says', async () => {
+  it('does with every setting what its list in the settings contract says', async () => {
     const started = prepareContext();
     const { context } = started;
+    const listed = {
+      live: LIVE_SETTINGS_FIELDS,
+      file: FILE_ONLY_SETTINGS_FIELDS,
+      restart: RESTART_REQUIRED_SETTINGS_FIELDS,
+    };
 
     try {
       const garden = openGardenSettings(started);
-      const observed: Record<string, string> = {};
-      for (const key of Object.keys(SETTINGS_SAVE_EFFECT) as SettingsFileKey[]) {
+      const observed: Record<string, SettingsFileKey[]> = {};
+      for (const key of Object.values(listed).flat()) {
         const snapshots = () => [context.config, context.coreConfig]
           .map(config => fromAny<Record<string, unknown>, unknown>(getRuntimeSettingsSnapshot(fromAny(config))));
         const before = snapshots();
@@ -587,17 +594,19 @@ describe('prepareAgentStartupContext', () => {
           Object.keys(after).filter(name => !isDeepStrictEqual(after[name], before[index]![name]))
         ));
         const waits = saved.status?.divergences.some(entry => entry.key === key && entry.state === 'restart_required');
-        observed[key] = !saved.ok
+        const effect = !saved.ok
           ? `refused: ${saved.message}`
           : isDeepStrictEqual([inProcess, inCore, waits], [[key], [key], false])
             ? 'live'
-            : isDeepStrictEqual([inProcess, inCore, waits], [[], [], true])
-              ? 'restart'
-              : `process: ${inProcess}; core: ${inCore}; reported: ${waits}`;
+            : isDeepStrictEqual([inProcess, inCore, waits], [[], [], false])
+              ? 'file'
+              : isDeepStrictEqual([inProcess, inCore, waits], [[], [], true])
+                ? 'restart'
+                : `process: ${inProcess}; core: ${inCore}; reported: ${waits}`;
+        (observed[effect] ??= []).push(key);
       }
 
-      expect(observed).toEqual(Object.fromEntries(Object.entries(SETTINGS_SAVE_EFFECT)
-        .map(([key, effect]) => [key, effect === 'restart' ? 'restart' : 'live'])));
+      expect(observed).toEqual(listed);
     } finally {
       context.stopDebugObserver();
     }

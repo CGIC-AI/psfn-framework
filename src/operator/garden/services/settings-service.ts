@@ -27,9 +27,9 @@ import {
   IMPORT_PROCESSING_ROUTE_MODE_VALUES,
   SESSION_RESTART_BEHAVIOR_VALUES,
   ACTIVE_MEMORY_RETRIEVAL_MODE_VALUES,
+  LIVE_SETTINGS_FIELDS,
   SETTINGS_BOOLEAN_FIELDS,
   SETTINGS_OWNER_FILE_BY_FIELD,
-  SETTINGS_SAVE_EFFECT,
   SETTINGS_STRING_ARRAY_FIELDS,
   type SettingsContractData,
   type SettingsFileKey,
@@ -438,12 +438,12 @@ export class AdminSettingsDataService implements AdminSettingsService {
     const unused = this.settingsInUse.findUnused(saved);
     const usedHereOnly = fleet
       ? this.settingsInUse.findChanged(before, saved).filter(key => (
-          SETTINGS_SAVE_EFFECT[key] === 'live' && isShared(key) && !unused.includes(key)
+          LIVE_SETTINGS_FIELDS.includes(key) && isShared(key) && !unused.includes(key)
         ))
       : [];
     return [
       ...unused.map((key) => {
-        const target = SETTINGS_SAVE_EFFECT[key] === 'live'
+        const target = LIVE_SETTINGS_FIELDS.includes(key)
           ? 'this companion'
           : isShared(key)
             ? `the gateway, the Garden and ${fleet ? 'all companions' : 'the companion'}`

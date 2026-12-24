@@ -243,8 +243,9 @@ canonical (Garden tab) order:
 
 `Apply` describes a domain as a whole. Whether a saved `settings.json` key
 reaches the running companion or waits for a restart is decided per key in
-`SETTINGS_SAVE_EFFECT` (`src/system/config/settings-contract.ts`); the guard
-below fails on a key without a decision.
+`LIVE_SETTINGS_FIELDS` and `RESTART_REQUIRED_SETTINGS_FIELDS`
+(`src/system/config/settings-contract.ts`); the guard below fails on a key
+without a decision.
 
 Every descriptor records its canonical target file, the real owner files that
 feed it today, named schema validators, inheritance mode (`global_only` /

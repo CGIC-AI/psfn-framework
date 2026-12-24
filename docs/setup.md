@@ -243,6 +243,9 @@ the model's off control when the model can stop thinking: on OpenRouter,
 model that always thinks refuses that control, so the call carries none and the
 provider's default applies. For `z-ai/glm-5.4` that default is `max`, the
 longest and most expensive one; `thinkingEffort: "low"` is the least it takes.
+A slot that should stay quiet unless a lane asks for an effort, such as the
+seeded background slot, declares `capabilities.supportsReasoning: true` and sets
+`tuning.thinkingEffort: "none"`.
 
 Guarantees:
 

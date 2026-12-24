@@ -1,8 +1,16 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { fromAny } from '@total-typescript/shoehorn';
 import type { AssistantMessage, Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
-import type { ProviderRuntime } from '../../../primitives/llm/provider-runtime.js';
+import { PiProviderRuntime, type ProviderRuntime } from '../../../primitives/llm/provider-runtime.js';
 import { LLMRequestCapability } from '../../../primitives/llm/client-request-capability.js';
+import {
+  chatCompletionStream,
+  openRouterWireConfig,
+  useProviderWire,
+} from '../../../primitives/llm/provider-wire.test-fixtures.js';
+import { normalizeCanonicalModelRegistry } from '../../../system/settings/schema-model-registry.js';
+import { resolveIntakeScreenerModels } from './screener-model-selection.js';
 import {
   callValidatedToolLessJsonScreener,
   classifyScreenerProviderFailure,
@@ -206,6 +214,38 @@ describe('screener sampling constraints from the model card', () => {
   it('keeps pinning 0 when the card explicitly declares it accepts temperature', async () => {
     expect(await capture({ rejectsTemperature: false, temperature: 0.7 }))
       .toMatchObject({ temperature: 0 });
+  });
+});
+
+describe('the seeded screener models on the provider wire', () => {
+  const wire = useProviderWire();
+
+  // L2 answers within 30 seconds or fails closed, so its model must not think at its own default first.
+  it('asks DeepSeek not to think, and sends GLM 5.4, which cannot stop, no control', async () => {
+    const seed = normalizeCanonicalModelRegistry(JSON.parse(readFileSync('config/models.seed.json', 'utf8')));
+    const config = openRouterWireConfig(wire.dataDir, seed.models);
+    const runtime = new PiProviderRuntime(undefined, config);
+    const { l2, l3 } = resolveIntakeScreenerModels(config, { l3DualModel: false, visionEnabled: true });
+    wire.reply = () => chatCompletionStream([{ role: 'assistant', content: '{}' }]);
+
+    for (const candidate of [l2, l3[0]!]) {
+      await callValidatedToolLessJsonScreener({
+        backend: { runtime, requestCapability: new LLMRequestCapability(config, runtime) },
+        model: candidate,
+        timeoutMs: 5_000,
+        systemPrompt: 'classifier',
+        userMessage: 'untrusted input',
+        screenerName: 'test screener',
+        makeError: (message: string) => new Error(message),
+        validateContent: (content: string) => JSON.parse(content) as object,
+        isValidationError: () => false,
+      });
+    }
+
+    expect(wire.requests.map(({ body }) => ({ model: body.model, reasoning: body.reasoning }))).toEqual([
+      { model: 'deepseek/deepseek-v4.1-flash-1214', reasoning: { effort: 'none' } },
+      { model: 'z-ai/glm-5.4', reasoning: undefined },
+    ]);
   });
 });
 

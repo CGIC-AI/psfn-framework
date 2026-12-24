@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type {
   LLMContext,
@@ -5,6 +6,7 @@ import type {
   ModelRegistryEntry,
 } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
+import { normalizeCanonicalModelRegistry } from '../../system/settings/schema-model-registry.js';
 import { LLMClient } from './client.js';
 import { PiProviderRuntime } from './provider-runtime.js';
 import { openRouterWireConfig, useProviderWire } from './provider-wire.test-fixtures.js';
@@ -61,8 +63,8 @@ describe('thinking control on the provider wire', () => {
     const client = (model: string, tuning: Tuning, capabilities?: ModelRegistryCapabilityMetadata) => (
       clientFor(openRouterWireConfig(wire.dataDir, [slot('openrouter', model, tuning, capabilities)]))
     );
-    const effortBody = (effort: string | undefined) => ({
-      max_tokens: 8192,
+    const effortBody = (effort: string | undefined, maxTokens = 8192) => ({
+      max_tokens: maxTokens,
       ...(effort === undefined ? {} : { reasoning: { effort } }),
     });
 
@@ -107,6 +109,18 @@ describe('thinking control on the provider wire', () => {
     it('sends the same control when the turn is streamed', async () => {
       await client(GLM, { thinkingEffort: 'low' }).stream(CONTEXT);
       expectBody(GLM, effortBody('low'));
+    });
+
+    it('a fresh install (models.seed.json) without an effort: chat thinks at the default, background not', async () => {
+      const seed = normalizeCanonicalModelRegistry(JSON.parse(readFileSync('config/models.seed.json', 'utf8')));
+      const fresh = clientFor(openRouterWireConfig(wire.dataDir, seed.models));
+
+      await fresh.stream(CONTEXT);
+      expectBody(GLM, effortBody(undefined, 32_768));
+
+      wire.requests.length = 0;
+      await fresh.complete(CONTEXT, 'background');
+      expectBody(DEEPSEEK, effortBody('none', 32_768));
     });
   });
 

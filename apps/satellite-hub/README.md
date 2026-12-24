@@ -489,6 +489,8 @@ authenticated and 8 awaiting-authentication sockets, 8 active HTTP requests,
 and 32 additional TCP connections; the total TCP population is capped at the
 sum. Authentication expires after 5 seconds, idle sockets after 30 seconds,
 and unused negotiations after 30 seconds, with at most 128 pending negotiations.
+The Hub pings realtime sockets at half the idle timeout, and an answer counts as
+activity, so a device that only listens stays connected.
 Incoming queues allow 32 messages and 1 MiB including the active message;
 outgoing buffering and retained reply text allow 1 MiB. Session/history caches
 retain at most 128 entries and evict the least recently used entry. Provider

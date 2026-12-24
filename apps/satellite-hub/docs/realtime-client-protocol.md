@@ -74,9 +74,9 @@ and validates it before every enrolled hello, before accepting another message
 from an attached enrolled device, and before each Framework transport attempt.
 Removal, revocation, enrollment-version drift, or a changed assertion binding
 fences the active socket and requires a new hello; unreadable or malformed
-registry state fails closed. An idle socket is checked on its next authenticated
-event rather than by a background watcher. A reconnect always resolves the
-current registry state.
+registry state fails closed. A socket that only listens is checked whenever it
+answers the Hub's ping, every 15 seconds by default. A reconnect always resolves
+the current registry state.
 
 ## Framework Device Assertion
 

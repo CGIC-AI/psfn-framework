@@ -573,6 +573,10 @@ class RealtimeConnection {
       }
       await this.handleMessage(payload);
     }));
+    // A revoked device is cut off here even if it never speaks again.
+    this.flow.keepAlive(async () => {
+      if (this.deviceRegistry && this.authenticated) await this.ensureCurrentDeviceEnrollment();
+    });
     console.log("Realtime client connected");
     // Without a device registry the pre-hello session.ready is provisional:
     // it advertises the presentation-only defaults under connection-minted

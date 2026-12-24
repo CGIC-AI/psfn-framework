@@ -1022,6 +1022,43 @@ test("active authenticated session fences revocation and rejects reconnect", asy
   }
 });
 
+test("a device that only listens stays connected while it answers pings, until its enrollment is revoked", async () => {
+  let current = registry();
+  const runtime = config({ deviceRegistry: createHubDeviceRegistryAuthority(() => current) });
+  runtime.limits = { idleTimeoutMs: 200 };
+  const server = new RealtimeHubServer(runtime, { agent: agent() });
+  await server.start();
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const connect = async (options: WebSocket.ClientOptions): Promise<{ socket: WebSocket; messages: HubToClientMessage[]; closed: Promise<unknown[]> }> => {
+    const socket = new WebSocket(`ws://127.0.0.1:${address.port}`, options);
+    const messages: HubToClientMessage[] = [];
+    socket.on("message", raw => messages.push(JSON.parse(raw.toString()) as HubToClientMessage));
+    const closed = once(socket, "close");
+    await once(socket, "open");
+    sendAuthenticatedHello(socket);
+    await waitFor(() => messages.some(message => message.type === "hello.ack"));
+    return { socket, messages, closed };
+  };
+
+  try {
+    const gone = await connect({ autoPong: false });
+    const [code, reason] = await gone.closed;
+    assert.equal(code, 1008);
+    assert.equal(String(reason), "Hub idle timeout");
+
+    const listening = await connect({});
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal(listening.socket.readyState, WebSocket.OPEN);
+
+    current = registry({ enrollmentStatus: "revoked" });
+    assert.equal(String((await listening.closed)[1]), "device enrollment changed");
+    assert.equal(listening.messages.at(-1)?.type, "error-event");
+  } finally {
+    await server.close();
+  }
+});
+
 test("active authenticated session fences a version bump and reconnects at the current version", async () => {
   let current = registry();
   const authority = createHubDeviceRegistryAuthority(() => current);

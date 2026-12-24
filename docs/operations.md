@@ -858,6 +858,21 @@ bad row from taking the foreground turn pipeline down with it:
   `backgroundWork.supervisor.maxConcurrentSessions` is 8 or more; foreground
   appends and handoff recovery always need a free lane client.
 
+A `deferred` job with `model_budget_refused` is not stuck: the model budget
+refused its call before dispatch. It costs no attempt, asks again every
+`backgroundWork.supervisor.retryMaxDelayMs` (five minutes by default) and runs
+once the budget admits it. Only a budget that also stays closed through the whole
+calendar month after the job's own ends it as `failed` with the same reason. An
+agent release from before this reason code cannot start while a job row carries it
+(its schema check rejects the row), so before rolling back past it, give those rows
+a code that release knows:
+
+```sql
+UPDATE companion_main.agent_background_work_jobs
+SET reason_code = 'handler_failed'
+WHERE reason_code = 'model_budget_refused';
+```
+
 Symptoms of a poisoned lane on an older build: every chat turn on every channel
 logs `[IntakeScreening] ... released` and then nothing (no `[ModelFallback]`
 line, no model call), `/health` still answers, a restart re-claims the same

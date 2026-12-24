@@ -5,7 +5,9 @@ import {
   artifactContainsEvent,
   envText,
   issueHubDeviceAssertionHeaders,
+  postPresenceTelemetry,
   proof,
+  readLastKnownPlaceId,
   requireCaseEnv,
   requireSatelliteDispatchAuth,
   requireSatelliteEnv,
@@ -16,44 +18,14 @@ import {
 
 const GARDEN_AUDIT_FILE = 'garden-audit-history.jsonl';
 
-async function postPresenceTelemetry(
-  services,
-  satelliteId,
-  apiKey,
-  scope,
-  payload,
-  nonce,
-  signal,
-) {
-  return services.fetchJson(`${services.apiBase}/v1/telemetry/ingest`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      source: satelliteId,
-      eventType: 'external.telemetry.status',
-      timestamp: new Date().toISOString(),
-      nonce,
-      scope,
-      payload: { satelliteId, ...payload },
-    }),
-    signal,
-  });
-}
-
-async function waitForInternalPlace(services, expectedPlaceId, signal) {
-  let internalState = null;
+async function waitForLastKnownPlace(services, expectedPlaceId, signal) {
+  let placeId = null;
   for (let attempt = 0; attempt < 50; attempt += 1) {
-    [internalState] = await services.pgAll(
-      `select state #>> '{situated,location,placeId}' as place_id
-       from internal_state_snapshots where id = 'current';`,
-    );
-    if (internalState?.place_id === expectedPlaceId) break;
+    placeId = await readLastKnownPlaceId(services);
+    if (placeId === expectedPlaceId) break;
     await sleep(100, signal);
   }
-  return internalState;
+  return placeId;
 }
 
 export function buildHubIdentityCases(ctx, services, env) {
@@ -120,11 +92,14 @@ export function buildHubIdentityCases(ctx, services, env) {
         signal,
       );
       if (resetTelemetry.status !== 202) {
-        throw new Error(`hub precondition telemetry failed with HTTP ${String(resetTelemetry.status)}`);
+        throw new Error(
+          `hub precondition telemetry failed with HTTP ${String(resetTelemetry.status)} `
+          + `${resetTelemetry.body?.error?.type ?? 'without a reason'}`,
+        );
       }
       // Presence telemetry is neutral information (psfn-framework-u4v0): it
       // never moves the companion, so the prior place is recorded, not forced.
-      const priorInternalState = await waitForInternalPlace(
+      const priorPlaceId = await waitForLastKnownPlace(
         services,
         restorePlaceId,
         signal,
@@ -183,7 +158,10 @@ export function buildHubIdentityCases(ctx, services, env) {
             { method: 'DELETE' },
           );
         }
-        throw new Error(`hub face telemetry failed with HTTP ${String(telemetry.status)}`);
+        throw new Error(
+          `hub face telemetry failed with HTTP ${String(telemetry.status)} `
+          + `${telemetry.body?.error?.type ?? 'without a reason'}`,
+        );
       }
       return {
         hubIdentityId,
@@ -193,7 +171,7 @@ export function buildHubIdentityCases(ctx, services, env) {
           status: telemetry.status,
           eventId: telemetry.body?.id ?? null,
         },
-        priorPlaceId: priorInternalState.place_id,
+        priorPlaceId,
       };
     },
     after: async ({ beforeChecks, signal }) => {
@@ -204,7 +182,7 @@ export function buildHubIdentityCases(ctx, services, env) {
       const fleetPathRefused = beforeChecks?.fleetPathRefused === true;
       let enrollment = null;
       let enrollmentAudit = null;
-      let internalState = null;
+      let internalPlaceId = null;
       let presence = null;
       let gardenAuditFound = false;
       let cleanup = { revoked: false, restoreAccepted: false };
@@ -222,10 +200,7 @@ export function buildHubIdentityCases(ctx, services, env) {
           );
         }
         for (let attempt = 0; attempt < 50; attempt += 1) {
-          [internalState] = await services.pgAll(
-            `select state #>> '{situated,location,placeId}' as place_id
-             from internal_state_snapshots where id = 'current';`,
-          );
+          internalPlaceId = await readLastKnownPlaceId(services);
           if (requireSharedPresence) {
             [presence] = await services.pgAll(
               `select companion_id::text, place_id from shared.companion_presence
@@ -234,7 +209,7 @@ export function buildHubIdentityCases(ctx, services, env) {
             );
           }
           if (
-            internalState?.place_id === hubPlaceId
+            internalPlaceId === hubPlaceId
             && (!requireSharedPresence || presence?.place_id === hubPlaceId)
           ) {
             break;
@@ -309,7 +284,7 @@ export function buildHubIdentityCases(ctx, services, env) {
           enrollmentAudit: enrollmentAudit
             ? { action: enrollmentAudit.action, actor: enrollmentAudit.actor }
             : null,
-          internalState: { placeId: internalState?.place_id ?? null },
+          internalState: { placeId: internalPlaceId },
           presence: { placeId: presence?.place_id ?? null },
           telemetry: {
             ...(beforeChecks?.telemetry ?? {}),

@@ -17,10 +17,10 @@ import {
 import {
   summarizeUnknownEmbeddingAttribution,
   validateBackupEncryptionRoundTripProof,
-  validateBackgroundModelDriveProof,
   validateModelLaneAttributionProof,
+  validateOrdinaryAppraisalProof,
 } from '../lib/hardening-proofs.mjs';
-import { runCaseWithTimeout } from '../lib/case-execution.mjs';
+import { CaseConfigurationError, runCaseWithTimeout } from '../lib/case-execution.mjs';
 import {
   normalizeCustomOutcome,
   proof,
@@ -32,7 +32,6 @@ const BACKUP_OWNER_FILE = 'backup.json';
 
 const SPEND_MESSAGE = 'Reply with one short sentence for the boundary spend-ledger attribution proof.';
 const VISION_MESSAGE = 'Reply with one short sentence about this image for the spend-ledger vision-workload probe.';
-const BACKGROUND_WARMUP_MESSAGE = 'Reply with one short sentence to advance the background emotion-appraisal cadence for the spend-ledger proof.';
 const BACKUP_MESSAGE = 'Reply with one short sentence for the backup encryption round-trip probe.';
 
 // The canonical backup owner-file save route. This is the actual regression
@@ -65,15 +64,16 @@ const BACKUP_FLIP_FIELD_CANDIDATES = Object.freeze([
 const VISION_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
-// Scope the spend ledger to THIS case by the exact turns it drove. The
-// ledger's session_id is the gateway channel, not the X-Session-ID the case
-// sent: on kube every testing-harness turn lands in one persistent channel
-// (psfn-framework-k53rj). The lane+turn predicate also excludes unrelated
-// concurrent background work. $1 = the case's interactive and vision turn ids;
-// $2 = the source turn whose successful appraisal landed usage.
+// Scope the spend ledger to exact turns. The ledger's session_id is the gateway
+// channel, not the X-Session-ID the case sent: on kube every testing-harness
+// turn lands in one persistent channel (psfn-framework-k53rj). It is not read at
+// all, because it would name the ordinary turn's conversation in the results.
+// The lane+turn predicate also excludes unrelated concurrent background work.
+// $1 = the case's interactive and vision turn ids; $2 = the source turn of the
+// ordinary appraisal.
 const MODEL_USAGE_QUERY = `
   select slot_key, provider, model, charge_lane, charge_surface, purpose,
-         origin_stage, recorded_at_ms, turn_id, session_id
+         origin_stage, recorded_at_ms, turn_id
   from model_usage_events
   where (turn_id = any($1::text[]) and charge_lane = 'interactive')
     or (
@@ -99,22 +99,26 @@ const UNKNOWN_EMBEDDING_ATTRIBUTION_QUERY = `
   limit 200
 `;
 
-const BACKGROUND_APPRAISAL_ORIGIN_QUERY = `
-  select origin_stage
-  from model_usage_events
-  where turn_id = $1
-    and charge_lane = 'background'
-    and origin_stage = 'emotion.appraisal'
-  order by recorded_at_ms asc
+// The runtime queues no post-turn work for a testing-harness turn, so the case
+// cannot cause a background charge. It checks the newest one that an ordinary
+// turn caused instead, by ids and outcome only. A superseded appraisal made no
+// call, and one from an inter-companion conversation is charged to that
+// conversation's lane.
+const ORDINARY_APPRAISAL_QUERY = `
+  select job_id, source_turn_id, state, reason_code
+  from agent_background_work_jobs
+  where kind = 'emotion_appraisal'
+    and state in ('succeeded', 'failed')
+    and completed_at_ms >= $1
+    and not (payload ? 'icpCorrelation')
+  order by completed_at_ms desc
   limit 1
 `;
+// An older call may predate the running build or its models.json.
+const ORDINARY_APPRAISAL_MAX_AGE_MS = 24 * 60 * 60_000;
 
-const TERMINAL_BACKGROUND_JOB_STATES = new Set(['succeeded', 'failed', 'stale_discarded']);
 export const MODEL_LANE_DISPATCH_TIMEOUT_MS = 120_000;
 const MODEL_LANE_CANCELLATION_DRAIN_TIMEOUT_MS = 10_000;
-// Kept back from the background drive so the ledger and attribution reads that
-// follow it still run inside the dispatch budget.
-const MODEL_LANE_PROOF_READ_RESERVE_MS = 5_000;
 
 export class ModelLaneAttributionDispatchTimeoutError extends Error {
   constructor(stage, timeoutMs) {
@@ -213,152 +217,6 @@ async function postAndWaitVisionInline({ services, sessionId, apiUserId, signal 
   return { response, turnRecord };
 }
 
-// Await a turn's post-turn emotion-appraisal background job to a terminal state.
-// A job that exists is followed until it settles or the case budget runs out
-// (psfn-framework-iqj3c): on a slow provider the appraisal call can outlast any
-// fixed poll window, and abandoning it only moves the proof five turns further
-// away, because the next appraisal waits for the cadence to come round again.
-async function waitForEmotionAppraisal(services, turnId, signal, deadlineAtMs) {
-  if (typeof turnId !== 'string' || turnId.length === 0) return null;
-  let appraisalObserved = false;
-  for (let attempt = 0; Date.now() < deadlineAtMs; attempt += 1) {
-    let jobs;
-    try {
-      jobs = await services.pgAll(
-        `select job_id, kind, source_turn_id, state
-         from agent_background_work_jobs
-         where source_turn_id = $1 and kind = 'emotion_appraisal';`,
-        [turnId],
-      );
-    } catch (error) {
-      return {
-        jobId: null,
-        sourceTurnId: turnId,
-        state: 'proof_query_failed',
-        proofQueryFailure: {
-          stage: 'background_appraisal_poll',
-          error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-        },
-      };
-    }
-    const appraisal = Array.isArray(jobs)
-      ? jobs.find((job) => job.kind === 'emotion_appraisal')
-      : null;
-    appraisalObserved ||= Boolean(appraisal);
-    if (appraisal && TERMINAL_BACKGROUND_JOB_STATES.has(appraisal.state)) {
-      return {
-        jobId: appraisal.job_id ?? appraisal.jobId ?? null,
-        sourceTurnId: appraisal.source_turn_id ?? appraisal.sourceTurnId ?? turnId,
-        state: appraisal.state,
-      };
-    }
-    // Most turns do not cross the periodic appraisal cadence. Give job creation
-    // a short grace period, then advance to the next paced warmup turn instead
-    // of burning twenty seconds polling for a job that was never scheduled.
-    if (!appraisalObserved && attempt >= 7) return null;
-    await sleep(250, signal);
-  }
-  return null;
-}
-
-// Drive the background lane. The emotion-appraisal background job charges the
-// 'background' lane, but its periodic gate only opens once turnsSinceLast >= the
-// appraisal turn cadence (runtime default 5; see src/core/emotion/appraisal.ts).
-// The interactive + vision turns already advanced the counter for this session;
-// drive additional benign turns until a SUCCEEDED appraisal for one exact source
-// turn lands a background-lane usage row whose origin_stage is emotion.appraisal.
-// That provenance condition distinguishes a real emotion-model call from a
-// successfully skipped gate and from intention appraisal on the same source turn.
-// Residual risk: if an operator raised the cadence above the warmup budget the
-// proof fails closed with a clear message.
-async function driveBackgroundLane({
-  services,
-  sessionId,
-  apiUserId,
-  signal,
-  setStage,
-  stepDelayMs,
-  deadlineAtMs,
-}) {
-  const maxWarmupTurns = 10;
-  let warmupTurns = 0;
-  let budgetExhausted = false;
-  let slowestTurnMs = 0;
-  let backgroundObserved = false;
-  let backgroundOriginStage = null;
-  let backgroundJobState = null;
-  let backgroundTurnId = null;
-  let backgroundJobId = null;
-  const proofQueryFailures = [];
-  for (let i = 0; i < maxWarmupTurns; i += 1) {
-    // Per-turn budget: do not start a warmup turn the remaining case budget
-    // cannot finish, so a slow provider ends in an honest "not reached within
-    // budget" verdict rather than a case_timeout mid-turn.
-    if (warmupTurns > 0 && deadlineAtMs - Date.now() < stepDelayMs + slowestTurnMs) {
-      budgetExhausted = true;
-      break;
-    }
-    if (stepDelayMs > 0) await sleep(stepDelayMs, signal);
-    setStage?.('background_warmup_turn');
-    const turnStartedAtMs = Date.now();
-    const turn = await postAndWait({
-      services,
-      sessionId,
-      apiUserId,
-      message: `${BACKGROUND_WARMUP_MESSAGE} (${i + 1})`,
-      signal,
-      stage: 'model_lane_attribution background warmup turn',
-    });
-    warmupTurns += 1;
-    slowestTurnMs = Math.max(slowestTurnMs, Date.now() - turnStartedAtMs);
-    setStage?.('background_appraisal_poll');
-    const appraisal = await waitForEmotionAppraisal(
-      services,
-      turn.turnRecord?.turnId,
-      signal,
-      deadlineAtMs,
-    );
-    backgroundJobState = appraisal?.state ?? null;
-    if (appraisal?.proofQueryFailure) {
-      proofQueryFailures.push(appraisal.proofQueryFailure);
-      break;
-    }
-    if (appraisal?.state !== 'succeeded') continue;
-    const sourceTurnId = appraisal.sourceTurnId;
-    setStage?.('background_usage_origin_read');
-    let originStage;
-    try {
-      originStage = await services.gatewayPgScalar(
-        BACKGROUND_APPRAISAL_ORIGIN_QUERY,
-        [sourceTurnId],
-      );
-    } catch (error) {
-      proofQueryFailures.push({
-        stage: 'background_usage_origin_read',
-        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-      });
-      break;
-    }
-    if (originStage === 'emotion.appraisal') {
-      backgroundObserved = true;
-      backgroundOriginStage = originStage;
-      backgroundTurnId = sourceTurnId;
-      backgroundJobId = appraisal.jobId;
-      break;
-    }
-  }
-  return {
-    warmupTurns,
-    budgetExhausted,
-    backgroundObserved,
-    backgroundOriginStage,
-    backgroundJobState,
-    backgroundTurnId,
-    backgroundJobId,
-    proofQueryFailures,
-  };
-}
-
 async function runModelLaneAttributionDispatch({
   timeoutMs,
   parentSignal,
@@ -380,7 +238,7 @@ async function runModelLaneAttributionDispatch({
     ),
     run: (dispatchSignal) => run(parentSignal
       ? AbortSignal.any([dispatchSignal, parentSignal])
-      : dispatchSignal, Date.now() + executionTimeoutMs),
+      : dispatchSignal),
   });
 }
 
@@ -481,7 +339,7 @@ export function buildHardeningCases(ctx, services, options = {}) {
           timeoutMs: modelLaneDispatchTimeoutMs,
           parentSignal: signal,
           getStage: () => stage,
-          run: async (dispatchSignal, deadlineAtMs) => {
+          run: async (dispatchSignal) => {
             // (1) Interactive lane: a plain foreground chat turn.
             const interactive = await postAndWait({
               services,
@@ -504,52 +362,60 @@ export function buildHardeningCases(ctx, services, options = {}) {
               signal: dispatchSignal,
             });
             const visionTurnId = vision.turnRecord?.turnId ?? null;
-            // (3) Background lane: drive benign turns until the periodic
-            //     emotion-appraisal gate opens and its background-lane call lands.
-            const background = await driveBackgroundLane({
-              services,
-              sessionId,
-              apiUserId,
-              signal: dispatchSignal,
-              stepDelayMs: modelLaneStepDelayMs,
-              deadlineAtMs: deadlineAtMs - Math.min(
-                MODEL_LANE_PROOF_READ_RESERVE_MS,
-                Math.max(0, Math.floor((deadlineAtMs - Date.now()) / 4)),
+            const proofQueryFailures = [];
+            const readProof = async (nextStage, read) => {
+              stage = nextStage;
+              try {
+                return await read();
+              } catch (error) {
+                proofQueryFailures.push({
+                  stage,
+                  error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+                });
+                return [];
+              }
+            };
+            // (3) Background lane: the newest appraisal an ordinary turn caused.
+            const [ordinaryAppraisal = null] = await readProof(
+              'ordinary_appraisal_read',
+              () => services.pgAll(
+                ORDINARY_APPRAISAL_QUERY,
+                [Date.now() - ORDINARY_APPRAISAL_MAX_AGE_MS],
               ),
-              setStage: (nextStage) => {
-                stage = nextStage;
-              },
-            });
-            stage = 'ledger_read';
-            let ledgerRows = [];
-            const proofQueryFailures = [...background.proofQueryFailures];
-            try {
-              ledgerRows = await services.gatewayPgAll(
-                MODEL_USAGE_QUERY,
-                [
-                  [interactiveTurnId, visionTurnId].filter((turnId) => typeof turnId === 'string'),
-                  background.backgroundTurnId,
-                ],
-              );
-            } catch (error) {
-              proofQueryFailures.push({
-                stage,
-                error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-              });
-            }
-            stage = 'unknown_embedding_attribution_read';
-            let unknownEmbeddingRows = [];
-            try {
-              unknownEmbeddingRows = await services.gatewayPgAll(
-                UNKNOWN_EMBEDDING_ATTRIBUTION_QUERY,
-              );
-            } catch (error) {
-              proofQueryFailures.push({
-                stage,
-                error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-              });
-            }
+            );
+            const ledgerRows = await readProof('ledger_read', () => services.gatewayPgAll(
+              MODEL_USAGE_QUERY,
+              [
+                [interactiveTurnId, visionTurnId].filter((turnId) => typeof turnId === 'string'),
+                ordinaryAppraisal?.source_turn_id ?? null,
+              ],
+            ));
+            const unknownEmbeddingRows = await readProof(
+              'unknown_embedding_attribution_read',
+              () => services.gatewayPgAll(UNKNOWN_EMBEDDING_ATTRIBUTION_QUERY),
+            );
             const modelsConfig = services.readJsonIfExists(modelsPath);
+            // Each purpose is bound to an exact turn. Chat and vision remain
+            // distinguishable despite sharing the interactive charge lane;
+            // background additionally intersects its source turn with
+            // charge_lane=background.
+            const laneExpectations = buildModelLaneExpectations({
+              interactiveTurnId,
+              visionTurnId,
+              backgroundTurnId: ordinaryAppraisal?.source_turn_id ?? null,
+            });
+            const ownTurnFailures = validateModelLaneAttributionProof({
+              modelsConfig,
+              ledgerRows,
+              laneExpectations: laneExpectations.filter(({ lane }) => lane !== 'background'),
+            });
+            if (!ordinaryAppraisal && proofQueryFailures.length + ownTurnFailures.length === 0) {
+              throw new CaseConfigurationError(
+                'unmet_precondition:ordinary_appraisal',
+                'model_lane_attribution found no emotion appraisal of an ordinary turn from the last 24 hours, '
+                  + 'and testing-harness turns never cause one; its interactive and vision charges are right',
+              );
+            }
             return normalizeCustomOutcome({
               sessionId,
               request: { privacy: 'private', message: SPEND_MESSAGE },
@@ -564,26 +430,12 @@ export function buildHardeningCases(ctx, services, options = {}) {
                   unknownEmbeddingAttribution:
                     summarizeUnknownEmbeddingAttribution(unknownEmbeddingRows),
                   proofQueryFailures,
-                  // Each purpose is bound to the exact turn this case drove. Chat and
-                  // vision remain distinguishable despite sharing the interactive
-                  // charge lane; background additionally intersects the exact source
-                  // turn with charge_lane=background.
-                  laneExpectations: buildModelLaneExpectations({
-                    interactiveTurnId,
-                    visionTurnId,
-                    backgroundTurnId: background.backgroundTurnId,
-                  }),
+                  laneExpectations,
+                  ordinaryAppraisal,
                   driven: {
                     interactiveTurnId,
                     visionInline: Boolean(vision.response),
                     visionTurnId,
-                    backgroundWarmupTurns: background.warmupTurns,
-                    backgroundBudgetExhausted: background.budgetExhausted,
-                    backgroundObserved: background.backgroundObserved,
-                    backgroundOriginStage: background.backgroundOriginStage,
-                    backgroundJobState: background.backgroundJobState,
-                    backgroundTurnId: background.backgroundTurnId,
-                    backgroundJobId: background.backgroundJobId,
                   },
                 },
               },
@@ -602,6 +454,7 @@ export function buildHardeningCases(ctx, services, options = {}) {
             unknownEmbeddingRows:
               outcome.sideChecks.modelLane.unknownEmbeddingRows ?? [],
             driven: outcome.sideChecks.modelLane.driven ?? null,
+            ordinaryAppraisal: outcome.sideChecks.modelLane.ordinaryAppraisal ?? null,
           }
           : null,
       }),
@@ -613,7 +466,7 @@ export function buildHardeningCases(ctx, services, options = {}) {
                 `model-lane proof query failed at ${String(failure?.stage)}: ${String(failure?.error)}`
               ))
             : []),
-          ...validateBackgroundModelDriveProof(modelLane.driven),
+          ...validateOrdinaryAppraisalProof(modelLane.ordinaryAppraisal),
           ...validateModelLaneAttributionProof(modelLane),
         ];
       },

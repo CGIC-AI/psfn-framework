@@ -3305,7 +3305,6 @@ function buildCases(ctx) {
       pgScalar,
       // The fleet spend ledger is gateway-owned (ypah0).
       gatewayPgAll,
-      gatewayPgScalar,
       readJsonIfExists,
       readJsonl,
       waitForTurnRecord: waitForCaseTurnRecord,

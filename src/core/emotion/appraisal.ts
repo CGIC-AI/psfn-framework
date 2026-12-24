@@ -707,7 +707,7 @@ export class EmotionAppraisal {
         || !sameVad(pending.targetVad, decision.targetVad)) {
         return skip('appraisal_pending');
       }
-    } else if (state.lastAppraisedVad) {
+    } else if (state.lastAppraisedVad && state.chain.length > 0) {
       if (sameVad(state.lastAppraisedVad, decision.targetVad)) {
         return skip('decision_deduplicated');
       }
@@ -717,7 +717,9 @@ export class EmotionAppraisal {
       state.pendingDecision = decision;
     } else {
       // Restart recovery: the durable decision carries both validated VAD
-      // snapshots, so it can run without inventing a neutral baseline.
+      // snapshots, so it can run without inventing a neutral baseline. A turn
+      // that ran first has only seeded its own mood as the reference; nothing
+      // has been appraised since, so the decision still stands (qph02).
       state.pendingDecision = decision;
     }
     return { decision, turnsSinceLast, delta: decision.vadDelta };

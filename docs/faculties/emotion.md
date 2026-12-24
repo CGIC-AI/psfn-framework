@@ -372,9 +372,18 @@ decision at admission: schema and `drift_only` mode are parsed by
 `parseNarrativeAppraisalDriftDecision` (which recomputes `vadDelta` from the
 VAD pair and rejects mismatches), the target VAD must equal the queued
 appraisal state's VAD, and stale/duplicate decisions are skipped
-(`decision_deduplicated`, `stale_decision`, `appraisal_pending`).
+(`decision_deduplicated`, `stale_decision`, `appraisal_pending`). A reference
+that a restart only seeded does not make a queued decision stale: nothing was
+appraised since, so the decision still runs.
 `releaseNarrativeAppraisal` clears a reservation only on exact decision match,
 so an older failed job cannot release a newer reservation.
+
+Every queued appraisal ends in a state that says what happened to it.
+`succeeded` means it was written, and its model call is booked against the
+source turn. A skipped decision ends `stale_discarded` with `superseded`. A
+model call the budget refuses leaves the job `deferred` with
+`model_budget_refused` until the budget admits it (see
+[Recovery: stuck background work](../operations.md#recovery-stuck-background-work)).
 
 ## Persona adaptation: affect expression variables
 

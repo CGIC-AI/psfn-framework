@@ -95,6 +95,37 @@ export function requireSatelliteDispatchAuth(env, prefix, caseId) {
   };
 }
 
+/**
+ * Report one observation as the satellite itself. The gateway refuses an
+ * observation sent with any other credential, so the harness bearer cannot.
+ */
+export async function postPresenceTelemetry(
+  services,
+  satelliteId,
+  apiKey,
+  scope,
+  payload,
+  nonce,
+  signal,
+) {
+  return services.fetchJson(`${services.apiBase}/v1/telemetry/ingest`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      source: satelliteId,
+      eventType: 'external.telemetry.status',
+      timestamp: new Date().toISOString(),
+      nonce,
+      scope,
+      payload: { satelliteId, ...payload },
+    }),
+    signal,
+  });
+}
+
 export function sha256(value) {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
@@ -128,6 +159,15 @@ export function normalizeCustomOutcome({
     turnRecord,
     sideChecks,
   };
+}
+
+/** The room the companion was last known to be in; null when none is stored. */
+export async function readLastKnownPlaceId(services) {
+  const [row] = await services.pgAll(
+    `select state #>> '{situated,location,placeId}' as place_id
+     from internal_state_snapshots where id = 'current';`,
+  );
+  return row?.place_id ?? null;
 }
 
 export function artifactContainsEvent(entries, eventId) {

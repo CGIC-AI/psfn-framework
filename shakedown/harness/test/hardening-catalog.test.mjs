@@ -32,7 +32,6 @@ const services = {
   pgAll: async () => [],
   pgScalar: async () => 0,
   gatewayPgAll: async () => [],
-  gatewayPgScalar: async () => 0,
   readJsonIfExists: () => null,
   readJsonl: () => [],
   waitForTurnRecord: async () => null,
@@ -122,7 +121,7 @@ test('hardening catalog authors only the probe-supported hardening rows', () => 
   assert.ok(!ids.has('dnll_owner_migration'), 'DNLL migration is a staged session, not a case');
 });
 
-test('model attribution scopes chat, vision, and background to case-owned turns', () => {
+test('model attribution scopes chat, vision, and background to exact turns', () => {
   assert.deepEqual(
     buildModelLaneExpectations({
       interactiveTurnId: 'turn-chat',
@@ -280,7 +279,7 @@ test('model attribution turns a bounded proof-query rejection into a semantic ve
     const failures = attribution.validatePersistedProof({ outcome });
 
     assert.ok(failures.some((failure) => (
-      failure === 'model-lane proof query failed at background_appraisal_poll: Error: Query read timeout'
+      failure === 'model-lane proof query failed at ordinary_appraisal_read: Error: Query read timeout'
     )));
     assert.ok(failures.some((failure) => (
       failure === 'model-lane proof query failed at ledger_read: Error: Query read timeout'
@@ -293,165 +292,150 @@ test('model attribution turns a bounded proof-query rejection into a semantic ve
   }
 });
 
-test('model attribution stops warming up when the budget cannot fit another turn (iqj3c)', async () => {
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response(JSON.stringify({
-    choices: [{ message: { content: 'ok' } }],
-  }), { status: 200 });
-  let turnIndex = 0;
-  const slowServices = {
-    ...services,
-    // Every turn takes 300ms, and no appraisal is ever scheduled.
-    waitForTurnRecord: async () => {
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      return { turnId: `turn-slow-${++turnIndex}`, status: 'completed', assistantMessage: { content: 'ok' } };
-    },
-    pgAll: async () => [],
-    pgScalar: async () => null,
-  };
+const LANE_MODELS = {
+  models: ['chat', 'vision', 'background'].map((purpose) => ({
+    id: `${purpose}-slot`,
+    identity: { provider: 'fixture-router', model: `${purpose}-model` },
+    purposes: [{ purpose, primary: true }],
+  })),
+};
 
-  try {
-    const attribution = buildHardeningCases(context, slowServices, {
-      modelLaneDispatchTimeoutMs: 4_000,
-    }).find((entry) => entry.id === 'model_lane_attribution');
-    const outcome = await attribution.execute({
-      ctx: context,
-      sessionId: 'hardening-spend-slow-provider',
-      apiUserId: context.primaryApiUserId,
-    });
-    const driven = outcome.sideChecks.modelLane.driven;
-    assert.equal(driven.backgroundBudgetExhausted, true);
-    assert.ok(driven.backgroundWarmupTurns >= 1 && driven.backgroundWarmupTurns < 10);
-    const failures = attribution.validatePersistedProof({ outcome });
-    assert.ok(failures.some((failure) => /not reached within the case budget/u.test(failure)));
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test('model attribution follows a slow appraisal to success instead of abandoning it (iqj3c)', async () => {
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response(JSON.stringify({
-    choices: [{ message: { content: 'ok' } }],
-  }), { status: 200 });
-  let turnIndex = 0;
-  let polls = 0;
-  const appraisalServices = {
-    ...services,
-    waitForTurnRecord: async () => ({
-      turnId: `turn-appraisal-${++turnIndex}`, status: 'completed', assistantMessage: { content: 'ok' },
-    }),
-    pgAll: async (sql, params) => {
-      if (!/emotion_appraisal/u.test(sql)) return [];
-      polls += 1;
-      return [{
-        job_id: 'job-1', kind: 'emotion_appraisal', source_turn_id: params[0],
-        state: polls < 12 ? 'running' : 'succeeded',
-      }];
-    },
-    pgScalar: async () => { throw new Error('the spend ledger is gateway-owned (ypah0)'); },
-    gatewayPgScalar: async () => 'emotion.appraisal',
-  };
-
-  try {
-    const attribution = buildHardeningCases(context, appraisalServices, {
-      modelLaneDispatchTimeoutMs: 20_000,
-    }).find((entry) => entry.id === 'model_lane_attribution');
-    const outcome = await attribution.execute({
-      ctx: context,
-      sessionId: 'hardening-spend-slow-appraisal',
-      apiUserId: context.primaryApiUserId,
-    });
-    const driven = outcome.sideChecks.modelLane.driven;
-    assert.equal(driven.backgroundWarmupTurns, 1, 'one warmup turn whose appraisal is followed to success');
-    assert.equal(driven.backgroundObserved, true);
-    assert.equal(driven.backgroundBudgetExhausted, false);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test('model attribution selects its interactive rows by turn id, not by the request session (k53rj)', async () => {
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response(JSON.stringify({
-    choices: [{ message: { content: 'ok' } }],
-  }), { status: 200 });
-  let turnIndex = 0;
-  // The kube testing-harness principal lands every turn in one persistent
-  // channel, so ledger rows carry that channel as session_id rather than the
-  // X-Session-ID the case sent.
-  const harnessChannel = 'api:testing-harness';
-  const row = (turnId, slotKey, model, lane, originStage) => ({
-    slot_key: slotKey,
+function laneRow(turnId, slot, lane, originStage = 'agent.turn.prompt') {
+  return {
+    slot_key: `${slot}-slot`,
     provider: 'fixture-router',
-    model,
+    model: `${slot}-model`,
     charge_lane: lane,
     charge_surface: 'unknown',
-    purpose: lane === 'background' ? 'background' : 'chat',
+    purpose: slot,
     origin_stage: originStage,
     recorded_at_ms: 0,
     turn_id: turnId,
-    session_id: harnessChannel,
-  });
-  const ledger = [
-    row('turn-lane-1', 'chat-slot', 'chat-model', 'interactive', 'agent.turn.prompt'),
-    row('turn-lane-2', 'vision-slot', 'vision-model', 'interactive', 'agent.turn.prompt'),
-    row('turn-lane-3', 'background-slot', 'background-model', 'background', 'emotion.appraisal'),
-    // Another case's turn in the same persistent channel, on a different slot.
-    row('turn-other-case', 'background-slot', 'background-model', 'interactive', 'agent.turn.prompt'),
-  ];
-  const modelsConfig = {
-    models: [
-      { id: 'chat-slot', identity: { provider: 'fixture-router', model: 'chat-model' }, purposes: [{ purpose: 'chat', primary: true }] },
-      { id: 'vision-slot', identity: { provider: 'fixture-router', model: 'vision-model' }, purposes: [{ purpose: 'vision', primary: true }] },
-      { id: 'background-slot', identity: { provider: 'fixture-router', model: 'background-model' }, purposes: [{ purpose: 'background', primary: true }] },
-    ],
   };
-  const ledgerReads = [];
-  const laneServices = {
+}
+
+const OWN_TURN_ROWS = [
+  laneRow('turn-lane-1', 'chat', 'interactive'),
+  laneRow('turn-lane-2', 'vision', 'interactive'),
+];
+const ORDINARY_APPRAISAL = {
+  job_id: 'job-ordinary',
+  source_turn_id: 'turn-ordinary',
+  state: 'succeeded',
+  reason_code: 'completed',
+};
+
+// Run the case against a spend ledger and the appraisals that ordinary
+// conversation left in the companion database.
+async function runModelLaneCase({ ledger, appraisals }) {
+  const originalFetch = globalThis.fetch;
+  const reads = { appraisals: [], ledger: [], ledgerSql: '' };
+  let dispatches = 0;
+  globalThis.fetch = async () => {
+    dispatches += 1;
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200 });
+  };
+  const attribution = buildHardeningCases(context, {
     ...services,
-    readJsonIfExists: () => modelsConfig,
+    readJsonIfExists: () => LANE_MODELS,
     waitForTurnRecord: async () => ({
-      turnId: `turn-lane-${++turnIndex}`, status: 'completed', assistantMessage: { content: 'ok' },
+      turnId: `turn-lane-${dispatches}`, status: 'completed', assistantMessage: { content: 'ok' },
     }),
-    pgAll: async (sql, params) => (/emotion_appraisal/u.test(sql)
-      ? [{ job_id: 'job-lane', kind: 'emotion_appraisal', source_turn_id: params[0], state: 'succeeded' }]
-      : []),
-    gatewayPgScalar: async () => 'emotion.appraisal',
+    pgAll: async (_sql, params) => {
+      reads.appraisals.push(params);
+      return appraisals;
+    },
     gatewayPgAll: async (sql, params) => {
       if (/call_kind = 'embedding'/u.test(sql)) return [];
-      ledgerReads.push(params);
-      const [interactiveScope, backgroundTurnId] = params;
-      const inInteractiveScope = (entry) => (Array.isArray(interactiveScope)
-        ? interactiveScope.includes(entry.turn_id)
-        : entry.session_id === interactiveScope);
-      return ledger.filter((entry) => (
-        (entry.charge_lane === 'interactive' && inInteractiveScope(entry))
-        || (entry.charge_lane === 'background'
-          && entry.turn_id === backgroundTurnId
-          && entry.origin_stage === 'emotion.appraisal')
+      reads.ledger.push(params);
+      reads.ledgerSql = sql;
+      const [ownTurnIds, appraisalTurnId] = params;
+      return ledger.filter((row) => (
+        (row.charge_lane === 'interactive' && ownTurnIds.includes(row.turn_id))
+        || (row.charge_lane === 'background'
+          && row.turn_id === appraisalTurnId
+          && row.origin_stage === 'emotion.appraisal')
       ));
     },
-  };
-
+  }, { modelLaneDispatchTimeoutMs: 20_000 }).find((entry) => entry.id === 'model_lane_attribution');
   try {
-    const attribution = buildHardeningCases(context, laneServices, {
-      modelLaneDispatchTimeoutMs: 20_000,
-    }).find((entry) => entry.id === 'model_lane_attribution');
     const outcome = await attribution.execute({
       ctx: context,
-      sessionId: 'hardening-spend-kube-channel',
+      sessionId: 'hardening-spend-fixture',
       apiUserId: context.primaryApiUserId,
     });
-    assert.deepEqual(ledgerReads, [[['turn-lane-1', 'turn-lane-2'], 'turn-lane-3']]);
-    assert.deepEqual(
-      outcome.sideChecks.modelLane.ledgerRows.map((entry) => entry.turn_id),
-      ['turn-lane-1', 'turn-lane-2', 'turn-lane-3'],
-    );
-    assert.deepEqual(attribution.validatePersistedProof({ outcome }), []);
+    return { outcome, failures: attribution.validatePersistedProof({ outcome }), reads, dispatches };
+  } catch (error) {
+    return { error, reads, dispatches };
   } finally {
     globalThis.fetch = originalFetch;
   }
+}
+
+test('model attribution proves its own turns and the newest ordinary appraisal by turn id (k53rj, qph02)', async () => {
+  const startedAtMs = Date.now();
+  const { outcome, failures, reads, dispatches } = await runModelLaneCase({
+    ledger: [
+      ...OWN_TURN_ROWS,
+      laneRow('turn-ordinary', 'background', 'background', 'emotion.appraisal'),
+      // Another case's turn, on a different slot. On kube the testing-harness
+      // principal lands every turn in one persistent channel.
+      laneRow('turn-other-case', 'background', 'interactive'),
+    ],
+    appraisals: [ORDINARY_APPRAISAL],
+  });
+
+  assert.deepEqual(failures, []);
+  // The runtime queues no appraisal for a harness turn, so the case drives none.
+  assert.equal(dispatches, 2);
+  assert.deepEqual(reads.ledger, [[['turn-lane-1', 'turn-lane-2'], 'turn-ordinary']]);
+  assert.deepEqual(
+    outcome.sideChecks.modelLane.ledgerRows.map((entry) => entry.turn_id),
+    ['turn-lane-1', 'turn-lane-2', 'turn-ordinary'],
+  );
+  // Whom the ordinary turn was with is none of the round's business.
+  assert.doesNotMatch(reads.ledgerSql, /session_id|channel_id/u);
+  // An older call may predate the running build or its models.json.
+  const [[finishedAfterMs]] = reads.appraisals;
+  assert.ok(Math.abs(startedAtMs - finishedAfterMs - 24 * 60 * 60_000) < 60_000);
+});
+
+test('model attribution is a named coverage hole while no ordinary turn left an appraisal (qph02)', async () => {
+  const { error, dispatches } = await runModelLaneCase({ ledger: OWN_TURN_ROWS, appraisals: [] });
+
+  assert.deepEqual(classifyCaseFailure(error), {
+    status: 'coverage_hole',
+    reason: 'unmet_precondition:ordinary_appraisal',
+  });
+  assert.match(error.message, /interactive and vision charges are right/u);
+  assert.equal(dispatches, 2, 'the case checks its own turns before it reports the hole');
+});
+
+test('a wrong charge for an own turn fails the case even when no ordinary appraisal exists (qph02)', async () => {
+  const { failures } = await runModelLaneCase({
+    ledger: [laneRow('turn-lane-1', 'background', 'interactive'), OWN_TURN_ROWS[1]],
+    appraisals: [],
+  });
+
+  assert.match(failures.join('\n'), /turn turn-lane-1 routed to model background-model but the chat owner slot/u);
+  assert.match(failures.join('\n'), /no ordinary emotion appraisal/u);
+});
+
+test('an ordinary appraisal that failed, or left no charge, fails the case (qph02)', async () => {
+  const failed = await runModelLaneCase({
+    ledger: OWN_TURN_ROWS,
+    appraisals: [{ ...ORDINARY_APPRAISAL, state: 'failed', reason_code: 'retry_exhausted' }],
+  });
+  assert.match(
+    failed.failures.join('\n'),
+    /emotion appraisal job-ordinary of turn turn-ordinary ended failed \(retry_exhausted\)/u,
+  );
+
+  const unbooked = await runModelLaneCase({ ledger: OWN_TURN_ROWS, appraisals: [ORDINARY_APPRAISAL] });
+  assert.match(
+    unbooked.failures.join('\n'),
+    /no turn turn-ordinary on background lane at origin stage emotion\.appraisal row/u,
+  );
 });
 
 test('the backup round-trip case self-derives a benign scalar flip and full payloads from backup.json', async () => {

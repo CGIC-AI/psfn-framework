@@ -243,6 +243,56 @@ describe('EmotionAppraisal', () => {
     expect(workerProvider.complete).toHaveBeenCalledTimes(1);
   });
 
+  it('runs a queued decision after a restart until a newer mood is appraised (qph02)', async () => {
+    const { provider, complete } = makeMockProvider(['Queued shift', 'Newer shift']);
+    const restarted = new EmotionAppraisal({ llmProvider: provider, vadDeltaThreshold: 0.2 });
+    const moodAt = (valence: number) => {
+      const state = projectEmotionAppraisalState(makeInternalState());
+      state.emotional.vad = { valence, arousal: 0, dominance: 0 };
+      return state;
+    };
+    const queuedDecision = parseNarrativeAppraisalDriftDecision({
+      schemaVersion: 1,
+      mode: 'drift_only',
+      baselineVad: { valence: 0, arousal: 0, dominance: 0 },
+      targetVad: { valence: -0.5, arousal: 0, dominance: 0 },
+      vadDelta: 0.5,
+      threshold: 0.2,
+    });
+    const runQueued = () => restarted.maybeAppraise({
+      sessionId: 'session-restart-queued',
+      appraisalState: moodAt(-0.5),
+      driftDecision: queuedDecision,
+      recentMessages: [{ role: 'user' as const, content: 'bounded source turn' }],
+      now: TEST_NOW_MS + 1,
+    });
+
+    // The first turn after the restart only seeds a reference.
+    expect(restarted.reserveNarrativeAppraisal({
+      sessionId: 'session-restart-queued',
+      appraisalState: moodAt(0.1),
+      now: TEST_NOW_MS,
+    })).toBeNull();
+    await expect(runQueued()).resolves.toMatchObject({ appraised: true });
+
+    const newer = restarted.reserveNarrativeAppraisal({
+      sessionId: 'session-restart-queued',
+      appraisalState: moodAt(0.4),
+      now: TEST_NOW_MS + 2,
+    });
+    // Measured from the appraised mood, not from the seeded one.
+    expect(newer).toMatchObject({ baselineVad: queuedDecision.targetVad, vadDelta: 0.9 });
+    await expect(restarted.maybeAppraise({
+      sessionId: 'session-restart-queued',
+      appraisalState: moodAt(0.4),
+      driftDecision: newer!,
+      recentMessages: [{ role: 'user' as const, content: 'newer source turn' }],
+      now: TEST_NOW_MS + 3,
+    })).resolves.toMatchObject({ appraised: true });
+    await expect(runQueued()).resolves.toMatchObject({ appraised: false });
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+
   it('releases only the matching terminally failed narrative reservation', () => {
     const { provider, complete } = makeMockProvider(['Unexpected appraisal']);
     const appraisal = new EmotionAppraisal({

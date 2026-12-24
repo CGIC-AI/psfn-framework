@@ -1,5 +1,6 @@
 import type { EventBus, ExternalTelemetryEvent } from '../event-bus.js';
 import {
+  satelliteAdmitsAuthenticatedOrigin,
   satelliteAdmitsAuthenticatedTelemetryScope,
   type SatelliteRegistryConfig,
   type SatelliteTelemetryScope,
@@ -22,6 +23,11 @@ export interface SharedSatelliteObservationDelivery {
   scope: SatelliteTelemetryScope;
   event: ExternalTelemetryEvent;
 }
+
+/** `type` uses the vocabulary satellite chat claims are refused with. */
+export type SatelliteObservationResolution =
+  | { ok: true; deliveries: SharedSatelliteObservationDelivery[] }
+  | { ok: false; type: string; message: string };
 
 function readNonEmptyString(
   record: Record<string, unknown>,
@@ -69,33 +75,58 @@ function copyScalar(
  * Resolve exact recipients and strip a shared-device observation to the
  * minimum normalized fields cognition consumes. Raw payload keys, room
  * history never cross the companion routing boundary. Non-observation scopes
- * fall through to the generic companion delivery path.
+ * fall through to the generic companion delivery path (`null`). An observation
+ * no companion may receive is refused with the reason: acknowledging it would
+ * tell the sender that it took effect.
  */
 export function resolveSharedSatelliteObservationDeliveries(input: {
   event: ExternalTelemetryEvent;
   registry: SatelliteRegistryConfig;
-}): SharedSatelliteObservationDelivery[] | null {
+}): SatelliteObservationResolution | null {
   if (!input.registry.enabled) return null;
-  const satelliteId = resolveTelemetrySatelliteId(input.event);
-  const satellite = input.registry.satellites.find(
-    candidate => candidate.satelliteId === satelliteId,
-  );
   const rawScope = input.event.scope?.trim();
-  const isPresenceOrLocation = rawScope === 'face'
-    || rawScope === 'presence'
-    || rawScope === 'location';
-  if (!satellite) return isPresenceOrLocation ? [] : null;
   const scope: SatelliteTelemetryScope | undefined = rawScope === 'face'
     ? 'presence'
     : rawScope === 'presence' || rawScope === 'location'
       ? rawScope
       : undefined;
   if (!scope) return null;
-  if (!input.event.auth
-    || !satelliteAdmitsAuthenticatedTelemetryScope(satellite, input.event.auth, scope)) {
-    return [];
+  const satelliteId = resolveTelemetrySatelliteId(input.event);
+  const satellite = input.registry.satellites.find(
+    candidate => candidate.satelliteId === satelliteId,
+  );
+  if (!satellite) {
+    return {
+      ok: false,
+      type: 'satellite_claim_not_registered',
+      message: 'The observation names no registered satellite (payload.satelliteId, otherwise source)',
+    };
+  }
+  const { auth } = input.event;
+  if (!auth || !satelliteAdmitsAuthenticatedOrigin(satellite, auth)) {
+    return {
+      ok: false,
+      type: 'satellite_principal_not_allowed',
+      message: 'No endpoint of this satellite admits the authenticated principal and client certificate',
+    };
+  }
+  if (!satelliteAdmitsAuthenticatedTelemetryScope(satellite, auth, scope)) {
+    return {
+      ok: false,
+      type: 'satellite_capability_not_allowed',
+      message: `No satellite endpoint that admits this principal grants the telemetry scope "${scope}"`,
+    };
   }
   if (!satellite.sharedDevice) return null;
+  const recipients = satellite.sharedDevice.observationRecipients
+    .filter(recipient => recipient.scopes.includes(scope));
+  if (recipients.length === 0) {
+    return {
+      ok: false,
+      type: 'satellite_observation_no_recipient',
+      message: `The shared-device policy of this satellite lets no companion receive the scope "${scope}"`,
+    };
+  }
 
   const payload: Record<string, unknown> = { satelliteId: satellite.satelliteId };
   if (satellite.placeId) payload.placeId = satellite.placeId;
@@ -128,9 +159,10 @@ export function resolveSharedSatelliteObservationDeliveries(input: {
     channelId: `satellite-observation:${satellite.satelliteId}`,
     scope: rawScope === 'face' ? 'face' : scope,
   };
-  return satellite.sharedDevice.observationRecipients
-    .filter(recipient => recipient.scopes.includes(scope))
-    .map(recipient => ({ companionId: recipient.companionId, scope, event }));
+  return {
+    ok: true,
+    deliveries: recipients.map(recipient => ({ companionId: recipient.companionId, scope, event })),
+  };
 }
 
 export function createEventBusSensorIngestPort(

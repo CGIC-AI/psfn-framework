@@ -127,6 +127,10 @@ export function validateSituatedPresenceProof({ turnRecord, expected = {} }) {
       );
       return failures;
     }
+    const virtualName = virtual.displayName ?? virtual.placeId;
+    if (!content.includes(virtualName)) {
+      failures.push(`mindspace persisted block does not name its virtual room ${virtualName}`);
+    }
     const mirrored = places.find((place) => place?.placeId === expected.mirrorsPlaceId);
     if (!mirrored || mirrored.kind !== 'physical') {
       failures.push(`places.json mirror target ${String(expected.mirrorsPlaceId)} is not physical`);
@@ -144,7 +148,10 @@ export function validateWorldReadProof({ turnRecord, sideChecks, archiveToolMess
   const failures = completedTurnFailures(turnRecord);
   const telemetry = sideChecks?.world?.telemetry;
   if (telemetry?.status !== 202 || typeof telemetry?.eventId !== 'string') {
-    failures.push('synthetic external telemetry was not accepted with a durable event id');
+    failures.push(
+      'synthetic external telemetry was not accepted with a durable event id '
+      + `(HTTP ${String(telemetry?.status)} ${telemetry?.refusal ?? 'without a reason'})`,
+    );
   }
   if (sideChecks?.world?.gardenAuditFound !== true) {
     failures.push('Garden audit does not contain the ingested telemetry event id');
@@ -160,7 +167,12 @@ export function validateWorldReadProof({ turnRecord, sideChecks, archiveToolMess
       .filter((toolCallId) => typeof toolCallId === 'string' && toolCallId.length > 0),
   );
   if (calls.length < 2 || callIds.size < 2) {
-    failures.push('persisted TurnRecord is missing two distinct successful world calls');
+    const errors = asArray(archiveToolMessages)
+      .filter((entry) => entry?.toolName === 'world' && entry?.isError === true)
+      .map((entry) => entry.contentText);
+    failures.push(
+      `persisted TurnRecord is missing two distinct successful world calls${errors.length > 0 ? ` (${errors.join('; ')})` : ''}`,
+    );
     return failures;
   }
 

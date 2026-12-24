@@ -82,7 +82,7 @@ describe('attachCompanionEventForwarder', () => {
     });
 
     await eventBus.emit('agent.emotion.snapshot', {
-      trigger: 'vad_shift',
+      trigger: 'post_turn',
       vad: { valence: 0.123456, arousal: -0.654321, dominance: 0.5 },
       mood: { valence: 0.2, arousal: 0.111111, dominance: -0.9 },
       discrete: { joy: 0.812345, anger: 0.02 },

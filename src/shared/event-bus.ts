@@ -739,9 +739,7 @@ export interface EventMap {
   // discrete scores, confidence, ACAC axis SCORES only — never rationale text,
   // concerns, or salient entities). The companion event forwarder redacts and
   // forwards these to the gateway relay, and her body follows those of each
-  // turn; nothing else consumes them. Fired on the steady per-turn cadence
-  // (`post_turn`) and on `vad_shift` appraisal, which repeats the state of its
-  // turn and can arrive after a newer one.
+  // turn; nothing else consumes them. Fired once per turn.
   'agent.emotion.snapshot': {
     trigger: CompanionEmotionSnapshotTrigger;
     vad: VADVector;

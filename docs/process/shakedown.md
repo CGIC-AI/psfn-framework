@@ -467,7 +467,7 @@ evidence it describes.
 
 ## Relationships
 
-- [development-status](/openwiki/development-status.md) — the validation
+- [development-status](../development-status.md) — the validation
   baseline list and which suites make up the cumulative recertification
   contract referenced from this page.
 

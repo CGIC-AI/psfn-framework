@@ -184,9 +184,7 @@ On completion the tool writes a **redacted** trace through `costTelemetry.record
 
 ## Related pages
 
-- [Shards](/openwiki/faculties/shards.md) — shard workers invoke the workbench as bounded workers that keep the full tier wall budget
-<!-- openwiki: broken internal link [/openwiki/tool-surface.md] file "/openwiki/tool-surface.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Tool surface](/openwiki/tool-surface.md) — canonical tool registry, capability requirements, and safeguard classification
-<!-- openwiki: broken internal link [/openwiki/cognitive-security.md] file "/openwiki/cognitive-security.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Cognitive security](/openwiki/cognitive-security.md) — policy framing around tool escalation surfaces
-- [Sandbox](/openwiki/runtime/sandbox.md) — shared sandbox contracts and the gateway shell boundary
+- [Shards](../faculties/shards.md) — shard workers invoke the workbench as bounded workers that keep the full tier wall budget
+- [Tool surface](tool-surface.md) — canonical tool registry, capability requirements, and safeguard classification
+- [Cognitive security](../security/cognitive-security.md) — policy framing around tool escalation surfaces
+- [Sandbox](sandbox.md) — shared sandbox contracts and the gateway shell boundary

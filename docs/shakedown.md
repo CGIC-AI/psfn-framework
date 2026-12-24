@@ -372,12 +372,10 @@ disposable cluster) and the namespace is `<round-namespace>`. Stop if the contex
 2. Confirm the test roster has **both** primary and support companion copies
    (`companions.json` / `fleet.companions`). Multi-companion and ICP cases
    do not run against a single-companion test fleet.
-3. Ship the RC to the test cluster: `npm run ship:kube`
-   (`scripts/ops/ship-kube-update.sh`, component-selective, contract-hash
-   guarded). Point it at kube-test, never kube-main.
-4. Gate with `bash scripts/ops/validate-kube-rollout.sh --smoke` (rollout
-   status for agent/gateway/garden, garden health, `/v1/models` companion
-   route, two-turn chat smoke).
+3. Install the RC on the test cluster with the chart in `deploy/helm/psfn`.
+   Never point it at a production cluster.
+4. Gate the rollout before any case runs: agent, gateway and Garden are ready,
+   `/v1/models` lists the companion route, and a two-turn chat works.
 5. Open the round by telling the **copies** they are the test instances and
    which sprint build they are on. Do not treat test PVCs as production
    continuity; reset them when the round requires a clean fleet.
@@ -465,36 +463,8 @@ Split-topology and seeding notes:
 
 ### Support companions
 
-For ICP, fatigue, and crossover-isolation testing, use the disposable Mica and
-Lumen artifacts in `shakedown/support/`. They are real agent processes with
-distinct cards, companion roots, Personal Workspaces, Postgres tenant
-boundaries, and Garden ports. They have no real channel accounts.
-
-The local round must already have:
-
-- the sourced `shakedown/companion/shakedown.env.template` values, including the
-  test companion's canonical `COMPANION_ID` and `PSFN_SHAKEDOWN_ROOT`;
-- the test companion's imported card at `$COMPANION_DATA_DIR/companion.json`;
-- all four canonical per-companion owner files in its companion-data root;
-- the provisioned `shakedown_companion` Postgres tenant; and
-- no running gateway or agent connected to the round database.
-
-Stand up the multi-companion cluster (topology is derived from the multi-entry
-`companions.json` the stand-up publishes — there is no `PSFN_MULTI_COMPANION`
-flag):
-
-```bash
-npm run shakedown:support -- stand-up
-npm run split
-```
-
-Stand-up fails if any support data root, Personal Workspace, schema, or role
-already exists. It seeds every per-companion owner file from `config/*.seed.json`,
-validates all three companion roots, imports the synthetic cards, provisions the
-two isolated tenants, and publishes `$SYSTEM_DATA_DIR/companions.json` last (the
-multi-entry manifest is what selects the multi-companion topology).
-
-The executable acceptance harness is:
+For ICP, fatigue, and crossover-isolation testing, use the executable acceptance
+harness:
 
 ```bash
 npm run e2e:multi-companion-runtime
@@ -506,19 +476,6 @@ stop through the fatigue closeout reserve, and handle concurrent colliding
 request IDs with zero crossover. A live round repeats those cases with the primary test companion as
 the primary companion and records persisted-state evidence; reply text alone is
 not proof.
-
-After the cases, stop the split runtime before teardown:
-
-```bash
-# Stop the npm run split processes first.
-npm run shakedown:support -- tear-down
-```
-
-Teardown validates the exact state record and manifest digest, refuses active
-database sessions, drops only the recorded support tenants, and verifies that
-their cards, owner files, companion-data roots, Personal Workspaces, schemas,
-roles, manifest, and state record are absent. The primary test companion's card, owner files,
-Personal Workspace, and `shakedown_companion` tenant remain.
 
 ## Layer A — the scripted harness
 

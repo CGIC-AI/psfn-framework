@@ -73,10 +73,8 @@ below (see the layer map in [`overview.md`](overview.md)).
 
 All projection state lives on Postgres with `pgvector`; there is **no SQLite
 runtime path**, and fail-closed contracts stay fail-closed with no compatibility
-shims or silent fallbacks. The operator-owned specifications are
-[`docs/SPEC_L01_LANDMARK_SCHEMA.md`](../../docs/SPEC_L01_LANDMARK_SCHEMA.md)
-and
-[`docs/SPEC_MEMORY_PROJECTION_LAYER.md`](../../docs/SPEC_MEMORY_PROJECTION_LAYER.md).
+shims or silent fallbacks. The L0.1 schema is documented in
+[`l01-episodes.md`](l01-episodes.md).
 
 ```mermaid
 flowchart TD
@@ -422,12 +420,7 @@ retrieval, while the specific source stays in history with provenance.
   authorization, and the memory tool surface that the projection reads.
 - [`overview.md`](overview.md) — the top-level map of the three canonical
   memory layers and where projection fits.
-<!-- openwiki: broken internal link [../chat-turn-lifecycle.md] file "../chat-turn-lifecycle.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`../chat-turn-lifecycle.md`](../chat-turn-lifecycle.md) — where the
+- [`../runtime/chat-turn-lifecycle.md`](../runtime/chat-turn-lifecycle.md) — where the
   background active-context refresh and the near-turn lane fit inside one
   interactive turn.
-- [`docs/SPEC_L01_LANDMARK_SCHEMA.md`](../../docs/SPEC_L01_LANDMARK_SCHEMA.md)
-  and
-  [`docs/SPEC_MEMORY_PROJECTION_LAYER.md`](../../docs/SPEC_MEMORY_PROJECTION_LAYER.md)
-  — the operator-owned specifications for the L0.1 schema and the projection
-  layer.
+- [`l01-episodes.md`](l01-episodes.md) — the L0.1 schema and lifecycle.

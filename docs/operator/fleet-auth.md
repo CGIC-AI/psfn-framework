@@ -963,17 +963,13 @@ logs a loud startup warning that the bypass remains in effect.
   satellites.json claim spine and places registry that bound device claims.
 - [certificates.md](./certificates.md) — the PKI tracks that mint the mTLS and
   SPIFFE identities fleet SSO upstreams verify.
-<!-- openwiki: broken internal link [../multi-companion.md] file "../multi-companion.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [multi-companion.md](../multi-companion.md) — companion-cluster topology and
+- [multi-companion.md](multi-companion.md) — companion-cluster topology and
   isolation that define the known-companion set.
-<!-- openwiki: broken internal link [../context-envelope.md] file "../context-envelope.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [context-envelope.md](../context-envelope.md) — the companion-side context
+- [../security/context-envelope.md](../security/context-envelope.md) — the companion-side context
   envelope that fleet principals route through.
-<!-- openwiki: broken internal link [../approval-envelope.md] file "../approval-envelope.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [approval-envelope.md](../approval-envelope.md) — approval and confirmation
+- [../security/approval-envelope.md](../security/approval-envelope.md) — approval and confirmation
   requirements that fleet routes can declare.
 pe.md) — the companion-side context
   envelope that fleet principals route through.
-<!-- openwiki: broken internal link [../approval-envelope.md] file "../approval-envelope.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [approval-envelope.md](../approval-envelope.md) — approval and confirmation
+- [../security/approval-envelope.md](../security/approval-envelope.md) — approval and confirmation
   requirements that fleet routes can declare.

@@ -74,12 +74,12 @@ The faculty is disk-backed and **fail-closed**:
 - the scope audit reports (never migrates) rows that would miss their scoped
   binding.
 
-Related pages: [north-star-and-values](/openwiki/faculties/north-star-and-values.md)
+Related pages: [north-star-and-values](north-star-and-values.md)
 (long-horizon intent, which orient deliberately does not own),
-[memory/overview](/openwiki/memory/overview.md) and
-[memory/l2-typed](/openwiki/memory/l2-typed.md) (durable typed memory, the
+[memory/overview](../memory/overview.md) and
+[memory/l2-typed](../memory/l2-typed.md) (durable typed memory, the
 other side of the orient-vs-memory boundary), and
-[runtime/identity](/openwiki/runtime/identity.md) (persona layers, which
+[runtime/identity](../runtime/identity.md) (persona layers, which
 orient must not redefine).
 
 ## Responsibilities
@@ -92,7 +92,7 @@ orient must not redefine).
 | Mutations | `append` (keep newest tail), `replace` (keep head), `rethink` (atomic rewrite of all three blocks in one snapshot) |
 | Goals hygiene | Strip orient-log timestamps, drop bare timestamp lines, dedupe, keep semantic tails — applied on write and on load |
 | Prompt rendering | `formatForContext` renders the scoped `<core_memory>` XML block used by the turn and compaction paths |
-| Agent tool | `orient` (`createOrientTool`) — 13 actions multiplexing block edits, values journal, concern ledger, and introspection consent |
+| Agent tool | `orient` (`createOrientTool`) — six actions over the scoped blocks and the values journal |
 | Write screening | CogSec candidacy gate on every orient block write; rejected text never reaches the store |
 | Startup hydration | `hydrateStartupActiveCoreMemoryBlocks` warms scoped blocks for recently active channels at boot |
 | Scope audit | `auditCoreMemoryScopes` reports legacy or non-canonical scope rows; read-only, operator-facing CLI |
@@ -234,13 +234,11 @@ appended text away (`tools.ts#L636-L646`, `tools.test.ts#L253-L275`).
 the unified `orient` `SubstrateAgentTool` whose description comes from the
 canonical tool-surface contract (`CANONICAL_TOOL_SURFACE_DESCRIPTIONS.orient`,
 `src/core/agent/tool-surface/descriptions/continuity-contracts.ts#L31-L51`).
-It multiplexes four authoritative stores: core-memory blocks, the global
-values journal, the companion concern ledger, and the introspection consent
-policy — the action set is `append`, `replace`, `reorient`, `values_list`,
-`values_add`, `values_update`, `create_concern`, `list_concerns`,
-`resolve_concern`, `transition_concern`, `introspection_consent_get`,
-`introspection_consent_set`, and `introspection_turn_sensitivity_set`
-(`tools.ts#L59-L74`).
+It multiplexes two authoritative stores, the core-memory blocks and the global
+values journal. The action set (`ORIENT_ACTIONS`) is `append`, `replace`,
+`reorient`, `values_list`, `values_add`, and `values_update`. Concerns have
+their own `concerns` tool, and `orient` no longer offers introspection consent
+actions; both kinds of request are rejected as unknown actions.
 
 ```mermaid
 sequenceDiagram
@@ -274,25 +272,13 @@ disposition rejects the write and the store is never called
 (`tools.ts#L199-L208`, `tools.test.ts#L371-L395`). `reorient` requires all
 three of `persona`, `human`, `goals` as complete replacement strings.
 
-The concern actions reuse the intention-faculty executors
-(`executeCreateConcernAction`, `executeListConcernsAction`) and the concern
-store's resolve/transition API: `resolve_concern` accepts `concernId` or
-`concernIds`, dedupes, reports missing ids as an error payload, snapshots the
-agent's live VAD via the optional `resolutionVadProvider` when a terminal
-resolution happens, and emits concern-resolution appraisal events on the
-event bus (vw3w.1, `tools.ts#L502-L550`). `transition_concern` does the same
-for transitions into a terminal status (`tools.ts#L552-L610`). The
-introspection actions require an active foreground companion turn
-(`turnId` + `requestId`, background `callType` rejected) because they mutate
-explicit consent policy (`tools.ts#L382-L441`).
+The values actions read and write the journal passed in as
+`OrientToolOptions.valuesJournal`; without one they fail with "orient values
+support is not wired".
 
-Two governance details keep the surface honest: the agent-managed concern
-`status` enum excludes the internal `candidate` state
-(`tools.ts#L55-L58`), and model-facing prose avoids worry-word vocabulary
-while preserving the lifecycle action names (`tools.test.ts#L170-L196`).
-Subagent and shard tool governance share one p0le orient policy: reads
-(`values_list`, `list_concerns`, `introspection_consent_get`) pass through,
-every orient mutation is denied and audit-trailed
+Subagent and shard tool governance share one p0le orient policy: the read
+(`values_list`) passes through, every orient mutation is denied and
+audit-trailed
 (`src/faculties/subagents/tool-governance.ts#L66-L85`,
 `src/faculties/shards/tool-governance.ts#L21-L44`).
 
@@ -348,9 +334,7 @@ composes the faculty at startup: it constructs the disk-backed
 `createCoreMemoryStorePort` (the `CoreMemoryStorePort` seam,
 `src/faculties/memory/memory-store-port.ts#L745-L756` and `L890-L898`), hands
 it to the session manager via `setCoreMemoryProvider`, and registers the
-`orient` tool on the agent loop with the values journal, concern store,
-introspection consent stores, event bus, and a `resolutionVadProvider` built
-from `resolveCurrentInternalStateConcernVAD`. The sleeptime agent consumes
+`orient` tool on the agent loop with the values journal. The sleeptime agent consumes
 the store through a narrower `Pick<CoreMemoryStorePort, 'getSnapshot' |
 'rethink'>` `CoreMemoryRewriter` seam.
 
@@ -374,9 +358,8 @@ Skipping is the common case and costs zero LLM spend (`src/faculties/memory/slee
 - **Atomicity**: every mutation rewrites the whole file via `writeJsonAtomic`
   and only then swaps in-memory state (`writeSnapshot`, `store.ts#L762-L774`).
 - **Fail-closed writes**: orient block writes are CogSec-screened and require
-  live channel context; values/concern/consent actions fail with explicit
-  "not wired" errors when their stores are absent; missing concern ids are
-  reported, not silently dropped.
+  live channel context; values actions fail with an explicit "not wired" error
+  when the journal is absent.
 - **Startup honesty**: malformed store files fail construction, and degraded
   startup core-memory hydration aborts startup so operators see it.
 - **Report-only audit**: the scope auditor can flag problems but never
@@ -388,10 +371,10 @@ Skipping is the common case and costs zero LLM spend (`src/faculties/memory/slee
   log rejection/summarization, replace head-cap, atomic rethink, legacy
   archive (v1 → v2, never injected into context), DM vs group scope
   isolation and rendering, malformed-file failure.
-- `tools.test.ts` — canonical description, prose gentleness vs action names,
-  candidate-status exclusion, scoped append/replace/reorient, empty-text and
-  no-durable-change errors, CogSec rejection before store touch, values and
-  concern routing, introspection consent rules.
+- `tools.test.ts` — canonical description, gentle prose without concern
+  actions, scoped append/replace/reorient, empty-text and no-durable-change
+  errors, CogSec rejection before store touch, values routing, and rejection of
+  the concern and consent actions that moved out.
 - `scope-audit.test.ts` — clean scoped files, version-1 flagging, legacy
   global flags, non-canonical keys and descriptor mismatches.
 - `startup-continuity.test.ts` — hydration of active channels and the fatal

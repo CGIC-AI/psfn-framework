@@ -592,8 +592,7 @@ while retaining runtime data. See [`operations.md`](operations.md) for the
 full lifecycle matrix, upgrade/recovery rules, backups, and the operator
 self-update job, and [`architecture.md`](architecture.md) for what the
 installed processes do. Certificates for the Kubernetes mTLS transport are
-<!-- openwiki: broken internal link [certificates.md] file "certificates.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-documented in [`certificates.md`](certificates.md); current feature status and
+documented in [`operator/certificates.md`](operator/certificates.md); current feature status and
 alpha caveats live in [`development-status.md`](development-status.md).
 
 ## Common failures

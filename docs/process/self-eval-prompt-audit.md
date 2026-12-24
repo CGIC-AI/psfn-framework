@@ -121,14 +121,13 @@ PSFN audits its own self-evaluation along two distinct lineages, both
    self-elicitation surface — daily/weekly reflection templates, the
    introspection policy preamble, evidence formatters, the emotion-appraisal
    chain — is audited against the seven empirically grounded rules from
-   Anthropic's global-workspace paper and rewritten where it fails. The audit
-   report is [`docs/self-eval-prompt-audit.md`](/docs/self-eval-prompt-audit.md);
-   this page is the engineering reference for the machinery that makes the
-   audit *enforceable*: version-gated instruments, golden exact-string
+   Anthropic's global-workspace paper and rewritten where it fails. This page is
+   the engineering reference for the machinery that makes the audit
+   *enforceable*: version-gated instruments, golden exact-string
    regressions, guardrail telemetry, and the maintenance CLI that scans
    persisted prompt content.
 2. **The model-output audit.** Captured model outputs are scored offline by the
-   repo-owned eval toolkit under [`tools/evals`](/openwiki/tools/evals.md)
+   repo-owned eval toolkit under [`tools/evals`](../tools/evals.md)
    (response collection, companion-shape rubrics, QAO judge councils, logprob
    calibration), while live companion turns are audited by the consent-gated
    blinded introspection faculty (`src/faculties/introspection`) and the
@@ -149,7 +148,7 @@ prompts are behavioral interventions, not just measurements — changing what th
 companion is disposed to say under reflection changes how she reasons live, even
 in turns where she is never asked to reflect (R3).
 
-The seven rules, as encoded in `docs/self-eval-prompt-audit.md`:
+The seven rules:
 
 | Rule | Summary |
 |------|---------|
@@ -184,8 +183,7 @@ the enforcement surface:
 | `APPRAISAL_SYSTEM_PROMPT_VERSION` | `src/core/emotion/appraisal.ts` | `3` |
 
 Version bumps are documented in the adjacent comments with their bead ids
-(e.g. `v7 (kb9j)`, `v9 (031.11.2)`), and each constant's history is recorded in
-`docs/self-eval-prompt-audit.md`.
+(e.g. `v7 (kb9j)`, `v9 (031.11.2)`).
 
 The reflection introspection policy block
 (`formatReflectionIntrospectionPolicyBlock`) is **prepended to every scheduled
@@ -322,7 +320,8 @@ Pinned surfaces:
 
 `tools/evals` is a separate npm project (`psfn-eval-toolkit`) that owns the
 offline evaluation assets. The eval scaffolding README defines the layout:
-shared entry contracts (`src/types.ts`, `src/schemas.ts`, `src/validation.ts`),
+shared entry contracts (`types.ts`, `schemas.ts`, and `validation.ts` in
+`tools/evals/eval/src/`),
 a typed Promptfoo config surface over an intentionally inert
 `promptfooconfig.base.json` (empty providers/tests, `{{prompt_text}}` prompt,
 schemaVersion pinned to 1), and the harnesses below. `verify:fast` in the
@@ -579,7 +578,7 @@ blocking the admitted turn). Defaults are `enabled: false` with a
 `disabled` adapter (`createDefaultObserverEvalSidecarSettings`). Its shadow
 `would_message` lever is the one deliberate crossing into the live loop via the
 required-event bus. Full engineering detail lives on
-[`observer-eval-sidecar.md`](/openwiki/operator/observer-eval-sidecar.md); here
+[`../operator/observer-eval-sidecar.md`](../operator/observer-eval-sidecar.md); here
 it belongs to the same eval-owned, non-authoritative audit lineage as the
 introspection faculty.
 
@@ -594,23 +593,19 @@ introspection faculty.
 - **Positive-only guardrails.** Reflection guardrails fire on unsupported
   *claims*; an empty reflection remains weak evidence by design (R7).
 - **Versioned instruments.** Any preamble edit bumps its `*_VERSION` constant
-  and is recorded in `docs/self-eval-prompt-audit.md` (R6).
+  and is recorded in the comment next to it (R6).
 - **Audit framing recorded.** Where eval framing is unavoidable (QAO judge
   runs), the run id, anchors, and judge models are recorded with the artifact
   (R4).
 
 ## Relationships
 
-- [`observer-eval-sidecar.md`](/openwiki/operator/observer-eval-sidecar.md) —
+- [`../operator/observer-eval-sidecar.md`](../operator/observer-eval-sidecar.md) —
   the emo_sim telemetry lineage; same non-authoritative eval boundary.
-- [`evals.md`](/openwiki/tools/evals.md) — the offline eval toolkit that owns
+- [`../tools/evals.md`](../tools/evals.md) — the offline eval toolkit that owns
   the model-output harnesses this audit consumes.
-<!-- openwiki: broken internal link [/openwiki/prompt-macros.md] file "/openwiki/prompt-macros.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`prompt-macros.md`](/openwiki/prompt-macros.md) — the prompt composition
+- [`../runtime/prompt-macros.md`](../runtime/prompt-macros.md) — the prompt composition
   stack the audit's prompts are built from (static/dynamic layers, purity
   rule, removed-macro registry).
-- [`development-status.md`](/openwiki/development-status.md) — the
+- [`../development-status.md`](../development-status.md) — the
   current-source truth this page's assertions must match.
-- [`docs/self-eval-prompt-audit.md`](/docs/self-eval-prompt-audit.md) — the
-  operator-facing audit report (rule table, S1–S15 inventory, per-prompt
-  verdicts, writing checklist).

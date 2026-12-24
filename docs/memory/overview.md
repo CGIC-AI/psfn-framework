@@ -81,7 +81,6 @@ This page is the top-level map of the memory faculty
 extraction seam that projects conversation into typed facts, the write, decay,
 and retrieval machinery, authorization and deletion, the background lanes, and
 the fail-closed invariants that govern all of it. Deep dives live on the linked
-<!-- openwiki: broken internal link [l0-archive.md] file "l0-archive.md" does not exist. Fix the href or restore the target, then delete this comment. -->
 pages: [`l0-archive.md`](l0-archive.md), [`l01-episodes.md`](l01-episodes.md),
 [`l2-typed.md`](l2-typed.md), and [`projection.md`](projection.md).
 
@@ -170,9 +169,7 @@ conversation that mattered, stored as Postgres rows with a versioned JSON
 contract (`Episode` in `src/shared/contracts/episodic-memory.ts`), plus the
 graph edges (arcs, lineage) and lifecycle state (watermarks, candidate
 decisions, message claims) that surround them. The full schema and lifecycle are
-documented in [`l01-episodes.md`](l01-episodes.md) and
-[`docs/SPEC_L01_LANDMARK_SCHEMA.md`](../../docs/SPEC_L01_LANDMARK_SCHEMA.md);
-the shape here is:
+documented in [`l01-episodes.md`](l01-episodes.md); the shape here is:
 
 - **Candidates, not verdicts.** Daytime synthesis writes `candidate` episodes
   (live and retrievable — the only record of the day) until the nightly sleep
@@ -536,7 +533,6 @@ Both tools are bounded and dry-run first; take a backup before an apply.
 
 ## Related pages
 
-<!-- openwiki: broken internal link [l0-archive.md] file "l0-archive.md" does not exist. Fix the href or restore the target, then delete this comment. -->
 - [`l0-archive.md`](l0-archive.md) — the L0 signed JSONL session archives and
   the append-only memory mutation log in full.
 - [`l01-episodes.md`](l01-episodes.md) — the L0.1 episode contract, synthesis
@@ -545,8 +541,7 @@ Both tools are bounded and dry-run first; take a backup before an apply.
   proposals, subject authorization, and the memory tool surface in full.
 - [`projection.md`](projection.md) — extraction, writer, embeddings, retrieval
   projections, and the pgvector migration in full.
-<!-- openwiki: broken internal link [../memory-persistence-authority.md] file "../memory-persistence-authority.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`../memory-persistence-authority.md`](../memory-persistence-authority.md) —
+- [`persistence-authority.md`](persistence-authority.md) —
   who may write to canonical storage, layout ownership, cutover, and runtime
   (Postgres) authority.
 - [`../faculties/core-memory.md`](../faculties/core-memory.md) — the bounded,
@@ -555,7 +550,4 @@ Both tools are bounded and dry-run first; take a backup before an apply.
 - [`../runtime/chat-turn-lifecycle.md`](../runtime/chat-turn-lifecycle.md) —
   where per-turn extraction, background work, and deferred post-turn actions
   fit in one interactive turn.
-- [`docs/SPEC_L01_LANDMARK_SCHEMA.md`](../../docs/SPEC_L01_LANDMARK_SCHEMA.md)
-  and [`docs/SPEC_MEMORY_PROJECTION_LAYER.md`](../../docs/SPEC_MEMORY_PROJECTION_LAYER.md)
-  — the operator-owned specifications for the L0.1 schema and the L2 projection
-  layer.
+- [`l01-episodes.md`](l01-episodes.md) — the L0.1 schema and lifecycle.

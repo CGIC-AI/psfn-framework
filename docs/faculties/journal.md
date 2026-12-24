@@ -337,11 +337,10 @@ runtime knowledge store (`src/core/agent/tool-surface/descriptions/agency-contra
   counts, latest timestamps, and daily/weekly task health — never journal
   bodies (`src/operator/garden/services/journal-status-service.ts#L15-L73`).
 
-Related pages: [faculties/wiki](/openwiki/faculties/wiki.md) (durable reference
+Related pages: [faculties/wiki](wiki.md) (durable reference
 knowledge, the other half of the knowledge-domain split),
-<!-- openwiki: broken internal link [/openwiki/memory/l0-archive.md] file "/openwiki/memory/l0-archive.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-[memory/l0-archive](/openwiki/memory/l0-archive.md) (the L0 session archive,
-which is not a journal), [memory/overview](/openwiki/memory/overview.md)
+[memory/l0-archive](../memory/l0-archive.md) (the L0 session archive,
+which is not a journal), [memory/overview](../memory/overview.md)
 (memory layers and the memory mutation ledger), and
-[runtime/scheduler](/openwiki/runtime/scheduler.md) (reflection runtime and
+[runtime/scheduler](../runtime/scheduler.md) (reflection runtime and
 free-time blocks that produce journal content).

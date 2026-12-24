@@ -528,16 +528,13 @@ stateDiagram-v2
 
 ## Related pages
 
-<!-- openwiki: broken internal link [../memory.md] file "../memory.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`memory.md`](../memory.md) — the three canonical layers (L0 JSONL, L0.1
+- [`overview.md`](overview.md) — the three canonical layers (L0 JSONL, L0.1
   episodes, L2 typed memory) and the extraction seam.
 - [`l01-episodes.md`](l01-episodes.md) — the L0.1 episodic landmark layer.
-<!-- openwiki: broken internal link [../memory-persistence-authority.md] file "../memory-persistence-authority.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`memory-persistence-authority.md`](../memory-persistence-authority.md) — who
+- [`persistence-authority.md`](persistence-authority.md) — who
   may write to canonical storage, layout ownership, and runtime (Postgres)
   authority.
-<!-- openwiki: broken internal link [../attribution.md] file "../attribution.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`attribution.md`](../attribution.md) — provenance surfaces and repair without
+- [`../security/attribution.md`](../security/attribution.md) — provenance surfaces and repair without
   rewriting L0.
 - [`core-memory.md`](../faculties/core-memory.md) — the companion-authored core
   memory blocks that L2 complements.

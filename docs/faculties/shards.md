@@ -79,13 +79,13 @@ that folds proposed changes back through origin-side review**, not a bounded
 worker that reports a terminal packet and is discarded. The engineering term
 shard remains correct in code and operator surfaces; the shard faculty is
 documented here, the automata register on
-[automata](/openwiki/faculties/automata.md).
+[automata](automata.md).
 
 Authority: `src/faculties/shards/` for the execution faculty and its review
 gates, `src/system/capabilities/` for the derivation and request-grant
-primitives, `src/boundary/gateway/` for the admission and workload-registration
-boundaries, and `docs/shard-capability-tier-derivation.md`
-(psfn-framework-yijy.1) as design authority for tier derivation. **Fail-closed
+primitives, and `src/boundary/gateway/` for the admission and
+workload-registration boundaries. The tier derivation below is the design
+ratified in psfn-framework-yijy.1. **Fail-closed
 is the operating principle: a shard never chooses a capability tier, never
 mutates canonical state directly, and every authority value — tier, tokens,
 digest, workload generation, review decision — is resolved, frozen, and
@@ -558,16 +558,10 @@ reply never lands in a stale or replaced workload.
 
 ## Related pages
 
-- [Automata](/openwiki/faculties/automata.md) — the bounded-worker register; shards are scoped continuations, not automata (charter §6.12/§6.28).
-- [Automata Bus](/openwiki/faculties/automata-bus.md) — the findings ledger; the bus tokens that appear in tier defaults and the runtime composition binding owner-eligible automata classes.
-- [ICP and Intentions](/openwiki/faculties/icp-intentions.md) — the companion's self-initiated action stack, whose post-turn hooks and outbound lanes are separate from shard execution.
-<!-- openwiki: broken internal link [/openwiki/approval-envelope.md] file "/openwiki/approval-envelope.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Approval Envelope](/openwiki/approval-envelope.md) — the confirmation queue, `once` grant modes, and how shard request-scoped grants ride the approval envelope.
-<!-- openwiki: broken internal link [/openwiki/shard-capability-tier-derivation.md] file "/openwiki/shard-capability-tier-derivation.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Shard Capability Tier Derivation](/openwiki/shard-capability-tier-derivation.md) — the design authority (psfn-framework-yijy.1) behind the derivation chain.
-<!-- openwiki: broken internal link [/openwiki/tool-surface.md] file "/openwiki/tool-surface.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Tool Surface](/openwiki/tool-surface.md) — canonical model-facing tools and their capability requirements.
-<!-- openwiki: broken internal link [/openwiki/cognitive-security.md] file "/openwiki/cognitive-security.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Cognitive Security](/openwiki/cognitive-security.md) — the intake firewall that screens shard fold-back candidates and the tool-egress sink gate.
-<!-- openwiki: broken internal link [/openwiki/multi-companion.md] file "/openwiki/multi-companion.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Multi-Companion](/openwiki/multi-companion.md) — the one-gateway / N-companion topology that makes per-companion tier resolution fail-closed.
+- [Automata](automata.md) — the bounded-worker register; shards are scoped continuations, not automata (charter §6.12/§6.28).
+- [Automata Bus](automata-bus.md) — the findings ledger; the bus tokens that appear in tier defaults and the runtime composition binding owner-eligible automata classes.
+- [ICP and Intentions](icp-intentions.md) — the companion's self-initiated action stack, whose post-turn hooks and outbound lanes are separate from shard execution.
+- [Approval Envelope](../security/approval-envelope.md) — the confirmation queue, `once` grant modes, and how shard request-scoped grants ride the approval envelope.
+- [Tool Surface](../runtime/tool-surface.md) — canonical model-facing tools and their capability requirements.
+- [Cognitive Security](../security/cognitive-security.md) — the intake firewall that screens shard fold-back candidates and the tool-egress sink gate.
+- [Multi-Companion](../operator/multi-companion.md) — the one-gateway / N-companion topology that makes per-companion tier resolution fail-closed.

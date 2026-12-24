@@ -90,14 +90,14 @@ audits"; §6.27 reserving the word *journal* for companion-authored personal
 Markdown and naming this record the **values evolution ledger**). This page
 links to that law and documents the code; it never restates the charter.
 
-Related pages: [core-memory](/openwiki/faculties/core-memory.md) (co-owner of
+Related pages: [core-memory](core-memory.md) (co-owner of
 the `orient` surface, which deliberately does not own long-horizon intent),
-[emotion](/openwiki/faculties/emotion.md) (the self-model whose internal-state
+[emotion](emotion.md) (the self-model whose internal-state
 snapshots travel with values-reflection telemetry),
-[mirrors-and-letters](/openwiki/faculties/mirrors-and-letters.md) (the blinded
+[mirrors-and-letters](mirrors-and-letters.md) (the blinded
 divergence audit that produces the landmarks values-consistency consumes),
-[runtime/identity](/openwiki/runtime/identity.md) (prompt stack and composer
-that render both layers), and [runtime/scheduler](/openwiki/runtime/scheduler.md)
+[runtime/identity](../runtime/identity.md) (prompt stack and composer
+that render both layers), and [runtime/scheduler](../runtime/scheduler.md)
 (the lanes that run reflections and the introspection audit).
 
 ## Responsibilities

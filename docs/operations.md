@@ -726,8 +726,7 @@ the operator's external configuration authority.
   auto-rollback restore the previous release revision without touching
   application PVCs, the Postgres StatefulSet claim, or generated Secrets.
 - Maintenance/repair CLIs create their own timestamped repair backups before
-<!-- openwiki: broken internal link [maintenance-scripts-inventory.md] file "maintenance-scripts-inventory.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-  mutation (see the [maintenance scripts inventory](maintenance-scripts-inventory.md)).
+  mutation.
 
 ## Live owner-file reloads
 

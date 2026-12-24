@@ -173,7 +173,7 @@ The result is a structured `ShellExecResult`; non-policy runtime failures are wr
 
 Every helper class consumes the shared `SandboxBudgetRef` (`subQueries` / `maxSubQueries`, `toolCalls` / `maxToolCalls`) through `consumeToolCallBudget` and returns the fixed `[Budget exceeded: max sub-queries reached]` / `[Budget exceeded: max tool calls reached]` strings instead of executing once exhausted. File reads route through the governed `SandboxFileRead` paging seam (bounded pages with `offsetBytes`/`nextOffsetBytes`/`eof`/`truncated`), web fetches route through gateway `webFetch` lanes with SSRF defenses, and memory helpers run against a subject-authorized store.
 
-`shell_exec` is gated twice: the factory only exposes the helper when the execution port's boundary is `sandbox_broker` with a real `shellExec` (never a `gateway_process` boundary), and the analysis workbench only wires it into `hostHelpers` for autonomous/custom capability tiers. The exact wiring of these factories into `REPLSandbox` is documented on the [Analysis Workbench](/openwiki/runtime/analysis-workbench.md) page.
+`shell_exec` is gated twice: the factory only exposes the helper when the execution port's boundary is `sandbox_broker` with a real `shellExec` (never a `gateway_process` boundary), and the analysis workbench only wires it into `hostHelpers` for autonomous/custom capability tiers. The exact wiring of these factories into `REPLSandbox` is documented on the [Analysis Workbench](analysis-workbench.md) page.
 
 ## Configuration and operations
 
@@ -191,10 +191,7 @@ Every helper class consumes the shared `SandboxBudgetRef` (`subQueries` / `maxSu
 
 ## Related pages
 
-- [Analysis Workbench](/openwiki/runtime/analysis-workbench.md) — the RLM loop and the sandboxed execution it drives through this boundary
-<!-- openwiki: broken internal link [/openwiki/tool-surface.md] file "/openwiki/tool-surface.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Tool surface](/openwiki/tool-surface.md) — canonical tool registry, capability requirements, and safeguard classification
-<!-- openwiki: broken internal link [/openwiki/approval-envelope.md] file "/openwiki/approval-envelope.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Approval envelope](/openwiki/approval-envelope.md) — the approval/audit context around tool execution
-<!-- openwiki: broken internal link [/openwiki/cognitive-security.md] file "/openwiki/cognitive-security.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Cognitive security](/openwiki/cognitive-security.md) — policy framing for tool escalation surfaces such as `shell.exec`
+- [Analysis Workbench](analysis-workbench.md) — the RLM loop and the sandboxed execution it drives through this boundary
+- [Tool surface](tool-surface.md) — canonical tool registry, capability requirements, and safeguard classification
+- [Approval envelope](../security/approval-envelope.md) — the approval/audit context around tool execution
+- [Cognitive security](../security/cognitive-security.md) — policy framing for tool escalation surfaces such as `shell.exec`

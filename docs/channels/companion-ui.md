@@ -97,7 +97,7 @@ traffic flows through the gateway-owned Companion UI WebSocket protocol. It
 runs no PSFN server logic, owns no memory or identity, and never calls PSFN
 core or `/api/admin/*` endpoints directly. Protocol changes are coordinated
 with the in-repo Hub source — the package deliberately stays standalone and
-its client-side protocol mirror (`src/lib/protocol/`) is a strictly validated
+its client-side protocol mirror (`companion-ui/src/lib/protocol/`) is a strictly validated
 view adapter, not the shipped wire contract.
 
 ## Channel position

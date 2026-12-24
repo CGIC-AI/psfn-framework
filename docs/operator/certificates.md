@@ -77,11 +77,8 @@ fail-closed by construction:
 Both tracks share one operator-relevant posture: verification exceptions stay
 endpoint-scoped, private keys are delivered exactly once (or kept in the
 issuer's own 0600 store), and no failure degrades silently into weaker
-authentication. The full bootstrap walkthrough lives in
-[`docs/certificates.md`](../../docs/certificates.md); the authority model for
-fleet authentication is in
-<!-- openwiki: broken internal link [../fleet-auth-authority-model.md] file "../fleet-auth-authority-model.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-[`fleet-auth-authority-model.md`](../fleet-auth-authority-model.md), and the
+authentication. The authority model for fleet authentication is in
+[`fleet-auth.md`](fleet-auth.md), and the
 deployment lifecycles that run these components are in
 [`operations.md`](../operations.md) and [`setup.md`](../setup.md). Fail-closed
 contracts are cross-referenced from
@@ -454,9 +451,7 @@ the private key.
 
 ## See also
 
-- [`docs/certificates.md`](../../docs/certificates.md) — full bootstrap walkthrough
 - [`operations.md`](../operations.md) — lifecycle and operating procedures
 - [`setup.md`](../setup.md) — setup and provisioning
 - [`specifications.md`](../specifications.md) — configuration and fail-closed contracts
-<!-- openwiki: broken internal link [../fleet-auth-authority-model.md] file "../fleet-auth-authority-model.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`fleet-auth-authority-model.md`](../fleet-auth-authority-model.md) — fleet auth authority model
+- [`fleet-auth.md`](fleet-auth.md) — fleet auth authority model

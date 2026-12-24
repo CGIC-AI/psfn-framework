@@ -91,13 +91,12 @@ The operating principle is **fail-closed**:
 - observations (channel bot metadata, channel privacy provenance) can only
   add evidence, never override a deliberate operator/tool correction.
 
-Related pages: [channels/overview](/openwiki/channels/overview.md) (channel
-<!-- openwiki: broken internal link [/openwiki/partner-affect.md] file "/openwiki/partner-affect.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-labels and the gateway), [partner-affect](/openwiki/partner-affect.md) and
-[emotion](/openwiki/faculties/emotion.md) (emotional evidence that feeds drift
-signals), [runtime/session](/openwiki/runtime/session.md) (author-resolution
+Related pages: [channels/overview](../channels/overview.md) (channel
+labels and the gateway), [partner-affect](partner-affect.md) and
+[emotion](emotion.md) (emotional evidence that feeds drift
+signals), [runtime/session](../runtime/session.md) (author-resolution
 path that consumes the tracking gate), and
-[cognitive-security](/openwiki/security/cognitive-security.md) (intake
+[cognitive-security](../security/cognitive-security.md) (intake
 screening of trust mutations and companion blocking).
 
 ## Responsibilities

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,7 +66,7 @@ function seedRuntime(): void {
     CHARACTER_CARD_PATH: join(companionDataDir, 'companion.json'),
     COMPANION_ID,
     COMPANION_PG_SCHEMA: 'public',
-    POSTGRES_DATABASE_URL: 'postgresql://test:test@127.0.0.1:5432/test',
+    POSTGRES_DATABASE_URL: `postgresql://test:${randomBytes(32).toString('hex')}@127.0.0.1:5432/test`,
     CONFIG_DIR: 'config',
   });
 }

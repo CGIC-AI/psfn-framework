@@ -1569,11 +1569,8 @@ export class GatewayClient implements
     }) as FsListResult;
   }
 
-  async fsSearch(params: FsSearchParams & { signal?: AbortSignal }): Promise<FsSearchResult> {
-    const { signal, ...request } = params;
-    return signal
-      ? await this.requestWithAbortSignal<FsSearchResult>('fs.search', request, signal, 'fs')
-      : await this.transportRuntime.request<FsSearchResult>('fs.search', request);
+  async fsSearch({ signal, ...request }: FsSearchParams & { signal?: AbortSignal }): Promise<FsSearchResult> {
+    return await this.requestWithAbortSignal<FsSearchResult>('fs.search', request, signal, signal && 'fs');
   }
 
   async fsEdit(params: FsEditParams): Promise<FsEditResult> {

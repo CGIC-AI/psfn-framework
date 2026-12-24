@@ -68,6 +68,7 @@ import { PromptComposer } from '../identity/prompt-composer.js';
 import { PromptLayerStore } from '../identity/prompt-store.js';
 import { lifecycleKubernetesSettingsFixture } from '../../test-support/lifecycle-kubernetes-settings.js';
 import { makeContextManifestFixture } from '../../test-support/context-manifest.js';
+import { createGeneratedImageAssetPreparer } from '../../primitives/images/asset-preparation.js';
 import { buildCompletionNotice } from './completion-notices.js';
 import { buildCompletionHandoff } from './completion-handoff.js';
 import {
@@ -3971,13 +3972,12 @@ describe('SubstrateAgent.handleMessage', () => {
       selfieTool: { execute: ReturnType<typeof vi.fn> };
       notesTool: { execute: ReturnType<typeof vi.fn> };
       generatedFileName: string;
-      generatedLocalPath: string;
     } {
       const generatedFileName = 'a1b2c3d4e5f678901234567890abcdef.jpg';
       const imagesDir = join(workspacePath, 'images');
       mkdirSync(imagesDir, { recursive: true });
       const generatedLocalPath = join(imagesDir, generatedFileName);
-      writeFileSync(generatedLocalPath, Buffer.from('jpg-bytes'));
+      writeFileSync(generatedLocalPath, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]));
 
       const agent = new SubstrateAgent(
         new EventBus(),
@@ -3987,6 +3987,7 @@ describe('SubstrateAgent.handleMessage', () => {
         makeConfig({ workspacePath }),
         { streamFn: streamFn as never },
       );
+      agent.generatedImageAssetPreparer = createGeneratedImageAssetPreparer({});
       const selfieTool = withCapabilityRequirement({
         name: 'selfie_create',
         label: 'selfie_create',
@@ -4019,7 +4020,7 @@ describe('SubstrateAgent.handleMessage', () => {
           return realAgentPrompt.call(this, input, images);
         });
       }
-      return { agent, selfieTool, notesTool, generatedFileName, generatedLocalPath };
+      return { agent, selfieTool, notesTool, generatedFileName };
     }
 
     it('recovers from an unbacked generated hash filename in one same-turn retry without replaying prior tools', async () => {
@@ -4032,7 +4033,7 @@ describe('SubstrateAgent.handleMessage', () => {
           [{ type: 'toolCall', id: 'selfie-1', name: 'selfie_create', arguments: { prompt: 'warm afternoon portrait' } }],
           [{ type: 'text', text: 'Just took this in the afternoon light!\n\na1b2c3d4e5f678901234567890abcdef.jpg' }],
         ]);
-        const { agent, selfieTool, notesTool, generatedFileName, generatedLocalPath } =
+        const { agent, selfieTool, notesTool, generatedFileName } =
           makeSelfieAgent(streamFn, 2, workspacePath);
 
         const response = await agent.handleMessage(makeMessage({
@@ -4052,7 +4053,7 @@ describe('SubstrateAgent.handleMessage', () => {
           url: `https://images.example.test/${generatedFileName}`,
           contentType: 'image/jpeg',
           name: generatedFileName,
-          localPath: generatedLocalPath,
+          localPath: expect.stringMatching(/\/images\/\d{4}-\d{2}-\d{2}\/attempt-[0-9a-f-]{36}\/[^/]+\.jpg$/u),
         }]);
       } finally {
         rmSync(workspacePath, { recursive: true, force: true });
@@ -4067,7 +4068,7 @@ describe('SubstrateAgent.handleMessage', () => {
           [{ type: 'toolCall', id: 'selfie-2', name: 'selfie_create', arguments: { prompt: 'window light portrait' } }],
           [{ type: 'text', text: 'Here by the window now!' }],
         ]);
-        const { agent, selfieTool, generatedFileName, generatedLocalPath } =
+        const { agent, selfieTool, generatedFileName } =
           makeSelfieAgent(streamFn, 2, workspacePath);
 
         const response = await agent.handleMessage(makeMessage({
@@ -4083,7 +4084,7 @@ describe('SubstrateAgent.handleMessage', () => {
           url: `https://images.example.test/${generatedFileName}`,
           contentType: 'image/jpeg',
           name: generatedFileName,
-          localPath: generatedLocalPath,
+          localPath: expect.stringMatching(/\/images\/\d{4}-\d{2}-\d{2}\/attempt-[0-9a-f-]{36}\/[^/]+\.jpg$/u),
         }]);
       } finally {
         rmSync(workspacePath, { recursive: true, force: true });

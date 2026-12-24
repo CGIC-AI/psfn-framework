@@ -103,7 +103,8 @@ import { createGeneratedImageAssetPreparer } from '../../../primitives/images/as
 /** Minimal PNG signature: generated-image delivery validates MIME from the bytes. */
 const GENERATED_PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
 /** Delivery publishes an owned snapshot into one atomic per-attempt directory. */
-const PUBLISHED_ATTEMPT_PATH = /\/images\/\d{4}-\d{2}-\d{2}\/attempt-[0-9a-f-]{36}\/[^/]+\.png$/u;
+const GENERATED_JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]);
+const PUBLISHED_ATTEMPT_PATH = /\/images\/\d{4}-\d{2}-\d{2}\/attempt-[0-9a-f-]{36}\/[^/]+\.(?:png|jpg)$/u;
 
 const TEST_FLEET_COMPANION_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -1748,7 +1749,7 @@ describe('handleMessageForTurn generated media delivery', () => {
     mkdirSync(personalImagesDir);
     const fileName = 'a1b2c3d4e5f678901234567890abcdef.jpg';
     const localPath = join(personalImagesDir, fileName);
-    writeFileSync(localPath, Buffer.from('jpg-bytes'));
+    writeFileSync(localPath, GENERATED_JPEG_BYTES);
     const buildContext = vi.fn(async () => ({
       systemPrompt: 'System prompt',
       messages: [],
@@ -1807,7 +1808,7 @@ describe('handleMessageForTurn generated media delivery', () => {
       url: `https://images.example.test/${fileName}`,
       contentType: 'image/jpeg',
       name: fileName,
-      localPath,
+      localPath: expect.stringMatching(PUBLISHED_ATTEMPT_PATH),
     }]);
     expect(response.content).toBe('Just snapped this by the window!');
     expect(response.content).not.toContain(fileName);

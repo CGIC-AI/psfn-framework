@@ -40,6 +40,7 @@ describe('spokenText', () => {
     ['*smiles* *leans closer* Hello there.', 'Hello there.'],
     ['I missed you *hugs you tightly* so much.', 'I missed you so much.'],
     ['Good.\n\n*She looks out of the window\nand hums.*\n\nWhere were we?', 'Good.\n\nWhere were we?'],
+    [`*She ${'walks on and on '.repeat(40)}home.* There you are.`, 'There you are.'],
     ['*笑う* こんにちは。元気？はい', 'こんにちは。\n元気？\nはい'],
   ])('leaves out what she does: %s', (written, spoken) => {
     expect(spokenText(written)).toBe(spoken);

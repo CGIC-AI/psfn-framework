@@ -1,13 +1,11 @@
-/** Longer than any phrase, and short enough that a hostile text cannot keep the splitter busy. */
+/** Longer than any name of a link, and short enough that a hostile text cannot keep us busy. */
 const PHRASE = '{1,300}?';
 
 const LINK_TARGET = String.raw`\((?:[^()\n]|\([^()\n]${PHRASE}\))${PHRASE}\)`;
 const IMAGE = new RegExp(String.raw`!\[[^\]\n]{0,300}\]${LINK_TARGET}`, 'gu');
 const LINK = new RegExp(String.raw`\[([^\]\n]{0,300})\]${LINK_TARGET}`, 'gu');
-/** One pair of single asterisks around a phrase, within one paragraph. */
-const ASIDE = new RegExp(
-  String.raw`(?<![*\p{L}\p{N}\\])\*(?![\s*])((?:[^*\n]|\n(?!\s*\n))${PHRASE})(?<![\s\\])\*(?![*\p{L}\p{N}])`, 'gu',
-);
+/** One pair of single asterisks and what is between them, within one paragraph. */
+const ASIDE = /(?<![*\p{L}\p{N}\\])\*(?![\s*])((?:[^*\n]|\n(?!\s*\n))+?)(?<![\s\\])\*(?![*\p{L}\p{N}])/gu;
 
 /**
  * Single asterisks hold what she does ("*smiles*") or a word she stresses. Only

@@ -24,7 +24,7 @@ interface AvatarFile {
   readonly bytes: number;
 }
 
-export interface AvatarModel extends AvatarFile {
+interface AvatarModel extends AvatarFile {
   readonly id: string;
   readonly deviceClass: DeviceClass;
   readonly materialRoles: Readonly<Record<string, string>>;

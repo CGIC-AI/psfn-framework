@@ -148,43 +148,87 @@ describe('thinking control on the provider wire', () => {
     });
   });
 
-  // Reasoning tokens come out of max_tokens before the answer does.
+  // Reasoning tokens come out of max_tokens before the answer does, so the small number may only go to a
+  // model that does not reason, or out together with the control that switches its reasoning off.
   describe('a work spec that caps its answer at 200 tokens', () => {
-    const askShortly = async (config: SubstrateConfig): Promise<unknown> => {
+    /** The request's output limit and everything it says about thinking. */
+    const askShortly = async (config: SubstrateConfig): Promise<Record<string, unknown>> => {
       await completeWithWorkSpec(clientFor(config), CONTEXT, buildLLMWorkSpec({
         purpose: 'reasoning',
         durable: false,
         maxOutputTokens: 200,
         correlation: { callType: 'background', originType: 'background', originStage: 'answer-cap' },
       }));
-      return wire.requests[0]!.body;
+      const { max_tokens, max_completion_tokens, reasoning, reasoning_effort, thinking } = wire.requests[0]!.body;
+      return { limit: max_tokens ?? max_completion_tokens, reasoning, reasoning_effort, thinking };
     };
-
-    const ROUTED: [name: string, model: string, tuning: Tuning, declared: boolean | undefined, maxTokens: number][] = [
-      ['DeepSeek at its default', DEEPSEEK, {}, undefined, 8192],
-      ['DeepSeek at a requested effort', DEEPSEEK, { thinkingEffort: 'low' }, undefined, 8192],
-      ['DeepSeek switched off', DEEPSEEK, { thinkingEnabled: false }, undefined, 200],
-      ['DeepSeek on a card that declares reasoning and names no effort', DEEPSEEK, {}, true, 200],
-      ['DeepSeek as models.seed.json ships it', DEEPSEEK, { thinkingEffort: 'none' }, true, 200],
-      ['DeepSeek on a card that says it cannot reason', DEEPSEEK, {}, false, 200],
-      ['GLM 5.4 at its default', GLM, {}, undefined, 8192],
-      ['GLM 5.4, which cannot be switched off', GLM, { thinkingEnabled: false }, true, 8192],
-      ['a model nobody describes', 'example/unlisted-model', {}, undefined, 200],
+    type Row = [
+      name: string, model: string, tuning: Tuning, card: ModelRegistryCapabilityMetadata, sent: Record<string, unknown>,
     ];
+    const LEVELS = { minimal: null, low: 'low', medium: null, high: 'high', xhigh: 'max' };
+    const SWITCHED_OFF = { limit: 200, reasoning: { effort: 'none' } };
+    const PLAIN = 'meta-llama/llama-3.3-70b-instruct';
 
-    it.each(ROUTED)('%s', async (_name, model, tuning, supportsReasoning, maxTokens) => {
-      const card = slot('openrouter', model, tuning, supportsReasoning === undefined ? {} : { supportsReasoning });
-      expect(await askShortly(openRouterWireConfig(wire.dataDir, [card]))).toMatchObject({ max_tokens: maxTokens });
+    const ROUTED: Row[] = [
+      ['DeepSeek at its default', DEEPSEEK, {}, {}, { limit: 8192 }],
+      ['DeepSeek at a requested effort', DEEPSEEK, { thinkingEffort: 'low' }, {}, { limit: 8192, reasoning: { effort: 'low' } }],
+      ['DeepSeek switched off', DEEPSEEK, { thinkingEnabled: false }, {}, SWITCHED_OFF],
+      ['DeepSeek on a card that declares reasoning and names no effort', DEEPSEEK, {}, { supportsReasoning: true }, SWITCHED_OFF],
+      ['DeepSeek as models.seed.json ships it', DEEPSEEK, { thinkingEffort: 'none' }, { supportsReasoning: true }, SWITCHED_OFF],
+      ['DeepSeek on a card that says it cannot reason', DEEPSEEK, {}, { supportsReasoning: false }, { limit: 200 }],
+      ['GLM 5.4 at its default', GLM, {}, {}, { limit: 8192 }],
+      ['GLM 5.4, which cannot be switched off', GLM, { thinkingEnabled: false }, { supportsReasoning: true }, { limit: 8192 }],
+      ['a model the catalogue lists without reasoning', PLAIN, {}, {}, { limit: 200 }],
+      ['a model nobody describes', 'example/unlisted-model', {}, {}, { limit: 8192 }],
+      ['a model only its card describes, as one that reasons', 'example/unlisted-model', {}, { supportsReasoning: true }, SWITCHED_OFF],
+      ['DeepSeek under a suffix the catalogue does not list', `${DEEPSEEK}:nitro`, {}, {}, { limit: 8192 }],
+    ];
+    it.each(ROUTED)('%s', async (_name, model, tuning, card, sent) => {
+      expect(await askShortly(openRouterWireConfig(wire.dataDir, [slot('openrouter', model, tuning, card)]))).toEqual(sent);
     });
 
-    it.each([
-      [DEEPSEEK, 200],
-      [GLM, 8192],
-    ])('%s from the catalogue', async (model, maxTokens) => {
+    // Built from the catalogue's entry, whatever the card says.
+    const REGISTERED: Row[] = [
+      ['DeepSeek', DEEPSEEK, {}, {}, SWITCHED_OFF],
+      ['Claude', 'anthropic/claude-sonnet-4.6', {}, {}, SWITCHED_OFF],
+      ['GLM 5.4', GLM, {}, {}, { limit: 8192 }],
+      ['GLM 5.4 on a card with level names of its own', GLM, {}, { thinkingLevelMap: LEVELS }, { limit: 8192 }],
+      [
+        'DeepSeek at a requested effort on a card that says it cannot reason',
+        DEEPSEEK, { thinkingEffort: 'low' }, { supportsReasoning: false }, { limit: 8192, reasoning: { effort: 'low' } },
+      ],
+      ['a model listed without reasoning', PLAIN, {}, {}, { limit: 200 }],
+      ['a model listed without reasoning in a slot that wants it to think', PLAIN, { thinkingEnabled: true }, {}, { limit: 8192 }],
+    ];
+    it.each(REGISTERED)('%s from the catalogue', async (_name, model, tuning, card, sent) => {
       expect(await askShortly({
-        ...openRouterWireConfig(wire.dataDir, [slot('openrouter', model, {})]),
+        ...openRouterWireConfig(wire.dataDir, [slot('openrouter', model, tuning, card)]),
         openRouterApiBaseUrl: undefined,
-      })).toMatchObject({ max_completion_tokens: maxTokens });
+      })).toEqual(sent);
+    });
+
+    // A plain chat endpoint takes no off control unless the card names the value for it.
+    const LOCAL = 'http://127.0.0.1:19999/v1';
+    const GENERIC: [name: string, apiBaseUrl: string, card: ModelRegistryCapabilityMetadata, sent: Record<string, unknown>][] = [
+      ['a card that declares reasoning', LOCAL, { supportsReasoning: true }, { limit: 8192 }],
+      ['a card that names its levels but no off value', LOCAL, { thinkingLevelMap: LEVELS }, { limit: 8192 }],
+      ['a card that names its off value', LOCAL, { thinkingLevelMap: { off: 'none', ...LEVELS } }, { limit: 200, reasoning_effort: 'none' }],
+      ['a card that says nothing about reasoning', LOCAL, {}, { limit: 8192 }],
+      ['a card that says the model does not reason', LOCAL, { supportsReasoning: false }, { limit: 200 }],
+      ['Z.AI itself', 'https://api.z.ai/api/coding/paas/v4', { supportsReasoning: true }, { limit: 200, thinking: { type: 'disabled' } }],
+      ['DeepSeek itself', 'https://api.deepseek.com/v1', { supportsReasoning: true }, { limit: 200, thinking: { type: 'disabled' } }],
+    ];
+    it.each(GENERIC)('a quiet slot on a generic endpoint: %s', async (_name, apiBaseUrl, card, sent) => {
+      const config = openRouterWireConfig(wire.dataDir, [
+        { ...slot('shared', 'example-model', { thinkingEffort: 'none' }, card), apiKind: 'openai-completions' },
+      ]);
+      expect(await askShortly({
+        ...config,
+        providerRegistry: {
+          schemaVersion: 1,
+          providers: [{ id: 'shared', type: 'generic_openai', enabled: true, apiBaseUrl, apiKeyRef: config.openRouterApiKeyRef }],
+        },
+      })).toEqual(sent);
     });
   });
 

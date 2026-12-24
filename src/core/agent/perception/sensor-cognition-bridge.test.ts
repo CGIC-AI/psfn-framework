@@ -382,7 +382,7 @@ describe('sensor cognition bridge subscription', () => {
     expect(logger.warn).toHaveBeenCalledWith(
       'Sensor cognition bridge dropped telemetry event',
       expect.objectContaining({
-        reason: 'missing_satellite_origin',
+        reason: 'unregistered_satellite_origin',
         eventId: 'event-malformed',
         scope: 'presence',
       }),
@@ -390,7 +390,7 @@ describe('sensor cognition bridge subscription', () => {
     expect(counters).toEqual([
       expect.objectContaining({
         counter: 'malformed',
-        reason: 'missing_satellite_origin',
+        reason: 'unregistered_satellite_origin',
         eventId: 'event-malformed',
         timestamp: 456,
       }),
@@ -520,6 +520,29 @@ describe('authenticated satellite origin binding (Sprint-10 04-M1)', () => {
       kind: 'malformed',
       reason: 'satellite_origin_not_authorized_for_principal',
       satelliteId: 'sat.living',
+    });
+  });
+
+  it('reports the satellite whose scope the gateway checked, not the declared source', () => {
+    const [living] = SATELLITE_REGISTRY.satellites;
+    const [place] = PLACES_REGISTRY.places;
+    const result = normalizeExternalTelemetryToPerceptionEvent({
+      event: telemetryEvent({
+        source: 'sat.studio',
+        payload: { origin: {}, satellite: { satelliteId: 'sat.living' }, present: true },
+      }),
+      satelliteRegistry: {
+        ...SATELLITE_REGISTRY,
+        satellites: [living!, { ...living!, satelliteId: 'sat.studio', placeId: 'place.studio' }],
+      },
+      placesRegistry: {
+        ...PLACES_REGISTRY,
+        places: [place!, { ...place!, placeId: 'place.studio', displayName: 'Studio' }],
+      },
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      event: { satelliteId: 'sat.living', placeDisplayName: 'Living Area' },
     });
   });
 

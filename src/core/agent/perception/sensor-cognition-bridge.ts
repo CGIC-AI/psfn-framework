@@ -21,6 +21,7 @@ import type {
 } from '../../../shared/contracts/satellite-registry.js';
 import { satelliteAdmitsAuthenticatedOrigin } from '../../../shared/contracts/satellite-registry.js';
 import { createComponentLogger } from '../../../shared/logger.js';
+import { resolveTelemetrySatelliteId } from '../../../shared/telemetry/sensor-ingest-port.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import { isRecord } from '../../../shared/utils/types.js';
 
@@ -246,15 +247,10 @@ function resolveTelemetryOrigin(
 ): ResolvedTelemetryOrigin | PerceptionNormalizationFailure {
   const payload = event.payload;
   const origin = readOriginRecord(payload);
-  const satelliteId = readString(payload, ['satelliteId', 'satellite_id'])
-    ?? (origin ? readString(origin, ['satelliteId', 'satellite_id', 'id']) : undefined)
-    ?? (indexes.satelliteById.has(event.source) ? event.source : undefined);
-  if (!satelliteId) {
-    return { ok: false, kind: 'malformed', reason: 'missing_satellite_origin' };
-  }
-
-  const satellite = indexes.satelliteById.get(satelliteId);
-  if (!satellite) {
+  // The gateway checked the scope of exactly this satellite.
+  const satelliteId = resolveTelemetrySatelliteId(event);
+  const satellite = satelliteId ? indexes.satelliteById.get(satelliteId) : undefined;
+  if (!satelliteId || !satellite) {
     return { ok: false, kind: 'malformed', reason: 'unregistered_satellite_origin', satelliteId };
   }
 

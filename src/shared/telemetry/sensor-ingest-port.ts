@@ -43,7 +43,7 @@ function readNonEmptyString(
 /**
  * Best-effort satellite identity of one telemetry event: an explicit payload id,
  * a nested origin/sensor id, else the declared source. Shared with the device
- * health tracker so both surfaces key on exactly the same identity.
+ * health tracker and the perception bridge so all key on exactly the same identity.
  */
 export function resolveTelemetrySatelliteId(event: ExternalTelemetryEvent): string | undefined {
   const direct = readNonEmptyString(event.payload, ['satelliteId', 'satellite_id']);

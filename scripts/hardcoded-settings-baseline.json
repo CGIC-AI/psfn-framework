@@ -6616,6 +6616,12 @@
       "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
+      "file": "src/core/session/manager/auto-compaction-lane.ts",
+      "name": "MAX_ENTRIES_BEHIND_WINDOW",
+      "value": "512",
+      "note": "The compaction lane owns this read bound so that one summary never loads an old session's whole backlog; the token budget decides what is given to the summary."
+    },
+    {
       "file": "src/core/session/manager/compaction-service.ts",
       "name": "normalizeGeneratedRecentSummaryText.$call:math-clamp:Math.max.arg0#1",
       "value": "80",

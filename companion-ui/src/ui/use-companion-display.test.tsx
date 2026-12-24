@@ -106,23 +106,23 @@ describe('reading replies aloud', () => {
   );
 
   it('is off until somebody wants it, and then remembered on this device', () => {
-    const first = device('ada');
+    const first = device('person-one');
     expect(first.result.current.readAloud).toBe(false);
     act(() => first.result.current.setReadAloud(true));
     expect(first.result.current.readAloud).toBe(true);
     first.unmount();
     const { result, rerender } = device(undefined);
     expect(result.current.readAloud).toBe(false);
-    rerender({ who: 'ada' });
+    rerender({ who: 'person-one' });
     expect(result.current.readAloud).toBe(true);
     act(() => result.current.setReadAloud(false));
-    expect(device('ada').result.current.readAloud).toBe(false);
+    expect(device('person-one').result.current.readAloud).toBe(false);
   });
 
   it('works until the page is closed in a browser that keeps nothing', () => {
     vi.stubGlobal('localStorage', new Proxy({}, { get: () => { throw new DOMException('denied', 'SecurityError'); } }));
     try {
-      const { result } = device('ada');
+      const { result } = device('person-one');
       expect(result.current.readAloud).toBe(false);
       act(() => result.current.setReadAloud(true));
       expect(result.current.readAloud).toBe(true);
@@ -132,12 +132,12 @@ describe('reading replies aloud', () => {
   });
 
   it('is nothing the next person inherits', () => {
-    const { result, rerender } = device('ada');
+    const { result, rerender } = device('person-one');
     act(() => result.current.setReadAloud(true));
     // Another login in the same browser, without this page having seen the first one end.
-    expect(device('grace').result.current.readAloud).toBe(false);
+    expect(device('person-two').result.current.readAloud).toBe(false);
     rerender({ who: null });
-    rerender({ who: 'ada' });
+    rerender({ who: 'person-one' });
     expect(result.current.readAloud).toBe(false);
     expect(localStorage).toHaveLength(0);
   });

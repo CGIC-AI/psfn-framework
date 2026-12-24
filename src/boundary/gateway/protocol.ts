@@ -19,11 +19,11 @@ import type {
   ContextMessage,
   LLMProviderObservability,
   LLMCallAccountingContext,
+  LLMModelHint,
   LLMResponse,
   LLMStreamFirstOutputObservation,
   LLMSystemPromptCacheBoundaries,
   LLMUsageDetails,
-  ModelThinkingEffort,
   ObservabilityCallType,
   SubstrateMessage,
   TelemetryVisibility,
@@ -224,30 +224,14 @@ export type GatewayLLMMessage =
       provenance?: ContextMessage['provenance'];
     };
 
-export interface LLMChatParams extends GatewayCorrelationParams, GatewayLLMCancellationParams {
+export interface LLMChatParams extends GatewayCorrelationParams, GatewayLLMCancellationParams, LLMModelHint {
   model: string;
   provider: string;
-  pin?: boolean;
-  /**
-   * 23pp per-companion model selection: models.json registry entry id chosen
-   * by the calling companion's settings overlay. Resolved fail-closed against
-   * the gateway's registry; explicit model/provider fields take precedence.
-   */
-  slotKey?: string;
   messages: GatewayLLMMessage[];
   systemPrompt: string;
   /** PromptPlan cachePlan boundaries for systemPrompt (E2.4); hash-verified before use. */
   promptCacheBoundaries?: LLMSystemPromptCacheBoundaries;
   stream?: boolean;
-  maxTokens?: number;
-  contextWindow?: number;
-  thinkingEnabled?: boolean;
-  thinkingEffort?: ModelThinkingEffort;
-  temperature?: number;
-  topP?: number;
-  topK?: number;
-  repetitionPenalty?: number;
-  frequencyPenalty?: number;
   tools?: ToolSchema[];
   /** Runtime-derived disclosure classification; never model-visible or accepted by mcp.execute. */
   mcpOutboundSensitivity?: SensitivityLevel;
@@ -262,30 +246,14 @@ export interface LLMChatParams extends GatewayCorrelationParams, GatewayLLMCance
   workSpec?: LLMWorkSpecWireParams;
 }
 
-export interface LLMCompleteParams extends GatewayCorrelationParams, GatewayLLMCancellationParams {
+export interface LLMCompleteParams extends GatewayCorrelationParams, GatewayLLMCancellationParams, LLMModelHint {
   model: string;
   provider: string;
-  pin?: boolean;
-  /**
-   * 23pp per-companion model selection: models.json registry entry id chosen
-   * by the calling companion's settings overlay. Resolved fail-closed against
-   * the gateway's registry; explicit model/provider fields take precedence.
-   */
-  slotKey?: string;
   messages: GatewayLLMMessage[];
   systemPrompt: string;
   /** PromptPlan cachePlan boundaries for systemPrompt (E2.4); hash-verified before use. */
   promptCacheBoundaries?: LLMSystemPromptCacheBoundaries;
   purpose: CompletionPurpose;
-  maxTokens?: number;
-  contextWindow?: number;
-  thinkingEnabled?: boolean;
-  thinkingEffort?: ModelThinkingEffort;
-  temperature?: number;
-  topP?: number;
-  topK?: number;
-  repetitionPenalty?: number;
-  frequencyPenalty?: number;
   accounting?: LLMCallAccountingContext;
   /**
    * d8vq.2: declared work spec for an autonomous completion

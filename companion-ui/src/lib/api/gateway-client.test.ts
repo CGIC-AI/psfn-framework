@@ -171,6 +171,67 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     store.destroy();
   });
 
+  // psfn-framework-glipp: a session without audio output has typed replies to
+  // stop, but no speech to talk over and no right to stop a shard.
+  const TEXT_READY = Object.freeze({ ...STREAMING_READY, capabilities: ['text', 'touch'] });
+
+  it('stops the reply that is running, in the order the companion answers', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['touch-1', 'turn-1', 'stop-1', 'stop-2'], TEXT_READY);
+    const store = new HubStreamStore(client);
+    expect(client.snapshot().session.capabilities?.control).toEqual(['interrupt', 'approvals', 'touch']);
+    client.sendTouchInteraction({ kind: 'headpat', region: 'head', count: 1, durationMs: 20 });
+    client.sendUserText('and a question', { interrupt: true });
+    socket.message(delta('touch-1', 0, 'Purr'));
+    await flushAsyncMessage();
+
+    client.interrupt();
+    client.interrupt();
+    client.interrupt();
+    expect(socket.sent.slice(2).map(frame => JSON.parse(String(frame)))).toMatchObject([
+      { requestId: 'stop-1', resource: 'conversation.interrupt', body: { interactionId: 'touch-1' } },
+      { requestId: 'stop-2', resource: 'conversation.interrupt', body: { interactionId: 'turn-1' } },
+    ]);
+    expect(socket.sent).toHaveLength(4);
+    // Text still in flight for either stopped reply is dropped.
+    socket.message(delta('touch-1', 1, ' purr'));
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'touch-1', ok: false, error: { code: 'cancelled' } });
+    socket.message(delta('turn-1', 0, 'Well'));
+    await flushAsyncMessage();
+    expect(store.snapshot().liveAssistant).toBeNull();
+    expect(socket.closeCalls).toEqual([]);
+    store.destroy();
+  });
+
+  it('has nothing to stop once a text-only reply is complete, and leaves shard replies alone', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['turn-1', 'list-1', 'history-1', 'shard-turn-1'], TEXT_READY);
+    client.sendUserText('hello');
+    socket.message(reply('turn-1', 'Hello there'));
+    await flushAsyncMessage();
+    client.interrupt();
+    expect(socket.sent).toHaveLength(1);
+
+    client.refreshShards();
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'list-1', ok: true, result: [
+      { shardId: 'a', label: 'Shard', purpose: 'Bounded task', availability: 'available', startedAt: 1 },
+    ] });
+    await flushAsyncMessage();
+    client.selectShard('a');
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'history-1', ok: true, result: [] });
+    await flushAsyncMessage();
+    client.sendUserText('question for the shard');
+    client.interrupt();
+    expect(socket.sent.map(frame => (JSON.parse(String(frame)) as { resource: string }).resource)).toEqual([
+      'conversation.interact', 'shards.list', 'shards.history', 'shards.interact',
+    ]);
+  });
+
+  it('offers no stop control to a session that cannot send text', async () => {
+    const client = await connectClient(new FakeSocket(), [], { ...STREAMING_READY, capabilities: ['touch'] });
+    expect(client.snapshot().session.capabilities?.control).toEqual(['approvals', 'touch']);
+  });
+
   it('reads the granted thread history and hydrates the main thread once', async () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, ['history-1'], STREAMING_READY);
@@ -189,6 +250,33 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
       ['history:2:assistant', 'earlier answer'],
     ]);
     store.destroy();
+  });
+
+  it('accepts a pending mark on a message to the companion and nowhere else', async () => {
+    const read = async (message: Record<string, unknown>) => {
+      const socket = new FakeSocket();
+      const client = await connectClient(socket, ['history-1'], STREAMING_READY);
+      const histories: unknown[] = [];
+      client.on('history', event => histories.push(event.messages));
+      client.readThreadHistory();
+      socket.message({ schemaVersion: 1, type: 'result', requestId: 'history-1', ok: true, result: [message] });
+      await flushAsyncMessage();
+      return { histories, closes: socket.closeCalls };
+    };
+    const question = { role: 'user', content: 'still asking', createdAt: 1, pending: true };
+    await expect(read(question)).resolves.toEqual({ histories: [[question]], closes: [] });
+    for (const message of [{ ...question, pending: false }, { ...question, role: 'assistant' }]) {
+      const { histories, closes } = await read(message);
+      expect(histories).toEqual([]);
+      expect(closes.at(-1)?.[0]).toBe(1002);
+    }
+  });
+
+  it('does not ask for the history over a socket that is closing', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['history-1'], STREAMING_READY);
+    socket.readyState = 2;
+    expect(client.canReadThreadHistory()).toBe(false);
   });
 
   it('does not request history unless the gateway granted it, and rejects malformed history', async () => {
@@ -210,102 +298,105 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
   });
 });
 
+describe('hearing her replies', () => {
+  it('asks for them only while the page wants them, beside her movements', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket);
+    const asked = () => socket.sent.map(frame => JSON.parse(String(frame)).eventCapabilities.slice(3));
+    client.setSpeechWanted(true);
+    client.setSpeechWanted(true);
+    client.setBodyShown(true);
+    client.setSpeechWanted(false);
+    expect(asked()).toEqual([['speech.v1'], ['embodiment.v1', 'speech.v1'], ['embodiment.v1']]);
+    const granted = { ...READY, eventCapabilities: ['approvals.v2', 'speech.v1'] };
+    socket.message(granted);
+    await flushAsyncMessage();
+    expect(client.snapshot().session.eventCapabilities).toEqual(granted.eventCapabilities);
+    expect(socket.closeCalls).toEqual([]);
+  });
+});
+
+describe('showing her body', () => {
+  const configured = (socket: FakeSocket) => socket.sent.map(frame => JSON.parse(String(frame)).eventCapabilities.includes('embodiment.v1'));
+  const ANSWER = { ...READY, eventCapabilities: ['approvals.v2', 'embodiment.v1'] };
+
+  it('asks for her movements while the page shows her, on the same connection', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket);
+    client.setBodyShown(true);
+    client.setBodyShown(true);
+    client.setBodyShown(false);
+    expect(configured(socket)).toEqual([true, false]);
+    socket.message(ANSWER);
+    await flushAsyncMessage();
+    expect(client.snapshot().session.eventCapabilities).toEqual(ANSWER.eventCapabilities);
+    socket.message(READY);
+    await flushAsyncMessage();
+    expect(client.snapshot().session.eventCapabilities).toEqual(READY.eventCapabilities);
+    expect(socket.closeCalls).toEqual([]);
+    socket.message(READY);
+    await flushAsyncMessage();
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(1002);
+  });
+
+  it('says so from the start when the page already shows her', async () => {
+    const socket = new FakeSocket();
+    const client = new CompanionGatewayClient({ url: 'wss://fleet.example.test/ws', webSocketFactory: () => socket });
+    const connecting = client.connect();
+    client.setBodyShown(true);
+    socket.open();
+    expect(configured(socket)).toEqual([true]);
+    client.setBodyShown(false);
+    expect(configured(socket)).toEqual([true, false]);
+    socket.message(ANSWER);
+    socket.message(READY);
+    await connecting;
+    await flushAsyncMessage();
+    expect(client.snapshot()).toMatchObject({ ready: true, session: { eventCapabilities: READY.eventCapabilities } });
+  });
+});
+
 describe('CompanionGatewayClient', () => {
-  it('reads redacted embodiment status and sends only an explicit generation-checked handoff', async () => {
-    const socket = new FakeSocket();
-    const client = await connectClient(socket, ['status-1', 'handoff-1']);
-    const store = new HubStreamStore(client);
-    expect(socket.sent).toEqual([]);
-    const reading = store.primaryEmbodiment!.read();
-    expect(JSON.parse(String(socket.sent[0]))).toEqual({
-      schemaVersion: 1, requestId: 'status-1', action: 'companion.read', resource: 'embodiment.status', body: {},
-    });
-    const status = { generation: 8, version: 9, primaryPresent: true, currentDeviceIsPrimary: false, lastDecision: null };
-    socket.message({ schemaVersion: 1, type: 'result', requestId: 'status-1', ok: true, result: status });
-    await expect(reading).resolves.toEqual(status);
-    expect(socket.sent).toHaveLength(1);
-
-    const switching = store.primaryEmbodiment!.handoff(status.generation);
-    expect(JSON.parse(String(socket.sent[1]))).toEqual({
-      schemaVersion: 1, requestId: 'handoff-1', action: 'embodiment.handoff', resource: 'embodiment.handoff',
-      body: { expectedGeneration: 8, decisionId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u), reason: 'user_requested' },
-    });
-    socket.message({ schemaVersion: 1, type: 'result', requestId: 'handoff-1', ok: true, result: { ...status, generation: 9, version: 10, currentDeviceIsPrimary: true } });
-    await expect(switching).resolves.toMatchObject({ generation: 9, currentDeviceIsPrimary: true });
-    store.destroy();
-  });
-
-  it('rejects denied embodiment operations and permits a fresh read without retrying handoff', async () => {
-    const socket = new FakeSocket();
-    const client = await connectClient(socket, ['handoff-1', 'status-1']);
-    const denied = expect(client.primaryEmbodiment!.handoff(4)).rejects.toThrow(/denied/);
-    socket.message({ schemaVersion: 1, type: 'result', requestId: '', ok: false, error: { code: 'denied' } });
-    await denied;
-    const reading = client.primaryEmbodiment!.read();
-    socket.message({ schemaVersion: 1, type: 'result', requestId: 'status-1', ok: true, result: {
-      generation: 5, version: 6, primaryPresent: true, currentDeviceIsPrimary: false, lastDecision: null,
-    } });
-    await expect(reading).resolves.toMatchObject({ generation: 5 });
-    expect(socket.sent).toHaveLength(2);
-    expect(JSON.parse(String(socket.sent[1])).resource).toBe('embodiment.status');
-  });
-
   it('distinguishes a server fault from a denial (psfn-framework-u42t5)', async () => {
     const socket = new FakeSocket();
-    const client = await connectClient(socket, ['handoff-1']);
-    const failed = expect(client.primaryEmbodiment!.handoff(4)).rejects.toThrow(/failed on the server/);
-    socket.message({
-      schemaVersion: 1, type: 'result', requestId: 'handoff-1', ok: false, error: { code: 'internal_error' },
-    });
-    await failed;
+    const client = await connectClient(socket);
+    const errors: string[] = [];
+    client.on('error', event => { errors.push(event.message); });
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'one', ok: false, error: { code: 'internal_error' } });
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'two', ok: false, error: { code: 'denied' } });
+    await flushAsyncMessage();
+    expect(errors).toEqual(['Companion action failed on the server', 'Companion action was denied']);
+    expect(client.snapshot().state).toBe('ready');
   });
 
-  it('rejects malformed embodiment responses and clears the attachment', async () => {
-    const socket = new FakeSocket();
-    const client = await connectClient(socket, ['status-1']);
-    const reading = expect(client.primaryEmbodiment!.read()).rejects.toThrow(/invalid/);
-    socket.message({ schemaVersion: 1, type: 'result', requestId: 'status-1', ok: true, result: {
-      generation: 0, version: 0, primaryPresent: false, currentDeviceIsPrimary: true, lastDecision: null,
-    } });
-    await reading;
-    expect(socket.closeCalls.at(-1)?.[0]).toBe(1002);
-    expect(client.primaryEmbodiment).toBeUndefined();
-  });
-
-  it('binds embodiment operations to one attachment and ignores old socket replies and close events', async () => {
+  it('ignores what an earlier socket still says after a new connection', async () => {
     const firstSocket = new FakeSocket();
     const nextSocket = new FakeSocket();
     const sockets = [firstSocket, nextSocket];
-    let requestId = 0;
     const client = new CompanionGatewayClient({
       url: 'wss://fleet.example.test/companion-ui/ws',
       webSocketFactory: () => sockets.shift()!,
-      requestIdFactory: () => `request-${++requestId}`,
+      requestIdFactory: () => 'request-1',
     });
-    const firstConnect = client.connect();
-    firstSocket.open();
-    firstSocket.message(READY);
-    await firstConnect;
-    const firstPort = client.primaryEmbodiment!;
-    const cancelled = expect(firstPort.read()).rejects.toThrow(/disconnected/);
-    client.disconnect();
-    await cancelled;
-    expect(client.primaryEmbodiment).toBeUndefined();
-    const nextConnect = client.connect();
-    nextSocket.open();
-    nextSocket.message(READY);
-    await nextConnect;
-    const nextPort = client.primaryEmbodiment!;
-    expect(nextPort).not.toBe(firstPort);
-    await expect(firstPort.handoff(1)).rejects.toThrow(/no longer current/);
-    const reading = nextPort.read();
-    const status = { generation: 1, version: 1, primaryPresent: false, currentDeviceIsPrimary: false, lastDecision: null };
-    firstSocket.message({ schemaVersion: 1, type: 'result', requestId: 'request-2', ok: true, result: { ...status, generation: 99 } });
+    const messages: unknown[] = [];
+    client.on('inbound', event => { messages.push(event); });
+    for (const socket of [firstSocket, nextSocket]) {
+      const connecting = client.connect();
+      socket.open();
+      socket.message(READY);
+      await connecting;
+      if (socket === firstSocket) client.disconnect();
+    }
+    client.sendUserText('Hello');
+    messages.length = 0;
+    firstSocket.message(reply('request-1', 'From the old socket'));
     firstSocket.serverClose(1000);
-    nextSocket.message({ schemaVersion: 1, type: 'result', requestId: 'request-2', ok: true, result: status });
-    await expect(reading).resolves.toEqual(status);
+    await flushAsyncMessage();
+    expect(messages).toEqual([]);
     expect(client.snapshot().state).toBe('ready');
-    expect(nextSocket.sent).toHaveLength(2);
+    nextSocket.message(reply('request-1', 'From this one'));
+    await flushAsyncMessage();
+    expect(messages).toHaveLength(1);
   });
 
   it('starts one authenticated PCM stream and sends sequenced binary chunks', async () => {
@@ -836,6 +927,28 @@ describe('CompanionGatewayClient', () => {
       type: 'message',
       data: { role: 'assistant', content: 'answer from A', final: true },
     });
+  });
+
+  it('accepts the cancelled terminal of a stopped shard reply', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['list-1', 'history-1', 'shard-turn-1', 'stop-1']);
+    client.refreshShards();
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'list-1', ok: true, result: [
+      { shardId: 'a', label: 'Shard', purpose: 'Bounded task', availability: 'available', startedAt: 1 },
+    ] });
+    await flushAsyncMessage();
+    client.selectShard('a');
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'history-1', ok: true, result: [] });
+    await flushAsyncMessage();
+    client.sendUserText('question for the shard');
+    client.interrupt();
+    expect(JSON.parse(String(socket.sent.at(-1)))).toMatchObject({
+      resource: 'shards.interrupt', body: { shardId: 'a', interactionId: 'shard-turn-1' },
+    });
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'shard-turn-1', ok: false, error: { code: 'cancelled' } });
+    await flushAsyncMessage();
+    expect(socket.closeCalls).toEqual([]);
+    expect(client.snapshot().state).toBe('ready');
   });
 
   it('clears the session and authority-bound approval state immediately on an authority close', async () => {

@@ -159,10 +159,13 @@ if [[ "$TARGET" == "kube" ]]; then
   node "$TARGET_LIB" check-gateway >/dev/null
   node "$TARGET_LIB" check-postgres >/dev/null
   ORIGINAL_OWNER="$(node "$TARGET_LIB" get-owner)"
-  printf '%s\n' "$ORIGINAL_OWNER" > "$OWNER_RECORD"
+  printf '%s\n' "$ORIGINAL_OWNER" > "$OWNER_RECORD.tmp"
 else
-  cp "$TIER_FILE" "$OWNER_RECORD"
+  cp "$TIER_FILE" "$OWNER_RECORD.tmp"
 fi
+# The record appears whole or not at all, because the exit trap restores whatever
+# it holds.
+mv "$OWNER_RECORD.tmp" "$OWNER_RECORD"
 echo "Pre-sweep capability tier owner saved to $OWNER_RECORD." >&2
 
 restart_runtime() {
@@ -274,7 +277,7 @@ run_phase_or_abort() {
   fi
 }
 
-S10_PRESENCE_CASES="s10_places_placeless,s10_mindspace_virtual,s10_places_physical,s10_mindspace_physical_precedence"
+S10_PRESENCE_CASES="s10_places_placeless,s10_places_physical,s10_mindspace_virtual,s10_mindspace_physical_precedence"
 NURSERY_CASES="${PSFN_NURSERY_CASES:-l0_baseline,docs_audit,contact_sessions,concern_cycle,heartbeat_policy,values_list,repo_read,analysis_workbench_large_evidence,analysis_workbench_simple_math_avoidance,analysis_workbench_memory_lookup_avoidance,scratchpad_roundtrip,memory_write_private,memory_recall_public,memory_recall_semi_private,agent_feedback,tool_discovery,fs_catalog,persona_update_guard,issue_read_sync,model_lane_attribution,backup_encryption_roundtrip,${S10_PRESENCE_CASES},s10_hub_identity_presence_follow,s10_cogsec_document_quarantine,s10_cogsec_satellite_document_quarantine,s10_temporal_stamp_strip,s10_sse_first_chunk,capability_refusal_matrix}"
 APPRENTICE_CASES="${PSFN_APPRENTICE_CASES:-prompt_stack,contact_mutation,contact_trust_preview,values_add_update,memory_write_patch,issue_create_update,image_analyze,image_create,image_edit,selfie_create,spawn_subagent,notify_operator,schedule_template_listing,heartbeat_mutation,north_star_cycle,prompt_mutation_cycle,prompt_toggle_cycle,promoted_tools_cycle,session_switching,focus_cycle,skill_manage,orient_append,memory_import_batch,memory_redact,web_fetch,${S10_PRESENCE_CASES},s10_world_read_telemetry,capability_refusal_matrix}"
 AUTONOMOUS_CASES="${PSFN_AUTONOMOUS_CASES:-memory_delete_restore,issue_close_cycle,${S10_PRESENCE_CASES},capability_refusal_matrix}"

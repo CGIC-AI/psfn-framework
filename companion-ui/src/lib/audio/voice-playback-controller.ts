@@ -221,8 +221,12 @@ export class VoicePlaybackController {
  * Default browser clip source backed by Web Audio. `decodeAudioData` handles
  * the encoded reply body (e.g. mp3); the first channel is used as the mono
  * lipsync signal. The `AudioContext` is injected so tests never touch the DOM.
+ * `output` may be a node that listens in on the way to the speakers.
  */
-export function createWebAudioClipSource(context: AudioContextLike): AudioClipSource {
+export function createWebAudioClipSource(
+  context: AudioContextLike,
+  output: AudioNodeLike = context.destination,
+): AudioClipSource {
   return {
     async decode(bytes) {
       // decodeAudioData consumes the ArrayBuffer, so hand it a fresh copy.
@@ -235,7 +239,7 @@ export function createWebAudioClipSource(context: AudioContextLike): AudioClipSo
       buffer.copyToChannel(pcm.samples, 0);
       const node = context.createBufferSource();
       node.buffer = buffer;
-      node.connect(context.destination);
+      node.connect(output);
       let stopped = false;
       const finished = new Promise<void>((resolve) => {
         node.onended = () => resolve();

@@ -36,6 +36,7 @@ import {
   MemoryExtractor as RealMemoryExtractor,
 } from '../../../faculties/memory/extraction.js';
 import { createDefaultGroupMemorySettings } from '../../../system/config/group-memory-config.js';
+import { ModelBudgetExceededError } from '../../../primitives/llm/model-budget.js';
 import { ModelCallPreemptedError } from '../../../primitives/llm/model-call-gate.js';
 import { getRequestContext } from '../../../primitives/llm/request-context.js';
 import {
@@ -46,6 +47,7 @@ import type { BackgroundWorkPostTurnTuning } from './config.js';
 import {
   BackgroundWorkDeferredError,
   BackgroundWorkPermanentError,
+  BackgroundWorkStaleError,
 } from './supervisor.js';
 import {
   fingerprintBackgroundWorkPayload,
@@ -710,6 +712,11 @@ describe('executePostTurnBackgroundWork', () => {
       await expect(drain).resolves.toBeUndefined();
 
       expect(complete).toHaveBeenCalledTimes(1);
+      expect(complete.mock.calls[0]?.[2]?.correlation).toMatchObject({
+        turnId: record.turnId,
+        callType: 'summary',
+        originStage: 'session.compaction.summary',
+      });
       expect(store.getCompactionSummaries(capturedOwner)).toHaveLength(1);
       expect(store.getCompactionSummaries(futureOwner)).toHaveLength(0);
     } finally {
@@ -1385,6 +1392,11 @@ describe('executePostTurnBackgroundWork', () => {
     );
     expect(fixture.triggerEmotionAppraisal.mock.calls[0]?.[0]).not.toHaveProperty('internalState');
 
+    // A decision the runtime no longer accepts must not end as a completed appraisal.
+    fixture.triggerEmotionAppraisal.mockResolvedValueOnce({ appraised: false, turnsSinceLast: 1, delta: 0.5 });
+    await expect(executePostTurnBackgroundWork(execution, fixture.dependencies))
+      .rejects.toEqual(new BackgroundWorkStaleError('superseded'));
+
     const mismatchedPayload = {
       ...payload,
       internalStateSnapshotRef: 'internal-state-v1:wrong',
@@ -2005,7 +2017,26 @@ describe('executePostTurnBackgroundWork', () => {
     }
   });
 
-  it('finds a model-call preemption in a wrapped error cause chain', async () => {
+  it.each([
+    {
+      name: 'a model-call preemption',
+      cause: new ModelCallPreemptedError(
+        'registered_model::local_endpoint',
+        'background_continuation',
+        'foreground_chat',
+      ),
+      deferral: { reasonCode: 'foreground_active', delayMs: 2_345 },
+    },
+    {
+      name: 'a model-budget refusal',
+      cause: new ModelBudgetExceededError(fromPartial({
+        reason: 'daily_budget_exceeded',
+        provider: 'test-provider',
+        model: 'test-model',
+      })),
+      deferral: { reasonCode: 'model_budget_refused', delayMs: undefined },
+    },
+  ])('finds $name in a wrapped error cause chain', async ({ cause, deferral }) => {
     const record = makeTurnRecord();
     const execution = makeExecution(record);
     const recentEntries: SessionEntry[] = [
@@ -2023,13 +2054,8 @@ describe('executePostTurnBackgroundWork', () => {
         }),
       },
     ];
-    const preempted = new ModelCallPreemptedError(
-      'registered_model::local_endpoint',
-      'background_continuation',
-      'foreground_chat',
-    );
     const maybeExtract = vi.fn(async () => {
-      throw new Error('Extraction orchestration failed', { cause: preempted });
+      throw new Error('Extraction orchestration failed', { cause });
     });
     const { dependencies } = makeDependencies({
       record,
@@ -2046,10 +2072,7 @@ describe('executePostTurnBackgroundWork', () => {
       .catch((thrown: unknown) => thrown);
 
     expect(error).toBeInstanceOf(BackgroundWorkDeferredError);
-    expect(error).toMatchObject({
-      reasonCode: 'foreground_active',
-      delayMs: 2_345,
-    });
+    expect(error).toMatchObject(deferral);
   });
 
   it('requeues and completes a real extraction after its model call is preempted', async () => {

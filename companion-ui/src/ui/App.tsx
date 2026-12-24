@@ -70,8 +70,8 @@ import { WishlistDrawer } from './wishlist-drawer.js';
 import { useCompanionTouch } from './use-companion-touch.js';
 import { useCompanionDisplay } from './use-companion-display.js';
 import { CompanionThreadMemory } from '../lib/stream/companion-thread-memory.js';
-import { VrmAvatarPlayer } from './vrm-avatar-player.js';
-import { useSpriteInputs } from './use-sprite-inputs.js';
+import { useCompanionAvatar } from './use-companion-avatar.js';
+import { PresencePanel, presenceOf, turnOf } from './presence-panel.js';
 import { getConnectionTone, presentAccess, websocketPath, type AccessState } from './companion-access.js';
 
 export function App() {
@@ -122,24 +122,32 @@ export function App() {
   }), []);
   const browserMic = useBrowserMicrophone(browserAudioRelay);
   const captureAuthorized = browserMic.supported
-    && (access.state === 'signed_in' || access.state === 'guest')
+    && access.state === 'signed_in'
     && streamState.connection === 'ready'
     && Boolean(streamState.session?.capabilities?.input?.includes('microphone_pcm'))
     && Boolean(streamState.session?.capabilities?.input?.includes('final_transcript'));
   const fleet = useFleetRouting({
     accessState: access.state,
     connect,
+    reconnect,
+    renewSession,
     reportError: setConfigError,
     verifyAccount,
   });
-  const composer = useComposerController(`${fleet.activeCompanionId ?? 'guest'}:${streamState.session?.activeShardId ?? 'companion'}`);
-  const display = useCompanionDisplay(fleet.activeCompanionId ?? (access.state === 'guest' ? access.websocketPath : null));
-  const { base: avatarEmotion } = useSpriteInputs(streamState.emotion, null, activeView === 'avatar' && display.mode === 'model');
+  const composer = useComposerController(`${fleet.activeCompanionId ?? 'none'}:${streamState.session?.activeShardId ?? 'companion'}`);
+  const ownAvatar = useCompanionAvatar(
+    access.state === 'signed_in' ? fleet.activeCompanionId : null,
+    streamState.connection === 'ready',
+  );
+  const display = useCompanionDisplay(
+    fleet.activeCompanionId,
+    ownAvatar.state === 'ready',
+  );
   const spriteEnabled = display.mode === 'sprite';
   const spriteManifest = useSpriteManifest(spriteEnabled && !display.spritePack);
   const selectedSpriteManifest = display.spritePack?.manifest
     ?? (spriteManifest.state === 'ready' ? spriteManifest.manifest : null);
-  const canSend = (access.state === 'signed_in' || access.state === 'guest')
+  const canSend = access.state === 'signed_in'
     && streamState.connection === 'ready' && !connecting;
   useEffect(() => {
     threadMemoryRef.current.retain(fleet.roster.map(companion => companion.companionId));
@@ -166,6 +174,24 @@ export function App() {
   const z02Link = useZ02Link(undefined, { audioRelay: z02AudioRelay });
   const voicePlayback = useVoicePlayback(streamState.voicePlayback, storeRef.current);
   const mouthOpen = voicePlayback.mouthOpen;
+  const presence = presenceOf({
+    access: access.state,
+    connecting,
+    hearing: browserMic.state.phase === 'active',
+    speaking: voicePlayback.active,
+    stream: streamState,
+  });
+  const [bodyShown, setBodyShown] = useState(false);
+  // While she can be seen here, her movements come to this page, and she knows that somebody sees them.
+  useEffect(() => { storeRef.current?.setBodyShown(bodyShown); }, [bodyShown, streamState.connection]);
+  const body = {
+    avatar: display.file ?? ownAvatar.avatar,
+    quality: display.quality,
+    turn: turnOf(presence),
+    movements: streamState.movements,
+    voice: voicePlayback.analyser,
+    onShown: setBodyShown,
+  };
 
   useEffect(() => {
     const { phase, detail } = browserMic.state;
@@ -233,10 +259,14 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [overlay]);
 
+  // An unanswered status request leaves a new `offline` value, and so another try.
+  const reconnectFrom = access.state === 'offline' ? access : access.state;
   useEffect(() => {
-    if (manualDisconnectRef.current || !navigator.onLine
-      || (access.state !== 'signed_in' && access.state !== 'guest')
-      || (streamState.connection !== 'disconnected' && streamState.connection !== 'failed')
+    const lost = access.state === 'offline'
+      ? fleetSessionRef.current !== null
+      : access.state === 'signed_in'
+        && (streamState.connection === 'disconnected' || streamState.connection === 'failed');
+    if (manualDisconnectRef.current || !navigator.onLine || !lost
       || reconnectTimerRef.current !== null) return undefined;
     const delay = Math.min(30_000, 500 * (2 ** reconnectAttemptRef.current));
     reconnectTimerRef.current = window.setTimeout(() => {
@@ -250,7 +280,7 @@ export function App() {
         reconnectTimerRef.current = null;
       }
     };
-  }, [access.state, streamState.connection]);
+  }, [reconnectFrom, streamState.connection]);
 
   const identityLabel = useMemo(
     () => fleet.roster.find(entry => entry.companionId === fleet.activeCompanionId)?.displayName
@@ -349,7 +379,8 @@ export function App() {
       }
     } catch (error) {
       if (authorityEpoch !== authorityEpochRef.current) return;
-      clearHumanScopedState();
+      // Trying again from offline must not close what the person has opened since.
+      if (access.state !== 'offline' || displayStateBindingRef.current !== null) clearHumanScopedState();
       setAccess({ state: 'offline' });
       setConfigError(error instanceof Error ? error.message : 'Cluster session status failed');
     }
@@ -383,9 +414,7 @@ export function App() {
     if (expectedAuthorityEpoch === undefined) authorityEpochRef.current = authorityEpoch;
     if (authorityEpoch !== authorityEpochRef.current) return false;
     manualDisconnectRef.current = false;
-    touch.reset();
-    void browserMic.stop();
-    z02Link.disconnect();
+    releaseInputs();
     if (path !== websocketPathForSelectedCompanion()) composer.resetInteraction();
     setConnecting(true);
     setStreamState(createInitialHubStreamState());
@@ -397,8 +426,11 @@ export function App() {
       url: resolveCompanionUiWebSocketUrl(path),
       onAuthorityLost: () => {
         if (storeRef.current !== store) return;
-        clearHumanScopedState();
-        // The existing reconnect effect backs off and rechecks fleet authority.
+        // The reconnect effect asks again who is signed in. Until then the same
+        // person keeps thread and draft, and refreshAuthority clears them for
+        // anybody else. Without a known person nothing is kept.
+        if (displayStateBindingRef.current === null) clearHumanScopedState();
+        else releaseInputs();
         setStreamState(current => ({ ...current, connection: 'disconnected' }));
       },
     });
@@ -438,7 +470,7 @@ export function App() {
         connection: 'failed',
         phase: 'failed',
         failure: {
-          message: error instanceof Error ? error.message : 'Failed to connect to Satellite Hub',
+          message: error instanceof Error ? error.message : 'Failed to connect to the companion',
           recoverable: false,
           at: new Date().toISOString(),
           cause: error,
@@ -450,11 +482,30 @@ export function App() {
     }
   }
 
+  /** The gateway is about to close the socket of the session that was just replaced. */
+  async function reconnect(): Promise<void> {
+    if (streamState.connection === 'ready') await connect(websocketPathForSelectedCompanion());
+  }
+
+  async function renewSession(): Promise<boolean> {
+    const conversing = streamState.phase === 'responding' || streamState.liveUser !== null
+      || browserMic.state.phase === 'requesting' || browserMic.state.phase === 'active'
+      || voicePlayback.active || z02Link.state.phase === 'linked';
+    return await fleetSessionRef.current?.renewIfDue(conversing) ?? false;
+  }
+
+  /** Microphone, badge and touch belong to one connection. */
+  function releaseInputs() {
+    void browserMic.stop();
+    z02Link.disconnect();
+    touch.reset();
+  }
+
   function clearHumanScopedState() {
     authorityEpochRef.current += 1;
     displayStateBindingRef.current = null;
     threadMemoryRef.current.clear();
-    void browserMic.stop();
+    releaseInputs();
     const store = storeRef.current;
     storeRef.current = null;
     store?.destroy();
@@ -463,18 +514,14 @@ export function App() {
     setStreamState(createInitialHubStreamState());
     fleet.clear();
     composer.clearHumanScopedState();
-    touch.reset();
     display.clear();
-    z02Link.disconnect();
     setActiveView('thread');
     setOverlay(null);
   }
 
   function disconnect() {
     manualDisconnectRef.current = true;
-    void browserMic.stop();
-    touch.reset();
-    z02Link.disconnect();
+    releaseInputs();
     storeRef.current?.disconnect();
   }
 
@@ -483,16 +530,8 @@ export function App() {
   }
 
   async function logout() {
-    const wasGuest = access.state === 'guest';
-    const guestPath = (access.state === 'guest'
-      || (access.state === 'signed_in' && access.guestMode === 'explicit'))
-      ? access.websocketPath
-      : undefined;
     clearHumanScopedState();
-    setAccess(guestPath
-      ? { schemaVersion: 1, state: 'signed_out', guestMode: 'explicit', websocketPath: guestPath }
-      : { schemaVersion: 1, state: 'signed_out', guestMode: 'disabled' });
-    if (wasGuest) return;
+    setAccess({ schemaVersion: 1, state: 'signed_out' });
     try {
       await fleetSessionRef.current?.logout();
       await refreshAuthority(false);
@@ -511,18 +550,13 @@ export function App() {
     }
   }
 
-  function continueAsGuest() {
-    if (access.state !== 'signed_out' || access.guestMode !== 'explicit' || !access.websocketPath) return;
-    clearHumanScopedState();
-    const guest: AccessState = {
-      state: 'guest', guestMode: 'explicit', websocketPath: access.websocketPath,
-    };
-    setAccess(guest);
-    void connect(guest.websocketPath);
-  }
-
   function sendUserText(text: string) {
     if (canSend) storeRef.current?.sendUserText(text, { interrupt: true });
+  }
+
+  function stopReply() {
+    voicePlayback.stop();
+    storeRef.current?.interrupt();
   }
 
   async function toggleBrowserMic(handsFree: boolean) {
@@ -571,7 +605,7 @@ export function App() {
   }
 
   return (
-    <main className="app-shell">
+    <main className={`app-shell ${activeView === 'avatar' && display.mode === 'model' && body.avatar ? 'in-studio' : ''}`}>
       <div className="ornament ornament-left" aria-hidden />
       <div className="ornament ornament-right" aria-hidden />
       <button className="floating-button activity-button" type="button" onClick={() => setOverlay('activity')} aria-label="Open activity and events">
@@ -616,6 +650,7 @@ export function App() {
             <ThreadView
               active={activeView === 'thread'}
               companionLabel={identityLabel}
+              signInPath={access.state === 'signed_out' ? runtime?.loginPath : undefined}
               streamState={streamState}
               targetLabel={streamState.session?.activeShardId
                 ? streamState.session.shards?.find(
@@ -643,10 +678,7 @@ export function App() {
               generationStopActive={generationStopActive}
               onSendText={sendUserText}
               onStopGeneration={() => storeRef.current?.interrupt()}
-              onStopVoicePlayback={() => {
-                voicePlayback.stop();
-                storeRef.current?.interrupt();
-              }}
+              onStopVoicePlayback={stopReply}
               onToggleMic={() => { void toggleBrowserMic(false); }}
               voiceStopActive={voiceStopActive}
               targetLabel={streamState.session?.activeShardId
@@ -664,23 +696,31 @@ export function App() {
             animated={spriteAnimations}
             active={activeView === 'avatar'}
             displayMode={display.mode}
-            model={display.mode === 'model' && display.file ? (
-              <VrmAvatarPlayer file={display.file} active={activeView === 'avatar'}
-                animated={spriteAnimations} mouthOpen={mouthOpen} emotionalBase={avatarEmotion} label={identityLabel} />
-            ) : undefined}
+            body={body}
             mouthOpen={mouthOpen}
             toolActivity={latestToolActivity}
+            looking={access.state === 'signed_in' && ownAvatar.state === 'unknown'}
             onChooseAppearance={() => setOverlay('settings')}
+            onRetry={ownAvatar.state === 'failed' ? ownAvatar.retry : undefined}
             label={identityLabel}
             manifest={selectedSpriteManifest}
             emotion={streamState.emotion}
-            handsFreeActive={browserMic.state.phase === 'active' && browserMic.state.handsFree}
-            handsFreeAvailable={captureAuthorized}
-            handsFreeDetail={browserMic.state.handsFree || browserMic.state.phase === 'error'
-              ? browserMic.state.detail
-              : undefined}
             onInteraction={touch.interact}
-            onToggleHandsFree={() => { void toggleBrowserMic(true); }}
+            panel={activeView === 'avatar' && (
+              <PresencePanel
+                label={identityLabel}
+                presence={presence}
+                stream={streamState}
+                speaking={voicePlayback.active}
+                microphone={browserMic.state}
+                voiceAvailable={captureAuthorized}
+                onToggleVoice={() => { void toggleBrowserMic(true); }}
+                composer={composer}
+                onSend={sendUserText}
+                onSignIn={login}
+                onStop={voiceStopActive || generationStopActive ? stopReply : undefined}
+              />
+            )}
           />
         )}
       />
@@ -692,14 +732,13 @@ export function App() {
         onApprovalDecision={(id, decision) => { void decideApproval(id, decision); }}
         onArtifactPreview={previewArtifact}
         updateReady={updateReady}
-        voiceNotice={composer.voiceNotice}
+        voiceNotice={activeView === 'avatar' ? null : composer.voiceNotice}
       />
       {overlay && (
         <OverlayFrame onClose={() => setOverlay(null)} side={overlay === 'activity' ? 'left' : 'right'}>
           {overlay === 'settings' ? (
             <SettingsDrawer
               access={accessPresentation}
-              activeStream={storeRef.current}
               activeCompanionId={fleet.activeCompanionId}
               companions={fleet.roster}
               connecting={connecting}
@@ -714,10 +753,6 @@ export function App() {
               onLocationEnabledChange={setLocationEnabled}
               onConnect={() => void refreshAuthority(true)}
               onDisconnect={disconnect}
-              onGuest={() => {
-                setOverlay(null);
-                continueAsGuest();
-              }}
               onLogin={login}
               onLogout={() => {
                 setOverlay(null);

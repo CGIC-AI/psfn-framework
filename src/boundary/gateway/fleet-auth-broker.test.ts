@@ -346,7 +346,7 @@ describe('gateway fleet auth broker', () => {
     expect(store.session).toBeNull();
   });
 
-  it('classifies a login callback before consuming it and preserves routine session creation', async () => {
+  it.each(['/fleet', '/companion-ui/'])('classifies a login callback before consuming it and creates a routine session that returns to %s', async returnPath => {
     const { broker, store } = makeBroker(new FakeStore(), vi.fn<typeof fetch>()
       .mockResolvedValueOnce(response(200, {
         access_token: 'provider-access-secret',
@@ -355,7 +355,7 @@ describe('gateway fleet auth broker', () => {
         scope: 'identify',
       }))
       .mockResolvedValueOnce(response(200, { id: '123456789012345679' })));
-    const started = await broker.beginLogin({ returnPath: '/fleet' });
+    const started = await broker.beginLogin({ returnPath });
 
     const completed = await broker.completeOAuthCallback({
       state: new URL(started.authorizationUrl).searchParams.get('state')!,
@@ -366,7 +366,7 @@ describe('gateway fleet auth broker', () => {
 
     expect(completed).toMatchObject({
       kind: 'login',
-      returnPath: '/fleet',
+      returnPath,
       session: { principalStatus: 'pending' },
     });
     expect(store.consumed).toBe(true);

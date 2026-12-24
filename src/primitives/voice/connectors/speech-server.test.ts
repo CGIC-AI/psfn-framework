@@ -194,8 +194,27 @@ describe('speech server TTS', () => {
       expect(chunk.audio.byteLength % 2).toBe(0);
       expect(chunk.encoding).toBe('pcm_s16le');
     }
-    expect(chunks.map(chunk => chunk.isFinal)).toEqual(chunks.map((_, index) => index === chunks.length - 1));
     expect(Buffer.concat(chunks.map(chunk => chunk.audio)).equals(pcm)).toBe(true);
+  });
+
+  it('hands on each sentence when it arrives, not when the next one does', async () => {
+    let sendSecondSentence = (): void => undefined;
+    const url = await listen((request, response) => {
+      request.resume();
+      response.writeHead(200, pcmHeaders).write(pcm);
+      sendSecondSentence = () => { response.end(pcm); };
+    });
+
+    const session = await connectorFor(url).synthesizeStream({ text: 'Good evening. Sleep well.' });
+    const audio = session.audio[Symbol.asyncIterator]();
+    const first = await Promise.race([
+      audio.next(),
+      new Promise(resolve => { setTimeout(resolve, 1_000, 'still waiting for the second sentence'); }),
+    ]);
+
+    expect(first).toMatchObject({ done: false, value: { sequence: 0 } });
+    sendSecondSentence();
+    expect((await collect(session.audio)).length).toBeGreaterThan(0);
   });
 
   it('returns one sentence as one buffer, in the voice asked for', async () => {

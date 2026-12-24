@@ -1,7 +1,18 @@
-import { fireEvent, render } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import type { ComponentProps } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
 import { buildSpriteManifest } from '../lib/sprites/manifest.js';
 import { AvatarView } from './avatar-view.js';
+import type { CompanionStage } from './companion-stage.js';
+
+const stage = vi.hoisted(() => ({ props: null as unknown }));
+vi.mock('./companion-stage.js', () => ({
+  CompanionStage: (props: unknown) => { stage.props = props; return <canvas data-testid="body" />; },
+}));
+const body = () => stage.props as ComponentProps<typeof CompanionStage>;
+
+afterEach(cleanup);
 
 function timeSource(...times: number[]) {
   let index = 0;
@@ -25,48 +36,28 @@ function renderAvatar(now: () => number, onInteraction = vi.fn()) {
 }
 
 describe('avatar view interactions', () => {
-  it('keeps voice available for a companion with no avatar and offers appearance selection', () => {
+  it('keeps the panel for a companion with no avatar and offers appearance selection', () => {
     const onChooseAppearance = vi.fn();
-    const { getByRole, queryByLabelText, container } = render(
-      <AvatarView animated label="Canopy" displayMode="none" manifest={null}
-        handsFreeAvailable onChooseAppearance={onChooseAppearance} onInteraction={vi.fn()} state="attentive" />,
+    const { getByRole, getByText, queryByLabelText, container } = render(
+      <AvatarView animated label="Canopy" displayMode="none" manifest={null} panel={<p>Her words</p>}
+        onChooseAppearance={onChooseAppearance} onInteraction={vi.fn()} state="attentive" />,
     );
     expect(container.querySelector('.avatar-character')).toBeNull();
     expect(queryByLabelText(/head: tap/)).toBeNull();
-    expect(getByRole('button', { name: 'Start hands-free voice' }).hasAttribute('disabled')).toBe(false);
+    expect(getByText('Her words')).toBeTruthy();
     fireEvent.click(getByRole('button', { name: 'Choose an appearance' }));
     expect(onChooseAppearance).toHaveBeenCalledOnce();
   });
 
-  it('preserves model orbit controls and offers explicit affection buttons', () => {
-    const onInteraction = vi.fn();
-    const { getByRole, container } = render(
-      <AvatarView animated label="Canopy" displayMode="model" model={<canvas aria-label="3D model" />}
-        manifest={null} onInteraction={onInteraction} state="attentive" />,
-    );
-    expect(container.querySelector('.avatar-hit-regions')).toBeNull();
-    expect(getByRole('button', { name: 'Headpat' })).toBeTruthy();
-    fireEvent.click(getByRole('button', { name: 'Hug' }));
-    expect(onInteraction).toHaveBeenCalledWith({ kind: 'hug', region: 'body', durationMs: 0 });
-  });
-
-  it('starts hands-free voice only from its explicit avatar control', () => {
-    const onToggleHandsFree = vi.fn();
-    const view = render(
-      <AvatarView
-        animated
-        handsFreeAvailable
-        label="Companion"
-        manifest={null}
-        onInteraction={vi.fn()}
-        onToggleHandsFree={onToggleHandsFree}
-        state="attentive"
-      />,
-    );
-
-    expect(onToggleHandsFree).not.toHaveBeenCalled();
-    fireEvent.click(view.getByRole('button', { name: 'Start hands-free voice' }));
-    expect(onToggleHandsFree).toHaveBeenCalledTimes(1);
+  it('waits for an answer about her own avatar before it offers another, and asks again after a failure', () => {
+    const onRetry = vi.fn();
+    const props = { animated: true, label: 'Canopy', displayMode: 'none', manifest: null, onInteraction: vi.fn(), state: 'attentive' } as const;
+    const { getByRole, getByText, queryByRole, rerender } = render(<AvatarView {...props} looking />);
+    expect(getByText('One moment…')).toBeTruthy();
+    expect(queryByRole('button')).toBeNull();
+    rerender(<AvatarView {...props} onRetry={onRetry} />);
+    fireEvent.click(getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledOnce();
   });
 
   it('turns a head tap into one immediate headpat reaction', () => {
@@ -142,5 +133,98 @@ describe('avatar view interactions', () => {
       .toBe('expr.neutral.avatar');
     expect(container.querySelector<HTMLElement>('.sprite-image')?.style.backgroundImage)
       .toContain('expr-avatar.png');
+  });
+});
+
+describe('touching her 3D body', () => {
+  const inputs = {
+    avatar: new File(['a model'], 'canopy.vrm'), quality: 'auto', turn: 'listening', voice: null, onShown: vi.fn(),
+    movements: [{
+      id: 'one', provenance: 'automatic', expression: 'curiosity', intensity: 1, holdMs: 1000, timestamp: '2026-01-01T00:00:00.000Z',
+    }] satisfies EmbodimentActionPayload[],
+  } as const;
+
+  function renderBody(fields: Partial<ComponentProps<typeof AvatarView>> = {}) {
+    const clock = { now: 10_000 };
+    const onInteraction = vi.fn();
+    const props = {
+      animated: true, body: inputs, displayMode: 'model', label: 'Canopy', manifest: null, now: () => clock.now,
+      onInteraction, state: 'attentive', ...fields,
+    } as const;
+    const view = render(<AvatarView {...props} />);
+    const pointer = (type: string, init: { pointerId?: number; clientX?: number } = {}) =>
+      new PointerEvent(type, { pointerId: 1, clientX: 100, clientY: 100, bubbles: true, ...init });
+    return {
+      ...view, clock, onInteraction,
+      again: (next: Partial<ComponentProps<typeof AvatarView>>) => { view.rerender(<AvatarView {...props} {...next} />); },
+      /** Touches a region; true when the stroke is hers and does not turn the view. */
+      touch(region: 'head' | 'cheek' | 'body') {
+        let kept = false;
+        const down = pointer('pointerdown');
+        // The page hears the same event after the canvas did.
+        act(() => { kept = body().onTouch(region, down); window.dispatchEvent(down); });
+        return kept;
+      },
+      then(type: string, ms: number, init?: { pointerId?: number; clientX?: number }) {
+        clock.now += ms;
+        act(() => { window.dispatchEvent(pointer(type, init)); });
+      },
+    };
+  }
+
+  it('answers a tap on the head and a stroke over it, without turning the view', () => {
+    const { touch, then, onInteraction, getByRole } = renderBody();
+    expect(touch('head')).toBe(true);
+    then('pointerup', 80);
+    expect(onInteraction).toHaveBeenLastCalledWith({ kind: 'headpat', region: 'head', durationMs: 80 });
+    expect(getByRole('status').dataset.reaction).toBe('headpat');
+    expect(body().touch).toMatchObject({ kind: 'headpat' });
+    touch('head');
+    then('pointermove', 100, { clientX: 140 });
+    then('pointerup', 100, { clientX: 150 });
+    expect(onInteraction).toHaveBeenLastCalledWith({ kind: 'petting', region: 'head', durationMs: 200 });
+    expect(onInteraction).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes a still hand on the body for a hug, and a moving one for a turn of the view', () => {
+    const { touch, then, onInteraction } = renderBody();
+    expect(touch('body')).toBe(false);
+    then('pointermove', 300, { clientX: 130 });
+    then('pointerup', 400, { clientX: 101 });
+    expect(onInteraction).not.toHaveBeenCalled();
+    touch('body');
+    then('pointermove', 300, { clientX: 104 });
+    then('pointerup', 300, { clientX: 104 });
+    expect(onInteraction).toHaveBeenCalledExactlyOnceWith({ kind: 'hug', region: 'body', durationMs: 600 });
+  });
+
+  it.each([
+    ['a second finger zooms', 'pointerdown', { pointerId: 2 }],
+    ['the system takes the touch away', 'pointercancel', {}],
+  ])('forgets a touch when %s', (_name, type, init) => {
+    const { touch, then, onInteraction } = renderBody();
+    touch('body');
+    then(type, 200, init);
+    then('pointerup', 600);
+    expect(onInteraction).not.toHaveBeenCalled();
+    touch('head');
+    then('pointerup', 50);
+    expect(onInteraction).toHaveBeenCalledOnce();
+  });
+
+  it('acts out what she does and feels', () => {
+    const { getByRole } = renderBody();
+    fireEvent.click(getByRole('button', { name: 'Hug' }));
+    expect(body()).toMatchObject({ turn: 'listening', movements: inputs.movements, touch: { kind: 'hug' } });
+  });
+
+  it('is fetched when somebody first looks, and then stays', () => {
+    const { queryByTestId, getByTestId, again } = renderBody({ active: false });
+    expect(queryByTestId('body')).toBeNull();
+    again({ active: true });
+    const canvas = getByTestId('body');
+    again({ active: false });
+    expect(getByTestId('body')).toBe(canvas);
+    expect(body().active).toBe(false);
   });
 });

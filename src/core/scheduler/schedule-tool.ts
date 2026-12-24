@@ -2,6 +2,8 @@ import { Type, type Static } from '@sinclair/typebox';
 import {
   assertViewerMayScheduleInto,
   canViewerSeeScheduledItem,
+  canViewerSeeReflectionTemplate,
+  canViewerSeeScheduledTask,
   partitionScheduledItemsForViewer,
 } from './schedule-visibility.js';
 import { createHash } from 'node:crypto';
@@ -30,6 +32,7 @@ import {
   type PendingFollowUpWakeCondition,
 } from '../intention/pending-follow-ups.js';
 import type { PendingFollowUpStorePort } from '../intention/pending-follow-up-store-port.js';
+import { createApprovedPrimaryChannelPolicy } from '../intention/proactive-outbound.js';
 import type { LongHorizonFollowUpInput } from '../intention/runtime-wiring.js';
 import {
   CHANNEL_TYPES,
@@ -54,6 +57,7 @@ import {
 } from './scheduled-prompts.js';
 import type { ScheduledPromptStorePort } from './scheduled-prompt-store-port.js';
 import { boundContextSummary, MAX_CONTEXT_SUMMARY_CHARS } from '../intention/context-summary.js';
+import type { SessionPrivacyLookup } from '../session/session-viewer-access.js';
 
 const DEFAULT_LIST_LIMIT = 32;
 const MAX_LIST_LIMIT = 200;
@@ -117,6 +121,8 @@ interface ScheduleToolResultDetails {
 }
 
 export interface ScheduleToolOptions {
+  /** Stored privacy of the conversations that items belong to; without it they all count as private. */
+  sessions: SessionPrivacyLookup | undefined;
   scheduler: Scheduler;
   agentLoop: ScheduleTaskAgentLoop;
   sender: MessageSender;
@@ -605,7 +611,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
             const limit = normalizeListLimit(params.limit);
             const contactId = normalizeOptionalString(params.contact_id);
             // Only items owned by conversations this one may read (o5wf5).
-            const reminderPartition = partitionScheduledItemsForViewer(options.careReminderStore
+            const reminderPartition = partitionScheduledItemsForViewer(options.sessions, options.careReminderStore
               ? options.careReminderStore.list({
                 ...(contactId ? { contactId } : {}),
                 includeCompleted: params.include_completed === true,
@@ -613,7 +619,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
                 limit,
               })
               : []);
-            const followUpPartition = partitionScheduledItemsForViewer(options.pendingFollowUpStore
+            const followUpPartition = partitionScheduledItemsForViewer(options.sessions, options.pendingFollowUpStore
               ? await options.pendingFollowUpStore.list({
                 ...(contactId ? { contactId } : {}),
                 includeActivated: params.include_activated === true,
@@ -622,19 +628,22 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
               : []);
             const reminders = reminderPartition.visible.map(mapReminder);
             const followUps = followUpPartition.visible.map(mapFollowUp);
-            const withheld = reminderPartition.withheldCount + followUpPartition.withheldCount;
-            const plannedTasks = options.scheduler.listTasks()
-              .filter(task => task.id.startsWith('planned:'))
-              .map(mapPlannedTask);
+            const allPlannedTasks = options.scheduler.listTasks().filter(task => task.id.startsWith('planned:'));
+            const plannedTasks = allPlannedTasks.filter(canViewerSeeScheduledTask).map(mapPlannedTask);
             const reflectionPolicy = options.reflectionPolicyStore.load();
-            const templates = reflectionPolicy.templates.map(template => ({
-              id: template.id,
-              name: template.name,
-              enabled: template.enabled,
-              intervalMs: template.intervalMs,
-              internalStateInput: template.internalStateInput ?? false,
-              mode: template.mode ?? 'standard',
-            }));
+            const templates = reflectionPolicy.templates
+              .filter(template => canViewerSeeReflectionTemplate(template.id))
+              .map(template => ({
+                id: template.id,
+                name: template.name,
+                enabled: template.enabled,
+                intervalMs: template.intervalMs,
+                internalStateInput: template.internalStateInput ?? false,
+                mode: template.mode ?? 'standard',
+              }));
+            const withheld = reminderPartition.withheldCount + followUpPartition.withheldCount
+              + allPlannedTasks.length - plannedTasks.length
+              + reflectionPolicy.templates.length - templates.length;
 
             return textResult(JSON.stringify({
               action: 'list',
@@ -647,7 +656,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
               ...(withheld > 0
                 ? {
                   withheldByVisibility: withheld,
-                  withheldNote: 'Some reminders and follow-ups belong to other conversations and are not shown here.',
+                  withheldNote: 'Some reminders, follow-ups, planned prompts or reflection templates may belong to other conversations and are not shown here.',
                 }
                 : {}),
               reflectionPolicy: {
@@ -669,7 +678,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
             const dueAt = normalizeOptionalIsoTimestamp(params.due_at, 'due_at');
             const channelType = normalizeChannelType(params.channel_type, 'channel_type');
             const channelId = normalizeFollowUpChannelId(params.channel_id, channelType);
-            assertViewerMayScheduleInto(channelId);
+            assertViewerMayScheduleInto(options.sessions, channelId);
             const content = normalizeNonEmptyString(params.content, 'content');
             const contactId = normalizeOptionalString(params.contact_id);
             const sourceMessageId = normalizeOptionalString(params.source_message_id);
@@ -738,7 +747,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
             }
             const followUpId = normalizeNonEmptyString(params.follow_up_id, 'follow_up_id');
             const existing = await options.pendingFollowUpStore.peek(followUpId);
-            if (!existing || !canViewerSeeScheduledItem(existing)) {
+            if (!existing || !canViewerSeeScheduledItem(options.sessions, existing)) {
               return textResultWithError(`No pending follow-up found for id: ${followUpId}`, true);
             }
             const activationReason = normalizeOptionalString(params.activation_reason);
@@ -772,7 +781,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
               channelId: normalizeNonEmptyString(params.channel_id, 'channel_id'),
               channelType: normalizeChannelType(params.channel_type, 'channel_type'),
             };
-            assertViewerMayScheduleInto(reminderFields.channelId);
+            assertViewerMayScheduleInto(options.sessions, reminderFields.channelId);
             const created = options.careReminderStore.create({
               ...reminderFields,
               authorId: 'system:intention',
@@ -797,7 +806,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
             }
             const reminderId = normalizeNonEmptyString(params.reminder_id, 'reminder_id');
             const reminder = options.careReminderStore.getById(reminderId);
-            if (!reminder || !canViewerSeeScheduledItem(reminder)) {
+            if (!reminder || !canViewerSeeScheduledItem(options.sessions, reminder)) {
               return textResultWithError(`No active reminder found for id: ${reminderId}`, true);
             }
             const triggered = options.careReminderStore.markTriggered(reminderId);
@@ -812,13 +821,18 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
 
           case 'list_templates': {
             const policy = options.reflectionPolicyStore.load();
+            const templates = policy.templates.filter(template => canViewerSeeReflectionTemplate(template.id));
+            const withheld = policy.templates.length - templates.length;
             const lines = [
               `Reflection Schedule Policy (v${policy.version}, updated ${policy.updatedAt} by ${policy.updatedBy})`,
-              `Templates: ${policy.templates.length}`,
+              `Templates: ${templates.length}`,
+              ...(withheld > 0
+                ? [`Withheld: ${withheld} (reflection templates are shown only in the Partner's private conversation)`]
+                : []),
               '',
             ];
 
-            for (const template of policy.templates) {
+            for (const template of templates) {
               lines.push(`[${template.enabled ? 'ON' : 'OFF'}] ${template.id} - "${template.name}"`);
               lines.push(`  Interval: ${formatMs(template.intervalMs)}`);
               lines.push(`  Mode: ${template.mode ?? 'standard'}`);
@@ -948,12 +962,13 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
             const result = await options.runTemplate(requestedTemplateId, {
               deferIfBusy: params.defer_if_busy ?? true,
             });
+            const isVisible = canViewerSeeReflectionTemplate(result.templateId);
+            const ranTemplate = isVisible ? `"${result.templateName}" (${result.templateId})` : `"${result.templateId}"`;
             if (result.queued) {
-              const queueDetail = result.deferredAction ? 'for post-turn execution.' : 'on the deferred reflection queue.';
               return {
                 content: [{
                   type: 'text',
-                  text: `Queued manual reflection run "${result.templateName}" (${result.templateId}) ${queueDetail}`,
+                  text: `Queued manual reflection run ${ranTemplate} for post-turn execution.`,
                 }],
                 details: {
                   ...(result.deferredAction ? { deferredAction: result.deferredAction } : {}),
@@ -961,9 +976,15 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
               };
             }
 
+            if (!isVisible) {
+              return textResult(
+                `Triggered reflection template ${ranTemplate}. `
+                + 'What it wrote is shown only in the Partner\'s private conversation.',
+              );
+            }
             const reflection = result.reflection.trim();
             return textResult(
-              `Triggered reflection template "${result.templateName}" (${result.templateId}).\n\n`
+              `Triggered reflection template ${ranTemplate}.\n\n`
               + (reflection || '[empty reflection output]'),
             );
           }
@@ -1011,7 +1032,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
               scheduledPromptStore: options.scheduledPromptStore,
               record,
               rehydrated: false,
-              ...(options.heartbeatChannelId ? { heartbeatChannelId: options.heartbeatChannelId } : {}),
+              isApprovedPrimaryChannel: createApprovedPrimaryChannelPolicy(options.heartbeatChannelId),
             });
 
             return textResult(`Scheduled "${name}" to fire at ${runAtIso} (${scheduled.description})`);

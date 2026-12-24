@@ -505,7 +505,7 @@ normalization of candidate logprobs, and entropy/suppression computation.
 Usage requires `OPENROUTER_API_KEY`:
 
 ```bash
-npm run eval:logprob:collect -- --model moonshotai/kimi-k2.5 --max-scenarios 3
+npm run eval:logprob:collect -- --model moonshotai/kimi-k2.6 --max-scenarios 3
 ```
 
 ### Provider discovery (`discovery/`)
@@ -658,18 +658,17 @@ experiment requiring provider keys and reviewed inputs.
 
 ## Related pages
 
-- [Development status](/openwiki/development-status.md) — where the toolkit
+- [Development status](../development-status.md) — where the toolkit
   sits in the shipped/alpha surface.
-- [Emotion faculty](/openwiki/faculties/emotion.md) — the runtime emotion
+- [Emotion faculty](../faculties/emotion.md) — the runtime emotion
   substrate whose calibration-table contract and observer-eval sidecar feed
   and are fed by eval tooling.
-- [Memory L2 typed](/openwiki/memory/l2-typed.md) — the typed memory semantics
+- [Memory L2 typed](../memory/l2-typed.md) — the typed memory semantics
   exercised by `eval/memory` regression fixtures.
-- [Self-eval prompt audit](/openwiki/process/self-eval-prompt-audit.md) — the
+- [Self-eval prompt audit](../process/self-eval-prompt-audit.md) — the
   evals preflight gate wiring, `EVALS_INPUT_PATTERNS` manifest, and the
   model-output audit surface.
-- [Shakedown](/openwiki/process/shakedown.md) — the process whose captured
+- [Shakedown](../process/shakedown.md) — the process whose captured
   outputs feed the companion-shape report generator.
-<!-- openwiki: broken internal link [/openwiki/observer-eval-sidecar.md] file "/openwiki/observer-eval-sidecar.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Observer eval sidecar](/openwiki/observer-eval-sidecar.md) — the runtime
+- [Observer eval sidecar](../operator/observer-eval-sidecar.md) — the runtime
   seam that persists eval telemetry, never companion memory.

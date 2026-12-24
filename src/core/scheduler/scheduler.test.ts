@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { buildRuntimeDiagnosticsSnapshot } from '../../shared/diagnostics/runtime-diagnostics.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { createEligibilityGate } from '../../system/capabilities/eligibility.js';
 import { Scheduler } from './scheduler.js';
@@ -740,6 +741,24 @@ describe('Scheduler', () => {
       } finally {
         nowSpy.mockRestore();
       }
+    });
+
+    it('logs a failed task by its id, because self_status shows the log in every room', async () => {
+      scheduler.register({
+        id: 'planned:1-a',
+        name: 'Ask how the surprise dinner went',
+        type: 'one-shot',
+        intervalMs: 0,
+        runAt: Date.now(),
+        handler: () => { throw new Error('scheduler test failure'); },
+        state: 'idle',
+      });
+
+      await scheduler.tick();
+
+      const logged = JSON.stringify(buildRuntimeDiagnosticsSnapshot().agentLog.records);
+      expect(logged).toContain('planned:1-a');
+      expect(logged).not.toContain('surprise dinner');
     });
 
     it('projects a task failure into the content-free health plane', async () => {

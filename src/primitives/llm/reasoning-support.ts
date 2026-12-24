@@ -39,10 +39,8 @@ export interface CandidateReasoningSupport {
 
 type ReasoningCandidate = Pick<
   RoutingCandidate,
-  'provider' | 'model' | 'requestBaseUrl' | 'supportsReasoning' | 'thinkingEnabled' | 'thinkingLevelMap'
+  'provider' | 'model' | 'supportsReasoning' | 'thinkingEnabled' | 'thinkingOffByDefault' | 'thinkingLevelMap'
 >;
-
-type RegisteredReasoningMetadata = ReturnType<typeof resolveRegisteredReasoningMetadata>;
 
 function supportedEfforts(thinkingLevelMap: ThinkingLevelMap | undefined): ModelThinkingEffort[] {
   const levels = getSupportedThinkingLevels({ reasoning: true, thinkingLevelMap } as Model<Api>);
@@ -85,27 +83,10 @@ export function resolveCandidateReasoningSupport(
   return { reasoning: false, levels: [], source: 'undeclared' };
 }
 
-/** A routed card asks for no reasoning with `thinkingEnabled: false`, or by declaring it and naming no effort. */
-function asksForNoReasoning(candidate: ReasoningCandidate, registered: RegisteredReasoningMetadata): boolean {
-  return candidate.supportsReasoning
-    ?? (candidate.thinkingEnabled === false && registered?.reasoning === true);
-}
-
-/**
- * Whether a call that sends its model no effort still gets reasoning tokens. A model that can reason does
- * so at its provider's default until the off control goes out: a routed call sends that only when its card
- * asks for no reasoning, a registered one always, and neither to a model that cannot stop.
- */
-export function reasonsWithoutEffort(catalogue: ModelLookupRuntime, candidate: ReasoningCandidate): boolean {
-  const registered = resolveRegisteredReasoningMetadata(catalogue, candidate.provider, candidate.model);
-  if (!(candidate.supportsReasoning ?? registered?.reasoning === true)) return false;
-  return (candidate.requestBaseUrl !== undefined && !asksForNoReasoning(candidate, registered))
-    || reasoningCannotBeDisabled(candidate.thinkingLevelMap ?? registered?.thinkingLevelMap);
-}
-
 /**
  * How a routed call describes its model's reasoning to pi-ai, which then sends the requested effort or,
  * without one, the model's off control. The off control goes out only when the card asks for no reasoning
+ * (`thinkingEnabled: false`, `thinkingEffort: none`, or a declared reasoning model that names no effort)
  * and the model can stop: one that always reasons refuses it. Any other call without an effort carries no
  * control and keeps the provider default (psfn-framework-xzt46, psfn-framework-rb7v1).
  */
@@ -132,9 +113,9 @@ export function resolveRoutedReasoning(
       ? describe(thinkingLevelMap)
       : { reasoning: false };
   }
-  if (asksForNoReasoning(candidate, registered) && !reasoningCannotBeDisabled(thinkingLevelMap)) {
-    return describe(thinkingLevelMap);
-  }
+  const asksForNone = candidate.supportsReasoning
+    ?? ((candidate.thinkingEnabled === false || candidate.thinkingOffByDefault) && registered?.reasoning === true);
+  if (asksForNone && !reasoningCannotBeDisabled(thinkingLevelMap)) return describe(thinkingLevelMap);
   // Kept at its default the model may well reason, and pi-ai adds the content such a model requires only
   // when it is described as reasoning; `off: null` then keeps the off control out.
   return requiresReasoningContent && candidate.supportsReasoning !== false

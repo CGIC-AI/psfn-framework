@@ -719,27 +719,6 @@
       "note": "Code-owned protocol and safety ceiling matching Discord's 2,000-character message limit; it bounds untrusted prompt input independently of operator tuning."
     },
     {
-      "file": "src/app/agent/gateway-message-handlers.ts",
-      "name": "registerGatewayMessageHandlers.$call:truncation:slice.arg1#1",
-      "value": "50",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/app/agent/gateway-message-handlers.ts",
-      "name": "registerGatewayMessageHandlers.$call:truncation:slice.arg1#2",
-      "value": "50",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/app/agent/gateway-message-handlers.ts",
-      "name": "registerGatewayMessageHandlers.processMessage.$call:truncation:slice.arg1#1",
-      "value": "50",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
       "file": "src/app/agent/human-relay-response-path.ts",
       "name": "createTargetHumanRelayReturn.created.targetEgressGate.policyRef",
       "value": "'cogsec:human-relay:single-attributed-source'",
@@ -978,24 +957,24 @@
     },
     {
       "file": "src/app/e2e/icp-certification/fixture.ts",
-      "name": "configureCompanionOwnerFiles.fatigue.relationshipBudgets.trusted_collaborator_mi.hardCap@L273",
+      "name": "configureCompanionOwnerFiles.fatigue.relationshipBudgets.trusted_collaborator_mi.hardCap@L272",
       "value": "1",
       "form": "object-member",
-      "note": "Deterministic test/certification fixture configureCompanionOwnerFiles.fatigue.relationshipBudgets.trusted_collaborator_mi.hardCap@L273; code-owned only for harness behavior and not used as an unowned production setting."
+      "note": "Deterministic test/certification fixture configureCompanionOwnerFiles.fatigue.relationshipBudgets.trusted_collaborator_mi.hardCap@L272; code-owned only for harness behavior and not used as an unowned production setting."
+    },
+    {
+      "file": "src/app/e2e/icp-certification/fixture.ts",
+      "name": "configureCompanionOwnerFiles.fatigue.relationshipBudgets.trusted_collaborator_mi.hardCap@L274",
+      "value": "16",
+      "form": "object-member",
+      "note": "Deterministic test/certification fixture configureCompanionOwnerFiles.fatigue.relationshipBudgets.trusted_collaborator_mi.hardCap@L274; code-owned only for harness behavior and not used as an unowned production setting."
     },
     {
       "file": "src/app/e2e/icp-certification/fixture.ts",
       "name": "configureCompanionOwnerFiles.fatigue.relationshipBudgets.trusted_collaborator_mi.hardCap@L275",
-      "value": "16",
-      "form": "object-member",
-      "note": "Deterministic test/certification fixture configureCompanionOwnerFiles.fatigue.relationshipBudgets.trusted_collaborator_mi.hardCap@L275; code-owned only for harness behavior and not used as an unowned production setting."
-    },
-    {
-      "file": "src/app/e2e/icp-certification/fixture.ts",
-      "name": "configureCompanionOwnerFiles.fatigue.relationshipBudgets.trusted_collaborator_mi.hardCap@L276",
       "value": "3",
       "form": "object-member",
-      "note": "Deterministic test/certification fixture configureCompanionOwnerFiles.fatigue.relationshipBudgets.trusted_collaborator_mi.hardCap@L276; code-owned only for harness behavior and not used as an unowned production setting."
+      "note": "Deterministic test/certification fixture configureCompanionOwnerFiles.fatigue.relationshipBudgets.trusted_collaborator_mi.hardCap@L275; code-owned only for harness behavior and not used as an unowned production setting."
     },
     {
       "file": "src/app/e2e/icp-certification/fixture.ts",
@@ -1048,17 +1027,17 @@
     },
     {
       "file": "src/app/e2e/icp-certification/fixture.ts",
-      "name": "createIcpCertificationFixture.hardLimitUsd@L467",
+      "name": "createIcpCertificationFixture.hardLimitUsd@L470",
       "value": "0.0002",
       "form": "object-member",
-      "note": "Deterministic test/certification fixture createIcpCertificationFixture.hardLimitUsd@L467; code-owned only for harness behavior and not used as an unowned production setting."
+      "note": "Deterministic test/certification fixture createIcpCertificationFixture.hardLimitUsd@L470; code-owned only for harness behavior and not used as an unowned production setting."
     },
     {
       "file": "src/app/e2e/icp-certification/fixture.ts",
-      "name": "createIcpCertificationFixture.hardLimitUsd@L481",
+      "name": "createIcpCertificationFixture.hardLimitUsd@L484",
       "value": "0.0003",
       "form": "object-member",
-      "note": "Deterministic test/certification fixture createIcpCertificationFixture.hardLimitUsd@L481; code-owned only for harness behavior and not used as an unowned production setting."
+      "note": "Deterministic test/certification fixture createIcpCertificationFixture.hardLimitUsd@L484; code-owned only for harness behavior and not used as an unowned production setting."
     },
     {
       "file": "src/app/e2e/icp-certification/fixture.ts",
@@ -1076,17 +1055,17 @@
     },
     {
       "file": "src/app/e2e/icp-certification/fixture.ts",
-      "name": "createIcpCertificationFixture.warningThresholdUsd@L466",
+      "name": "createIcpCertificationFixture.warningThresholdUsd@L469",
       "value": "0.00015",
       "form": "object-member",
-      "note": "Deterministic test/certification fixture createIcpCertificationFixture.warningThresholdUsd@L466; code-owned only for harness behavior and not used as an unowned production setting."
+      "note": "Deterministic test/certification fixture createIcpCertificationFixture.warningThresholdUsd@L469; code-owned only for harness behavior and not used as an unowned production setting."
     },
     {
       "file": "src/app/e2e/icp-certification/fixture.ts",
-      "name": "createIcpCertificationFixture.warningThresholdUsd@L480",
+      "name": "createIcpCertificationFixture.warningThresholdUsd@L483",
       "value": "0.0001",
       "form": "object-member",
-      "note": "Deterministic test/certification fixture createIcpCertificationFixture.warningThresholdUsd@L480; code-owned only for harness behavior and not used as an unowned production setting."
+      "note": "Deterministic test/certification fixture createIcpCertificationFixture.warningThresholdUsd@L483; code-owned only for harness behavior and not used as an unowned production setting."
     },
     {
       "file": "src/app/e2e/icp-certification/process-harness.ts",
@@ -2675,12 +2654,6 @@
       "file": "src/channels/api/agent-backend.ts",
       "name": "MIN_CHAT_COMPLETION_TIMEOUT_MS",
       "value": "1_000"
-    },
-    {
-      "file": "src/channels/api/companion-ui-session-renewal.ts",
-      "name": "COMPANION_UI_REFRESH_PASS_LIMIT",
-      "value": "4",
-      "note": "Code-owned fail-closed DoS guard (psfn-framework-ztocx): bounds how many times one Companion UI refresh chases an assertion replaced by serialized Hub renewals; not operator tuning, exceeding it closes the socket with a structured error."
     },
     {
       "file": "src/channels/api/companion-ui-websocket.ts",
@@ -5937,13 +5910,6 @@
       "value": "2",
       "form": "object-member",
       "note": "Existing mutable policy candidate createReflectionTemplateRuntime.buildDeferredReflectionAction.maxRetries; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/core/scheduler/reflection-template-runtime.ts",
-      "name": "createReflectionTemplateRuntime.queueDeferredTemplateRun.scheduler.register.arg0.intervalMs",
-      "value": "0",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate createReflectionTemplateRuntime.queueDeferredTemplateRun.scheduler.register.arg0.intervalMs; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/core/scheduler/reflection-template-runtime.ts",
@@ -10612,13 +10578,6 @@
       "note": "zet.6 refusal: LLM circuit-breaker knob deferred (invasive provider-client plumbing)."
     },
     {
-      "file": "src/primitives/llm/client.ts",
-      "name": "SensitiveImportRoutePolicyError.code",
-      "value": "'sensitive_import_route_rejected'",
-      "form": "class-field",
-      "note": "Stable sensitive-import rejection error code consumed by routing diagnostics; code-owned protocol contract, not a mutable setting."
-    },
-    {
       "file": "src/primitives/llm/deliberation.ts",
       "name": "DEFAULT_CAPS.maxRounds",
       "value": "4",
@@ -10718,6 +10677,13 @@
       "note": "Stable model-budget rejection error code consumed by callers and diagnostics; code-owned protocol contract, not a mutable budget value."
     },
     {
+      "file": "src/primitives/llm/model-hint-routing.ts",
+      "name": "SensitiveImportRoutePolicyError.code",
+      "value": "'sensitive_import_route_rejected'",
+      "form": "class-field",
+      "note": "Stable sensitive-import rejection error code consumed by routing diagnostics; code-owned protocol contract, not a mutable setting."
+    },
+    {
       "file": "src/primitives/llm/models.ts",
       "name": "createOpenAICompatibleEndpointModel.compat.maxTokensField",
       "value": "'max_tokens'",
@@ -10743,21 +10709,21 @@
     },
     {
       "file": "src/primitives/llm/routing.ts",
-      "name": "capabilityWeightsForPurpose.maxTokens@L528",
+      "name": "capabilityWeightsForPurpose.maxTokens@L537",
       "value": "0.2",
       "form": "object-member",
       "note": "Existing mutable policy candidate capabilityWeightsForPurpose.maxTokens; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/primitives/llm/routing.ts",
-      "name": "capabilityWeightsForPurpose.maxTokens@L531",
+      "name": "capabilityWeightsForPurpose.maxTokens@L540",
       "value": "0.65",
       "form": "object-member",
       "note": "Existing mutable policy candidate capabilityWeightsForPurpose.maxTokens; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/primitives/llm/routing.ts",
-      "name": "capabilityWeightsForPurpose.maxTokens@L533",
+      "name": "capabilityWeightsForPurpose.maxTokens@L542",
       "value": "0.5",
       "form": "object-member",
       "note": "Existing mutable policy candidate capabilityWeightsForPurpose.maxTokens; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."

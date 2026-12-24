@@ -265,14 +265,21 @@ export interface LLMModelHint extends ModelControlKnobs {
   provider?: string;
   pin?: boolean;
   /**
-   * Per-companion model selection (23pp): a models.json registry entry id
-   * (catalog slot key) chosen by the companion's settings overlay. Resolved
-   * fail-closed against the serving-side model registry — an unknown or
-   * disabled slot key rejects the call rather than silently substituting a
-   * model. Explicit `model`/`provider` hint fields take precedence over the
-   * slot selection when both are present.
+   * The models.json registry entry id (catalog slot key) that answers for this
+   * call. Alone it is a per-companion selection (23pp): the serving registry
+   * refuses the call when it has no such enabled slot. Next to an explicit
+   * `provider` and `model`, which take precedence, it says which card describes
+   * that model; a slot the serving side does not have is then ignored.
    */
   slotKey?: string;
+  /** The slot itself was chosen, not only its model: refuse the call where `slotKey` is unknown. */
+  slotRequired?: boolean;
+  /**
+   * The whole call may only use zero-retention endpoints. A hint can add this
+   * demand to what the serving registry says, never lift it, so only `true`
+   * means anything.
+   */
+  zdrOnly?: boolean;
 }
 
 export interface LLMCallAccountingContext {
@@ -393,6 +400,12 @@ export interface CorrelationMetadata extends LLMRequestMetadata {
    * model. Absence is deliberately ambiguous and must never grant self access.
    */
   requestAudience?: RequestAudience;
+  /**
+   * The conversation that receives the work product, when it is not
+   * `channelId`: a delegated worker runs in a channel of its own and answers
+   * into the conversation that spawned it. Never model supplied.
+   */
+  audienceChannelId?: string;
   viewerChannelPrivacy?: ChannelPrivacy;
   viewerIsDirectMessage?: boolean;
   /** Canonical contact resolved at ingress for subject-authorized memory access. Never model supplied. */
@@ -445,6 +458,7 @@ export const CORRELATION_METADATA_KEYS = [
   'viewerTrustLevel',
   'requesterProvenance',
   'requestAudience',
+  'audienceChannelId',
   'viewerChannelPrivacy',
   'viewerIsDirectMessage',
   'viewerMemorySubjectContactId',
@@ -604,6 +618,12 @@ export interface MessageRoutingMetadata {
    * leaves the existing DM/internal reflection binding byte-identical.
    */
   reflectionScope?: ReflectionScopeHint;
+  /**
+   * The conversation an internal turn writes for. Set only by the server code
+   * that starts such a turn. The turn pipeline honours it on `internal:`
+   * channels and for companion chats alone, so it can only take material away.
+   */
+  audienceChannelId?: string;
   /**
    * Scheduler-authored reflection stage. The assistant turn boundary stores it
    * in durable session/continuity metadata, while canonical journal output adds
@@ -1587,10 +1607,10 @@ export interface CanonicalProviderRegistry {
  * An OpenRouter slot defaults to its own model id; any other route (a coding
  * plan, a direct vendor endpoint) names the catalogue model it serves.
  * `upstreamProvider` is the OpenRouter endpoint tag whose price applies —
- * unless set, the first provider the slot's `routing.providerOrder` pins, else
- * the model's own vendor (the model id's author slug). A bare slug matches
- * that provider's endpoints (its standard `slug` endpoint first) and a full
- * tag (`slug/variant`) exactly one.
+ * unless set, the first provider OpenRouter is asked to try (the slot's
+ * `routing.providerOrder`, else the install's) that hosts the model, else the
+ * model's own vendor (the model id's author slug). A bare slug matches that provider's endpoints (its standard `slug`
+ * endpoint first) and a full tag (`slug/variant`) exactly one.
  */
 export interface ModelRegistryPricingReference {
   catalogModel?: string;
@@ -1814,7 +1834,10 @@ export interface LLMWorkSpec {
    * work supervisor) or ephemeral. Consumed by mmo9.7.3.
    */
   durable: boolean;
-  /** Hard cap on generated output tokens for this work item, when declared. */
+  /**
+   * Size of the visible answer in tokens, when declared; not a limit on spending. Where the model may
+   * reason on the call, the slot's own output limit applies instead.
+   */
   maxOutputTokens?: number;
   /** Advisory wall-clock budget in ms. Cancellation is owned by the signal. */
   deadlineMs?: number;
@@ -2048,6 +2071,8 @@ export interface RuntimeConfigHooks {
   /** A changed models.json: the registry now in force on the config that changed. */
   refreshModels?: (registry?: CanonicalModelRegistry) => void;
   refreshCapabilities?: () => void;
+  /** Saved settings.json values for the keys a save reaches without a restart (LIVE_SETTINGS_FIELDS). */
+  applyLiveSettings?: (settings: Readonly<Record<string, unknown>>) => void;
   invalidatePromptPrefixCache?: (reason?: string) => void;
   persistPromotedExtendedTools?: (toolNames: readonly string[]) => void | Promise<void>;
 }

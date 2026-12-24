@@ -16,6 +16,7 @@ import {
   type EpisodicRetrievalChain,
   type EpisodicRetrievalStore,
 } from './episodic.js';
+import { episodeForAudience } from './episodic-cloning.js';
 import {
   filterQuarantinedEpisodicChains,
   type MemorySessionQuarantineFilter,
@@ -139,11 +140,16 @@ export function createHybridEpisodeSearch(
       const entries: SemanticSearchResult['entries'] = [];
       for (const candidate of candidates) {
         if (candidate.similarity < policy.episodic.minRootMatchScore) continue;
+        // The stored vector was made with her meaning in it, so a similarity
+        // would tell of a meaning this audience may not read.
+        const episode = episodeForAudience(candidate.episode, input.audienceChannelId);
+        if (episode.meaningWithheld) continue;
         const chain = await buildEpisodicChainFromRoot(options.store, {
           episodeId: candidate.episode.id,
           rootScore: clampSimilarity(candidate.similarity),
           contextText: input.query,
           channelId: input.channelId,
+          audienceChannelId: input.audienceChannelId,
           trustLevel: input.trustLevel,
           channelDisclosure: input.channelDisclosure,
           ...(input.canonicalContactId
@@ -166,7 +172,7 @@ export function createHybridEpisodeSearch(
         );
         if (!visibleChain) continue;
         entries.push({
-          episode: candidate.episode,
+          episode,
           chain: visibleChain,
           similarity: candidate.similarity,
         });

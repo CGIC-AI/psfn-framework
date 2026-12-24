@@ -38,6 +38,11 @@ import {
   type ProactiveQuietHoursConfig,
 } from '../intention/proactive-time-gate.js';
 import type { ProactiveOutboundDispatchResult } from '../intention/proactive-outbound.js';
+import type {
+  OutreachOutboxAppendInput,
+  OutreachOutboxStore,
+  OutreachOutboxTerminalPhase,
+} from '../intention/outreach-outbox.js';
 import type { StartupSessionMetadata } from '../session/manager.js';
 import { isInternalSessionId, isTestingSessionId } from '../session/session-id.js';
 import {
@@ -335,17 +340,16 @@ export function evaluateMorningWakeEligibility(
 ): MorningWakeDecision {
   const nowMs = Math.max(0, Math.floor(input.nowMs ?? Date.now()));
   const timeZone = input.timeZone?.trim() || resolveActiveTimezone();
-  const sessionId = input.session?.sessionId;
-
-  if (!sessionId) {
+  if (!input.session?.sessionId) {
     return { allowed: false, reason: 'no_recent_session', nowMs };
   }
+  const { sessionId } = input.session;
   if (isInternalSessionId(sessionId)) {
     return { allowed: false, reason: 'internal_session', nowMs, sessionId };
   }
   // Same privacy boundary as ambient presence: broadcast/public structural
   // channels never receive quiet-time internal notes.
-  if (classifyChannelDisclosure(sessionId).channelPrivacy === 'public') {
+  if (classifyChannelDisclosure(input.session.channelId).channelPrivacy === 'public') {
     return { allowed: false, reason: 'privacy_boundary', nowMs, sessionId };
   }
 
@@ -409,15 +413,14 @@ export function evaluateIdleRefresherEligibility(
 ): IdleRefresherDecision {
   const nowMs = Math.max(0, Math.floor(input.nowMs ?? Date.now()));
   const timeZone = input.timeZone?.trim() || resolveActiveTimezone();
-  const sessionId = input.session?.sessionId;
-
-  if (!sessionId) {
+  if (!input.session?.sessionId) {
     return { allowed: false, reason: 'no_recent_session', nowMs };
   }
+  const { sessionId } = input.session;
   if (isInternalSessionId(sessionId)) {
     return { allowed: false, reason: 'internal_session', nowMs, sessionId };
   }
-  if (classifyChannelDisclosure(sessionId).channelPrivacy === 'public') {
+  if (classifyChannelDisclosure(input.session.channelId).channelPrivacy === 'public') {
     return { allowed: false, reason: 'privacy_boundary', nowMs, sessionId };
   }
 
@@ -536,6 +539,8 @@ export interface TemporalWakeupSessionManagerPort {
   listRecentlyActiveChannels?(input: { lookbackMs: number; nowMs?: number }): StartupSessionMetadata[];
   getRecentMessages(channelId: string, limit?: number): SessionEntry[];
   getRecentSessionEntries?(channelId: string, limit: number): SessionEntry[];
+  /** Every journal chain of the conversation; see SessionManager.getJournalSessionGroup. */
+  getJournalSessionGroup?(sessionId: string): { sessionIds: readonly string[] };
   /** Context-visible system-note lane; see SessionManager.appendContextSystemNote. */
   appendContextSystemNote(channelId: string, note: string, source?: string): void;
   /** Configure the latest-only ephemeral frame derived on a real channel turn. */
@@ -581,10 +586,13 @@ export interface TemporalWakeupRuntimeOptions {
    * limits apply unchanged.
    */
   dispatchOutbound?: (input: {
+    actionId: string;
     channelId: string;
     channelType: ChannelType;
     content: string;
   }) => Promise<TemporalWakeupOutboundResult>;
+  /** The operator's proactive outbound ledger: where each outward wake message ended. */
+  outreachOutbox?: Pick<OutreachOutboxStore, 'append'>;
   /**
    * Typed notification of how the morning wake slot was resolved (E7.2). Fires
    * once at registration with the effective snapshot — 'fixed', a successful
@@ -595,7 +603,7 @@ export interface TemporalWakeupRuntimeOptions {
   onWakeTimingResolved?: (snapshot: WakeWindowSnapshot) => void;
   /**
    * Per-recipient timezone resolver for the outward-delivery quiet-hours gate
-   * (bead 2tli). Called with the wake channel's sessionId; wire to the
+   * (bead 2tli). Called with the wake channel's id; wire to the
    * contact bound to that channel so quiet hours evaluate in the recipient's
    * local time. Optional; when absent or returning null the gate falls back to
    * the global window's zone.
@@ -656,11 +664,11 @@ export function resolveMorningWakeSnapshot(input: {
  * idle or non-live channel is never even considered).
  */
 function isLiveWakeupFanoutChannel(channel: StartupSessionMetadata): boolean {
-  const sessionId = channel.sessionId;
+  const { sessionId, channelId } = channel;
   if (!sessionId) return false;
   if (isTestingSessionId(sessionId)) return false;
   if (isInternalSessionId(sessionId)) return false;
-  if (classifyChannelDisclosure(sessionId).channelPrivacy === 'public') return false;
+  if (classifyChannelDisclosure(channelId).channelPrivacy === 'public') return false;
   if (!supportsLiveWakeup(channel.channelType)) return false;
   return true;
 }
@@ -710,7 +718,9 @@ interface ResolvedWakeupSessionContext {
  * behavior this lane must avoid (fail closed: when in doubt, exclude). Without
  * the enumeration surface the module falls back to the single latest session
  * (still gated as a live channel), so it never assumes a capability the caller
- * did not wire.
+ * did not wire. The session index lists a channel once per journal chain; the
+ * most recent of those rows stands for the channel, which is woken once
+ * (ik47b.8).
  */
 function enumerateWakeupChannels(
   options: TemporalWakeupRuntimeOptions,
@@ -721,30 +731,47 @@ function enumerateWakeupChannels(
     return latest && isLiveWakeupFanoutChannel(latest) ? [latest] : [];
   }
   const lookbackMs = Math.max(0, options.config.activeChannelLookbackHours) * HOUR_MS;
-  return options.sessionManager
-    .listRecentlyActiveChannels({ lookbackMs, nowMs })
-    .filter(isLiveWakeupFanoutChannel);
+  const newestByChannel = new Map<string, StartupSessionMetadata>();
+  for (const row of options.sessionManager.listRecentlyActiveChannels({ lookbackMs, nowMs })) {
+    if (isLiveWakeupFanoutChannel(row) && !newestByChannel.has(row.channelId)) {
+      newestByChannel.set(row.channelId, row);
+    }
+  }
+  return [...newestByChannel.values()];
+}
+
+/**
+ * Persisted rows of every journal chain of the channel. A wake note lands in
+ * the chain that was newest at the time, and a later chain must not hide it
+ * from the anti-loop checks.
+ */
+function readPersistedEntries(
+  sessionManager: TemporalWakeupSessionManagerPort,
+  channel: StartupSessionMetadata,
+): SessionEntry[] {
+  const sessionIds = sessionManager.getJournalSessionGroup?.(channel.sessionId).sessionIds
+    ?? [channel.sessionId];
+  return sessionIds.flatMap(
+    sessionId => sessionManager.getRecentSessionEntries?.(sessionId, 64) ?? [],
+  );
 }
 
 /**
  * Per-channel wake context: the recent entries the eligibility check reads plus
- * the anti-loop last-note timestamp for THAT channel (persisted-note scan +
- * in-memory map, both keyed by the channel's own sessionId).
+ * the anti-loop last-note timestamp for THAT channel (persisted-note scan over
+ * its journal chains + in-memory map keyed by the channel id).
  */
 function resolveWakeupChannelContext(
   options: TemporalWakeupRuntimeOptions,
-  inMemoryNoteBySession: Map<string, number>,
+  inMemoryNoteByChannel: Map<string, number>,
   channel: StartupSessionMetadata,
   recentLimit: number,
   noteSources: ReadonlySet<string> = WAKEUP_NOTE_SOURCES,
 ): ResolvedWakeupSessionContext {
-  const sessionId = channel.sessionId;
-  const recentEntries = options.sessionManager.getRecentMessages(sessionId, recentLimit);
-  const persistedEntries = options.sessionManager.getRecentSessionEntries
-    ? options.sessionManager.getRecentSessionEntries(sessionId, 64)
-    : [];
+  const recentEntries = options.sessionManager.getRecentMessages(channel.sessionId, recentLimit);
+  const persistedEntries = readPersistedEntries(options.sessionManager, channel);
   const persistedLastNoteAt = findLatestTemporalWakeupNoteAt(persistedEntries, noteSources);
-  const inMemoryLastNoteAt = inMemoryNoteBySession.get(sessionId);
+  const inMemoryLastNoteAt = inMemoryNoteByChannel.get(channel.channelId);
   const lastWakeupNoteAtMs = latestTemporalWakeupTimestamp(
     persistedLastNoteAt,
     inMemoryLastNoteAt,
@@ -777,7 +804,7 @@ interface EligibleWakeupChannel<TAllowed> {
 function collectEligibleWakeupChannels<TDecision extends { allowed: boolean }>(params: {
   options: TemporalWakeupRuntimeOptions;
   nowMs: number;
-  inMemoryNoteBySession: Map<string, number>;
+  inMemoryNoteByChannel: Map<string, number>;
   noteSources: ReadonlySet<string>;
   recentLimit: number;
   runPreflight: (
@@ -789,7 +816,7 @@ function collectEligibleWakeupChannels<TDecision extends { allowed: boolean }>(p
 }): Array<EligibleWakeupChannel<Extract<TDecision, { allowed: true }>>> {
   const eligible: Array<EligibleWakeupChannel<Extract<TDecision, { allowed: true }>>> = [];
   for (const channel of enumerateWakeupChannels(params.options, params.nowMs)) {
-    const inMemoryLastNoteAt = params.inMemoryNoteBySession.get(channel.sessionId);
+    const inMemoryLastNoteAt = params.inMemoryNoteByChannel.get(channel.channelId);
     // Preflight returns denials only (its documented contract); a non-null
     // result is always a terminal skip for this channel.
     const preflightDenial = params.runPreflight(channel, inMemoryLastNoteAt);
@@ -799,7 +826,7 @@ function collectEligibleWakeupChannels<TDecision extends { allowed: boolean }>(p
     }
     const context = resolveWakeupChannelContext(
       params.options,
-      params.inMemoryNoteBySession,
+      params.inMemoryNoteByChannel,
       channel,
       params.recentLimit,
       params.noteSources,
@@ -852,36 +879,52 @@ async function buildCatchUpSummary(
 
 async function runOutwardPhase(
   options: TemporalWakeupRuntimeOptions,
-  decision: Extract<MorningWakeDecision, { allowed: true }>,
-  channelType: ChannelType,
+  { channel, decision }: EligibleWakeupChannel<Extract<MorningWakeDecision, { allowed: true }>>,
   note: string,
   onWakeTurnDelivered: () => void,
 ): Promise<void> {
+  const { sessionId } = decision;
   if (!decision.invokeFullTurn || !options.invokeWakeTurn) {
     log.debug('Morning wake: no model turn, so no frame is persisted', {
-      sessionId: decision.sessionId,
+      sessionId,
       invokeFullTurn: decision.invokeFullTurn,
       hasTurnPort: Boolean(options.invokeWakeTurn),
     });
     return;
   }
 
-  const outwardContent = (await options.invokeWakeTurn({
-    channelId: decision.sessionId,
-    channelType,
-    note,
-  }))?.trim();
+  // Everything outward is addressed to the channel; a session id names one
+  // journal chain, which no approval, contact or transport knows (ik47b.8).
+  const { channelId } = channel;
+  const channelType = resolveWakeupChannelType(channel.channelType);
+  const outwardContent = (await options.invokeWakeTurn({ channelId, channelType, note }))?.trim();
   onWakeTurnDelivered();
   if (!outwardContent) {
-    log.debug('Morning wake turn produced no outward message', {
-      sessionId: decision.sessionId,
-    });
+    log.debug('Morning wake turn produced no outward message', { sessionId });
     return;
   }
+
+  const actionId = `${TEMPORAL_WAKEUP_MORNING_TASK_ID}:${decision.nowMs}`;
+  const recordOutcome = (
+    phase: OutreachOutboxTerminalPhase,
+    detail: Pick<OutreachOutboxAppendInput, 'reason' | 'error'>,
+  ): void => {
+    options.outreachOutbox?.append({
+      phase,
+      actionId,
+      dedupeKey: actionId,
+      channelId,
+      channelType,
+      sourceMessageId: TEMPORAL_WAKEUP_MORNING_TASK_ID,
+      contentLength: outwardContent.length,
+      ...detail,
+    });
+  };
   if (!options.dispatchOutbound) {
     log.warn('Morning wake turn produced outward content but no outbound dispatcher is wired; dropping delivery', {
-      sessionId: decision.sessionId,
+      sessionId,
     });
+    recordOutcome('skipped', { reason: 'no_primary_channel' });
     return;
   }
 
@@ -889,7 +932,7 @@ async function runOutwardPhase(
   // has already landed regardless of this decision. Evaluate quiet hours in the
   // recipient's timezone when resolvable (2tli); fall back to the global window.
   const contactTimeZone = options.resolveContactTimeZone
-    ? await options.resolveContactTimeZone(decision.sessionId)
+    ? await options.resolveContactTimeZone(channelId)
     : null;
   const timeGate = evaluateProactiveOutboundTimeGate({
     nowMs: decision.nowMs,
@@ -898,36 +941,46 @@ async function runOutwardPhase(
   });
   if (!timeGate.allowed) {
     log.info('Morning wake outward delivery blocked by time gate; internal frame update stands', {
-      sessionId: decision.sessionId,
+      sessionId,
       reason: timeGate.reason,
       nextEligibleAtMs: timeGate.nextEligibleAtMs,
     });
+    recordOutcome('skipped', { reason: timeGate.reason });
     return;
   }
 
-  const dispatchResult = await options.dispatchOutbound({
-    channelId: decision.sessionId,
-    channelType,
-    content: outwardContent,
-  });
+  let dispatchResult: TemporalWakeupOutboundResult;
+  try {
+    dispatchResult = await options.dispatchOutbound({
+      actionId,
+      channelId,
+      channelType,
+      content: outwardContent,
+    });
+  } catch (error) {
+    recordOutcome('failed', { error: String(error) });
+    throw error;
+  }
   if (dispatchResult.outcome === 'blocked') {
+    recordOutcome('blocked', { reason: dispatchResult.reason });
     if (dispatchResult.reason === 'channel_not_approved_for_primary') {
       throw new Error(
         `Temporal wake proactive outbound refused: ${dispatchResult.reason}. `
-        + `Refused channel: ${decision.sessionId}. `
+        + `Refused channel: ${channelId}. `
         + 'Remedy: set channels.json.discord.heartbeatChannelId (or the companion account '
         + 'heartbeatChannelId) to this channel only if it is the approved primary private DM; '
         + 'otherwise keep the channel gated.',
       );
     }
     log.info('Morning wake outward delivery blocked by proactive-outbound policy; internal frame update stands', {
-      sessionId: decision.sessionId,
+      sessionId,
       reason: dispatchResult.reason,
       retryAfterMs: dispatchResult.retryAfterMs,
     });
     return;
   }
-  log.info('Morning wake outward message dispatched', { sessionId: decision.sessionId });
+  recordOutcome('sent', { reason: 'temporal_wakeup_morning' });
+  log.info('Morning wake outward message dispatched', { sessionId });
 }
 
 export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOptions): void {
@@ -945,7 +998,7 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
   // Anti-loop state is lane-specific. An overnight refresher must not suppress
   // the morning summary, and a morning note must not reset the
   // refresher lane's own interval.
-  const morningNoteBySession = new Map<string, number>();
+  const morningNoteByChannel = new Map<string, number>();
   let morningFrameDateKey: string | undefined;
 
   if (morning.enabled) {
@@ -1000,7 +1053,7 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
         if (morningFrameDateKey === currentFrameDateKey) return;
         if (options.sessionManager.getRecentSessionEntries) {
           for (const channel of enumerateWakeupChannels(options, nowMs)) {
-            const inMemoryLastNoteAt = morningNoteBySession.get(channel.sessionId);
+            const inMemoryLastNoteAt = morningNoteByChannel.get(channel.channelId);
             const preflightDenial = evaluateMorningWakePreflight({
               session: channel,
               fullTurnMaxIdleMs: morning.fullTurnMaxIdleHours * HOUR_MS,
@@ -1013,7 +1066,7 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
             });
             if (preflightDenial) continue;
             const persistedMorningAt = findLatestTemporalWakeupNoteAt(
-              options.sessionManager.getRecentSessionEntries(channel.sessionId, 64),
+              readPersistedEntries(options.sessionManager, channel),
               MORNING_WAKEUP_NOTE_SOURCES,
             );
             if (
@@ -1028,7 +1081,7 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
         const eligibleChannels = collectEligibleWakeupChannels<MorningWakeDecision>({
           options,
           nowMs,
-          inMemoryNoteBySession: morningNoteBySession,
+          inMemoryNoteByChannel: morningNoteByChannel,
           noteSources: MORNING_WAKEUP_NOTE_SOURCES,
           recentLimit: Math.max(morning.catchUpEntryLimit, 8),
           runPreflight: (channel, inMemoryLastNoteAt) =>
@@ -1091,7 +1144,7 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
           ? ''
           : await buildCatchUpSummary(
             options,
-            outwardTarget.decision.sessionId,
+            outwardTarget.channel.channelId,
             outwardTarget.context.recentEntries,
           );
         const note = buildMorningWakeNote({
@@ -1099,21 +1152,19 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
           lastActivityAtMs: outwardTarget.decision.lastActivityAtMs,
           ...(catchUpSummary ? { catchUpSummary } : {}),
         });
-        const channelType = resolveWakeupChannelType(outwardTarget.channel.channelType);
         try {
           await runOutwardPhase(
             options,
-            outwardTarget.decision,
-            channelType,
+            outwardTarget,
             note,
             () => {
               options.sessionManager.appendContextSystemNote(
-                outwardTarget.decision.sessionId,
+                outwardTarget.channel.channelId,
                 note,
                 TEMPORAL_WAKEUP_MORNING_NOTE_SOURCE,
               );
-              morningNoteBySession.set(
-                outwardTarget.decision.sessionId,
+              morningNoteByChannel.set(
+                outwardTarget.channel.channelId,
                 outwardTarget.decision.nowMs,
               );
               morningFrameDateKey = currentFrameDateKey;

@@ -42,6 +42,19 @@ describe('companion appearance ownership', () => {
     expect(result.current.mode).toBe('none');
   });
 
+  it('shows her own avatar without a choice, and again when a local model is taken away', () => {
+    const { result, rerender } = renderHook(({ own }) => useCompanionDisplay('companion-one', own), { initialProps: { own: false } });
+    expect(result.current.mode).toBe('none');
+    rerender({ own: true });
+    expect(result.current.mode).toBe('model');
+    act(() => result.current.selectFile(new File(['model'], 'other.vrm')));
+    act(() => result.current.removeFile());
+    expect(result.current.mode).toBe('model');
+    expect(result.current.file).toBeNull();
+    act(() => result.current.choose('none'));
+    expect(result.current.mode).toBe('none');
+  });
+
   it('retains each companion’s sprite pack until replacement, logout or unmount', () => {
     const first = { manifest: buildSpriteManifest(), dispose: vi.fn() };
     const second = { manifest: buildSpriteManifest(), dispose: vi.fn() };

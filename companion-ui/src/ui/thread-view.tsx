@@ -10,11 +10,14 @@ export function ThreadView({
   targetLabel,
   companionLabel = 'Companion',
   active = true,
+  signInPath,
 }: {
   streamState: HubStreamState;
   targetLabel?: string;
   companionLabel?: string;
   active?: boolean;
+  /** Given while nobody is signed in. */
+  signInPath?: string;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const followingRef = useRef(true);
@@ -82,9 +85,10 @@ export function ThreadView({
         {streamState.messages.length === 0 && !streamState.liveUser && !streamState.liveAssistant ? (
           <div className="thread-empty">
             <Sparkles aria-hidden />
-            <p>{streamState.connection === 'ready'
-              ? `Say hello to ${speaker}.`
-              : 'Your conversation will appear here when connected.'}</p>
+            <p>{signInPath ? 'You are signed out. Sign in to talk with your companion.'
+              : streamState.connection === 'ready' ? `Say hello to ${speaker}.`
+                : 'Your conversation will appear here when connected.'}</p>
+            {signInPath && <a href={signInPath}>Sign in</a>}
           </div>
         ) : (
           <>
@@ -128,6 +132,11 @@ function MessageRow({ message, speaker, streaming = false }: {
       {message.role === 'assistant' && <AvatarMark />}
       <div className="message-bubble">
         <MessageContent content={message.content} />
+        {message.reply && (
+          <p className="message-reply-state">
+            {message.reply === 'pending' ? `${speaker} is still writing a reply.` : 'Not answered. Copy it to send it again.'}
+          </p>
+        )}
         {!streaming && (
           <div className="message-actions">
             <button type="button" aria-label={`Copy ${sender === 'You' ? 'your' : `${sender}'s`} message`} onClick={() => { void copyMessage(); }}>

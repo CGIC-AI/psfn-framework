@@ -3,6 +3,10 @@ import { CANONICAL_TOOL_SURFACE_DESCRIPTIONS } from '../../../core/agent/tool-su
 import type { AgentToolResult } from '../../pi-agent/index.js';
 import type { SubstrateAgentTool } from '../../pi-agent/index.js';
 import type { JournalOperations } from './ops.js';
+import {
+  createListingPrivacyLookup,
+  type SessionPrivacyLookup,
+} from '../../../core/session/session-viewer-access.js';
 import { textResult, textResultWithError } from '../../../core/tools/results.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import { requireNonEmptyString } from '../../../shared/utils/strings.js';
@@ -48,7 +52,10 @@ function slugifyTitle(title: string): string {
   return slug;
 }
 
-export function createJournalTool(ops: JournalOperations): SubstrateAgentTool {
+export function createJournalTool(
+  ops: JournalOperations,
+  sessions: SessionPrivacyLookup,
+): SubstrateAgentTool {
   return {
     name: 'journal',
     label: 'journal',
@@ -99,7 +106,7 @@ export function createJournalTool(ops: JournalOperations): SubstrateAgentTool {
         switch (action) {
           case 'list': {
             const result = await ops.list();
-            const visible = await visibleNotePaths(ops, result.notes);
+            const visible = await visibleNotePaths(ops, sessions, result.notes);
             const withheld = withheldNotice(result.notes.length - visible.length);
             if (visible.length === 0) {
               return textResult(`Journal is empty.${withheld}`);
@@ -116,7 +123,7 @@ export function createJournalTool(ops: JournalOperations): SubstrateAgentTool {
             const provenance = await ops.readProvenance(path);
             // A note this conversation may not read is reported like a
             // missing one, never confirmed (psfn-framework-75oi4).
-            if (!provenance || !canViewerReadJournalNote(provenance)) {
+            if (!provenance || !canViewerReadJournalNote(sessions, provenance)) {
               return textResultWithError(`journal failed for action=read: Journal note not readable from this conversation: ${path}`, true);
             }
             const result = await ops.read(path, {
@@ -135,7 +142,7 @@ export function createJournalTool(ops: JournalOperations): SubstrateAgentTool {
             const path = resolveNotePath(params);
             const content = requireNonEmptyString(params.content, 'content');
             const existing = await ops.readProvenance(path);
-            if (existing && !canViewerReadJournalNote(existing)) {
+            if (existing && !canViewerReadJournalNote(sessions, existing)) {
               return textResultWithError(`journal failed for action=${action}: Journal note not readable from this conversation: ${path}`, true);
             }
             const provenance = resolveWriterJournalProvenance();
@@ -148,7 +155,7 @@ export function createJournalTool(ops: JournalOperations): SubstrateAgentTool {
           }
           case 'search': {
             const result = await ops.search(requireNonEmptyString(params.query, 'query'), params.limit);
-            const visiblePaths = new Set(await visibleNotePaths(ops, result.results.map(entry => entry.path)));
+            const visiblePaths = new Set(await visibleNotePaths(ops, sessions, result.results.map(entry => entry.path)));
             const visibleResults = result.results.filter(entry => visiblePaths.has(entry.path));
             const withheld = withheldNotice(result.results.length - visibleResults.length);
             if (visibleResults.length === 0) {
@@ -176,11 +183,16 @@ export function createJournalTool(ops: JournalOperations): SubstrateAgentTool {
 }
 
 /** Notes the current conversation may read (psfn-framework-75oi4). */
-async function visibleNotePaths(ops: JournalOperations, paths: readonly string[]): Promise<string[]> {
+async function visibleNotePaths(
+  ops: JournalOperations,
+  sessions: SessionPrivacyLookup,
+  paths: readonly string[],
+): Promise<string[]> {
   const visible: string[] = [];
+  const lookup = createListingPrivacyLookup(sessions);
   for (const path of paths) {
     const provenance = await ops.readProvenance(path);
-    if (provenance && canViewerReadJournalNote(provenance)) visible.push(path);
+    if (provenance && canViewerReadJournalNote(lookup, provenance)) visible.push(path);
   }
   return visible;
 }

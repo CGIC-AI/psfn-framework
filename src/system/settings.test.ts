@@ -258,13 +258,13 @@ describe('settings', () => {
       expect(loadSettings(tempDir).extractionInterval).toBe(6);
 
       expect(getCachedJsonValueDiagnostics(path)).toEqual({
-        hits: 2,
-        misses: 0,
+        hits: 1,
+        misses: 1,
         hasCachedValue: true,
       });
     });
 
-    it('refreshes the cache on save so subsequent reads use the new value without re-reading disk', () => {
+    it('reads the new value after a save, and the file only once for it', () => {
       const path = join(tempDir, 'settings.json');
       saveSettings(tempDir, { extractionInterval: 4 });
       expect(loadSettings(tempDir).extractionInterval).toBe(4);
@@ -276,8 +276,8 @@ describe('settings', () => {
       expect(loadSettings(tempDir).extractionInterval).toBe(9);
 
       expect(getCachedJsonValueDiagnostics(path)).toEqual({
-        hits: before.hits + 2,
-        misses: before.misses,
+        hits: before.hits + 1,
+        misses: before.misses + 1,
         hasCachedValue: true,
       });
     });
@@ -285,6 +285,7 @@ describe('settings', () => {
     it('invalidates the cache when settings.json changes on disk outside the runtime', () => {
       const path = join(tempDir, 'settings.json');
       saveSettings(tempDir, { extractionInterval: 7 });
+      loadSettings(tempDir);
       const before = getCachedJsonValueDiagnostics(path);
 
       writeFileSync(path, JSON.stringify({ extractionInterval: 11 }), 'utf-8');

@@ -347,7 +347,57 @@ test('hub presence telemetry uses the enrolled satellite bearer and keeps it out
   assert.equal(telemetryRequests.length, 2);
   assert.equal(telemetryRequests[0].init.headers.Authorization, `Bearer ${physicalKey}`);
   assert.equal(telemetryRequests[1].init.headers.Authorization, `Bearer ${physicalKey}`);
+  // The agent refuses an observation that names no conversation of its satellite.
+  assert.deepEqual(telemetryRequests.map(({ init }) => JSON.parse(init.body).channelId), [
+    'satellite:satellite-endpoint:physical-session',
+    'satellite:satellite-endpoint:hub-session',
+  ]);
   assert.equal(JSON.stringify(beforeChecks).includes(physicalKey), false);
+});
+
+test('world telemetry is sent as the enrolled physical satellite and keeps its bearer out of proof data', async () => {
+  const physicalKey = 'fixture-physical-satellite-key';
+  const env = {
+    PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_CLAIM_TYPE: 'satellite-endpoint',
+    PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_ID: 'physical-satellite',
+    PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_ENDPOINT_ID: 'physical-endpoint',
+    PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_SESSION_ID: 'physical-session',
+  };
+  const requests = [];
+  const setUp = (caseEnv, response) => buildSprint10Cases(context, {
+    ...services,
+    fetchJson: async (url, init = {}) => {
+      requests.push({ url, init });
+      return response;
+    },
+  }, caseEnv).find((entry) => entry.id === 's10_world_read_telemetry').before({});
+
+  await assert.rejects(
+    setUp(env, { status: 202, body: { id: 'telemetry-fixture' } }),
+    error => error?.variable === 'PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_API_KEY',
+  );
+  assert.equal(requests.length, 0);
+
+  const enrolled = { ...env, PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_API_KEY: physicalKey };
+  const accepted = await setUp(enrolled, { status: 202, body: { id: 'telemetry-fixture' } });
+  assert.equal(requests[0].init.headers.Authorization, `Bearer ${physicalKey}`);
+  assert.equal(JSON.parse(requests[0].init.body).payload.satelliteId, 'physical-satellite');
+  assert.equal(
+    JSON.parse(requests[0].init.body).channelId,
+    'satellite:satellite-endpoint:physical-session',
+  );
+  assert.deepEqual(accepted.telemetry, { status: 202, eventId: 'telemetry-fixture', refusal: null });
+  assert.equal(JSON.stringify(accepted).includes(physicalKey), false);
+
+  const refused = await setUp(enrolled, {
+    status: 403,
+    body: { error: { type: 'satellite_principal_not_allowed' } },
+  });
+  assert.deepEqual(refused.telemetry, {
+    status: 403,
+    eventId: null,
+    refusal: 'satellite_principal_not_allowed',
+  });
 });
 
 test('mindspace probe fails as a named coverage hole when its places fixture is absent', async () => {
@@ -358,6 +408,71 @@ test('mindspace probe fails as a named coverage hole when its places fixture is 
     error => error?.name === 'CaseConfigurationError'
       && error.reason === 'missing_fixture:places.json.mindspace',
   );
+});
+
+test('mindspace probe follows the physical probe and names a last-known room it cannot mirror', async () => {
+  assert.ok(
+    SPRINT10_CASE_IDS.indexOf('s10_places_physical')
+      < SPRINT10_CASE_IDS.indexOf('s10_mindspace_virtual'),
+    'a plain turn takes its room from the physical turn before it',
+  );
+  const placesRegistry = {
+    places: [
+      { placeId: 'living_room', displayName: 'Living Room', kind: 'physical' },
+      {
+        placeId: 'living_room_twin',
+        displayName: 'Living Room (Twin)',
+        kind: 'virtual',
+        mirrorsPlaceId: 'living_room',
+      },
+    ],
+  };
+  const setUp = (rows) => buildSprint10Cases(context, {
+    ...services,
+    readJsonIfExists: () => placesRegistry,
+    pgAll: async () => rows,
+  }, {}).find((entry) => entry.id === 's10_mindspace_virtual').before({});
+
+  for (const rows of [[], [{ place_id: null }], [{ place_id: 'kitchen' }]]) {
+    await assert.rejects(
+      setUp(rows),
+      error => error?.name === 'CaseConfigurationError'
+        && error.reason === 'unmet_precondition:last_known_room',
+    );
+  }
+  assert.deepEqual(await setUp([{ place_id: 'living_room' }]), { placesRegistry });
+});
+
+test('physical probe proves that its room became the durable last-known room', async () => {
+  const physicalWith = (placeId) => buildSprint10Cases(context, {
+    ...services,
+    pgAll: async () => [{ place_id: placeId }],
+  }, {}).find((entry) => entry.id === 's10_places_physical');
+  const turnRecord = {
+    status: 'completed',
+    location: { placeId: 'living_room' },
+    userMessage: { content: 'probe' },
+    assistantMessage: { content: 'acknowledged' },
+    toolCalls: [],
+    observability: {
+      snapshot: {
+        promptContext: {
+          runtimeContextSections: [{
+            id: 'runtime_situated_presence',
+            content: '<runtime_situated_presence>\nHere: Living Room (physical place)\n'
+              + '- Living Room Presence (presence, perceiver)\n</runtime_situated_presence>',
+          }],
+        },
+      },
+    },
+  };
+  const prove = async (testCase) => testCase.validatePersistedProof({
+    turnRecord,
+    sideChecks: await testCase.after({}),
+  });
+
+  assert.deepEqual(await prove(physicalWith('living_room')), []);
+  assert.match((await prove(physicalWith('kitchen'))).join('\n'), /last-known room.*got kitchen/u);
 });
 
 test('CogSec hold language is recognized as a truthful action blocker', () => {

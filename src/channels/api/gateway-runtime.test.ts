@@ -225,30 +225,52 @@ describe('GatewayApiRuntime', () => {
     expect(requestCompanionAgent).not.toHaveBeenCalled();
   });
 
-  it('acknowledges and drops unauthenticated non-shared observations', async () => {
-    const telemetryEvent = createTelemetryEvent({ auth: undefined });
-    const { requestAgent, requestCompanionAgent, runtime } = createTelemetryRuntime(
-      createTelemetryRegistry({ sharedDevice: false }),
-    );
+  it.each<{
+    cause: string;
+    type: string;
+    event?: Partial<ExternalTelemetryEvent>;
+    configure?: (satellite: SatelliteRegistryConfig['satellites'][number]) => void;
+  }>([
+    {
+      cause: 'unregistered satellite',
+      type: 'satellite_claim_not_registered',
+      event: { source: 'sat-unknown', payload: { satelliteId: 'sat-unknown', present: true } },
+    },
+    {
+      cause: 'unauthenticated origin',
+      type: 'satellite_principal_not_allowed',
+      event: { auth: undefined },
+    },
+    {
+      cause: 'principal not admitted',
+      type: 'satellite_principal_not_allowed',
+      event: {
+        auth: { principalId: 'another-key', principalMode: 'api_key', satelliteScoped: false },
+      },
+    },
+    {
+      cause: 'scope not granted',
+      type: 'satellite_capability_not_allowed',
+      configure: (satellite) => { satellite.endpoints[0].telemetryScopes = ['location']; },
+    },
+    {
+      cause: 'no observation recipient',
+      type: 'satellite_observation_no_recipient',
+      configure: (satellite) => { satellite.sharedDevice!.observationRecipients = []; },
+    },
+  ])('refuses a presence observation instead of acknowledging it: $cause', async ({
+    type, event, configure,
+  }) => {
+    const registry = createTelemetryRegistry();
+    configure?.(registry.satellites[0]);
+    const { requestAgent, requestCompanionAgent, runtime } = createTelemetryRuntime(registry);
 
-    const result = await runtime.handleTelemetryIngest(telemetryEvent);
+    const result = await runtime.handleTelemetryIngest(createTelemetryEvent(event));
 
-    expect(result).toMatchObject({ ok: true, response: { id: 'event-1' } });
-    expect(requestAgent).not.toHaveBeenCalled();
-    expect(requestCompanionAgent).not.toHaveBeenCalled();
-  });
-
-  it('acknowledges and drops non-admitted non-shared observations', async () => {
-    const nonSharedRegistry = createTelemetryRegistry({ sharedDevice: false });
-    nonSharedRegistry.satellites[0].endpoints[0].telemetryScopes = ['location'];
-    const telemetryEvent = createTelemetryEvent();
-    const { requestAgent, requestCompanionAgent, runtime } = createTelemetryRuntime(
-      nonSharedRegistry,
-    );
-
-    const result = await runtime.handleTelemetryIngest(telemetryEvent);
-
-    expect(result).toMatchObject({ ok: true, response: { id: 'event-1' } });
+    expect(result).toEqual({
+      ok: false,
+      error: { status: 403, type, message: expect.any(String) },
+    });
     expect(requestAgent).not.toHaveBeenCalled();
     expect(requestCompanionAgent).not.toHaveBeenCalled();
   });
@@ -262,22 +284,6 @@ describe('GatewayApiRuntime', () => {
     await runtime.handleTelemetryIngest(telemetryEvent);
 
     expect(requestAgent).toHaveBeenCalledWith('api.telemetry.ingest', { event: telemetryEvent });
-    expect(requestCompanionAgent).not.toHaveBeenCalled();
-  });
-
-  it('acknowledges and drops spoofed unknown-satellite presence telemetry', async () => {
-    const { requestAgent, requestCompanionAgent, runtime } = createTelemetryRuntime(
-      createTelemetryRegistry(),
-    );
-    const telemetryEvent = createTelemetryEvent({
-      source: 'sat-unknown',
-      payload: { satelliteId: 'sat-unknown', present: true },
-    });
-
-    const result = await runtime.handleTelemetryIngest(telemetryEvent);
-
-    expect(result).toMatchObject({ ok: true, response: { id: 'event-1' } });
-    expect(requestAgent).not.toHaveBeenCalled();
     expect(requestCompanionAgent).not.toHaveBeenCalled();
   });
 

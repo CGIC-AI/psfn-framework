@@ -119,6 +119,7 @@ describe('createMemoryCapabilities session_search', () => {
 
     const result = await runWithRequestContext({
       channelId: 'api:research',
+      audienceChannelId: 'api:asked-from',
       viewerTrustLevel: 'trusted',
       viewerChannelPrivacy: 'private',
       viewerMemorySubjectContactId: 'contact:primary',
@@ -140,6 +141,7 @@ describe('createMemoryCapabilities session_search', () => {
       query: 'what did repair teach me?',
       limit: 4,
       channelId: 'api:research',
+      audienceChannelId: 'api:asked-from',
       accessScope: 'channel_participant',
       sessionQuarantineFilter: expect.any(Object),
     }));
@@ -281,6 +283,65 @@ describe('createMemoryCapabilities session_search', () => {
       await expect(capabilities.memory_get_by_id(foreign.id)).resolves.toBeNull();
       await expect(capabilities.memory_get_by_id(base.id)).resolves.toMatchObject({ text: base.text });
     });
+  });
+
+  it('keeps human-DM memories out of the helpers in a companion DM (2dkv1)', async () => {
+    const companionDm = 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const base: MemorySearchResult = {
+      id: 'sibling-memory',
+      text: 'We compared our gardens',
+      type: 'semantic',
+      importance: 0.8,
+      confidence: 0.9,
+      emotionalValence: 0,
+      salience: 0.8,
+      sourceRef: `${companionDm}:extract|source:session|session:sibling|operation:extract`,
+      provenance: { channelId: companionDm, sessionId: 'sibling' },
+      extractedAt: 1,
+      lastAccessed: 1,
+      accessCount: 0,
+      tags: [],
+      sensitivity: 'personal',
+      similarity: 0.8,
+    };
+    const human: MemorySearchResult = {
+      ...base,
+      id: 'human-memory',
+      text: 'A friend fears the operation',
+      sourceRef: 'api:friend:extract|source:session|session:friend|operation:extract',
+      provenance: { channelId: 'api:friend', sessionId: 'friend' },
+      sensitivity: 'public',
+      similarity: 0.9,
+    };
+    const capabilities = createMemoryCapabilities({
+      llmProvider: mockLLM(),
+      embeddingService: {
+        embed: vi.fn(async () => new Float32Array([1, 0, 0])),
+        embedBatch: vi.fn(async () => []),
+        dims: 3,
+      },
+      memoryStore: new SubjectAuthorizedIntrospectionMemoryStore([human, base]).asPort(),
+      sessionManager: null,
+      pushEvidence: vi.fn(),
+      companionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    });
+    const recall = (channelId: string, audienceChannelId?: string) => runWithRequestContext({
+      channelId,
+      ...(audienceChannelId ? { audienceChannelId } : {}),
+      viewerTrustLevel: 'primary',
+      viewerChannelPrivacy: 'private',
+      viewerMemorySubjectContactId: 'contact:viewer',
+      requesterProvenance: 'human',
+      callType: 'chat',
+      originType: 'user',
+    }, async () => ({
+      found: (await capabilities.memory_search('what do I know', 5)).map(memory => memory.text),
+      byId: (await capabilities.memory_get_by_id(human.id))?.text ?? null,
+    }));
+
+    expect(await recall(companionDm)).toEqual({ found: [base.text], byId: null });
+    expect(await recall('subagent:worker', companionDm)).toEqual({ found: [base.text], byId: null });
+    expect(await recall('api:owner')).toEqual({ found: [human.text, base.text], byId: human.text });
   });
 
   it('fails closed when self-directed reflection lacks a session-quarantine dependency', async () => {

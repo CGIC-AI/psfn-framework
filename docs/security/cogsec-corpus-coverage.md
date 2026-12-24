@@ -93,9 +93,9 @@ coverage. It tracks four things the corpus and its tests assert:
    revocation/regeneration remediation machinery that contains poisoning after
    the firewall misses.
 
-Source and tests are authoritative; the committed generated report
-(`docs/cogsec-corpus-coverage.md`) is a snapshot that can — and currently does —
-drift from the fixture files (see [Coverage tooling and its drift](#11-coverage-tooling-and-its-drift)).
+Source and tests are authoritative. The generated report is not committed; run
+the generator for current figures (see
+[Coverage tooling and its drift](#11-coverage-tooling-and-its-drift)).
 
 ## 1. The coverage denominator: pinned upstream taxonomies
 
@@ -437,18 +437,18 @@ plus the unit suites `revocation.test.ts` and `regeneration.test.ts`:
 ## 11. Coverage tooling and its drift
 
 - `scripts/cogsec/replay-corpus.ts` — authoring aid described above.
-- `scripts/cogsec/coverage-report.ts` — regenerates `docs/cogsec-corpus-coverage.md`
-  and exits 1 when any upstream entry is uncovered.
-- **The committed report is stale and internally inconsistent.** Generated
-  2026-08-03, it records 248 fixtures / 64 enforced / 24 known-gap / 160
+- `scripts/cogsec/coverage-report.ts` — writes the coverage report into `docs/`
+  and exits 1 when any upstream entry is uncovered. The report is not committed.
+- **The last committed report was stale and internally inconsistent.** Generated
+  2026-08-03, it recorded 248 fixtures / 64 enforced / 24 known-gap / 160
   semantic-only, while the fixture files today hold **255 fixtures / 91
   enforced / 164 semantic-only / 0 known-gap**. Its per-axis table sums to 238,
   not 248. And the header line renders `Uncovered: **undefined**` because the
   generator reads `t.uncovered` from `coverage.totals`, which has no
   `uncovered` key (the actual uncovered array lives on `coverage` itself) —
   a generator defect, not a coverage fact. Regenerate before trusting it.
-- The upstream manifest tells the operator to regenerate with
-  `scripts/cogsec/fetch-corpus-upstream.mjs`; that script **does not exist in
+- The upstream manifest tells the operator to regenerate with a
+  `fetch-corpus-upstream.mjs`; that script **does not exist in
   the repository** (only `coverage-report.ts` and `replay-corpus.ts` live in
   `scripts/cogsec/`), so the documented upstream-refresh path is not yet
   implemented and the hash-pin enforcement is currently informational.
@@ -468,5 +468,5 @@ plus the unit suites `revocation.test.ts` and `regeneration.test.ts`:
 5. If the upstream pin bumps, new entries fail the denominator test until
    deliberately covered or scoped out (the ATLAS denominator is
    `atlas-relevance.json`, not the full index).
-6. Regenerate `docs/cogsec-corpus-coverage.md` and fix the generator's
+6. Regenerate the coverage report and fix the generator's
    `uncovered` rendering while you are in there.

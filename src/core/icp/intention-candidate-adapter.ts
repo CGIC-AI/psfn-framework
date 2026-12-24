@@ -1,6 +1,8 @@
 import { parseCompanionChannelId } from '../../shared/contracts/companion-channels.js';
 import { isRfc4122Uuid } from '../../shared/utils/types.js';
+import type { ActiveConcern } from '../../shared/contracts/intention-contracts.js';
 import type { ConcernStorePort } from '../intention/concern-store-port.js';
+import { isCompanionExchangeThread } from '../intention/concern-visibility.js';
 import type { IntentionOutboundMessageActionPayload } from '../intention/appraisal/types.js';
 import {
   isPendingFollowUpExpired,
@@ -83,6 +85,7 @@ export function createIcpIntentionCandidateAdapter(input: {
     },
     async submit({ action, payload }) {
       const contactIds = new Set<string>();
+      const citedConcerns: ActiveConcern[] = [];
       const lineageRoots = new Set<string>();
       const addLineageRoot = (root: string | undefined): boolean => {
         if (root === undefined) return true;
@@ -131,6 +134,7 @@ export function createIcpIntentionCandidateAdapter(input: {
         if (!addLineageRoot(concern.originIcpRootInitiationId)) {
           return { kind: 'blocked', reason: 'stale_provenance' };
         }
+        citedConcerns.push(concern);
         const contactId = concern.contactId?.trim();
         if (contactId) contactIds.add(contactId);
       }
@@ -147,6 +151,11 @@ export function createIcpIntentionCandidateAdapter(input: {
             : { kind: 'blocked', reason: 'ambiguous_contact' };
         }
         throw error;
+      }
+
+      // A thread formed in another conversation is never raised with a companion.
+      if (!citedConcerns.every(concern => isCompanionExchangeThread(concern, contactId))) {
+        return { kind: 'blocked', reason: 'stale_provenance' };
       }
 
       const parsedChannel = parseCompanionChannelId(payload.channelId);

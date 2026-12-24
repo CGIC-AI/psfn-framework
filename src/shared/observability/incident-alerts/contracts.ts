@@ -43,6 +43,9 @@ import type { SandboxDeniedCapability } from '../../contracts/sandbox-analysis-c
  */
 const STANDALONE_INCIDENT_CODES = [
   'operator_alert_sinks_unconfigured',
+  // psfn-framework-ik47b.6: every failed alert is a statement of one standing
+  // incident on the Garden timeline. Nothing sends the failed alert again.
+  'operator_alert_delivery_failed',
   // psfn-framework-6cs5j: a channel that refused to run is down until a human
   // fixes it; it is keyed per surface, so each disabled channel is one incident.
   'channel_surface_disabled',

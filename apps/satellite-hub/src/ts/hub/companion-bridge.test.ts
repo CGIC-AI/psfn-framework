@@ -258,67 +258,6 @@ test("companion bridge refuses to start without a complete registry identity", (
   );
 });
 
-test("companion bridge publishes strict audio output with registry identity and effective session authority", async () => {
-  const backplane = new FakeBackplane();
-  const baseUrl = await backplane.start();
-  const bridge = new CompanionBridge(bridgeConfig(baseUrl));
-
-  try {
-    assert.equal(await bridge.publishAudioOutput({
-      sessionId: "realtime:phone:authoritative",
-      capabilities: STREAMING_AUDIO_CAPABILITIES,
-      frame: { type: "audio", data: "AQID" },
-    }), true);
-    assert.deepEqual(backplane.audioOutputRequests, [{
-      authorization: "Bearer companion-key",
-      claimType: "text-only",
-      satelliteId: "hub-companion-test",
-      endpointId: "companion-test",
-      sessionId: "realtime:phone:authoritative",
-      capabilities: "audio_output",
-      body: { type: "audio", data: "AQID" },
-    }]);
-
-    assert.equal(await bridge.publishAudioOutput({
-      sessionId: "realtime:phone:authoritative",
-      capabilities: PLAIN_CAPABILITIES,
-      frame: { type: "text", data: "audio-init" },
-    }), false);
-    await assert.rejects(
-      bridge.publishAudioOutput({
-        sessionId: "realtime:phone:authoritative",
-        capabilities: STREAMING_AUDIO_CAPABILITIES,
-        frame: { type: "audio", data: "not base64" },
-      }),
-      /canonical base64/,
-    );
-    assert.equal(backplane.audioOutputRequests.length, 1);
-  } finally {
-    await backplane.stop();
-  }
-});
-
-test("companion bridge surfaces one failed audio publish without retrying", async () => {
-  const backplane = new FakeBackplane();
-  backplane.audioOutputResponse = { status: 503, body: "unavailable" };
-  const baseUrl = await backplane.start();
-  const bridge = new CompanionBridge(bridgeConfig(baseUrl));
-
-  try {
-    await assert.rejects(
-      bridge.publishAudioOutput({
-        sessionId: "realtime:phone:authoritative",
-        capabilities: STREAMING_AUDIO_CAPABILITIES,
-        frame: { type: "text", data: "audio-init" },
-      }),
-      (error: unknown) => error instanceof CompanionRequestError && error.status === 503,
-    );
-    assert.equal(backplane.audioOutputRequests.length, 1);
-  } finally {
-    await backplane.stop();
-  }
-});
-
 test("reconnectDelayMs backs off exponentially up to the cap", () => {
   const config = { reconnectBaseMs: 100, reconnectMaxMs: 1_000 };
   assert.equal(reconnectDelayMs(config, 1), 100);
@@ -538,17 +477,13 @@ test("companion bridge enforces the artifact preview size cap and relays denials
   }
 });
 
-test("hub publishes one TTS lifecycle to both the local device and gateway relay in exact order", async () => {
-  const backplane = new FakeBackplane();
-  const baseUrl = await backplane.start();
-  const bridge = new CompanionBridge(bridgeConfig(baseUrl));
+test("hub speaks one TTS lifecycle to its device in exact order", async () => {
   const tts = new RecordingAudioTts(["first-audio", "second-audio"]);
   const server = new RealtimeHubServer(testHubConfig({ streamingAudio: true }), {
     agent: new FakeAgent(),
     realtimeTts: tts,
     voxtaTts: null,
     voxtaStt: null,
-    companion: bridge,
   });
   let client: TestClient | null = null;
 
@@ -557,7 +492,7 @@ test("hub publishes one TTS lifecycle to both the local device and gateway relay
     const port = (server.address() as AddressInfo).port;
     client = await TestClient.connect(port, "phone", STREAMING_AUDIO_CAPABILITIES);
     client.send({ type: "user.text", text: "speak" });
-    await waitFor(() => backplane.audioOutputRequests.length === 4, "gateway audio lifecycle");
+    await waitFor(() => audioLifecycle(client?.messages ?? []).length === 4, "audio lifecycle");
 
     const expectedBodies = [
       { type: "text", data: "audio-init" },
@@ -565,93 +500,21 @@ test("hub publishes one TTS lifecycle to both the local device and gateway relay
       { type: "audio", data: Buffer.from("second-audio").toString("base64") },
       { type: "text", data: "audio-end" },
     ];
-    assert.deepEqual(backplane.audioOutputRequests.map(request => request.body), expectedBodies);
-    assert.deepEqual(
-      backplane.audioOutputRequests.map(({ claimType, satelliteId, endpointId, sessionId, capabilities }) => ({
-        claimType,
-        satelliteId,
-        endpointId,
-        sessionId,
-        capabilities,
-      })),
-      Array.from({ length: 4 }, () => ({
-        claimType: "text-only",
-        satelliteId: "hub-companion-test",
-        endpointId: "companion-test",
-        sessionId: client?.sessionId,
-        capabilities: "audio_output",
-      })),
-    );
     assert.deepEqual(audioLifecycle(client.messages), expectedBodies);
     assert.deepEqual(tts.calls, ["ok"]);
   } finally {
     await client?.close();
     await server.close();
-    await backplane.stop();
   }
 });
 
-test("gateway audio publish failure is sanitized and does not abort local audio or the completed text turn", async () => {
-  const backplane = new FakeBackplane();
-  backplane.audioOutputResponse = { status: 503, body: "unavailable" };
-  const baseUrl = await backplane.start();
-  const bridge = new CompanionBridge(bridgeConfig(baseUrl));
-  const tts = new RecordingAudioTts(["sensitive-audio"]);
-  const server = new RealtimeHubServer(testHubConfig({ streamingAudio: true }), {
-    agent: new FakeAgent(),
-    realtimeTts: tts,
-    voxtaTts: null,
-    voxtaStt: null,
-    companion: bridge,
-  });
-  const warnings: unknown[][] = [];
-  const originalWarn = console.warn;
-  let client: TestClient | null = null;
-
-  try {
-    await server.start();
-    console.warn = (...args: unknown[]) => warnings.push(args);
-    const port = (server.address() as AddressInfo).port;
-    client = await TestClient.connect(port, "phone", STREAMING_AUDIO_CAPABILITIES);
-    client.send({ type: "user.text", text: "speak despite relay failure" });
-    await waitFor(
-      () => client?.messages.some(message => (
-        message.type === "message" && message.data.role === "assistant" && message.data.final === true
-      )) === true,
-      "completed text turn after audio relay failure",
-    );
-
-    assert.deepEqual(audioLifecycle(client.messages), [
-      { type: "text", data: "audio-init" },
-      { type: "audio", data: Buffer.from("sensitive-audio").toString("base64") },
-      { type: "text", data: "audio-end" },
-    ]);
-    assert.deepEqual(tts.calls, ["ok"]);
-    assert.equal(backplane.audioOutputRequests.length, 3);
-    assert.deepEqual(warnings, Array.from(
-      { length: 3 },
-      () => [JSON.stringify({ level: "warn", event: "Companion audio output publish failed" })],
-    ));
-    assert.doesNotMatch(JSON.stringify(warnings), /sensitive-audio|c2Vuc2l0aXZlLWF1ZGlv/u);
-  } finally {
-    console.warn = originalWarn;
-    await client?.close();
-    await server.close();
-    await backplane.stop();
-  }
-});
-
-test("hub publishes an interruption reset after an opened gateway audio bracket", async () => {
-  const backplane = new FakeBackplane();
-  const baseUrl = await backplane.start();
-  const bridge = new CompanionBridge(bridgeConfig(baseUrl));
+test("hub resets its device after an interruption inside an opened audio bracket", async () => {
   const tts = new InterruptibleAudioTts();
   const server = new RealtimeHubServer(testHubConfig({ streamingAudio: true }), {
     agent: new FakeAgent(),
     realtimeTts: tts,
     voxtaTts: null,
     voxtaStt: null,
-    companion: bridge,
   });
   let client: TestClient | null = null;
 
@@ -660,22 +523,18 @@ test("hub publishes an interruption reset after an opened gateway audio bracket"
     const port = (server.address() as AddressInfo).port;
     client = await TestClient.connect(port, "phone", STREAMING_AUDIO_CAPABILITIES);
     client.send({ type: "user.text", text: "start speaking" });
-    await waitFor(() => backplane.audioOutputRequests.length === 2, "opened gateway audio bracket");
+    await waitFor(() => audioLifecycle(client?.messages ?? []).length === 2, "opened audio bracket");
     client.send({ type: "interrupt" });
-    await waitFor(() => backplane.audioOutputRequests.length === 3, "gateway interruption reset");
+    await client.waitForMessage("assistant.interrupted");
 
-    assert.deepEqual(backplane.audioOutputRequests.map(request => request.body), [
+    assert.deepEqual(audioLifecycle(client.messages), [
       { type: "text", data: "audio-init" },
       { type: "audio", data: Buffer.from("open-audio").toString("base64") },
       { type: "assistant.interrupted", sessionId: client.sessionId },
     ]);
-    assert.equal(backplane.audioOutputRequests.some(request => (
-      (request.body as { data?: unknown }).data === "audio-end"
-    )), false);
   } finally {
     await client?.close();
     await server.close();
-    await backplane.stop();
   }
 });
 
@@ -1423,21 +1282,8 @@ class FakeBackplane {
     status: 200,
     body: JSON.stringify({ status: "accepted", messageId: "stimulus-1" }),
   };
-  audioOutputResponse: { status: number; body: string } = {
-    status: 202,
-    body: JSON.stringify({ accepted: true }),
-  };
   readonly approvalRequests: Array<{ id: string; authorization?: string; body: unknown }> = [];
   readonly stimulusRequests: Array<{ authorization?: string; body: unknown }> = [];
-  readonly audioOutputRequests: Array<{
-    authorization?: string;
-    claimType?: string;
-    satelliteId?: string;
-    endpointId?: string;
-    sessionId?: string;
-    capabilities?: string;
-    body: unknown;
-  }> = [];
   readonly previewRequests: string[] = [];
   sseConnectionCount = 0;
   lastEventsAuthorization: string | undefined;
@@ -1527,21 +1373,6 @@ class FakeBackplane {
       });
       response.writeHead(this.stimulusResponse.status, { "Content-Type": "application/json" });
       response.end(this.stimulusResponse.body);
-      return;
-    }
-    if (request.method === "POST" && url.pathname === "/companion/audio-output") {
-      const body = await readBody(request);
-      this.audioOutputRequests.push({
-        authorization: request.headers.authorization,
-        claimType: request.headers["x-psfn-satellite-claim-type"] as string | undefined,
-        satelliteId: request.headers["x-psfn-satellite-id"] as string | undefined,
-        endpointId: request.headers["x-psfn-satellite-endpoint-id"] as string | undefined,
-        sessionId: request.headers["x-psfn-satellite-session-id"] as string | undefined,
-        capabilities: request.headers["x-psfn-satellite-capabilities"] as string | undefined,
-        body: JSON.parse(body),
-      });
-      response.writeHead(this.audioOutputResponse.status, { "Content-Type": "application/json" });
-      response.end(this.audioOutputResponse.body);
       return;
     }
     const previewMatch = url.pathname.match(/^\/companion\/artifacts\/([^/]+)\/preview$/);

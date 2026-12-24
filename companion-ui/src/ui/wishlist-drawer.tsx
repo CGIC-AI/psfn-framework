@@ -54,7 +54,7 @@ export function WishlistDrawer({
               Show full history
             </button>
           </div>
-          {!canSend && <p className="drawer-empty">Connect to the Satellite Hub to review wishes in chat.</p>}
+          {!canSend && <p className="drawer-empty">Connect to your companion to review wishes in chat.</p>}
         </section>
       </div>
     </aside>

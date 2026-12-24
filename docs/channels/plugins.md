@@ -67,8 +67,7 @@ The authority for this page is `src/channels/plugins/*` and
 `src/channels/backplane/*` together with the gateway composition in
 `src/boundary/gateway/channel-surfaces.ts` and the startup order in
 `src/app/gateway/main.ts`. See [overview.md](overview.md) for the channels subsystem, and
-<!-- openwiki: broken internal link [../chat-turn-lifecycle.md] file "../chat-turn-lifecycle.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-[chat-turn-lifecycle.md](../chat-turn-lifecycle.md) for what happens to an
+[../runtime/chat-turn-lifecycle.md](../runtime/chat-turn-lifecycle.md) for what happens to an
 inbound message after an adapter delivers it.
 
 ## The plugin contract

@@ -76,7 +76,7 @@ significantly, and how the whole result is shaped into persona-affect prompt
 variables. It is the behavioral companion-affect surface and is deliberately
 separate from the **Partner Affect shadow foundation** (the inspection-only
 record of partner Signal Observations), which lives in the same directory tree
-but is covered by [partner-affect](/openwiki/faculties/partner-affect.md) and
+but is covered by [partner-affect](partner-affect.md) and
 must never feed prompts, appraisal, memory candidacy, or scheduling.
 
 The faculty's runtime owner is `EmotionSelfModelRuntime`
@@ -345,7 +345,6 @@ sequenceDiagram
     Worker->>RW: triggerEmotionAppraisal(driftDecision, assertEffectAllowed)
     RW->>Appr: maybeAppraise with admitDurableDecision
     Appr-->>RW: chain entry appended, gate event emitted
-    RW-->>Worker: vad_shift relay snapshot (when wired)
 ```
 
 Caption: the drift decision is reserved on the foreground turn, persisted
@@ -372,9 +371,21 @@ decision at admission: schema and `drift_only` mode are parsed by
 `parseNarrativeAppraisalDriftDecision` (which recomputes `vadDelta` from the
 VAD pair and rejects mismatches), the target VAD must equal the queued
 appraisal state's VAD, and stale/duplicate decisions are skipped
-(`decision_deduplicated`, `stale_decision`, `appraisal_pending`).
+(`decision_deduplicated`, `stale_decision`, `appraisal_pending`). A reference
+that a restart only seeded does not make a queued decision stale: nothing was
+appraised since, so the decision still runs.
 `releaseNarrativeAppraisal` clears a reservation only on exact decision match,
-so an older failed job cannot release a newer reservation.
+so an older failed job cannot release a newer reservation. While a job waits
+because its model call was refused, a mood that has moved on by another
+`vadDeltaThreshold` replaces its reservation, and the older job ends superseded.
+A chain entry carries the time its source turn ended, however late it was written.
+
+Every queued appraisal ends in a state that says what happened to it.
+`succeeded` means it was written, and its model call is booked against the
+source turn. A skipped decision ends `stale_discarded` with `superseded`. A
+model call the budget refuses leaves the job `deferred` with
+`model_budget_refused` until the budget admits it (see
+[Recovery: stuck background work](../operations.md#recovery-stuck-background-work)).
 
 ## Persona adaptation: affect expression variables
 
@@ -427,21 +438,19 @@ this group into the turn prompt (`runtime-context.ts#L394-L399`).
   and confidence. `tools/evals/eval/calibration/aggregate.ts` produces it from
   logprob-harness and repeng reader results; `src/core/emotion/calibration.ts`
   is part of the `EVALS_INPUT_PATTERNS` complete file-graph manifest
-  (`docs/self-eval-prompt-audit.md#L325-L372`).
+  (see [self-eval-prompt-audit](../process/self-eval-prompt-audit.md)).
 - **Observer-eval sidecar**: the eval-owned sidecar captures the
   `observeEmotionState` snapshot and appraisal-chain length at the pre-turn
   seam (`src/core/eval/observer-sidecar/types.ts#L46-L74`) and persists it as
   eval telemetry only — never as companion memory. See
-<!-- openwiki: broken internal link [/openwiki/observer-eval-sidecar.md] file "/openwiki/observer-eval-sidecar.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-  [observer-eval-sidecar](/openwiki/observer-eval-sidecar.md).
+  [observer-eval-sidecar](../operator/observer-eval-sidecar.md).
 - **Typed gate telemetry**: `EmotionAppraisal` emits
   `DeterministicGateEvent`s (lane `emotion_appraisal`, outcomes `ran`/`skipped`
   with reason and inputs) through `onGateEvent`, surfaced on the Garden
   subsystem-health lane (jpvd.4).
-- **Companion relay**: after a `vad_shift` appraisal, the runtime fires
-  `onEmotionSnapshot` with a content-free VAD/mood/discrete/confidence
-  projection so the companion relay receives a responsive emotion update
-  (psfn-framework-7ang.1, `emotion-self-model-runtime.ts#L606-L625`).
+- **Companion relay**: every finished turn sends its emotion snapshot. An
+  appraisal sends none, because it can run long after its turn and would show an
+  old mood as the current one.
 
 ## Configuration and operations
 
@@ -512,14 +521,14 @@ app bootstrap uses defaults.
 
 ## Related pages
 
-- [partner-affect](/openwiki/faculties/partner-affect.md) — the shadow-only
+- [partner-affect](partner-affect.md) — the shadow-only
   partner observation foundation in the same directory, deliberately isolated
   from this faculty.
-- [icp-intentions](/openwiki/faculties/icp-intentions.md) — ICP autonomy
+- [icp-intentions](icp-intentions.md) — ICP autonomy
   correlation carried on appraisal model calls for cost attribution.
-- [north-star-and-values](/openwiki/faculties/north-star-and-values.md) — the
+- [north-star-and-values](north-star-and-values.md) — the
   values that bound how emotion telemetry may be used.
-- [scheduler](/openwiki/runtime/scheduler.md) — the background-work lane that
+- [scheduler](../runtime/scheduler.md) — the background-work lane that
   delivers `emotion_appraisal` jobs.
-- [evals](/openwiki/tools/evals.md) — the calibration-table contract and
+- [evals](../tools/evals.md) — the calibration-table contract and
   observer-sidecar measurement hooks.

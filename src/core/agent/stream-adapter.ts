@@ -11,7 +11,6 @@ import type {
   Model,
   SimpleStreamOptions,
   StopReason,
-  ThinkingLevel,
 } from '@earendil-works/pi-ai';
 import type { SubstrateStreamFn } from '../../boundary/pi-agent/index.js';
 import type {
@@ -22,6 +21,7 @@ import type {
   LLMStreamFirstOutputObservation,
   MessageModelOverride,
   ModelPurpose,
+  ModelThinkingEffort,
   StreamCallbacks,
   ToolCall,
   ToolSchema,
@@ -33,15 +33,14 @@ import {
   resolveRegisteredModel,
 } from '../../primitives/llm/models.js';
 import {
-  resolveCandidateRequestTemperature,
   resolveRoutingCandidates,
   type RoutingCandidate,
   type RoutingPurpose,
 } from '../../primitives/llm/routing.js';
+import { buildCandidateModelHint, enforceImportRoutingPolicy } from '../../primitives/llm/model-hint-routing.js';
 import {
-  buildStreamTransportModelHint,
+  isCompanionSelectedSlot,
   resolveCompanionStreamRoute,
-  resolveCompanionTransportSlotKey,
 } from './stream-model-selection.js';
 import {
   DEFAULT_BASE_DELAY_MS,
@@ -62,6 +61,7 @@ import {
   findRegistryEntryByModelId,
   findRegistryEntryByProviderModel,
   normalizeModelIdForProvider,
+  sameModelIdentity,
 } from '../../primitives/llm/model-budget.js';
 import { repairStringifiedJsonArrayToolArguments } from './tool-argument-repair.js';
 import { isRecord } from '../../shared/utils/types.js';
@@ -90,7 +90,6 @@ import {
 import type { ReasoningEffortRuntime } from './reasoning-effort/runtime.js';
 
 const log = createComponentLogger('StreamAdapter');
-const FULL_KNOB_PASSTHROUGH_PROVIDERS = new Set(['openrouter', 'local_endpoint']);
 
 class SemanticToolRetrySignal extends Error {
   constructor(
@@ -213,6 +212,7 @@ export function createSubstrateStreamFn(
       (candidateTarget, attempt) => {
         lastAttemptCandidate = candidateTarget;
         lastAttempt = attempt;
+        enforceImportRoutingPolicy(config, purpose, candidateTarget);
         return executeStreamCandidate({
           candidate: candidateTarget,
           attempt,
@@ -296,7 +296,7 @@ function executeStreamCandidate(params: ExecuteStreamCandidateParams): AsyncGene
   const { candidate } = params;
   // mmo9.6.1: the scheduled agent loop forwards the run's AbortController signal
   // as options.signal; extract it here so it can be threaded to the provider
-  // transport (it must not leak into the serialized model-hint requestOptions).
+  // transport.
   const streamSignal = extractAbortSignal(params.options);
   const holdEventsUntilTerminal = hasExplicitToolExecutionRequest(params.context);
   // p3of8: when the ingress delivers the reply only on completion, nothing
@@ -315,18 +315,19 @@ function executeStreamCandidate(params: ExecuteStreamCandidateParams): AsyncGene
         modelApi: String((params.model as { api?: unknown }).api ?? ''),
       })
     : undefined;
-  const requestCandidate = explicitToolContract?.requiredToolName
+  const routedCandidate = explicitToolContract?.requiredToolName
     && requiresThinkingDisabledForRequiredTools(
       candidate.apiKind ?? (params.model as { api?: unknown }).api,
       candidate.requestBaseUrl ?? (params.model as { baseUrl?: unknown }).baseUrl,
     )
     ? { ...candidate, thinkingEnabled: false, thinkingEffort: undefined }
     : candidate;
-  const requestOptions = buildStreamRequestOptions(
-    requestCandidate,
-    params.options,
-    undefined,
-  );
+  const requestCandidate: RoutingCandidate = {
+    ...routedCandidate,
+    // The caller's level wins; one that is not ours is dropped with the rest of an invalid hint.
+    thinkingEffort: (params.options?.reasoning ?? resolveStreamReasoningLevel(routedCandidate)) as
+      ModelThinkingEffort | undefined,
+  };
   const retryConfig = llmRetryConfig(params.config);
   const maxRetries = Number.isFinite(retryConfig.maxRetries)
     ? Math.max(0, Math.floor(retryConfig.maxRetries!))
@@ -352,13 +353,10 @@ function executeStreamCandidate(params: ExecuteStreamCandidateParams): AsyncGene
       try {
         const stream = createTransportEventStream({
           candidate: requestCandidate,
-          ...(resolveCompanionTransportSlotKey(params.config, params.purpose, candidate)
-            ? { transportSlotKey: candidate.slotKey }
-            : {}),
+          slotRequired: isCompanionSelectedSlot(params.config, params.purpose, candidate),
           model: params.model,
           context: params.context,
           requestContext: params.requestContext,
-          requestOptions,
           transport: params.transport,
           accounting: {
             logicalCallId: params.logicalCallId,
@@ -549,11 +547,10 @@ function hasExplicitToolExecutionRequest(context: unknown): boolean {
 
 interface TransportEventStreamParams {
   candidate: RoutingCandidate;
-  transportSlotKey?: string;
+  slotRequired: boolean;
   model: Model<any>;
   context: unknown;
   requestContext: Partial<CorrelationMetadata> | undefined;
-  requestOptions: Record<string, unknown>;
   transport: SubstrateStreamTransport;
   accounting: NonNullable<LLMContext['accounting']>;
   explicitToolContract?: ReturnType<typeof resolveExplicitToolContract>;
@@ -590,9 +587,8 @@ function createTransportEventStream(
           params.candidate,
           params.context,
           params.requestContext,
-          params.requestOptions,
           params.accounting,
-          params.transportSlotKey,
+          params.slotRequired,
         );
         const transportCallbacks: StreamCallbacks = {
           onText: (delta) => {
@@ -686,9 +682,8 @@ function buildTransportContext(
   candidate: RoutingCandidate,
   context: unknown,
   requestContext: Partial<CorrelationMetadata> | undefined,
-  requestOptions: Record<string, unknown>,
   accounting: NonNullable<LLMContext['accounting']>,
-  transportSlotKey: string | undefined,
+  slotRequired: boolean,
 ): LLMContext {
   const llmContext = context as LLMContext;
   const tools = normalizeTransportTools((context as { tools?: unknown }).tools);
@@ -699,7 +694,10 @@ function buildTransportContext(
     ...(llmContext.promptCacheBoundaries
       ? { promptCacheBoundaries: llmContext.promptCacheBoundaries }
       : {}),
-    modelHint: buildStreamTransportModelHint(candidate, requestOptions, transportSlotKey),
+    modelHint: {
+      ...buildCandidateModelHint(candidate),
+      ...(slotRequired ? { slotRequired } : {}),
+    },
     accounting,
     ...(requestContext ? { correlation: requestContext as CorrelationMetadata } : {}),
   };
@@ -1036,71 +1034,11 @@ function resolveStreamBudgetPurpose(context: Partial<CorrelationMetadata> | unde
   return 'chat';
 }
 
-function resolveStreamReasoningLevel(candidate: RoutingCandidate): ThinkingLevel | undefined {
+function resolveStreamReasoningLevel(candidate: RoutingCandidate): ModelThinkingEffort | undefined {
   if (candidate.thinkingEnabled === false) return undefined;
   if (candidate.thinkingEffort) return candidate.thinkingEffort;
   if (candidate.thinkingEnabled === true) return 'medium';
   return undefined;
-}
-
-function supportsFullKnobPassthrough(candidate: RoutingCandidate): boolean {
-  return FULL_KNOB_PASSTHROUGH_PROVIDERS.has(candidate.provider)
-    || !!candidate.requestBaseUrl;
-}
-
-function buildStreamRequestOptions(
-  candidate: RoutingCandidate,
-  options: SimpleStreamOptions | undefined,
-  apiKey: string | undefined,
-): Record<string, unknown> {
-  const requestOptions: Record<string, unknown> = {
-    ...(options ?? {}),
-    apiKey,
-    maxTokens: candidate.maxTokens,
-  };
-
-  if (candidate.contextWindow !== undefined && requestOptions.contextWindow === undefined) {
-    requestOptions.contextWindow = candidate.contextWindow;
-  }
-
-  const temperature = resolveCandidateRequestTemperature(candidate);
-  if (candidate.rejectsTemperature === true) {
-    // A caller's stream options cannot reintroduce what the card rejects.
-    delete requestOptions.temperature;
-  } else if (temperature !== undefined && requestOptions.temperature === undefined) {
-    requestOptions.temperature = temperature;
-  }
-
-  const reasoning = resolveStreamReasoningLevel(candidate);
-  if (reasoning && requestOptions.reasoning === undefined) {
-    requestOptions.reasoning = reasoning;
-  }
-
-  if (supportsFullKnobPassthrough(candidate)) {
-    if (candidate.topP !== undefined && requestOptions.topP === undefined) {
-      requestOptions.topP = candidate.topP;
-    }
-    if (candidate.topK !== undefined && requestOptions.topK === undefined) {
-      requestOptions.topK = candidate.topK;
-    }
-    if (candidate.frequencyPenalty !== undefined && requestOptions.frequencyPenalty === undefined) {
-      requestOptions.frequencyPenalty = candidate.frequencyPenalty;
-    }
-    if (candidate.repetitionPenalty !== undefined && requestOptions.repetitionPenalty === undefined) {
-      requestOptions.repetitionPenalty = candidate.repetitionPenalty;
-    }
-  }
-
-  if (candidate.provider === 'openrouter') {
-    if (candidate.openRouterZdrOnly && requestOptions.zdr === undefined) {
-      requestOptions.zdr = true;
-    }
-    if (candidate.openRouterProviderOrder && candidate.openRouterProviderOrder.length > 0 && requestOptions.provider === undefined) {
-      requestOptions.provider = { order: [...candidate.openRouterProviderOrder] };
-    }
-  }
-
-  return requestOptions;
 }
 
 function resolveStreamCandidates(
@@ -1204,14 +1142,6 @@ function candidatesEquivalent(left: RoutingCandidate, right: RoutingCandidate): 
     && (left.slotKey ?? '') === (right.slotKey ?? '');
 }
 
-function candidatesShareIdentity(left: RoutingCandidate, right: RoutingCandidate): boolean {
-  const leftProvider = left.provider.trim().toLowerCase();
-  const rightProvider = right.provider.trim().toLowerCase();
-  return leftProvider === rightProvider
-    && normalizeModelIdForProvider(leftProvider, left.model)
-      === normalizeModelIdForProvider(rightProvider, right.model);
-}
-
 function findUniquePurposeMatchIndex(
   config: CoreSubstrateConfig,
   purpose: RoutingPurpose,
@@ -1221,20 +1151,13 @@ function findUniquePurposeMatchIndex(
   const matchingEntries = config.modelRegistry?.models.filter((entry) => {
     if (entry.enabled === false) return false;
     if (!entry.purposes.some((tag) => tag.purpose === purpose)) return false;
-    return candidatesShareIdentity(
-      {
-        provider: entry.identity.provider,
-        model: entry.identity.model,
-        maxTokens: currentCandidate.maxTokens,
-      },
-      currentCandidate,
-    );
+    return sameModelIdentity(entry.identity, currentCandidate);
   }) ?? [];
   if (matchingEntries.length !== 1) return -1;
 
   const slotKey = matchingEntries[0]!.id;
   return routingCandidates.findIndex(
-    candidate => candidate.slotKey === slotKey && candidatesShareIdentity(candidate, currentCandidate),
+    candidate => candidate.slotKey === slotKey && sameModelIdentity(candidate, currentCandidate),
   );
 }
 

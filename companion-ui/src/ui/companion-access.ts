@@ -3,28 +3,26 @@ import type { HubStreamState } from '../lib/stream/hub-stream.js';
 import type { CompanionUiAccessPresentation } from './settings-drawer.js';
 
 export type AccessState = FleetSessionStatus
-  | Readonly<{ state: 'loading' | 'offline' }>
-  | Readonly<{ state: 'guest'; guestMode: 'explicit'; websocketPath: string }>;
+  | Readonly<{ state: 'loading' | 'offline' }>;
 
 export function websocketPath(access: AccessState): string | undefined {
-  return access.state === 'signed_in' || access.state === 'guest'
-    || (access.state === 'signed_out' && access.guestMode === 'explicit')
-    ? access.websocketPath
-    : undefined;
+  return access.state === 'signed_in' ? access.websocketPath : undefined;
 }
 
 export function presentAccess(access: AccessState): CompanionUiAccessPresentation {
   switch (access.state) {
     case 'loading':
-      return { state: 'loading', humanLabel: 'Checking session', humanDetail: 'No authority yet', guestAvailable: false };
+      return { state: 'loading', humanLabel: 'Checking session', humanDetail: 'No authority yet' };
     case 'offline':
-      return { state: 'offline', humanLabel: 'Unavailable offline', humanDetail: 'Offline shell is not authenticated', guestAvailable: false };
+      return { state: 'offline', humanLabel: 'Unavailable offline', humanDetail: 'Offline shell is not authenticated' };
     case 'signed_out':
-      return { state: 'signed_out', humanLabel: 'Signed out', humanDetail: 'No Partner attached', guestAvailable: access.guestMode === 'explicit' };
+      return { state: 'signed_out', humanLabel: 'Signed out', humanDetail: 'No Partner attached' };
     case 'signed_in':
-      return { state: 'signed_in', humanLabel: access.human.label, humanDetail: `Discord · ${access.human.role}`, guestAvailable: false };
-    case 'guest':
-      return { state: 'guest', humanLabel: 'Guest', humanDetail: 'No cluster Partner attached', guestAvailable: true };
+      return {
+        state: 'signed_in',
+        humanLabel: access.human.label,
+        humanDetail: `${access.human.provider === 'admin_token' ? 'Administrator token' : 'Discord'} · ${access.human.role}`,
+      };
   }
 }
 

@@ -2,10 +2,10 @@
 
 A companion can have a body: a 3D figure that a screen draws from private files.
 The agent decides what the body does, the gateway delivers that and serves the
-files, and a screen draws it. This page is the contract between the three. No
-screen in this repository draws the body yet.
+files, and a screen draws it. This page is the contract between the three. The
+screen in this repository is the [Companion UI](companion-ui.md).
 
-The names and the validators are in two files that browser code can import:
+The names, types and addresses are in two files that browser code can import:
 [`embodiment-action.ts`](../../src/shared/contracts/embodiment-action.ts) and
 [`avatar-manifest.ts`](../../src/shared/contracts/avatar-manifest.ts).
 
@@ -37,25 +37,30 @@ Everything her body does is one `embodiment.action`:
 | `holdMs` | 500 to 30000 |
 | `id`, `timestamp` | A UUID and an ISO time |
 
-It never holds free text, a reason or a channel.
+It never holds free text, a reason or a channel. Read it with
+`parseEmbodimentAction`: it keeps these fields alone and throws on a wrong value.
 
 **Reading it.** An `automatic` event sets her resting expression, which stays
 until the next event; `holdMs` ends only its pose. A `chosen` event lies on top
 for `holdMs`, then her body returns to the resting expression, or to `neutral`
 before the first automatic event. The newest event replaces the one before it,
 and a gesture plays once. A resting expression can last for minutes, so play it
-in full during `holdMs` and more lightly after that. The gateway does not repeat
-the last event for a screen that connects later.
+in full during `holdMs` and more lightly after that. A screen that starts to
+receive events gets her last `automatic` one again, with its own `id` but without
+a pose and with the shortest hold: how she looks now, not what she did.
 
 **Receiving it.** The event takes the same path as `emotion.snapshot` and needs
 the same telemetry scope, `emotion`, because it reveals the same thing. It goes
-only to screens of the same companion. A screen must also ask for it, because a
+only to screens of the same companion. Unlike a snapshot it is not limited to
+one conversation: she has one body, so everyone who may see her sees it move,
+whoever she was talking to. A screen must also ask for the event, because a
 client drops its connection on an event it does not know:
 
-- Companion UI socket: put `embodiment.v1` last in the `eventCapabilities` of
-  `session.configure`. `session.ready` repeats it. The event arrives as
+- Companion UI socket: put `embodiment.v1` into the `eventCapabilities` of
+  `session.configure`, after `thread.history.v1` and before `speech.v1`. `session.ready` repeats it. The event arrives as
   `{"schemaVersion":1,"type":"event","event":{"type":"embodiment.action","data":{…}}}`.
-  A Satellite Hub between browser and gateway passes both on unchanged.
+  The page may send `session.configure` again at any time, with or without
+  `embodiment.v1`.
 - Event stream (`GET /v1/companion/events`), which the Hub reads for its own
   devices: add `embodiment.v1` to the `caps` parameter.
 
@@ -71,12 +76,12 @@ seconds, or for 0.5 to 30 seconds as she likes. The result says whether a screen
 that can show it is connected, and never claims that anyone looked. After six
 movements in 30 seconds she has to wait. Shards and subagents cannot move her.
 
-**Her feelings do**, in between. After each reading of her emotional state,
-fixed rules pick an expression; no model is asked. The labels of that state
-decide. If none is clear, valence, arousal and dominance choose between joy,
-surprise, sadness and anger. Her face changes at most every 12 seconds, and only
-for another expression or a step of 0.2 in intensity. From an intensity of 0.8
-her whole body joins in (`pose: mood`). After 10 minutes without a reading she
+**Her feelings do**, in between. After each turn, fixed rules pick an expression
+for her emotional state; no model is asked. The labels of that state decide. If
+none is clear, valence, arousal and dominance choose between joy, surprise,
+sadness and anger. Her face changes at most every 12 seconds, and only for
+another expression or a step of 0.2 in intensity. From an intensity of 0.8 her
+whole body joins in (`pose: mood`). After 10 minutes without a reading she
 returns to `neutral`. What she chose always wins until its hold ends. The rules
 know 12 feelings; the other 15 show only when she chooses them. There is no
 setting: the numbers are constants in `src/core/embodiment/`.
@@ -165,6 +170,10 @@ To replace files, copy the new ones under new names, then move the new
 | --- | --- |
 | `/v1/companions/<companion id>/avatar/manifest.json` | The manifest without the `file` names. `Cache-Control: private, no-cache` with an `ETag` |
 | `/v1/companions/<companion id>/avatar/files/<sha256>` | The file, as `model/gltf-binary`. `Cache-Control: private, max-age=31536000, immutable` with an `ETag` |
+
+`avatarManifestPath` and `avatarFilePath` build these addresses, and
+`AvatarManifest` is the type of the first answer. `parseAvatarManifest` is not
+for a screen: it reads the operator's form, with the `file` names.
 
 Everything else is the same `404 Not found`, whether the companion, the folder,
 the file or the permission is missing. A screen that gets it for a file reads the

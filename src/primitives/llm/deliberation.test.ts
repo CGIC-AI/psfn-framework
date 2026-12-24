@@ -281,31 +281,22 @@ describe('runDeliberation fixed stage sequences', () => {
       {
         name: 'evidence',
         purpose: 'background',
-        buildTurn: ({ prompt }) => ({
-          systemPrompt: 'Gather evidence.',
-          messages: [{ role: 'user', content: `Stage: evidence\n${prompt}` }],
-        }),
+        buildTurn: () => ({ earlierOutputs: [], instruction: 'Gather evidence.' }),
       },
       {
         name: 'synthesis',
         purpose: 'reasoning',
-        buildTurn: ({ prompt, stageOutputs }) => ({
-          systemPrompt: 'Synthesize.',
-          messages: [{
-            role: 'user',
-            content: `Stage: synthesis\n${prompt}\nEvidence:\n${stageOutputs.evidence}`,
-          }],
+        buildTurn: ({ stageOutputs }) => ({
+          earlierOutputs: [`Evidence:\n${stageOutputs.evidence}`],
+          instruction: 'Synthesize.',
         }),
       },
       {
         name: 'contradiction',
         purpose: 'reasoning',
-        buildTurn: ({ prompt, stageOutputs }) => ({
-          systemPrompt: 'Check contradictions.',
-          messages: [{
-            role: 'user',
-            content: `Stage: contradiction\n${prompt}\nCandidate:\n${stageOutputs.synthesis}`,
-          }],
+        buildTurn: ({ stageOutputs }) => ({
+          earlierOutputs: [`Evidence:\n${stageOutputs.evidence}`, `Candidate:\n${stageOutputs.synthesis}`],
+          instruction: 'Check contradictions.',
         }),
       },
     ];
@@ -376,9 +367,14 @@ describe('runDeliberation fixed stage sequences', () => {
     expect(result.totalTokens).toBeGreaterThan(0);
     expect(result.estimatedCostUsd).toBeGreaterThan(0);
 
-    // Later builders see earlier stage outputs.
-    expect(contexts[1].messages[0].content).toContain('Evidence:\nGrounded evidence bullets.');
-    expect(contexts[2].messages[0].content).toContain('Candidate:\nSynthesized reflection.');
+    // The shared prompt first, then what earlier stages wrote, and the stage's own instruction last.
+    const shared = 'Reflection context:\n\nReflect on the day';
+    const evidence = 'Evidence:\nGrounded evidence bullets.';
+    expect(contexts.map(context => context.messages.map(message => message.content))).toEqual([
+      [shared, 'Gather evidence.'],
+      [shared, evidence, 'Synthesize.'],
+      [shared, evidence, 'Candidate:\nSynthesized reflection.', 'Check contradictions.'],
+    ]);
 
     // Per-stage correlation: `<originStage>.<stage name>` with pinned call type.
     expect(options[0]).toMatchObject({

@@ -84,9 +84,7 @@ for **provenance** (a derived artifact can never launder its source's risk) and
 **role isolation** (internal-origin content is never Partner speech, companion-private
 reasoning is never Partner-visible context) that hold the boundaries shut.
 
-Canonical contract doc for the per-turn privacy envelope: `docs/context-envelope.md`
-(the E3.1–E3.4 operator-review surface). Canonical code:
-`src/system/trust/context-envelope.ts`. Source and tests are authoritative; where
+Canonical code for the per-turn privacy envelope: `src/system/trust/context-envelope.ts`. Source and tests are authoritative; where
 prose and code disagree, write the code.
 
 ## 1. Three envelopes, one boundary
@@ -146,7 +144,9 @@ broadcast}` pair resolves with fixed precedence — **channel-owned label >
 operator trust-policy override > derived default** (`dm` → `private`, else
 `invite_only`) — and is consumed as the highest-precedence source of a channel's
 privacy pair at classification time
-(`repo://src/system/trust/runtime-channel-labels.ts#L1-L36`).
+(`repo://src/system/trust/runtime-channel-labels.ts#L1-L36`). One channel stands
+above that order: a signed-in person's own `companion-ui-thread:` is always
+`private`, and neither a label nor an override can open it.
 
 Both runtime processes publish the same channel-owned labels and persisted
 classification-epoch records at startup, so gateway-side and agent-side
@@ -214,11 +214,7 @@ bare-value macros — `runtime_channel_privacy`, `runtime_audience_scope`,
 `buildContextEnvelopePromptState` (`repo://src/system/trust/policy.ts#L97-L108`)
 and frozen into the turn variable namespace from the scope envelope; **internal
 turns blank all four** so channel-family sections prune
-(`repo://src/core/agent/substrate-agent/runtime-context.ts#L372-L382`). The full
-privacy contract — gates, consent, broadcast safety, classification epochs — is
-documented on the sibling page
-<!-- openwiki: broken internal link [/openwiki/context-envelope.md] file "/openwiki/context-envelope.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-[/openwiki/context-envelope.md](/openwiki/context-envelope.md).
+(`repo://src/core/agent/substrate-agent/runtime-context.ts#L372-L382`).
 
 ## 3. Intake screening: content envelopes at the boundary
 
@@ -545,9 +541,7 @@ masked counts are what the leak audit asserts.
 
 ## Related pages
 
-- [/openwiki/runtime/chat-turn-lifecycle.md](/openwiki/runtime/chat-turn-lifecycle.md) — where gateway intake screening, RPC notification, session-bound turn execution, and post-turn lanes sit in the full turn.
-- [/openwiki/runtime/prompt-macros.md](/openwiki/runtime/prompt-macros.md) — the macro machinery whose per-turn variable namespace carries the four bare-value envelope macros.
-- [/openwiki/security/attribution.md](/openwiki/security/attribution.md) — session-entry attribution, turn provenance, and the opaque audit surface that role isolation feeds.
-- [/openwiki/security/cognitive-security.md](/openwiki/security/cognitive-security.md) — the intake firewall: envelope contract, screening pipeline, sink gates, quarantine, and incident machinery.
-<!-- openwiki: broken internal link [/openwiki/context-envelope.md] file "/openwiki/context-envelope.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [/openwiki/context-envelope.md](/openwiki/context-envelope.md) — the full per-turn privacy envelope contract: classification, policy gates, broadcast safety, migration, and epochs.
+- [../runtime/chat-turn-lifecycle.md](../runtime/chat-turn-lifecycle.md) — where gateway intake screening, RPC notification, session-bound turn execution, and post-turn lanes sit in the full turn.
+- [../runtime/prompt-macros.md](../runtime/prompt-macros.md) — the macro machinery whose per-turn variable namespace carries the four bare-value envelope macros.
+- [attribution.md](attribution.md) — session-entry attribution, turn provenance, and the opaque audit surface that role isolation feeds.
+- [cognitive-security.md](cognitive-security.md) — the intake firewall: envelope contract, screening pipeline, sink gates, quarantine, and incident machinery.

@@ -86,9 +86,9 @@ generated: { by: "openwiki/0.4.3", at: "2026-08-28T13:30:04.287Z" }
 > is **Garden**, and this page documents its **operator plane** — the process,
 > surfaces, and machinery a human operator uses to inspect and steer companions.
 > The charter is operator-owned law: [docs/PSFN_PROJECT_CHARTER.md](/docs/PSFN_PROJECT_CHARTER.md).
-> Authority-model prose lives in [operator/fleet-auth.md](/openwiki/operator/fleet-auth.md),
-> the human-approval flow Garden drives in [security/approval-envelope.md](/openwiki/security/approval-envelope.md),
-> and deployment lifecycles in [operations.md](/openwiki/operations.md).
+> Authority-model prose lives in [../operator/fleet-auth.md](../operator/fleet-auth.md),
+> the human-approval flow Garden drives in [../security/approval-envelope.md](../security/approval-envelope.md),
+> and deployment lifecycles in [../operations.md](../operations.md).
 
 Garden is the operator plane, not a companion surface. In the split runtime
 (gateway, isolated agent, operator) the operator process is the only process
@@ -151,8 +151,8 @@ hydrates the runtime config, and — when fleet auth is enabled (it only adds
 SSO; `ADMIN_TOKEN` remains valid on the Garden route either way) — requires
 the complete `companionFleet` roster and builds the `FleetGardenTargetRegistry`,
 `FleetGardenControlPlane` (with the `AtomicRequestCapabilityReplayPort`),
-`FleetGardenAdminTransportProxy`, `FleetGardenDirectDatabase`, and
-`FleetModelUsageService` before constructing the surface. In standalone mode
+`FleetGardenAdminTransportProxy`, and `FleetModelUsageService` before
+constructing the surface. In standalone mode
 it resolves the fixed admin transport endpoint from
 `ADMIN_TRANSPORT_MODE`/`ADMIN_TRANSPORT_SOCKET`/`ADMIN_TRANSPORT_TLS_*`. It
 seals Postgres store readiness before marking the surface ready, and wires the
@@ -247,10 +247,7 @@ gateway's `POST /internal/fleet-auth/confirmations/resolve` (the parent is
 consumed once there, SSO principals are reauthorized, and only the signed body
 is resolved against the parent's companion with the principal recorded as
 resolver); a gateway `not_found` or unreadable body falls through to the
-agent, a denial does not; `FleetGardenDirectDatabase` handles the
-invariant-11 routes served from companion-bound Garden DB services
-(`/api/admin/model-usage*` and the observer-eval-sidecar read routes); intake
-quarantine reads are served from companion-bound mounted snapshots; the
+agent, a denial does not; intake quarantine reads are served from companion-bound mounted snapshots; the
 fleet-wide `/api/admin/fleet-model-usage` fan-out is handled from the
 gateway-signed roster (the admitted actor's `fleetCompanionIds` must include
 the selected companion); and every remaining agent-owned route is proxied to
@@ -447,8 +444,7 @@ count.
 
 ## Invariants and failure semantics
 
-The design doc (`docs/garden-control-plane.md`) fixes eleven invariants; the
-code enforces them at the seams above. Representative failure behavior:
+The design fixes eleven invariants; the code enforces them at the seams above. Representative failure behavior:
 
 | Condition | Result |
 |---|---|

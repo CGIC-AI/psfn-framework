@@ -568,6 +568,11 @@ export interface EpisodeArcListOptions extends EpisodeSubjectFilterOptions {
   limit?: number;
 }
 
+/** One episode's arcs page newest first; the batch listing has no offset. */
+export interface EpisodeArcPageOptions extends EpisodeArcListOptions {
+  offset?: number;
+}
+
 export interface EpisodicStoreOptions {
   now?: () => Date;
   idFactory?: () => string;
@@ -625,7 +630,7 @@ export interface EpisodicStorePort {
   listEpisodeArcAudit(options?: EpisodeArcAuditListOptions): EpisodicStoreResult<EpisodeArcAuditEntry[]>;
   listEpisodeArcsForEpisode(
     episodeId: string,
-    options?: EpisodeArcListOptions,
+    options?: EpisodeArcPageOptions,
   ): EpisodicStoreResult<EpisodeArc[]>;
   listEpisodeArcsForEpisodes(
     episodeIds: readonly string[],

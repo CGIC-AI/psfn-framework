@@ -1,12 +1,13 @@
 import type { TouchInteraction } from '../touch-interactions.js';
 import type { DeviceLocationSample } from '../geolocation.js';
 import type { PcmAudioStreamPort } from './pcm-audio.js';
-import { BrowserEmbodimentRequests, type BrowserEmbodimentPort } from './primary-embodiment.js';
 import type { HubToClientMessage } from '../protocol/events.js';
 import { buildSatelliteHello } from './auth.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
+  COMPANION_EMBODIMENT_CAPABILITY,
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
+  COMPANION_UI_SPEECH_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
 } from '../../../../src/shared/contracts/companion-relay.js';
 import {
@@ -82,7 +83,7 @@ interface SendActionOptions {
   readonly interactionId?: string;
 }
 
-interface ActiveInteraction {
+interface PromptInteraction {
   readonly requestId: string;
   readonly shardId?: string;
 }
@@ -119,8 +120,6 @@ type Listener = (event: SatelliteHubClientEventMap[keyof SatelliteHubClientEvent
  * browser frame.
  */
 export class CompanionGatewayClient {
-  private readonly embodimentRequests: BrowserEmbodimentRequests;
-  private embodimentPort: BrowserEmbodimentPort | undefined;
   readonly pcmAudio: PcmAudioStreamPort = Object.freeze({
     start: () => this.startPcmAudioStream(),
     write: (pcm: Uint8Array) => this.sendPcmAudio(pcm),
@@ -136,28 +135,25 @@ export class CompanionGatewayClient {
   private socket: SatelliteHubWebSocketLike | null = null;
   private state: SatelliteHubConnectionState = 'idle';
   private ready = false;
-  private activeInteraction: ActiveInteraction | null = null;
+  /** This page draws her body, and has a use for what it does. */
+  private bodyShown = false;
+  /** Whoever is at this page wants to hear her replies. */
+  private speechWanted = false;
+  /** Every `session.configure` is answered by one `session.ready`. */
+  private unansweredConfigures = 0;
   // Speech can outlive the text result; keep its selector only for an explicit Stop.
-  private lastCompletedInteraction: ActiveInteraction | null = null;
+  private lastSpokenInteraction: PromptInteraction | null = null;
   private activeAudio: ActiveAudioStream | null = null;
   private authorizedShardId: string | null = null;
   private session: SatelliteHubSession = {};
   private readonly replyStreams = new Map<string, ReplyStream>();
-  // Deltas still in flight for an interrupted reply are dropped until its terminal.
-  private interruptedReplyId: string | null = null;
+  // Replies already asked to stop: their deltas in flight are dropped until the terminal.
+  private readonly stoppedReplies = new Set<string>();
 
   constructor(private readonly options: CompanionGatewayClientOptions) {
     this.clock = options.clock ?? (() => new Date());
     this.requestIdFactory = options.requestIdFactory ?? (() => globalThis.crypto.randomUUID());
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000;
-    this.embodimentRequests = new BrowserEmbodimentRequests({
-      requestId: this.requestIdFactory,
-      timeoutMs: this.handshakeTimeoutMs,
-      send: (requestId, resource, body) => {
-        this.sendAction(resource, resource === 'embodiment.status' ? 'companion.read' : 'embodiment.handoff', body, { requestId });
-      },
-      abandon: requestId => { this.pending.delete(requestId); },
-    });
     this.maxBufferedAudioBytes = options.maxBufferedAudioBytes
       ?? DEFAULT_MAX_BUFFERED_AUDIO_BYTES;
     this.maxPendingAudioFrames = options.maxPendingAudioFrames
@@ -182,10 +178,6 @@ export class CompanionGatewayClient {
     const wrapped = listener as Listener;
     listeners.add(wrapped);
     return () => listeners?.delete(wrapped);
-  }
-
-  get primaryEmbodiment(): BrowserEmbodimentPort | undefined {
-    return this.ready ? this.embodimentPort : undefined;
   }
 
   snapshot(): SatelliteHubSnapshot {
@@ -226,15 +218,8 @@ export class CompanionGatewayClient {
       this.attachSocketListener(socket, 'open', () => {
         if (this.socket !== socket) return;
         this.setState('connected');
-        socket.send(JSON.stringify({
-          schemaVersion: 1,
-          type: 'session.configure',
-          eventCapabilities: [
-            COMPANION_APPROVALS_V2_CAPABILITY,
-            COMPANION_UI_REPLY_DELTAS_CAPABILITY,
-            COMPANION_UI_THREAD_HISTORY_CAPABILITY,
-          ],
-        }));
+        this.unansweredConfigures = 0;
+        this.configure(socket);
       });
       this.attachSocketListener(socket, 'message', (raw) => {
         void this.handleRawSocketMessage(raw, socket).then((becameReady) => {
@@ -251,15 +236,13 @@ export class CompanionGatewayClient {
           settle(new Error('Companion gateway closed before attachment was ready'));
           return;
         }
-        this.embodimentRequests.reset(new Error('The companion disconnected. Reconnect to read its embodiment status.'));
         this.clearAudio(new Error('Companion gateway closed during audio startup'));
         this.socket = null;
         this.ready = false;
         this.pending.clear();
         this.replyStreams.clear();
-        this.interruptedReplyId = null;
-        this.activeInteraction = null;
-        this.lastCompletedInteraction = null;
+        this.stoppedReplies.clear();
+        this.lastSpokenInteraction = null;
         this.authorizedShardId = null;
         this.session = {};
         this.setState('closed');
@@ -269,16 +252,55 @@ export class CompanionGatewayClient {
     });
   }
 
+  private configure(socket: SatelliteHubWebSocketLike): void {
+    this.unansweredConfigures += 1;
+    socket.send(JSON.stringify({
+      schemaVersion: 1,
+      type: 'session.configure',
+      eventCapabilities: [
+        COMPANION_APPROVALS_V2_CAPABILITY,
+        COMPANION_UI_REPLY_DELTAS_CAPABILITY,
+        COMPANION_UI_THREAD_HISTORY_CAPABILITY,
+        ...(this.bodyShown ? [COMPANION_EMBODIMENT_CAPABILITY] : []),
+        ...(this.speechWanted ? [COMPANION_UI_SPEECH_CAPABILITY] : []),
+      ],
+    }));
+  }
+
+  /**
+   * Says whether this page draws her body. While it does, her movements arrive as
+   * `embodiment.action`, beginning with how she looks now, and she knows that somebody can see them.
+   */
+  setBodyShown(shown: boolean): void {
+    if (this.bodyShown === shown) return;
+    this.bodyShown = shown;
+    this.configureAgain();
+  }
+
+  /**
+   * Says whether her replies to this page should be read aloud. The session
+   * answers with `speech.v1` where the gateway can speak.
+   */
+  setSpeechWanted(wanted: boolean): void {
+    if (this.speechWanted === wanted) return;
+    this.speechWanted = wanted;
+    this.configureAgain();
+  }
+
+  private configureAgain(): void {
+    const { socket } = this;
+    // Before that the first configure will say it.
+    if (socket?.readyState === SOCKET_OPEN && (this.ready || this.unansweredConfigures > 0)) this.configure(socket);
+  }
+
   disconnect(): void {
-    this.embodimentRequests.reset(new Error('The companion disconnected. Reconnect to read its embodiment status.'));
     const socket = this.socket;
     this.socket = null;
     this.ready = false;
     this.pending.clear();
     this.replyStreams.clear();
-    this.interruptedReplyId = null;
-    this.activeInteraction = null;
-    this.lastCompletedInteraction = null;
+    this.stoppedReplies.clear();
+    this.lastSpokenInteraction = null;
     this.authorizedShardId = null;
     this.clearAudio(new Error('Companion gateway disconnected during audio streaming'));
     this.session = {};
@@ -296,26 +318,13 @@ export class CompanionGatewayClient {
       throw this.emitLocalError('Selected shard has not been reauthorized', true);
     }
     if (options?.interrupt) {
-      if (this.session.capabilities?.control?.includes('interrupt')) this.interrupt();
+      // A new message talks over speech; a typed reply in progress is left to finish.
+      if (this.speaks()) this.interrupt();
       this.emitInbound({ type: 'action', data: 'pause-audio' });
     }
-    const requestId = shardId
-      ? this.sendAction(
-          'shards.interact',
-          'companion.interact',
-          { shardId, content },
-          { shardId },
-        )
-      : this.sendAction(
-          'conversation.interact',
-          'companion.interact',
-          { content },
-        );
-    this.activeInteraction = {
-      requestId,
-      ...(shardId ? { shardId } : {}),
-    };
-    this.lastCompletedInteraction = null;
+    if (shardId) this.sendAction('shards.interact', 'companion.interact', { shardId, content }, { shardId });
+    else this.sendAction('conversation.interact', 'companion.interact', { content });
+    this.lastSpokenInteraction = null;
     this.emitInbound({ type: 'message', data: { role: 'user', content, final: true } });
   }
 
@@ -412,10 +421,26 @@ export class CompanionGatewayClient {
     return stopped.promise;
   }
 
+  private speaks(): boolean {
+    return Boolean(this.session.capabilities?.output?.includes('streamed_audio'));
+  }
+
+  /** The oldest reply still being generated: the companion answers a thread in order. */
+  private runningInteraction(): PromptInteraction | null {
+    for (const [requestId, { resource, shardId }] of this.pending) {
+      if (this.stoppedReplies.has(requestId)) continue;
+      if (STREAMED_REPLY_RESOURCES.has(resource)) return { requestId };
+      // The gateway lets only a session that can hear speech stop a shard.
+      if (resource === 'shards.interact' && this.speaks()) return { requestId, ...(shardId ? { shardId } : {}) };
+    }
+    return null;
+  }
+
   interrupt(): void {
+    const running = this.runningInteraction();
     const audio = this.activeAudio;
     const socket = this.socket;
-    if (audio?.phase === 'ready' && (audio.turnActive || !this.activeInteraction)
+    if (audio?.phase === 'ready' && (audio.turnActive || !running)
       && socket?.readyState === SOCKET_OPEN) {
       try {
         socket.send(JSON.stringify({
@@ -428,10 +453,10 @@ export class CompanionGatewayClient {
       }
       return;
     }
-    const interaction = this.activeInteraction ?? this.lastCompletedInteraction;
+    const interaction = running ?? this.lastSpokenInteraction;
     if (!interaction) return;
     const { requestId: interactionId, shardId } = interaction;
-    if (this.replyStreams.has(interactionId)) this.interruptedReplyId = interactionId;
+    if (running) this.stoppedReplies.add(interactionId);
     this.sendAction(
       shardId ? 'shards.interrupt' : 'conversation.interrupt',
       'companion.interact',
@@ -450,6 +475,7 @@ export class CompanionGatewayClient {
   /** True when the gateway granted this session its main-thread history read. */
   canReadThreadHistory(): boolean {
     return this.ready
+      && this.socket?.readyState === SOCKET_OPEN
       && Boolean(this.session.eventCapabilities?.includes(COMPANION_UI_THREAD_HISTORY_CAPABILITY));
   }
 
@@ -530,7 +556,7 @@ export class CompanionGatewayClient {
 
   private sendAction(
     resource: CompanionUiResource,
-    action: 'companion.read' | 'companion.interact' | 'confirmations.resolve' | 'artifacts.read' | 'embodiment.handoff',
+    action: 'companion.read' | 'companion.interact' | 'confirmations.resolve' | 'artifacts.read',
     body: Record<string, unknown>,
     options: SendActionOptions = {},
   ): string {
@@ -576,9 +602,12 @@ export class CompanionGatewayClient {
     }
     const ready = parseAttachmentReady(value);
     if (ready) {
-      if (this.ready) return this.failProtocol('Duplicate attachment-ready frame');
-      this.applyReady(ready);
-      return true;
+      if (this.unansweredConfigures === 0) return this.failProtocol('Duplicate attachment-ready frame');
+      this.unansweredConfigures -= 1;
+      if (!this.ready) { this.applyReady(ready); return true; }
+      this.session = { ...this.session, eventCapabilities: [...ready.eventCapabilities] };
+      this.emit('session', cloneGatewaySession(this.session));
+      return false;
     }
     const audioFrame = parseCompanionUiAudioServerFrame(value);
     if (audioFrame) return this.consumeAudioFrame(audioFrame);
@@ -598,10 +627,8 @@ export class CompanionGatewayClient {
     if (!result.ok && result.failure === 'cancelled') return this.consumeCancelled(result.requestId);
     if (!result.ok) {
       if (result.failure === 'internal_error') {
-        this.embodimentRequests.reset(new Error('The embodiment request failed on the server. Refresh its status before trying again.'));
         this.emitLocalError('Companion action failed on the server', true);
       } else {
-        this.embodimentRequests.reset(new Error('The embodiment request was denied. Refresh its status before trying again.'));
         this.emitLocalError('Companion action was denied', true);
       }
       return false;
@@ -609,6 +636,7 @@ export class CompanionGatewayClient {
     const pending = this.pending.get(result.requestId);
     if (!pending) return this.failProtocol('Companion result did not match a pending request');
     this.pending.delete(result.requestId);
+    this.stoppedReplies.delete(result.requestId);
     this.consumeResult(result.requestId, pending, result.result);
     return false;
   }
@@ -628,7 +656,7 @@ export class CompanionGatewayClient {
       return this.failProtocol('Companion reply delta arrived out of sequence');
     }
     stream.nextSequence += 1;
-    if (this.interruptedReplyId === requestId || this.session.activeShardId) return false;
+    if (this.stoppedReplies.has(requestId) || this.session.activeShardId) return false;
     stream.rendered = true;
     this.emitInbound({
       type: 'message',
@@ -640,14 +668,12 @@ export class CompanionGatewayClient {
   /** An interrupted turn's terminal: stop rendering it and keep the socket. */
   private consumeCancelled(requestId: string): false {
     const pending = this.pending.get(requestId);
-    if (!pending || !STREAMED_REPLY_RESOURCES.has(pending.resource)) {
+    if (!pending || (pending.resource !== 'shards.interact' && !STREAMED_REPLY_RESOURCES.has(pending.resource))) {
       return this.failProtocol('Companion cancellation did not match a pending reply');
     }
     this.pending.delete(requestId);
+    this.stoppedReplies.delete(requestId);
     this.replyStreams.delete(requestId);
-    if (this.interruptedReplyId === requestId) this.interruptedReplyId = null;
-    if (this.activeInteraction?.requestId === requestId) this.activeInteraction = null;
-    if (this.lastCompletedInteraction?.requestId === requestId) this.lastCompletedInteraction = null;
     this.emitAssistantInterrupted();
     return false;
   }
@@ -656,12 +682,11 @@ export class CompanionGatewayClient {
   private finishReplyStream(requestId: string): boolean {
     const stream = this.replyStreams.get(requestId);
     this.replyStreams.delete(requestId);
-    if (this.interruptedReplyId === requestId) this.interruptedReplyId = null;
     return stream?.rendered === true;
   }
 
   private applyReady(ready: AttachmentReady): void {
-    this.lastCompletedInteraction = null;
+    this.lastSpokenInteraction = null;
     const capabilities = mapCapabilities(ready.capabilities, ready.telemetryScopes);
     this.session = {
       deviceId: ready.device.id,
@@ -671,15 +696,6 @@ export class CompanionGatewayClient {
       eventCapabilities: [...ready.eventCapabilities],
       canListShards: ready.telemetryScopes.includes('status'),
     };
-    const port: BrowserEmbodimentPort = Object.freeze({
-      read: () => this.primaryEmbodiment === port
-        ? this.embodimentRequests.read()
-        : Promise.reject(new Error('This companion attachment is no longer current.')),
-      handoff: (expectedGeneration: number) => this.primaryEmbodiment === port
-        ? this.embodimentRequests.handoff(expectedGeneration)
-        : Promise.reject(new Error('This companion attachment is no longer current.')),
-    });
-    this.embodimentPort = port;
     this.ready = true;
     this.setState('ready');
     this.emit('session', cloneGatewaySession(this.session));
@@ -749,12 +765,6 @@ export class CompanionGatewayClient {
 
   private consumeResult(requestId: string, pending: PendingAction, result: unknown): void {
     switch (pending.resource) {
-      case 'embodiment.status':
-      case 'embodiment.handoff':
-        if (!this.embodimentRequests.consume(requestId, result)) {
-          this.failProtocol('Primary embodiment result was malformed');
-        }
-        return;
       case 'conversation.history': {
         const messages = parseThreadHistory(result);
         if (!messages) {
@@ -773,11 +783,8 @@ export class CompanionGatewayClient {
           this.failProtocol('Companion response was malformed');
           return;
         }
-        if (pending.resource === 'conversation.interact'
-          && this.activeInteraction?.requestId === requestId
-          && this.activeInteraction.shardId === undefined) {
-          this.lastCompletedInteraction = this.activeInteraction;
-          this.activeInteraction = null;
+        if (pending.resource === 'conversation.interact' && this.speaks()) {
+          this.lastSpokenInteraction = { requestId };
         }
         if (response.content
           && (pending.resource !== 'conversation.interact' || !this.session.activeShardId)) {
@@ -837,11 +844,7 @@ export class CompanionGatewayClient {
           this.failProtocol('Shard response was malformed');
           return;
         }
-        if (this.activeInteraction?.requestId === requestId
-          && this.activeInteraction.shardId === shardId) {
-          this.lastCompletedInteraction = this.activeInteraction;
-          this.activeInteraction = null;
-        }
+        if (this.speaks()) this.lastSpokenInteraction = { requestId, shardId };
         if (response.content && this.session.activeShardId === shardId
           && this.authorizedShardId === shardId) {
           this.emitInbound({
@@ -856,12 +859,7 @@ export class CompanionGatewayClient {
           this.failProtocol('Interrupt result was malformed');
           return;
         }
-        if (this.activeInteraction?.requestId === pending.interactionId) {
-          this.activeInteraction = null;
-        }
-        if (this.lastCompletedInteraction?.requestId === pending.interactionId) {
-          this.lastCompletedInteraction = null;
-        }
+        this.forgetSpokenInteraction(pending.interactionId);
         return;
       case 'shards.interrupt': {
         const shardId = pending.shardId;
@@ -870,17 +868,7 @@ export class CompanionGatewayClient {
           this.failProtocol('Shard interrupt result was malformed');
           return;
         }
-        const activeInteraction = this.activeInteraction;
-        if (activeInteraction
-          && activeInteraction.requestId === pending.interactionId
-          && activeInteraction.shardId === shardId) {
-          this.activeInteraction = null;
-        }
-        const completedInteraction = this.lastCompletedInteraction;
-        if (completedInteraction && completedInteraction.requestId === pending.interactionId
-          && completedInteraction.shardId === shardId) {
-          this.lastCompletedInteraction = null;
-        }
+        this.forgetSpokenInteraction(pending.interactionId);
         return;
       }
       case 'confirmations.resolve': {
@@ -914,6 +902,10 @@ export class CompanionGatewayClient {
         });
       }
     }
+  }
+
+  private forgetSpokenInteraction(interactionId: string | undefined): void {
+    if (this.lastSpokenInteraction?.requestId === interactionId) this.lastSpokenInteraction = null;
   }
 
   /** Clears the live assistant partial through the store's existing reducer. */
@@ -963,7 +955,6 @@ export class CompanionGatewayClient {
   private emitLocalError(message: string, recoverable: boolean, cause?: unknown): Error {
     const error = cause instanceof Error ? cause : new Error(message);
     if (!recoverable) {
-      this.embodimentRequests.reset(new Error('The companion connection failed. Reconnect to read its embodiment status.'));
       this.ready = false;
       this.setState('error');
     }

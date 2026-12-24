@@ -40,8 +40,6 @@ export interface OpenAICompatibleEndpointModelConfig {
   api?: OpenAICompatibleApi;
   /** Reviewed per-million-token catalog cost used for estimates. */
   cost?: ModelRegistryCostMetadata;
-  /** Format for reasoning parameter — required when reasoning: true */
-  thinkingFormat?: 'openai' | 'zai' | 'qwen';
   /** Provider level names for reasoning efforts, from the card or the catalogue entry. */
   thinkingLevelMap?: ThinkingLevelMap;
   /**
@@ -55,17 +53,21 @@ export interface OpenAICompatibleEndpointModelConfig {
   requiresReasoningContent?: boolean;
 }
 
+/**
+ * How an endpoint is told to reason or not, where that is not a plain `reasoning_effort`. pi-ai works
+ * most of these out from the host; stated on the model, `switchesReasoningOff` reads the same answer.
+ */
 function resolveRoutedThinkingFormat(
-  modelId: string,
-  configured: OpenAICompatibleEndpointModelConfig['thinkingFormat'],
-): OpenAICompatibleEndpointModelConfig['thinkingFormat'] | 'openrouter' {
-  if (configured) return configured;
+  { provider, modelId, baseUrl }: OpenAICompatibleEndpointModelConfig,
+): 'openrouter' | 'zai' | 'deepseek' | undefined {
   // Routed endpoint model ids use the first path segment as the upstream
   // protocol owner. Preserve that explicit OpenRouter namespace so pi-ai emits
   // `reasoning: { effort: "none" }` when thinking is not enabled. Treating the
   // same id as generic OpenAI omits the off control, and GLM-4.5V defaults to
   // thinking until it can exhaust the response budget without answer text.
-  return modelId.startsWith('openrouter/') ? 'openrouter' : undefined;
+  if (provider === 'openrouter' || modelId.startsWith('openrouter/')) return 'openrouter';
+  if (usesDirectZaiEndpoint(baseUrl)) return 'zai';
+  return /^https?:\/\/api\.deepseek\.com(?=[:/]|$)/iu.test(baseUrl.trim()) ? 'deepseek' : undefined;
 }
 
 export function usesDirectZaiEndpoint(baseUrl: string): boolean {
@@ -102,7 +104,7 @@ export function resolveRegisteredModel(
     ...model,
     api: 'openai-completions',
     baseUrl: `${model.baseUrl}/v1`,
-    compat: { cacheControlFormat: 'anthropic' },
+    compat: { cacheControlFormat: 'anthropic', thinkingFormat: 'openrouter' },
   };
 }
 
@@ -133,7 +135,7 @@ export function createOpenAICompatibleEndpointModel(
   config: OpenAICompatibleEndpointModelConfig,
  ): Model<OpenAICompatibleApi> {
   const routeLabel = config.routeLabel?.trim() || 'routed endpoint';
-  const thinkingFormat = resolveRoutedThinkingFormat(config.modelId, config.thinkingFormat);
+  const thinkingFormat = resolveRoutedThinkingFormat(config);
   return {
     id: config.modelId,
     name: `${config.modelId} (via ${routeLabel})`,
@@ -165,6 +167,33 @@ export function createOpenAICompatibleEndpointModel(
       ...(config.requiresReasoningContent ? { requiresReasoningContentOnAssistantMessages: true } : {}),
     },
   };
+}
+
+/**
+ * Whether pi-ai switches a reasoning model off when the call names no effort. That is up to the API and,
+ * for chat completions, to the format of the control. False where we do not know it.
+ */
+export function switchesReasoningOff(model: Model<Api>): boolean {
+  const off = model.thinkingLevelMap?.off;
+  if (off === null) return false;
+  const format = (model.compat as Model<'openai-completions'>['compat'])?.thinkingFormat ?? 'openai';
+  switch (model.api === 'openai-completions' ? format : model.api) {
+    case 'openai':
+    case 'mistral-conversations':
+      return off !== undefined;
+    case 'openrouter':
+    case 'zai':
+    case 'deepseek':
+    case 'qwen':
+    case 'together':
+    case 'anthropic-messages':
+    case 'google-generative-ai':
+      return true;
+    case 'openai-responses':
+      return model.provider !== 'github-copilot';
+    default:
+      return false;
+  }
 }
 
 /** What pi-ai sends: a model's own flag, else developer on every Responses endpoint and on OpenAI's. */

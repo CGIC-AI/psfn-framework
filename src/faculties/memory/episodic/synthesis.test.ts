@@ -76,7 +76,8 @@ describe('EpisodicSynthesizer', () => {
     expect(result.linkedArcs[0]).toMatchObject({
       sourceEpisodeId: result.createdEpisodes[0].id,
       targetEpisodeId: result.createdEpisodes[1].id,
-      arcKind: 'continuation',
+      // Shared words link the episodes but do not make them one topic (kwt13).
+      arcKind: 'same_theme',
     });
 
     const episodes = await store.searchByTime({
@@ -450,18 +451,22 @@ describe('EpisodicSynthesizer', () => {
       },
     ] as const;
 
+    // Both conversations carry the same report, so the link is concrete and the
+    // wording decides the kind.
+    const sharedReport = { artifacts: [{ artifactId: 'atlas-validation-report' }] };
+
     for (const testCase of cases) {
       const store = makeStore();
         const sessionReader = {
           getRecentMessages: () => [
-            entry(10, '2026-04-01T10:00:00.000Z', 'user', 'Atlas project baseline validation plan.'),
+            entry(10, '2026-04-01T10:00:00.000Z', 'user', 'Atlas project baseline validation plan.', sharedReport),
             entry(11, '2026-04-01T10:02:00.000Z', 'assistant', 'Atlas project baseline validation is captured.'),
             entry(
               12,
               '2026-04-01T12:00:00.000Z',
               'user',
               testCase.target,
-              testCase.metadataOverrides ?? {},
+              { ...sharedReport, ...testCase.metadataOverrides },
             ),
             entry(
               13,
@@ -658,6 +663,23 @@ describe('EpisodicSynthesizer', () => {
       gapSplitMinutes: 45,
       maxEpisodesPerRun: 10,
       transcriptMessageLimit: 20,
+      // The segmenter names the trip the same way each time: that label, not the
+      // shared words, makes the four conversations one topic (kwt13).
+      topicSegmentation: {
+        enabled: true,
+        llmProvider: {
+          complete: async () => ({
+            content: JSON.stringify({
+              segments: [{ start_index: 0, end_index: 1, topic: 'Sicily trip planning follow-up', status: 'closed' }],
+            }),
+            toolCalls: [],
+            model: 'test-model',
+            inputTokens: 0,
+            outputTokens: 0,
+            stopReason: 'stop',
+          }),
+        },
+      },
     });
 
     const result = await synthesizer.run({

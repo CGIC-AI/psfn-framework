@@ -129,18 +129,17 @@ export function evaluateAmbientPresenceEligibility(
     0,
     Math.floor(input.minNoteIntervalMs ?? DEFAULT_AMBIENT_PRESENCE_MIN_NOTE_INTERVAL_MS),
   );
-  const sessionId = input.session?.sessionId;
-
-  if (!sessionId) {
+  if (!input.session?.sessionId) {
     return { allowed: false, reason: 'no_recent_session', nowMs };
   }
+  const { sessionId, channelId } = input.session;
   if (isInternalSessionId(sessionId)) {
     return { allowed: false, reason: 'internal_session', nowMs, sessionId };
   }
 
   // E3.3: public structural access is the privacy boundary; broadcast
   // surfaces are always 'public', so the pair check is subsumed.
-  if (classifyChannelDisclosure(sessionId).channelPrivacy === 'public') {
+  if (classifyChannelDisclosure(channelId).channelPrivacy === 'public') {
     return { allowed: false, reason: 'privacy_boundary', nowMs, sessionId };
   }
 

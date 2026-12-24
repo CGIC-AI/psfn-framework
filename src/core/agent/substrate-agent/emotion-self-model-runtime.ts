@@ -1,4 +1,8 @@
-import { EmotionAppraisal, type EmotionAppraisalEntry } from '../../emotion/appraisal.js';
+import {
+  EmotionAppraisal,
+  type EmotionAppraisalEntry,
+  type EmotionAppraisalResult,
+} from '../../emotion/appraisal.js';
 import type { EmotionAppraisalStateSnapshot } from '../../emotion/appraisal-state.js';
 import type { EmotionObserver, EmotionObserverResult } from '../../emotion/observer.js';
 import { EmotionState, type EmotionObservation, type EmotionStateSnapshot, type VADVector } from '../../emotion/state.js';
@@ -39,7 +43,9 @@ import type { EmotionalSnapshot } from '../../contacts/store/emotional-baseline.
 import type { SessionManager } from '../../session/manager.js';
 import type { CapturedSessionReads } from '../../session/manager/captured-session-owner.js';
 import type { SessionEntry } from '../../session/types.js';
-import type { ConversationScope } from '../../session/conversation-scope.js';
+import { resolveCompanionChatAudience, type ConversationScope } from '../../session/conversation-scope.js';
+import { isCompanionDmChannel } from '../../../shared/contracts/companion-channels.js';
+import { isCompanionExchangeThread } from '../../intention/concern-visibility.js';
 import { isIntentionAppraisalArtifact } from '../../session/entry-attribution.js';
 import { isRuntimeAuthoredFallbackSessionEntry } from '../../session/runtime-fallback-provenance.js';
 import { isIntakeFirewallNoticeText } from '../../cogsec/intake-firewall-notice-templates.js';
@@ -58,23 +64,8 @@ import type { TrustLevel } from '../../../system/trust/types.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import type { LLMProviderPort } from '../contracts.js';
 import type { DeterministicGateEvent } from '../../../shared/event-bus.js';
-import type { CompanionEmotionSnapshotTrigger } from '../../../shared/contracts/companion-relay.js';
 import type { NarrativeEmotionAppraisalSettings } from '../../../system/config/narrative-emotion-appraisal-config.js';
 import type { NarrativeAppraisalDriftDecision } from '../../emotion/narrative-appraisal-drift.js';
-
-/**
- * A content-free emotion projection handed to the companion emotion relay
- * (bead psfn-framework-7ang.1). Carries only the aggregate numeric signals; the
- * receiver redacts further before anything crosses the relay boundary.
- */
-export interface EmotionSnapshotRelayInput {
-  trigger: CompanionEmotionSnapshotTrigger;
-  vad: VADVector;
-  mood: VADVector;
-  discrete: Record<string, number>;
-  confidence: number;
-  channelId: string;
-}
 
 const TOP_EMOTION_COUNT = 3;
 const MIN_TOP_EMOTION_SCORE = 0.05;
@@ -153,14 +144,6 @@ export interface EmotionSelfModelRuntimeOptions {
    * thread it (tests) keep working with no emission.
    */
   onEmotionAppraisalGateEvent?: (event: DeterministicGateEvent) => void;
-  /**
-   * Companion emotion relay sink (bead psfn-framework-7ang.1). Invoked when a
-   * post-turn appraisal fires on a `vad_shift`, so the satellite receives a
-   * responsive emotion update on a significant movement (the steady per-turn
-   * snapshot is emitted separately from the turn path). Optional: callers that
-   * do not thread it (tests, minimal runtimes) emit no vad-shift snapshot.
-   */
-  onEmotionSnapshot?: (snapshot: EmotionSnapshotRelayInput) => void;
 }
 
 export class EmotionSelfModelRuntime {
@@ -216,12 +199,9 @@ export class EmotionSelfModelRuntime {
   // continuity gap (reload); refreshed each turn by computeInternalStateForTurn.
   private currentSituatedLocation: SituatedLocation | null = null;
   private readonly logger: EmotionSelfModelRuntimeLogger;
-  private readonly onEmotionSnapshot:
-    ((snapshot: EmotionSnapshotRelayInput) => void) | null;
 
   constructor(options: EmotionSelfModelRuntimeOptions) {
     this.sessionManager = options.sessionManager;
-    this.onEmotionSnapshot = options.onEmotionSnapshot ?? null;
     this.getActiveConcernProvider = options.getActiveConcernProvider;
     this.getPendingFollowUpProvider = options.getPendingFollowUpProvider;
     this.getContactStore = options.getContactStore;
@@ -378,9 +358,9 @@ export class EmotionSelfModelRuntime {
   }
 
   /** Content-free count for observer/coherence telemetry; null means the provider is unwired. */
-  getActiveConcernCount(canonicalContactKey?: string): number | null {
+  getActiveConcernCount(canonicalContactKey: string | undefined, channelId: string): number | null {
     if (!this.getActiveConcernProvider()) return null;
-    return this.resolveInternalStateActiveConcerns(canonicalContactKey).length;
+    return this.resolveInternalStateActiveConcerns(canonicalContactKey, channelId).length;
   }
 
   async computeInternalStateForTurn(input: {
@@ -401,11 +381,14 @@ export class EmotionSelfModelRuntime {
     // closed) SessionManager.
     capturedSessionReads?: CapturedSessionReads;
   }): Promise<InternalState> {
-    const activeConcerns = this.resolveInternalStateActiveConcerns(input.canonicalContactKey);
+    const audienceChannelId = (input.conversationScope && resolveCompanionChatAudience(input.conversationScope))
+      ?? input.message.channelId;
+    const activeConcerns = this.resolveInternalStateActiveConcerns(input.canonicalContactKey, audienceChannelId);
     const pendingFollowUps = await resolveInternalStatePendingFollowUps(
       this.getPendingFollowUpProvider(),
       input.canonicalContactKey,
-      input.sessionChannelId,
+      audienceChannelId,
+      this.sessionManager,
     );
     const [contactEmotionalSnapshot, lastSeenDeltaSeconds] = await Promise.all([
       this.resolveContactEmotionalSnapshot(input.canonicalContactKey),
@@ -544,6 +527,7 @@ export class EmotionSelfModelRuntime {
   async triggerEmotionAppraisal(params: {
     sessionChannelId: string;
     turnId: TurnID;
+    turnCompletedAtMs: number;
     appraisalState: EmotionAppraisalStateSnapshot;
     templateVariables: Record<string, string> | undefined;
     // E1.5: turn ConversationScope, plumbed as an available input for the
@@ -559,8 +543,8 @@ export class EmotionSelfModelRuntime {
     /** fxt1: the granting welfare job id, re-verified gateway-side. */
     welfareGrantJobId?: string;
     driftDecision?: NarrativeAppraisalDriftDecision;
-  }): Promise<void> {
-    if (!this.emotionAppraisal) return;
+  }): Promise<EmotionAppraisalResult | undefined> {
+    if (!this.emotionAppraisal) return undefined;
 
     const manager = this.sessionManager as SessionManager & {
       getRecentMessages?: (channelId: string, limit?: number) => Array<{
@@ -573,7 +557,7 @@ export class EmotionSelfModelRuntime {
       if (this.emotionRuntimeRequired) {
         throw new Error('Emotion appraisal runtime requires SessionManager.getRecentMessages');
       }
-      return;
+      return undefined;
     }
 
     const recentEntries = params.recentEntries !== undefined
@@ -595,6 +579,7 @@ export class EmotionSelfModelRuntime {
     const result = await this.emotionAppraisal.maybeAppraise({
       sessionId: params.sessionChannelId,
       turnId: params.turnId,
+      turnCompletedAtMs: params.turnCompletedAtMs,
       appraisalState: params.appraisalState,
       recentMessages,
       personalityTraits: this.resolveEmotionPersonalityTraits(params.templateVariables),
@@ -612,20 +597,8 @@ export class EmotionSelfModelRuntime {
         trigger: result.trigger,
         delta: result.delta,
       });
-      // 7ang.1: a significant VAD movement gets a responsive relay snapshot.
-      // Sourced from the content-free appraisal projection (no concerns/salient
-      // text); the emotional axes are exactly what the redactor whitelists.
-      if (result.trigger === 'vad_shift' && this.onEmotionSnapshot) {
-        this.onEmotionSnapshot({
-          trigger: 'vad_shift',
-          vad: { ...params.appraisalState.emotional.vad },
-          mood: { ...params.appraisalState.emotional.mood },
-          discrete: { ...params.appraisalState.emotional.discreteEmotions },
-          confidence: params.appraisalState.emotional.confidence,
-          channelId: params.sessionChannelId,
-        });
-      }
     }
+    return result;
   }
 
   /**
@@ -967,14 +940,20 @@ export class EmotionSelfModelRuntime {
     });
   }
 
-  private resolveInternalStateActiveConcerns(canonicalContactKey?: string): ActiveConcern[] {
+  private resolveInternalStateActiveConcerns(
+    canonicalContactKey: string | undefined,
+    channelId: string,
+  ): ActiveConcern[] {
     const activeConcernProvider = this.getActiveConcernProvider();
     if (!activeConcernProvider) return [];
     const concerns = activeConcernProvider.getActiveConcerns(canonicalContactKey);
     if (!Array.isArray(concerns)) {
       throw new Error('Active concern provider returned an invalid payload for InternalState computation');
     }
-    return concerns;
+    // A companion chat counts and feels only the threads of that exchange.
+    return isCompanionDmChannel(channelId)
+      ? concerns.filter(concern => isCompanionExchangeThread(concern, canonicalContactKey))
+      : concerns;
   }
 
   private async resolveContactEmotionalSnapshot(canonicalContactKey?: string): Promise<EmotionalSnapshot | null> {

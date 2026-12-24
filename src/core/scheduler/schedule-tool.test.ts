@@ -8,6 +8,10 @@ import type {
   PendingFollowUp,
   PendingFollowUpCreateInput,
 } from '../intention/pending-follow-ups.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ReflectionPolicyStore } from './reflection-policy.js';
 import { createScheduleTool } from './schedule-tool.js';
 import { Scheduler } from './scheduler.js';
 import type {
@@ -216,6 +220,9 @@ describe('schedule tool', () => {
   it.each([
     ['a prefixed destination', 'discord:dm:not-a-snowflake'],
     ['a value outside the unsigned 64-bit range', '18446744073709551616'],
+    // Argument validation turns these two into text.
+    ['a short number', 123],
+    ['a boolean', true],
   ])('fails closed before enqueueing %s as a Discord channel id', async (_case, channelId) => {
     const pendingFollowUpStore = createPendingFollowUpStore();
     const { tool } = createTool({ pendingFollowUpStore });
@@ -440,8 +447,9 @@ describe('schedule tool', () => {
   describe('viewer visibility (o5wf5)', () => {
     const TRUSTED_ROOM = 'api:api-key-owner:kitchen-room';
     const PUBLIC_ROOM = 'api:api-key-stranger:checkin-room';
+    const COMPANION_DM = 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
-    function inRoom<T>(channelId: string, trust: 'trusted' | 'public', fn: () => Promise<T>): Promise<T> {
+    function inRoom<T>(channelId: string, trust: 'primary' | 'trusted' | 'public', fn: () => Promise<T>): Promise<T> {
       return runWithRequestContext({
         callType: 'tool', purpose: 'agent.turn', channelId,
         viewerTrustLevel: trust, viewerChannelPrivacy: 'private',
@@ -478,6 +486,77 @@ describe('schedule tool', () => {
       expect(resultText(ownRoom)).toContain('retirement dinner');
     });
 
+    it('shows the name the companion gave a planned prompt only to its owner in private', async () => {
+      const { tool } = createTool();
+      const list = () => executeScheduleCallAsViewer(tool, { action: 'list' });
+      await inRoom(TRUSTED_ROOM, 'trusted', () => executeScheduleCallAsViewer(tool, {
+        action: 'schedule_prompt',
+        name: 'Ask how the surprise dinner went',
+        prompt: 'Ask how the surprise dinner at the harbor bistro went.',
+        delay_minutes: 30,
+      }));
+
+      for (const listed of [
+        await inRoom(PUBLIC_ROOM, 'public', list),
+        await inRoom(TRUSTED_ROOM, 'trusted', list),
+        await inRoom(COMPANION_DM, 'primary', list),
+      ]) {
+        expect(resultText(listed)).not.toContain('surprise dinner');
+        expect(JSON.parse(resultText(listed))).toMatchObject({ counts: { plannedTasks: 0 }, withheldByVisibility: 1 });
+      }
+      expect(resultText(await asOwner(list))).toContain('surprise dinner');
+    });
+
+    // She writes a template in any conversation, and nothing records which one (2dkv1).
+    it('shows reflection templates and what a run of one wrote only to her owner in private', async () => {
+      const directory = mkdtempSync(join(tmpdir(), 'psfn-schedule-templates-'));
+      try {
+        const reflectionPolicyStore = new ReflectionPolicyStore(join(directory, 'reflection-policy.json'));
+        const runTemplate = vi.fn(async (templateId: string) => ({
+          templateId, templateName: 'Morgan biopsy week', reflection: 'Morgan is scared of the biopsy result.', queued: false,
+        }));
+        const { tool } = createTool({ reflectionPolicyStore, runTemplate: runTemplate as never });
+        await inRoom(TRUSTED_ROOM, 'trusted', () => executeScheduleCallAsViewer(tool, {
+          action: 'update_template',
+          id: 'hard-week',
+          name: 'Morgan biopsy week',
+          prompt: 'Think about how scared Morgan is of the biopsy result and how to be there.',
+          interval_ms: 86_400_000,
+        }));
+        const count = reflectionPolicyStore.load().templates.length;
+        const read = async (): Promise<Record<'list' | 'templates' | 'ran', string>> => ({
+          list: resultText(await executeScheduleCallAsViewer(tool, { action: 'list' })),
+          templates: resultText(await executeScheduleCallAsViewer(tool, { action: 'list_templates' })),
+          ran: resultText(await executeScheduleCallAsViewer(tool, {
+            action: 'run_template', template_id: 'hard-week', defer_if_busy: false,
+          })),
+        });
+
+        for (const shown of [
+          await inRoom(PUBLIC_ROOM, 'public', read),
+          await inRoom(TRUSTED_ROOM, 'trusted', read),
+          await inRoom(COMPANION_DM, 'primary', read),
+        ]) {
+          expect(Object.values(shown).join()).not.toMatch(/morgan|biopsy/i);
+          expect(JSON.parse(shown.list)).toMatchObject({ counts: { templates: 0 }, templates: [], withheldByVisibility: count });
+          expect(shown.templates).toContain(`Withheld: ${count} `);
+          expect(shown.ran).toBe(
+            'Triggered reflection template "hard-week". What it wrote is shown only in the Partner\'s private conversation.',
+          );
+        }
+        // Her own private lanes hold the owner's trust.
+        for (const channelId of ['api:owner-console', 'internal:reflection:evening']) {
+          const shown = await inRoom(channelId, 'primary', read);
+          expect(shown.list).toContain('Morgan biopsy week');
+          expect(shown.templates).toContain('Think about how scared Morgan is');
+          expect(shown.templates).not.toContain('Withheld');
+          expect(shown.ran).toContain('Morgan is scared of the biopsy result.');
+        }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
     it('refuses to schedule a follow-up into a room the conversation cannot read', async () => {
       const pendingFollowUpStore = createPendingFollowUpStore();
       const { tool } = createTool({ pendingFollowUpStore });
@@ -489,6 +568,28 @@ describe('schedule tool', () => {
       }));
       expect(planted.isError).toBe(true);
       expect(pendingFollowUpStore.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('treats a room without a privacy label as a human DM in a companion DM (2dkv1)', async () => {
+      const UNLABELLED_ROOM = 'discord:100000000000000001';
+      const pendingFollowUpStore = createPendingFollowUpStore();
+      const followUp = { priority: 'medium', timing: 'next_conversation', authorId: 'system:intention', authorName: 'Whisper' } as const;
+      await pendingFollowUpStore.enqueue(
+        { ...followUp, content: 'Ask how the biopsy went.', channelId: UNLABELLED_ROOM, channelType: 'discord' } as PendingFollowUpCreateInput,
+      );
+      await pendingFollowUpStore.enqueue(
+        { ...followUp, content: 'Swap the seed list.', channelId: COMPANION_DM, channelType: 'companion' } as PendingFollowUpCreateInput,
+      );
+      const { tool } = createTool({ pendingFollowUpStore });
+
+      const siblingList = resultText(await inRoom(COMPANION_DM, 'primary', () => executeScheduleCallAsViewer(tool, { action: 'list' })));
+      expect(siblingList).not.toContain('biopsy');
+      expect(siblingList).toContain('Swap the seed list.');
+      expect(JSON.parse(siblingList)).toMatchObject({ counts: { followUps: 1 }, withheldByVisibility: 1 });
+
+      const ownerList = resultText(await executeScheduleCall(tool, { action: 'list' }));
+      expect(ownerList).toContain('biopsy');
+      expect(ownerList).toContain('Swap the seed list.');
     });
   });
 });

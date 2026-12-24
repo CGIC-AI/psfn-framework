@@ -16,17 +16,25 @@ import {
   isToolCallErrorOutcome,
   resolveToolCallOutcome,
 } from '../../shared/contracts/tool-call-outcome.js';
+import {
+  createPseudoToolCallStreamGuard,
+  type PseudoToolCallStreamGuard,
+} from './pseudo-tool-call-guard.js';
 
 const log = createComponentLogger('EventBridge');
 
 export interface EventBridge {
-  /** Set the active channel before calling agent.prompt() */
+  /**
+   * Set the active channel before calling agent.prompt(). A call to one of
+   * `registeredToolNames` that the model writes as text is not streamed.
+   */
   setChannel(
     channelId: string,
     correlation?: Partial<Pick<
       CorrelationMetadata,
       'turnId' | 'requestId' | 'callType' | 'purpose' | 'originType' | 'originStage'
     >>,
+    registeredToolNames?: readonly string[],
   ): number;
   /** Clear the active channel after prompt completes */
   clearChannel(token?: number): void;
@@ -55,8 +63,9 @@ export function createEventBridge(agent: Agent, eventBus: EventBus): EventBridge
   // the reply as raw deltas with no final-text reconciliation, so the strip
   // applied to the accepted turn text alone cannot cover it. Text blocks of a
   // message stream sequentially, so one active stripper suffices: text_start
-  // resets it, text_end flushes withheld chars. A stale stripper left by an
-  // aborted block is discarded, never flushed into a later block's stream.
+  // resets it, text_end or message_end flushes withheld chars. A stale stripper
+  // left by an aborted block is discarded, never flushed into a later block's
+  // stream.
   let activeTextStripper: StreamingHistoryStampStripper | null = null;
   const contextStack: Array<{
     token: number;
@@ -68,6 +77,9 @@ export function createEventBridge(agent: Agent, eventBus: EventBus): EventBridge
     originType?: ObservabilityCallType;
     originStage?: string;
     firstTextCommitted: boolean;
+    // Ahead of the stripper on every delta: all live readers of the reply, the
+    // voice path included, listen behind this bridge (psfn-framework-kdn5s).
+    pseudoToolCallGuard: PseudoToolCallStreamGuard;
   }> = [];
 
   const unsub = agent.subscribe((event: AgentEvent) => {
@@ -81,6 +93,7 @@ export function createEventBridge(agent: Agent, eventBus: EventBus): EventBridge
       purpose,
       originType,
       originStage,
+      pseudoToolCallGuard,
     } = currentContext;
     const shardId = resolveShardId(channelId);
     const withCorrelation = (
@@ -120,19 +133,30 @@ export function createEventBridge(agent: Agent, eventBus: EventBus): EventBridge
     };
 
     switch (event.type) {
+      case 'message_start':
+        // What a message that broke off still held back stays with it.
+        pseudoToolCallGuard.flush();
+        activeTextStripper = null;
+        break;
+      case 'message_end':
+        // The provider stream adapter sends no text_end, so this is where a
+        // reply that ends in withheld text gets the rest of it.
+        activeTextStripper ??= createStreamingHistoryStampStripper();
+        emitTextDelta(activeTextStripper.push(pseudoToolCallGuard.flush()) + activeTextStripper.flush());
+        activeTextStripper = null;
+        break;
       case 'message_update': {
         const delta = event.assistantMessageEvent;
         if (delta.type === 'text_start') {
           activeTextStripper = createStreamingHistoryStampStripper();
-          const text = activeTextStripper.push(getTextFromPartial(delta.partial, delta.contentIndex));
-          emitTextDelta(text);
+          const text = getTextFromPartial(delta.partial, delta.contentIndex);
+          emitTextDelta(activeTextStripper.push(pseudoToolCallGuard.push(text)));
         } else if (delta.type === 'text_delta') {
           // A delta without a preceding text_start means the context attached
           // mid-stream; a fresh stripper still starts at a line start, which
           // is the fail-safe reading for stamp mimicry.
           activeTextStripper ??= createStreamingHistoryStampStripper();
-          const text = activeTextStripper.push(delta.delta);
-          emitTextDelta(text);
+          emitTextDelta(activeTextStripper.push(pseudoToolCallGuard.push(delta.delta)));
         } else if (delta.type === 'text_end') {
           const withheld = activeTextStripper?.flush() ?? '';
           activeTextStripper = null;
@@ -221,6 +245,7 @@ export function createEventBridge(agent: Agent, eventBus: EventBus): EventBridge
         CorrelationMetadata,
         'turnId' | 'requestId' | 'callType' | 'purpose' | 'originType' | 'originStage'
       >>,
+      registeredToolNames: readonly string[] = [],
     ) {
       const token = nextContextToken++;
       contextStack.push({
@@ -233,6 +258,7 @@ export function createEventBridge(agent: Agent, eventBus: EventBus): EventBridge
         ...(correlation?.originType ? { originType: correlation.originType } : {}),
         ...(correlation?.originStage ? { originStage: correlation.originStage } : {}),
         firstTextCommitted: false,
+        pseudoToolCallGuard: createPseudoToolCallStreamGuard(registeredToolNames),
       });
       return token;
     },

@@ -1074,6 +1074,22 @@ describe('contact tools', () => {
       expect(resultText(humanLookup)).not.toContain('Priya');
     });
 
+    it('gives a primary-trust sibling the sibling projection only, never a human contact (2dkv1)', async () => {
+      const { sibling, human } = await seed();
+      const tool = createContactTool(store);
+      const inCompanionDm = <T,>(fn: () => Promise<T>) => runWithRequestContext({
+        callType: 'tool', purpose: 'agent.turn',
+        channelId: 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        viewerTrustLevel: 'primary', viewerChannelPrivacy: 'private', viewerIsDirectMessage: true,
+      }, fn);
+
+      const listed = resultText(await inCompanionDm(() => tool.execute('l', { action: 'list' })));
+      expect(listed).toContain(`${sibling.id}: Vega [fleet sibling companion]`);
+      expect(listed).not.toContain('Priya');
+      const humanLookup = resultText(await inCompanionDm(() => tool.execute('k', { action: 'lookup', contactId: human.id })));
+      expect(humanLookup).toContain(`No contact found for contactId "${human.id}"`);
+    });
+
     it('keeps full records for the owner', async () => {
       const { human } = await seed();
       const listed = resultText(await createContactTool(store).execute('o', { action: 'list' }));

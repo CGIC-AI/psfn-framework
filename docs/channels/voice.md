@@ -190,19 +190,37 @@ it.
 ### Where a turn ends
 
 Every STT connector marks the end of what a person said with `utteranceFinal`.
-Deepgram and Scribe decide that themselves, Scribe after 0.7 seconds of silence.
-A server that only takes whole recordings cannot, so the gateway finds the turns
-for `speech_server` (`stt/speech-turn-detector.ts`, `stt/batch-stt.ts`):
+Deepgram decides that itself. For `elevenlabs` and `speech_server` the gateway
+finds the turns (`stt/speech-turn-detector.ts`):
 
 - Speech is sound that stands out from the quietest level of the last seconds,
   so the threshold follows the room. A television close to the microphone
   counts as speech.
-- A turn ends after 0.7 seconds of pause and keeps 0.3 seconds of audio before
-  and after it. Sounds shorter than 0.16 seconds are dropped.
+- A turn ends after 0.7 seconds of pause. Sounds shorter than 0.16 seconds are
+  not speech.
+- Sound 20 dB softer than the voice counts as pause, so a television does not
+  hold back the answer. If it still goes on when the pause is over, it becomes a
+  turn of its own; otherwise it was the voice fading and stays in its turn.
+
+`speech_server` only takes whole recordings (`stt/batch-stt.ts`):
+
+- It gets the turns, each with 0.3 seconds of audio before and after it.
 - Speech longer than 30 seconds is sent in pieces, split at a quiet point. The
   pieces come back as one transcript, for up to two minutes without a pause.
-- Transcripts arrive in the order the turns were spoken. A request that fails
-  is repeated once; a second failure ends the stream.
+- Transcripts arrive in the order the turns were spoken. A request is repeated
+  once when the server resets the connection, takes longer than 20 seconds, or
+  answers 408, 429 or 5xx. Any other failure, or a second one, ends the stream.
+
+Scribe hears everything while it is spoken (`stt/elevenlabs-stream.ts`):
+
+- The gateway commits in the pause after each turn. Scribe answers every commit
+  with one transcript, and that is the end of an utterance.
+- Scribe would commit by itself after about 36 seconds, so the gateway also
+  commits after 30 seconds of speech without a pause, and after 10 seconds in
+  which nobody speaks.
+- When the microphone goes off, the gateway waits until every commit has its
+  answer. A lost connection, or 8 seconds without an answer, is an error and
+  ends the stream.
 
 ### Audio formats for replies
 
@@ -212,6 +230,10 @@ mono PCM16 at that rate and is asked for `pcm_s16le`. `createWavFromPcm16le`
 (`src/primitives/voice/audio.ts`) turns that into a complete WAV file. Discord
 plays the PCM directly, but playing MP3 there needs `ffmpeg` on the gateway
 host.
+
+Audio is passed on as it arrives, which for `speech_server` is one sentence at a
+time. Discord waits up to 8 seconds for the next piece; a longer gap ends the
+reply there.
 
 ## Discord voice (gateway module host)
 
@@ -229,7 +251,9 @@ The Discord adapter (`src/channels/discord/adapter.ts`) owns a
 - captures Opus audio, decodes to PCM, transcribes through the STT connector,
   runs the utterance through the configured message handler, and speaks the
   reply through a TTS connector; per-user stream error counters isolate a
-  degraded stream and drive graceful teardown.
+  degraded stream and drive graceful teardown. Transcribing has 20 seconds from
+  the last sound, however long somebody speaks; a turn of more than 8 MiB of
+  PCM, about 43 seconds, is an error.
 
 In **gateway mode** the handler is installed by the voice module host:
 `createGatewayVoiceSurfaces` constructs a `GatewayVoiceModuleHost`, registers
@@ -389,9 +413,11 @@ home automation fires, nothing is stripped — while `agent.stream.delta` text i
 bridged through `createAgentReplyStreamBridge` into committed reply segments
 that are spoken as they finalize, so first audio lands before the turn
 completes. The `agent.toolcall.*` channel is never consumed, so tool-call JSON
-never reaches TTS; a genuine system withhold (no-reply / broadcast hold /
-notification-ack / empty) resolves to `bridge.withhold` — stop, don't speak
-the tail — and only a `send` disposition flushes the segmenter tail.
+never reaches TTS, and a call the model writes into its *text* is taken out
+before the text becomes a delta (`createPseudoToolCallStreamGuard`, in the event
+bridge every live reader shares). A genuine system withhold (no-reply /
+broadcast hold / notification-ack / empty) resolves to `bridge.withhold` — stop,
+don't speak the tail — and only a `send` disposition flushes the segmenter tail.
 
 ### Gateway-mode composition
 

@@ -28,7 +28,7 @@ function makePlan(overrides: Partial<OnboardingPlan> = {}): OnboardingPlan {
   const plan = makeBasePlan(overrides);
   return {
     ...plan,
-    fallbackChat: overrides.fallbackChat ?? { provider: plan.provider, modelSlug: 'moonshotai/kimi-k2.5' },
+    fallbackChat: overrides.fallbackChat ?? { provider: plan.provider, modelSlug: 'moonshotai/kimi-k2.6' },
   };
 }
 
@@ -166,7 +166,7 @@ describe('config generation passes the real settings-contract guard', () => {
       'claude-vision',
       'claude-x',
       'claude-y',
-      'moonshotai/kimi-k2.5',
+      'moonshotai/kimi-k2.6',
     ]);
     const vision = registry.models.find((m) => m.identity.model === 'claude-vision');
     expect(vision?.purposes).toContainEqual({
@@ -176,23 +176,24 @@ describe('config generation passes the real settings-contract guard', () => {
     expect(vision?.capabilities?.supportsVision).toBe(true);
   });
 
-  it('keeps what the seed says about its own model only while that model serves the slot', () => {
+  it('asks another model for the thinking level of its slot, but does not price it as the seed\'s own', () => {
     const { fallbackChat: _fallbackChat, ...slugs } = defaultModelSlugs(SEED_DIR);
     const kept = { primaryModelSlug: slugs.primary, extractionModelSlug: slugs.extraction, visionModelSlug: slugs.vision };
-    const claims = (plan: OnboardingPlan) => normalizeCanonicalModelRegistry(buildModelsRegistry(plan)).models
+    const slots = (plan: OnboardingPlan) => normalizeCanonicalModelRegistry(buildModelsRegistry(plan)).models
       .filter(entry => entry.id !== 'chat-fallback')
-      .map(entry => ({ reasons: entry.capabilities?.supportsReasoning, priceFrom: entry.pricing?.upstreamProvider }));
+      .map(entry => ({ thinking: entry.tuning?.thinkingEffort, priceFrom: entry.pricing?.upstreamProvider }));
 
-    expect(claims(makePlan({ models: kept }))).toEqual([
-      { reasons: undefined, priceFrom: undefined },
-      { reasons: true, priceFrom: undefined },
-      { reasons: undefined, priceFrom: 'google-ai-studio' },
+    const seeded = slots(makePlan({ models: kept }));
+    expect(seeded).toEqual([
+      { thinking: 'low', priceFrom: undefined },
+      { thinking: 'none', priceFrom: undefined },
+      { thinking: undefined, priceFrom: 'google-ai-studio' },
     ]);
-    const none = Array.from({ length: 3 }, () => ({ reasons: undefined, priceFrom: undefined }));
-    expect(claims(makePlan({
+    const unpriced = seeded.map(({ thinking }) => ({ thinking, priceFrom: undefined }));
+    expect(slots(makePlan({
       models: { primaryModelSlug: 'example/chat', extractionModelSlug: 'example/background', visionModelSlug: 'example/vision' },
-    }))).toEqual(none);
-    expect(claims(makePlan({
+    }))).toEqual(unpriced);
+    expect(slots(makePlan({
       models: kept,
       provider: {
         id: 'local-endpoint',
@@ -202,7 +203,7 @@ describe('config generation passes the real settings-contract guard', () => {
         apiKeyEnvName: 'PSFN_PROVIDER_API_KEY',
         apiKeyValue: 'test-key',
       },
-    }))).toEqual(none);
+    }))).toEqual(unpriced);
   });
 
   it('keeps the price refresh, without which a generated install prices nothing', () => {
@@ -293,7 +294,7 @@ describe('declared chat fallback (asd4w)', () => {
     const registry = buildModelsRegistry(makePlan());
     const candidates = chatCandidates(registry);
     expect(new Set(candidates).size).toBeGreaterThanOrEqual(2);
-    expect(candidates).toContain('openrouter:moonshotai/kimi-k2.5');
+    expect(candidates).toContain('openrouter:moonshotai/kimi-k2.6');
   });
 
   it('refuses a fallback identical to the primary chat model', () => {

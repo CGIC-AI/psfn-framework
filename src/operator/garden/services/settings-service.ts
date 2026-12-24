@@ -1,12 +1,13 @@
-import { isDeepStrictEqual } from 'node:util';
 import { EXTERNAL_MEMORY_CHANNEL, externalMemoryPolicyChannelId } from '../../../shared/routing/external-memory-channel.js';
+import type { ModelPurposeSelection } from '../../../shared/contracts/runtime.js';
+import { validateActiveTimezone } from '../../../shared/time/active-timezone.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import {
   applySettings,
   type EditableSettings,
-  hasModelSettings,
   MOOD_CONGRUENCE_WEIGHT_RANGE,
+  normalizeCanonicalModelRegistry,
   normalizeEditableSettings,
   REMOVED_RUNTIME_SETTINGS_KEYS,
   splitSettingsByDomain,
@@ -21,18 +22,20 @@ import {
 } from '../../../system/config/intake-policy-config.js';
 import {
   applyProvidersRuntimeConfig,
+  type ProvidersRuntimeConfig,
 } from '../../../system/config/providers-config.js';
 import {
   buildSettingsContractData,
   IMPORT_PROCESSING_ROUTE_MODE_VALUES,
   SESSION_RESTART_BEHAVIOR_VALUES,
   ACTIVE_MEMORY_RETRIEVAL_MODE_VALUES,
+  LIVE_SETTINGS_FIELDS,
+  RESTART_REQUIRED_SETTINGS_FIELDS,
   SETTINGS_BOOLEAN_FIELDS,
   SETTINGS_OWNER_FILE_BY_FIELD,
   SETTINGS_STRING_ARRAY_FIELDS,
-  RESTART_REQUIRED_SETTINGS_FIELDS,
-  type RestartRequiredSettingsField,
   type SettingsContractData,
+  type SettingsFileKey,
 } from '../../../system/config/settings-contract.js';
 import {
   buildSettingsDomainGardenProjection,
@@ -40,6 +43,8 @@ import {
 } from '../../../system/config/settings-domain-registry.js';
 import {
   COMPANION_MODEL_SELECTION_SETTINGS_OVERLAY_KEYS,
+  keepPinnedValuesOutOfSharedSettings,
+  mergeCompanionSettingsOverlay,
   mergeCompanionSettingsOverlayPatch,
 } from '../../../system/config/settings-overlay.js';
 
@@ -54,6 +59,7 @@ import {
 } from '../../../primitives/images/types.js';
 import {
   assertModelPurposeSelectionResolvable,
+  listEnabledModelRegistrySlotKeys,
   normalizeModelPurposeSelectionSetting,
 } from '../../../system/config/model-selection-config.js';
 import {
@@ -63,7 +69,7 @@ import {
 } from '../../../system/config/memory-retrieval-policy.js';
 import { normalizeBiographicalDepthPolicy } from '../../../system/config/biographical-depth-policy.js';
 import { normalizeMemoryDeletionPolicy } from '../../../system/config/memory-deletion-policy.js';
-import { isCapabilityToken, type CapabilityToken } from '../../../system/capabilities/tokens.js';
+import type { CapabilityToken } from '../../../system/capabilities/tokens.js';
 import type { CapabilityGrantSnapshot } from '../../../system/capabilities/access.js';
 import { resolveTierCapabilityTokens } from '../../../system/capabilities/tiers.js';
 import {
@@ -118,6 +124,7 @@ import { resolveChannelEnvelopeClassification } from '../../../system/trust/poli
 import type { GatewayCredentialPresenceResult } from '../../../boundary/gateway/protocol.js';
 import { buildEffectiveFleetAuthOwnerProjection } from './fleet-auth-owner-projection.js';
 import { buildEffectiveModelSelectionProjection } from './effective-model-selection.js';
+import { SettingsInUse } from './settings-in-use.js';
 import type {
   GatewaySystemDataWriterPort,
   SystemOwnerWriteKey,
@@ -146,10 +153,23 @@ const REMOVED_RUNTIME_SETTINGS_MESSAGES: Partial<Record<string, string>> = {
     'discordHeartbeatChannel has been removed from runtime settings; use channels.json -> discord.heartbeatChannelId instead',
 };
 const log = createComponentLogger('AdminSettingsService');
-const COMPANION_GARDEN_SETTINGS_OVERLAY_KEYS = [
+/** The keys the Garden saves for its own companion only; the others go to the shared settings.json. */
+const COMPANION_GARDEN_SETTINGS_OVERLAY_KEYS: readonly string[] = [
   ...COMPANION_MODEL_SELECTION_SETTINGS_OVERLAY_KEYS,
   'emosimProactivity',
-] as const;
+];
+
+/** What is saved: for all companions, and for this one with its own file on top. */
+interface SavedSettings {
+  shared: EditableSettings;
+  effective: EditableSettings;
+}
+
+interface SettingsSaveFiles {
+  settings?: EditableSettings;
+  overlay?: EditableSettings;
+  providers?: ProvidersRuntimeConfig['registry'];
+}
 
 type SettingsMutationResult =
   | { ok: true; refreshedKeys: AdminSettingsDivergence['key'][]; divergences: AdminSettingsDivergence[] }
@@ -185,6 +205,10 @@ function splitCompanionScopedSettings(
     delete globalRecord[key];
   }
   return { global, companion };
+}
+
+function waitingSetting(key: SettingsFileKey, detail: string): AdminSettingsDivergence {
+  return { key, state: 'restart_required', detail, updatedAt: Date.now() };
 }
 
 function refreshModels(config: SubstrateConfig): AdminSettingsDivergence | null {
@@ -234,10 +258,28 @@ export async function applyAdminModelsConfigMutation(options: {
   config: SubstrateConfig;
   configStore: ConfigStorePort;
   payload: unknown;
+  /** The selection the companion runs on; another one can be saved and wait for a restart. */
+  selectionInUse: ModelPurposeSelection | undefined;
   systemDataWriter?: GatewaySystemDataWriterPort;
 }): Promise<SettingsMutationResult> {
-  const { config, configStore, payload, systemDataWriter } = options;
+  const { config, configStore, payload, selectionInUse, systemDataWriter } = options;
   try {
+    // The gateway serves calls from the saved file and refuses a slot it no longer
+    // offers, and so does the next startup. Never save a file that drops a slot
+    // this companion is pinned to, now or after its next start.
+    const modelRegistry = normalizeCanonicalModelRegistry(payload, 'models.json');
+    assertModelPurposeSelectionResolvable({
+      modelPurposeSelection: config.modelPurposeSelection,
+      modelRegistry,
+    });
+    const offeredSlots = listEnabledModelRegistrySlotKeys({ modelRegistry });
+    const droppedSlot = Object.values(selectionInUse ?? {}).find(slot => !offeredSlots.includes(slot));
+    if (droppedSlot !== undefined) {
+      throw new Error(
+        `The companion still runs on model slot "${droppedSlot}", which this models.json does not offer. `
+        + 'Restart the companion first, so that it takes over the saved model selection.',
+      );
+    }
     const saved = systemDataWriter
       ? await systemDataWriter.writeSystemData({
           kind: 'owner_file',
@@ -351,189 +393,9 @@ export async function applyAdminCapabilityTierMutation(options: {
   }
 }
 
-export async function applyAdminSettingsMutation(options: {
-  config: SubstrateConfig;
-  configStore: ConfigStorePort;
-  settings: EditableSettings;
-  systemDataWriter?: GatewaySystemDataWriterPort;
-  capabilityCustomTokens?: readonly CapabilityToken[];
-  onCapabilityTierChanged?: CapabilityTierChangeHandler;
-}): Promise<SettingsMutationResult> {
-  const {
-    config,
-    configStore,
-    settings,
-    systemDataWriter,
-    capabilityCustomTokens,
-    onCapabilityTierChanged,
-  } = options;
-  const refreshedKeys = new Set<AdminSettingsDivergence['key']>();
-  const divergences: AdminSettingsDivergence[] = [];
-
-  const currentRuntimeSettings = splitSettingsByDomain(configStore.loadRuntimeSettings()).runtime;
-  const domainSplit = splitSettingsByDomain(settings);
-  const settingsByScope = splitCompanionScopedSettings(domainSplit.runtime);
-
-  const mergedRuntimeSettings = normalizeEditableSettings(
-    { ...currentRuntimeSettings, ...settingsByScope.global },
-    { defaultContextWindow: config.defaultContextWindow },
-  );
-
-  if (Object.keys(settingsByScope.global).length > 0) {
-    if (systemDataWriter) {
-      await systemDataWriter.writeSystemData({
-        kind: 'owner_file',
-        ownerFile: 'settings',
-        payload: mergedRuntimeSettings,
-      });
-    } else {
-      configStore.saveRuntimeSettings(mergedRuntimeSettings);
-    }
-  }
-  if (Object.keys(settingsByScope.companion).length > 0) {
-    const currentOverlay = configStore.loadCompanionSettingsOverlay() ?? {};
-    configStore.saveCompanionSettingsOverlay(
-      mergeCompanionSettingsOverlayPatch(
-        currentOverlay,
-        settingsByScope.companion,
-      ),
-    );
-  }
-  applySettings(config, configStore.loadEffectiveRuntimeSettings());
-  invalidatePromptCacheAfterOwnerMutation(config, 'owner-file:settings');
-
-  if (Object.hasOwn(domainSplit.runtime, 'openRouterModelsApiUrl')) {
-    try {
-      const currentProviders = configStore.loadProviders();
-      const nextRegistry = structuredClone(currentProviders.registry);
-      const openrouterProvider = nextRegistry.providers.find((entry) => entry.type === 'openrouter');
-      const nextUrl = mergedRuntimeSettings.openRouterModelsApiUrl?.trim();
-      if (openrouterProvider && nextUrl) {
-        openrouterProvider.modelsApiUrl = nextUrl;
-        const savedProviders = systemDataWriter
-          ? await systemDataWriter.writeSystemData({
-              kind: 'owner_file',
-              ownerFile: 'providers',
-              payload: nextRegistry,
-            }).then(() => configStore.loadProviders())
-          : configStore.saveProviders(nextRegistry);
-        applyProvidersRuntimeConfig(config, savedProviders);
-        invalidatePromptCacheAfterOwnerMutation(config, 'owner-file:providers');
-      }
-    } catch (error) {
-      return {
-        ok: false,
-        message: `Settings saved but providers config update failed: ${toErrorMessage(error)}`,
-      };
-    }
-  }
-
-  if (hasModelSettings(domainSplit.models)) {
-    try {
-      const currentModels = configStore.loadModels();
-      const modelPatch: EditableSettings = { ...domainSplit.models };
-      const hasPrimaryAliasPatch = modelPatch.primaryModel !== undefined
-        || modelPatch.primaryProvider !== undefined
-        || modelPatch.primaryMaxTokens !== undefined;
-      if (hasPrimaryAliasPatch) {
-        const currentPrimary = config.modelRoster.chat ?? {
-          model: config.primaryModel,
-          provider: config.primaryProvider,
-          maxTokens: config.primaryMaxTokens,
-        };
-        modelPatch.primaryModel ??= currentPrimary.model;
-        modelPatch.primaryProvider ??= currentPrimary.provider;
-        modelPatch.primaryMaxTokens ??= currentPrimary.maxTokens;
-      }
-      const hasExtractionAliasPatch = modelPatch.extractionModel !== undefined
-        || modelPatch.extractionProvider !== undefined
-        || modelPatch.extractionMaxTokens !== undefined;
-      if (hasExtractionAliasPatch) {
-        const currentExtraction = config.modelRoster.background ?? {
-          model: config.extractionModel,
-          provider: config.extractionProvider,
-          maxTokens: config.extractionMaxTokens,
-        };
-        modelPatch.extractionModel ??= currentExtraction.model;
-        modelPatch.extractionProvider ??= currentExtraction.provider;
-        modelPatch.extractionMaxTokens ??= currentExtraction.maxTokens;
-      }
-
-      const mergedModelSettings = normalizeEditableSettings(
-        {
-          modelCatalog: currentModels.modelCatalog,
-          modelRoleAssignments: currentModels.modelRoleAssignments,
-          ...modelPatch,
-        },
-        { defaultContextWindow: config.defaultContextWindow },
-      );
-      const modelMutation = await applyAdminModelsConfigMutation({
-        config,
-        configStore,
-        ...(systemDataWriter ? { systemDataWriter } : {}),
-        payload: {
-          modelCatalog: mergedModelSettings.modelCatalog ?? currentModels.modelCatalog,
-          modelRoleAssignments: mergedModelSettings.modelRoleAssignments ?? currentModels.modelRoleAssignments,
-        },
-      });
-      if (!modelMutation.ok) {
-        return {
-          ok: false,
-          message: `Settings saved but models config update failed: ${modelMutation.message}`,
-        };
-      }
-      for (const key of modelMutation.refreshedKeys) {
-        refreshedKeys.add(key);
-      }
-      divergences.push(...modelMutation.divergences);
-    } catch (error) {
-      return {
-        ok: false,
-        message: `Settings saved but models config update failed: ${toErrorMessage(error)}`,
-      };
-    }
-  }
-
-  if (domainSplit.capabilityTier !== undefined) {
-    try {
-      const currentCapabilities = configStore.loadCapabilityTier();
-      const capabilityMutation = await applyAdminCapabilityTierMutation({
-        config,
-        configStore,
-        payload: {
-          ...currentCapabilities,
-          tier: domainSplit.capabilityTier,
-          customTokens: domainSplit.capabilityTier === 'custom'
-            ? [...(capabilityCustomTokens ?? [])]
-            : currentCapabilities.customTokens,
-        },
-        ...(onCapabilityTierChanged ? { onCapabilityTierChanged } : {}),
-      });
-      if (!capabilityMutation.ok) {
-        return {
-          ok: false,
-          message: `Settings saved but capability tier update failed: ${capabilityMutation.message}`,
-        };
-      }
-      for (const key of capabilityMutation.refreshedKeys) {
-        refreshedKeys.add(key);
-      }
-      divergences.push(...capabilityMutation.divergences);
-    } catch (error) {
-      return {
-        ok: false,
-        message: `Settings saved but capability tier update failed: ${toErrorMessage(error)}`,
-      };
-    }
-  }
-
-  return { ok: true, refreshedKeys: [...refreshedKeys], divergences };
-}
-
 export class AdminSettingsDataService implements AdminSettingsService {
   private readonly divergences = new Map<AdminSettingsDivergence['key'], AdminSettingsDivergence>();
-  /** Restart-required settings as this process loaded them at startup (y7mjg). */
-  private readonly startupRestartRequiredSettings: ReadonlyMap<RestartRequiredSettingsField, unknown>;
+  private readonly settingsInUse: SettingsInUse;
 
   constructor(private readonly deps: {
     config: SubstrateConfig;
@@ -541,11 +403,11 @@ export class AdminSettingsDataService implements AdminSettingsService {
     systemDataWriter?: GatewaySystemDataWriterPort;
     getCredentialPresence?: () => Promise<GatewayCredentialPresenceResult>;
     effectiveSchedulerConfig?: import('../../../system/config/scheduler-config.js').SchedulerRuntimeConfig;
+    /** The settings this process started with, when `config` says something else by now. */
+    startupRuntimeSettings?: EditableSettings;
     onCapabilityTierChanged?: CapabilityTierChangeHandler;
   }) {
-    this.startupRestartRequiredSettings = new Map(
-      RESTART_REQUIRED_SETTINGS_FIELDS.map(key => [key, structuredClone(deps.config[key])]),
-    );
+    this.settingsInUse = new SettingsInUse(deps.config, deps.startupRuntimeSettings ?? {});
   }
 
   private async persistSystemOwner<T>(
@@ -595,42 +457,97 @@ export class AdminSettingsDataService implements AdminSettingsService {
     return this.buildSettingsStatus();
   }
 
-  /**
-   * A restart-required setting whose on-disk value differs from the value this
-   * process loaded at startup. The Garden's own config view takes a save at
-   * once, but the gateway and the agents keep their startup copy, so the save
-   * is reported as pending a restart rather than as matching the runtime.
-   */
-  private refreshRestartRequiredDivergences(onDisk: EditableSettings): void {
-    const persisted = onDisk as Partial<Record<string, unknown>>;
-    for (const key of RESTART_REQUIRED_SETTINGS_FIELDS) {
-      if (isDeepStrictEqual(persisted[key], this.startupRestartRequiredSettings.get(key))) {
-        this.divergences.delete(key);
-      } else if (this.divergences.get(key)?.state !== 'restart_required') {
-        this.divergences.set(key, {
-          key,
-          state: 'restart_required',
-          detail: `${key} is saved to settings.json, but the gateway and agent processes loaded it at startup; `
-            + 'restart them to apply it.',
-          updatedAt: Date.now(),
-        });
-      }
+  /** The watcher's reload of a models.json edited on disk. Its outcome shows in the settings status, like a save's. */
+  reloadModelsFromDisk(): void {
+    const result = reloadOwnerModelsFromDisk(this.deps);
+    if (!result.ok) {
+      throw new Error(`models.json disk reload failed: ${result.message}`);
     }
+    this.updateDivergences(result.refreshedKeys, result.divergences);
   }
 
-  private buildSettingsStatus(): AdminSettingsStatus {
-    const divergences = [...this.divergences.values()].sort((a, b) => a.key.localeCompare(b.key));
+  private loadSavedSettings(): SavedSettings {
+    return {
+      shared: this.deps.configStore.loadSharedRuntimeSettings(),
+      effective: this.deps.configStore.loadEffectiveRuntimeSettings(),
+    };
+  }
+
+  /** Saved settings that this companion does not use yet, and what a person must restart for them. */
+  private findWaitingSettings(saved: SavedSettings): AdminSettingsDivergence[] {
+    const everyCompanion = this.deps.config.multiCompanion === true ? 'all companions' : 'the companion';
+    return this.settingsInUse.findUnused(saved.effective).map((key) => {
+      const target = LIVE_SETTINGS_FIELDS.includes(key)
+        ? 'this companion'
+        : COMPANION_GARDEN_SETTINGS_OVERLAY_KEYS.includes(key)
+          ? 'the gateway and this companion'
+          : `the gateway, the Garden and ${everyCompanion}`;
+      return waitingSetting(key, `saved, but not in use until you restart ${target}.`);
+    });
+  }
+
+  /**
+   * Settings a save changed in the file all companions share, and that only the others still wait
+   * for: this companion took the value at once, or has pinned its own.
+   */
+  private findWaitingForOthers(saved: SavedSettings, before: SavedSettings): AdminSettingsDivergence[] {
+    if (this.deps.config.multiCompanion !== true) return [];
+    const waitingHere = this.settingsInUse.findUnused(saved.effective);
+    const changedHere = this.settingsInUse.findChanged(before.effective, saved.effective);
+    return this.settingsInUse.findChanged(before.shared, saved.shared).flatMap((key) => {
+      if (waitingHere.includes(key)) return [];
+      const live = LIVE_SETTINGS_FIELDS.includes(key);
+      if (!changedHere.includes(key)) {
+        const target = live ? 'the other companions' : 'the gateway, the Garden and the other companions';
+        return waitingSetting(
+          key,
+          `saved, but not in use until you restart ${target}. This companion keeps its own value.`,
+        );
+      }
+      // A restart setting that changed here and does not wait is back at the value in use.
+      return live
+        ? waitingSetting(key, 'in use by this companion; the others follow when you restart them.')
+        : [];
+    });
+  }
+
+  private buildSettingsStatus(settingsBeforeSave?: SavedSettings): AdminSettingsStatus {
+    const divergences = [...this.divergences.values()];
+    try {
+      const saved = this.loadSavedSettings();
+      divergences.push(
+        ...this.findWaitingSettings(saved),
+        ...(settingsBeforeSave ? this.findWaitingForOthers(saved, settingsBeforeSave) : []),
+      );
+    } catch (error) {
+      // Somebody edited the file. The page must still open, so that it can be repaired here.
+      divergences.push({
+        key: 'settings',
+        state: 'diverged',
+        detail: `No process would start with the saved settings: ${toErrorMessage(error)}`,
+        updatedAt: Date.now(),
+      });
+    }
     if (divergences.length === 0) {
-      return {
-        status: 'healthy',
-        detail: 'Persisted settings match the live Garden runtime.',
-        divergences: [],
-      };
+      return { status: 'healthy', detail: 'This companion uses all saved settings.', divergences: [] };
     }
 
+    divergences.sort((a, b) => a.key.localeCompare(b.key));
+    // One sentence for all the keys that wait for the same restart.
+    const waitingKeys = new Map<string, string[]>();
+    for (const { key, state, detail } of divergences) {
+      if (state === 'restart_required') waitingKeys.set(detail, [...(waitingKeys.get(detail) ?? []), key]);
+    }
     return {
       status: 'degraded',
-      detail: divergences.map(entry => entry.detail).join(' '),
+      detail: [
+        ...divergences.filter(entry => entry.state === 'diverged').map(entry => entry.detail),
+        ...[...waitingKeys].map(([detail, keys]) => `${keys.join(', ')}: ${detail}`),
+        // The notice goes away with the restart of this companion, whatever the gateway does.
+        ...(divergences.some(({ key }) => RESTART_REQUIRED_SETTINGS_FIELDS.some(field => field === key))
+          ? ['This page cannot see whether the gateway was restarted.']
+          : []),
+      ].join(' '),
       divergences,
     };
   }
@@ -638,9 +555,7 @@ export class AdminSettingsDataService implements AdminSettingsService {
   private buildSuccessfulSaveResult(baseMessage: string, status: AdminSettingsStatus): ConfigUpdateResult {
     return {
       ok: true,
-      message: status.status === 'degraded'
-        ? `${baseMessage} with divergence: ${status.detail}`
-        : baseMessage,
+      message: status.status === 'degraded' ? `${baseMessage}. ${status.detail}` : baseMessage,
       status,
     };
   }
@@ -888,6 +803,19 @@ export class AdminSettingsDataService implements AdminSettingsService {
     }
   }
 
+  private validateActiveTimezoneField(
+    payload: Record<string, unknown>,
+    errors: SettingsValidationError[],
+  ): void {
+    // Empty means that no timezone is configured.
+    if (!('activeTimezone' in payload) || payload.activeTimezone === '') return;
+    try {
+      validateActiveTimezone(payload.activeTimezone as string);
+    } catch (error) {
+      this.pushFieldError(errors, 'activeTimezone', toErrorMessage(error), 'invalid_timezone');
+    }
+  }
+
   private validateCompositionalPolicyField(
     payload: Record<string, unknown>,
     errors: SettingsValidationError[],
@@ -1016,7 +944,7 @@ export class AdminSettingsDataService implements AdminSettingsService {
   ): SettingsValidationError[] {
     const errors: SettingsValidationError[] = [];
 
-    for (const [field, owner] of SETTINGS_OWNER_FILE_BY_FIELD.entries()) {
+    for (const [field, owner] of [...SETTINGS_OWNER_FILE_BY_FIELD, ['modelRegistry', 'models.json']] as const) {
       if (!(field in payload)) continue;
       this.pushFieldError(
         errors,
@@ -1074,6 +1002,8 @@ export class AdminSettingsDataService implements AdminSettingsService {
     this.validateHttpUrlField(payload, 'chatApiBaseUrl', errors);
     this.validateHttpUrlField(payload, 'comfyUiBaseUrl', errors);
     this.validateHttpUrlField(payload, 'speechServerUrl', errors);
+    this.validateHttpUrlField(payload, 'openRouterModelsApiUrl', errors);
+    this.validateActiveTimezoneField(payload, errors);
     this.validateCompositionalPolicyField(payload, errors);
     this.validateImageWorkflowsField(payload, errors);
     this.validateModelPurposeSelectionField(payload, errors);
@@ -1156,17 +1086,8 @@ export class AdminSettingsDataService implements AdminSettingsService {
     return errors;
   }
 
-  private parseCapabilityCustomTokens(payload: Record<string, unknown>): CapabilityToken[] | undefined {
-    if (!Array.isArray(payload.customTokens)) return undefined;
-    return payload.customTokens
-      .filter((entry): entry is string => typeof entry === 'string')
-      .map(entry => entry.trim())
-      .filter((entry): entry is CapabilityToken => isCapabilityToken(entry));
-  }
-
   async getSettingsData(): Promise<AdminSettingsData> {
     const effectiveRuntimeSettings = this.deps.configStore.loadEffectiveRuntimeSettings();
-    this.refreshRestartRequiredDivergences(effectiveRuntimeSettings);
     const runtimeConfig = splitSettingsByDomain(effectiveRuntimeSettings).runtime;
     runtimeConfig.sessionRestartBehavior ??= 'reuse_latest_session';
     const editors = this.loadSettingsConfigEditors();
@@ -1174,7 +1095,10 @@ export class AdminSettingsDataService implements AdminSettingsService {
       config: runtimeConfig,
       env: await this.getEnvInfo(),
       editors,
-      effectiveModelSelection: buildEffectiveModelSelectionProjection(this.deps.config, effectiveRuntimeSettings),
+      effectiveModelSelection: buildEffectiveModelSelectionProjection({
+        ...this.deps.config,
+        modelPurposeSelection: this.settingsInUse.current().modelPurposeSelection,
+      }),
       voiceProviders: this.loadVoiceProviderData(),
       status: this.buildSettingsStatus(),
       effectiveChargeQuota: this.buildEffectiveChargeQuotaState(editors.chargePolicy),
@@ -1286,6 +1210,72 @@ export class AdminSettingsDataService implements AdminSettingsService {
     };
   }
 
+  /**
+   * The files a settings save writes. Whatever is wrong with the new values has to come out here,
+   * before the first write, because a refused save changes nothing.
+   */
+  private resolveSettingsSave(patch: EditableSettings, before: SavedSettings): SettingsSaveFiles {
+    const { config, configStore } = this.deps;
+    const { global, companion } = splitCompanionScopedSettings(patch);
+    const savedOverlay = configStore.loadCompanionSettingsOverlay() ?? {};
+    const settings = normalizeEditableSettings(
+      {
+        ...splitSettingsByDomain(configStore.loadRuntimeSettings()).runtime,
+        ...keepPinnedValuesOutOfSharedSettings(global, { ...before, overlay: savedOverlay }),
+      },
+      { defaultContextWindow: config.defaultContextWindow },
+    );
+    const overlay = mergeCompanionSettingsOverlayPatch(savedOverlay, companion);
+    this.settingsInUse.resolve(mergeCompanionSettingsOverlay(settings, overlay));
+
+    // Processes take this address from providers.json when they start.
+    const modelsApiUrl = Object.hasOwn(global, 'openRouterModelsApiUrl')
+      ? settings.openRouterModelsApiUrl?.trim()
+      : undefined;
+    const providers = modelsApiUrl ? structuredClone(configStore.loadProviders().registry) : undefined;
+    const openRouter = providers?.providers.find(entry => entry.type === 'openrouter');
+    if (openRouter) openRouter.modelsApiUrl = modelsApiUrl;
+
+    return {
+      ...(Object.keys(global).length > 0 ? { settings } : {}),
+      ...(Object.keys(companion).length > 0 ? { overlay } : {}),
+      ...(openRouter ? { providers } : {}),
+    };
+  }
+
+  private async writeSettingsSave(
+    { settings, overlay, providers }: SettingsSaveFiles,
+    before: EditableSettings,
+  ): Promise<void> {
+    const { config, configStore } = this.deps;
+    if (settings) {
+      await this.persistSystemOwner(
+        'settings',
+        settings,
+        () => undefined,
+        () => configStore.saveRuntimeSettings(settings),
+      );
+    }
+    if (overlay) configStore.saveCompanionSettingsOverlay(overlay);
+    const saved = configStore.loadEffectiveRuntimeSettings();
+    applySettings(config, saved);
+    this.settingsInUse.applyLive(saved, before);
+    invalidatePromptCacheAfterOwnerMutation(config, 'owner-file:settings');
+
+    if (!providers) return;
+    try {
+      applyProvidersRuntimeConfig(config, await this.persistSystemOwner(
+        'providers',
+        providers,
+        () => configStore.loadProviders(),
+        () => configStore.saveProviders(providers),
+      ));
+    } catch (error) {
+      throw new Error(`Settings saved but providers config update failed: ${toErrorMessage(error)}`);
+    }
+    invalidatePromptCacheAfterOwnerMutation(config, 'owner-file:providers');
+  }
+
   async updateSettings(body: string): Promise<ConfigUpdateResult> {
     let parsed: unknown;
     try {
@@ -1307,31 +1297,22 @@ export class AdminSettingsDataService implements AdminSettingsService {
     }
 
     try {
-      const current = this.deps.configStore.loadEffectiveRuntimeSettings();
-      const validationErrors = this.validateSettingsPayload(parsed, current as Partial<SubstrateConfig>);
+      const before = this.loadSavedSettings();
+      const validationErrors = this.validateSettingsPayload(parsed, before.effective as Partial<SubstrateConfig>);
       if (validationErrors.length > 0) {
         return this.buildValidationResult(validationErrors);
       }
 
-      const payload = parsed as EditableSettings;
-      const mutationResult = await applyAdminSettingsMutation({
-        config: this.deps.config,
-        configStore: this.deps.configStore,
-        settings: payload,
-        ...(this.deps.systemDataWriter
-          ? { systemDataWriter: this.deps.systemDataWriter }
-          : {}),
-        capabilityCustomTokens: this.parseCapabilityCustomTokens(parsed),
-        ...(this.deps.onCapabilityTierChanged
-          ? { onCapabilityTierChanged: this.deps.onCapabilityTierChanged }
-          : {}),
-      });
-      if (!mutationResult.ok) {
-        return this.ownerWriteFailure(new Error(mutationResult.message));
+      let files: SettingsSaveFiles;
+      try {
+        files = this.resolveSettingsSave(parsed, before);
+      } catch (error) {
+        return this.buildValidationResult([
+          { field: '$root', message: toErrorMessage(error), code: 'invalid_settings' },
+        ]);
       }
-      this.refreshRestartRequiredDivergences(this.deps.configStore.loadEffectiveRuntimeSettings());
-      const status = this.updateDivergences(mutationResult.refreshedKeys, mutationResult.divergences);
-      return this.buildSuccessfulSaveResult('Settings updated', status);
+      await this.writeSettingsSave(files, before.effective);
+      return this.buildSuccessfulSaveResult('Settings updated', this.buildSettingsStatus(before));
     } catch (error) {
       return this.ownerWriteFailure(error);
     }
@@ -1828,6 +1809,7 @@ export class AdminSettingsDataService implements AdminSettingsService {
             config: this.deps.config,
             configStore: this.deps.configStore,
             payload: parsed,
+            selectionInUse: this.settingsInUse.current().modelPurposeSelection,
             ...(this.deps.systemDataWriter
               ? { systemDataWriter: this.deps.systemDataWriter }
               : {}),

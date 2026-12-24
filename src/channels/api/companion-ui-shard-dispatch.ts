@@ -8,10 +8,9 @@ import type { ApiCompanionUiShardActionRpcSuccess } from './types.js';
 
 /**
  * Execute one already-authorized Companion UI `shards.*` frame against the
- * parent's live shard directory. Both authority paths share this switch: the
- * Hub path (fleet child capability + device attachment) and the operator-key
- * path (the key principal is the human authority, psfn-framework-m1is8). The
- * caller owns authorization; the directory re-checks the parent/shard tuple.
+ * parent's live shard directory. An operator key is the human authority
+ * (psfn-framework-m1is8). The caller owns authorization; the directory
+ * re-checks the parent/shard tuple.
  */
 export async function dispatchCompanionUiShardFrame(input: Readonly<{
   directory: ShardDirectoryPort;
@@ -47,6 +46,7 @@ export async function dispatchCompanionUiShardFrame(input: Readonly<{
           parentCompanionId,
           shardId: String(body.shardId),
           interactionId: String(body.interactionId),
+          author: input.author,
         }),
       };
     default:

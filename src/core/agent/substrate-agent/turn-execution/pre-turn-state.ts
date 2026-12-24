@@ -18,12 +18,14 @@ import type {
   ActiveMemoryContextRequest,
   ActiveMemoryContextSnapshot,
 } from '../../../../faculties/memory/active-context.js';
+import { isCompanionDmChannel } from '../../../../shared/contracts/companion-channels.js';
 import type { WikiContextSnapshot } from '../../../../shared/contracts/wiki-context.js';
 import type { MemoryProvider, WikiRetrievalRequest } from '../../contracts.js';
 import type { ContextManifestMemorySeed } from '../../../session/context-manifest.js';
 import { formatAttributedSystemContent } from '../../../session/entry-attribution.js';
 import {
   peerCompanionMayBindAsCanonicalContact,
+  resolveCompanionChatAudience,
   type ConversationScope,
 } from '../../../session/conversation-scope.js';
 import type { EmotionStateSnapshot } from '../../../emotion/state.js';
@@ -470,7 +472,9 @@ export async function prepareTurnIdentityState(input: {
   // insert). A concurrent foreground read therefore sees either the
   // pre-compaction entries (already token-budgeted) or the committed
   // summary+kept form — both internally consistent, no torn read reachable. The
-  // turn builds context on the last-committed revision and carries a
+  // second form can lack a message the summary was not given, such as that of an
+  // overlapping turn (background-work-live-compaction tests). The turn builds
+  // context on the last-committed revision and carries a
   // compactionPending marker (buildContext -> compactionManifest.pending) so it
   // knowingly reflects the pre-compaction form. Do NOT reintroduce a bounded
   // wait here — that is a partial cliff plus nondeterminism; LLM admission /
@@ -581,9 +585,17 @@ export async function prepareTurnIdentityState(input: {
     });
   }
 
+  // An internal turn that writes for a companion chat is shown what that chat
+  // would be shown. Only the server starts internal turns, and only a companion
+  // chat is accepted here, so the field can take material away but never add any.
+  const writesFor = message.routing?.audienceChannelId;
+  if (message.channelId.startsWith('internal:') && isCompanionDmChannel(writesFor)) {
+    conversationScope = { ...conversationScope, audienceChannelId: writesFor };
+  }
+
   // A delegated worker's room is never more private than the room that
-  // spawned it (psfn-framework-mzytp); its trust is already held to the
-  // ceiling by resolveAuthorContext.
+  // spawned it (psfn-framework-mzytp), and that room receives its result; its
+  // trust is already held to the ceiling by resolveAuthorContext.
   const viewerCeiling = runtime.viewerCeiling();
   if (viewerCeiling) {
     conversationScope = capConversationScopeToCeiling(conversationScope, viewerCeiling);
@@ -618,6 +630,7 @@ export async function prepareTurnIdentityState(input: {
     // Human-in-the-loop effector gates (world.control Gate 2) read THIS, not trust.
     requesterProvenance,
     ...(requestAudience ? { requestAudience } : {}),
+    ...(conversationScope.audienceChannelId ? { audienceChannelId: conversationScope.audienceChannelId } : {}),
     viewerChannelPrivacy: conversationScope.envelope.channelPrivacy,
     ...(authorContext.canonicalContactKey
       ? { viewerMemorySubjectContactId: authorContext.canonicalContactKey }
@@ -810,7 +823,13 @@ export async function computePreTurnState(input: {
   // the narrow conflict rule is rendered as an explicit evidence-priority block
   // rather than enforced by suppression.
   const hasVisionInputs = hasVisionTurnInputs(message);
-  const promptSnapshot = runtime.captureTurnPromptSnapshot({ channelType, taskKind });
+  const companionChatAudience = resolveCompanionChatAudience(conversationScope);
+  const promptSnapshot = runtime.captureTurnPromptSnapshot({
+    channelId: message.channelId,
+    ...(companionChatAudience ? { audienceChannelId: companionChatAudience } : {}),
+    channelType,
+    taskKind,
+  });
   // Single session-context derivation for the turn (E2.2): captured once here,
   // it feeds the retrieval query, the live context build (assembleTurnPrompt
   // passes it to buildContext), and the persisted PromptPlan turn snapshot.
@@ -1043,13 +1062,19 @@ export async function computePreTurnState(input: {
   observability.emitPerformanceStage('emotion_observation', {
     durationMs: Math.max(0, performance.now() - emotionObservationStartedAt),
   });
-  const emotionAppraisalChain = runtime.emotionSelfModelRuntime.getEmotionAppraisalChain(emotionSessionId);
+  // An appraisal quotes the conversation it was made in.
+  const emotionAppraisalChain = runtime.emotionSelfModelRuntime.getEmotionAppraisalChain(
+    companionChatAudience ?? emotionSessionId,
+  );
   const turnSnapshotCapturedAt = Date.now();
   const coherenceEntries = sessionReads.getRecentMessages(24);
   const coherenceContext = deriveContextCoherenceSessionContext(
     coherenceEntries,
     message.timestamp.getTime(),
-    runtime.emotionSelfModelRuntime.getActiveConcernCount(authorContext.canonicalContactKey),
+    runtime.emotionSelfModelRuntime.getActiveConcernCount(
+      authorContext.canonicalContactKey,
+      companionChatAudience ?? message.channelId,
+    ),
   );
   const observerEvalPrivacyContext = resolveObserverEvalPrivacyContext(conversationScope);
   const observerSocialContactKey = isObserverSocialContactTurn(message, authorContext, taskKind)
@@ -1206,6 +1231,7 @@ export async function computePreTurnState(input: {
   const wikiRequest: WikiRetrievalRequest | null = wikiRetrieval
     ? {
       channelId: message.channelId,
+      ...(companionChatAudience ? { audienceChannelId: companionChatAudience } : {}),
       queryText: memoryRetrievalContextText,
       isDirectMessage: channelMeta.isDirectMessage,
       focusActive: focusMemoryScopeQuery != null,
@@ -1265,7 +1291,10 @@ export async function computePreTurnState(input: {
   const wikiContextBlock = wikiContext?.block ?? '';
   // Only notes written in this conversation (or marked companion-global)
   // render here (psfn-framework-yy0r2).
-  const scratchpadBlock = runtime.buildScratchpadContextBlock({ channelId: message.channelId, trustLevel });
+  const scratchpadBlock = runtime.buildScratchpadContextBlock({
+    channelId: companionChatAudience ?? message.channelId,
+    trustLevel,
+  });
   observability.emitObservedTurnStage('memory', {
     durationMs: Date.now() - memoryStageStart,
     hasMemoryProvider: memoryProvider != null,

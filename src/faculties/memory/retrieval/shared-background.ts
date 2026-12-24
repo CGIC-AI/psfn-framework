@@ -1,6 +1,5 @@
 import { isMemoryOwnedByCompanion, type CompanionRoomMembershipAuthority } from '../companion-provenance.js';
 import { activeMemoryPages } from '../active-memory-scan.js';
-import type { RetrievalAccessScope } from '../types.js';
 // ── Shared-background retrieval (E4.5) ──
 // "What links contact A and contact B" — a union of the memories that connect
 // two people:
@@ -23,9 +22,7 @@ import type { RetrievalAccessScope } from '../types.js';
 // anyway. The operator/admin surface consumes the raw union
 // (collectSharedBackgroundUnion) and applies its own E3.5 body gate instead.
 
-import type { ChannelPrivacy } from '../../../system/trust/context-envelope.js';
 import type { TrustLevel } from '../../../system/trust/types.js';
-import type { ChannelMeta } from '../../../system/trust/policy.js';
 import type { ChannelPrivacyLevel, Contact, SocialGraphEntity } from '../../../core/contacts/types.js';
 import type { MemoryStorePort } from '../memory-store-port.js';
 import type { PurrMemory } from '../types.js';
@@ -36,7 +33,7 @@ import { clamp } from './scoring.js';
 import {
   evaluateRetrievalAccessDecision,
   summarizeWithheldMemories,
-  type RetrievalRoomVisibilityContext,
+  type RetrievalAccessOptions,
 } from './access.js';
 import type { MemoryWithheldSummary } from '../withheld-summary.js';
 
@@ -106,19 +103,6 @@ export interface SharedBackgroundDeps {
   };
 }
 
-/** The asking context's gates — mirrors evaluateRetrievalAccessDecision options. */
-export interface SharedBackgroundAccessOptions {
-  accessScope?: RetrievalAccessScope;
-  trustLevel: TrustLevel;
-  /** Context Envelope disclosure pair (E3.3). */
-  channelPrivacy: ChannelPrivacy;
-  broadcast: boolean;
-  channelMeta?: ChannelMeta;
-  canonicalContactId?: string;
-  operatorApproval?: boolean;
-  roomVisibility?: RetrievalRoomVisibilityContext;
-}
-
 export interface SharedBackgroundUnionQuery {
   contactAId: string;
   contactBId: string;
@@ -146,7 +130,7 @@ export interface SharedBackgroundUnion {
 export interface SharedBackgroundQuery {
   contactAId: string;
   contactBId: string;
-  access: SharedBackgroundAccessOptions;
+  access: RetrievalAccessOptions;
   limit?: number;
 }
 
@@ -384,28 +368,17 @@ export async function computeSharedBackground(
     viewerChannelPrivacy: query.access.channelPrivacy,
   });
 
-  const access = {
-    accessScope: query.access.accessScope,
-    trustLevel: query.access.trustLevel,
-    channelPrivacy: query.access.channelPrivacy,
-    broadcast: query.access.broadcast,
-    ...(query.access.channelMeta ? { channelMeta: query.access.channelMeta } : {}),
-    ...(query.access.canonicalContactId ? { canonicalContactId: query.access.canonicalContactId } : {}),
-    ...(query.access.operatorApproval !== undefined ? { operatorApproval: query.access.operatorApproval } : {}),
-    ...(query.access.roomVisibility ? { roomVisibility: query.access.roomVisibility } : {}),
-  };
-
   const visible: SharedBackgroundCandidate[] = [];
   const withheldMemories: PurrMemory[] = [];
   for (const candidate of union.candidates) {
-    if (evaluateRetrievalAccessDecision(candidate.memory, access).allowed) {
+    if (evaluateRetrievalAccessDecision(candidate.memory, query.access).allowed) {
       visible.push(candidate);
     } else {
       withheldMemories.push(candidate.memory);
     }
   }
 
-  const { summary } = summarizeWithheldMemories(withheldMemories, access);
+  const { summary } = summarizeWithheldMemories(withheldMemories, query.access);
 
   return {
     contactAId: union.contactAId,

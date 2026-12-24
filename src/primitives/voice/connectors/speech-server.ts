@@ -11,14 +11,12 @@ import type { StreamingTtsConnector } from './tts/types.js';
  * The operator's own speech server: Parakeet hears, OmniVoice speaks. Both use
  * the OpenAI audio paths under one address, with one optional key.
  */
-interface SpeechServerConfig {
+export interface SpeechServerConfig {
   url: string;
   apiKey?: string;
   model: string;
   fetchImpl?: typeof fetch;
 }
-
-export type SpeechServerSttConfig = SpeechServerConfig;
 
 export interface SpeechServerTtsConfig extends SpeechServerConfig {
   voice: string;
@@ -114,7 +112,7 @@ function speechServerFetch(config: SpeechServerConfig, maxBytes: number): typeof
   };
 }
 
-export function createSpeechServerSttConnector(config: SpeechServerSttConfig): StreamingSttConnector {
+export function createSpeechServerSttConnector(config: SpeechServerConfig): StreamingSttConnector {
   const url = `${speechServerAddress(config.url)}/v1/audio/transcriptions`;
   const send = speechServerFetch(config, TRANSCRIPT_ANSWER_BYTES);
 

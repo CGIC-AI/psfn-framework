@@ -1,3 +1,4 @@
+import { COMPANION_UI_THREAD_CHANNEL_PREFIX } from '../../shared/contracts/browser-session-attachment.js';
 import { externalMemoryPolicyChannelId } from '../../shared/routing/external-memory-channel.js';
 // ── Trust Policy Engine ──
 // Canonical precedence matrix for memory access decisions.
@@ -11,6 +12,7 @@ import { externalMemoryPolicyChannelId } from '../../shared/routing/external-mem
 //   5. Visibility gate (channel-level restriction)
 //   6. Default: allow
 
+import { isCompanionChannelId, isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
 import type { PolicyReasonTag } from '../../shared/contracts/trust-contracts.js';
 import type {
   TrustLevel,
@@ -353,6 +355,7 @@ export function evaluateMemoryPolicy(ctx: PolicyContext): PolicyResult {
 //   3. derived default       — adapter-declared runtime metadata and DEMOTED
 //                              prefix heuristics; isDirectMessage → private,
 //                              else invite_only
+// A signed-in person's own browser thread is private ahead of all three.
 // E3.3 deleted the transitional 4-value ChannelVisibility projection: the
 // pair IS the classification.
 //
@@ -447,6 +450,15 @@ export function resolveChannelEnvelopeClassification(
     needsReview,
   });
 
+  // ── Above every tier: a signed-in person's own browser thread ──
+  // The gateway derives this channel from who the person is, so nobody else is
+  // ever in it. No label, override, default or hint may open it: an operator's
+  // `companion-ui` prefix override is meant for other channels and matches this
+  // one too.
+  if (channelId.startsWith(COMPANION_UI_THREAD_CHANNEL_PREFIX)) {
+    return finalize({ privacy: 'private', broadcast: false }, 'derived_default');
+  }
+
   // ── Tier 1: channel-owned label (channels.json contextEnvelope) ──
   if (label?.broadcast === true) {
     // Contract: a broadcast surface is always channelPrivacy 'public'.
@@ -532,6 +544,33 @@ export function classifyChannelDisclosure(
 ): ChannelDisclosureContext {
   const classification = classifyChannelEnvelope(channelId, meta);
   return { channelPrivacy: classification.privacy, broadcast: classification.broadcast };
+}
+
+/**
+ * Whether `source` material must stay out of the audience's conversation
+ * because that is a companion DM (psfn-framework-2dkv1). Private human
+ * conversations never flow into one, whatever trust the sibling holds, so the
+ * source decides, never a sensitivity label. An unknown source is withheld: no
+ * channel at all, an unlabelled one (the derived default calls a human DM
+ * invite-only too), or a label that still awaits review. Every other audience
+ * is left to its own gates.
+ */
+export function isWithheldFromCompanionDm(
+  audienceChannelId: string | undefined,
+  source: { channelId: string | undefined; storedPrivacy?: ChannelPrivacy },
+): boolean {
+  if (!isCompanionDmChannel(audienceChannelId)) return false;
+  const { channelId, storedPrivacy } = source;
+  if (!channelId) return true;
+  if (channelId === audienceChannelId) return false;
+  const classification = classifyChannelEnvelope(channelId);
+  if (classification.privacy === 'private' || classification.needsReview) return true;
+  // Every entry of a companion DM is stamped private as a DM; its channel decides.
+  if (isCompanionDmChannel(channelId)) return false;
+  if (storedPrivacy) return storedPrivacy === 'private';
+  return classification.source === 'derived_default'
+    && !classification.broadcast
+    && !isCompanionChannelId(channelId);
 }
 
 function resolvePrefixStyleOverride(

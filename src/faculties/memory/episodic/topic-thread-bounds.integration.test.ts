@@ -114,6 +114,60 @@ async function liveThreadSizes(pool: Pool): Promise<Map<string, number>> {
   return new Map(rows.map(row => [row.thread_id, row.size]));
 }
 
+// Twelve days of one DM. Every conversation reads as the same broad life
+// categories (as the decision model classifies them), and every one repeats the
+// progress words the deterministic arc classifier keys on. Only two real topics
+// recur; the segmenter labels them identically each time ("... update",
+// "... follow-up").
+interface HistoryDay { day: number; topic: string; text: string }
+const LONG_HISTORY: readonly HistoryDay[] = [
+  { day: 1, topic: 'Garden shed build update', text: 'garden shed build: framing the walls' },
+  { day: 2, topic: 'Spanish lessons follow-up', text: 'spanish lessons: past tense drills' },
+  { day: 3, topic: 'Garden shed build update', text: 'garden shed build: roof trusses' },
+  { day: 4, topic: 'Dentist appointment', text: 'dentist appointment for the cracked molar' },
+  { day: 5, topic: 'Garden shed build update', text: 'garden shed build: shingles' },
+  { day: 6, topic: 'Spanish lessons follow-up', text: 'spanish lessons: subjunctive mood' },
+  { day: 7, topic: 'Garden shed build update', text: 'garden shed build: painting the door' },
+  { day: 8, topic: 'Movie night pick', text: 'movie night pick for friday' },
+  { day: 9, topic: 'Car tire replacement', text: 'car tire replacement after the flat' },
+  { day: 10, topic: 'Spanish lessons follow-up', text: 'spanish lessons: conversation practice' },
+  { day: 11, topic: 'Birthday gift ideas', text: 'birthday gift ideas for my sister' },
+  { day: 12, topic: 'Tax paperwork', text: 'tax paperwork for the quarterly filing' },
+];
+
+function historyEntries(days: readonly HistoryDay[]): SessionEntry[] {
+  return days.flatMap(({ day, text }, dayIndex) => {
+    const date = `2026-06-${String(day).padStart(2, '0')}`;
+    const lines = [
+      `Quick update again because things changed: ${text}.`,
+      `Got it, here is where we are on ${text}.`,
+      `Back to ${text} again, because that is the next step.`,
+      `Done for now on ${text}; the update is saved.`,
+    ];
+    return lines.map((content, line) => {
+      const id = dayIndex * 4 + line + 1;
+      const role = line % 2 === 0 ? 'user' as const : 'assistant' as const;
+      return {
+        id,
+        channelId: CHANNEL_ID,
+        role,
+        content,
+        authorId: role === 'user' ? 'contact:morgan' : 'assistant:psfn',
+        authorName: role === 'user' ? 'Morgan' : 'PSFN',
+        timestamp: Date.parse(`${date}T19:0${line}:00.000Z`),
+        metadata: JSON.stringify({
+          turn: {
+            schemaVersion: 1,
+            turnId: `00000000-0000-7000-a000-${String(id).padStart(12, '0')}`,
+            requestId: `request:${id}`,
+            role,
+          },
+        }),
+      };
+    });
+  });
+}
+
 describe('bounded topic threads (real Postgres)', () => {
   it('refuses a union whose merged thread would exceed the cap on the winning side', async () => {
     await withEpisodicDatabase(async (pool, store) => {
@@ -213,57 +267,9 @@ describe('bounded topic threads (real Postgres)', () => {
 
   it('keeps a long single-channel history with recurring generic themes in bounded, distinct topic threads', async () => {
     await withEpisodicDatabase(async (pool, store) => {
-      // Twelve days of one DM. Every conversation reads as the same broad life
-      // categories (as the decision model classifies them), and every one
-      // repeats the progress words the deterministic arc classifier keys on.
-      // Only two real topics recur; the segmenter labels them identically
-      // each time ("... update", "... follow-up").
-      const days: Array<{ day: number; topic: string; text: string }> = [
-        { day: 1, topic: 'Garden shed build update', text: 'garden shed build: framing the walls' },
-        { day: 2, topic: 'Spanish lessons follow-up', text: 'spanish lessons: past tense drills' },
-        { day: 3, topic: 'Garden shed build update', text: 'garden shed build: roof trusses' },
-        { day: 4, topic: 'Dentist appointment', text: 'dentist appointment for the cracked molar' },
-        { day: 5, topic: 'Garden shed build update', text: 'garden shed build: shingles' },
-        { day: 6, topic: 'Spanish lessons follow-up', text: 'spanish lessons: subjunctive mood' },
-        { day: 7, topic: 'Garden shed build update', text: 'garden shed build: painting the door' },
-        { day: 8, topic: 'Movie night pick', text: 'movie night pick for friday' },
-        { day: 9, topic: 'Car tire replacement', text: 'car tire replacement after the flat' },
-        { day: 10, topic: 'Spanish lessons follow-up', text: 'spanish lessons: conversation practice' },
-        { day: 11, topic: 'Birthday gift ideas', text: 'birthday gift ideas for my sister' },
-        { day: 12, topic: 'Tax paperwork', text: 'tax paperwork for the quarterly filing' },
-      ];
-      const entries: SessionEntry[] = days.flatMap(({ day, text }, dayIndex) => {
-        const date = `2026-06-${String(day).padStart(2, '0')}`;
-        const lines = [
-          `Quick update again because things changed: ${text}.`,
-          `Got it, here is where we are on ${text}.`,
-          `Back to ${text} again, because that is the next step.`,
-          `Done for now on ${text}; the update is saved.`,
-        ];
-        return lines.map((content, line) => {
-          const id = dayIndex * 4 + line + 1;
-          const role = line % 2 === 0 ? 'user' as const : 'assistant' as const;
-          return {
-            id,
-            channelId: CHANNEL_ID,
-            role,
-            content,
-            authorId: role === 'user' ? 'contact:morgan' : 'assistant:psfn',
-            authorName: role === 'user' ? 'Morgan' : 'PSFN',
-            timestamp: Date.parse(`${date}T19:0${line}:00.000Z`),
-            metadata: JSON.stringify({
-              turn: {
-                schemaVersion: 1,
-                turnId: `00000000-0000-7000-a000-${String(id).padStart(12, '0')}`,
-                requestId: `request:${id}`,
-                role,
-              },
-            }),
-          };
-        });
-      });
+      const entries = historyEntries(LONG_HISTORY);
       const topicFor = (prompt: string): string => {
-        const match = days.find(({ text }) => prompt.includes(text));
+        const match = LONG_HISTORY.find(({ text }) => prompt.includes(text));
         if (!match) throw new Error('segmentation prompt carried no known topic');
         return match.topic;
       };
@@ -344,6 +350,52 @@ describe('bounded topic threads (real Postgres)', () => {
         'Spanish lessons follow-up',
         'Spanish lessons follow-up',
       ]);
+    });
+  });
+
+  it.each<[string, EpisodicThemeDecisionPort | null]>([
+    ['are off', null],
+    ['fail', {
+      siteSettings: () => undefined,
+      decide: async () => ({ ok: false, reason: 'error', backend: 'local', latencyMs: 1 }),
+    } as unknown as EpisodicThemeDecisionPort],
+  ])('never threads unrelated topics by shared words when theme decisions %s and segmentation is off (kwt13)', async (_state, decisions) => {
+    await withEpisodicDatabase(async (_pool, store) => {
+      // Without a topic label the themes are the episode's most frequent words,
+      // so the last three topics share "update" and "changed". "operator" is
+      // also the word that marks operator evidence.
+      const days: readonly HistoryDay[] = [
+        ...LONG_HISTORY,
+        { day: 13, topic: 'Radio operator exam', text: 'radio operator exam' },
+      ];
+      const synthesizer = new EpisodicSynthesizer(store, { getRecentMessages: () => historyEntries(days) }, {
+        gapSplitMinutes: 45,
+        maxEntriesPerEpisode: 14,
+        maxEpisodesPerRun: 20,
+        transcriptMessageLimit: 64,
+        maxThreadEpisodes: 12,
+        decisions,
+      });
+
+      const result = await synthesizer.run({ sessionId: CHANNEL_ID });
+      expect(result.createdEpisodes).toHaveLength(13);
+
+      const topicsByThread = new Map<string, Set<string>>();
+      const themesByTopic = new Map<string, string[]>();
+      for (const { id } of result.createdEpisodes) {
+        const stored = await store.getEpisode(id);
+        if (!stored) throw new Error(`missing episode ${id}`);
+        const { topic } = days.find(({ day }) => day === new Date(stored.startedAt).getUTCDate())!;
+        themesByTopic.set(topic, stored.themes);
+        const threadId = stored.threadId ?? stored.id;
+        topicsByThread.set(threadId, (topicsByThread.get(threadId) ?? new Set()).add(topic));
+      }
+      for (const topic of ['Car tire replacement', 'Tax paperwork', 'Radio operator exam']) {
+        expect(themesByTopic.get(topic)).toEqual(expect.arrayContaining(['update', 'changed']));
+      }
+
+      expect([...topicsByThread.values()].map(topics => [...topics]).filter(topics => topics.length > 1))
+        .toEqual([]);
     });
   });
 

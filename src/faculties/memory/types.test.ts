@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import { companionUiThreadChannelId } from '../../shared/contracts/browser-session-attachment.js';
 import {
   buildAutonomousActionMemoryContext,
+  evaluateMemoryPrivacyRisk,
   inferMemorySourceTypeFromSourceRef,
   inferImportedMemoryType,
   initializeImportedMemorySalience,
@@ -151,6 +153,23 @@ describe('memory import normalization policy', () => {
     expect(inferMemorySourceTypeFromSourceRef(
       'source:subagent:subagent-42|tool:memory|action:write|invocation:call-42',
     )).toBe('subagent');
+  });
+});
+
+describe('evaluateMemoryPrivacyRisk', () => {
+  const riskFrom = (channelId: string) => evaluateMemoryPrivacyRisk({
+    sensitivity: 'personal',
+    tags: [],
+    sourceRef: `${channelId}:extract|source:session`,
+  }).risk;
+
+  it('treats a person\'s own browser thread as the private source it is', () => {
+    const thread = companionUiThreadChannelId(
+      '11111111-1111-4111-8111-111111111111',
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    );
+    expect(riskFrom(thread)).toBe(riskFrom('api:operator'));
+    expect(riskFrom(thread)).toBeGreaterThan(riskFrom('unheard-of:channel'));
   });
 });
 

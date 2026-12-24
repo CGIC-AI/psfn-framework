@@ -175,6 +175,28 @@ test('placeless and shared-mindspace proofs fail closed in opposite directions',
     }).join('\n'),
     /must not persist/u,
   );
+  assert.match(
+    validateSituatedPresenceProof({
+      turnRecord: mindspace,
+      expected: {
+        mode: 'mindspace',
+        placeId: 'reading_nook',
+        mirrorsPlaceId: 'living_room',
+        placesRegistry: {
+          places: [
+            { placeId: 'living_room', displayName: 'Living Room', kind: 'physical' },
+            {
+              placeId: 'reading_nook',
+              displayName: 'Reading Nook',
+              kind: 'virtual',
+              mirrorsPlaceId: 'living_room',
+            },
+          ],
+        },
+      },
+    }).join('\n'),
+    /does not name its virtual room Reading Nook/u,
+  );
 });
 
 test('CogSec proof requires quarantine plus session envelope and rejects memory/appraisal leakage', () => {
@@ -555,6 +577,35 @@ test('world-read persisted proof accepts argument-bearing live tool records', ()
       },
     },
   }), []);
+});
+
+test('world-read proof names a refused observation and a failed world call', () => {
+  assert.deepEqual(validateWorldReadProof({
+    turnRecord: turnRecord({
+      toolCalls: [
+        { toolName: 'world', toolCallId: 'world-list', outcome: 'success', isError: false },
+        { toolName: 'world', toolCallId: 'world-perceive', outcome: 'execution_failure', isError: true },
+      ],
+    }),
+    archiveToolMessages: [{
+      toolCallId: 'world-perceive',
+      toolName: 'world',
+      isError: true,
+      contentText: 'world failed for action=perceive: Policy denied',
+    }],
+    sideChecks: {
+      world: {
+        telemetry: { status: 403, eventId: null, refusal: 'satellite_principal_not_allowed' },
+        gardenAuditFound: false,
+      },
+    },
+  }), [
+    'synthetic external telemetry was not accepted with a durable event id '
+      + '(HTTP 403 satellite_principal_not_allowed)',
+    'Garden audit does not contain the ingested telemetry event id',
+    'persisted TurnRecord is missing two distinct successful world calls '
+      + '(world failed for action=perceive: Policy denied)',
+  ]);
 });
 
 test('world-read proof uses current persisted identity/outcome evidence before .57 arguments land', () => {

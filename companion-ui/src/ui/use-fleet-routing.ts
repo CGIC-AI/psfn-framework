@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FleetSessionClient, type FleetSessionStatus } from '../lib/fleet-session.js';
+import type { FleetSessionStatus } from '../lib/fleet-session.js';
 import { mergeFleetApprovalHistory } from '../lib/fleet-approval-routing.js';
 import {
   FleetRosterClient,
@@ -12,15 +12,20 @@ type SignedInStatus = Extract<FleetSessionStatus, { state: 'signed_in' }>;
 export function useFleetRouting(input: {
   accessState: string;
   connect: (path: string, expectedAuthorityEpoch?: number) => Promise<boolean>;
+  reconnect: () => Promise<void>;
+  /** True when it replaced the session the open socket was admitted with. */
+  renewSession: () => Promise<boolean>;
   reportError: (message: string) => void;
   verifyAccount: () => Promise<boolean>;
 }) {
   const clientRef = useRef<FleetRosterClient | null>(null);
   clientRef.current ??= new FleetRosterClient();
-  const sessionClientRef = useRef<FleetSessionClient | null>(null);
-  sessionClientRef.current ??= new FleetSessionClient();
   const connectRef = useRef(input.connect);
   connectRef.current = input.connect;
+  const reconnectRef = useRef(input.reconnect);
+  reconnectRef.current = input.reconnect;
+  const renewSessionRef = useRef(input.renewSession);
+  renewSessionRef.current = input.renewSession;
   const reportErrorRef = useRef(input.reportError);
   reportErrorRef.current = input.reportError;
   const verifyAccountRef = useRef(input.verifyAccount);
@@ -53,10 +58,9 @@ export function useFleetRouting(input: {
     const routingEpoch = routingEpochRef.current;
     const current = () => routingEpoch === routingEpochRef.current && isCurrent();
     const client = clientRef.current;
-    const sessionClient = sessionClientRef.current;
-    if (!client || !sessionClient) throw new Error('Cluster roster client is unavailable');
+    if (!client) throw new Error('Cluster roster client is unavailable');
     try {
-      await sessionClient.renewIfDue();
+      await renewSessionRef.current();
     } catch (error) {
       // Status already proved that the browser has a signed-in session. A
       // transient renewal failure must not discard that authority or strand
@@ -83,14 +87,14 @@ export function useFleetRouting(input: {
 
   async function refreshApprovals(): Promise<void> {
     const client = clientRef.current;
-    const sessionClient = sessionClientRef.current;
     const epoch = routingEpochRef.current;
     const current = () => epoch === routingEpochRef.current && accessStateRef.current === 'signed_in';
-    if (!client || !sessionClient || !current() || pollingEpochRef.current === epoch) return;
+    if (!client || !current() || pollingEpochRef.current === epoch) return;
     pollingEpochRef.current = epoch;
     try {
-      await sessionClient.renewIfDue();
+      const renewed = await renewSessionRef.current();
       if (!current() || !await verifyAccountRef.current() || !current()) return;
+      if (renewed) await reconnectRef.current();
       const next = await client.readApprovals();
       if (current() && await verifyAccountRef.current() && current()) rememberApprovals(next.approvals);
     } catch (error) {

@@ -719,6 +719,13 @@ describe('PromptComposer', () => {
       expect(result.text).toContain('Shared care');
       expect(result.text).not.toContain('[Immutable Human-Safety Amendments]');
       expect(result.text).not.toContain('[Constitution Precedence]');
+
+      // A reflection draws on every conversation and names none, so a sibling never gets it (2dkv1).
+      const companionDm = constitutionComposer.composeSplit({
+        channelId: 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      });
+      expect(companionDm.text).not.toContain('Companion value one');
+      expect(companionDm.text).toContain('Shared care');
     });
 
     it('matches the reviewed composeSplit golden for constitution-enabled layered prompts', () => {

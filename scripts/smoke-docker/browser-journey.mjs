@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import process from 'node:process';
@@ -15,7 +16,9 @@ export async function runBrowserJourney(options) {
   options.checkpoint('browser_install');
   run(process.execPath, [cli, 'install', 'chromium']);
   options.checkpoint('browser_journeys');
+  const { cancelled } = await options.providerEvidence();
   run(process.execPath, [cli, 'test', '--config', 'companion-ui/playwright.runtime.config.ts']);
-  options.report('real browser login, streamed partial and final reply, durable reload hydration, authority isolation and logout passed');
+  assert.ok((await options.providerEvidence()).cancelled > cancelled, 'The reply that the browser stopped went on at the provider');
+  options.report('real browser login, streamed partial and final reply, stop, reload during and after a reply, authority isolation and logout passed');
   return { browser: 'chromium', realTransport: true };
 }

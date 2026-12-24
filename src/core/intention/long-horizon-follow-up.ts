@@ -9,6 +9,7 @@ import {
   registerScheduledPromptTask,
   type ScheduledPromptAgentLoop,
 } from '../scheduler/scheduled-prompts.js';
+import type { ProactiveOutboundDispatcherOptions } from './proactive-outbound.js';
 import type { LongHorizonFollowUpInput } from './runtime-wiring.js';
 
 export interface LongHorizonFollowUpRouterOptions {
@@ -16,6 +17,7 @@ export interface LongHorizonFollowUpRouterOptions {
   scheduler: Scheduler;
   agentLoop: ScheduledPromptAgentLoop;
   sender: MessageSender;
+  isApprovedPrimaryChannel: ProactiveOutboundDispatcherOptions['isApprovedPrimaryChannel'];
   now?: () => number;
 }
 
@@ -92,6 +94,7 @@ export function createLongHorizonFollowUpRouter(
         scheduledPromptStore: options.store,
         record,
         rehydrated: false,
+        isApprovedPrimaryChannel: options.isApprovedPrimaryChannel,
         ...(options.now ? { now: options.now } : {}),
       });
     }

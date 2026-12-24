@@ -1419,7 +1419,6 @@ async function main(): Promise<void> {
           fleetAuthGardenDoorAuthorizationAudit:
             fleetAuthPersistence.gardenDoorAuthorizationAudit,
           fleetPortalAuthorization: fleetAuthPersistence.portalAuthorization,
-          primaryEmbodiments: fleetAuthPersistence.primaryEmbodiments,
         }
       : {}),
     // The Hub device assertion verifier is independent of fleet auth: with

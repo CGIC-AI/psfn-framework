@@ -325,7 +325,7 @@ when a canonical contact grounds the reflection —,
 
 The formatted policy block (`REFLECTION_INTROSPECTION_POLICY_BLOCK_VERSION`,
 currently 7) is prepended to **every** scheduled reflection prompt and is part
-of the self-report instrument (R6, `docs/self-eval-prompt-audit.md`) — wording
+of the self-report instrument (R6, `docs/process/self-eval-prompt-audit.md`) — wording
 changes are deliberate version bumps, not casual edits. The block declares
 that this is a maintenance reflection turn, not a foreground conversation
 turn; directs recall **episode-first** (`memory action=episode_search`,

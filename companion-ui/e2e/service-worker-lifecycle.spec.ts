@@ -24,11 +24,15 @@ interface BuiltFixture {
   revision: string;
 }
 
+/** What the gateway answers for every file of the app while nobody is signed in. */
+const SIGN_IN_PAGE = '<!doctype html><title>PSFN</title><p>Sign in to go on</p>';
+
 class MutableBuildServer {
   private activeFixture: BuiltFixture;
   private server: Server | null = null;
 
-  constructor(initialFixture: BuiltFixture) {
+  /** With a `sessionCookie` the app is handed out as the gateway does it: to that session only. */
+  constructor(initialFixture: BuiltFixture, private readonly sessionCookie?: string) {
     this.activeFixture = initialFixture;
   }
 
@@ -60,6 +64,14 @@ class MutableBuildServer {
           return;
         }
         const canonicalRequest = requestedPath.startsWith('/companion-ui/');
+        if (canonicalRequest && this.sessionCookie && request.headers.cookie !== this.sessionCookie) {
+          response.writeHead(200, {
+            'Cache-Control': 'no-store',
+            'Content-Type': 'text/html; charset=utf-8',
+            Vary: 'Cookie',
+          }).end(SIGN_IN_PAGE);
+          return;
+        }
         const legacyRootRequest = this.activeFixture.legacyWorker && !canonicalRequest;
         if (!canonicalRequest && !legacyRootRequest) {
           response.writeHead(404, { 'Cache-Control': 'no-store' }).end('not found');
@@ -357,5 +369,54 @@ test('generated A to B ignores a legacy cache, keeps active state, and remains a
     await Promise.all([buildA, buildB].map((fixture) => (
       rm(fixture.directory, { force: true, recursive: true })
     )));
+  }
+});
+
+test('installs behind the sign-in, and still opens after the session has ended', async ({
+  browser,
+  context,
+  page,
+}) => {
+  const fixture = await buildFixture('signed-in', 'signed-in');
+  const server = new MutableBuildServer(fixture, 'session=signed-in');
+  const origin = await server.start();
+  const appUrl = `${origin}/companion-ui/`;
+  const session = {
+    name: 'session', value: 'signed-in', url: origin, httpOnly: true, sameSite: 'Strict',
+  } as const;
+  // A first visit: no worker is there yet to answer for the manifest.
+  const firstVisit = await browser.newContext({ serviceWorkers: 'block' });
+  try {
+    await firstVisit.addCookies([session]);
+    const firstPage = await firstVisit.newPage();
+    await firstPage.goto(appUrl);
+    const manifest = await (await firstVisit.newCDPSession(firstPage)).send('Page.getAppManifest');
+    expect(manifest.errors).toEqual([]);
+    expect(JSON.parse(manifest.data ?? '{}')).toMatchObject({ scope: '/companion-ui/', start_url: '/companion-ui/' });
+
+    await page.goto(appUrl);
+    await expect(page.getByText('Sign in to go on')).toBeVisible();
+
+    await context.addCookies([session]);
+    await page.goto(appUrl);
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller), undefined, { timeout: 10_000 });
+    const { entries } = await cacheSnapshot(page);
+    expect(entries.map(({ url }) => url)).toContain(appUrl);
+    expect(entries.filter(({ body }) => body.includes('Sign in to go on'))).toEqual([]);
+
+    await context.clearCookies();
+    const updateAnswer = await page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.getRegistration('/companion-ui/');
+      return await registration?.update().then(() => 'updated', () => 'refused');
+    });
+    expect(updateAnswer).toBe('refused');
+    await context.setOffline(true);
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-test-build', fixture.marker);
+  } finally {
+    await firstVisit.close();
+    await context.setOffline(false);
+    await server.stop();
+    await rm(fixture.directory, { force: true, recursive: true });
   }
 });

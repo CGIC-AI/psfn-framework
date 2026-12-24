@@ -89,6 +89,11 @@ export function resolveTurnSituatedLocation(
     };
   }
 
+  // On a satellite turn `presence` names the device (its endpoint display name),
+  // never a room: only the claim's own place moves the companion. A touch or a
+  // geofence arrival from a phone keeps the last-known room (ok7rb).
+  if (routing?.satellite) return input.priorLocation ?? null;
+
   // No bound place resolved: fall back to honest presence-derived hints only.
   const presenceLabel = sanitizePromptEmbeddedText(presence?.label ?? '');
   const presenceSiteId = presence?.siteId?.trim();

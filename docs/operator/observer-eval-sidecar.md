@@ -60,11 +60,10 @@ per-agent observer queue.
 This page covers the operator-facing slice: the Garden admin surface, fleet
 (multi-companion) dispatch, the startup netpol-race handling, and how
 operator-run evaluations observe live runtime behavior without mutating
-production state. The full per-turn pipeline (privacy gate, projection, emo_sim
-adapter, crosswalk, metrics, shadow levers, and the one `would_message`
-felt-impulse handoff) is documented on
-<!-- openwiki: broken internal link [/openwiki/observer-eval-sidecar.md] file "/openwiki/observer-eval-sidecar.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-[observer-eval-sidecar.md](/openwiki/observer-eval-sidecar.md).
+production state. The per-turn pipeline itself (privacy gate, projection,
+emo_sim adapter, crosswalk, metrics, shadow levers, and the one
+`would_message` felt-impulse handoff) lives in
+`src/core/eval/observer-sidecar/`.
 
 ## The operator evaluation surface
 
@@ -180,59 +179,34 @@ runtime is on the Postgres backend **and** an explicit database URL is present.
 When persistence is null the telemetry routes 503 while `getHealth` still
 reports the runtime snapshot (and `persistence.available: false`).
 
-Both construction sites pass a `TenantPoolScope`:
-
-- The agent's in-process Garden (`createInProcessGardenAdminContract`) pins
-  `resolveConfigTenantPoolScope(options.config)` because "the agent process:
-  this Garden serves exactly one companion, so its sidecar pool must stay
-  inside that companion's tenant boundary".
-- The fleet Garden (`createFleetGardenDirectDatabaseServices`) pins the
-  selected companion's exact schema/role ("an unscoped pool would resolve
-  against the primary/public tenant").
+The agent's in-process Garden (`createInProcessGardenAdminContract`) is the only
+construction site. It passes `resolveConfigTenantPoolScope(options.config)`:
+that Garden serves exactly one companion, so its sidecar pool must stay inside
+that companion's schema and role.
 
 ## Fleet (multi-companion) dispatch
 
-In fleet mode the operator surface splits the six routes by data source:
-
-- **Direct database.** `FleetGardenDirectDatabase`
-  (`src/operator/garden/fleet-garden-direct-database.ts`) serves
-  `latest`, `observations`, `runs`, `export`, and `lever-events` from
-  per-companion Postgres tables. Its constructor builds one route table per
-  companion from `buildAdminOverviewRoutes` with services constructed for
-  exactly that companion (`createFleetGardenDirectDatabaseServices`),
-  filtering to `DIRECT_DATABASE_ROUTE_PATHS`, and `handleHttp` dispatches only
-  when the admitted immutable target's canonical path is in that list.
-  `FleetGardenOperatorRouter` calls `directDatabase.handleHttp` before any
-  proxy fallback, so these reads never traverse the agent transport.
-- **Health stays runtime-backed.** The comment in
-  `fleet-garden-direct-database.ts` is explicit: "Health is runtime-backed, not
-  persistence-backed, and stays on the selected companion agent so it reports
-  that agent's live sidecar state." `handleHttp` returns `false` for the health
-  path (asserted by `operator-surface.fleet-routing.test.ts`), so the router's
-  remaining path proxies it to the admitted companion's admin transport with an
-  exchanged child capability.
+In fleet mode every sidecar route, the five telemetry reads as well as health,
+is an agent-owned route. `FleetGardenOperatorRouter` admits the request, exchanges
+a child capability, and proxies it to the admitted companion's admin transport;
+that agent's in-process Garden answers. The operator process opens no database
+pool for sidecar telemetry, so these views need the companion's agent to be up.
 
 ```mermaid
 flowchart TD
     Op["Operator GET /api/admin/evals/observer-sidecar/..."] --> Admit["FleetGardenControlPlane admit (immutable companion target)"]
-    Admit --> Direct{"directDatabase.handleHttp returns true?"}
-    Direct -->|"yes: latest, observations, runs, export, lever-events"| Tables["Per-companion Postgres tables (schema/role pinned)"]
-    Direct -->|"no: health"| Proxy["Proxy to selected companion agent transport"]
-    Tables --> Views["200 view payloads, authoritative false"]
-    Proxy --> Health["200 live runtime health snapshot"]
+    Admit --> Proxy["Proxy to selected companion agent transport"]
+    Proxy --> Tables["latest, observations, runs, export, lever-events: tenant-pinned Postgres tables"]
+    Proxy --> Health["health: live runtime snapshot"]
 ```
-*Fleet dispatch: the five telemetry routes read companion-bound tables directly;
-health is proxied to the companion agent so it reports live queue state.*
+*Fleet dispatch: all six routes are answered by the selected companion's agent.*
 
 Multi-companion enablement is fail-closed. `bindCompanionObserverEvalSidecar`
 (`src/system/config/observer-eval-sidecar-config.ts`) requires an exact
 `companionRuntimeIdentity.observerEvalSidecar` binding (sidecarId, adapter
 `serverUrl`/`sessionLabel`/`agentName`, persistence `rootDir`) on the
 companion's immutable fleet tuple, and refuses a missing, mismatched, or
-shared/primary fallback binding before runtime composition. The fleet Garden
-refuses to construct when an enabled sidecar lacks those bindings
-(`operator-surface.fleet-routing.test.ts` "refuses enabled fleet emotion
-telemetry without companion-owned sidecar bindings").
+shared/primary fallback binding before runtime composition.
 
 ## Observing without mutating production state
 
@@ -361,9 +335,8 @@ requires `persistence.enabled`; and `persistence.rootDir` must not overlap any
 authoritative runtime root (system-data, companion-data, workspace, logs,
 temp, backups). The operator runbook for the emo_sim build pin, read cadence,
 and calibration suites is cross-referenced from
-<!-- openwiki: broken internal link [/openwiki/garden-control-plane.md] file "/openwiki/garden-control-plane.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-[garden-control-plane.md](/openwiki/garden-control-plane.md) and
-[development-status.md](/openwiki/development-status.md).
+[../apps/garden.md](../apps/garden.md) and
+[../development-status.md](../development-status.md).
 
 ## Tests that matter
 
@@ -378,27 +351,18 @@ and calibration suites is cross-referenced from
 - `observer-eval-sidecar-startup-race.test.ts` (Garden) and
   `startup-race.test.ts` (agent) — refused-pool construction with zero
   `unhandledRejection`.
-- `operator-surface.fleet-routing.test.ts` — direct-database dispatch binds
-  the admitted companion's schema/role, health is not a direct-database route,
-  and enabled fleet telemetry without exact companion bindings refuses
-  construction.
+- `operator-surface.fleet-routing.test.ts` — companion database reads go
+  through the selected agent's child assertion.
 - `server.test.ts` — disabled sidecar health (200, `status: 'disabled'`,
   `persistence.available: false`) and 503 telemetry through the real server.
 
 ## Related pages
 
-<!-- openwiki: broken internal link [/openwiki/observer-eval-sidecar.md] file "/openwiki/observer-eval-sidecar.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [observer-eval-sidecar.md](/openwiki/observer-eval-sidecar.md) — the full
-  per-turn pipeline (privacy, projection, emo_sim adapter, crosswalk, metrics,
-  shadow levers, felt-impulse handoff).
-- [apps/garden.md](/openwiki/apps/garden.md) — the Garden operator plane that
+- [../apps/garden.md](../apps/garden.md) — the Garden operator plane that
   hosts the `/api/admin/evals/observer-sidecar/*` surface and the
   `FleetGardenOperatorRouter` dispatch order.
-<!-- openwiki: broken internal link [/openwiki/garden-control-plane.md] file "/openwiki/garden-control-plane.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [garden-control-plane.md](/openwiki/garden-control-plane.md) — the operator
-  control plane and operations runbook.
-- [self-eval-prompt-audit.md](/openwiki/process/self-eval-prompt-audit.md) —
+- [../process/self-eval-prompt-audit.md](../process/self-eval-prompt-audit.md) —
   the eval-owned, non-authoritative audit lineage the sidecar telemetry
   belongs to.
-- [development-status.md](/openwiki/development-status.md) — what is true in
+- [../development-status.md](../development-status.md) — what is true in
   source today.

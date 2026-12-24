@@ -73,6 +73,30 @@ describe('thread reading position', () => {
   });
 });
 
+describe('what became of a message', () => {
+  it('says whether a reply is still coming, under the message it belongs to', () => {
+    const asked: HubStreamMessage = { ...message('Tell me a story', 'asked'), role: 'user', reply: 'pending' };
+    const { getByText, queryByText, rerender } = render(
+      <ThreadView streamState={{ ...state(), messages: [asked] }} companionLabel="Aria" />,
+    );
+    expect(getByText('Aria is still writing a reply.').closest('article')?.textContent).toContain('Tell me a story');
+    rerender(<ThreadView streamState={{ ...state(), messages: [{ ...asked, reply: 'missing' }] }} companionLabel="Aria" />);
+    expect(getByText('Not answered. Copy it to send it again.')).not.toBeNull();
+    rerender(<ThreadView streamState={{ ...state(), messages: [{ ...asked, reply: undefined }] }} companionLabel="Aria" />);
+    expect(queryByText(/still writing|Not answered/)).toBeNull();
+  });
+
+  it('offers the sign-in page while nobody is signed in', () => {
+    const { getByRole, queryByRole, rerender } = render(
+      <ThreadView streamState={createInitialHubStreamState()} signInPath="/fleet/login" />,
+    );
+    expect(getByRole('log').textContent).toContain('You are signed out.');
+    expect(getByRole('link', { name: 'Sign in' }).getAttribute('href')).toBe('/fleet/login');
+    rerender(<ThreadView streamState={createInitialHubStreamState()} />);
+    expect(queryByRole('link')).toBeNull();
+  });
+});
+
 describe('message copying', () => {
   it('copies original message content, including its formatting', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);

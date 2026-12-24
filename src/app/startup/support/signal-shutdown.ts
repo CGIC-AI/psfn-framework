@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { ShutdownLogger } from './shutdown-helpers.js';
 import { recordLifecycleDiagnosticEvent } from '../../../shared/diagnostics/runtime-diagnostics.js';
+import { toError } from '../../../shared/utils/errors.js';
 
 /** Logs carry no error text, so this line names the command that prints a refused owner file and why. */
 export const FATAL_ERROR_MESSAGE = 'Fatal error; if startup stopped here, run preflight-startup-owner-files to see which setting it refused';
@@ -68,7 +69,7 @@ export function registerProcessErrorHandlers(options: ProcessErrorHandlerOptions
   let escalationRecorded = false;
 
   process.on('unhandledRejection', (reason) => {
-    options.logger.error('Unhandled promise rejection', { reason: String(reason) });
+    options.logger.error('Unhandled promise rejection', { error: toError(reason) });
 
     const originFingerprint = fingerprintUnhandledRejectionOrigin(reason);
     if (originFingerprint === activeOriginFingerprint) {
@@ -99,10 +100,7 @@ export function registerProcessErrorHandlers(options: ProcessErrorHandlerOptions
     });
   });
   process.on('uncaughtException', (error) => {
-    options.logger.error('Uncaught exception', {
-      error: String(error),
-      stack: error instanceof Error ? error.stack : undefined,
-    });
+    options.logger.error('Uncaught exception', { error: toError(error) });
     if (options.requestShutdown) {
       options.requestShutdown();
     } else {
@@ -169,7 +167,7 @@ export function createSignalShutdownHandler(
       // later signal cannot start a second shutdown over a half-stopped one.
       options.logger.error('Graceful shutdown failed; exiting with failure status', {
         signal,
-        error: String(error),
+        error: toError(error),
       });
       options.exit(1);
       clearForceExitTimer();
@@ -184,13 +182,13 @@ export function installSignalHandlers(
 ): void {
   process.on('SIGINT', () => {
     void shutdown('SIGINT').catch((error) => {
-      logger.error('Unhandled SIGINT shutdown error', { error: String(error) });
+      logger.error('Unhandled SIGINT shutdown error', { error: toError(error) });
       exit(1);
     });
   });
   process.on('SIGTERM', () => {
     void shutdown('SIGTERM').catch((error) => {
-      logger.error('Unhandled SIGTERM shutdown error', { error: String(error) });
+      logger.error('Unhandled SIGTERM shutdown error', { error: toError(error) });
       exit(1);
     });
   });

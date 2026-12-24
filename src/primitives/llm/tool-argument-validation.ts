@@ -22,7 +22,7 @@ export function validateToolArguments(
   // The whole schema decides whether the call may run. The shape of its action converts and explains it.
   const parameters = schemaOfSentAction(tool.parameters, sent);
   const decided = convertWithPi(tool.name, tool.parameters, sent);
-  const shaped = convertWithPi(tool.name, parameters, sent);
+  const shaped = parameters === tool.parameters ? decided : convertWithPi(tool.name, parameters, sent);
   if ('refusal' in shaped) throw new Error(nameEveryAllowedValue(shaped.refusal, parameters));
   if ('refusal' in decided) throw new Error(nameEveryAllowedValue(decided.refusal, tool.parameters));
 

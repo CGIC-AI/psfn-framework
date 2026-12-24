@@ -13,7 +13,7 @@ describe('companion UI runtime config', () => {
     })).toEqual({
       origin: 'https://fleet.example.test',
       sessionStatusPath: '/v1/fleet-auth/session/status',
-      loginPath: '/fleet/login',
+      loginPath: '/fleet/login/companion-ui',
     });
   });
 

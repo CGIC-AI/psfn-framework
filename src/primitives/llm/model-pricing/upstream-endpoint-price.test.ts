@@ -17,11 +17,12 @@ describe('upstream endpoint price (lomm1)', () => {
   it("selects the model vendor's endpoint, not the cheapest host", () => {
     const result = selectUpstreamEndpointPrice(
       listing([RESELLER, VENDOR]),
-      { catalogModel: 'acme/model-7', upstreamProvider: 'acme' },
+      { catalogModel: 'acme/model-7', upstreamProviders: ['acme'] },
     );
     expect(result).toEqual({
       ok: true,
       price: {
+        upstreamProvider: 'acme',
         endpointTag: 'acme/fp8',
         rates: { inputPer1MUsd: 1.4, outputPer1MUsd: 4.4, cacheReadPer1MUsd: 0.26, cacheWritePer1MUsd: 1.4, currency: 'USD' },
         cacheReadListed: true,
@@ -33,7 +34,7 @@ describe('upstream endpoint price (lomm1)', () => {
   it('bills an unlisted cache price at the prompt rate, never as free', () => {
     const result = selectUpstreamEndpointPrice(
       listing([RESELLER]),
-      { catalogModel: 'acme/model-7', upstreamProvider: 'cheaphost' },
+      { catalogModel: 'acme/model-7', upstreamProviders: ['cheaphost'] },
     );
     expect(result.ok && result.price.rates).toMatchObject({ cacheReadPer1MUsd: 0.9, cacheWritePer1MUsd: 0.9 });
   });
@@ -42,11 +43,11 @@ describe('upstream endpoint price (lomm1)', () => {
     const second = { tag: 'acme/int4', pricing: { prompt: '0.000001', completion: '0.000004' } };
     expect(selectUpstreamEndpointPrice(
       listing([VENDOR, second]),
-      { catalogModel: 'acme/model-7', upstreamProvider: 'acme' },
+      { catalogModel: 'acme/model-7', upstreamProviders: ['acme'] },
     )).toEqual({ ok: false, failure: 'ambiguous_upstream' });
     const named = selectUpstreamEndpointPrice(
       listing([VENDOR, second]),
-      { catalogModel: 'acme/model-7', upstreamProvider: 'acme/int4' },
+      { catalogModel: 'acme/model-7', upstreamProviders: ['acme/int4'] },
     );
     expect(named.ok && named.price.rates.inputPer1MUsd).toBe(1);
   });
@@ -56,13 +57,13 @@ describe('upstream endpoint price (lomm1)', () => {
     const standard = { tag: 'acme', pricing: { prompt: '0.0000014', completion: '0.0000044' } };
     const result = selectUpstreamEndpointPrice(
       listing([flex, standard]),
-      { catalogModel: 'acme/model-7', upstreamProvider: 'acme' },
+      { catalogModel: 'acme/model-7', upstreamProviders: ['acme'] },
     );
     expect(result.ok && result.price.endpointTag).toBe('acme');
   });
 
   it('reports an absent upstream, an empty listing and a malformed price as failures', () => {
-    const reference = { catalogModel: 'acme/model-7', upstreamProvider: 'acme' };
+    const reference = { catalogModel: 'acme/model-7', upstreamProviders: ['acme'] };
     expect(selectUpstreamEndpointPrice(listing([RESELLER]), reference)).toEqual({ ok: false, failure: 'upstream_not_listed' });
     expect(selectUpstreamEndpointPrice(listing([]), reference)).toEqual({ ok: false, failure: 'model_not_listed' });
     expect(selectUpstreamEndpointPrice(
@@ -80,7 +81,7 @@ describe('upstream endpoint price (lomm1)', () => {
     const result = await fetchUpstreamEndpointPrice(
       fetchStub,
       'https://catalog.example.test/api/v1/models/',
-      { catalogModel: 'acme/model-7', upstreamProvider: 'acme' },
+      { catalogModel: 'acme/model-7', upstreamProviders: ['acme'] },
     );
     expect(result.ok).toBe(true);
     expect(seen[0]?.url).toBe('https://catalog.example.test/api/v1/models/acme/model-7/endpoints');
@@ -89,12 +90,12 @@ describe('upstream endpoint price (lomm1)', () => {
     await expect(fetchUpstreamEndpointPrice(
       async () => new Response('', { status: 404 }),
       'https://catalog.example.test/api/v1/models',
-      { catalogModel: 'acme/gone', upstreamProvider: 'acme' },
+      { catalogModel: 'acme/gone', upstreamProviders: ['acme'] },
     )).resolves.toEqual({ ok: false, failure: 'model_not_listed' });
     await expect(fetchUpstreamEndpointPrice(
       async () => { throw new Error('offline'); },
       'https://catalog.example.test/api/v1/models',
-      { catalogModel: 'acme/model-7', upstreamProvider: 'acme' },
+      { catalogModel: 'acme/model-7', upstreamProviders: ['acme'] },
     )).resolves.toEqual({ ok: false, failure: 'fetch_failed' });
   });
 });

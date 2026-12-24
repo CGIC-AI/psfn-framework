@@ -12,8 +12,9 @@ import { buildWorldCases } from './sprint10/world.mjs';
 
 export const SPRINT10_CASE_IDS = Object.freeze([
   's10_places_placeless',
-  's10_mindspace_virtual',
   's10_places_physical',
+  // Takes its room from the physical turn before it (ok7rb).
+  's10_mindspace_virtual',
   's10_mindspace_physical_precedence',
   's10_world_read_telemetry',
   's10_hub_identity_presence_follow',

@@ -154,6 +154,32 @@ describe('createHybridEpisodeSearch', () => {
     });
   });
 
+  // The stored vector holds her meaning, so its similarity would tell of it (2dkv1).
+  it('leaves an episode she gave a meaning to lexical search in a companion chat', async () => {
+    const companionDm = 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const own = { channelId: companionDm, spanRefs: [{ spanId: 'span', sessionId: companionDm }] };
+    const meant = episode('episode-meant', 'Apollo repair', {
+      ...own,
+      meaning: { text: 'Morgan sobbed about it.', recordedAt: '2026-08-10T04:00:00.000Z', source: 'companion_dream_pass' },
+    });
+    const plain = episode('episode-plain', 'A quiet garden', own);
+    const search = createHybridEpisodeSearch({
+      store: store([meant, plain], [
+        { episode: meant, similarity: 0.94 },
+        { episode: plain, similarity: 0.72 },
+      ]),
+      embeddingService: embedding(),
+      profile: PROFILE,
+    });
+
+    const inTheChat = { ...foregroundInput, channelId: companionDm, audienceChannelId: companionDm };
+    expect((await search.search({ ...inTheChat, query: 'sobbed' })).results.map(item => item.episode.id))
+      .toEqual(['episode-plain']);
+    const [found] = (await search.search(inTheChat)).results;
+    expect(found).toMatchObject({ retrievalModes: ['lexical'], episode: { id: 'episode-meant' } });
+    expect(JSON.stringify(found)).not.toContain('sobbed');
+  });
+
   it('applies visibility and quarantine before semantic candidates enter results', async () => {
     const visible = episode('episode-visible', 'Apollo repair');
     const foreign = episode('episode-foreign', 'Foreign account', {

@@ -81,6 +81,23 @@ afterEach(() => {
   sources.length = 0;
 });
 
+describe('what a mouth can listen to', () => {
+  it('hears the voice on its way to the speakers and is gone with the audio device', async () => {
+    const analyser = { connect: vi.fn() };
+    const connected = vi.spyOn(FakeBufferSource.prototype, 'connect');
+    vi.stubGlobal('AudioContext', class extends FakeAudioContext { createAnalyser() { return analyser; } });
+    const store = { consumeVoiceUtterance: vi.fn() };
+    const initial = stateWithQueuedAudio();
+    const { result, rerender } = renderHook(({ state }) => useVoicePlayback(state.voicePlayback, store as never), { initialProps: { state: initial } });
+    await waitFor(() => expect(result.current.active).toBe(true));
+    expect(result.current.analyser).toBe(analyser);
+    expect(connected).toHaveBeenCalledWith(analyser);
+    expect(analyser.connect).toHaveBeenCalledOnce();
+    rerender({ state: createInitialHubStreamState(AT) });
+    expect(result.current.analyser).toBeNull();
+  });
+});
+
 describe('useVoicePlayback interruption bridge', () => {
   it('stops the real Web Audio source immediately from the playback control', async () => {
     vi.stubGlobal('AudioContext', FakeAudioContext);

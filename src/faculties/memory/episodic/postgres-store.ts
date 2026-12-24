@@ -28,6 +28,7 @@ import type {
   EpisodeArcAuditEntry,
   EpisodeArcAuditListOptions,
   EpisodeArcListOptions,
+  EpisodeArcPageOptions,
   EpisodeArcMutationAudit,
   EpisodeArcRemoveInput,
   EpisodeArcRepointInput,
@@ -867,7 +868,7 @@ export class PostgresEpisodicStore implements
 
   async listEpisodeArcsForEpisode(
     episodeId: string,
-    options: EpisodeArcListOptions = {},
+    options: EpisodeArcPageOptions = {},
   ): Promise<EpisodeArc[]> {
     const normalizedEpisodeId = parseRequiredText(episodeId, 'episodeId');
     const direction = options.direction ?? 'both';
@@ -894,13 +895,15 @@ export class PostgresEpisodicStore implements
     }
     params.push(normalizeLimit(options.limit));
     const limitIndex = params.length;
+    params.push(normalizeOffset(options.offset));
+    const offsetIndex = params.length;
 
     const rows = await queryRows<PostgresEpisodeArcRow>(this.pool, `
       SELECT id, arc_json
       FROM l01_episode_arcs
       WHERE ${where.join(' AND ')}
       ORDER BY updated_at DESC, id ASC
-      LIMIT $${limitIndex}
+      LIMIT $${limitIndex} OFFSET $${offsetIndex}
     `, params);
     return rows.map(mapArcRow);
   }

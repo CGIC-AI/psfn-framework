@@ -12,7 +12,7 @@ import type { TrustLevel } from '../../../system/trust/types.js';
 import type { CoreSubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import type { InternalState, MetacognitiveFlag } from '../../../shared/contracts/self-model-contracts.js';
 import type { EmotionAppraisalEntry } from '../../emotion/appraisal.js';
-import type { ConversationScope } from '../../session/conversation-scope.js';
+import { resolveCompanionChatAudience, type ConversationScope } from '../../session/conversation-scope.js';
 import type { ContactStorePort } from '../../contacts/contact-store-port.js';
 import type { ContactTrackingGate } from '../../contacts/tracking-gate.js';
 import type { CapabilityGrantSnapshot } from '../../../system/capabilities/access.js';
@@ -231,6 +231,7 @@ export class PromptContextBuilder {
       coreToolNames,
       skillsContext,
       activeConcerns: this.resolveActiveConcernsRuntimeData(canonicalContactKey, {
+        channelId: resolveCompanionChatAudience(conversationScope) ?? message.channelId,
         trustLevel,
         channelDisclosure: {
           channelPrivacy: conversationScope.envelope.channelPrivacy,

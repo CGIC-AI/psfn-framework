@@ -82,6 +82,38 @@ describe('due concern follow-up outreach', () => {
     expect(noRoute.evaluate).not.toHaveBeenCalled();
   });
 
+  it('asks about a thread for a companion chat only when it was formed in that chat', async () => {
+    const chat = 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const markAsked = vi.fn(async () => undefined);
+    const toSibling = {
+      resolveDeliveryChannel: async () => ({
+        channelId: chat, channelType: 'companion' as const, contactName: 'Sibling', companionTarget: true,
+      }),
+      pacing: { isPaced: async () => false, markAsked },
+    };
+    const text = 'Ask Sibling whether the lighthouse ledger worries them too';
+    const filed = deps(
+      [concern({ contactId: 'contact-sibling', source: 'agent', text })],
+      { action: 'message', content: 'Does it worry you?' },
+      toSibling,
+    );
+    await expect(runConcernFollowUpOutreachOnce(filed.deps, NOW)).resolves.toMatchObject({
+      asked: 0, produced: [], blocked: [{ concernId: 'concern-1', reason: 'formed_outside_companion_chat' }],
+    });
+    expect(filed.evaluate).not.toHaveBeenCalled();
+    expect(markAsked).not.toHaveBeenCalled();
+    // It stops coming due here and stays a live thread everywhere else.
+    expect(filed.transitionConcernStatus.mock.calls.map(([, input]) => input))
+      .toEqual([{ status: 'active', clearNextReview: true }]);
+
+    const formedThere = deps(
+      [concern({ contactId: 'contact-sibling', originIcpRootInitiationId: '99999999-9999-4999-8999-999999999999' })],
+      { action: 'decline' },
+      toSibling,
+    );
+    await expect(runConcernFollowUpOutreachOnce(formedThere.deps, NOW)).resolves.toMatchObject({ asked: 1 });
+  });
+
   it('waits out quiet hours without asking', async () => {
     const quiet = deps([concern()], { action: 'decline' }, {
       quietHours: { enabled: true, startLocalTime: '14:00', endLocalTime: '20:00', timeZone: 'UTC' },

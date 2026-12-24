@@ -34,6 +34,7 @@ function backend(options: {
     eventBus: new EventBus(),
     sessionManager: fromAny({
       getMessageCount: () => 0,
+      resolveSessionForIngress: (channelId: string) => channelId,
       recordUserMessage: vi.fn(),
       recordAssistantMessage: vi.fn(),
       resolveConversationScope: vi.fn(),

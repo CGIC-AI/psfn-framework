@@ -317,3 +317,51 @@ describe('evaluateRetrievalAccessDecision companion self access', () => {
     },
   );
 });
+
+describe('evaluateRetrievalAccessDecision in a companion DM', () => {
+  const COMPANION_DM = 'companion-dm:lyra:vesper';
+  const SIBLING_ID = 'contact-sibling';
+  const siblingAccess = {
+    audienceChannelId: COMPANION_DM,
+    trustLevel: 'primary' as const,
+    channelPrivacy: 'private' as const,
+    broadcast: false,
+    canonicalContactId: SIBLING_ID,
+  };
+  const siblingMemory = (overrides: Parameters<typeof memory>[0]) => memory({
+    contactId: SIBLING_ID, ...overrides,
+  });
+
+  it.each([
+    ['another room', { provenance: { channelId: PRIMARY_DM_ID } }],
+    ['another room, named by its scope', { scopeRef: { kind: 'conversation' as const, id: PRIMARY_DM_ID } }],
+    ['another session, for a memory tool write', { provenance: { sessionId: PRIMARY_DM_ID } }],
+    ['no known room', {}],
+    ['a room its own evidence disputes', {
+      provenance: { channelId: COMPANION_DM },
+      scopeRef: { kind: 'conversation' as const, id: PRIMARY_DM_ID },
+    }],
+  ])('withholds even a public memory about the sibling from %s', (_name, source) => {
+    expect(evaluateRetrievalAccessDecision(
+      siblingMemory({ sensitivity: 'public', ...source }),
+      siblingAccess,
+    )).toEqual({
+      allowed: false,
+      rejectionKind: 'room_visibility',
+      withheldReason: 'room_visibility.blocked',
+    });
+  });
+
+  it.each([
+    ['the conversation', { provenance: { channelId: COMPANION_DM } }],
+    ['a memory tool write after a session reset', {
+      provenance: { sessionId: `${COMPANION_DM}:session:20260810T120000-abcd1234` },
+    }],
+  ])('keeps what %s formed, up to the sibling\'s trust', (_name, source) => {
+    expect(evaluateRetrievalAccessDecision(siblingMemory(source), siblingAccess)).toEqual({ allowed: true });
+    expect(evaluateRetrievalAccessDecision(
+      siblingMemory({ ...source, sensitivity: 'intimate' }),
+      { ...siblingAccess, trustLevel: 'trusted' },
+    ).allowed).toBe(false);
+  });
+});

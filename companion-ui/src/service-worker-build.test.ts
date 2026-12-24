@@ -537,6 +537,12 @@ describe('companion-ui production service worker', () => {
         mode: 'websocket',
         url: 'https://companion.test/companion-ui/',
       },
+      // A companion's own body belongs to the signed-in person, however it is asked for.
+      ...['manifest.json', `files/${'a'.repeat(64)}`].map(name => ({
+        method: 'GET',
+        mode: 'same-origin',
+        url: `https://companion.test/companion-ui/companions/11111111-1111-4111-8111-111111111111/avatar/${name}`,
+      })),
     ];
 
     for (const request of requests) {
@@ -583,7 +589,7 @@ describe('companion-ui production service worker', () => {
       );
       expect(harness.cache.put).not.toHaveBeenCalled();
       expect(harness.fetch.mock.calls.every(([request]) => (
-        request instanceof Request && request.credentials === 'omit'
+        request instanceof Request && request.credentials === 'same-origin'
       ))).toBe(true);
     }
   });

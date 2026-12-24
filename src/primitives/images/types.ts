@@ -83,6 +83,8 @@ export interface ImageRuntimeConfig {
   modelRegistry?: Pick<CanonicalModelRegistry, 'imageModels'>;
   /** providers.json: owns the image provider endpoint and credential reference. */
   providerRegistry?: CanonicalProviderRegistry;
+  /** settings.json: the providers OpenRouter should try first. */
+  openRouterProviderOrder?: string[];
   falApiKey?: string;
   comfyUiBaseUrl?: string;
   imageProvider?: ImageProvider;

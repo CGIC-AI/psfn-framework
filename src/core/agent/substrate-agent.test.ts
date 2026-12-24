@@ -3719,8 +3719,11 @@ describe('SubstrateAgent.handleMessage', () => {
     }));
 
     try {
+      const eventBus = new EventBus();
+      const streamed: string[] = [];
+      eventBus.on('agent.stream.delta', ({ text }) => { streamed.push(text); });
       const agent = new SubstrateAgent(
-        new EventBus(), llmProvider, makeMockSessionManager(), 'test', config,
+        eventBus, llmProvider, makeMockSessionManager(), 'test', config,
       );
 
       mockAssistantErrorResponse(
@@ -3745,6 +3748,8 @@ describe('SubstrateAgent.handleMessage', () => {
       expect(response.content).toContain('image reader failed');
       expect(response.content).toContain('should not pretend I saw the image');
       expect(response.metadata.model).toBe('runtime-fallback');
+      // A live reader or caller follows the deltas, not the final message.
+      expect(streamed).toEqual([response.content]);
       expect(promptSpy.mock.calls.length - promptCallsBefore).toBe(4);
       const firstRecoveryPrompt = promptSpy.mock.calls[promptCallsBefore + 1]?.[0] as { content: string };
       const secondRecoveryPrompt = promptSpy.mock.calls[promptCallsBefore + 2]?.[0] as { content: string };
@@ -4246,6 +4251,7 @@ describe('SubstrateAgent.handleMessage', () => {
     }));
 
     expect(composeSplit).toHaveBeenCalledWith({
+      channelId: 'internal:heartbeat',
       channelType: 'internal',
       taskKind: 'heartbeat',
     });
@@ -4309,6 +4315,7 @@ describe('SubstrateAgent.handleMessage', () => {
         }));
 
         expect(composeSplit).toHaveBeenCalledWith({
+          channelId,
           channelType: 'internal',
           taskKind,
         });
@@ -4358,6 +4365,7 @@ describe('SubstrateAgent.handleMessage', () => {
     }));
 
     expect(composeSplit).toHaveBeenCalledWith({
+      channelId: 'discord-channel-1',
       channelType: 'discord_text',
       taskKind: undefined,
     });
@@ -4423,6 +4431,7 @@ describe('SubstrateAgent.handleMessage', () => {
     }));
 
     expect(composeSplit).toHaveBeenCalledWith({
+      channelId: 'discord-channel-2',
       channelType: 'discord_registry_prompt',
       taskKind: undefined,
     });
@@ -4459,6 +4468,7 @@ describe('SubstrateAgent.handleMessage', () => {
     }));
 
     expect(composeSplit).toHaveBeenCalledWith({
+      channelId: 'api:session-77',
       channelType: 'api_capability',
       taskKind: undefined,
     });

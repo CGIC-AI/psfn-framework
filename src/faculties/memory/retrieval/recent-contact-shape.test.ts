@@ -158,6 +158,26 @@ describe('Recent Contact Shape access', () => {
     expect(result.withheldSummary?.totalCount).toBe(1);
   });
 
+  it('gives a companion DM the summary only when every source may be read there', async () => {
+    const companionDm = 'companion-dm:lyra:vesper';
+    const shared = (id: string): PurrMemory => ({
+      ...source(id), provenance: { channelId: companionDm, subjectContactId: 'contact-1' },
+    });
+    const read = async (sources: PurrMemory[]) => await resolveRecentContactShapeAccess({
+      memoryStore: store(sources),
+      sessionQuarantineFilter: null,
+      recentContactShape: shape({ sourceMemoryIds: sources.map(memory => memory.id) }),
+      options: { ...options, audienceChannelId: companionDm },
+      now: NOW,
+    });
+
+    expect((await read([shared('memory-a'), shared('memory-b')])).recentContactShape).toBeDefined();
+    const mixed = await read([shared('memory-a'), source('memory-human-dm')]);
+    expect(mixed.recentContactShape).toBeUndefined();
+    expect(mixed.authorizedSourceMemories).toEqual([]);
+    expect(mixed.withheldSourceMemoryIds).toEqual(['memory-human-dm']);
+  });
+
   it('drops the shape when zero shareable sources remain after per-source filtering', async () => {
     const sharedRoomId = 'discord:guild:friends-lounge';
     const dmOnlySource: PurrMemory = {

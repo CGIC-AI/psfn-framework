@@ -8,8 +8,9 @@ import {
   loadRuntimeChannelsConfig,
   saveChannelsOwnerFile,
 } from '../../channels/backplane/config.js';
-import type { EditableSettings } from '../settings/contracts.js';
+import { SETTINGS_FILE_NAME, type EditableSettings } from '../settings/contracts.js';
 import { loadSettings, saveSettings } from '../settings/io.js';
+import { applyMissingRuntimeSettingsDefaults } from './settings-owner-backfill.js';
 import {
   loadCompanionSettingsOverlay,
   resolveEffectiveRuntimeSettings,
@@ -99,6 +100,9 @@ import {
 export interface ConfigStorePort {
   loadRuntimeSettings(): EditableSettings;
   saveRuntimeSettings(settings: EditableSettings): void;
+  /** The settings all companions share: the file, and the defaults for what it does not have yet. */
+  loadSharedRuntimeSettings(): EditableSettings;
+  /** The settings a process starts with: the shared ones and the companion's overlay. */
   loadEffectiveRuntimeSettings(): EditableSettings;
   loadCompanionSettingsOverlay(): EditableSettings | undefined;
   saveCompanionSettingsOverlay(settings: EditableSettings): EditableSettings;
@@ -174,12 +178,17 @@ export function createOwnerFileConfigStore(
   // Whole-file per-companion owners are routed at the companion root, not the
   // shared system root. Their membership is governed by settings-contract.ts.
   const companionDataDir = options.companionDataDir ?? options.dataDir;
+  const loadSharedRuntimeSettings = () => applyMissingRuntimeSettingsDefaults(
+    loadSettings(options.dataDir, loadOptions),
+    { seedDir: options.seedDir, sourceLabel: SETTINGS_FILE_NAME },
+  );
 
   return {
     loadRuntimeSettings: () => loadSettings(options.dataDir, loadOptions),
     saveRuntimeSettings: (settings) => saveSettings(options.dataDir, settings),
+    loadSharedRuntimeSettings,
     loadEffectiveRuntimeSettings: () => resolveEffectiveRuntimeSettings(
-      loadSettings(options.dataDir, loadOptions),
+      loadSharedRuntimeSettings(),
       companionDataDir,
     ),
     loadCompanionSettingsOverlay: () => loadCompanionSettingsOverlay(companionDataDir),

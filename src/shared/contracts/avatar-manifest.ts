@@ -99,7 +99,11 @@ function materialRoles(value: unknown, field: string): Record<string, string> {
   }));
 }
 
-/** Throws on anything outside the contract. The message names the field, never its value. */
+/**
+ * Reads the operator's `manifest.json`. What a screen receives has no `file`
+ * names and is refused here; the gateway has checked it already. Throws on
+ * anything outside the contract. The message names the field, never its value.
+ */
 export function parseAvatarManifest(value: unknown): OperatorAvatarManifest {
   const files = new Map<string, { id: string; file: string; bytes: number }>();
 

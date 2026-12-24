@@ -2431,8 +2431,11 @@ describe('GatewayServer', () => {
     it('fans a backup alert through Telegram when ntfy is unavailable', async () => {
       fetchMock.mockRejectedValue(new Error('ntfy offline'));
       const telegramSend = vi.fn(async () => undefined);
+      const options = createMinimalOptions();
+      const healthCodes: string[] = [];
+      options.eventBus.on('runtime.health.event', ({ event }) => { healthCodes.push(event.code); });
       const { conn } = await setupServerConnection({
-        ...createMinimalOptions(),
+        ...options,
         ntfy: {
           baseUrl: 'https://ntfy.local',
           defaultTopic: 'default-topic',
@@ -2469,6 +2472,8 @@ describe('GatewayServer', () => {
         { channelId: 'telegram:-100123' },
         'Backup failed\n\npg\\_dump exited 1',
       );
+      // The failed sink reaches the Garden's incident timeline (ik47b.6).
+      expect(healthCodes).toEqual(['operator_alert_delivery_failed']);
     });
 
     it('delivers an operator alert through a designated Discord-only sink', async () => {

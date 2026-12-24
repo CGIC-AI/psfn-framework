@@ -33,8 +33,8 @@ export interface ActiveMemoryContextRequest {
   retrievalMode?: RetrievalModeInput;
   /**
    * Turn ConversationScope (E1 epic), plumbed so active-context refreshes run
-   * retrieval with the same scope the turn resolved. Not part of the request
-   * identity; gating does not consume it yet.
+   * retrieval with the same scope the turn resolved. Only its audience is part
+   * of the request identity.
    */
   conversationScope?: ConversationScope;
   turnId?: string;
@@ -117,6 +117,7 @@ export function resolveActiveMemoryContextIdentity(
     | 'trustLevel'
     | 'channelMeta'
     | 'canonicalContactId'
+    | 'conversationScope'
     | 'scopeQuery'
     | 'callerContext'
     | 'retrievalMode'
@@ -135,6 +136,7 @@ export function resolveActiveMemoryContextIdentity(
   const key = [
     subjectKey,
     `session:${sessionChannelKey}`,
+    `audience:${request.conversationScope?.audienceChannelId ?? ''}`,
     `trust:${trustLevel}`,
     `visibility:${channelVisibility}`,
     `scope:${visibilityScope}`,

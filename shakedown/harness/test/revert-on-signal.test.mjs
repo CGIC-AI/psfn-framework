@@ -142,6 +142,27 @@ async function main() {
     rmSync(paths.dir, { recursive: true, force: true });
   }
 
+  // The exit trap restores whatever the record holds, so a save that stops half way
+  // must leave none. Here every file write fails, as on a full disk.
+  for (const target of ['kube', 'local']) {
+    console.log(`\n[save cut short, ${target}]`);
+    const { paths, env } = createSweep(`cut-short-${target}`, { PSFN_TARGET: target, PSFN_RESTART_SCRIPT: '/bin/true' });
+    try {
+      const { status, stderr } = spawnSync(
+        'bash',
+        ['-c', 'trap "" XFSZ; ulimit -f 0; exec bash "$0"', MATRIX],
+        { env: { ...env, PSFN_TIER_FILE: paths.state }, encoding: 'utf8', timeout: 20000 },
+      );
+      check(status !== 0, `the sweep stops (exit ${status})`);
+      check(!existsSync(paths.record), 'it leaves no partial record');
+      check(readFileSync(paths.state, 'utf8') === ORIGINAL, 'the operator\'s owner object is untouched');
+      check(!/restore/iu.test(stderr), `it neither restores nor asks for a restore (stderr: ${JSON.stringify(stderr)})`);
+      check(readFileSync(paths.ran, 'utf8') === '', 'no case ran');
+    } finally {
+      rmSync(paths.dir, { recursive: true, force: true });
+    }
+  }
+
   if (failures.length > 0) {
     console.error(`\nTest B FAILED: ${failures.length} assertion(s) failed.`);
     process.exit(1);

@@ -11,6 +11,7 @@ import {
 } from '../../system/lifecycle/notifications.js';
 import { SessionStore } from '../../persistence/sessions/store.js';
 import { SessionManager } from '../session/manager.js';
+import { createInMemoryTranscriptProjection } from '../../test-support/in-memory-transcript-projection.js';
 import { createSessionTool, type UnifiedSessionToolOptions } from './session.js';
 import { createMemoryCapabilities } from '../../boundary/sandbox/capabilities/memory.js';
 import { runWithRequestContext } from '../../primitives/llm/request-context.js';
@@ -431,22 +432,10 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'psfn-session-icp-'));
-    store = new SessionStore(join(dir, 'sessions'));
-    // Transcript search reads the indexed projection; mirror appends into it.
-    const indexed: Array<{ messageId: number; channelId: string; role: 'user' | 'assistant' | 'system' | 'tool'; content: string; timestamp: number; channelVisibility?: string }> = [];
-    const append = store.append.bind(store);
-    store.append = ((entry: Parameters<SessionStore['append']>[0]) => {
-      const messageId = append(entry);
-      indexed.push({ messageId, channelId: entry.channelId, role: entry.role, content: entry.content, timestamp: entry.timestamp, channelVisibility: entry.channelVisibility });
-      return messageId;
-    }) as SessionStore['append'];
-    const transcriptSearch = {
-      searchByKeywords: async (query: string, limit = 10) => indexed
-        .filter(entry => entry.content.toLowerCase().includes(query.toLowerCase()))
-        .slice(0, limit)
-        .map(entry => ({ ...entry, score: 1, snippet: entry.content })),
-    };
-    manager = new SessionManager(store, makeConfig({ dataDir: dir }), undefined, undefined, fromAny(transcriptSearch));
+    // The index stores a guess for an entry without a stamp, as in production.
+    const index = createInMemoryTranscriptProjection();
+    store = new SessionStore(join(dir, 'sessions'), { transcriptProjection: index });
+    manager = new SessionManager(store, makeConfig({ dataDir: dir }), undefined, undefined, index);
     // ICP entries are stored with both visibilities in live deployments:
     // inbound sibling messages as invite_only, DM-flagged turns as private.
     store.append({
@@ -504,12 +493,18 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
     });
   }
 
-  type Room = { channelId: string; trust: 'primary' | 'trusted' | 'public'; privacy: 'private' | 'invite_only' };
+  type Room = {
+    channelId: string;
+    audienceChannelId?: string;
+    trust: 'primary' | 'trusted' | 'regular' | 'public';
+    privacy: 'private' | 'invite_only';
+  };
   function asRoom<T>(room: Room, fn: () => Promise<T>): Promise<T> {
     return runWithRequestContext({
       callType: 'tool',
       purpose: 'agent.turn.prompt',
       channelId: room.channelId,
+      ...(room.audienceChannelId ? { audienceChannelId: room.audienceChannelId } : {}),
       viewerTrustLevel: room.trust,
       viewerChannelPrivacy: room.privacy,
     }, fn);
@@ -541,10 +536,10 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
   ] as const;
 
   for (const room of rooms) {
-    it(`lists, resumes and finds every ICP entry from the ${room.room}`, async () => {
+    it(`lists and finds every ICP entry from the ${room.room}`, async () => {
       const seen = await surfaces(room, ICP_DM);
       expect(seen.listed).toBe(true);
-      expect(seen.resumed).toBe(true);
+      expect(seen.resumed).toBe(false);
       expect(seen.snippets.some(snippet => snippet.includes('Sibling asks'))).toBe(true);
       expect(seen.snippets.some(snippet => snippet.includes('from the DM turn'))).toBe(true);
     });
@@ -565,7 +560,7 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
     const trusted = await surfaces(rooms[1], ICP_DM);
     expect(trusted).toEqual({ listed: false, resumed: false, snippets: [] });
     const owner = await surfaces(rooms[0], ICP_DM);
-    expect(owner.listed && owner.resumed).toBe(true);
+    expect(owner.listed).toBe(true);
     expect(owner.snippets).toHaveLength(2);
   });
 
@@ -636,6 +631,119 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
     });
   }
 
+  it('withholds a session of unknown privacy from an ICP conversation on list, resume and search (2dkv1)', async () => {
+    // Neither a stamp nor a channel label: the derived default says invite_only, a human DM looks the same.
+    const unknown = 'discord:100000000000000001';
+    store.append({
+      channelId: unknown,
+      role: 'user',
+      content: 'Someone writes about the lighthouse ledger',
+      authorName: 'Someone',
+      timestamp: 9_000,
+    });
+    const icpRoom: Room = { channelId: ICP_DM, trust: 'primary', privacy: 'private' };
+    expect(await surfaces(icpRoom, unknown)).toEqual({ listed: false, resumed: false, snippets: [] });
+    const owner = await surfaces(rooms[0], unknown);
+    expect(owner.listed && owner.snippets.length === 1).toBe(true);
+
+    // A worker runs in a channel of its own but answers into the conversation that spawned it.
+    const worker: Room = { channelId: 'subagent:worker', trust: 'regular', privacy: 'invite_only' };
+    expect(await surfaces({ ...worker, audienceChannelId: ICP_DM }, unknown))
+      .toEqual({ listed: false, resumed: false, snippets: [] });
+    const ownersWorker = await surfaces({ ...worker, audienceChannelId: rooms[0].channelId }, unknown);
+    expect(ownersWorker.listed && ownersWorker.snippets.length === 1).toBe(true);
+  });
+
+  describe('the words of a human DM that carry no stamp, or a wrong one', () => {
+    const NOTES_ONLY = 'discord:100000000000000003';
+    const SECRET = 'cried over the lighthouse ledger';
+    const icpRooms: Room[] = [
+      { channelId: ICP_DM, trust: 'primary', privacy: 'private' },
+      { channelId: ICP_DM, trust: 'regular', privacy: 'invite_only' },
+      { channelId: 'subagent:worker', audienceChannelId: ICP_DM, trust: 'primary', privacy: 'private' },
+      { channelId: 'internal:reflection:sleeptime-review', audienceChannelId: ICP_DM, trust: 'primary', privacy: 'private' },
+    ];
+    beforeEach(() => {
+      // An outbound message whose sender left the direct-message flag out.
+      manager.recordAssistantMessage(HUMAN_DM, `You ${SECRET} (assistant)`, 'partner');
+      // An entry of the time before notes were stamped.
+      store.append({ channelId: HUMAN_DM, role: 'system', content: `The partner ${SECRET} (old note)`, timestamp: 7_500 });
+      // The note of the morning lane.
+      manager.appendContextSystemNote(HUMAN_DM, `The partner ${SECRET} (new note)`, 'temporal_wakeup_morning');
+      // A conversation about which nothing is known but such a note.
+      manager.appendContextSystemNote(NOTES_ONLY, `The partner ${SECRET} (only note)`, 'temporal_wakeup_morning');
+    });
+
+    async function found(room: Room): Promise<Record<'search' | 'grep' | 'sandbox', string>> {
+      const memory = createMemoryCapabilities({
+        llmProvider: fromPartial({ complete: vi.fn(async () => { throw new Error('no model here'); }) }),
+        embeddingService: null, memoryStore: null, sessionManager: manager, pushEvidence: () => undefined,
+      });
+      return asRoom(room, async () => ({
+        search: toolText(await makeTool().execute('s', { action: 'search', query: 'lighthouse ledger', limit: 25 })),
+        grep: toolText(await makeTool().execute('g', { action: 'grep', pattern: 'lighthouse ledger', limit: 50 })),
+        sandbox: JSON.stringify(await memory.session_search('lighthouse ledger', 25)),
+      }));
+    }
+
+    it.each(icpRooms)('stay out of a companion chat ($channelId, $trust)', async room => {
+      for (const text of Object.values(await found(room))) {
+        expect(text).not.toContain(SECRET);
+        expect(text).toContain('Sibling asks about the lighthouse ledger');
+        expect(text).toContain('Group chat jokes');
+      }
+    });
+
+    it('are found by the owner in private', async () => {
+      for (const text of Object.values(await found(rooms[0]))) {
+        for (const which of ['assistant', 'old note', 'new note', 'only note']) expect(text).toContain(`${SECRET} (${which})`);
+      }
+    });
+
+    it('stamps a note with what is known about its conversation, never with a guess', () => {
+      manager.appendContextSystemNote(GROUP_CHAT, 'A note for the room');
+      manager.appendContextSystemNote('api:owner-console', 'A note for the console');
+      const stampOf = (channelId: string) => store.getRecent(channelId, 1)[0]?.channelVisibility;
+      expect(stampOf(HUMAN_DM)).toBe('private');
+      expect(stampOf(GROUP_CHAT)).toBe('invite_only');
+      expect(stampOf('api:owner-console')).toBe('private');
+      expect(stampOf(NOTES_ONLY)).toBeUndefined();
+      // What is known after a reset is what the retired session knew.
+      manager.resetSourceChannelSession({ sourceChannelId: HUMAN_DM, reason: 'start over' });
+      manager.appendContextSystemNote(HUMAN_DM, 'A note for the fresh session');
+      expect(manager.getRecentSessionEntries(HUMAN_DM, 1)[0]?.channelVisibility).toBe('private');
+    });
+  });
+
+  // A resumed session becomes the active one, and every api: and terminal:
+  // message is then written into it, word for word.
+  const receivers = [
+    { what: 'a companion chat', sessionId: ICP_DM, readers: [{ channelId: ICP_DM, trust: 'regular', privacy: 'invite_only' }] },
+    { what: 'a group room', sessionId: GROUP_CHAT, readers: [] },
+    { what: 'the direct message of somebody else', sessionId: HUMAN_DM, readers: [] },
+  ] satisfies Array<{ what: string; sessionId: string; readers: Room[] }>;
+  it.each(receivers)('never lets the words of the owner console into $what by resuming it', async ({ sessionId, readers }) => {
+    for (const room of [rooms[0], ...readers]) {
+      const result = await asRoom(room, () => makeTool().execute('resume', { action: 'resume', sessionId }));
+      manager.recordUserMessage('api:owner-console', 'Tell nobody about the clinic appointment', 'partner', 'Partner', true);
+      const received = await manager.buildContext(sessionId, 'SYSTEM', '');
+      expect(JSON.stringify(received.messages)).not.toContain('clinic appointment');
+      expect(toolText(result)).toBe(
+        `session action="resume" refused: ${sessionId} cannot become the active session, because only api: and terminal: `
+        + 'sessions can; read it with session action="search" or action="grep".',
+      );
+      expect(readLastActiveSession(dir)).toBeNull();
+    }
+  });
+
+  it('refuses to resume a companion chat by the id it got after a reset', async () => {
+    const { newLogicalSessionId } = manager.resetSourceChannelSession({ sourceChannelId: ICP_DM, reason: 'start over' });
+    manager.recordUserMessage(ICP_DM, 'Are you there?', 'companion:bbbbbbbb', 'Sibling', true);
+    const result = await asRoom(rooms[0], () => makeTool().execute('resume', { action: 'resume', sessionId: newLogicalSessionId }));
+    expect(toolText(result)).toContain('cannot become the active session');
+    expect(manager.getActiveContextSession()).toBeNull();
+  });
+
   it('gates raw messages of a DM that holds only private system notes on their stamp', async () => {
     store.append({
       channelId: 'discord:dm-notes-only',
@@ -679,7 +787,7 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
 
   it('keeps a private-stored human DM readable for the owner in private on every surface', async () => {
     expect(await humanDmSurfaces(rooms[0])).toEqual({
-      listed: true, resumed: true, searched: true, messagesRead: true, focusStarted: true,
+      listed: true, resumed: false, searched: true, messagesRead: true, focusStarted: true,
     });
   });
 

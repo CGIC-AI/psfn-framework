@@ -215,6 +215,27 @@ The world-facing surface of the registry:
   observation scope must be permitted by at least one endpoint's
   `telemetryScopes`, and `responseLease` bounds are enforced
   (`durationMs` ≤ 60 s, `activeConversationTtlMs` ≤ 30 min).
+- **Observations** — with the registry enabled, `POST /v1/telemetry/ingest`
+  takes a `presence`, `face` or `location` observation only for a registered
+  satellite, from a principal that one of its endpoints admits and grants the
+  scope, and on a shared device only when a companion may receive it; the
+  gateway answers anything else with HTTP 403
+  ([`src/shared/telemetry/sensor-ingest-port.ts`](/src/shared/telemetry/sensor-ingest-port.ts)).
+  The agent answers with HTTP 422 what it would otherwise drop: the satellite
+  has no place, the payload names another place or has an unknown shape, or the
+  event names no conversation of its satellite
+  ([`src/core/agent/perception/sensor-cognition-bridge.ts`](/src/core/agent/perception/sensor-cognition-bridge.ts)).
+  `error.type` is the reason, the gateway logs a warning, and nothing is
+  audited. The conversation is the `channelId` the satellite's own chat turns
+  land in, `satellite:<claimType>:<sessionId>`.
+  An accepted observation appears in the Garden audit history under its event
+  id and leaves a `[Presence]` or `[Location]` note in that conversation, which
+  the companion reads with the next message there. The note is a fixed sentence
+  with the place's name and, for an enrolled face, the contact's. Someone seen
+  again in an occupied place, or leaving one nobody was seen in, adds no note.
+  An observation never moves the companion. A shared device names no
+  conversation: its notes go to `satellite-observation:<satelliteId>`, a session
+  no chat turn reads by itself.
 
 The single write path is `saveSatelliteRegistryConfig`: it re-validates the
 wire form through the parser before touching disk, writes via temp file +

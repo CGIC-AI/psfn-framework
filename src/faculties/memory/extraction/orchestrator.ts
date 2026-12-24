@@ -622,9 +622,12 @@ export async function runExtractionOrchestration(
     // Durable drain requeues and model-call preemptions are intentional
     // retryable control signals, not integrity failures. Surface them unwrapped
     // so the post-turn seam can defer the job and its receipt for a later run
-    // (u5bv.11, hrmrq.90).
+    // (u5bv.11, hrmrq.90). A budget refusal is one for a job-owned run: the job
+    // waits for the budget and then re-enters this run, which a failed run
+    // would not allow (qph02).
     const controlSignal = error instanceof ExtractionDrainRequeueError
-      || (error instanceof Error && error.name === 'ModelCallPreemptedError');
+      || (error instanceof Error && error.name === 'ModelCallPreemptedError')
+      || (options.automataOwnerRunId !== undefined && findModelBudgetRefusal(error) !== undefined);
     if (controlSignal) {
       // 8fbwe: a job-owned run is re-entered by the job's redelivery and
       // terminalized by its lifecycle, and a receipt-bound run is re-entered by

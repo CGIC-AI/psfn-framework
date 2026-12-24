@@ -8,6 +8,9 @@ import { createSubagentTool } from './tools.js';
 import type { SubagentControlPort } from './port.js';
 import { resolveToolRequiredCapabilities } from '../../system/capabilities/requirements.js';
 import { CANONICAL_TOOL_SURFACE_DESCRIPTIONS } from '../../core/agent/tool-surface/descriptions.js';
+import type { SessionPrivacyLookup } from '../../core/session/session-viewer-access.js';
+
+const NO_STORED_SESSIONS: SessionPrivacyLookup = { getSessionStoredPrivacy: () => null };
 
 function parseText(result: Awaited<ReturnType<ReturnType<typeof createSubagentTool>['execute']>>): unknown {
   return JSON.parse(result.content[0]?.text ?? '{}');
@@ -163,7 +166,7 @@ function createPort(): SubagentControlPort {
 
 describe('createSubagentTool', () => {
   it('advertises sixteen turns for background-model worker tasks', () => {
-    const tool = createSubagentTool(createPort());
+    const tool = createSubagentTool(createPort(), NO_STORED_SESSIONS);
 
     expect((fromAny(tool.parameters)).properties.max_turns.maximum).toBe(16);
     expect((fromAny(tool.parameters)).properties).not.toHaveProperty('toolset');
@@ -173,7 +176,7 @@ describe('createSubagentTool', () => {
 
   it('routes spawn requests through the bounded subagent control surface', async () => {
     const port = createPort();
-    const tool = createSubagentTool(port);
+    const tool = createSubagentTool(port, NO_STORED_SESSIONS);
 
     const result = await tool.execute('call-1', {
       action: 'spawn',
@@ -232,7 +235,7 @@ describe('createSubagentTool', () => {
         accessSurface: 'subagent.status',
       },
     });
-    const tool = createSubagentTool(port);
+    const tool = createSubagentTool(port, NO_STORED_SESSIONS);
 
     await tool.execute('discover', { action: 'discover', task_query: 'runtime state' });
     const inspected = await tool.execute('inspect', { action: 'inspect', subagent_id: 'subagent-1' });
@@ -251,7 +254,7 @@ describe('createSubagentTool', () => {
 
   it('threads a requested role through the spawn surface (7ym.2)', async () => {
     const port = createPort();
-    const tool = createSubagentTool(port);
+    const tool = createSubagentTool(port, NO_STORED_SESSIONS);
 
     await tool.execute('call-role', {
       action: 'spawn',
@@ -265,7 +268,7 @@ describe('createSubagentTool', () => {
 
   it('omits role from the spawn request when none is provided (7ym.2)', async () => {
     const port = createPort();
-    const tool = createSubagentTool(port);
+    const tool = createSubagentTool(port, NO_STORED_SESSIONS);
 
     await tool.execute('call-no-role', {
       action: 'spawn',
@@ -277,14 +280,14 @@ describe('createSubagentTool', () => {
   });
 
   it('exposes role as an optional parameter on the spawn schema (7ym.2)', () => {
-    const tool = createSubagentTool(createPort());
+    const tool = createSubagentTool(createPort(), NO_STORED_SESSIONS);
     const parameterSchema = tool.parameters as { properties: Record<string, unknown> };
     expect(parameterSchema.properties).toHaveProperty('role');
   });
 
   it('does not expose memory-write elevation on the model-facing spawn surface (c7d)', async () => {
     const port = createPort();
-    const tool = createSubagentTool(port);
+    const tool = createSubagentTool(port, NO_STORED_SESSIONS);
 
     const parameterSchema = tool.parameters as { properties: Record<string, unknown> };
     expect(parameterSchema.properties).not.toHaveProperty('memory_write_elevation_reason');
@@ -301,7 +304,7 @@ describe('createSubagentTool', () => {
 
   it('returns detailed status for a specific bounded worker and a snapshot otherwise', async () => {
     const port = createPort();
-    const tool = createSubagentTool(port);
+    const tool = createSubagentTool(port, NO_STORED_SESSIONS);
 
     const detail = await tool.execute('call-detail', {
       action: 'status',
@@ -334,7 +337,7 @@ describe('createSubagentTool', () => {
 
   it('surfaces wait and cancel results on the same semantic tool', async () => {
     const port = createPort();
-    const tool = createSubagentTool(port);
+    const tool = createSubagentTool(port, NO_STORED_SESSIONS);
 
     const waited = await tool.execute('call-wait', { action: 'wait', subagent_id: 'subagent-1' });
     const cancelled = await tool.execute('call-cancel', {
@@ -392,7 +395,7 @@ describe('createSubagentTool', () => {
         capabilities: ['general'],
         requiredCapabilities: [],
       });
-      const tool = createSubagentTool(port);
+      const tool = createSubagentTool(port, NO_STORED_SESSIONS);
 
       const waited = await tool.execute('call-wait-terminal', {
         action: 'wait',
@@ -424,7 +427,7 @@ describe('createSubagentTool', () => {
       activeTasks: [],
       recentTasks: [detail!.view],
     });
-    const tool = createSubagentTool(port);
+    const tool = createSubagentTool(port, NO_STORED_SESSIONS);
 
     const waited = await tool.execute('call-wait', { action: 'wait' });
 
@@ -438,7 +441,7 @@ describe('createSubagentTool', () => {
   });
 
   it('uses shard.spawn for mutating subagent control actions and identity.read for read-only actions', () => {
-    const tool = createSubagentTool(createPort());
+    const tool = createSubagentTool(createPort(), NO_STORED_SESSIONS);
 
     expect(resolveToolRequiredCapabilities(tool, { action: 'spawn' })).toEqual(['shard.spawn']);
     expect(resolveToolRequiredCapabilities(tool, { action: 'message' })).toEqual(['shard.spawn']);
@@ -448,7 +451,7 @@ describe('createSubagentTool', () => {
   });
 
   it('returns minimal valid JSON examples for missing spawn and message arguments', async () => {
-    const tool = createSubagentTool(createPort());
+    const tool = createSubagentTool(createPort(), NO_STORED_SESSIONS);
 
     const missingSpawnName = await tool.execute('call-missing-spawn-name', {
       action: 'spawn',

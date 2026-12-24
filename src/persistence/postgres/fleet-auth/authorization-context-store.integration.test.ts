@@ -2,8 +2,11 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fromPartial } from '@total-typescript/shoehorn';
 import type { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { companionUiDeviceFreeCeiling } from '../../../boundary/fleet-auth/companion-ui-action.js';
+import { GatewayCompanionUiActionBroker } from '../../../boundary/gateway/companion-ui-action-broker.js';
 import { FleetAuthorizationDeniedError } from '../../../boundary/gateway/fleet-authorization-context.js';
 import { digestDiscordEvidenceConfig } from '../../../boundary/fleet-auth/discord-evidence-runtime.js';
 import { digestDiscordEvidence } from '../../../boundary/fleet-auth/discord-evidence-types.js';
@@ -12,6 +15,8 @@ import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../../test-support/postgres-test-harness.js';
+import { companionUiThreadChannelId } from '../../../shared/contracts/browser-session-attachment.js';
+import { createCompanionId } from '../../../shared/routing/companion-id.js';
 import { createPostgresPool } from '../../postgres.js';
 import { FleetAuthAuthorityFloorStore } from './authority-floor.js';
 import { FLEET_AUTH_LOCK_AUTHORITY_STATE_FUNCTION_NAME } from './authority-state-lock-sql.js';
@@ -426,6 +431,73 @@ describe('Postgres fleet authorization context snapshot', () => {
         },
         operator: { role: 'owner' },
       });
+    } finally {
+      await coordinator.end();
+      await migration.end();
+      await runtime.end();
+    }
+  }, TIMEOUT_MS);
+
+  it('admits a person\'s own browser to the Companion UI only while their session is current', async () => {
+    const config = fleetConfig();
+    config.accountRoster = [{
+      providerSubjectId: SUBJECT_ID,
+      companionId: PORTAL_COMPANION_B,
+      contactId: 'contact/configured-fallback',
+      role: 'owner',
+    }];
+    const { runtime, coordinator, migration, resolver, principalId } = await createContextRuntime({ config });
+    const broker = new GatewayCompanionUiActionBroker(fromPartial({
+      resolveAuthorizationContext: (input: unknown) => resolver.resolve(input),
+      disabledActionsByRole: config.rolePolicy.disabledActionsByRole,
+    }));
+    const connectionId = randomUUID();
+    const admit = (companionId: string, confirmsEventId?: string) => broker.admitBrowserSession({
+      sessionToken: SESSION_TOKEN,
+      companionId: createCompanionId(companionId),
+      connectionId,
+      physicalCeiling: companionUiDeviceFreeCeiling(false),
+      ...(confirmsEventId ? { confirmsEventId } : {}),
+    });
+    const audited = async () => (await runtime.query<{ event_id: string; reason_code: string }>(`
+      SELECT event_id, reason_code FROM fleet_auth.authorization_audit_events
+      WHERE correlation_id = $1 ORDER BY occurred_at
+    `, [digestCorrelation(connectionId)])).rows;
+    try {
+      const admission = await admit(COMPANION_ID);
+      expect(admission).toMatchObject({
+        attachment: {
+          deviceActor: { kind: 'browser_session', connectionId },
+          actor: { principalId, contact: { contactId: CONTACT_ID }, operator: { role: 'member' } },
+          channel: { id: companionUiThreadChannelId(COMPANION_ID, principalId) },
+        },
+        physicalCeiling: { telemetryScopes: ['status', 'artifacts', 'tool_activity', 'emotion'] },
+      });
+      // The roster admits without binding and grant rows at that companion.
+      const rostered = await admit(PORTAL_COMPANION_B);
+      expect(rostered).toMatchObject({
+        attachment: { actor: { contact: { contactId: 'contact/configured-fallback' }, operator: { role: 'owner' } } },
+      });
+      const admissions = [
+        { event_id: admission.authorizationEventId, reason_code: 'role_action_allowed' },
+        { event_id: rostered.authorizationEventId, reason_code: 'roster_authorization_allowed' },
+      ];
+      expect(await audited()).toEqual(admissions);
+
+      // What an open socket asks every few seconds is no new event while the answer stays yes.
+      expect(await admit(COMPANION_ID, admission.authorizationEventId)).toEqual(admission);
+      expect(await admit(PORTAL_COMPANION_B, rostered.authorizationEventId)).toEqual(rostered);
+      expect(await audited()).toEqual(admissions);
+      await expect(admit(PORTAL_COMPANION_C)).rejects.toMatchObject({ code: 'companion_absent' });
+
+      await runtime.query('UPDATE fleet_auth.browser_sessions SET revoked_at = clock_timestamp()');
+      await expect(admit(COMPANION_ID, admission.authorizationEventId)).rejects.toMatchObject({ code: 'session_revoked' });
+      await expect(admit(PORTAL_COMPANION_B)).rejects.toMatchObject({ code: 'session_revoked' });
+      expect(await audited()).toEqual([
+        ...admissions,
+        ...['companion_absent', 'session_revoked', 'session_revoked']
+          .map(reason_code => ({ event_id: expect.any(String), reason_code })),
+      ]);
     } finally {
       await coordinator.end();
       await migration.end();

@@ -1,23 +1,26 @@
 # PSFN Companion App
 
-`companion-ui` is a standalone mobile-first PWA for companion chat. It is a
-client of the PSFN Satellite Hub and renders the relational chat surface plus
-presence and operational state.
+`companion-ui` is a standalone mobile-first PWA for companion chat. It renders
+the relational chat surface plus presence and operational state, and talks to
+the PSFN gateway over its Companion UI WebSocket.
 
 Choose any authorized companion from the cluster picker. Each companion has a
 separate draft and appearance; companions without an avatar remain fully usable
 through text and voice. The Thread and Avatar views share approval prompts,
 spoken replies, and the same authenticated connection.
 Returning to a companion restores its completed messages for the open account.
-This local view history excludes transport authority and live operations; shard
-history continues to come from the server. Reload or authority loss clears it.
+This local view history excludes transport authority and live operations. As
+soon as the app is connected the gateway's own history of the conversation takes
+its place, so the thread is there again after a reload and on another device.
+Nothing of it is stored on the device, and sign-out clears it. Shard history
+continues to come from the server.
 
 It does not run PSFN server logic, does not own memory or identity, and does
 not talk to PSFN core directly.
 
 ## Boundaries
 
-- All realtime traffic goes through the PSFN Satellite Hub websocket protocol.
+- All realtime traffic goes through the gateway's Companion UI WebSocket.
 - Do not call PSFN core endpoints from this app.
 - The System monitor may read only `subsystem-health`, `incidents`, and `model-usage` through `/companions/<id>/garden/api/admin/` using the current fleet session. Existing Garden diagnostics/model permissions and companion scope remain authoritative; no unscoped admin calls or mutations are permitted.
 - Do not add server logic to this package.
@@ -37,12 +40,11 @@ src/lib/protocol/events.ts
 src/lib/protocol/framing.ts
 ```
 
-The shipped shared-display entrypoint does not emit that legacy protocol. Its
-realtime source of truth is the gateway-owned Companion UI action contract in
-`../src/boundary/fleet-auth/companion-ui-action.ts`; the Hub terminates the
-same-origin browser connection and authenticates the backchannel to that
-gateway adapter. The legacy mirror remains as a strictly validated view/event
-adapter and protocol regression surface.
+The shipped entrypoint does not emit that legacy protocol. Its realtime source
+of truth is the gateway-owned Companion UI action contract in
+`../src/boundary/fleet-auth/companion-ui-action.ts`, described in
+[Companion UI](../docs/channels/companion-ui.md). The legacy mirror remains as a
+strictly validated view/event adapter and protocol regression surface.
 
 ## Runtime Configuration
 
@@ -55,34 +57,34 @@ or credential field.
 
 The signed-in status also carries an opaque `displayStateBinding`. It is used
 only to detect a change of account ownership and never authorizes an action.
-It survives routine cookie renewal. A different binding clears drafts, local
-artwork, approvals, capture, and open drawers, including when another tab changes
-accounts with the same display name. Lost transport or offline authority clears
-the same state before reconnection.
+It survives routine cookie renewal. A different binding clears the thread,
+drafts, local artwork, approvals, capture, and open drawers, including when
+another tab changes accounts with the same display name. So does a sign-out, and
+so does a status that cannot be read: the app then tries again by itself. A lost
+connection alone clears nothing for the same account. The app reconnects, reads
+the thread from the gateway, and shows under a message that its reply is still
+being written, or that it was not answered.
 
-The in-tree browser bridge and its explicit, server-held enrollment configuration
-are documented in [Satellite Hub browser routing](../apps/satellite-hub/docs/companion-browser.md).
-Serve the matching gateway, Hub, and app revisions together. The public browser
-connection contains cookies only; Hub credentials and assertion renewal remain
-on the server.
+The public browser connection contains cookies only. The gateway derives the
+rest from the session: which companion, what the app may do, and the thread. A
+Satellite Hub has no part in it. Serve the matching gateway and app revisions
+together.
 
 The browser emits no `hello` and no device/session/channel authority. Partner
 identity comes from the fleet session, while a strict `session.ready` frame
-provides server-owned device/place presentation and the physical capability
-ceiling. Those identities are displayed separately and neither authentication
-nor reconnection claims primary embodiment.
+provides server-owned device presentation and the physical capability
+ceiling. Those identities are displayed separately.
 
 Default capabilities are text input; text, subtitle, artifact, and
 tool-activity output; interrupt, presence, session-attach, approvals, and touch
-control; and confirmation-required plus local-only safety. The hub only relays
-the approval, artifact, and tool-activity families to satellites that advertise
-them, so absent an ack those surfaces stay fail-closed.
+control; and confirmation-required plus local-only safety. The approval,
+artifact, and tool-activity families are only relayed to sessions that hold
+their scope, so absent an ack those surfaces stay fail-closed.
 
 Microphone input is not in that default list on purpose. `microphone_pcm` is
-negotiated server-side: the gateway derives audio eligibility from the enrolled
-device's registered physical ceiling and advertises it in `session.ready`, the
-client maps that ceiling onto `microphone_pcm`, and capture is gated on the
-result. The browser never self-declares audio input.
+negotiated server-side: the gateway advertises audio input in `session.ready`
+where it has speech recognition. The client maps that ceiling onto `microphone_pcm`,
+and capture is gated on the result. The browser never self-declares audio input.
 
 ## Development
 
@@ -156,9 +158,10 @@ source commit; local builds fall back to a deterministic bundle hash.
 Updates activate without navigating an open client. The current page keeps its
 draft, local appearance choices, and live session state, and
 shows an update-ready notice so the Partner can reload at a safe point.
-The client checks for a new worker at startup, once per minute, and when the app
+The client checks for a new worker at startup, once per hour, and when the app
 returns online or to the foreground, so a deployed build is ready before that
-Partner-chosen reload.
+Partner-chosen reload. Behind the gateway every check is an authorized and
+audited request, which is why the timer is slow.
 Clients still controlled by the original cache-first worker recover during the
 first Partner navigation to `/companion-ui/`: the client retires only the
 known legacy root registration, and the replacement worker removes its legacy
@@ -179,7 +182,16 @@ This package builds a PWA; signed native Android/iOS packages are not included.
 
 ## Companion appearance and embodiment
 
-Open Settings → Appearance for the selected companion:
+A companion who has an avatar of her own is shown without any setup. **Avatar**
+opens a view that belongs to her: she stands in front of you, her current reply
+is written under her, and there is one control for voice, one to stop her
+speaking and one to write. Thread is one tap away. She listens, thinks and talks
+with the conversation, and shows how she feels. Tap or stroke her head,
+double-tap a cheek, or hold the body for a hug; drag to look around her, pinch or
+scroll to come closer. The arrow, plus and minus keys do the same, and the
+gestures are buttons for a keyboard or a screen reader.
+
+Settings → Appearance changes what this device shows for the selected companion:
 
 - **No avatar** keeps chat available with a name and initial.
 - **Animated sprite** uses the expression, tool, and touch animation catalog.
@@ -187,22 +199,52 @@ Open Settings → Appearance for the selected companion:
   sheets together. The importer checks the frozen animation layout, filenames,
   PNG structure, and pixel dimensions. Local files replace the default preview
   for that companion only.
-- **3D model** opens a local, self-contained `.vrm` or `.glb` file with
-  `@pixiv/three-vrm`. VRM 0 and VRM 1 humanoids support idle movement, expressions,
-  and amplitude mouth movement. Other binary glTF models can be viewed with
-  orbit, pan, zoom, and Reset view. External model resources and compressed
-  extensions requiring additional decoders must be embedded or re-exported
-  before import. Invalid files show an actionable error.
+- **3D model** shows her own avatar, or a self-contained `.vrm` or `.glb` file
+  from this device in its place. VRM 0 and VRM 1 humanoids breathe, blink, look at
+  you, speak and show feelings, also without motions of their own. Other binary
+  glTF models can be looked at from all sides. Meshopt compression and WebP
+  textures are supported; Draco, KTX2 and external resources are not. Invalid
+  files show an actionable error.
+- **Picture quality** is Auto, High or Light. Auto picks the model that suits the
+  device and lowers the resolution while frames are slow.
 
-Models and sprite packs stay in memory for the open account. They are never
-uploaded and are released on removal, sign-out, or authority loss. Animation
-pauses when the view is hidden or reduced motion is requested. The 3D renderer
-loads separately from the ordinary chat bundle.
+Models and sprite packs stay in memory for the open account and are released on
+removal, sign-out, or authority loss. Her own avatar is private: the app fetches it
+with the session and checks every file against its fingerprint. The browser may
+keep the files for the next visit; the service worker never does. Local files are
+never uploaded. Drawing pauses while the view is hidden, and reduced motion keeps
+one pose and changes only her face. Without WebGL, or after an error, the sprite
+and the text still work.
 
-Settings → Embodiment reports whether this device is primary. Selecting **Use
-this device as primary** sends an explicit handoff against the observed server
-generation. Connecting, opening settings, and choosing an avatar never claim
-primary embodiment.
+Every page that shows her acts out what she feels and does.
+
+### The stage
+
+`src/lib/embodiment/` draws her. It knows nothing about React, this app or its
+build, so another page can use the same folder:
+
+```ts
+const { createEmbodimentStage, showAvatar } = await import('./lib/embodiment/index.js');
+const stage = createEmbodimentStage(canvas, { onFailed: showText });
+await showAvatar(stage, source, manifest, { signal });
+stage.setTurn('talking');
+stage.setSpeech(analyser); // a Web Audio AnalyserNode on what she says
+stage.act(action); // an `embodiment.action` as the gateway sends it
+stage.react(reaction); // her first answer to a touch on this screen
+stage.dispose();
+```
+
+[Her body on a screen](../docs/channels/embodiment.md) describes the action, how
+to receive it, and the files that `AvatarSource` fetches.
+
+Motions are VRM animations (`.vrma`) and may be made on another body: each one is
+raised or lowered until her own soles meet the floor. In a close view the picture
+opens for a hand she lifts in a gesture.
+
+`index.ts` loads three.js, so import it lazily. `avatar-source.ts` does not: use it
+to ask whether there is an avatar before loading anything else. A page with a
+Content Security Policy needs `'wasm-unsafe-eval'` in `script-src` for the
+Meshopt decoder and `blob:` in `connect-src` and `img-src` for the textures inside a model.
 
 ## Emotion Sprite Sheets
 
@@ -305,7 +347,7 @@ npm audit --omit=dev
 
 The browser gate runs full-app companion routing, appearance, playback, account
 replacement, the legacy-root-worker-to-scoped-worker migration, and a
-deterministic fake OAuth/Hub lifecycle in real Chromium. It proves fresh
+deterministic fake OAuth lifecycle in real Chromium. It proves fresh
 connections across login and Partner switch, authority clearing on logout,
 revocation and offline transitions, fleet/Garden/callback pages remain
 uncontrolled, and cache keys, bodies, browser stores, URLs, and protocol frames
@@ -330,23 +372,26 @@ npm run lint
 Browser action frames have the exact top-level shape
 `{schemaVersion, requestId, action, resource, body}`. The UI currently emits:
 
+- `conversation.history`
 - `conversation.interact`
 - `conversation.interrupt`
 - `conversation.touch`
+- `shards.list`, `shards.history`, `shards.interact`, `shards.interrupt`
 - `confirmations.resolve`
 - `artifact.preview`
 
-The authenticated gateway and Hub send:
+The authenticated gateway sends:
 
 - one exact server-owned `session.ready` attachment presentation;
 - exact correlated `result` frames for submitted actions;
+- correlated `delta` frames while a typed reply is being written;
 - capability-scoped conversation, approval, artifact, tool, and audio events;
 - microphone readiness, chunk acknowledgements, and turn lifecycle frames.
 
 Unknown, replayed, uncorrelated, discriminator-only, or structurally malformed
 frames fail closed and close the socket. Action bodies reject browser-supplied
-Partner, companion, device, place, session, channel, credential, and primary-
-embodiment authority. The retained legacy Hub mirror also validates every
+Partner, companion, device, place, session, channel, and credential
+authority. The retained legacy Hub mirror also validates every
 known inbound and outbound family as an exact structure.
 
 ## Current UI Surfaces
@@ -357,7 +402,7 @@ conversation lists, sidebars, top banners, or always-visible debug panels.
 - Floating Activity button: opens the Activity / Events drawer.
 - Floating Settings button: opens connection, audio, notification, companion,
   and advanced settings.
-- Tiny connection indicator: shows the current hub connection state without
+- Tiny connection indicator: shows the current connection state without
   becoming a header.
 - Message thread: renders Partner and companion text messages, including live
   assistant draft streaming.
@@ -366,7 +411,7 @@ conversation lists, sidebars, top banners, or always-visible debug panels.
 - Floating sprite: reflects high-level local state such as attentive, speaking,
   listening, thinking, tool-use, or error. Tapping her gives immediate local
   headpat feedback; taps are coalesced for three seconds and sent as one bounded
-  typed interaction through Satellite Hub.
+  typed interaction.
 - Contextual toast layer: holds errors and approval/artifact cards
   above the composer.
 
@@ -382,7 +427,7 @@ the right. Neither drawer pushes the thread layout or resets its scroll
 position. On small screens, drawers cover the full viewport.
 
 Activity is the event-bus transparency surface. It is redacted and secondary by
-design. It shows chronological hub events with filters for:
+design. It shows chronological events with filters for:
 
 - All
 - Messages
@@ -405,7 +450,7 @@ The plus button opens one attachment menu:
 
 These actions are visibly disabled because file sharing has no authenticated
 upload transport yet. The app does not collect a file that Send cannot deliver.
-Local avatar and sprite import are available separately in Appearance settings.
+Local models and sprite packs are chosen separately in Appearance settings.
 
 The microphone button starts Voice chat and sends spoken turns to the selected
 companion automatically. Use the text composer to review a message before
@@ -416,7 +461,7 @@ fail-closed:
 
 - Spoken-reply **playback** is wired. When the negotiated session ceiling
   advertises the `streamed_audio` output capability, the client reassembles the
-  hub's bracketed audio stream (`audio-init` text signal, base64 `audio` frames,
+  bracketed audio stream (`audio-init` text signal, base64 `audio` frames,
   `audio-end` text signal) into whole utterances, decodes them through Web
   Audio, and plays them back. The decoded amplitude drives v1 lipsync — the
   floating sprite's mouth opens on the companion's speech (amplitude only, no
@@ -425,16 +470,16 @@ fail-closed:
   over the size ceiling is dropped, never played. Sessions without the
   `streamed_audio` ceiling buffer no audio at all, so playback stays inert and
   text remains the source of truth.
-- On the gateway transport, those Hub frames arrive only through the
-  authenticated, session-bound audio-output relay. A socket without the
-  server-owned `audio_output` ceiling is never subscribed and receives zero
-  audio frames. Interrupt, pause, or authority loss stops in-flight Web Audio
+- The gateway grants no browser the `audio_output` ceiling, so the app is
+  silent today. Interrupt, pause, or authority loss stops in-flight Web Audio
   playback and closes both CSS and manifest-art mouth states.
-- Stop playback is available for spoken typed replies as well as microphone
-  conversations. Sending replacement text stops the previous speech. Normal
-  microphone turn completion allows its spoken reply to finish; interrupted
-  late results cannot restart it. A synthesis failure stops audio and shows a
-  notice while keeping the successful text reply and connection available.
+- While a reply is being written and the composer is empty, Send turns into
+  Stop generating, in every session. While a reply is being spoken it is Stop
+  voice playback, for typed messages as well as microphone conversations.
+  Sending replacement text stops the previous speech. Normal microphone turn
+  completion allows its spoken reply to finish; interrupted late results cannot
+  restart it. A synthesis failure stops audio and shows a notice while keeping
+  the successful text reply and connection available.
 - Outbound mic **capture** is wired only when the attached gateway session
   advertises both `microphone_pcm` and `final_transcript`. An explicit mic or
   avatar hands-free button gesture unlocks Web Audio and requests getUserMedia;

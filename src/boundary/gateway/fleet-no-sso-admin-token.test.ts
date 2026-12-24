@@ -304,10 +304,51 @@ describe('fleet with no SSO provider: full ADMIN_TOKEN access', () => {
       keyed.response as never,
     );
     expect(serve).toHaveBeenCalledOnce();
+    // The key wins over a session that ended but left its cookie, as it does at the socket.
+    await router.handle(gatewayRequest({
+      method: 'GET', path: '/companion-ui/',
+      headers: { cookie: `psfn_token=${ADMIN_TOKEN}; __Host-psfn_session=${'f'.repeat(43)}` },
+    }), responseProbe().response as never);
+    expect(serve).toHaveBeenCalledTimes(2);
     const anonymous = responseProbe();
     await router.handle(gatewayRequest({ method: 'GET', path: '/companion-ui/' }), anonymous.response as never);
-    expect(serve).toHaveBeenCalledOnce();
+    expect(serve).toHaveBeenCalledTimes(2);
     expect(anonymous.body()).toContain('Login with administrator token');
+    expect(anonymous.body()).toContain('<form action="/fleet/login/companion-ui" method="post">');
+  });
+
+  it.each([
+    ['/fleet/login', '/fleet'],
+    ['/fleet/login/companion-ui', '/companion-ui/'],
+  ])('returns a key sign-in from %s to %s, whatever the request asks for', async (loginPath, homePath) => {
+    const { router } = createNoSsoRouter(config, { companionUi: true });
+    expect(router.matches(loginPath)).toBe(true);
+    const landing = responseProbe();
+    await router.handle(gatewayRequest({ method: 'GET', path: loginPath }), landing.response as never);
+    expect(landing.body()).toContain(`<form action="${loginPath}" method="post">`);
+
+    const send = async (path: string, body: string) => {
+      const probe = responseProbe();
+      await router.handle(gatewayRequest({
+        method: 'POST', path, body: Buffer.from(body),
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      }), probe.response as never);
+      return probe;
+    };
+    const signedIn = await send(loginPath, `token=${ADMIN_TOKEN}&return_to=https%3A%2F%2Fevil.example.test%2F`);
+    expect(signedIn.response.statusCode).toBe(302);
+    expect(signedIn.header('location')).toBe(homePath);
+
+    const refused = await send(loginPath, 'token=wrong');
+    expect(refused.response.statusCode).toBe(401);
+    expect(refused.header('location')).toBeUndefined();
+    expect(refused.body()).toContain(`<form action="${loginPath}" method="post">`);
+
+    for (const path of [`${loginPath}?return_to=%2Fcompanion-ui%2F`, `${loginPath}/`, '/fleet/login/evil.example.test']) {
+      const probe = await send(path, `token=${ADMIN_TOKEN}`);
+      expect(probe.header('location')).toBeUndefined();
+      expect(probe.header('set-cookie')).toBeUndefined();
+    }
   });
 
   it('signs the key operator out by clearing the HttpOnly key cookie and the door marker', async () => {

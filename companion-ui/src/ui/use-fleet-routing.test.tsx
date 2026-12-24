@@ -5,13 +5,7 @@ import { useFleetRouting } from './use-fleet-routing.js';
 const mocks = vi.hoisted(() => ({
   readApprovals: vi.fn(),
   readRoutingSnapshot: vi.fn(),
-  renewIfDue: vi.fn(),
-}));
-
-vi.mock('../lib/fleet-session.js', () => ({
-  FleetSessionClient: class {
-    renewIfDue = mocks.renewIfDue;
-  },
+  renewSession: vi.fn(),
 }));
 
 vi.mock('../lib/fleet-roster.js', () => ({
@@ -23,6 +17,7 @@ vi.mock('../lib/fleet-roster.js', () => ({
 
 const COMPANION_ID = '11111111-1111-4111-8111-111111111111';
 const WEBSOCKET_PATH = `/companion-ui/companions/${COMPANION_ID}/ws`;
+const SESSION = { reconnect: async () => undefined, renewSession: mocks.renewSession };
 
 afterEach(() => {
   cleanup();
@@ -31,16 +26,31 @@ afterEach(() => {
 });
 
 describe('fleet routing renewal recovery', () => {
+  it('reconnects once it renewed the session, because the open socket belongs to the replaced one', async () => {
+    vi.useFakeTimers();
+    mocks.renewSession.mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockResolvedValue(false);
+    mocks.readApprovals.mockResolvedValue({ schemaVersion: 1, approvals: [] });
+    const reconnect = vi.fn(async () => undefined);
+    renderHook(() => useFleetRouting({
+      ...SESSION, accessState: 'signed_in', connect: async () => true, reconnect, reportError: vi.fn(), verifyAccount: async () => true,
+    }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(reconnect).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(reconnect).toHaveBeenCalledOnce();
+    expect(mocks.readApprovals).toHaveBeenCalledTimes(3);
+  });
+
   it('does not restore a previous Partner roster after authority is cleared', async () => {
-    mocks.renewIfDue.mockResolvedValue(undefined);
+    mocks.renewSession.mockResolvedValue(undefined);
     let finish!: (value: unknown) => void;
     mocks.readRoutingSnapshot.mockReturnValue(new Promise(resolve => { finish = resolve; }));
     const connect = vi.fn(async () => true);
-    const { result } = renderHook(() => useFleetRouting({ accessState: 'signed_in', connect, reportError: vi.fn(), verifyAccount: async () => true }));
+    const { result } = renderHook(() => useFleetRouting({ ...SESSION, accessState: 'signed_in', connect, reportError: vi.fn(), verifyAccount: async () => true }));
     let loading!: Promise<void>;
     await act(async () => {
       loading = result.current.load({
-        schemaVersion: 1, state: 'signed_in', displayStateBinding: 'a'.repeat(64), guestMode: 'disabled', websocketPath: WEBSOCKET_PATH,
+        schemaVersion: 1, state: 'signed_in', displayStateBinding: 'a'.repeat(64), websocketPath: WEBSOCKET_PATH,
         human: { provider: 'discord', label: 'Partner', role: 'owner' },
       }, 1, () => true, true);
       await Promise.resolve();
@@ -60,12 +70,12 @@ describe('fleet routing renewal recovery', () => {
 
   it('does not surface late polling errors after the Partner logs out', async () => {
     vi.useFakeTimers();
-    mocks.renewIfDue.mockResolvedValue(undefined);
+    mocks.renewSession.mockResolvedValue(undefined);
     let fail!: (reason: Error) => void;
     mocks.readApprovals.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
     const reportError = vi.fn();
     const { result, rerender } = renderHook(({ accessState }) => useFleetRouting({
-      accessState, connect: async () => true, reportError, verifyAccount: async () => true,
+      ...SESSION, accessState, connect: async () => true, reportError, verifyAccount: async () => true,
     }), { initialProps: { accessState: 'signed_in' } });
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(mocks.readApprovals).toHaveBeenCalledOnce();
@@ -79,7 +89,7 @@ describe('fleet routing renewal recovery', () => {
   it('loads with the proven session and retries after a transient startup renewal failure', async () => {
     vi.useFakeTimers();
     const renewalFailure = new Error('Fleet session renewal was unavailable');
-    mocks.renewIfDue.mockRejectedValueOnce(renewalFailure).mockResolvedValue(undefined);
+    mocks.renewSession.mockRejectedValueOnce(renewalFailure).mockResolvedValue(undefined);
     mocks.readRoutingSnapshot.mockResolvedValue({
       roster: {
         schemaVersion: 1,
@@ -95,6 +105,7 @@ describe('fleet routing renewal recovery', () => {
     const connect = vi.fn(async () => true);
     const reportError = vi.fn();
     const { result } = renderHook(() => useFleetRouting({
+      ...SESSION,
       accessState: 'signed_in',
       connect,
       reportError,
@@ -106,7 +117,6 @@ describe('fleet routing renewal recovery', () => {
         schemaVersion: 1,
         state: 'signed_in',
         displayStateBinding: 'a'.repeat(64),
-        guestMode: 'disabled',
         websocketPath: WEBSOCKET_PATH,
         human: { provider: 'discord', label: 'Partner', role: 'owner' },
       }, 1, () => true, true);
@@ -119,7 +129,7 @@ describe('fleet routing renewal recovery', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
-    expect(mocks.renewIfDue).toHaveBeenCalledTimes(2);
+    expect(mocks.renewSession).toHaveBeenCalledTimes(2);
     expect(mocks.readApprovals).toHaveBeenCalledOnce();
   });
 });

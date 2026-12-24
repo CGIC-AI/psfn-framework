@@ -91,7 +91,7 @@ The faculty splits into four connected slices:
 
 The companion's own self-affect pipeline (classifier → `EmotionState` →
 scoped-emotion → narrative appraisal) is the behavioral surface of this
-faculty and is documented in depth on the [emotion](/openwiki/faculties/emotion.md)
+faculty and is documented in depth on the [emotion](emotion.md)
 page; this page covers how that surface meets the partner side and how its
 measured signals are expressed.
 
@@ -128,10 +128,9 @@ surfaces).
 
 "Appraisal" here is deliberately different from the companion's narrative
 self-appraisal: it is a **deterministic, model-free evidence projection** over
-accepted partner Signal Observations. The design lives in
-`docs/partner-affect.md` (slice 1 shipped: contracts and shadow observations;
-the composite estimate, Support Posture state machine, and Affect Advisory ICP
-message remain intended behavior, not shipped code). It applies the charter's
+accepted partner Signal Observations. Slice 1 is shipped: contracts and shadow
+observations. The composite estimate, Support Posture state machine, and Affect
+Advisory ICP message remain intended behavior, not shipped code. It applies the charter's
 core laws — Law 27 (contextual weighting), Law 29 (consent by analogy),
 Law 34 (provenance and taint), Law 35 (no implicit cross-companion sharing),
 Law 36 (reversible guidance) — rather than creating exceptions.
@@ -463,10 +462,6 @@ satellites, redacted at the source:
   emits `agent.emotion.snapshot` with `trigger: 'post_turn'`, VAD, mood,
   discrete, confidence, and the ACAC axis scores — fire-and-forget, so a relay
   failure can never break the turn.
-- A second emitter fires on a significant movement: when a post-turn appraisal
-  succeeds on a `vad_shift` and the runtime's `onEmotionSnapshot` sink is
-  wired, a content-free snapshot (`EmotionSnapshotRelayInput`: VAD, mood,
-  discrete, confidence, channelId) is relayed (`src/core/agent/substrate-agent.ts`).
 - The `agent-forwarder` (`src/channels/backplane/companion-relay/agent-forwarder.ts`)
   redacts again via `redactEmotionSnapshot` — VAD + mood vectors, top-K
   discrete scores, aggregate confidence, and ACAC axis scores only, no
@@ -525,7 +520,7 @@ constructing them.
 - **New source or metric**: add a `PartnerAffectSourceAuthorization` with its
   API-key principals, metric scalar schema (unit, min/max), consentRef,
   sensitivity, and revoked flag in the owner file.
-- **Future slices** (documented in `docs/partner-affect.md`, not shipped):
+- **Future slices** (not shipped):
   personal baselines and directional deviation, the composite estimate, the
   Support Posture state machine, and the Affect Advisory ICP message.
   Slice-1 outputs must remain shadow-only until those boundaries are

@@ -104,6 +104,37 @@ describe('resolveTurnSituatedLocation', () => {
     expect(location?.updatedAt).toBe(NOW.toISOString());
   });
 
+  it('never reads a satellite turn presence label as a room (psfn-framework-ok7rb)', () => {
+    // A touch or a phone geofence arrival carries the endpoint's own display
+    // name as presence. That names a device, so the last-known room survives.
+    const prior: SituatedLocation = {
+      placeId: 'living-room',
+      siteId: 'home',
+      label: 'the living room',
+      kind: 'physical',
+      updatedAt: '2026-07-08T12:00:00.000Z',
+    };
+    const presence = { kind: 'satellite', satelliteId: 'pocket', label: 'Pocket phone' };
+
+    for (const satellite of [
+      { claimType: 'satellite-endpoint' },
+      { claimType: 'satellite-endpoint', placeId: 'unregistered-room' },
+    ]) {
+      expect(resolveTurnSituatedLocation({
+        message: makeMessage({ satellite, presence }),
+        placesRegistry: REGISTRY,
+        priorLocation: prior,
+        now: NOW,
+      })).toEqual(prior);
+      expect(resolveTurnSituatedLocation({
+        message: makeMessage({ satellite, presence }),
+        placesRegistry: REGISTRY,
+        priorLocation: null,
+        now: NOW,
+      })).toBeNull();
+    }
+  });
+
   it('resolves to null when there is no signal and no prior location', () => {
     expect(
       resolveTurnSituatedLocation({

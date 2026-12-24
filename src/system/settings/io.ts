@@ -1,6 +1,5 @@
 import { join } from 'node:path';
 import {
-  cacheJsonValue,
   invalidateCachedJsonValue,
   loadRequiredJsonCachedWithMetadata,
 } from '../config/load-or-seed.js';
@@ -82,8 +81,9 @@ export function saveSettings(dataDir: string, settings: EditableSettings): void 
       + `${split.legacyKeys.join(', ')}. Save these fields through their canonical owner files.`,
     );
   }
+  // The next load reads the file. A key without a value is not in it, so what was handed in here
+  // is not what a start gets.
   invalidateCachedJsonValue(path);
   writeJsonAtomic(path, split.runtime);
-  cacheJsonValue(path, normalizeEditableSettings(split.runtime));
   log.info('Saved settings');
 }

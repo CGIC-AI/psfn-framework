@@ -42,7 +42,8 @@
         "contextWindow": 128000
       },
       "tuning": {
-        "maxOutputTokens": 32768
+        "maxOutputTokens": 32768,
+        "thinkingEffort": "low"
       }
     },
     {
@@ -75,8 +76,7 @@
       ],
       "capabilities": {
         "maxOutputTokens": 393216,
-        "contextWindow": 128000,
-        "supportsReasoning": true
+        "contextWindow": 128000
       },
       "tuning": {
         "maxOutputTokens": 32768,
@@ -84,15 +84,15 @@
       }
     },
     {
-      "id": "kimi-k2.5",
+      "id": "kimi-k2.6",
       "rank": 100,
       "identity": {
         "provider": "openrouter",
-        "model": "moonshotai/kimi-k2.5",
+        "model": "moonshotai/kimi-k2.6",
         "source": { "type": "openrouter" }
       },
       "purposes": [{ "purpose": "chat", "primary": false }],
-      "capabilities": { "maxOutputTokens": 131072, "contextWindow": 256000 },
+      "capabilities": { "maxOutputTokens": 235929, "contextWindow": 262144 },
       "tuning": { "maxOutputTokens": 32768 }
     },
     {
@@ -124,7 +124,7 @@
         "source": { "type": "openrouter" }
       },
       "purposes": [{ "purpose": "chat", "primary": false }],
-      "capabilities": { "maxOutputTokens": 393216, "contextWindow": 128000, "supportsReasoning": true },
+      "capabilities": { "maxOutputTokens": 393216, "contextWindow": 128000 },
       "tuning": { "maxOutputTokens": 32768, "thinkingEffort": "none" }
     },
     {
@@ -223,7 +223,6 @@
         "supportsReasoning": true
       },
       "tuning": { "maxOutputTokens": 8192 },
-      "routing": { "providerOrder": ["provider-a", "provider-b"] },
       "cost": { "inputPer1MUsd": 1, "outputPer1MUsd": 2 }
     },
     {
@@ -249,7 +248,7 @@
     {
       "id": "openrouter-image",
       "provider": "openrouter",
-      "model": "google/gemini-2.5-flash-image",
+      "model": "google/gemini-3.1-flash-lite-image",
       "modes": ["create", "edit"],
       "primary": true,
       "cost": { "perImageUsd": 0.04, "currency": "USD" }

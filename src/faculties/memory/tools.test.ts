@@ -816,6 +816,7 @@ describe('createMemoryTool', () => {
       from: '2026-03-30T00:00:00.000Z',
       to: '2026-03-30T23:59:59.999Z',
       limit: 200,
+      offset: 0,
     });
     const text = resultText(fromAny(result));
     expect(text).toContain('Episodic timeline for date 2026-03-30');
@@ -839,6 +840,7 @@ describe('createMemoryTool', () => {
       from: '2026-03-30T11:00:00.000Z',
       to: '2026-03-30T13:00:00.000Z',
       limit: 200,
+      offset: 0,
     });
     const rangeText = resultText(fromAny(rangeResult));
     expect(rangeText).toContain('Noon garden plan');
@@ -1073,6 +1075,7 @@ describe('createMemoryTool', () => {
       from: '2026-03-30T00:00:00.000Z',
       to: '2026-03-30T23:59:59.999Z',
       limit: 517,
+      offset: 0,
     });
     expect(resultText(fromAny(result))).toContain('Policy-threaded episode');
   });
@@ -1114,6 +1117,7 @@ describe('createMemoryTool', () => {
       from: '2026-03-30T00:00:00.000Z',
       to: '2026-03-30T23:59:59.999Z',
       limit: 200,
+      offset: 0,
     });
   });
 
@@ -2307,6 +2311,19 @@ describe('scratchpad tools', () => {
     const primary = resultText(fromAny(await inConversation(() => tool.execute('read', {}), HERE, 'primary')));
     expect(primary).toContain('Pre-provenance note');
     expect(primary).not.toContain('Private note from another room');
+  });
+
+  it('shows them to nobody who answers into a companion DM, not even to a shard (2dkv1)', async () => {
+    const companionDm = 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const tool = createScratchpadTool(seededStore().asPort());
+    for (const turn of [{ channelId: companionDm }, { channelId: 'shard:errand:human', audienceChannelId: companionDm }]) {
+      const text = resultText(fromAny(await runWithRequestContext(
+        { callType: 'tool', purpose: 'agent.turn', viewerTrustLevel: 'primary', ...turn },
+        () => tool.execute('scratchpad-list', { action: 'list' }),
+      )));
+      expect(text).toContain('Everywhere note');
+      expect(text).not.toContain('Pre-provenance note');
+    }
   });
 
   it('records the writing conversation, or companion_global only when asked', async () => {

@@ -3,11 +3,11 @@
 // backend reuses the agent's gateway-backed LLM provider port, so decision
 // calls ride the same admission, budget and usage accounting as every other
 // background call. Settings are read per call from this process's runtime
-// config, but nothing reloads that config after a settings.json write: the
-// Garden applies a save to its own config view only, and the gateway's remote
-// decision service keeps its startup copy. A decisionBackend change therefore
-// takes effect after the gateway and agents restart, and the Garden save
-// response reports it as restart-required (bead psfn-framework-y7mjg).
+// config, but the gateway's remote decision service keeps its startup copy. A
+// decisionBackend change is therefore not put on this config while the process
+// runs (RESTART_REQUIRED_SETTINGS_FIELDS): it takes effect after the gateway
+// and agents restart, and the Garden says so after a save (bead
+// psfn-framework-y7mjg).
 
 import type { LLMProviderPort } from '../../../core/agent/contracts.js';
 import type { GatewayClient } from '../../../boundary/gateway/client.js';

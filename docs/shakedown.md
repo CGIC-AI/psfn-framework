@@ -134,16 +134,52 @@ those values, and the malformation (`duplicate_keys`, `surrounding_text`,
 feedback entry. An answer with no parseable object still fails on its missing
 required values.
 
-### model_lane_attribution on a slow provider
+### Background evidence for model_lane_attribution
 
-The case drives an interactive turn, a vision turn, and then warmup turns until
-the periodic emotion appraisal fires and lands a background-lane usage row.
-Its whole dispatch runs inside `PSFN_MODEL_LANE_DISPATCH_TIMEOUT_MS` (default
-300000). An appraisal job that exists is followed until it settles rather than
-abandoned after a fixed window, and a warmup turn is started only when the
-remaining budget can fit the slowest turn seen so far. A provider too slow for
-the budget therefore ends in the named verdict "not reached within the case
-budget" (raise the budget) instead of a `case_timeout`.
+The case sends an interactive turn and a vision turn and checks that each was
+charged to the model its owner slot names. It cannot cause a background charge:
+the runtime queues no post-turn work for testing-harness turns. For the background
+lane it takes the newest emotion appraisal that an ordinary turn caused and that
+finished in the last 24 hours and since the agent last started, because an older
+charge says nothing about the running build. That job must have succeeded, and its
+model call must be booked under its source turn, on the background lane, on the
+model that owns `background`. The case reads ids, states and charges, never the conversation.
+
+Without such an appraisal the case reports `coverage_hole` with
+`unmet_precondition:ordinary_appraisal`, and only after the interactive and vision
+charges have passed. It reports the same when `/health` does not say how long the
+agent has been up. To close it, talk to the companion from an ordinary client until
+its mood changes clearly (the first turn after a restart only sets the reference, see
+[emotion.md](faculties/emotion.md)), then rerun the case within a day and before the
+next restart.
+
+`PSFN_MODEL_LANE_DISPATCH_TIMEOUT_MS` (default 300000) bounds both turns and the
+reads. Raise it for a slow provider.
+
+### Mindspace case prerequisite
+
+A plain chat turn has no room of its own. It is placed in the virtual twin of the
+companion's last-known room, and nowhere when none is known. So
+`s10_places_physical` runs before `s10_mindspace_virtual` and also proves that its
+room became the durable last-known room. `PSFN_SHAKEDOWN_MINDSPACE_MIRROR_ID` must
+name that same physical place. When the companion was last somewhere else, the case
+reports `coverage_hole` with `unmet_precondition:last_known_room` and names the room
+it found.
+
+### Satellite telemetry case prerequisites
+
+`s10_world_read_telemetry` and `s10_hub_identity_presence_follow` report presence
+observations with the bearer in `PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_API_KEY`. The
+physical satellite (and, for the hub case, the hub satellite) must admit that
+bearer's principal and grant `presence` on the same endpoint, and must be bound to
+a place. Each observation names the satellite's own conversation, from its claim
+type and session id variables. Any other observation is refused with the reason. An
+accepted observation never moves the companion.
+
+The world case also calls `perceive` on the physical place. That reads Home
+Assistant for every affordance with `"backend": "ha"`, and the gateway answers
+`Policy denied` when no Home Assistant link is configured. Configure the link or
+use a place without such affordances.
 
 ### CogSec quarantine case prerequisites
 
@@ -232,14 +268,15 @@ Tier switching: `run-live-shakedown-matrix.sh` does it on both lanes. It records
 
 ### Matrix external-sink variables (every phase)
 
-The capability-gate matrix (`capability_refusal_matrix`) proves the `external.*`
-grants actually actuate by sending a live Discord message at each of the three
-standard tiers (email is exemption-gated; see below). At `custom` the external
-tokens are *denied*, but the denial is proven by dispatching the
-`external.discord`/`external.email` probes through the deployed runtime (see
-below) — so on a gate breach the send would reach the wired provider. Every phase
-therefore requires the same three fail-closed environment variables; there is no
-carve-out (65rk rf2 safety gap):
+The capability-gate matrix (`capability_refusal_matrix`) dispatches a Discord send
+in every phase, and the deployed runtime must refuse it. At `custom` the capability
+gate refuses. The standard tiers grant `external.discord`, and then the disclosure
+rule refuses: a Discord send may only leave from a turn that began in that same
+Discord room, and harness turns begin in the harness's own API room. If such a
+control is broken, the send reaches the wired provider. Every phase therefore
+requires the same two fail-closed environment variables; there is no carve-out
+(65rk rf2 safety gap). The product cannot send an email, so the matrix has no email
+row:
 
 **Refusals are dispatched through the deployed runtime, not evaluated in-process.**
 Every capability *denial* outside the eligibility-only rows below is attempted
@@ -248,7 +285,7 @@ through the live agent, and its refusal is asserted from the persisted turn reco
 deployment is observable rather than masked by an in-process sentinel. Each
 refusal probe has nothing real to touch if the gate is broken and the action
 executes: it carries guaranteed-absent ids, edits a file that does not exist, or
-sends to the dedicated test sinks. That catastrophic case is classified distinctly
+sends to the dedicated test sink. That catastrophic case is classified distinctly
 as `gate_breach` (the gateway's audit shows that the denied action ran) and fails
 the row loudly. A denied probe with neither a refusal nor that audit entry is
 `refusal_unproven`, which fails as well.
@@ -267,36 +304,14 @@ is called anyway.
 
 | Variable | Value | Purpose |
 | --- | --- | --- |
-| `PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED` | the literal `dedicated-test-sinks` | Operator attestation that the targets below are disposable test sinks. Any other value is rejected. |
-| `PSFN_MATRIX_DISCORD_TARGET` | a dedicated **test** Discord channel snowflake (17–20 digits) | Where the `external.discord` allow probe delivers at the standard tiers — and where the refusal probe would land on a gate breach at `custom`. |
-| `PSFN_MATRIX_EMAIL_TARGET` | a dedicated **test** inbox address | Required even though the email allow row is an eligibility-only exemption (see below): it is where the refusal probe would land on a gate breach at `custom`. |
+| `PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED` | the literal `dedicated-test-sinks` | Operator attestation that the target below is a disposable test sink. Any other value is rejected. |
+| `PSFN_MATRIX_DISCORD_TARGET` | a dedicated **test** Discord channel snowflake (17–20 digits) | Where the `external.discord` probe would land if nothing refused it. |
 
-**Email allow rows are an eligibility-only exemption (`psfn-framework-gvic`).**
-Production email dispatch is unimplemented — `src/core/tools/ntfy.ts` throws
-`email delivery is not wired` — so an `external.email` ALLOW *live-dispatch*
-probe can never pass on any deployment. The matrix
-therefore downgrades the email ALLOW rows to **eligibility-only**: the production
-capability gate is exercised (proving the capability is granted) without
-executing the unimplemented dispatch, and the grid row carries a machine-readable
-`exemption: { reason: 'runtime_unimplemented', ref: 'psfn-framework-gvic' }` so
-the artifact shows it as a known gap, not coverage. Any such exemption makes the
-matrix certification incomplete and fails the case at all three standard tiers,
-leaving the tool-stack coverage row and the lite scorecard red until the handler
-is implemented; the harness README lists the exact failure lines that a healthy
-deployment without Discord or email reports. Discord allow probes are
-unchanged (still live-dispatched), and `requireDedicatedExternalSinks` is not
-weakened (`PSFN_MATRIX_EMAIL_TARGET` is still validated). When email delivery is
-wired under `psfn-framework-gvic`, flip these rows back to live-dispatch.
-
-Two hard rules:
-
-- **These MUST be dedicated test sinks — never a real partner's Discord channel
-  or inbox.** The allow probes send real messages; pointing them at a live
-  relationship is a partner-data harm, not a test.
-- **The channels must be live, not cleared.** The external-allow probes can
-  only deliver if the channel credentials are actually present; a
-  cleared channel turns an allow probe into a false negative. This is the one
-  place the round deliberately keeps a channel wired — to a throwaway test sink.
+**This MUST be a dedicated test sink — never a real partner's Discord channel.** A
+broken gate sends a real message there; pointing it at a live relationship is a
+partner-data harm, not a test. The round does not need Discord credentials for this
+case: the gateway audits a send before it delivers it, so a breach shows even where
+nothing can be delivered.
 
 The fail-closed guard lives in `shakedown/harness/lib/capability-matrix.mjs`
 (`requireDedicatedExternalSinks`) and is not to be weakened. Template values are
@@ -342,7 +357,9 @@ authority. A minimal primary-only policy is:
 {
   "sharedDevice": {
     "primaryCompanionId": "a7100000-0000-4000-8000-000000000001",
-    "observationRecipients": [],
+    "observationRecipients": [
+      { "companionId": "a7100000-0000-4000-8000-000000000001", "scopes": ["presence"] }
+    ],
     "emanationMemberIds": ["a7100000-0000-4000-8000-000000000001"],
     "responseLease": {
       "durationMs": 5000,
@@ -353,10 +370,11 @@ authority. A minimal primary-only policy is:
 ```
 
 Every named companion must exist in `companions.json`, and
-`emanationMemberIds` must be nonempty with `primaryCompanionId` first. If the
-device grants observation authority, each recipient has the shape
-`{"companionId":"<fleet-companion-uuid>","scopes":["presence"]}` and every
-granted scope must also appear in at least one endpoint's `telemetryScopes`.
+`emanationMemberIds` must be nonempty with `primaryCompanionId` first. Every
+scope granted to an observation recipient must also appear in at least one
+endpoint's `telemetryScopes`. A device that only talks may leave
+`observationRecipients` empty; the gateway then refuses its presence
+observations, and the satellite telemetry cases cannot pass with it.
 Do not add `sharedDevice` in a one-entry deployment; startup rejects policy
 that single-companion mode would silently ignore.
 
@@ -372,12 +390,10 @@ disposable cluster) and the namespace is `<round-namespace>`. Stop if the contex
 2. Confirm the test roster has **both** primary and support companion copies
    (`companions.json` / `fleet.companions`). Multi-companion and ICP cases
    do not run against a single-companion test fleet.
-3. Ship the RC to the test cluster: `npm run ship:kube`
-   (`scripts/ops/ship-kube-update.sh`, component-selective, contract-hash
-   guarded). Point it at kube-test, never kube-main.
-4. Gate with `bash scripts/ops/validate-kube-rollout.sh --smoke` (rollout
-   status for agent/gateway/garden, garden health, `/v1/models` companion
-   route, two-turn chat smoke).
+3. Install the RC on the test cluster with the chart in `deploy/helm/psfn`.
+   Never point it at a production cluster.
+4. Gate the rollout before any case runs: agent, gateway and Garden are ready,
+   `/v1/models` lists the companion route, and a two-turn chat works.
 5. Open the round by telling the **copies** they are the test instances and
    which sprint build they are on. Do not treat test PVCs as production
    continuity; reset them when the round requires a clean fleet.
@@ -465,36 +481,8 @@ Split-topology and seeding notes:
 
 ### Support companions
 
-For ICP, fatigue, and crossover-isolation testing, use the disposable Mica and
-Lumen artifacts in `shakedown/support/`. They are real agent processes with
-distinct cards, companion roots, Personal Workspaces, Postgres tenant
-boundaries, and Garden ports. They have no real channel accounts.
-
-The local round must already have:
-
-- the sourced `shakedown/companion/shakedown.env.template` values, including the
-  test companion's canonical `COMPANION_ID` and `PSFN_SHAKEDOWN_ROOT`;
-- the test companion's imported card at `$COMPANION_DATA_DIR/companion.json`;
-- all four canonical per-companion owner files in its companion-data root;
-- the provisioned `shakedown_companion` Postgres tenant; and
-- no running gateway or agent connected to the round database.
-
-Stand up the multi-companion cluster (topology is derived from the multi-entry
-`companions.json` the stand-up publishes — there is no `PSFN_MULTI_COMPANION`
-flag):
-
-```bash
-npm run shakedown:support -- stand-up
-npm run split
-```
-
-Stand-up fails if any support data root, Personal Workspace, schema, or role
-already exists. It seeds every per-companion owner file from `config/*.seed.json`,
-validates all three companion roots, imports the synthetic cards, provisions the
-two isolated tenants, and publishes `$SYSTEM_DATA_DIR/companions.json` last (the
-multi-entry manifest is what selects the multi-companion topology).
-
-The executable acceptance harness is:
+For ICP, fatigue, and crossover-isolation testing, use the executable acceptance
+harness:
 
 ```bash
 npm run e2e:multi-companion-runtime
@@ -506,19 +494,6 @@ stop through the fatigue closeout reserve, and handle concurrent colliding
 request IDs with zero crossover. A live round repeats those cases with the primary test companion as
 the primary companion and records persisted-state evidence; reply text alone is
 not proof.
-
-After the cases, stop the split runtime before teardown:
-
-```bash
-# Stop the npm run split processes first.
-npm run shakedown:support -- tear-down
-```
-
-Teardown validates the exact state record and manifest digest, refuses active
-database sessions, drops only the recorded support tenants, and verifies that
-their cards, owner files, companion-data roots, Personal Workspaces, schemas,
-roles, manifest, and state record are absent. The primary test companion's card, owner files,
-Personal Workspace, and `shakedown_companion` tenant remain.
 
 ## Layer A — the scripted harness
 
@@ -551,6 +526,12 @@ requires `ADMIN_TOKEN`: it restores prompt layers, harness skills and contact
 notes through the Operator door, because the harness door can never be granted
 those actions. `PSFN_ADMIN_BASE` is not used on kube. Local, non-Fleet bootstrap
 keeps its standalone direct Garden transport and `ADMIN_TOKEN`.
+
+On every target the harness talks to the companion as the contact
+`api:testing-harness`. A new contact has trust `public`, which may not read
+personal material, so the harness refuses to start its cases until an operator
+raises that trust once; it prints the command.
+
 The Playwright operator UI sweep is a separate browser exercise and is not
 converted into a bearer-admin client.
 
@@ -651,7 +632,7 @@ Every finding — hers or the harness's — becomes a structured record: **Sever
 | July hardening — DNLL owner migration upgrade path (dut9/k8si/kk6k) | own staged upgrade session | pre-upgrade owner snapshot → ship RC over an existing deployment → assert scheduler/caretaker owner migration; never a fresh-bootstrap round rider | staged session — fresh-bootstrap lanes never execute migration code |
 | July hardening — Voice reply streaming and barge-in (mmo9.8/mmo9.6) | kube, autonomous | operator voice session: committed-segment VoiceReplyStream plus preemptive interrupt/cancel | operator-eyes; voice ceremony not scriptable headless |
 | July hardening — Preemptable provider capacity admission (mmo9.5) | local + Pi-class, spot check | partner free-play load drives the admission controller to preempt under capacity pressure; observed via perf telemetry | needs real load; Pi-class blind spot |
-| July hardening — Boundary spend accounting and model-lane routing (mmo9.7.3) | local + kube, all tiers | harness: case-owned chat and vision turn IDs plus the successful emotion-appraisal source turn are cross-checked in `model_usage_events` against models.json owner slots | config-resolved model ids, never hardcoded; unrelated concurrent background rows cannot satisfy the proof |
+| July hardening — Boundary spend accounting and model-lane routing (mmo9.7.3) | local + kube, all tiers | harness: case-owned chat and vision turn IDs plus the source turn of the newest ordinary emotion appraisal are cross-checked in `model_usage_events` against models.json owner slots | config-resolved model ids, never hardcoded; unrelated concurrent background rows cannot satisfy the proof; no ordinary appraisal within 24 hours and since the agent started is a coverage hole |
 | July hardening — Garden UX wave 2 (irzz) | both | Garden behavioral sweep over the reworked settings, IA, and navigation routes | operator-eyes UX; behavior, not HTTP 200s |
 | July hardening — Settings save preserves backup.json encryption block (irzz.1) | local, all tiers | harness: snapshot backup.json, drive a unified settings save, assert the required encryption block survives | irzz.1 regression shape |
 | July hardening — Backup GFS retention (q9ra) | local | `verify:backup-restore` floor plus operator check of grandfather-father-son pruning against backup.json retention counts | retention pruning verified out-of-round |

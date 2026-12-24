@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../../shared/event-bus.js';
 import {
   createHealthEvent,
@@ -31,6 +31,7 @@ import {
   DEFAULT_HUMAN_ESCALATION_CONFIG,
 } from '../../system/config/scheduler-config/human-escalation.js';
 import { createOperatorAlertEscalationSink } from './human-escalation-operator-sink.js';
+import { GatewayOperatorAlertDispatcher } from './operator-alert-dispatcher.js';
 
 const NOW_MS = 1_800_000_000_000;
 const MINUTE_MS = 60_000;
@@ -530,6 +531,71 @@ describe('incident alert keys across a restart', () => {
       `${opened.correlationId}:opened:1`,
       `${opened.correlationId}:opened:2`,
       `${opened.correlationId}:opened:3`,
+    ]);
+  });
+});
+
+describe('two statements of one incident that land together (ik47b.6)', () => {
+  it('alerts once instead of each yielding to the other', async () => {
+    const bench = harness();
+    const first = event({ code: 'operator_alert_delivery_failed' });
+    const second = event({
+      code: 'operator_alert_delivery_failed',
+      correlationId: first.correlationId,
+      observedAtMs: NOW_MS + 5,
+      recordedAtMs: NOW_MS + 5,
+    });
+    // Both rows are committed before either alert decision reads the stream.
+    bench.stream.push(second, first);
+
+    const outcomes = await Promise.all([
+      bench.delivery.handle(first),
+      bench.delivery.handle(second),
+    ]);
+
+    expect(outcomes).toEqual([
+      { status: 'delivered', incidentId: first.correlationId, phase: 'opened' },
+      { status: 'suppressed', incidentId: first.correlationId, reason: 'stated_by_earlier_process' },
+    ]);
+    expect(bench.sent).toHaveLength(1);
+  });
+});
+
+describe('an incident alert about alerting itself (ik47b.6)', () => {
+  it('tries a dead sink once more for the incident and stops there', async () => {
+    const eventBus = new EventBus();
+    const titles: Array<string | undefined> = [];
+    const dispatcher = new GatewayOperatorAlertDispatcher({
+      ntfy: {
+        isConfigured: () => true,
+        send: async (params) => {
+          titles.push(params.title);
+          // A self-feeding alert would never end; let it run out of failures instead.
+          if (titles.length > 5) return { status: 'sent', topic: 'ops' };
+          throw new Error('ntfy unavailable');
+        },
+      },
+      healthEvents: eventBus,
+      logger: { error: () => undefined },
+    });
+    // The stream stays empty: the write may not have landed yet, so nothing
+    // but the dispatcher itself can stop a repeat.
+    const bench = harness({ sink: dispatcher });
+    const detach = subscribeIncidentAlerts({ eventBus, delivery: bench.delivery });
+
+    await expect(dispatcher.dispatch({
+      sender: { kind: 'system', provenance: 'system.operator_alert.backup_failure' },
+      title: 'Backup failed',
+      message: 'pg_dump exited 1',
+    })).rejects.toThrow('every configured sink');
+    await vi.waitFor(() => {
+      expect(bench.errors).toContain('Runtime incident operator alert delivery failed');
+    });
+    detach();
+
+    expect(titles).toEqual([
+      'Backup failed',
+      'PSFN incident opened: operator_alert_delivery_failed',
     ]);
   });
 });

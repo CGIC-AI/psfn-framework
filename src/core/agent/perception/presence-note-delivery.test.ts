@@ -1,4 +1,9 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { SessionStore } from '../../../persistence/sessions/store.js';
+import { SessionManager } from '../../session/manager.js';
 import type { ResolvedPresence } from './identity-claim-resolver.js';
 import type {
   IdentityClaimPerceptionEvent,
@@ -107,6 +112,7 @@ function anonymousPresence(overrides: Partial<IdentityClaimPerceptionEvent> = {}
 function noteSink(): { sink: PerceptionNoteSink; calls: Array<[string, string, string]> } {
   const calls: Array<[string, string, string]> = [];
   const sink: PerceptionNoteSink = {
+    resolveSessionForIngress: channelId => channelId,
     appendContextSystemNote: vi.fn((channelId: string, note: string, source: string) => {
       calls.push([channelId, note, source]);
     }),
@@ -202,27 +208,19 @@ describe('createPerceptionNoteDeliverer — resolved presences', () => {
     );
     expect(calls[0][1]).toBe('[Presence] Partner just entered the Living Area.');
   });
-
-  it('delivers nothing when the presence has no session channel scope', () => {
-    const { sink, calls } = noteSink();
-    void createPerceptionNoteDeliverer(sink).handleResolvedPresence(
-      knownPresence({ channelId: undefined }),
-    );
-    expect(calls).toEqual([]);
-  });
 });
 
 describe('createPerceptionNoteDeliverer — presence detected/cleared', () => {
   it('delivers a neutral location observation without movement authority', () => {
-    const sink = { appendContextSystemNote: vi.fn() };
+    const { sink, calls } = noteSink();
 
     void createPerceptionNoteDeliverer(sink).handlePerceptionEvent(locationEvent());
 
-    expect(sink.appendContextSystemNote).toHaveBeenCalledWith(
+    expect(calls).toEqual([[
       'satellite-observation:sat.kitchen',
       composeLocationObservationNote('Kitchen'),
       PERCEPTION_PRESENCE_NOTE_SOURCE,
-    );
+    ]]);
   });
   it('delivers a generic presence note on detected', () => {
     const { sink, calls } = noteSink();
@@ -300,14 +298,6 @@ describe('createPerceptionNoteDeliverer — presence detected/cleared', () => {
     void createPerceptionNoteDeliverer(sink).handlePerceptionEvent(identityClaimEvent());
     expect(calls).toEqual([]);
   });
-
-  it('delivers nothing when a presence event has no session channel scope', () => {
-    const { sink, calls } = noteSink();
-    void createPerceptionNoteDeliverer(sink).handlePerceptionEvent(
-      presenceEvent({ channelId: undefined }),
-    );
-    expect(calls).toEqual([]);
-  });
 });
 
 describe('no-op when unwired', () => {
@@ -319,5 +309,30 @@ describe('no-op when unwired', () => {
     createPerceptionNoteDeliverer(sink);
     expect(calls).toEqual([]);
     expect(sink.appendContextSystemNote).not.toHaveBeenCalled();
+  });
+});
+
+describe('createPerceptionNoteDeliverer — the session a note lands in', () => {
+  it('is the one a message on the observed channel would reach', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'presence-notes-'));
+    try {
+      const store = new SessionStore(dir);
+      const manager = new SessionManager(store, { dataDir: dir } as never);
+      manager.setActiveContextSession('api:evening-session');
+      const deliverer = createPerceptionNoteDeliverer(manager);
+
+      void deliverer.handlePerceptionEvent(presenceEvent());
+      void deliverer.handlePerceptionEvent(presenceEvent({ channelId: 'api:kitchen-device' }));
+
+      const notes = (session: string) => store.getRecent(session, 10)
+        .map(entry => [entry.content, entry.originChannelId]);
+      expect(notes('satellite:kitchen:session-1'))
+        .toEqual([['[Presence] Someone is present in the Kitchen.', undefined]]);
+      expect(notes('api:evening-session'))
+        .toEqual([['[Presence] Someone is present in the Kitchen.', 'api:kitchen-device']]);
+      expect(notes('api:kitchen-device')).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

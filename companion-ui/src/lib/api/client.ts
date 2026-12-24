@@ -98,6 +98,8 @@ export interface SatelliteHubThreadHistoryEvent {
     role: 'user' | 'assistant';
     content: string;
     createdAt: number;
+    /** The companion is not done with this message; its reply may still come. */
+    pending?: true;
   }>>;
 }
 
@@ -443,6 +445,7 @@ export class SatelliteHubClient {
       case 'artifact.preview.error':
       case 'tool.activity':
       case 'emotion.snapshot':
+      case 'embodiment.action':
       case 'device.location.status':
         return;
     }

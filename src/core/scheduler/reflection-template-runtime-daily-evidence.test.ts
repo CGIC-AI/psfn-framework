@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fromPartial } from '@total-typescript/shoehorn';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../../shared/event-bus.js';
 import { InternalStateComputer, buildInternalStateSnapshotRef } from '../self-model/state.js';
@@ -8,6 +9,7 @@ import { ReflectionMetacognitionJournalStore } from '../../persistence/journals/
 import {
   resolveReflectionMetacognitionJournalPath,
 } from '../../persistence/layout.js';
+import type { SessionEntry } from '../session/types.js';
 import type { ReflectionAgent } from './reflection-runtime-contracts.js';
 import { createReflectionTemplateRuntime } from './reflection-template-runtime.js';
 import { Scheduler } from './scheduler.js';
@@ -52,6 +54,26 @@ describe('daily-review deterministic evidence integration', () => {
       },
     });
     const snapshotRef = buildInternalStateSnapshotRef(currentInternalState);
+    const entriesOf = (channelId: string): SessionEntry[] => (channelId === 'discord:primary'
+      ? [
+        {
+          id: 41,
+          channelId,
+          role: 'user',
+          authorName: 'Ari',
+          content: 'We revisited the recovery plan and made the next step explicit.',
+          timestamp: nowMs - 12 * 60 * 60 * 1000,
+        },
+        {
+          id: 42,
+          channelId,
+          role: 'assistant',
+          authorName: 'Companion',
+          content: 'Then we chose the shaded bed for the garden layout.',
+          timestamp: nowMs - 2 * 60 * 60 * 1000,
+        },
+      ]
+      : []);
     const runtime = createReflectionTemplateRuntime({
       scheduler: new Scheduler(new EventBus(), {
         tickIntervalMs: 100,
@@ -65,52 +87,15 @@ describe('daily-review deterministic evidence integration', () => {
       },
       dataDir: tempDir,
       runtimeOptions: {
-        sessionManager: {
-          resolveSessionChannelId: channelId => channelId,
-          getRecentMessages: channelId => channelId === 'discord:primary'
-            ? [
-              {
-                id: 41,
-                channelId,
-                role: 'user',
-                authorName: 'Ari',
-                content: 'We revisited the recovery plan and made the next step explicit.',
-                timestamp: nowMs - 12 * 60 * 60 * 1000,
-              },
-              {
-                id: 42,
-                channelId,
-                role: 'assistant',
-                authorName: 'Companion',
-                content: 'Then we chose the shaded bed for the garden layout.',
-                timestamp: nowMs - 2 * 60 * 60 * 1000,
-              },
-            ]
-            : [],
+        sessionManager: fromPartial({
+          resolveSessionOfSourceChannel: channelId => channelId,
+          getRecentSourceMessages: channelId => entriesOf(channelId),
           getConversationEvidenceWindow: channelId => ({
-            entries: channelId === 'discord:primary'
-              ? [
-                {
-                  id: 41,
-                  channelId,
-                  role: 'user',
-                  authorName: 'Ari',
-                  content: 'We revisited the recovery plan and made the next step explicit.',
-                  timestamp: nowMs - 12 * 60 * 60 * 1000,
-                },
-                {
-                  id: 42,
-                  channelId,
-                  role: 'assistant',
-                  authorName: 'Companion',
-                  content: 'Then we chose the shaded bed for the garden layout.',
-                  timestamp: nowMs - 2 * 60 * 60 * 1000,
-                },
-              ]
-              : [],
+            entries: entriesOf(channelId),
             saturated: false,
+            promptAssemblyGate: { withheldEntryIds: [], deniedEntryIds: [], markedEntryIds: [] },
           }),
-        },
+        }),
         contactStore: {
           getById: async () => ({
             id: 'contact-1',

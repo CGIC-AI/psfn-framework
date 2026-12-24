@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { cp, mkdir, readdir, stat } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -95,7 +95,9 @@ export async function syncOpenWikiToDocs({ wikiRoot, docsRoot }) {
     const from = path.join(wikiRoot, relativePath);
     const to = resolvePublishedDocsPath(docsRoot, relativePath);
     await mkdir(path.dirname(to), { recursive: true });
-    await cp(from, to);
+    // Links between generated pages name the wiki folder, which is not published.
+    const page = await readFile(from, 'utf8');
+    await writeFile(to, page.replaceAll(`](/${path.basename(wikiRoot)}/`, `](/${path.basename(docsRoot)}/`));
     copied.push(relativePath);
   }
   return { copied };

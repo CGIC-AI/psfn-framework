@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { describe, expect, it, vi } from 'vitest';
 
 import { EventBus } from '../../../shared/event-bus.js';
@@ -78,7 +79,7 @@ function deferred<T = void>(): {
   return { promise, resolve };
 }
 
-function makeInput(sessionId: string, turnId: string): EnqueueBackgroundWorkInput {
+function makeInput(sessionId: string, turnId: string, createdAtMs = 100): EnqueueBackgroundWorkInput {
   const payload: MemoryExtractionBackgroundPayload = {
     schemaVersion: 1,
     kind: 'memory_extraction',
@@ -89,7 +90,7 @@ function makeInput(sessionId: string, turnId: string): EnqueueBackgroundWorkInpu
       turnId,
       requestId: `request-${turnId}`,
       turnRecordFingerprint: 'a'.repeat(64),
-      createdAtMs: 100,
+      createdAtMs,
     },
   };
   return {
@@ -101,7 +102,7 @@ function makeInput(sessionId: string, turnId: string): EnqueueBackgroundWorkInpu
     sourceTurnId: turnId,
     sourceRequestId: `request-${turnId}`,
     sourceChannelId: sessionId,
-    createdAtMs: 100,
+    createdAtMs,
     maxAttempts: 3,
   };
 }
@@ -545,7 +546,12 @@ class MemoryBackgroundWorkStore implements BackgroundWorkStorePort {
     jobId: string;
     leaseOwner: string;
     expectedRevision: number;
-    reasonCode: 'source_not_ready' | 'source_missing' | 'source_mismatch' | 'effect_outcome_unknown';
+    reasonCode:
+      | 'source_not_ready'
+      | 'model_budget_refused'
+      | 'source_missing'
+      | 'source_mismatch'
+      | 'effect_outcome_unknown';
     nowMs: number;
   }): Promise<StoredBackgroundWorkJob> {
     return this.transitionClaim(input, 'failed', input.reasonCode);
@@ -888,6 +894,37 @@ describe('BackgroundWorkSupervisor', () => {
     }
     expect(executor).toHaveBeenCalledTimes(1);
     expect((await store.get(input.jobId))?.state).toBe('succeeded');
+  });
+
+  it('runs claimed work outside the async scopes of the turn that requested the pass (qph02)', async () => {
+    const store = new MemoryBackgroundWorkStore();
+    const turnScope = new AsyncLocalStorage<string>();
+    const scopes: Array<string | undefined> = [];
+    const supervisor = createBackgroundWorkSupervisor({
+      store,
+      eventBus: new EventBus(),
+      now: () => 100,
+      executor: async () => { scopes.push(turnScope.getStore()); },
+    });
+    const enqueueFrom = async (turnId: string) => await turnScope.run(turnId, async () => (
+      await supervisor.enqueue([makeInput(`session-${turnId}`, turnId)])
+    ));
+
+    // A pass that is already claiming misses this turn's job, so the turn chains the next one.
+    const claiming = deferred<null>();
+    const claimNext = vi.spyOn(store, 'claimNext').mockReturnValueOnce(claiming.promise);
+    const inFlight = supervisor.tick();
+    await vi.waitFor(() => expect(claimNext).toHaveBeenCalledOnce());
+    await enqueueFrom('turn-a');
+    claiming.resolve(null);
+    await inFlight;
+    await vi.waitFor(() => expect(scopes).toEqual([undefined]));
+
+    // No pass is running now, so this turn starts one itself.
+    await supervisor.waitForIdle();
+    await supervisor.tick();
+    await enqueueFrom('turn-b');
+    await vi.waitFor(() => expect(scopes).toEqual([undefined, undefined]));
   });
 
   it('drains a deep single-session backlog continuously via settlement-chained claim passes', async () => {
@@ -1721,6 +1758,53 @@ describe('BackgroundWorkSupervisor', () => {
       backgroundJobKind: 'memory_extraction',
       backgroundJobState: 'failed',
       backgroundJobReason: 'source_missing',
+    }));
+  });
+
+  it('waits for the model budget at attempt zero until its windows rolled over, then fails the job as refused (qph02)', async () => {
+    const store = new MemoryBackgroundWorkStore();
+    const queuedAtMs = Date.UTC(2026, 10, 30, 23, 30);
+    let now = queuedAtMs;
+    const onTerminalFailure = vi.fn();
+    const supervisor = createBackgroundWorkSupervisor({
+      store,
+      eventBus: new EventBus(),
+      now: () => now,
+      onTerminalFailure,
+      executor: async () => {
+        throw new BackgroundWorkDeferredError('model_budget_refused');
+      },
+    });
+    const input = makeInput('session-a', 'turn-budget-stays-closed', queuedAtMs);
+    await store.enqueue(input);
+
+    // In its own month, when the next one opens, and all through that one.
+    for (const askedAtMs of [queuedAtMs, Date.UTC(2026, 11, 1), Date.UTC(2026, 11, 31, 23, 30)]) {
+      now = askedAtMs;
+      await supervisor.tick();
+      await supervisor.waitForIdle();
+      expect(await store.get(input.jobId)).toMatchObject({
+        state: 'deferred',
+        reasonCode: 'model_budget_refused',
+        attemptCount: 0,
+        availableAtMs: now + TEST_BACKGROUND_WORK_SUPERVISOR_TUNING.retryMaxDelayMs,
+      });
+    }
+    expect(onTerminalFailure).not.toHaveBeenCalled();
+
+    now = Date.UTC(2027, 0, 1);
+    await supervisor.tick();
+    await supervisor.waitForIdle();
+    expect(await store.get(input.jobId)).toMatchObject({
+      state: 'failed',
+      reasonCode: 'model_budget_refused',
+      attemptCount: 0,
+    });
+    expect(onTerminalFailure).toHaveBeenCalledOnce();
+    expect(onTerminalFailure).toHaveBeenCalledWith(expect.objectContaining({
+      jobId: input.jobId,
+      reasonCode: 'model_budget_refused',
+      payload: input.payload,
     }));
   });
 

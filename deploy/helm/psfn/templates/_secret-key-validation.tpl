@@ -107,7 +107,7 @@
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- range $component := list "gateway" "garden" "satelliteHub" -}}
+{{- range $component := list "gateway" "garden" -}}
 {{- $ingress := get $root.Values.ingress $component -}}
 {{- if and $root.Values.ingress.enabled $ingress.enabled $ingress.tls.enabled $ingress.tls.secretName -}}
 {{- include "psfn.registerSecretCredential" (dict "seen" $seen "label" "ingress TLS Secret" "role" "tls.ingress" "name" $ingress.tls.secretName "key" "tls.key") -}}

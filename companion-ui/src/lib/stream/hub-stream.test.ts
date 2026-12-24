@@ -11,6 +11,7 @@ import {
   HubStreamStore,
   reduceHubStreamState,
   type HubStreamClientLike,
+  type HubStreamReducerEvent,
   type HubStreamState,
 } from './hub-stream.js';
 
@@ -526,6 +527,26 @@ describe('hub stream reducer', () => {
     expect(state.deviceLocation).toBeNull();
   });
 
+  it('keeps her last movement of each kind while the page receives them', () => {
+    const movement = (id: string, provenance: 'automatic' | 'chosen'): HubStreamReducerEvent => ({
+      type: 'hub.inbound', at: '2026-06-17T00:00:01.000Z', event: { message: { type: 'embodiment.action', data: {
+        id, provenance, expression: 'joy', intensity: 1, holdMs: 1_000, timestamp: '2026-06-17T00:00:01.000Z',
+      } } },
+    });
+    const session = (...eventCapabilities: string[]): HubStreamReducerEvent =>
+      ({ type: 'client.session', session: { eventCapabilities }, at: '2026-06-17T00:00:00.000Z' });
+    const ids = (events: HubStreamReducerEvent[]) =>
+      events.reduce(reduceHubStreamState, createInitialHubStreamState('2026-06-17T00:00:00.000Z')).movements.map(({ id }) => id);
+
+    const watched = [
+      session('approvals.v2', 'embodiment.v1'),
+      movement('feels', 'automatic'), movement('waves', 'chosen'), movement('feels again', 'automatic'),
+    ];
+    expect(ids(watched)).toEqual(['waves', 'feels again']);
+    expect(ids([...watched, session('approvals.v2'), movement('late', 'chosen')])).toEqual([]);
+    expect(ids([...watched, { type: 'client.state', at: '2026-06-17T00:00:02.000Z', event: { previous: 'ready', current: 'closed' } }])).toEqual([]);
+  });
+
   it('clears emotion affect when connection authority is lost', () => {
     let state: HubStreamState = {
       ...createInitialHubStreamState('2026-06-17T00:00:00.000Z'),
@@ -715,6 +736,51 @@ describe('hub stream store control + artifact wiring', () => {
     expect(store.snapshot().artifactPreviews['art-1']).toMatchObject({ status: 'ready' });
     store.destroy();
   });
+
+  it('reads the history again until no reply is pending', () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeHistoryClient();
+      const store = new HubStreamStore(client);
+      const question = { role: 'user' as const, content: 'still asking', createdAt: 1 };
+      const pending = { ...question, pending: true as const };
+      expect(store.readThreadHistory()).toBe(true);
+      expect(client.reads).toBe(1);
+
+      client.emit('history', { messages: [pending] });
+      vi.advanceTimersByTime(60_000);
+      expect(client.reads).toBe(2);
+      client.emit('history', { messages: [pending] });
+      vi.advanceTimersByTime(60_000);
+      expect(client.reads).toBe(3);
+      client.emit('history', {
+        messages: [question, { role: 'assistant', content: 'the answer', createdAt: 2 }],
+      });
+      vi.advanceTimersByTime(60_000);
+      expect(client.reads).toBe(3);
+      expect(store.snapshot().messages.map(({ content, reply }) => [content, reply]))
+        .toEqual([['still asking', undefined], ['the answer', undefined]]);
+
+      const closed = new HubStreamStore(client);
+      client.emit('history', { messages: [pending] });
+      store.destroy();
+      closed.destroy();
+      vi.advanceTimersByTime(60_000);
+      expect(client.reads).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the main thread again when a shard is left', () => {
+    const client = new FakeHistoryClient();
+    const store = new HubStreamStore(client);
+    store.selectShard('shard-1');
+    expect(client.reads).toBe(0);
+    store.selectShard(null);
+    expect(client.reads).toBe(1);
+    store.destroy();
+  });
 });
 
 class FakeHubClient implements HubStreamClientLike {
@@ -794,6 +860,23 @@ class FakeHubClient implements HubStreamClientLike {
     for (const listener of this.listeners.get(type) ?? []) {
       listener(event as never);
     }
+  }
+}
+
+/** A transport whose server granted the history read. */
+class FakeHistoryClient extends FakeHubClient {
+  reads = 0;
+
+  canReadThreadHistory(): boolean {
+    return true;
+  }
+
+  readThreadHistory(): void {
+    this.reads += 1;
+  }
+
+  selectShard(): void {
+    return;
   }
 }
 

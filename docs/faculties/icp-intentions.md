@@ -469,7 +469,9 @@ backlog cap (default 5) with content-similarity dedupe (≥ 0.72 → supersede;
 valence threshold). Follow-ups expire by priority age (low 8 h, medium 24 h,
 high 48 h, extended past `dueAt`), can be dampened (consent-preserving
 deferral) rather than deleted, and malformed writes land in a quarantine
-table (`intention_pending_follow_up_quarantine`). Follow-ups carry
+table (`intention_pending_follow_up_quarantine`). A follow-up belongs to the
+channel it answers in, so a session switch there does not hide it; one formed
+before the last session reset of that channel stays retired. Follow-ups carry
 `originIcpRootInitiationId` and can be enqueued from post-turn appraisal,
 resurfaced on later turns, or routed to the ICP broker as the durable owner of
 an intention-source candidate (`pendingFollowUpId` on

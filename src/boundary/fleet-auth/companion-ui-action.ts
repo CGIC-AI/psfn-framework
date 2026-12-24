@@ -6,12 +6,12 @@ import type { FleetAuthAction } from '../../system/config/fleet-auth-config.js';
 import type { CompiledGardenRequestTarget } from './request-capability-target.js';
 import type { GardenRouteAuthorization } from './garden-route-authorization.js';
 import { FLEET_AUTH_ACTION_BASE_ROLE } from './role-action-policy.js';
-import { PRIMARY_EMBODIMENT_HANDOFF_REASONS } from './primary-embodiment.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
   COMPANION_UI_OPTIONAL_EVENT_CAPABILITIES,
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
+  COMPANION_UI_SPEECH_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
 } from '../../shared/contracts/companion-relay.js';
 
@@ -30,8 +30,6 @@ export const COMPANION_UI_ACTION_RESOURCES = [
   'confirmations.resolve',
   'artifact.preview',
   'tool_activity.subscribe',
-  'embodiment.status',
-  'embodiment.handoff',
 ] as const;
 
 export type CompanionUiActionResource = typeof COMPANION_UI_ACTION_RESOURCES[number];
@@ -57,8 +55,6 @@ const RESOURCE_ACTION: Readonly<Record<CompanionUiActionResource, FleetAuthActio
   'confirmations.resolve': 'confirmations.resolve',
   'artifact.preview': 'artifacts.read',
   'tool_activity.subscribe': 'tool_activity.read',
-  'embodiment.status': 'companion.read',
-  'embodiment.handoff': 'embodiment.handoff',
 });
 
 function physicalCeiling(
@@ -76,7 +72,11 @@ const RESOURCE_PHYSICAL_CEILING: Readonly<Record<CompanionUiActionResource, Read
   // Reading the text thread needs exactly the capability that wrote it.
   'conversation.history': physicalCeiling(['text'], []),
   'conversation.interact': physicalCeiling(['text'], []),
-  'conversation.interrupt': physicalCeiling(['audio_output'], []),
+  // Stopping a reply needs what starting one needed (psfn-framework-glipp). It
+  // grants nothing new: a socket can only end a turn it started itself, and it
+  // learns nothing by doing so. Speech exists only behind `audio_output`, so a
+  // session without that has none to stop.
+  'conversation.interrupt': physicalCeiling(['text'], []),
   'conversation.touch': physicalCeiling(['touch'], []),
   'conversation.audio': physicalCeiling(['audio_input', 'speech_to_text'], []),
   'shards.list': physicalCeiling([], ['status']),
@@ -87,8 +87,6 @@ const RESOURCE_PHYSICAL_CEILING: Readonly<Record<CompanionUiActionResource, Read
   'confirmations.resolve': physicalCeiling([], ['approvals']),
   'artifact.preview': physicalCeiling([], ['artifacts']),
   'tool_activity.subscribe': physicalCeiling([], ['tool_activity']),
-  'embodiment.status': physicalCeiling([], []),
-  'embodiment.handoff': physicalCeiling([], []),
 });
 
 const FORBIDDEN_AUTHORITY_FIELDS = new Set([
@@ -117,12 +115,7 @@ export type CompanionUiActionBody =
   | Readonly<{ shardId: string; interactionId: string }>
   | Readonly<{ id: string; decision: 'approve' | 'deny' }>
   | Readonly<{ id: string }>
-  | Readonly<{ subscribe: true }>
-  | Readonly<{
-    expectedGeneration: number;
-    decisionId: string;
-    reason: typeof PRIMARY_EMBODIMENT_HANDOFF_REASONS[number];
-  }>;
+  | Readonly<{ subscribe: true }>;
 
 export interface CompanionUiActionFrame {
   readonly schemaVersion: 1;
@@ -142,6 +135,8 @@ export interface CompanionUiSessionConfigureFrame {
   readonly threadHistory: boolean;
   /** The browser can draw her body and asked for `embodiment.action` events. */
   readonly embodiment: boolean;
+  /** The page wants to hear her replies (granted only where the gateway can speak). */
+  readonly speech: boolean;
 }
 
 export interface CompanionUiPhysicalCapabilityCeiling {
@@ -150,17 +145,19 @@ export interface CompanionUiPhysicalCapabilityCeiling {
 }
 
 /**
- * Physical ceiling of an operator-key Companion UI session: the bearer is the
- * human authority but has no device, so audio output and device telemetry are
- * never granted. Audio input joins only when the gateway composes audio ingress.
+ * Physical ceiling of a session: an operator key or a signed-in browser. No
+ * device stands behind it, so no audio output and no device telemetry.
+ * Audio input joins only where the gateway composes audio ingress.
  */
-export const COMPANION_UI_OPERATOR_KEY_CEILING = Object.freeze({
-  capabilities: Object.freeze<SatelliteCapability[]>(['text', 'vision', 'image_upload', 'touch']),
-  audioCapabilities: Object.freeze<SatelliteCapability[]>(['audio_input', 'speech_to_text']),
-  telemetryScopes: Object.freeze<SatelliteTelemetryScope[]>([
-    'status', 'approvals', 'artifacts', 'tool_activity', 'emotion',
-  ]),
-});
+export function companionUiDeviceFreeCeiling(audioIngress: boolean): CompanionUiPhysicalCapabilityCeiling {
+  return physicalCeiling(
+    [
+      'text', 'vision', 'image_upload', 'touch',
+      ...(audioIngress ? ['audio_input', 'speech_to_text'] as const : []),
+    ],
+    ['status', 'approvals', 'artifacts', 'tool_activity', 'emotion'],
+  );
+}
 
 export interface CompiledCompanionUiAction {
   readonly frame: CompanionUiActionFrame;
@@ -211,7 +208,6 @@ function parseBody(resource: CompanionUiActionResource, value: unknown): Compani
     case 'conversation.history':
     case 'shards.list':
     case 'confirmations.list':
-    case 'embodiment.status':
       return parseEmptyBody(value);
     case 'conversation.interact':
       if (!hasExactKeys(value, ['content']) || typeof value.content !== 'string'
@@ -265,18 +261,6 @@ function parseBody(resource: CompanionUiActionResource, value: unknown): Compani
     case 'tool_activity.subscribe':
       if (!hasExactKeys(value, ['subscribe']) || value.subscribe !== true) deny();
       return Object.freeze({ subscribe: true as const });
-    case 'embodiment.handoff':
-      if (!hasExactKeys(value, ['expectedGeneration', 'decisionId', 'reason'])
-        || !Number.isSafeInteger(value.expectedGeneration) || Number(value.expectedGeneration) < 0
-        || typeof value.decisionId !== 'string' || !isRfc4122Uuid(value.decisionId)
-        || !PRIMARY_EMBODIMENT_HANDOFF_REASONS.includes(
-          value.reason as typeof PRIMARY_EMBODIMENT_HANDOFF_REASONS[number],
-        )) deny();
-      return Object.freeze({
-        expectedGeneration: Number(value.expectedGeneration),
-        decisionId: value.decisionId,
-        reason: value.reason as typeof PRIMARY_EMBODIMENT_HANDOFF_REASONS[number],
-      });
   }
 }
 
@@ -308,10 +292,11 @@ export function parseCompanionUiActionFrame(rawBody: Uint8Array): CompanionUiAct
 /**
  * First browser frame on the gateway-owned WebSocket. Event versions are
  * negotiated explicitly before the server sends session.ready or any event.
+ * Undefined for any other frame.
  */
 export function parseCompanionUiSessionConfigureFrame(
   rawBody: Uint8Array,
-): CompanionUiSessionConfigureFrame {
+): CompanionUiSessionConfigureFrame | undefined {
   if (rawBody.byteLength === 0 || rawBody.byteLength > COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes) deny();
   let value: unknown;
   try {
@@ -319,10 +304,9 @@ export function parseCompanionUiSessionConfigureFrame(
   } catch {
     return deny();
   }
-  if (!isRecord(value)
-    || !hasExactKeys(value, ['schemaVersion', 'type', 'eventCapabilities'])
+  if (!isRecord(value) || value.type !== 'session.configure') return undefined;
+  if (!hasExactKeys(value, ['schemaVersion', 'type', 'eventCapabilities'])
     || value.schemaVersion !== 1
-    || value.type !== 'session.configure'
     || !Array.isArray(value.eventCapabilities)) {
     deny();
   }
@@ -342,6 +326,7 @@ export function parseCompanionUiSessionConfigureFrame(
     replyDeltas: optional.includes(COMPANION_UI_REPLY_DELTAS_CAPABILITY),
     threadHistory: optional.includes(COMPANION_UI_THREAD_HISTORY_CAPABILITY),
     embodiment: optional.includes(COMPANION_EMBODIMENT_CAPABILITY),
+    speech: optional.includes(COMPANION_UI_SPEECH_CAPABILITY),
   });
 }
 
@@ -350,7 +335,6 @@ function authorizationFor(resource: CompanionUiActionResource): GardenRouteAutho
   const area = resource.startsWith('confirmations.') ? 'confirmations'
     : resource === 'artifact.preview' ? 'channel_artifacts'
       : resource === 'tool_activity.subscribe' ? 'telemetry'
-        : resource.startsWith('embodiment.') ? 'companion'
         : 'companion';
   return Object.freeze({
     action,
@@ -359,9 +343,7 @@ function authorizationFor(resource: CompanionUiActionResource): GardenRouteAutho
     subjectRelation: 'current_companion',
     requirements: Object.freeze({
       assurance: 'oauth',
-      confirmation: resource === 'confirmations.resolve' || resource === 'embodiment.handoff'
-        ? 'explicit'
-        : 'none',
+      confirmation: resource === 'confirmations.resolve' ? 'explicit' : 'none',
       approvals: Object.freeze([]),
     }),
     publicAccess: 'never',

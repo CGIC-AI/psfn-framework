@@ -13,7 +13,7 @@
 
 import { DEFAULT_HUMAN_ESCALATION_CONFIG } from '../../../system/config/scheduler-config/human-escalation.js';
 import type { Pool } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPostgresPool } from '../../../persistence/postgres.js';
 import { PostgresHealthEventStore } from '../../../persistence/postgres/health-event-store.js';
 import {
@@ -60,6 +60,9 @@ import {
   subscribeIncidentAlerts,
   type OperatorIncidentAlertSink,
 } from '../../../boundary/gateway/incident-alert-delivery.js';
+import {
+  GatewayOperatorAlertDispatcher,
+} from '../../../boundary/gateway/operator-alert-dispatcher.js';
 import type { NotifyNtfyParams, OperatorAlertResult } from '../../../boundary/gateway/protocol.js';
 import {
   AdminIncidentTimelineDataService,
@@ -433,6 +436,53 @@ describe('incident alert and Garden timeline over the persisted stream', () => {
         expect(snapshot.incidents[0]!.family).toBeNull();
         expect(snapshot.incidents[0]!.code).toBe('operator_alert_sinks_unconfigured');
         expect(snapshot.incidents[0]!.evidence).toEqual({ configuredSinkCount: 0 });
+      });
+    },
+    INTEGRATION_TIMEOUT_MS,
+  );
+
+  it(
+    'keeps an operator alert that timed out where the Garden shows it (ik47b.6)',
+    async () => {
+      await withRuntime(async (runtime) => {
+        runtime.setNow(Date.now());
+        const dispatcher = new GatewayOperatorAlertDispatcher({
+          ntfy: {
+            isConfigured: () => true,
+            send: async () => {
+              throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+            },
+          },
+          healthEvents: runtime.eventBus,
+          logger: { error: () => undefined },
+        });
+        const loseAlert = (): Promise<unknown> => dispatcher.dispatch({
+          sender: { kind: 'system', provenance: 'system.operator_alert.channel_failure' },
+          title: 'Discord is down',
+          message: 'gateway lost its session',
+        });
+
+        await expect(loseAlert()).rejects.toThrow('every configured sink');
+        await expect(loseAlert()).rejects.toThrow('every configured sink');
+        await vi.waitFor(async () => {
+          expect(await runtime.store.listRecent({ limit: 10 })).toHaveLength(2);
+        });
+
+        // Two lost alerts, one incident: both are on its timeline, and the
+        // operator is told once that alerting itself is failing.
+        const snapshot = await runtime.garden.getSnapshot();
+        expect(snapshot.incidents).toHaveLength(1);
+        expect(snapshot.incidents[0]).toMatchObject({
+          code: 'operator_alert_delivery_failed',
+          status: 'open',
+          severity: 'critical',
+          component: 'operator_alerting',
+          evidence: { configuredSinkCount: 1, failureCount: 1 },
+        });
+        expect(snapshot.incidents[0]!.timeline).toHaveLength(2);
+        await vi.waitFor(() => {
+          expect(soleAlertIncidentId(runtime.sent)).toBe(snapshot.incidents[0]!.incidentId);
+        });
       });
     },
     INTEGRATION_TIMEOUT_MS,

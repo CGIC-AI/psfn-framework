@@ -163,6 +163,23 @@ flowchart TD
     J -->|no| L["return channelId unchanged"]
 ```
 
+Ingress takes this route: recording a message, building the context and scope of
+its turn, checking whether a chat session still has to be seeded, and leaving a
+sensor note. So do the focus tools, which act on the conversation the companion is
+in. Everything else that holds a session id reads, and leaves notes, through
+`resolveStoredSessionId`. That follows a channel reset and, inside a turn, maps the
+turn's own channel to the session it was admitted to, but never the active context.
+A background lane therefore stays in the session it was given while the companion
+is in another one.
+
+A contact record holds no session id. It names the channel the person talks on, and
+what they say there is stored wherever ingress sent it. Work about a person (their
+reflections and daily review, the note a free-time block leaves them) therefore asks
+`resolveSessionOfSourceChannel`, which returns the session of the channel's newest
+turn record. Other people may be talking in that session too, so
+`getRecentSourceMessages` and `getConversationEvidenceWindow` keep only what came in
+on the channel itself.
+
 **Captured session owner.** During an admitted turn the runtime stores an owner
 identity (logical session id + source channel) in `AsyncLocalStorage` and hands
 admitted work a `CapturedSessionReads` object whose operations are bound to that

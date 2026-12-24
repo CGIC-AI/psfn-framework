@@ -22,7 +22,7 @@ import {
   resolveCompanionNameFromCharacterVariables,
   selectFreshestLiveChatGapMs,
 } from './runtime-helpers.js';
-import { resolveReflectionContactSessionId } from './reflection-contact-session.js';
+import { resolveReflectionContactChannelId } from './reflection-contact-channel.js';
 
 const REFLECTION_MEMORY_EXTRACTION_DRAIN_TIMEOUT_MS = 2_500;
 const REFLECTION_CONTACT_EMOTIONAL_TIME_SERIES_LIMIT = 8;
@@ -46,6 +46,8 @@ export interface ReflectionContactTelemetryDiagnostics {
 
 export interface ReflectionContactContextResolution {
   bundle: ReflectionContactContextBundle | null;
+  /** The channel the contact was last seen on, and the session that holds what they say there. */
+  contactSession?: { channelId: string; sessionId: string };
   diagnostics: ReflectionContactTelemetryDiagnostics;
   retrievedMemoryBlock?: string;
   recentSessionMessages: readonly ReflectionContactRecentMessage[];
@@ -273,16 +275,12 @@ export async function resolveReflectionContactContextBundle(input: {
   const contact = runtimeOptions.contactStore?.getById
     ? await runtimeOptions.contactStore.getById(reflectionCanonicalContactId) as Contact | undefined
     : undefined;
-  const primarySessionId = resolveReflectionContactSessionId(
-    contact ?? null,
-    reflectionChannelId,
-  );
+  const contactChannelId = resolveReflectionContactChannelId(contact ?? null, reflectionChannelId);
+  const primarySessionId = runtimeOptions.sessionManager?.resolveSessionOfSourceChannel(contactChannelId)
+    ?? contactChannelId;
 
-  const recentSessionEntries = runtimeOptions.sessionManager?.getRecentMessages
-    ? runtimeOptions.sessionManager.getRecentMessages(primarySessionId, 12)
-    : [];
+  const recentSessionEntries = runtimeOptions.sessionManager?.getRecentSourceMessages(contactChannelId, 12) ?? [];
   const recentLiveActivityTimestamps = recentSessionEntries
-    .filter((entry) => entry.role === 'user' || entry.role === 'assistant')
     .map(entry => normalizeFiniteTimestamp((entry as { timestamp?: unknown }).timestamp))
     .filter((timestamp): timestamp is number => timestamp !== undefined);
   const recentSessionMessages = recentSessionEntries
@@ -406,6 +404,7 @@ export async function resolveReflectionContactContextBundle(input: {
       ? { retrievedMemoryBlock: memoryRetrieval.memoryBlock.trim() }
       : {}),
     recentSessionMessages,
+    contactSession: { channelId: contactChannelId, sessionId: primarySessionId },
     diagnostics: {
       primarySessionId,
       recentMessageCount: recentSessionMessages.length,

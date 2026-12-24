@@ -119,7 +119,7 @@ export function invalidateCachedJsonValue(path: string): void {
   cachedJsonValues.delete(path);
 }
 
-export function cacheJsonValue<T>(path: string, value: T): void {
+function cacheJsonValue<T>(path: string, value: T): void {
   const fingerprint = readJsonFileFingerprint(path);
   if (!fingerprint) {
     invalidateCachedJsonValue(path);

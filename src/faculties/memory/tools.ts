@@ -47,8 +47,6 @@ import {
 import {
   filterQuarantinedMemories,
   filterQuarantinedEpisodicChains,
-  isEpisodeArcQuarantined,
-  isEpisodeQuarantined,
   type MemorySessionQuarantineFilter,
 } from './retrieval/session-quarantine.js';
 import type {
@@ -65,7 +63,9 @@ import {
   resolveMemoryRetrievalPolicy,
   type MemoryRetrievalPolicy,
 } from '../../system/config/memory-retrieval-policy.js';
+import { isEpisodeUnreviewed } from './retrieval/episodic-cloning.js';
 import type { SharedBackgroundProvider } from './retrieval/shared-background.js';
+import type { RetrievalAccessOptions } from './retrieval/access.js';
 import { resolveAuthorizedRetrievalAccessScope } from './retrieval/access-scope.js';
 import type {
   MemoryDeletionApprovalPort,
@@ -81,6 +81,7 @@ import {
   formatMemoryExistsResult,
   formatSharedBackgroundResult,
   listFilteredMemories,
+  type MemoryToolVisibility,
   type MemoryVisibilityFilter,
   normalizeOptionalToolString,
   partitionVisibleMemories,
@@ -405,7 +406,7 @@ function formatEpisodicTimeline(
     }
     if (episode.meaning?.text) {
       lines.push(`  Meaning: ${truncateTimelineText(episode.meaning.text, 180)}`);
-    } else {
+    } else if (isEpisodeUnreviewed(episode)) {
       // Candidates, not verdicts (h4fp.6): an episode she has not yet given
       // meaning to must never read as her settled lived past — the title and
       // landmark above are machine-drafted summaries awaiting her review.
@@ -1057,6 +1058,23 @@ export function createMemoryTool(
   });
   type MemoryToolParams = Static<typeof parameters>;
 
+  const resolveAccessScope = (visibility: MemoryToolVisibility): RetrievalAccessScope => (
+    resolveAuthorizedRetrievalAccessScope(
+      visibility.channelId,
+      typeof options.retrievalAccessScope === 'function'
+        ? options.retrievalAccessScope()
+        : options.retrievalAccessScope,
+    )
+  );
+  const memoryAccess = (visibility: MemoryToolVisibility): RetrievalAccessOptions => ({
+    audienceChannelId: visibility.audienceChannelId,
+    accessScope: resolveAccessScope(visibility),
+    trustLevel: visibility.trustLevel,
+    channelPrivacy: visibility.channelVisibility,
+    broadcast: visibility.broadcast,
+    ...(visibility.canonicalContactId ? { canonicalContactId: visibility.canonicalContactId } : {}),
+  });
+
   return {
     name: 'memory',
     description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.memory,
@@ -1157,18 +1175,7 @@ export function createMemoryTool(
             ).memories.filter(memory => isMemoryOwnedByCompanion(
               memory, options.companionId, options.roomMembershipAuthority,
             ));
-            const partition = partitionVisibleMemories(eligible, {
-              accessScope: resolveAuthorizedRetrievalAccessScope(
-                visibility.channelId,
-                typeof options.retrievalAccessScope === 'function'
-                  ? options.retrievalAccessScope()
-                  : options.retrievalAccessScope,
-              ),
-              trustLevel: visibility.trustLevel,
-              channelPrivacy: visibility.channelVisibility,
-              broadcast: visibility.broadcast,
-              ...(visibility.canonicalContactId ? { canonicalContactId: visibility.canonicalContactId } : {}),
-            });
+            const partition = partitionVisibleMemories(eligible, memoryAccess(visibility));
             return textResult(appendWithheldNote(formatMemorySearchResults(partition.visible.map(memory => ({
               id: memory.id,
               text: memory.text,
@@ -1207,17 +1214,12 @@ export function createMemoryTool(
                 ? options.memoryRetrievalPolicy()
                 : options.memoryRetrievalPolicy,
             );
-            const requestedAccessScope = typeof options.retrievalAccessScope === 'function'
-              ? options.retrievalAccessScope()
-              : options.retrievalAccessScope;
-            const accessScope = resolveAuthorizedRetrievalAccessScope(
-              visibility.channelId,
-              requestedAccessScope,
-            );
+            const accessScope = resolveAccessScope(visibility);
             const withheldEpisodeIds = new Set<string>();
             const searchInput = {
               query,
               channelId: visibility.channelId,
+              audienceChannelId: visibility.audienceChannelId,
               trustLevel: visibility.trustLevel,
               channelDisclosure: {
                 channelPrivacy: visibility.channelVisibility,
@@ -1289,13 +1291,7 @@ export function createMemoryTool(
             if (!visibility.ok) {
               return textResultWithError(visibility.error, true);
             }
-            const requestedAccessScope = typeof options.retrievalAccessScope === 'function'
-              ? options.retrievalAccessScope()
-              : options.retrievalAccessScope;
-            const accessScope = resolveAuthorizedRetrievalAccessScope(
-              visibility.channelId,
-              requestedAccessScope,
-            );
+            const accessScope = resolveAccessScope(visibility);
             if (memoryIdMistakenForEpisodeId(episodeId)) {
               const bareMemoryId = episodeId.replace(/^memory:/i, '');
               const maybeMemory = await memoryStore.getById(bareMemoryId);
@@ -1306,13 +1302,7 @@ export function createMemoryTool(
                 ).memories.filter(memory => isMemoryOwnedByCompanion(
                   memory, options.companionId, options.roomMembershipAuthority,
                 ));
-                const { visible } = partitionVisibleMemories(companionOwned, {
-                  accessScope,
-                  trustLevel: visibility.trustLevel,
-                  channelPrivacy: visibility.channelVisibility,
-                  broadcast: visibility.broadcast,
-                  ...(visibility.canonicalContactId ? { canonicalContactId: visibility.canonicalContactId } : {}),
-                });
+                const { visible } = partitionVisibleMemories(companionOwned, memoryAccess(visibility));
                 if (visible.length > 0) {
                   return textResultWithError(memoryIdMistakenForEpisodeIdError(episodeId), true);
                 }
@@ -1327,6 +1317,7 @@ export function createMemoryTool(
               {
                 episodeId,
                 channelId: visibility.channelId,
+                audienceChannelId: visibility.audienceChannelId,
                 trustLevel: visibility.trustLevel,
                 channelDisclosure: {
                   channelPrivacy: visibility.channelVisibility,
@@ -1383,18 +1374,7 @@ export function createMemoryTool(
             const result = await provider.sharedBackground({
               contactAId,
               contactBId,
-              access: {
-                accessScope: resolveAuthorizedRetrievalAccessScope(
-                  visibility.channelId,
-                  typeof options.retrievalAccessScope === 'function'
-                    ? options.retrievalAccessScope()
-                    : options.retrievalAccessScope,
-                ),
-                trustLevel: visibility.trustLevel,
-                channelPrivacy: visibility.channelVisibility,
-                broadcast: visibility.broadcast,
-                ...(visibility.canonicalContactId ? { canonicalContactId: visibility.canonicalContactId } : {}),
-              },
+              access: memoryAccess(visibility),
               limit,
             });
             return textResult(formatSharedBackgroundResult(result));
@@ -1416,18 +1396,7 @@ export function createMemoryTool(
             const memories = (await listFilteredMemories(memoryStore, filter)).filter(memory => (
               isMemoryOwnedByCompanion(memory, options.companionId, options.roomMembershipAuthority)
             ));
-            const partition = partitionVisibleMemories(memories, {
-              accessScope: resolveAuthorizedRetrievalAccessScope(
-                visibility.channelId,
-                typeof options.retrievalAccessScope === 'function'
-                  ? options.retrievalAccessScope()
-                  : options.retrievalAccessScope,
-              ),
-              trustLevel: visibility.trustLevel,
-              channelPrivacy: visibility.channelVisibility,
-              broadcast: visibility.broadcast,
-              ...(visibility.canonicalContactId ? { canonicalContactId: visibility.canonicalContactId } : {}),
-            });
+            const partition = partitionVisibleMemories(memories, memoryAccess(visibility));
             return textResult(formatMemoryCensusResult(partition));
           }
 
@@ -1452,18 +1421,7 @@ export function createMemoryTool(
               isMemoryOwnedByCompanion(memory, options.companionId, options.roomMembershipAuthority)
             ));
             const matchingMemories = filterTopicMatches(memories, query);
-            const partition = partitionVisibleMemories(matchingMemories, {
-              accessScope: resolveAuthorizedRetrievalAccessScope(
-                visibility.channelId,
-                typeof options.retrievalAccessScope === 'function'
-                  ? options.retrievalAccessScope()
-                  : options.retrievalAccessScope,
-              ),
-              trustLevel: visibility.trustLevel,
-              channelPrivacy: visibility.channelVisibility,
-              broadcast: visibility.broadcast,
-              ...(visibility.canonicalContactId ? { canonicalContactId: visibility.canonicalContactId } : {}),
-            });
+            const partition = partitionVisibleMemories(matchingMemories, memoryAccess(visibility));
             return textResult(formatMemoryExistsResult(partition));
           }
 
@@ -1493,18 +1451,13 @@ export function createMemoryTool(
             const explicitLimit = normalizedParams.limit === undefined
               ? undefined
               : clampInt(normalizedParams.limit, 1, MEMORY_TIMELINE_MAX_LIMIT);
-            const requestedAccessScope = typeof options.retrievalAccessScope === 'function'
-              ? options.retrievalAccessScope()
-              : options.retrievalAccessScope;
-            const accessScope = resolveAuthorizedRetrievalAccessScope(
-              visibility.channelId,
-              requestedAccessScope,
-            );
+            const accessScope = resolveAccessScope(visibility);
             const withheldEpisodeIds = new Set<string>();
             const entries = await retrieveEpisodicTimeline(options.episodicStore, {
               ...(range.from ? { from: range.from } : {}),
               ...(range.to ? { to: range.to } : {}),
               channelId: visibility.channelId,
+              audienceChannelId: visibility.audienceChannelId,
               trustLevel: visibility.trustLevel,
               channelDisclosure: {
                 channelPrivacy: visibility.channelVisibility,
@@ -1512,14 +1465,7 @@ export function createMemoryTool(
               },
               ...(visibility.canonicalContactId ? { canonicalContactId: visibility.canonicalContactId } : {}),
               accessScope,
-              includeEpisode: episode => !isEpisodeQuarantined(
-                options.sessionQuarantineFilter ?? null,
-                episode,
-              ),
-              includeArc: arc => !isEpisodeArcQuarantined(
-                options.sessionQuarantineFilter ?? null,
-                arc,
-              ),
+              sessionQuarantineFilter: options.sessionQuarantineFilter ?? null,
               ...(explicitLimit !== undefined ? { limit: explicitLimit } : {}),
               memoryRetrievalPolicy,
               onVisibilityWithheld: (episodeId) => { withheldEpisodeIds.add(episodeId); },

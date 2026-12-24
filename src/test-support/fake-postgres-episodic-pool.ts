@@ -680,9 +680,21 @@ export class FakeEpisodicPool {
     throw new Error(`Unhandled SQL in FakeEpisodicPool: ${text}`);
   }
 
-  private filterEpisodeRows(normalized: string, values: readonly unknown[]): Array<Pick<StoredEpisodeRow, 'id' | 'episode_json'>> {
+  private filterEpisodeRows(normalized: string, parameters: readonly unknown[]): Array<Pick<StoredEpisodeRow, 'id' | 'episode_json'>> {
     let cursor = 0;
     let rows = [...this.episodes.values()].filter(isActiveEpisode);
+    // The subject predicate stands at a different place in each query; the
+    // other parameters follow in the order read below.
+    const subjectIndex = Number(/participant_contact_ids @> \$(\d+)::jsonb/.exec(normalized)?.[1] ?? 0) - 1;
+    const values = parameters.filter((_, index) => index !== subjectIndex);
+    if (subjectIndex >= 0) {
+      const [contactId] = JSON.parse(String(parameters[subjectIndex])) as string[];
+      const admitsUnattributed = normalized.includes("participant_contact_ids = '[]'::jsonb");
+      rows = rows.filter((row) => {
+        const participants = parseEpisodeJson(row.episode_json).participantContactIds as string[];
+        return participants.includes(contactId!) || (admitsUnattributed && participants.length === 0);
+      });
+    }
 
     if (normalized.includes("and status = 'candidate'")) {
       rows = rows.filter(row => row.status === 'candidate');
@@ -749,12 +761,13 @@ export class FakeEpisodicPool {
     }
 
     const limit = Number(values[cursor++] ?? rows.length);
+    const offset = Number(values[cursor++] ?? 0);
     return rows
       .sort((left, right) => (
         right.updated_at.localeCompare(left.updated_at)
         || left.id.localeCompare(right.id)
       ))
-      .slice(0, limit)
+      .slice(offset, offset + limit)
       .map(row => ({ id: row.id, arc_json: row.arc_json }));
   }
 

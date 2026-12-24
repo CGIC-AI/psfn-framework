@@ -31,6 +31,7 @@ import {
   resolveOwnerCostRates,
   resolveSlotPrice,
   type CacheRateBucket,
+  type CatalogReferenceConfig,
   type CatalogPriceQuote,
   type ModelPriceBookPort,
   type ResolvedSlotPrice,
@@ -79,9 +80,8 @@ export interface ModelPriceRefreshSummary {
   unknown: number;
 }
 
-interface ModelPriceBookConfig {
+interface ModelPriceBookConfig extends CatalogReferenceConfig {
   modelRegistry?: CanonicalModelRegistry;
-  providerRegistry?: CanonicalProviderRegistry;
 }
 
 export interface ModelPriceBookOptions {
@@ -144,7 +144,7 @@ export class ModelPriceBook implements ModelPriceBookPort {
   resolve(entry: ModelRegistryEntry, atMs: number): ResolvedSlotPrice {
     return resolveSlotPrice({
       entry,
-      providerRegistry: this.options.config.providerRegistry,
+      config: this.options.config,
       policy: this.policy,
       quote: this.quotes.get(entry.id),
       atMs,
@@ -156,7 +156,7 @@ export class ModelPriceBook implements ModelPriceBookPort {
       .filter(entry => entry.enabled !== false)
       .map((entry) => {
         const resolved = this.resolve(entry, atMs);
-        const reference = resolveCatalogReference(entry, this.options.config.providerRegistry);
+        const reference = resolveCatalogReference(entry, this.options.config);
         const attempt = this.attempts.get(entry.id);
         const quote = this.quotes.get(entry.id);
         const owner = resolveOwnerCostRates(entry);
@@ -170,7 +170,12 @@ export class ModelPriceBook implements ModelPriceBookPort {
           model: entry.identity.model,
           source: resolved.source,
           ...(resolved.rates ? { rates: resolved.rates } : {}),
-          ...(reference ? { catalogModel: reference.catalogModel, upstreamProvider: reference.upstreamProvider } : {}),
+          ...(reference
+            ? {
+                catalogModel: reference.catalogModel,
+                upstreamProvider: resolved.catalog?.upstreamProvider ?? reference.upstreamProviders[0],
+              }
+            : {}),
           ...(quote ? { endpointTag: quote.endpointTag, fetchedAtMs: quote.fetchedAtMs } : {}),
           ...(resolved.catalog?.cacheBilledAtPromptRate
             ? { cacheBilledAtPromptRate: resolved.catalog.cacheBilledAtPromptRate }
@@ -237,7 +242,7 @@ export class ModelPriceBook implements ModelPriceBookPort {
     const apiUrl = catalogApiUrl(this.options.config.providerRegistry);
     if (this.policy?.catalogRefresh.enabled) {
       for (const entry of entries) {
-        const reference = resolveCatalogReference(entry, this.options.config.providerRegistry);
+        const reference = resolveCatalogReference(entry, this.options.config);
         if (!reference) continue;
         summary.attempted += 1;
         const atMs = this.now();
@@ -247,7 +252,8 @@ export class ModelPriceBook implements ModelPriceBookPort {
         if (result.ok) {
           this.quotes.set(entry.id, {
             slotKey: entry.id,
-            ...reference,
+            catalogModel: reference.catalogModel,
+            upstreamProvider: result.price.upstreamProvider,
             endpointTag: result.price.endpointTag,
             rates: result.price.rates,
             cacheReadListed: result.price.cacheReadListed,
@@ -263,7 +269,7 @@ export class ModelPriceBook implements ModelPriceBookPort {
         log.warn('Model price refresh failed for slot', {
           slotKey: entry.id,
           catalogModel: reference.catalogModel,
-          upstreamProvider: reference.upstreamProvider,
+          upstreamProvider: reference.upstreamProviders.join(', '),
           failure: result.failure,
           ...(apiUrl ? {} : { reason: 'no openrouter provider with modelsApiUrl in providers.json' }),
         });

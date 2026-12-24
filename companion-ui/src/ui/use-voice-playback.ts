@@ -10,6 +10,7 @@ import type { HubStreamStore, VoicePlaybackState } from '../lib/stream/hub-strea
 type ManagedAudioContext = AudioContextLike & {
   resume?: () => Promise<void>;
   close?: () => Promise<void>;
+  createAnalyser?: () => AnalyserNode;
 };
 
 type AudioContextCtor = new () => ManagedAudioContext;
@@ -33,6 +34,8 @@ function resolveAudioContextCtor(): AudioContextCtor | null {
 export interface VoicePlaybackPresentation {
   readonly mouthOpen: boolean;
   readonly active: boolean;
+  /** Hears everything she says, for a mouth that follows the sound itself. Null until she has spoken. */
+  readonly analyser: AnalyserNode | null;
   readonly stop: () => void;
 }
 
@@ -42,6 +45,7 @@ export function useVoicePlayback(
 ): VoicePlaybackPresentation {
   const [mouthOpen, setMouthOpen] = useState(false);
   const [active, setActive] = useState(false);
+  const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
   const controllerRef = useRef<VoicePlaybackController | null>(null);
   const contextRef = useRef<ManagedAudioContext | null>(null);
   const resetGenerationRef = useRef(voicePlayback.resetGeneration);
@@ -56,6 +60,7 @@ export function useVoicePlayback(
     controllerRef.current = null;
     void contextRef.current?.close?.();
     contextRef.current = null;
+    setAnalyser(null);
     setMouthOpen(false);
     setActive(false);
   }
@@ -84,8 +89,11 @@ export function useVoicePlayback(
         return;
       }
       contextRef.current = context;
+      const listener = context.createAnalyser?.();
+      listener?.connect(context.destination as AudioNode);
+      setAnalyser(listener ?? null);
       controllerRef.current = new VoicePlaybackController({
-        source: createWebAudioClipSource(context),
+        source: createWebAudioClipSource(context, listener),
         onMouthOpen: (open) => setMouthOpen(open),
         onPlaybackActive: setActive,
       });
@@ -97,5 +105,5 @@ export function useVoicePlayback(
     }
   }, [store, voicePlayback]);
 
-  return { mouthOpen, active, stop };
+  return { mouthOpen, active, analyser, stop };
 }

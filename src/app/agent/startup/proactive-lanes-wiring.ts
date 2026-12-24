@@ -194,6 +194,7 @@ export function wireProactiveOutreachLanes(
     llmProvider,
     promptRegistry,
     proactiveOutbound,
+    outreachOutbox,
     companionName,
     postTurnActions,
     ...(fleetScheduleStagger ? { fleetScheduleStagger } : {}),

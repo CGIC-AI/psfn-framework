@@ -58,8 +58,9 @@ export const COMPANION_UI_REPLY_DELTAS_CAPABILITY = 'reply.deltas.v1' as const;
 /**
  * Opt-in Companion UI wire capability for the authorized main-thread history
  * read (psfn-framework-jtr6e). The server echoes it in `session.ready` only
- * when the session's source channel is durable (operator-key sessions); a
- * browser sends `conversation.history` only when echoed.
+ * when the session's source channel is durable (an operator key's, or a
+ * signed-in person's own thread); a browser sends `conversation.history` only
+ * when echoed.
  */
 export const COMPANION_UI_THREAD_HISTORY_CAPABILITY = 'thread.history.v1' as const;
 
@@ -72,11 +73,19 @@ export const COMPANION_UI_THREAD_HISTORY_CAPABILITY = 'thread.history.v1' as con
  */
 export const COMPANION_EMBODIMENT_CAPABILITY = 'embodiment.v1' as const;
 
+/**
+ * Opt-in Companion UI wire capability for spoken replies: this page wants to
+ * hear the companion's answers to it. The server echoes it in `session.ready`
+ * only where it can speak (`audio_output`); without it a page gets text alone.
+ */
+export const COMPANION_UI_SPEECH_CAPABILITY = 'speech.v1' as const;
+
 /** Optional Companion UI capabilities, in their canonical negotiation order. */
 export const COMPANION_UI_OPTIONAL_EVENT_CAPABILITIES = Object.freeze([
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
+  COMPANION_UI_SPEECH_CAPABILITY,
 ] as const);
 
 export const COMPANION_APPROVAL_RESOLUTION_STATUSES = [
@@ -179,11 +188,9 @@ export interface CompanionToolActivityPayload {
 
 /**
  * What caused an `emotion.snapshot` to be emitted (bead psfn-framework-7ang.1):
- * either the steady per-turn cadence (`post_turn`) or a large enough VAD
- * movement detected by the emotion appraisal gate (`vad_shift`). Descriptive
- * only — never an authorization signal.
+ * a finished turn. Descriptive only — never an authorization signal.
  */
-export const COMPANION_EMOTION_SNAPSHOT_TRIGGERS = ['post_turn', 'vad_shift'] as const;
+export const COMPANION_EMOTION_SNAPSHOT_TRIGGERS = ['post_turn'] as const;
 
 export type CompanionEmotionSnapshotTrigger = typeof COMPANION_EMOTION_SNAPSHOT_TRIGGERS[number];
 

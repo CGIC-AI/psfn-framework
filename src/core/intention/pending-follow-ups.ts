@@ -59,18 +59,25 @@ export const DEFAULT_PENDING_FOLLOW_UP_ACTIVATION_DELAY_MS = 5 * 60_000;
 export const PENDING_FOLLOW_UP_DEDUPE_SIMILARITY_THRESHOLD = 0.72;
 export const PENDING_FOLLOW_UP_CAP_SUPERSEDE_SIMILARITY_THRESHOLD = 0.45;
 
+/**
+ * A follow-up stores the channel it answers in, so `activeChannelId` is the
+ * channel of the turn, never the logical session running there: a session
+ * switch or reset changes that id. What was formed before the last reset of the
+ * channel stays retired with its session.
+ */
 export function filterPendingFollowUpsForActiveChannel(
   followUps: readonly PendingFollowUp[],
   activeChannelId?: string,
+  channelResetAt?: string,
 ): PendingFollowUp[] {
   const normalizedActiveChannelId = normalizeOptionalId(activeChannelId);
   if (!normalizedActiveChannelId) {
     return [...followUps];
   }
 
-  return followUps.filter(followUp => channelsShareActiveSessionThread(
-    followUp.channelId,
-    normalizedActiveChannelId,
+  return followUps.filter(followUp => (
+    channelsShareActiveSessionThread(followUp.channelId, normalizedActiveChannelId)
+    && (channelResetAt === undefined || Date.parse(followUp.createdAt) >= Date.parse(channelResetAt))
   ));
 }
 

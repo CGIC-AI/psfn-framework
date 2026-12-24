@@ -457,6 +457,29 @@ describe('Last-active channel tracking', () => {
     });
   });
 
+  it('keeps the transport channel id when the next process reads the file (ik47b.8)', async () => {
+    // A session the operator reset is named after its channel but is not it.
+    const persisted = {
+      sessionId: '1313001762793197678:session:20260611T080000Z-1a2b3c4d',
+      channelId: '1313001762793197678',
+      channelType: 'discord',
+      timestamp: 1234,
+    };
+    const lastActivePath = resolveLastActiveSessionPath(tempDir);
+    mkdirSync(dirname(lastActivePath), { recursive: true });
+    writeFileSync(lastActivePath, `${JSON.stringify(persisted)}\n`, 'utf-8');
+
+    expect(readLastActiveSession(tempDir)).toEqual(persisted);
+
+    const send = vi.fn(async () => {});
+    await new DiscordLifecycleNotifier({
+      sender: { send },
+      dataDir: tempDir,
+      startTime: Date.now(),
+    }).notifyReady();
+    expect(send).toHaveBeenCalledWith('1313001762793197678', expect.stringContaining('is back'));
+  });
+
   it('prefers persisted latest session when valid and newer than computed latest', () => {
     writeLastActiveSession(tempDir, {
       sessionId: 'api:persisted',

@@ -50,21 +50,18 @@ describe('ElevenLabsStreamingTtsConnector', () => {
       {
         audio: new Uint8Array([1, 2]),
         sequence: 0,
-        isFinal: false,
         encoding: 'mp3',
         source: 'stream',
       },
       {
         audio: new Uint8Array([3, 4]),
         sequence: 1,
-        isFinal: false,
         encoding: 'mp3',
         source: 'stream',
       },
       {
         audio: new Uint8Array([5]),
         sequence: 2,
-        isFinal: true,
         encoding: 'mp3',
         source: 'stream',
       },
@@ -109,7 +106,6 @@ describe('ElevenLabsStreamingTtsConnector', () => {
       {
         audio: bufferedAudio,
         sequence: 0,
-        isFinal: true,
         encoding: 'mp3',
         source: 'buffer-fallback',
       },

@@ -43,6 +43,19 @@ test('refuses to resolve the frozen charter path', () => {
   );
 });
 
+test('points links between generated pages at their published place', async () => {
+  const root = await makeRoot();
+  const wikiRoot = path.join(root, 'openwiki');
+  const docsRoot = path.join(root, 'docs');
+  await mkdir(path.join(wikiRoot, 'memory'), { recursive: true });
+  await writeFile(path.join(wikiRoot, 'memory', 'overview.md'),
+    'See [Session](/openwiki/runtime/session.md#turns), [L0](l0-archive.md) and `/openwiki/setup.md`.\n');
+
+  await syncOpenWikiToDocs({ wikiRoot, docsRoot });
+  assert.equal(await readFile(path.join(docsRoot, 'memory', 'overview.md'), 'utf8'),
+    'See [Session](/docs/runtime/session.md#turns), [L0](l0-archive.md) and `/openwiki/setup.md`.\n');
+});
+
 test('copies publishable pages and never writes the charter', async () => {
   const root = await makeRoot();
   const wikiRoot = path.join(root, 'openwiki');

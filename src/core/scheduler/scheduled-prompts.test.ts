@@ -66,7 +66,7 @@ describe('scheduled prompt rehydration', () => {
       agentLoop,
       sender,
       scheduledPromptStore: store,
-      heartbeatChannelId: 'discord:heartbeat',
+      isApprovedPrimaryChannel: () => false,
     });
 
     expect(count).toBe(1);
@@ -95,7 +95,7 @@ describe('scheduled prompt rehydration', () => {
         agentLoop,
         sender,
         scheduledPromptStore: store,
-        heartbeatChannelId: 'discord:heartbeat',
+        isApprovedPrimaryChannel: () => false,
       });
       await scheduler.tick();
 
@@ -127,7 +127,7 @@ describe('scheduled prompt rehydration', () => {
         agentLoop: firstRuntime.agentLoop,
         sender: firstRuntime.sender,
         scheduledPromptStore: firstRuntime.store,
-        heartbeatChannelId: 'discord:heartbeat',
+        isApprovedPrimaryChannel: () => false,
       });
       await firstRuntime.scheduler.tick();
       expect(firstRuntime.agentLoop.handleMessage).toHaveBeenCalledOnce();
@@ -138,12 +138,37 @@ describe('scheduled prompt rehydration', () => {
         agentLoop: restarted.agentLoop,
         sender: restarted.sender,
         scheduledPromptStore: restarted.store,
-        heartbeatChannelId: 'discord:heartbeat',
+        isApprovedPrimaryChannel: () => false,
       });
       await restarted.scheduler.tick();
 
       expect(restarted.agentLoop.handleMessage).not.toHaveBeenCalled();
       expect(restarted.scheduler.getTask(record.id)).toBeUndefined();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('sends nothing for a prompt stored without a destination, whatever is approved now', async () => {
+    const nowSpy = vi.spyOn(Date, 'now');
+    try {
+      nowSpy.mockReturnValue(Date.parse('2026-03-09T12:00:00.000Z'));
+      const record = createRecord({ runAt: '2026-03-08T07:00:00.000Z' });
+      delete record.deliveryChannelId;
+      const { scheduler, store, agentLoop, sender } = createRuntime([record]);
+
+      await rehydrateScheduledPromptTasks({
+        scheduler,
+        agentLoop,
+        sender,
+        scheduledPromptStore: store,
+        isApprovedPrimaryChannel: channelId => channelId === 'discord:heartbeat',
+      });
+      await scheduler.tick();
+
+      expect(agentLoop.handleMessage).toHaveBeenCalledOnce();
+      expect(sender.send).not.toHaveBeenCalled();
+      expect(record.status).toBe('completed');
     } finally {
       nowSpy.mockRestore();
     }

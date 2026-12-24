@@ -726,8 +726,7 @@ the operator's external configuration authority.
   auto-rollback restore the previous release revision without touching
   application PVCs, the Postgres StatefulSet claim, or generated Secrets.
 - Maintenance/repair CLIs create their own timestamped repair backups before
-<!-- openwiki: broken internal link [maintenance-scripts-inventory.md] file "maintenance-scripts-inventory.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-  mutation (see the [maintenance scripts inventory](maintenance-scripts-inventory.md)).
+  mutation.
 
 ## Live owner-file reloads
 
@@ -737,8 +736,35 @@ restart. In the gateway that covers model routing, which reads the registry per
 call, and the CogSec intake screeners, whose L2/L3/vision models are
 re-resolved and re-verified against the provider backend; a reload that fails
 to parse, or a screener selection that would not start, is logged and the
-running selection stays. Other owner files load at startup and need a restart
-after a direct edit unless their own section says otherwise.
+running selection stays.
+
+A companion does not take over an edit that drops a slot its
+`modelPurposeSelection` uses: its Garden shows `models` as diverged and names the
+slot. The gateway has taken the edit over by then and refuses the calls that ask
+for that slot, so put the slot back, or change the selection and restart the
+agent. A Garden refuses such a save while its own companion uses the slot, by its
+saved selection or by the one it still runs on until its restart.
+
+`settings.json` is not reloaded. A save in the Garden reaches the companion
+that Garden belongs to at once, but only for the settings the companion reads
+from its config whenever it needs them. For every other setting, and for the
+other companions of a fleet, the Garden says after the save which processes to
+restart.
+
+After that, each settings page speaks for its own companion only. It names the
+settings that companion does not use yet, direct edits of the file included,
+until that companion restarts. It does not know what the gateway or another
+companion loaded: once its own companion is back, it is silent even if the
+gateway was not restarted. So restart everything the notice names. A companion
+that is still behind says so on its own page. A value pinned in a companion's
+`settings.overlay.json` stays in use there, and changing another part of the same
+setting does not copy it into `settings.json`.
+
+`LIVE_SETTINGS_FIELDS` and `RESTART_REQUIRED_SETTINGS_FIELDS` in
+`src/system/config/settings-contract.ts` say which setting is which.
+
+Other owner files load at startup and need a restart after a direct edit unless
+their own section says otherwise.
 
 ## Owner-file contract upgrades
 
@@ -840,6 +866,21 @@ bad row from taking the foreground turn pipeline down with it:
   so the agent refuses to start when `scheduler.json`
   `backgroundWork.supervisor.maxConcurrentSessions` is 8 or more; foreground
   appends and handoff recovery always need a free lane client.
+
+A `deferred` job with `model_budget_refused` is not stuck: the model budget
+refused its call before dispatch. It costs no attempt, asks again every
+`backgroundWork.supervisor.retryMaxDelayMs` (five minutes by default) and runs
+once the budget admits it. Only a budget that also stays closed through the whole
+calendar month after the job's own ends it as `failed` with the same reason. An
+agent release from before this reason code cannot start while a job row carries it
+(its schema check rejects the row), so before rolling back past it, give those rows
+a code that release knows:
+
+```sql
+UPDATE companion_main.agent_background_work_jobs
+SET reason_code = 'handler_failed'
+WHERE reason_code = 'model_budget_refused';
+```
 
 Symptoms of a poisoned lane on an older build: every chat turn on every channel
 logs `[IntakeScreening] ... released` and then nothing (no `[ModelFallback]`
@@ -954,17 +995,34 @@ the same lifecycle command.
 
 ## What a log line keeps
 
-Logs never carry message text, names, or the text of an error, because an error
-can quote a prompt, a reply, or a file. A field keeps its value only when
-`src/shared/diagnostics/redaction.ts` lists its key and the value is one word in
-the expected shape: ids that join log lines, codes our own source writes, and
-model names. Everything else reads `[REDACTED_CONTENT]`. To log a new field, add
-its key there; do not put the value into the message instead.
+A text value can name a person or quote a prompt, a reply, or a file, so
+`src/shared/diagnostics/redaction.ts` decides by key which ones a log line shows.
+A key it does not list reads `[REDACTED_CONTENT]`. The listed ones read:
 
-An error reads as its kind followed by `[REDACTED_ERROR_DETAIL]`, for example
-`PostgresError connection_lost [REDACTED_ERROR_DETAIL]`. The full text stays
-where only the operator can read it: the failure record of the job, session, or
-action that the line's ids point to.
+- Codes and ids our own source writes, and model names: as they are, if the value
+  is one word in the expected shape. The oldest keys, such as `status`, `phase`,
+  `source`, `runId`, and `taskId`, also accept a short phrase.
+- Ids that can spell out a person, a room, or a typed name: the start of their
+  SHA-256, for example `sha256:57eaafbdf83134a9`. The same id reads the same on
+  every line, and the Satellite Hub logs that digest under `<key>Tag`. A bare
+  UUID stays as it is.
+- Errors: their kind and `[REDACTED_ERROR_DETAIL]`, for example
+  `TypeError ECONNREFUSED [REDACTED_ERROR_DETAIL]`, or
+  `sqlstate_23505 [REDACTED_ERROR_DETAIL]` from PostgreSQL. The full text stays
+  where only the operator can read it: the failure record of the job, session, or
+  action that the line's ids point to.
+
+To find the lines about an id, hash it:
+`printf %s '<id>' | sha256sum | cut -c1-16`. To find the record behind a line,
+compare its digest with
+`left(encode(sha256(convert_to(<column>, 'UTF8')), 'hex'), 16)` in PostgreSQL.
+Keep logs private all the same: whoever can guess an id, such as a phone number
+or a name, can confirm the guess.
+
+To log a new field, add its key there. Do not put the value into the message: a
+message is checked only for credentials and a few known phrases. Some older
+messages still name a companion, a channel, a task, a prompt layer, a template,
+or a URL, or quote an error (psfn-framework-zbbxj.5).
 
 A process that stops at startup logs `Fatal error` and no reason. The owner-file
 check prints the refused setting: `npm run preflight:startup-owner-files` in a

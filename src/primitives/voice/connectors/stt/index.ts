@@ -7,7 +7,7 @@ import {
   createSpeechServerSttConnector,
   isSpeechServerConfigured,
   resolveSpeechServerConfig,
-  type SpeechServerSttConfig,
+  type SpeechServerConfig,
 } from '../speech-server.js';
 import type { EligibilityRequirements } from '../../../../system/capabilities/eligibility.js';
 import {
@@ -26,7 +26,7 @@ export {
 export interface StreamingSttConfigByProvider {
   deepgram: DeepgramStreamingSttConfig;
   elevenlabs: ElevenLabsStreamingSttConfig;
-  speech_server: SpeechServerSttConfig;
+  speech_server: SpeechServerConfig;
   [provider: string]: unknown;
 }
 

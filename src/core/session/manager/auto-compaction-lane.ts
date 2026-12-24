@@ -55,7 +55,7 @@ export interface AutoCompactionLaneDeps {
   };
   getCoreMemoryProvider: () => { formatForContext(context: CoreMemoryFormatContext): string } | null;
   assertMutableSessionReadAllowed: (callSite: string) => void;
-  resolveSessionChannelId: (channelId: string) => string;
+  resolveStoredSessionId: (sessionId: string) => string;
   resolveCompactionPromptText: (basePrompt: string) => string;
   buildCoreMemoryFormatContext: (scope: ConversationScope) => CoreMemoryFormatContext;
   resolveConversationScopeForResolvedChannel: (
@@ -90,7 +90,7 @@ export class AutoCompactionLane {
     );
     const { channelId, ...capturedParams } = params;
     return this.scheduleForResolvedChannel(
-      this.deps.resolveSessionChannelId(channelId),
+      this.deps.resolveStoredSessionId(channelId),
       capturedParams,
     );
   }
@@ -200,7 +200,7 @@ export class AutoCompactionLane {
     );
     const { channelId, ...capturedParams } = params;
     return this.captureForResolvedChannel(
-      this.deps.resolveSessionChannelId(channelId),
+      this.deps.resolveStoredSessionId(channelId),
       capturedParams,
     );
   }

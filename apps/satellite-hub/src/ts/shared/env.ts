@@ -6,7 +6,6 @@ import dotenv from "dotenv";
 import { assertStrongHubCredential } from "./credentials.js";
 import type { HubAccessConfig } from "../hub/hub-auth.js";
 import { loadHubResourceLimits, type HubResourceLimits } from "../hub/transport-resources.js";
-import { loadCompanionBrowserConfig, type CompanionBrowserConfig } from "../hub/companion-browser-config.js";
 import {
   loadHubDeviceRegistryAuthority,
   type HubDeviceRegistryAuthority,
@@ -103,7 +102,6 @@ export interface HubControlConfig {
 export interface HubConfig {
   limits?: Partial<HubResourceLimits>;
   access?: HubAccessConfig;
-  companionBrowser?: CompanionBrowserConfig | null;
   textOnlyMode: boolean;
   bindHost: string;
   port: number;
@@ -348,7 +346,6 @@ export function loadHubConfig(projectRoot: string): HubConfig {
       allowedOrigins: splitCsv(process.env.HUB_ALLOWED_ORIGINS || ""),
       ...(optional("VOXTA_AUTH_TOKEN") ? { voxtaToken: optional("VOXTA_AUTH_TOKEN") } : {}),
     },
-    companionBrowser: loadCompanionBrowserConfig(projectRoot),
     bindHost: process.env.REALTIME_VOICE_BIND_HOST || "127.0.0.1",
     port: Number.parseInt(process.env.REALTIME_VOICE_PORT || "8787", 10),
     deepgramApiKey: textOnlyMode ? optional("DEEPGRAM_API_KEY") ?? null : required("DEEPGRAM_API_KEY"),

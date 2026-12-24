@@ -232,27 +232,31 @@ export class PostgresFleetAuthorizationContextStore implements FleetAuthorizatio
         )) {
         evaluation = { decision: 'deny', reasonCode: 'authority_generation_stale' };
       }
-      const authorizationEventId = randomUUID();
-      await this.insertAudit(client, {
-        eventId: authorizationEventId,
-        action: request.action,
-        resource: `companion:${request.companionId}`,
-        decision: evaluation.decision,
-        reasonCode: evaluation.decision === 'allow'
-          ? rosterEvaluation
-            ? 'roster_authorization_allowed'
-            : 'role_action_allowed'
-          : evaluation.reasonCode,
-        evidenceRequested: request.discordEvidence !== undefined,
-        companionId: request.companionId,
-        principalId: evaluation.decision === 'allow'
-          ? evaluation.facts.principalId
-          : snapshot.sessions.at(0)?.principalId,
-        authorityGeneration: snapshot.authority.authorityGeneration,
-        globalAuthEpoch: snapshot.authority.globalAuthEpoch,
-        correlationDigest,
-        occurredAt: resolvedAt,
-      });
+      // An open browser asks every few seconds. A yes changes nothing, so it adds no row.
+      const confirmedEventId = evaluation.decision === 'allow' ? request.confirmsEventId : undefined;
+      const authorizationEventId = confirmedEventId ?? randomUUID();
+      if (!confirmedEventId) {
+        await this.insertAudit(client, {
+          eventId: authorizationEventId,
+          action: request.action,
+          resource: `companion:${request.companionId}`,
+          decision: evaluation.decision,
+          reasonCode: evaluation.decision === 'allow'
+            ? rosterEvaluation
+              ? 'roster_authorization_allowed'
+              : 'role_action_allowed'
+            : evaluation.reasonCode,
+          evidenceRequested: request.discordEvidence !== undefined,
+          companionId: request.companionId,
+          principalId: evaluation.decision === 'allow'
+            ? evaluation.facts.principalId
+            : snapshot.sessions.at(0)?.principalId,
+          authorityGeneration: snapshot.authority.authorityGeneration,
+          globalAuthEpoch: snapshot.authority.globalAuthEpoch,
+          correlationDigest,
+          occurredAt: resolvedAt,
+        });
+      }
       await client.query('COMMIT');
       if (evaluation.decision === 'deny') return evaluation;
       const context = fleetAuthPersistenceBoundaryValues.createImmutableFleetAuthorizationContext({

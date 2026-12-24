@@ -139,10 +139,18 @@ export interface ReflectionRuntimeOptions {
   memoryWriter?: Pick<MemoryWriter, 'write'>;
   promptRegistry?: PromptRegistryStatePort | null;
   reflectionStore?: ReflectionMetacognitionJournalStore;
-  sessionManager?: Pick<SessionManager, 'resolveSessionChannelId' | 'getRecentMessages' | 'getRecentMessagesAtOrBefore' | 'getJournalSessionGroup'> & Partial<Pick<
+  sessionManager?: Pick<
     SessionManager,
-    'getConversationEvidenceWindow' | 'recordSystemMessage' | 'recordAssistantMessage'
-  >>;
+    | 'resolveSessionChannelId'
+    | 'resolveSessionOfSourceChannel'
+    | 'getSessionRoute'
+    | 'getRecentSourceMessages'
+    | 'getConversationEvidenceWindow'
+    | 'getRecentMessages'
+    | 'getRecentMessagesAtOrBefore'
+    | 'getJournalSessionGroup'
+    | 'getSessionStoredPrivacy'
+  > & Partial<Pick<SessionManager, 'listRecentlyActiveChannels' | 'recordSystemMessage' | 'recordAssistantMessage'>>;
   conversationalActivityWorkset?: RecoverableConversationalActivityWorksetPort;
   emotionState?: { getState(): EmotionStateSnapshot };
   contactStore?: Pick<ContactStorePort, 'getById' | 'getEmotionalSnapshot' | 'getEmotionalTimeSeries'>
@@ -192,6 +200,8 @@ export interface ReflectionRuntimeOptions {
   resolveIntentionFollowUpDestination?: IntentionFollowUpDestinationResolver;
   getPendingFollowUpsForResurfacing?: (input: {
     channelId: string;
+    /** Last session reset of that channel; earlier follow-ups stay retired. */
+    channelResetAt?: string;
     canonicalContactKey?: string;
     sourceMessageId: string;
     isBackgroundTurn: boolean;
@@ -405,6 +415,5 @@ export interface ReflectionRunTemplateResult {
    */
   internalStateUnavailableSkipped?: boolean;
   queued?: boolean;
-  queuedVia?: 'scheduler' | 'post_turn';
   deferredAction?: PostTurnActionCandidate;
 }

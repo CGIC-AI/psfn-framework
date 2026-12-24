@@ -16,6 +16,8 @@ import { toErrorMessage } from '../../shared/utils/errors.js';
 
 const MANIFEST_BYTES = 256 * 1024;
 const PIECE_BYTES = 64 * 1024;
+/** File times move in steps, on some file systems of a whole second. */
+const SETTLED_AFTER_MS = 1_000;
 
 /**
  * The content of an opened file, piece by piece. The last piece comes only if
@@ -102,8 +104,13 @@ export class CompanionAvatarFolder {
     return opened;
   }
 
-  /** Reads the whole file once and remembers the result for as long as the file stays the same. */
+  /**
+   * Reads the whole file once and remembers the result for as long as the file
+   * stays the same. Right after a write another one could leave the same times,
+   * so nothing is remembered yet.
+   */
   private async hashOf(file: string, opened: OpenedContainedFile): Promise<string> {
+    if (Date.now() - opened.stats.ctimeMs < SETTLED_AFTER_MS) return await hashContent(opened);
     const known = this.hashes.get(file);
     if (known && sameFile(known.stats, opened.stats)) return await known.sha256;
     const sha256 = hashContent(opened);

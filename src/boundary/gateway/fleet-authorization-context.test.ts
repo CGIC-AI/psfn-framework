@@ -315,6 +315,7 @@ describe('fleet authorization request parsing', () => {
     action: 'memory.read.self',
     discordEvidence: { evidenceId: '64a1d054-22dd-4e76-9bb3-3ac0d33c63c5' },
     correlationId: 'request-123',
+    confirmsEventId: 'a5b1c0de-0000-4000-8000-000000000001',
   };
 
   it('accepts only the bounded request contract', () => {
@@ -330,6 +331,7 @@ describe('fleet authorization request parsing', () => {
     [{ ...valid, role: 'owner' }, 'malformed_request'],
     [{ ...valid, trustLevel: 'ultimate' }, 'malformed_request'],
     [{ ...valid, discordEvidence: { ...valid.discordEvidence, requiredRoleIds: [] } }, 'malformed_request'],
+    [{ ...valid, confirmsEventId: 'the last one' }, 'malformed_request'],
   ])('rejects spoofing or evidence widening', (input, reasonCode) => {
     expect(parseFleetAuthorizationRequest(input, new Set([COMPANION_ID])))
       .toMatchObject({ ok: false, reasonCode });

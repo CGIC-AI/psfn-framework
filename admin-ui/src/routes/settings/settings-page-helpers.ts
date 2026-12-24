@@ -7,6 +7,7 @@ import {
 import type {
   AdminSettingsData,
   CanonicalProviderRegistry,
+  ConfigUpdateResult,
 } from '$lib/types';
 import { SETTINGS_ADVANCED_SECTIONS } from './settings-section-definitions';
 import { resolveVoiceProviderSelection } from './voice-provider-selection';
@@ -796,6 +797,19 @@ export function collectSimpleSettingsPayload(
   };
 }
 
+/**
+ * What a save sends: the settings the operator changed since the page loaded. A save takes effect
+ * at once, and the rest of an open page can be older than the settings in use. It also shows what
+ * this companion has pinned for itself, which does not belong in the file all companions share.
+ */
+export function pickChangedSettings(
+  settings: Record<string, unknown>,
+  loaded: Record<string, unknown>,
+): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(settings)
+    .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(loaded[key])));
+}
+
 export function parseBackupSettings(json: string): Pick<
   SettingsSimpleFormState,
   'backupIntervalHours' | 'backupMaxRotating' | 'backupMaxWeekly' | 'backupMaxMonthly' | 'backupMirrorDir' | 'backupVerifyRestore'
@@ -884,9 +898,9 @@ export function buildSettingsSnapshot(input: {
 // Save confirmations and failures share the same banner in SettingsPageChrome,
 // but they must not share the same lifetime: a validation failure vanishing on
 // a 4s timer while the dirty form remains is the bug. Success messages may
-// auto-dismiss; errors — and successes that skipped owner files (they carry an
-// actionable "save/discard your staged raw edits" note) — persist until the
-// operator dismisses them or starts the next save.
+// auto-dismiss; errors — and successes that leave something to do: owner files
+// skipped for staged raw edits, settings that wait for a restart (7e2ms) —
+// persist until the operator dismisses them or starts the next save.
 export const SAVE_SUCCESS_AUTO_DISMISS_MS = 4000;
 export const RAW_SAVE_SUCCESS_AUTO_DISMISS_MS = 4000;
 
@@ -901,9 +915,13 @@ export function resolveSaveFeedback(input: {
   ok: boolean;
   message: string;
   hasSkippedOwnerFiles?: boolean;
+  status?: ConfigUpdateResult['status'];
 }): SaveFeedbackState {
   if (!input.ok) {
     return { tone: 'error', message: input.message, autoDismissMs: null };
+  }
+  if (input.status?.status === 'degraded') {
+    return { tone: 'success', message: `${input.message} ${input.status.detail}`, autoDismissMs: null };
   }
   if (input.hasSkippedOwnerFiles) {
     return { tone: 'success', message: input.message, autoDismissMs: null };

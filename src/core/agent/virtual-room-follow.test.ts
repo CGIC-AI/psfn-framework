@@ -153,6 +153,16 @@ describe('createVirtualRoomFollower (vinz.21 virtual follow)', () => {
     }));
   });
 
+  it('keeps the platform id of a speaker without a contact out of the log line', async () => {
+    const { follower, emit } = makeHarness();
+
+    await follower.maybeFollow(makeMessage({ authorId: '15555550123' }), makeAuthor({ canonicalContactKey: undefined }));
+
+    expect(emit).toHaveBeenCalledWith('presence.emanation.follow', expect.objectContaining({ contactId: '15555550123' }));
+    expect(silentLogger.info).toHaveBeenLastCalledWith('Virtual presence auto-followed partner room activity', expect.any(Object));
+    expect(JSON.stringify(silentLogger.info.mock.lastCall)).not.toContain('15555550123');
+  });
+
   it('never follows on a physical-origin turn (physical outranks, vinz.29)', async () => {
     const { port, moves } = makePort();
     const { follower, applyVirtualMove } = makeHarness({ port });

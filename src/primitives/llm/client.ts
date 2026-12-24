@@ -30,11 +30,8 @@ import {
   NonRecoverableFallbackError,
   type CredentialRejectedEvent,
 } from './fallback.js';
-import type { ImportPolicyAuditRecord, RoutingCandidate, RoutingPurpose } from './routing.js';
-import {
-  evaluateImportPolicy,
-  toCompletionRoutingPurpose,
-} from './routing.js';
+import type { RoutingCandidate, RoutingPurpose } from './routing.js';
+import { toCompletionRoutingPurpose } from './routing.js';
 import { applyModelAgnosticPromptCache } from './client-prompt-cache.js';
 import {
   EligibilityDeniedError,
@@ -98,6 +95,7 @@ import {
   stripProviderResponseTerminatorArtifact,
 } from './client-response-helpers.js';
 import {
+  enforceImportRoutingPolicy,
   mergeModelHints,
   resolveCandidates as resolveModelHintCandidates,
 } from './model-hint-routing.js';
@@ -156,8 +154,8 @@ export interface LLMCompletionOptions {
    * mmo9.7.1: typed work spec from the autonomous entry (`completeWithWorkSpec`).
    * When present the client validates purpose agreement, reconciles the declared
    * lane byte-identically with the gate resolver (Law 12.4, fail closed), and
-   * clamps output tokens to the spec cap. Optional so foreground/tool/gateway
-   * callers stay unchanged.
+   * clamps output tokens to the spec cap unless the model may reason on the
+   * call. Optional so foreground/tool/gateway callers stay unchanged.
    */
   workSpec?: LLMWorkSpec;
   /**
@@ -188,19 +186,6 @@ export interface LLMClientRuntimeOptions {
    * already demoted the slot; the host projects this onto its health plane.
    */
   onCredentialRejected?: (event: CredentialRejectedEvent) => void;
-}
-
-export class SensitiveImportRoutePolicyError extends Error {
-  readonly code = 'sensitive_import_route_rejected';
-  readonly audit: ImportPolicyAuditRecord;
-  readonly reason: string;
-
-  constructor(audit: ImportPolicyAuditRecord, reason: string) {
-    super(`Sensitive import route rejected by strict policy: ${reason}`);
-    this.name = 'SensitiveImportRoutePolicyError';
-    this.audit = audit;
-    this.reason = reason;
-  }
 }
 
 export class LLMClient {
@@ -260,19 +245,6 @@ export class LLMClient {
       windowMs: LLM_CIRCUIT_BREAKER_WINDOW_MS,
       cooldownMs: LLM_CIRCUIT_BREAKER_COOLDOWN_MS,
     });
-  }
-
-  private enforceImportRoutingPolicy(purpose: RoutingPurpose, candidate: RoutingCandidate): void {
-    const evaluation = evaluateImportPolicy(this.config, purpose, candidate);
-    if (evaluation.allowed) return;
-
-    const reason = evaluation.reason ?? 'policy_rejected';
-    log.warn('Sensitive import route rejected by strict policy', {
-      reason,
-      ...evaluation.audit,
-    });
-
-    throw new SensitiveImportRoutePolicyError(evaluation.audit, reason);
   }
 
   private resolveCandidates(
@@ -394,10 +366,10 @@ export class LLMClient {
    * declared `maxOutputTokens`. Only ever reduces the ceiling (fail closed);
    * absent cap leaves the candidate untouched.
    *
-   * A work-spec cap sizes the visible answer. When the model reasons on this
-   * call, reasoning tokens share the same max_tokens, so the cap would let the
-   * reasoning consume the answer: the candidate keeps its slot budget instead
-   * (owner tuning bounded by catalogue capability through
+   * A work-spec cap sizes the visible answer. Reasoning tokens share the same
+   * max_tokens, so where the model may reason on this call the cap would let
+   * the reasoning consume the answer: the candidate keeps its slot budget
+   * instead (owner tuning bounded by catalogue capability through
    * resolveCompletionTokenBudget). psfn-framework-xzt46.
    */
   private applyWorkSpecOutputCap(
@@ -405,7 +377,7 @@ export class LLMClient {
     outputTokenCap: number | undefined,
   ): RoutingCandidate {
     if (outputTokenCap === undefined) return candidate;
-    if (this.requestCapability.reasonsOnCall(candidate)) return candidate;
+    if (this.requestCapability.mayReasonOnCall(candidate)) return candidate;
     const capped = Math.max(1, Math.min(candidate.maxTokens, Math.floor(outputTokenCap)));
     if (capped === candidate.maxTokens) return candidate;
     return { ...candidate, maxTokens: capped };
@@ -1679,7 +1651,7 @@ export class LLMClient {
           options.correlation,
         );
         try {
-          this.enforceImportRoutingPolicy(purpose, effectiveCandidate);
+          enforceImportRoutingPolicy(this.config, purpose, effectiveCandidate);
           // `execute` books every attempt's usage before it settles, so the
           // hold is released only once the ledger carries the call.
           const result = await this.runWithModelCallGate(

@@ -145,9 +145,9 @@ export class CompanionUiAudioSocketSession {
     // This ends listening and nothing else: what was said is still answered, and answered aloud.
     audio.stopping = true;
     await audio.writeChain;
-    if (this.closed || this.active !== audio) return true;
+    if (this.active !== audio) return true;
     await audio.session.stop('client stop');
-    if (this.closed || this.active !== audio) return true;
+    if (this.active !== audio) return true;
     this.active = null;
     this.options.send({
       schemaVersion: 1,
@@ -238,7 +238,8 @@ export class CompanionUiAudioSocketSession {
   }
 
   private async deliverUtterance(requestId: string, transcript: string): Promise<void> {
-    if (this.closed) return;
+    const isOpen = () => !this.closed;
+    if (!isOpen()) return;
     const actionRequestId = randomUUID();
     await this.options.refreshAuthority();
     const attachment = this.options.attachment();
@@ -248,7 +249,7 @@ export class CompanionUiAudioSocketSession {
       requestId: actionRequestId,
       transcript,
     });
-    if (this.closed) return;
+    if (!isOpen()) return;
     this.options.reserveRequestId(actionRequestId);
     const body = Buffer.from(JSON.stringify({
       schemaVersion: 1,
@@ -268,7 +269,7 @@ export class CompanionUiAudioSocketSession {
         signal => this.options.dispatchAction(body, signal),
       );
       const content = responseContent(result);
-      if (!this.closed && !turn.interrupted && content) {
+      if (isOpen() && !turn.interrupted && content) {
         this.sendConversation('assistant', content, { final: true });
         answerAloud?.(result);
       }
@@ -276,7 +277,7 @@ export class CompanionUiAudioSocketSession {
       if (!turn.interrupted) throw error;
     } finally {
       this.turn = null;
-      if (!this.closed) {
+      if (isOpen()) {
         this.options.send({ schemaVersion: 1, type: 'audio.turn.ended', requestId });
       }
     }

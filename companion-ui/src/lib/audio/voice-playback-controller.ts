@@ -270,14 +270,14 @@ export interface AudioNodeLike {
   connect(destination: AudioNodeLike): void;
 }
 
-export interface AudioBufferLike {
+interface AudioBufferLike {
   readonly sampleRate: number;
   readonly length: number;
   getChannelData(channel: number): Float32Array;
   copyToChannel(source: Float32Array, channel: number): void;
 }
 
-export interface AudioBufferSourceLike extends AudioNodeLike {
+interface AudioBufferSourceLike extends AudioNodeLike {
   buffer: AudioBufferLike | null;
   onended: (() => void) | null;
   start(): void;

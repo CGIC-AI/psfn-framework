@@ -33,12 +33,11 @@ async function openMicrophone(config: Partial<SubstrateConfig>) {
 
 const twoTurns = (): Buffer => mixToPcm(roomNoise(5.5, -62), [[0.8, voice(1, -24)], [3, voice(1.2, -24)]]);
 
-async function speechServer(answer: (request: number) => [status: number, body: string]): Promise<string> {
-  let requests = 0;
+async function speechServer(answer: (seconds: number) => [status: number, body: string]): Promise<string> {
   const server = createServer((request, response) => {
-    request.resume().on('end', () => {
-      const [status, body] = answer(requests);
-      requests += 1;
+    let bytes = 0;
+    request.on('data', (part: Buffer) => { bytes += part.length; }).on('end', () => {
+      const [status, body] = answer(bytes / 32_000);
       response.writeHead(status).end(body);
     });
   });
@@ -53,7 +52,10 @@ async function speechServer(answer: (request: number) => [status: number, body: 
 
 describe('companion microphone', () => {
   it('turns each pause into one utterance with our own speech server', async () => {
-    const url = await speechServer(request => [200, JSON.stringify({ text: ['Are you there?', 'Good morning.'][request] })]);
+    // The beginning of each turn is shorter than 1.3 s; the turns are 1.6 s and 1.8 s with the room around them.
+    const url = await speechServer(seconds => [200, JSON.stringify({
+      text: seconds < 1.3 ? 'Are' : seconds < 1.7 ? 'Are you there?' : 'Good morning.',
+    })]);
     const microphone = await openMicrophone({
       sttProvider: 'speech_server', speechServerUrl: url, speechServerSttModel: 'parakeet-test',
     });
@@ -63,6 +65,7 @@ describe('companion microphone', () => {
     await vi.waitFor(() => expect(microphone.onUtterance.mock.calls).toEqual([['Are you there?'], ['Good morning.']]));
     await microphone.session.stop('test complete');
 
+    expect(microphone.onPartial).toHaveBeenCalledWith('Are');
     expect(microphone.onUtterance).toHaveBeenCalledTimes(2);
     expect(microphone.onError).not.toHaveBeenCalled();
   });

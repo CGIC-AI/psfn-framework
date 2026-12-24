@@ -141,6 +141,8 @@ describe('Her voice on one Companion UI socket', () => {
     await settle();
     expect(clips(events)).toHaveLength(1);
     expect(voice.asked).toHaveLength(2);
+    // So the browser knows that more is to come.
+    expect(events.at(-1)).toEqual({ type: 'text', data: 'audio-init' });
   });
 
   it('is never more than two sentences ahead of what she is saying', async () => {

@@ -11,7 +11,7 @@ const microphone = { phase: 'idle', detail: 'Microphone is off.', handsFree: fal
 
 function panel(presence: Presence, fields: Partial<Parameters<typeof PresencePanel>[0]> = {}) {
   const props = {
-    label: 'Canopy', presence, stream: ready(), speaking: false, microphone, voiceAvailable: true,
+    label: 'Canopy', presence, stream: ready(), speaking: false, microphone, voiceAvailable: true, readAloud: false,
     composer: { input: '', setInput: vi.fn(), clearInput: vi.fn() },
     onToggleVoice: vi.fn(), onSend: vi.fn(), onSignIn: vi.fn(), ...fields,
   };
@@ -56,6 +56,18 @@ describe('the panel in front of her', () => {
     expect(stop.getAttribute('aria-pressed')).toBe('true');
     expect(stop.hasAttribute('disabled')).toBe(false);
     expect(getByRole('status').textContent).toBe('Listening…');
+  });
+
+  it('has the same switch for reading replies aloud, and keeps it beside Stop', () => {
+    const onToggleReadAloud = vi.fn();
+    const { getByRole, queryByRole, again } = panel('here');
+    expect(queryByRole('button', { name: 'Read replies aloud' })).toBeNull();
+    again({ presence: 'speaking', speaking: true, readAloud: true, onToggleReadAloud, onStop: vi.fn() });
+    const button = getByRole('button', { name: 'Read replies aloud' });
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(button);
+    expect(onToggleReadAloud).toHaveBeenCalledOnce();
+    expect(getByRole('button', { name: 'Stop Canopy speaking' })).toBeTruthy();
   });
 
   it('says why the microphone does not work', () => {

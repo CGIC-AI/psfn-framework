@@ -143,6 +143,7 @@ export function App() {
   const display = useCompanionDisplay(
     fleet.activeCompanionId ?? (access.state === 'guest' ? access.websocketPath : null),
     ownAvatar.state === 'ready',
+    access.state === 'signed_in' ? access.displayStateBinding : access.state === 'signed_out' ? null : undefined,
   );
   const spriteEnabled = display.mode === 'sprite';
   const spriteManifest = useSpriteManifest(spriteEnabled && !display.spritePack);
@@ -175,6 +176,7 @@ export function App() {
   const z02Link = useZ02Link(undefined, { audioRelay: z02AudioRelay });
   const voicePlayback = useVoicePlayback(streamState.voicePlayback, storeRef.current);
   const mouthOpen = voicePlayback.mouthOpen;
+  const speaks = access.state === 'signed_in' && streamState.voicePlayback.supported;
   const presence = presenceOf({
     access: access.state,
     connecting,
@@ -186,6 +188,7 @@ export function App() {
   const [bodyShown, setBodyShown] = useState(false);
   // While she can be seen here, her movements come to this page, and she knows that somebody sees them.
   useEffect(() => { storeRef.current?.setBodyShown(bodyShown && actsHere); }, [bodyShown, actsHere, streamState.connection]);
+  useEffect(() => { storeRef.current?.setSpeechWanted(display.readAloud); }, [display.readAloud, streamState.connection]);
   const body = {
     avatar: display.file ?? ownAvatar.avatar,
     quality: display.quality,
@@ -576,8 +579,12 @@ export function App() {
   }
 
   function stopReply() {
-    voicePlayback.stop();
     storeRef.current?.interrupt();
+  }
+
+  function toggleReadAloud() {
+    voicePlayback.prepare();
+    display.setReadAloud(!display.readAloud);
   }
 
   async function toggleBrowserMic(handsFree: boolean) {
@@ -591,6 +598,7 @@ export function App() {
         : browserMic.state.detail);
       return;
     }
+    voicePlayback.prepare();
     await browserMic.startFromUserGesture({ handsFree });
   }
 
@@ -698,9 +706,11 @@ export function App() {
               controller={composer}
               generationStopActive={generationStopActive}
               onSendText={sendUserText}
-              onStopGeneration={() => storeRef.current?.interrupt()}
+              onStopGeneration={stopReply}
               onStopVoicePlayback={stopReply}
               onToggleMic={() => { void toggleBrowserMic(false); }}
+              readAloud={display.readAloud}
+              onToggleReadAloud={speaks ? toggleReadAloud : undefined}
               voiceStopActive={voiceStopActive}
               targetLabel={streamState.session?.activeShardId
                 ? streamState.session.shards?.find(
@@ -736,6 +746,8 @@ export function App() {
                 microphone={browserMic.state}
                 voiceAvailable={captureAuthorized}
                 onToggleVoice={() => { void toggleBrowserMic(true); }}
+                readAloud={display.readAloud}
+                onToggleReadAloud={speaks ? toggleReadAloud : undefined}
                 composer={composer}
                 onSend={sendUserText}
                 onSignIn={login}

@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSpriteManifest } from '../lib/sprites/manifest.js';
 import { useCompanionDisplay } from './use-companion-display.js';
 
@@ -95,5 +95,38 @@ describe('companion appearance ownership', () => {
     act(() => result.current.selectSpritePack(pack));
     expect(pack.dispose).toHaveBeenCalledTimes(2);
     expect(result.current.spritePack).toBeNull();
+  });
+});
+
+describe('reading replies aloud', () => {
+  beforeEach(() => { localStorage.clear(); });
+  const device = (person: string | null | undefined) => renderHook(
+    ({ who }: { who: string | null | undefined }) => useCompanionDisplay('companion-one', false, who),
+    { initialProps: { who: person } },
+  );
+
+  it('is off until somebody wants it, and then remembered on this device', () => {
+    const first = device('ada');
+    expect(first.result.current.readAloud).toBe(false);
+    act(() => first.result.current.setReadAloud(true));
+    expect(first.result.current.readAloud).toBe(true);
+    first.unmount();
+    const { result, rerender } = device(undefined);
+    expect(result.current.readAloud).toBe(false);
+    rerender({ who: 'ada' });
+    expect(result.current.readAloud).toBe(true);
+    act(() => result.current.setReadAloud(false));
+    expect(device('ada').result.current.readAloud).toBe(false);
+  });
+
+  it('is nothing the next person inherits', () => {
+    const { result, rerender } = device('ada');
+    act(() => result.current.setReadAloud(true));
+    // Another login in the same browser, without this page having seen the first one end.
+    expect(device('grace').result.current.readAloud).toBe(false);
+    rerender({ who: null });
+    rerender({ who: 'ada' });
+    expect(result.current.readAloud).toBe(false);
+    expect(localStorage).toHaveLength(0);
   });
 });

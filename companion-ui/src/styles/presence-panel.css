@@ -172,6 +172,16 @@
   justify-self: end;
 }
 
+.presence-hearing {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.presence-controls .read-aloud.active {
+  border-color: var(--color-gold);
+  color: var(--color-gold);
+}
+
 .presence-controls .presence-voice {
   grid-column: 2;
   width: 74px;
@@ -242,11 +252,22 @@
   }
 
   .presence-controls {
-    gap: 0.9rem;
+    gap: 0.5rem;
+  }
+
+  .presence-controls button {
+    width: 44px;
+    height: 44px;
   }
 
   .presence-controls .presence-voice {
     width: 62px;
     height: 62px;
+  }
+}
+
+@media (max-width: 400px) {
+  .presence-controls {
+    gap: 0.6rem;
   }
 }

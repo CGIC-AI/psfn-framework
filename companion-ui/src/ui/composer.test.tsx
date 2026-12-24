@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ComposerController } from './composer-controller.js';
 import { Composer } from './composer.js';
@@ -29,6 +29,7 @@ function renderComposer(props: {
   onStopGeneration?: () => void;
   onToggleMic?: () => void;
   onStopVoicePlayback?: () => void;
+  onToggleReadAloud?: () => void;
 } = {}) {
   const controller = props.controller ?? makeController();
   const onSendText = props.onSendText ?? vi.fn();
@@ -43,6 +44,8 @@ function renderComposer(props: {
       onToggleMic={props.onToggleMic ?? vi.fn()}
       onStopVoicePlayback={props.onStopVoicePlayback ?? vi.fn()}
       voiceStopActive={props.voiceStopActive ?? false}
+      readAloud={false}
+      onToggleReadAloud={props.onToggleReadAloud}
     />,
   );
   return { controller, onSendText, onStopGeneration };
@@ -66,6 +69,18 @@ describe('Composer stop-generation control', () => {
     expect(onToggleMic).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Toggle voice chat' }));
     expect(onToggleMic).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers to read replies aloud only where she has a voice', () => {
+    renderComposer();
+    expect(screen.queryByRole('button', { name: 'Read replies aloud' })).toBeNull();
+    cleanup();
+    const onToggleReadAloud = vi.fn();
+    renderComposer({ onToggleReadAloud });
+    const button = screen.getByRole('button', { name: 'Read replies aloud' });
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(button);
+    expect(onToggleReadAloud).toHaveBeenCalledOnce();
   });
 
   it('exposes an explicit stop control that interrupts an in-flight assistant turn', () => {

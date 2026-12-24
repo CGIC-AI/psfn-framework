@@ -907,6 +907,19 @@ describe('hub stream voice playback wiring', () => {
     state = inbound(state, { type: 'text', data: 'audio-end' }, '2026-07-22T00:00:03.000Z');
     expect(state.voicePlayback.queue).toHaveLength(1);
     expect(state.voicePlayback.queue[0]?.chunksBase64).toEqual([AUDIO_CHUNK]);
+    // An hour of her voice must not stay in the memory of the page.
+    expect(state.events.map(({ message }) => message)).toEqual([
+      { type: 'text', data: 'audio-init' }, { type: 'text', data: 'audio-end' },
+    ]);
+  });
+
+  it('goes on thinking about the message that talked over her', () => {
+    let state = withStreamedAudio('2026-07-22T00:00:00.000Z');
+    state = inbound(state, { type: 'text', data: 'audio-init' }, '2026-07-22T00:00:01.000Z');
+    state = inbound(state, { type: 'message', data: { role: 'user', content: 'Wait', final: true } }, '2026-07-22T00:00:02.000Z');
+    state = inbound(state, { type: 'action', data: 'pause-audio' }, '2026-07-22T00:00:03.000Z');
+    expect(state.phase).toBe('responding');
+    expect(state.voicePlayback.bracketOpen).toBe(false);
   });
 
   it('drops audio and does not buffer without the streamed_audio ceiling', () => {

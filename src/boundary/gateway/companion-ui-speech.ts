@@ -25,7 +25,10 @@ const MP3_BYTES_PER_SECOND = 16_000;
 /** The browser is this much behind at most, with the way there and decoding. */
 const BROWSER_LAG_MS = 1_000;
 
-/** The events a browser hears her by. It plays what stands between `audio-init` and `audio-end` as one file. */
+/**
+ * The events a browser hears her by. It plays what stands between `audio-init` and `audio-end` as one file.
+ * The next `audio-init` follows at once while there is more to say, so that the browser knows she has not finished.
+ */
 export type CompanionUiSpeechEvent =
   | Readonly<{ type: 'text'; data: 'audio-init' | 'audio-end' }>
   | Readonly<{ type: 'audio'; data: string }>
@@ -207,12 +210,18 @@ export class CompanionUiSpeechSession {
     const heard: number[] = [];
     try {
       const connector = this.service.connector(this.socket.companionId);
-      for (const [index, sentence] of this.service.sentences(text).entries()) {
+      const sentences = this.service.sentences(text);
+      for (const [index, sentence] of sentences.entries()) {
         await until(heard[index - CLIPS_AHEAD - 1] ?? 0, signal);
         const clip = await this.makeClip(connector, sentence, signal);
         await this.socket.refresh();
-        await this.sendClip(clip.file, voice);
+        if (index === 0) await this.send({ type: 'text', data: 'audio-init' }, voice);
+        for (let offset = 0; offset < clip.file.byteLength; offset += CHUNK_BYTES) {
+          await this.send({ type: 'audio', data: clip.file.toString('base64', offset, offset + CHUNK_BYTES) }, voice);
+        }
+        await this.send({ type: 'text', data: 'audio-end' }, voice);
         heard.push(Math.max(heard.at(-1) ?? 0, Date.now()) + clip.durationMs);
+        if (index + 1 < sentences.length) await this.send({ type: 'text', data: 'audio-init' }, voice);
       }
     } catch (error) {
       if (signal.aborted) return;
@@ -256,17 +265,9 @@ export class CompanionUiSpeechSession {
     return { file, durationMs: (audio.byteLength / bytesPerSecond) * 1_000 };
   }
 
-  private async sendClip(file: Buffer, voice: Voice): Promise<void> {
-    const { signal } = voice.controller;
-    const send = async (event: CompanionUiSpeechEvent): Promise<void> => {
-      signal.throwIfAborted();
-      voice.sent = true;
-      await this.socket.send(event);
-    };
-    await send({ type: 'text', data: 'audio-init' });
-    for (let offset = 0; offset < file.byteLength; offset += CHUNK_BYTES) {
-      await send({ type: 'audio', data: file.toString('base64', offset, offset + CHUNK_BYTES) });
-    }
-    await send({ type: 'text', data: 'audio-end' });
+  private async send(event: CompanionUiSpeechEvent, voice: Voice): Promise<void> {
+    voice.controller.signal.throwIfAborted();
+    voice.sent = true;
+    await this.socket.send(event);
   }
 }

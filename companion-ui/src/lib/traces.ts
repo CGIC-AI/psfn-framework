@@ -93,16 +93,6 @@ function eventToTrace(
         summary: 'Text signal',
         metadata: { contentChars: message.data.length },
       };
-    case 'audio':
-      return {
-        ...common,
-        operationClass: 'audio_output',
-        status: 'active',
-        summary: 'Audio chunk',
-        metadata: {
-          encodedChars: message.data.length,
-        },
-      };
     case 'action':
       return {
         ...common,

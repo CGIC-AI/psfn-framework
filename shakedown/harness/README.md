@@ -302,7 +302,10 @@ gateway and to Postgres; it never runs `kubectl`.
   default. The `external.web` probe and the approval probe notify the operator,
   and this sink accepts and discards those notices. Your own ntfy topic or
   operator Discord channel would receive them instead.
-- **A chat model that is fast enough.** A run is about 75 chat turns plus 12
+- **A chat model on the `openai-completions` API,** the default. Nearly every case
+  orders a tool by name, and the runtime cannot force that through
+  `openai-responses`.
+- **That model must be fast enough.** A run is about 75 chat turns plus 12
   minutes of fixed pauses. With the 55-minute deadline that leaves 35 seconds per
   turn; a run that hits the deadline restores the tier and ends without a
   scorecard. `PSFN_STEP_DELAY_MS` and `PSFN_CASE_DELAY_MS` (default 10000) shorten

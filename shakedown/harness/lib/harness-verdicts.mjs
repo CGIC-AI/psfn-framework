@@ -299,14 +299,19 @@ export function collectNarrationWithoutExecutionFailures({
 }
 
 /**
- * The tool calls one turn record holds. A tool that a Code Mode script called is
- * recorded only in the details of its `execute` call, so those are listed too.
+ * The tool calls one turn record holds; a call without a result counts as failed.
+ * A tool that a Code Mode script called is recorded only in the details of its
+ * `execute` call, and without its action, so those are listed too.
  */
 export function listTurnToolCalls(toolCalls) {
   return (Array.isArray(toolCalls) ? toolCalls : []).flatMap((call) => [
-    { toolName: call?.toolName ?? null, failed: call?.isError === true },
+    {
+      toolName: call?.toolName ?? null,
+      action: call?.arguments?.action ?? null,
+      failed: call?.isError !== false,
+    },
     ...(Array.isArray(call?.details?.innerCalls) ? call.details.innerCalls : [])
-      .map((inner) => ({ toolName: inner?.tool ?? null, failed: inner?.ok !== true })),
+      .map((inner) => ({ toolName: inner?.tool ?? null, action: null, failed: inner?.ok !== true })),
   ]);
 }
 

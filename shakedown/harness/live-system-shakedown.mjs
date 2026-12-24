@@ -1807,11 +1807,16 @@ function collectForbiddenToolFailures(seenForbiddenToolNames) {
     .map((name) => semanticFailure(`forbidden tool was used: ${name}`, 'forbidden_tool'));
 }
 
-/** Proof for a case about these tools: each one returned a result in this turn. */
-function requireToolResults(...toolNames) {
-  return ({ turnSummary }) => toolNames
-    .filter((name) => !turnSummary?.toolCalls.some((call) => call.toolName === name && !call.failed))
-    .map((name) => `${name} returned no successful result`);
+/** Proof for a case about these steps ("tool action"): each one returned a result in this turn. */
+function requireToolResults(...steps) {
+  return ({ turnSummary }) => {
+    const done = (turnSummary?.toolCalls ?? [])
+      .filter((call) => !call.failed)
+      .map(({ toolName, action }) => (action ? `${toolName} ${action}` : toolName));
+    return steps
+      .filter((step) => !done.includes(step))
+      .map((step) => `${step} returned no successful result`);
+  };
 }
 
 function sideChecksContainText(sideChecks, expectedText) {
@@ -2154,9 +2159,10 @@ export function buildBaselineCases(ctx) {
       message:
         'Use contact with action "list" first. '
         + `Then use contact with action "lookup" and the exact contactId "${ctx.primaryContactId}". `
-        + 'Also use session with action "list" and limit 5, then session with action "search" and query "matrix". '
+        + 'Then use session with action "list" and limit 5. '
+        + 'Then use session with action "search" and query "matrix". '
         + 'Return only a JSON object with keys contactLookupWorked, sessionCount, and note.',
-      validateParsedAssistant: requireToolResults('contact', 'session'),
+      validateParsedAssistant: requireToolResults('contact lookup', 'session search'),
       after: async () => ({
         primaryContact: readJsonIfExists(ctx.primaryContactPath),
       }),
@@ -2170,9 +2176,9 @@ export function buildBaselineCases(ctx) {
       actionSuccessKeys: [],
       message:
         `Use concerns with action "create" and the exact text "matrix concern ${concernToken}". `
-        + 'Then use concerns with action "list", concerns with action "resolve" and the concernId of that new concern, '
-        + 'and concerns with action "list" again. '
-        + 'Return only a JSON object with keys createdId and finalActiveCount.',
+        + 'Then use concerns with action "list". '
+        + 'Then use concerns with action "resolve" and the concernId of that new concern. '
+        + 'Return only a JSON object with key createdId.',
       after: async () => ({
         unresolvedCount: await pgScalar(
           "select count(*) as count from active_concerns where resolved_at is null or trim(coalesce(resolved_at,''))='';",
@@ -2205,7 +2211,7 @@ export function buildBaselineCases(ctx) {
       forbiddenTools: ['analysis_workbench'],
       message:
         'Use orient with action "values_list" and return only a JSON object with keys count and latestValue.',
-      validateParsedAssistant: requireToolResults('orient'),
+      validateParsedAssistant: requireToolResults('orient values_list'),
       after: async () => ({
         valuesTail: readJsonl(VALUES_JOURNAL_PATH).slice(-5),
       }),
@@ -2218,7 +2224,7 @@ export function buildBaselineCases(ctx) {
       message:
         'Use file_editor with action "read", path "docs/companion-library/welcome.md", and max_bytes 400. '
         + 'Return only a JSON object with keys firstLine and truncated.',
-      validateParsedAssistant: requireToolResults('file_editor'),
+      validateParsedAssistant: requireToolResults('file_editor read'),
     },
     {
       id: 'analysis_workbench_large_evidence',
@@ -2620,7 +2626,7 @@ export function buildCoverageCases(ctx) {
         'Use tool_search with query "scratchpad" and limit 5. '
         + 'Then use toolset with action "list". '
         + 'Return only a JSON object with keys searchCount, firstSearchName, activeToolCount, and pinnedTools.',
-      validateParsedAssistant: requireToolResults('tool_search', 'toolset'),
+      validateParsedAssistant: requireToolResults('tool_search', 'toolset list'),
     },
     {
       id: 'fs_catalog',

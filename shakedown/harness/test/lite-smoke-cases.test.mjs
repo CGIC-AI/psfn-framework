@@ -9,13 +9,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
 
-import { getCanonicalToolSurface } from '../../../src/core/agent/tool-surface/registry.js';
+import {
+  getCanonicalToolSurface,
+  listCanonicalToolSurfaces,
+} from '../../../src/core/agent/tool-surface/registry.js';
 import {
   CONCERN_DUPLICATE_SIMILARITY_THRESHOLD,
   scoreConcernTextSimilarity,
 } from '../../../src/core/intention/concerns.js';
-import { HYBRID_CODE_MODE_DIRECT_WIRE_TOOLS } from '../../../src/core/tools/code-mode-execute.js';
-import { resolveExplicitlyRequestedToolNames } from '../../../src/shared/tools/explicit-tool-request.js';
+import { resolveExplicitToolRequestSequence } from '../../../src/shared/tools/explicit-tool-request.js';
 import { normalizeValidatorOutput } from '../lib/companion-feedback.mjs';
 import { listTurnToolCalls } from '../lib/harness-verdicts.mjs';
 import { resolveSessionChannelId } from '../lib/probe.mjs';
@@ -75,6 +77,12 @@ function failures(id, { toolCalls = [], sideChecks = null, parsedAssistant = nul
   ];
 }
 
+/** The steps a message orders, as "tool action"; tool_search takes a query instead of an action. */
+const orderedSteps = ({ message }) => (
+  [...message.matchAll(/([a-z_]+) with (?:action "([a-z_]+)"|query)/gu)]
+    .map(([, tool, action]) => (action ? `${tool} ${action}` : tool))
+);
+
 test('every smoke case names tools and actions the product has', () => {
   for (const testCase of SMOKE) {
     for (const name of [
@@ -84,54 +92,59 @@ test('every smoke case names tools and actions the product has', () => {
     ]) {
       assert.ok(getCanonicalToolSurface(name), `${testCase.id}: ${name} is not a product tool`);
     }
-    const ordered = [...testCase.message.matchAll(/([a-z_]+) with action "([a-z_]+)"/gu)];
-    for (const [, tool, action] of ordered) {
+    const tools = orderedSteps(testCase).map((step) => {
+      const [tool, action] = step.split(' ');
       const surface = getCanonicalToolSurface(tool);
       assert.ok(surface, `${testCase.id}: ${tool} is not a product tool`);
-      assert.ok(surface.actions?.includes(action), `${testCase.id}: ${tool} has no action ${action}`);
-    }
-    assert.deepEqual(
-      (testCase.expectedTools ?? []).filter((name) => (
-        name !== 'tool_search' && !ordered.some(([, tool]) => tool === name)
-      )),
-      [],
-      `${testCase.id}: every expected tool is ordered with an action`,
-    );
+      assert.ok(!action || surface.actions?.includes(action), `${testCase.id}: ${tool} has no action ${action}`);
+      return tool;
+    });
+    assert.deepEqual(new Set(tools), new Set(testCase.expectedTools), `${testCase.id}: expects the tools it orders`);
   }
 });
 
-test('the runtime offers every tool a smoke message orders', () => {
+test('the runtime runs every step a smoke message orders', () => {
+  // It forces one call for each step it recognises and then takes the tools
+  // away, so a step it does not recognise can never run.
+  const toolNames = listCanonicalToolSurfaces().map(({ name }) => name);
   for (const testCase of SMOKE) {
-    const names = testCase.expectedTools ?? [];
-    const offered = resolveExplicitlyRequestedToolNames(testCase.message, names);
     assert.deepEqual(
-      names.filter((name) => !offered.includes(name) && !HYBRID_CODE_MODE_DIRECT_WIRE_TOOLS.has(name)),
-      [],
+      resolveExplicitToolRequestSequence(testCase.message, toolNames),
+      orderedSteps(testCase).map((step) => step.split(' ')[0]),
       testCase.id,
     );
   }
 });
 
-test('a case about a tool fails unless that tool returned a result', () => {
-  for (const id of ['contact_sessions', 'values_list', 'repo_read', 'tool_discovery']) {
-    const names = CASES.get(id).expectedTools;
-    const worked = names.map((toolName) => ({ toolName, isError: false }));
-    assert.deepEqual(failures(id, { toolCalls: worked }), [], id);
-    assert.deepEqual(failures(id, {
-      toolCalls: [{
-        toolName: 'execute',
-        isError: false,
-        details: { innerCalls: names.map((tool) => ({ tool, ok: true })) },
-      }],
-    }), [], `${id}: calls from a Code Mode script count`);
-    for (const name of names) {
-      const others = worked.filter((call) => call.toolName !== name);
-      assert.equal(failures(id, { toolCalls: others }).length, 1, `${id}: ${name} never ran`);
-      assert.equal(
-        failures(id, { toolCalls: [...others, { toolName: name, isError: true }] }).length,
-        1,
-        `${id}: ${name} only failed`,
-      );
+test('a case about a tool fails unless each step it is about returned a result', () => {
+  const call = (step, isError) => {
+    const [toolName, action] = step.split(' ');
+    return { toolName, arguments: action ? { action } : {}, isError };
+  };
+  const worked = (step) => call(step, false);
+  for (const [id, steps] of Object.entries({
+    contact_sessions: ['contact lookup', 'session search'],
+    values_list: ['orient values_list'],
+    repo_read: ['file_editor read'],
+    tool_discovery: ['tool_search', 'toolset list'],
+  })) {
+    assert.deepEqual(steps.filter((step) => !orderedSteps(CASES.get(id)).includes(step)), [], `${id} orders its steps`);
+    assert.deepEqual(failures(id, { toolCalls: steps.map(worked) }), [], id);
+    for (const step of steps) {
+      const others = steps.filter((other) => other !== step).map(worked);
+      const [tool] = step.split(' ');
+      for (const [label, evidence] of [
+        ['never ran', []],
+        ['only failed', [call(step, true)]],
+        ['never came back', [call(step)]],
+        ['another action of the tool ran', [worked(`${tool} other`)]],
+      ]) {
+        assert.deepEqual(
+          failures(id, { toolCalls: [...others, ...evidence] }),
+          [`${step} returned no successful result`],
+          `${id}: ${step}: ${label}`,
+        );
+      }
     }
   }
 });

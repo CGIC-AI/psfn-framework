@@ -6,6 +6,13 @@ import { turnOf } from './view';
 const COMPANION = '11111111-1111-4111-8111-111111111111';
 const NOW = Date.parse('2026-01-02T03:04:05.000Z');
 
+interface SentFrame {
+  type: string;
+  resource?: string;
+  requestId: string;
+  eventCapabilities: string[];
+}
+
 class FakeSocket implements SatelliteHubWebSocketLike {
   readyState = 0;
   readonly sent: string[] = [];
@@ -30,8 +37,8 @@ class FakeSocket implements SatelliteHubWebSocketLike {
     this.dispatch('message', { data: JSON.stringify({ schemaVersion: 1, ...frame }) });
   }
   event(event: Record<string, unknown>): void { this.message({ type: 'event', event }); }
-  frames(type: string): Array<Record<string, any>> {
-    return this.sent.map(frame => JSON.parse(frame) as Record<string, any>)
+  frames(type: string): SentFrame[] {
+    return this.sent.map(frame => JSON.parse(frame) as SentFrame)
       .filter(frame => frame.type === type || frame.resource === type);
   }
   private dispatch(type: string, event: unknown): void {
@@ -67,7 +74,7 @@ function setup(options: { person?: () => Promise<string | null>; hasVoice?: bool
   const flush = () => vi.advanceTimersByTimeAsync(0);
   /** Answers the newest `session.configure` as the gateway does. */
   const answer = async (socket = sockets.at(-1)!) => {
-    const asked = socket.frames('session.configure').at(-1)!.eventCapabilities as string[];
+    const asked = socket.frames('session.configure').at(-1)!.eventCapabilities;
     socket.message({
       type: 'session.ready',
       device: { id: 'browser', label: 'Browser' },

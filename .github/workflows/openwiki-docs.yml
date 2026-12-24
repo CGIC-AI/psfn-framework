@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NODE_VERSION: 24.22.1
+  NODE_VERSION: 24.24.0
   OPENWIKI_VERSION: 0.4.3
 
 jobs:

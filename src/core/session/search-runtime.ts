@@ -33,6 +33,8 @@ const SESSION_SEARCH_CORRELATION_CHANNEL = 'session-search';
 
 export interface SessionSearchViewerContext {
   channelId?: string;
+  /** The conversation that receives the result, when it is not `channelId` (a delegated worker). */
+  audienceChannelId?: string;
   isDirectMessage?: boolean;
   trustLevel?: TrustLevel;
   channelVisibility?: ChannelPrivacy;
@@ -147,7 +149,7 @@ export function canViewerAccessSessionHit(
   // flows into a companion DM, whatever trust the sibling holds, and a channel
   // of unknown privacy counts as such a conversation (psfn-framework-pnktt,
   // psfn-framework-2dkv1).
-  if (isWithheldFromCompanionDm(viewer?.channelId, {
+  if (isWithheldFromCompanionDm(viewer?.audienceChannelId ?? viewer?.channelId, {
     channelId: hit.channelId,
     storedPrivacy: decodeStoredChannelVisibility(hit.channelVisibility),
   })) {

@@ -1079,7 +1079,7 @@ export class MemoryRetriever implements MemoryProvider {
     );
     const productMemoryStore = this.productMemoryStore(canonicalContactId, coSubjectContactIds);
     const access: RetrievalAccessOptions = {
-      audienceChannelId: channelId,
+      audienceChannelId: roomVisibility.conversationScope?.audienceChannelId ?? channelId,
       accessScope: effectiveAccessScope,
       trustLevel: effectiveTrust,
       channelPrivacy,

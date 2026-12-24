@@ -20,7 +20,7 @@ import {
   type ChannelPrivacy,
 } from '../../../system/trust/context-envelope.js';
 import { classifyChannelDisclosure } from '../../../system/trust/policy.js';
-import { getRequestContext } from '../../../primitives/llm/request-context.js';
+import { getRequestContext, resolveAudienceChannelId } from '../../../primitives/llm/request-context.js';
 import {
   evaluateRetrievalAccessDecision,
   summarizeWithheldMemories,
@@ -67,6 +67,8 @@ type MemoryVisibilityParams = {
 export interface MemoryToolVisibility {
   ok: true;
   channelId: string;
+  /** The conversation that receives the result; a delegated worker's is not its own channel. */
+  audienceChannelId: string;
   trustLevel: TrustLevel;
   channelVisibility: ChannelPrivacy;
   /** Broadcast flag from channel classification (viewer context carries privacy only). */
@@ -240,6 +242,7 @@ export function resolveMemoryVisibility(
   return {
     ok: true,
     channelId,
+    audienceChannelId: resolveAudienceChannelId(requestContext) ?? channelId,
     trustLevel: trustLevelResult.value,
     channelVisibility: visibilityResult.value,
     broadcast: classifyChannelDisclosure(channelId).broadcast,

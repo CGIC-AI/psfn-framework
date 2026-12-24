@@ -1,6 +1,6 @@
 import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
 import { getAllowedSensitivities } from '../../system/trust/policy.js';
-import { getRequestContext } from '../../primitives/llm/request-context.js';
+import { getRequestContext, resolveAudienceChannelId } from '../../primitives/llm/request-context.js';
 import { normalizeChannelPrivacy } from '../../system/trust/context-envelope.js';
 import type { ChannelDisclosureContext } from '../../system/trust/policy.js';
 import type { SensitivityLevel, TrustLevel } from '../../system/trust/types.js';
@@ -81,7 +81,7 @@ export function resolveConcernViewerFromRequest(): ConcernViewer {
     ? context.viewerMemorySubjectContactId
     : undefined;
   return {
-    channelId: context?.channelId,
+    channelId: resolveAudienceChannelId(context),
     trustLevel,
     channelDisclosure: { channelPrivacy, broadcast: false },
     ...(contactId ? { canonicalContactKey: contactId } : {}),

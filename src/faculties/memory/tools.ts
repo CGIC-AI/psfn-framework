@@ -1066,7 +1066,7 @@ export function createMemoryTool(
     )
   );
   const memoryAccess = (visibility: MemoryToolVisibility): RetrievalAccessOptions => ({
-    audienceChannelId: visibility.channelId,
+    audienceChannelId: visibility.audienceChannelId,
     accessScope: resolveAccessScope(visibility),
     trustLevel: visibility.trustLevel,
     channelPrivacy: visibility.channelVisibility,

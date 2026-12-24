@@ -582,8 +582,8 @@ export async function prepareTurnIdentityState(input: {
   }
 
   // A delegated worker's room is never more private than the room that
-  // spawned it (psfn-framework-mzytp); its trust is already held to the
-  // ceiling by resolveAuthorContext.
+  // spawned it (psfn-framework-mzytp), and that room receives its result; its
+  // trust is already held to the ceiling by resolveAuthorContext.
   const viewerCeiling = runtime.viewerCeiling();
   if (viewerCeiling) {
     conversationScope = capConversationScopeToCeiling(conversationScope, viewerCeiling);
@@ -618,6 +618,7 @@ export async function prepareTurnIdentityState(input: {
     // Human-in-the-loop effector gates (world.control Gate 2) read THIS, not trust.
     requesterProvenance,
     ...(requestAudience ? { requestAudience } : {}),
+    ...(conversationScope.audienceChannelId ? { audienceChannelId: conversationScope.audienceChannelId } : {}),
     viewerChannelPrivacy: conversationScope.envelope.channelPrivacy,
     ...(authorContext.canonicalContactKey
       ? { viewerMemorySubjectContactId: authorContext.canonicalContactKey }

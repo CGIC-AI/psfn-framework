@@ -16,6 +16,7 @@ import {
   type ConversationScope,
 } from '../../../core/session/conversation-scope.js';
 import { SessionManager } from '../../../core/session/manager.js';
+import { capConversationScopeToCeiling } from '../../../core/session/viewer-ceiling.js';
 import { createPostgresPool } from '../../../persistence/postgres.js';
 import { SessionStore } from '../../../persistence/sessions/store.js';
 import { getRequestContext, runWithRequestContext } from '../../../primitives/llm/request-context.js';
@@ -53,6 +54,7 @@ const HUMAN_DM = 'discord:dm-morgan-fixture';
 const TRUSTED_DM = 'discord:dm-riley-fixture';
 const GROUP_ROOM = 'discord:guild-reading-club';
 const REFLECTION_CHANNEL = 'internal:reflection:evening';
+const WORKER_CHANNEL = 'subagent:lantern-research';
 
 const QUERY = 'What do you remember about the lantern walk along the canal?';
 const PEER_LINE = 'I loved the lantern walk along the canal last night.';
@@ -115,6 +117,21 @@ function companionTurn(trust: TrustLevel): Partial<CorrelationMetadata> {
     viewerChannelPrivacy: 'private',
     viewerIsDirectMessage: true,
     viewerMemorySubjectContactId: vesperId,
+  };
+}
+
+/** A worker's turn: a channel of its own, system trust, and an answer for the chat that spawned it. */
+function workerTurn(spawnedFrom: string): Partial<CorrelationMetadata> {
+  return {
+    callType: 'chat',
+    purpose: 'agent.turn',
+    channelId: WORKER_CHANNEL,
+    sessionId: WORKER_CHANNEL,
+    audienceChannelId: spawnedFrom,
+    requesterProvenance: 'system',
+    requestAudience: 'external',
+    viewerTrustLevel: 'regular',
+    viewerChannelPrivacy: 'invite_only',
   };
 }
 
@@ -361,17 +378,23 @@ afterAll(async () => {
 /** What a turn recalls: the active context the agent builds, and a direct retrieval. */
 async function recall(input: {
   channelId: string;
-  contactId: string;
+  contactId?: string;
   trust: TrustLevel;
   room?: ChannelPrivacy;
+  spawnedFrom?: string;
 }): Promise<string[]> {
   const channelMeta = input.room ? { isDirectMessage: false, privacyLevel: input.room } : { isDirectMessage: true };
-  const conversationScope: ConversationScope = resolveConversationScopeFromMetadata({
+  const roomScope: ConversationScope = resolveConversationScopeFromMetadata({
     channelId: input.channelId,
     isDirectMessage: channelMeta.isDirectMessage,
     channelMeta,
-    ...(input.room ? {} : { contact: { contactId: input.contactId } }),
+    ...(input.room || !input.contactId ? {} : { contact: { contactId: input.contactId } }),
   });
+  const conversationScope = input.spawnedFrom
+    ? capConversationScopeToCeiling(roomScope, {
+      trustLevel: 'primary', channelPrivacy: 'private', sourceChannelId: input.spawnedFrom,
+    })
+    : roomScope;
   const active = await retriever.refreshActiveMemoryContext({
     contextText: QUERY,
     channelId: input.channelId,
@@ -450,6 +473,29 @@ describe('recall into a companion DM', () => {
     expectNothingPrivate(await useMemoryTool(context, {
       action: 'shared_background', contact_a: vesperId, contact_b: morganId,
     }));
+  });
+
+  // The answer lands in the chat, so the worker's own channel does not decide.
+  it('holds a worker to the conversation that spawned it', async () => {
+    const workerRecall = async (spawnedFrom: string): Promise<string[]> => {
+      const context = workerTurn(spawnedFrom);
+      return [
+        ...await runWithRequestContext(context, async () => (
+          await recall({ channelId: WORKER_CHANNEL, trust: 'regular', room: 'invite_only', spawnedFrom })
+        )),
+        await useMemoryTool(context, { action: 'search', query: 'lantern canal walk', limit: 25 }),
+      ];
+    };
+
+    for (const output of await workerRecall(HUMAN_DM)) expect(output).toContain(PRIVATE.reflection);
+    // Same channel, same retriever: nor may it see what the first worker left in the cache.
+    for (const output of await workerRecall(COMPANION_DM)) expectNothingPrivate(output);
+    for (const params of [
+      { action: 'timeline', date: '2026-07-10' },
+      { action: 'episode_search', query: 'lantern walk' },
+    ]) {
+      expectNothingPrivate(await useMemoryTool(workerTurn(COMPANION_DM), params));
+    }
   });
 });
 

@@ -126,13 +126,15 @@ describe('createToolchainCapabilities read_file', () => {
       fileRead,
       fsReadMaxBytes: 123_456,
     });
-    const inRoom = (channelId: string) => runWithRequestContext({
+    const inRoom = (channelId: string, audienceChannelId?: string) => runWithRequestContext({
       callType: 'tool', purpose: 'agent.turn', channelId, viewerTrustLevel: 'primary', viewerChannelPrivacy: 'private',
+      ...(audienceChannelId ? { audienceChannelId } : {}),
     }, async () => ({ read: await read_file('notes/operation.md'), list: await list_files() }));
 
+    const companionDm = 'companion-dm:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222';
     const refused = { error: expect.stringContaining('companion DM') };
-    expect(await inRoom('companion-dm:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222'))
-      .toEqual({ read: refused, list: refused });
+    expect(await inRoom(companionDm)).toEqual({ read: refused, list: refused });
+    expect(await inRoom('subagent:worker', companionDm)).toEqual({ read: refused, list: refused });
     expect(fileRead).not.toHaveBeenCalled();
     expect(fsList).not.toHaveBeenCalled();
     expect(await inRoom('api:owner')).toEqual({ read: page, list: { paths: ['notes/operation.md'] } });

@@ -340,7 +340,9 @@ Memory access is not similarity-only:
   record's sensitivity label. So is an unknown source: no recorded
   conversation, a channel without a privacy label, or a label that awaits
   review. Relationship facts record no source, so none are shown. The trust
-  ceilings still apply to what remains.
+  ceilings still apply to what remains. A subagent or shard runs in a channel of
+  its own, so its turn also names the conversation that spawned it
+  (`audienceChannelId`), and that conversation decides.
 - **Companion DMs get no record without a source conversation.** Wiki pages,
   workspace files, projects, the values journal, human contacts, restricted
   journal notes and the companion's physical place do not say which

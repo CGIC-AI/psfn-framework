@@ -49,6 +49,7 @@ export function resolveViewerContextFromRequest(): SessionSearchViewerContext {
   const channelVisibility = normalizeChannelPrivacy(requestContext?.viewerChannelPrivacy);
   return {
     ...(channelId ? { channelId } : {}),
+    ...(requestContext?.audienceChannelId ? { audienceChannelId: requestContext.audienceChannelId } : {}),
     ...(trustLevel ? { trustLevel } : {}),
     ...(channelVisibility ? { channelVisibility } : {}),
     ...(typeof requestContext?.viewerIsDirectMessage === 'boolean'
@@ -129,7 +130,7 @@ export function viewerAdmitsSensitivity(
   level: SensitivityLevel,
   viewer: SessionSearchViewerContext = resolveViewerContextFromRequest(),
 ): boolean {
-  if (isCompanionDmChannel(viewer.channelId)) return false;
+  if (isCompanionDmChannel(viewer.audienceChannelId ?? viewer.channelId)) return false;
   return getAllowedSensitivities(
     resolveSessionSearchViewerTrustLevel(viewer.trustLevel),
     { channelPrivacy: resolveSessionSearchViewerVisibility(viewer), broadcast: false },

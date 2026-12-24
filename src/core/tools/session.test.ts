@@ -504,12 +504,18 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
     });
   }
 
-  type Room = { channelId: string; trust: 'primary' | 'trusted' | 'public'; privacy: 'private' | 'invite_only' };
+  type Room = {
+    channelId: string;
+    audienceChannelId?: string;
+    trust: 'primary' | 'trusted' | 'regular' | 'public';
+    privacy: 'private' | 'invite_only';
+  };
   function asRoom<T>(room: Room, fn: () => Promise<T>): Promise<T> {
     return runWithRequestContext({
       callType: 'tool',
       purpose: 'agent.turn.prompt',
       channelId: room.channelId,
+      ...(room.audienceChannelId ? { audienceChannelId: room.audienceChannelId } : {}),
       viewerTrustLevel: room.trust,
       viewerChannelPrivacy: room.privacy,
     }, fn);
@@ -650,6 +656,13 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
     expect(await surfaces(icpRoom, unknown)).toEqual({ listed: false, resumed: false, snippets: [] });
     const owner = await surfaces(rooms[0], unknown);
     expect(owner.listed && owner.resumed && owner.snippets.length === 1).toBe(true);
+
+    // A worker runs in a channel of its own but answers into the conversation that spawned it.
+    const worker: Room = { channelId: 'subagent:worker', trust: 'regular', privacy: 'invite_only' };
+    expect(await surfaces({ ...worker, audienceChannelId: ICP_DM }, unknown))
+      .toEqual({ listed: false, resumed: false, snippets: [] });
+    const ownersWorker = await surfaces({ ...worker, audienceChannelId: rooms[0].channelId }, unknown);
+    expect(ownersWorker.listed && ownersWorker.resumed && ownersWorker.snippets.length === 1).toBe(true);
   });
 
   it('gates raw messages of a DM that holds only private system notes on their stamp', async () => {

@@ -323,8 +323,9 @@ describe('createMemoryCapabilities session_search', () => {
       pushEvidence: vi.fn(),
       companionId: '11111111-1111-4111-8111-111111111111',
     });
-    const recall = (channelId: string) => runWithRequestContext({
+    const recall = (channelId: string, audienceChannelId?: string) => runWithRequestContext({
       channelId,
+      ...(audienceChannelId ? { audienceChannelId } : {}),
       viewerTrustLevel: 'primary',
       viewerChannelPrivacy: 'private',
       viewerMemorySubjectContactId: 'contact:viewer',
@@ -337,6 +338,7 @@ describe('createMemoryCapabilities session_search', () => {
     }));
 
     expect(await recall(companionDm)).toEqual({ found: [base.text], byId: null });
+    expect(await recall('subagent:worker', companionDm)).toEqual({ found: [base.text], byId: null });
     expect(await recall('api:owner')).toEqual({ found: [human.text, base.text], byId: human.text });
   });
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ActiveConcern } from '../../shared/contracts/intention-contracts.js';
-import { filterConcernsForViewer } from './concern-visibility.js';
+import { runWithRequestContext } from '../../primitives/llm/request-context.js';
+import { filterConcernsForViewer, resolveConcernViewerFromRequest } from './concern-visibility.js';
 
 function concern(id: string, overrides: Partial<ActiveConcern> = {}): ActiveConcern {
   return {
@@ -95,6 +96,17 @@ describe('filterConcernsForViewer (xz8m1)', () => {
       canonicalContactKey: 'contact-sibling',
     });
     expect(visible.map(item => item.id)).toEqual(['formed-with-sibling']);
+  });
+
+  it('gives a worker spawned from a companion DM no companion-wide thread (2dkv1)', async () => {
+    const visibleToWorkerOf = (audienceChannelId: string) => runWithRequestContext({
+      channelId: 'subagent:worker', audienceChannelId, viewerTrustLevel: 'regular', viewerChannelPrivacy: 'invite_only',
+    }, async () => filterConcernsForViewer(threads, resolveConcernViewerFromRequest()).map(item => item.id));
+
+    expect(await visibleToWorkerOf('api:owner')).toEqual(['companion-wide-personal', 'companion-wide-public']);
+    expect(await visibleToWorkerOf(
+      'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    )).toEqual([]);
   });
 
   it('withholds personal threads on a broadcast surface even for primary trust', () => {

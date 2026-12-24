@@ -165,7 +165,7 @@ export async function captureTurnMemorySnapshot(
     ? await deps.memoryStore.getRecentContactShape(canonicalContactId)
     : undefined;
   const access: RetrievalAccessOptions = {
-    audienceChannelId: channelId,
+    audienceChannelId: roomVisibility.conversationScope?.audienceChannelId ?? channelId,
     accessScope: effectiveAccessScope,
     trustLevel: effectiveTrust,
     channelPrivacy,

@@ -18,7 +18,7 @@ import {
   canViewerReadStoredSession,
   resolveViewerContextFromRequest,
 } from '../../../core/session/session-viewer-access.js';
-import { getRequestContext } from '../../../primitives/llm/request-context.js';
+import { getRequestContext, resolveAudienceChannelId } from '../../../primitives/llm/request-context.js';
 import {
   createSubjectAuthorizedMemoryStore,
   memorySubjectAccessContextFromCorrelation,
@@ -299,7 +299,7 @@ export function createMemoryCapabilities(options: CreateMemoryCapabilitiesOption
   // (psfn-framework-2dkv1).
   const isReadable = (memory: PurrMemory): boolean => (
     isMemoryOwnedByCompanion(memory, options.companionId)
-    && !isMemoryWithheldFromCompanionDm(memory, getRequestContext()?.channelId)
+    && !isMemoryWithheldFromCompanionDm(memory, resolveAudienceChannelId())
   );
 
   const memory_search = async (

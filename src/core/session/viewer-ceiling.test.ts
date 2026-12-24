@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { runWithRequestContext } from '../../primitives/llm/request-context.js';
+import { resolveConversationScopeFromMetadata } from './conversation-scope.js';
 import {
   capChannelPrivacyToCeiling,
+  capConversationScopeToCeiling,
   captureViewerCeilingFromRequest,
   capTrustLevelToCeiling,
   hasAdmittedViewerContext,
@@ -33,5 +35,18 @@ describe('viewer ceiling (psfn-framework-mzytp)', () => {
       expect(() => captureViewerCeilingFromRequest('Test spawn')).toThrow(/Test spawn refused/);
     });
     expect(() => captureViewerCeilingFromRequest('Test spawn')).toThrow(/no admitted viewer context/);
+  });
+
+  it('keeps the conversation the work goes back to, also for the worker of a worker (2dkv1)', async () => {
+    const scope = resolveConversationScopeFromMetadata({ channelId: 'subagent:outer', isDirectMessage: undefined });
+    const outer = capConversationScopeToCeiling(scope, TRUSTED_GROUP);
+    expect(outer).toMatchObject({ channelId: 'subagent:outer', audienceChannelId: 'api:group' });
+
+    await runWithRequestContext({
+      channelId: outer.channelId, audienceChannelId: outer.audienceChannelId,
+      viewerTrustLevel: 'trusted', viewerChannelPrivacy: 'invite_only',
+    }, async () => {
+      expect(captureViewerCeilingFromRequest('Test spawn')).toEqual(TRUSTED_GROUP);
+    });
   });
 });

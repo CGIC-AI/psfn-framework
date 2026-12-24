@@ -400,6 +400,7 @@ export async function projectBiographicalContext(
     return { promptSection: '', disclosureSources: [], admittedClaimIds: [], withheld: [] };
   }
   const destinationChannelId = turn.conversationScope.channelId;
+  const audienceChannelId = turn.conversationScope.audienceChannelId ?? destinationChannelId;
 
   const selfClaims = await deps.store.listClaims({
     subject: turn.companionSubject,
@@ -630,7 +631,7 @@ export async function projectBiographicalContext(
     if (
       appliedGrant?.grantedSensitivity !== 'public'
       && currentSources.some(source => (
-        isWithheldFromCompanionDm(destinationChannelId, { channelId: source.sourceChannelId })
+        isWithheldFromCompanionDm(audienceChannelId, { channelId: source.sourceChannelId })
       ))
     ) {
       withheld.push({

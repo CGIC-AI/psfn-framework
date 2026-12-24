@@ -1,6 +1,6 @@
 import type { FsListView, GatewayREPLCapabilities, SandboxBudgetRef } from './contracts.js';
 import { isJournalPath, JOURNAL_PATH_REFUSAL } from '../../integrations/journal/path-guard.js';
-import { getRequestContext } from '../../../primitives/llm/request-context.js';
+import { resolveAudienceChannelId } from '../../../primitives/llm/request-context.js';
 import { isCompanionDmChannel } from '../../../shared/contracts/companion-channels.js';
 import {
   FILESYSTEM_READ_PAGE_CONTRACT,
@@ -46,7 +46,7 @@ interface CreateToolchainCapabilitiesOptions {
  * run in a companion DM neither reads nor lists them (psfn-framework-2dkv1).
  */
 function companionDmRefusal(): { error: string } | undefined {
-  return isCompanionDmChannel(getRequestContext()?.channelId)
+  return isCompanionDmChannel(resolveAudienceChannelId())
     ? { error: 'workspace files are not readable from a companion DM' }
     : undefined;
 }

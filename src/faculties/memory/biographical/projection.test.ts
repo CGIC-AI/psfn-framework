@@ -167,6 +167,10 @@ describe('reviewed companion self roles and preferences', () => {
     expect([...result.admittedClaimIds].sort()).toEqual([own.id, published.id].sort());
     expect(result.promptSection).not.toMatch(/tea|soup|bread/u);
     expect((await project(h, dmWithV('discord:dm:other'))).admittedClaimIds).toHaveLength(5);
+    // A worker the chat spawned answers into it from a channel of its own.
+    const worker = await project(h, { ...inviteOnlyGroup('shard:worker'), audienceChannelId: COMPANION_DM });
+    expect([...worker.admittedClaimIds].sort()).toEqual([own.id, published.id].sort());
+    expect((await project(h, inviteOnlyGroup('shard:worker'))).admittedClaimIds).toHaveLength(5);
   });
 
   it.each(['origin-cross-room', 'future', 'expired', 'drift', 'intimate', 'foreign'] as const)(

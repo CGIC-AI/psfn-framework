@@ -393,6 +393,12 @@ export interface CorrelationMetadata extends LLMRequestMetadata {
    * model. Absence is deliberately ambiguous and must never grant self access.
    */
   requestAudience?: RequestAudience;
+  /**
+   * The conversation that receives the work product, when it is not
+   * `channelId`: a delegated worker runs in a channel of its own and answers
+   * into the conversation that spawned it. Never model supplied.
+   */
+  audienceChannelId?: string;
   viewerChannelPrivacy?: ChannelPrivacy;
   viewerIsDirectMessage?: boolean;
   /** Canonical contact resolved at ingress for subject-authorized memory access. Never model supplied. */
@@ -445,6 +451,7 @@ export const CORRELATION_METADATA_KEYS = [
   'viewerTrustLevel',
   'requesterProvenance',
   'requestAudience',
+  'audienceChannelId',
   'viewerChannelPrivacy',
   'viewerIsDirectMessage',
   'viewerMemorySubjectContactId',

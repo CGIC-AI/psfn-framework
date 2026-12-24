@@ -245,7 +245,7 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     status: na('publication status of this companion'),
   },
   subagent: {
-    spawn: inTool('the worker runs at no more than the spawning viewer (viewer-ceiling)'),
+    spawn: inTool('the worker runs at no more than the spawning viewer and answers to its conversation (viewer-ceiling)'),
     message: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
     wait: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
     cancel: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),

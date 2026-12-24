@@ -1350,7 +1350,7 @@ async function composeCompanionRuntime(
       options.memoryDeletionApprovalPort,
     );
   }
-  registerMarkdownJournalTools(agentLoop, pathSnapshot.workspaceRoot);
+  registerMarkdownJournalTools(agentLoop, pathSnapshot.workspaceRoot, sessionManager);
 
   const outboundSender: MessageSender = options.outboundSender ?? {
     send: async (channelId: string) => {

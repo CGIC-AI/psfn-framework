@@ -95,7 +95,7 @@ export function createProviderFactoryToolCatalog(): AgentTool<any>[] {
       intake: INTAKE_FIREWALL_OFF_SELF_AUTHORED_MUTATION_RUNTIME,
     }), createProjectsTool(inert), createScheduleTool(inert),
     createNorthStarTool(inert), createNotifyTool(inert),
-    createGenerateImageTool(inert), createSelfieTool(inert), createSubagentTool(inert),
-    createJournalTool(inert), createPublicationTool(inert),
+    createGenerateImageTool(inert), createSelfieTool(inert), createSubagentTool(inert, inert),
+    createJournalTool(inert, inert), createPublicationTool(inert),
   ];
 }

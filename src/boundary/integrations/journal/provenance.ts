@@ -1,8 +1,9 @@
 import { getRequestContext } from '../../../primitives/llm/request-context.js';
 import { getAllowedSensitivities } from '../../../system/trust/policy.js';
 import {
-  canViewerReadSessionChannel,
+  canViewerReadStoredSession,
   resolveViewerContextFromRequest,
+  type SessionPrivacyLookup,
 } from '../../../core/session/session-viewer-access.js';
 import {
   resolveSessionSearchViewerTrustLevel,
@@ -20,7 +21,7 @@ import {
  * conversation asks, so every note carries where it came from and reads
  * apply the same trust/room gate as transcript and memory reads:
  * - `conversation`: written in one conversation; readable wherever that
- *   conversation's content is readable (canViewerReadSessionChannel).
+ *   conversation's content is readable (canViewerReadStoredSession).
  * - `restricted`: written by self-directed or internal synthesis, merged from
  *   several sources, or legacy (no header); readable only where confidential
  *   material is (primary trust in a private room).
@@ -122,9 +123,12 @@ function viewerAdmitsConfidential(viewer: SessionSearchViewerContext): boolean {
 }
 
 export function canViewerReadJournalNote(
+  sessions: SessionPrivacyLookup,
   provenance: JournalProvenance,
-  viewer: SessionSearchViewerContext = resolveViewerContextFromRequest(),
 ): boolean {
-  if (provenance.scope === 'conversation') return canViewerReadSessionChannel(viewer, provenance.channelId);
+  const viewer = resolveViewerContextFromRequest();
+  if (provenance.scope === 'conversation') {
+    return canViewerReadStoredSession(viewer, sessions, provenance.channelId);
+  }
   return viewerAdmitsConfidential(viewer);
 }

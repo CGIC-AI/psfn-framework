@@ -812,11 +812,12 @@ export class SessionManager implements SessionManagerTypeSurface {
   }
 
   /**
-   * Stored privacy of the session a read of `channelId` reaches: routed
-   * exactly as getRecentMessages and focus resolve it (psfn-framework-bioqw).
+   * Stored privacy of exactly the session `channelId` names
+   * (psfn-framework-bioqw). Viewer gates ask it about other conversations from
+   * inside a turn, so the mutable active context must never answer for them.
    */
   getSessionStoredPrivacy(channelId: string): SessionStoredPrivacy | null {
-    return this.store.getSessionStoredPrivacy(this.resolveSessionChannelId(channelId));
+    return this.store.getSessionStoredPrivacy(this.resolveStoredSessionId(channelId));
   }
 
   /** Every journal session of the conversation `sessionId` belongs to (d5e0p.8). */

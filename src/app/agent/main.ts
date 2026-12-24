@@ -1507,7 +1507,7 @@ async function main(): Promise<void> {
   });
 
   // Journal tools — durable markdown notes in the personal workspace.
-  registerMarkdownJournalTools(agentLoop, pathSnapshot.workspaceRoot);
+  registerMarkdownJournalTools(agentLoop, pathSnapshot.workspaceRoot, sessionManager);
 
   // Validate tool wiring — catch misconfigured tools before they crash at invocation
   agentLoop.validateToolWiring('gateway', gateway, DEFAULT_GATEWAY_TOOL_METADATA_COVERAGE);

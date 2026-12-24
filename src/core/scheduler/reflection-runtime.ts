@@ -74,6 +74,7 @@ export async function wireReflectionRuntime(
   }
 
   target.registerTool(createScheduleTool({
+    sessions: runtimeOptions.sessionManager,
     scheduler,
     agentLoop,
     sender,

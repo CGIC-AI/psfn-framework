@@ -706,6 +706,6 @@ export function wireSubagentRuntime(options: SubagentRuntimeOptions): SubagentRu
     automataLifecyclePort: options.automataLifecyclePort,
     hostExecution: options.hostExecution ?? null,
   });
-  options.agentLoop.registerTool(createSubagentTool(subagentFaculty), 'core');
+  options.agentLoop.registerTool(createSubagentTool(subagentFaculty, options.sessionManager), 'core');
   return { foldReviewController, subagentFaculty };
 }

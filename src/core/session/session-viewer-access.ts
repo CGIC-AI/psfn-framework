@@ -86,17 +86,20 @@ export interface SessionPrivacyLookup {
 
 /**
  * Gate for a surface that reads one persisted session by channel or session
- * id (raw recent messages, focus transcripts, wake_return writes). The lookup
- * routes the id exactly as the read does and returns the reached session's
- * logical channel and stored privacy; an id with no persisted session is
- * gated on its channel classification.
+ * id (raw recent messages, focus transcripts, wake_return writes), or a record
+ * that belongs to one (scheduled items, automata tasks, journal notes). The
+ * lookup returns the logical channel and stored privacy of the session the id
+ * names; an id with no persisted session is gated on its channel
+ * classification. Without a lookup nothing says that a conversation is not a
+ * private one, so every other conversation counts as private.
  */
 export function canViewerReadStoredSession(
   viewer: SessionSearchViewerContext,
-  sessions: SessionPrivacyLookup,
+  sessions: SessionPrivacyLookup | undefined,
   channelId: string,
 ): boolean {
   if (viewer.channelId !== undefined && viewer.channelId === channelId) return true;
+  if (!sessions) return canViewerReadSessionChannel(viewer, channelId, 'private');
   const stored = sessions.getSessionStoredPrivacy(channelId);
   return canViewerReadSessionChannel(viewer, stored?.channelId ?? channelId, stored?.storedChannelPrivacy ?? undefined);
 }

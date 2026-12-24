@@ -2058,6 +2058,8 @@ export interface RuntimeConfigHooks {
   /** A changed models.json: the registry now in force on the config that changed. */
   refreshModels?: (registry?: CanonicalModelRegistry) => void;
   refreshCapabilities?: () => void;
+  /** Saved settings.json values for the keys a save reaches without a restart (LIVE_SETTINGS_FIELDS). */
+  applyLiveSettings?: (settings: Readonly<Record<string, unknown>>) => void;
   invalidatePromptPrefixCache?: (reason?: string) => void;
   persistPromotedExtendedTools?: (toolNames: readonly string[]) => void | Promise<void>;
 }

@@ -18,6 +18,7 @@ import {
   resolveReflectionMetacognitionJournalPath,
 } from '../../persistence/layout.js';
 import type { CharacterCardV2 } from '../../core/identity/types.js';
+import { createOwnerFileConfigStore } from '../../system/config/config-store.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { PER_COMPANION_OWNER_FILES } from '../../system/config/settings-contract.js';
 import type { LLMProviderPort } from '../../core/agent/contracts.js';
@@ -65,6 +66,7 @@ describe('createInProcessGardenAdminContract per-companion dataDir rooting (dnll
     sessionsDir = join(companionDataDir, 'sessions');
     mkdirSync(systemDataDir, { recursive: true });
     mkdirSync(sessionsDir, { recursive: true });
+    writeFileSync(join(systemDataDir, 'settings.json'), '{}\n', 'utf-8');
     // The contract eagerly resolves the companion name from the character card.
     writeFileSync(
       join(companionDataDir, 'character.json'),
@@ -150,6 +152,8 @@ describe('createInProcessGardenAdminContract per-companion dataDir rooting (dnll
       config,
       embeddingService: null,
       promptState: createPromptStatePort({}),
+      startupRuntimeSettings: createOwnerFileConfigStore({ dataDir: systemDataDir, companionDataDir })
+        .loadEffectiveRuntimeSettings(),
     });
   }
 

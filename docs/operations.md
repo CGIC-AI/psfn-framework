@@ -736,8 +736,7 @@ restart. In the gateway that covers model routing, which reads the registry per
 call, and the CogSec intake screeners, whose L2/L3/vision models are
 re-resolved and re-verified against the provider backend; a reload that fails
 to parse, or a screener selection that would not start, is logged and the
-running selection stays. Other owner files load at startup and need a restart
-after a direct edit unless their own section says otherwise.
+running selection stays.
 
 A companion does not take over an edit that drops a slot its
 `modelPurposeSelection` uses: its Garden shows `models` as diverged and names the
@@ -745,6 +744,18 @@ slot. The gateway has taken the edit over by then and refuses the calls that ask
 for that slot, so put the slot back, or change the selection and restart the
 agent. A Garden refuses such a save while its own companion's saved selection
 uses the slot.
+
+`settings.json` is not reloaded. A save in the Garden reaches the companion
+that Garden belongs to at once, but only for the settings the companion reads
+from its config whenever it needs them. For every other setting, and for the
+other companions of a fleet, the Garden says after the save which processes to
+restart, and its settings page keeps naming the waiting settings until then,
+direct edits of the file included. `LIVE_SETTINGS_FIELDS` and
+`RESTART_REQUIRED_SETTINGS_FIELDS` in `src/system/config/settings-contract.ts`
+say which is which.
+
+Other owner files load at startup and need a restart after a direct edit unless
+their own section says otherwise.
 
 ## Owner-file contract upgrades
 

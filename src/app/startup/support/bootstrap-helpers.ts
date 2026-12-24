@@ -39,7 +39,6 @@ import {
 } from '../../../system/config/observer-eval-sidecar-config.js';
 import {
   loadCompanionSettingsOverlay,
-  resolveEffectiveRuntimeSettings,
 } from '../../../system/config/settings-overlay.js';
 import { assertModelPurposeSelectionResolvable } from '../../../system/config/model-selection-config.js';
 import type { GatewaySystemDataWriterPort } from '../../../boundary/gateway/system-data-writer.js';
@@ -63,6 +62,8 @@ export interface StartupConfigHydrationResult {
   runtimePathLayout: RuntimePathSnapshot['runtimePathLayout'];
   pathSnapshot: RuntimePathSnapshot;
   settingsDomains: SettingsDomainSplit;
+  /** settings.json with this companion's overlay, as this process loaded it. */
+  effectiveRuntimeSettings: EditableSettings;
   modelsLoadResult: ModelsLoadResult;
   providersLoadResult: ProvidersLoadResult;
   trustPolicyConfig: TrustPolicyConfig;
@@ -136,10 +137,11 @@ function createDefaultConfigStore(options: {
 /**
  * The companion runs on a credential-free copy of the process config, and the
  * Garden on another copy. A model change (a Garden save, or a models.json edit
- * its watcher picks up) lands on the Garden's copy, and the hooks on the process
- * config carry it on: the new registry goes to the copy the companion reads, and
- * the refresh to the agent running on it. Without this a model switch is
- * reported as applied and changes nothing until the agent restarts.
+ * its watcher picks up) or a saved setting lands on the Garden's copy, and the
+ * hooks on the process config carry it on: the new registry and the live settings
+ * go to the copy the companion reads, and the refresh to the agent running on it.
+ * Without this a change is reported as applied and does nothing until the agent
+ * restarts. Some of its tools ask the process config, so that takes them too.
  */
 export function createCompanionCoreConfig(config: SubstrateConfig): CoreSubstrateConfig {
   const hooks = (config.runtimeHooks ??= {});
@@ -159,6 +161,10 @@ export function createCompanionCoreConfig(config: SubstrateConfig): CoreSubstrat
       applySettings(coreConfig, { modelRegistry: registry });
     }
     coreConfig.runtimeHooks?.refreshModels?.(registry);
+  };
+  hooks.applyLiveSettings = (settings) => {
+    applySettings(config, settings as EditableSettings);
+    applySettings(coreConfig, settings as EditableSettings);
   };
   hooks.refreshCapabilities = () => {
     coreConfig.runtimeHooks?.refreshCapabilities?.();
@@ -274,15 +280,11 @@ export function hydrateCanonicalStartupConfig(
     env,
   });
   assertPersistenceCutoverReady(buildPersistenceCutoverOptionsFromConfig(config, env));
-  const startupRuntimeSettings = configStore.loadStartupRuntimeSettings();
-  const { settingsDomains } = startupRuntimeSettings;
+  const { settingsDomains } = configStore.loadStartupRuntimeSettings();
   // Per-companion overlay (dnll.1): deep-merge companion-data/settings.overlay.json
   // over the global runtime settings for the whitelisted keys. Absent overlay =
   // byte-identical to the global settings.
-  const effectiveRuntimeSettings = resolveEffectiveRuntimeSettings(
-    settingsDomains.runtime,
-    companionDataDir,
-  );
+  const effectiveRuntimeSettings = configStore.loadEffectiveRuntimeSettings();
   applySettings(config, effectiveRuntimeSettings);
   bindCompanionObserverEvalSidecar(config);
   validateObserverEvalSidecarStartupConfig(config, pathSnapshot);
@@ -473,6 +475,7 @@ export function hydrateCanonicalStartupConfig(
     runtimePathLayout,
     pathSnapshot,
     settingsDomains,
+    effectiveRuntimeSettings,
     modelsLoadResult,
     providersLoadResult,
     trustPolicyConfig,

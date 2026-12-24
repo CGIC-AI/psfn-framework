@@ -1,7 +1,6 @@
 import { resolveCandidates } from '../../../primitives/llm/model-hint-routing.js';
 import { resolveRoutingCandidates } from '../../../primitives/llm/routing.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
-import type { EditableSettings } from '../../../system/settings.js';
 import type {
   EffectiveModelSelectionProjection,
   EffectiveModelSelectionView,
@@ -29,12 +28,14 @@ function toChatSelectionView(
  * the wire, so the shared gateway resolver deliberately ignores any gateway
  * process-local selection. Passing the effective companion slot as a hint here
  * mirrors that production path while leaving the fleet catalog untouched.
+ *
+ * `config` has to hold the selection the companion runs on. The Garden's own
+ * config holds the saved one, which the companion uses only after a restart.
  */
 export function buildEffectiveModelSelectionProjection(
   config: SubstrateConfig,
-  effectiveRuntimeSettings: EditableSettings,
 ): EffectiveModelSelectionProjection {
-  const selectedSlotKey = effectiveRuntimeSettings.modelPurposeSelection?.chat;
+  const selectedSlotKey = config.modelPurposeSelection?.chat;
   const candidate = resolveCandidates(
     config,
     'chat',

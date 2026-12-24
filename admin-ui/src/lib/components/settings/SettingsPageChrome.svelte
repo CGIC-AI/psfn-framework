@@ -1,19 +1,22 @@
 <script lang="ts">
   import GardenPageHeader from '$lib/components/garden/GardenPageHeader.svelte';
+  import type { AdminSettingsData } from '$lib/types';
   import type { SaveFeedbackState } from '../../../routes/settings/settings-page-helpers';
 
   let {
     dirty,
     feedback,
+    status,
     onDismiss,
   } = $props<{
     dirty: boolean;
     feedback: SaveFeedbackState | null;
+    status: AdminSettingsData['status'] | undefined;
     onDismiss: () => void;
   }>();
 
-  // Persistent feedback (errors, and successes that skipped owner files) carries
-  // a manual dismiss affordance; auto-dismissing successes do not.
+  // Persistent feedback (errors, and successes that leave something to do)
+  // carries a manual dismiss affordance; auto-dismissing successes do not.
   let persistent = $derived(feedback !== null && feedback.autoDismissMs === null);
 </script>
 
@@ -46,5 +49,11 @@
         Dismiss
       </button>
     {/if}
+  </div>
+{:else if status?.status === 'degraded'}
+  <!-- Not dismissable: it is about the running processes, not about the last save,
+       whose message already says it while that is on the page. -->
+  <div role="status" class="px-4 py-2.5 rounded-lg text-sm font-medium break-words bg-gold-50 text-gold-700 border border-gold-300">
+    {status.detail}
   </div>
 {/if}

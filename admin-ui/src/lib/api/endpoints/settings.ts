@@ -65,6 +65,7 @@ export function updateSettings(
         ok: typeof parsed.ok === 'boolean' ? parsed.ok : true,
         message: typeof parsed.message === 'string' ? parsed.message : 'Settings updated',
         ...(validationErrors ? { validationErrors } : {}),
+        ...(parsed.status ? { status: parsed.status as ConfigUpdateResult['status'] } : {}),
       };
     }
 

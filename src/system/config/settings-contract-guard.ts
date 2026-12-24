@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  FILE_ONLY_SETTINGS_FIELDS,
+  LIVE_SETTINGS_FIELDS,
+  RESTART_REQUIRED_SETTINGS_FIELDS,
   buildSettingsContractData,
   ownerFileScope,
   type SettingsContractData,
@@ -167,10 +170,13 @@ export function verifySettingsContractGuard(
     }
   }
 
+  const saveDecisions: readonly string[] = [
+    ...LIVE_SETTINGS_FIELDS, ...FILE_ONLY_SETTINGS_FIELDS, ...RESTART_REQUIRED_SETTINGS_FIELDS,
+  ];
   for (const [fieldKey, field] of Object.entries(contractData.fields)) {
-    const exposure = SETTINGS_GARDEN_FIELD_EXPOSURE[
-      fieldKey as keyof typeof SETTINGS_GARDEN_FIELD_EXPOSURE
-    ];
+    const exposure = (SETTINGS_GARDEN_FIELD_EXPOSURE as Partial<
+      Record<string, { surface: string }>
+    >)[fieldKey];
     if (!subsystemIds.has(field.ownerSubsystem)) {
       errors.push(`Field "${fieldKey}" references unknown owner subsystem "${field.ownerSubsystem}".`);
       continue;
@@ -182,13 +188,19 @@ export function verifySettingsContractGuard(
         + `"${field.ownerSubsystem}" owner file "${subsystem.ownerFile}".`,
       );
     }
+    if (field.ownerFile === SETTINGS_FILE_NAME && saveDecisions.filter(key => key === fieldKey).length !== 1) {
+      errors.push(
+        `Field "${fieldKey}" must be in exactly one of LIVE_SETTINGS_FIELDS, FILE_ONLY_SETTINGS_FIELDS and `
+        + 'RESTART_REQUIRED_SETTINGS_FIELDS: decide whether a save reaches the running companion.',
+      );
+    }
     if (field.deprecated) {
       continue;
     }
     if (!uiFieldExposureKeys.has(fieldKey)) {
       errors.push(`Field "${fieldKey}" is missing Garden UI exposure metadata.`);
     }
-    if (exposure.surface === 'advanced') {
+    if (exposure?.surface === 'advanced') {
       if (field.ownerSubsystem !== 'runtime') {
         errors.push(
           `Advanced field "${fieldKey}" must remain runtime-owned because Garden advanced editors read from runtime config.`,

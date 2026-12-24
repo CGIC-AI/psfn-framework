@@ -5,6 +5,8 @@ import { createConnection } from 'node:net';
 import { resolve } from 'node:path';
 
 import { GatewayServer } from '../../../boundary/gateway/server.js';
+import { createPostgresPool } from '../../../persistence/postgres.js';
+import { PostgresModelUsageStore } from '../../../persistence/postgres/model-usage-store.js';
 import { EventBus } from '../../../shared/event-bus.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import { testShadowIntakeScreening } from '../../../test-support/intake-screening.js';
@@ -115,7 +117,12 @@ class IdlePurityProductionAgent {
 }
 
 export interface IdlePurityRuntimeHarness {
+  readonly gateway: GatewayServer;
   readonly modelRequestCount: number;
+  /** Read one Garden route as the running agent process serves it. */
+  readAdminJson(path: string): Promise<unknown>;
+  /** Replace the agent process; the gateway, the files and the database stay. */
+  restartAgent(): Promise<void>;
   schedulerTaskIds(): Promise<readonly string[]>;
   stop(): Promise<void>;
 }
@@ -127,6 +134,28 @@ function deterministicEmbedding(text: string): Float32Array {
     values[slot] = (values[slot] ?? 0) + (text.charCodeAt(index) % 31) / 31;
   }
   return values;
+}
+
+/**
+ * The production gateway migrates the usage ledger before an agent reads it.
+ * Without the tables each agent start spends its whole readiness retry budget
+ * (25 s) and boots degraded.
+ */
+async function migrateModelUsageLedger(
+  databaseUrl: string,
+  companion: IcpCertificationCompanionFixture,
+): Promise<void> {
+  const pool = createPostgresPool(databaseUrl, {
+    applicationName: 'psfn-idle-purity-model-usage-migration',
+    max: 1,
+    schema: companion.postgresSchema,
+    role: companion.postgresRole,
+  });
+  try {
+    await new PostgresModelUsageStore(pool, { companionId: companion.companionId }).waitUntilReady();
+  } finally {
+    await pool.end();
+  }
 }
 
 async function waitForSocket(path: string): Promise<void> {
@@ -215,6 +244,7 @@ export async function startIdlePurityRuntimeHarness(input: {
       loadAgentConfig(companion.env),
       { seedDir: companion.env.CONFIG_DIR },
     );
+    await migrateModelUsageLedger(input.databaseUrl, companion);
     gateway = new GatewayServer({
       socketPath: input.fixture.gatewaySocketPath,
       llmProvider: new LLMClient(config),
@@ -248,8 +278,15 @@ export async function startIdlePurityRuntimeHarness(input: {
     await waitForSocket(adminTransportEndpoint.socketPath);
     const adminProxy = new GardenAdminTransportProxy(adminTransportEndpoint);
     return {
+      gateway,
       get modelRequestCount() {
         return modelServer.requests.length;
+      },
+      readAdminJson: async path => await adminProxy.requestJson(path, {}),
+      async restartAgent() {
+        await agent?.stop();
+        agent = await IdlePurityProductionAgent.start(companion);
+        await waitForSocket(adminTransportEndpoint.socketPath);
       },
       async schedulerTaskIds() {
         return parseSchedulerTaskIds(await adminProxy.requestJson('/api/admin/scheduler', {}));

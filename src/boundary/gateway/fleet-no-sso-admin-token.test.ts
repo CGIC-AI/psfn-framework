@@ -304,9 +304,15 @@ describe('fleet with no SSO provider: full ADMIN_TOKEN access', () => {
       keyed.response as never,
     );
     expect(serve).toHaveBeenCalledOnce();
+    // The key wins over a session that ended but left its cookie, as it does at the socket.
+    await router.handle(gatewayRequest({
+      method: 'GET', path: '/companion-ui/',
+      headers: { cookie: `psfn_token=${ADMIN_TOKEN}; __Host-psfn_session=${'f'.repeat(43)}` },
+    }), responseProbe().response as never);
+    expect(serve).toHaveBeenCalledTimes(2);
     const anonymous = responseProbe();
     await router.handle(gatewayRequest({ method: 'GET', path: '/companion-ui/' }), anonymous.response as never);
-    expect(serve).toHaveBeenCalledOnce();
+    expect(serve).toHaveBeenCalledTimes(2);
     expect(anonymous.body()).toContain('Login with administrator token');
     expect(anonymous.body()).toContain('<form action="/fleet/login/companion-ui" method="post">');
   });

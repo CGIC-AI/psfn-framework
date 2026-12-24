@@ -221,12 +221,14 @@ describe('unified Fleet SSO origin provenance', () => {
     expect(broker.resolveAuthorizationContext).not.toHaveBeenCalled();
   });
 
-  it('distinguishes a denied Companion UI session from an authorization outage', async () => {
+  it.each([
+    'session_expired', 'session_revoked', 'role_absent',
+  ] as const)('offers a sign-in that returns to the app for a session denied as %s, and tells an outage apart', async denial => {
     const companionId = createCompanionId('11111111-1111-4111-8111-111111111111');
     const { privateKey, publicKey } = generateKeyPairSync('ed25519');
     const broker = {
       resolveAuthorizationContext: vi.fn(async () => {
-        throw new FleetAuthorizationDeniedError('session_revoked');
+        throw new FleetAuthorizationDeniedError(denial);
       }),
     };
     const router = new GatewayFleetSsoRouter({
@@ -290,7 +292,8 @@ describe('unified Fleet SSO origin provenance', () => {
     expect(writeHead).toHaveBeenCalledWith(200, expect.objectContaining({
       'Content-Type': 'text/html; charset=utf-8',
     }));
-    expect(end).toHaveBeenCalledWith(expect.any(Buffer));
+    const page = String(end.mock.calls[0]?.[0]);
+    expect(page).toContain('href="/v1/fleet-auth/login?return_to=%2Fcompanion-ui%2F"');
 
     broker.resolveAuthorizationContext.mockRejectedValueOnce(
       new Error('fleet authorization database unavailable'),

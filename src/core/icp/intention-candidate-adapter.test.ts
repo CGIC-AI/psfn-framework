@@ -231,6 +231,17 @@ describe('ICP intention candidate adapter', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it('never carries a thread to a companion that was not formed in their own chat', async () => {
+    for (const filed of [concern(), concern({ source: 'agent', originIcpRootInitiationId: ROOT })]) {
+      const { adapter, submit } = harness({ concern: filed });
+      await expect(adapter.submit({
+        action,
+        payload: { channelId: 'human-dm', channelType: 'discord', content: 'Hi', concernIds: ['concern-1'] },
+      })).resolves.toEqual({ kind: 'blocked', reason: 'stale_provenance' });
+      expect(submit).not.toHaveBeenCalled();
+    }
+  });
+
   it('returns not_companion for a human contact so the existing sender remains authoritative', async () => {
     const { adapter, submit } = harness({ nonCompanion: true });
     await expect(adapter.submit({

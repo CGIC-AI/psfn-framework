@@ -1673,8 +1673,10 @@ describe('SleeptimeMemoryAgent', () => {
           decide: vi.fn(),
         },
       })).execute(makeSleeptimeAction());
+      const turn = reviewAgent.handleMessage.mock.calls[0]?.[0] as SubstrateMessage;
       return {
-        prompt: (reviewAgent.handleMessage.mock.calls[0]?.[0] as SubstrateMessage).content,
+        prompt: turn.content,
+        audience: turn.routing?.audienceChannelId,
         goals: (coreMemoryStore.rethink.mock.calls[0]?.[0] as { goals: string }).goals,
       };
     };
@@ -1689,6 +1691,8 @@ describe('SleeptimeMemoryAgent', () => {
     );
     expect(companionDm.prompt).toContain('Shall we visit the canal observatory?');
     expect(companionDm.prompt).not.toContain('Morgan');
+    // The turn's own prompt is held to what the chat may show.
+    expect(companionDm.audience).toMatch(/^companion-dm:/);
     // What was never shown to her grounds nothing either.
     expect(companionDm.goals).toBe('');
   });

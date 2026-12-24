@@ -1410,6 +1410,8 @@ export class SleeptimeMemoryAgent {
         content: prompt,
         timestamp: new Date(this.now()),
         routing: {
+          // What she writes here lands in this conversation's memories and blocks.
+          audienceChannelId: input.sessionId,
           workerExecution: createWorkerExecutionPolicy(WHISPER_WORKER_LANE),
         },
       });

@@ -20,7 +20,7 @@ export function getRequestContext(): Partial<CorrelationMetadata> | undefined {
  * has a channel of its own.
  */
 export function resolveAudienceChannelId(
-  context: Partial<CorrelationMetadata> | undefined = getRequestContext(),
+  context: Pick<Partial<CorrelationMetadata>, 'audienceChannelId' | 'channelId'> | undefined = getRequestContext(),
 ): string | undefined {
   return context?.audienceChannelId ?? context?.channelId;
 }

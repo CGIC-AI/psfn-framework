@@ -62,7 +62,7 @@ export function createSocialOutreachTurnEvaluator(
             nowMs,
           }),
           timestamp: new Date(nowMs),
-          routing: { source: 'terminal', privateTurnTrigger: true },
+          routing: { source: 'terminal', privateTurnTrigger: true, audienceChannelId: input.channelId },
         });
         const answer = slot.answer();
         if (!answer) return { action: 'decline' };

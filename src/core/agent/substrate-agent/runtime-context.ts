@@ -36,6 +36,7 @@ import type { TurnChannelBondInput } from '../../session/channel-bond.js';
 import type { SessionActorKind } from '../../session/turn-provenance.js';
 import {
   createGroupConversationScope,
+  resolveCompanionChatAudience,
   type ConversationScope,
 } from '../../session/conversation-scope.js';
 import type { EmotionAppraisalEntry } from '../../emotion/appraisal.js';
@@ -416,7 +417,7 @@ export function buildDynamicPromptTemplateVariables(
     // where personal material is admitted (o5wf5 sweep), and never in a
     // companion DM (2dkv1).
     ...buildSituatedLocationPromptVariables(
-      !isCompanionDmChannel(input.message.channelId)
+      !isCompanionDmChannel(resolveCompanionChatAudience(input.conversationScope) ?? input.message.channelId)
       && getAllowedSensitivities(input.trustLevel, {
         channelPrivacy: input.conversationScope.envelope.channelPrivacy,
         broadcast: input.conversationScope.envelope.broadcast,
@@ -563,14 +564,21 @@ export function buildRuntimeContext(input: {
     const raw = input.templateVariables?.extensions_mindspace_label;
     return typeof raw === 'string' ? raw.trim() : '';
   })();
+  // The remembered place is a room in somebody's home, or its twin by name, so
+  // a companion chat gets only a place its own turn carries.
+  const inCompanionChat = isCompanionDmChannel(
+    (input.conversationScope && resolveCompanionChatAudience(input.conversationScope)) ?? input.message.channelId,
+  );
   const situatedPresenceContext = buildSituatedPresenceContextBlock({
     message: input.message,
     ...(input.placesRegistry ? { placesRegistry: input.placesRegistry } : {}),
-    ...(input.coPresent && input.coPresent.length > 0 ? { coPresent: input.coPresent } : {}),
-    ...(input.emanationTracker ? { emanationTracker: input.emanationTracker } : {}),
     ...(input.worldPlaneMap ? { worldPlaneMap: input.worldPlaneMap } : {}),
     ...(input.worldNotes ? { worldNotes: input.worldNotes } : {}),
-    ...(input.situatedFallbackPlaceId ? { situatedFallbackPlaceId: input.situatedFallbackPlaceId } : {}),
+    ...(inCompanionChat ? {} : {
+      ...(input.coPresent && input.coPresent.length > 0 ? { coPresent: input.coPresent } : {}),
+      ...(input.emanationTracker ? { emanationTracker: input.emanationTracker } : {}),
+      ...(input.situatedFallbackPlaceId ? { situatedFallbackPlaceId: input.situatedFallbackPlaceId } : {}),
+    }),
     ...(mindspaceLabel ? { mindspaceLabel } : {}),
   });
   if (situatedPresenceContext) {

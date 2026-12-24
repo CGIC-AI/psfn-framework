@@ -3,6 +3,7 @@ import type { EmbeddingProviderPort } from '../../shared/contracts/embedding-pro
 import type { EventBus } from '../../shared/event-bus.js';
 import type { CorrelationMetadata } from '../../shared/contracts/runtime.js';
 import type { WikiRetrievalRequest } from '../../core/agent/contracts.js';
+import { resolveAudienceChannelId } from '../../primitives/llm/request-context.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { countTokens } from '../../primitives/llm/tokens.js';
 import type { WikiRetrievalSettings } from '../../shared/context-budget.js';
@@ -424,7 +425,7 @@ export class WikiRetrievalService {
   private resolveWikiRetrievalPlan(request: WikiRetrievalRequest): WikiRetrievalPlan | null {
     // A page does not say which conversation it came from, so a companion DM
     // gets none, as with the wiki tool's reads (psfn-framework-2dkv1).
-    if (isCompanionDmChannel(request.channelId)) return null;
+    if (isCompanionDmChannel(resolveAudienceChannelId(request))) return null;
     return resolveWikiRetrievalPlan({
       settings: this.deps.getSettings(),
       isDirectMessage: request.isDirectMessage,

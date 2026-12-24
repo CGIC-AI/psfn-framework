@@ -612,6 +612,12 @@ export interface MessageRoutingMetadata {
    */
   reflectionScope?: ReflectionScopeHint;
   /**
+   * The conversation an internal turn writes for. Set only by the server code
+   * that starts such a turn. The turn pipeline honours it on `internal:`
+   * channels and for companion chats alone, so it can only take material away.
+   */
+  audienceChannelId?: string;
+  /**
    * Scheduler-authored reflection stage. The assistant turn boundary stores it
    * in durable session/continuity metadata, while canonical journal output adds
    * its journal entry id before experiential extraction. No prose inference.

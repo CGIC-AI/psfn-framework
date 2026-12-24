@@ -39,7 +39,9 @@ import type { EmotionalSnapshot } from '../../contacts/store/emotional-baseline.
 import type { SessionManager } from '../../session/manager.js';
 import type { CapturedSessionReads } from '../../session/manager/captured-session-owner.js';
 import type { SessionEntry } from '../../session/types.js';
-import type { ConversationScope } from '../../session/conversation-scope.js';
+import { resolveCompanionChatAudience, type ConversationScope } from '../../session/conversation-scope.js';
+import { isCompanionDmChannel } from '../../../shared/contracts/companion-channels.js';
+import { isCompanionExchangeThread } from '../../intention/concern-visibility.js';
 import { isIntentionAppraisalArtifact } from '../../session/entry-attribution.js';
 import { isRuntimeAuthoredFallbackSessionEntry } from '../../session/runtime-fallback-provenance.js';
 import { isIntakeFirewallNoticeText } from '../../cogsec/intake-firewall-notice-templates.js';
@@ -378,9 +380,9 @@ export class EmotionSelfModelRuntime {
   }
 
   /** Content-free count for observer/coherence telemetry; null means the provider is unwired. */
-  getActiveConcernCount(canonicalContactKey?: string): number | null {
+  getActiveConcernCount(canonicalContactKey: string | undefined, channelId: string): number | null {
     if (!this.getActiveConcernProvider()) return null;
-    return this.resolveInternalStateActiveConcerns(canonicalContactKey).length;
+    return this.resolveInternalStateActiveConcerns(canonicalContactKey, channelId).length;
   }
 
   async computeInternalStateForTurn(input: {
@@ -401,11 +403,13 @@ export class EmotionSelfModelRuntime {
     // closed) SessionManager.
     capturedSessionReads?: CapturedSessionReads;
   }): Promise<InternalState> {
-    const activeConcerns = this.resolveInternalStateActiveConcerns(input.canonicalContactKey);
+    const audienceChannelId = (input.conversationScope && resolveCompanionChatAudience(input.conversationScope))
+      ?? input.message.channelId;
+    const activeConcerns = this.resolveInternalStateActiveConcerns(input.canonicalContactKey, audienceChannelId);
     const pendingFollowUps = await resolveInternalStatePendingFollowUps(
       this.getPendingFollowUpProvider(),
       input.canonicalContactKey,
-      input.message.channelId,
+      audienceChannelId,
       this.sessionManager,
     );
     const [contactEmotionalSnapshot, lastSeenDeltaSeconds] = await Promise.all([
@@ -968,14 +972,20 @@ export class EmotionSelfModelRuntime {
     });
   }
 
-  private resolveInternalStateActiveConcerns(canonicalContactKey?: string): ActiveConcern[] {
+  private resolveInternalStateActiveConcerns(
+    canonicalContactKey: string | undefined,
+    channelId: string,
+  ): ActiveConcern[] {
     const activeConcernProvider = this.getActiveConcernProvider();
     if (!activeConcernProvider) return [];
     const concerns = activeConcernProvider.getActiveConcerns(canonicalContactKey);
     if (!Array.isArray(concerns)) {
       throw new Error('Active concern provider returned an invalid payload for InternalState computation');
     }
-    return concerns;
+    // A companion chat counts and feels only the threads of that exchange.
+    return isCompanionDmChannel(channelId)
+      ? concerns.filter(concern => isCompanionExchangeThread(concern, canonicalContactKey))
+      : concerns;
   }
 
   private async resolveContactEmotionalSnapshot(canonicalContactKey?: string): Promise<EmotionalSnapshot | null> {

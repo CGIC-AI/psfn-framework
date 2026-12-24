@@ -51,6 +51,7 @@ import {
 import type { PromptRegistryStatePort } from '../identity/prompt-state-port.js';
 import type { CoreMemoryFormatContext } from '../../faculties/core-memory/store.js';
 import {
+  resolveCompanionChatAudience,
   resolveConversationScopeFromMetadata,
   type ConversationScope,
   type ConversationScopeContact,
@@ -2171,6 +2172,9 @@ export class SessionManager implements SessionManagerTypeSurface {
   private buildCoreMemoryFormatContext(
     scope: ConversationScope,
   ): CoreMemoryFormatContext {
+    // A turn that writes for a companion chat reads that chat's blocks: those of
+    // its own channel may hold what a human said.
+    const channelId = resolveCompanionChatAudience(scope) ?? scope.channelId;
     if (scope.kind === 'dm') {
       // DM scope: bind the canonical DM partner from the resolved scope, never
       // a history-derived speaker. The rendered block is named for the contact
@@ -2180,7 +2184,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       const participantName = scope.contact.displayName
         ?? scope.recentSpeakers.find(speaker => speaker.authorId === contactId)?.name;
       return {
-        channelId: scope.channelId,
+        channelId,
         isDirectMessage: true,
         participantId: contactId,
         ...(participantName ? { participantName } : {}),
@@ -2191,7 +2195,7 @@ export class SessionManager implements SessionManagerTypeSurface {
     // stays in per-contact Recent Contact Shapes and is never blended into this block.
     const activeParticipantNames = scope.recentSpeakers.map(speaker => speaker.name);
     return {
-      channelId: scope.channelId,
+      channelId,
       isDirectMessage: false,
       ...(scope.roomName ? { roomName: scope.roomName } : {}),
       ...(scope.memberCountHint !== undefined ? { participantCount: scope.memberCountHint } : {}),

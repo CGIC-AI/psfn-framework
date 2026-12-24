@@ -5,6 +5,7 @@ import { GatewayMcpInvocationAuthority } from '../../boundary/gateway/mcp/invoca
 import { registerLLMMethods } from '../../boundary/gateway/methods/llm.js';
 import type { GatewayMethodRuntime } from '../../boundary/gateway/methods/types.js';
 import { createGatewayRpcBoundary } from '../../boundary/gateway/rpc-boundary.test-support.js';
+import { DefaultImageVisionReviewer } from '../../primitives/images/vision-reviewer.js';
 import { LLMClient } from '../../primitives/llm/client.js';
 import { PiProviderRuntime } from '../../primitives/llm/provider-runtime.js';
 import { openRouterWireConfig, useProviderWire } from '../../primitives/llm/provider-wire.test-fixtures.js';
@@ -100,6 +101,8 @@ describe('OpenRouter routing of a companion\'s calls on the provider wire', () =
       transport: { stream: boundary.client.stream.bind(boundary.client) },
     });
     return {
+      config,
+      runtime,
       gateway: boundary.client as LLMProviderPort,
       /** One model call of a turn, for the purpose its request context names. */
       turn: async (purpose = 'agent.turn.prompt') => {
@@ -179,6 +182,50 @@ describe('OpenRouter routing of a companion\'s calls on the provider wire', () =
     expect(bodies()).toEqual([{ ...plainBody(), provider: { zdr: true } }, plainBody(OTHER_MODEL)]);
   });
 
+  describe('a vision review', () => {
+    const question = 'What is in this image?';
+    const reviewBody = () => ({
+      ...plainBody(),
+      messages: [{ role: 'system', content: expect.any(String) }, {
+        role: 'user',
+        content: [
+          { type: 'text', text: question },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,AQID' } },
+        ],
+      }],
+    });
+
+    /** Through the gateway, as the agent wires it, or straight to the provider, as the reviewer can without one. */
+    async function review(through: 'gateway' | 'provider', card: Card, install: Partial<SubstrateConfig> = {}) {
+      const { config, runtime, gateway } = companion([slot('vision', 'vision', {
+        capabilities: { maxOutputTokens: 8192, contextWindow: 200_000, supportsVision: true },
+        ...card,
+      })], install);
+      await new DefaultImageVisionReviewer(config, {
+        runtime,
+        binaryFetcher: async () => ({ dataBase64: 'AQID', mimeType: 'image/png', sizeBytes: 3 }),
+        ...(through === 'gateway' ? { llmProvider: gateway } : {}),
+      }).analyze({ imageUrls: ['https://images.example.test/a.png'], question });
+    }
+
+    it.each(SETTINGS)('sends exactly what %s asks for', async (_name, card, install, sent) => {
+      await review('gateway', card, install);
+      expect(bodies()).toEqual([{ ...reviewBody(), ...sent }]);
+    });
+
+    it.each(SETTINGS.filter(([, , , sent]) => !('top_p' in sent)))(
+      'sends the routing %s asks for without a gateway too', async (_name, card, install, sent) => {
+        await review('provider', card, install);
+        expect(bodies()).toEqual([{ ...reviewBody(), ...sent }]);
+      },
+    );
+
+    it.each(['gateway', 'provider'] as const)('is refused by the %s path when its slot cannot ask for zero retention', async (through) => {
+      await expect(review(through, { ...LAB, ...ZDR })).rejects.toThrow(/zero_retention_unsupported/u);
+      expect(wire.requests).toEqual([]);
+    });
+  });
+
   describe('importProcessingRouteMode=openrouter_zdr', () => {
     const install: Partial<SubstrateConfig> = { importProcessingRouteMode: 'openrouter_zdr' };
     const chat = slot('chat', 'chat', OTHER);
@@ -194,6 +241,14 @@ describe('OpenRouter routing of a companion\'s calls on the provider wire', () =
     it('holds an import completion to zero retention', async () => {
       await companion([chat, imports], install).gateway.complete(CONTEXT, 'import_processing');
       expect(bodies()).toEqual([{ ...plainBody(), provider: { zdr: true } }]);
+    });
+
+    it('holds it together with the install\'s provider order', async () => {
+      const importing = companion([chat, imports], { ...install, openRouterProviderOrder: ['novita'] });
+      await importing.turn('agent.import.turn');
+      await importing.gateway.complete(CONTEXT, 'import_processing');
+      const body = { ...plainBody(), provider: { zdr: true, order: ['novita'] } };
+      expect(bodies()).toEqual([body, body]);
     });
 
     it.each([

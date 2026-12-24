@@ -62,8 +62,8 @@ export async function conversationUnderWay(): Promise<boolean> {
 /** `busy`: this page is not to be disturbed now, whatever it has marked. */
 export async function renewalDue(busy = false): Promise<boolean> {
   const times = renewalTimes();
-  if (times && Date.now() < times.dueAtMs) return false;
-  if (!busy && !await conversationUnderWay()) return true;
   // While nothing is known, the page with the conversation is the one that renews.
-  return times !== null && Date.now() >= times.latestAtMs;
+  if (!times) return busy || endConversation !== null || !await conversationUnderWay();
+  if (Date.now() < times.dueAtMs) return false;
+  return Date.now() >= times.latestAtMs || (!busy && !await conversationUnderWay());
 }

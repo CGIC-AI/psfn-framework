@@ -272,6 +272,32 @@ describe('Garden admin session auth guard', () => {
     auth.stopServerSessionRefresh();
   });
 
+  it('does not renew once more after the renewal of another page that it has waited for', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-03T12:00:00.000Z'));
+    let kept: string | null = null;
+    vi.stubGlobal('localStorage', { getItem: () => kept, setItem: (_key: string, value: string) => { kept = value; } });
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      // The other page asks for the lock while this one looks who is signed in, and so gets it first.
+      if (String(input).endsWith('/api/admin/dashboard')) {
+        void navigator.locks.request('fleet-session-transition', {}, async () => {
+          await new Promise((resolve) => { setTimeout(resolve, 500); });
+          kept = JSON.stringify({ renewedAtMs: Date.now(), idleExpiresAtMs: Date.now() + 40 * 60_000 });
+        });
+      }
+      return new Response('{}', { status: 200 });
+    });
+    const auth = await loadAuthStore(fetchImpl as typeof fetch, {
+      pathname: `/companions/${COMPANION_ID}/garden`, documentRef: new FakeVisibilityDocument(),
+    });
+    auth.startServerSessionRefresh();
+    void auth.ensureAuthResolved();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(auth.isAuthenticated()).toBe(true);
+    expect(fetchImpl.mock.calls.filter(([path]) => String(path).includes('/fleet-auth/'))).toEqual([]);
+    auth.stopServerSessionRefresh();
+  });
+
   it('defers fleet session traffic while hidden and refreshes once when visible', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-08-03T12:00:00.000Z'));

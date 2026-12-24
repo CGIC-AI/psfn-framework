@@ -91,9 +91,8 @@ Companion UI WebSocket protocol. A browser speaks that protocol straight to
 the gateway; a Satellite Hub serves devices, never browsers. The app runs
 no PSFN server logic, owns no memory or identity, and never calls PSFN core or
 `/api/admin/*` endpoints directly. The package deliberately stays standalone;
-its client-side mirror of the Hub protocol
-(`companion-ui/src/lib/protocol/`) is a strictly validated view adapter, not
-the shipped wire contract.
+`companion-ui/src/lib/protocol/` is its strict parser for the events the gateway
+sends.
 
 ## Channel position
 
@@ -368,8 +367,8 @@ The client parses every one of these strictly (`gateway-protocol.ts`):
 capability values drawn from closed registry sets; `parseGatewayResult`
 accepts only an empty or well-formed `requestId` with `error.code` `denied`,
 `internal_error` or `cancelled` for failures and exact keys for success;
-`parseGatewayEvent` re-validates the embedded relay event through the legacy
-Hub mirror and additionally requires the v2 approval fields when the event is
+`parseGatewayEvent` re-validates the embedded relay event through the strict
+event parser and additionally requires the v2 approval fields when the event is
 `approval.requested`.
 
 ## The action contract

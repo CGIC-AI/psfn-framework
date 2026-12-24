@@ -24,27 +24,21 @@ not talk to PSFN core directly.
 - Do not call PSFN core endpoints from this app.
 - The System monitor may read only `subsystem-health`, `incidents`, and `model-usage` through `/companions/<id>/garden/api/admin/` using the current fleet session. Existing Garden diagnostics/model permissions and companion scope remain authoritative; no unscoped admin calls or mutations are permitted.
 - Do not add server logic to this package.
-- Coordinate protocol changes with the in-repo Hub source; do not drift the mirror.
+- Change an event the gateway sends and the strict parser in `src/lib/protocol/` together.
 - Keep this package standalone. Do not wire root auto-installs for it.
 
-The legacy direct-Hub protocol reference is:
-
-```text
-../apps/satellite-hub/src/ts/shared/protocol.ts
-```
-
-The local client mirror lives in:
+The source of truth for the socket is the gateway-owned Companion UI action
+contract in `../src/boundary/fleet-auth/companion-ui-action.ts`, described in
+[Companion UI](../docs/channels/companion-ui.md). The app reads incoming events
+through one strict parser:
 
 ```text
 src/lib/protocol/events.ts
 src/lib/protocol/framing.ts
 ```
 
-The shipped entrypoint does not emit that legacy protocol. Its realtime source
-of truth is the gateway-owned Companion UI action contract in
-`../src/boundary/fleet-auth/companion-ui-action.ts`, described in
-[Companion UI](../docs/channels/companion-ui.md). The legacy mirror remains as a
-strictly validated view/event adapter and protocol regression surface.
+Its type names still say `Hub`, where the event shapes come from. The app has no
+client for a Satellite Hub.
 
 ## Runtime Configuration
 
@@ -391,8 +385,7 @@ The authenticated gateway sends:
 Unknown, replayed, uncorrelated, discriminator-only, or structurally malformed
 frames fail closed and close the socket. Action bodies reject browser-supplied
 Partner, companion, device, place, session, channel, and credential
-authority. The retained legacy Hub mirror also validates every
-known inbound and outbound family as an exact structure.
+authority. Every event the gateway sends is validated as an exact structure.
 
 ## Current UI Surfaces
 

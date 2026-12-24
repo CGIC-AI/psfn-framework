@@ -51,7 +51,7 @@ const log = createComponentLogger('SessionStore');
 /** Initial overscan multiplier for tombstone-filtered turn-record reads. */
 const TURN_RECORD_TOMBSTONE_OVERSCAN_FACTOR = 4;
 /** Hard bound preventing a post-turn effect from turning one session into an unbounded lock set. */
-const MAX_TURN_RECORD_ELIGIBILITY_SNAPSHOT_FENCES = 512;
+export const MAX_TURN_RECORD_ELIGIBILITY_SNAPSHOT_FENCES = 512;
 
 /**
  * Shared L0 authority scan budget: the recovery path and the off-primary

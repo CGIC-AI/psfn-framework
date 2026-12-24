@@ -142,7 +142,7 @@ describe('GatewayCompanionUiActionBroker', () => {
     } as const;
     const admission = { sessionToken: 's'.repeat(43), companionId, connectionId, physicalCeiling };
     const frame = {
-      rawBody: actionBody(), companionId, sessionToken: 's'.repeat(43), physicalCeiling, interrupt: () => false,
+      rawBody: actionBody(), companionId, sessionToken: 's'.repeat(43), physicalCeiling, interrupt: () => false, page: { heard: false, seen: false },
     };
 
     it('derives the thread and offers only what the role may read', async () => {

@@ -234,21 +234,20 @@ function reportActionFailure(
 
 /**
  * Echo of the negotiated wire capabilities in `session.ready`. Thread history
- * is granted only where the session's source channel is durable across
- * reconnects: the operator key's channel and a signed-in person's own thread.
+ * needs no further condition: the operator key's channel and a signed-in
+ * person's own thread both outlast the socket.
  */
 function readyEventCapabilities(input: Readonly<{
   approvals: boolean;
   replyDeltas: boolean;
   threadHistory: boolean;
-  durableThread: boolean;
   embodiment: boolean;
   speech: boolean;
 }>): readonly string[] {
   return [
     ...(input.approvals ? [COMPANION_APPROVALS_V2_CAPABILITY] : []),
     ...(input.replyDeltas ? [COMPANION_UI_REPLY_DELTAS_CAPABILITY] : []),
-    ...(input.threadHistory && input.durableThread ? [COMPANION_UI_THREAD_HISTORY_CAPABILITY] : []),
+    ...(input.threadHistory ? [COMPANION_UI_THREAD_HISTORY_CAPABILITY] : []),
     ...(input.embodiment ? [COMPANION_EMBODIMENT_CAPABILITY] : []),
     ...(input.speech ? [COMPANION_UI_SPEECH_CAPABILITY] : []),
   ];
@@ -472,7 +471,7 @@ export class CompanionUiWebSocketAdapter {
       || hasForbiddenAuthorityHeader(request)) throw new Error('invalid upgrade metadata');
   }
 
-  /** Ceiling of a session without a Hub device. */
+  /** What this gateway can offer any session: whether it can hear, and whether she can speak. */
   private directCeiling(companionId: CompanionId): CompanionUiPhysicalCapabilityCeiling {
     return companionUiDeviceFreeCeiling({
       hears: this.config.audioIngress !== undefined,
@@ -616,7 +615,6 @@ export class CompanionUiWebSocketAdapter {
     }) : undefined;
     if (physicalCeiling.capabilities.includes('speech_to_text')) {
       audioSocket = new CompanionUiAudioSocketSession({
-        enabled: true,
         companionId,
         ingress: this.config.audioIngress!,
         maxPendingFrames: this.maxPendingAudioFrames,
@@ -674,7 +672,6 @@ export class CompanionUiWebSocketAdapter {
         approvals: eventCapabilities.length > 0,
         replyDeltas,
         threadHistory: wanted.threadHistory,
-        durableThread: true,
         embodiment: allowedKinds.includes('embodiment.action'),
         speech: wanted.speech && physicalCeiling.capabilities.includes('audio_output'),
       });

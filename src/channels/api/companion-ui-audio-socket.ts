@@ -28,7 +28,6 @@ interface ActiveAudioStream {
 }
 
 export interface CompanionUiAudioSocketOptions {
-  readonly enabled: boolean;
   readonly companionId: CompanionId;
   readonly ingress: CompanionUiAudioIngressPort;
   readonly maxPendingFrames: number;
@@ -168,7 +167,7 @@ export class CompanionUiAudioSocketSession {
   }
 
   private async start(requestId: string): Promise<void> {
-    if (!this.options.enabled || this.closed || this.startingRequestId || this.active) {
+    if (this.closed || this.startingRequestId || this.active) {
       throw new Error('audio stream denied');
     }
     this.options.reserveRequestId(requestId);

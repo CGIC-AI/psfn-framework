@@ -34,7 +34,7 @@ function runtime(result: unknown = { ok: true, response: [] }) {
   };
 }
 
-const socket = { interrupt: () => false };
+const socket = { interrupt: () => false, page: { heard: false, seen: false } };
 
 describe('Companion UI agent-owned frames', () => {
   it('sends an operator key frame as its principal, its socket and the exact raw body', async () => {

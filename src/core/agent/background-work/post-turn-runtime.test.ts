@@ -2478,4 +2478,74 @@ describe('executePostTurnBackgroundWork', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // Every observed line is a turn of its own, and a snapshot may fence only 512 of them.
+  it.each([
+    { contextWindow: 200_000, linesPerReply: 300, words: 25 },
+    { contextWindow: 1_000_000, linesPerReply: 700, words: 150 },
+  ])('keeps compacting a room with $linesPerReply observed lines per reply at $contextWindow tokens', async ({
+    contextWindow, linesPerReply, words,
+  }) => {
+    const root = mkdtempSync(join(tmpdir(), 'bgw-busy-room-'));
+    try {
+      const channelId = 'api:busy-room';
+      const store = new SessionStore(join(root, 'sessions'), {
+        turnRecordEligibilityFence: {
+          withTurnRecordEligibilityFence: async (_key, operation) => operation(),
+          withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
+        },
+      });
+      const sessionManager = new SessionManager(store, fromPartial({
+        dataDir: root,
+        companionDataDir: root,
+        defaultContextWindow: contextWindow,
+        sessionHistoryBudgetPct: 6,
+        compactionThresholdPct: 70,
+        modelRoster: {
+          chat: { provider: 'test', model: 'test', contextWindow, maxTokens: 4_096 },
+        },
+      }));
+      const llmProvider = fromPartial<LLMProviderPort>({
+        complete: async () => ({ content: 'Summary' }),
+      });
+
+      for (let reply = 1; reply <= 3; reply += 1) {
+        for (let line = 0; line < linesPerReply; line += 1) {
+          const requestId = `observed-${reply}-${line}`;
+          sessionManager.recordUserMessage(
+            channelId, 'garden '.repeat(words), 'guest', 'Guest', false, undefined,
+            {
+              turnId: createTurnId(),
+              requestId,
+              metadata: JSON.stringify({ type: 'observed_message', responseMode: 'observe' }),
+            },
+          );
+        }
+        const record = makeTurnRecord({
+          turnId: createTurnId(), requestId: `request-${reply}`, channelId, sessionId: channelId,
+        });
+        const turn = { turnId: record.turnId, requestId: record.requestId };
+        const userSessionEntryId = sessionManager.recordUserMessage(
+          channelId, record.userMessage.content, 'user-a', 'UserA', false, undefined, turn,
+        )!;
+        const assistantSessionEntryId = sessionManager.recordAssistantMessage(
+          channelId, record.assistantMessage!.content, undefined, false, undefined, turn,
+        )!;
+        await sessionManager.recordTurn(record);
+
+        const execution = makeAutoCompactionExecution(record);
+        await executePostTurnBackgroundWork({
+          ...execution,
+          payload: {
+            ...execution.payload,
+            source: { ...execution.payload.source, userSessionEntryId, assistantSessionEntryId },
+          },
+        }, { ...makeDependencies({ record }).dependencies, sessionManager, llmProvider });
+      }
+
+      expect(store.getCompactionSummaries(channelId).length).toBeGreaterThanOrEqual(2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

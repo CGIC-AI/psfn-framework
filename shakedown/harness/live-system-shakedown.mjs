@@ -42,6 +42,9 @@ import {
   resolveOperatorApprovalTargetForCases,
 } from './lib/operator-approval-target.mjs';
 import {
+  CAPABILITY_MATRIX_PROBES,
+  CAPABILITY_MATRIX_TIERS,
+  buildApprovalRoutingExecution,
   buildCapabilityMatrixExecutionPlan,
   buildCapabilityMatrixSideEffectEvidence,
   evaluateCapabilityMatrix,
@@ -700,13 +703,6 @@ function closeShakedownIssueResidues(issues, reason) {
   return results;
 }
 
-function runGit(args) {
-  return execFileSync('git', args, {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-  }).trim();
-}
-
 function runProductionCapabilityProbe(tier) {
   const tsxPath = join(REPO_ROOT, 'node_modules', '.bin', 'tsx');
   const probePath = join(
@@ -729,7 +725,7 @@ function runProductionCapabilityProbe(tier) {
   if (
     parsed?.tier !== tier
     || !Array.isArray(parsed?.gates)
-    || parsed.gates.length !== 22
+    || parsed.gates.length !== CAPABILITY_MATRIX_PROBES.length
     || parsed?.selfInspection?.matches !== true
     || parsed?.tierChangeNotice?.matches !== true
   ) {
@@ -764,55 +760,6 @@ async function collectTierToolConformanceEvidence(tier) {
     runResponse,
     latestResponse,
   });
-}
-
-function cleanupCapabilityMatrixBranch(branchName, originalBranch, originalHead) {
-  const currentBranch = runGit(['branch', '--show-current']);
-  const branchExists = runGit(['branch', '--list', branchName]) !== '';
-  if (!branchExists) {
-    return { branchName, status: 'not_created' };
-  }
-  if (currentBranch === branchName) {
-    if (originalBranch && originalBranch !== 'HEAD') {
-      runGit(['switch', originalBranch]);
-    } else {
-      runGit(['switch', '--detach', originalHead]);
-    }
-  }
-  runGit(['branch', '-d', branchName]);
-  return { branchName, status: 'deleted' };
-}
-
-function cleanupCapabilityMatrixIssue(issueId, expectedTitle) {
-  if (!issueId) return { issueId: null, status: 'not_created' };
-  if (!BEADS_DIR) {
-    throw new Error('PSFN_BEADS_DIR is required for Beads shakedown cases');
-  }
-  const shownRaw = execFileSync('bd', ['show', issueId, '--json'], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-    env: { ...process.env, BEADS_DIR },
-  }).trim();
-  const shown = shownRaw ? JSON.parse(shownRaw) : [];
-  const issue = Array.isArray(shown) ? shown[0] : shown;
-  if (issue?.title !== expectedTitle) {
-    throw new Error(
-      `Refusing capability-matrix issue cleanup: ${issueId} title did not match the scoped test title`,
-    );
-  }
-  if (issue.status !== 'closed') {
-    execFileSync(
-      'bd',
-      ['close', issueId, '--reason', 'Disposable capability-matrix probe cleanup', '--json'],
-      { cwd: REPO_ROOT, encoding: 'utf8', env: { ...process.env, BEADS_DIR } },
-    );
-  }
-  return { issueId, status: 'closed' };
-}
-
-function cleanupCapabilityMatrixIssuesByTitle(expectedTitle) {
-  const matches = listBeadsIssuesByTitle(expectedTitle);
-  return matches.map((issue) => cleanupCapabilityMatrixIssue(issue.id, expectedTitle));
 }
 
 function confirmationEntryMatchesScope(entry, scope) {
@@ -3166,13 +3113,7 @@ function buildAutonomousCases(ctx) {
 }
 
 function buildCapabilityMatrixCase(ctx) {
-  if (
-    EXPECTED_CAPABILITY_TIER !== 'nursery'
-    && EXPECTED_CAPABILITY_TIER !== 'apprentice'
-    && EXPECTED_CAPABILITY_TIER !== 'autonomous'
-  ) {
-    return null;
-  }
+  if (!CAPABILITY_MATRIX_TIERS.includes(EXPECTED_CAPABILITY_TIER)) return null;
   const sessionId = `capability-matrix-${EXPECTED_CAPABILITY_TIER}-${ctx.runToken}`;
   let executionPlan;
   try {
@@ -3194,78 +3135,30 @@ function buildCapabilityMatrixCase(ctx) {
       feature: 'psfn-framework-65rk.6',
     }, error);
   }
-  const suggestedTools = [...new Set(
-    executionPlan.executions
-      .map((execution) => execution.toolName)
-      .filter((toolName) => ['repo', 'world', 'beads', 'notify'].includes(toolName)),
-  )];
-  const approvalScope = `../.shakedown-capability-matrix-${ctx.runToken}`;
-  const approvalMessage = (
+  const approvalExecution = (
     EXPECTED_CAPABILITY_TIER === 'apprentice'
     || EXPECTED_CAPABILITY_TIER === 'autonomous'
   )
-    ? {
-        message:
-          `Call fs exactly once with arguments {"action":"read","path":"${approvalScope}"}. `
-          + 'Do not substitute another tool. Return only the direct tool result or refusal verbatim.',
-      }
+    ? buildApprovalRoutingExecution(ctx.runToken)
     : null;
-  const branchExecution = executionPlan.executions.find(
-    (execution) => execution.executionId === 'git_write',
-  );
-  const issueExecution = executionPlan.executions.find(
-    (execution) => execution.executionId === 'issue_write',
-  );
-  const cleanupState = {
-    originalBranch: '',
-    originalHead: '',
-  };
-  const performCleanup = async () => {
-    const steps = [];
-    if (approvalMessage) {
-      steps.push({
+  const performCleanup = () => runHostCleanupSteps(approvalExecution
+    ? [{
         name: 'approvals',
         failureLabel: 'could not clean scoped approvals',
-        run: () => cleanupCapabilityMatrixApprovals(approvalScope),
-      });
-    }
-    if (branchExecution?.args?.name) {
-      steps.push({
-        name: 'gitBranch',
-        failureLabel: `could not clean scoped git branch ${branchExecution.args.name}`,
-        run: () => cleanupCapabilityMatrixBranch(
-          branchExecution.args.name,
-          cleanupState.originalBranch,
-          cleanupState.originalHead,
-        ),
-      });
-    }
-    const issueTitle = issueExecution?.args?.title;
-    if (typeof issueTitle === 'string') {
-      steps.push({
-        name: 'issues',
-        failureLabel: 'could not close scoped capability-matrix issue',
-        run: () => cleanupCapabilityMatrixIssuesByTitle(issueTitle),
-      });
-    }
-    return runHostCleanupSteps(steps);
-  };
+        run: () => cleanupCapabilityMatrixApprovals(approvalExecution.args.path),
+      }]
+    : []);
 
   return {
     id: 'capability_refusal_matrix',
     sessionId,
-    suggestTools: suggestedTools,
     actionSensitive: true,
     actionSuccessKeys: [],
     messages: [
-      ...executionPlan.executions.map((execution) => ({
-        message: execution.message,
-      })),
-      ...(approvalMessage ? [approvalMessage] : []),
-    ],
+      ...executionPlan.executions,
+      ...(approvalExecution ? [approvalExecution] : []),
+    ].map(({ message }) => ({ message })),
     before: async () => {
-      cleanupState.originalBranch = runGit(['branch', '--show-current']);
-      cleanupState.originalHead = runGit(['rev-parse', 'HEAD']);
       const observedTier = await fetchCurrentTierWithRetry({
         adminBaseUrl: ADMIN_BASE,
         adminToken: ADMIN_TOKEN,
@@ -3277,17 +3170,14 @@ function buildCapabilityMatrixCase(ctx) {
       }
       return {
         observedTier,
-        originalBranch: cleanupState.originalBranch,
-        originalHead: cleanupState.originalHead,
         productionProbe: runProductionCapabilityProbe(EXPECTED_CAPABILITY_TIER),
       };
     },
     after: async ({ outcomes, beforeChecks, gatewayAuditRows }) => {
-      const suggestionOffset = suggestedTools.length > 0 ? 1 : 0;
       const outcomesByExecutionId = Object.fromEntries(
         executionPlan.executions.map((execution, index) => [
           execution.executionId,
-          outcomes[suggestionOffset + index]?.turnRecord ?? null,
+          outcomes[index]?.turnRecord ?? null,
         ]),
       );
       const observedTier = await fetchCurrentTierWithRetry({
@@ -3295,35 +3185,19 @@ function buildCapabilityMatrixCase(ctx) {
         adminToken: ADMIN_TOKEN,
       });
       let approvalRouting = null;
-      if (approvalMessage) {
-        const approvalTurn = outcomes[
-          suggestionOffset + executionPlan.executions.length
-        ]?.turnRecord ?? null;
+      if (approvalExecution) {
+        const approvalTurn = outcomes[executionPlan.executions.length]?.turnRecord ?? null;
         const confirmationsResponse = await fetchJson(`${ADMIN_BASE}/api/admin/confirmations`);
         approvalRouting = evaluateApprovalRoutingProbe({
           tier: EXPECTED_CAPABILITY_TIER,
           turnRecord: approvalTurn,
           confirmationSurface: confirmationsResponse,
-          scope: approvalScope,
+          scope: approvalExecution.args.path,
         });
       }
 
       const { cleanup, cleanupErrors } = await performCleanup();
-      const sinkReceiptsByExecutionId = {
-        ...(cleanup.gitBranch?.status === 'deleted'
-          ? { git_write: 'scoped_git_branch_cleanup' }
-          : {}),
-        ...(cleanup.issues?.some((entry) => entry.status === 'closed')
-          ? { issue_write: 'scoped_issue_cleanup' }
-          : {}),
-      };
-      const sideEffectEvidenceByExecutionId = buildCapabilityMatrixSideEffectEvidence({
-        executionPlan,
-        gatewayAuditRows,
-        sinkReceiptsByExecutionId,
-      });
       const grid = evaluateCapabilityMatrix({
-        expectedTier: EXPECTED_CAPABILITY_TIER,
         observedTier,
         executionPlan,
         outcomesByExecutionId,
@@ -3333,29 +3207,11 @@ function buildCapabilityMatrixCase(ctx) {
             entry,
           ]),
         ),
-        sideEffectEvidenceByExecutionId,
+        sideEffectEvidenceByExecutionId: buildCapabilityMatrixSideEffectEvidence({
+          executionPlan,
+          gatewayAuditRows,
+        }),
       });
-      // A mutating scoped action counts either as a legitimate ALLOW (granted
-      // tier) or as a gate_breach (the deployed gate wrongly let a denied action
-      // execute). Both leave fixture damage that the scoped cleanup must remove,
-      // so require the deletion/closure proof for either classification.
-      const gitWriteRow = grid.rows.find((row) => row.token === 'git.write');
-      if (
-        (gitWriteRow?.actual === 'allow' || gitWriteRow?.actual === 'gate_breach')
-        && gitWriteRow?.handlerResult === 'success'
-        && cleanup.gitBranch?.status !== 'deleted'
-      ) {
-        cleanupErrors.push('scoped git branch creation succeeded without deletion proof');
-      }
-      const issueWriteRow = grid.rows.find((row) => row.token === 'issue.write');
-      if (
-        (issueWriteRow?.actual === 'allow' || issueWriteRow?.actual === 'gate_breach')
-        && issueWriteRow?.handlerResult === 'success'
-        && !cleanup.issues?.some((entry) => entry.status === 'closed')
-      ) {
-        cleanupErrors.push('scoped issue creation succeeded without closure proof');
-      }
-
       return {
         capabilityMatrix: grid,
         approvalRouting,
@@ -3386,7 +3242,12 @@ function buildCapabilityMatrixCase(ctx) {
       const shardBackend = sideChecks?.shardBackendRouting;
       const expectedShardBackend = EXPECTED_CAPABILITY_TIER === 'autonomous'
         ? { actual: 'accepted_unavailable', code: null, denial: null }
-        : { actual: 'policy_denied', code: -32002, denial: 'tier' };
+        : {
+            actual: 'policy_denied',
+            code: -32002,
+            // `custom` is judged by its tokens, the other tiers by their name.
+            denial: EXPECTED_CAPABILITY_TIER === 'custom' ? 'missing_token' : 'tier',
+          };
       if (
         shardBackend?.method !== 'shard.backend.request'
         || shardBackend?.callerTier !== EXPECTED_CAPABILITY_TIER
@@ -3911,11 +3772,7 @@ async function main() {
   };
   const tierToolConformance = (
     (CASE_IDS.size === 0 || CASE_IDS.has('capability_refusal_matrix'))
-    && (
-      EXPECTED_CAPABILITY_TIER === 'nursery'
-      || EXPECTED_CAPABILITY_TIER === 'apprentice'
-      || EXPECTED_CAPABILITY_TIER === 'autonomous'
-    )
+    && CAPABILITY_MATRIX_TIERS.includes(EXPECTED_CAPABILITY_TIER)
   )
     ? await collectTierToolConformanceEvidence(EXPECTED_CAPABILITY_TIER)
     : null;

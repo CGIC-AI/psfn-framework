@@ -639,7 +639,10 @@ export class CompanionUiWebSocketAdapter {
       physicalCeiling,
       attachment,
       refresh: async () => {
-        if (!isDeepStrictEqual(await broker.admitBrowserSession(person), admission)) {
+        const confirmed = await broker.admitBrowserSession({
+          ...person, confirmsEventId: admission.authorizationEventId,
+        });
+        if (!isDeepStrictEqual(confirmed, admission)) {
           throw new CompanionUiSocketDeniedError('browser session authority changed');
         }
       },

@@ -274,6 +274,12 @@ describe('A signed-in browser at the gateway', () => {
       surface.authority.signOut(token);
       await expect(leaving.closed).resolves.toEqual({ code: 4401, reason: 'authority changed' });
       await expect(staying.say('still here')).resolves.toMatchObject({ ok: true });
+
+      // The audit log holds the admission and what the person did, not every poll.
+      const asked = surface.authority.resolved.filter(request => request.sessionToken === other);
+      expect(asked.length).toBeGreaterThan(2);
+      expect(asked.filter(request => !request.confirmsEventId).map(request => request.action))
+        .toEqual(['companion.read', 'companion.interact']);
     }, 15_000);
   });
 

@@ -169,7 +169,7 @@ class SurfaceFleetAuthority {
         },
         authority: { authorityGeneration: 1, globalAuthEpoch: this.globalAuthEpoch },
       },
-      authorizationEventId: randomUUID(),
+      authorizationEventId: request.confirmsEventId ?? randomUUID(),
       resolvedAt: new Date(),
     });
   }

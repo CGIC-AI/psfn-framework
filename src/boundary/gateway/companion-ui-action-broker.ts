@@ -89,6 +89,8 @@ export type CompanionUiActionBrokerInput = CompanionUiSocketFrame & CompanionUiF
 export interface CompanionUiBrowserAdmission {
   readonly attachment: BrowserSessionAttachmentSnapshot;
   readonly physicalCeiling: CompanionUiPhysicalCapabilityCeiling;
+  /** The audit event that recorded this admission. */
+  readonly authorizationEventId: string;
 }
 
 export class CompanionUiActionDeniedError extends Error {
@@ -209,14 +211,16 @@ export class GatewayCompanionUiActionBroker {
 
   /**
    * Who a browser that reached the gateway by itself speaks for, and the part
-   * of `physicalCeiling` their role may use. The socket calls this again to
-   * learn that nothing changed; `execute` checks on its own for every frame.
+   * of `physicalCeiling` their role may use. The socket calls this again, with
+   * the event of its admission, to learn that nothing changed; `execute` checks
+   * on its own for every frame.
    */
   async admitBrowserSession(input: Readonly<{
     sessionToken: string;
     companionId: CompanionId;
     connectionId: string;
     physicalCeiling: CompanionUiPhysicalCapabilityCeiling;
+    confirmsEventId?: string;
   }>): Promise<CompanionUiBrowserAdmission> {
     const context = await this.options.resolveAuthorizationContext({
       sessionToken: input.sessionToken,
@@ -224,9 +228,11 @@ export class GatewayCompanionUiActionBroker {
       companionId: input.companionId,
       action: 'companion.read',
       correlationId: input.connectionId,
+      ...(input.confirmsEventId ? { confirmsEventId: input.confirmsEventId } : {}),
     });
     if (context.companionId !== input.companionId) throw new CompanionUiActionDeniedError();
     return Object.freeze({
+      authorizationEventId: context.provenance.authorizationEventId,
       attachment: browserSessionAttachment(context, input.connectionId),
       physicalCeiling: Object.freeze({
         capabilities: input.physicalCeiling.capabilities,

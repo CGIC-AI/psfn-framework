@@ -452,12 +452,17 @@ describe('Postgres fleet authorization context snapshot', () => {
       disabledActionsByRole: config.rolePolicy.disabledActionsByRole,
     }));
     const connectionId = randomUUID();
-    const admit = (companionId: string) => broker.admitBrowserSession({
+    const admit = (companionId: string, confirmsEventId?: string) => broker.admitBrowserSession({
       sessionToken: SESSION_TOKEN,
       companionId: createCompanionId(companionId),
       connectionId,
       physicalCeiling: companionUiDeviceFreeCeiling(false),
+      ...(confirmsEventId ? { confirmsEventId } : {}),
     });
+    const audited = async () => (await runtime.query<{ event_id: string; reason_code: string }>(`
+      SELECT event_id, reason_code FROM fleet_auth.authorization_audit_events
+      WHERE correlation_id = $1 ORDER BY occurred_at
+    `, [digestCorrelation(connectionId)])).rows;
     try {
       const admission = await admit(COMPANION_ID);
       expect(admission).toMatchObject({
@@ -468,17 +473,31 @@ describe('Postgres fleet authorization context snapshot', () => {
         },
         physicalCeiling: { telemetryScopes: ['status', 'artifacts', 'tool_activity', 'emotion'] },
       });
-      // What an open socket asks every few seconds.
-      expect(await admit(COMPANION_ID)).toEqual(admission);
       // The roster admits without binding and grant rows at that companion.
-      expect(await admit(PORTAL_COMPANION_B)).toMatchObject({
+      const rostered = await admit(PORTAL_COMPANION_B);
+      expect(rostered).toMatchObject({
         attachment: { actor: { contact: { contactId: 'contact/configured-fallback' }, operator: { role: 'owner' } } },
       });
+      const admissions = [
+        { event_id: admission.authorizationEventId, reason_code: 'role_action_allowed' },
+        { event_id: rostered.authorizationEventId, reason_code: 'roster_authorization_allowed' },
+      ];
+      expect(await audited()).toEqual(admissions);
+
+      // What an open socket asks every few seconds is no new event while the answer stays yes.
+      expect(await admit(COMPANION_ID, admission.authorizationEventId)).toEqual(admission);
+      expect(await admit(PORTAL_COMPANION_B, rostered.authorizationEventId)).toEqual(rostered);
+      expect(await audited()).toEqual(admissions);
       await expect(admit(PORTAL_COMPANION_C)).rejects.toMatchObject({ code: 'companion_absent' });
 
       await runtime.query('UPDATE fleet_auth.browser_sessions SET revoked_at = clock_timestamp()');
-      await expect(admit(COMPANION_ID)).rejects.toMatchObject({ code: 'session_revoked' });
+      await expect(admit(COMPANION_ID, admission.authorizationEventId)).rejects.toMatchObject({ code: 'session_revoked' });
       await expect(admit(PORTAL_COMPANION_B)).rejects.toMatchObject({ code: 'session_revoked' });
+      expect(await audited()).toEqual([
+        ...admissions,
+        ...['companion_absent', 'session_revoked', 'session_revoked']
+          .map(reason_code => ({ event_id: expect.any(String), reason_code })),
+      ]);
     } finally {
       await coordinator.end();
       await migration.end();

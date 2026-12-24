@@ -257,7 +257,8 @@ claim, and the upgrade is refused.
   person gets those their role may read.
 - **Continuous authority** — the broker resolves the person again for every
   frame. The 5-second poll and a check before each pushed event cover a quiet
-  socket. Sign-out, revocation, a changed role or a removed companion closes
+  socket. The audit log records the admission, every frame and every refusal,
+  not the checks that change nothing. Sign-out, revocation, a changed role or a removed companion closes
   it with `4401 authority changed`. Renewing the session replaces the session,
   so it closes the socket as well; see [Losing the
   connection](#losing-the-connection).

@@ -66,6 +66,12 @@ export interface FleetAuthorizationRequest {
   action: FleetAuthAction;
   discordEvidence?: { evidenceId: string };
   correlationId?: string;
+  /**
+   * Set by a connection that asks, again and again, whether its admission still
+   * holds: the audit event of that admission. A yes is then part of that event
+   * and adds no audit row. A no is recorded like any other.
+   */
+  confirmsEventId?: string;
 }
 
 export type FleetAuthorizationRequestParseResult =
@@ -340,12 +346,14 @@ export function parseFleetAuthorizationRequest(
       input,
       ['sessionToken', 'audience', 'companionId', 'action',
         ...(input.discordEvidence === undefined ? [] : ['discordEvidence']),
-        ...(input.correlationId === undefined ? [] : ['correlationId'])],
+        ...(input.correlationId === undefined ? [] : ['correlationId']),
+        ...(input.confirmsEventId === undefined ? [] : ['confirmsEventId'])],
     )
     || typeof input.sessionToken !== 'string'
     || !/^[A-Za-z0-9_-]{43}$/u.test(input.sessionToken)
     || !isRfc4122Uuid(input.companionId)
-    || (input.correlationId !== undefined && !isSafeCorrelationId(input.correlationId))) {
+    || (input.correlationId !== undefined && !isSafeCorrelationId(input.correlationId))
+    || (input.confirmsEventId !== undefined && !isRfc4122Uuid(input.confirmsEventId))) {
     return { ok: false, reasonCode: 'malformed_request', audit };
   }
   if (input.audience !== 'fleet') {
@@ -375,6 +383,7 @@ export function parseFleetAuthorizationRequest(
       action: input.action as FleetAuthAction,
       ...(discordEvidence ? { discordEvidence } : {}),
       ...(typeof input.correlationId === 'string' ? { correlationId: input.correlationId } : {}),
+      ...(typeof input.confirmsEventId === 'string' ? { confirmsEventId: input.confirmsEventId } : {}),
     },
   };
 }

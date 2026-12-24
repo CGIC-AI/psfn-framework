@@ -84,10 +84,10 @@ interface BackgroundWorkClaimCandidateRow extends QueryResultRow {
 /**
  * The single kind the foreground turn lease excludes (hrmrq.119). Background
  * automata are designed to run concurrently with chat turns; `auto_compaction`
- * is the one exception because it rewrites the live session context a
- * concurrent foreground turn is reading/appending. The same property makes it
- * welfare-ineligible (mmo9.7.4): a welfare slot must never admit it past the
- * turn exclusion. The other three kinds write to separate stores (memories,
+ * is the one exception because it would hide the message of a live turn that
+ * its summary was not given (background-work-live-compaction tests). That makes
+ * it welfare-ineligible too (mmo9.7.4): a welfare slot must never admit it past
+ * the turn exclusion. The other three kinds write to separate stores (memories,
  * emotion/internal state, behavioral patterns) off a claim-time snapshot, so
  * they claim and run regardless of foreground activity.
  */

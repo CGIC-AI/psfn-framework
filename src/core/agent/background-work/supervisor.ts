@@ -595,7 +595,7 @@ export class BackgroundWorkSupervisor {
   ): Promise<void> {
     // Background automata run concurrently with chat turns (hrmrq.119); only
     // the foreground-exclusive auto_compaction kind yields to an active turn,
-    // because it rewrites the live session context the turn is reading. This
+    // because it would hide the message of a turn that is not recorded yet. This
     // covers the race where a turn began between claimNext's exclusion check
     // and this execution; the durable effect fences enforce the same rule.
     if (job.kind === 'auto_compaction' && this.foregroundCounts.has(job.logicalSessionId)) {

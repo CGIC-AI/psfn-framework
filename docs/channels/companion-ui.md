@@ -265,18 +265,20 @@ claim, and the upgrade is refused.
 
 ### Key path (no SSO)
 
-Fleet auth adds the session path above; it is never a precondition
-(operator rule, S13). The same `/companion-ui/companions/<uuid>/ws` upgrade
-also admits an **operator key session**: `Authorization: Bearer <ADMIN_TOKEN>`
-or `<API_KEY>` with the same strict `Host`/`Origin` metadata and nothing
-else — no cookie, no `x-psfn-*` and no `x-identity-claim-*` header. A browser
-cannot set `Authorization` on a WebSocket, so it is admitted with `ADMIN_TOKEN` in the HttpOnly `psfn_token` cookie that
-`/fleet/login` sets. A key that borrows any of those claims is rejected, and
-operator keys must be distinct from satellite keys. The socket's origin is
-pinned to the fleet canonical origin when fleet auth is configured, otherwise
-to `COMPANION_UI_ORIGIN` (one exact HTTPS origin, or HTTP on a loopback host,
-the same transport policy as the key-authenticated REST API on that
-listener). Without either the socket is not composed and the gateway logs
+Fleet auth adds the session path above; it is never a precondition (operator
+rule, S13). The same `/companion-ui/companions/<uuid>/ws` upgrade also admits
+an **operator key session**: `Authorization: Bearer <ADMIN_TOKEN>` or
+`<API_KEY>` with the same strict `Host`/`Origin` metadata and nothing else — no
+cookie, no `x-psfn-*` and no `x-identity-claim-*` header. A browser cannot set
+`Authorization` on a WebSocket, so it is admitted with `ADMIN_TOKEN` in the
+HttpOnly `psfn_token` cookie that the sign-in page sets. The app has a sign-in
+page of its own, `/fleet/login/companion-ui`, which returns to the app;
+`/fleet/login` returns to the portal. A key that borrows any of those claims is
+rejected, and operator keys must be distinct from satellite keys. The socket's
+origin is pinned to the fleet canonical origin when fleet auth is configured,
+otherwise to `COMPANION_UI_ORIGIN` (one exact HTTPS origin, or HTTP on a
+loopback host, the same transport policy as the key-authenticated REST API on
+that listener). Without either the socket is not composed and the gateway logs
 why.
 
 A key session has no attachment and no fleet authorization context, so it is

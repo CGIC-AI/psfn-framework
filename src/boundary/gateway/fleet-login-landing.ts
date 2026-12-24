@@ -11,8 +11,17 @@ export interface FleetBreakGlassLoginRegistration {
   readonly loginPath: string;
 }
 
-const DISCORD_LOGIN_PATH = '/v1/fleet-auth/login?return_to=%2Ffleet';
-const FLEET_LOGIN_PATH = '/fleet/login';
+/**
+ * Where a sign-in was started, and where it returns to. Each has a page of its
+ * own, so the target never comes from the request.
+ */
+export const FLEET_SIGN_INS = Object.freeze({
+  portal: Object.freeze({ loginPath: '/fleet/login', homePath: '/fleet' }),
+  companionUi: Object.freeze({ loginPath: '/fleet/login/companion-ui', homePath: '/companion-ui/' }),
+});
+export type FleetSignIn = typeof FLEET_SIGN_INS[keyof typeof FLEET_SIGN_INS];
+
+const DISCORD_LOGIN_PATH = '/v1/fleet-auth/login';
 const VALIDATION_ORIGIN = 'https://fleet-login.invalid';
 
 /**
@@ -218,6 +227,7 @@ function pageBody(
   registration: FleetBreakGlassLoginRegistration | undefined,
   adminTokenEnabled: boolean,
   ssoLoginEnabled: boolean,
+  signIn: FleetSignIn,
   error?: string,
 ): Buffer {
   if (registration) validateLoginPath(registration.loginPath);
@@ -230,7 +240,7 @@ function pageBody(
   const adminToken = adminTokenEnabled
     ? `
       <div class="emergency">
-        <form action="${FLEET_LOGIN_PATH}" method="post">
+        <form action="${signIn.loginPath}" method="post">
           <label for="admin-token">Administrator token</label>
           <input id="admin-token" name="token" type="password" autocomplete="current-password" required>
           <button class="primary" type="submit">Login with administrator token</button>
@@ -239,7 +249,7 @@ function pageBody(
       </div>`
     : '';
   const discordLogin = `<p class="intro">Sign in to continue to the PSFN Cluster Portal. Operator identity is verified through Discord, then bound to your session.</p>
-      <a class="primary" href="${DISCORD_LOGIN_PATH}">${DISCORD_MARK}<span>Login with Discord</span></a>`;
+      <a class="primary" href="${DISCORD_LOGIN_PATH}?return_to=${encodeURIComponent(signIn.homePath)}">${DISCORD_MARK}<span>Login with Discord</span></a>`;
   return Buffer.from(`<!doctype html>
 <html lang="en">
 <head>
@@ -287,8 +297,8 @@ export class GatewayFleetLoginLanding {
     if (registration) validateLoginPath(registration.loginPath);
   }
 
-  send(response: ServerResponse, error?: string): void {
-    const body = pageBody(this.registration, this.adminTokenEnabled, this.ssoLoginEnabled, error);
+  send(response: ServerResponse, signIn: FleetSignIn, error?: string): void {
+    const body = pageBody(this.registration, this.adminTokenEnabled, this.ssoLoginEnabled, signIn, error);
     response.writeHead(error ? 401 : 200, {
       'Cache-Control': 'no-store',
       'Content-Length': String(body.byteLength),

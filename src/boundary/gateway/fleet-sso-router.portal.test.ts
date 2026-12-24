@@ -194,6 +194,10 @@ describe('unified-origin fleet portal routing', () => {
     expect(login.body).toContain('href="/v1/fleet-auth/login?return_to=%2Ffleet"');
     expect(login.body).not.toMatch(/Emergency administrator login|companion|version/iu);
 
+    const appLogin = await request(harness.port, '/fleet/login/companion-ui');
+    expect(appLogin.status).toBe(200);
+    expect(appLogin.body).toContain('href="/v1/fleet-auth/login?return_to=%2Fcompanion-ui%2F"');
+
     const authenticatedLogin = await request(harness.port, '/fleet/login', {
       session: SESSION_TOKEN,
     });

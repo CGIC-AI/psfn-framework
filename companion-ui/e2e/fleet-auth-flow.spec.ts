@@ -100,7 +100,7 @@ class FakeFleetProcess {
       };
       return this.json(response, 200, body);
     }
-    if (url.pathname === '/fleet/login') {
+    if (url.pathname === '/fleet/login/companion-ui') {
       response.writeHead(303, {
         'Cache-Control': 'no-store',
         Location: '/v1/fleet-auth/login?return_to=%2Fcompanion-ui%2F',

@@ -426,7 +426,7 @@ test('says when nobody is signed in and offers the sign-in page', async ({ page 
   signOut();
   sockets.get(CANOPY)!.close({ code: 4401, reason: 'authority changed' });
   await expect(page.getByText('You are signed out. Sign in to talk with your companion.', { exact: true })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toHaveAttribute('href', '/fleet/login');
+  await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toHaveAttribute('href', '/fleet/login/companion-ui');
   await expect(page.getByText('Private words', { exact: true })).toHaveCount(0);
   await expect(page.getByLabel('Message your companion', { exact: true })).toBeDisabled();
 });

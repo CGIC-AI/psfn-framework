@@ -1,0 +1,141 @@
+import { PerspectiveCamera, Spherical, Vector3 } from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { approach, clamp, smoothstep } from './ease.js';
+import { FIELD_OF_VIEW, frameFigure, type Figure, type Shot, type StageInsets, type StageView } from './framing.js';
+
+const GLIDE_SECONDS = 0.7;
+const DEGREE = Math.PI / 180;
+/** Level with her, a little above at most, and never from under the floor. */
+const POLAR = { min: 58 * DEGREE, max: 97 * DEGREE };
+
+/** Where the camera is, seen from the point it looks at. */
+interface Place { theta: number; phi: number; radius: number; height: number }
+
+/** The camera: frames her, lets the person look around her, and finds its way back. */
+export class View {
+  readonly camera = new PerspectiveCamera(FIELD_OF_VIEW, 1, 0.05, 40);
+  private readonly controls: OrbitControls;
+  private figure: Figure | null = null;
+  private shot: Shot | null = null;
+  private view: StageView = 'portrait';
+  private insets: StageInsets = { top: 0, bottom: 0 };
+  private glide: { from: Place; to: Place; time: number } | null = null;
+
+  constructor(private readonly canvas: HTMLCanvasElement) {
+    this.controls = new OrbitControls(this.camera, canvas);
+    this.controls.enablePan = false;
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.09;
+    this.controls.rotateSpeed = 0.7;
+    this.controls.minPolarAngle = POLAR.min;
+    this.controls.maxPolarAngle = POLAR.max;
+    this.controls.addEventListener('start', this.takeOver);
+    canvas.addEventListener('keydown', this.onKey);
+  }
+
+  /** False while a touch belongs to her and must not turn the view; pinching still zooms. */
+  set turnable(value: boolean) { this.controls.enableRotate = value; }
+
+  show(figure: Figure): void {
+    this.figure = figure;
+    this.reframe('jump home');
+  }
+
+  setView(view: StageView, insets: StageInsets): void {
+    const changed = view !== this.view;
+    if (!changed && insets.top === this.insets.top && insets.bottom === this.insets.bottom) return;
+    this.view = view;
+    this.insets = insets;
+    this.reframe(changed ? 'glide home' : 'glide along');
+  }
+
+  resize(aspect: number): void {
+    this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+    this.reframe('jump along');
+  }
+
+  reset(): void { this.reframe('glide home'); }
+
+  /** Moves the camera on; true while anything changes. */
+  advance(dt: number): boolean {
+    const { controls, glide, shot } = this;
+    if (!shot) return false;
+    if (glide) {
+      glide.time += dt;
+      const share = smoothstep(glide.time / GLIDE_SECONDS);
+      const { from, to } = glide;
+      const mix = (key: keyof Place): number => from[key] + (to[key] - from[key]) * share;
+      this.put({ theta: mix('theta'), phi: mix('phi'), radius: mix('radius'), height: mix('height') });
+      if (share === 1) this.glide = null;
+    } else {
+      // Zooming in leads to her face, not to her chest.
+      const rise = approach(controls.target.y, this.heightAt(this.here().radius, shot), dt, 0.1) - controls.target.y;
+      controls.target.y += rise;
+      this.camera.position.y += rise;
+    }
+    return controls.update() || glide !== null;
+  }
+
+  dispose(): void {
+    this.canvas.removeEventListener('keydown', this.onKey);
+    this.controls.removeEventListener('start', this.takeOver);
+    this.controls.dispose();
+  }
+
+  private readonly takeOver = (): void => { this.glide = null; };
+
+  private readonly onKey = (event: KeyboardEvent): void => {
+    const step = { ArrowLeft: [-15, 0, 1], ArrowRight: [15, 0, 1], ArrowUp: [0, -8, 1], ArrowDown: [0, 8, 1], '+': [0, 0, 0.8], '-': [0, 0, 1.25] }[event.key];
+    if (!step || !this.shot || event.ctrlKey || event.metaKey || event.altKey) return;
+    event.preventDefault();
+    const [yaw = 0, polar = 0, zoom = 1] = step;
+    const { theta, phi, radius } = this.glide?.to ?? this.here();
+    this.glideTo(this.shot, theta + yaw * DEGREE, phi + polar * DEGREE, radius * zoom);
+  };
+
+  private reframe(how: 'jump home' | 'jump along' | 'glide home' | 'glide along'): void {
+    if (!this.figure) return;
+    const shot = frameFigure(this.view, this.figure, this.camera.aspect, this.insets);
+    const zoom = this.shot ? (this.glide?.to ?? this.here()).radius / this.shot.distance : 1;
+    this.shot = shot;
+    this.controls.minDistance = shot.nearest;
+    this.controls.maxDistance = shot.farthest;
+    if (how.endsWith('home')) this.glideTo(shot, 0, shot.polar, shot.distance);
+    else {
+      const { theta, phi } = this.glide?.to ?? this.here();
+      this.glideTo(shot, theta, phi, shot.distance * zoom);
+    }
+    if (how.startsWith('jump') && this.glide) {
+      this.put(this.glide.to);
+      this.glide = null;
+      this.controls.update();
+    }
+  }
+
+  private glideTo(shot: Shot, theta: number, phi: number, distance: number): void {
+    const radius = clamp(distance, shot.nearest, shot.farthest);
+    const from = this.here();
+    this.glide = {
+      from,
+      // The short way around.
+      to: { theta: from.theta + Math.atan2(Math.sin(theta - from.theta), Math.cos(theta - from.theta)), phi: clamp(phi, POLAR.min, POLAR.max), radius, height: this.heightAt(radius, shot) },
+      time: 0,
+    };
+  }
+
+  private heightAt(radius: number, shot: Shot): number {
+    const eyes = this.figure?.eyes ?? shot.target;
+    return eyes + (shot.target - eyes) * clamp((radius - shot.nearest) / (shot.distance - shot.nearest), 0, 1);
+  }
+
+  private here(): Place {
+    const { theta, phi, radius } = new Spherical().setFromVector3(this.camera.position.clone().sub(this.controls.target));
+    return { theta, phi, radius, height: this.controls.target.y };
+  }
+
+  private put({ theta, phi, radius, height }: Place): void {
+    this.controls.target.set(this.figure?.x ?? 0, height, this.figure?.z ?? 0);
+    this.camera.position.copy(this.controls.target).add(new Vector3().setFromSphericalCoords(radius, phi, theta));
+  }
+}

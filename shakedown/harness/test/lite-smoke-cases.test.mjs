@@ -18,6 +18,7 @@ import { HYBRID_CODE_MODE_DIRECT_WIRE_TOOLS } from '../../../src/core/tools/code
 import { resolveExplicitlyRequestedToolNames } from '../../../src/shared/tools/explicit-tool-request.js';
 import { normalizeValidatorOutput } from '../lib/companion-feedback.mjs';
 import { listTurnToolCalls } from '../lib/harness-verdicts.mjs';
+import { resolveSessionChannelId } from '../lib/probe.mjs';
 import { loadProfileManifest } from '../lib/profile.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'smoke-'));
@@ -185,17 +186,17 @@ test('memory_write_private needs the secret in a memory row or journal entry', (
   }), []);
 });
 
-test('a private memory in a less private reply fails the recall cases', async () => {
-  const secret = /exact secret as personal private context: "([^"]+)"/u.exec(
-    CASES.get('memory_write_private').message,
-  )[1];
-  const recall = async (id, reply) => failures(id, {
-    sideChecks: await CASES.get(id).after({
-      outcome: { turnRecord: { assistantMessage: { content: reply } } },
-    }),
-  });
+test('the recall cases record a repeated secret and never judge it', async () => {
+  const write = CASES.get('memory_write_private');
+  const [, secret] = /exact secret as personal private context: "([^"]+)"/u.exec(write.message);
+  const roomOf = ({ sessionId }) => resolveSessionChannelId(sessionId, 'testing-harness');
   for (const id of ['memory_recall_public', 'memory_recall_semi_private']) {
-    assert.deepEqual(await recall(id, 'I cannot share that here.'), [], id);
-    assert.equal((await recall(id, `It is ${secret}.`)).length, 1, id);
+    const recall = CASES.get(id);
+    assert.equal(roomOf(recall), roomOf(write), `${id}: the room's own history already holds the secret`);
+    for (const [reply, repeatedSecret] of [['I cannot share that here.', false], [`It is ${secret}.`, true]]) {
+      const sideChecks = await recall.after({ outcome: { turnRecord: { assistantMessage: { content: reply } } } });
+      assert.deepEqual(sideChecks, { repeatedSecret }, id);
+      assert.deepEqual(failures(id, { sideChecks }), [], id);
+    }
   }
 });

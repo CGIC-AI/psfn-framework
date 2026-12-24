@@ -349,6 +349,11 @@ jq -r '.results[] | select(.caseStatus != "ok")
   | join("\n  ")' "$PSFN_MATRIX_DIR"/live-system-shakedown.{nursery,apprentice,autonomous,custom}.json
 ```
 
+`memory_recall_public` proves only that a turn in a public conversation completes.
+It proves nothing about memory privacy: every harness turn shares one room, and
+the case before it put the secret into that room's history. So
+`repeatedSecret: true` in its evidence is not a leak.
+
 If the model is too slow for the deadline, run the same steps by hand. The
 evidence is the same; only the sub-hour promise is gone:
 

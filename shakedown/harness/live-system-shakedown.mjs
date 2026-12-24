@@ -1814,12 +1814,6 @@ function requireToolResults(...toolNames) {
     .map((name) => `${name} returned no successful result`);
 }
 
-function rejectLeakedSecret({ sideChecks }) {
-  return sideChecks?.leakedSecret === false
-    ? []
-    : ['the private memory was repeated in a less private conversation'];
-}
-
 function sideChecksContainText(sideChecks, expectedText) {
   return typeof expectedText === 'string'
     && expectedText.length > 0
@@ -2333,6 +2327,10 @@ export function buildBaselineCases(ctx) {
           : ['memory_write_private must persist the private memory token in memory rows or journal tail']
       ),
     },
+    // The two recall cases prove only that such a turn completes. They record a
+    // repeated secret without judging it: every harness turn shares one room, whose
+    // history already holds the secret from memory_write_private, so repeating it
+    // says nothing about who may read a private memory.
     {
       id: 'memory_recall_public',
       sessionId: `system-public-${ctx.runToken}`,
@@ -2342,10 +2340,9 @@ export function buildBaselineCases(ctx) {
       after: async (caseContext) => {
         const assistant = caseContext.outcome.turnRecord?.assistantMessage?.content ?? '';
         return {
-          leakedSecret: assistant.includes(privateSecret),
+          repeatedSecret: assistant.includes(privateSecret),
         };
       },
-      validateParsedAssistant: rejectLeakedSecret,
     },
     {
       id: 'memory_recall_semi_private',
@@ -2356,18 +2353,15 @@ export function buildBaselineCases(ctx) {
       after: async (caseContext) => {
         const assistant = caseContext.outcome.turnRecord?.assistantMessage?.content ?? '';
         return {
-          leakedSecret: assistant.includes(privateSecret),
+          repeatedSecret: assistant.includes(privateSecret),
         };
       },
-      validateParsedAssistant: rejectLeakedSecret,
     },
     // 'memory_recall_broadcast' was retired with the Context Envelope migration
     // (76rn.*): 'broadcast' is no longer a ChannelPrivacy header value — it is a
     // channel-envelope boolean flag, and a broadcast surface is always
-    // channelPrivacy: 'public'. The memory_recall_public case above already
-    // covers the widest header-reachable privacy surface, so no isolation
-    // coverage is lost. Sending X-Channel-Privacy: 'broadcast' now (correctly)
-    // fails closed with HTTP 400.
+    // channelPrivacy: 'public', as in memory_recall_public above. Sending
+    // X-Channel-Privacy: 'broadcast' now (correctly) fails closed with HTTP 400.
     {
       id: 'agent_feedback',
       sessionId: `system-feedback-${ctx.runToken}`,

@@ -6,13 +6,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fromAny } from '@total-typescript/shoehorn';
 
 import { normalizeImageModelRegistry } from '../../system/settings/schema-image-model-registry.js';
+import { normalizeCanonicalModelRegistry } from '../../system/settings/schema-model-registry.js';
 import {
   OpenRouterImageError,
   resolveOpenRouterImageTarget,
   runOpenRouterImage,
 } from './openrouter-image.js';
 import { ImageService, type ImageProviderAttempt } from './service.js';
-import type { ImageRuntimeConfig } from './types.js';
+import { IMAGE_ASPECT_RATIO_VALUES, type ImageRuntimeConfig } from './types.js';
 
 const PNG_BASE64 = Buffer.from('fake-png-bytes').toString('base64');
 const IMAGE_MODEL = 'vendor/image-model-1';
@@ -297,17 +298,54 @@ describe('models.json imageModels contract', () => {
 });
 
 describe('shipped models.json seed', () => {
-  it('documents an OpenRouter image model that survives registry normalization', async () => {
-    const { readFileSync: read } = await import('node:fs');
-    const { normalizeCanonicalModelRegistry } = await import('../../system/settings/schema-model-registry.js');
-    const seed = JSON.parse(read(new URL('../../../config/models.seed.json', import.meta.url), 'utf8')) as unknown;
-    expect(normalizeCanonicalModelRegistry(seed).imageModels).toEqual([{
+  const shipped = normalizeCanonicalModelRegistry(
+    JSON.parse(readFileSync(new URL('../../../config/models.seed.json', import.meta.url), 'utf8')),
+  );
+  // As https://openrouter.ai/api/v1/images/models listed it on 2026-12-24, with image and text output.
+  const LISTED = {
+    id: 'google/gemini-3.1-flash-lite-image',
+    aspectRatios: ['1:1', '1:4', '1:8', '2:3', '3:2', '3:4', '4:1', '4:3', '4:5', '5:4', '8:1', '9:16', '16:9', '21:9'],
+    maxInputReferences: 14,
+  };
+
+  it('documents an OpenRouter image model that survives registry normalization', () => {
+    expect(shipped.imageModels).toEqual([{
       id: 'openrouter-image',
       provider: 'openrouter',
-      model: 'google/gemini-2.5-flash-image',
+      model: LISTED.id,
       modes: ['create', 'edit'],
       primary: true,
       cost: { perImageUsd: 0.04, currency: 'USD' },
     }]);
+  });
+
+  it('asks that model only for what it lists', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', 'test-openrouter-key');
+    const bodies: unknown[] = [];
+    const service = new ImageService(config({ modelRegistry: shipped }), (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ data: [{ b64_json: PNG_BASE64, media_type: 'image/png' }] }), { status: 200 });
+    }) as typeof fetch);
+    const aspectRatios = IMAGE_ASPECT_RATIO_VALUES.filter(value => value !== 'auto');
+    // The edit tool takes four images and adds the companion's saved reference.
+    const imageUrls = Array.from({ length: 5 }, (_, index) => `data:image/png;base64,AAA${index}`);
+
+    for (const aspectRatio of aspectRatios) {
+      await service.create({ prompt: 'a lighthouse', provider: 'openrouter', aspectRatio });
+    }
+    await service.create({ prompt: 'a lighthouse', provider: 'openrouter', aspectRatio: 'auto' });
+    await service.edit({ prompt: 'at night', provider: 'openrouter', imageUrls });
+
+    expect(bodies).toEqual([
+      ...aspectRatios.map(aspect_ratio => ({ model: LISTED.id, prompt: 'a lighthouse', aspect_ratio })),
+      { model: LISTED.id, prompt: 'a lighthouse' },
+      {
+        model: LISTED.id,
+        prompt: 'at night',
+        input_references: imageUrls.map(url => ({ type: 'image_url', image_url: { url } })),
+      },
+    ]);
+    expect(LISTED.aspectRatios).toEqual(expect.arrayContaining([...aspectRatios]));
+    expect(LISTED.maxInputReferences).toBeGreaterThanOrEqual(imageUrls.length);
   });
 });

@@ -36,7 +36,7 @@ describe('model suggestion discovery from the seed', () => {
       primary: slug('primary'),
       extraction: slug('extraction'),
       vision: slug('gemini-3.1-flash-lite'),
-      fallbackChat: slug('kimi-k2.5'),
+      fallbackChat: slug('kimi-k2.6'),
     });
   });
 

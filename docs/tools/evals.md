@@ -505,7 +505,7 @@ normalization of candidate logprobs, and entropy/suppression computation.
 Usage requires `OPENROUTER_API_KEY`:
 
 ```bash
-npm run eval:logprob:collect -- --model moonshotai/kimi-k2.5 --max-scenarios 3
+npm run eval:logprob:collect -- --model moonshotai/kimi-k2.6 --max-scenarios 3
 ```
 
 ### Provider discovery (`discovery/`)

@@ -28,7 +28,7 @@ function makePlan(overrides: Partial<OnboardingPlan> = {}): OnboardingPlan {
   const plan = makeBasePlan(overrides);
   return {
     ...plan,
-    fallbackChat: overrides.fallbackChat ?? { provider: plan.provider, modelSlug: 'moonshotai/kimi-k2.5' },
+    fallbackChat: overrides.fallbackChat ?? { provider: plan.provider, modelSlug: 'moonshotai/kimi-k2.6' },
   };
 }
 
@@ -166,7 +166,7 @@ describe('config generation passes the real settings-contract guard', () => {
       'claude-vision',
       'claude-x',
       'claude-y',
-      'moonshotai/kimi-k2.5',
+      'moonshotai/kimi-k2.6',
     ]);
     const vision = registry.models.find((m) => m.identity.model === 'claude-vision');
     expect(vision?.purposes).toContainEqual({
@@ -293,7 +293,7 @@ describe('declared chat fallback (asd4w)', () => {
     const registry = buildModelsRegistry(makePlan());
     const candidates = chatCandidates(registry);
     expect(new Set(candidates).size).toBeGreaterThanOrEqual(2);
-    expect(candidates).toContain('openrouter:moonshotai/kimi-k2.5');
+    expect(candidates).toContain('openrouter:moonshotai/kimi-k2.6');
   });
 
   it('refuses a fallback identical to the primary chat model', () => {

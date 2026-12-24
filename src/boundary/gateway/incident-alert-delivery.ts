@@ -136,17 +136,20 @@ export interface IncidentAlertDelivery {
 }
 
 /**
- * Newest statement of this incident that is NOT the triggering event. Its
- * presence means an earlier cycle — very likely in an earlier process — already
- * had the chance to alert, so this process seeds its ledger from that time
- * rather than treating a continuing incident as a new one.
+ * Newest statement of this incident BEFORE the triggering event. Its presence
+ * means an earlier cycle — very likely in an earlier process — already had the
+ * chance to alert, so this process seeds its ledger from that time rather than
+ * treating a continuing incident as a new one.
+ *
+ * The timeline is oldest-first, so the scan stops at the trigger: of two
+ * statements that land together, only the later one may yield to the other, or
+ * both would and nobody would be told.
  */
 function priorStatementAtMs(bundle: IncidentBundle, triggerEventId: string): number | null {
   let latest: number | null = null;
   for (const entry of bundle.incident.timeline) {
-    if (entry.eventId === triggerEventId) continue;
-    if (entry.phase === undefined) continue;
-    if (latest === null || entry.recordedAtMs > latest) latest = entry.recordedAtMs;
+    if (entry.eventId === triggerEventId) break;
+    if (entry.phase !== undefined) latest = entry.recordedAtMs;
   }
   return latest;
 }

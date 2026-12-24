@@ -25,7 +25,7 @@ import type { NotifyNtfyParams } from './protocol.js';
  * system-kind sender: an incident belongs to the runtime, never to a companion
  * speaking, even when the incident itself is companion-owned.
  */
-const INCIDENT_ALERT_SENDER = Object.freeze({
+export const INCIDENT_ALERT_SENDER = Object.freeze({
   kind: 'system' as const,
   provenance: 'system.observability.incident_alert',
 });

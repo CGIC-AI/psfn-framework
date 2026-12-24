@@ -99,6 +99,13 @@ function isHealthEventComponent(value: unknown): value is HealthEventComponent {
 const HEALTH_EVENT_CODES = [
   /** Operator alerting resolved zero configured sinks; alerts cannot leave. */
   'operator_alert_sinks_unconfigured',
+  /**
+   * An operator alert was sent and at least one configured sink failed or timed
+   * out (psfn-framework-ik47b.6). The one person who should have been told was
+   * not, so it has to be readable without the alert. Evidence says how many of
+   * the configured sinks failed; the alert and the error stay in the gateway log.
+   */
+  'operator_alert_delivery_failed', // psfn-framework-ik47b.6
   /** A background-work job reached its terminal failed state. */
   'background_work_job_failed',
   /**

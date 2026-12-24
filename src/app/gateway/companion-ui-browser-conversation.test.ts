@@ -22,7 +22,11 @@ describe('A signed-in browser and its conversation', () => {
   beforeEach(async () => {
     surface = await startCompanionUiSurface();
     surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'owner');
-    surface.authority.grant(PERSON_ONE, COMPANION_TWO, 'owner');
+    // A rostered account: admitted by configuration, without binding and grant rows.
+    surface.authority.grant(PERSON_ONE, COMPANION_TWO, 'owner', {
+      bindingId: `roster-binding-${COMPANION_TWO}`,
+      grantId: `roster-grant-${COMPANION_TWO}`,
+    });
     surface.authority.grant(PERSON_TWO, COMPANION_ONE, 'member');
   });
 

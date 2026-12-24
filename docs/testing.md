@@ -24,6 +24,10 @@ it does not replace the agent, tools, storage, or authorization. No provider
 account or live deployment is needed. Model quality and real provider service
 compatibility require separately configured evaluation.
 
+Harnesses that listen on Unix sockets put them below `TMPDIR`. A socket path is
+limited to 107 bytes, so keep `TMPDIR` within 30. The certification harnesses
+refuse one that is too deep before they start anything.
+
 ## What changed in the October 2026 audit
 
 The inventory at `78f52191d` contained 1,703 source test files, including 115

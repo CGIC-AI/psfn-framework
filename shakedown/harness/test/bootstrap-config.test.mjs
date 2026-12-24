@@ -13,7 +13,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBootstrapConfig } from '../lib/bootstrap-config.mjs';
 
-const fixtureRoot = mkdtempSync(join(tmpdir(), 'psfn-bootstrap-config-'));
+// Short, because the round below it has to leave room for the runtime sockets.
+const fixtureRoot = mkdtempSync(join(tmpdir(), 'bc-'));
 
 try {
   const repoRoot = join(fixtureRoot, 'repo');
@@ -77,6 +78,25 @@ try {
   };
   const safe = resolveBootstrapConfig(safeEnv);
   assert.equal(safe.externalChannelsEnabled, false);
+
+  const deepRoot = join(fixtureRoot, 'd'.repeat(80));
+  const deepEnv = Object.fromEntries(
+    Object.entries(safeEnv).map(([name, value]) => [name, value.replace(roundRoot, deepRoot)]),
+  );
+  assert.throws(
+    () => resolveBootstrapConfig(deepEnv),
+    /^Error: Unix socket path is \d+ bytes, the limit is 107: .*\/tmp\/garden-admin-a7100000-/u,
+    'a round root too deep for the runtime sockets must fail before anything is built',
+  );
+  assert.throws(
+    () => resolveBootstrapConfig({ ...safeEnv, GATEWAY_SOCKET: join(deepRoot, 'gateway.sock') }),
+    /^Error: Unix socket path is \d+ bytes, the limit is 107: .*\/gateway\.sock/u,
+  );
+  resolveBootstrapConfig({
+    ...deepEnv,
+    GATEWAY_SOCKET: '/run/round/gateway.sock',
+    ADMIN_TRANSPORT_SOCKET: '/run/round/garden-admin.sock',
+  });
 
   for (const apiBase of [
     'http://example.test:10153',

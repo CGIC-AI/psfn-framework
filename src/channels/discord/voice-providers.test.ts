@@ -15,6 +15,7 @@ import { EventBus } from '../../shared/event-bus.js';
 import type { ActiveVoiceTurn, VoiceTurnRuntimeContext } from './voice-types.js';
 import {
   decodeOpusToPcmStream,
+  handleVoiceUtterance,
   playReadableAudio,
   playWithTtsConnector,
   transcribeOpusStream,
@@ -209,5 +210,25 @@ describe('Discord voice with our own speech server', () => {
 
     // 30 seconds are 1,500 packets.
     expect(encodedAhead).toBeLessThan(100);
+  });
+
+  it('reports a failed transcription instead of listening again to a call that has moved on', async () => {
+    const transcribeOpusStream = vi.fn()
+      .mockRejectedValueOnce(new Error('Speech server STT timed out'))
+      .mockResolvedValue({ transcript: '', pcmBytes: 0 });
+    const { player } = recordingPlayer();
+    const { runtime, turn } = voiceRuntime(player, {
+      activeTurn: null,
+      activeChannel: fromPartial({ id: 'channel-1', guild: { id: 'guild-1' } }),
+      sttConnector: fromPartial({ id: 'speech_server' }),
+      ttsConnectors: [fromPartial({ id: 'speech_server' })],
+      transcribeOpusStream,
+    });
+    Object.assign(runtime, {
+      connection: { ...turn.connection, receiver: { subscribe: () => new Readable({ read: () => undefined }) } },
+    });
+
+    await expect(handleVoiceUtterance(runtime)).rejects.toThrow('Speech server STT timed out');
+    expect(transcribeOpusStream).toHaveBeenCalledTimes(1);
   });
 });

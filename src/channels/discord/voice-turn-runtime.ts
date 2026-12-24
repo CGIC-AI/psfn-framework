@@ -235,6 +235,8 @@ export async function handleVoiceUtterance(
       budgets: runtime.reliabilityBudgets,
       signal: turn.abortController.signal,
       task: () => runtime.transcribeOpusStream(opusStream, turn),
+      // The call has moved on: a second attempt would hear nothing and report silence.
+      retryOptions: { isRetryable: () => false },
     });
     assertActiveVoiceTurn(runtime, turn);
     emitVoicePerformance(runtime, turn, 'speech_end');

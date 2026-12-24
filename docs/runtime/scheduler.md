@@ -208,7 +208,7 @@ two modes:
   metacognitive flags instead of failing it. Every call of a deliberation starts with the
   same bytes, so a provider can serve them from its prefix cache: the authoritative system
   prompt, then the reflection context, then what earlier calls wrote. The instruction of the
-  stage, voice or aggregator is the last user message.
+  stage, voice or aggregator comes last, as a message with the role `user`.
 
 Outputs persist durably: reflection journal, daily journal, metacognition journal
 (`reflection_run` rows that double as cadence anchors), discrepancy journal (verbatim,

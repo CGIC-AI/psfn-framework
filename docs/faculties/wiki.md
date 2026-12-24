@@ -317,7 +317,7 @@ budget, so wiki can never displace memory content.
   feature or zero cap returns `null` — the turn serves a `ready`, empty,
   non-degraded snapshot (a skip, never a degradation). A companion DM is always
   a skip: a page does not say which conversation it came from
-  (see [memory/overview](/openwiki/memory/overview.md), Authorization and security).
+  (see [Authorization and security](../memory/overview.md#authorization-and-security)).
 - **Cached-snapshot model** (mmo9.7.4): the turn hot path reads a synchronous
   last-good snapshot via `getWikiContextBlock` (no embed, no search) and
   schedules an off-path `refreshWikiContextBlock`. Snapshots are keyed by

@@ -5,7 +5,6 @@ import {
   type SessionPrivacyLookup,
   viewerAdmitsSensitivity,
 } from '../../../core/session/session-viewer-access.js';
-import type { SessionSearchViewerContext } from '../../../core/session/search-runtime.js';
 
 /**
  * Visibility provenance for Personal Workspace journal notes

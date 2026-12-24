@@ -15,6 +15,7 @@ import type { SubstrateConfig } from '../../system/config/runtime-config-contrac
 import { toFlooredPositiveInteger } from '../../shared/utils/numeric.js';
 import { resolveCompletionTokenBudget } from './completion-budget.js';
 import { resolveDeclaredReasoningCapability, type DeclaredReasoningCapability } from './declared-reasoning.js';
+import { resolveOpenRouterProviderOrder } from './openrouter-provider-order.js';
 
 export type RoutingPurpose = CanonicalModelPurpose | 'context' | 'decision';
 
@@ -616,14 +617,6 @@ function compareScoredCandidates(a: ScoredSelectorCandidate, b: ScoredSelectorCa
     b.candidate.model,
   ].join('::');
   return aKey.localeCompare(bKey);
-}
-
-/** The providers OpenRouter is asked to try: the slot's own order, or the install's when the slot names none. */
-export function resolveOpenRouterProviderOrder(
-  slotOrder: readonly string[] | undefined,
-  config: Pick<SubstrateConfig, 'openRouterProviderOrder'>,
-): readonly string[] {
-  return slotOrder ?? config.openRouterProviderOrder?.filter(Boolean) ?? [];
 }
 
 export function withOpenRouterPreferences(

@@ -19,7 +19,7 @@ import type {
   ModelRegistryPricingPolicy,
 } from '../../../shared/contracts/runtime.js';
 import type { ModelUsageCostRates } from '../../../shared/telemetry/model-usage-accounting.js';
-import { resolveOpenRouterProviderOrder } from '../routing.js';
+import { resolveOpenRouterProviderOrder } from '../openrouter-provider-order.js';
 import type { CatalogPricingReference, CompleteUsdRates } from './upstream-endpoint-price.js';
 
 export type SlotPriceSource = 'catalog' | 'owner' | 'unknown';

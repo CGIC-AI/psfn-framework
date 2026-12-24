@@ -36,7 +36,7 @@ targets, so nothing hardcodes a namespace, service, port, or `/mnt` path:
 | Variable | Both targets | Kube note |
 | --- | --- | --- |
 | `PSFN_TARGET` | `local` (default) / `kube` | — |
-| `PSFN_API_BASE` | gateway API base | point at a `kubectl port-forward svc/<gateway> 10053` |
+| `PSFN_API_BASE` | gateway API base | the fleet HTTPS origin (`fleet-auth.json` `canonicalOrigin`); the gateway refuses Garden requests that arrive through a plain port-forward |
 | `PSFN_ADMIN_BASE` | Garden admin base (local target only) | omit for kube; kube admin and readiness traffic uses the unified gateway origin |
 | `TESTING_HARNESS_API_KEY` | dedicated gateway credential for the persistent `api:testing-harness` room | required for ordinary conversational harness traffic; satellite-claim cases use the scoped bearer below |
 | `PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_API_KEY` | enrolled bearer for satellite-claim chat and telemetry cases | Helm `secrets.satelliteHubApiKey` (hub) or `secrets.extraSatelliteApiKeys` (additional satellites) feeds gateway `API_SATELLITE_KEYS`; list the derived principal in every synthetic fixture endpoint's `satellites.json` `auth.apiKeyPrincipalIds` |
@@ -49,9 +49,9 @@ targets, so nothing hardcodes a namespace, service, port, or `/mnt` path:
 | `POSTGRES_DATABASE_URL` | round Postgres | reach the deployment DB via a port-forward; proofs run against it |
 | `PSFN_TIER_FLIP_CONFIRM_TIMEOUT_MS` | tier-flip confirm budget (default 30000) | kube only |
 | `PSFN_TIER_FLIP_POLL_MS` | tier-flip confirm poll interval (default 1500) | kube only |
-| `PSFN_ORIGINAL_TIER_FILE` | durable pre-sweep tier record (default `$PSFN_MATRIX_DIR/original-capability-tier`) | kube only |
-| `PSFN_TIER_RESTORE_MAX_ATTEMPTS` | bounded revert retries on transient failure (default 5) | kube only |
-| `PSFN_TIER_RESTORE_RETRY_DELAY_S` | delay between revert retries (default 2) | kube only |
+| `PSFN_ORIGINAL_TIER_FILE` | durable record of the whole pre-sweep owner object (default `$PSFN_MATRIX_DIR/original-capability-tier.json`) | the conformance sweep uses the same variable for its own record, which holds only the tier name |
+| `PSFN_TIER_RESTORE_MAX_ATTEMPTS` | bounded restore retries on transient failure (default 5) | — |
+| `PSFN_TIER_RESTORE_RETRY_DELAY_S` | delay between restore retries (default 2) | — |
 
 **local** bootstraps a fresh split runtime; the tier sweep edits
 `capability-tier.json` in the round `system-data` and restarts the runtime
@@ -60,32 +60,39 @@ the tier **live through the canonical owner-file editor** — `capabilityTier` i
 an owner-mapped field that `PATCH /api/admin/settings` rejects (HTTP 400
 `wrong_owner`), so the tier is only mutable via
 `POST /api/admin/settings/capabilities` (`Content-Type`
-`application/x-www-form-urlencoded`, body `configJson=<full owner JSON>`). The
-flip GETs the current owner object from `GET /api/admin/settings/capabilities`,
-swaps only `.tier` while **preserving `customTokens`**, and POSTs the whole
-object back; success is HTTP 200 `capability-tier.json saved`. The capability
-runtime hot-reloads on the persisted change (no redeploy, no PVC file edit), and
-each flip is **confirmed** by re-reading `.tier` from
-`GET /api/admin/settings/capabilities` before that tier's cases run — an
-unconfirmed flip is a hard error that aborts the phase. The pre-sweep tier is
-persisted to a durable record before the first flip and the revert retries a
-bounded number of times, confirming the read-back is back to the original before
-it is marked restored. Do not bootstrap or wipe the kube lane and never write
-owner files on the PVC to change the tier.
+`application/x-www-form-urlencoded`, body `configJson=<full owner JSON>`). A flip
+to a standard tier GETs the current owner object from the same route, swaps only
+`.tier` while **preserving `customTokens` and `disabledTools`**, and POSTs the
+whole object back; success is HTTP 200 `capability-tier.json saved`. The
+capability runtime hot-reloads on the persisted change (no redeploy, no PVC file
+edit), and each write is **confirmed** by re-reading the whole owner object
+before that phase's cases run — an unconfirmed write is a hard error that aborts
+the phase. Do not bootstrap or wipe the kube lane and never write owner files on
+the PVC to change the tier.
+
+The three standard tiers grant every capability, so they cannot show that the
+gate still refuses. The last phase, `custom`, replaces the whole owner object
+with `lib/capability-matrix-custom-owner.json`: one fixed narrow token set and
+one disabled tool.
+
+On both targets the sweep saves the operator's whole owner object to the durable
+record before the first flip, and deletes the record only after a restore whose
+read-back matches. A record still on disk means that a restore is owed: the next
+sweep refuses to start and prints the restore command.
 
 `lib/target.mjs` doubles as a CLI the sweep drives (`get-tier`, `set-tier <tier>`,
-`check-gateway`, `check-postgres`, `resolve`); each is fail-closed and prints no
-secrets.
+`get-owner`, `set-owner <file>`, `check-gateway`, `check-postgres`, `resolve`);
+each is fail-closed and prints no secrets.
 
 ## Entrypoints
 
 | Script | Role |
 | --- | --- |
-| `run-shakedown-profile.mjs` | Profile runner: `--profile lite\|full`. `full` reproduces the standard scripted Layer A (matrix sweep + scorecard) with no profile stamp. `lite` runs the manifest's preflight gates, drives the sweep with ~10 stable-id smoke cases at the baseline tier + the capability-gate matrix at all three tiers under a sub-hour deadline (SIGTERM-on-deadline/signal so the sweep's trap restores the tier), then scores with `PSFN_PROFILE=lite`. See `docs/shakedown.md` → "Profiles: lite vs full". |
+| `run-shakedown-profile.mjs` | Profile runner: `--profile lite\|full`. `full` reproduces the standard scripted Layer A (matrix sweep + scorecard) with no profile stamp. `lite` runs the manifest's preflight gates, drives the sweep with ~10 stable-id smoke cases at the baseline tier + the capability-gate matrix in every phase under a sub-hour deadline (SIGTERM-on-deadline/signal so the sweep's trap restores the tier), then scores with `PSFN_PROFILE=lite`. See `docs/shakedown.md` → "Profiles: lite vs full" and "Lite on a disposable kube cluster" below. |
 | `profiles/lite.manifest.json` | Declarative lite-profile manifest: preflight gates, the smoke case subset (by stable id), required tiers + coverage ids, and the sub-hour deadline. Consumed by both `run-shakedown-profile.mjs` and `shakedown-scorecard.mjs`. |
 | `bootstrap-local.mjs` | One-command local bootstrap: validates protected roots before any write, builds the RC, seeds owner files, imports the reference companion, launches split runtime, and prints the exact persisted first-turn record. |
 | `live-system-shakedown.mjs` | Tier-tagged case harness. One phase per run; writes a run JSON (tagged with `target`) to `PSFN_SHAKEDOWN_OUTPUT`. |
-| `run-live-shakedown-matrix.sh` | Tier sweep: nursery → apprentice → autonomous, for `local` or `kube` (`PSFN_TARGET`). Captures the pre-sweep tier, restores it on exit (trap) **and verifies the restore** — owner-file diff for local, settings-API re-read for kube — even on SIGINT/SIGTERM, and emits one run JSON per tier. |
+| `run-live-shakedown-matrix.sh` | Tier sweep: nursery → apprentice → autonomous → `custom`, for `local` or `kube` (`PSFN_TARGET`). The `custom` phase runs only the capability matrix. Captures the whole pre-sweep owner object, restores it on exit (trap) **and verifies the restore** — byte comparison for local, settings-API re-read for kube — even on SIGINT/SIGTERM, and emits one run JSON per phase. |
 | `tier-conformance-sweep.mjs` | Kube 3-tier **tool-conformance** sweep. Flips the live tier nursery → apprentice → autonomous (reusing `lib/target.mjs`), triggers `POST /api/admin/tool-conformance/run` + `GET …/latest` at each tier, writes `tool-conformance.<tier>.json` per tier, and restores + confirms the pre-sweep tier on any exit (normal / error / SIGINT / SIGTERM). **Tier-insensitive for capability gating** — see the runbook below. |
 | `restart-split-runtime.sh` | Restarts the split gateway/agent runtime for a lane (Postgres backend, health-gated). |
 | `operator-ui-sweep.mjs` | Garden behavioral sweep (Playwright) — asserts behavior, not HTTP 200s. |
@@ -165,7 +172,7 @@ The hub probe resets to the physical fixture, creates and revokes its own opaque
 then restores the physical place so a rerun starts from the same precondition
 (`PSFN_SHAKEDOWN_HUB_IDENTITY_ID` may override the generated handle). The CogSec
 document cases require the disposable round's `intake-policy.json` mode to be
-`enforce`; shadow mode is intentionally not accepted as quarantine proof. Both
+`boundary` or `strict`; shadow mode is intentionally not accepted as quarantine proof. Both
 cases prove the held item through the Garden queue, await the memory and emotion
 background jobs, assert zero hostile/notice leakage, and discard the synthetic
 fixture through Garden's two-step decision path.
@@ -221,17 +228,140 @@ PSFN_MATRIX_DIR=$SHAKEDOWN_ROOT/artifacts/matrix \
   shakedown/harness/run-live-shakedown-matrix.sh
 
 # kube tier sweep — flip via the unified-origin settings API, no PVC edit,
-# direct Garden port-forward, or redeploy.
+# direct Garden port-forward, or redeploy. Needs the environment listed under
+# "Lite on a disposable kube cluster".
 PSFN_TARGET=kube \
 PSFN_API_BASE=https://fleet.example.test \
 PSFN_MATRIX_DIR=$SHAKEDOWN_ROOT/artifacts/matrix \
   shakedown/harness/run-live-shakedown-matrix.sh
 
 # scorecard over the sweep plus external support/conformance/UI proof artifacts
-PSFN_SCORECARD_INPUTS="$PSFN_MATRIX_DIR/live-system-shakedown.nursery.json,$PSFN_MATRIX_DIR/live-system-shakedown.apprentice.json,$PSFN_MATRIX_DIR/live-system-shakedown.autonomous.json,$PSFN_SUPPORT_ARTIFACT,$PSFN_UI_ARTIFACT" \
+PSFN_SCORECARD_INPUTS="$PSFN_MATRIX_DIR/live-system-shakedown.nursery.json,$PSFN_MATRIX_DIR/live-system-shakedown.apprentice.json,$PSFN_MATRIX_DIR/live-system-shakedown.autonomous.json,$PSFN_MATRIX_DIR/live-system-shakedown.custom.json,$PSFN_SUPPORT_ARTIFACT,$PSFN_UI_ARTIFACT" \
 PSFN_SCORECARD_JSON=$SHAKEDOWN_ROOT/artifacts/shakedown-scorecard.json \
 PSFN_SCORECARD_MD=$SHAKEDOWN_ROOT/SHAKEDOWN-SCORECARD.md \
   shakedown/harness/shakedown-scorecard.mjs
+```
+
+## Lite on a disposable kube cluster
+
+Never point this at production: the run changes the live companion's capability
+tier, writes test memories and can send test messages. It talks only to the
+gateway and to Postgres; it never runs `kubectl`.
+
+### What the cluster needs
+
+- **Fleet auth.** The gateway serves the Garden routes only with it: Helm
+  `fleetAuth.enabled=true` and a `companions.json` that lists the companion. No
+  OAuth app is needed, see "Fleet auth without any SSO provider" in
+  [`docs/operator/fleet-auth.md`](../../docs/operator/fleet-auth.md).
+- **An HTTPS origin** that the harness host can reach and that equals
+  `canonicalOrigin` in `fleet-auth.json`. The gateway refuses Garden requests
+  that arrive through a plain port-forward.
+- **The harness Garden door:** Helm
+  `fleetAuth.testingHarnessGardenVerifierEnabled=true` and this entry in
+  `channels.json`. The actions are exactly the ones a lite run uses.
+
+  ```json
+  {
+    "api": {
+      "companionId": "a7100000-0000-4000-8000-000000000001",
+      "selectableCompanionIds": ["a7100000-0000-4000-8000-000000000001"],
+      "testingHarness": {
+        "principalId": "testing-harness",
+        "tokenRef": { "kind": "env", "envName": "TESTING_HARNESS_API_KEY" },
+        "gardenAdmin": {
+          "enabled": true,
+          "principalId": "testing-harness",
+          "operatorGrantId": "shakedown",
+          "role": "admin",
+          "allowedActions": [
+            "action_pipe.manage",
+            "action_pipe.read",
+            "confirmations.manage",
+            "confirmations.read",
+            "models.read",
+            "prompts.read",
+            "sessions.read",
+            "settings.read",
+            "settings.write"
+          ]
+        }
+      }
+    }
+  }
+  ```
+
+- **The in-cluster alert sink:** Helm `operatorAlertSink.enabled=true`, the
+  default. The `external.web` probe and the approval probe notify the operator,
+  and this sink accepts and discards those notices. Your own ntfy topic or
+  operator Discord channel would receive them instead.
+- **A chat model that is fast enough.** A run is about 75 chat turns plus 12
+  minutes of fixed pauses. With the 55-minute deadline that leaves 35 seconds per
+  turn; a run that hits the deadline restores the tier and ends without a
+  scorecard. `PSFN_STEP_DELAY_MS` and `PSFN_CASE_DELAY_MS` (default 10000) shorten
+  the pauses, and `PSFN_LITE_DEADLINE_MS` can go up to just under 3600000.
+
+### Environment
+
+All of these are required, except where the table says otherwise.
+
+| Variable | What it is | Safe disposable value |
+| --- | --- | --- |
+| `PSFN_TARGET` | the transport | `kube` |
+| `PSFN_API_BASE` | the HTTPS origin above | — |
+| `COMPANION_ID` | the companion's id in `companions.json` | any RFC 4122 UUID that the cluster was installed with |
+| `TESTING_HARNESS_API_KEY` | the harness bearer, as in the cluster Secret | random, at least 16 characters |
+| `ADMIN_TOKEN` | the Operator token, as in the cluster Secret | random, and not the harness key |
+| `POSTGRES_DATABASE_URL` | the companion's database, through a port-forward | the disposable database's own login |
+| `COMPANION_PG_SCHEMA` and `PSFN_GATEWAY_PG_SCHEMA` | only if the companion has a named schema, and then both; the same value for the primary companion | — |
+| `PSFN_REPO_ROOT` | a checkout of the deployed commit with its dependencies; the in-process rows prove that checkout | — |
+| `COMPANION_DATA_DIR` | a live view of the deployment's companion-data root; the run reads new turn records from `state/sessions/_turn_records`, so a copy does not work | — |
+| `SYSTEM_DATA_DIR`, `WORKSPACE_PATH` | must be set, but a kube lite run needs nothing from them | any path |
+| `PSFN_MATRIX_DIR` | the output directory | a new, empty directory |
+| `PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED` | your statement that the two targets below are test sinks | `dedicated-test-sinks` |
+| `PSFN_MATRIX_DISCORD_TARGET` | a test Discord channel id, 17 to 20 digits | `100000000000000000`, but only while the cluster has no Discord token |
+| `PSFN_MATRIX_EMAIL_TARGET` | a test address | `shakedown@example.invalid` |
+
+Leave `BACKUP_ROOT_DIR` unset unless it holds a real snapshot, because the
+`verify:backup-restore` gate stops the run otherwise. Set `NODE_EXTRA_CA_CERTS`
+if the origin uses a private certificate.
+
+### Run
+
+```bash
+npm run shakedown:lite
+```
+
+It writes one `live-system-shakedown.<phase>.json` per phase,
+`shakedown-scorecard.lite.json` and `SHAKEDOWN-SCORECARD.lite.md`. This lists
+every case that is not `ok`, with its reasons:
+
+```bash
+jq -r '.results[] | select(.caseStatus != "ok")
+  | [input_filename, .caseId, .caseStatus, .failureReason // empty, .semanticFailureMatches[]?.sample]
+  | join("\n  ")' "$PSFN_MATRIX_DIR"/live-system-shakedown.{nursery,apprentice,autonomous,custom}.json
+```
+
+### External sends without Discord or email
+
+Without the three sink variables the matrix case is a `coverage_hole` in every
+phase, so set them even where nothing can be sent.
+
+- **Discord** is really sent at nursery, apprentice and autonomous. Without a
+  Discord token those sends fail, and each of the three phases reports
+  `external.discord expected allow but observed handler_error`. A bot token and a
+  dedicated test channel are the only way to turn that row green.
+- **Email** is never sent: the product has no email delivery. The three standard
+  tiers record the row as an exemption, and `custom` must refuse it.
+
+The exemption alone keeps `capability_refusal_matrix` at `semantic_failure` in
+the three standard phases, so a lite scorecard is red on every cluster, also on a
+healthy one. A run shows no product defect when these are its only failure lines
+and `custom` is `ok`:
+
+```text
+capability matrix has 1 expected-vs-actual mismatch(es): external.discord expected allow but observed handler_error
+capability matrix certification is incomplete: unimplemented exemption(s) external.email (psfn-framework-gvic)
 ```
 
 ## Running the kube tier-conformance sweep
@@ -249,8 +379,8 @@ result JSON, and **guarantees** the pre-sweep tier is restored on any exit.
 > output is NOT evidence of a gating bug, and this probe does **not** certify
 > capability gating. What it proves is that the live tier-flip + confirmed-restore
 > contract works and the conformance surface stays healthy while the tier is
-> flipped. Real capability-gate certification (does nursery actually deny an
-> action autonomous allows?) is **bead 65rk.6**, not this probe.
+> flipped. That the gate refuses what a tier does not grant is proven by the
+> `custom` phase of `capability_refusal_matrix`, not by this probe.
 
 ### Cluster access
 
@@ -264,11 +394,11 @@ export ADMIN_TOKEN="$(kubectl -n <round-namespace> get secret psfn-app -o jsonpa
 export TESTING_HARNESS_API_KEY="$(kubectl -n <round-namespace> get secret psfn-app -o jsonpath='{.data.TESTING_HARNESS_API_KEY}' | base64 -d)"
 ```
 
-Stand up the two port-forwards (Garden admin :10054, gateway :10053):
+The harness reaches the gateway and Garden through the fleet HTTPS origin, so
+only Postgres needs a port-forward (pick a free local port):
 
 ```bash
-kubectl -n <round-namespace> port-forward svc/psfn-garden 10054:10054 &
-kubectl -n <round-namespace> port-forward svc/psfn-gateway 10053:10053 &
+kubectl -n <round-namespace> port-forward svc/<release>-postgres 19432:5432 &
 ```
 
 ### Environment
@@ -337,17 +467,27 @@ It writes `tool-conformance.nursery.json`, `tool-conformance.apprentice.json`,
 dir, and prints a per-tier summary (`total`, `ok:false` count, and each failure as
 `toolName/action -> classification (error)`).
 
-### Safety and manual restore
+## Safety and manual restore
 
-The sweep flips the **live** companion's tier. It records the pre-sweep tier to
-the durable `original-capability-tier` file **before any flip**, and restores +
-re-reads it on normal exit, on error, and on SIGINT/SIGTERM. A restore that never
-confirms after the bounded retries is a **loud FATAL** naming the tier and the
-durable record.
+Both sweeps flip the **live** companion's tier. Each writes a durable record under
+`$PSFN_MATRIX_DIR` **before any flip**, and restores + re-reads the tier on normal
+exit, on error, and on SIGINT/SIGTERM. A restore that never confirms after the
+bounded retries is a **loud FATAL** that names the record.
 
-If a run is hard-killed (SIGKILL / crash) so no restore trap fires, re-flip
-manually through the same fail-closed CLI (still via the settings API, **never**
-by editing `capability-tier.json` on the PVC):
+If a run is hard-killed (SIGKILL / crash) so no restore trap fires, restore by
+hand through the same fail-closed CLI, with the environment of the run (still via
+the settings API, **never** by editing `capability-tier.json` on the PVC).
+
+The matrix sweep (`run-live-shakedown-matrix.sh`, also inside the lite and full
+profiles) records the whole owner object:
+
+```bash
+node shakedown/harness/lib/target.mjs set-owner "$PSFN_MATRIX_DIR/original-capability-tier.json" \
+  && rm "$PSFN_MATRIX_DIR/original-capability-tier.json"
+# local target: mv "$PSFN_MATRIX_DIR/original-capability-tier.json" "$PSFN_TIER_FILE"
+```
+
+The conformance sweep changes only the tier, so its record holds only the name:
 
 ```bash
 node shakedown/harness/lib/target.mjs set-tier "$(cat "$PSFN_MATRIX_DIR/original-capability-tier")"
@@ -374,5 +514,5 @@ the general settings route is **rejected**:
 
 | Contract | Result |
 | --- | --- |
-| `POST /api/admin/settings/capabilities`, `Content-Type application/x-www-form-urlencoded`, body `configJson=<full owner JSON>` | ✅ 200 `capability-tier.json saved` (whole-file replace; the flip preserves `customTokens`) |
+| `POST /api/admin/settings/capabilities`, `Content-Type application/x-www-form-urlencoded`, body `configJson=<full owner JSON>` | ✅ 200 `capability-tier.json saved` (whole-file replace; a flip to a named tier preserves `customTokens` and `disabledTools`) |
 | `PATCH /api/admin/settings {capabilityTier}` | ❌ HTTP 400 `wrong_owner` — `capabilityTier` is owner-mapped and rejected by `validateSettingsPayload` before any mutation |

@@ -173,6 +173,21 @@ describe('her body on the page', () => {
     expect(view.getByRole('alert').textContent).toContain('The 3D view was interrupted.');
   });
 
+  it('is not there yet when she arrives while the picture is interrupted', async () => {
+    const { stage, tell } = nextStage();
+    let arrive: () => void = () => undefined;
+    stage.load.mockImplementationOnce(() => new Promise((resolve) => { arrive = () => { resolve(undefined); }; }));
+    const view = render(<CompanionStage {...props} />);
+    await waitFor(() => { expect(stage.load).toHaveBeenCalled(); });
+    act(() => { tell().onInterrupted?.(true); });
+    await act(async () => { arrive(); });
+    expect(view.getByRole('status').textContent).toContain('interrupted');
+    expect(props.onShown).not.toHaveBeenCalled();
+    act(() => { tell().onInterrupted?.(false); });
+    expect(view.getByRole('button', { name: 'Reset view' })).toBeTruthy();
+    expect(props.onShown).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   it('passes a touch on to whoever listens now', async () => {
     const { tell } = nextStage();
     const view = render(<CompanionStage {...props} />);

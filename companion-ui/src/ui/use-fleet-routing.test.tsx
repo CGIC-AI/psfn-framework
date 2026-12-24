@@ -25,6 +25,80 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe('choosing another companion', () => {
+  const OTHER_ID = '22222222-2222-4222-8222-222222222222';
+  const THIRD_ID = '33333333-3333-4333-8333-333333333333';
+  const status = {
+    schemaVersion: 1, state: 'signed_in', displayStateBinding: 'a'.repeat(64), websocketPath: WEBSOCKET_PATH,
+    human: { provider: 'discord', label: 'Partner', role: 'owner' },
+  } as const;
+
+  /** A page with three companions that shows the first one, and connections that end when the test says so. */
+  async function page() {
+    mocks.renewSession.mockResolvedValue(false);
+    mocks.readRoutingSnapshot.mockResolvedValue({
+      roster: {
+        schemaVersion: 1,
+        companions: [COMPANION_ID, OTHER_ID, THIRD_ID].map(companionId => ({
+          companionId, displayName: companionId.slice(0, 1), websocketPath: `/companion-ui/companions/${companionId}/ws`,
+        })),
+      },
+      approvals: { schemaVersion: 1, approvals: [] },
+    });
+    const attempts: Array<{ shown: string | null; end: (stands: boolean) => void }> = [];
+    const view = renderHook(() => {
+      const fleet = useFleetRouting({
+        ...SESSION, accessState: 'signed_in', reportError: vi.fn(), verifyAccount: async () => true,
+        connect: () => new Promise<boolean>((end) => { attempts.push({ shown: fleet.activeCompanionIdRef.current, end }); }),
+      });
+      return fleet;
+    });
+    const load = () => act(() => view.result.current.load(status, 1, () => true, false));
+    await load();
+    return {
+      attempts,
+      load,
+      shown: () => view.result.current.activeCompanionId,
+      clear: () => { act(() => view.result.current.clear()); },
+      async choose(companionId: string) {
+        const choice: Array<Promise<boolean>> = [];
+        await act(async () => { choice.push(view.result.current.select(companionId)); });
+        return { stands: () => choice[0]! };
+      },
+    };
+  }
+
+  it('shows her from the moment her connection is made, not only once it stands', async () => {
+    const { attempts, choose, shown } = await page();
+    const choice = await choose(OTHER_ID);
+    expect([attempts[0]!.shown, shown()]).toEqual([OTHER_ID, OTHER_ID]);
+    await act(async () => { attempts[0]!.end(true); });
+    expect([await choice.stands(), shown()]).toEqual([true, OTHER_ID]);
+  });
+
+  it('goes back to the former one when she cannot be reached', async () => {
+    const { attempts, choose, shown } = await page();
+    const choice = await choose(OTHER_ID);
+    await act(async () => { attempts[0]!.end(false); });
+    expect([await choice.stands(), shown()]).toEqual([false, COMPANION_ID]);
+  });
+
+  it.each([
+    ['a newer choice', THIRD_ID],
+    ['a page that was loaded anew', OTHER_ID],
+    ['a page nobody is signed in to', null],
+  ])('leaves %s alone when an older attempt ends', async (what, now) => {
+    const { attempts, choose, clear, load, shown } = await page();
+    const choice = await choose(OTHER_ID);
+    if (now === THIRD_ID) await choose(THIRD_ID);
+    else if (now === null) clear();
+    else await load();
+    expect(shown(), what).toBe(now);
+    await act(async () => { attempts[0]!.end(false); });
+    expect([await choice.stands(), shown()]).toEqual([false, now]);
+  });
+});
+
 describe('fleet routing renewal recovery', () => {
   it('reconnects once it renewed the session, because the open socket belongs to the replaced one', async () => {
     vi.useFakeTimers();

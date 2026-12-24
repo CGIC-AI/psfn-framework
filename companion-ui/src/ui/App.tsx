@@ -155,6 +155,7 @@ export function App() {
   useEffect(() => {
     threadMemoryRef.current.retain(fleet.roster.map(companion => companion.companionId));
   }, [fleet.roster]);
+  useEffect(() => { composer.resetInteraction(); }, [fleet.activeCompanionId]);
   const touch = useCompanionTouch(storeRef.current, canSend);
   const z02AudioRelay = useMemo(() => ({
     async start(): Promise<void> {
@@ -422,7 +423,6 @@ export function App() {
     const microphoneFor = microphoneForRef.current;
     releaseInputs(microphoneFor?.companionId === companionId
       && microphoneFor.person !== null && microphoneFor.person === displayStateBindingRef.current);
-    if (path !== websocketPathForSelectedCompanion()) composer.resetInteraction();
     setConnecting(true);
     setStreamState(createInitialHubStreamState());
     const oldStore = storeRef.current;

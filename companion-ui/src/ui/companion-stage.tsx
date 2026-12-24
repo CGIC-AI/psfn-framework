@@ -53,6 +53,7 @@ export function CompanionStage({
     frameRef.current?.append(canvas);
     let created: EmbodimentStage | null = null;
     let shown = false;
+    let interrupted = false;
     const report = (next: Status): void => { if (!life.signal.aborted) setStatus(next); };
     // One file may have failed while others are still arriving.
     const progress = (share: number): void => {
@@ -68,8 +69,9 @@ export function CompanionStage({
       if (life.signal.aborted) return;
       created = createEmbodimentStage(canvas, {
         onTouch: (region, event) => onTouchRef.current(region, event),
-        onInterrupted: (interrupted) => {
-          report(interrupted ? { phase: 'interrupted' } : shown ? { phase: 'ready' } : { phase: 'loading', percent: 100 });
+        onInterrupted: (now) => {
+          interrupted = now;
+          report(now ? { phase: 'interrupted' } : shown ? { phase: 'ready' } : { phase: 'loading', percent: 100 });
         },
         onFailed: fail,
       });
@@ -77,7 +79,7 @@ export function CompanionStage({
       if (avatar instanceof File) await created.load({ data: avatar, deviceClass: created.deviceClass(quality) }, life.signal);
       else await showAvatar(created, avatar.source, avatar.manifest, { quality, signal: life.signal, onProgress: progress });
       shown = true;
-      report({ phase: 'ready' });
+      if (!interrupted) report({ phase: 'ready' });
     }).catch(fail);
     return () => {
       life.abort();

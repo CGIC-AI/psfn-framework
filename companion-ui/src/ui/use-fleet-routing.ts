@@ -78,9 +78,10 @@ export function useFleetRouting(input: {
       companion => companion.websocketPath === status.websocketPath,
     ) ?? nextRoster.companions[0];
     if (!selected) throw new Error('Cluster session has no authorized companions');
-    activeCompanionIdRef.current = selected.companionId;
+    // From here on this load decides who is shown, and no longer a choice that is still connecting.
+    selectionEpochRef.current += 1;
     setRoster(nextRoster.companions);
-    setActiveCompanionId(selected.companionId);
+    show(selected.companionId);
     rememberApprovals(nextApprovals.approvals);
     if (connectWhenAllowed) await connectRef.current(selected.websocketPath, authorityEpoch);
   }
@@ -109,27 +110,31 @@ export function useFleetRouting(input: {
     setApprovalHistory(current => mergeFleetApprovalHistory(current, next));
   }
 
+  function show(companionId: string | null): void {
+    activeCompanionIdRef.current = companionId;
+    setActiveCompanionId(companionId);
+  }
+
   async function select(companionId: string): Promise<boolean> {
     if (accessStateRef.current !== 'signed_in') return false;
     const selectionEpoch = ++selectionEpochRef.current;
+    const current = () => selectionEpoch === selectionEpochRef.current && accessStateRef.current === 'signed_in';
     const companion = roster.find(entry => entry.companionId === companionId);
     if (!companion) {
       reportErrorRef.current('Selected companion is no longer authorized');
       return false;
     }
+    const former = activeCompanionIdRef.current;
     try {
-      if (!await verifyAccountRef.current() || selectionEpoch !== selectionEpochRef.current
-        || !await connectRef.current(companion.websocketPath)
-        || selectionEpoch !== selectionEpochRef.current || accessStateRef.current !== 'signed_in') return false;
-      activeCompanionIdRef.current = companion.companionId;
-      setActiveCompanionId(companion.companionId);
-      return true;
+      if (!await verifyAccountRef.current() || !current()) return false;
+      // Connecting drops the former conversation at once. Name, body and words change together.
+      show(companion.companionId);
+      if (await connectRef.current(companion.websocketPath)) return current();
     } catch (error) {
-      if (selectionEpoch === selectionEpochRef.current && accessStateRef.current === 'signed_in') {
-        reportErrorRef.current(error instanceof Error ? error.message : 'Companion switch failed');
-      }
-      return false;
+      if (current()) reportErrorRef.current(error instanceof Error ? error.message : 'Companion switch failed');
     }
+    if (current()) show(former);
+    return false;
   }
 
   function clear(): void {
@@ -139,8 +144,7 @@ export function useFleetRouting(input: {
     setRoster([]);
     setApprovals([]);
     setApprovalHistory([]);
-    setActiveCompanionId(null);
-    activeCompanionIdRef.current = null;
+    show(null);
   }
 
   return {

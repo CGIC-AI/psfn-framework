@@ -175,6 +175,11 @@ describe('GatewayCompanionUiActionBroker', () => {
       await expect(built.broker.admitBrowserSession(admission)).rejects.toBeInstanceOf(CompanionUiActionDeniedError);
     });
 
+    it('admits nobody when the authority answers for another companion than the one asked for', async () => {
+      const built = fixture({ ...context, companionId: createCompanionId('88888888-8888-4888-8888-888888888888') });
+      await expect(built.broker.admitBrowserSession(admission)).rejects.toBeInstanceOf(CompanionUiActionDeniedError);
+    });
+
     it('dispatches nothing for an attachment that is not exactly the current person\'s', async () => {
       const built = fixture();
       const { attachment: browser } = await built.broker.admitBrowserSession(admission);

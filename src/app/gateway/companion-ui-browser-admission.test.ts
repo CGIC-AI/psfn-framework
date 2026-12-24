@@ -109,6 +109,19 @@ describe('A signed-in browser at the gateway', () => {
     expect(surface.authority.resolved).toEqual([]);
   });
 
+  it('is refused with a second host, like every request to the gateway', async () => {
+    await expect(surface.upgradeRaw(COMPANION_ONE, [
+      `Host: ${HOST}`, 'Host: elsewhere.example.test', `Origin: ${SURFACE_ORIGIN}`, `Cookie: ${surface.sessionCookie(token)}`,
+    ])).resolves.toBe(400);
+    expect(surface.authority.resolved).toEqual([]);
+  });
+
+  it('is refused with a second bearer beside the operator key', async () => {
+    const keyed = [`Host: ${HOST}`, `Origin: ${SURFACE_ORIGIN}`, `Authorization: Bearer ${SURFACE_ADMIN_TOKEN}`];
+    await expect(surface.upgradeRaw(COMPANION_ONE, keyed)).resolves.toBe(101);
+    await expect(surface.upgradeRaw(COMPANION_ONE, [...keyed, 'Authorization: Bearer another'])).resolves.toBe(403);
+  });
+
   it('is refused without a session', async () => {
     await surface.close();
     surface = await startCompanionUiSurface({ env: PWA_ENV });
@@ -222,6 +235,18 @@ describe('A signed-in browser at the gateway', () => {
       telemetryScopes: ['status', 'artifacts', 'tool_activity', 'emotion'],
       eventCapabilities: [],
     });
+  });
+
+  it('may not talk when the operator left the role only the right to read', async () => {
+    await surface.close();
+    surface = await startCompanionUiSurface({
+      disabledActionsByRole: { owner: ['companion.interact'], admin: [], member: [], guest: [] },
+    });
+    surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'owner');
+    const browser = await surface.openBrowser(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
+    await browser.configure();
+    await expect(browser.say('hello')).resolves.toMatchObject({ ok: false, error: { code: 'denied' } });
+    expect(surface.agent(COMPANION_ONE).turns).toEqual([]);
   });
 
   describe('once its authority is gone', () => {

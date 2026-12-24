@@ -1,4 +1,4 @@
-import type { AgentMessage } from '../../../../boundary/pi-agent/index.js';
+import { replaceAgentTranscript, type AgentMessage } from '../../../../boundary/pi-agent/index.js';
 import { isAgentRunActive } from '../../../../boundary/pi-agent/agent-loop-patch.js';
 import type { AssistantMessage, UserMessage } from '@earendil-works/pi-ai';
 import { enforceUntrustedCompactionGuard } from '../../../identity/prompt-composer.js';
@@ -734,8 +734,11 @@ export async function invokeAgentForTurn(input: {
   if (isAgentRunActive(runtime.agent)) {
     throw new Error('Agent is already processing.');
   }
-  runtime.agent.state.systemPrompt = enforceUntrustedCompactionGuard(providerSystemPrompt);
-  runtime.agent.state.messages = historyMessages;
+  replaceAgentTranscript(
+    runtime.agent,
+    historyMessages,
+    enforceUntrustedCompactionGuard(providerSystemPrompt),
+  );
   mutableState.turnStartMessageIndex = runtime.agent.state.messages.length;
   if (turnSnapshot.promptContext?.providerObservability?.providerWireMessages) {
     // Live captures always carry the wire messages (prompt-assembly seeds them
@@ -853,8 +856,11 @@ export async function invokeAgentForTurn(input: {
 
     const preRetryTurnUsage = turnUsage;
     const strengthenedSystemPrompt = buildRuntimeDatetimeAnchorRetryPrompt(providerSystemPrompt);
-    runtime.agent.state.messages = historyMessages;
-    runtime.agent.state.systemPrompt = enforceUntrustedCompactionGuard(strengthenedSystemPrompt);
+    replaceAgentTranscript(
+      runtime.agent,
+      historyMessages,
+      enforceUntrustedCompactionGuard(strengthenedSystemPrompt),
+    );
 
     await runCorrectivePromptLifecycle({
       bridge: runtime.bridge,
@@ -1137,7 +1143,7 @@ export async function invokeAgentForTurn(input: {
         error: toErrorMessage(error),
       });
     }
-    runtime.agent.state.messages = historyMessages;
+    replaceAgentTranscript(runtime.agent, historyMessages);
     mutableState.turnStartMessageIndex = runtime.agent.state.messages.length;
 
     const replayTransportContent = message.content.trim();

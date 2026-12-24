@@ -39,7 +39,7 @@ import { isRecord } from '../../shared/utils/types.js';
  * b0yl.1/b0yl.3 (tool-call-correction.ts, tool-argument-repair.ts) run at the
  * tool-call scheduler, UPSTREAM of the gated execute: they repair malformed or
  * stringified-JSON arguments and re-validate against the tool's JSON schema
- * (pi-ai `validateToolArguments`) before calling the already-gated
+ * (`validateToolArguments`) before calling the already-gated
  * `tool.execute`. Their intent is correctness/repair, and a repair that cannot
  * be applied falls back to the original arguments.
  *   The pre_tool_use modify path runs DOWNSTREAM, inside the gated execute,

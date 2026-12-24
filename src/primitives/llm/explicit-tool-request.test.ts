@@ -557,6 +557,19 @@ describe('explicit tool request choice', () => {
     })).toThrow('changed exact requested arguments for required tool call: repo');
   });
 
+  it('rejects a call whose value would have to be made up to fit the schema', () => {
+    expect(() => assertExplicitToolResponseSatisfied({
+      contract: { choice: 'required', requiredToolName: 'notify' },
+      corruptToolNames: [],
+      toolCalls: [{ id: 'notify-1', name: 'notify', input: { recipients: 'everyone' } }],
+      tools: [{
+        name: 'notify',
+        description: 'Notify',
+        inputSchema: { type: 'object', properties: { recipients: { type: 'array', items: { type: 'string' } } } },
+      }],
+    })).toThrow('Provider returned schema-invalid for required tool call: notify');
+  });
+
   it('rejects participant-supplied exact arguments that violate the execution schema', () => {
     expect(() => applyExactExplicitToolArguments({
       contract: {

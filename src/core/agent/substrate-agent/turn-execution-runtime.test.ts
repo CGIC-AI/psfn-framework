@@ -5954,7 +5954,8 @@ describe('handleMessageForTurn compaction scheduling', () => {
     runtime.buildScratchpadContextBlock = vi.fn(() => 'Scratchpad block');
     const historyAtPrompt: unknown[][] = [];
     runtime.agent.prompt = vi.fn(async (promptMessage: { role: string; content: string }) => {
-      historyAtPrompt.push(runtime.agent.state.messages.map(historyMessage => ({ ...historyMessage })));
+      // The transcript's first message is the system prompt.
+      historyAtPrompt.push(runtime.agent.state.messages.slice(1).map(historyMessage => ({ ...historyMessage })));
       runtime.agent.state.messages.push(
         promptMessage,
         {
@@ -6134,7 +6135,8 @@ describe('handleMessageForTurn compaction scheduling', () => {
     });
     const historyAtPrompt: unknown[][] = [];
     runtime.agent.prompt = vi.fn(async (promptMessage: { role: string; content: string }) => {
-      historyAtPrompt.push(runtime.agent.state.messages.map(historyMessage => ({ ...historyMessage })));
+      // The transcript's first message is the system prompt.
+      historyAtPrompt.push(runtime.agent.state.messages.slice(1).map(historyMessage => ({ ...historyMessage })));
       runtime.agent.state.messages.push(
         promptMessage,
         { role: 'assistant', content: 'assistant reply' },
@@ -6187,7 +6189,8 @@ describe('handleMessageForTurn compaction scheduling', () => {
     });
     const historyAtPrompt: unknown[][] = [];
     runtime.agent.prompt = vi.fn(async (promptMessage: { role: string; content: string }) => {
-      historyAtPrompt.push(runtime.agent.state.messages.map(historyMessage => ({ ...historyMessage })));
+      // The transcript's first message is the system prompt.
+      historyAtPrompt.push(runtime.agent.state.messages.slice(1).map(historyMessage => ({ ...historyMessage })));
       runtime.agent.state.messages.push(
         promptMessage,
         { role: 'assistant', content: 'assistant reply' },

@@ -14,6 +14,7 @@ import {
 //   activeRun / _state (model, systemPrompt, messages, tools, isStreaming,
 //   streamingMessage, pendingToolCalls, errorMessage) / streamFunction.
 
+import { getInitialSystemMessage } from '@earendil-works/pi-ai';
 import type { Agent, AgentLoopConfig, AgentMessage, AgentTool } from '@earendil-works/pi-agent-core';
 import type { LLMSystemPromptCacheBoundaries } from '../../shared/contracts/runtime.js';
 import { getRequestContext } from '../../primitives/llm/request-context.js';
@@ -76,7 +77,7 @@ export function resolveInstalledAgentTurnTools(agent: Agent): readonly AgentTool
 type PatchedRunOptions = { skipInitialSteeringPoll?: boolean };
 
 /**
- * Private pi-agent-core Agent internals (0.84.4) the scheduler graft relies on.
+ * Private pi-agent-core Agent internals (1.11.0) the scheduler graft relies on.
  *
  * `prompt()` and `continue()` both funnel into `runPromptMessages` /
  * `runContinuation`; overriding those two methods swaps the stock agent loop
@@ -103,7 +104,8 @@ type PatchedAgent = {
   };
   _state: {
     model: unknown;
-    systemPrompt: string;
+    /** Read-only view of the transcript's leading system message. */
+    readonly systemPrompt: string;
     messages: AgentMessage[];
     tools: AgentTool<any>[];
     isStreaming: boolean;
@@ -254,15 +256,15 @@ export function installAgentToolSchedulerPatch(
     const abortController = new AbortController();
     const requestId = getRequestContext()?.requestId;
     const laneClass = getRequestContext()?.runtimeLaneClass;
-    const promptCacheBoundaries = promptCacheHooks?.resolvePromptCacheBoundaries?.(
-      typeof this._state.systemPrompt === 'string' ? this._state.systemPrompt : '',
-    );
+    const systemPrompt = this._state.systemPrompt;
+    const transcript = this._state.messages;
+    const promptCacheBoundaries = promptCacheHooks?.resolvePromptCacheBoundaries?.(systemPrompt);
     const initialTurnTools = promptCacheHooks?.resolveTurnTools
       ? resolveInstalledAgentTurnTools(this as unknown as Agent)
       : [...this._state.tools];
     const context = {
-      systemPrompt: this._state.systemPrompt,
-      messages: this._state.messages.slice(),
+      systemPrompt,
+      messages: getInitialSystemMessage(transcript) ? transcript.slice(1) : transcript.slice(),
       tools: [...initialTurnTools],
       getTools: () => promptCacheHooks?.resolveTurnTools
         ? [...resolveInstalledAgentTurnTools(this as unknown as Agent)]

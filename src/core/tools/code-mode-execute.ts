@@ -7,7 +7,6 @@
 // external egress tools remain direct structured wire tools and are never
 // exposed inside arbitrary JS execution.
 
-import { validateToolArguments, type ToolCall } from '@earendil-works/pi-ai';
 import { Type } from '@sinclair/typebox';
 import type { AgentTool, AgentToolResult, SubstrateAgentTool } from '../../boundary/pi-agent/index.js';
 import { withChildProcessSandboxExecutionPort } from '../../boundary/sandbox/sandbox-execution-port.js';
@@ -16,6 +15,7 @@ import {
   type SandboxExecutionPortSeed,
   type SandboxHostHelper,
 } from '../../shared/contracts/sandbox-analysis-contracts.js';
+import { validateToolArguments } from '../../primitives/llm/tool-argument-validation.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import { isRecord } from '../../shared/utils/types.js';
 import { CANONICAL_TOOL_SURFACE_DESCRIPTIONS } from '../agent/tool-surface/descriptions.js';
@@ -66,8 +66,6 @@ const DEFAULT_EXECUTE_MEMORY_CEILING_BYTES =
 const MAX_EXECUTE_OUTPUT_CHARS = DEFAULT_REPL_CONFIG.outputTruncation * 4;
 const MAX_INNER_SDK_CALLS = DEFAULT_REPL_CONFIG.budget.maxToolCalls ?? 50;
 
-const normalizedValidationParameters = new WeakMap<object, unknown>();
-
 export function isCodeModeSdkCallableTool(toolName: string): boolean {
   const normalized = toolName.trim();
   if (!normalized || !VALID_JS_IDENTIFIER.test(normalized)) return false;
@@ -100,25 +98,6 @@ export interface CodeModeExecuteToolRuntime {
   onTelemetry?: (eventName: string, payload: Record<string, unknown>) => void;
   /** Optional sandbox execution port override (defaults to child-process sandbox). */
   executionPort?: SandboxExecutionPortSeed | null;
-}
-
-function normalizeParametersForValidation(parameters: unknown): unknown {
-  if (!parameters || typeof parameters !== 'object') return parameters;
-  const schema = parameters as object;
-  if (Object.getOwnPropertySymbols(schema).length === 0) return parameters;
-  const cached = normalizedValidationParameters.get(schema);
-  if (cached) return cached;
-  const normalized = structuredClone(parameters);
-  normalizedValidationParameters.set(schema, normalized);
-  return normalized;
-}
-
-function hasNonStringDiscordFollowUpChannelId(toolName: string, args: Record<string, unknown>): boolean {
-  return toolName === 'schedule'
-    && args.action === 'create_follow_up'
-    && args.channel_type === 'discord'
-    && Object.prototype.hasOwnProperty.call(args, 'channel_id')
-    && typeof args.channel_id !== 'string';
 }
 
 function extractResultText(result: AgentToolResult<unknown>): string {
@@ -250,19 +229,9 @@ export function createCodeModeExecuteTool(
           }
 
           const innerCallId = `${toolCallId}:sdk:${innerCallSeq}:${tool.name}`;
-          const validationTool = hasNonStringDiscordFollowUpChannelId(tool.name, normalizedArgs)
-            ? tool
-            : { ...tool, parameters: normalizeParametersForValidation(tool.parameters) };
-          const toolCall: ToolCall = {
-            type: 'toolCall',
-            id: innerCallId,
-            name: tool.name,
-            arguments: normalizedArgs,
-          };
-
           let validatedArgs: Record<string, unknown>;
           try {
-            validatedArgs = validateToolArguments(validationTool, toolCall) as Record<string, unknown>;
+            validatedArgs = validateToolArguments(tool, normalizedArgs);
           } catch (validationError) {
             innerCalls.push({ tool: tool.name, ok: false });
             throw new Error(

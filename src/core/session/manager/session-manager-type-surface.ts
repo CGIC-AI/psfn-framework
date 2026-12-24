@@ -19,6 +19,11 @@ import type { SessionEntry } from '../types.js';
 import type { PromptAssemblyGateSummary } from '../intake-sink-gating.js';
 import type { LatestCompactionSourceRange } from '../compaction-source-range.js';
 
+export interface BoundedSnapshotOptions {
+  /** Also what she did with her body between the messages. The limit goes on counting messages only. */
+  withBodyMovements?: boolean;
+}
+
 export interface AutoCompactionBetweenTurnsParams {
   channelId: string;
   systemPrompt?: string;
@@ -95,6 +100,7 @@ export interface SessionManagerTypeSurface {
     channelId: string,
     maxEntryId: number,
     limit: number,
+    options?: BoundedSnapshotOptions,
   ): SessionEntry[];
 
   getRoleEnvelopeRefsForEntries(

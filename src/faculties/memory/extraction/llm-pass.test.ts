@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionEntry } from '../../../core/session/types.js';
+import { embodyEntry } from '../../../test-support/embody-entry.js';
 import {
   EXTRACTION_CHUNK_LLM_CONCURRENCY,
   executeExtractionLlmPass,
@@ -223,6 +224,54 @@ describe('executeExtractionLlmPass', () => {
     expect(chunk1Prompt).toContain('[message_id:1]');
     expect(chunk1Prompt).toContain('[message_id:10]');
     expect(chunk1Prompt).not.toContain('[message_id:11]');
+  });
+
+  describe('with movements of hers in between', () => {
+    const movement = (id: number, sentence = 'You show joy at 0.7, gesture wave, for 4 seconds.', isError = false) => (
+      embodyEntry({ id, channelId: 'api:test', timestamp: id }, sentence, isError)
+    );
+    const promptsFor = async (recentEntries: SessionEntry[], useCompositionalExtraction = false): Promise<string[]> => {
+      const completeChunk = vi.fn().mockResolvedValue(factResponse('kept'));
+      await executeExtractionLlmPass({
+        recentEntries, useCompositionalExtraction, promptContext: promptContext(), requestId: 'req-1', completeChunk,
+      });
+      return completeChunk.mock.calls
+        .sort((left, right) => String(left[1]).localeCompare(String(right[1])))
+        .map(call => call[0] as string);
+    };
+
+    it('shows the model what she did where she did it, also when she said nothing', async () => {
+      const [prompt] = await promptsFor([
+        entry(1, { content: 'Can you wave?' }), movement(2), entry(4, { content: 'I just waved at you.' }),
+        entry(5, { content: 'Now nod, without a word.' }), movement(6, 'You show calm at 0.4, gesture nod, for 3 seconds.'),
+      ]);
+      expect(prompt).toContain([
+        '[message_id:1] Alex: Can you wave?',
+        'Lyra: [body movement] joy at 0.7, gesture wave, for 4 seconds.',
+        '[message_id:4] Lyra: I just waved at you.',
+        '[message_id:5] Alex: Now nod, without a word.',
+        'Lyra: [body movement] calm at 0.4, gesture nod, for 3 seconds.',
+      ].join('\n'));
+      expect(prompt).toContain('They record what Lyra really did with the body');
+    });
+
+    it('says nothing about bodies when she did not move', async () => {
+      const [prompt] = await promptsFor([
+        entry(1), movement(2, 'You have moved a lot just now. You can move again in 3 seconds.', true), entry(4),
+      ]);
+      expect(prompt).not.toContain('body');
+      expect(prompt).not.toContain('moved a lot');
+    });
+
+    it('counts messages only, and keeps a movement with the words after it', async () => {
+      const prompts = await promptsFor([
+        ...Array.from({ length: 10 }, (_, index) => entry(index + 1)), movement(11), entry(12), movement(13),
+      ], true);
+      expect(prompts).toHaveLength(2);
+      expect(prompts[0]).toContain('[message_id:10]');
+      expect(prompts[0]).not.toContain('[body movement]');
+      expect(prompts[1]).toContain('gesture wave, for 4 seconds.\n[message_id:12] Lyra: line 12\nLyra: [body movement]');
+    });
   });
 
   it('merges duplicate facts across chunks and counts the cross-chunk dedupe', async () => {

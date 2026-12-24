@@ -8,6 +8,7 @@ import {
 } from '../../../shared/contracts/episodic-memory.js';
 import { FakeEpisodicPool } from '../../../test-support/fake-postgres-episodic-pool.js';
 import { RUNTIME_FALLBACK_NOTICE_TEMPLATES } from '../../../shared/runtime-fallback-provenance.js';
+import { embodyEntry } from '../../../test-support/embody-entry.js';
 import { PostgresEpisodicStore } from './postgres-store.js';
 import {
   type EpisodeCreateInput,
@@ -220,6 +221,33 @@ describe('SleepCycleEpisodeConsolidator', () => {
     // The notice's turn still sits inside the episode's span — nothing is hidden.
     expect(Date.parse(refined!.startedAt)).toBeLessThanOrEqual(Date.parse('2026-06-10T01:00:00.000Z'));
     expect(Date.parse(refined!.endedAt)).toBeGreaterThanOrEqual(Date.parse('2026-06-10T01:00:00.000Z'));
+  });
+
+  it('tells the model what she did with her body, so her words about it are not taken for a story', async () => {
+    const store = makeStore();
+    await store.createEpisode(episodeInput('ep-1', '2026-06-10T00:53:00.000Z', '2026-06-10T01:21:00.000Z'));
+    const complete = vi.fn(async () => refinementResponse());
+    const reader = {
+      getJournalSessionGroup: singleJournalSession,
+      getRecentMessages: () => [
+        entry(1, '2026-06-10T00:55:00.000Z', 'user', 'can you wave?'),
+        embodyEntry(
+          { id: 2, channelId: 'discord:main', timestamp: Date.parse('2026-06-10T00:55:02.000Z') },
+          'You show joy at 0.7, gesture wave, for 4 seconds.',
+        ),
+        entry(3, '2026-06-10T00:55:04.000Z', 'assistant', 'I just waved at you.'),
+      ],
+    };
+
+    await new SleepCycleEpisodeConsolidator(store, reader, { complete }, { now: () => NOW })
+      .run({ sessionId: 'discord:main' });
+
+    expect(String((complete.mock.calls[0]?.[0] as { messages: Array<{ content: string }> }).messages[0]?.content))
+      .toContain([
+        'Morgan: can you wave?',
+        'Companion: [body movement] joy at 0.7, gesture wave, for 4 seconds.',
+        'Companion: I just waved at you.',
+      ].join('\n'));
   });
 
   it('does not merge across channels or large time gaps', async () => {

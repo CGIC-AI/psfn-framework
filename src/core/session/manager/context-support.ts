@@ -18,6 +18,7 @@ import {
   parseToolObservationMetadata,
   type ToolObservationMetadata,
 } from '../tool-observation.js';
+import { BODY_MOVEMENT_LEAD, readBodyMovement } from '../body-movement.js';
 import {
   isUntrustedVisibility,
   parseChannelVisibility,
@@ -71,9 +72,8 @@ function renderImageToolHistoryProvenance(
 
 /** Without a trace of it she takes a wave back one turn later. The stored summary outlives masking. */
 function renderBodyMovementHistory(metadata: ToolObservationMetadata): string | null {
-  return metadata.toolName === 'embody' && metadata.isError === false && metadata.contextSummary
-    ? `[Your body in that turn] ${metadata.contextSummary}`
-    : null;
+  const movement = readBodyMovement(metadata);
+  return movement ? `[Your body in that turn] ${BODY_MOVEMENT_LEAD}${movement}` : null;
 }
 
 // Minute-resolution provenance stamp for rendered history. Returns undefined on

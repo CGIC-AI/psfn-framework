@@ -12,6 +12,7 @@ import {
 import { createComponentLogger } from '../../shared/logger.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import { CANONICAL_TOOL_SURFACE_DESCRIPTIONS } from '../agent/tool-surface/descriptions.js';
+import { BODY_MOVEMENT_LEAD, EMBODY_TOOL_NAME } from '../session/body-movement.js';
 import { textResult, textResultWithError } from '../tools/results.js';
 import { CHOSEN_HOLD_MS, CHOSEN_INTENSITY, type CompanionBody } from './body.js';
 
@@ -71,8 +72,8 @@ export function createEmbodyTool({ body, hasScreen }: {
   hasScreen: () => Promise<boolean>;
 }): SubstrateAgentTool {
   return {
-    name: 'embody',
-    label: 'embody',
+    name: EMBODY_TOOL_NAME,
+    label: EMBODY_TOOL_NAME,
     description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.embody,
     parameters: EMBODY_PARAMETERS,
     execute: async (_toolCallId: string, params: EmbodyParams) => {
@@ -94,7 +95,7 @@ export function createEmbodyTool({ body, hasScreen }: {
         return refuse('rate_limited', 'You have moved a lot just now. '
           + `You can move again in ${Math.ceil(moved.waitMs / 1000)} seconds.`);
       }
-      return textResult(`You show ${describeAction(moved.shown)}. ${await describeScreen(hasScreen)}`);
+      return textResult(`${BODY_MOVEMENT_LEAD}${describeAction(moved.shown)}. ${await describeScreen(hasScreen)}`);
     },
   };
 }

@@ -2,6 +2,8 @@ import { validateToolArguments } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EmbodimentActionPayload } from '../../shared/contracts/embodiment-action.js';
 import { EventBus } from '../../shared/event-bus.js';
+import { embodyEntry } from '../../test-support/embody-entry.js';
+import { bodyMovementLine } from '../session/body-movement.js';
 import { CompanionBody } from './body.js';
 import { createEmbodyTool } from './embody-tool.js';
 
@@ -46,6 +48,9 @@ describe('embody tool', () => {
     })]);
     expect(text).toContain('amusement at 0.8, gesture laugh, gaze partner, pose mood, for 4.5 seconds');
     expect(details).not.toHaveProperty('isError', true);
+    // Her memory reads the same sentence later, without the "You".
+    expect(bodyMovementLine(embodyEntry({ id: 1, channelId: 'room', timestamp: 1 }, text)))
+      .toMatch(/^\[body movement\] amusement at 0\.8, gesture laugh, /);
   });
 
   it.each([

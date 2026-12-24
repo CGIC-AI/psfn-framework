@@ -26,6 +26,7 @@ import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.
 import { createComponentLogger } from '../../shared/logger.js';
 import type { SessionEntry } from '../../core/session/types.js';
 import { isRuntimeAuthoredFallbackSessionEntry } from '../../core/session/runtime-fallback-provenance.js';
+import { bodyMovementLine } from '../../core/session/body-movement.js';
 import type { SessionManager } from '../../core/session/manager.js';
 import type {
   ConversationalActivityWorkItem,
@@ -551,13 +552,18 @@ function evaluateSleeptimeOrientCandidacy(
   return null;
 }
 
+function isSpokenEntry(entry: SessionEntry): boolean {
+  return entry.role === 'user' || entry.role === 'assistant';
+}
+
 function summarizeSessionEntry(entry: SessionEntry): string {
-  const rolePrefix = entry.role === 'assistant'
+  const movement = bodyMovementLine(entry);
+  const rolePrefix = entry.role === 'assistant' || movement !== null
     ? 'ME'
     : entry.role === 'user'
       ? 'THEM'
       : entry.role.toUpperCase();
-  const collapsed = entry.content.replace(/\s+/g, ' ').trim();
+  const collapsed = (movement ?? entry.content).replace(/\s+/g, ' ').trim();
   const clipped = collapsed.length > MAX_TRANSCRIPT_ENTRY_CHARS
     ? `${collapsed.slice(0, MAX_TRANSCRIPT_ENTRY_CHARS)}...`
     : collapsed;
@@ -1009,10 +1015,15 @@ export class SleeptimeMemoryAgent {
     let recentEntries = entriesBySession.get(sessionId);
     if (!recentEntries) {
       recentEntries = this.sessionManager
-        .getRecentMessagesAtOrBefore(sessionId, input.revision, this.transcriptMessageLimit)
+        .getRecentMessagesAtOrBefore(
+          sessionId,
+          input.revision,
+          this.transcriptMessageLimit,
+          { withBodyMovements: true },
+        )
         .filter(entry => (
           entry.id <= input.revision
-          && (entry.role === 'user' || entry.role === 'assistant')
+          && (entry.role === 'user' || entry.role === 'assistant' || bodyMovementLine(entry) !== null)
           // f54sx (via ccgdz.8): a runtime-authored fallback notice is not her
           // speech. It must be excluded HERE, at the only point the entries
           // still carry their metadata: everything downstream collapses them
@@ -1022,7 +1033,7 @@ export class SleeptimeMemoryAgent {
           // letting text the runtime wrote support a memory write about her.
           && !isRuntimeAuthoredFallbackSessionEntry(entry)
         ));
-      if (recentEntries.length === 0) {
+      if (!recentEntries.some(isSpokenEntry)) {
         // Per-session: the workset runner records this as that session's
         // failure and moves on (`sleeptime-workset.ts`), so a session whose
         // only change was a runtime notice never blocks the others. Naming the
@@ -1070,11 +1081,12 @@ export class SleeptimeMemoryAgent {
   private async runOrientationReview(
     sessionId: string,
     action: Pick<InferredPostTurnAction, 'id' | 'sourceMessageId'>,
-    recentEntries: readonly SessionEntry[],
+    reviewedEntries: readonly SessionEntry[],
     throughOccurredAtMs: number,
     activityKind?: ProcessableConversationKind,
   ): Promise<void> {
-
+    // Her movements explain the words around them. Evidence, counts and lineage stay with what was said.
+    const recentEntries = reviewedEntries.filter(isSpokenEntry);
     const coreMemoryScope = coreMemoryChannelScope({ channelId: sessionId });
     const currentSnapshot = this.coreMemoryStore.getSnapshot({ scope: coreMemoryScope });
 
@@ -1095,7 +1107,7 @@ export class SleeptimeMemoryAgent {
     }
     this.emitGateEvent({ sessionId, outcome: 'ran', reason: gate.reason, inputs: gate.inputs });
 
-    const transcript = recentEntries.map(summarizeSessionEntry).join('\n');
+    const transcript = reviewedEntries.map(summarizeSessionEntry).join('\n');
     // Fail closed: episode loading errors abort the pass — she must not review
     // her day against a silently degraded context.
     const dayEpisodes = await this.loadDayEpisodes(sessionId, throughOccurredAtMs);

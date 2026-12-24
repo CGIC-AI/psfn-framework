@@ -29,6 +29,7 @@ import {
 import { DEMOTION_EPOCH_NOTICE_VERSION } from '../../system/trust/context-envelope.js';
 import { destinationEpochEligible } from '../../core/cogsec/disclosure/decision.js';
 import { createTestPostgresIntentionPorts } from '../../test-support/postgres-intention-ports.js';
+import { embodyEntry } from '../../test-support/embody-entry.js';
 import type { DisclosureDestinationConstraint } from '../../core/cogsec/disclosure/contracts.js';
 import type {
   ClaimedConversationalActivityWorkItem,
@@ -942,6 +943,50 @@ describe('SleeptimeMemoryAgent', () => {
     expect(workset.checkpoint).not.toHaveBeenCalled();
   });
 
+  it('shows her what she did with her body in the review, and counts only what was said', async () => {
+    const channelId = 'terminal:test';
+    const timestamp = Date.now();
+    const reviewAgent = makeReviewAgent(JSON.stringify({
+      orient: { persona: '', human: '', goals: '' },
+      memory_writes: [
+        // The words of the review itself, and words that only the line of the movement has.
+        { text: 'Morgan asked me to wave and I waved.', type: 'episodic', importance: 0.6, confidence: 0.9, emotionalValence: 0.3, tags: [], sensitivity: 'personal' },
+        { text: 'Screens connected during gestures.', type: 'semantic', importance: 0.6, confidence: 0.9, emotionalValence: 0, tags: [], sensitivity: 'personal' },
+      ],
+    }));
+    const memoryWriter = { write: vi.fn().mockResolvedValue({ action: 'created', memory: { id: 'memory-1' } }) };
+    const agent = new SleeptimeMemoryAgent(makeAgentOptions({
+      agent: reviewAgent,
+      memoryWriter,
+      sessionManager: {
+        getJournalSessionGroup: singleJournalSession,
+        getRecentMessagesAtOrBefore: vi.fn().mockReturnValue([
+          { id: 1, channelId, role: 'user', content: 'Morgan asked: can you wave?', timestamp },
+          embodyEntry(
+            { id: 2, channelId, timestamp },
+            'You show joy at 0.7, gesture wave, for 4 seconds. Screens were connected during these gestures.',
+          ),
+          { id: 3, channelId, role: 'assistant', content: 'I waved at you.', timestamp },
+        ]),
+      },
+    }));
+
+    await agent.execute(makeSleeptimeAction());
+
+    const reviewMessage = reviewAgent.handleMessage.mock.calls[0]?.[0] as SubstrateMessage;
+    expect(reviewMessage.content).toContain([
+      'THEM: Morgan asked: can you wave?',
+      'ME: [body movement] joy at 0.7, gesture wave, for 4 seconds. Screens were connected during these gestures.',
+      'ME: I waved at you.',
+    ].join('\n'));
+    expect(memoryWriter.write).toHaveBeenCalledOnce();
+    const written = JSON.stringify(memoryWriter.write.mock.calls[0]?.[0]);
+    expect(written).toContain('Morgan asked me to wave and I waved.');
+    expect(memoryWriter.write.mock.calls[0]?.[0]).toMatchObject({
+      provenance: { sourceMessageIds: [1, 3] },
+    });
+  });
+
   it('keeps previous orient content when a rewritten block is ungrounded (1gpol)', async () => {
     const coreMemoryStore = makeCoreMemoryStore();
     coreMemoryStore.getSnapshot.mockReturnValue({
@@ -1531,7 +1576,8 @@ describe('SleeptimeMemoryAgent', () => {
       outcome: 'complete', completedSessions: 1,
     });
 
-    expect(sessionManager.getRecentMessagesAtOrBefore).toHaveBeenCalledWith(sessionId, claimedRevision, 3);
+    expect(sessionManager.getRecentMessagesAtOrBefore)
+      .toHaveBeenCalledWith(sessionId, claimedRevision, 3, { withBodyMovements: true });
     expect(sessionManager.getRecentMessages).not.toHaveBeenCalled();
     expect(reviewAgent.handleMessage).toHaveBeenCalledOnce();
     const reviewMessage = reviewAgent.handleMessage.mock.calls[0]?.[0] as SubstrateMessage;

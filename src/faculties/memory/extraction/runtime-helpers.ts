@@ -5,6 +5,7 @@ import type { SessionStore } from '../../../persistence/sessions/store.js';
 import type { SessionEntry } from '../../../core/session/types.js';
 import { isNonConversationalSessionEntry } from '../../../core/session/manager-primitives.js';
 import { isRuntimeAuthoredFallbackSessionEntry } from '../../../core/session/runtime-fallback-provenance.js';
+import { bodyMovementLine } from '../../../core/session/body-movement.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import type { TurnID } from '../../../shared/contracts/runtime.js';
 import type {
@@ -183,7 +184,8 @@ export function evaluateExtractionTriggerForSnapshot(
 /**
  * The countable entries of a bounded snapshot that interval coverage has not
  * yet consumed: exactly the entries an interval trigger over that snapshot
- * counted. Read-only; never advances coverage.
+ * counted, with what she did with her body between them. Read-only; never
+ * advances coverage.
  */
 export function selectUncoveredSnapshotEntries(
   channelId: string,
@@ -191,7 +193,7 @@ export function selectUncoveredSnapshotEntries(
 ): SessionEntry[] {
   const covered = extractionCoverage.get(channelId)?.covered ?? emptyCoverageRanges();
   return entries.filter(entry => (
-    isCountableExtractionEntry(entry)
+    (isCountableExtractionEntry(entry) || bodyMovementLine(entry) !== null)
     && Number.isSafeInteger(entry.id)
     && !isCoveredId(covered, entry.id)
   ));

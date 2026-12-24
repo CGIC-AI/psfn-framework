@@ -4962,6 +4962,52 @@ describe('SessionManager', () => {
     }
     expect(promptsSeen[1]).not.toContain('PEER_TURN_1_UNIQUE');
   });
+
+  it('shows her memory what she really did with her body', async () => {
+    const channelId = 'api:movements';
+    const mgr = new SessionManager(store, makeConfig({ dataDir: dir }));
+    mgr.characterName = 'Lyra';
+    const complete = vi.fn(async (_input: { systemPrompt?: string }) => ({ content: '<response></response>' }));
+    const extractor = new MemoryExtractor(
+      { complete } as unknown as LLMProviderPort,
+      mgr,
+      new InMemoryMemoryStore(),
+      { embed: vi.fn().mockResolvedValue(new Float32Array(8)), embedBatch: vi.fn(), dims: 8 } as never,
+      new EventBus(),
+      { extractionInterval: 3 },
+    );
+    const ask = (question: string): void => { mgr.recordUserMessage(channelId, question, 'u1', 'Morgan'); };
+    const show = (sentence: string, isError = false): number => (
+      mgr.recordToolObservation(channelId, { toolName: 'embody', content: sentence, isError }).entryId!
+    );
+    ask('Can you wave at me from the pier?');
+    show('You show joy at 0.7, gesture wave, for 4 seconds.');
+    mgr.recordToolObservation(channelId, { toolName: 'search', content: 'pier opening hours', isError: false });
+    mgr.recordAssistantMessage(channelId, 'I just waved at you.');
+    ask('Now nod for me, without a word.');
+    const lastRow = show('You show calm at 0.4, gesture nod, for 3 seconds.');
+
+    const messagesOnly = mgr.getRecentMessagesAtOrBefore(channelId, lastRow - 1, 2);
+    expect(messagesOnly.map(entry => entry.content)).toEqual(['I just waved at you.', 'Now nod for me, without a word.']);
+    const snapshot = mgr.getRecentMessagesAtOrBefore(channelId, lastRow, 2, { withBodyMovements: true });
+    expect(snapshot.map(entry => entry.authorName ?? entry.role)).toEqual(['embody', 'assistant', 'Morgan', 'embody']);
+
+    await extractor.maybeExtract(
+      channelId, undefined, undefined, undefined, undefined, undefined,
+      mgr.getRecentMessagesAtOrBefore(
+        channelId, lastRow, extractor.getBoundedExtractionSnapshotLimit(), { withBodyMovements: true },
+      ),
+    );
+    const transcript = complete.mock.calls[0]![0].systemPrompt!;
+    expect(transcript.match(/(?:Morgan|Lyra): .+/gu)).toEqual([
+      'Morgan: Can you wave at me from the pier?',
+      'Lyra: [body movement] joy at 0.7, gesture wave, for 4 seconds.',
+      'Lyra: I just waved at you.',
+      'Morgan: Now nod for me, without a word.',
+      'Lyra: [body movement] calm at 0.4, gesture nod, for 3 seconds.',
+    ]);
+    expect(transcript).not.toContain('pier opening hours');
+  });
 });
 
 describe('resolveRoleName', () => {

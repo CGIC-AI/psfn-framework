@@ -3,6 +3,7 @@ import { isNonConversationalSessionEntry } from '../../../core/session/manager-p
 import { isRuntimeAuthoredFallbackSessionEntry } from '../../../core/session/runtime-fallback-provenance.js';
 import { parseSessionMessageAddressing } from '../../../core/session/message-addressing.js';
 import { resolveSessionEntryTurnContext } from '../../../core/session/turn-provenance.js';
+import { bodyMovementLine } from '../../../core/session/body-movement.js';
 import {
   normalizeMemoryTags,
   type ExtractedFact,
@@ -27,6 +28,12 @@ export function isExtractionTranscriptEntry(entry: SessionEntry): boolean {
     && (entry.role === 'assistant' || entry.role === 'user');
 }
 
+/** What the extraction model reads: what was said, and what she did with her body in between. */
+export function selectExtractionTranscript(entries: readonly SessionEntry[]): SessionEntry[] {
+  return entries.filter(entry => isExtractionTranscriptEntry(entry) || bodyMovementLine(entry) !== null);
+}
+
+/** The size counts what was said. A movement stays with the words after it, so her "I just waved" keeps its wave. */
 export function buildExtractionEntryChunks(
   entries: readonly SessionEntry[],
   chunkSize = EXTRACTION_COMPOSITION_CHUNK_SIZE,
@@ -35,14 +42,25 @@ export function buildExtractionEntryChunks(
     ? Math.max(1, Math.floor(chunkSize))
     : EXTRACTION_COMPOSITION_CHUNK_SIZE;
 
-  if (entries.length === 0) {
-    return [[]];
+  let chunk: SessionEntry[] = [];
+  const chunks = [chunk];
+  let spokenCount = 0;
+  let movements: SessionEntry[] = [];
+  for (const entry of entries) {
+    if (bodyMovementLine(entry) !== null) {
+      movements.push(entry);
+      continue;
+    }
+    if (spokenCount === normalizedChunkSize) {
+      chunk = [];
+      chunks.push(chunk);
+      spokenCount = 0;
+    }
+    chunk.push(...movements, entry);
+    movements = [];
+    spokenCount += 1;
   }
-
-  const chunks: SessionEntry[][] = [];
-  for (let start = 0; start < entries.length; start += normalizedChunkSize) {
-    chunks.push(entries.slice(start, start + normalizedChunkSize));
-  }
+  chunk.push(...movements);
   return chunks;
 }
 
@@ -55,9 +73,11 @@ export function formatExtractionTranscript(
   entries: readonly SessionEntry[],
   roleNames: ExtractionTranscriptRoleNames = {},
 ): string {
-  return entries
-    .filter(isExtractionTranscriptEntry)
+  return selectExtractionTranscript(entries)
     .map((entry) => {
+      // Without an id, because a fact has to cite the words that go with it.
+      const movement = bodyMovementLine(entry);
+      if (movement !== null) return `${roleNames.charName?.trim() || 'assistant'}: ${movement}`;
       let speaker: string;
       if (entry.role === 'assistant') {
         speaker = roleNames.charName?.trim() || entry.authorName?.trim() || 'assistant';

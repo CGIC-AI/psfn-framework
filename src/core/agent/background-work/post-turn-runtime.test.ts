@@ -302,8 +302,8 @@ function makeDependencies(input: {
         throw new Error('Unexpected captureTurnSessionContext call');
       },
       getRecentMessages: () => getRecentMessages(),
-    getRecentMessagesAtOrBefore: (maxEntryId: number, limit: number) => (
-      getRecentMessagesAtOrBefore(owner.logicalSessionId, maxEntryId, limit)
+    getRecentMessagesAtOrBefore: (maxEntryId: number, limit: number, ...options) => (
+      getRecentMessagesAtOrBefore(owner.logicalSessionId, maxEntryId, limit, ...options)
     ),
       getRoleEnvelopeRefsForEntries: () => [],
     captureAutoCompactionRecentEntries: (
@@ -525,6 +525,7 @@ describe('executePostTurnBackgroundWork', () => {
       record.sessionId,
       2,
       10,
+      { withBodyMovements: true },
     );
     expect(fixture.withStableRecordedTurnEligibilitySnapshot).toHaveBeenCalledWith(
       record.sessionId,
@@ -752,6 +753,7 @@ describe('executePostTurnBackgroundWork', () => {
       record.sessionId,
       2,
       25,
+      { withBodyMovements: true },
     );
     expect(fixture.getRecentMessagesAtOrBefore).not.toHaveBeenCalledWith(
       record.sessionId,

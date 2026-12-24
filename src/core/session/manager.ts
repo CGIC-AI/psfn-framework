@@ -73,6 +73,7 @@ import {
   type SessionMessageRecordOptions,
 } from './manager-primitives.js';
 import { isRuntimeAuthoredFallbackSessionEntry } from './runtime-fallback-provenance.js';
+import { bodyMovementLine, newestWithBodyMovements } from './body-movement.js';
 import {
   bootstrapImportedHistory,
   type ImportedHistoryBootstrapChunk,
@@ -187,6 +188,7 @@ import {
 import type {
   AutoCompactionBetweenTurnsParams,
   AutoCompactionRecentEntriesCaptureParams,
+  BoundedSnapshotOptions,
   SessionManagerTypeSurface,
   TurnSessionContextCaptureParams,
 } from './manager/session-manager-type-surface.js';
@@ -611,8 +613,8 @@ export class SessionManager implements SessionManagerTypeSurface {
         logicalSessionId,
         limit,
       ),
-      getRecentMessagesAtOrBefore: (maxEntryId, limit) => (
-        this.getRecentMessagesAtOrBeforeForResolvedChannel(logicalSessionId, maxEntryId, limit)
+      getRecentMessagesAtOrBefore: (maxEntryId, limit, options) => (
+        this.getRecentMessagesAtOrBeforeForResolvedChannel(logicalSessionId, maxEntryId, limit, options)
       ),
       getRoleEnvelopeRefsForEntries: (sessionEntryIds) => (
         this.getRoleEnvelopeRefsForEntriesForResolvedChannel(logicalSessionId, sessionEntryIds)
@@ -2423,12 +2425,14 @@ export class SessionManager implements SessionManagerTypeSurface {
     channelId: string,
     maxEntryId: number,
     limit: number,
+    options?: BoundedSnapshotOptions,
   ): SessionEntry[] {
     this.assertMutableSessionReadAllowed('SessionManager.getRecentMessagesAtOrBefore');
     return this.getRecentMessagesAtOrBeforeForResolvedChannel(
       this.resolveStoredSessionId(channelId),
       maxEntryId,
       limit,
+      options,
     );
   }
 
@@ -2436,6 +2440,7 @@ export class SessionManager implements SessionManagerTypeSurface {
     resolvedChannelId: string,
     maxEntryId: number,
     limit: number,
+    options?: BoundedSnapshotOptions,
   ): SessionEntry[] {
     if (!Number.isSafeInteger(maxEntryId) || maxEntryId < 1) {
       throw new Error('maxEntryId must be a positive safe integer');
@@ -2448,10 +2453,11 @@ export class SessionManager implements SessionManagerTypeSurface {
     // snapshot slots and starve post-turn extraction (psfn-framework-d5e0p.13).
     const batchSize = Math.max(limit, BOUNDED_SNAPSHOT_SCAN_BATCH);
     let cursor = maxEntryId + 1;
-    let countableEntries: SessionEntry[] = [];
+    let countableCount = 0;
+    let keptEntries: SessionEntry[] = [];
     let boundaryAnchorEntry: SessionEntry | undefined;
 
-    while (cursor > 1 && countableEntries.length < limit) {
+    while (cursor > 1 && countableCount < limit) {
       const page = this.deliveryProjectionStore.getEntriesBefore(
         resolvedChannelId,
         cursor,
@@ -2463,24 +2469,25 @@ export class SessionManager implements SessionManagerTypeSurface {
         throw new Error('SessionStore getEntriesBefore returned a non-decreasing page');
       }
 
-      const pageCountable: SessionEntry[] = [];
+      const pageKept: SessionEntry[] = [];
       for (const entry of page) {
         if (isCountableConversationalSnapshotEntry(entry)) {
-          pageCountable.push(entry);
+          pageKept.push(entry);
+          countableCount += 1;
+        } else if (options?.withBodyMovements && bodyMovementLine(entry) !== null) {
+          pageKept.push(entry);
         } else if (entry.id === maxEntryId && !isNonConversationalSessionEntry(entry)) {
           boundaryAnchorEntry = entry;
         }
       }
-      if (pageCountable.length > 0) {
-        countableEntries = [...pageCountable, ...countableEntries];
+      if (pageKept.length > 0) {
+        keptEntries = [...pageKept, ...keptEntries];
       }
       cursor = earliestEntry.id;
       if (page.length < batchSize) break;
     }
 
-    const bounded = countableEntries.length > limit
-      ? countableEntries.slice(-limit)
-      : countableEntries;
+    const bounded = newestWithBodyMovements(keptEntries, limit);
     if (boundaryAnchorEntry && !bounded.some(entry => entry.id === boundaryAnchorEntry.id)) {
       return [...bounded, boundaryAnchorEntry];
     }

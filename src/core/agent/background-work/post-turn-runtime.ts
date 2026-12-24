@@ -348,6 +348,7 @@ async function runPostTurnBackgroundWork(
       () => sessionReads.getRecentMessagesAtOrBefore(
         maxSessionEntryId,
         snapshotLimit,
+        { withBodyMovements: true },
       ),
       async (recentEntries) => {
         await input.effects.assertOwned();

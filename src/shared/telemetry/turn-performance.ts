@@ -144,6 +144,7 @@ export interface TurnPerformanceEvent {
     | 'lease_expired'
     | 'shutdown'
     | 'source_not_ready'
+    | 'model_budget_refused'
     | 'source_missing'
     | 'source_mismatch'
     | 'superseded'
@@ -326,6 +327,7 @@ const TURN_PERFORMANCE_BACKGROUND_JOB_REASON_SET = new Set<string>([
   'lease_expired',
   'shutdown',
   'source_not_ready',
+  'model_budget_refused',
   'source_missing',
   'source_mismatch',
   'superseded',

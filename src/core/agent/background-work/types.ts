@@ -110,6 +110,7 @@ export const BACKGROUND_WORK_REASON_CODES = [
   'lease_expired',
   'shutdown',
   'source_not_ready',
+  'model_budget_refused',
   'source_missing',
   'source_mismatch',
   'superseded',

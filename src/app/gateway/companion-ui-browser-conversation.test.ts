@@ -1,0 +1,303 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { companionUiThreadChannelId } from '../../shared/contracts/browser-session-attachment.js';
+import type { CompanionId } from '../../shared/routing/companion-id.js';
+import {
+  COMPANION_ONE,
+  COMPANION_TWO,
+  eventually,
+  PERSON_ONE,
+  PERSON_TWO,
+  startCompanionUiSurface,
+  type CompanionUiSurface,
+  type SurfaceFrame,
+  type SurfacePerson,
+  type SurfaceSocket,
+} from './companion-ui-surface.test-support.js';
+
+const interact = 'conversation.interact';
+
+describe('A signed-in browser and its conversation', () => {
+  let surface: CompanionUiSurface;
+
+  beforeEach(async () => {
+    surface = await startCompanionUiSurface();
+    surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'owner');
+    surface.authority.grant(PERSON_ONE, COMPANION_TWO, 'owner');
+    surface.authority.grant(PERSON_TWO, COMPANION_ONE, 'member');
+  });
+
+  afterEach(async () => { await surface.close(); });
+
+  /** A fresh sign-in on its own device, talking to one companion. */
+  async function open(person: SurfacePerson, companionId: CompanionId = COMPANION_ONE): Promise<SurfaceSocket> {
+    const socket = await surface.openBrowser(companionId, surface.authority.signIn(person));
+    await socket.configure('reply.deltas.v1', 'thread.history.v1');
+    return socket;
+  }
+
+  async function history(socket: SurfaceSocket): Promise<string[]> {
+    const frame = await socket.request('companion.read', 'conversation.history');
+    expect(frame).toMatchObject({ ok: true });
+    return (frame.result as Array<{ content: string }>).map(message => message.content);
+  }
+
+  function events(socket: SurfaceSocket): SurfaceFrame[] {
+    return socket.frames.filter(frame => frame.type === 'event');
+  }
+
+  async function toolActivity(id: string, companionId: CompanionId, channelId?: string): Promise<void> {
+    await surface.eventBus.emit('companion.tool.activity', {
+      payload: { id, tool: 'web.search', phase: 'started', timestamp: new Date().toISOString() },
+      companionId,
+      ...(channelId ? { channelId } : {}),
+      timestamp: Date.now(),
+    });
+  }
+
+  it('reaches the companion on the person\'s own private thread', async () => {
+    const browser = await open(PERSON_ONE);
+    await browser.say('hello');
+    await expect(browser.request('companion.interact', 'conversation.touch', {
+      kind: 'headpat', region: 'head', count: 1, durationMs: 400,
+    })).resolves.toMatchObject({ ok: true });
+
+    const turns = surface.agent(COMPANION_ONE).turns;
+    expect(turns).toHaveLength(2);
+    for (const turn of turns) {
+      expect(turn).toMatchObject({
+        channelId: companionUiThreadChannelId(COMPANION_ONE, PERSON_ONE.principalId),
+        channelType: 'companion-ui',
+        authorId: PERSON_ONE.principalId,
+        isDirectMessage: true,
+        routing: { channelPrivacy: 'private', canonicalContactId: PERSON_ONE.contactId },
+      });
+    }
+  });
+
+  it('is still there after a reload, on another device and after a new sign-in', async () => {
+    const before = await open(PERSON_ONE);
+    await before.say('remember the lighthouse');
+    await before.close();
+
+    const after = await open(PERSON_ONE);
+    await expect(history(after)).resolves.toEqual(['remember the lighthouse', 'Reply to: remember the lighthouse']);
+    await after.say('and the harbour');
+    expect(new Set(surface.agent(COMPANION_ONE).turns.map(turn => turn.channelId)).size).toBe(1);
+    await expect(history(after)).resolves.toHaveLength(4);
+  });
+
+  it('finishes a reply whose browser went away, so the reload finds it', async () => {
+    let finish: () => void = () => undefined;
+    surface.agent(COMPANION_ONE).respond = async ({ stream }) => {
+      await stream('Once upon');
+      await new Promise<void>(resolve => { finish = resolve; });
+      return 'Once upon a time.';
+    };
+    const before = await open(PERSON_ONE);
+    const turn = before.send('companion.interact', interact, { content: 'tell me a story' });
+    await eventually(() => expect(before.deltas(turn)).toBe('Once upon'));
+    before.socket.terminate();
+    await before.closed;
+
+    const after = await open(PERSON_ONE);
+    finish();
+    await eventually(async () => {
+      expect(await history(after)).toEqual(['tell me a story', 'Once upon a time.']);
+    });
+  });
+
+  it('keeps two people at one companion apart', async () => {
+    const releases = new Map<string, () => void>();
+    const aborted: string[] = [];
+    surface.agent(COMPANION_ONE).respond = async ({ message, signal, stream }) => {
+      await stream(`to ${message.content}`);
+      await new Promise<void>(resolve => {
+        releases.set(message.content, resolve);
+        signal.addEventListener('abort', () => { aborted.push(message.content); resolve(); }, { once: true });
+      });
+      return `Reply to: ${message.content}`;
+    };
+    const first = await open(PERSON_ONE);
+    const second = await open(PERSON_TWO);
+    // Both browsers happen to number their requests the same way.
+    first.send('companion.interact', interact, { content: 'first secret' }, 'turn-1');
+    second.send('companion.interact', interact, { content: 'second secret' }, 'turn-1');
+    await eventually(() => expect(releases.size).toBe(2));
+    await eventually(() => {
+      expect(first.deltas('turn-1')).toBe('to first secret');
+      expect(second.deltas('turn-1')).toBe('to second secret');
+    });
+
+    await expect(second.request('companion.interact', 'conversation.interrupt', { interactionId: 'turn-1' }))
+      .resolves.toMatchObject({ ok: true, result: { interrupted: true } });
+    await expect(second.result('turn-1')).resolves.toMatchObject({ ok: false, error: { code: 'cancelled' } });
+    expect(aborted).toEqual(['second secret']);
+
+    releases.get('first secret')!();
+    await expect(first.result('turn-1')).resolves.toMatchObject({
+      ok: true, result: { content: 'Reply to: first secret' },
+    });
+    await expect(history(first)).resolves.toEqual(['first secret', 'Reply to: first secret']);
+    await expect(history(second)).resolves.toEqual([]);
+    expect(JSON.stringify(second.frames)).not.toContain('first secret');
+    expect(JSON.stringify(first.frames)).not.toContain('second secret');
+  });
+
+  it('keeps one person\'s two companions apart', async () => {
+    const one = await open(PERSON_ONE, COMPANION_ONE);
+    const two = await open(PERSON_ONE, COMPANION_TWO);
+    await one.say('for the first companion');
+    await two.say('for the second companion');
+
+    expect(surface.agent(COMPANION_ONE).turns.map(turn => turn.content)).toEqual(['for the first companion']);
+    expect(surface.agent(COMPANION_TWO).turns.map(turn => turn.content)).toEqual(['for the second companion']);
+    expect(surface.agent(COMPANION_ONE).turns[0]!.channelId).not.toBe(surface.agent(COMPANION_TWO).turns[0]!.channelId);
+    await expect(history(one)).resolves.toEqual(['for the first companion', 'Reply to: for the first companion']);
+    await expect(history(two)).resolves.toEqual(['for the second companion', 'Reply to: for the second companion']);
+  });
+
+  it('answers each of one person\'s two open tabs with its own reply', async () => {
+    const agent = surface.agent(COMPANION_ONE);
+    let release: () => void = () => undefined;
+    agent.respond = async ({ message, stream }) => {
+      await new Promise<void>(resolve => { release = resolve; });
+      await stream(`streamed for ${message.content}`);
+      return `Reply to: ${message.content}`;
+    };
+    let waiting = 0;
+    agent.eventBus.on('channel.queue.telemetry', ({ phase }) => { if (phase === 'contended') waiting += 1; });
+    const left = await open(PERSON_ONE);
+    const right = await open(PERSON_ONE);
+
+    // One thread answers one message at a time, so the second tab has to wait.
+    left.send('companion.interact', interact, { content: 'left' }, 'turn-1');
+    await eventually(() => expect(agent.turns).toHaveLength(1));
+    right.send('companion.interact', interact, { content: 'right' }, 'turn-1');
+    await eventually(() => expect(waiting).toBe(1));
+
+    release();
+    await expect(left.result('turn-1')).resolves.toMatchObject({ ok: true, result: { content: 'Reply to: left' } });
+    expect(right.deltas('turn-1')).toBe('');
+    await eventually(() => expect(agent.turns).toHaveLength(2));
+    release();
+    await expect(right.result('turn-1')).resolves.toMatchObject({ ok: true, result: { content: 'Reply to: right' } });
+    expect(left.deltas('turn-1')).toBe('streamed for left');
+    expect(right.deltas('turn-1')).toBe('streamed for right');
+  });
+
+  it('is not the operator\'s or a Hub display\'s conversation', async () => {
+    const browser = await open(PERSON_ONE);
+    await browser.say('from my browser');
+    const owner = await surface.openKey(COMPANION_ONE);
+    await owner.configure('thread.history.v1');
+    await owner.say('from the key');
+    const display = await surface.openHub(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
+    await display.configure();
+    await display.say('from the display');
+
+    expect(new Set(surface.agent(COMPANION_ONE).turns.map(turn => turn.channelId)).size).toBe(3);
+    await expect(history(browser)).resolves.toEqual(['from my browser', 'Reply to: from my browser']);
+    await expect(history(owner)).resolves.toEqual(['from the key', 'Reply to: from the key']);
+  });
+
+  it('cannot read history it did not ask for', async () => {
+    const browser = await surface.openBrowser(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
+    await expect(browser.configure('reply.deltas.v1')).resolves.toMatchObject({
+      eventCapabilities: ['approvals.v2', 'reply.deltas.v1'],
+    });
+    await expect(browser.request('companion.read', 'conversation.history')).resolves.toMatchObject({
+      ok: false, error: { code: 'denied' },
+    });
+  });
+
+  it('shows only what the companion does in this person\'s conversation', async () => {
+    const mine = await open(PERSON_ONE);
+    const theirs = await open(PERSON_TWO);
+    const elsewhere = await open(PERSON_ONE, COMPANION_TWO);
+    const myThread = companionUiThreadChannelId(COMPANION_ONE, PERSON_ONE.principalId);
+
+    await toolActivity('somewhere-else', COMPANION_ONE, 'discord:1:2');
+    await toolActivity('nowhere', COMPANION_ONE);
+    await toolActivity('mine', COMPANION_ONE, myThread);
+    await toolActivity('theirs', COMPANION_ONE, companionUiThreadChannelId(COMPANION_ONE, PERSON_TWO.principalId));
+
+    await expect(eventually(() => {
+      expect(events(mine)).toHaveLength(1);
+      expect(events(theirs)).toHaveLength(1);
+      return [events(mine)[0], events(theirs)[0]];
+    })).resolves.toMatchObject([
+      { event: { type: 'tool.activity', data: { id: 'mine' } } },
+      { event: { type: 'tool.activity', data: { id: 'theirs' } } },
+    ]);
+    expect(events(elsewhere)).toEqual([]);
+
+    // The operator's key still sees everything the companion does.
+    const owner = await surface.openKey(COMPANION_ONE);
+    await owner.configure();
+    await toolActivity('for-the-operator', COMPANION_ONE, 'discord:1:2');
+    await eventually(() => expect(events(owner)).toHaveLength(1));
+  });
+
+  it('opens only the images made in this person\'s conversation', async () => {
+    const mine = await open(PERSON_ONE);
+    const theirs = await open(PERSON_TWO);
+    const id = await surface.announceArtifact(
+      COMPANION_ONE, companionUiThreadChannelId(COMPANION_ONE, PERSON_TWO.principalId), 'synthetic image bytes',
+    );
+    await expect(theirs.request('artifacts.read', 'artifact.preview', { id })).resolves.toMatchObject({
+      ok: true,
+      result: { artifactId: id, dataBase64: Buffer.from('synthetic image bytes').toString('base64') },
+    });
+    await expect(mine.request('artifacts.read', 'artifact.preview', { id })).resolves.toMatchObject({
+      ok: false, error: { code: 'denied' },
+    });
+
+    const owner = await surface.openKey(COMPANION_ONE);
+    await owner.configure();
+    await expect(owner.request('artifacts.read', 'artifact.preview', { id })).resolves.toMatchObject({ ok: true });
+  });
+
+  it('shows approvals to whoever may read them, and to nobody else', async () => {
+    const owner = await open(PERSON_ONE);
+    const member = await open(PERSON_TWO);
+    await surface.eventBus.emit('companion.approval.requested', {
+      companionId: COMPANION_ONE,
+      payload: {
+        id: 'approval-1',
+        title: 'web.fetch: example.test',
+        requestedAt: '2026-07-17T00:00:00.000Z',
+        redactedContext: 'Read documentation',
+        status: 'pending',
+        sourceSystem: 'tool-access',
+        attribution: { parentId: COMPANION_ONE, parentLabel: 'Companion' },
+        action: 'web.fetch',
+        scope: 'example.test',
+        reason: 'Read documentation',
+        grantMode: { kind: 'once' },
+      },
+      timestamp: Date.now(),
+    });
+    await eventually(() => expect(events(owner)).toHaveLength(1));
+    expect(events(member)).toEqual([]);
+
+    await expect(member.request('confirmations.read', 'confirmations.list')).resolves.toMatchObject({
+      ok: false, error: { code: 'denied' },
+    });
+  });
+
+  it('never stands in for a Hub device', async () => {
+    const browser = await open(PERSON_ONE);
+    await expect(browser.request('companion.read', 'embodiment.status')).resolves.toMatchObject({ ok: true });
+    await expect(browser.request('embodiment.handoff', 'embodiment.handoff', {
+      expectedGeneration: 1, decisionId: '99999999-9999-4999-8999-999999999999', reason: 'user_requested',
+    })).resolves.toMatchObject({ ok: false, error: { code: 'denied' } });
+  });
+
+  it('reports a person the companion does not know as a fault, not as a conversation', async () => {
+    const browser = await open(PERSON_ONE);
+    surface.contactIds.delete(PERSON_ONE.contactId);
+    await expect(browser.say('hello')).resolves.toMatchObject({ ok: false, error: { code: 'internal_error' } });
+    await expect(browser.closed).resolves.toMatchObject({ code: 4403 });
+    expect(surface.agent(COMPANION_ONE).turns).toEqual([]);
+  });
+});

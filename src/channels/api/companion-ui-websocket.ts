@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { TLSSocket } from 'node:tls';
 import type { Duplex } from 'node:stream';
+import { isDeepStrictEqual } from 'node:util';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import type {
   SatelliteCapability,
@@ -13,18 +15,23 @@ import { isRfc4122Uuid } from '../../shared/utils/types.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import type { GatewayHubDeviceIngressService } from '../../boundary/fleet-auth/hub-device-ingress.js';
-import type { HubDeviceAttachmentSnapshot } from '../../shared/contracts/hub-device-ingress.js';
 import type {
-  CompanionUiActionBrokerInput,
-  CompanionUiSocketHooks,
+  BrowserSessionAttachmentSnapshot,
+  CompanionUiAttachmentSnapshot,
+} from '../../shared/contracts/browser-session-attachment.js';
+import type {
+  CompanionUiHubOrigin,
+  CompanionUiSocketFrame,
   GatewayCompanionUiActionBroker,
 } from '../../boundary/gateway/companion-ui-action-broker.js';
 import type { CompanionUiAudioIngressPort } from '../../boundary/gateway/companion-ui-audio-ingress.js';
+import { FleetAuthorizationDeniedError } from '../../boundary/gateway/fleet-authorization-context.js';
 import {
   companionUiDeviceFreeCeiling,
   companionUiPromptContent,
   parseCompanionUiActionFrame,
   parseCompanionUiSessionConfigureFrame,
+  type CompanionUiPhysicalCapabilityCeiling,
 } from '../../boundary/fleet-auth/companion-ui-action.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
@@ -55,7 +62,7 @@ import {
   extractCanonicalHubDeviceAssertion,
   resolveAuthenticatedHubDeviceConnection,
 } from './server/hub-device-ingress.js';
-import { readExclusiveFleetSessionCookie } from './server/fleet-auth-cookie.js';
+import { readExclusiveFleetSessionCookie, resolveFleetSessionCookie } from './server/fleet-auth-cookie.js';
 import { REQUEST_CAPABILITY_ASSERTION_HEADERS } from '../../boundary/fleet-auth/request-capability-transport.js';
 import { CompanionUiAudioSocketSession } from './companion-ui-audio-socket.js';
 import { CompanionUiInteractions } from './companion-ui-interactions.js';
@@ -86,14 +93,9 @@ const RUNTIME_LIMITS = Object.freeze({
   authorityPollMs: 5_000,
   maxPendingAudioFrames: 32,
 });
-/**
- * Ceiling advertised to a key-authenticated (ADMIN_TOKEN / API_KEY) session.
- * There is no Hub device behind it, so the ceiling is the operator's own: every
- * relay scope, and the audio input capabilities only when STT is composed.
- * `audio_output` is deliberately absent: Hub audio brackets are bound to a
- * satellite endpoint and a key session has none.
- */
+/** What `session.ready` names as the device where no Hub device stands behind the socket. */
 const OPERATOR_KEY_DEVICE = Object.freeze({ id: 'operator-key', label: 'Operator key' });
+const BROWSER_DEVICE = Object.freeze({ id: 'browser', label: 'Browser' });
 const FORBIDDEN_BROWSER_AUTHORITY_HEADERS = new Set([
   'x-author-id', 'x-author-name', 'x-canonical-contact-id', 'x-channel-id', 'x-channel-type',
   'x-companion-id', 'x-device-id', 'x-place-id', 'x-psfn-action', 'x-psfn-author',
@@ -109,15 +111,7 @@ const FORBIDDEN_BROWSER_AUTHORITY_HEADERS = new Set([
  * principal exactly as the REST API would.
  */
 interface CompanionUiOperatorActionBroker {
-  execute(input: CompanionUiSocketHooks & Readonly<{
-    rawBody: Uint8Array;
-    companionId: CompanionId;
-    principal: UnscopedApiAuthPrincipal;
-    physicalCeiling: Readonly<{
-      capabilities: readonly SatelliteCapability[];
-      telemetryScopes: readonly SatelliteTelemetryScope[];
-    }>;
-  }>): Promise<unknown>;
+  execute(input: CompanionUiSocketFrame & Readonly<{ principal: UnscopedApiAuthPrincipal }>): Promise<unknown>;
 }
 
 export interface CompanionUiWebSocketConfig {
@@ -137,7 +131,10 @@ export interface CompanionUiWebSocketConfig {
   readonly satelliteRegistry?: SatelliteRegistryConfig;
   readonly trustedProxyClientCertToken?: string;
   readonly hubDeviceIngress?: GatewayHubDeviceIngressService;
-  /** SSO composition; without it cookie-bearing Hub upgrades are denied. */
+  /**
+   * SSO composition. It alone admits a signed-in person's own browser, straight
+   * from its session cookie; a Hub relaying such a cookie needs it too.
+   */
   readonly actionBroker?: GatewayCompanionUiActionBroker;
   /**
    * Key path (psfn-framework-7oh9y): ADMIN_TOKEN / API_KEY bearers admitted
@@ -157,8 +154,8 @@ export interface CompanionUiWebSocketConfig {
   readonly screenAudioTranscript?: (
     input: Readonly<{
       companionId: CompanionId;
-      /** Absent on the key path: there is no Hub device attachment. */
-      attachment?: HubDeviceAttachmentSnapshot;
+      /** Absent on the key path: a key is its own authority. */
+      attachment?: CompanionUiAttachmentSnapshot;
       requestId: string;
       transcript: string;
     }>,
@@ -167,21 +164,30 @@ export interface CompanionUiWebSocketConfig {
   readonly audioOutputRelay?: CompanionUiAudioOutputRelay;
   readonly guestMode?: 'disabled' | 'explicit';
   readonly guestActionBroker?: Readonly<{
-    execute(input: Omit<Parameters<GatewayCompanionUiActionBroker['execute']>[0], 'sessionToken'>): Promise<unknown>;
+    execute(input: CompanionUiSocketFrame & CompanionUiHubOrigin): Promise<unknown>;
   }>;
   readonly authorityPollMs?: number;
   readonly maxPendingAudioFrames?: number;
   readonly createWebSocketServer?: () => WebSocketServer;
 }
 
-interface OperatorUpgradeAuthority {
-  readonly kind: 'operator_key';
+/**
+ * A session with no Satellite Hub behind it: an operator key, or a signed-in
+ * person's own browser.
+ */
+interface DirectSession {
+  readonly device: Readonly<{ id: string; label: string }>;
   readonly companionId: CompanionId;
-  readonly principal: UnscopedApiAuthPrincipal;
-  readonly physicalCeiling: Readonly<{
-    capabilities: readonly SatelliteCapability[];
-    telemetryScopes: readonly SatelliteTelemetryScope[];
-  }>;
+  readonly principalId: string;
+  readonly physicalCeiling: CompanionUiPhysicalCapabilityCeiling;
+  /** The signed-in person. A key is its own authority and has none. */
+  readonly attachment?: BrowserSessionAttachmentSnapshot;
+  /**
+   * Rejects once the authority this socket opened with is gone. Absent for a
+   * key: the bearer was verified on the upgrade and does not expire.
+   */
+  readonly refresh?: () => Promise<void>;
+  readonly execute: (frame: CompanionUiSocketFrame) => Promise<unknown>;
 }
 
 interface UpgradeAuthority {
@@ -220,6 +226,16 @@ function hasForbiddenAuthorityHeader(request: IncomingMessage): boolean {
     if (FORBIDDEN_BROWSER_AUTHORITY_HEADERS.has(request.rawHeaders[index]?.toLowerCase() ?? '')) return true;
   }
   return false;
+}
+
+/** A direct session speaks for itself; nothing on it may claim to speak for a Hub. */
+function assertNoDelegatedAuthority(request: IncomingMessage): void {
+  for (let index = 0; index < request.rawHeaders.length; index += 2) {
+    const name = request.rawHeaders[index]?.toLowerCase() ?? '';
+    if (name.startsWith('x-psfn-') || name.startsWith('x-identity-claim-')) {
+      throw new Error('direct sessions carry no Hub or identity claims');
+    }
+  }
 }
 
 function rejectUpgrade(socket: Duplex, status: 400 | 401 | 403 | 404 | 503): void {
@@ -284,9 +300,10 @@ function reportActionFailure(
 /**
  * Echo of the negotiated wire capabilities in `session.ready`. Thread history
  * is granted only where the session's source channel is durable across
- * reconnects: the operator-key principal channel. A Hub attachment channel is
- * per connection (and a guest has no thread), so an empty read there would
- * erase the browser's in-session memory instead of restoring it.
+ * reconnects: the operator key's channel and a signed-in person's own thread.
+ * A Hub attachment channel is per connection (and a guest has no thread), so an
+ * empty read there would erase the browser's in-session memory instead of
+ * restoring it.
  */
 function readyEventCapabilities(input: Readonly<{
   approvals: boolean;
@@ -361,6 +378,8 @@ export class CompanionUiWebSocketAdapter {
 
   private readonly hubPath: boolean;
   private readonly keyPath: boolean;
+  /** Ceiling of a session without a Hub device. */
+  private readonly directCeiling: CompanionUiPhysicalCapabilityCeiling;
 
   constructor(private readonly config: CompanionUiWebSocketConfig) {
     const origin = new URL(config.canonicalOrigin);
@@ -373,9 +392,9 @@ export class CompanionUiWebSocketAdapter {
       && config.hubDeviceIngress !== undefined;
     this.keyPath = (config.operatorKeys?.length ?? 0) > 0
       && config.operatorActionBroker !== undefined;
-    if (!this.hubPath && !this.keyPath) {
+    if (!this.hubPath && !this.keyPath && !config.actionBroker) {
       throw new Error(
-        'Companion UI requires authenticated Satellite Hub registry authority or an operator key',
+        'Companion UI requires fleet sign-in, authenticated Satellite Hub registry authority or an operator key',
       );
     }
     if (this.hubPath && (config.satelliteApiKeys ?? []).some(
@@ -386,6 +405,7 @@ export class CompanionUiWebSocketAdapter {
     if (Boolean(config.audioIngress) !== Boolean(config.screenAudioTranscript)) {
       throw new Error('Companion UI audio ingress requires screening');
     }
+    this.directCeiling = companionUiDeviceFreeCeiling(config.audioIngress !== undefined);
     this.expectedOrigin = origin.origin;
     if (config.browserHubOrigin) {
       const hubOrigin = new URL(config.browserHubOrigin);
@@ -499,20 +519,23 @@ export class CompanionUiWebSocketAdapter {
     let authority: UpgradeAuthority;
     try {
       const cookieKey = this.adminTokenFromCookie(request);
-      this.assertUpgradeMetadata(request, cookieKey !== undefined ? 'cookie' : 'bearer');
+      const sessionToken = cookieKey === undefined ? this.browserSessionToken(request) : undefined;
+      const fromCookie = cookieKey !== undefined || sessionToken !== undefined;
+      this.assertUpgradeMetadata(request, fromCookie ? 'cookie' : 'bearer');
       const operatorKey = cookieKey ?? (this.keyPath
         ? this.config.operatorKeys!.find(key => isExpectedApiToken(getBearerToken(request), key))
         : undefined);
-      if (operatorKey !== undefined) {
-        const operator = this.resolveOperatorUpgradeAuthority(
-          request,
-          companionId,
-          operatorKey,
-          cookieKey !== undefined ? 'cookie' : 'bearer',
-        );
+      if (operatorKey !== undefined || sessionToken !== undefined) {
+        // A bearer comes without cookies, a browser with exactly one Cookie header.
+        if (rawHeaderCount(request, 'cookie') !== (fromCookie ? 1 : 0)) throw new Error('unexpected cookie');
+        assertNoDelegatedAuthority(request);
+        delete request.headers.authorization;
+        delete request.headers.cookie;
+        const session = operatorKey !== undefined
+          ? this.operatorKeySession(companionId, operatorKey)
+          : await this.browserSession(companionId, sessionToken!);
         this.webSocketServer.handleUpgrade(request, socket, head, webSocket => {
-          if (!promote(webSocket)) return;
-          this.attachOperatorSocket(webSocket, operator);
+          if (promote(webSocket)) this.attachDirectSocket(webSocket, session);
         });
         return;
       }
@@ -564,38 +587,51 @@ export class CompanionUiWebSocketAdapter {
       || hasForbiddenAuthorityHeader(request)) throw new Error('invalid upgrade metadata');
   }
 
-  /**
-   * Key path: the bearer IS the human authority. No cookie, no Hub claim, no
-   * device assertion, no proxied client certificate may ride along — a key
-   * session never borrows Hub or SSO provenance.
-   */
-  private resolveOperatorUpgradeAuthority(
-    request: IncomingMessage,
-    companionId: CompanionId,
-    operatorKey: string,
-    credential: 'bearer' | 'cookie' = 'bearer',
-  ): OperatorUpgradeAuthority {
-    // A bearer session carries no cookie; a browser key session carries only
-    // the single ADMIN_TOKEN cookie that authenticated it.
-    if (rawHeaderCount(request, 'cookie') !== (credential === 'cookie' ? 1 : 0)) {
-      throw new Error('operator key sessions carry no other cookie');
-    }
-    for (let index = 0; index < request.rawHeaders.length; index += 2) {
-      const name = request.rawHeaders[index]?.toLowerCase() ?? '';
-      if (name.startsWith('x-psfn-') || name.startsWith('x-identity-claim-')) {
-        throw new Error('operator key sessions carry no Hub or identity claims');
-      }
-    }
-    delete request.headers.authorization;
-    delete request.headers.cookie;
-    return Object.freeze({
-      kind: 'operator_key' as const,
+  /** Key path: the key IS the human authority. */
+  private operatorKeySession(companionId: CompanionId, operatorKey: string): DirectSession {
+    const principal = principalFromApiKeyToken(operatorKey);
+    return {
+      device: OPERATOR_KEY_DEVICE,
       companionId,
-      principal: principalFromApiKeyToken(operatorKey),
-      physicalCeiling: companionUiDeviceFreeCeiling(
-        this.config.audioIngress !== undefined && this.config.screenAudioTranscript !== undefined,
-      ),
-    });
+      principalId: principal.id,
+      physicalCeiling: this.directCeiling,
+      execute: frame => this.config.operatorActionBroker!.execute({ ...frame, principal }),
+    };
+  }
+
+  /**
+   * The fleet session of a browser that came here by itself, or undefined. With
+   * a bearer beside it the cookie is some Hub's business, never this path's.
+   */
+  private browserSessionToken(request: IncomingMessage): string | undefined {
+    if (!this.config.actionBroker || rawHeaderCount(request, 'authorization') !== 0) return undefined;
+    const cookie = resolveFleetSessionCookie(request);
+    return cookie.state === 'valid' ? cookie.token : undefined;
+  }
+
+  /**
+   * Direct path: resolves the person before the upgrade completes. Their
+   * authority is checked again by the action broker on every frame, and by
+   * `refresh` where no frame arrives: on the poll and before each event.
+   */
+  private async browserSession(companionId: CompanionId, sessionToken: string): Promise<DirectSession> {
+    const broker = this.config.actionBroker!;
+    const person = { sessionToken, companionId, connectionId: randomUUID(), physicalCeiling: this.directCeiling };
+    const admission = await broker.admitBrowserSession(person);
+    const { attachment, physicalCeiling } = admission;
+    return {
+      device: BROWSER_DEVICE,
+      companionId,
+      principalId: attachment.actor.principalId,
+      physicalCeiling,
+      attachment,
+      refresh: async () => {
+        if (!isDeepStrictEqual(await broker.admitBrowserSession(person), admission)) {
+          throw new CompanionUiSocketDeniedError('browser session authority changed');
+        }
+      },
+      execute: frame => broker.execute({ ...frame, sessionToken, attachment }),
+    };
   }
 
   private resolveUpgradeAuthority(request: IncomingMessage, companionId: CompanionId): UpgradeAuthority {
@@ -759,12 +795,12 @@ export class CompanionUiWebSocketAdapter {
       onReplyDelta?: (text: string) => void,
     ): Promise<unknown> => {
       await refreshAuthority();
-      const common: Omit<CompanionUiActionBrokerInput, 'sessionToken'> = {
+      const common: CompanionUiSocketFrame & CompanionUiHubOrigin = {
         rawBody: body,
         companionId: authority.companionId,
         attachment: sessionAuthority.attachment,
         physicalCeiling: authority.physicalCeiling,
-        deviceTransport: authority.deviceTransport as CompanionUiActionBrokerInput['deviceTransport'],
+        deviceTransport: authority.deviceTransport as CompanionUiHubOrigin['deviceTransport'],
         interrupt: interactionId => interactions.interrupt(interactionId),
         ...(signal ? { signal } : {}),
         ...(onReplyDelta ? { onReplyDelta } : {}),
@@ -937,13 +973,9 @@ export class CompanionUiWebSocketAdapter {
     });
   }
 
-  /**
-   * Key-path session. No Hub attachment to refresh, no assertion to renew:
-   * the bearer was verified on the upgrade and the socket lives until it
-   * closes or the adapter stops. Every relay event kind the operator ceiling
-   * grants is delivered, and frames dispatch through the operator broker.
-   */
-  private attachOperatorSocket(socket: WebSocket, authority: OperatorUpgradeAuthority): void {
+  /** Runs a direct session: no Hub attachment to refresh and no assertion to renew. */
+  private attachDirectSocket(socket: WebSocket, session: DirectSession): void {
+    const { attachment, companionId, physicalCeiling, principalId } = session;
     let closed = false;
     let configured = false;
     let replyDeltas = false;
@@ -957,6 +989,7 @@ export class CompanionUiWebSocketAdapter {
     const close = (code: number, reason: string): void => {
       if (closed) return;
       closed = true;
+      clearInterval(watch);
       unsubscribeEvents?.();
       unsubscribeEvents = null;
       audioSocket?.close(reason);
@@ -975,34 +1008,45 @@ export class CompanionUiWebSocketAdapter {
       }
       seenRequestIds.add(requestId);
     };
+    const assertOpen = (): void => {
+      if (closed || this.stopped) throw new CompanionUiSocketDeniedError('session closed');
+    };
+    const authorityLost = (error: unknown): void => {
+      if (closed) return;
+      log.info('Companion UI session authority ended', {
+        companionId,
+        principalId,
+        reason: error instanceof FleetAuthorizationDeniedError ? error.code : toErrorMessage(error),
+      });
+      close(CLOSE.authorityChanged, 'authority changed');
+    };
     const dispatchAction = async (
       body: Uint8Array,
       signal?: AbortSignal,
       onReplyDelta?: (text: string) => void,
     ): Promise<unknown> => {
-      if (closed || this.stopped) throw new CompanionUiSocketDeniedError('operator session closed');
-      return await this.config.operatorActionBroker!.execute({
+      assertOpen();
+      return await session.execute({
         rawBody: body,
-        companionId: authority.companionId,
-        principal: authority.principal,
-        physicalCeiling: authority.physicalCeiling,
+        companionId,
+        physicalCeiling,
         interrupt: interactionId => interactions.interrupt(interactionId),
         ...(signal ? { signal } : {}),
         ...(onReplyDelta ? { onReplyDelta } : {}),
       });
     };
-    const audioCapable = authority.physicalCeiling.capabilities.includes('speech_to_text');
-    if (audioCapable) {
+    if (physicalCeiling.capabilities.includes('speech_to_text')) {
       audioSocket = new CompanionUiAudioSocketSession({
         enabled: true,
-        companionId: authority.companionId,
+        companionId,
         ingress: this.config.audioIngress!,
         maxPendingFrames: this.maxPendingAudioFrames,
         send: value => sendJson(output, value),
         refreshAuthority: async () => {
-          if (closed || this.stopped) throw new CompanionUiSocketDeniedError('operator session closed');
+          assertOpen();
+          await session.refresh?.();
         },
-        attachment: () => undefined,
+        attachment: () => attachment,
         reserveRequestId,
         dispatchAction,
         screenTranscript: this.config.screenAudioTranscript!,
@@ -1010,7 +1054,17 @@ export class CompanionUiWebSocketAdapter {
         terminateSocket: reason => close(CLOSE.denied, reason),
       });
     }
-    const eventCapabilities = [COMPANION_APPROVALS_V2_CAPABILITY] as const;
+    // Skips a beat rather than piling checks up on a slow authority store.
+    let polling = false;
+    const watch = session.refresh ? setInterval(() => {
+      if (polling) return;
+      polling = true;
+      void session.refresh!().catch(authorityLost).finally(() => { polling = false; });
+    }, this.authorityPollMs) : undefined;
+    watch?.unref();
+    const eventCapabilities = physicalCeiling.telemetryScopes.includes('approvals')
+      ? [COMPANION_APPROVALS_V2_CAPABILITY] as const
+      : [];
     socket.on('message', (raw, isBinary) => {
       if (isBinary) {
         if (!configured || !audioSocket) {
@@ -1032,10 +1086,18 @@ export class CompanionUiWebSocketAdapter {
           replyDeltas = negotiated.replyDeltas;
           configured = true;
           unsubscribeEvents = this.config.eventRelay.subscribe({
-            companionId: authority.companionId,
-            allowedKinds: companionEventKindsForScopes(authority.physicalCeiling.telemetryScopes),
+            companionId,
+            allowedKinds: companionEventKindsForScopes(physicalCeiling.telemetryScopes),
+            // The operator follows everything the companion does; a person only
+            // what it does with them.
+            ...(attachment ? { channelId: attachment.channel.id } : {}),
             onEvent: (envelope) => {
-              eventDelivery = eventDelivery.then(() => {
+              eventDelivery = eventDelivery.then(async () => {
+                try {
+                  await session.refresh?.();
+                } catch (error) {
+                  authorityLost(error);
+                }
                 if (!closed) sendJson(output, projectCompanionEventFrame(envelope, eventCapabilities));
               }).catch(() => {
                 close(CLOSE.denied, 'event projection failed');
@@ -1043,7 +1105,7 @@ export class CompanionUiWebSocketAdapter {
             },
           });
           readyCapabilities = readyEventCapabilities({
-            approvals: true,
+            approvals: eventCapabilities.length > 0,
             replyDeltas,
             threadHistory: negotiated.threadHistory,
             durableThread: true,
@@ -1051,14 +1113,14 @@ export class CompanionUiWebSocketAdapter {
           sendJson(output, {
             schemaVersion: 1,
             type: 'session.ready',
-            device: OPERATOR_KEY_DEVICE,
-            capabilities: authority.physicalCeiling.capabilities,
-            telemetryScopes: authority.physicalCeiling.telemetryScopes,
+            device: session.device,
+            capabilities: physicalCeiling.capabilities,
+            telemetryScopes: physicalCeiling.telemetryScopes,
             eventCapabilities: readyCapabilities,
           });
           return;
         }
-        if (parseCompanionUiSessionRenewal(body)) throw new CompanionUiSocketDeniedError('operator key sessions do not renew');
+        if (parseCompanionUiSessionRenewal(body)) throw new CompanionUiSocketDeniedError('direct sessions do not renew');
         if (audioSocket && await audioSocket.tryHandleControl(body)) return;
         const frame = parseCompanionUiActionFrame(body);
         reserveRequestId(frame.requestId);
@@ -1086,7 +1148,7 @@ export class CompanionUiWebSocketAdapter {
         });
       })().catch((error: unknown) => {
         failure.deltas?.close();
-        reportActionFailure({ output, companionId: authority.companionId, close }, error, failure);
+        reportActionFailure({ output, companionId, close }, error, failure);
       });
     });
     socket.once('close', () => {
@@ -1095,9 +1157,8 @@ export class CompanionUiWebSocketAdapter {
       close(CLOSE.authorityChanged, 'closed');
     });
     socket.once('error', () => close(CLOSE.authorityChanged, 'error'));
-    log.info('Companion UI operator key socket admitted', {
-      companionId: authority.companionId,
-      principalId: authority.principal.id,
+    log.info('Companion UI direct socket admitted', {
+      companionId, principalId, device: session.device.id,
     });
   }
 }

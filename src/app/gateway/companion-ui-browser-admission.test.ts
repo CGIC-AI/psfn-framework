@@ -1,0 +1,298 @@
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer, get, type IncomingMessage } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { FleetAuthRole } from '../../system/config/fleet-auth-config.js';
+import {
+  COMPANION_ONE,
+  COMPANION_TWO,
+  eventually,
+  PERSON_ONE,
+  startCompanionUiSurface,
+  SURFACE_ADMIN_TOKEN,
+  SURFACE_ORIGIN,
+  type CompanionUiSurface,
+  type SurfaceSocket,
+} from './companion-ui-surface.test-support.js';
+
+const HOST = new URL(SURFACE_ORIGIN).host;
+/** The deployment serves the PWA and would take guests, had it a Hub to bring them. */
+const PWA_ENV = {
+  FLEET_SSO_COMPANION_UI_ORIGIN: 'http://companion-ui.internal.test:19200',
+  FLEET_SSO_COMPANION_UI_COMPANION_ID: COMPANION_ONE,
+  FLEET_SSO_COMPANION_UI_GUEST_MODE: 'explicit',
+};
+
+describe('A signed-in browser at the gateway', () => {
+  let surface: CompanionUiSurface;
+  let token: string;
+
+  beforeEach(async () => {
+    surface = await startCompanionUiSurface();
+    surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'owner');
+    token = surface.authority.signIn(PERSON_ONE);
+  });
+
+  afterEach(async () => { await surface.close(); });
+
+  it('is admitted with the fleet session alone and told what it may do', async () => {
+    const browser = await surface.openBrowser(COMPANION_ONE, token);
+    await expect(browser.configure('reply.deltas.v1', 'thread.history.v1')).resolves.toEqual({
+      schemaVersion: 1,
+      type: 'session.ready',
+      device: { id: 'browser', label: 'Browser' },
+      capabilities: ['text', 'vision', 'image_upload', 'touch'],
+      telemetryScopes: ['status', 'approvals', 'artifacts', 'tool_activity', 'emotion'],
+      eventCapabilities: ['approvals.v2', 'reply.deltas.v1', 'thread.history.v1'],
+    });
+    await expect(browser.say('hello')).resolves.toMatchObject({ ok: true, result: { content: 'Reply to: hello' } });
+  });
+
+  it('finds its session among the other cookies of the host', async () => {
+    await expect(surface.upgrade(COMPANION_ONE, {
+      Cookie: `theme=dark; ${surface.sessionCookie(token)}; psfn_token=not-the-admin-token`,
+    })).resolves.not.toBeTypeOf('number');
+  });
+
+  it('stays the operator when the browser also holds the administrator key', async () => {
+    const browser = await surface.upgrade(COMPANION_ONE, {
+      Cookie: `psfn_token=${SURFACE_ADMIN_TOKEN}; ${surface.sessionCookie(token)}`,
+    }) as SurfaceSocket;
+    await expect(browser.configure()).resolves.toMatchObject({ device: { id: 'operator-key' } });
+  });
+
+  it.each([
+    ['another origin', { Origin: 'https://elsewhere.example.test' }],
+    ['the origin over plain HTTP', { Origin: `http://${HOST}` }],
+    ['another host', { Host: 'elsewhere.example.test' }],
+    ['the host with a port', { Host: `${HOST}:443` }],
+    ['an administrator bearer', { Authorization: `Bearer ${SURFACE_ADMIN_TOKEN}` }],
+    ['an unknown bearer', { Authorization: 'Bearer some-other-credential' }],
+    ['a WebSocket subprotocol', { 'Sec-WebSocket-Protocol': 'psfn' }],
+    ['a forged channel', { 'x-psfn-channel-id': 'companion-ui-thread:anything' }],
+    ['a forged author', { 'x-psfn-author-id': 'somebody-else' }],
+    ['a forged capability', { 'x-psfn-request-capability': 'forged' }],
+    ['a forged Hub device', { 'x-psfn-hub-device-assertion': 'forged' }],
+    ['a forged client certificate', { 'x-psfn-client-cert-fingerprint-sha256': 'a'.repeat(64) }],
+    ['any other gateway header', { 'x-psfn-anything': '1' }],
+    ['an identity claim', { 'x-identity-claim-type': 'external-channel' }],
+    ['a bare channel header', { 'x-channel-id': 'companion-ui-thread:anything' }],
+    ['a bare contact header', { 'x-canonical-contact-id': 'contact-person-two' }],
+    ['a bare companion header', { 'x-companion-id': COMPANION_TWO }],
+  ])('is refused with %s', async (_what, headers) => {
+    await expect(surface.upgrade(COMPANION_ONE, { Cookie: surface.sessionCookie(token), ...headers })).resolves.toBe(403);
+    expect(surface.authority.resolved, 'refused before any authority lookup').toEqual([]);
+  });
+
+  it.each([
+    ['no origin', (cookie: string) => [`Host: ${HOST}`, `Cookie: ${cookie}`]],
+    ['two origins', (cookie: string) => [
+      `Host: ${HOST}`, `Origin: ${SURFACE_ORIGIN}`, `Origin: ${SURFACE_ORIGIN}`, `Cookie: ${cookie}`,
+    ]],
+    ['two session cookies in one header', (cookie: string) => [
+      `Host: ${HOST}`, `Origin: ${SURFACE_ORIGIN}`, `Cookie: ${cookie}; ${cookie}`,
+    ]],
+    ['two cookie headers', (cookie: string) => [
+      `Host: ${HOST}`, `Origin: ${SURFACE_ORIGIN}`, `Cookie: ${cookie}`, `Cookie: ${cookie}`,
+    ]],
+    ['a second cookie header without a session', (cookie: string) => [
+      `Host: ${HOST}`, `Origin: ${SURFACE_ORIGIN}`, `Cookie: ${cookie}`, 'Cookie: theme=dark',
+    ]],
+    ['a malformed session cookie', (cookie: string) => [
+      `Host: ${HOST}`, `Origin: ${SURFACE_ORIGIN}`, `Cookie: ${cookie}x`,
+    ]],
+  ])('is refused with %s', async (_what, headers) => {
+    await expect(surface.upgradeRaw(COMPANION_ONE, headers(surface.sessionCookie(token)))).resolves.toBe(403);
+    expect(surface.authority.resolved).toEqual([]);
+  });
+
+  it('is refused without a session, even where a Hub may bring guests', async () => {
+    await surface.close();
+    surface = await startCompanionUiSurface({ env: PWA_ENV });
+    await expect(surface.upgrade(COMPANION_ONE, {})).resolves.toBe(403);
+    await expect(surface.upgrade(COMPANION_ONE, { Cookie: 'theme=dark' })).resolves.toBe(403);
+  });
+
+  it('learns from the session status whether and where to connect', async () => {
+    await surface.close();
+    surface = await startCompanionUiSurface({ env: PWA_ENV });
+    surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'member');
+    const status = async (headers: Record<string, string>): Promise<Record<string, unknown>> => {
+      const [response] = await once(get({
+        host: '127.0.0.1', port: surface.port, path: '/v1/fleet-auth/session/status', headers: { Host: HOST, ...headers },
+      }), 'response') as [IncomingMessage];
+      let body = '';
+      for await (const chunk of response) body += String(chunk);
+      return JSON.parse(body) as Record<string, unknown>;
+    };
+
+    await expect(status({}), 'no Hub, so no guest and nowhere to connect').resolves.toEqual({
+      schemaVersion: 1, state: 'signed_out', guestMode: 'disabled',
+    });
+    const cookie = surface.sessionCookie(surface.authority.signIn(PERSON_ONE));
+    const signedIn = await status({ Cookie: cookie });
+    expect(signedIn).toMatchObject({
+      state: 'signed_in', guestMode: 'disabled', human: { provider: 'discord', role: 'member' },
+      websocketPath: `/companion-ui/companions/${COMPANION_ONE}/ws`,
+    });
+    await expect(surface.upgrade(COMPANION_ONE, { Cookie: cookie })).resolves.not.toBeTypeOf('number');
+  });
+
+  it('is refused for a session that is unknown, ended or not allowed at this companion', async () => {
+    const refused = (companionId: string, session: string) => surface.upgrade(companionId, {
+      Cookie: surface.sessionCookie(session),
+    });
+    await expect(refused(COMPANION_ONE, randomBytes(32).toString('base64url'))).resolves.toBe(403);
+    await expect(refused(COMPANION_TWO, token), 'a companion this person has no role at').resolves.toBe(403);
+    await expect(refused('33333333-3333-4333-8333-333333333333', token), 'an unknown companion').resolves.toBe(403);
+
+    surface.authority.signOut(token);
+    await expect(refused(COMPANION_ONE, token)).resolves.toBe(403);
+    const old = surface.authority.signIn(PERSON_ONE);
+    surface.authority.expire(old);
+    await expect(refused(COMPANION_ONE, old)).resolves.toBe(403);
+  });
+
+  it('goes through a Hub where the deployment names one for browsers', async () => {
+    const asked: Array<string | undefined> = [];
+    const hub = createServer((_request, response) => { response.writeHead(404).end(); });
+    hub.on('upgrade', (request, socket) => {
+      asked.push(request.headers.cookie);
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    });
+    await once(hub.listen(0, '127.0.0.1'), 'listening');
+    try {
+      await surface.close();
+      surface = await startCompanionUiSurface({
+        env: { FLEET_SSO_COMPANION_UI_HUB_ORIGIN: `http://127.0.0.1:${(hub.address() as AddressInfo).port}` },
+      });
+      surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'owner');
+      const cookie = surface.sessionCookie(surface.authority.signIn(PERSON_ONE));
+      await expect(surface.upgrade(COMPANION_ONE, { Cookie: `theme=dark; ${cookie}` })).resolves.toBe(403);
+      expect(asked).toEqual([cookie]);
+      expect(surface.authority.resolved, 'the gateway leaves this browser to the Hub').toEqual([]);
+    } finally {
+      hub.close();
+    }
+  });
+
+  it('needs no operator key and no Hub in the deployment', async () => {
+    await surface.close();
+    surface = await startCompanionUiSurface({ env: { ADMIN_TOKEN: undefined, API_SATELLITE_KEYS: undefined } });
+    surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'member');
+    const browser = await surface.openBrowser(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
+    await browser.configure();
+    await expect(browser.say('hello')).resolves.toMatchObject({ ok: true });
+  });
+
+  it.each([
+    ['guest', ['status', 'emotion']],
+    ['member', ['status', 'artifacts', 'tool_activity', 'emotion']],
+    ['admin', ['status', 'approvals', 'artifacts', 'tool_activity', 'emotion']],
+  ] as const)('offers a %s only what that role may read', async (role: FleetAuthRole, telemetryScopes) => {
+    surface.authority.grant(PERSON_ONE, COMPANION_ONE, role);
+    const browser = await surface.openBrowser(COMPANION_ONE, token);
+    await expect(browser.configure()).resolves.toMatchObject({
+      telemetryScopes,
+      eventCapabilities: role === 'admin' ? ['approvals.v2'] : [],
+    });
+  });
+
+  it('offers nothing the operator took away from the role', async () => {
+    await surface.close();
+    surface = await startCompanionUiSurface({
+      disabledActionsByRole: { owner: ['confirmations.read'], admin: [], member: [], guest: [] },
+    });
+    surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'owner');
+    const browser = await surface.openBrowser(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
+    await expect(browser.configure()).resolves.toMatchObject({
+      telemetryScopes: ['status', 'artifacts', 'tool_activity', 'emotion'],
+      eventCapabilities: [],
+    });
+  });
+
+  describe('once its authority is gone', () => {
+    const losses: ReadonlyArray<readonly [string, () => void]> = [
+      ['the person signs out', () => surface.authority.signOut(token)],
+      ['the session expires', () => surface.authority.expire(token)],
+      ['the role changes', () => surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'member')],
+      ['the companion is taken away', () => surface.authority.removeCompanion(PERSON_ONE, COMPANION_ONE)],
+      ['the fleet revokes every session', () => surface.authority.advanceGlobalEpoch()],
+      ['the contact binding is replaced', () => surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'owner', {
+        bindingId: '99999999-9999-4999-8999-999999999999',
+      })],
+    ];
+
+    it.each(losses)('refuses the next frame and closes when %s', async (_what, lose) => {
+      const browser = await surface.openBrowser(COMPANION_ONE, token);
+      await browser.configure('thread.history.v1');
+      await browser.say('while signed in');
+
+      lose();
+      await expect(browser.say('after that')).resolves.toMatchObject({ ok: false, error: { code: 'denied' } });
+      await expect(browser.closed).resolves.toEqual({ code: 4403, reason: 'action denied' });
+      expect(surface.agent(COMPANION_ONE).turns.map(turn => turn.content)).toEqual(['while signed in']);
+    });
+
+    it.each(losses)('withholds the next event and closes when %s', async (_what, lose) => {
+      const browser = await surface.openBrowser(COMPANION_ONE, token);
+      await browser.configure();
+      await browser.say('hello');
+      const channelId = surface.agent(COMPANION_ONE).turns[0]!.channelId;
+
+      lose();
+      await surface.eventBus.emit('companion.tool.activity', {
+        payload: { id: 'tool-1', tool: 'web.search', phase: 'started', timestamp: new Date().toISOString() },
+        channelId, companionId: COMPANION_ONE, timestamp: Date.now(),
+      });
+      await expect(browser.closed).resolves.toEqual({ code: 4401, reason: 'authority changed' });
+      expect(browser.frames.filter(frame => frame.type === 'event')).toEqual([]);
+    });
+
+    it('closes a silent socket on the next authority poll', async () => {
+      const other = surface.authority.signIn(PERSON_ONE);
+      const leaving = await surface.openBrowser(COMPANION_ONE, token);
+      const staying = await surface.openBrowser(COMPANION_ONE, other);
+      await leaving.configure();
+      await staying.configure();
+
+      surface.authority.signOut(token);
+      await expect(leaving.closed).resolves.toEqual({ code: 4401, reason: 'authority changed' });
+      await expect(staying.say('still here')).resolves.toMatchObject({ ok: true });
+    }, 15_000);
+  });
+
+  it.each([
+    ['a channel in the body', {
+      schemaVersion: 1, requestId: 'forged', action: 'companion.interact', resource: 'conversation.interact',
+      body: { content: 'hello', channelId: 'companion-ui-thread:anything' },
+    }],
+    ['a principal in the body', {
+      schemaVersion: 1, requestId: 'forged', action: 'companion.interact', resource: 'conversation.interact',
+      body: { content: 'hello', principalId: PERSON_ONE.principalId },
+    }],
+    ['a channel beside the body', {
+      schemaVersion: 1, requestId: 'forged', action: 'companion.interact', resource: 'conversation.interact',
+      body: { content: 'hello' }, channelId: 'companion-ui-thread:anything',
+    }],
+    ['a companion beside the body', {
+      schemaVersion: 1, requestId: 'forged', action: 'companion.interact', resource: 'conversation.interact',
+      body: { content: 'hello' }, companionId: COMPANION_TWO,
+    }],
+    ['a channel to read history from', {
+      schemaVersion: 1, requestId: 'forged', action: 'companion.read', resource: 'conversation.history',
+      body: { channelId: 'companion-ui-thread:anything' },
+    }],
+    ['a Hub session renewal', {
+      schemaVersion: 1, type: 'hub.session.renew', requestId: 'forged', assertion: 'forged',
+    }],
+  ])('closes the socket on a frame that names %s', async (_what, frame) => {
+    const browser = await surface.openBrowser(COMPANION_ONE, token);
+    await browser.configure('thread.history.v1');
+    browser.sendRaw(frame);
+    await expect(browser.closed).resolves.toMatchObject({ code: 4403 });
+    await eventually(() => expect(browser.frames.at(-1)).toMatchObject({ ok: false, error: { code: 'denied' } }));
+    expect(surface.agent(COMPANION_ONE).turns).toEqual([]);
+  });
+});

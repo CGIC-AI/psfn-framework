@@ -3,7 +3,7 @@ import type {
   CompanionUiAudioIngressPort,
   CompanionUiAudioIngressSession,
 } from '../../boundary/gateway/companion-ui-audio-ingress.js';
-import type { HubDeviceAttachmentSnapshot } from '../../shared/contracts/hub-device-ingress.js';
+import type { CompanionUiAttachmentSnapshot } from '../../shared/contracts/browser-session-attachment.js';
 import {
   parseCompanionUiAudioChunk,
   parseCompanionUiAudioControlFrame,
@@ -34,13 +34,13 @@ export interface CompanionUiAudioSocketOptions {
   readonly maxPendingFrames: number;
   readonly send: (value: unknown) => void;
   readonly refreshAuthority: () => Promise<void>;
-  /** Hub device attachment behind the session; absent on the operator key path. */
-  readonly attachment: () => HubDeviceAttachmentSnapshot | undefined;
+  /** Whoever stands behind a fleet session; absent on the operator key path. */
+  readonly attachment: () => CompanionUiAttachmentSnapshot | undefined;
   readonly reserveRequestId: (requestId: string) => void;
   readonly dispatchAction: (body: Uint8Array, signal: AbortSignal) => Promise<unknown>;
   readonly screenTranscript: (input: Readonly<{
     companionId: CompanionId;
-    attachment?: HubDeviceAttachmentSnapshot;
+    attachment?: CompanionUiAttachmentSnapshot;
     requestId: string;
     transcript: string;
   }>) => Promise<string>;

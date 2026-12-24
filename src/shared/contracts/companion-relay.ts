@@ -56,8 +56,9 @@ export const COMPANION_UI_REPLY_DELTAS_CAPABILITY = 'reply.deltas.v1' as const;
 /**
  * Opt-in Companion UI wire capability for the authorized main-thread history
  * read (psfn-framework-jtr6e). The server echoes it in `session.ready` only
- * when the session's source channel is durable (operator-key sessions); a
- * browser sends `conversation.history` only when echoed.
+ * when the session's source channel is durable (an operator key's, or a
+ * signed-in person's own thread); a browser sends `conversation.history` only
+ * when echoed.
  */
 export const COMPANION_UI_THREAD_HISTORY_CAPABILITY = 'thread.history.v1' as const;
 

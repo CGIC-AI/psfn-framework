@@ -1,5 +1,6 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { companionUiThreadChannelId } from '../../shared/contracts/browser-session-attachment.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import type { FleetAuthorizationContext } from './fleet-authorization-context.js';
 import {
@@ -98,8 +99,10 @@ function actionBody(resource = 'conversation.interact', action = 'companion.inte
   }));
 }
 
+const noDisabledActions = { owner: [], admin: [], member: [], guest: [] };
+
 function fixture(
-  resolved = context,
+  resolved: FleetAuthorizationContext = context,
   approvalOwnerOf: (id: string) => string | undefined = () => companionId,
   shardOwnerOf: (shardId: string, parentCompanionId: string) => Promise<string | undefined>
     = async () => companionId,
@@ -134,6 +137,7 @@ function fixture(
   const dispatch = { dispatch: vi.fn(async input => ({ targetDigest: input.compiled.target.targetDigest })) };
   const broker = new GatewayCompanionUiActionBroker({
     resolveAuthorizationContext: vi.fn(async () => resolved),
+    disabledActionsByRole: noDisabledActions,
     signer,
     childAssertions,
     dispatch,
@@ -144,6 +148,65 @@ function fixture(
 }
 
 describe('GatewayCompanionUiActionBroker', () => {
+  describe('for a person\'s own browser', () => {
+    const connectionId = '99999999-9999-4999-8999-999999999999';
+    const physicalCeiling = {
+      capabilities: ['text'], telemetryScopes: ['status', 'approvals', 'artifacts', 'tool_activity', 'emotion', 'battery'],
+    } as const;
+    const admission = { sessionToken: 's'.repeat(43), companionId, connectionId, physicalCeiling };
+    const frame = {
+      rawBody: actionBody(), companionId, sessionToken: 's'.repeat(43), physicalCeiling, interrupt: () => false,
+    };
+
+    it('derives the thread and offers only what the role may read', async () => {
+      const { attachment: browser, physicalCeiling: offered } = await fixture().broker.admitBrowserSession(admission);
+      expect(browser).toEqual({
+        deviceActor: { kind: 'browser_session', sessionRecordId: context.session.recordId, connectionId },
+        actor: attachment.actor,
+        channel: { source: 'server', id: companionUiThreadChannelId(companionId, principalId), companionId },
+      });
+      // `battery` belongs to a device: no role may read it here.
+      expect(offered).toEqual({
+        capabilities: ['text'], telemetryScopes: ['status', 'artifacts', 'tool_activity', 'emotion'],
+      });
+    });
+
+    it('admits a rostered account, whose binding and grant are not database rows', async () => {
+      const rostered = {
+        ...context,
+        contact: { ...context.contact, bindingId: `roster-binding-${companionId}` },
+        operator: { grantId: `roster-grant-${companionId}`, role: 'owner' as const, grantVersion: 1 },
+      };
+      const built = fixture(rostered);
+      const { attachment: browser } = await built.broker.admitBrowserSession(admission);
+      await expect(built.broker.execute({ ...frame, attachment: browser })).resolves.toHaveProperty('targetDigest');
+      expect(built.dispatch.dispatch.mock.calls[0]![0]).not.toHaveProperty('deviceTransport');
+    });
+
+    it.each(['admin_token', 'testing_harness'] as const)('admits no %s authority', async provider => {
+      const built = fixture({ ...context, providerSubject: { ...context.providerSubject, provider } });
+      await expect(built.broker.admitBrowserSession(admission)).rejects.toBeInstanceOf(CompanionUiActionDeniedError);
+    });
+
+    it('dispatches nothing for an attachment that is not exactly the current person\'s', async () => {
+      const built = fixture();
+      const { attachment: browser } = await built.broker.admitBrowserSession(admission);
+      const somebody = 'abababab-abab-4bab-8bab-abababababab';
+      for (const forged of [
+        { ...browser, channel: { ...browser.channel, id: companionUiThreadChannelId(companionId, somebody) } },
+        { ...browser, actor: { ...browser.actor, principalId: somebody } },
+        { ...browser, actor: { ...browser.actor, operator: { ...browser.actor.operator, role: 'owner' as const } } },
+        { ...browser, extra: true },
+        // A Hub device without its transport is not a browser either.
+        { ...attachment, deviceActor: { ...attachment.deviceActor, connectionId } } as never,
+      ]) {
+        await expect(built.broker.execute({ ...frame, attachment: forged }))
+          .rejects.toBeInstanceOf(CompanionUiActionDeniedError);
+      }
+      expect(built.dispatch.dispatch).not.toHaveBeenCalled();
+    });
+  });
+
   it('resolves current human authority and dispatches only a linked agent child with sibling provenance', async () => {
     const built = fixture();
     const controller = new AbortController();

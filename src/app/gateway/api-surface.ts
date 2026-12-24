@@ -88,9 +88,9 @@ import {
   GatewayHubDeviceIngressService,
   type HubDeviceHumanAttachmentPort,
 } from '../../boundary/fleet-auth/hub-device-ingress.js';
+import type { CompanionUiAttachmentSnapshot } from '../../shared/contracts/browser-session-attachment.js';
 import type {
   HubDeviceAssertionExpectedBinding,
-  HubDeviceAttachmentSnapshot,
   HubDevicePrincipal,
 } from '../../shared/contracts/hub-device-ingress.js';
 import { createCompanionId, type CompanionId } from '../../shared/routing/companion-id.js';
@@ -767,13 +767,13 @@ export async function startOptionalGatewayApiServer(
   const companionUiAudioOutputRelay = options.companionRelay
     ? new CompanionUiAudioOutputRelay(companionUiVoiceLimits.maxFrameBytes!)
     : undefined;
-  // The Companion UI WebSocket has two admission paths (psfn-framework-7oh9y):
-  // the Hub path (satellite key + Hub device assertion relaying a fleet SSO
-  // cookie or an explicit guest) and the key path (ADMIN_TOKEN / API_KEY bearer
-  // on the upgrade). Fleet SSO adds the cookie path; it is never a
-  // precondition. The socket is pinned to the fleet canonical origin when
-  // fleet auth exists, otherwise to COMPANION_UI_ORIGIN. Its STT ingress is
-  // built whenever the socket can exist.
+  // The Companion UI WebSocket has three admission paths, and any one of them
+  // is enough to compose it: a signed-in person's own browser (fleet SSO
+  // cookie), the operator's key (ADMIN_TOKEN / API_KEY, psfn-framework-7oh9y)
+  // and a Satellite Hub (satellite key + Hub device assertion relaying a fleet
+  // SSO cookie or an explicit guest). The socket is pinned to the fleet
+  // canonical origin when fleet auth exists, otherwise to COMPANION_UI_ORIGIN.
+  // Its STT ingress is built whenever the socket can exist.
   const companionUiOrigin = options.config.fleetAuth?.canonicalOrigin
     ?? resolveStandaloneCompanionUiOrigin(env);
   const companionUiOperatorKeys = [env.ADMIN_TOKEN, env.API_KEY]
@@ -785,9 +785,13 @@ export async function startOptionalGatewayApiServer(
     && options.fleetAuthBroker !== undefined
     && options.fleetAuthChildAssertions !== undefined
     && options.fleetAuthRequestCapabilities !== undefined;
+  // Browsers are sent through a Hub only where one is named for them.
+  const companionUiBrowserHubOrigin = companionUiHubPathComposable
+    ? env.FLEET_SSO_COMPANION_UI_HUB_ORIGIN?.trim() || undefined
+    : undefined;
   const companionUiWebSocketComposable = companionUiOrigin !== undefined
     && options.companionRelay !== undefined
-    && (companionUiHubPathComposable || companionUiOperatorKeys.length > 0);
+    && (companionUiSsoComposable || companionUiHubPathComposable || companionUiOperatorKeys.length > 0);
   if (!companionUiWebSocketComposable && companionUiOrigin === undefined && options.companionRelay) {
     log.info(
       'Companion UI WebSocket not composed: set COMPANION_UI_ORIGIN (or fleet auth) to pin its origin; '
@@ -816,13 +820,13 @@ export async function startOptionalGatewayApiServer(
     : undefined;
   const companionUiScreenTranscript = async (input: Readonly<{
     companionId: CompanionId;
-    attachment?: HubDeviceAttachmentSnapshot;
+    attachment?: CompanionUiAttachmentSnapshot;
     requestId: string;
     transcript: string;
   }>): Promise<string> => {
     const screening = resolveOwnedIntakeScreening(options, input.companionId);
     if (!screening || !input.transcript.trim()) return input.transcript;
-    // Key-path sessions have no Hub attachment; their channel is the operator's
+    // Key-path sessions have no attachment; their channel is the operator's
     // own companion-ui lane (the same channel the REST key turn would land in).
     const channelId = input.attachment?.channel.id ?? `companion-ui:operator:${input.companionId}`;
     const screened = await screening.screen(input.transcript, {
@@ -853,8 +857,8 @@ export async function startOptionalGatewayApiServer(
   const companionUiWebSocket = companionUiWebSocketComposable && companionUiOrigin
     && options.companionRelay && companionUiDispatcher
     ? new CompanionUiWebSocketAdapter({
-        ...(companionUiHubPathComposable && env.FLEET_SSO_COMPANION_UI_HUB_ORIGIN?.trim()
-          ? { browserHubOrigin: env.FLEET_SSO_COMPANION_UI_HUB_ORIGIN.trim(),
+        ...(companionUiBrowserHubOrigin
+          ? { browserHubOrigin: companionUiBrowserHubOrigin,
               browserHubTimeoutMs: GATEWAY_API_REQUEST_TIMEOUT_MS }
           : {}),
         canonicalOrigin: companionUiOrigin,
@@ -887,6 +891,7 @@ export async function startOptionalGatewayApiServer(
         } : {}),
         ...(companionUiSsoComposable ? { actionBroker: new GatewayCompanionUiActionBroker({
           resolveAuthorizationContext: input => options.fleetAuthBroker!.resolveAuthorizationContext(input),
+          disabledActionsByRole: options.config.fleetAuth!.rolePolicy.disabledActionsByRole,
           signer: options.fleetAuthRequestCapabilities!,
           childAssertions: options.fleetAuthChildAssertions!,
           approvalOwner: {
@@ -1111,7 +1116,8 @@ export async function startOptionalGatewayApiServer(
             ...(fleetSsoCompanionUi ? {
               companionUi: {
                 companionId: fleetSsoCompanionUi.companionId,
-                guestMode: fleetSsoCompanionUi.guestMode,
+                // A guest can only come in through a Hub.
+                guestMode: companionUiBrowserHubOrigin ? fleetSsoCompanionUi.guestMode : 'disabled',
               },
             } : {}),
             // Companion roster wire: the authenticated fleet portal projection

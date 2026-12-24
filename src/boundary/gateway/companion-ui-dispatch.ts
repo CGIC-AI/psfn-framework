@@ -10,9 +10,11 @@ import {
 import type { PrimaryEmbodimentAuthorityPort } from '../fleet-auth/primary-embodiment.js';
 import {
   CompanionUiActionDeniedError,
-  type CompanionUiActionBrokerInput,
   type CompanionUiAgentDispatchInput,
   type CompanionUiAgentDispatchPort,
+  type CompanionUiFleetOrigin,
+  type CompanionUiHubOrigin,
+  type CompanionUiSocketFrame,
   type CompanionUiSocketHooks,
 } from './companion-ui-action-broker.js';
 import { dispatchCompanionUiApproval, type CompanionUiApprovalGatewayPort } from './companion-ui-approvals.js';
@@ -29,11 +31,17 @@ const GUEST_RESOURCES: ReadonlySet<CompanionUiActionResource> = new Set([
   'conversation.audio',
 ]);
 
-/** Who the agent is told is speaking when a Hub device stands behind the socket. */
-function hubAuthority(
-  input: Pick<CompanionUiAgentDispatchInput, 'attachment' | 'deviceTransport'>,
-): CompanionUiTurnAuthority {
-  const { attachment, deviceTransport } = input;
+/** Who the agent is told is speaking, and through what they reached the gateway. */
+function fleetAuthority(origin: CompanionUiFleetOrigin): CompanionUiTurnAuthority {
+  if (!origin.deviceTransport) {
+    const { attachment } = origin;
+    return {
+      principal: { id: attachment.actor.principalId, mode: 'api_key' },
+      headers: {},
+      browserAttachment: attachment,
+    };
+  }
+  const { attachment, deviceTransport } = origin;
   return {
     principal: deviceTransport.principal,
     headers: { ...deviceTransport.headers },
@@ -60,7 +68,7 @@ export class CompanionUiFrameDispatcher implements CompanionUiAgentDispatchPort 
   async dispatch(input: CompanionUiAgentDispatchInput): Promise<unknown> {
     const { childAssertion, compiled } = input;
     return await this.carryOut(compiled, {
-      ...hubAuthority(input),
+      ...fleetAuthority(input),
       companionUiCapability: {
         token: childAssertion.token,
         requestId: childAssertion.requestId,
@@ -77,20 +85,19 @@ export class CompanionUiFrameDispatcher implements CompanionUiAgentDispatchPort 
    * frame runs as the key principal exactly as the REST API would run it.
    */
   async dispatchOperatorKey(
-    input: Pick<CompanionUiActionBrokerInput, 'rawBody' | 'companionId' | 'physicalCeiling'>
-      & CompanionUiSocketHooks & Readonly<{ principal: ApiAuthPrincipal }>,
+    input: CompanionUiSocketFrame & Readonly<{ principal: ApiAuthPrincipal }>,
   ): Promise<unknown> {
     const compiled = compileCompanionUiAction(input.rawBody, input.companionId, input.physicalCeiling);
     return await this.carryOut(compiled, { principal: input.principal, headers: {} }, input);
   }
 
   /** An anonymous guest behind an authenticated Hub device. */
-  async dispatchGuest(input: Omit<CompanionUiActionBrokerInput, 'sessionToken'>): Promise<unknown> {
+  async dispatchGuest(input: CompanionUiSocketFrame & CompanionUiHubOrigin): Promise<unknown> {
     const compiled = compileCompanionUiAction(input.rawBody, input.companionId, input.physicalCeiling);
     if (input.attachment.actor.kind !== 'guest' || !GUEST_RESOURCES.has(compiled.frame.resource)) {
       throw new CompanionUiActionDeniedError();
     }
-    return await this.carryOut(compiled, hubAuthority(input), input);
+    return await this.carryOut(compiled, fleetAuthority(input), input);
   }
 
   private async carryOut(
@@ -107,7 +114,11 @@ export class CompanionUiFrameDispatcher implements CompanionUiAgentDispatchPort 
       return { interrupted: socket.interrupt(interactionId), interactionId };
     }
     if (frame.resource === 'artifact.preview') {
-      return this.previewArtifact((frame.body as Readonly<{ id: string }>).id, target.companionId);
+      return this.previewArtifact(
+        (frame.body as Readonly<{ id: string }>).id,
+        target.companionId,
+        authority.browserAttachment?.channel.id,
+      );
     }
     const shard = await dispatchCompanionUiShard({ compiled, authority, socket, runtime });
     if (shard.handled) return shard.result;
@@ -130,8 +141,13 @@ export class CompanionUiFrameDispatcher implements CompanionUiAgentDispatchPort 
     });
   }
 
-  private previewArtifact(artifactId: string, companionId: string): Readonly<Record<string, unknown>> {
-    const preview = this.options.relay.getPreviewSource(artifactId, companionId);
+  /** `channelId` is set for a person who may open only what was made in their own conversation. */
+  private previewArtifact(
+    artifactId: string,
+    companionId: string,
+    channelId?: string,
+  ): Readonly<Record<string, unknown>> {
+    const preview = this.options.relay.getPreviewSource(artifactId, companionId, channelId);
     if (!preview?.previewable || !preview.bytes) throw new CompanionUiActionDeniedError();
     return Object.freeze({
       artifactId: preview.artifactId,

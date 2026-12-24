@@ -1,7 +1,18 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
+import {
+  companionUiThreadChannelId,
+  isBrowserSessionAttachmentSnapshot,
+  type BrowserSessionAttachmentSnapshot,
+} from '../../shared/contracts/browser-session-attachment.js';
 import type { HubDeviceAttachmentSnapshot } from '../../shared/contracts/hub-device-ingress.js';
-import type { SatelliteClientCertIdentity } from '../../shared/contracts/satellite-registry.js';
+import type {
+  SatelliteClientCertIdentity,
+  SatelliteTelemetryScope,
+} from '../../shared/contracts/satellite-registry.js';
+import type { FleetAuthAction, FleetAuthConfig, FleetAuthRole } from '../../system/config/fleet-auth-config.js';
+import { fleetAuthRoleAllowsAction } from '../fleet-auth/role-action-policy.js';
 import {
   toRequestCapabilityAuthContext,
   type FleetAuthorizationContext,
@@ -34,11 +45,16 @@ export interface CompanionUiSocketHooks {
   readonly interrupt: (interactionId: string) => boolean;
 }
 
-export interface CompanionUiAgentDispatchInput extends CompanionUiSocketHooks {
-  readonly compiled: CompiledCompanionUiAction;
+/** One frame as its socket hands it on, not yet authorized. */
+export interface CompanionUiSocketFrame extends CompanionUiSocketHooks {
+  readonly rawBody: Uint8Array;
+  readonly companionId: CompanionId;
+  readonly physicalCeiling: CompanionUiPhysicalCapabilityCeiling;
+}
+
+/** An enrolled device and the authenticated Hub transport that speaks for it. */
+export interface CompanionUiHubOrigin {
   readonly attachment: HubDeviceAttachmentSnapshot;
-  /** Agent-only assertion. The operator token is deliberately absent. */
-  readonly childAssertion: GatewayChildAssertionExchangeResult;
   readonly deviceTransport: Readonly<{
     principal: Readonly<{ id: string; mode: 'api_key'; scope: 'satellite' }>;
     headers: Readonly<Record<string, string | undefined>>;
@@ -46,17 +62,31 @@ export interface CompanionUiAgentDispatchInput extends CompanionUiSocketHooks {
   }>;
 }
 
+/** A signed-in person's own browser. No device and no transport stands behind it. */
+interface CompanionUiBrowserOrigin {
+  readonly attachment: BrowserSessionAttachmentSnapshot;
+  readonly deviceTransport?: undefined;
+}
+
+export type CompanionUiFleetOrigin = CompanionUiHubOrigin | CompanionUiBrowserOrigin;
+
+export type CompanionUiAgentDispatchInput = CompanionUiSocketHooks & CompanionUiFleetOrigin & Readonly<{
+  compiled: CompiledCompanionUiAction;
+  /** Agent-only assertion. The operator token is deliberately absent. */
+  childAssertion: GatewayChildAssertionExchangeResult;
+}>;
+
 export interface CompanionUiAgentDispatchPort {
   dispatch(input: CompanionUiAgentDispatchInput): Promise<unknown>;
 }
 
-export interface CompanionUiActionBrokerInput extends CompanionUiSocketHooks {
-  readonly rawBody: Uint8Array;
-  readonly companionId: CompanionId;
-  readonly sessionToken: string;
-  readonly attachment: HubDeviceAttachmentSnapshot;
+export type CompanionUiActionBrokerInput = CompanionUiSocketFrame & CompanionUiFleetOrigin & Readonly<{
+  sessionToken: string;
+}>;
+
+export interface CompanionUiBrowserAdmission {
+  readonly attachment: BrowserSessionAttachmentSnapshot;
   readonly physicalCeiling: CompanionUiPhysicalCapabilityCeiling;
-  readonly deviceTransport: CompanionUiAgentDispatchInput['deviceTransport'];
 }
 
 export class CompanionUiActionDeniedError extends Error {
@@ -76,6 +106,62 @@ function authorityVersions(context: FleetAuthorizationContext): RequestCapabilit
     grantVersion: context.session.grantVersion,
     policyVersion: context.session.policyVersion,
   });
+}
+
+/**
+ * What a role must be allowed to read before the gateway pushes a scope's
+ * events. A push has no frame of its own for the broker to refuse.
+ */
+const TELEMETRY_SCOPE_ACTION: Readonly<Partial<Record<SatelliteTelemetryScope, FleetAuthAction>>> = Object.freeze({
+  status: 'companion.read',
+  approvals: 'confirmations.read',
+  artifacts: 'artifacts.read',
+  tool_activity: 'tool_activity.read',
+  emotion: 'companion.read',
+});
+
+/** The agent refuses an invalid attachment, so one is never admitted here either. */
+function browserSessionAttachment(
+  context: FleetAuthorizationContext,
+  connectionId: string,
+): BrowserSessionAttachmentSnapshot {
+  const { contact, operator, providerSubject, session } = context;
+  const attachment: unknown = {
+    deviceActor: { kind: 'browser_session', sessionRecordId: session.recordId, connectionId },
+    actor: {
+      kind: 'human',
+      principalId: context.principalId,
+      companionId: context.companionId,
+      providerSubject: { provider: providerSubject.provider, subjectId: providerSubject.subjectId },
+      contact: {
+        bindingId: contact.bindingId,
+        contactId: contact.contactId,
+        bindingVersion: contact.bindingVersion,
+      },
+      operator: { grantId: operator.grantId, role: operator.role, grantVersion: operator.grantVersion },
+      session: {
+        recordId: session.recordId,
+        authorityGeneration: context.authority.authorityGeneration,
+        globalAuthEpoch: context.authority.globalAuthEpoch,
+      },
+    },
+    channel: {
+      source: 'server',
+      id: companionUiThreadChannelId(context.companionId, context.principalId),
+      companionId: context.companionId,
+    },
+  };
+  if (!isBrowserSessionAttachmentSnapshot(attachment)) throw new CompanionUiActionDeniedError();
+  return attachment;
+}
+
+function attachmentIsCurrent(origin: CompanionUiFleetOrigin, context: FleetAuthorizationContext): boolean {
+  if (origin.deviceTransport) return exactHumanAttachmentIsCurrent(origin.attachment, context);
+  const { attachment } = origin;
+  return isDeepStrictEqual(
+    attachment,
+    browserSessionAttachment(context, attachment.deviceActor.connectionId),
+  );
 }
 
 function exactHumanAttachmentIsCurrent(
@@ -102,13 +188,14 @@ function exactHumanAttachmentIsCurrent(
 
 /**
  * Gateway-owned browser action broker. It resolves current human authority for
- * every frame, intersects it with the server-resolved Hub ceiling, signs an
+ * every frame, intersects it with the server-resolved ceiling, signs an
  * operator parent, exchanges that parent for a linked agent-only child, and
  * dispatches only the child plus separate human/device provenance.
  */
 export class GatewayCompanionUiActionBroker {
   constructor(private readonly options: {
     resolveAuthorizationContext(input: unknown): Promise<FleetAuthorizationContext>;
+    disabledActionsByRole: FleetAuthConfig['rolePolicy']['disabledActionsByRole'];
     signer: GatewayRequestCapabilitySigner;
     childAssertions: GatewayFleetAuthChildAssertionBroker;
     dispatch: CompanionUiAgentDispatchPort;
@@ -117,6 +204,43 @@ export class GatewayCompanionUiActionBroker {
       ownerOfLiveShard(shardId: string, parentCompanionId: CompanionId): Promise<string | undefined>;
     }>;
   }) {}
+
+  /**
+   * Who a browser that reached the gateway by itself speaks for, and the part
+   * of `physicalCeiling` their role may use. The socket calls this again to
+   * learn that nothing changed; `execute` checks on its own for every frame.
+   */
+  async admitBrowserSession(input: Readonly<{
+    sessionToken: string;
+    companionId: CompanionId;
+    connectionId: string;
+    physicalCeiling: CompanionUiPhysicalCapabilityCeiling;
+  }>): Promise<CompanionUiBrowserAdmission> {
+    const context = await this.options.resolveAuthorizationContext({
+      sessionToken: input.sessionToken,
+      audience: 'fleet',
+      companionId: input.companionId,
+      action: 'companion.read',
+      correlationId: input.connectionId,
+    });
+    if (context.companionId !== input.companionId) throw new CompanionUiActionDeniedError();
+    return Object.freeze({
+      attachment: browserSessionAttachment(context, input.connectionId),
+      physicalCeiling: Object.freeze({
+        capabilities: input.physicalCeiling.capabilities,
+        telemetryScopes: Object.freeze(input.physicalCeiling.telemetryScopes.filter(
+          scope => this.roleMayRead(context.operator.role, scope),
+        )),
+      }),
+    });
+  }
+
+  private roleMayRead(role: FleetAuthRole, scope: SatelliteTelemetryScope): boolean {
+    const action = TELEMETRY_SCOPE_ACTION[scope];
+    return action !== undefined
+      && fleetAuthRoleAllowsAction(role, action)
+      && !this.options.disabledActionsByRole[role].includes(action);
+  }
 
   async execute(input: CompanionUiActionBrokerInput): Promise<unknown> {
     const compiled = compileCompanionUiAction(
@@ -131,9 +255,7 @@ export class GatewayCompanionUiActionBroker {
       action: compiled.frame.action,
       correlationId: compiled.frame.requestId,
     });
-    if (!exactHumanAttachmentIsCurrent(input.attachment, context)) {
-      throw new CompanionUiActionDeniedError();
-    }
+    if (!attachmentIsCurrent(input, context)) throw new CompanionUiActionDeniedError();
     if (compiled.frame.resource === 'confirmations.resolve' && context.operator.role === 'guest') {
       throw new CompanionUiActionDeniedError();
     }
@@ -183,9 +305,10 @@ export class GatewayCompanionUiActionBroker {
     }
     return await this.options.dispatch.dispatch({
       compiled,
-      attachment: input.attachment,
       childAssertion,
-      deviceTransport: input.deviceTransport,
+      ...(input.deviceTransport
+        ? { attachment: input.attachment, deviceTransport: input.deviceTransport }
+        : { attachment: input.attachment }),
       interrupt: input.interrupt,
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.onReplyDelta ? { onReplyDelta: input.onReplyDelta } : {}),

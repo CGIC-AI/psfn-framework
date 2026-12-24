@@ -41,6 +41,12 @@ export interface CompanionEventSubscriber {
   companionId: string;
   /** Event kinds this subscriber is scoped to receive. Deny by default. */
   allowedKinds: readonly CompanionEventKind[];
+  /**
+   * Set for a subscriber who may follow one conversation only: what the
+   * companion does in another one, or in none it names, is withheld. Approvals
+   * belong to the companion, not to a conversation, and are not affected.
+   */
+  channelId?: string;
   onEvent(envelope: CompanionEventEnvelope): void;
 }
 
@@ -48,6 +54,8 @@ export interface CompanionArtifactPreviewEntry {
   artifactId: string;
   /** Authenticated producing companion; required for fleet-scoped reads. */
   companionId?: string;
+  /** Conversation the artifact was made in; required for conversation-scoped reads. */
+  channelId?: string;
   mediaType: string;
   sizeBytes: number;
   previewable: boolean;
@@ -131,7 +139,7 @@ export class CompanionEventRelay {
       }),
       options.eventBus.on('companion.artifact.created', ({ payload, preview, channelId, companionId }) => {
         const owner = companionId ?? this.defaultCompanionId;
-        this.registerPreview(payload, preview, owner);
+        this.registerPreview(payload, preview, owner, channelId);
         this.publish(owner, {
           kind: 'artifact.created',
           payload,
@@ -186,9 +194,15 @@ export class CompanionEventRelay {
     return this.subscribers.size;
   }
 
-  getPreviewSource(artifactId: string, companionId?: string): CompanionArtifactPreviewEntry | null {
+  getPreviewSource(
+    artifactId: string,
+    companionId?: string,
+    channelId?: string,
+  ): CompanionArtifactPreviewEntry | null {
     const preview = this.previews.get(artifactId);
-    if (!preview || (companionId !== undefined && preview.companionId !== companionId)) return null;
+    if (!preview
+      || (companionId !== undefined && preview.companionId !== companionId)
+      || (channelId !== undefined && preview.channelId !== channelId)) return null;
     return preview;
   }
 
@@ -207,6 +221,9 @@ export class CompanionEventRelay {
     for (const subscriber of [...this.subscribers]) {
       if (subscriber.companionId !== companionId) continue;
       if (!subscriber.allowedKinds.includes(envelope.kind)) continue;
+      if (subscriber.channelId !== undefined
+        && envelope.kind !== 'approval.requested' && envelope.kind !== 'approval.resolved'
+        && envelope.channelId !== subscriber.channelId) continue;
       try {
         subscriber.onEvent(envelope);
       } catch (error) {
@@ -247,6 +264,7 @@ export class CompanionEventRelay {
     payload: CompanionArtifactCreatedPayload,
     preview: CompanionArtifactPreviewSource | undefined,
     companionId: string | undefined,
+    channelId: string | undefined,
   ): void {
     if (!preview) return;
     if (preview.artifactId !== payload.id) {
@@ -310,6 +328,7 @@ export class CompanionEventRelay {
     this.previews.set(payload.id, {
       artifactId: payload.id,
       ...(companionId ? { companionId } : {}),
+      ...(channelId ? { channelId } : {}),
       mediaType: preview.mediaType,
       sizeBytes: materialized.sizeBytes,
       previewable: materialized.bytes !== null,

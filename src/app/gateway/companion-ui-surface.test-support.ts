@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fromAny } from '@total-typescript/shoehorn';
@@ -16,6 +16,7 @@ import {
   createImmutableFleetAuthorizationContext,
   FleetAuthorizationDeniedError,
   type FleetAuthorizationContext,
+  type FleetAuthorizationDenialReason,
   type FleetAuthorizationRequest,
 } from '../../boundary/gateway/fleet-authorization-context.js';
 import { agentMethodParamDecoders } from '../../boundary/gateway/methods/params/agent.js';
@@ -30,7 +31,7 @@ import type { SubstrateMessage } from '../../shared/contracts/runtime.js';
 import type { ShardDirectoryPort } from '../../shared/contracts/shard-directory.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { createCompanionId, type CompanionId } from '../../shared/routing/companion-id.js';
-import type { FleetAuthAction, FleetAuthRole } from '../../system/config/fleet-auth-config.js';
+import type { FleetAuthAction, FleetAuthConfig, FleetAuthRole } from '../../system/config/fleet-auth-config.js';
 import { testShadowIntakeScreening } from '../../test-support/intake-screening.js';
 import { startOptionalGatewayApiServer } from './api-surface.js';
 import { createGatewayFleetIcpPosture } from './fleet-portal-composition.js';
@@ -69,9 +70,15 @@ export const PERSON_TWO: SurfacePerson = {
   contactId: 'contact-person-two',
 };
 
+type DisabledActionsByRole = FleetAuthConfig['rolePolicy']['disabledActionsByRole'];
+
 /** The rows `resolveAuthorizationContext` reads, held in memory so a test can change them. */
 class SurfaceFleetAuthority {
-  private readonly sessions = new Map<string, { person: SurfacePerson; recordId: string }>();
+  private readonly sessions = new Map<string, {
+    person: SurfacePerson;
+    recordId: string;
+    ended?: FleetAuthorizationDenialReason;
+  }>();
   private readonly grants = new Map<string, {
     role: FleetAuthRole;
     grantId: string;
@@ -80,6 +87,8 @@ class SurfaceFleetAuthority {
   }>();
   private globalAuthEpoch = 1;
   readonly resolved: FleetAuthorizationRequest[] = [];
+
+  constructor(private readonly disabledActionsByRole: DisabledActionsByRole) {}
 
   grant(person: SurfacePerson, companionId: string, role: FleetAuthRole, ids: {
     grantId?: string;
@@ -106,7 +115,11 @@ class SurfaceFleetAuthority {
   }
 
   signOut(token: string): void {
-    this.sessions.delete(token);
+    this.sessions.get(token)!.ended = 'session_revoked';
+  }
+
+  expire(token: string): void {
+    this.sessions.get(token)!.ended = 'session_expired';
   }
 
   advanceGlobalEpoch(): void {
@@ -118,9 +131,11 @@ class SurfaceFleetAuthority {
     this.resolved.push(request);
     const session = this.sessions.get(request.sessionToken);
     if (!session) throw new FleetAuthorizationDeniedError('session_absent');
+    if (session.ended) throw new FleetAuthorizationDeniedError(session.ended);
     const grant = this.grants.get(`${session.person.principalId}:${request.companionId}`);
     if (!grant) throw new FleetAuthorizationDeniedError('role_absent');
-    if (!fleetAuthRoleAllowsAction(grant.role, request.action)) {
+    if (!fleetAuthRoleAllowsAction(grant.role, request.action)
+      || this.disabledActionsByRole[grant.role].includes(request.action)) {
       throw new FleetAuthorizationDeniedError('role_action_denied');
     }
     return createImmutableFleetAuthorizationContext({
@@ -371,13 +386,15 @@ async function freePort(): Promise<number> {
 export interface CompanionUiSurfaceOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly config?: Record<string, unknown>;
+  readonly disabledActionsByRole?: DisabledActionsByRole;
   readonly shardDirectory?: (companionId: CompanionId) => ShardDirectoryPort;
   readonly confirmations?: readonly unknown[];
 }
 
 export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'ui-surface-'));
-  const authority = new SurfaceFleetAuthority();
+  const disabledActionsByRole = options.disabledActionsByRole ?? { owner: [], admin: [], member: [], guest: [] };
+  const authority = new SurfaceFleetAuthority(disabledActionsByRole);
   const keys = generateKeyPairSync('ed25519');
   const signer = createGatewayRequestCapabilitySigner({
     issuer: 'fleet-auth', kid: 'active-key', ttlSeconds: 30,
@@ -452,7 +469,13 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
   };
 
   const eventBus = new EventBus();
-  const relay = new CompanionEventRelay({ eventBus, approvalBindingOf: () => ({ companionId: COMPANION_ONE }) });
+  const previewRoots = new Map([...agents.keys()].map(companionId => [companionId, join(dataDir, `images-${companionId}`)]));
+  for (const root of previewRoots.values()) mkdirSync(root);
+  const relay = new CompanionEventRelay({
+    eventBus,
+    approvalBindingOf: () => ({ companionId: COMPANION_ONE }),
+    previewRootByCompanionId: Object.fromEntries(previewRoots),
+  });
   const port = await freePort();
   const companions = [...agents.keys()].map((companionId, index) => ({
     companionId,
@@ -517,7 +540,7 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
         canonicalOrigin: SURFACE_ORIGIN,
         callbackPath: '/fleet/callback',
         provider: { kind: 'discord' },
-        rolePolicy: { disabledActionsByRole: { owner: [], admin: [], member: [], guest: [] } },
+        rolePolicy: { disabledActionsByRole },
       },
       companionFleet: {
         persistenceRoot: dataDir, workspacesRoot: dataDir, sharedWorkspacePath: dataDir, companions,
@@ -599,6 +622,22 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
       socket.once('error', reject);
     });
   };
+  /** One upgrade written header by header, for what an HTTP client would merge or refuse to send. */
+  const upgradeRaw = async (companionId: string, headers: readonly string[]): Promise<number> => {
+    const socket = connect(port, '127.0.0.1');
+    socket.write([
+      `GET /companion-ui/companions/${companionId}/ws HTTP/1.1`,
+      'Connection: Upgrade',
+      'Upgrade: websocket',
+      'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+      'Sec-WebSocket-Version: 13',
+      ...headers,
+      '', '',
+    ].join('\r\n'));
+    const [reply] = await once(socket, 'data') as [Buffer];
+    socket.destroy();
+    return Number(/^HTTP\/1\.1 (\d{3}) /u.exec(reply.toString('latin1'))?.[1]);
+  };
   const open = async (
     companionId: string,
     headers: Record<string, string>,
@@ -615,6 +654,24 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     eventBus,
     relay,
     upgrade,
+    upgradeRaw,
+    /** Announces an image the companion made in one conversation; returns its artifact id. */
+    announceArtifact: async (companionId: CompanionId, channelId: string | undefined, bytes: string): Promise<string> => {
+      const id = `artifact-${randomUUID()}`;
+      const localPath = join(previewRoots.get(companionId)!, `${id}.png`);
+      writeFileSync(localPath, bytes);
+      await eventBus.emit('companion.artifact.created', {
+        payload: {
+          id, label: 'Synthetic image', mediaType: 'image/png', provenance: 'image_generation',
+          createdAt: new Date().toISOString(), previewable: true,
+        },
+        preview: { artifactId: id, localPath, mediaType: 'image/png', sizeBytes: Buffer.byteLength(bytes) },
+        companionId,
+        ...(channelId ? { channelId } : {}),
+        timestamp: Date.now(),
+      });
+      return id;
+    },
     agent: (companionId: CompanionId): SurfaceAgent => agents.get(companionId)!,
     sessionCookie: (token: string): string => `__Host-psfn_session=${token}`,
     /** An ADMIN_TOKEN / API_KEY owner. */

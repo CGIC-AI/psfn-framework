@@ -11,6 +11,7 @@ import {
 } from '../../system/lifecycle/notifications.js';
 import { SessionStore } from '../../persistence/sessions/store.js';
 import { SessionManager } from '../session/manager.js';
+import { createInMemoryTranscriptProjection } from '../../test-support/in-memory-transcript-projection.js';
 import { createSessionTool, type UnifiedSessionToolOptions } from './session.js';
 import { createMemoryCapabilities } from '../../boundary/sandbox/capabilities/memory.js';
 import { runWithRequestContext } from '../../primitives/llm/request-context.js';
@@ -431,22 +432,10 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'psfn-session-icp-'));
-    store = new SessionStore(join(dir, 'sessions'));
-    // Transcript search reads the indexed projection; mirror appends into it.
-    const indexed: Array<{ messageId: number; channelId: string; role: 'user' | 'assistant' | 'system' | 'tool'; content: string; timestamp: number; channelVisibility?: string }> = [];
-    const append = store.append.bind(store);
-    store.append = ((entry: Parameters<SessionStore['append']>[0]) => {
-      const messageId = append(entry);
-      indexed.push({ messageId, channelId: entry.channelId, role: entry.role, content: entry.content, timestamp: entry.timestamp, channelVisibility: entry.channelVisibility });
-      return messageId;
-    }) as SessionStore['append'];
-    const transcriptSearch = {
-      searchByKeywords: async (query: string, limit = 10) => indexed
-        .filter(entry => entry.content.toLowerCase().includes(query.toLowerCase()))
-        .slice(0, limit)
-        .map(entry => ({ ...entry, score: 1, snippet: entry.content })),
-    };
-    manager = new SessionManager(store, makeConfig({ dataDir: dir }), undefined, undefined, fromAny(transcriptSearch));
+    // The index stores a guess for an entry without a stamp, as in production.
+    const index = createInMemoryTranscriptProjection();
+    store = new SessionStore(join(dir, 'sessions'), { transcriptProjection: index });
+    manager = new SessionManager(store, makeConfig({ dataDir: dir }), undefined, undefined, index);
     // ICP entries are stored with both visibilities in live deployments:
     // inbound sibling messages as invite_only, DM-flagged turns as private.
     store.append({
@@ -663,6 +652,67 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
       .toEqual({ listed: false, resumed: false, snippets: [] });
     const ownersWorker = await surfaces({ ...worker, audienceChannelId: rooms[0].channelId }, unknown);
     expect(ownersWorker.listed && ownersWorker.snippets.length === 1).toBe(true);
+  });
+
+  describe('the words of a human DM that carry no stamp, or a wrong one', () => {
+    const NOTES_ONLY = 'discord:100000000000000003';
+    const SECRET = 'cried over the lighthouse ledger';
+    const icpRooms: Room[] = [
+      { channelId: ICP_DM, trust: 'primary', privacy: 'private' },
+      { channelId: ICP_DM, trust: 'regular', privacy: 'invite_only' },
+      { channelId: 'subagent:worker', audienceChannelId: ICP_DM, trust: 'primary', privacy: 'private' },
+      { channelId: 'internal:reflection:sleeptime-review', audienceChannelId: ICP_DM, trust: 'primary', privacy: 'private' },
+    ];
+    beforeEach(() => {
+      // An outbound message whose sender left the direct-message flag out.
+      manager.recordAssistantMessage(HUMAN_DM, `You ${SECRET} (assistant)`, 'partner');
+      // An entry of the time before notes were stamped.
+      store.append({ channelId: HUMAN_DM, role: 'system', content: `The partner ${SECRET} (old note)`, timestamp: 7_500 });
+      // The note of the morning lane.
+      manager.appendContextSystemNote(HUMAN_DM, `The partner ${SECRET} (new note)`, 'temporal_wakeup_morning');
+      // A conversation about which nothing is known but such a note.
+      manager.appendContextSystemNote(NOTES_ONLY, `The partner ${SECRET} (only note)`, 'temporal_wakeup_morning');
+    });
+
+    async function found(room: Room): Promise<Record<'search' | 'grep' | 'sandbox', string>> {
+      const memory = createMemoryCapabilities({
+        llmProvider: fromPartial({ complete: vi.fn(async () => { throw new Error('no model here'); }) }),
+        embeddingService: null, memoryStore: null, sessionManager: manager, pushEvidence: () => undefined,
+      });
+      return asRoom(room, async () => ({
+        search: toolText(await makeTool().execute('s', { action: 'search', query: 'lighthouse ledger', limit: 25 })),
+        grep: toolText(await makeTool().execute('g', { action: 'grep', pattern: 'lighthouse ledger', limit: 50 })),
+        sandbox: JSON.stringify(await memory.session_search('lighthouse ledger', 25)),
+      }));
+    }
+
+    it.each(icpRooms)('stay out of a companion chat ($channelId, $trust)', async room => {
+      for (const text of Object.values(await found(room))) {
+        expect(text).not.toContain(SECRET);
+        expect(text).toContain('Sibling asks about the lighthouse ledger');
+        expect(text).toContain('Group chat jokes');
+      }
+    });
+
+    it('are found by the owner in private', async () => {
+      for (const text of Object.values(await found(rooms[0]))) {
+        for (const which of ['assistant', 'old note', 'new note', 'only note']) expect(text).toContain(`${SECRET} (${which})`);
+      }
+    });
+
+    it('stamps a note with what is known about its conversation, never with a guess', () => {
+      manager.appendContextSystemNote(GROUP_CHAT, 'A note for the room');
+      manager.appendContextSystemNote('api:owner-console', 'A note for the console');
+      const stampOf = (channelId: string) => store.getRecent(channelId, 1)[0]?.channelVisibility;
+      expect(stampOf(HUMAN_DM)).toBe('private');
+      expect(stampOf(GROUP_CHAT)).toBe('invite_only');
+      expect(stampOf('api:owner-console')).toBe('private');
+      expect(stampOf(NOTES_ONLY)).toBeUndefined();
+      // What is known after a reset is what the retired session knew.
+      manager.resetSourceChannelSession({ sourceChannelId: HUMAN_DM, reason: 'start over' });
+      manager.appendContextSystemNote(HUMAN_DM, 'A note for the fresh session');
+      expect(manager.getRecentSessionEntries(HUMAN_DM, 1)[0]?.channelVisibility).toBe('private');
+    });
   });
 
   // A resumed session becomes the active one, and every api: and terminal:

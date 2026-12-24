@@ -65,6 +65,7 @@ describe('runSessionSearch', () => {
     const transcriptSearch = makeTranscriptSearch([PUBLIC_HIT, PRIVATE_HIT]);
 
     const result = await runSessionSearch({
+      sessions: undefined,
       transcriptSearch,
       query: 'Project Orion',
       limit: 5,
@@ -92,6 +93,7 @@ describe('runSessionSearch', () => {
 
   it('returns an empty search result when the transcript search port is missing', async () => {
     const result = await runSessionSearch({
+      sessions: undefined,
       transcriptSearch: null,
       query: 'Project Orion',
       summarize: false,
@@ -113,6 +115,7 @@ describe('the browser threads of two signed-in people', () => {
   it.each(['public', 'regular', 'trusted'] as const)('stay apart for a person of %s trust', async trustLevel => {
     const viewer = { channelId: own, trustLevel, isDirectMessage: true };
     const result = await runSessionSearch({
+      sessions: undefined,
       transcriptSearch: makeTranscriptSearch([{ ...PRIVATE_HIT, channelId: others }]),
       query: 'Project Orion',
       summarize: false,
@@ -138,6 +141,7 @@ describe('runSessionSearch summarize consolidation', () => {
     const promptRegistry = makePromptRegistry('Registry-owned session search summary prompt.');
 
     const result = await runSessionSearch({
+      sessions: undefined,
       transcriptSearch: makeTranscriptSearch([PUBLIC_HIT]),
       llmProvider: makeLlmProvider(complete),
       promptRegistry,
@@ -184,6 +188,7 @@ describe('runSessionSearch summarize consolidation', () => {
     }));
 
     const result = await runSessionSearch({
+      sessions: undefined,
       transcriptSearch: makeTranscriptSearch([PUBLIC_HIT]),
       llmProvider: makeLlmProvider(complete),
       query: 'Project Orion',
@@ -200,6 +205,7 @@ describe('runSessionSearch summarize consolidation', () => {
     const complete = vi.fn(async () => ({ content: 'unused' }));
 
     const result = await runSessionSearch({
+      sessions: undefined,
       transcriptSearch: makeTranscriptSearch([]),
       llmProvider: makeLlmProvider(complete),
       promptRegistry: makePromptRegistry('unused'),
@@ -219,6 +225,7 @@ describe('runSessionSearch summarize consolidation', () => {
     });
 
     const result = await runSessionSearch({
+      sessions: undefined,
       transcriptSearch: makeTranscriptSearch([PUBLIC_HIT]),
       llmProvider: makeLlmProvider(complete),
       promptRegistry: makePromptRegistry('Registry-owned session search summary prompt.'),
@@ -246,6 +253,7 @@ describe('runSessionSearch summarize consolidation', () => {
     }));
 
     const result = await runSessionSearch({
+      sessions: undefined,
       transcriptSearch: makeTranscriptSearch([PUBLIC_HIT, PRIVATE_HIT]),
       llmProvider: makeLlmProvider(complete),
       promptRegistry: makePromptRegistry('Registry-owned session search summary prompt.'),

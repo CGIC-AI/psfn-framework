@@ -1,15 +1,14 @@
 import type { LLMProviderPort } from '../agent/contracts.js';
 import type { SessionEntry } from './types.js';
 import type { SourceChannelSessionRoute, SessionRouteResetMode } from './session-routes.js';
-import {
-  classifyChannelDisclosure,
-  getAllowedSensitivities,
-  isWithheldFromCompanionDm,
-} from '../../system/trust/policy.js';
-import type { SensitivityLevel, TrustLevel } from '../../system/trust/types.js';
 import type { ChannelPrivacy } from '../../system/trust/context-envelope.js';
-import { decodeStoredChannelVisibility } from '../../system/trust/types.js';
-import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
+import {
+  canViewerReadTranscriptEntry,
+  createListingPrivacyLookup,
+  resolveSessionSearchHitVisibility,
+  type SessionPrivacyLookup,
+  type SessionSearchViewerContext,
+} from './session-viewer-access.js';
 import type { TranscriptSearchPort } from '../../persistence/sessions/transcript-search-port.js';
 import { isCogSecTombstoneSessionEntry } from '../cogsec/tombstones.js';
 import { SESSION_SEARCH_SUMMARY_PROMPT_KEY } from '../identity/prompt-registry.js';
@@ -30,15 +29,6 @@ const SESSION_SEARCH_MAX_SUMMARY_CONTEXT_CHARS = 4000;
 const SESSION_SEARCH_MAX_SNIPPET_CHARS = 220;
 /** Correlation channel label when a search is not scoped to one channel. */
 const SESSION_SEARCH_CORRELATION_CHANNEL = 'session-search';
-
-export interface SessionSearchViewerContext {
-  channelId?: string;
-  /** The conversation that receives the result, when it is not `channelId` (a delegated worker). */
-  audienceChannelId?: string;
-  isDirectMessage?: boolean;
-  trustLevel?: TrustLevel;
-  channelVisibility?: ChannelPrivacy;
-}
 
 export interface SessionSearchRouteLabel {
   sourceChannelId: string;
@@ -77,86 +67,6 @@ export function normalizeSessionSearchLimit(limit: number): number {
   const normalized = Math.floor(limit);
   if (normalized <= 0) return DEFAULT_SESSION_SEARCH_LIMIT;
   return Math.min(normalized, MAX_SESSION_SEARCH_LIMIT);
-}
-
-export function resolveSessionSearchViewerTrustLevel(input?: TrustLevel): TrustLevel {
-  switch (input) {
-    case 'primary':
-    case 'trusted':
-    case 'regular':
-    case 'public':
-      return input;
-    default:
-      return 'regular';
-  }
-}
-
-export function resolveSessionSearchHitVisibility(
-  input: string | undefined,
-  channelId: string,
-): ChannelPrivacy {
-  // A companion DM (ICP) has one privacy, its channel classification (label,
-  // trust-policy override, else the default), whatever an individual entry
-  // was stamped with: list, resume and search then agree on every ICP entry
-  // (psfn-framework-pnktt).
-  if (isCompanionDmChannel(channelId)) {
-    return classifyChannelDisclosure(channelId).channelPrivacy;
-  }
-  // Search hits come from persisted projections that may predate the E3.1
-  // rename / E3.3 broadcast split; the shared decoder maps the retired
-  // vocabulary onto ChannelPrivacy.
-  return decodeStoredChannelVisibility(input) ?? classifyChannelDisclosure(channelId).channelPrivacy;
-}
-
-function visibilityToSensitivity(visibility: ChannelPrivacy): SensitivityLevel {
-  switch (visibility) {
-    case 'private':
-      return 'confidential';
-    case 'invite_only':
-      return 'personal';
-    case 'public':
-      return 'public';
-  }
-}
-
-export function resolveSessionSearchViewerVisibility(
-  viewer: SessionSearchViewerContext | undefined,
-): ChannelPrivacy {
-  if (viewer?.channelVisibility) {
-    return viewer.channelVisibility;
-  }
-  if (viewer?.channelId) {
-    return classifyChannelDisclosure(viewer.channelId, {
-      isDirectMessage: viewer.isDirectMessage,
-    }).channelPrivacy;
-  }
-  return 'public';
-}
-
-export function canViewerAccessSessionHit(
-  viewer: SessionSearchViewerContext | undefined,
-  hit: {
-    channelId: string;
-    channelVisibility?: string;
-  },
-): boolean {
-  const trustLevel = resolveSessionSearchViewerTrustLevel(viewer?.trustLevel);
-  const viewerVisibility = resolveSessionSearchViewerVisibility(viewer);
-  const allowedSensitivities = new Set(
-    getAllowedSensitivities(trustLevel, { channelPrivacy: viewerVisibility, broadcast: false }),
-  );
-  // Private content of another conversation (human DMs, owner consoles) never
-  // flows into a companion DM, whatever trust the sibling holds, and a channel
-  // of unknown privacy counts as such a conversation (psfn-framework-pnktt,
-  // psfn-framework-2dkv1).
-  if (isWithheldFromCompanionDm(viewer?.audienceChannelId ?? viewer?.channelId, {
-    channelId: hit.channelId,
-    storedPrivacy: decodeStoredChannelVisibility(hit.channelVisibility),
-  })) {
-    return false;
-  }
-  const hitVisibility = resolveSessionSearchHitVisibility(hit.channelVisibility, hit.channelId);
-  return allowedSensitivities.has(visibilityToSensitivity(hitVisibility));
 }
 
 export function truncateSessionSearchSnippet(
@@ -294,6 +204,8 @@ export async function runSessionSearch(params: {
   firstMessageId?: number;
   lastMessageId?: number;
   viewer?: SessionSearchViewerContext;
+  /** What is stored about the session of a hit. A companion DM reads nothing without it. */
+  sessions: SessionPrivacyLookup | undefined;
   sessionRouteState?: SessionSearchRouteStateProvider | null;
   signal?: AbortSignal;
 }): Promise<SessionSearchResult> {
@@ -331,7 +243,8 @@ export async function runSessionSearch(params: {
     (params.firstMessageId === undefined || hit.messageId >= params.firstMessageId)
     && (params.lastMessageId === undefined || hit.messageId <= params.lastMessageId)
   ));
-  const filteredHits = boundedHits.filter(hit => canViewerAccessSessionHit(params.viewer, hit));
+  const sessions = params.sessions && createListingPrivacyLookup(params.sessions);
+  const filteredHits = boundedHits.filter(hit => canViewerReadTranscriptEntry(params.viewer, sessions, hit));
 
   const hits: SessionSearchHitResult[] = filteredHits
     .slice(0, requestedLimit)

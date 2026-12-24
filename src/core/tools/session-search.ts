@@ -7,15 +7,19 @@ import type { PromptRegistryStatePort } from '../identity/prompt-state-port.js';
 import type { ChannelPrivacy } from '../../system/trust/context-envelope.js';
 import type { TranscriptSearchPort } from '../../persistence/sessions/transcript-search-port.js';
 import {
-  canViewerAccessSessionHit,
   resolveSessionSearchRouteLabel,
-  resolveSessionSearchHitVisibility,
   runSessionSearch,
   truncateSessionSearchSnippet,
   type SessionSearchRouteLabel,
   type SessionSearchRouteStateProvider,
 } from '../session/search-runtime.js';
-import { resolveViewerContextFromRequest } from '../session/session-viewer-access.js';
+import {
+  canViewerReadTranscriptEntry,
+  createListingPrivacyLookup,
+  resolveSessionSearchHitVisibility,
+  resolveViewerContextFromRequest,
+  type SessionPrivacyLookup,
+} from '../session/session-viewer-access.js';
 import { textResult, textResultWithError } from './results.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import { isCogSecTombstoneSessionEntry } from '../cogsec/tombstones.js';
@@ -85,6 +89,7 @@ export interface SessionGrepToolOptions {
   sessionsDir: string;
   runRipgrep?: (params: SessionGrepRunnerParams) => Promise<SessionGrepRunnerResult>;
   sessionRouteState?: SessionSearchRouteStateProvider;
+  sessions: SessionPrivacyLookup;
   latestCompactionSource?: LatestCompactionSourceResolver;
 }
 
@@ -384,6 +389,7 @@ export interface SessionSearchActionOptions {
   transcriptSearch: TranscriptSearchPort;
   llmProvider: LLMProviderPort;
   sessionRouteState?: SessionSearchRouteStateProvider;
+  sessions: SessionPrivacyLookup;
   promptRegistry?: PromptRegistryStatePort | null;
   latestCompactionSource?: LatestCompactionSourceResolver;
 }
@@ -429,6 +435,7 @@ export async function executeSessionSearchAction(
         }
       : {}),
     viewer: resolveViewerContextFromRequest(),
+    sessions: options.sessions,
     sessionRouteState: options.sessionRouteState
       ?? asSessionRouteStateProvider(options.transcriptSearch),
     ...(signal ? { signal } : {}),
@@ -469,6 +476,7 @@ export async function executeSessionGrepAction(
     ? params.channelId.trim()
     : undefined;
   const viewer = resolveViewerContextFromRequest();
+  const sessions = createListingPrivacyLookup(options.sessions);
   const source = resolveRequestedCompactionSource({
     resolver: options.latestCompactionSource,
     within: params.within,
@@ -507,7 +515,7 @@ export async function executeSessionGrepAction(
       if (effectiveChannelId && entry.channelId !== effectiveChannelId) continue;
       if (source && (entry.id < source.firstMessageId || entry.id > source.lastMessageId)) continue;
       scannedMatchCount += 1;
-      if (!canViewerAccessSessionHit(viewer, entry)) {
+      if (!canViewerReadTranscriptEntry(viewer, sessions, entry)) {
         gatedOutCount += 1;
         continue;
       }

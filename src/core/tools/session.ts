@@ -446,6 +446,7 @@ export function createSessionTool(options: UnifiedSessionToolOptions): Substrate
   const grepOptions: SessionGrepToolOptions = {
     sessionsDir: options.sessionsDir,
     sessionRouteState: options.manager,
+    sessions: options.manager,
     latestCompactionSource: options.manager,
     ...(options.runRipgrep ? { runRipgrep: options.runRipgrep } : {}),
   };
@@ -558,6 +559,7 @@ export function createSessionTool(options: UnifiedSessionToolOptions): Substrate
           case 'search':
             return executeSessionSearchAction({
               transcriptSearch: options.manager,
+              sessions: options.manager,
               llmProvider: options.llmProvider,
               promptRegistry: options.promptRegistry ?? null,
               latestCompactionSource: options.manager,

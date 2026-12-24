@@ -562,6 +562,7 @@ export function createMemoryCapabilities(options: CreateMemoryCapabilitiesOption
       summarize: true,
       ...(scope.channelId ? { targetChannelId: scope.channelId } : {}),
       viewer: resolveViewerContextFromRequest(),
+      sessions: options.sessionManager ?? undefined,
     });
 
     addEvidence(options.pushEvidence, {

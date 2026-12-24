@@ -42,6 +42,7 @@ import {
 import type { EventBus } from '../../shared/event-bus.js';
 import type { InternalRoleEnvelopeLedger } from '../internal-role-envelopes/types.js';
 import { classifyChannelEnvelope, type ChannelMeta } from '../../system/trust/policy.js';
+import type { ChannelPrivacy } from '../../system/trust/context-envelope.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import {
   COMPACTION_SUMMARY_PROMPT_KEY,
@@ -869,6 +870,21 @@ export class SessionManager implements SessionManagerTypeSurface {
     } : null;
   }
 
+  /**
+   * What is known about the privacy of a session: what its entries say, else
+   * its channel's classification. The derived default for a channel without a
+   * label is a guess, and a stamp would turn it into a fact.
+   */
+  private resolveKnownPrivacy(sessionId: string): ChannelPrivacy | undefined {
+    const stored = this.getSessionStoredPrivacy(sessionId);
+    if (stored?.storedChannelPrivacy) return stored.storedChannelPrivacy;
+    const classification = classifyChannelEnvelope(stored?.channelId ?? sessionId);
+    if (classification.privacy === 'private') return 'private';
+    const guessed = classification.needsReview
+      || (classification.source === 'derived_default' && !classification.broadcast);
+    return guessed ? undefined : classification.privacy;
+  }
+
   /** Every journal session of the conversation `sessionId` belongs to (d5e0p.8). */
   getJournalSessionGroup(sessionId: string): JournalSessionGroup {
     return this.store.getJournalSessionGroup(sessionId);
@@ -1588,7 +1604,7 @@ export class SessionManager implements SessionManagerTypeSurface {
   private mirrorMessageToActiveSessions(params: {
     continuityKey?: string;
     sourceChannelId: string;
-    sourceVisibility: import('../../system/trust/context-envelope.js').ChannelPrivacy;
+    sourceVisibility: ChannelPrivacy;
     sourceRole: 'user' | 'assistant';
     sourceAuthorName?: string;
     content: string;
@@ -1901,6 +1917,7 @@ export class SessionManager implements SessionManagerTypeSurface {
   ): void {
     const { resolvedChannelId, originChannelId } = this.resolveNoteTarget(channelId, sourceChannelId);
     if (!shouldPersistSessionChannel(resolvedChannelId)) return;
+    const channelVisibility = this.resolveKnownPrivacy(resolvedChannelId);
     this.store.append({
       channelId: resolvedChannelId,
       role: 'system',
@@ -1908,6 +1925,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       authorId: 'system',
       authorName: 'System',
       timestamp: Date.now(),
+      ...(channelVisibility ? { channelVisibility } : {}),
       ...(originChannelId ? { originChannelId } : {}),
       metadata: JSON.stringify({
         sessionLane: {

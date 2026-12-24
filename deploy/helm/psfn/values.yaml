@@ -1024,9 +1024,6 @@ companionUiTest:
   # its socket included. This is a stopgap test surface, to be replaced by a
   # packaged app.
   enabled: false
-  # Guest use is disabled unless the operator explicitly exposes the enrolled
-  # room/device without a fleet human attachment.
-  guestMode: disabled
   # This service is always internal. With fleet authentication enabled, the
   # gateway exposes the signed-out shell at /companion-ui/ on the canonical
   # HTTPS origin; session status, login, and realtime authority remain

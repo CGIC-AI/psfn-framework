@@ -1018,12 +1018,11 @@ satelliteHub:
 
 companionUiTest:
   # Optional in-cluster static web surface that serves the companion-ui PWA so
-  # the operator can reach it from a browser and chat through the Satellite Hub.
-  # It serves pre-built static files only (no server logic) and makes no
-  # outbound calls. The browser uses only canonical same-origin fleet and Hub
-  # routes; the Hub authenticates its backchannel and mints fresh device
-  # assertions server-side. This is a stopgap test surface, to be replaced by
-  # a packaged app.
+  # the operator can reach it from a browser and talk to the companion through
+  # the gateway. It serves pre-built static files only (no server logic) and
+  # makes no outbound calls. The browser uses only same-origin gateway routes,
+  # its socket included. This is a stopgap test surface, to be replaced by a
+  # packaged app.
   enabled: false
   # Guest use is disabled unless the operator explicitly exposes the enrolled
   # room/device without a fleet human attachment.

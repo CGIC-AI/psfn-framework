@@ -22,7 +22,7 @@ interface AgentCapabilityContext {
 }
 
 /** Recompiles the exact browser bytes and checks the gateway's signature over them. */
-export function compileSignedCompanionUiFrame(
+function compileSignedCompanionUiFrame(
   capability: CompanionUiAgentCapability,
   ceiling: CompanionUiPhysicalCapabilityCeiling,
   { companionId, verifier }: AgentCapabilityContext,

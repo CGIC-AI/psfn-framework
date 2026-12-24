@@ -13,8 +13,8 @@ export type CompanionUiTurnAuthority = Omit<
 >;
 
 /**
- * One main-conversation Companion UI turn, shared by the operator-key, fleet
- * SSO and guest brokers (psfn-framework-mg891). The prompt is the exact
+ * One main-conversation Companion UI turn, shared by the operator-key and fleet
+ * SSO paths (psfn-framework-mg891). The prompt is the exact
  * signed frame content; each path supplies only its own server-derived
  * authority. When the requesting socket negotiated reply deltas, the turn
  * streams through the gateway's request-bound API stream and every delta goes

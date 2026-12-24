@@ -172,7 +172,7 @@ describe('gateway RPC parameter decoder catalog', () => {
     });
   });
 
-  it('takes a fleet human\'s Companion UI frame from a Hub device or from their browser, never both', () => {
+  it('takes a fleet human\'s Companion UI frame from their browser only, never from a Hub device', () => {
     const decode = agentMethodParamDecoders['api.companion-ui.shard.action'];
     const call = {
       requestId: 'request-1',
@@ -181,13 +181,11 @@ describe('gateway RPC parameter decoder catalog', () => {
       companionUiCapability: {},
     };
     const hub = { hubDevicePrincipal: {}, hubDeviceAttachment: {} };
-    const browser = { browserAttachment: {} };
-    for (const params of [{ ...call, ...hub }, { ...call, ...hub, clientCert: {} }, { ...call, ...browser }]) {
-      expect(decode(params)).toBe(params);
-    }
+    const browser = { ...call, browserAttachment: {} };
+    expect(decode(browser)).toBe(browser);
     for (const params of [
-      call, { ...call, ...hub, ...browser }, { ...call, ...browser, clientCert: {} },
-      { ...call, hubDeviceAttachment: {}, browserAttachment: {} },
+      call, { ...call, ...hub }, { ...browser, ...hub }, { ...browser, clientCert: {} },
+      { ...browser, hubDeviceAttachment: {} },
     ]) {
       expectInvalid(decode, params);
     }

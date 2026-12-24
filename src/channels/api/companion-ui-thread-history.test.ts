@@ -20,7 +20,6 @@ import { readCompanionUiThreadHistory, type UnsettledThreadMessage } from './com
 const COMPANION = createCompanionId('11111111-1111-4111-8111-111111111111');
 const KEY_A = { id: 'operator-key-a', mode: 'api_key' as const };
 const KEY_B = { id: 'operator-key-b', mode: 'api_key' as const };
-const HUB_CHANNEL = `hub-device:${'b'.repeat(64)}`;
 
 function config(): SubstrateConfig {
   return fromAny({
@@ -273,52 +272,5 @@ describe('Companion UI main-thread history (jtr6e)', () => {
     await expect(instance.handleCompanionUiKeyShardAction({
       requestId: 'r3', principal: KEY_A, connectionId: 'key-socket', rawBodyBase64Url: keyFrame('conversation.history', { limit: 1000 }),
     })).resolves.toMatchObject(denied);
-  });
-
-  it('never serves history over the per-connection Hub attachment route', async () => {
-    await record(manager, turn(HUB_CHANNEL, 1_800_000_004_000, 'hub ask', 'hub reply'));
-    await record(manager, turn('api:operator-key-a', 1_800_000_004_100, 'key ask', 'key reply'));
-    const instance = backend(manager);
-    vi.spyOn(fromAny(instance), 'compileVerifiedCompanionUiCapability').mockReturnValue({
-      frame: {
-        schemaVersion: 1, requestId: 'signed-history', action: 'companion.read',
-        resource: 'conversation.history', body: {},
-      },
-      target: {},
-      physicalCeiling: { capabilities: ['text'], telemetryScopes: [] },
-    });
-    const principal = {
-      kind: 'hub_device' as const, issuer: 'hub', keyId: 'key', deviceId: 'display', enrollmentVersion: 1,
-      enrollmentAssurance: 'device_credential' as const, placeId: 'office', audience: 'https://fleet.example.test',
-      companionId: COMPANION, sessionId: 'realtime:display:session', issuedAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + 30_000).toISOString(), jti: '018f0f10-79b2-4cc7-8c99-0242ac120002',
-    };
-    const attachment = {
-      attachmentId: '018f0f10-79b2-4cc7-8c99-0242ac120003',
-      disposition: 'created' as const,
-      deviceActor: { kind: 'hub_device' as const, principal, connectionId: 'connection' },
-      actor: {
-        kind: 'human' as const,
-        principalId: '33333333-3333-4333-8333-333333333333',
-        companionId: COMPANION,
-        providerSubject: { provider: 'discord' as const, subjectId: '12345678901234567' },
-        contact: { bindingId: '44444444-4444-4444-8444-444444444444', contactId: 'contact', bindingVersion: 1 },
-        operator: { grantId: '55555555-5555-4555-8555-555555555555', role: 'member' as const, grantVersion: 1 },
-        session: { recordId: '66666666-6666-4666-8666-666666666666', authorityGeneration: 1, globalAuthEpoch: 1 },
-      },
-      channel: { source: 'server' as const, id: HUB_CHANNEL, companionId: COMPANION },
-    };
-    const params = {
-      requestId: 'hub-history',
-      principal: { id: 'gateway-principal', mode: 'api_key' as const },
-      headers: {},
-      hubDevicePrincipal: principal,
-      hubDeviceAttachment: attachment,
-      companionUiCapability: fromAny({}),
-    };
-
-    const result = await instance.handleCompanionUiShardAction(params);
-    expect(result).toMatchObject({ ok: false, error: { status: 403 } });
-    expect(JSON.stringify(result)).not.toContain('hub ask');
   });
 });

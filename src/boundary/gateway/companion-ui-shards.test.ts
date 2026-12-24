@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fromAny } from '@total-typescript/shoehorn';
 import { CompanionUiInteractionCancelledError } from '../../channels/api/companion-ui-action-failure.js';
-import type { HubDeviceAttachmentSnapshot } from '../../shared/contracts/hub-device-ingress.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import { compileCompanionUiAction } from '../fleet-auth/companion-ui-action.js';
 import { CompanionUiActionDeniedError } from './companion-ui-action-broker.js';
@@ -9,11 +8,10 @@ import { dispatchCompanionUiShard } from './companion-ui-shards.js';
 
 const companionId = createCompanionId('11111111-1111-4111-8111-111111111111');
 const operatorKey = { principal: { id: 'operator-key-principal', mode: 'api_key' as const }, headers: {} };
-const hubHuman = {
-  principal: { id: 'satellite-key-principal', mode: 'api_key' as const, scope: 'satellite' as const },
-  headers: { 'x-psfn-satellite-id': 'office' },
-  hubDevicePrincipal: fromAny({ kind: 'hub_device' }),
-  hubDeviceAttachment: fromAny<HubDeviceAttachmentSnapshot, unknown>({ actor: { kind: 'human' } }),
+const browser = {
+  principal: { id: 'person-principal', mode: 'api_key' as const },
+  headers: {},
+  browserAttachment: fromAny({ deviceActor: { kind: 'browser_session' } }),
   companionUiCapability: fromAny({ token: 'child-token' }),
 };
 
@@ -53,23 +51,17 @@ describe('Companion UI agent-owned frames', () => {
     expect(port.handleCompanionUiShardAction).not.toHaveBeenCalled();
   });
 
-  it('sends a Hub human frame with its attachment and signed capability, never on the key route', async () => {
+  it('sends a person\'s history question with its attachment and signed capability, never on the key route', async () => {
     const port = runtime();
-    await dispatchCompanionUiShard({ compiled: compiled('shards.list'), authority: hubHuman, socket, runtime: port });
-    expect(port.handleCompanionUiShardAction).toHaveBeenCalledWith(companionId, hubHuman);
-    const { companionUiCapability: _signed, ...unsigned } = hubHuman;
+    const history = compiled('conversation.history');
+    await dispatchCompanionUiShard({ compiled: history, authority: browser, socket, runtime: port });
+    expect(port.handleCompanionUiShardAction).toHaveBeenCalledExactlyOnceWith(companionId, browser);
+    const { companionUiCapability: _signed, ...unsigned } = browser;
     await expect(dispatchCompanionUiShard({
-      compiled: compiled('shards.list'), authority: unsigned, socket, runtime: port,
+      compiled: history, authority: unsigned, socket: { ...socket, connectionId: 'browser-socket' }, runtime: port,
     })).rejects.toBeInstanceOf(CompanionUiActionDeniedError);
+    expect(port.handleCompanionUiShardAction).toHaveBeenCalledOnce();
     expect(port.handleCompanionUiKeyShardAction).not.toHaveBeenCalled();
-  });
-
-  it('refuses to read a history for a per-connection Hub channel', async () => {
-    const port = runtime();
-    await expect(dispatchCompanionUiShard({
-      compiled: compiled('conversation.history'), authority: hubHuman, socket, runtime: port,
-    })).rejects.toBeInstanceOf(CompanionUiActionDeniedError);
-    expect(port.handleCompanionUiShardAction).not.toHaveBeenCalled();
   });
 
   it('leaves other frames to their dispatchers', async () => {
@@ -101,7 +93,8 @@ describe('Companion UI agent-owned frames', () => {
   it('asks the agent to stop a shard turn only for the socket that started it', async () => {
     const port = runtime({ ok: true, response: { interrupted: true, interactionId: 'turn-1' } });
     const frame = compiled('shards.interrupt', { shardId: 'shard-1', interactionId: 'turn-1' });
-    await expect(dispatchCompanionUiShard({ compiled: frame, authority: hubHuman, socket, runtime: port }))
+    const own = { ...socket, connectionId: 'key-socket' };
+    await expect(dispatchCompanionUiShard({ compiled: frame, authority: operatorKey, socket: own, runtime: port }))
       .resolves.toEqual({
         handled: true,
         result: {
@@ -110,11 +103,11 @@ describe('Companion UI agent-owned frames', () => {
           attribution: { parentCompanionId: companionId, shardId: 'shard-1' },
         },
       });
-    expect(port.handleCompanionUiShardAction).not.toHaveBeenCalled();
+    expect(port.handleCompanionUiKeyShardAction).not.toHaveBeenCalled();
 
     const interrupt = vi.fn(() => true);
     await expect(dispatchCompanionUiShard({
-      compiled: frame, authority: hubHuman, socket: { interrupt }, runtime: port,
+      compiled: frame, authority: operatorKey, socket: { ...own, interrupt }, runtime: port,
     })).resolves.toEqual({ handled: true, result: { interrupted: true, interactionId: 'turn-1' } });
     expect(interrupt).toHaveBeenCalledWith('turn-1');
   });
@@ -124,8 +117,8 @@ describe('Companion UI agent-owned frames', () => {
     controller.abort();
     await expect(dispatchCompanionUiShard({
       compiled: compiled('shards.interact', { shardId: 'shard-1', content: 'hello' }),
-      authority: hubHuman,
-      socket: { ...socket, signal: controller.signal },
+      authority: operatorKey,
+      socket: { ...socket, connectionId: 'key-socket', signal: controller.signal },
       runtime: runtime({
         ok: false, error: { status: 503, type: 'companion_ui_shard_action_unavailable', message: 'stopped' },
       }),

@@ -1371,31 +1371,12 @@ describe('ShardManager', () => {
     await expect(manager.shardParentIcp.sendShardParentIcp('foreign-shard', 'do not route'))
       .rejects.toThrow(/unavailable or foreign/u);
 
-    const attachment = fromAny({
-      attachmentId: '11111111-1111-4111-8111-111111111111',
-      disposition: 'created' as const,
-      deviceActor: {
-        kind: 'hub_device' as const,
-        principal: { companionId: parentCompanionId },
-        connectionId: 'connection-1',
-      },
-      actor: {
-        kind: 'human' as const,
-        principalId: 'human-1',
-        companionId: parentCompanionId,
-        providerSubject: { provider: 'discord' as const, subjectId: '123456789012345678' },
-        contact: { bindingId: 'binding-1', contactId: 'contact-1', bindingVersion: 1 },
-        operator: { grantId: 'grant-1', role: 'member' as const, grantVersion: 1 },
-        session: { recordId: 'session-1', authorityGeneration: 1, globalAuthEpoch: 1 },
-      },
-      channel: { source: 'server' as const, id: 'hub-device:test', companionId: parentCompanionId },
-    });
     const response = await manager.shardDirectory.sendShardChat({
       parentCompanionId,
       shardId,
       requestId: 'direct-1',
       content: 'Report your bounded finding',
-      author: { kind: 'hub_attachment', attachment },
+      author: { kind: 'operator_key', principalId: 'operator-key', connectionId: 'connection-1' },
     });
     expect(response).toMatchObject({
       content: 'bounded shard reply',

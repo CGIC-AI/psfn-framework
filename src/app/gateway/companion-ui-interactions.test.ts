@@ -37,8 +37,8 @@ describe('Companion UI interactions belong to one socket', () => {
 
   it('never lets one person interrupt another person\'s turn by naming its request id', async () => {
     const held = holdTurns();
-    const first = await surface.openHub(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
-    const second = await surface.openHub(COMPANION_ONE, surface.authority.signIn(PERSON_TWO));
+    const first = await surface.openBrowser(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
+    const second = await surface.openBrowser(COMPANION_ONE, surface.authority.signIn(PERSON_TWO));
     await first.configure();
     await second.configure();
 
@@ -57,8 +57,8 @@ describe('Companion UI interactions belong to one socket', () => {
 
   it('keeps equal request ids on two sockets apart and still lets the owner stop its own turn', async () => {
     const held = holdTurns();
-    const first = await surface.openHub(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
-    const second = await surface.openHub(COMPANION_ONE, surface.authority.signIn(PERSON_TWO));
+    const first = await surface.openBrowser(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
+    const second = await surface.openBrowser(COMPANION_ONE, surface.authority.signIn(PERSON_TWO));
     await first.configure();
     await second.configure();
 

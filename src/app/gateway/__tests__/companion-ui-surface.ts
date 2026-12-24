@@ -10,6 +10,7 @@ import {
   createGatewayRequestCapabilitySigner,
   createRequestCapabilityVerifier,
 } from '../../../boundary/fleet-auth/request-capability.js';
+import { GuestOnlyHubDeviceAttachmentStore } from '../../../boundary/fleet-auth/hub-device-guest-attachments.js';
 import { fleetAuthRoleAllowsAction } from '../../../boundary/fleet-auth/role-action-policy.js';
 import { GatewayFleetAuthChildAssertionBroker } from '../../../boundary/gateway/fleet-auth-child-assertions.js';
 import {
@@ -22,6 +23,7 @@ import {
 import { agentMethodParamDecoders } from '../../../boundary/gateway/methods/params/agent.js';
 import { AgentApiBackend } from '../../../channels/api/agent-backend.js';
 import { HUB_DEVICE_ASSERTION_HEADER } from '../../../channels/api/server/hub-device-ingress.js';
+import { loadRuntimeChannelsConfig } from '../../../channels/backplane/config.js';
 import { deriveApiKeyPrincipalId } from '../../../channels/backplane/http/auth.js';
 import { CLIENT_CERT_HEADER_NAMES, TRUSTED_PROXY_TOKEN_HEADER } from '../../../channels/backplane/http/client-cert.js';
 import { CompanionEventRelay } from '../../../channels/backplane/companion-relay/relay.js';
@@ -42,7 +44,7 @@ import { createGatewayFleetIcpPosture } from '../fleet-portal-composition.js';
  * The gateway API surface exactly as production composes it, on a real port, in
  * front of one real agent backend per companion. Only the edges are fakes: the
  * fleet authority rows (mutable, so a test can revoke or change them), the
- * Hub's signed device admission, and the model turn.
+ * signature over a Hub's device assertion, and the model turn.
  */
 
 export const SURFACE_ORIGIN = 'https://fleet.example.test';
@@ -410,6 +412,8 @@ async function freePort(): Promise<number> {
 }
 
 export interface CompanionUiSurfaceOptions {
+  /** A Satellite Hub with one enrolled display. Without it nothing of a Hub is configured. */
+  readonly hub?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly config?: Record<string, unknown>;
   readonly disabledActionsByRole?: DisabledActionsByRole;
@@ -447,8 +451,8 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     },
   });
   const satelliteRegistry = parseSatelliteRegistryConfig({
-    schemaVersion: 1, enabled: true,
-    satellites: [{
+    schemaVersion: 1, enabled: options.hub === true,
+    satellites: !options.hub ? [] : [{
       satelliteId: 'office', displayName: 'Office', mobility: 'static', placeId: PLACE_ID,
       endpoints: [{
         endpointId: 'display', displayName: 'Display', claimTypes: ['hub-device'], promptChannelType: 'satellite_hub',
@@ -515,42 +519,14 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     displayStateBinding: (context: FleetAuthorizationContext) => createHash('sha256')
       .update(`${context.principalId}:${context.authority.globalAuthEpoch}`).digest('base64url'),
   };
-  const attachHubHuman = async (input: {
-    connection: { companionId: string; connectionId: string };
-    devicePrincipal: unknown;
-    human: { kind: string; sessionToken?: string };
-  }) => {
-    const context = await authority.resolveAuthorizationContext({
-      sessionToken: input.human.sessionToken, audience: 'fleet',
-      companionId: input.connection.companionId, action: 'companion.read',
-    });
-    return {
-      attachmentId: createHash('sha256').update(input.connection.connectionId).digest('hex')
-        .replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/u, '$1-$2-4$3-8$4-$5'),
-      disposition: 'created',
-      deviceActor: {
-        kind: 'hub_device', principal: input.devicePrincipal, connectionId: input.connection.connectionId,
-      },
-      actor: {
-        kind: 'human', principalId: context.principalId, companionId: context.companionId,
-        providerSubject: context.providerSubject, contact: context.contact, operator: context.operator,
-        session: {
-          recordId: context.session.recordId,
-          authorityGeneration: context.authority.authorityGeneration,
-          globalAuthEpoch: context.authority.globalAuthEpoch,
-        },
-      },
-      channel: {
-        source: 'server', companionId: context.companionId,
-        id: `hub-device:${createHash('sha256').update(input.connection.connectionId).digest('hex')}`,
-      },
-    };
-  };
+  const hubDevices = new GuestOnlyHubDeviceAttachmentStore();
   const issuedAt = new Date();
   const env: NodeJS.ProcessEnv = {
     ADMIN_TOKEN: SURFACE_ADMIN_TOKEN,
-    API_SATELLITE_KEYS: SATELLITE_KEY,
-    API_TRUSTED_PROXY_CLIENT_CERT_TOKEN: PROXY_TOKEN,
+    ...(options.hub ? {
+      API_SATELLITE_KEYS: SATELLITE_KEY,
+      API_TRUSTED_PROXY_CLIENT_CERT_TOKEN: PROXY_TOKEN,
+    } : {}),
     ...options.env,
   };
   const server = await startOptionalGatewayApiServer(fromAny({
@@ -577,8 +553,11 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     multiCompanion: true,
     intakeScreeningMode: 'shadow',
     intakeScreeningForCompanion: () => testShadowIntakeScreening(),
-    satelliteRegistry,
     satelliteRegistryProvider: () => satelliteRegistry,
+    // Devices speak to one companion, whoever else the fleet has.
+    ...(options.hub ? {
+      channelsConfig: { ...loadRuntimeChannelsConfig(dataDir, {}), api: { companionId: COMPANION_ONE } },
+    } : {}),
     companionRelay: { relay },
     gateway: {
       isApiReady: () => true,
@@ -612,19 +591,15 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
       reportReadFailure: () => undefined,
     }).source,
     fleetModelUsage: {},
-    primaryEmbodiments: {
-      read: async () => ({ generation: 1, version: 1, current: null, lastDecision: null }),
-      handoff: async () => { throw new Error('unexpected embodiment handoff'); },
-    },
-    hubDeviceAssertionVerifier: {
+    hubDeviceAssertionVerifier: !options.hub ? undefined : {
       verifyAndConsumeHubDeviceAssertion: async (token: string, expected: Record<string, unknown>) => ({
         kind: 'hub_device', issuer: 'satellite-hub', keyId: 'hub-key', deviceId: expected.deviceId,
         enrollmentVersion: expected.enrollmentVersion, enrollmentAssurance: 'device_credential',
         placeId: expected.placeId, audience: SURFACE_ORIGIN, companionId: expected.companionId,
         sessionId: expected.sessionId, issuedAt, expiresAt: new Date(issuedAt.getTime() + 600_000), jti: token,
       }),
-      attachHubDeviceHuman: attachHubHuman,
-      fenceHubDeviceAttachment: async () => undefined,
+      attachHubDeviceHuman: hubDevices.attach.bind(hubDevices),
+      fenceHubDeviceAttachment: hubDevices.fenceDevice.bind(hubDevices),
     },
   }));
   if (!server) throw new Error('the gateway API surface did not start');
@@ -710,10 +685,9 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     openKey: (companionId: CompanionId, key = SURFACE_ADMIN_TOKEN) => open(companionId, {
       Authorization: `Bearer ${key}`,
     }),
-    /** A Satellite Hub relaying one signed-in person from its enrolled display. */
-    openHub: (companionId: CompanionId, token: string, hubSessionId = randomUUID()) => open(companionId, {
+    /** All a Satellite Hub presents for its enrolled display. */
+    hubHeaders: (hubSessionId = randomUUID()): Record<string, string> => ({
       Authorization: `Bearer ${SATELLITE_KEY}`,
-      Cookie: `__Host-psfn_session=${token}`,
       [HUB_DEVICE_ASSERTION_HEADER]: `assertion-${hubSessionId}`,
       [SATELLITE_CLAIM_HEADERS.claimType]: 'hub-device',
       [SATELLITE_CLAIM_HEADERS.satelliteId]: 'office',

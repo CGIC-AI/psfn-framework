@@ -259,22 +259,13 @@ export interface ApiShardOwnerRpcResult {
   parentCompanionId?: string;
 }
 
-/**
- * A signed agent-owned Companion UI frame of a fleet human: `shards.*` behind
- * a Hub device, and also `conversation.history` from the person's own browser.
- */
+/** A signed agent-owned Companion UI frame of a signed-in person: the `conversation.history` of their own thread. */
 export type ApiCompanionUiShardAction = Readonly<{
   principal: ApiAuthPrincipal;
   headers: ApiRpcHeaders;
   companionUiCapability: CompanionUiAgentCapability;
-}> & (Readonly<{
-  clientCert?: SatelliteClientCertIdentity;
-  hubDevicePrincipal: HubDevicePrincipalSnapshot;
-  hubDeviceAttachment: HubDeviceAttachmentSnapshot;
-  browserAttachment?: undefined;
-}> | Readonly<{
   browserAttachment: BrowserSessionAttachmentSnapshot;
-}>);
+}>;
 
 export type ApiCompanionUiShardActionRpcParams = ApiCompanionUiShardAction & Readonly<{ requestId: string }>;
 

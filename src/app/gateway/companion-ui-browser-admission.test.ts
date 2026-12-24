@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { createServer, get, type IncomingMessage } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { get, type IncomingMessage } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { clearDiagnosticLogRingBufferForTests, getRecentDiagnosticLogRecords } from '../../shared/logger.js';
@@ -21,11 +20,10 @@ import {
 
 const HOST = new URL(SURFACE_ORIGIN).host;
 const AUTHORITY_POLL_MS = 5_000;
-/** The deployment serves the PWA and would take guests, had it a Hub to bring them. */
+/** The deployment serves the PWA. */
 const PWA_ENV = {
   FLEET_SSO_COMPANION_UI_ORIGIN: 'http://companion-ui.internal.test:19200',
   FLEET_SSO_COMPANION_UI_COMPANION_ID: COMPANION_ONE,
-  FLEET_SSO_COMPANION_UI_GUEST_MODE: 'explicit',
 };
 
 describe('A signed-in browser at the gateway', () => {
@@ -111,7 +109,7 @@ describe('A signed-in browser at the gateway', () => {
     expect(surface.authority.resolved).toEqual([]);
   });
 
-  it('is refused without a session, even where a Hub may bring guests', async () => {
+  it('is refused without a session', async () => {
     await surface.close();
     surface = await startCompanionUiSurface({ env: PWA_ENV });
     await expect(surface.upgrade(COMPANION_ONE, {})).resolves.toBe(403);
@@ -131,7 +129,7 @@ describe('A signed-in browser at the gateway', () => {
       return JSON.parse(body) as Record<string, unknown>;
     };
 
-    await expect(status({}), 'no Hub, so no guest and nowhere to connect').resolves.toEqual({
+    await expect(status({}), 'nowhere to connect').resolves.toEqual({
       schemaVersion: 1, state: 'signed_out', guestMode: 'disabled',
     });
     const cookie = surface.sessionCookie(surface.authority.signIn(PERSON_ONE));
@@ -191,32 +189,9 @@ describe('A signed-in browser at the gateway', () => {
     });
   });
 
-  it('goes through a Hub where the deployment names one for browsers', async () => {
-    const asked: Array<string | undefined> = [];
-    const hub = createServer((_request, response) => { response.writeHead(404).end(); });
-    hub.on('upgrade', (request, socket) => {
-      asked.push(request.headers.cookie);
-      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
-    });
-    await once(hub.listen(0, '127.0.0.1'), 'listening');
-    try {
-      await surface.close();
-      surface = await startCompanionUiSurface({
-        env: { FLEET_SSO_COMPANION_UI_HUB_ORIGIN: `http://127.0.0.1:${(hub.address() as AddressInfo).port}` },
-      });
-      surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'owner');
-      const cookie = surface.sessionCookie(surface.authority.signIn(PERSON_ONE));
-      await expect(surface.upgrade(COMPANION_ONE, { Cookie: `theme=dark; ${cookie}` })).resolves.toBe(403);
-      expect(asked).toEqual([cookie]);
-      expect(surface.authority.resolved, 'the gateway leaves this browser to the Hub').toEqual([]);
-    } finally {
-      hub.close();
-    }
-  });
-
-  it('needs no operator key and no Hub in the deployment', async () => {
+  it('needs no operator key in the deployment', async () => {
     await surface.close();
-    surface = await startCompanionUiSurface({ env: { ADMIN_TOKEN: undefined, API_SATELLITE_KEYS: undefined } });
+    surface = await startCompanionUiSurface({ env: { ADMIN_TOKEN: undefined } });
     surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'member');
     const browser = await surface.openBrowser(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
     await browser.configure();
@@ -356,6 +331,10 @@ describe('A signed-in browser at the gateway', () => {
     }],
     ['a Hub session renewal', {
       schemaVersion: 1, type: 'hub.session.renew', requestId: 'forged', assertion: 'forged',
+    }],
+    ['itself as the device she is in', {
+      schemaVersion: 1, requestId: 'forged', action: 'embodiment.handoff', resource: 'embodiment.handoff',
+      body: { expectedGeneration: 0, decisionId: '22222222-2222-4222-8222-222222222222', reason: 'user_requested' },
     }],
   ])('closes the socket on a frame that names %s', async (_what, frame) => {
     const browser = await surface.openBrowser(COMPANION_ONE, token);

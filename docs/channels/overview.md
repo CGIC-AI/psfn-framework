@@ -410,7 +410,9 @@ config, validated fail-closed at load **and** on save
 <!-- openwiki: broken internal link [../channel-plugins.md] file "../channel-plugins.md" does not exist. Fix the href or restore the target, then delete this comment. -->
   [channel-plugins.md](../channel-plugins.md))
 - `psfnAmica` — `enabled` + optional `defaultIdentity`
-- `companionUi` — `channelPrivacy` (default `private`)
+- `companionUi` — `channelPrivacy` (default `private`) of turns that come
+  through a Satellite Hub; the thread of a signed-in person's own browser is
+  always private
 - `contextEnvelope` — per-channel Context Envelope labels and operator-signed
   classification epochs; a label claiming `classificationSource:
   'operator_confirmed'` is rejected unless a matching invite-only → public

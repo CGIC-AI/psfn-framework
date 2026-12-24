@@ -143,9 +143,10 @@ ContextEnvelope = {
 `channelPrivacy` is the structural access to the room; `broadcast` is a **flag,
 not a privacy level** and is always paired with `'public'`. The `{channelPrivacy,
 broadcast}` pair resolves with fixed precedence — **channel-owned label >
-operator trust-policy override > derived default** (`dm` → `private`, else
-`invite_only`) — and is consumed as the highest-precedence source of a channel's
-privacy pair at classification time
+operator trust-policy override > derived default** (`dm` and a signed-in
+person's own `companion-ui-thread:` → `private`, else `invite_only`) — and is
+consumed as the highest-precedence source of a channel's privacy pair at
+classification time
 (`repo://src/system/trust/runtime-channel-labels.ts#L1-L36`).
 
 Both runtime processes publish the same channel-owned labels and persisted

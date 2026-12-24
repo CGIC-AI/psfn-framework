@@ -66,14 +66,14 @@ runtime also refreshes retrieval asynchronously after restart. A recall journey
 must distinguish a cold turn from a subsequent turn consuming refreshed memory,
 and exclude the expected fact from recent conversation and continuity summaries.
 
-The main Companion UI conversation currently renders a final gateway result,
-and its remembered transcript lives in a process-local browser map. The HTTP
-streaming journey therefore does not establish incremental browser rendering,
-and rereading a durable Garden turn after reload does not establish visible
-transcript restoration. Those product capabilities are tracked as
-`psfn-framework-mg891` and `psfn-framework-jtr6e`, respectively. Key-only fleet
-authentication exercises one owner; it does not certify multiple OAuth accounts
-or an external identity provider's session revocation.
+The HTTP streaming journey does not establish incremental browser rendering, and
+rereading a durable Garden turn after reload does not establish visible
+transcript restoration. The browser journey of the same Docker run
+(`companion-ui/runtime-e2e/key-owner.spec.ts`) establishes both, for a key owner.
+Key-only fleet authentication exercises one owner; it does not certify multiple
+OAuth accounts or an external identity provider's session revocation. Several
+signed-in people are covered against the composed gateway surface with synthetic
+authority rows (`src/app/gateway/companion-ui-browser-*.test.ts`), not in Docker.
 
 Approval effects are exercised through the canonical Fleet Garden route,
 `/companions/<id>/garden/api/admin/confirmations/resolve`, entered through the

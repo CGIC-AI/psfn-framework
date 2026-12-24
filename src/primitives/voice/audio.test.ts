@@ -91,7 +91,8 @@ describe('createPcm16leMonoConverter', () => {
 
     const convert = createPcm16leMonoConverter({ sampleRateHz: from, channels }, to);
     const pieces: Buffer[] = [];
-    for (let offset = 0, size = 1; offset < pcm.byteLength; offset += size, size = (size * 7) % 331) {
+    let size = 1;
+    for (let offset = 0; offset < pcm.byteLength; offset += size, size = (size * 7) % 331) {
       pieces.push(convert(pcm.subarray(offset, offset + size)));
     }
 

@@ -7280,7 +7280,8 @@ describe('SubstrateAgent steering + follow-up', () => {
       release: releaseTool,
     });
 
-    let markPostTurnEntered!: () => void, releasePostTurn!: () => void;
+    let markPostTurnEntered!: () => void;
+    let releasePostTurn!: () => void;
     const postTurnEntered = new Promise<void>((resolve) => { markPostTurnEntered = resolve; });
     const postTurnRelease = new Promise<void>((resolve) => { releasePostTurn = resolve; });
     const enqueuePostTurnSpy = vi.spyOn(TurnSupportRuntime.prototype, 'enqueuePostTurnBackgroundWork')

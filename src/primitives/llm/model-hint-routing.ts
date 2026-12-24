@@ -226,6 +226,7 @@ function candidateKey(candidate: RoutingCandidate): string {
     String(candidate.supportsReasoning ?? ''),
     String(candidate.thinkingEnabled ?? ''),
     candidate.thinkingEffort ?? '',
+    candidate.thinkingOffByDefault ? 'thinking_off' : '',
     String(candidate.temperature ?? ''),
     String(candidate.topP ?? ''),
     String(candidate.topK ?? ''),
@@ -306,6 +307,7 @@ function resolveModelHintCandidate(
   const baseThinking = registryEntry && hasExplicitIdentityHint ? undefined : baseCandidate;
   const thinkingEnabled = modelHint.thinkingEnabled ?? registryTuning.thinkingEnabled ?? baseThinking?.thinkingEnabled;
   const thinkingEffort = modelHint.thinkingEffort ?? registryTuning.thinkingEffort ?? baseThinking?.thinkingEffort;
+  const thinkingOffByDefault = registryTuning.thinkingOffByDefault ?? baseThinking?.thinkingOffByDefault;
   const temperature = modelHint.temperature ?? registryTuning.temperature ?? baseCandidate.temperature;
   const topP = modelHint.topP ?? registryTuning.topP ?? baseCandidate.topP;
   const topK = modelHint.topK ?? registryTuning.topK ?? baseCandidate.topK;
@@ -360,6 +362,7 @@ function resolveModelHintCandidate(
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
     ...(thinkingEnabled !== undefined ? { thinkingEnabled } : {}),
     ...(thinkingEffort !== undefined ? { thinkingEffort } : {}),
+    ...(thinkingOffByDefault ? { thinkingOffByDefault } : {}),
     ...(temperature !== undefined ? { temperature } : {}),
     ...(topP !== undefined ? { topP } : {}),
     ...(topK !== undefined ? { topK } : {}),

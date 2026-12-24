@@ -199,6 +199,13 @@ describe('reasoning effort on the provider wire', () => {
     expect((await enabled.turnCall(CHAT)).reasoning).toEqual({ effort: 'medium' });
   });
 
+  it('a slot tuned to none thinks only when a lane asks for it', async () => {
+    const h = harness(makeConfig({ modelRegistry: registry({ tuning: { thinkingEffort: 'none' } }) }));
+    expect((await h.turnCall(CHAT)).reasoning).toEqual({ effort: 'low' });
+    expect((await h.turnCall(FREE_TIME)).reasoning).toEqual({ effort: 'medium' });
+    expect((await h.turnCall(agentTurnContext('internal:cogsec-review'))).reasoning).toEqual({ effort: 'none' });
+  });
+
   it('bounds a lane level to what the model supports, logged once', async () => {
     const h = harness(makeConfig({
       reasoningEffort: { chat: 'low', freeTime: 'xhigh', reflection: 'medium', selfDirected: 'medium' },

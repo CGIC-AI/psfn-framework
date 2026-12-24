@@ -244,8 +244,10 @@ model that always thinks refuses that control, so the call carries none and the
 provider's default applies. For `z-ai/glm-5.4` that default is `max`, the
 longest and most expensive one; `thinkingEffort: "low"` is the least it takes.
 A slot that should stay quiet unless a lane asks for an effort, such as the
-seeded background slot, declares `capabilities.supportsReasoning: true` and sets
-`tuning.thinkingEffort: "none"`.
+seeded background slot, sets `tuning.thinkingEffort: "none"` instead. For a
+model the provider catalogue does not list, either setting also needs
+`capabilities.supportsReasoning: true`, or on a plain `generic_openai` endpoint
+a `thinkingLevelMap` with the provider's own off value, such as `"off": "none"`.
 
 Guarantees:
 

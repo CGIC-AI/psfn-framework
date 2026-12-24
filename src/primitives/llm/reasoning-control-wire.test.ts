@@ -70,6 +70,8 @@ describe('thinking control on the provider wire', () => {
 
     const ASKS: [name: string, tuning: Tuning, glm: string | undefined, deepseek: string | undefined][] = [
       ['no thinking', { thinkingEnabled: false }, undefined, 'none'],
+      ['none', { thinkingEffort: 'none' }, undefined, 'none'],
+      ['off', { thinkingEffort: 'off' }, undefined, 'none'],
       ['nothing', {}, undefined, undefined],
       // Neither model takes minimal, medium or xhigh: the request moves up to the next level it takes.
       ['thinking without a level', { thinkingEnabled: true }, 'high', 'high'],
@@ -101,9 +103,21 @@ describe('thinking control on the provider wire', () => {
       expectBody(model, effortBody(effort));
     });
 
-    it('a card that says DeepSeek cannot reason sends no control', async () => {
-      await client(DEEPSEEK, { thinkingEnabled: false }, { supportsReasoning: false }).complete(CONTEXT, 'reasoning');
-      expectBody(DEEPSEEK, effortBody(undefined));
+    it.each([{ thinkingEnabled: false }, { thinkingEffort: 'none' }])(
+      'a card that says DeepSeek cannot reason sends no control, tuned %j',
+      async (tuning) => {
+        await client(DEEPSEEK, tuning, { supportsReasoning: false }).complete(CONTEXT, 'reasoning');
+        expectBody(DEEPSEEK, effortBody(undefined));
+      },
+    );
+
+    // Only a model known to reason is told to stop: a plain endpoint may refuse the control.
+    it.each([
+      [{}, undefined],
+      [{ supportsReasoning: true }, 'none'],
+    ] as const)('a model the catalogue does not list, tuned to none on a card with %j', async (capabilities, effort) => {
+      await client('vendor/unlisted', { thinkingEffort: 'none' }, capabilities).complete(CONTEXT, 'reasoning');
+      expectBody('vendor/unlisted', effortBody(effort));
     });
 
     it('sends the same control when the turn is streamed', async () => {

@@ -401,6 +401,7 @@ describe('resolveCandidates hinted reasoning', () => {
   const CARDS: Record<string, Pick<ModelRegistryEntry, 'capabilities' | 'tuning'>> = {
     silent: {},
     low: { tuning: { thinkingEffort: 'low' } },
+    none: { tuning: { thinkingEffort: 'none' } },
     'switched-on': { tuning: { thinkingEnabled: true } },
     'switched-off': { tuning: { thinkingEnabled: false } },
     reasons: { capabilities: { supportsReasoning: true } },
@@ -441,6 +442,7 @@ describe('resolveCandidates hinted reasoning', () => {
 
   it.each([
     ['low', { thinkingEffort: 'low' }],
+    ['none', { thinkingOffByDefault: true }],
     ['switched-off', { thinkingEnabled: false }],
     ['reasons', {}],
     ['cannot-reason', {}],
@@ -451,8 +453,9 @@ describe('resolveCandidates hinted reasoning', () => {
       model: 'vendor/unregistered',
       pin: true,
     });
-    const { supportsReasoning, thinkingLevelMap, thinkingEnabled, thinkingEffort } = hinted!;
-    expect({ supportsReasoning, thinkingLevelMap, thinkingEnabled, thinkingEffort }).toEqual(tuning);
+    const { supportsReasoning, thinkingLevelMap, thinkingEnabled, thinkingEffort, thinkingOffByDefault } = hinted!;
+    expect({ supportsReasoning, thinkingLevelMap, thinkingEnabled, thinkingEffort, thinkingOffByDefault })
+      .toEqual(tuning);
   });
 
   it.each(Object.keys(CARDS))('keeps what a "%s" lane primary says for a hint that names no model', (primary) => {

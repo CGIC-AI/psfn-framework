@@ -36,7 +36,6 @@ COPY src/core/agent/tool-surface/descriptions/agency-contracts.ts \
      /build/src/core/agent/tool-surface/descriptions/
 COPY src/shared/contracts/approval-envelope.ts \
      src/shared/contracts/avatar-manifest.ts \
-     src/shared/contracts/browser-session-attachment.ts \
      src/shared/contracts/companion-relay.ts \
      src/shared/contracts/companion-ui-audio.ts \
      src/shared/contracts/embodiment-action.ts \

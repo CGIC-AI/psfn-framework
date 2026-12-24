@@ -24,6 +24,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const REFLECTION_CHANNEL = 'internal:reflection:daily-review';
+const SCHEDULED_RUN = 'heartbeat.run_template:scheduled:daily-review';
 /** What the reflection's tool turn does before it answers in its third model call. */
 const TOOL_TURN = [
   ['memory', { action: 'timeline' }],
@@ -129,6 +130,22 @@ describe('scheduled reflection cut off by a chat turn', () => {
     const schedule = async (params: Record<string, unknown>) => await tools.get('schedule')!.execute('schedule-1', params);
     return { scheduler, queue, chat, pass, schedule, healthEvents };
   }
+
+  /** The companion asks for the reflection during a chat turn, so it is refused and queued. */
+  const askDuringChat = async (companion: ReturnType<typeof startCompanion>, id: string): Promise<string> => {
+    model.chatTakes = new Promise((resolve) => { model.answerChat = resolve; });
+    const chatsBefore = model.chatCalls;
+    const chat = companion.chat();
+    await vi.waitFor(() => expect(model.chatCalls).toBe(chatsBefore + 1));
+    const { details } = await companion.schedule({ action: 'run_template', template_id: 'daily-review' });
+    const enqueued = companion.queue.enqueue({
+      ...details.deferredAction,
+      id, channelId: 'api:partner:session-1', sourceMessageId: id, inferredAt: Date.now(),
+    });
+    model.answerChat();
+    await chat;
+    return enqueued;
+  };
 
   const completedRuns = () => new ReflectionMetacognitionJournalStore(
     resolveReflectionMetacognitionJournalPath(dataDir),
@@ -256,16 +273,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
 
   it('starts a run somebody asked for right after the chat turn, and waits only once it was cut off', async () => {
     const companion = startCompanion();
-    model.chatTakes = new Promise((resolve) => { model.answerChat = resolve; });
-    const chat = companion.chat();
-    await vi.waitFor(() => expect(model.chatCalls).toBe(1));
-    const { details } = await companion.schedule({ action: 'run_template', template_id: 'daily-review' });
-    companion.queue.enqueue({
-      ...details.deferredAction,
-      id: 'asked-for', channelId: 'api:partner:session-1', sourceMessageId: 'chat-1', inferredAt: Date.now(),
-    });
-    model.answerChat();
-    await chat;
+    await askDuringChat(companion, 'asked-for');
 
     model.partnerWritesDuringCall = 3;
     await companion.pass(MINUTE);
@@ -385,6 +393,88 @@ describe('scheduled reflection cut off by a chat turn', () => {
     expect(completedRuns()).toHaveLength(2);
   });
 
+  it.each(['cut off', 'killed'])('does not bring back a run that was %s and then cancelled by the operator', async (interruption) => {
+    await startCompanion().pass(DAY);
+    model.forgetCalls();
+
+    let companion = startCompanion();
+    if (interruption === 'cut off') {
+      model.partnerWritesDuringCall = 3;
+      await companion.pass(DAY);
+      model.partnerWritesDuringCall = 0;
+    } else {
+      model.toolTurnHangs = true;
+      void companion.pass(DAY);
+      await vi.waitFor(() => expect(model.toolTurnCalls).toBe(3));
+      model.toolTurnHangs = false;
+      companion = startCompanion();
+    }
+    // What the Garden's action pipe calls.
+    expect(companion.queue.cancel(SCHEDULED_RUN)).toBe(true);
+
+    const restarted = startCompanion();
+    expect(restarted.queue.listQueued()).toEqual([]);
+    await restarted.chat();
+    await restarted.pass(4 * HOUR, 10 * MINUTE);
+    expect(model.toolTurnCalls).toBe(3);
+    expect(model.deliberationCalls).toBe(0);
+    expect(completedRuns()).toHaveLength(1);
+  });
+
+  it.each(['tool turn', 'deliberation'])('does not bring back a run whose %s failed for another reason', async (step) => {
+    await startCompanion().pass(DAY);
+    model.forgetCalls();
+
+    const failing = startCompanion();
+    const outage = new Error('The provider is down');
+    if (step === 'tool turn') model.toolTurnError = outage;
+    else model.deliberationError = outage;
+    await failing.pass(DAY);
+    expect(failing.scheduler.getTask('reflection:daily-review')).toMatchObject({ lastOutcome: 'failed' });
+    model.toolTurnError = undefined;
+    model.deliberationError = undefined;
+
+    const restarted = startCompanion();
+    expect(restarted.queue.listQueued()).toEqual([]);
+    await restarted.chat();
+    await restarted.pass(4 * HOUR, 10 * MINUTE);
+    expect(model.deliberationCalls).toBe(0);
+    // The next slot starts a new run.
+    await restarted.pass(DAY, HOUR);
+    expect(completedRuns()).toHaveLength(2);
+  });
+
+  it.each(['the same process', 'a restarted process'])('keeps what a waiting run has done when the companion is asked for it again in %s', async (process) => {
+    let companion = startCompanion();
+    expect(await askDuringChat(companion, 'asked-first')).toBe('queued');
+    model.partnerWritesDuringCall = 3;
+    await companion.pass(MINUTE);
+    model.partnerWritesDuringCall = 0;
+    expect(model.toolRuns).toEqual(TOOL_TURN_RUNS);
+
+    if (process === 'a restarted process') companion = startCompanion();
+    expect(await askDuringChat(companion, 'asked-again')).toBe('deduplicated');
+    await companion.pass(4 * HOUR, 10 * MINUTE);
+
+    expect(model.toolTurnCalls).toBe(3);
+    expect(model.toolRuns).toEqual(TOOL_TURN_RUNS);
+    expect(completedRuns()).toHaveLength(1);
+  });
+
+  it('does not repeat the tools of a second request that joined a waiting run', async () => {
+    const companion = startCompanion();
+    expect(await askDuringChat(companion, 'asked-first')).toBe('queued');
+    // Asked for again while nobody is being answered: this one starts, and is cut off after its tools.
+    model.partnerWritesDuringCall = 3;
+    const { details } = await companion.schedule({ action: 'run_template', template_id: 'daily-review' });
+    model.partnerWritesDuringCall = 0;
+    expect(details.deferredAction).toMatchObject({ dedupeKey: companion.queue.listQueued()[0]!.dedupeKey });
+    await companion.pass(4 * HOUR, 10 * MINUTE);
+
+    expect(model.toolRuns).toEqual(TOOL_TURN_RUNS);
+    expect(completedRuns()).toHaveLength(1);
+  });
+
   it('ends a run without a deliberation as failed instead of acting twice, also across a restart', async () => {
     useOnlyDailyReview('standard');
     await startCompanion().pass(DAY);
@@ -418,6 +508,7 @@ class ScriptedModel {
   /** The partner writes while this model call of the tool turn is under way; 0 for never. */
   partnerWritesDuringCall = 0;
   toolTurnHangs = false;
+  toolTurnError: Error | undefined;
   deliberationIsPreempted = false;
   deliberationError: Error | undefined;
   chatCalls = 0;
@@ -441,6 +532,7 @@ class ScriptedModel {
         return answer('I am here.');
       }
       this.toolTurnCalls += 1;
+      if (this.toolTurnError) throw this.toolTurnError;
       const done = context.messages.filter(message => message.role === 'toolResult').length;
       const next = TOOL_TURN[done];
       const isCutOff = this.partnerWritesDuringCall === done + 1;

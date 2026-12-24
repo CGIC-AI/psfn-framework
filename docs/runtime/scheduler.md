@@ -172,9 +172,10 @@ template as an `every` scheduler task (id `reflection:<templateId>`, availabilit
 recovers each template's last-run anchor from the metacognition journal's
 `reflection_run` entries and from the scheduled starts in the reflection process log, so a
 restart after a missed wall-clock slot fires the missed slot exactly once (`lastRunAt`) or
-falls back to `skipFirstRun`. A slot counts as used once its run has started: after a
-restart, a run that did not finish goes on through the durable queue and is not fired
-again. Execution guards:
+falls back to `skipFirstRun`. A slot counts as used once its run has started. After a
+restart, a run whose process was killed goes on through the durable queue; a run that failed,
+or that the operator cancelled while it waited there, is over until the next slot. Execution
+guards:
 
 - **Rapid-fire loop guard**: non-manual runs are limited to 4 executions per 60 s window;
   exceeding it throws `ReflectionTemplateLoopGuardError` and suppresses the template for a
@@ -182,7 +183,8 @@ again. Execution guards:
 - **Busy deferral**: a run that hits a busy-turn error goes on as a
   `DEFERRED_REFLECTION_ACTION_KIND` post-turn action (`heartbeat.run_template` — a
   deliberately legacy spelling for durable queue rows). Scheduled and manual runs of one
-  template have separate queue entries. Without the durable queue the run fails.
+  template have separate queue entries. A second manual request joins the entry that still
+  waits, and its tool turn is not repeated. Without the durable queue the run fails.
 - **Quiet window**: a deferred scheduled run, or a manual run that was cut off once, waits
   until nobody has written for the owner's episodic `inactivityThresholdMinutes`; starting
   earlier would only get it cut off again. A deferred run has three attempts, and waiting
@@ -206,9 +208,10 @@ two modes:
   with the template's `deliberation` caps (rounds, total tokens, wall time, voices,
   USD-per-token). Recoverable evidence-grounding exhaustion degrades the run with
   metacognitive flags instead of failing it. Every call of a deliberation starts with the
-  same bytes, so a provider can serve them from its prefix cache: the authoritative system
-  prompt, then the reflection context, then what earlier calls wrote. The instruction of the
-  stage, voice or aggregator comes last, as a message with the role `user`.
+  same bytes: the authoritative system prompt, then the reflection context, then what earlier
+  calls wrote. The instruction of the stage, voice or aggregator comes last, as a message with
+  the role `user`. This saves money on providers that cache prefixes on their own. Claude
+  caches only up to a marked block; the system prompt is one, the reflection context is not.
 
 Outputs persist durably: reflection journal, daily journal, metacognition journal
 (`reflection_run` rows that double as cadence anchors), discrepancy journal (verbatim,

@@ -4,6 +4,7 @@ import {
   type GardenRouteAuthorization,
 } from './garden-route-authorization.js';
 import type { GardenForwardMethod } from './garden-route-types.js';
+import { MODEL_USAGE_GROUP_DIMENSIONS } from '../../shared/telemetry/model-usage-attribution.js';
 export {
   GARDEN_FORWARD_METHODS,
   GARDEN_RESOURCE_AREAS,
@@ -70,20 +71,26 @@ const modelUsageQuery = Object.freeze({
   groupBy: Object.freeze({ cardinality: 'multiple' as const, maxValues: 2 }),
 });
 
+/** What the accounting pages keep in their own address, so that a reload or a bookmark shows the same view. */
+const accountingPageQuery = singleton([
+  'tab', 'range', 'timezone', 'since', 'until', 'bucket', 'groupBy', 'sortBy', 'sortDirection', 'eventOrder',
+  ...MODEL_USAGE_GROUP_DIMENSIONS.map(dimension => `filter.${dimension}`),
+]);
+
 const queryPolicies: Readonly<Partial<Record<string, Readonly<Partial<Record<string, GardenQueryFieldPolicy>>>>>> =
   Object.freeze({
     '/autonomy': singleton(['tab']),
-    '/charge-budget': singleton(['tab']),
+    '/charge-budget': accountingPageQuery,
     '/chat': singleton(['tab']),
     '/contacts': singleton(['tab']),
     '/identity': singleton(['tab']),
     '/inbox': singleton(['tab']),
     '/memory': singleton(['tab']),
-    '/models': singleton(['tab']),
+    '/models': accountingPageQuery,
     '/places': singleton(['tab']),
     '/subsystem-health': singleton(['tab']),
-    '/tools': singleton(['tab']),
-    '/wiki': singleton(['tab']),
+    '/tools': singleton(['tab', 'surface']),
+    '/wiki': singleton(['tab', 'scope', 'site']),
     '/api/admin/audit/history': singleton([
       'limit', 'offset', 'actionType', 'decision', 'timeRange', 'source', 'query',
     ]),

@@ -10,6 +10,7 @@
   import UsageEventsTable from './UsageEventsTable.svelte';
   import UsageMetricCards from './UsageMetricCards.svelte';
   import {
+    accountingPageSearch,
     accountingStateFromSearchParams,
     accountingStateToSearchParams,
     buildChargeCostQuery,
@@ -63,8 +64,7 @@
 
   function updateUrl(source: AccountingQueryState): void {
     const url = new URL(window.location.href);
-    const next = accountingStateToSearchParams(source);
-    url.search = next.toString();
+    url.search = accountingPageSearch(source);
     window.history.replaceState(window.history.state, '', url);
   }
 

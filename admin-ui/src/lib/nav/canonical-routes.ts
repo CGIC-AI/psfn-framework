@@ -1,3 +1,4 @@
+import { withQuery } from '$lib/api/query';
 import { parseCompanionGardenScope } from '$lib/fleet/companion-scope';
 
 export const INBOX_TABS = [
@@ -323,7 +324,7 @@ export function canonicalGardenDestination(
     const requestedTab = params.get('tab');
     const targetTab: ModelsTabId = requestedTab === 'token-usage' ? 'token-usage' : 'charges';
     params.set('tab', targetTab);
-    return scopedDestination(pathname, `/models?${params.toString()}`);
+    return scopedDestination(pathname, withQuery('/models', params));
   }
   if (innerPath === '/fleet-costs') {
     return scopedDestination(pathname, canonicalModelsPath('fleet-costs'));

@@ -109,6 +109,16 @@ describe('gateway fleet portal routes', () => {
     expect(harness.ui.servePage).toHaveBeenCalledOnce();
   });
 
+  it('serves the page at the addresses it writes itself, so that a reload shows the same view', async () => {
+    const harness = await start(async () => projection());
+    for (const query of [
+      'view=costs',
+      'view=costs&range=custom&timezone=America%2FNew_York&bucket=day&since=2026-07-01&until=2026-07-18',
+    ]) {
+      expect((await request(harness.port, `/fleet?${query}`)).status).toBe(200);
+    }
+  });
+
   it('returns only the bounded no-store projection from the JSON route', async () => {
     const harness = await start(async () => projection());
     const response = await request(harness.port, '/v1/fleet/portal');
@@ -160,6 +170,8 @@ describe('gateway fleet portal routes', () => {
 
     const harness = await start(async () => projection());
     expect((await request(harness.port, '/fleet?target=anything')).status).toBe(404);
+    expect((await request(harness.port, '/fleet?view=costs&target=anything')).status).toBe(404);
+    expect((await request(harness.port, '/v1/fleet/portal?view=costs')).status).toBe(404);
     expect((await request(harness.port, '/v1/fleet/portal/')).status).toBe(404);
   });
 });

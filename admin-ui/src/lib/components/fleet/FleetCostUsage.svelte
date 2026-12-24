@@ -15,10 +15,10 @@
     type FleetModelUsageData,
     type FleetModelUsageQuery,
   } from '$lib/api/endpoints/fleet-model-usage';
-  import { serializeModelUsageQuery } from '$lib/api/endpoints/model-usage-query';
   import FleetCostResults from './FleetCostResults.svelte';
   import {
     FLEET_COST_RANGE_OPTIONS,
+    fleetCostPageSearch,
     normalizeFleetCostRange,
     selectFleetCostGardenPath,
   } from '$lib/fleet/fleet-costs';
@@ -77,17 +77,8 @@
   }
 
   function updateUrl(state: AccountingQueryState): void {
-    const params = new URLSearchParams({
-      range: state.range,
-      timezone: state.timezone,
-      bucket: state.bucket,
-    });
-    if (state.range === 'custom') {
-      params.set('since', state.customSinceDate);
-      params.set('until', state.customUntilDate);
-    }
     const url = new URL(window.location.href);
-    url.search = serializeModelUsageQuery(params);
+    url.search = fleetCostPageSearch(state, url.search);
     window.history.replaceState(window.history.state, '', url);
   }
 

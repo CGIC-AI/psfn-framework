@@ -1073,6 +1073,7 @@ export class AdminSettingsDataService implements AdminSettingsService {
     this.validateHttpUrlField(payload, 'importProcessingLocalEndpointUrl', errors);
     this.validateHttpUrlField(payload, 'chatApiBaseUrl', errors);
     this.validateHttpUrlField(payload, 'comfyUiBaseUrl', errors);
+    this.validateHttpUrlField(payload, 'speechServerUrl', errors);
     this.validateCompositionalPolicyField(payload, errors);
     this.validateImageWorkflowsField(payload, errors);
     this.validateModelPurposeSelectionField(payload, errors);

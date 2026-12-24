@@ -86,7 +86,11 @@ export const COMPANION_SETTINGS_OVERLAY_WHITELIST = [
   'deepgramSttEndpoint',
   'deepgramListenEndpoint',
   'elevenLabsModelId',
+  'elevenLabsSttModelId',
   'elevenLabsEndpointBase',
+  // The speech server's URL and models stay global with its one key; each
+  // companion only picks a voice.
+  'speechServerVoice',
   // Model selection (catalog and credentials remain gateway-global).
   // LLM/vision lane selection (23pp) is a purpose → models.json slot key.
   // The models.json catalog/registry and all provider keys stay gateway-global;

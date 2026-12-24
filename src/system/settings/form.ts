@@ -593,11 +593,38 @@ export function parseSettingsForm(
       settings.elevenLabsModelId = elevenLabsModelIdRaw.trim();
     }
 
+    const elevenLabsSttModelIdRaw = params.get('elevenLabsSttModelId');
+    if (elevenLabsSttModelIdRaw !== null) {
+      settings.elevenLabsSttModelId = elevenLabsSttModelIdRaw.trim();
+    }
+
     const elevenLabsEndpointBaseRaw = params.get('elevenLabsEndpointBase');
     if (elevenLabsEndpointBaseRaw !== null) {
       const endpointUrl = elevenLabsEndpointBaseRaw.trim();
       settings.elevenLabsEndpointBase = endpointUrl;
       validateHttpUrl('elevenLabsEndpointBase', endpointUrl);
+    }
+
+    const speechServerUrlRaw = params.get('speechServerUrl');
+    if (speechServerUrlRaw !== null) {
+      const endpointUrl = speechServerUrlRaw.trim();
+      settings.speechServerUrl = endpointUrl;
+      validateHttpUrl('speechServerUrl', endpointUrl);
+    }
+
+    const speechServerSttModelRaw = params.get('speechServerSttModel');
+    if (speechServerSttModelRaw !== null) {
+      settings.speechServerSttModel = speechServerSttModelRaw.trim();
+    }
+
+    const speechServerTtsModelRaw = params.get('speechServerTtsModel');
+    if (speechServerTtsModelRaw !== null) {
+      settings.speechServerTtsModel = speechServerTtsModelRaw.trim();
+    }
+
+    const speechServerVoiceRaw = params.get('speechServerVoice');
+    if (speechServerVoiceRaw !== null) {
+      settings.speechServerVoice = speechServerVoiceRaw.trim();
     }
   };
 

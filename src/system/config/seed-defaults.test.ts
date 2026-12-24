@@ -66,6 +66,10 @@ describe('seed defaults', () => {
     expect(defaults.analysisWorkbenchMaxSubQueries).toBe(60);
     expect(defaults.fsReadMaxBytes).toBe(100_000);
     expect(defaults.deepgramModel).toBe('nova-3');
+    // No address ships: the operator's own speech server stays off until one is set.
+    expect(defaults.speechServerUrl).toBe('');
+    expect(defaults.speechServerTtsModel).toBe('omnivoice');
+    expect(defaults.speechServerVoice).toBe('companion-default');
     expect(defaults.openRouterModelsApiUrl).toBe('https://openrouter.ai/api/v1/models');
     expect(defaults.embeddingProvider).toBe('transformers');
     expect(defaults.embeddingModel).toBe('Xenova/all-MiniLM-L6-v2');

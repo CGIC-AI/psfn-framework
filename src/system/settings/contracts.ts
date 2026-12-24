@@ -325,7 +325,12 @@ export interface EditableSettings {
   deepgramSttEndpoint?: string;
   deepgramListenEndpoint?: string;
   elevenLabsModelId?: string;
+  elevenLabsSttModelId?: string;
   elevenLabsEndpointBase?: string;
+  speechServerUrl?: string;
+  speechServerSttModel?: string;
+  speechServerTtsModel?: string;
+  speechServerVoice?: string;
   voiceSessionTimeoutMs?: number;
   voiceMaxFrameBytes?: number;
   voiceMaxPendingFrames?: number;
@@ -486,7 +491,12 @@ export const RUNTIME_SETTINGS_KEYS = [
   'deepgramSttEndpoint',
   'deepgramListenEndpoint',
   'elevenLabsModelId',
+  'elevenLabsSttModelId',
   'elevenLabsEndpointBase',
+  'speechServerUrl',
+  'speechServerSttModel',
+  'speechServerTtsModel',
+  'speechServerVoice',
   'voiceSessionTimeoutMs',
   'voiceMaxFrameBytes',
   'voiceMaxPendingFrames',

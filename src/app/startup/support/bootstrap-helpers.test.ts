@@ -352,6 +352,7 @@ describe('resolveRuntimeVoiceProviderGate', () => {
       credentialVault: createEnvCredentialVault({
         DEEPGRAM_API_KEY: 'deepgram-key',
         ELEVENLABS_API_KEY: 'elevenlabs-key',
+        SPEECH_SERVER_API_KEY: 'speech-server-key',
       }),
       sttProvider: 'deepgram',
       ttsProvider: 'elevenlabs',
@@ -367,6 +368,7 @@ describe('resolveRuntimeVoiceProviderGate', () => {
 
     expect(config.deepgramApiKey).toBe('deepgram-key');
     expect(config.elevenLabsApiKey).toBe('elevenlabs-key');
+    expect(config.speechServerApiKey).toBe('speech-server-key');
     expect(resolveRuntimeVoiceProviderGate(config)).toEqual({
       sttProvider: 'deepgram',
       ttsProvider: 'elevenlabs',

@@ -53,6 +53,12 @@ export async function hydrateSecretBearingConfig(
     'ELEVENLABS_API_KEY',
     env,
   );
+  config.speechServerApiKey = resolveInlineOrEnvCredential(
+    config.speechServerApiKey,
+    config.credentialVault,
+    'SPEECH_SERVER_API_KEY',
+    env,
+  );
   config.falApiKey = resolveInlineOrEnvCredential(
     config.falApiKey,
     config.credentialVault,

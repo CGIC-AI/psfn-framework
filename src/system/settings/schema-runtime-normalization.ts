@@ -1415,7 +1415,12 @@ function normalizeVoiceSettings(
   normalizeTrimmedStringSetting(normalized, settings, 'deepgramSttEndpoint');
   normalizeTrimmedStringSetting(normalized, settings, 'deepgramListenEndpoint');
   normalizeTrimmedStringSetting(normalized, settings, 'elevenLabsModelId');
+  normalizeTrimmedStringSetting(normalized, settings, 'elevenLabsSttModelId');
   normalizeTrimmedStringSetting(normalized, settings, 'elevenLabsEndpointBase');
+  normalizeTrimmedStringSetting(normalized, settings, 'speechServerUrl');
+  normalizeTrimmedStringSetting(normalized, settings, 'speechServerSttModel');
+  normalizeTrimmedStringSetting(normalized, settings, 'speechServerTtsModel');
+  normalizeTrimmedStringSetting(normalized, settings, 'speechServerVoice');
   if ('voiceReplySegmenter' in settings) {
     const value = expectRecord(
       settings.voiceReplySegmenter,

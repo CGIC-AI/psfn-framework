@@ -1609,6 +1609,27 @@ describe('settings', () => {
       expect(config.deepgramModel).toBeUndefined();
     });
 
+    it('save → load → apply carries the speech server settings to the runtime config', () => {
+      const speechServer = {
+        elevenLabsSttModelId: 'scribe_v3_live',
+        speechServerUrl: 'http://speech.example.test:9100',
+        speechServerSttModel: 'parakeet-tdt-0.6b-v3',
+        speechServerTtsModel: 'omnivoice',
+        speechServerVoice: 'lyra',
+      };
+      saveSettings(tempDir, speechServer);
+
+      const loaded = loadSettings(tempDir);
+      expect(loaded).toMatchObject(speechServer);
+
+      const config = makeConfig();
+      applySettings(config, loaded);
+      expect(config).toMatchObject(speechServer);
+
+      applySettings(config, { speechServerUrl: '' });
+      expect(config.speechServerUrl).toBeUndefined();
+    });
+
     it('save → load → apply preserves plugin STT provider ids', () => {
       saveSettings(tempDir, {
         sttProvider: 'plugin-test',
@@ -1754,6 +1775,23 @@ describe('settings', () => {
       expect(errors[0]).toContain('Legacy model settings');
       expect(settings.primaryModel).toBeUndefined();
       expect(settings.primaryMaxTokens).toBe(4096);
+    });
+
+    it('accepts a private http address for the speech server and rejects other schemes', () => {
+      const [settings, errors] = parseSettingsForm(new URLSearchParams({
+        speechServerUrl: ' http://192.0.2.10:9100 ',
+        speechServerVoice: ' lyra ',
+      }));
+      expect(errors).toEqual([]);
+      expect(settings).toMatchObject({
+        speechServerUrl: 'http://192.0.2.10:9100',
+        speechServerVoice: 'lyra',
+      });
+
+      const [, schemeErrors] = parseSettingsForm(new URLSearchParams({
+        speechServerUrl: 'file:///srv/speech',
+      }));
+      expect(schemeErrors).toEqual(['speechServerUrl must use http or https']);
     });
 
     it('rejects removed context control form fields', () => {

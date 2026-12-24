@@ -162,6 +162,7 @@ export function voiceProviderEnvName(kind: 'stt' | 'tts', providerId: string): s
   const normalized = providerId.trim().toLowerCase();
   if (normalized === 'deepgram') return 'DEEPGRAM_API_KEY';
   if (normalized === 'elevenlabs') return 'ELEVENLABS_API_KEY';
+  if (normalized === 'speech_server') return 'SPEECH_SERVER_API_KEY';
   // echo and any keyless provider need no secret.
   void kind;
   return undefined;

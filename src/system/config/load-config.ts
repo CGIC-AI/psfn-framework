@@ -600,7 +600,15 @@ function loadConfigForMode(
       : {}),
     elevenLabsVoiceId: env.ELEVENLABS_VOICE_ID,
     elevenLabsModelId: undefined,
+    elevenLabsSttModelId: undefined,
     elevenLabsEndpointBase: undefined,
+    speechServerUrl: undefined,
+    ...(materializeEnvBackedSecrets
+      ? { speechServerApiKey: resolveOptionalEnvCredential(credentialVault, 'SPEECH_SERVER_API_KEY', env) }
+      : {}),
+    speechServerSttModel: undefined,
+    speechServerTtsModel: undefined,
+    speechServerVoice: undefined,
     ...(materializeEnvBackedSecrets
       ? { falApiKey: resolveOptionalEnvCredential(credentialVault, 'FAL_API_KEY', env) }
       : {}),

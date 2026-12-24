@@ -61,5 +61,7 @@ export default defineConfig({
     exclude: resolveVitestExclude(),
     setupFiles: ['./src/test-support/fleet-auth-persistence-boundary.ts'],
     testTimeout: 10_000,
+    // A Postgres test file waits for a free container inside its start hook.
+    hookTimeout: 60_000,
   },
 });

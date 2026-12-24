@@ -5,6 +5,8 @@ import ts from 'typescript';
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs']);
 const EXCLUDED_DIRECTORIES = new Set([
   '.git',
+  '.svelte-kit',
+  'build',
   'coverage',
   'dist',
   'node_modules',

@@ -140,15 +140,18 @@ The case sends an interactive turn and a vision turn and checks that each was
 charged to the model its owner slot names. It cannot cause a background charge:
 the runtime queues no post-turn work for testing-harness turns. For the background
 lane it takes the newest emotion appraisal that an ordinary turn caused and that
-finished in the last 24 hours. That job must have succeeded, and its model call must
-be booked under its source turn, on the background lane, on the model that owns
-`background`. The case reads ids, states and charges, never the conversation.
+finished in the last 24 hours and since the agent last started, because an older
+charge says nothing about the running build. That job must have succeeded, and its
+model call must be booked under its source turn, on the background lane, on the
+model that owns `background`. The case reads ids, states and charges, never the conversation.
 
 Without such an appraisal the case reports `coverage_hole` with
 `unmet_precondition:ordinary_appraisal`, and only after the interactive and vision
-charges have passed. To close it, talk to the companion from an ordinary client until
+charges have passed. It reports the same when `/health` does not say how long the
+agent has been up. To close it, talk to the companion from an ordinary client until
 its mood changes clearly (the first turn after a restart only sets the reference, see
-[emotion.md](faculties/emotion.md)), then rerun the case within a day.
+[emotion.md](faculties/emotion.md)), then rerun the case within a day and before the
+next restart.
 
 `PSFN_MODEL_LANE_DISPATCH_TIMEOUT_MS` (default 300000) bounds both turns and the
 reads. Raise it for a slow provider.
@@ -629,7 +632,7 @@ Every finding — hers or the harness's — becomes a structured record: **Sever
 | July hardening — DNLL owner migration upgrade path (dut9/k8si/kk6k) | own staged upgrade session | pre-upgrade owner snapshot → ship RC over an existing deployment → assert scheduler/caretaker owner migration; never a fresh-bootstrap round rider | staged session — fresh-bootstrap lanes never execute migration code |
 | July hardening — Voice reply streaming and barge-in (mmo9.8/mmo9.6) | kube, autonomous | operator voice session: committed-segment VoiceReplyStream plus preemptive interrupt/cancel | operator-eyes; voice ceremony not scriptable headless |
 | July hardening — Preemptable provider capacity admission (mmo9.5) | local + Pi-class, spot check | partner free-play load drives the admission controller to preempt under capacity pressure; observed via perf telemetry | needs real load; Pi-class blind spot |
-| July hardening — Boundary spend accounting and model-lane routing (mmo9.7.3) | local + kube, all tiers | harness: case-owned chat and vision turn IDs plus the source turn of the newest ordinary emotion appraisal are cross-checked in `model_usage_events` against models.json owner slots | config-resolved model ids, never hardcoded; unrelated concurrent background rows cannot satisfy the proof; no ordinary appraisal within 24 hours is a coverage hole |
+| July hardening — Boundary spend accounting and model-lane routing (mmo9.7.3) | local + kube, all tiers | harness: case-owned chat and vision turn IDs plus the source turn of the newest ordinary emotion appraisal are cross-checked in `model_usage_events` against models.json owner slots | config-resolved model ids, never hardcoded; unrelated concurrent background rows cannot satisfy the proof; no ordinary appraisal within 24 hours and since the agent started is a coverage hole |
 | July hardening — Garden UX wave 2 (irzz) | both | Garden behavioral sweep over the reworked settings, IA, and navigation routes | operator-eyes UX; behavior, not HTTP 200s |
 | July hardening — Settings save preserves backup.json encryption block (irzz.1) | local, all tiers | harness: snapshot backup.json, drive a unified settings save, assert the required encryption block survives | irzz.1 regression shape |
 | July hardening — Backup GFS retention (q9ra) | local | `verify:backup-restore` floor plus operator check of grandfather-father-son pruning against backup.json retention counts | retention pruning verified out-of-round |

@@ -283,9 +283,10 @@ with that request id, and no error text reaches the browser.*
 
 Browser frames have the exact top-level shape
 `{schemaVersion: 1, requestId, action, resource, body}`. The first frame on a
-fresh socket must be `session.configure` with exactly
-`eventCapabilities: ['approvals.v2']`; only after that does the server send
-the single `session.ready` frame carrying server-owned device and place
+fresh socket must be `session.configure` with `eventCapabilities`: first
+`approvals.v2`, then any of `reply.deltas.v1`, `thread.history.v1` and
+`embodiment.v1`, each at most once and in this order. Only after that does the
+server send the single `session.ready` frame carrying server-owned device and place
 presentation (from the satellite claim's endpoint display name and static
 location label), the advertised capability ceiling, telemetry scopes, and the
 negotiated event capabilities. The authenticated gateway sends only:
@@ -293,7 +294,8 @@ negotiated event capabilities. The authenticated gateway sends only:
 - one exact server-owned `session.ready` attachment presentation;
 - one exact correlated `result` for each action;
 - `event` frames for subscribed companion events (approval lifecycle, artifact
-  creation, tool activity, emotion snapshots) filtered to the negotiated
+  creation, tool activity, emotion snapshots, and with `embodiment.v1` the
+  [movements of her body](./embodiment.md)) filtered to the negotiated
   telemetry scopes;
 - audio stream control frames (`audio.ready`, `audio.ack`, `audio.turn.*`,
   `audio.stopped`) when the audio ingress is active.

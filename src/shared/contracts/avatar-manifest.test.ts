@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { avatarFilePath, avatarManifestPath, parseAvatarManifest } from './avatar-manifest.js';
+import { parseEmbodimentAction } from './embodiment-action.js';
 
 const COMPANION = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
 const MODEL = {
@@ -45,6 +47,16 @@ describe('avatar manifest contract', () => {
       ['a'.repeat(64), { id: 'desk', file: 'models/desk.vrm', bytes: 1_200 }],
       ['b'.repeat(64), { id: 'glad', file: 'motions/glad.vrma', bytes: 340 }],
     ]);
+  });
+
+  it('accepts both examples of docs/channels/embodiment.md', () => {
+    const page = readFileSync(new URL('../../../docs/channels/embodiment.md', import.meta.url), 'utf8');
+    const [action, manifest, ...others] = [...page.matchAll(/^```json\n(.*?)^```$/gmsu)]
+      .map(([, block]) => JSON.parse(block!) as unknown);
+
+    expect(parseEmbodimentAction(action)).toEqual(action);
+    expect(parseAvatarManifest(manifest).files.size).toBe(5);
+    expect(others).toEqual([]);
   });
 
   it('names one path for the manifest and one for every file', () => {

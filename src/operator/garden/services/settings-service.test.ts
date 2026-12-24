@@ -551,6 +551,24 @@ describe('AdminSettingsDataService', () => {
     expect(loadSettings(root).modelPurposeSelection).toBeUndefined();
   });
 
+  it('refuses a models.json save without the slot the companion is pinned to, until the pin is gone', async () => {
+    const root = makeTempDir();
+    const service = buildService(buildConfig(root));
+    expect(await service.updateSettings(JSON.stringify({ modelPurposeSelection: { chat: 'extraction' } }))).toMatchObject({ ok: true });
+    const before = loadModelsConfig(root).modelRegistry;
+    const without = JSON.stringify(before).replace('"id":"extraction"', '"id":"renamed"');
+    expect(without).toContain('"id":"renamed"');
+
+    expect(await service.saveSubConfigJson('models', without)).toEqual({
+      ok: false,
+      message: expect.stringContaining('modelPurposeSelection.chat references slot "extraction"'),
+    });
+    expect(loadModelsConfig(root).modelRegistry).toEqual(before);
+
+    await service.updateSettings(JSON.stringify({ modelPurposeSelection: null }));
+    expect(await service.saveSubConfigJson('models', without)).toMatchObject({ ok: true });
+  });
+
   it('rejects model purpose selections with unknown purpose keys (23pp)', async () => {
     const root = makeTempDir();
     const service = buildService(buildConfig(root));

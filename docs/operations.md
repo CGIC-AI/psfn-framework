@@ -740,6 +740,12 @@ to parse, or a screener selection that would not start, is logged and the
 running selection stays. Other owner files load at startup and need a restart
 after a direct edit unless their own section says otherwise.
 
+A companion does not take over an edit that drops a slot its
+`modelPurposeSelection` uses: its Garden shows `models` as diverged and names the
+slot. The gateway has taken the edit over by then and refuses the calls that ask
+for that slot, so put the slot back, or change the selection and restart the
+agent. A Garden refuses a save that would do this to its own companion.
+
 ## Owner-file contract upgrades
 
 A release that adds a required owner-file field ships two things: the field's

@@ -321,7 +321,7 @@ describe('prepareAgentStartupContext', () => {
     }
   });
 
-  it('keeps the companion on its model, and says so, when its selection points at a slot the change removes', () => {
+  it('refuses a models.json change that removes the slot the companion is pinned to, and says so', () => {
     const { context, systemDataDir } = prepareContext({ modelPurposeSelection: { chat: 'vision' } });
 
     try {

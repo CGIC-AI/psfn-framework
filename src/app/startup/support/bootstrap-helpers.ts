@@ -151,9 +151,9 @@ export function createCompanionCoreConfig(config: SubstrateConfig): CoreSubstrat
   };
   hooks.refreshModels = (registry) => {
     if (registry) {
-      // Startup refuses a selection the registry cannot serve, and every turn would
-      // fail on it here. Refused before anything changes, the companion keeps its
-      // models and the Garden reports the change as diverged.
+      // Startup refuses a selection the registry cannot serve, and so does the gateway
+      // on every call. Refused before anything changes, the change is reported as
+      // diverged, with the slot to fix, and not as applied.
       assertModelPurposeSelectionResolvable({ modelPurposeSelection: coreConfig.modelPurposeSelection, modelRegistry: registry });
       applySettings(config, { modelRegistry: registry });
       applySettings(coreConfig, { modelRegistry: registry });

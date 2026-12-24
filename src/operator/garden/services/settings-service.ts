@@ -7,6 +7,7 @@ import {
   type EditableSettings,
   hasModelSettings,
   MOOD_CONGRUENCE_WEIGHT_RANGE,
+  normalizeCanonicalModelRegistry,
   normalizeEditableSettings,
   REMOVED_RUNTIME_SETTINGS_KEYS,
   splitSettingsByDomain,
@@ -238,6 +239,13 @@ export async function applyAdminModelsConfigMutation(options: {
 }): Promise<SettingsMutationResult> {
   const { config, configStore, payload, systemDataWriter } = options;
   try {
+    // The gateway serves calls from the saved file and refuses a slot it no longer
+    // offers, and so does the next startup. Never save a file that drops a slot
+    // this companion is pinned to.
+    assertModelPurposeSelectionResolvable({
+      modelPurposeSelection: config.modelPurposeSelection,
+      modelRegistry: normalizeCanonicalModelRegistry(payload, 'models.json'),
+    });
     const saved = systemDataWriter
       ? await systemDataWriter.writeSystemData({
           kind: 'owner_file',

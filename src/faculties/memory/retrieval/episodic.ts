@@ -38,6 +38,7 @@ import type {
   EpisodicRetrievalChain,
   EpisodicRetrievalStore,
 } from './episodic-types.js';
+import { readRetained } from './read-retained.js';
 import { positiveIntegerOr } from '../../../shared/utils/numeric.js';
 
 export { cloneEpisodicRetrievalChain } from './episodic-cloning.js';
@@ -128,8 +129,6 @@ export interface EpisodicTimelineInput {
   canonicalContactId?: string;
   accessScope?: RetrievalAccessScope;
   scopeQuery?: MemoryScopeQuery;
-  includeEpisode?: (episode: Episode) => boolean;
-  includeArc?: (arc: EpisodeArc) => boolean;
   limit?: number;
   scanLimit?: number;
   maxDepth?: number;
@@ -460,6 +459,7 @@ export async function retrieveEpisodicTimeline(
     2,
     positiveIntegerOr(input.maxEpisodesPerRoot, episodicPolicy.timelineMaxEpisodesPerRoot),
   );
+  const quarantineFilter = input.sessionQuarantineFilter ?? null;
   const visibilityInput: EpisodicRetrievalInput = {
     contextText: '',
     channelId: input.channelId,
@@ -468,15 +468,20 @@ export async function retrieveEpisodicTimeline(
     ...(input.canonicalContactId ? { canonicalContactId: input.canonicalContactId } : {}),
     ...(input.accessScope ? { accessScope: input.accessScope } : {}),
     ...(input.scopeQuery ? { scopeQuery: input.scopeQuery } : {}),
+    sessionQuarantineFilter: quarantineFilter,
   };
 
-  const scannedEpisodes = (await store.searchByTime({
-    ...(input.from ? { from: input.from } : {}),
-    ...(input.to ? { to: input.to } : {}),
+  const scannedEpisodes = (await readRetained({
     limit: scanLimit,
-  }))
-    .map(episode => parseEpisode(cloneEpisode(episode)))
-    .sort(compareEpisodesChronological);
+    readPage: async offset => (await store.searchByTime({
+      ...(input.from ? { from: input.from } : {}),
+      ...(input.to ? { to: input.to } : {}),
+      limit: scanLimit,
+      offset,
+    })).map(episode => parseEpisode(cloneEpisode(episode))),
+    rowId: episode => episode.id,
+    isRetained: episode => !isEpisodeQuarantined(quarantineFilter, episode),
+  })).sort(compareEpisodesChronological);
 
   const episodeIndex = new Map<string, Episode>();
   for (const episode of scannedEpisodes) {
@@ -491,7 +496,6 @@ export async function retrieveEpisodicTimeline(
       }
       return false;
     })
-    .filter(episode => input.includeEpisode?.(episode) !== false)
     .slice(0, limit);
   const inRangeEpisodeIds = new Set(visibleRoots.map(episode => episode.id));
   const entriesById = new Map<string, EpisodicTimelineEntry>();
@@ -524,11 +528,9 @@ export async function retrieveEpisodicTimeline(
     });
 
     for (const episode of chain.episodes.slice(1).sort(compareEpisodesChronological)) {
-      if (input.includeEpisode?.(episode) === false) continue;
       if (entriesById.has(episode.id)) continue;
       if (entriesById.size >= limit) break;
       const arc = findTimelineArcForEpisode(episode.id, chain.arcs);
-      if (arc && input.includeArc?.(arc) === false) continue;
       const linkedFromEpisodeId = arc
         ? (arc.sourceEpisodeId === episode.id ? arc.targetEpisodeId : arc.sourceEpisodeId)
         : undefined;
@@ -558,6 +560,7 @@ export interface EpisodeArcMembership {
 export interface EpisodeArcMembershipOptions {
   arcKind?: EpisodeArcKind;
   limit?: number;
+  offset?: number;
 }
 
 /**
@@ -576,6 +579,7 @@ export async function listEpisodeArcMemberships(
     direction: 'both',
     ...(options.arcKind ? { arcKind: options.arcKind } : {}),
     ...(options.limit !== undefined ? { limit: options.limit } : {}),
+    ...(options.offset !== undefined ? { offset: options.offset } : {}),
   })).map(arc => parseEpisodeArc(cloneEpisodeArc(arc)));
 
   const memberIds = [...new Set(arcs.flatMap(arc => [arc.sourceEpisodeId, arc.targetEpisodeId]))];
@@ -647,35 +651,45 @@ async function buildEpisodeChain(input: {
   const queue: Array<{ episode: Episode; depth: number }> = [
     { episode: input.root.episode, depth: 0 },
   ];
+  const quarantineFilter = input.input.sessionQuarantineFilter ?? null;
+  const resolveRelated = async (arc: EpisodeArc, episodeId: string): Promise<Episode> => (
+    await resolveEpisode(
+      input.store,
+      input.episodeIndex,
+      arc.sourceEpisodeId === episodeId ? arc.targetEpisodeId : arc.sourceEpisodeId,
+      arc.id,
+    )
+  );
 
   while (queue.length > 0 && episodes.length < input.maxEpisodesPerChain) {
     const current = queue.shift();
     if (!current || current.depth >= input.maxDepth) continue;
 
-    const relatedArcs = (await input.store.listEpisodeArcsForEpisode(current.episode.id, {
-      direction: 'both',
+    const relatedArcs = (await readRetained({
       limit: input.arcScanLimit,
-    }))
-      .map(arc => parseEpisodeArc(cloneEpisodeArc(arc)))
-      .sort(compareArcs);
+      readPage: async offset => (await input.store.listEpisodeArcsForEpisode(current.episode.id, {
+        direction: 'both',
+        limit: input.arcScanLimit,
+        offset,
+      })).map(arc => parseEpisodeArc(cloneEpisodeArc(arc))),
+      rowId: arc => arc.id,
+      isRetained: async (arc) => {
+        if (!quarantineFilter) return true;
+        if (isEpisodeArcQuarantined(quarantineFilter, arc)) {
+          input.input.onQuarantineWithheld?.({ kind: 'arc', id: arc.id });
+          return false;
+        }
+        const related = await resolveRelated(arc, current.episode.id);
+        if (!isEpisodeQuarantined(quarantineFilter, related)) return true;
+        input.input.onQuarantineWithheld?.({ kind: 'episode', id: related.id });
+        return false;
+      },
+    })).sort(compareArcs);
 
-    const quarantineFilter = input.input.sessionQuarantineFilter ?? null;
     for (const arc of relatedArcs) {
       if (episodes.length >= input.maxEpisodesPerChain) break;
-      if (isEpisodeArcQuarantined(quarantineFilter, arc)) {
-        input.input.onQuarantineWithheld?.({ kind: 'arc', id: arc.id });
-        continue;
-      }
-      const relatedEpisodeId = arc.sourceEpisodeId === current.episode.id
-        ? arc.targetEpisodeId
-        : arc.sourceEpisodeId;
-      if (visited.has(relatedEpisodeId)) continue;
-
-      const related = await resolveEpisode(input.store, input.episodeIndex, relatedEpisodeId, arc.id);
-      if (isEpisodeQuarantined(quarantineFilter, related)) {
-        input.input.onQuarantineWithheld?.({ kind: 'episode', id: related.id });
-        continue;
-      }
+      const related = await resolveRelated(arc, current.episode.id);
+      if (visited.has(related.id)) continue;
       if (!isEpisodeVisibleForTurn(related, input.input)) continue;
       if (input.input.scopeQuery?.mode === 'only' && !episodeMatchesScopeQuery(related, input.input.scopeQuery)) {
         continue;

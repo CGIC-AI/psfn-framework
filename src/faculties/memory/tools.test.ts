@@ -816,6 +816,7 @@ describe('createMemoryTool', () => {
       from: '2026-03-30T00:00:00.000Z',
       to: '2026-03-30T23:59:59.999Z',
       limit: 200,
+      offset: 0,
     });
     const text = resultText(fromAny(result));
     expect(text).toContain('Episodic timeline for date 2026-03-30');
@@ -839,6 +840,7 @@ describe('createMemoryTool', () => {
       from: '2026-03-30T11:00:00.000Z',
       to: '2026-03-30T13:00:00.000Z',
       limit: 200,
+      offset: 0,
     });
     const rangeText = resultText(fromAny(rangeResult));
     expect(rangeText).toContain('Noon garden plan');
@@ -1073,6 +1075,7 @@ describe('createMemoryTool', () => {
       from: '2026-03-30T00:00:00.000Z',
       to: '2026-03-30T23:59:59.999Z',
       limit: 517,
+      offset: 0,
     });
     expect(resultText(fromAny(result))).toContain('Policy-threaded episode');
   });
@@ -1114,6 +1117,7 @@ describe('createMemoryTool', () => {
       from: '2026-03-30T00:00:00.000Z',
       to: '2026-03-30T23:59:59.999Z',
       limit: 200,
+      offset: 0,
     });
   });
 

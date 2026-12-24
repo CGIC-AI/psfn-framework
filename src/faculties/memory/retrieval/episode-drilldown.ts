@@ -20,6 +20,7 @@ import {
   listEpisodeArcMemberships,
   type EpisodeArcMembership,
 } from './episodic.js';
+import { readRetained } from './read-retained.js';
 
 export type EpisodeDrilldownStore = Pick<
   EpisodicStorePort,
@@ -181,7 +182,7 @@ export async function retrieveEpisodeDrilldown(
   if (!storedEpisode) return null;
 
   const episode = parseEpisode(storedEpisode);
-  if (isEpisodeQuarantined(input.sessionQuarantineFilter ?? null, episode)) return null;
+  const quarantineFilter = input.sessionQuarantineFilter ?? null;
   const visibilityInput = {
     contextText: '',
     channelId: input.channelId,
@@ -190,30 +191,31 @@ export async function retrieveEpisodeDrilldown(
     ...(input.canonicalContactId ? { canonicalContactId: input.canonicalContactId } : {}),
     ...(input.accessScope ? { accessScope: input.accessScope } : {}),
   };
-  if (!isEpisodeVisibleForTurn(episode, visibilityInput)) return null;
+  const isRecallable = (candidate: Episode): boolean => (
+    !isEpisodeQuarantined(quarantineFilter, candidate)
+    && isEpisodeVisibleForTurn(candidate, visibilityInput)
+  );
+  if (!isRecallable(episode)) return null;
 
-  const memberships = await listEpisodeArcMemberships(store, episode.id, {
-    limit: input.siblingLimit,
+  const limit = input.siblingLimit;
+  const memberships = await readRetained({
+    limit,
+    readPage: offset => listEpisodeArcMemberships(store, episode.id, { limit, offset }),
+    rowId: membership => membership.arc.id,
+    isRetained: ({ arc, members }) => (
+      !isEpisodeArcQuarantined(quarantineFilter, arc) && members.every(isRecallable)
+    ),
   });
-  const visibleMemberships = memberships.filter(membership => (
-    !isEpisodeArcQuarantined(input.sessionQuarantineFilter ?? null, membership.arc)
-    && membership.members.every(member => (
-      isEpisodeVisibleForTurn(member, visibilityInput)
-      && !isEpisodeQuarantined(input.sessionQuarantineFilter ?? null, member)
-    ))
-  ));
 
-  const threadSiblings = episode.threadId
-    ? (await store.searchByThread(episode.threadId, {
-      limit: input.siblingLimit + 1,
-    }))
-      .map(candidate => parseEpisode(candidate))
-      .filter(candidate => (
-        candidate.id !== episode.id
-        && isEpisodeVisibleForTurn(candidate, visibilityInput)
-        && !isEpisodeQuarantined(input.sessionQuarantineFilter ?? null, candidate)
-      ))
-      .slice(0, input.siblingLimit)
+  const { threadId } = episode;
+  const threadSiblings = threadId
+    ? await readRetained({
+      limit,
+      readPage: async offset => (await store.searchByThread(threadId, { limit, offset }))
+        .map(candidate => parseEpisode(candidate)),
+      rowId: candidate => candidate.id,
+      isRetained: candidate => candidate.id !== episode.id && isRecallable(candidate),
+    })
     : [];
 
   return {
@@ -225,7 +227,7 @@ export async function retrieveEpisodeDrilldown(
       input.accessScope === 'companion_self_reflection'
         || input.accessScope === 'companion_self_creation',
     ),
-    arcSiblings: toArcSiblings(episode.id, visibleMemberships),
+    arcSiblings: toArcSiblings(episode.id, memberships),
     threadSiblings,
   };
 }

@@ -132,6 +132,23 @@ describe('useVoicePlayback interruption bridge', () => {
     expect(opened[0]!.close).toHaveBeenCalledOnce();
   });
 
+  it('knows that nobody can hear her without an audio device, and tries again with the next touch', () => {
+    const playback = () => renderHook(() => useVoicePlayback(createInitialHubStreamState(AT).voicePlayback, null)).result;
+    vi.stubGlobal('AudioContext', undefined);
+    expect(playback().current.audible).toBe(false);
+
+    let broken = true;
+    vi.stubGlobal('AudioContext', class extends FakeAudioContext { constructor() { super(); if (broken) throw new Error('no device'); } });
+    const page = playback();
+    const touch = () => { act(() => { expect(page.current.prepare()).toBe(!broken); }); };
+    expect(page.current.audible).toBe(true);
+    touch();
+    expect(page.current.audible).toBe(false);
+    broken = false;
+    touch();
+    expect(page.current.audible).toBe(true);
+  });
+
   it('opens the audio device with any touch while replies are read aloud, and with none otherwise', () => {
     const opened: FakeAudioContext[] = [];
     vi.stubGlobal('AudioContext', class extends FakeAudioContext { constructor() { super(); opened.push(this); } });

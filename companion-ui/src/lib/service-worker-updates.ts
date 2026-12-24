@@ -40,7 +40,11 @@ async function retireLegacyRootRegistration(): Promise<void> {
   }
 }
 
-export function registerCompanionServiceWorker(): void {
+/**
+ * Installs the worker once `settled` resolves. Opening the page may renew the session, and the files
+ * the worker fetches meanwhile would be asked for with the one that has just ended.
+ */
+export function registerCompanionServiceWorker(settled: Promise<void>): void {
   if (registrationStarted || !('serviceWorker' in navigator)) return;
   registrationStarted = true;
 
@@ -50,36 +54,30 @@ export function registerCompanionServiceWorker(): void {
     hasController = true;
   });
 
-  window.addEventListener('load', () => {
-    void retireLegacyRootRegistration()
-      .then(() => navigator.serviceWorker.register(`${APP_SCOPE}sw.js`, {
-        scope: APP_SCOPE,
-        updateViaCache: 'none',
-      }))
-      .then((registration) => {
-        let updateInFlight = false;
-        const checkForUpdate = (): void => {
-          if (updateInFlight || !navigator.onLine) return;
-          updateInFlight = true;
-          void registration.update()
-            .catch((error: unknown) => {
-              console.error('Failed to check for a companion-ui update', error);
-            })
-            .finally(() => {
-              updateInFlight = false;
-            });
-        };
-
-        window.addEventListener('focus', checkForUpdate);
-        window.addEventListener('online', checkForUpdate);
-        document.addEventListener('visibilitychange', () => {
-          if (document.visibilityState === 'visible') checkForUpdate();
-        });
-        window.setInterval(checkForUpdate, __PSFN_COMPANION_UI_SW_UPDATE_INTERVAL_MS__);
-        checkForUpdate();
-      })
+  let updateInFlight = false;
+  const installOrUpdate = (): void => {
+    if (updateInFlight || !navigator.onLine) return;
+    updateInFlight = true;
+    // Registers each time: the browser forgets a worker that could not install.
+    void navigator.serviceWorker.register(`${APP_SCOPE}sw.js`, { scope: APP_SCOPE, updateViaCache: 'none' })
+      .then(registration => registration.update())
       .catch((error: unknown) => {
-        console.error('Failed to register service worker', error);
+        console.error('Failed to install or update the companion-ui service worker', error);
+      })
+      .finally(() => {
+        updateInFlight = false;
       });
-  }, { once: true });
+  };
+
+  void settled.then(retireLegacyRootRegistration).then(() => {
+    window.addEventListener('focus', installOrUpdate);
+    window.addEventListener('online', installOrUpdate);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') installOrUpdate();
+    });
+    window.setInterval(installOrUpdate, __PSFN_COMPANION_UI_SW_UPDATE_INTERVAL_MS__);
+    installOrUpdate();
+  }).catch((error: unknown) => {
+    console.error('Failed to register service worker', error);
+  });
 }

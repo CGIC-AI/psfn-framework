@@ -35,6 +35,9 @@ function shouldRedirectToLogin(auth: AuthStore): boolean {
   return auth.isAuthResolved() && !auth.isAuthenticated();
 }
 
+/** Somebody talks to a companion, on this page or on another one of this browser. */
+let conversing = false;
+
 async function loadAuthStore(
   fetchImpl: typeof fetch,
   options: { pathname?: string; documentRef?: FakeVisibilityDocument } = {},
@@ -49,6 +52,7 @@ async function loadAuthStore(
   let lockTail = Promise.resolve();
   vi.stubGlobal('navigator', {
     locks: {
+      query: async () => ({ held: conversing ? [{ name: 'fleet-session-conversation', mode: 'shared' }] : [] }),
       request: async <T>(
         _name: string,
         _options: LockOptions,
@@ -72,10 +76,11 @@ async function loadAuthStore(
 }
 
 async function flushAsyncWork(): Promise<void> {
-  for (let count = 0; count < 8; count += 1) await Promise.resolve();
+  for (let count = 0; count < 16; count += 1) await Promise.resolve();
 }
 
 afterEach(() => {
+  conversing = false;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -199,8 +204,6 @@ describe('Garden admin session auth guard', () => {
       documentRef: new FakeVisibilityDocument(),
     });
     const renewals = () => fetchImpl.mock.calls.filter(([path]) => String(path).endsWith('/session/refresh')).length;
-    let busy = true;
-    auth.setServerSessionBusy(() => busy);
     auth.startServerSessionRefresh();
     await auth.ensureAuthResolved();
     let settled = false;
@@ -208,22 +211,64 @@ describe('Garden admin session auth guard', () => {
     expect(settled).toBe(false);
     await vi.waitFor(() => expect(renewals()).toBe(1));
     await vi.waitFor(() => expect(settled).toBe(true));
+    conversing = true;
 
     // Due after 20 of 40 minutes. The conversation goes on until minute 25.
     await vi.advanceTimersByTimeAsync(25 * 60_000);
     expect(renewals()).toBe(1);
-    busy = false;
+    conversing = false;
     await vi.advanceTimersByTimeAsync(5_000);
     await vi.waitFor(() => expect(renewals()).toBe(2));
 
     // This one never pauses, so the renewal comes at minute 30.
-    busy = true;
+    conversing = true;
     await vi.advanceTimersByTimeAsync(29 * 60_000);
     expect(renewals()).toBe(2);
     await vi.advanceTimersByTimeAsync(2 * 60_000);
     await vi.waitFor(() => expect(renewals()).toBe(3));
 
-    auth.setServerSessionBusy(null);
+    auth.stopServerSessionRefresh();
+  });
+
+  it('does not renew because a page is opened, or shown again during a conversation elsewhere', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-03T12:00:00.000Z'));
+    const kept = new Map<string, string>();
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => new Response(JSON.stringify(
+      String(input).endsWith('/csrf') ? { csrfToken: CSRF_TOKEN } : {
+        principalStatus: 'active',
+        idleExpiresAt: new Date(Date.now() + 40 * 60_000).toISOString(),
+        absoluteExpiresAt: '2026-08-03T20:00:00.000Z',
+      },
+    ), { status: 200 }));
+    const renewals = () => fetchImpl.mock.calls.filter(([path]) => String(path).endsWith('/session/refresh')).length;
+    const open = async (documentRef: FakeVisibilityDocument) => {
+      vi.stubGlobal('localStorage', {
+        getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); },
+      });
+      const auth = await loadAuthStore(fetchImpl as typeof fetch, {
+        pathname: `/companions/${COMPANION_ID}/garden/presence`, documentRef,
+      });
+      auth.startServerSessionRefresh();
+      await auth.ensureAuthResolved();
+      await vi.advanceTimersByTimeAsync(1_000);
+      return auth;
+    };
+    (await open(new FakeVisibilityDocument())).stopServerSessionRefresh();
+    expect(renewals()).toBe(1);
+
+    const documentRef = new FakeVisibilityDocument();
+    const auth = await open(documentRef);
+    expect(renewals()).toBe(1);
+    documentRef.setHidden(true);
+    await vi.advanceTimersByTimeAsync(22 * 60_000);
+    conversing = true;
+    documentRef.setHidden(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(renewals()).toBe(1);
+    conversing = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(renewals()).toBe(2);
     auth.stopServerSessionRefresh();
   });
 

@@ -37,9 +37,8 @@ let sessionRefreshController: AbortController | null = null;
 let sessionRefreshGeneration = 0;
 let sessionRefreshDueAtMs: number | null = null;
 let sessionIdleExpiresAtMs: number | null = null;
-/** A renewal closes the companion's browser socket, so a conversation may ask it to wait for a pause. */
+/** How soon to look again after a conversation, on this page or another, has put a renewal off. */
 const SESSION_BUSY_RECHECK_MS = 5_000;
-let sessionBusy: (() => boolean) | null = null;
 let authenticated = $derived(!!token || serverSessionAuthenticated);
 
 function isFleetSessionPath(): boolean {
@@ -81,23 +80,11 @@ function scheduleSessionRefreshTimer(): void {
     || sessionRefreshDueAtMs === null) {
     return;
   }
-  const now = Date.now();
-  const delayMs = Math.max(0, sessionRefreshDueAtMs - now);
-  // A conversation may hold it up for half of the time that is left, and no longer.
-  const latestAtMs = ((sessionIdleExpiresAtMs ?? 0) + sessionRefreshDueAtMs) / 2;
-  sessionRefreshTimer = setTimeout(function due() {
-    if (sessionBusy?.() && Date.now() < latestAtMs) {
-      sessionRefreshTimer = setTimeout(due, SESSION_BUSY_RECHECK_MS);
-      return;
-    }
+  const delayMs = Math.max(0, sessionRefreshDueAtMs - Date.now());
+  sessionRefreshTimer = setTimeout(() => {
     sessionRefreshTimer = null;
     void requestServerSessionRefresh();
   }, delayMs);
-}
-
-/** Set by a page while somebody talks there; null when it is left. */
-export function setServerSessionBusy(busy: (() => boolean) | null): void {
-  sessionBusy = busy;
 }
 
 /** Resolves when no renewal is under way. */
@@ -115,8 +102,19 @@ async function runServerSessionRefresh(
       FLEET_SESSION_TRANSITION_TIMEOUT_MS,
       readFleetSessionState,
       refreshFleetSession,
+      renewalDue,
+      renewalTimes,
     } = await import('$lib/api/fleet-session');
     transitionRetryDelayMs = FLEET_SESSION_TRANSITION_TIMEOUT_MS;
+    if (!await renewalDue()) {
+      if (generation !== sessionRefreshGeneration) return;
+      // Another page has renewed, or somebody is talking.
+      const times = renewalTimes();
+      sessionIdleExpiresAtMs = times?.idleExpiresAtMs ?? null;
+      sessionRefreshDueAtMs = Math.max(times?.dueAtMs ?? 0, Date.now() + SESSION_BUSY_RECHECK_MS);
+      scheduleSessionRefreshTimer();
+      return;
+    }
     let refreshed: Awaited<ReturnType<typeof refreshFleetSession>>;
     try {
       refreshed = await refreshFleetSession(controller.signal);

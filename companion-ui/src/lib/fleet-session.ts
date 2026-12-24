@@ -1,4 +1,5 @@
 import { isObjectRecord as isRecord } from '../../../src/shared/utils/types.js';
+import { rememberRenewal, renewalDue } from './fleet-session-renewal.js';
 import { hasExactKeys } from './protocol/validation.js';
 
 const STATUS_PATH = '/v1/fleet-auth/session/status';
@@ -146,9 +147,6 @@ export async function openWithFleetSession(url: string, signal: AbortSignal): Pr
 }
 
 export class FleetSessionClient {
-  private renewalDueAtMs = 0;
-  /** A busy page may put renewal off until here, still well before the session expires. */
-  private renewalDeadlineMs = 0;
   /** Set from the last status: an ADMIN_TOKEN key session has nothing to renew. */
   private keyMode = false;
 
@@ -202,8 +200,8 @@ export class FleetSessionClient {
     });
   }
 
-  renewalDue(busy = false): boolean {
-    return !this.keyMode && Date.now() >= (busy ? this.renewalDeadlineMs : this.renewalDueAtMs);
+  async renewalDue(busy = false): Promise<boolean> {
+    return !this.keyMode && await renewalDue(busy);
   }
 
   /**
@@ -211,9 +209,9 @@ export class FleetSessionClient {
    * the sockets the old one opened, so a `busy` page waits for a quiet moment.
    */
   async renewIfDue(busy = false): Promise<boolean> {
-    if (!this.renewalDue(busy)) return false;
+    if (!await this.renewalDue(busy)) return false;
     return await withFleetSessionTransitionLock(async transitionSignal => {
-      if (!this.renewalDue(busy)) return false;
+      if (!await this.renewalDue(busy)) return false;
       const now = Date.now();
       const csrf = await this.readCsrf(transitionSignal);
       const response = await this.fetchImpl(REFRESH_PATH, {
@@ -250,8 +248,7 @@ export class FleetSessionClient {
         || idleExpiresAtMs > absoluteExpiresAtMs) {
         throw new FleetSessionProtocolError('Fleet session renewal was malformed');
       }
-      this.renewalDueAtMs = now + Math.floor((idleExpiresAtMs - now) / 2);
-      this.renewalDeadlineMs = now + Math.floor((idleExpiresAtMs - now) * 3 / 4);
+      rememberRenewal({ renewedAtMs: now, idleExpiresAtMs });
       return true;
     });
   }

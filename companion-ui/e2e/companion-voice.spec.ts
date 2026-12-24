@@ -84,7 +84,6 @@ async function openPage(page: Page, idleMs = 3_600_000) {
       } else {
         const results: Record<string, unknown> = {
           'conversation.interact': { content: 'I was thinking of you.', channelId: 'thread', inputTokens: 1, outputTokens: 1 },
-          'embodiment.status': { generation: 0, version: 0, primaryPresent: false, currentDeviceIsPrimary: false, lastDecision: null },
         };
         send({ type: 'result', requestId: frame.requestId, ok: true, result: results[frame.resource] ?? [] });
       }
@@ -204,6 +203,21 @@ test('reads a reply aloud when asked to, and her mouth follows the sound', async
   expect(await canBeHeard()).toBe(true);
 });
 
+test('says that nothing can be heard without an audio device, and asks for no voice', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.AudioContext = class { constructor() { throw new Error('no device'); } } as unknown as typeof AudioContext;
+  });
+  const { connections } = await openPage(page);
+  const speaker = page.getByRole('button', { name: 'Read replies aloud', exact: true });
+  const notice = page.getByText('This browser cannot play her voice. Her replies appear as text.', { exact: true });
+  await speaker.click();
+  await expect(notice).toBeVisible();
+  await expect(speaker).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+  await expect(notice).toBeVisible();
+  expect(connections[0]!.hears).toBe(false);
+});
+
 test('falls silent when somebody talks over her, and goes on listening', async ({ page }) => {
   const { connections } = await openPage(page);
   const connection = connections[0]!;
@@ -217,6 +231,8 @@ test('falls silent when somebody talks over her, and goes on listening', async (
   connection.send({ type: 'audio.turn.ended', requestId });
   say(connection, clip([10, 0.5]));
   await expect(page.locator('.avatar-stage.mouth-open')).toBeVisible();
+  // No other page renews the session into this.
+  expect(await page.evaluate(async () => (await navigator.locks.query()).held?.map(({ name }) => name))).toEqual(['fleet-session-conversation']);
 
   connection.emit({ type: 'message', data: { role: 'user', content: 'No, wait', live: true } });
   await expect(page.locator('.avatar-stage.mouth-open')).toHaveCount(0, { timeout: 1_000 });

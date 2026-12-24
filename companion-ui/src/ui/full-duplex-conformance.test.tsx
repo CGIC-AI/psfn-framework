@@ -18,7 +18,9 @@ class FakeSocket implements SatelliteHubWebSocketLike {
     this.sent.push(data);
   }
 
-  close(): void {
+  close(code?: number): void {
+    // As a browser does. Thrown out of a timer or a message, it is seen by nobody.
+    if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) throw new DOMException(`${code} may not be sent`, 'InvalidAccessError');
     this.readyState = 3;
     this.dispatch('close');
   }

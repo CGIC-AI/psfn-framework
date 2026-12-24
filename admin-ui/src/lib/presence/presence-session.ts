@@ -9,6 +9,7 @@ import {
 import { SpeechPlayer } from '$companion/audio/speech-player.js';
 import type { PcmAudioStreamPort } from '$companion/api/pcm-audio.js';
 import { parseFleetRoster } from '$companion/fleet-roster.js';
+import { markConversation } from '$companion/fleet-session-renewal.js';
 import {
   createInitialHubStreamState,
   HubStreamStore,
@@ -37,7 +38,7 @@ export interface PresenceView {
   readonly heard: string | null;
   readonly subtitle: string | null;
   readonly microphone: 'off' | 'asking' | 'on' | 'unavailable';
-  /** Whether she is read aloud here. `unavailable`: she has no voice on this gateway. */
+  /** Whether she is read aloud here. `unavailable`: she has no voice on this gateway, or this browser cannot play it. */
   readonly speech: 'off' | 'asking' | 'on' | 'unavailable';
   readonly voice: AnalyserNode | null;
   readonly canStop: boolean;
@@ -143,12 +144,6 @@ export class PresenceSession {
     void this.connect();
   }
 
-  /** Somebody is talking or waiting for an answer: not the moment to replace the session. */
-  get busy(): boolean {
-    return this.microphone !== 'off'
-      || (this.link === 'open' && ['thinking', 'speaking'].includes(this.phase()));
-  }
-
   retry(): void {
     if (this.link !== 'lost' && this.link !== 'no_permission') return;
     this.link = 'connecting';
@@ -186,6 +181,7 @@ export class PresenceSession {
     const audio = this.client?.pcmAudio;
     if (this.link !== 'open' || !audio || !this.mayListen()) return;
     this.notice = null;
+    const audible = this.player.open();
     this.microphone = 'asking';
     this.publish();
     const failed = (error: Error): void => {
@@ -205,6 +201,8 @@ export class PresenceSession {
       return;
     }
     this.microphone = 'on';
+    // Whoever talks to her is answered aloud, until she is muted.
+    if (this.speech === 'off') this.hear(audible);
     // A phone that goes dark stops listening.
     if (this.wakeLock.supported()) {
       void this.wakeLock.acquire()
@@ -216,19 +214,27 @@ export class PresenceSession {
 
   /** Call this from a click, or the browser keeps her silent. */
   toggleSpeech(): void {
-    const wanted = this.speech === 'off' || this.speech === 'unavailable';
-    if (wanted) this.player.open();
-    else this.player.stop();
-    this.setSpeech(wanted ? 'asking' : 'off');
-    this.store?.setSpeechWanted(wanted);
-    this.checkSpeech();
+    if (this.speech === 'off' || this.speech === 'unavailable') {
+      this.hear(this.player.open());
+    } else {
+      this.player.stop();
+      this.setSpeech('off');
+      this.store?.setSpeechWanted('never');
+    }
     this.publish();
+  }
+
+  private hear(audible: boolean): void {
+    this.setSpeech(audible ? 'asking' : 'unavailable');
+    this.store?.setSpeechWanted(audible ? 'always' : 'never');
+    this.checkSpeech();
   }
 
   dispose(): void {
     this.release();
     this.player.close();
     clearTimeout(this.subtitleTimer);
+    markConversation(false);
   }
 
   private async connect(): Promise<void> {
@@ -263,7 +269,7 @@ export class PresenceSession {
       this.client = client;
       this.store = store;
       store.setBodyShown(this.bodyShown);
-      store.setSpeechWanted(this.speech === 'on' || this.speech === 'asking');
+      store.setSpeechWanted(this.speech === 'on' || this.speech === 'asking' ? 'always' : 'never');
       await store.connect();
       if (!current()) return;
       this.link = 'open';
@@ -316,7 +322,7 @@ export class PresenceSession {
     this.speech = 'asking';
     this.speechTimer ??= setTimeout(() => {
       this.setSpeech('unavailable');
-      this.store?.setSpeechWanted(false);
+      this.store?.setSpeechWanted('never');
       this.publish();
     }, SPEECH_ANSWER_MS);
   }
@@ -402,6 +408,8 @@ export class PresenceSession {
 
   private publish(returned: string | null = null): void {
     const phase = this.phase();
+    // Somebody is talking or waiting for an answer: not the moment for any page to replace the session.
+    markConversation(this.microphone !== 'off' || phase === 'thinking' || phase === 'speaking');
     const subtitle = subtitleOf(this.stream, this.speaking, this.lastSpokeAtMs);
     clearTimeout(this.subtitleTimer);
     if (subtitle?.untilMs) this.subtitleTimer = setTimeout(() => { this.publish(); }, subtitle.untilMs - Date.now());

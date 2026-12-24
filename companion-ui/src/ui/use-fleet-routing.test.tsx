@@ -45,19 +45,26 @@ describe('choosing another companion', () => {
       },
       approvals: { schemaVersion: 1, approvals: [] },
     });
-    const attempts: Array<{ shown: string | null; end: (stands: boolean) => void }> = [];
+    const attempts: Array<{ shown: string | null; path: string; end: (stands: boolean) => void }> = [];
+    const reportError = vi.fn();
     const view = renderHook(() => {
       const fleet = useFleetRouting({
-        ...SESSION, accessState: 'signed_in', reportError: vi.fn(), verifyAccount: async () => true,
-        connect: () => new Promise<boolean>((end) => { attempts.push({ shown: fleet.activeCompanionIdRef.current, end }); }),
+        ...SESSION, accessState: 'signed_in', reportError, verifyAccount: async () => true,
+        connect: path => new Promise<boolean>((end) => { attempts.push({ shown: fleet.activeCompanionIdRef.current, path, end }); }),
       });
       return fleet;
     });
-    const load = () => act(() => view.result.current.load(status, 1, () => true, false));
+    const load = async (stands = true) => {
+      const loading: Array<Promise<void>> = [];
+      await act(async () => { loading.push(view.result.current.load(status, 1, () => true, true)); });
+      await act(async () => { attempts.at(-1)!.end(stands); await loading[0]; });
+    };
     await load();
+    attempts.length = 0;
     return {
       attempts,
       load,
+      reportError,
       shown: () => view.result.current.activeCompanionId,
       clear: () => { act(() => view.result.current.clear()); },
       async choose(companionId: string) {
@@ -76,11 +83,25 @@ describe('choosing another companion', () => {
     expect([await choice.stands(), shown()]).toEqual([true, OTHER_ID]);
   });
 
-  it('goes back to the former one when she cannot be reached', async () => {
-    const { attempts, choose, shown } = await page();
+  it('goes back to the former one when she cannot be reached, words and all', async () => {
+    const { attempts, choose, reportError, shown } = await page();
     const choice = await choose(OTHER_ID);
     await act(async () => { attempts[0]!.end(false); });
+    expect(shown()).toBe(COMPANION_ID);
+    // Connecting is what puts her own words on the page, so it comes in the same step as her name.
+    expect(attempts[1]).toMatchObject({ shown: COMPANION_ID, path: WEBSOCKET_PATH });
+    await act(async () => { attempts[1]!.end(true); });
     expect([await choice.stands(), shown()]).toEqual([false, COMPANION_ID]);
+    expect(reportError).toHaveBeenCalledExactlyOnceWith('2 could not be reached');
+  });
+
+  it('goes back to the one whose connection stood, past a choice that never did', async () => {
+    const { attempts, choose, shown } = await page();
+    await choose(OTHER_ID);
+    await choose(THIRD_ID);
+    await act(async () => { attempts[0]!.end(false); attempts[1]!.end(false); });
+    expect(shown()).toBe(COMPANION_ID);
+    expect(attempts.slice(2)).toMatchObject([{ shown: COMPANION_ID, path: WEBSOCKET_PATH }]);
   });
 
   it.each([

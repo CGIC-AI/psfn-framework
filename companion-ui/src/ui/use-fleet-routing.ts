@@ -36,6 +36,8 @@ export function useFleetRouting(input: {
   const selectionEpochRef = useRef(0);
   const pollingEpochRef = useRef<number | null>(null);
   const activeCompanionIdRef = useRef<string | null>(null);
+  /** The last one whose connection stood. */
+  const reachedRef = useRef<FleetRosterCompanion | null>(null);
   const [roster, setRoster] = useState<readonly FleetRosterCompanion[]>([]);
   const [activeCompanionId, setActiveCompanionId] = useState<string | null>(null);
   const [approvals, setApprovals] = useState<readonly FleetApprovalEntry[]>([]);
@@ -83,7 +85,9 @@ export function useFleetRouting(input: {
     setRoster(nextRoster.companions);
     show(selected.companionId);
     rememberApprovals(nextApprovals.approvals);
-    if (connectWhenAllowed) await connectRef.current(selected.websocketPath, authorityEpoch);
+    if (connectWhenAllowed && await connectRef.current(selected.websocketPath, authorityEpoch) && current()) {
+      reachedRef.current = selected;
+    }
   }
 
   async function refreshApprovals(): Promise<void> {
@@ -124,16 +128,24 @@ export function useFleetRouting(input: {
       reportErrorRef.current('Selected companion is no longer authorized');
       return false;
     }
-    const former = activeCompanionIdRef.current;
+    const former = reachedRef.current ?? roster.find(entry => entry.companionId === activeCompanionIdRef.current);
     try {
       if (!await verifyAccountRef.current() || !current()) return false;
       // Connecting drops the former conversation at once. Name, body and words change together.
       show(companion.companionId);
-      if (await connectRef.current(companion.websocketPath)) return current();
+      if (await connectRef.current(companion.websocketPath).catch(() => false)) {
+        if (!current()) return false;
+        reachedRef.current = companion;
+        return true;
+      }
+      if (!current() || !former) return false;
+      show(former.companionId);
+      await connectRef.current(former.websocketPath);
+      // Said last: a connection that stands takes back what was wrong before it.
+      if (current()) reportErrorRef.current(`${companion.displayName} could not be reached`);
     } catch (error) {
       if (current()) reportErrorRef.current(error instanceof Error ? error.message : 'Companion switch failed');
     }
-    if (current()) show(former);
     return false;
   }
 
@@ -141,6 +153,7 @@ export function useFleetRouting(input: {
     routingEpochRef.current += 1;
     selectionEpochRef.current += 1;
     pollingEpochRef.current = null;
+    reachedRef.current = null;
     setRoster([]);
     setApprovals([]);
     setApprovalHistory([]);

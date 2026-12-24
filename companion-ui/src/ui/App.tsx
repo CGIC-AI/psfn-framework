@@ -22,6 +22,7 @@ import {
 } from '../lib/fleet-approval-routing.js';
 import { deriveArtifactShelfState, readArtifactPreview } from '../lib/artifacts.js';
 import { FleetSessionClient } from '../lib/fleet-session.js';
+import { markConversation } from '../lib/fleet-session-renewal.js';
 import {
   getServiceWorkerUpdateReady,
   subscribeToServiceWorkerUpdates,
@@ -73,7 +74,10 @@ import { useCompanionAvatar } from './use-companion-avatar.js';
 import { PresencePanel, presenceOf, turnOf } from './presence-panel.js';
 import { getConnectionTone, presentAccess, websocketPath, type AccessState } from './companion-access.js';
 
-export function App() {
+export function App({ onAccessSettled }: {
+  /** Called once the page knows whether it has a session, and has renewed the one it has. */
+  onAccessSettled?: () => void;
+}) {
   const [runtime, setRuntime] = useState<CompanionUiRuntimeConfig | null>(null);
   const [access, setAccess] = useState<AccessState>({ state: 'loading' });
   const [configError, setConfigError] = useState<string | null>(null);
@@ -188,7 +192,10 @@ export function App() {
   const [bodyShown, setBodyShown] = useState(false);
   // While she can be seen here, her movements come to this page, and she knows that somebody sees them.
   useEffect(() => { storeRef.current?.setBodyShown(bodyShown); }, [bodyShown, streamState.connection]);
-  useEffect(() => { storeRef.current?.setSpeechWanted(display.readAloud); }, [display.readAloud, streamState.connection]);
+  const readAloud = display.readAloud && voicePlayback.audible;
+  useEffect(() => {
+    storeRef.current?.setSpeechWanted(!voicePlayback.audible ? 'never' : readAloud ? 'always' : 'conversation');
+  }, [readAloud, voicePlayback.audible, streamState.connection]);
   const body = {
     avatar: display.file ?? ownAvatar.avatar,
     quality: display.quality,
@@ -222,10 +229,11 @@ export function App() {
     try {
       setRuntime(readCompanionUiRuntimeConfig());
       fleetSessionRef.current = new FleetSessionClient();
-      void refreshAuthority(true);
+      void refreshAuthority(true).finally(onAccessSettled);
     } catch (error) {
       setConfigError(error instanceof Error ? error.message : 'Companion UI configuration is invalid');
       setAccess({ state: 'offline' });
+      onAccessSettled?.();
     }
     const onOffline = () => {
       goOffline('Offline shell: authentication and device authority are unavailable');
@@ -493,12 +501,18 @@ export function App() {
     if (streamState.connection === 'ready') await connect(websocketPathForSelectedCompanion());
   }
 
+  function conversing({ phase, liveUser, voicePlayback: { bracketOpen } }: HubStreamState): boolean {
+    return phase === 'responding' || liveUser !== null || bracketOpen
+      || browserMic.state.phase === 'requesting' || voicePlayback.active || z02Link.state.phase === 'linked';
+  }
+  // No other page may replace the session meanwhile.
+  const conversationHere = conversing(streamState);
+  useEffect(() => { markConversation(conversationHere); }, [conversationHere]);
+
   async function renewSession(): Promise<boolean> {
     const session = fleetSessionRef.current;
     const store = storeRef.current;
-    const conversing = ({ phase, liveUser, voicePlayback: { bracketOpen } }: HubStreamState) => phase === 'responding'
-      || liveUser !== null || bracketOpen || browserMic.state.phase === 'requesting' || voicePlayback.active || z02Link.state.phase === 'linked';
-    if (!session?.renewalDue(conversing(streamState))) return false;
+    if (!session || !await session.renewalDue(conversing(streamState))) return false;
     // Somebody may have begun to speak, and no word of it is known yet. Listening ends first, and shows whether there was one.
     const paused = await browserMic.pause();
     let renewed = false;
@@ -577,8 +591,14 @@ export function App() {
   }
 
   function toggleReadAloud() {
-    voicePlayback.prepare();
-    display.setReadAloud(!display.readAloud);
+    if (prepareVoice()) display.setReadAloud(!readAloud);
+  }
+
+  /** Inside a touch. What nobody can hear is not asked for either, so the person is told. */
+  function prepareVoice(): boolean {
+    const audible = voicePlayback.prepare();
+    composer.setVoiceNotice(audible ? null : 'This browser cannot play her voice. Her replies appear as text.');
+    return audible;
   }
 
   async function toggleBrowserMic(handsFree: boolean) {
@@ -592,8 +612,7 @@ export function App() {
         : browserMic.state.detail);
       return;
     }
-    composer.setVoiceNotice(null);
-    voicePlayback.prepare();
+    prepareVoice();
     microphoneForRef.current = { person: displayStateBindingRef.current, companionId: fleet.activeCompanionIdRef.current };
     await browserMic.startFromUserGesture({ handsFree });
   }
@@ -706,7 +725,7 @@ export function App() {
               onStopGeneration={stopReply}
               onStopVoicePlayback={stopReply}
               onToggleMic={() => { void toggleBrowserMic(false); }}
-              readAloud={display.readAloud}
+              readAloud={readAloud}
               onToggleReadAloud={speaks ? toggleReadAloud : undefined}
               voiceStopActive={voiceStopActive}
               targetLabel={streamState.session?.activeShardId
@@ -743,7 +762,7 @@ export function App() {
                 microphone={browserMic.state}
                 voiceAvailable={captureAuthorized}
                 onToggleVoice={() => { void toggleBrowserMic(true); }}
-                readAloud={display.readAloud}
+                readAloud={readAloud}
                 onToggleReadAloud={speaks ? toggleReadAloud : undefined}
                 composer={composer}
                 onSend={sendUserText}
@@ -762,7 +781,7 @@ export function App() {
         onApprovalDecision={(id, decision) => { void decideApproval(id, decision); }}
         onArtifactPreview={previewArtifact}
         updateReady={updateReady}
-        voiceNotice={activeView === 'avatar' ? null : composer.voiceNotice ?? microphoneNotice}
+        voiceNotice={composer.voiceNotice ?? (activeView === 'avatar' ? null : microphoneNotice)}
       />
       {overlay && (
         <OverlayFrame onClose={() => setOverlay(null)} side={overlay === 'activity' ? 'left' : 'right'}>

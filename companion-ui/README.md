@@ -59,6 +59,10 @@ connection alone clears nothing for the same account. The app reconnects, reads
 the thread from the gateway, and shows under a message that its reply is still
 being written, or that it was not answered.
 
+A renewal replaces the session for every open page of the browser, the Garden's
+too. The pages keep the time of the last one in browser storage and renew only
+when it is due, and not into a conversation on another page while that can wait.
+
 The public browser connection contains cookies only. The gateway derives the
 rest from the session: which companion, what the app may do, and the thread. A
 Satellite Hub has no part in it. Serve the matching gateway and app revisions
@@ -455,7 +459,8 @@ fail-closed:
 - Spoken-reply **playback** is wired. When the negotiated session ceiling
   advertises the `streamed_audio` output capability, the speaker button asks for
   every reply to be read aloud; a microphone conversation is answered aloud
-  either way. The client reassembles the bracketed audio stream (`audio-init`
+  either way. A browser without an audio device asks for no speech and says so
+  when the button is pressed. The client reassembles the bracketed audio stream (`audio-init`
   text signal, base64 `audio` frames,
   `audio-end` text signal) into whole utterances, decodes them through Web
   Audio, and plays them back. The decoded amplitude drives v1 lipsync — the

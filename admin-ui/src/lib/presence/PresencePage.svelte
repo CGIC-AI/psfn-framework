@@ -1,7 +1,7 @@
 <script lang="ts">
   import GardenPageHeader from '$lib/components/garden/GardenPageHeader.svelte';
   import { getCompanionName } from '$lib/stores/companion.svelte';
-  import { serverSessionSettled, setServerSessionBusy } from '$lib/stores/auth.svelte';
+  import { serverSessionSettled } from '$lib/stores/auth.svelte';
   import { onDestroy } from 'svelte';
   import PresenceStage from './PresenceStage.svelte';
   import { browserEnvironment, browserSocketUrl, PresenceSession, type PresenceView } from './presence-session';
@@ -27,13 +27,11 @@
       return await browser.access();
     },
   });
-  setServerSessionBusy(() => session.busy);
   let present = $state(true);
 
   /** Nothing listens, plays, draws or stays connected once the page is gone. */
   function leave(): void {
     present = false;
-    setServerSessionBusy(null);
     session.dispose();
   }
   onDestroy(leave);

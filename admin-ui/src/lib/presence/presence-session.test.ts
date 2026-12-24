@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SatelliteHubWebSocketLike } from '$companion/api/client.js';
+import { conversationUnderWay } from '$companion/fleet-session-renewal.js';
 import { browserSocketUrl, PresenceSession, readAccess, type PresenceEnvironment, type PresenceView } from './presence-session';
 import { turnOf } from './view';
 
@@ -19,7 +20,11 @@ class FakeSocket implements SatelliteHubWebSocketLike {
   private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
 
   send(data: string | ArrayBuffer | ArrayBufferView): void { this.sent.push(String(data)); }
-  close(code?: number, reason?: string): void { this.end(code ?? 1005, reason ?? ''); }
+  close(code?: number, reason?: string): void {
+    // As a browser does. Thrown out of a timer or a message, it is seen by nobody.
+    if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) throw new DOMException(`${code} may not be sent`, 'InvalidAccessError');
+    this.end(code ?? 1005, reason ?? '');
+  }
   addEventListener(type: string, listener: (event: unknown) => void): void {
     this.listeners.set(type, [...this.listeners.get(type) ?? [], listener]);
   }
@@ -52,13 +57,14 @@ function setup(options: { access?: () => Promise<Access>; hasVoice?: boolean; ca
   const sockets: FakeSocket[] = [];
   const capture = { startFromUserGesture: vi.fn(async () => undefined), stop: vi.fn(async () => undefined) };
   let failCapture: (error: Error) => void = () => undefined;
+  let audio: Parameters<PresenceEnvironment['createCapture']>[0];
   let setSpeaking: (speaking: boolean) => void = () => undefined;
   let audible = false;
   // Like the real player it reports a change, not a state.
   const speak = (speaking: boolean) => {
     if (speaking !== audible) setSpeaking(audible = speaking);
   };
-  const player = { open: vi.fn(), play: vi.fn(), stop: vi.fn(() => { speak(false); }), close: vi.fn(), analyser: null };
+  const player = { open: vi.fn(() => true), play: vi.fn(), stop: vi.fn(() => { speak(false); }), close: vi.fn(), analyser: null };
   const environment: PresenceEnvironment = {
     access: options.access ?? (async () => 'allowed'),
     openSocket: () => {
@@ -67,7 +73,7 @@ function setup(options: { access?: () => Promise<Access>; hasVoice?: boolean; ca
       return socket;
     },
     microphoneSupported: true,
-    createCapture: (_audio, onFailure) => { failCapture = onFailure; return capture; },
+    createCapture: (port, onFailure) => { audio = port; failCapture = onFailure; return capture; },
     createPlayer: (onSpeaking) => { setSpeaking = onSpeaking; return player; },
   };
   const views: PresenceView[] = [];
@@ -93,6 +99,15 @@ function setup(options: { access?: () => Promise<Access>; hasVoice?: boolean; ca
   };
   return {
     session, sockets, views, view, flush, answer, openLine, capture, player,
+    /** From now on the microphone opens its stream as the real one does. */
+    streamFromMicrophone: () => {
+      capture.startFromUserGesture.mockImplementation(async () => {
+        const starting = audio.start();
+        const { requestId } = sockets.at(-1)!.frames('audio.start').at(-1)!;
+        sockets.at(-1)!.message({ type: 'audio.ready', requestId });
+        await starting;
+      });
+    },
     failCapture: (error: Error) => { failCapture(error); },
     speak,
   };
@@ -235,6 +250,18 @@ describe('the line to her', () => {
     },
   );
 
+  it('tries again after a line that nobody answers, and after a frame it does not know', async () => {
+    const page = setup();
+    await page.flush();
+    await vi.advanceTimersByTimeAsync(10_500);
+    expect(page.sockets).toHaveLength(2);
+    await page.openLine();
+    expect(page.view().phase).toBe('here');
+    page.sockets[1]!.message({ type: 'surprise' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(page.sockets).toHaveLength(3);
+  });
+
   it('waits longer each time, also when the line opens and closes at once', async () => {
     const page = setup();
     for (const pause of [500, 1_000, 2_000, 4_000]) {
@@ -341,7 +368,8 @@ describe('talking with her', () => {
     await page.openLine();
     await page.session.toggleMicrophone();
     expect(page.view()).toMatchObject({ phase: 'listening', microphone: 'on' });
-    expect(page.session.busy).toBe(true);
+    // No page of this browser replaces the session now.
+    await expect(conversationUnderWay()).resolves.toBe(true);
 
     page.session.send('Tell me a story');
     page.speak(true);
@@ -355,6 +383,10 @@ describe('talking with her', () => {
     await page.session.toggleMicrophone();
     expect(page.capture.stop).toHaveBeenCalled();
     expect(page.view().microphone).toBe('off');
+    page.session.stop();
+    page.session.dispose();
+    await page.flush();
+    await expect(conversationUnderWay()).resolves.toBe(false);
   });
 
   it('says why the microphone went off', async () => {
@@ -405,6 +437,46 @@ describe('hearing her', () => {
     clip(page.sockets[0]!);
     await page.flush();
     expect(page.player.play).toHaveBeenCalledTimes(2);
+  });
+
+  it('answers a microphone aloud, and no longer once she is muted', async () => {
+    const page = setup({ hasVoice: true });
+    await page.openLine();
+    page.streamFromMicrophone();
+    const [socket] = page.sockets;
+    const asked = () => socket!.frames('session.configure').at(-1)!.eventCapabilities.includes('speech.v1');
+    await page.session.toggleMicrophone();
+    // Inside the touch: a phone opens no audio device later.
+    expect(page.player.open.mock.invocationCallOrder[0]).toBeLessThan(page.capture.startFromUserGesture.mock.invocationCallOrder[0]!);
+    await page.answer();
+    expect([asked(), page.view().speech]).toEqual([true, 'on']);
+    clip(socket!);
+    await page.flush();
+    expect(page.player.play).toHaveBeenCalledTimes(1);
+
+    page.session.toggleSpeech();
+    await page.answer();
+    expect([asked(), page.view().speech, page.view().microphone]).toEqual([false, 'off', 'on']);
+  });
+
+  it('leaves her muted where the microphone does not start', async () => {
+    const page = setup({ hasVoice: true });
+    await page.openLine();
+    page.capture.startFromUserGesture.mockRejectedValue(new Error('Microphone permission was denied'));
+    await page.session.toggleMicrophone();
+    expect(page.view()).toMatchObject({ microphone: 'off', speech: 'off' });
+  });
+
+  it('asks for no voice where the browser has no audio device', async () => {
+    const page = setup({ hasVoice: true });
+    await page.openLine();
+    page.streamFromMicrophone();
+    page.player.open.mockReturnValue(false);
+    page.session.toggleSpeech();
+    await page.session.toggleMicrophone();
+    await page.flush();
+    expect(page.view()).toMatchObject({ microphone: 'on', speech: 'unavailable' });
+    expect(page.sockets[0]!.frames('session.configure').some(frame => frame.eventCapabilities.includes('speech.v1'))).toBe(false);
   });
 
   it('says that she has no voice where the gateway does not answer with one', async () => {

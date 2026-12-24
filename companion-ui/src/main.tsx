@@ -13,10 +13,11 @@ if (!root) {
   throw new Error('Missing app root');
 }
 
-registerCompanionServiceWorker();
+let onAccessSettled: () => void = () => undefined;
+registerCompanionServiceWorker(new Promise((resolve) => { onAccessSettled = resolve; }));
 
 createRoot(root).render(
   <React.StrictMode>
-    <App />
+    <App onAccessSettled={onAccessSettled} />
   </React.StrictMode>,
 );

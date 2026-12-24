@@ -19,12 +19,15 @@ import type {
   ModelRegistryPricingPolicy,
 } from '../../../shared/contracts/runtime.js';
 import type { ModelUsageCostRates } from '../../../shared/telemetry/model-usage-accounting.js';
+import { resolveOpenRouterProviderOrder } from '../routing.js';
 import type { CatalogPricingReference, CompleteUsdRates } from './upstream-endpoint-price.js';
 
 export type SlotPriceSource = 'catalog' | 'owner' | 'unknown';
 
-export interface CatalogPriceQuote extends CatalogPricingReference {
+export interface CatalogPriceQuote {
   slotKey: string;
+  catalogModel: string;
+  upstreamProvider: string;
   endpointTag: string;
   rates: CompleteUsdRates;
   cacheReadListed: boolean;
@@ -72,26 +75,37 @@ function authorSlug(catalogModel: string): string {
   return catalogModel.split('/')[0]?.trim().toLowerCase() ?? '';
 }
 
+/** What decides, beside the slot itself, who serves it. */
+export interface CatalogReferenceConfig {
+  providerRegistry?: CanonicalProviderRegistry;
+  openRouterProviderOrder?: string[];
+}
+
 /**
  * The catalogue model and upstream endpoint a slot is priced from, or none
  * when the slot has no catalogue identity (a local or private endpoint).
  */
 export function resolveCatalogReference(
   entry: ModelRegistryEntry,
-  providerRegistry: CanonicalProviderRegistry | undefined,
+  config: CatalogReferenceConfig,
 ): CatalogPricingReference | undefined {
+  const onOpenRouter = isOpenRouterProvider(entry.identity.provider, config.providerRegistry);
   const catalogModel = entry.pricing?.catalogModel
-    ?? (isOpenRouterProvider(entry.identity.provider, providerRegistry)
+    ?? (onOpenRouter
       ? entry.identity.model.trim().replace(/^openrouter\//u, '')
       : undefined);
   if (!catalogModel || !catalogModel.includes('/')) return undefined;
-  // The provider expected to serve the slot: the owner's explicit choice, else
-  // the one OpenRouter is asked to try first (it may fall back to another, and
-  // then reports what the call really cost), else the model vendor.
-  const triedFirst = entry.routing?.providerOrder?.find(provider => provider.trim() !== '')?.trim().toLowerCase();
+  if (entry.pricing?.upstreamProvider) return { catalogModel, upstreamProviders: [entry.pricing.upstreamProvider] };
+  // Without the owner's explicit choice, the providers OpenRouter is asked to
+  // try, in that order, then the model vendor. It may fall back to another one,
+  // and then reports what the call really cost.
+  const order = resolveOpenRouterProviderOrder(entry.routing?.providerOrder, onOpenRouter ? config : {});
   return {
     catalogModel,
-    upstreamProvider: entry.pricing?.upstreamProvider ?? triedFirst ?? authorSlug(catalogModel),
+    upstreamProviders: [
+      ...order.map(provider => provider.trim().toLowerCase()).filter(Boolean),
+      authorSlug(catalogModel),
+    ],
   };
 }
 
@@ -129,19 +143,19 @@ function cacheBilledAtPromptRate(quote: CatalogPriceQuote): CacheRateBucket[] {
 
 function sameReference(quote: CatalogPriceQuote, reference: CatalogPricingReference): boolean {
   return quote.catalogModel === reference.catalogModel
-    && quote.upstreamProvider === reference.upstreamProvider;
+    && reference.upstreamProviders.includes(quote.upstreamProvider);
 }
 
 /** Pure resolution over one slot's quote; `atMs` is when the priced attempt started. */
 export function resolveSlotPrice(input: {
   entry: ModelRegistryEntry;
-  providerRegistry: CanonicalProviderRegistry | undefined;
+  config: CatalogReferenceConfig;
   policy: ModelRegistryPricingPolicy | undefined;
   quote: CatalogPriceQuote | undefined;
   atMs: number;
 }): ResolvedSlotPrice {
   const reference = input.policy?.catalogRefresh.enabled
-    ? resolveCatalogReference(input.entry, input.providerRegistry)
+    ? resolveCatalogReference(input.entry, input.config)
     : undefined;
   let catalogUnavailable: ResolvedSlotPrice['catalogUnavailable'];
   if (reference && input.policy) {

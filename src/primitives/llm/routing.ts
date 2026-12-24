@@ -618,14 +618,20 @@ function compareScoredCandidates(a: ScoredSelectorCandidate, b: ScoredSelectorCa
   return aKey.localeCompare(bKey);
 }
 
-/** The slot's own provider order, or the install's when the slot names none. */
+/** The providers OpenRouter is asked to try: the slot's own order, or the install's when the slot names none. */
+export function resolveOpenRouterProviderOrder(
+  slotOrder: readonly string[] | undefined,
+  config: Pick<SubstrateConfig, 'openRouterProviderOrder'>,
+): readonly string[] {
+  return slotOrder ?? config.openRouterProviderOrder?.filter(Boolean) ?? [];
+}
+
 export function withOpenRouterPreferences(
   candidate: RoutingCandidate,
   config: SubstrateConfig,
 ): RoutingCandidate {
   if (candidate.provider !== 'openrouter') return candidate;
-  if (candidate.openRouterProviderOrder !== undefined) return candidate;
-  const providerOrder = config.openRouterProviderOrder?.filter(Boolean) ?? [];
+  const providerOrder = resolveOpenRouterProviderOrder(candidate.openRouterProviderOrder, config);
   if (providerOrder.length === 0) return candidate;
 
   return {

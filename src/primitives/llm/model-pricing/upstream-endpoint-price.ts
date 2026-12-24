@@ -11,13 +11,18 @@ import type { ModelUsageCostRates } from '../../../shared/telemetry/model-usage-
 
 export interface CatalogPricingReference {
   catalogModel: string;
-  /** Endpoint tag slug (`z-ai`) or full tag (`z-ai/fp8`). */
-  upstreamProvider: string;
+  /**
+   * Endpoint tag slugs (`z-ai`) or full tags (`z-ai/fp8`), in the order they are
+   * expected to serve the slot: the first one that hosts the model does.
+   */
+  upstreamProviders: readonly string[];
 }
 
 export type CompleteUsdRates = Required<Omit<ModelUsageCostRates, 'currency'>> & { currency: 'USD' };
 
 export interface UpstreamEndpointPrice {
+  /** The one of the reference's providers that this price belongs to. */
+  upstreamProvider: string;
   endpointTag: string;
   rates: CompleteUsdRates;
   /** False when the endpoint lists no cache price, so cached tokens bill at the prompt rate. */
@@ -57,7 +62,7 @@ function matchesUpstream(tag: string, upstreamProvider: string): boolean {
     : endpointSlug(normalized) === upstreamProvider;
 }
 
-function endpointPrice(endpoint: Record<string, unknown>): UpstreamEndpointPriceResult {
+function endpointPrice(endpoint: Record<string, unknown>, upstreamProvider: string): UpstreamEndpointPriceResult {
   const pricing = isRecord(endpoint.pricing) ? endpoint.pricing : undefined;
   const input = perMillion(pricing?.prompt);
   const output = perMillion(pricing?.completion);
@@ -70,6 +75,7 @@ function endpointPrice(endpoint: Record<string, unknown>): UpstreamEndpointPrice
   return {
     ok: true,
     price: {
+      upstreamProvider,
       endpointTag: String(endpoint.tag),
       rates: {
         inputPer1MUsd: input,
@@ -106,16 +112,18 @@ export function selectUpstreamEndpointPrice(
   const data = isRecord(body) && isRecord(body.data) ? body.data : undefined;
   const endpoints = Array.isArray(data?.endpoints) ? data.endpoints.filter(isRecord) : undefined;
   if (!endpoints || endpoints.length === 0) return { ok: false, failure: 'model_not_listed' };
-  const upstream = reference.upstreamProvider.trim().toLowerCase();
   const tagged = endpoints.filter(endpoint => typeof endpoint.tag === 'string');
+  const upstream = reference.upstreamProviders.find(provider => (
+    tagged.some(endpoint => matchesUpstream(String(endpoint.tag), provider))
+  ));
+  if (upstream === undefined) return { ok: false, failure: 'upstream_not_listed' };
   // An endpoint whose whole tag is the named upstream (`openai`) is that
   // provider's standard tier, preferred over its variants (`openai/flex`).
   const exact = tagged.filter(endpoint => String(endpoint.tag).trim().toLowerCase() === upstream);
   const matches = exact.length > 0
     ? exact
     : tagged.filter(endpoint => matchesUpstream(String(endpoint.tag), upstream));
-  if (matches.length === 0) return { ok: false, failure: 'upstream_not_listed' };
-  const prices = matches.map(endpointPrice);
+  const prices = matches.map(endpoint => endpointPrice(endpoint, upstream));
   const first = prices[0];
   if (!first?.ok) return first ?? { ok: false, failure: 'upstream_not_listed' };
   for (const candidate of prices.slice(1)) {

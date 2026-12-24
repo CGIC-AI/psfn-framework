@@ -1601,9 +1601,9 @@ export interface CanonicalProviderRegistry {
  * An OpenRouter slot defaults to its own model id; any other route (a coding
  * plan, a direct vendor endpoint) names the catalogue model it serves.
  * `upstreamProvider` is the OpenRouter endpoint tag whose price applies —
- * unless set, the first provider in the slot's `routing.providerOrder`, which
- * OpenRouter tries first, else the model's own vendor (the model id's author
- * slug). A bare slug matches that provider's endpoints (its standard `slug`
+ * unless set, the first provider OpenRouter is asked to try (the slot's
+ * `routing.providerOrder`, else the install's) that hosts the model, else the
+ * model's own vendor (the model id's author slug). A bare slug matches that provider's endpoints (its standard `slug`
  * endpoint first) and a full tag (`slug/variant`) exactly one.
  */
 export interface ModelRegistryPricingReference {

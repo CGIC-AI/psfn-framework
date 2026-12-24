@@ -322,12 +322,12 @@ describe('auto-compaction next to a live chat turn', () => {
     expect(await rig.nextPrompt()).toEqual(upTo(10));
   });
 
-  // Messages without a turn never get a TurnRecord either, so the summary is not
-  // given them and the cut hides them: today MSG(3) is missing. They are what the
-  // companion sends on her own (post-turn-outbound-gates), her autonomous room
-  // replies (speaking-arbiter-lane) and what Discord delivers after a restart
-  // (discord/adapter). No live turn is needed, the lease does not help; the way
-  // out is part of the decision in psfn-framework-hwars.15.
+  // psfn-framework-eemsr: messages without a turn never get a TurnRecord either,
+  // so the summary is not given them and the cut hides them: today MSG(3) is
+  // missing. They are what the companion sends on her own
+  // (post-turn-outbound-gates), her autonomous room replies
+  // (speaking-arbiter-lane) and what Discord delivers after a restart
+  // (discord/adapter). No live turn is needed, the lease does not help.
   it.fails('keeps a message that belongs to no turn', async () => {
     const rig = await setupRig();
     await completeTurn(rig);

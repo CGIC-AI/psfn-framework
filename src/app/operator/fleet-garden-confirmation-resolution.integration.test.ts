@@ -14,7 +14,7 @@
  * Only the SSO reauthorization store (Postgres-backed in production) and the
  * per-companion agent transport (for agent-local fallthrough) are test ports.
  */
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -54,8 +54,8 @@ import { createOperatorGatewayClients, resolveGatewayAuthPlan } from './gateway-
 const COMPANION_A = createCompanionId('11111111-1111-4111-8111-111111111111');
 const COMPANION_B = createCompanionId('22222222-2222-4222-8222-222222222222');
 const UNKNOWN_COMPANION = createCompanionId('55555555-5555-4555-8555-555555555555');
-const CHAT_API_KEY = 'fleet-confirmation-chat-key';
-const ADMIN_TOKEN = 'fleet-confirmation-admin-token';
+const CHAT_API_KEY = randomBytes(32).toString('hex');
+const ADMIN_TOKEN = randomBytes(32).toString('hex');
 const ISSUER = 'fleet-confirmation-e2e';
 const KID = 'active';
 const VERSIONS: RequestCapabilityAuthorityVersions = Object.freeze({

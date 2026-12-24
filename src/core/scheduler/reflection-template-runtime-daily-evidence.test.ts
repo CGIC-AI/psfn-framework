@@ -178,7 +178,7 @@ describe('daily-review deterministic evidence integration', () => {
       },
     });
 
-    const result = await runtime.runTemplateNow('daily-review', { deferIfBusy: false });
+    const result = await runtime.runTemplateNow('daily-review');
 
     expect(result.reflection).toContain('recovery-plan conversation and garden layout');
     expect(handleMessage).toHaveBeenCalledOnce();

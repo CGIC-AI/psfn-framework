@@ -528,7 +528,7 @@ describe('schedule tool', () => {
           list: resultText(await executeScheduleCallAsViewer(tool, { action: 'list' })),
           templates: resultText(await executeScheduleCallAsViewer(tool, { action: 'list_templates' })),
           ran: resultText(await executeScheduleCallAsViewer(tool, {
-            action: 'run_template', template_id: 'hard-week', defer_if_busy: false,
+            action: 'run_template', template_id: 'hard-week',
           })),
         });
 

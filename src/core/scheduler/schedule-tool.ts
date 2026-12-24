@@ -122,10 +122,7 @@ export interface ScheduleToolOptions {
   sender: MessageSender;
   reflectionPolicyStore: ReflectionPolicyStore;
   syncReflectionTasks: () => void;
-  runTemplate: (
-    templateId: string,
-    options?: { deferIfBusy?: boolean },
-  ) => Promise<ReflectionRunTemplateResult>;
+  runTemplate: (templateId: string) => Promise<ReflectionRunTemplateResult>;
   heartbeatChannelId?: string;
   memoryWriter?: Pick<MemoryWriter, 'write'>;
   pendingFollowUpStore?: Pick<
@@ -555,7 +552,6 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
       reason: Type.Optional(Type.String({ minLength: 1, description: 'Optional provenance or policy update reason.' })),
       reminder_id: Type.Optional(Type.String({ minLength: 1, description: 'Reminder id for action=trigger_reminder.' })),
       template_id: Type.Optional(Type.String({ minLength: 1, description: 'Heartbeat template id for template actions.' })),
-      defer_if_busy: Type.Optional(Type.Boolean({ description: 'Whether manual template runs should defer while busy. Defaults to true.' })),
       name: Type.Optional(Type.String({ minLength: 1, description: 'Scheduled prompt name for action=schedule_prompt.' })),
       prompt: Type.Optional(Type.String({ minLength: 1, description: 'Scheduled prompt body.' })),
       delay_minutes: Type.Optional(Type.Number({ minimum: 1, maximum: 10080, description: 'Delay before a scheduled prompt fires.' })),
@@ -953,9 +949,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
               return textResultWithError(`Template "${requestedTemplateId}" not found`, true);
             }
 
-            const result = await options.runTemplate(requestedTemplateId, {
-              deferIfBusy: params.defer_if_busy ?? true,
-            });
+            const result = await options.runTemplate(requestedTemplateId);
             const isVisible = canViewerSeeReflectionTemplate(result.templateId);
             const ranTemplate = isVisible ? `"${result.templateName}" (${result.templateId})` : `"${result.templateId}"`;
             if (result.queued) {

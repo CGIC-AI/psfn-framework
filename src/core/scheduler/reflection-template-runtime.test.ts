@@ -141,7 +141,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
     });
 
-    await expect(runtime.runTemplateNow('daily-review', { deferIfBusy: false }))
+    await expect(runtime.runTemplateNow('daily-review'))
       .resolves.toMatchObject({
         templateId: 'daily-review',
         reflection: '',
@@ -214,7 +214,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
     });
 
-    await expect(runtime.runTemplateNow('daily-review', { deferIfBusy: false }))
+    await expect(runtime.runTemplateNow('daily-review'))
       .resolves.toMatchObject({ reflection: 'Reflection used restored state.' });
     expect(handleMessage).toHaveBeenCalledOnce();
   });
@@ -291,9 +291,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     expect(handleMessage).toHaveBeenCalledWith(expect.objectContaining({
       routing: expect.objectContaining({
@@ -401,9 +399,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     const prompt = capturedPrompts[0] ?? '';
     expectCuratedReflectionStarter(prompt, 'Day');
@@ -494,9 +490,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
         },
       });
 
-      await runtime.runTemplateNow('weekly-review', {
-        deferIfBusy: false,
-      });
+      await runtime.runTemplateNow('weekly-review');
 
       const raw = readFileSync(resolveReflectionMetacognitionJournalPath(tempDir), 'utf-8').trim();
       const entry = JSON.parse(raw.split('\n').at(-1) ?? '{}') as {
@@ -804,9 +798,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       },
     });
 
-    const result = await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    const result = await runtime.runTemplateNow('daily-review');
     // vcq8v.5: pending concern candidates are put to her in the review.
     expect(capturedPrompts[0]).toContain('[Possible Concerns Waiting For You]');
     expect(capturedPrompts[0]).toContain('- candidate-7 (medium): Ask Ari how the move went');
@@ -1009,9 +1001,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       runtimeOptions: { llmProvider },
     });
 
-    await runtime.runTemplateNow('custom-deliberation', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('custom-deliberation');
 
     expect(providerContexts).toHaveLength(2);
     for (const context of providerContexts) {
@@ -1112,9 +1102,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
         },
       });
 
-      await runtime.runTemplateNow('weekly-review', {
-        deferIfBusy: false,
-      });
+      await runtime.runTemplateNow('weekly-review');
 
       expect(capturedPrompts.length).toBeGreaterThan(0);
       for (const prompt of capturedPrompts) {
@@ -1298,9 +1286,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
         },
       });
 
-      await runtime.runTemplateNow(templateId, {
-        deferIfBusy: false,
-      });
+      await runtime.runTemplateNow(templateId);
 
       expect(handleMessage).toHaveBeenCalledWith(expect.objectContaining({
         channelId: `internal:reflection:${templateId}`,
@@ -1508,7 +1494,6 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
     });
 
     await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
       conversationScope: createGroupConversationScope({
         channelId: 'discord:room-42',
         roomName: 'launch-room',
@@ -1585,9 +1570,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     const metacognitionRaw = readFileSync(resolveReflectionMetacognitionJournalPath(tempDir), 'utf-8').trim();
     const metacognitionEntry = JSON.parse(metacognitionRaw.split('\n').at(-1) ?? '{}') as {
@@ -1642,9 +1625,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     const journalRaw = readFileSync(resolveReflectionJournalPath(tempDir), 'utf-8').trim();
     const journalEntry = JSON.parse(journalRaw.split('\n').at(-1) ?? '{}') as {
@@ -1716,9 +1697,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       runtimeOptions: { eventBus },
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     expect(telemetryEvents).toHaveLength(1);
     expect(telemetryEvents[0]).toMatchObject({
@@ -1831,9 +1810,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       },
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     expect(telemetryEvents).toHaveLength(1);
     expect(telemetryEvents[0]).toMatchObject({
@@ -1948,9 +1925,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       },
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     expect(telemetryEvents).toHaveLength(1);
     expect(telemetryEvents[0]).toMatchObject({
@@ -2141,9 +2116,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       },
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     expect(capturedPrompts).toHaveLength(1);
     const prompt = capturedPrompts[0];
@@ -2354,9 +2327,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
         },
       });
 
-      const reflectionRun = runtime.runTemplateNow('weekly-review', {
-        deferIfBusy: false,
-      });
+      const reflectionRun = runtime.runTemplateNow('weekly-review');
 
       await Promise.resolve();
       expect(memoryRetrieve).not.toHaveBeenCalled();
@@ -2645,9 +2616,7 @@ describe('createReflectionTemplateRuntime reflection novelty gate', () => {
       watermarkAt: new Date(1_700_000_100_000).toISOString(),
     });
 
-    const result = await harness.runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    const result = await harness.runtime.runTemplateNow('daily-review');
 
     expect(result.reflection).not.toBe('');
     expect(harness.complete).toHaveBeenCalledTimes(3);
@@ -2930,7 +2899,7 @@ describe('createReflectionTemplateRuntime concern-resolution projection (Outcome
       },
     });
 
-    await runtime.runTemplateNow('daily-review', { deferIfBusy: false });
+    await runtime.runTemplateNow('daily-review');
 
     const prompt = capturedPrompts[0] ?? '';
     // The unresolved concern still renders as a present-tense open thread.
@@ -2986,7 +2955,7 @@ describe('createReflectionTemplateRuntime concern-resolution projection (Outcome
       // No runtimeOptions.getActiveConcerns: reconciliation is unavailable.
     });
 
-    await runtime.runTemplateNow('daily-review', { deferIfBusy: false });
+    await runtime.runTemplateNow('daily-review');
 
     const prompt = capturedPrompts[0] ?? '';
     // The concern remains present-tense because its resolution cannot be confirmed.
@@ -3062,7 +3031,7 @@ describe('createReflectionTemplateRuntime reliability and health surfacing (ik47
       },
     });
 
-    await runtime.runTemplateNow('daily-review', { deferIfBusy: false });
+    await runtime.runTemplateNow('daily-review');
 
     expect(publishFailures).toHaveLength(1);
     expect(publishFailures[0]).toMatchObject({
@@ -3141,7 +3110,7 @@ describe('createReflectionTemplateRuntime reliability and health surfacing (ik47
       },
     });
 
-    await runtime.runTemplateNow('daily-review', { deferIfBusy: false });
+    await runtime.runTemplateNow('daily-review');
 
     expect(publishedTexts).toEqual(['Good progress today 👩‍💻.']);
     expect(writtenMemories).toHaveLength(1);

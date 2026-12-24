@@ -146,11 +146,8 @@ describe('scheduled reflection cut off by a chat turn', () => {
   }
 
   /** The companion asks for the reflection in a chat turn, and reads there what became of it. */
-  const askDuringChat = async (
-    companion: ReturnType<typeof startCompanion>,
-    params: Record<string, unknown> = {},
-  ): Promise<string> => {
-    model.chatAsksFor = { action: 'run_template', template_id: 'daily-review', ...params };
+  const askDuringChat = async (companion: ReturnType<typeof startCompanion>): Promise<string> => {
+    model.chatAsksFor = { action: 'run_template', template_id: 'daily-review' };
     await companion.chat();
     return model.chatWasTold;
   };
@@ -297,15 +294,6 @@ describe('scheduled reflection cut off by a chat turn', () => {
       executionSource: 'deferred_post_turn', initiatedBy: 'companion',
     })]);
     expect(companion.queue.listQueued()).toEqual([]);
-  });
-
-  it('refuses a run asked for in a chat turn when it may not wait', async () => {
-    const companion = startCompanion();
-    expect(await askDuringChat(companion, { defer_if_busy: false }))
-      .toContain('cannot start before the running turn has ended');
-    expect(companion.queue.listQueued()).toEqual([]);
-    await companion.pass(MINUTE);
-    expect(model.toolTurnCalls).toBe(0);
   });
 
   it('starts a run somebody asked for right after the chat turn, and waits only once it was cut off', async () => {

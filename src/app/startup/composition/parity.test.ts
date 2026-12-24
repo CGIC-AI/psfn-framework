@@ -751,7 +751,7 @@ describe('wireReflectionRuntime', () => {
 
     const runResult = await runWithRequestContext(OWNER_IN_PRIVATE, async () => await runTemplateTool.execute(
       'manual-daily-review',
-      { action: 'run_template', template_id: 'daily-review', defer_if_busy: false },
+      { action: 'run_template', template_id: 'daily-review' },
       new AbortController().signal,
     ));
     const runText = runResult.content.map((part: { text: string }) => part.text).join('');

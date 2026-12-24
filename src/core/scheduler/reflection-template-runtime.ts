@@ -185,10 +185,7 @@ export interface ReflectionTemplateRuntime {
   initialPolicy: ReflectionPolicy;
   runTemplateNow(
     templateId: string,
-    options?: {
-      deferIfBusy?: boolean;
-      conversationScope?: ConversationScope;
-    },
+    options?: { conversationScope?: ConversationScope },
   ): Promise<ReflectionRunTemplateResult>;
   runDeferredTemplate(templateId: string, options?: DeferredReflectionRunOptions): Promise<void>;
   /** When a deferred run should not start yet: why, and when to look again. */
@@ -1719,10 +1716,7 @@ export function createReflectionTemplateRuntime(
 
   const runTemplateNow = async (
     templateId: string,
-    options: {
-      deferIfBusy?: boolean;
-      conversationScope?: ConversationScope;
-    } = {},
+    options: { conversationScope?: ConversationScope } = {},
   ): Promise<ReflectionRunTemplateResult> => {
     const current = store.load();
     const template = findReflectionTemplateById(current, templateId);
@@ -1730,22 +1724,21 @@ export function createReflectionTemplateRuntime(
       throw new Error(`Template "${templateId}" not found`);
     }
     const progress: ReflectionRunProgress = { toolTurnSpent: false };
-    const mayWait = options.deferIfBusy !== false && runtimeOptions.postTurnActions !== undefined;
+    const { sessionManager, postTurnActions } = runtimeOptions;
     const queueRun = (error?: unknown): ReflectionRunTemplateResult => {
       deferRun(template.id, 'manual', progress, error);
       enqueueRun(template.id, 'manual', progress.toolTurnSpent);
       return { templateId: template.id, templateName: template.name, reflection: '', queued: true };
     };
     // The companion asks for it from within a turn, and that one has to end first.
-    const { sessionManager } = runtimeOptions;
     if (sessionManager && getCapturedSessionOwnerIdentity(sessionManager)) {
-      if (!mayWait) throw new Error(`Reflection "${template.id}" cannot start before the running turn has ended`);
+      if (!postTurnActions) throw new Error(`Reflection "${template.id}" cannot start before the running turn has ended`);
       return queueRun();
     }
     try {
       return await executeTemplate(template, { ...options, requestedSource: 'manual', progress }, 'manual');
     } catch (error) {
-      if (!mayWait || !isBusyTurnError(error)) throw error;
+      if (!postTurnActions || !isBusyTurnError(error)) throw error;
       return queueRun(error);
     }
   };

@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
 import { describe, expect, it } from 'vitest';
+import { parseEmbodimentAction } from '../../shared/contracts/embodiment-action.js';
 import { EventBus, type ExternalTelemetryEvent } from '../../shared/event-bus.js';
 import {
   AdminServerTelemetryTransport,
@@ -130,6 +131,31 @@ function usageTelemetry(content: string) {
     },
   };
 }
+
+describe('AdminServerTelemetryTransport events', () => {
+  it('shows what her body does and whether she chose it', async () => {
+    const harness = await openTelemetryHarness();
+    const socket = await harness.open();
+    try {
+      const shown = once(socket, 'message');
+      const action = parseEmbodimentAction({
+        id: '8c1f0a52-6d3b-4e0e-9a55-2f7d1c9b4e10',
+        provenance: 'automatic',
+        expression: 'joy',
+        intensity: 0.6,
+        holdMs: 12_000,
+        timestamp: '2026-01-02T03:04:05.000Z',
+      });
+      await harness.eventBus.emit('agent.embodiment.action', action);
+      const [raw] = await shown;
+      expect(JSON.parse(raw.toString())).toMatchObject({ type: 'agent.embodiment.action', data: action });
+    } finally {
+      socket.terminate();
+      await new Promise<void>(resolve => harness.transport.close(resolve));
+      await new Promise<void>(resolve => harness.server.close(() => resolve()));
+    }
+  });
+});
 
 describe('AdminServerTelemetryTransport output ownership', () => {
   it('closes one over-budget telemetry socket and admits a fresh client', async () => {

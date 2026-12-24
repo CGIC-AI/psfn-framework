@@ -81,6 +81,9 @@ returns to `neutral`. What she chose always wins until its hold ends. The rules
 know 12 feelings; the other 15 show only when she chooses them. There is no
 setting: the numbers are constants in `src/core/embodiment/`.
 
+The Garden's Telemetry page lists every movement live as
+`agent.embodiment.action`, also while no screen is connected.
+
 ## Her avatar files
 
 The files are private and never belong in this repository. An operator puts them

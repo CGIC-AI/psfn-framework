@@ -754,7 +754,8 @@ export interface EventMap {
   };
   // What her body does (bead psfn-framework-h4fp.19), chosen by her or following
   // from the snapshots above. Already the wire payload: vocabulary words and
-  // numbers only. The companion event forwarder sends it to the gateway relay.
+  // numbers only. The companion event forwarder sends it to the gateway relay,
+  // and the Garden's live telemetry shows it.
   'agent.embodiment.action': EmbodimentActionPayload;
   'agent.compaction.start': {
     channelId: string;

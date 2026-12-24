@@ -241,6 +241,7 @@ export class AdminServerTelemetryTransport {
       'agent.stream.thinking',
       'agent.tool.start',
       'agent.tool.end',
+      'agent.embodiment.action',
       'memory.retrieval',
       'memory.extraction.end',
       'memory.near_turn.cadence',

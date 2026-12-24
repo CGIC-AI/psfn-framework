@@ -310,8 +310,8 @@ export class DiscordVoiceRuntime {
       recordStreamError(userId) {
         runtime.recordStreamError(userId);
       },
-      async transcribeOpusStream(opusStream, turn) {
-        return await runtime.transcribeOpusStream(opusStream, turn);
+      async transcribeOpusStream(opusStream, turn, onSound) {
+        return await runtime.transcribeOpusStream(opusStream, turn, onSound);
       },
       async speakText(text, turn) {
         await runtime.speakText(text, turn);
@@ -698,8 +698,9 @@ export class DiscordVoiceRuntime {
   private async transcribeOpusStream(
     opusStream: NodeJS.ReadableStream,
     turn: ActiveVoiceTurn,
+    onSound?: () => void,
   ): Promise<VoiceStreamTranscription> {
-    return await transcribeVoiceOpusStream(this.runtimeContext, opusStream, turn);
+    return await transcribeVoiceOpusStream(this.runtimeContext, opusStream, turn, onSound);
   }
 
   private async speakText(text: string, turn?: ActiveVoiceTurn): Promise<void> {

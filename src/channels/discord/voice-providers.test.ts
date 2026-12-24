@@ -14,6 +14,7 @@ import { DEFAULT_VOICE_SECURITY_LIMITS } from '../../primitives/voice/policy/sec
 import { EventBus } from '../../shared/event-bus.js';
 import { MAX_MISSED_FRAMES, type ActiveVoiceTurn, type VoiceTurnRuntimeContext } from './voice-types.js';
 import {
+  cancelVoiceTurnResources,
   decodeOpusToPcmStream,
   handleVoiceUtterance,
   playReadableAudio,
@@ -232,23 +233,72 @@ describe('Discord voice with our own speech server', () => {
     expect(encodedAhead).toBeLessThan(100);
   });
 
+  /** Runs a whole turn on what the call delivers, with 0.4 s for STT, and returns what was heard. */
+  async function listenTo(call: Readable, overrides: Partial<VoiceTurnRuntimeContext> = {}): Promise<string> {
+    const { runtime, turn } = voiceRuntime(recordingPlayer().player, {
+      activeTurn: null,
+      activeChannel: fromPartial({ id: 'channel-1', guild: { id: 'guild-1' } }),
+      reliabilityBudgets: resolveVoiceReliabilityBudgets({ stt: { timeoutMs: 400 } }),
+      ttsConnectors: [fromPartial({ id: 'speech_server' })],
+      getHandler: () => null,
+      transcribeOpusStream: (...args) => transcribeOpusStream(runtime, ...args),
+      cancelTurnResources: cancelVoiceTurnResources,
+      ...overrides,
+    });
+    Object.assign(runtime, { connection: { ...turn.connection, receiver: { subscribe: () => call } } });
+    let heard = '';
+    runtime.eventBus.on('channel.voice.transcript', ({ transcript }) => { heard = transcript; });
+    await handleVoiceUtterance(runtime);
+    return heard;
+  }
+
+  /** One packet every 20 ms, as in a live call. */
+  async function* live(packets: Readable): AsyncGenerator<unknown> {
+    for await (const packet of packets) {
+      await new Promise(resolve => { setTimeout(resolve, 20); });
+      yield packet;
+    }
+  }
+
+  it('hears somebody out who talks for longer than transcribing may take', async () => {
+    const url = await speechServer((request, response) => {
+      request.resume();
+      response.end(JSON.stringify({ text: 'A long story.' }));
+    });
+
+    const heard = await listenTo(Readable.from(live(encodeCall(mixToPcm(voice(1, -24), [])))), {
+      sttConnector: createSpeechServerSttConnector({ url, model: 'parakeet-test' }),
+    });
+
+    expect(heard).toBe('A long story.');
+  });
+
+  it('gives transcribing its whole time after the last sound, and no more', async () => {
+    const url = await speechServer(request => { request.resume(); });
+    const started = performance.now();
+
+    await expect(listenTo(Readable.from(live(encodeCall(mixToPcm(voice(1, -24), [])))), {
+      sttConnector: createSpeechServerSttConnector({ url, model: 'parakeet-test' }),
+    })).rejects.toThrow('stt stage exceeded timeout budget (400ms)');
+
+    expect(performance.now() - started).toBeGreaterThan(1_300);
+  });
+
+  it('does not wait for ever for a call that delivers nothing', async () => {
+    await expect(listenTo(new Readable({ read: () => undefined }), {
+      sttConnector: fromPartial({ id: 'speech_server' }),
+    })).rejects.toThrow('stt stage exceeded timeout budget (400ms)');
+  });
+
   it('reports a failed transcription instead of listening again to a call that has moved on', async () => {
     const transcribeOpusStream = vi.fn()
       .mockRejectedValueOnce(new Error('Speech server STT timed out'))
       .mockResolvedValue({ transcript: '', pcmBytes: 0 });
-    const { player } = recordingPlayer();
-    const { runtime, turn } = voiceRuntime(player, {
-      activeTurn: null,
-      activeChannel: fromPartial({ id: 'channel-1', guild: { id: 'guild-1' } }),
-      sttConnector: fromPartial({ id: 'speech_server' }),
-      ttsConnectors: [fromPartial({ id: 'speech_server' })],
-      transcribeOpusStream,
-    });
-    Object.assign(runtime, {
-      connection: { ...turn.connection, receiver: { subscribe: () => new Readable({ read: () => undefined }) } },
-    });
 
-    await expect(handleVoiceUtterance(runtime)).rejects.toThrow('Speech server STT timed out');
+    await expect(listenTo(new Readable({ read: () => undefined }), {
+      sttConnector: fromPartial({ id: 'speech_server' }),
+      transcribeOpusStream,
+    })).rejects.toThrow('Speech server STT timed out');
     expect(transcribeOpusStream).toHaveBeenCalledTimes(1);
   });
 });

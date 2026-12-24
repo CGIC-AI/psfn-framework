@@ -233,7 +233,9 @@ The Discord adapter (`src/channels/discord/adapter.ts`) owns a
 - captures Opus audio, decodes to PCM, transcribes through the STT connector,
   runs the utterance through the configured message handler, and speaks the
   reply through a TTS connector; per-user stream error counters isolate a
-  degraded stream and drive graceful teardown.
+  degraded stream and drive graceful teardown. Transcribing has 20 seconds from
+  the last sound, however long somebody speaks; a turn of more than 8 MiB of
+  PCM, about 43 seconds, is an error.
 
 In **gateway mode** the handler is installed by the voice module host:
 `createGatewayVoiceSurfaces` constructs a `GatewayVoiceModuleHost`, registers

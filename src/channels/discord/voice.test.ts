@@ -102,12 +102,14 @@ const connectorMocks = vi.hoisted(() => {
 });
 
 const reliabilityMocks = vi.hoisted(() => {
+  const restartBudget = vi.fn();
   return {
+    restartBudget,
     runWithVoiceStageBudget: vi.fn(async ({
       task,
       signal,
     }: {
-      task: () => Promise<unknown>;
+      task: (signal: AbortSignal | undefined, restartBudget: () => void) => Promise<unknown>;
       signal?: AbortSignal;
     }) => {
       if (signal?.aborted) {
@@ -115,11 +117,11 @@ const reliabilityMocks = vi.hoisted(() => {
       }
 
       if (!signal) {
-        return task();
+        return task(signal, restartBudget);
       }
 
       return await Promise.race([
-        task(),
+        task(signal, restartBudget),
         new Promise<never>((_resolve, reject) => {
           signal.addEventListener('abort', () => reject(new Error('stage aborted')), { once: true });
         }),
@@ -544,6 +546,7 @@ describe('DiscordVoiceRuntime', () => {
     connectorMocks.ttsConnector.synthesizeBuffer.mockReset();
 
     reliabilityMocks.runWithVoiceStageBudget.mockClear();
+    reliabilityMocks.restartBudget.mockClear();
     reliabilityMocks.buildFallbackOrder.mockClear();
     reliabilityMocks.selectFallbackCandidate.mockClear();
     securityMocks.validatePcmAudio.mockReset();
@@ -1095,6 +1098,8 @@ describe('DiscordVoiceRuntime', () => {
     // the capture stream is still open (endInput not yet called).
     expect(writes[0]!.byteLength).toBeGreaterThan(0);
     expect(endInputCalled).toBe(false);
+    // Speaking does not use up the time for transcribing.
+    expect(reliabilityMocks.restartBudget).toHaveBeenCalledTimes(1);
 
     // Now signal end-of-capture; endInput fires and the final transcript resolves.
     pcm.end();

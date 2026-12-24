@@ -234,8 +234,8 @@ export async function handleVoiceUtterance(
       stage: 'stt',
       budgets: runtime.reliabilityBudgets,
       signal: turn.abortController.signal,
-      task: () => runtime.transcribeOpusStream(opusStream, turn),
-      // The call has moved on: a second attempt would hear nothing and report silence.
+      task: (_signal, restartBudget) => runtime.transcribeOpusStream(opusStream, turn, restartBudget),
+      // The call has moved on: a second attempt would miss everything said before it.
       retryOptions: { isRetryable: () => false },
     });
     assertActiveVoiceTurn(runtime, turn);
@@ -459,11 +459,15 @@ export async function handleVoiceUtterance(
  * live. A sub-threshold capture never opens a session (no STT, nothing reaches
  * the handler). The security byte-cap is enforced incrementally on the running
  * total via `validatePcmAudioChunk`, failing closed the instant it is exceeded.
+ *
+ * `onSound` runs for every frame, so that the time somebody speaks does not
+ * count as time spent transcribing.
  */
 export async function transcribeOpusStream(
   runtime: VoiceTurnRuntimeContext,
   opusStream: NodeJS.ReadableStream,
   turn: ActiveVoiceTurn,
+  onSound?: () => void,
 ): Promise<VoiceStreamTranscription> {
   const connector = runtime.sttConnector;
   if (!connector) return { transcript: '', pcmBytes: 0 };
@@ -503,6 +507,7 @@ export async function transcribeOpusStream(
     try {
       for await (const frame of pcmStream as AsyncIterable<Buffer | Uint8Array | string>) {
         throwIfAborted();
+        onSound?.();
         const chunk = Buffer.isBuffer(frame) ? frame : Buffer.from(frame as Uint8Array);
         // Fail-closed byte cap bounding the TOTAL streamed PCM.
         pcmBytes = validatePcmAudioChunk(chunk, pcmBytes, runtime.securityLimits);

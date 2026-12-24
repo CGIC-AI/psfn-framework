@@ -10,7 +10,8 @@
     "e2e/fixtures/legacy-main.tsx",
     "e2e/fixtures/mobile-reading.tsx",
     "e2e/fixtures/embodiment-stage.ts",
-    "src/lib/embodiment/index.ts"
+    "src/lib/embodiment/index.ts",
+    "src/lib/fleet-session-renewal.ts"
   ],
   "project": [
     "src/**/*.{ts,tsx}",

@@ -324,6 +324,10 @@ test('legacy root control is retired when the client migrates to the subpath', a
       if (!(error instanceof Error) || !error.message.includes('ERR_ABORTED')) throw error;
     });
     await expect(page.locator('html')).toHaveAttribute('data-test-build', current.marker);
+    // The worker that takes over from a legacy one opens the page once more, and no question survives that.
+    await expect(async () => {
+      expect(await navigationHistory(page)).toEqual([legacy.marker, current.marker, current.marker]);
+    }).toPass({ timeout: 5_000 });
     await waitForWorkerRevision(page, current.revision, 'psfn-satellite-mobile-chat-app-v1');
     await expect.poll(async () => page.evaluate(async () => (
       (await navigator.serviceWorker.getRegistrations()).map(({ scope }) => scope)

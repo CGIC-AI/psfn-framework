@@ -54,7 +54,7 @@ export function markConversation(underWay: boolean): void {
   void navigator.locks?.request(CONVERSATION_LOCK, { mode: 'shared' }, () => ended);
 }
 
-export async function conversationUnderWay(): Promise<boolean> {
+async function conversationUnderWay(): Promise<boolean> {
   const { held = [] } = await navigator.locks?.query() ?? {};
   return held.some(({ name }) => name === CONVERSATION_LOCK);
 }

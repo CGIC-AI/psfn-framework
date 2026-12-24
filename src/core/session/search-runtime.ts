@@ -1,7 +1,11 @@
 import type { LLMProviderPort } from '../agent/contracts.js';
 import type { SessionEntry } from './types.js';
 import type { SourceChannelSessionRoute, SessionRouteResetMode } from './session-routes.js';
-import { classifyChannelDisclosure, getAllowedSensitivities } from '../../system/trust/policy.js';
+import {
+  classifyChannelDisclosure,
+  getAllowedSensitivities,
+  isWithheldFromCompanionDm,
+} from '../../system/trust/policy.js';
 import type { SensitivityLevel, TrustLevel } from '../../system/trust/types.js';
 import type { ChannelPrivacy } from '../../system/trust/context-envelope.js';
 import { decodeStoredChannelVisibility } from '../../system/trust/types.js';
@@ -139,17 +143,17 @@ export function canViewerAccessSessionHit(
   const allowedSensitivities = new Set(
     getAllowedSensitivities(trustLevel, { channelPrivacy: viewerVisibility, broadcast: false }),
   );
-  const hitVisibility = resolveSessionSearchHitVisibility(hit.channelVisibility, hit.channelId);
   // Private content of another conversation (human DMs, owner consoles) never
-  // flows into a companion DM, whatever trust the sibling holds
-  // (psfn-framework-pnktt).
-  if (
-    hitVisibility === 'private'
-    && isCompanionDmChannel(viewer?.channelId)
-    && hit.channelId !== viewer?.channelId
-  ) {
+  // flows into a companion DM, whatever trust the sibling holds, and a channel
+  // of unknown privacy counts as such a conversation (psfn-framework-pnktt,
+  // psfn-framework-2dkv1).
+  if (isWithheldFromCompanionDm(viewer?.channelId, {
+    channelId: hit.channelId,
+    storedPrivacy: decodeStoredChannelVisibility(hit.channelVisibility),
+  })) {
     return false;
   }
+  const hitVisibility = resolveSessionSearchHitVisibility(hit.channelVisibility, hit.channelId);
   return allowedSensitivities.has(visibilityToSensitivity(hitVisibility));
 }
 

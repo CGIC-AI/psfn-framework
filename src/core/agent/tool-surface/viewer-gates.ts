@@ -66,7 +66,7 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     act: write('world plane'),
   },
   analysis_workbench: {
-    [TOOL_WITHOUT_ACTIONS]: inTool('sandbox session helpers use the request-context viewer gate (k0sr0); read_file refuses the journal; memory helpers use memory visibility'),
+    [TOOL_WITHOUT_ACTIONS]: inTool('sandbox session helpers use the request-context viewer gate (k0sr0); read_file refuses the journal; memory helpers use memory visibility; workspace files and human-DM memories stay out of companion DMs (2dkv1)'),
   },
   orient: {
     append: write('core memory block of this conversation'),

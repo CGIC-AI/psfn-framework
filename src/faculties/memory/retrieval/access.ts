@@ -299,7 +299,7 @@ function evaluateRoomVisibilityDecision(
  * tool write records only the session it was made in, so that stands in for a
  * missing room.
  */
-function isMemoryWithheldFromCompanionDm(
+export function isMemoryWithheldFromCompanionDm(
   memory: Pick<PurrMemory, 'provenance' | 'scopeRef'>,
   audienceChannelId: string | undefined,
 ): boolean {

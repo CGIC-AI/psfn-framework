@@ -283,6 +283,63 @@ describe('createMemoryCapabilities session_search', () => {
     });
   });
 
+  it('keeps human-DM memories out of the helpers in a companion DM (2dkv1)', async () => {
+    const companionDm = 'companion-dm:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222';
+    const base: MemorySearchResult = {
+      id: 'sibling-memory',
+      text: 'We compared our gardens',
+      type: 'semantic',
+      importance: 0.8,
+      confidence: 0.9,
+      emotionalValence: 0,
+      salience: 0.8,
+      sourceRef: `${companionDm}:extract|source:session|session:sibling|operation:extract`,
+      provenance: { channelId: companionDm, sessionId: 'sibling' },
+      extractedAt: 1,
+      lastAccessed: 1,
+      accessCount: 0,
+      tags: [],
+      sensitivity: 'personal',
+      similarity: 0.8,
+    };
+    const human: MemorySearchResult = {
+      ...base,
+      id: 'human-memory',
+      text: 'A friend fears the operation',
+      sourceRef: 'api:friend:extract|source:session|session:friend|operation:extract',
+      provenance: { channelId: 'api:friend', sessionId: 'friend' },
+      sensitivity: 'public',
+      similarity: 0.9,
+    };
+    const capabilities = createMemoryCapabilities({
+      llmProvider: mockLLM(),
+      embeddingService: {
+        embed: vi.fn(async () => new Float32Array([1, 0, 0])),
+        embedBatch: vi.fn(async () => []),
+        dims: 3,
+      },
+      memoryStore: new SubjectAuthorizedIntrospectionMemoryStore([human, base]).asPort(),
+      sessionManager: null,
+      pushEvidence: vi.fn(),
+      companionId: '11111111-1111-4111-8111-111111111111',
+    });
+    const recall = (channelId: string) => runWithRequestContext({
+      channelId,
+      viewerTrustLevel: 'primary',
+      viewerChannelPrivacy: 'private',
+      viewerMemorySubjectContactId: 'contact:viewer',
+      requesterProvenance: 'human',
+      callType: 'chat',
+      originType: 'user',
+    }, async () => ({
+      found: (await capabilities.memory_search('what do I know', 5)).map(memory => memory.text),
+      byId: (await capabilities.memory_get_by_id(human.id))?.text ?? null,
+    }));
+
+    expect(await recall(companionDm)).toEqual({ found: [base.text], byId: null });
+    expect(await recall('api:owner')).toEqual({ found: [human.text, base.text], byId: human.text });
+  });
+
   it('fails closed when self-directed reflection lacks a session-quarantine dependency', async () => {
     const fresh: MemorySearchResult = {
       id: 'unfiltered-memory',

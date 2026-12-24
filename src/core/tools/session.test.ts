@@ -636,6 +636,22 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
     });
   }
 
+  it('withholds a session of unknown privacy from an ICP conversation on list, resume and search (2dkv1)', async () => {
+    // Neither a stamp nor a channel label: the derived default says invite_only, a human DM looks the same.
+    const unknown = 'discord:100000000000000001';
+    store.append({
+      channelId: unknown,
+      role: 'user',
+      content: 'Someone writes about the lighthouse ledger',
+      authorName: 'Someone',
+      timestamp: 9_000,
+    });
+    const icpRoom: Room = { channelId: ICP_DM, trust: 'primary', privacy: 'private' };
+    expect(await surfaces(icpRoom, unknown)).toEqual({ listed: false, resumed: false, snippets: [] });
+    const owner = await surfaces(rooms[0], unknown);
+    expect(owner.listed && owner.resumed && owner.snippets.length === 1).toBe(true);
+  });
+
   it('gates raw messages of a DM that holds only private system notes on their stamp', async () => {
     store.append({
       channelId: 'discord:dm-notes-only',

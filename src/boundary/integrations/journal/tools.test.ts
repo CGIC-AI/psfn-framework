@@ -212,7 +212,14 @@ describe('journal tool', () => {
       await inRoom(COMPANION_DM, 'primary', () => tool.execute('own', {
         action: 'write', path: 'sibling-chat', content: 'We compared our gardens.',
       }));
+      // A room without a privacy label may be a human DM.
+      await inRoom('discord:100000000000000001', 'trusted', () => tool.execute('human', {
+        action: 'write', path: 'human-chat', content: 'Rowan is afraid of the operation.',
+      }));
 
+      const human = await inRoom(COMPANION_DM, 'primary', () => tool.execute('r0', { action: 'read', path: 'human-chat' }));
+      expect((fromAny(human.details)).isError).toBe(true);
+      expect(resultText(fromAny(human))).not.toContain('operation');
       const dream = await inRoom(COMPANION_DM, 'primary', () => tool.execute('r1', { action: 'read', path: 'dream' }));
       expect((fromAny(dream.details)).isError).toBe(true);
       expect(resultText(fromAny(dream))).not.toContain('Rowan');

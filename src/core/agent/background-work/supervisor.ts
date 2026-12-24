@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 
 import type { EventBus } from '../../../shared/event-bus.js';
@@ -272,6 +273,13 @@ export class BackgroundWorkSupervisor {
     fence: { lost: boolean };
     controller: AbortController;
   }>();
+  /**
+   * A claim pass serves every session, but is requested from inside whichever
+   * turn just queued work. Claimed jobs must not run in that turn's async
+   * scopes: its session owner refuses their reads, and its run charge would
+   * book their model calls as interactive.
+   */
+  private readonly runOutsideTurn = AsyncLocalStorage.snapshot();
   private tickPromise: Promise<void> | null = null;
   private chainedTickPromise: Promise<void> | null = null;
   private stopPromise: Promise<void> | null = null;
@@ -474,7 +482,8 @@ export class BackgroundWorkSupervisor {
   async tick(): Promise<void> {
     if (this.stopping) return;
     if (!this.tickPromise) {
-      this.tickPromise = this.runTick().finally(() => { this.tickPromise = null; });
+      this.tickPromise = this.runOutsideTurn(() => this.runTick())
+        .finally(() => { this.tickPromise = null; });
       return this.tickPromise;
     }
     this.chainedTickPromise ??= this.tickPromise

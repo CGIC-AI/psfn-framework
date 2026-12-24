@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fromAny } from '@total-typescript/shoehorn';
 import type { Pool } from 'pg';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { GatewayLLMRequestCancellation } from '../../../boundary/gateway/llm-request-cancellation.js';
 import { GatewayMcpInvocationAuthority } from '../../../boundary/gateway/mcp/invocation-authority.js';
@@ -23,6 +23,7 @@ import type { TurnID, TurnRecord } from '../../../shared/contracts/runtime.js';
 import { buildTurnRecordInternalStateSnapshotRef } from '../../../shared/contracts/turn-record-internal-state-ref.js';
 import { EventBus } from '../../../shared/event-bus.js';
 import { createCompanionId } from '../../../shared/routing/companion-id.js';
+import { runWithChargeContext } from '../../../shared/telemetry/run-charge.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import {
   DEFAULT_BACKGROUND_WORK_TUNING,
@@ -330,7 +331,7 @@ async function startAgent(
       provenanceRefs: [],
     };
     const queued: EnqueueBackgroundWorkInput[] = [];
-    await schedulePostTurnWork(fromAny({
+    const schedule = async () => await schedulePostTurnWork(fromAny({
       runtime: {
         sessionManager,
         memoryExtractor: extractor,
@@ -391,6 +392,12 @@ async function startAgent(
         getRetrievalProvenanceRefs: () => [],
       },
     }));
+    // A turn schedules from inside its own session and charge scopes. The work
+    // it queues outlives them and must not run in them.
+    await runWithChargeContext(
+      { chargePolicy: fromAny({}), lane: 'interactive' },
+      async () => await sessionReads.run(schedule),
+    );
     return { turnId, jobIds: Object.fromEntries(queued.map(job => [job.kind, job.jobId])) };
   };
 
@@ -436,10 +443,30 @@ async function startAgent(
 /** Every booked model call, with what it was for and whose turn caused it. */
 async function bookedCalls(world: World): Promise<unknown[]> {
   return (await world.pool.query(`
-    SELECT turn_id, session_id, origin_stage, call_type, status
+    SELECT turn_id, session_id, origin_stage, charge_lane, status
     FROM model_usage_events ORDER BY recorded_at_ms
   `)).rows;
 }
+
+describe('work a turn queues', () => {
+  it('runs at once and on its own, not as part of that turn', async () => {
+    const world = await createWorld();
+    const agent = await startAgent(world);
+    await agent.completeTurn('We planted the beans today.', CONTENT);
+    await agent.settle();
+
+    const { turnId, jobIds } = await agent.completeTurn('The storm wrecked the greenhouse.', SHAKEN);
+
+    // The turn itself requested the claim pass, and nothing else runs one here.
+    await vi.waitFor(async () => {
+      expect(await agent.store.get(jobIds.emotion_appraisal!)).toMatchObject({ state: 'succeeded', attemptCount: 0 });
+    }, { timeout: 10_000 });
+    expect(await bookedCalls(world)).toEqual([expect.objectContaining({
+      turn_id: turnId,
+      charge_lane: 'background',
+    })]);
+  }, INTEGRATION_TIMEOUT_MS);
+});
 
 describe('emotion appraisal after a turn (qph02)', () => {
   it('keeps an appraisal the budget refused, across restarts and later turns, until the budget admits it', async () => {
@@ -475,7 +502,7 @@ describe('emotion appraisal after a turn (qph02)', () => {
       turn_id: turnId,
       session_id: SESSION_ID,
       origin_stage: 'emotion.appraisal',
-      call_type: 'background',
+      charge_lane: 'background',
       status: 'success',
     }]);
     expect(third.emotion.getEmotionAppraisalChain(SESSION_ID)).toEqual([

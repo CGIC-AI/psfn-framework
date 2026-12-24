@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { describe, expect, it, vi } from 'vitest';
 
 import { EventBus } from '../../../shared/event-bus.js';
@@ -893,6 +894,37 @@ describe('BackgroundWorkSupervisor', () => {
     }
     expect(executor).toHaveBeenCalledTimes(1);
     expect((await store.get(input.jobId))?.state).toBe('succeeded');
+  });
+
+  it('runs claimed work outside the async scopes of the turn that requested the pass (qph02)', async () => {
+    const store = new MemoryBackgroundWorkStore();
+    const turnScope = new AsyncLocalStorage<string>();
+    const scopes: Array<string | undefined> = [];
+    const supervisor = createBackgroundWorkSupervisor({
+      store,
+      eventBus: new EventBus(),
+      now: () => 100,
+      executor: async () => { scopes.push(turnScope.getStore()); },
+    });
+    const enqueueFrom = async (turnId: string) => await turnScope.run(turnId, async () => (
+      await supervisor.enqueue([makeInput(`session-${turnId}`, turnId)])
+    ));
+
+    // A pass that is already claiming misses this turn's job, so the turn chains the next one.
+    const claiming = deferred<null>();
+    const claimNext = vi.spyOn(store, 'claimNext').mockReturnValueOnce(claiming.promise);
+    const inFlight = supervisor.tick();
+    await vi.waitFor(() => expect(claimNext).toHaveBeenCalledOnce());
+    await enqueueFrom('turn-a');
+    claiming.resolve(null);
+    await inFlight;
+    await vi.waitFor(() => expect(scopes).toEqual([undefined]));
+
+    // No pass is running now, so this turn starts one itself.
+    await supervisor.waitForIdle();
+    await supervisor.tick();
+    await enqueueFrom('turn-b');
+    await vi.waitFor(() => expect(scopes).toEqual([undefined, undefined]));
   });
 
   it('drains a deep single-session backlog continuously via settlement-chained claim passes', async () => {

@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest';
+import { Vector3 } from 'three';
+import type { VRM } from '@pixiv/three-vrm';
+import { Accessories } from './accessories.js';
+import { loadModel, type LoadedModel } from './load-model.js';
+import { companionModel, humanoidModel } from './model-fixture.js';
+
+const load = (data: ArrayBuffer): Promise<LoadedModel> => loadModel(data, new AbortController().signal);
+
+function step(vrm: VRM, accessories: Accessories, moods: Record<string, number>, seconds: number): void {
+  for (let time = 0; time < seconds; time += 1 / 60) {
+    accessories.apply(new Map(Object.entries(moods)), 1 / 60);
+    vrm.update(1 / 60);
+  }
+  vrm.scene.updateMatrixWorld(true);
+}
+const place = (vrm: VRM, name: string): Vector3 => vrm.scene.getObjectByName(name)!.getWorldPosition(new Vector3());
+
+describe('Accessories', () => {
+  it('leaves everything where it was modelled until there is a feeling', async () => {
+    const { gltf, vrm } = await load(companionModel());
+    vrm!.scene.updateMatrixWorld(true);
+    const before = ['ear', 'tail', 'tail-mid', 'tail-tip'].map(name => place(vrm!, name));
+    const accessories = await Accessories.read(gltf, vrm!);
+    step(vrm!, accessories, {}, 0.5);
+    ['ear', 'tail', 'tail-mid', 'tail-tip'].forEach((name, index) => {
+      expect(place(vrm!, name).distanceTo(before[index]!)).toBeLessThan(0.002);
+    });
+  });
+
+  it('raises the tail with joy and lets it sink again', async () => {
+    const { gltf, vrm } = await load(companionModel());
+    const accessories = await Accessories.read(gltf, vrm!);
+    step(vrm!, accessories, {}, 0.2);
+    const rest = place(vrm!, 'tail-tip');
+    // The pose turns the hanging tail straight back.
+    step(vrm!, accessories, { joy: 1 }, 3);
+    const joyful = place(vrm!, 'tail-tip');
+    expect(rest.y - place(vrm!, 'tail').y).toBeCloseTo(-0.4, 2);
+    expect(joyful.y - place(vrm!, 'tail').y).toBeGreaterThan(-0.08);
+    step(vrm!, accessories, { joy: 0 }, 3);
+    expect(place(vrm!, 'tail-tip').distanceTo(rest)).toBeLessThan(0.02);
+  });
+
+  it('keeps the tail swinging on its springs while it is posed', async () => {
+    const { gltf, vrm } = await load(companionModel());
+    const accessories = await Accessories.read(gltf, vrm!);
+    step(vrm!, accessories, { joy: 1 }, 2);
+    const settled = place(vrm!, 'tail-tip').sub(place(vrm!, 'tail'));
+    vrm!.humanoid.getNormalizedBoneNode('hips')!.position.x += 0.3;
+    step(vrm!, accessories, { joy: 1 }, 1 / 60);
+    expect(place(vrm!, 'tail-tip').sub(place(vrm!, 'tail')).distanceTo(settled)).toBeGreaterThan(0.02);
+  });
+
+  it('leaves a model alone that has no such data or a later version of it', async () => {
+    const plain = await load(humanoidModel('1'));
+    const none = await Accessories.read(plain.gltf, plain.vrm!);
+    expect(() => none.apply(new Map([['joy', 1]]), 0.1)).not.toThrow();
+    const later = await load(companionModel());
+    later.gltf.parser.json.extras.psfnCompanion.schema = 'psfn.companion-motion/9';
+    const accessories = await Accessories.read(later.gltf, later.vrm!);
+    const before = place(later.vrm!, 'tail-tip');
+    step(later.vrm!, accessories, { joy: 1 }, 1);
+    expect(place(later.vrm!, 'tail-tip').distanceTo(before)).toBeLessThan(0.002);
+  });
+});

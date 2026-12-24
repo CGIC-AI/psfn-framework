@@ -20,58 +20,158 @@ export function modelBuffer(document: unknown, binary = new Uint8Array(0)): Arra
   return result;
 }
 
+/** Collects number arrays into one binary chunk with its views and accessors. */
+function packer() {
+  const parts: Uint8Array[] = [];
+  const bufferViews: object[] = [];
+  const accessors: object[] = [];
+  let byteLength = 0;
+  function append(values: Float32Array | Uint32Array, accessor: object): number {
+    const bytes = new Uint8Array(values.buffer);
+    bufferViews.push({ buffer: 0, byteOffset: byteLength, byteLength: bytes.length });
+    parts.push(bytes);
+    byteLength += bytes.length;
+    return accessors.push({ bufferView: bufferViews.length - 1, ...accessor }) - 1;
+  }
+  return {
+    add: (values: readonly number[], type: 'SCALAR' | 'VEC3' | 'VEC4', bounds: object = {}): number =>
+      append(new Float32Array(values), { componentType: 5126, count: values.length / { SCALAR: 1, VEC3: 3, VEC4: 4 }[type], type, ...bounds }),
+    indices: (values: readonly number[]): number =>
+      append(new Uint32Array(values), { componentType: 5125, count: values.length, type: 'SCALAR' }),
+    file(document: object): ArrayBuffer {
+      const bytes = new Uint8Array(byteLength);
+      let offset = 0;
+      for (const part of parts) { bytes.set(part, offset); offset += part.length; }
+      return modelBuffer({ asset: { version: '2.0' }, scene: 0, bufferViews, accessors, buffers: [{ byteLength }], ...document }, bytes);
+    },
+  };
+}
+
+/** One triangle, two metres high. */
 export function triangleModel(): ArrayBuffer {
-  return triangleWithExtras();
+  const pack = packer();
+  const position = pack.add([-1, 0, 0, 1, 0, 0, 0, 2, 0], 'VEC3', { min: [-1, 0, 0], max: [1, 2, 0] });
+  return pack.file({ scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }], materials: MATERIALS,
+    meshes: [{ primitives: [{ attributes: { POSITION: position }, material: 0 }] }] });
 }
 
-function triangleWithExtras(extra: Record<string, unknown> = {}): ArrayBuffer {
-  const vertices = new Float32Array([-1, 0, 0, 1, 0, 0, 0, 2, 0]);
-  return modelBuffer({
-    asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }],
-    nodes: [{ mesh: 0 }], meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }],
-    materials: [{ doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [.5, .25, .8, 1], metallicFactor: 0 } }],
-    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [-1, 0, 0], max: [1, 2, 0] }],
-    bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: vertices.byteLength }],
-    buffers: [{ byteLength: vertices.byteLength }],
-    ...extra,
-  }, new Uint8Array(vertices.buffer));
-}
+const MATERIALS = [{ name: 'Cloth', doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [.5, .25, .8, 1], metallicFactor: 0 } }];
 
+type Bone = readonly [name: string, parent: string, x: number, y: number, z: number];
+const BONES: readonly Bone[] = [
+  ['hips', '', 0, 1, 0], ['spine', 'hips', 0, .2, 0], ['chest', 'spine', 0, .2, 0],
+  ['neck', 'chest', 0, .15, 0], ['head', 'neck', 0, .15, 0],
+  ['leftEye', 'head', .03, .08, .06], ['rightEye', 'head', -.03, .08, .06],
+  ['leftUpperArm', 'chest', .2, .1, 0], ['leftLowerArm', 'leftUpperArm', .3, 0, 0], ['leftHand', 'leftLowerArm', .25, 0, 0],
+  ['rightUpperArm', 'chest', -.2, .1, 0], ['rightLowerArm', 'rightUpperArm', -.3, 0, 0], ['rightHand', 'rightLowerArm', -.25, 0, 0],
+  ['leftUpperLeg', 'hips', .1, -.1, 0], ['leftLowerLeg', 'leftUpperLeg', 0, -.4, 0], ['leftFoot', 'leftLowerLeg', 0, -.4, 0],
+  ['rightUpperLeg', 'hips', -.1, -.1, 0], ['rightLowerLeg', 'rightUpperLeg', 0, -.4, 0], ['rightFoot', 'rightLowerLeg', 0, -.4, 0],
+];
+/** An ear that only poses, and a tail that also swings. */
+const EXTRAS: readonly Bone[] = [
+  ['ear', 'head', .08, .15, 0], ['tail', 'hips', 0, 0, -.1], ['tail-mid', 'tail', 0, -.2, 0], ['tail-tip', 'tail-mid', 0, -.2, 0],
+];
+
+/** Nodes for the bones, starting at `first`; the parents point at their children. */
+function rig(bones: readonly Bone[], first: number): { name: string; translation: number[]; children: number[]; mesh?: number }[] {
+  return bones.map(([name, , x, y, z]) => ({
+    name, translation: [x, y, z],
+    children: bones.flatMap(([, parent], index) => (parent === name ? [index + first] : [])),
+  }));
+}
+const nodeOf = (bones: readonly Bone[], first: number, name: string): number => bones.findIndex(bone => bone[0] === name) + first;
+
+/** A bare rig without a face, in either version of the format. */
 export function humanoidModel(version: '0' | '1'): ArrayBuffer {
-  const bones = [
-    { name: 'hips', parent: '', translation: [0, 1, 0] },
-    { name: 'spine', parent: 'hips', translation: [0, .2, 0] },
-    { name: 'chest', parent: 'spine', translation: [0, .2, 0] },
-    { name: 'neck', parent: 'chest', translation: [0, .15, 0] },
-    { name: 'head', parent: 'neck', translation: [0, .15, 0] },
-    { name: 'leftUpperArm', parent: 'chest', translation: [.2, .1, 0] },
-    { name: 'leftLowerArm', parent: 'leftUpperArm', translation: [.3, 0, 0] },
-    { name: 'leftHand', parent: 'leftLowerArm', translation: [.25, 0, 0] },
-    { name: 'rightUpperArm', parent: 'chest', translation: [-.2, .1, 0] },
-    { name: 'rightLowerArm', parent: 'rightUpperArm', translation: [-.3, 0, 0] },
-    { name: 'rightHand', parent: 'rightLowerArm', translation: [-.25, 0, 0] },
-    { name: 'leftUpperLeg', parent: 'hips', translation: [.1, -.1, 0] },
-    { name: 'leftLowerLeg', parent: 'leftUpperLeg', translation: [0, -.4, 0] },
-    { name: 'leftFoot', parent: 'leftLowerLeg', translation: [0, -.4, 0] },
-    { name: 'rightUpperLeg', parent: 'hips', translation: [-.1, -.1, 0] },
-    { name: 'rightLowerLeg', parent: 'rightUpperLeg', translation: [0, -.4, 0] },
-    { name: 'rightFoot', parent: 'rightLowerLeg', translation: [0, -.4, 0] },
-  ];
-  const humanBones = bones.map((bone, index) => ({ bone: bone.name, node: index + 1 }));
+  const pack = packer();
+  const position = pack.add([-.2, 0, 0, .2, 0, 0, 0, 1.9, 0], 'VEC3', { min: [-.2, 0, 0], max: [.2, 1.9, 0] });
+  // VRM 0 looks the other way.
+  const bones = version === '1' ? BONES : BONES.map(([name, parent, x, y, z]): Bone => [name, parent, -x, y, -z]);
   const extension = version === '0' ? 'VRM' : 'VRMC_vrm';
   const description = version === '0' ? {
     specVersion: '0.0', meta: { title: 'Fixture', author: 'Fixture', licenseName: 'CC0' },
-    humanoid: { humanBones },
+    humanoid: { humanBones: bones.map(([bone], index) => ({ bone, node: index + 1 })) },
   } : {
-    specVersion: '1.0', meta: { name: 'Fixture', authors: ['Fixture'], licenseUrl: 'https://vrm.dev/licenses/1.0/' },
-    humanoid: { humanBones: Object.fromEntries(humanBones.map(({ bone, node }) => [bone, { node }])) },
+    specVersion: '1.0', meta: META,
+    humanoid: { humanBones: Object.fromEntries(bones.map(([bone], index) => [bone, { node: index + 1 }])) },
   };
-  return triangleWithExtras({
-    scenes: [{ nodes: [0, 1] }],
-    nodes: [{ mesh: 0 }, ...bones.map((bone) => ({
-      name: bone.name, translation: bone.translation,
-      children: bones.flatMap((child, index) => child.parent === bone.name ? [index + 1] : []),
-    }))],
+  return pack.file({
+    scenes: [{ nodes: [0, 1] }], nodes: [{ mesh: 0 }, ...rig(bones, 1)], materials: MATERIALS,
+    meshes: [{ primitives: [{ attributes: { POSITION: position }, material: 0 }] }],
     extensionsUsed: [extension], extensions: { [extension]: description },
+  });
+}
+const META = { name: 'Fixture', authors: ['Fixture'], licenseUrl: 'https://vrm.dev/licenses/1.0/' };
+
+/** Rows of the fixture face, two vertices each. */
+export const FACE = { mouth: [0, 1], lids: [2, 3], brows: [4, 5] } as const;
+/** How far each shape moves the mouth, the lids and the brows. */
+const SHAPES: Readonly<Record<string, readonly [mouth: number, lids: number, brows: number]>> = {
+  aa: [-.02, 0, 0], ih: [-.005, 0, 0], ou: [-.008, 0, 0], ee: [-.01, 0, 0], oh: [-.015, 0, 0], blink: [0, -.02, 0],
+  happy: [.01, -.004, .006], sad: [-.006, 0, .01], joy: [.012, 0, .01], grief: [0, -.02, -.01],
+};
+
+/** A small companion with a face, eyes, an ear and a tail; `moods: false` leaves only the VRM presets. */
+export function companionModel({ moods = true }: { moods?: boolean } = {}): ArrayBuffer {
+  const pack = packer();
+  const body = pack.add([-.2, 0, 0, .2, 0, 0, 0, 1.9, 0], 'VEC3', { min: [-.2, 0, 0], max: [.2, 1.9, 0] });
+  const face = pack.add([-.04, 0, .1, .04, 0, .1, -.04, .06, .1, .04, .06, .1, -.04, .1, .1, .04, .1, .1], 'VEC3', { min: [-.04, 0, .1], max: [.04, .1, .1] });
+  const indices = pack.indices([0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]);
+  const names = Object.keys(SHAPES);
+  const targets = Object.values(SHAPES).map(rows => ({
+    POSITION: pack.add(rows.flatMap(move => [0, move, 0, 0, move, 0]), 'VEC3', { min: [0, Math.min(...rows), 0], max: [0, Math.max(...rows), 0] }),
+  }));
+  const bones = [...BONES, ...EXTRAS];
+  const node = (name: string): number => nodeOf(bones, 1, name);
+  const expression = (name: string): object => ({ morphTargetBinds: [{ node: bones.length + 1, index: names.indexOf(name), weight: 1 }] });
+  const pick = (...chosen: string[]): object => Object.fromEntries(chosen.map(name => [name, expression(name)]));
+  const nodes = [{ mesh: 0 }, ...rig(bones, 1), { name: 'face', mesh: 1 }];
+  rigChildren(nodes[node('head')]).push(bones.length + 1);
+  const turned = Math.SQRT1_2;
+  return pack.file({
+    scenes: [{ nodes: [0, 1] }], nodes, materials: MATERIALS,
+    meshes: [
+      { primitives: [{ attributes: { POSITION: body }, material: 0 }] },
+      { primitives: [{ attributes: { POSITION: face }, indices, targets, material: 0 }], extras: { targetNames: names } },
+    ],
+    extensionsUsed: ['VRMC_vrm', 'VRMC_springBone'],
+    extensions: {
+      VRMC_vrm: {
+        specVersion: '1.0', meta: META,
+        humanoid: { humanBones: Object.fromEntries(BONES.map(([bone], index) => [bone, { node: index + 1 }])) },
+        lookAt: { type: 'bone', offsetFromHeadBone: [0, .08, .06], ...Object.fromEntries(
+          ['HorizontalInner', 'HorizontalOuter', 'VerticalDown', 'VerticalUp'].map(map => [`rangeMap${map}`, { inputMaxValue: 90, outputScale: 10 }])) },
+        expressions: { preset: pick('aa', 'ih', 'ou', 'ee', 'oh', 'blink', 'happy', 'sad'), custom: moods ? pick('joy', 'grief') : {} },
+      },
+      VRMC_springBone: { specVersion: '1.0', springs: [{ joints: ['tail', 'tail-mid', 'tail-tip'].map(name => ({ node: node(name), stiffness: 2, dragForce: .5 })) }] },
+    },
+    extras: moods ? { psfnCompanion: {
+      schema: 'psfn.companion-motion/1',
+      bones: { ear: { node: node('ear') }, tail: { node: node('tail') }, 'tail-mid': { node: node('tail-mid') } },
+      poses: { joy: { ear: [0, 0, turned, turned], tail: [turned, 0, 0, turned], 'tail-mid': [0, 0, 0, 1] } },
+    } } : undefined,
+  });
+}
+const rigChildren = (node: object | undefined): number[] => (node as { children: number[] }).children;
+
+/** A VRM animation that raises the right arm by `lift` radians and lowers it again, swaying the hips by `sway`. */
+export function motionFile({ seconds = 1, lift = 1, sway = 0 }: { seconds?: number; lift?: number; sway?: number } = {}): ArrayBuffer {
+  const pack = packer();
+  const times = pack.add([0, seconds / 2, seconds], 'SCALAR', { min: [0], max: [seconds] });
+  const turn = [0, 0, -Math.sin(lift / 2), Math.cos(lift / 2)];
+  const rotation = pack.add([0, 0, 0, 1, ...turn, 0, 0, 0, 1], 'VEC4');
+  const translation = pack.add([0, 1, 0, sway, 1, 0, 0, 1, 0], 'VEC3');
+  return pack.file({
+    scenes: [{ nodes: [0] }], nodes: rig(BONES, 0),
+    animations: [{
+      samplers: [{ input: times, output: rotation }, { input: times, output: translation }],
+      channels: [
+        { sampler: 0, target: { node: nodeOf(BONES, 0, 'rightUpperArm'), path: 'rotation' } },
+        { sampler: 1, target: { node: 0, path: 'translation' } },
+      ],
+    }],
+    extensionsUsed: ['VRMC_vrm_animation'],
+    extensions: { VRMC_vrm_animation: { specVersion: '1.0',
+      humanoid: { humanBones: Object.fromEntries(BONES.map(([bone], index) => [bone, { node: index }])) } } },
   });
 }

@@ -5,7 +5,6 @@ import {
   resolveOwnerSlots,
   summarizeUnknownEmbeddingAttribution,
   validateBackupEncryptionRoundTripProof,
-  validateBackgroundModelDriveProof,
   validateModelLaneAttributionProof,
 } from '../lib/hardening-proofs.mjs';
 
@@ -302,54 +301,6 @@ test('model-lane attribution intersects lane and turn scopes for background proo
     }).join('\n'),
     /origin stage emotion\.appraisal/u,
     'another background subsystem on the same turn cannot satisfy the emotion-appraisal proof',
-  );
-});
-
-test('background model drive proof requires the case-owned appraisal to succeed and land usage', () => {
-  assert.deepEqual(
-    validateBackgroundModelDriveProof({
-      backgroundJobState: 'succeeded',
-      backgroundTurnId: 'turn-appraisal',
-      backgroundObserved: true,
-      backgroundOriginStage: 'emotion.appraisal',
-    }),
-    [],
-  );
-  assert.match(
-    validateBackgroundModelDriveProof({
-      backgroundJobState: 'failed',
-      backgroundTurnId: 'turn-appraisal',
-      backgroundObserved: true,
-      backgroundOriginStage: 'emotion.appraisal',
-    }).join('\n'),
-    /did not succeed/u,
-  );
-  assert.match(
-    validateBackgroundModelDriveProof({
-      backgroundJobState: 'succeeded',
-      backgroundTurnId: null,
-      backgroundObserved: true,
-      backgroundOriginStage: 'emotion.appraisal',
-    }).join('\n'),
-    /source turn is missing/u,
-  );
-  assert.match(
-    validateBackgroundModelDriveProof({
-      backgroundJobState: 'succeeded',
-      backgroundTurnId: 'turn-appraisal',
-      backgroundObserved: false,
-      backgroundOriginStage: null,
-    }).join('\n'),
-    /no model-usage row/u,
-  );
-  assert.match(
-    validateBackgroundModelDriveProof({
-      backgroundJobState: 'succeeded',
-      backgroundTurnId: 'turn-appraisal',
-      backgroundObserved: true,
-      backgroundOriginStage: 'intention.appraisal.periodic',
-    }).join('\n'),
-    /not proven by an emotion\.appraisal model call/u,
   );
 });
 

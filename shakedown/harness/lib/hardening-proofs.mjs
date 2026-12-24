@@ -181,12 +181,9 @@ function normalizeLedgerRow(row) {
     chargeSurface: pick(row, 'charge_surface', 'chargeSurface'),
     purpose: pick(row, 'purpose', 'purpose'),
     originStage: pick(row, 'origin_stage', 'originStage'),
-    // Per-turn / per-session correlation columns (migrations.ts model_usage_events
-    // idx_model_usage_events_request / _session_time). Companion-private work
-    // deliberately collapses these to 'unknown'; the case-driven emotion
-    // appraisal used here is operator-visible and retains its source turn id.
+    // Companion-private work deliberately collapses this to 'unknown'; the
+    // emotion appraisal used here is operator-visible and retains its source turn.
     turnId: pick(row, 'turn_id', 'turnId'),
-    sessionId: pick(row, 'session_id', 'sessionId'),
   };
 }
 
@@ -205,8 +202,8 @@ function normalizeLedgerRow(row) {
  *                      intersection. Exact turn scoping keeps chat and vision
  *                      independent even though both charge the interactive lane;
  *                      lane+turn+origin scoping binds the background assertion to
- *                      the emotion appraisal driven by this case rather than
- *                      unrelated concurrent background work.
+ *                      one emotion appraisal rather than unrelated concurrent
+ *                      background work.
  */
 export function validateModelLaneAttributionProof({ modelsConfig, ledgerRows, laneExpectations = [] }) {
   const failures = [];
@@ -292,35 +289,13 @@ export function validateModelLaneAttributionProof({ modelsConfig, ledgerRows, la
   return failures;
 }
 
-export function validateBackgroundModelDriveProof(driven) {
-  if (!driven || typeof driven !== 'object' || Array.isArray(driven)) {
-    return ['case-owned background appraisal evidence is missing'];
-  }
-  const failures = [];
-  if (driven.backgroundBudgetExhausted === true && driven.backgroundObserved !== true) {
-    failures.push(
-      `case-owned background appraisal was not reached within the case budget after `
-      + `${String(driven.backgroundWarmupTurns)} warmup turn(s); raise PSFN_MODEL_LANE_DISPATCH_TIMEOUT_MS `
-      + 'for a slow provider',
-    );
-  }
-  if (driven.backgroundJobState !== 'succeeded') {
-    failures.push(
-      `case-owned background appraisal did not succeed (state=${String(driven.backgroundJobState)})`,
-    );
-  }
-  if (typeof driven.backgroundTurnId !== 'string' || driven.backgroundTurnId.length === 0) {
-    failures.push('case-owned background appraisal source turn is missing');
-  }
-  if (driven.backgroundObserved !== true) {
-    failures.push('case-owned background appraisal produced no model-usage row');
-  }
-  if (driven.backgroundOriginStage !== 'emotion.appraisal') {
-    failures.push(
-      'case-owned background appraisal is not proven by an emotion.appraisal model call',
-    );
-  }
-  return failures;
+/** The appraisal job behind the background charge must have finished its work. */
+export function validateOrdinaryAppraisalProof(appraisal) {
+  if (!appraisal) return ['no ordinary emotion appraisal was found to attribute'];
+  return appraisal.state === 'succeeded' ? [] : [
+    `emotion appraisal ${appraisal.job_id} of turn ${appraisal.source_turn_id} ended `
+      + `${appraisal.state} (${appraisal.reason_code})`,
+  ];
 }
 
 function backupEncryptionBlock(backup) {

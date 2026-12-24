@@ -29,7 +29,6 @@ import {
 } from './lib/postgres.mjs';
 import * as probe from './lib/probe.mjs';
 import {
-  INSECURE_LOCAL_API_PRINCIPAL_ID,
   createChatHeaderBuilder,
   withTestingHarnessProvenance,
 } from './lib/probe.mjs';
@@ -124,6 +123,7 @@ import {
   resolveImageCaseProviderForCases,
 } from './lib/image-case-provider.mjs';
 import { operatorGardenHeaders, resolveOperatorGardenToken } from './lib/operator-garden.mjs';
+import { requireHarnessContact } from './lib/harness-contact.mjs';
 import { prepareCaseChatDispatch } from './lib/case-dispatch-auth.mjs';
 import { createFrameworkHubDeviceAssertionIssuer } from './lib/hub-device-assertion.mjs';
 
@@ -206,7 +206,6 @@ const MANAGED_SKILLS_ROOT = optionalEnv('PSFN_MANAGED_SKILLS_ROOT') ?? `${CONFIG
 const BEADS_DIR = optionalEnv('PSFN_BEADS_DIR');
 const CONTACTS_DIR = `${COMPANION_DATA_DIR}/state/contacts`;
 const CAPABILITY_TIER_PATH = optionalEnv('PSFN_TIER_FILE') ?? `${SYSTEM_DATA_DIR}/capability-tier.json`;
-const ADAPTIVE_CATALOG_PATH = optionalEnv('PSFN_ADAPTIVE_CATALOG_PATH');
 const CASE_IDS = new Set(
   (optionalEnv('PSFN_CASE_IDS') ?? '')
     .split(',')
@@ -2029,24 +2028,23 @@ function analyzePersistence(archiveSummary, archiveToolMessages, toolAudit, turn
   };
 }
 
-function buildBaseContext() {
-  const bootstrap = ADAPTIVE_CATALOG_PATH ? readJsonIfExists(ADAPTIVE_CATALOG_PATH) : null;
-  const channelIndex = readJsonIfExists(CHANNEL_INDEX_PATH);
-  const contactFiles = existsSync(CONTACTS_DIR)
-    ? execFileSync('bash', ['-lc', `find "${CONTACTS_DIR}" -maxdepth 1 -name 'contact-*.json' | sort | head -n 1`], {
-      encoding: 'utf8',
-    }).trim()
-    : '';
-  const primaryContact = contactFiles ? readJson(contactFiles) : null;
+async function buildBaseContext() {
+  const runToken = timestampToken();
+  const contactId = await requireHarnessContact({
+    pgAll,
+    principalId: HARNESS_API_USER_ID,
+    contactsUrl: `${ADMIN_BASE}/api/admin/contacts`,
+    sendFirstTurn: () => chatCase(buildRoomSettleTurnInput({
+      runToken,
+      apiUserId: HARNESS_API_USER_ID,
+      timeoutMs: DEFAULT_FETCH_TIMEOUT_MS,
+    })),
+  });
   return {
-    runToken: timestampToken(),
-    primaryContactId: primaryContact?.id ?? null,
-    primaryContactPath: contactFiles || null,
-    primaryApiUserId: HARNESS_API_USER_ID
-      ?? primaryContact?.channelIdentities?.find((item) => item.channel === 'api')?.userId
-      ?? INSECURE_LOCAL_API_PRINCIPAL_ID,
-    bootstrap,
-    channelIndex,
+    runToken,
+    primaryContactId: contactId,
+    primaryContactPath: `${CONTACTS_DIR}/contact-${contactId}.json`,
+    primaryApiUserId: HARNESS_API_USER_ID,
   };
 }
 
@@ -3760,6 +3758,7 @@ async function runCase(testCase, ctx, signal) {
 
 async function main() {
   const startedAt = new Date().toISOString();
+  const ctx = await buildBaseContext();
   // Remove marker residue earlier rounds left in prompt layers (2pz3o) before
   // this run takes its inventory and per-case snapshots.
   const sweptPromptMarkerLayers = await sweepHarnessPromptMarkers({ adminRequest: operatorAdminRequest });
@@ -3777,12 +3776,9 @@ async function main() {
     console.error(JSON.stringify({ event: 'harness_scratchpad_residue_present', count: scratchpadResidue }));
   }
   const promptInventory = await fetchJson(`${ADMIN_BASE}/api/admin/prompts`);
-  const ctx = buildBaseContext();
-  if (ctx.primaryContactId) {
-    // Earlier runs left the primary contact's notes as a bare harness marker (ob6w1).
-    if (await sweepHarnessContactNote({ adminRequest: operatorAdminRequest, contactId: ctx.primaryContactId })) {
-      console.error(JSON.stringify({ event: 'harness_contact_note_residue_swept', contactId: ctx.primaryContactId }));
-    }
+  // Earlier runs left the primary contact's notes as a bare harness marker (ob6w1).
+  if (await sweepHarnessContactNote({ adminRequest: operatorAdminRequest, contactId: ctx.primaryContactId })) {
+    console.error(JSON.stringify({ event: 'harness_contact_note_residue_swept', contactId: ctx.primaryContactId }));
   }
   ctx.promptInventory = promptInventory.body ?? null;
   ctx.promptToggleLayer = selectRuntimePromptLayer(promptInventory.body, 'runtime.last_message_received');

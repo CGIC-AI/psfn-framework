@@ -551,6 +551,12 @@ requires `ADMIN_TOKEN`: it restores prompt layers, harness skills and contact
 notes through the Operator door, because the harness door can never be granted
 those actions. `PSFN_ADMIN_BASE` is not used on kube. Local, non-Fleet bootstrap
 keeps its standalone direct Garden transport and `ADMIN_TOKEN`.
+
+On every target the harness talks to the companion as the contact
+`api:testing-harness`. A new contact has trust `public`, which may not read
+personal material, so the harness refuses to start its cases until an operator
+raises that trust once; it prints the command.
+
 The Playwright operator UI sweep is a separate browser exercise and is not
 converted into a bearer-admin client.
 

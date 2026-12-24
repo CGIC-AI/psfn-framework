@@ -291,6 +291,13 @@ gateway and to Postgres; it never runs `kubectl`.
   }
   ```
 
+- **A harness contact with trust `regular` or higher.** Every new contact starts
+  as `public`, and the product withholds personal reads (the values journal,
+  workspace files, contacts) from such a contact. The harness's first turn
+  creates its contact. So on a new cluster the first run sends that one turn,
+  stops, and prints the one command that raises the trust: a
+  `PATCH /api/admin/contacts/<id>` with `{"trustLevel":"regular"}` and the Operator
+  token. Run it once, then start the run again.
 - **The in-cluster alert sink:** Helm `operatorAlertSink.enabled=true`, the
   default. The `external.web` probe and the approval probe notify the operator,
   and this sink accepts and discards those notices. Your own ntfy topic or
@@ -311,7 +318,7 @@ All of these are required, except where the table says otherwise.
 | `PSFN_API_BASE` | the HTTPS origin above | — |
 | `COMPANION_ID` | the companion's id in `companions.json` | any RFC 4122 UUID that the cluster was installed with |
 | `TESTING_HARNESS_API_KEY` | the harness bearer, as in the cluster Secret | random, at least 16 characters |
-| `ADMIN_TOKEN` | the Operator token, as in the cluster Secret | random, and not the harness key |
+| `ADMIN_TOKEN` | the Operator token, as in the cluster Secret | random, at least 32 characters with 12 different ones, and not the harness key |
 | `POSTGRES_DATABASE_URL` | the companion's database, through a port-forward | the disposable database's own login |
 | `COMPANION_PG_SCHEMA` and `PSFN_GATEWAY_PG_SCHEMA` | only if the companion has a named schema, and then both; the same value for the primary companion | — |
 | `PSFN_REPO_ROOT` | a checkout of the deployed commit with its dependencies; the in-process rows prove that checkout | — |

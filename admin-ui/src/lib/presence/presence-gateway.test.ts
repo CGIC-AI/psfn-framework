@@ -48,7 +48,7 @@ describe('Presence at the gateway', { timeout: 20_000 }, () => {
       openSocket: () => surface.dial(companionId, { Cookie: cookie() }) as unknown as SatelliteHubWebSocketLike,
       microphoneSupported: false,
       createCapture: () => { throw new Error('no microphone here'); },
-      createPlayer: () => ({ open() {}, play() {}, stop() {}, close() {}, analyser: null }),
+      createPlayer: () => ({ open: () => true, play() {}, stop() {}, close() {}, analyser: null }),
     });
     const reaches = (phase: string) => eventually(() => { expect(phases.at(-1)).toBe(phase); }, 8_000);
     return { browser, phases, returned, reaches };

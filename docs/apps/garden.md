@@ -405,7 +405,7 @@ on-the-fly compression memoized and capped), and cache controls that mark
 `/_app/immutable/*` as one-year immutable. Every page document is sent with
 `no-store` and its own content-security and permissions policy
 (`src/operator/garden/browser-headers.ts`), on a single companion's server and
-behind the gateway alike.
+behind the gateway alike. Only [Presence](#presence) gets a wider one.
 
 The public URL contract keeps the server-authorized companion target in the
 URL: `/companions/<companionId>/garden/...` and `/fleet`. The SvelteKit

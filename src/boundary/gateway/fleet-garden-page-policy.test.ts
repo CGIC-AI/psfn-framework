@@ -219,6 +219,22 @@ async function startFleet(): Promise<(page: string, headers?: IncomingHttpHeader
 }
 
 describe('the policy a Garden document reaches the browser with', () => {
+  it('lets Presence compile the 3D decoder, read blobs and ask for the microphone', async () => {
+    const page = await (await startFleet())('/presence');
+
+    expect(page.status).toBe(200);
+    expect(page.body).toBe(INDEX_HTML);
+    const policy = String(page.headers['content-security-policy']);
+    expect(policy).toMatch(SCRIPT_HASH);
+    expect(policy).toMatch(/script-src [^;]*'wasm-unsafe-eval'/u);
+    expect(policy).toMatch(/connect-src 'self' blob:(;|$)/u);
+    expect(policy).toContain("img-src 'self' data: blob:");
+    expect(policy).not.toContain("'unsafe-eval'");
+    expect(policy).not.toMatch(/script-src [^;]*'unsafe-inline'/u);
+    expect(page.headers['permissions-policy'])
+      .toBe('camera=(), display-capture=(), geolocation=(), microphone=(self)');
+  });
+
   it.each(['/', '/chat'])('keeps %s strict behind the gateway', async (path) => {
     const page = await (await startFleet())(path);
 
@@ -231,8 +247,8 @@ describe('the policy a Garden document reaches the browser with', () => {
     expect(page.headers['permissions-policy']).toBe(NOTHING_ALLOWED);
   });
 
-  it.each(['/', '/chat'])(
-    'keeps %s strict on the server of a single companion',
+  it.each(['/', '/chat', '/presence'])(
+    'keeps %s strict on the server of a single companion, which has no browser socket',
     async (path) => {
       const port = await startOperator({
         allowInsecureWithoutToken: true,

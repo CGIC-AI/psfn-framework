@@ -396,7 +396,7 @@ export const GARDEN_CLIENT_ROUTES = Object.freeze([
   '/enrollment', '/escalations', '/evals/emotion-sidecar', '/episodic-memory', '/graph-proposals',
   '/identity',
   '/inbox',
-  '/fleet-costs', '/images', '/memory', '/model-room', '/models', '/places', '/primer', '/prompt-monitor',
+  '/fleet-costs', '/images', '/memory', '/model-room', '/models', '/places', '/presence', '/primer', '/prompt-monitor',
   '/prompts', '/room-arbiter', '/rooms', '/satellites', '/scheduler', '/session-recovery', '/sessions',
   '/settings', '/shards', '/shards/:shardId', '/skills', '/subsystem-health', '/telemetry', '/theme', '/tools',
   '/values', '/wiki', '/wishlist', '/letters', '/doing-mirror', '/biographical-profile',

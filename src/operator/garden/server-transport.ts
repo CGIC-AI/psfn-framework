@@ -4,7 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 import { sendText } from '../../channels/backplane/http/primitives.js';
-import { gardenDocumentHeaders } from './browser-headers.js';
+import { gardenDocumentHeaders, type GardenBrowserOrigin } from './browser-headers.js';
 
 const GARDEN_MIME_TYPES: Record<string, string> = {
   '.html': 'text/html',
@@ -85,7 +85,7 @@ export class AdminServerTransport {
 
   constructor(
     private readonly log: AdminServerTransportLogger,
-    private readonly publicOrigin?: string,
+    private readonly origin: GardenBrowserOrigin = {},
   ) {}
 
   initialize(): void {
@@ -190,7 +190,7 @@ export class AdminServerTransport {
     const etag = `W/"${baseTag}${encoding ? `-${encoding}` : ''}"`;
 
     const headers: Record<string, string> = ext === '.html'
-      ? gardenDocumentHeaders(await readFile(resolvedPath, 'utf8'), this.publicOrigin)
+      ? gardenDocumentHeaders(path, await readFile(resolvedPath, 'utf8'), this.origin)
       : {
           'Cache-Control': path.startsWith(GARDEN_IMMUTABLE_PREFIX)
             ? GARDEN_IMMUTABLE_CACHE_CONTROL

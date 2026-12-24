@@ -19,7 +19,20 @@ function person(name: string): ShardChatAuthor {
   };
 }
 
+/** The same person in one of their own browser tabs. */
+function browserTab(name: string, tab: string, companionId: string = parentCompanionId): ShardChatAuthor {
+  return {
+    kind: 'browser_session',
+    attachment: fromAny({
+      deviceActor: { kind: 'browser_session', sessionRecordId: `session-${name}`, connectionId: `${name}-${tab}` },
+      actor: { kind: 'human', principalId: name, companionId, contact: { contactId: `contact-${name}` } },
+      channel: { source: 'server', id: `companion-ui-thread:${name}`, companionId },
+    }),
+  };
+}
+
 function fixture() {
+  const messages: SubstrateMessage[] = [];
   /** Running turns by the identity the shard's agent was told to cancel them by. */
   const running = new Map<string, { authorId: string; stop: () => void }>();
   const stopped: string[] = [];
@@ -33,6 +46,7 @@ function fixture() {
     channelId: `shard:${shardId}:human`,
     agentLoop: fromAny({
       handleMessage: async (message: SubstrateMessage) => {
+        messages.push(message);
         const identity = message.routing!.cancellationId!;
         await new Promise<void>(resolve => running.set(identity, { authorId: message.authorId, stop: resolve }));
         running.delete(identity);
@@ -51,7 +65,7 @@ function fixture() {
     .sendShardChat({ parentCompanionId, shardId, requestId, content: 'hello', author });
   const interrupt = (author: ShardChatAuthor, interactionId: string) => directory
     .interruptShardChat({ parentCompanionId, shardId, interactionId, author }).interrupted;
-  return { say, interrupt, stopped, running };
+  return { say, interrupt, stopped, running, messages };
 }
 
 describe('LiveShardDirectory interruption (psfn-framework-13otc)', () => {
@@ -72,5 +86,31 @@ describe('LiveShardDirectory interruption (psfn-framework-13otc)', () => {
     expect(interrupt(person('one'), 'same-id')).toBe(true);
     await first;
     expect(stopped).toEqual(['two', 'one']);
+  });
+
+  it('lets one tab of a person stop only what that tab started', async () => {
+    const { say, interrupt, stopped } = fixture();
+    const reply = say(browserTab('one', 'first'), 'request');
+    expect(interrupt(browserTab('one', 'second'), 'request')).toBe(false);
+    expect(stopped).toEqual([]);
+    expect(interrupt(browserTab('one', 'first'), 'request')).toBe(true);
+    await reply;
+  });
+});
+
+describe('LiveShardDirectory author', () => {
+  it('speaks as the signed-in person of a browser, without a device', async () => {
+    const { say, interrupt, messages } = fixture();
+    const reply = say(browserTab('one', 'first'), 'request');
+    expect(messages[0]).toMatchObject({
+      authorId: 'one', authorName: 'Authenticated cluster human', isDirectMessage: true,
+      routing: { canonicalContactId: 'contact-one', channelPrivacy: 'private' },
+    });
+    expect(messages[0]!.routing).not.toHaveProperty('hubDeviceAttachment');
+    interrupt(browserTab('one', 'first'), 'request');
+    await reply;
+
+    await expect(say(browserTab('one', 'first', '22222222-2222-4222-8222-222222222222'), 'other'))
+      .rejects.toThrow(/current human parent attachment/u);
   });
 });

@@ -172,6 +172,27 @@ describe('gateway RPC parameter decoder catalog', () => {
     });
   });
 
+  it('takes a fleet human\'s Companion UI frame from a Hub device or from their browser, never both', () => {
+    const decode = agentMethodParamDecoders['api.companion-ui.shard.action'];
+    const call = {
+      requestId: 'request-1',
+      principal: { id: 'principal-1', mode: 'api_key' },
+      headers: {},
+      companionUiCapability: {},
+    };
+    const hub = { hubDevicePrincipal: {}, hubDeviceAttachment: {} };
+    const browser = { browserAttachment: {} };
+    for (const params of [{ ...call, ...hub }, { ...call, ...hub, clientCert: {} }, { ...call, ...browser }]) {
+      expect(decode(params)).toBe(params);
+    }
+    for (const params of [
+      call, { ...call, ...hub, ...browser }, { ...call, ...browser, clientCert: {} },
+      { ...call, hubDeviceAttachment: {}, browserAttachment: {} },
+    ]) {
+      expectInvalid(decode, params);
+    }
+  });
+
   it('returns valid params by identity', () => {
     const fsParams = { path: 'notes/today.md', maxBytes: 1024 };
     const llmParams = {

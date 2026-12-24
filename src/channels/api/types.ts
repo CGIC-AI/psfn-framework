@@ -3,6 +3,7 @@
 import type { ExternalTelemetryEvent } from '../../shared/event-bus.js';
 import type { IntentionalNoReplyMetadata } from '../../shared/contracts/runtime.js';
 import type { SatelliteClientCertIdentity } from '../../shared/contracts/satellite-registry.js';
+import type { BrowserSessionAttachmentSnapshot } from '../../shared/contracts/browser-session-attachment.js';
 import type {
   HubDeviceAttachmentSnapshot,
   HubDevicePrincipalSnapshot,
@@ -215,6 +216,8 @@ export interface ApiChatCompletionRpcParams {
   hubDevicePrincipal?: HubDevicePrincipalSnapshot;
   /** Sibling human/guest + device contexts and server-owned channel binding. */
   hubDeviceAttachment?: HubDeviceAttachmentSnapshot;
+  /** A signed-in human whose own browser is the socket; excludes every Hub field. */
+  browserAttachment?: BrowserSessionAttachmentSnapshot;
   companionUiCapability?: CompanionUiAgentCapability;
   /** Gateway-verified fleet SSO contact for a Garden chat turn. */
   fleetGardenContact?: FleetGardenContactBinding;
@@ -256,15 +259,24 @@ export interface ApiShardOwnerRpcResult {
   parentCompanionId?: string;
 }
 
-export interface ApiCompanionUiShardActionRpcParams {
-  requestId: string;
+/**
+ * A signed agent-owned Companion UI frame of a fleet human: `shards.*` behind
+ * a Hub device, and also `conversation.history` from the person's own browser.
+ */
+export type ApiCompanionUiShardAction = Readonly<{
   principal: ApiAuthPrincipal;
   headers: ApiRpcHeaders;
+  companionUiCapability: CompanionUiAgentCapability;
+}> & (Readonly<{
   clientCert?: SatelliteClientCertIdentity;
   hubDevicePrincipal: HubDevicePrincipalSnapshot;
   hubDeviceAttachment: HubDeviceAttachmentSnapshot;
-  companionUiCapability: CompanionUiAgentCapability;
-}
+  browserAttachment?: undefined;
+}> | Readonly<{
+  browserAttachment: BrowserSessionAttachmentSnapshot;
+}>);
+
+export type ApiCompanionUiShardActionRpcParams = ApiCompanionUiShardAction & Readonly<{ requestId: string }>;
 
 /**
  * Operator-key Companion UI agent-owned frame: a `shards.*` frame
@@ -334,6 +346,8 @@ export interface ApiRuntimeChatRequest {
   /** Device-only principal normalized by authenticated gateway ingress. */
   hubDevicePrincipal?: HubDevicePrincipalSnapshot;
   hubDeviceAttachment?: HubDeviceAttachmentSnapshot;
+  /** See `ApiChatCompletionRpcParams.browserAttachment`. */
+  browserAttachment?: BrowserSessionAttachmentSnapshot;
   /**
    * Verified `virtual_space` projection (the Hub's world connector signed
    * this turn). Server-derived; makes the turn explicit inbound for the

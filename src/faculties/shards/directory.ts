@@ -362,7 +362,7 @@ function shardTurnIdentity(author: ShardChatAuthor, requestId: string): string {
 }
 
 /**
- * Resolve the speaking identity for a shard chat. A Hub attachment must name a
+ * Resolve the speaking identity for a shard chat. An attachment must name a
  * current human of this parent; an operator key speaks as its key principal
  * with no contact binding, exactly like a REST API turn. Anything else denies.
  */
@@ -380,11 +380,11 @@ function resolveShardChatAuthor(
     }
     return { authorId: author.principalId, authorName: 'API Principal', routing: {} };
   }
-  const attachment = author.attachment;
-  const actor = attachment.actor;
+  const { actor, channel } = author.attachment;
   if (actor.kind !== 'human' || actor.companionId !== parentCompanionId
-    || attachment.channel.companionId !== parentCompanionId
-    || attachment.deviceActor.principal.companionId !== parentCompanionId) {
+    || channel.companionId !== parentCompanionId
+    || (author.kind === 'hub_attachment'
+      && author.attachment.deviceActor.principal.companionId !== parentCompanionId)) {
     throw new ShardDirectoryDeniedError(
       'Selected shard chat requires a current human parent attachment',
     );
@@ -392,6 +392,9 @@ function resolveShardChatAuthor(
   return {
     authorId: actor.principalId,
     authorName: 'Authenticated cluster human',
-    routing: { canonicalContactId: actor.contact.contactId, hubDeviceAttachment: attachment },
+    routing: {
+      canonicalContactId: actor.contact.contactId,
+      ...(author.kind === 'hub_attachment' ? { hubDeviceAttachment: author.attachment } : {}),
+    },
   };
 }

@@ -48,6 +48,7 @@ import type {
   ChatCompletionRequest,
   TelemetryIngestResponse,
 } from './types.js';
+import type { BrowserSessionAttachmentSnapshot } from '../../shared/contracts/browser-session-attachment.js';
 import {
   isHubDeviceAttachmentSnapshot,
   isHubDevicePrincipalSnapshot,
@@ -98,7 +99,7 @@ import { createComponentLogger } from '../../shared/logger.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import type { RequestCapabilityVerifier } from '../../boundary/fleet-auth/request-capability.js';
 import {
-  COMPANION_UI_OPERATOR_KEY_CEILING,
+  companionUiDeviceFreeCeiling,
   companionUiPromptContent,
   compileCompanionUiAction,
   type CompiledCompanionUiAction,
@@ -109,6 +110,7 @@ import {
   type TestingHarnessDevicesConfig,
 } from '../backplane/testing-harness-devices.js';
 import type { ShardDirectoryPort } from '../../shared/contracts/shard-directory.js';
+import { compileSignedBrowserFrame, compileSignedCompanionUiFrame } from './companion-ui-browser-authority.js';
 import { classifyCompanionUiShardActionFailure } from './companion-ui-shard-action-error.js';
 import { dispatchCompanionUiShardFrame } from './companion-ui-shard-dispatch.js';
 import { readCompanionUiThreadHistory } from './companion-ui-thread-history.js';
@@ -387,6 +389,7 @@ export class AgentApiBackend {
       clientCert: params.clientCert,
       hubDevicePrincipal: params.hubDevicePrincipal,
       hubDeviceAttachment: params.hubDeviceAttachment,
+      browserAttachment: params.browserAttachment,
       companionUiCapability: params.companionUiCapability,
       fleetGardenContact: params.fleetGardenContact,
       timeoutMs: params.timeoutMs,
@@ -408,25 +411,37 @@ export class AgentApiBackend {
   ): Promise<ApiCompanionUiShardActionRpcResult> {
     let compiled: CompiledCompanionUiAction | undefined;
     try {
-      if (!this.shardDirectory || !this.companionId
-        || !isHubDevicePrincipalSnapshot(params.hubDevicePrincipal)
-        || !isHubDeviceAttachmentSnapshot(params.hubDeviceAttachment)
-        || !sameHubDevicePrincipal(
-          params.hubDeviceAttachment.deviceActor.principal,
-          params.hubDevicePrincipal,
-        )
-        || params.hubDeviceAttachment.actor.kind !== 'human'
-        || params.hubDeviceAttachment.actor.companionId !== this.companionId
-        || params.hubDeviceAttachment.channel.companionId !== this.companionId
-        || params.hubDevicePrincipal.companionId !== this.companionId) {
-        throw new Error('shard action attachment denied');
+      if (params.browserAttachment) {
+        compiled = compileSignedBrowserFrame(params, this.agentCapabilityContext());
+        if (compiled.frame.resource === 'conversation.history') {
+          return {
+            ok: true,
+            response: readCompanionUiThreadHistory(this.sessionManager, params.browserAttachment.channel.id),
+          };
+        }
+      } else {
+        if (!isHubDevicePrincipalSnapshot(params.hubDevicePrincipal)
+          || !isHubDeviceAttachmentSnapshot(params.hubDeviceAttachment)
+          || !sameHubDevicePrincipal(
+            params.hubDeviceAttachment.deviceActor.principal,
+            params.hubDevicePrincipal,
+          )
+          || params.hubDeviceAttachment.actor.kind !== 'human'
+          || params.hubDeviceAttachment.actor.companionId !== this.companionId
+          || params.hubDeviceAttachment.channel.companionId !== this.companionId
+          || params.hubDevicePrincipal.companionId !== this.companionId) {
+          throw new Error('shard action attachment denied');
+        }
+        compiled = this.compileVerifiedCompanionUiCapability(params);
       }
-      compiled = this.compileVerifiedCompanionUiCapability(params);
+      if (!this.shardDirectory) throw new Error('shard action directory unavailable');
       return await dispatchCompanionUiShardFrame({
         directory: this.shardDirectory,
         parentCompanionId: this.companionId as CompanionId,
         frame: compiled.frame,
-        author: { kind: 'hub_attachment', attachment: params.hubDeviceAttachment },
+        author: params.browserAttachment
+          ? { kind: 'browser_session', attachment: params.browserAttachment }
+          : { kind: 'hub_attachment', attachment: params.hubDeviceAttachment },
       });
     } catch (error) {
       const failure = classifyCompanionUiShardActionFailure(error);
@@ -465,7 +480,7 @@ export class AgentApiBackend {
       const { frame } = compileCompanionUiAction(
         rawBody,
         this.companionId as CompanionId,
-        COMPANION_UI_OPERATOR_KEY_CEILING,
+        companionUiDeviceFreeCeiling(false),
       );
       resource = frame.resource;
       if (frame.resource === 'conversation.history') {
@@ -505,6 +520,7 @@ export class AgentApiBackend {
       clientCert: input.clientCert,
       hubDevicePrincipal: input.hubDevicePrincipal,
       hubDeviceAttachment: input.hubDeviceAttachment,
+      browserAttachment: input.browserAttachment,
       companionUiCapability: input.companionUiCapability,
       onDelta: input.onDelta,
       signal: input.signal,
@@ -519,6 +535,7 @@ export class AgentApiBackend {
     clientCert?: SatelliteClientCertIdentity;
     hubDevicePrincipal?: HubDevicePrincipalSnapshot;
     hubDeviceAttachment?: HubDeviceAttachmentSnapshot;
+    browserAttachment?: BrowserSessionAttachmentSnapshot;
     companionUiCapability?: ApiChatCompletionRpcParams['companionUiCapability'];
     fleetGardenContact?: FleetGardenContactBinding;
     onDelta?: (text: string) => void | Promise<void>;
@@ -538,12 +555,12 @@ export class AgentApiBackend {
     }
     const companionUiCapabilityFailure = this.verifyCompanionUiCapability(params);
     if (companionUiCapabilityFailure) return companionUiCapabilityFailure;
-    if (params.hubDevicePrincipal && (
+    if ((params.hubDevicePrincipal || params.browserAttachment) && (
       params.request.provider !== undefined
       || params.request.system_prompt !== undefined
       || (params.request.system_prompt_mode !== undefined && params.request.system_prompt_mode !== 'default')
     )) {
-      return this.fail(400, 'invalid_hub_device_request', 'Hub device turns may not bypass the companion prompt');
+      return this.fail(400, 'invalid_companion_ui_request', 'Companion UI turns may not bypass the companion prompt');
     }
     const overrides = this.parseTurnRoutingOverrides(params.request);
     if (!overrides.ok) {
@@ -597,14 +614,7 @@ export class AgentApiBackend {
 
     try {
       const pendingTurn = await this.prepareTurn(
-        params.requestId,
-        params.request,
-        params.headers,
-        params.principal,
-        params.clientCert,
-        params.hubDevicePrincipal,
-        params.hubDeviceAttachment,
-        params.fleetGardenContact,
+        params,
         activeRequest.signal,
         channelId => {
           activeRequest.setChannelId(channelId);
@@ -1383,6 +1393,21 @@ export class AgentApiBackend {
     if (this.readIdentityClaimHeaders(input.headers) !== null) {
       return this.fail(400, 'fleet_contact_claim_conflict', 'Fleet Garden chat must not carry an identity claim header');
     }
+    const contact = await this.requireExistingContact(binding.contactId);
+    if (contact !== true) return contact;
+    const existingApiIdentity = await this.contactStore?.getByChannelIdentity('api', input.authorId);
+    if (existingApiIdentity && existingApiIdentity.id !== binding.contactId) {
+      return this.fail(
+        409,
+        'identity_claim_conflict',
+        `API identity api:${input.authorId} is already linked to another canonical contact`,
+      );
+    }
+    return true;
+  }
+
+  /** A contact id the store does not know would otherwise mint a stranger under this person's name. */
+  private async requireExistingContact(contactId: string): Promise<true | ApiRpcFailure> {
     if (!this.contactStore) {
       return this.fail(
         503,
@@ -1390,16 +1415,8 @@ export class AgentApiBackend {
         'Identity claim verification is unavailable because contact store is not configured',
       );
     }
-    if (!await this.contactStore.getById(binding.contactId)) {
-      return this.fail(404, 'identity_claim_contact_not_found', `Canonical contact ${binding.contactId} was not found`);
-    }
-    const existingApiIdentity = await this.contactStore.getByChannelIdentity('api', input.authorId);
-    if (existingApiIdentity && existingApiIdentity.id !== binding.contactId) {
-      return this.fail(
-        409,
-        'identity_claim_conflict',
-        `API identity api:${input.authorId} is already linked to another canonical contact`,
-      );
+    if (!await this.contactStore.getById(contactId)) {
+      return this.fail(404, 'identity_claim_contact_not_found', `Canonical contact ${contactId} was not found`);
     }
     return true;
   }
@@ -1536,28 +1553,20 @@ export class AgentApiBackend {
     }
   }
 
-  private verifyCompanionUiCapability(params: {
-    request: ChatCompletionRequest;
-    principal: ApiAuthPrincipal;
-    headers: ApiRpcHeaders;
-    clientCert?: SatelliteClientCertIdentity;
-    hubDevicePrincipal?: HubDevicePrincipalSnapshot;
-    hubDeviceAttachment?: HubDeviceAttachmentSnapshot;
-    companionUiCapability?: ApiChatCompletionRpcParams['companionUiCapability'];
-  }): ApiRpcFailure | undefined {
+  private agentCapabilityContext() {
+    return { companionId: this.companionId, verifier: this.requestCapabilityVerifier };
+  }
+
+  /** A browser turn exists only as a signed frame; a Hub turn may also be plain device chat. */
+  private verifyCompanionUiCapability(
+    params: Omit<ApiChatCompletionRpcParams, 'requestId'>,
+  ): ApiRpcFailure | undefined {
     const capability = params.companionUiCapability;
-    if (!capability) return undefined;
-    if (!params.hubDevicePrincipal || !params.hubDeviceAttachment
-      || !this.requestCapabilityVerifier || !this.companionId) {
-      return this.fail(403, 'companion_ui_capability_denied', 'Companion UI child capability was denied');
-    }
+    if (!capability && !params.browserAttachment) return undefined;
     try {
-      const compiled = this.compileVerifiedCompanionUiCapability({
-        principal: params.principal,
-        headers: params.headers,
-        ...(params.clientCert ? { clientCert: params.clientCert } : {}),
-        companionUiCapability: capability,
-      });
+      const compiled = params.browserAttachment
+        ? compileSignedBrowserFrame(params, this.agentCapabilityContext())
+        : this.compileVerifiedCompanionUiCapability(params);
       if (compiled.frame.resource !== 'conversation.interact'
         && compiled.frame.resource !== 'conversation.audio'
         && compiled.frame.resource !== 'conversation.touch') {
@@ -1579,22 +1588,11 @@ export class AgentApiBackend {
     return undefined;
   }
 
-  private compileVerifiedCompanionUiCapability(params: Readonly<{
-    principal: ApiAuthPrincipal;
-    headers: ApiRpcHeaders;
-    clientCert?: SatelliteClientCertIdentity;
-    companionUiCapability: NonNullable<ApiChatCompletionRpcParams['companionUiCapability']>;
-    hubDevicePrincipal?: HubDevicePrincipalSnapshot;
-    hubDeviceAttachment?: HubDeviceAttachmentSnapshot;
-  }>): CompiledCompanionUiAction {
-    if (!this.requestCapabilityVerifier || !this.companionId) {
-      throw new Error('Companion UI verifier unavailable');
-    }
-    const capability = params.companionUiCapability;
-    const rawBody = Buffer.from(capability.rawBodyBase64Url, 'base64url');
-    if (rawBody.toString('base64url') !== capability.rawBodyBase64Url) {
-      throw new Error('non-canonical body');
-    }
+  private compileVerifiedCompanionUiCapability(
+    params: Omit<ApiChatCompletionRpcParams, 'requestId' | 'request'>,
+  ): CompiledCompanionUiAction {
+    const { companionUiCapability, hubDevicePrincipal: principal, hubDeviceAttachment: attachment } = params;
+    if (!companionUiCapability || !principal || !attachment) throw new Error('hub-device authority missing');
     const satellite = resolveSatelliteClaim({
       headers: params.headers,
       principal: params.principal,
@@ -1602,41 +1600,23 @@ export class AgentApiBackend {
       ...(params.clientCert ? { clientCert: params.clientCert } : {}),
     });
     if (!satellite.ok) throw new Error('satellite authority denied');
-    if (params.hubDevicePrincipal || params.hubDeviceAttachment) {
-      const principal = params.hubDevicePrincipal;
-      const attachment = params.hubDeviceAttachment;
-      const enrollment = this.satelliteRegistry?.satellites
-        .find(candidate => candidate.satelliteId === satellite.value.satellite.satelliteId)
-        ?.endpoints.find(
-          candidate => candidate.endpointId === satellite.value.satellite.endpointId,
-        )?.hubDeviceEnrollment;
-      if (!principal || !attachment || !enrollment
-        || enrollment.enrollmentStatus !== 'active'
-        || principal.deviceId !== enrollment.deviceId
-        || principal.enrollmentVersion !== enrollment.enrollmentVersion
-        || principal.sessionId !== satellite.value.satellite.sessionId
-        || principal.placeId !== satellite.value.satellite.placeId
-        || !sameHubDevicePrincipal(attachment.deviceActor.principal, principal)) {
-        throw new Error('hub-device authority changed');
-      }
+    const claimed = satellite.value.satellite;
+    const enrollment = this.satelliteRegistry?.satellites
+      .find(candidate => candidate.satelliteId === claimed.satelliteId)
+      ?.endpoints.find(candidate => candidate.endpointId === claimed.endpointId)
+      ?.hubDeviceEnrollment;
+    if (enrollment?.enrollmentStatus !== 'active'
+      || principal.deviceId !== enrollment.deviceId
+      || principal.enrollmentVersion !== enrollment.enrollmentVersion
+      || principal.sessionId !== claimed.sessionId
+      || principal.placeId !== claimed.placeId
+      || !sameHubDevicePrincipal(attachment.deviceActor.principal, principal)) {
+      throw new Error('hub-device authority changed');
     }
-    const compiled = compileCompanionUiAction(
-      rawBody,
-      this.companionId as CompanionId,
-      {
-        capabilities: satellite.value.satellite.capabilities.effective,
-        telemetryScopes: satellite.value.satellite.telemetryScopes,
-      },
-    );
-    this.requestCapabilityVerifier.verifyAgent({
-      token: capability.token,
-      target: compiled.target,
-      requestId: capability.requestId,
-      decisionId: capability.decisionId,
-      versions: capability.versions,
-      parent: capability.parent,
-    });
-    return compiled;
+    return compileSignedCompanionUiFrame(companionUiCapability, {
+      capabilities: claimed.capabilities.effective,
+      telemetryScopes: claimed.telemetryScopes,
+    }, this.agentCapabilityContext()).compiled;
   }
 
   private buildSubstrateMessage(params: {
@@ -1728,17 +1708,14 @@ export class AgentApiBackend {
   }
 
   private async prepareTurn(
-    requestId: string,
-    request: ChatCompletionRequest,
-    headers: ApiRpcHeaders,
-    principal: ApiAuthPrincipal,
-    clientCert: SatelliteClientCertIdentity | undefined,
-    hubDevicePrincipal: HubDevicePrincipalSnapshot | undefined,
-    hubDeviceAttachment: HubDeviceAttachmentSnapshot | undefined,
-    fleetGardenContact: FleetGardenContactBinding | undefined,
+    call: ApiChatCompletionRpcParams,
     signal: AbortSignal,
     onChannelResolved: (channelId: string) => void,
   ): Promise<{ ok: true; value: PendingTurn } | { ok: false; error: ApiRpcFailure }> {
+    const {
+      requestId, request, headers, principal, clientCert,
+      hubDevicePrincipal, hubDeviceAttachment, browserAttachment, fleetGardenContact,
+    } = call;
     if (isAbortSignalAborted(signal)) {
       return {
         ok: false,
@@ -1863,7 +1840,6 @@ export class AgentApiBackend {
       canonicalContactId: claimedCanonicalContactId,
       satellite,
     } = turnIdentity.value;
-    let hubDeviceCanonicalContactId: string | undefined;
 
     if (hubDevicePrincipal) {
       if (!satellite) {
@@ -1896,35 +1872,38 @@ export class AgentApiBackend {
           error: this.fail(403, 'hub_device_principal_mismatch', 'Hub device principal did not match the server registry binding'),
         };
       }
-      channelId = hubDeviceAttachment.channel.id;
-      // 8ora: a validated hub-device attachment is the server-side proof that
-      // this turn originated from the companion-ui PWA (relayed through the
-      // satellite hub). Classify it as the first-class `companion-ui` channel
-      // here — origin is decided by the authenticated attachment, never by a
-      // client-supplied X-PSFN-Channel-Type header (the hub is a read-only
-      // vendored dependency and cannot send new headers this wave). If a future
-      // hub revision emits a signed channel-type claim, it could replace this
-      // attachment-derived classification without changing the downstream stamp.
+      satellite = { ...satellite, hubDevicePrincipal };
+      // Unless a human is attached, the device itself is the speaker.
+      authorId = `hub-device-guest:${hubDevicePrincipal.deviceId}`;
+      authorName = 'Hub device guest';
+      claimedCanonicalContactId = undefined;
+    }
+    // Validated above (Hub) or by `verifyCompanionUiCapability` (browser).
+    const attachment = hubDeviceAttachment ?? browserAttachment;
+    if (attachment) {
+      channelId = attachment.channel.id;
+      // 8ora: a validated attachment is the server-side proof that this turn
+      // originated from the companion-ui PWA. Classify it as the first-class
+      // `companion-ui` channel here — origin is decided by the authenticated
+      // attachment, never by a client-supplied X-PSFN-Channel-Type header.
       channelType = 'companion-ui';
       source = 'companion-ui';
-      // Server-authored privacy for the 1:1 human↔companion surface. Sourced
-      // from the operator-owned companionUi profile (channels.json), defaulting
-      // to `private`; browser-supplied privacy headers are forbidden upstream.
-      claimedChannelPrivacy = this.externalChannelProfiles['companion-ui']?.channelPrivacy ?? 'private';
-      if (hubDeviceAttachment.actor.kind === 'human') {
-        authorId = hubDeviceAttachment.actor.principalId;
+      // Server-authored privacy for the 1:1 human↔companion surface. A Hub
+      // display may stand in a shared room, so the operator-owned companion-ui
+      // profile (channels.json) decides there; a person's own browser thread
+      // is private and stays so.
+      claimedChannelPrivacy = browserAttachment
+        ? 'private'
+        : this.externalChannelProfiles['companion-ui']?.channelPrivacy ?? 'private';
+      if (attachment.actor.kind === 'human') {
+        authorId = attachment.actor.principalId;
         authorName = 'Authenticated cluster human';
-        // A Discord-SSO'd human binds to their existing canonical contact via
-        // the attachment's validated contact binding — never minted as a new
-        // person or an api principal. `isHubDeviceAttachmentSnapshot` (checked
-        // above) guarantees a non-empty contactId, so this is fail-closed.
-        hubDeviceCanonicalContactId = hubDeviceAttachment.actor.contact.contactId;
-      } else {
-        authorId = `hub-device-guest:${hubDevicePrincipal.deviceId}`;
-        authorName = 'Hub device guest';
+        // A signed-in human binds to their existing canonical contact via the
+        // attachment's validated contact binding — never minted as a new
+        // person or an api principal. Both validators guarantee a non-empty
+        // contactId, so this is fail-closed.
+        claimedCanonicalContactId = attachment.actor.contact.contactId;
       }
-      claimedCanonicalContactId = hubDeviceCanonicalContactId;
-      satellite = { ...satellite, hubDevicePrincipal };
     }
     onChannelResolved(channelId);
 
@@ -1938,6 +1917,11 @@ export class AgentApiBackend {
       });
       if (binding !== true) {
         return { ok: false, error: binding };
+      }
+    } else if (browserAttachment) {
+      const contact = await this.requireExistingContact(browserAttachment.actor.contact.contactId);
+      if (contact !== true) {
+        return { ok: false, error: contact };
       }
     } else if (!hubDevicePrincipal) {
       const identityClaim = await this.enforceIdentityClaim(headers, authorId);
@@ -1955,11 +1939,11 @@ export class AgentApiBackend {
 
     const canonicalContactId = fleetGardenContact
       ? fleetGardenContact.contactId
-      : hubDevicePrincipal
-        ? hubDeviceCanonicalContactId
+      : attachment
+        ? claimedCanonicalContactId
         : this.readHeader(headers, 'x-canonical-contact-id', 256) ?? claimedCanonicalContactId;
     const resolvedChannelPrivacy = channelPrivacy.value ?? claimedChannelPrivacy;
-    if (source !== 'api' && !hubDevicePrincipal) {
+    if (source !== 'api' && !attachment) {
       // A speaker-named satellite turn carries its contact mapping in the
       // speaker's own channel identity (per-speaker contacts,
       // psfn-framework-ugstg); every other external claim needs the hint.
@@ -1983,9 +1967,8 @@ export class AgentApiBackend {
       : source === 'companion-ui'
         ? 'companion_ui' as const
         : undefined;
-    const isAuthenticatedPrivateDirect = resolvedChannelPrivacy === 'private'
-      && (source === 'api'
-        || (source === 'companion-ui' && hubDeviceAttachment?.actor.kind === 'human'));
+    const isAuthenticatedDirectHuman = source === 'api' || attachment?.actor.kind === 'human';
+    const isAuthenticatedPrivateDirect = resolvedChannelPrivacy === 'private' && isAuthenticatedDirectHuman;
     const privateDirectScope = canonicalContactId
       && isAuthenticatedPrivateDirect
       && chatBodyChannelClass
@@ -1997,14 +1980,12 @@ export class AgentApiBackend {
         resolvedSpeakerContactCount: 1,
       })
       : undefined;
-    const isAuthenticatedDirectHuman = source === 'api'
-      || (source === 'companion-ui' && hubDeviceAttachment?.actor.kind === 'human');
     const screenedBody = await screenChatMessageBody({
       content: this.getLastUserMessage(request.messages),
       screening: this.documentIngest?.intakeScreening,
       sourceClass: isAuthenticatedDirectHuman
         ? 'primary_user'
-        : resolvedChannelPrivacy === 'public' || hubDeviceAttachment?.actor.kind === 'guest'
+        : resolvedChannelPrivacy === 'public' || attachment?.actor.kind === 'guest'
           ? 'public_contact'
           : 'regular_contact',
       surface: 'api',

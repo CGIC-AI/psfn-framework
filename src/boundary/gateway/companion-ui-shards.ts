@@ -2,7 +2,7 @@ import type { CompiledCompanionUiAction } from '../fleet-auth/companion-ui-actio
 import { CompanionUiInteractionCancelledError } from '../../channels/api/companion-ui-action-failure.js';
 import type {
   ApiCompanionUiKeyShardActionRpcParams,
-  ApiCompanionUiShardActionRpcParams,
+  ApiCompanionUiShardAction,
   ApiCompanionUiShardActionRpcResult,
 } from '../../channels/api/types.js';
 import { CompanionUiActionDeniedError, type CompanionUiSocketHooks } from './companion-ui-action-broker.js';
@@ -11,7 +11,7 @@ import type { CompanionUiTurnAuthority } from './companion-ui-conversation-turn.
 export interface CompanionUiShardRuntimePort {
   handleCompanionUiShardAction(
     companionId: string,
-    input: Omit<ApiCompanionUiShardActionRpcParams, 'requestId'>,
+    input: ApiCompanionUiShardAction,
   ): Promise<ApiCompanionUiShardActionRpcResult>;
   handleCompanionUiKeyShardAction(
     companionId: string,
@@ -21,7 +21,7 @@ export interface CompanionUiShardRuntimePort {
 
 /**
  * Agent-owned frames: `shards.*` (psfn-framework-m1is8) and the main-thread
- * history (psfn-framework-jtr6e). A Hub human travels with the child
+ * history (psfn-framework-jtr6e). A fleet human travels with the child
  * capability that signs the exact raw frame; an operator key is its own
  * authority, exactly as on the REST API, and travels as its principal. The
  * agent re-applies the ceiling and its own parent/shard binding.
@@ -67,19 +67,26 @@ async function requestAgent(input: Readonly<{
 }>): Promise<ApiCompanionUiShardActionRpcResult> {
   const { compiled, authority, runtime } = input;
   const { companionId } = compiled.target;
-  if (authority.hubDeviceAttachment) {
+  const { browserAttachment, companionUiCapability, hubDevicePrincipal, hubDeviceAttachment } = authority;
+  const fleetHuman = { principal: authority.principal, headers: authority.headers };
+  if (browserAttachment) {
+    if (!companionUiCapability) throw new CompanionUiActionDeniedError();
+    return await runtime.handleCompanionUiShardAction(companionId, {
+      ...fleetHuman, browserAttachment, companionUiCapability,
+    });
+  }
+  if (hubDeviceAttachment) {
     // A Hub attachment channel is per connection, so it has no durable thread
     // to read (the gateway never grants one).
     if (compiled.frame.resource === 'conversation.history'
-      || !authority.hubDevicePrincipal
-      || !authority.companionUiCapability) throw new CompanionUiActionDeniedError();
+      || !hubDevicePrincipal
+      || !companionUiCapability) throw new CompanionUiActionDeniedError();
     return await runtime.handleCompanionUiShardAction(companionId, {
-      principal: authority.principal,
-      headers: authority.headers,
+      ...fleetHuman,
       ...(authority.clientCert ? { clientCert: authority.clientCert } : {}),
-      hubDevicePrincipal: authority.hubDevicePrincipal,
-      hubDeviceAttachment: authority.hubDeviceAttachment,
-      companionUiCapability: authority.companionUiCapability,
+      hubDevicePrincipal,
+      hubDeviceAttachment,
+      companionUiCapability,
     });
   }
   if (authority.principal.mode !== 'api_key') {

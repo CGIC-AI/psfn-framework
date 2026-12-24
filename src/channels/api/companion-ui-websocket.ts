@@ -21,7 +21,7 @@ import type {
 } from '../../boundary/gateway/companion-ui-action-broker.js';
 import type { CompanionUiAudioIngressPort } from '../../boundary/gateway/companion-ui-audio-ingress.js';
 import {
-  COMPANION_UI_OPERATOR_KEY_CEILING,
+  companionUiDeviceFreeCeiling,
   companionUiPromptContent,
   parseCompanionUiActionFrame,
   parseCompanionUiSessionConfigureFrame,
@@ -588,19 +588,13 @@ export class CompanionUiWebSocketAdapter {
     }
     delete request.headers.authorization;
     delete request.headers.cookie;
-    const audio = this.config.audioIngress !== undefined
-      && this.config.screenAudioTranscript !== undefined;
     return Object.freeze({
       kind: 'operator_key' as const,
       companionId,
       principal: principalFromApiKeyToken(operatorKey),
-      physicalCeiling: Object.freeze({
-        capabilities: Object.freeze([
-          ...COMPANION_UI_OPERATOR_KEY_CEILING.capabilities,
-          ...(audio ? COMPANION_UI_OPERATOR_KEY_CEILING.audioCapabilities : []),
-        ]),
-        telemetryScopes: COMPANION_UI_OPERATOR_KEY_CEILING.telemetryScopes,
-      }),
+      physicalCeiling: companionUiDeviceFreeCeiling(
+        this.config.audioIngress !== undefined && this.config.screenAudioTranscript !== undefined,
+      ),
     });
   }
 

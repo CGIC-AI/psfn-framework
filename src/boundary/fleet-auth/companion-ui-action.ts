@@ -151,17 +151,19 @@ export interface CompanionUiPhysicalCapabilityCeiling {
 }
 
 /**
- * Physical ceiling of an operator-key Companion UI session: the bearer is the
- * human authority but has no device, so audio output and device telemetry are
- * never granted. Audio input joins only when the gateway composes audio ingress.
+ * Physical ceiling of a session without a Hub device: an operator key or a
+ * signed-in browser. No device means no audio output and no device telemetry.
+ * Audio input joins only where the gateway composes audio ingress.
  */
-export const COMPANION_UI_OPERATOR_KEY_CEILING = Object.freeze({
-  capabilities: Object.freeze<SatelliteCapability[]>(['text', 'vision', 'image_upload', 'touch']),
-  audioCapabilities: Object.freeze<SatelliteCapability[]>(['audio_input', 'speech_to_text']),
-  telemetryScopes: Object.freeze<SatelliteTelemetryScope[]>([
-    'status', 'approvals', 'artifacts', 'tool_activity', 'emotion',
-  ]),
-});
+export function companionUiDeviceFreeCeiling(audioIngress: boolean): CompanionUiPhysicalCapabilityCeiling {
+  return physicalCeiling(
+    [
+      'text', 'vision', 'image_upload', 'touch',
+      ...(audioIngress ? ['audio_input', 'speech_to_text'] as const : []),
+    ],
+    ['status', 'approvals', 'artifacts', 'tool_activity', 'emotion'],
+  );
+}
 
 export interface CompiledCompanionUiAction {
   readonly frame: CompanionUiActionFrame;

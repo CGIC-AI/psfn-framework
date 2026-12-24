@@ -1,3 +1,4 @@
+import type { BrowserSessionAttachmentSnapshot } from './browser-session-attachment.js';
 import type { HubDeviceAttachmentSnapshot } from './hub-device-ingress.js';
 import type { CompanionId } from '../routing/companion-id.js';
 
@@ -58,13 +59,14 @@ export interface ShardChatResponse {
 }
 
 /**
- * Who is speaking to a selected shard. A Hub-attached human carries the
- * verified device attachment; an operator-key session is the human authority
- * itself (the bearer, exactly as on the REST API) and carries only the
- * gateway-authenticated key principal id (psfn-framework-m1is8).
+ * Who is speaking to a selected shard. A fleet human carries the verified
+ * attachment of their Hub device or browser; an operator-key session is the
+ * human authority itself (the bearer, exactly as on the REST API) and carries
+ * only the gateway-authenticated key principal id (psfn-framework-m1is8).
  */
 export type ShardChatAuthor =
   | Readonly<{ kind: 'hub_attachment'; attachment: HubDeviceAttachmentSnapshot }>
+  | Readonly<{ kind: 'browser_session'; attachment: BrowserSessionAttachmentSnapshot }>
   | Readonly<{ kind: 'operator_key'; principalId: string }>;
 
 /**

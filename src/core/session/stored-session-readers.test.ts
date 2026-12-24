@@ -169,7 +169,7 @@ describe('background lanes while the companion is in another session', () => {
     'daily review evidence': async () => {
       const evidence = await collectDailyReviewEvidence({
         nowMs: MORNING, windowMs: 24 * 60 * 60_000, sessionManager: manager,
-        scope: { kind: 'contact', sessionId: STORED, canonicalContactId: CONTACT },
+        scope: { kind: 'contact', channelId: STORED, sessionId: STORED, canonicalContactId: CONTACT },
       });
       seen.push(evidence.promptSection);
     },

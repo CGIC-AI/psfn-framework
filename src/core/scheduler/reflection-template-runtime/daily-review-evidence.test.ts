@@ -23,6 +23,7 @@ const DENIED_INTAKE_SENTINEL = 'HOSTILE_DENIED_DAILY_EVIDENCE_SENTINEL';
 const MALFORMED_INTAKE_SENTINEL = 'HOSTILE_MALFORMED_DAILY_EVIDENCE_SENTINEL';
 const SCOPE: DailyReviewEvidenceScope = {
   kind: 'contact',
+  channelId: 'discord:primary',
   sessionId: 'discord:primary',
   canonicalContactId: 'contact-1',
 };
@@ -134,7 +135,6 @@ describe('collectDailyReviewEvidence', () => {
       windowMs: WINDOW_MS,
       scope: SCOPE,
       sessionManager: {
-        getRecentMessages: () => sessionEntries,
         getConversationEvidenceWindow: () => ({ entries: sessionEntries, saturated: false }),
       },
       episodicStore: { searchByTime },
@@ -186,7 +186,6 @@ describe('collectDailyReviewEvidence', () => {
       windowMs: WINDOW_MS,
       scope: SCOPE,
       sessionManager: {
-        getRecentMessages: () => [],
         getConversationEvidenceWindow: () => ({
           entries: [sessionEntry({
             id: 20,
@@ -298,7 +297,6 @@ describe('collectDailyReviewEvidence', () => {
       windowMs: WINDOW_MS,
       scope: SCOPE,
       sessionManager: {
-        getRecentMessages: () => [],
         getConversationEvidenceWindow: () => ({ entries: [], saturated: false }),
       },
       episodicStore: { searchByTime: async () => [] },
@@ -322,7 +320,6 @@ describe('collectDailyReviewEvidence', () => {
       windowMs: WINDOW_MS,
       scope: SCOPE,
       sessionManager: {
-        getRecentMessages: () => [sessionEntry({ id: 9, content: 'A grounded conversation marker' })],
         getConversationEvidenceWindow: () => ({
           entries: [sessionEntry({ id: 9, content: 'A grounded conversation marker' })],
           saturated: false,
@@ -352,11 +349,6 @@ describe('collectDailyReviewEvidence', () => {
       windowMs: WINDOW_MS,
       scope: SCOPE,
       sessionManager: {
-        getRecentMessages: () => [sessionEntry({
-          id: 10,
-          channelId: 'discord:foreign',
-          content: 'FOREIGN_SESSION_CONTENT',
-        })],
         getConversationEvidenceWindow: () => ({
           entries: [sessionEntry({
             id: 10,
@@ -404,13 +396,60 @@ describe('collectDailyReviewEvidence', () => {
     ]));
   });
 
+  it('rejects what a store returns about someone else in a session the contact shares', async () => {
+    const elsewhere = 'session-evening';
+    const result = await collectDailyReviewEvidence({
+      nowMs: NOW_MS,
+      windowMs: WINDOW_MS,
+      scope: { ...SCOPE, sessionId: elsewhere },
+      sessionManager: { getConversationEvidenceWindow: () => ({ entries: [], saturated: false }) },
+      episodicStore: {
+        searchByTime: async () => [
+          episode({
+            id: 'own-episode',
+            title: 'OWN_EPISODE',
+            landmark: 'Their own evening',
+            spanRefs: [{ spanId: 'own-span', sessionId: elsewhere }],
+          }),
+          episode({
+            id: 'neighbour-episode',
+            title: 'NEIGHBOUR_EPISODE',
+            landmark: 'Someone else was there too',
+            participantContactIds: ['contact-2'],
+            spanRefs: [{ spanId: 'neighbour-span', sessionId: elsewhere }],
+          }),
+        ],
+      },
+      memoryStore: {
+        listActiveMemories: async () => [],
+        listActiveMemoriesInWindow: async () => ({
+          memories: [
+            memory({ id: 'own-memory', type: 'semantic', text: 'OWN_MEMORY', provenance: { channelId: elsewhere } }),
+            memory({
+              id: 'neighbour-memory',
+              type: 'semantic',
+              text: 'NEIGHBOUR_MEMORY',
+              contactId: 'contact-2',
+              provenance: { channelId: elsewhere },
+            }),
+          ],
+          saturated: false,
+        }),
+      },
+    });
+
+    expect(result.promptSection).toContain('OWN_EPISODE');
+    expect(result.promptSection).toContain('OWN_MEMORY');
+    expect(result.promptSection).not.toContain('NEIGHBOUR');
+    expect(result.degradationReasons).toEqual(['episode_scope_violation', 'memory_scope_violation']);
+  });
+
   it('marks bounded source saturation as incomplete and uses lower-bound counts', async () => {
     const result = await collectDailyReviewEvidence({
       nowMs: NOW_MS,
       windowMs: WINDOW_MS,
       scope: SCOPE,
       sessionManager: {
-        getRecentMessages: () => [],
         getConversationEvidenceWindow: () => ({
           entries: [sessionEntry({ id: 11, content: 'Conversation inside a saturated source' })],
           saturated: true,

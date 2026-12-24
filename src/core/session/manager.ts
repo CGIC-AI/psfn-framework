@@ -494,6 +494,25 @@ export class SessionManager implements SessionManagerTypeSurface {
     return this.resolveSessionChannelId(channelId);
   }
 
+  /**
+   * The session that holds what was last said on a physical channel. After
+   * `session new|resume` an API or terminal channel is recorded in the session
+   * the companion switched to, and that stays true after a restart has cleared
+   * the active context, so the channel's newest turn record is what knows it (a
+   * turn counts once its reply is out). A reset is a fresh start: a retired
+   * session never answers for the channel.
+   */
+  resolveSessionOfSourceChannel(sourceChannelId: string): string {
+    this.assertMutableSessionReadAllowed('SessionManager.resolveSessionOfSourceChannel');
+    const routedSessionId = this.sessionRouteStore.resolve(sourceChannelId);
+    if (routedSessionId) return routedSessionId;
+    if (!this.shouldOverrideSessionContext(sourceChannelId)) return sourceChannelId;
+    const latestSessionId = this.store.getRecentSourceTurnRecords(sourceChannelId, 1).at(-1)?.sessionId;
+    return latestSessionId && !this.isSessionRetiredOrQuarantined(latestSessionId)
+      ? latestSessionId
+      : sourceChannelId;
+  }
+
   resolveSessionChannelId(channelId: string): string {
     const routedSessionId = this.sessionRouteStore.resolve(channelId);
     if (routedSessionId) return routedSessionId;
@@ -2266,7 +2285,45 @@ export class SessionManager implements SessionManagerTypeSurface {
   }
 
   /**
-   * Bounded, coverage-aware evidence read for time-window summaries.
+   * The latest conversation that came in on one physical channel, oldest first,
+   * from the session that holds it. This is the read for a contact's channel:
+   * the session may hold other people's words too, so every entry is checked
+   * for the channel it came in on, before the limit applies.
+   */
+  getRecentSourceMessages(sourceChannelId: string, limit: number): SessionEntry[] {
+    return this.findLatestSourceMessages(
+      this.resolveSessionOfSourceChannel(sourceChannelId),
+      sourceChannelId,
+      limit,
+    ).reverse();
+  }
+
+  private findLatestSourceMessages(
+    sessionId: string,
+    sourceChannelId: string,
+    limit: number,
+    window?: { fromMs: number; toMs: number },
+  ): SessionEntry[] {
+    // An entry without an origin came in on the channel its session belongs to.
+    const sessionSourceChannelId = this.resolveSourceChannelId(sessionId);
+    return this.deliveryProjectionStore.findLatestEntries(
+      sessionId,
+      entry => (
+        entry.channelId === sessionId
+        && (entry.originChannelId ?? sessionSourceChannelId) === sourceChannelId
+        && (entry.role === 'user' || entry.role === 'assistant')
+        && !isNonConversationalSessionEntry(entry)
+        && entry.content.trim().length > 0
+        && (!window || (entry.timestamp >= window.fromMs && entry.timestamp <= window.toMs))
+      ),
+      limit,
+      { stopBeforeTimestamp: window?.fromMs },
+    );
+  }
+
+  /**
+   * Bounded, coverage-aware evidence read of a physical channel for time-window
+   * summaries.
    *
    * The journal predicate runs before the match limit, so tool/system rows
    * cannot crowd conversational evidence out of the result. The backward scan
@@ -2274,7 +2331,7 @@ export class SessionManager implements SessionManagerTypeSurface {
    * reports a sentinel match as saturation instead of implying an exact count.
    */
   getConversationEvidenceWindow(
-    channelId: string,
+    sourceChannelId: string,
     options: { fromMs: number; toMs: number; limit: number },
   ): {
     entries: SessionEntry[];
@@ -2292,21 +2349,8 @@ export class SessionManager implements SessionManagerTypeSurface {
       throw new Error('Conversation evidence window limit must be a positive safe integer');
     }
 
-    const resolvedChannelId = this.resolveStoredSessionId(channelId);
-    const matched = this.deliveryProjectionStore.findLatestEntries(
-      resolvedChannelId,
-      entry => (
-        entry.channelId === resolvedChannelId
-        && (entry.role === 'user' || entry.role === 'assistant')
-        && !isNonConversationalSessionEntry(entry)
-        && Number.isFinite(entry.timestamp)
-        && entry.timestamp >= options.fromMs
-        && entry.timestamp <= options.toMs
-        && entry.content.trim().length > 0
-      ),
-      options.limit + 1,
-      { stopBeforeTimestamp: options.fromMs },
-    );
+    const sessionId = this.resolveSessionOfSourceChannel(sourceChannelId);
+    const matched = this.findLatestSourceMessages(sessionId, sourceChannelId, options.limit + 1, options);
     const saturated = matched.length > options.limit;
     const boundedEntries = matched
       .slice(0, options.limit)
@@ -2315,7 +2359,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       boundedEntries,
       this.intakeSinkGate,
       {
-        channelId: resolvedChannelId,
+        channelId: sessionId,
         attemptRef: getRequestContext()?.requestId
           ?? randomUUID(),
       },

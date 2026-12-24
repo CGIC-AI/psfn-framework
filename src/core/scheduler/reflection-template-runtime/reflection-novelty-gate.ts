@@ -3,7 +3,7 @@ import { evaluateDeterministicGate } from '../../../shared/gating/deterministic-
 import { DEFAULT_REFLECTION_NOVELTY_GATE } from '../../../system/config/scheduler-config.js';
 import type { ReflectionTemplate } from '../reflection-policy.js';
 import type { ReflectionRuntimeOptions } from '../reflection-runtime-contracts.js';
-import { resolveReflectionContactSessionId } from './reflection-contact-session.js';
+import { resolveReflectionContactChannelId } from './reflection-contact-channel.js';
 import {
   REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT,
   REFLECTION_NOVELTY_GATE_LANE,
@@ -68,22 +68,22 @@ export async function evaluateReflectionNoveltyGate(input: {
     return { open: true, reason: 'no_watermark_store', inputs: baseInputs, scopeKey };
   }
   const sessionManager = runtimeOptions.sessionManager;
-  if (!sessionManager?.getRecentMessages) {
+  if (!sessionManager) {
     return { open: true, reason: 'no_activity_signal', inputs: baseInputs, scopeKey };
   }
 
-  let activitySessionId: string | undefined;
+  let activityChannelId: string | undefined;
   if (groupScope) {
-    activitySessionId = groupScope.channelId;
+    activityChannelId = groupScope.channelId;
   } else if (canonicalContactId) {
     const contact = runtimeOptions.contactStore?.getById
       ? await runtimeOptions.contactStore.getById(canonicalContactId) as Contact | undefined
       : undefined;
-    activitySessionId = resolveReflectionContactSessionId(contact ?? null, reflectionChannelId);
+    activityChannelId = resolveReflectionContactChannelId(contact ?? null, reflectionChannelId);
   }
   // The internal reflection channel is the reflection's own output stream,
   // not scope activity; counting it would let reflections feed themselves.
-  if (!activitySessionId || activitySessionId === reflectionChannelId) {
+  if (!activityChannelId || activityChannelId === reflectionChannelId) {
     return { open: true, reason: 'no_activity_signal', inputs: baseInputs, scopeKey };
   }
 
@@ -97,9 +97,8 @@ export async function evaluateReflectionNoveltyGate(input: {
     : Number.NaN;
 
   const newEntriesSinceLastReflection = sessionManager
-    .getRecentMessages(activitySessionId, REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT)
+    .getRecentSourceMessages(activityChannelId, REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT)
     .filter((entry) => {
-      if (entry.role !== 'user' && entry.role !== 'assistant') return false;
       const timestamp = normalizeFiniteTimestamp((entry as { timestamp?: unknown }).timestamp);
       if (timestamp === undefined) return false;
       return !Number.isFinite(watermarkMs) || timestamp > watermarkMs;

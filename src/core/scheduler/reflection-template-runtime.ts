@@ -985,14 +985,16 @@ export function createReflectionTemplateRuntime(
     const reflectionCreatedAt = new Date(Date.now()).toISOString();
     let dailyReviewEvidenceScope: DailyReviewEvidenceScope = { kind: 'companion' };
     if (reflectionGroupScope) {
-      dailyReviewEvidenceScope = { kind: 'group', sessionId: reflectionGroupScope.channelId };
-    } else if (
-      reflectionGroundingContactId
-      && reflectionContactResolution.diagnostics.primarySessionId
-    ) {
+      const { channelId } = reflectionGroupScope;
+      dailyReviewEvidenceScope = {
+        kind: 'group',
+        channelId,
+        sessionId: runtimeOptions.sessionManager?.resolveSessionOfSourceChannel(channelId) ?? channelId,
+      };
+    } else if (reflectionGroundingContactId && reflectionContactResolution.contactSession) {
       dailyReviewEvidenceScope = {
         kind: 'contact',
-        sessionId: reflectionContactResolution.diagnostics.primarySessionId,
+        ...reflectionContactResolution.contactSession,
         canonicalContactId: reflectionGroundingContactId,
       };
     }

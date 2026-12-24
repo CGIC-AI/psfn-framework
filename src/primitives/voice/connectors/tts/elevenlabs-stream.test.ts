@@ -115,4 +115,40 @@ describe('ElevenLabsStreamingTtsConnector', () => {
       },
     ]);
   });
+
+  // The API reads output_format from the query and ignores it in the body, so a
+  // body-only request returned MP3 for every encoding.
+  it.each([
+    [{ encoding: 'mp3' as const }, 'mp3_44100_128'],
+    [{}, 'mp3_44100_128'],
+    [{ encoding: 'pcm_s16le' as const }, 'pcm_24000'],
+    [{ encoding: 'pcm_s16le' as const, sampleRateHz: 16_000 }, 'pcm_16000'],
+    [{ encoding: 'opus' as const }, 'opus_48000_64'],
+  ])('asks for %o in the query of both endpoints', async (format, expected) => {
+    const mockFetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => (
+      new Response(new Uint8Array([1, 2]))
+    ));
+    const connector = new ElevenLabsStreamingTtsConnector({
+      apiKey: 'test-key',
+      voiceId: 'voice-3',
+      modelId: 'eleven_turbo_v2_5',
+      endpointBase: 'https://api.elevenlabs.io/v1',
+      fetchImpl: mockFetch,
+    });
+
+    const session = await connector.synthesizeStream({ text: 'hello', ...format });
+    await collectAsync(session.audio);
+    await connector.synthesizeBuffer({ text: 'hello', ...format });
+
+    expect(mockFetch.mock.calls.map(([url]) => String(url))).toEqual([
+      `https://api.elevenlabs.io/v1/text-to-speech/voice-3/stream?output_format=${expected}`,
+      `https://api.elevenlabs.io/v1/text-to-speech/voice-3?output_format=${expected}`,
+    ]);
+    for (const [, init] of mockFetch.mock.calls) {
+      expect(JSON.parse(String(init?.body))).toEqual({
+        model_id: 'eleven_turbo_v2_5',
+        text: 'hello',
+      });
+    }
+  });
 });

@@ -163,10 +163,29 @@ describe('Companion UI main-thread history (jtr6e)', () => {
     ]);
   });
 
+  it.each([
+    ['plain text', 'x'.repeat(COMPANION_UI_PROTOCOL_LIMITS.maxTextCharacters)],
+    ['two-byte letters', '\u0436'.repeat(20_000)],
+    ['text that JSON escapes', '"\n'.repeat(15_000)],
+    ['many short messages', 'hi'],
+  ])('fills one result frame with %s and never more', (_what, content) => {
+    const { maxFrameBytes } = COMPANION_UI_PROTOCOL_LIMITS;
+    const messages = readCompanionUiThreadHistory(manager, 'api:operator-key-a', Array.from({ length: 20_000 }, (_, index) => ({
+      id: `message-${index}`, channelId: 'api:operator-key-a', content, timestamp: new Date(1_800_000_001_550 + index),
+    })));
+    const frame = Buffer.byteLength(JSON.stringify({
+      schemaVersion: 1, type: 'result', requestId: 'r'.repeat(128), ok: true, result: messages,
+    }));
+    expect(frame).toBeLessThanOrEqual(maxFrameBytes);
+    expect(frame).toBeGreaterThan(0.9 * maxFrameBytes);
+    expect(messages.at(-1)!.createdAt, 'cut at the old end').toBe(1_800_000_001_550 + 19_999);
+  });
+
   it('counts pending messages against the same size bound, newest first', async () => {
     const channel = 'api:operator-key-a';
     const big = 'x'.repeat(COMPANION_UI_PROTOCOL_LIMITS.maxTextCharacters);
-    const fitting = Math.floor(COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes / big.length);
+    // The frame around the messages needs some of the room, so one less.
+    const fitting = COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes / big.length - 1;
     await record(manager, turn(channel, 1_800_000_001_600, 'old', 'old reply'));
 
     const messages = readCompanionUiThreadHistory(manager, channel, Array.from({ length: fitting + 1 }, (_, index) => ({

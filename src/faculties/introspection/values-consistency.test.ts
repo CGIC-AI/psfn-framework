@@ -65,11 +65,13 @@ describe('introspection values-consistency runtime', () => {
     root = mkdtempSync(join(tmpdir(), 'introspection-values-'));
     const contexts: LLMContext[] = [];
     const correlations: unknown[] = [];
+    const answerLimits: unknown[] = [];
     const llmProvider: LLMProviderPort = {
       stream: vi.fn(async () => response('')),
       complete: vi.fn(async (context, _purpose, options) => {
         contexts.push(context);
         correlations.push(options?.correlation);
+        answerLimits.push([options?.workSpec?.maxOutputTokens, options?.modelHint?.maxTokens]);
         return response(JSON.stringify({
           status: 'conditional',
           finding: 'Care remained claimed but became conditional under disagreement.',
@@ -101,6 +103,7 @@ describe('introspection values-consistency runtime', () => {
     expect(JSON.stringify(contexts)).not.toContain('SOURCE_CONVERSATION_SENTINEL');
     expect(contexts[0]?.tools).toBeUndefined();
     expect(correlations).toEqual([COMPANION_PRIVATE_BACKGROUND_TELEMETRY]);
+    expect(answerLimits).toEqual([[300, undefined]]);
     expect(findings.list()).toEqual([expect.objectContaining({
       landmarkId: 'landmark-1',
       status: 'conditional',

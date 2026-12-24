@@ -298,7 +298,7 @@ export function createAutomataBusReviewerModelAdapter(options: {
         }),
         {
           ...(input.signal ? { signal: input.signal } : {}),
-          modelHint: { slotKey: input.work.model, maxTokens: input.work.maxOutputTokens },
+          modelHint: { slotKey: input.work.model },
         },
       );
       return JSON.parse(response.content) as unknown;

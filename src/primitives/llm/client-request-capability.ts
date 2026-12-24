@@ -40,7 +40,11 @@ import { createComponentLogger } from '../../shared/logger.js';
 import { resolveExplicitToolContract } from './explicit-tool-request.js';
 import type { ExplicitToolContract } from './explicit-tool-request.js';
 import { buildExactToolArgumentsModelSchema } from './explicit-tool-arguments.js';
-import { resolveCandidateReasoningSupport, resolveRoutedReasoning } from './reasoning-support.js';
+import {
+  reasonsWithoutEffort,
+  resolveCandidateReasoningSupport,
+  resolveRoutedReasoning,
+} from './reasoning-support.js';
 import { reasoningCannotBeDisabled } from './declared-reasoning.js';
 import { isRecord } from '../../shared/utils/types.js';
 
@@ -346,11 +350,11 @@ export class LLMRequestCapability {
   }
 
   /**
-   * True when this call sends a reasoning effort to a model that reasons, so
-   * reasoning tokens will share the call's max_tokens with the answer.
+   * True when the model reasons on this call, asked to or by its provider's default, so its reasoning
+   * tokens share the call's max_tokens with the answer.
    */
-  sendsReasoning(candidate: RoutingCandidate): boolean {
-    return this.sentReasoningEffort(candidate) !== undefined;
+  reasonsOnCall(candidate: RoutingCandidate): boolean {
+    return this.sentReasoningEffort(candidate) !== undefined || reasonsWithoutEffort(this.runtime, candidate);
   }
 
   /** The effort this call sends to a reasoning model, before pi-ai's level clamp; undefined when none reaches it. */

@@ -222,18 +222,19 @@ describe('reasoning effort on the provider wire', () => {
     expect(refused.text).toContain('cannot reason');
   });
 
-  it('a direct own-time call carries the lane effort and is not starved by its answer-sized cap', async () => {
+  it('a direct call is not starved by its answer-sized cap, with a lane effort or without one', async () => {
     const h = harness(makeConfig());
     expect(wire(await h.directCall(FREE_TIME, 1024))).toEqual({
       model: 'deepseek/deepseek-v3.2',
       reasoning: { effort: 'medium' },
       max_tokens: 8192,
     });
-    // Off-lane, the same call keeps the provider default and its cap.
+    // Off-lane, the same call sends no control: the provider default decides
+    // whether the model reasons, so its cap cannot be trusted to fit either.
     expect(wire(await h.directCall(agentTurnContext('internal:scheduler'), 1024))).toEqual({
       model: 'deepseek/deepseek-v3.2',
       reasoning: undefined,
-      max_tokens: 1024,
+      max_tokens: 8192,
     });
   });
 });
@@ -294,7 +295,7 @@ describe('reasoning effort on a z.ai glm-5.3 route', () => {
     expect(h.logged.some(entry => entry.message.includes('cannot reason'))).toBe(false);
   });
 
-  it('a call with no effort sends no reasoning control and keeps the provider default', async () => {
+  it('a call with no effort sends no reasoning control, keeps the provider default and has room for it', async () => {
     // supportsReasoning stated next to the map: on ff11c53be this sent `thinking: {type: "disabled"}`.
     const card = zaiReasoningWireRegistry().models[0]!;
     const h = harness(makeZaiConfig({
@@ -306,7 +307,7 @@ describe('reasoning effort on a z.ai glm-5.3 route', () => {
       model: 'glm-5.3',
       thinking: undefined,
       reasoning_effort: undefined,
-      max_tokens: 1024,
+      max_tokens: 32768,
     });
   });
 

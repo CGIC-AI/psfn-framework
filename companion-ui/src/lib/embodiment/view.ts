@@ -1,9 +1,12 @@
 import { PerspectiveCamera, Spherical, Vector3 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { approach, clamp, smoothstep } from './ease.js';
-import { FIELD_OF_VIEW, frameFigure, type Figure, type Shot, type StageInsets, type StageView } from './framing.js';
+import { FIELD_OF_VIEW, frameFigure, PICTURE_SLOPE, type Figure, type Shot, type StageInsets, type StageView } from './framing.js';
 
 const GLIDE_SECONDS = 0.7;
+const FOLLOW_SECONDS = 0.4;
+/** Metres her head moves by breathing and shifting her weight; the camera ignores that much. */
+const SWAY = 0.06;
 const DEGREE = Math.PI / 180;
 /** Level with her, a little above at most, and never from under the floor. */
 const POLAR = { min: 58 * DEGREE, max: 97 * DEGREE };
@@ -20,6 +23,8 @@ export class View {
   private view: StageView = 'portrait';
   private insets: StageInsets = { top: 0, bottom: 0 };
   private glide: { from: Place; to: Place; time: number } | null = null;
+  /** How far the camera has gone along with her head. */
+  private readonly followed = new Vector3();
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.controls = new OrbitControls(this.camera, canvas);
@@ -57,10 +62,12 @@ export class View {
 
   reset(): void { this.reframe('glide home'); }
 
-  /** Moves the camera on; true while anything changes. */
-  advance(dt: number): boolean {
+  /** Moves the camera on; true while anything changes. `headMoved` is how far her head is from where it rests. */
+  advance(dt: number, headMoved: Vector3): boolean {
     const { controls, glide, shot } = this;
     if (!shot) return false;
+    const { radius, height } = this.here();
+    const step = this.follow(dt, headMoved, radius);
     if (glide) {
       glide.time += dt;
       const share = smoothstep(glide.time / GLIDE_SECONDS);
@@ -70,9 +77,9 @@ export class View {
       if (share === 1) this.glide = null;
     } else {
       // Zooming in leads to her face, not to her chest.
-      const rise = approach(controls.target.y, this.heightAt(this.here().radius, shot), dt, 0.1) - controls.target.y;
-      controls.target.y += rise;
-      this.camera.position.y += rise;
+      step.y += approach(height, this.heightAt(radius, shot), dt, 0.1) - height;
+      controls.target.add(step);
+      this.camera.position.add(step);
     }
     return controls.update() || glide !== null;
   }
@@ -124,6 +131,16 @@ export class View {
     };
   }
 
+  /** Goes along when she bends or steps aside, late and gently as a cameraman would; returns this frame's part. */
+  private follow(dt: number, headMoved: Vector3, radius: number): Vector3 {
+    const { crown = 1, floor = 0 } = this.figure ?? {};
+    // With the whole figure in the picture there is nothing to run after.
+    const share = clamp((1.1 - radius * PICTURE_SLOPE / (crown - floor)) / 0.4, 0, 1) * Math.max(0, 1 - SWAY / headMoved.length());
+    const step = headMoved.clone().multiplyScalar(share).sub(this.followed).multiplyScalar(1 - Math.exp(-dt / FOLLOW_SECONDS));
+    this.followed.add(step);
+    return step;
+  }
+
   private heightAt(radius: number, shot: Shot): number {
     const eyes = this.figure?.eyes ?? shot.target;
     return eyes + (shot.target - eyes) * clamp((radius - shot.nearest) / (shot.distance - shot.nearest), 0, 1);
@@ -131,11 +148,11 @@ export class View {
 
   private here(): Place {
     const { theta, phi, radius } = new Spherical().setFromVector3(this.camera.position.clone().sub(this.controls.target));
-    return { theta, phi, radius, height: this.controls.target.y };
+    return { theta, phi, radius, height: this.controls.target.y - this.followed.y };
   }
 
   private put({ theta, phi, radius, height }: Place): void {
-    this.controls.target.set(this.figure?.x ?? 0, height, this.figure?.z ?? 0);
+    this.controls.target.set(this.figure?.x ?? 0, height, this.figure?.z ?? 0).add(this.followed);
     this.camera.position.copy(this.controls.target).add(new Vector3().setFromSphericalCoords(radius, phi, theta));
   }
 }

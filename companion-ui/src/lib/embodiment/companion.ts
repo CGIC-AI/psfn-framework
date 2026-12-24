@@ -1,5 +1,5 @@
 import { Box3, Mesh, SkinnedMesh, Vector3, type AnimationClip, type Object3D, type Ray } from 'three';
-import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
+import type { VRM, VRMHumanBoneName, VRMSpringBoneColliderGroup, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import { Accessories } from './accessories.js';
 import type { EmbodimentAction } from './actions.js';
 import { Blink } from './blink.js';
@@ -30,9 +30,14 @@ export class Companion {
   private readonly blink = new Blink();
   private readonly face: FaceRig;
   private readonly body: Body;
+  private readonly restingHead: Vector3;
+  /** Hair and cloth, and what they normally cannot pass. */
+  private readonly springs: readonly (readonly [joint: VRMSpringBoneJoint, obstacles: VRMSpringBoneColliderGroup[]])[];
 
   private constructor(private readonly vrm: VRM, private readonly accessories: Accessories) {
     this.figure = measure(vrm.scene, vrm);
+    this.restingHead = this.headPlace();
+    this.springs = [...vrm.springBoneManager?.joints ?? []].map(joint => [joint, joint.colliderGroups]);
     this.body = new Body(vrm);
     this.face = new FaceRig(vrm);
     this.add({ id: STANDING, kind: 'idle', loop: true }, standingClip(vrm));
@@ -77,16 +82,21 @@ export class Companion {
     const gesture = headTurn(director);
     body.turnHead({ yaw: gaze.head.yaw + gesture.yaw, pitch: gaze.head.pitch + gesture.pitch });
     const eyes = { yaw: gaze.eyes.yaw - gesture.yaw, pitch: gaze.eyes.pitch - gesture.pitch };
-    body.turnEyes(eyes, this.eyeLevel().distanceTo(eye));
+    body.turnEyes(eyes, this.headPlace().distanceTo(eye));
     const moods = director.moods.weights();
     // The upper lid follows an eye that looks down.
     this.face.apply(moods, mouth, Math.max(blink.value, clamp(eyes.pitch / 11, 0, 1) * 0.25));
     this.accessories.apply(moods, dt);
+    // Hair that fell over a shoulder while she bent down would stay there. It slips past as she rises.
+    for (const [joint, obstacles] of this.springs) joint.colliderGroups = director.recovering ? [] : obstacles;
     this.vrm.update(dt);
   }
 
   /** True while the face is on its way from one expression to another. */
   get expressing(): boolean { return this.director.moods.moving || this.mouth.open > 0; }
+
+  /** How far she has carried her head from where it is when she stands upright. */
+  get headMoved(): Vector3 { return this.headPlace().sub(this.restingHead); }
 
   /** Where the soles touch the ground, for the shadows under them. */
   feet(): Vector3[] {
@@ -99,7 +109,7 @@ export class Companion {
 
   dispose(): void { this.body.dispose(); }
 
-  private eyeLevel(): Vector3 { return this.place('head') ?? new Vector3(0, this.figure.eyes, 0); }
+  private headPlace(): Vector3 { return this.place('head') ?? new Vector3(0, this.figure.eyes, 0); }
 
   private place(bone: VRMHumanBoneName): Vector3 | null {
     return this.vrm.humanoid.getRawBoneNode(bone)?.getWorldPosition(new Vector3()) ?? null;

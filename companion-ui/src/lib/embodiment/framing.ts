@@ -33,9 +33,10 @@ export interface Shot {
 
 /** A long lens keeps a face looking like itself. */
 export const FIELD_OF_VIEW = 26;
+/** Height of the picture for every metre of distance. */
+export const PICTURE_SLOPE = Math.tan(FIELD_OF_VIEW * Math.PI / 360) * 2;
 
 export function frameFigure(view: StageView, figure: Figure, aspect: number, insets: StageInsets): Shot {
-  const slope = Math.tan(FIELD_OF_VIEW * Math.PI / 360) * 2;
   const height = figure.crown - figure.floor;
   const open = Math.max(0.3, 1 - insets.top - insets.bottom);
   const across = figure.halfWidth * 2 * (view === 'full' ? 1.35 : 1) / Math.max(aspect, 0.2);
@@ -46,13 +47,13 @@ export function frameFigure(view: StageView, figure: Figure, aspect: number, ins
   // Spare height goes below the chest in a portrait and is shared in a full view; never above the head.
   const spare = visible * open - (high - low);
   const top = high + (view === 'full' ? spare / 2 : 0) + visible * insets.top;
-  const distance = visible / slope;
+  const distance = visible / PICTURE_SLOPE;
   const target = top - visible / 2;
   return {
     target,
     distance,
     polar: Math.acos((figure.eyes - target) / Math.max(distance, height)),
-    nearest: (figure.crown - figure.eyes) * 2.6 / slope,
-    farthest: Math.max(distance, height * 1.5 / slope / Math.min(1, aspect * 1.6)),
+    nearest: (figure.crown - figure.eyes) * 2.6 / PICTURE_SLOPE,
+    farthest: Math.max(distance, height * 1.5 / PICTURE_SLOPE / Math.min(1, aspect * 1.6)),
   };
 }

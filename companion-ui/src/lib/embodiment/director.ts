@@ -71,6 +71,11 @@ export class Director {
     return this.head && { gesture: this.head.gesture, progress: this.head.time / HEAD_GESTURE_SECONDS[this.head.gesture] };
   }
 
+  /** True while she comes back from a gesture or from the body of a strong mood. */
+  get recovering(): boolean {
+    return this.current?.motion.loop === true && this.live.some(({ motion }) => !motion.loop);
+  }
+
   /** Motions may arrive while she is already on screen; the next one that fits is used at once. */
   addMotion(motion: MotionInfo): void { this.motions.push(motion); }
 

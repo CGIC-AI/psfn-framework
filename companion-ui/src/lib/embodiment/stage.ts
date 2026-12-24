@@ -1,4 +1,4 @@
-import { AnimationMixer, Raycaster, Texture, Vector2, WebGLRenderer, type Object3D, type Vector3 } from 'three';
+import { AnimationMixer, Raycaster, Texture, Vector2, Vector3, WebGLRenderer, type Object3D } from 'three';
 import type { EmbodimentAction } from './actions.js';
 import { Companion, measure, type StageMotion } from './companion.js';
 import type { TurnState } from './director.js';
@@ -124,7 +124,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     if (governor.frame(elapsed)) sharpen(governor);
     const calm = still || lessMotion.matches;
     const expressing = (): boolean => companion?.expressing ?? false;
-    const changing = [view.advance(elapsed), stale, !calm, expressing()];
+    const changing = [view.advance(elapsed, companion?.headMoved ?? new Vector3()), stale, !calm, expressing()];
     // Springs lose their footing when a long pause arrives as one step.
     current.advance(Math.min(elapsed, 0.1), view.camera.position, calm);
     if (!changing.includes(true) && !expressing()) return;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Quaternion, Ray, Vector3 } from 'three';
-import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
+import type { VRM, VRMHumanBoneName, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import type { EmbodimentAction } from './actions.js';
 import { Companion, measure } from './companion.js';
 import { loadModel } from './load-model.js';
@@ -104,6 +104,23 @@ describe('Companion', () => {
     }
     expect(lowest).toBeLessThan(-0.12);
     expect(stray).toBeLessThan(0.12);
+  });
+
+  it('lets hair slip past her shoulders while she rises from a mood, and only then', async () => {
+    const model = await loadModel(companionModel(), signal);
+    const joints = (): VRMSpringBoneJoint[] => [...model.vrm!.springBoneManager!.joints];
+    const shoulder = { colliders: [] };
+    for (const joint of joints()) joint.colliderGroups = [shoulder];
+    const companion = await Companion.from(model, model.vrm!);
+    await companion.learn([{ id: 'sorrow', kind: 'mood', expression: 'grief', loop: false, data: motionFile({ seconds: 1 }) }], signal);
+    companion.act(action({ expression: 'grief' }));
+
+    run(companion, 0.9);
+    expect(joints().every(joint => joint.colliderGroups.includes(shoulder))).toBe(true);
+    run(companion, 0.3);
+    expect(joints().some(joint => joint.colliderGroups.length > 0)).toBe(false);
+    run(companion, 0.5);
+    expect(joints().every(joint => joint.colliderGroups.includes(shoulder))).toBe(true);
   });
 
   it('holds still for a person who asked for less motion, but still shows how she feels', async () => {

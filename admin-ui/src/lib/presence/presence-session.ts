@@ -6,6 +6,7 @@ import {
   describeMicrophoneFailure,
   ScreenWakeLockController,
 } from '$companion/audio/browser-microphone.js';
+import { SpeechPlayer } from '$companion/audio/speech-player.js';
 import type { PcmAudioStreamPort } from '$companion/api/pcm-audio.js';
 import { parseFleetRoster } from '$companion/fleet-roster.js';
 import {
@@ -15,7 +16,6 @@ import {
 } from '$companion/stream/hub-stream.js';
 import { withFleetSessionRequestLock } from '$lib/api/fleet-session';
 import { COMPANION_UI_SPEECH_CAPABILITY } from '../../../../src/shared/contracts/companion-relay.js';
-import { SpeechPlayer } from './speech-player';
 import { heardOf, phaseOf, subtitleOf, type PresenceLink, type PresencePhase } from './view';
 
 const RETRY_FIRST_MS = 500;

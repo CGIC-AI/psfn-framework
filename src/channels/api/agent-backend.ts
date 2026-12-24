@@ -415,39 +415,36 @@ export class AgentApiBackend {
     try {
       if (params.browserAttachment) {
         compiled = compileSignedBrowserFrame(params, this.agentCapabilityContext());
-        if (compiled.frame.resource === 'conversation.history') {
-          return {
-            ok: true,
-            response: readCompanionUiThreadHistory(
-              this.sessionManager,
-              params.browserAttachment.channel.id,
-              this.unsettledMessages,
-            ),
-          };
-        }
-      } else {
-        if (!isHubDevicePrincipalSnapshot(params.hubDevicePrincipal)
-          || !isHubDeviceAttachmentSnapshot(params.hubDeviceAttachment)
-          || !sameHubDevicePrincipal(
-            params.hubDeviceAttachment.deviceActor.principal,
-            params.hubDevicePrincipal,
-          )
-          || params.hubDeviceAttachment.actor.kind !== 'human'
-          || params.hubDeviceAttachment.actor.companionId !== this.companionId
-          || params.hubDeviceAttachment.channel.companionId !== this.companionId
-          || params.hubDevicePrincipal.companionId !== this.companionId) {
-          throw new Error('shard action attachment denied');
-        }
-        compiled = this.compileVerifiedCompanionUiCapability(params);
+        // Their own thread only: everybody shares the one conversation a shard has.
+        if (compiled.frame.resource !== 'conversation.history') throw new Error('browser shard action denied');
+        return {
+          ok: true,
+          response: readCompanionUiThreadHistory(
+            this.sessionManager,
+            params.browserAttachment.channel.id,
+            this.unsettledMessages,
+          ),
+        };
       }
+      if (!isHubDevicePrincipalSnapshot(params.hubDevicePrincipal)
+        || !isHubDeviceAttachmentSnapshot(params.hubDeviceAttachment)
+        || !sameHubDevicePrincipal(
+          params.hubDeviceAttachment.deviceActor.principal,
+          params.hubDevicePrincipal,
+        )
+        || params.hubDeviceAttachment.actor.kind !== 'human'
+        || params.hubDeviceAttachment.actor.companionId !== this.companionId
+        || params.hubDeviceAttachment.channel.companionId !== this.companionId
+        || params.hubDevicePrincipal.companionId !== this.companionId) {
+        throw new Error('shard action attachment denied');
+      }
+      compiled = this.compileVerifiedCompanionUiCapability(params);
       if (!this.shardDirectory) throw new Error('shard action directory unavailable');
       return await dispatchCompanionUiShardFrame({
         directory: this.shardDirectory,
         parentCompanionId: this.companionId as CompanionId,
         frame: compiled.frame,
-        author: params.browserAttachment
-          ? { kind: 'browser_session', attachment: params.browserAttachment }
-          : { kind: 'hub_attachment', attachment: params.hubDeviceAttachment },
+        author: { kind: 'hub_attachment', attachment: params.hubDeviceAttachment },
       });
     } catch (error) {
       const failure = classifyCompanionUiShardActionFailure(error);

@@ -461,13 +461,14 @@ describe('agent-owned frames of a signed-in browser', () => {
     expect(historyReads).toEqual([companionUiThreadChannelId(COMPANION, PERSON)]);
   });
 
-  it('speaks to a shard as that person', async () => {
-    const sendShardChat = vi.fn(async () => ({ content: 'shard reply' }));
-    const agent = backend({ shardDirectory: { sendShardChat } });
-    await expect(agent.handleCompanionUiShardAction(frame('shards.interact', { shardId: 'shard-1', content: 'hi' })))
-      .resolves.toMatchObject({ ok: true });
-    expect(sendShardChat).toHaveBeenCalledWith(expect.objectContaining({
-      author: { kind: 'browser_session', attachment: browser() },
-    }));
+  it.each([
+    ['shards.list', {}],
+    ['shards.history', { shardId: 'shard-1' }],
+    ['shards.interact', { shardId: 'shard-1', content: 'hi' }],
+  ])('refuses %s, whose answer would hold what others said', async (resource, body) => {
+    const shardDirectory = { listShards: vi.fn(), readShardChatHistory: vi.fn(), sendShardChat: vi.fn() };
+    await expect(backend({ shardDirectory }).handleCompanionUiShardAction(frame(resource, body)))
+      .resolves.toMatchObject({ ok: false, error: { status: 403, type: 'companion_ui_shard_action_denied' } });
+    for (const operation of Object.values(shardDirectory)) expect(operation).not.toHaveBeenCalled();
   });
 });

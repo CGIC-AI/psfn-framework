@@ -170,7 +170,8 @@ describe('ReconnectingWebSocket failures', () => {
     socket.connect();
     serve();
     await vi.advanceTimersByTimeAsync(30_000);
-    latest().emitClose(1008, 'Fleet capability expired');
+    // The gateway's words. The Garden's own timer says it differently, and either of the two may be first.
+    latest().emitClose(1008, 'fleet_capability_expired');
     await vi.advanceTimersByTimeAsync(0);
     expect(FakeWebSocket.instances).toHaveLength(2);
     expect(socket.connectionError).toBeNull();

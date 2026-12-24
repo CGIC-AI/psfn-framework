@@ -182,9 +182,9 @@ export class ReconnectingWebSocket {
       if (this.ws !== socket) return;
       this.ws = null;
       this.setConnected(false);
-      // Behind the gateway every permission lasts half a minute. One that was used until then is renewed at once.
-      const ranOut = event.code === 1008 && event.reason === 'Fleet capability expired'
-        && openedAt !== null && Date.now() - openedAt >= this.reconnectMs;
+      // Behind the gateway every permission lasts half a minute, and 1008 is how it ends. One that was used until then
+      // is renewed at once; when it cannot be, the refusal comes without an open connection and waits as before.
+      const ranOut = event.code === 1008 && openedAt !== null && Date.now() - openedAt >= this.reconnectMs;
       if (this.reconnectEnabled && !ranOut) {
         this.setConnectionError({
           kind: 'close',

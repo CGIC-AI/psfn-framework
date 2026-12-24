@@ -132,13 +132,15 @@ describe('full callable catalog schema token cost', () => {
       // psfn-framework-h4fp.19 added embody, most of it the vocabulary of her
       // body: +1876 bytes / +452 tokens on both payloads. It is not on the
       // upfront Hybrid Code Mode wire (measured below).
-      beforeTokens: 18_717,
-      afterTokens: 22_835,
-      deltaTokens: 4_118,
-      beforeBytes: 87_607,
-      afterBytes: 103_844,
-      providerSchemaHash: '537b3ebb963e5caf0f385edf39d3ba1218544364988e85a30d68f766bc5aecdc',
-      parameterSchemaHash: '7f9e48d9d2fe86c912d3de3776a221d3cc19a77725670a88072f1460e50ccf44',
+      // The schedule option defer_if_busy is gone, a review asked for in a turn
+      // always queues: -123 bytes / -23 tokens before, -140 bytes / -29 tokens after.
+      beforeTokens: 18_694,
+      afterTokens: 22_806,
+      deltaTokens: 4_112,
+      beforeBytes: 87_484,
+      afterBytes: 103_704,
+      providerSchemaHash: '18b129af27bd6c15e9ed91fe7e71cc0bbcf562211f0703e38b26450a0aeb711e',
+      parameterSchemaHash: 'ff0ea671a6c21ce040c334627281d058e1b52ede426c1c16237acac5815b4029',
     });
 
     // The additional description tokens affect an uncached request. A stable

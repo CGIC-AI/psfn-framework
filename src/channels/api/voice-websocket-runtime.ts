@@ -778,6 +778,7 @@ export function createApiVoiceWebSocketRuntime(
       hasDeepgramApiKey: Boolean(options.config.deepgramApiKey),
       hasElevenLabsApiKey: Boolean(options.config.elevenLabsApiKey),
       hasElevenLabsVoiceId: Boolean(options.config.elevenLabsVoiceId),
+      hasSpeechServerUrl: Boolean(options.config.speechServerUrl),
     });
     return undefined;
   }
@@ -872,11 +873,10 @@ export function createApiVoiceWebSocketRuntime(
       sampleRateHz: 48_000,
       channels: 1,
       encoding: 'pcm_s16le',
-      model: options.config.deepgramModel,
       interimResults: true,
     },
     ttsRequest: {
-      encoding: 'mp3',
+      encoding: tts.pcmSampleRateHz ? 'pcm_s16le' : 'mp3',
       allowBufferFallback: false,
     },
     security: {

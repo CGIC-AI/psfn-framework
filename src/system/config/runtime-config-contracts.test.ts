@@ -39,6 +39,7 @@ describe('sanitizeCoreSubstrateConfig', () => {
       openRouterApiKeyRef: { env: 'OPENROUTER_API_KEY' },
       deepgramApiKey: 'deepgram-secret',
       elevenLabsApiKey: 'eleven-secret',
+      speechServerApiKey: 'speech-secret',
       falApiKey: 'fal-secret',
     };
 
@@ -59,6 +60,7 @@ describe('sanitizeCoreSubstrateConfig', () => {
     expect(sanitized.openRouterApiKeyRef).toBeUndefined();
     expect(sanitized.deepgramApiKey).toBeUndefined();
     expect(sanitized.elevenLabsApiKey).toBeUndefined();
+    expect(sanitized.speechServerApiKey).toBeUndefined();
     expect(sanitized.falApiKey).toBeUndefined();
   });
 });

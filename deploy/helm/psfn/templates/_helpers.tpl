@@ -800,6 +800,12 @@ uppercase env name plus exactly one of a Secret reference or a plain value.
       name: {{ include "psfn.appSecretName" . }}
       key: {{ .Values.secrets.keys.elevenLabsApiKey }}
       optional: true
+- name: SPEECH_SERVER_API_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "psfn.appSecretName" . }}
+      key: {{ .Values.secrets.keys.speechServerApiKey }}
+      optional: true
 - name: FAL_API_KEY
   valueFrom:
     secretKeyRef:

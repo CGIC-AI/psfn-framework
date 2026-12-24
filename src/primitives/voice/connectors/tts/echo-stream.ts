@@ -14,12 +14,10 @@ const ECHO_SPEECH_PATH = '/v1/audio/speech';
 
 type EchoResponseFormat = 'mp3' | 'opus' | 'pcm';
 
-interface EchoSpeechRequestBody {
+interface SpeechRequestBody {
   input: string;
   voice: string;
   response_format: EchoResponseFormat;
-  stream: boolean;
-  extra_body?: Record<string, unknown>;
 }
 
 export interface EchoStreamingTtsConfig {
@@ -30,6 +28,13 @@ export interface EchoStreamingTtsConfig {
   extraBody?: Record<string, unknown>;
   headers?: Record<string, string>;
   fetchImpl?: typeof fetch;
+  /** Provider id and name in errors, for another server with the same API. */
+  id?: string;
+  label?: string;
+  /** Builds that server's request where Echo's own extra fields do not belong. */
+  requestBody?: (speech: SpeechRequestBody) => object;
+  /** Set when the server only makes headerless PCM16 at this rate. */
+  pcmSampleRateHz?: number;
 }
 
 function normalizeRequestError(error: unknown, signal: AbortSignal | undefined, abortMessage: string): Error {
@@ -46,13 +51,7 @@ function normalizeRequestError(error: unknown, signal: AbortSignal | undefined, 
   return normalized;
 }
 
-function resolveEncoding(request: TtsSynthesisRequest): TtsAudioEncoding {
-  return request.encoding ?? 'mp3';
-}
-
-function resolveResponseFormat(request: TtsSynthesisRequest): EchoResponseFormat {
-  const encoding = request.encoding ?? 'mp3';
-
+function resolveResponseFormat(encoding: TtsAudioEncoding): EchoResponseFormat {
   switch (encoding) {
     case 'opus':
       return 'opus';
@@ -65,8 +64,11 @@ function resolveResponseFormat(request: TtsSynthesisRequest): EchoResponseFormat
 }
 
 export class EchoStreamingTtsConnector implements StreamingTtsConnector {
-  readonly id = 'echo';
+  readonly id: string;
+  readonly pcmSampleRateHz?: number;
 
+  private readonly label: string;
+  private readonly requestBody?: EchoStreamingTtsConfig['requestBody'];
   private readonly baseUrl: string;
   private readonly voice: string;
   private readonly preset?: string;
@@ -76,6 +78,10 @@ export class EchoStreamingTtsConnector implements StreamingTtsConnector {
   private readonly fetchImpl: typeof fetch;
 
   constructor(config: EchoStreamingTtsConfig = {}) {
+    this.id = config.id ?? 'echo';
+    this.label = config.label ?? 'Echo';
+    this.requestBody = config.requestBody;
+    if (config.pcmSampleRateHz) this.pcmSampleRateHz = config.pcmSampleRateHz;
     this.baseUrl = (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.voice = config.voice ?? DEFAULT_VOICE;
     this.preset = config.preset;
@@ -88,7 +94,7 @@ export class EchoStreamingTtsConnector implements StreamingTtsConnector {
   async synthesizeStream(request: TtsSynthesisRequest, signal?: AbortSignal): Promise<TtsSynthesisSession> {
     const controller = new AbortController();
     const combinedSignal = combineAbortSignal(signal, controller.signal);
-    const encoding = resolveEncoding(request);
+    const encoding = this.resolveEncoding(request);
 
     try {
       const response = await this.fetchImpl(`${this.baseUrl}${ECHO_SPEECH_PATH}`, {
@@ -98,16 +104,16 @@ export class EchoStreamingTtsConnector implements StreamingTtsConnector {
           Accept: '*/*',
           ...this.headers,
         },
-        body: JSON.stringify(this.createRequestBody(request, true)),
+        body: JSON.stringify(this.createRequestBody(request, encoding, true)),
         signal: combinedSignal,
       });
 
       if (!response.ok) {
-        throw await responseError('Echo streaming TTS failed', response);
+        throw await responseError(`${this.label} streaming TTS failed`, response);
       }
 
       if (!response.body) {
-        throw new Error('Echo streaming TTS failed: response body was empty');
+        throw new Error(`${this.label} streaming TTS failed: response body was empty`);
       }
 
       return {
@@ -116,8 +122,8 @@ export class EchoStreamingTtsConnector implements StreamingTtsConnector {
           encoding,
           'stream',
           combinedSignal,
-          'Echo streaming TTS aborted',
-          error => normalizeRequestError(error, combinedSignal, 'Echo streaming TTS aborted'),
+          `${this.label} streaming TTS aborted`,
+          error => normalizeRequestError(error, combinedSignal, `${this.label} streaming TTS aborted`),
         ),
         cancel: async (reason?: string): Promise<void> => {
           if (!controller.signal.aborted) {
@@ -126,11 +132,13 @@ export class EchoStreamingTtsConnector implements StreamingTtsConnector {
         },
       };
     } catch (error) {
-      throw normalizeRequestError(error, combinedSignal, 'Echo streaming TTS aborted');
+      throw normalizeRequestError(error, combinedSignal, `${this.label} streaming TTS aborted`);
     }
   }
 
   async synthesizeBuffer(request: TtsSynthesisRequest, signal?: AbortSignal): Promise<Buffer> {
+    const encoding = this.resolveEncoding(request);
+
     try {
       const response = await this.fetchImpl(`${this.baseUrl}${ECHO_SPEECH_PATH}`, {
         method: 'POST',
@@ -139,28 +147,39 @@ export class EchoStreamingTtsConnector implements StreamingTtsConnector {
           Accept: '*/*',
           ...this.headers,
         },
-        body: JSON.stringify(this.createRequestBody(request, false)),
+        body: JSON.stringify(this.createRequestBody(request, encoding, false)),
         signal,
       });
 
       if (!response.ok) {
-        throw await responseError('Echo buffered TTS failed', response);
+        throw await responseError(`${this.label} buffered TTS failed`, response);
       }
 
       return Buffer.from(await response.arrayBuffer());
     } catch (error) {
-      throw normalizeRequestError(error, signal, 'Echo buffered TTS aborted');
+      throw normalizeRequestError(error, signal, `${this.label} buffered TTS aborted`);
     }
   }
 
-  private createRequestBody(request: TtsSynthesisRequest, stream: boolean): EchoSpeechRequestBody {
-    return {
+  private resolveEncoding(request: TtsSynthesisRequest): TtsAudioEncoding {
+    const onlyRate = this.pcmSampleRateHz;
+    if (!onlyRate) return request.encoding ?? 'mp3';
+    const { encoding = 'pcm_s16le', sampleRateHz = onlyRate } = request;
+    if (encoding !== 'pcm_s16le' || sampleRateHz !== onlyRate) {
+      throw new Error(
+        `${this.label} TTS only makes pcm_s16le at ${onlyRate} Hz, not ${encoding} at ${sampleRateHz} Hz`,
+      );
+    }
+    return encoding;
+  }
+
+  private createRequestBody(request: TtsSynthesisRequest, encoding: TtsAudioEncoding, stream: boolean): object {
+    const speech: SpeechRequestBody = {
       input: request.text,
       voice: request.voiceId ?? this.voice,
-      response_format: resolveResponseFormat(request),
-      stream,
-      extra_body: this.resolveExtraBody(),
+      response_format: resolveResponseFormat(encoding),
     };
+    return this.requestBody?.(speech) ?? { ...speech, stream, extra_body: this.resolveExtraBody() };
   }
 
   private resolveExtraBody(): Record<string, unknown> | undefined {

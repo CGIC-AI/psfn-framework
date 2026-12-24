@@ -76,6 +76,14 @@ describe('loadCompanionSettingsOverlay', () => {
     expect(() => loadCompanionSettingsOverlay(dir)).toThrow(/non-whitelisted keys: capabilityTier/);
   });
 
+  it('lets a companion pick its speech server voice but not the server its key is sent to', () => {
+    expect(loadCompanionSettingsOverlay(makeCompanionDir({ speechServerVoice: 'lyra' }))).toEqual({
+      speechServerVoice: 'lyra',
+    });
+    const dir = makeCompanionDir({ speechServerUrl: 'http://speech.example.test:9100' });
+    expect(() => loadCompanionSettingsOverlay(dir)).toThrow(/keys?: speechServerUrl/);
+  });
+
   it('fails closed on a runtime key that is not overlay-eligible', () => {
     const dir = makeCompanionDir({ sessionHistoryBudgetPct: 40 });
     expect(() => loadCompanionSettingsOverlay(dir)).toThrow(/non-whitelisted keys: sessionHistoryBudgetPct/);

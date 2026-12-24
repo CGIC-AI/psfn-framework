@@ -466,6 +466,7 @@ secrets:
     discordBotId: ""
     deepgramApiKey: ""
     elevenLabsApiKey: ""
+    speechServerApiKey: ""
     falApiKey: ""
     ntfyToken: ""
   keys:
@@ -491,6 +492,7 @@ secrets:
     discordBotId: DISCORD_BOT_ID
     deepgramApiKey: DEEPGRAM_API_KEY
     elevenLabsApiKey: ELEVENLABS_API_KEY
+    speechServerApiKey: SPEECH_SERVER_API_KEY
     falApiKey: FAL_API_KEY
     ntfyToken: NTFY_TOKEN
 

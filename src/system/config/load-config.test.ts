@@ -601,6 +601,7 @@ describe('loadConfig path defaults', () => {
     process.env.DISCORD_BOT_ID = '123456789';
     process.env.DEEPGRAM_API_KEY = 'deepgram-secret';
     process.env.ELEVENLABS_API_KEY = 'eleven-secret';
+    process.env.SPEECH_SERVER_API_KEY = 'speech-secret';
     process.env.GATEWAY_TLS_CA_PATH = './certs/dev-ca.pem';
 
     const config = loadConfig();
@@ -608,6 +609,7 @@ describe('loadConfig path defaults', () => {
     expect(config.discordToken).toBe('discord-secret');
     expect(config.deepgramApiKey).toBe('deepgram-secret');
     expect(config.elevenLabsApiKey).toBe('eleven-secret');
+    expect(config.speechServerApiKey).toBe('speech-secret');
     expect(config.gatewayTlsCaPath).toBe('./certs/dev-ca.pem');
   });
 
@@ -628,6 +630,7 @@ describe('loadConfig path defaults', () => {
     expect(config.discordBotId).toBe('');
     expect(config.deepgramApiKey).toBeUndefined();
     expect(config.elevenLabsApiKey).toBeUndefined();
+    expect(config.speechServerApiKey).toBeUndefined();
     expect(config.falApiKey).toBeUndefined();
   });
 
@@ -648,6 +651,7 @@ describe('loadConfig path defaults', () => {
     process.env.DISCORD_BOT_ID = '123456789';
     process.env.DEEPGRAM_API_KEY = 'deepgram-secret';
     process.env.ELEVENLABS_API_KEY = 'eleven-secret';
+    process.env.SPEECH_SERVER_API_KEY = 'speech-secret';
     process.env.FAL_API_KEY = 'fal-secret';
     process.env.GATEWAY_SESSION_INTEGRITY_AUTH_TOKEN = 'v1.worker-token';
     process.env.WORKSPACE_PATH = resolve(
@@ -662,6 +666,7 @@ describe('loadConfig path defaults', () => {
     expect(config.credentialVault).toBeUndefined();
     expect(config.deepgramApiKey).toBeUndefined();
     expect(config.elevenLabsApiKey).toBeUndefined();
+    expect(config.speechServerApiKey).toBeUndefined();
     expect(config.falApiKey).toBeUndefined();
   });
 
@@ -786,6 +791,7 @@ describe('loadConfig path defaults', () => {
       DISCORD_BOT_ID: 'sentinel-bot',
       DEEPGRAM_API_KEY: 'sentinel-deepgram',
       ELEVENLABS_API_KEY: 'sentinel-eleven',
+      SPEECH_SERVER_API_KEY: 'sentinel-speech',
       FAL_API_KEY: 'sentinel-fal',
       POSTGRES_DATABASE_URL: 'postgres://sentinel-secret@localhost/db',
       GATEWAY_COMPANION_AUTH_TOKEN: 'sentinel-agent-token',
@@ -796,6 +802,7 @@ describe('loadConfig path defaults', () => {
     expect(config.discordBotId).toBeUndefined();
     expect(config.deepgramApiKey).toBeUndefined();
     expect(config.elevenLabsApiKey).toBeUndefined();
+    expect(config.speechServerApiKey).toBeUndefined();
     expect(config.falApiKey).toBeUndefined();
     expect(config.postgresDatabaseUrl).toBeUndefined();
     expect(config.gatewayCompanionAuthToken).toBeUndefined();

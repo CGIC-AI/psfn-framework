@@ -549,7 +549,12 @@ function getVoiceSettingsSnapshot(config: SubstrateConfig) {
     deepgramSttEndpoint: config.deepgramSttEndpoint ?? null,
     deepgramListenEndpoint: config.deepgramListenEndpoint ?? null,
     elevenLabsModelId: config.elevenLabsModelId ?? null,
+    elevenLabsSttModelId: config.elevenLabsSttModelId ?? null,
     elevenLabsEndpointBase: config.elevenLabsEndpointBase ?? null,
+    speechServerUrl: config.speechServerUrl ?? '',
+    speechServerSttModel: config.speechServerSttModel ?? null,
+    speechServerTtsModel: config.speechServerTtsModel ?? null,
+    speechServerVoice: config.speechServerVoice ?? null,
     voiceSessionTimeoutMs: config.voiceSessionTimeoutMs ?? null,
     voiceMaxFrameBytes: config.voiceMaxFrameBytes ?? null,
     voiceMaxPendingFrames: config.voiceMaxPendingFrames ?? null,
@@ -571,7 +576,12 @@ function getVoiceSettingsSnapshot(config: SubstrateConfig) {
     | 'deepgramSttEndpoint'
     | 'deepgramListenEndpoint'
     | 'elevenLabsModelId'
+    | 'elevenLabsSttModelId'
     | 'elevenLabsEndpointBase'
+    | 'speechServerUrl'
+    | 'speechServerSttModel'
+    | 'speechServerTtsModel'
+    | 'speechServerVoice'
     | 'voiceSessionTimeoutMs'
     | 'voiceMaxFrameBytes'
     | 'voiceMaxPendingFrames'
@@ -1076,9 +1086,34 @@ function applyVoiceSettings(
   );
   applyTrimmedSetting(
     config,
+    'elevenLabsSttModelId',
+    settings,
+    'elevenLabsSttModelId',
+  );
+  applyTrimmedSetting(
+    config,
     'elevenLabsEndpointBase',
     settings,
     'elevenLabsEndpointBase',
+  );
+  applyTrimmedSetting(config, 'speechServerUrl', settings, 'speechServerUrl');
+  applyTrimmedSetting(
+    config,
+    'speechServerSttModel',
+    settings,
+    'speechServerSttModel',
+  );
+  applyTrimmedSetting(
+    config,
+    'speechServerTtsModel',
+    settings,
+    'speechServerTtsModel',
+  );
+  applyTrimmedSetting(
+    config,
+    'speechServerVoice',
+    settings,
+    'speechServerVoice',
   );
   if ('voiceReplySegmenter' in settings) {
     config.voiceReplySegmenter = settings.voiceReplySegmenter

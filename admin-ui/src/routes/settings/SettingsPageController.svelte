@@ -205,6 +205,11 @@
   let echoTtsPreset = $state('');
   let sttProvider = $state('disabled');
   let deepgramModel = $state('');
+  let elevenLabsSttModelId = $state('');
+  let speechServerUrl = $state('');
+  let speechServerVoice = $state('');
+  let speechServerSttModel = $state('');
+  let speechServerTtsModel = $state('');
 
   // ── External Obsidian Bridge ──
   let obsidianVaultName = $state('');
@@ -335,6 +340,11 @@
       echoTtsPreset,
       sttProvider,
       deepgramModel,
+      elevenLabsSttModelId,
+      speechServerUrl,
+      speechServerVoice,
+      speechServerSttModel,
+      speechServerTtsModel,
       obsidianVaultName,
       obsidianCliPath,
       obsidianTimeoutMs,
@@ -404,6 +414,11 @@
     if (next.echoTtsPreset !== undefined) echoTtsPreset = next.echoTtsPreset;
     if (next.sttProvider !== undefined) sttProvider = next.sttProvider;
     if (next.deepgramModel !== undefined) deepgramModel = next.deepgramModel;
+    if (next.elevenLabsSttModelId !== undefined) elevenLabsSttModelId = next.elevenLabsSttModelId;
+    if (next.speechServerUrl !== undefined) speechServerUrl = next.speechServerUrl;
+    if (next.speechServerVoice !== undefined) speechServerVoice = next.speechServerVoice;
+    if (next.speechServerSttModel !== undefined) speechServerSttModel = next.speechServerSttModel;
+    if (next.speechServerTtsModel !== undefined) speechServerTtsModel = next.speechServerTtsModel;
     if (next.obsidianVaultName !== undefined) obsidianVaultName = next.obsidianVaultName;
     if (next.obsidianCliPath !== undefined) obsidianCliPath = next.obsidianCliPath;
     if (next.obsidianTimeoutMs !== undefined) obsidianTimeoutMs = next.obsidianTimeoutMs;
@@ -1484,7 +1499,8 @@
             {openSections}
             inputClass={INPUT_CLS} labelClass={LABEL_CLS} toggleClass={TOGGLE_CLS}
             {fieldErrors} {toggleSection}
-            bind:ttsProvider bind:sttProvider bind:voiceId bind:deepgramModel
+            bind:ttsProvider bind:sttProvider bind:voiceId bind:deepgramModel bind:elevenLabsSttModelId
+            bind:speechServerUrl bind:speechServerVoice bind:speechServerSttModel bind:speechServerTtsModel
             bind:echoTtsUrl bind:echoTtsVoice bind:echoTtsPreset
             bind:obsidianVaultName bind:obsidianCliPath bind:obsidianTimeoutMs
             bind:discordTriggerWords bind:discordTriggerReactions bind:discordTriggerListenWindowSeconds

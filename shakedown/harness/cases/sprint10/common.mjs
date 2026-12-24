@@ -95,6 +95,37 @@ export function requireSatelliteDispatchAuth(env, prefix, caseId) {
   };
 }
 
+/**
+ * Report one observation as the satellite itself. The gateway refuses an
+ * observation sent with any other credential, so the harness bearer cannot.
+ */
+export async function postPresenceTelemetry(
+  services,
+  satelliteId,
+  apiKey,
+  scope,
+  payload,
+  nonce,
+  signal,
+) {
+  return services.fetchJson(`${services.apiBase}/v1/telemetry/ingest`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      source: satelliteId,
+      eventType: 'external.telemetry.status',
+      timestamp: new Date().toISOString(),
+      nonce,
+      scope,
+      payload: { satelliteId, ...payload },
+    }),
+    signal,
+  });
+}
+
 export function sha256(value) {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }

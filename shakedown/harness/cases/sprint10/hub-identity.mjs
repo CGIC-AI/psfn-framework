@@ -5,6 +5,7 @@ import {
   artifactContainsEvent,
   envText,
   issueHubDeviceAssertionHeaders,
+  postPresenceTelemetry,
   proof,
   readLastKnownPlaceId,
   requireCaseEnv,
@@ -16,33 +17,6 @@ import {
 } from './common.mjs';
 
 const GARDEN_AUDIT_FILE = 'garden-audit-history.jsonl';
-
-async function postPresenceTelemetry(
-  services,
-  satelliteId,
-  apiKey,
-  scope,
-  payload,
-  nonce,
-  signal,
-) {
-  return services.fetchJson(`${services.apiBase}/v1/telemetry/ingest`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      source: satelliteId,
-      eventType: 'external.telemetry.status',
-      timestamp: new Date().toISOString(),
-      nonce,
-      scope,
-      payload: { satelliteId, ...payload },
-    }),
-    signal,
-  });
-}
 
 async function waitForLastKnownPlace(services, expectedPlaceId, signal) {
   let placeId = null;
@@ -118,7 +92,10 @@ export function buildHubIdentityCases(ctx, services, env) {
         signal,
       );
       if (resetTelemetry.status !== 202) {
-        throw new Error(`hub precondition telemetry failed with HTTP ${String(resetTelemetry.status)}`);
+        throw new Error(
+          `hub precondition telemetry failed with HTTP ${String(resetTelemetry.status)} `
+          + `${resetTelemetry.body?.error?.type ?? 'without a reason'}`,
+        );
       }
       // Presence telemetry is neutral information (psfn-framework-u4v0): it
       // never moves the companion, so the prior place is recorded, not forced.
@@ -181,7 +158,10 @@ export function buildHubIdentityCases(ctx, services, env) {
             { method: 'DELETE' },
           );
         }
-        throw new Error(`hub face telemetry failed with HTTP ${String(telemetry.status)}`);
+        throw new Error(
+          `hub face telemetry failed with HTTP ${String(telemetry.status)} `
+          + `${telemetry.body?.error?.type ?? 'without a reason'}`,
+        );
       }
       return {
         hubIdentityId,

@@ -350,6 +350,47 @@ test('hub presence telemetry uses the enrolled satellite bearer and keeps it out
   assert.equal(JSON.stringify(beforeChecks).includes(physicalKey), false);
 });
 
+test('world telemetry is sent as the enrolled physical satellite and keeps its bearer out of proof data', async () => {
+  const physicalKey = 'fixture-physical-satellite-key';
+  const env = {
+    PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_CLAIM_TYPE: 'satellite-endpoint',
+    PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_ID: 'physical-satellite',
+    PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_ENDPOINT_ID: 'physical-endpoint',
+    PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_SESSION_ID: 'physical-session',
+  };
+  const requests = [];
+  const setUp = (caseEnv, response) => buildSprint10Cases(context, {
+    ...services,
+    fetchJson: async (url, init = {}) => {
+      requests.push({ url, init });
+      return response;
+    },
+  }, caseEnv).find((entry) => entry.id === 's10_world_read_telemetry').before({});
+
+  await assert.rejects(
+    setUp(env, { status: 202, body: { id: 'telemetry-fixture' } }),
+    error => error?.variable === 'PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_API_KEY',
+  );
+  assert.equal(requests.length, 0);
+
+  const enrolled = { ...env, PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_API_KEY: physicalKey };
+  const accepted = await setUp(enrolled, { status: 202, body: { id: 'telemetry-fixture' } });
+  assert.equal(requests[0].init.headers.Authorization, `Bearer ${physicalKey}`);
+  assert.equal(JSON.parse(requests[0].init.body).payload.satelliteId, 'physical-satellite');
+  assert.deepEqual(accepted.telemetry, { status: 202, eventId: 'telemetry-fixture', refusal: null });
+  assert.equal(JSON.stringify(accepted).includes(physicalKey), false);
+
+  const refused = await setUp(enrolled, {
+    status: 403,
+    body: { error: { type: 'satellite_principal_not_allowed' } },
+  });
+  assert.deepEqual(refused.telemetry, {
+    status: 403,
+    eventId: null,
+    refusal: 'satellite_principal_not_allowed',
+  });
+});
+
 test('mindspace probe fails as a named coverage hole when its places fixture is absent', async () => {
   const mindspace = buildSprint10Cases(context, services, {})
     .find((entry) => entry.id === 's10_mindspace_virtual');

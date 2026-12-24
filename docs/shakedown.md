@@ -155,6 +155,20 @@ name that same physical place. When the companion was last somewhere else, the c
 reports `coverage_hole` with `unmet_precondition:last_known_room` and names the room
 it found.
 
+### Satellite telemetry case prerequisites
+
+`s10_world_read_telemetry` and `s10_hub_identity_presence_follow` report presence
+observations with the bearer in `PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_API_KEY`. The
+physical satellite (and, for the hub case, the hub satellite) must admit that
+bearer's principal and grant `presence` on the same endpoint. The gateway refuses
+any other observation with HTTP 403 and the reason. An accepted observation never
+moves the companion.
+
+The world case also calls `perceive` on the physical place. That reads Home
+Assistant for every affordance with `"backend": "ha"`, and the gateway answers
+`Policy denied` when no Home Assistant link is configured. Configure the link or
+use a place without such affordances.
+
 ### CogSec quarantine case prerequisites
 
 `s10_cogsec_document_quarantine` and `s10_cogsec_satellite_document_quarantine`
@@ -352,7 +366,9 @@ authority. A minimal primary-only policy is:
 {
   "sharedDevice": {
     "primaryCompanionId": "a7100000-0000-4000-8000-000000000001",
-    "observationRecipients": [],
+    "observationRecipients": [
+      { "companionId": "a7100000-0000-4000-8000-000000000001", "scopes": ["presence"] }
+    ],
     "emanationMemberIds": ["a7100000-0000-4000-8000-000000000001"],
     "responseLease": {
       "durationMs": 5000,
@@ -363,10 +379,11 @@ authority. A minimal primary-only policy is:
 ```
 
 Every named companion must exist in `companions.json`, and
-`emanationMemberIds` must be nonempty with `primaryCompanionId` first. If the
-device grants observation authority, each recipient has the shape
-`{"companionId":"<fleet-companion-uuid>","scopes":["presence"]}` and every
-granted scope must also appear in at least one endpoint's `telemetryScopes`.
+`emanationMemberIds` must be nonempty with `primaryCompanionId` first. Every
+scope granted to an observation recipient must also appear in at least one
+endpoint's `telemetryScopes`. A device that only talks may leave
+`observationRecipients` empty; the gateway then refuses its presence
+observations, and the satellite telemetry cases cannot pass with it.
 Do not add `sharedDevice` in a one-entry deployment; startup rejects policy
 that single-companion mode would silently ignore.
 

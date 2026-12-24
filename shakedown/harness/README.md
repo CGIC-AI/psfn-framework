@@ -131,7 +131,8 @@ the corresponding `PSFN_SHAKEDOWN_*_PLACE_*` values in the companion env templat
 The satellite claim cases additionally require
 `PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_API_KEY`, set to the enrolled bearer whose
 derived principal ID is authorized for all three synthetic fixture endpoints.
-The satellite CogSec document case reuses that same scoped bearer.
+The satellite CogSec document case and the world-telemetry case reuse that same
+scoped bearer.
 For Helm/k3s, provision the same bearer through
 `secrets.satelliteHubApiKey` for the hub or `secrets.extraSatelliteApiKeys` for
 an additional satellite; the chart feeds those values into the gateway's
@@ -161,11 +162,11 @@ never copied into a request summary, diagnostic, or proof artifact.
 The local single-companion setup preserves the generated matching key at
 `$PSFN_SHAKEDOWN_HOST_ROOT/hub-device-assertion-private.pem` (default
 `$HOME/psfn-shakedown`) and verifies it against the seeded owner file.
-The hub probe resets to the physical fixture, creates and revokes its own opaque enrollment,
-then restores the physical place so a rerun starts from the same precondition
-(`PSFN_SHAKEDOWN_HUB_IDENTITY_ID` may override the generated handle). The CogSec
+The hub probe creates and revokes its own opaque enrollment
+(`PSFN_SHAKEDOWN_HUB_IDENTITY_ID` may override the generated handle). Its presence
+observations are information only: they never move the companion. The CogSec
 document cases require the disposable round's `intake-policy.json` mode to be
-`enforce`; shadow mode is intentionally not accepted as quarantine proof. Both
+`boundary` or `strict`; shadow mode is intentionally not accepted as quarantine proof. Both
 cases prove the held item through the Garden queue, await the memory and emotion
 background jobs, assert zero hostile/notice leakage, and discard the synthetic
 fixture through Garden's two-step decision path.

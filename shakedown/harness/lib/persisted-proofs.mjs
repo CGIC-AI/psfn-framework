@@ -148,7 +148,10 @@ export function validateWorldReadProof({ turnRecord, sideChecks, archiveToolMess
   const failures = completedTurnFailures(turnRecord);
   const telemetry = sideChecks?.world?.telemetry;
   if (telemetry?.status !== 202 || typeof telemetry?.eventId !== 'string') {
-    failures.push('synthetic external telemetry was not accepted with a durable event id');
+    failures.push(
+      'synthetic external telemetry was not accepted with a durable event id '
+      + `(HTTP ${String(telemetry?.status)} ${telemetry?.refusal ?? 'without a reason'})`,
+    );
   }
   if (sideChecks?.world?.gardenAuditFound !== true) {
     failures.push('Garden audit does not contain the ingested telemetry event id');
@@ -164,7 +167,12 @@ export function validateWorldReadProof({ turnRecord, sideChecks, archiveToolMess
       .filter((toolCallId) => typeof toolCallId === 'string' && toolCallId.length > 0),
   );
   if (calls.length < 2 || callIds.size < 2) {
-    failures.push('persisted TurnRecord is missing two distinct successful world calls');
+    const errors = asArray(archiveToolMessages)
+      .filter((entry) => entry?.toolName === 'world' && entry?.isError === true)
+      .map((entry) => entry.contentText);
+    failures.push(
+      `persisted TurnRecord is missing two distinct successful world calls${errors.length > 0 ? ` (${errors.join('; ')})` : ''}`,
+    );
     return failures;
   }
 

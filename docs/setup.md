@@ -271,7 +271,8 @@ endpoints (`provider.zdr`); on any other provider the call is refused before
 anything is sent, and the lane's next slot answers on its own terms.
 `routing.providerOrder`, or the install's `openRouterProviderOrder` for slots
 without one and for images and web tools, names the providers OpenRouter tries
-first before it falls back to others; `routing` takes no other key.
+first before it falls back to others. `routing` takes no other key, and a slot
+with either of the two beside `routing` is refused too.
 `tuning.topP`, `topK`, `frequencyPenalty` and `repetitionPenalty` are sent as
 set, to `generic_openai` endpoints too.
 `importProcessingRouteMode: "openrouter_zdr"` makes the zero-retention demand

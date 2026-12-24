@@ -533,6 +533,10 @@ function normalizeModelRegistryEntry(value: unknown, fieldPath: string): ModelRe
     ? normalizeModelRegistryPricingReference(value.pricing, `${fieldPath}.pricing`)
     : undefined;
   const metadata = isRecord(value.metadata) ? { ...value.metadata } : undefined;
+  const misplacedKey = ['providerOrder', 'zdrOnly'].find(key => value[key] !== undefined);
+  if (misplacedKey) {
+    throw new Error(`Invalid model registry at ${fieldPath}.${misplacedKey}: belongs under routing`);
+  }
   let routing: ModelRegistryRoutingMetadata | undefined;
   if (value.routing !== undefined) {
     if (!isRecord(value.routing)) {

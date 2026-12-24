@@ -104,6 +104,12 @@ describe('normalizeCanonicalModelRegistry endpoint metadata', () => {
     expect(() => normalizeCanonicalModelRegistry(registry)).toThrow(`routing.${key}: unsupported key`);
   });
 
+  it.each([['zdrOnly', true], ['providerOrder', ['provider-a']]])('refuses %s beside routing instead of under it', (key, value) => {
+    const registry = makeRegistry();
+    (registry.models as Array<Record<string, unknown>>)[0][key] = value;
+    expect(() => normalizeCanonicalModelRegistry(registry)).toThrow(`${key}: belongs under routing`);
+  });
+
   it('rejects a completion tuning override above the model capability', () => {
     const registry = makeRegistry();
     const model = (registry.models as Array<Record<string, unknown>>)[0];

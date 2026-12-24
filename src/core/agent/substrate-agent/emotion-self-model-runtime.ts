@@ -1,4 +1,8 @@
-import { EmotionAppraisal, type EmotionAppraisalEntry } from '../../emotion/appraisal.js';
+import {
+  EmotionAppraisal,
+  type EmotionAppraisalEntry,
+  type EmotionAppraisalResult,
+} from '../../emotion/appraisal.js';
 import type { EmotionAppraisalStateSnapshot } from '../../emotion/appraisal-state.js';
 import type { EmotionObserver, EmotionObserverResult } from '../../emotion/observer.js';
 import { EmotionState, type EmotionObservation, type EmotionStateSnapshot, type VADVector } from '../../emotion/state.js';
@@ -559,8 +563,8 @@ export class EmotionSelfModelRuntime {
     /** fxt1: the granting welfare job id, re-verified gateway-side. */
     welfareGrantJobId?: string;
     driftDecision?: NarrativeAppraisalDriftDecision;
-  }): Promise<void> {
-    if (!this.emotionAppraisal) return;
+  }): Promise<EmotionAppraisalResult | undefined> {
+    if (!this.emotionAppraisal) return undefined;
 
     const manager = this.sessionManager as SessionManager & {
       getRecentMessages?: (channelId: string, limit?: number) => Array<{
@@ -573,7 +577,7 @@ export class EmotionSelfModelRuntime {
       if (this.emotionRuntimeRequired) {
         throw new Error('Emotion appraisal runtime requires SessionManager.getRecentMessages');
       }
-      return;
+      return undefined;
     }
 
     const recentEntries = params.recentEntries !== undefined
@@ -626,6 +630,7 @@ export class EmotionSelfModelRuntime {
         });
       }
     }
+    return result;
   }
 
   /**

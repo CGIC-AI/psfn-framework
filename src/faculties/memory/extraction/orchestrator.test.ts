@@ -165,6 +165,29 @@ function factResponse(text: string): string {
 </response>`;
 }
 
+function createBudgetRefusal(): ModelBudgetExceededError {
+  return new ModelBudgetExceededError({
+    timestampMs: 1,
+    reason: 'daily_budget_exceeded',
+    purpose: 'extraction',
+    provider: 'test-provider',
+    model: 'test-model',
+    service: 'extraction',
+    process: 'memory.extraction',
+    estimatedRequestCostUsd: 0.1,
+    budget: {
+      dayKey: '2026-11-28',
+      monthKey: '2026-11',
+      dailySpentUsd: 6,
+      dailyLimitUsd: 5,
+      monthlySpentUsd: 6,
+      monthlyLimitUsd: 5,
+      dailyUnknownCostAttempts: 0,
+      monthlyUnknownCostAttempts: 0,
+    },
+  });
+}
+
 async function createAutomataRunRegistry(): Promise<AutomataRunRegistry> {
   const policy = parseAutomataOwnerPolicy(JSON.parse(readFileSync(
     new URL('../../../../config/automata-policy.seed.json', import.meta.url),
@@ -385,13 +408,17 @@ describe('runExtractionOrchestration durable children', () => {
     );
   });
 
-  it('adopts the job-owned run and leaves it resumable when preempted (8fbwe)', async () => {
+  it.each([
+    {
+      name: 'preempted (8fbwe)',
+      signal: Object.assign(new Error('model call preempted'), { name: 'ModelCallPreemptedError' }),
+    },
+    { name: 'refused by the model budget (qph02)', signal: createBudgetRefusal() },
+  ])('adopts the job-owned run and leaves it resumable when $name', async ({ signal }) => {
     const registry = await createAutomataRunRegistry();
     const automataBusWorkerAccess = createAutomataBusAccess(registry);
     const recorded: RecordedTerminal[] = [];
     const automataTerminalLifecycle = createTerminalLifecycle({ recorded });
-    const preempted = new Error('model call preempted');
-    preempted.name = 'ModelCallPreemptedError';
     // The background-work lifecycle opened (and owns) the job's run.
     await registry.register({
       runId: 'request-job-owned',
@@ -410,12 +437,12 @@ describe('runExtractionOrchestration durable children', () => {
       turnId: '018f22a2-52b8-7a3a-8c16-25b7b14f7005',
       automataOwnerRunId: 'request-job-owned',
       llmClient: {
-        complete: vi.fn().mockRejectedValue(preempted),
+        complete: vi.fn().mockRejectedValue(signal),
       } as ExtractionRunOptions['llmClient'],
       automataBusWorkerAccess,
       automataRunRegistry: registry,
       automataTerminalLifecycle,
-    }))).rejects.toThrow('model call preempted');
+    }))).rejects.toBe(signal);
 
     // A retryable control signal defers the job's run; the job's redelivery
     // re-enters it and its lifecycle terminalizes it.
@@ -969,26 +996,7 @@ describe('runExtractionOrchestration fail-closed errors', () => {
 
   it('keeps a model-budget refusal out of the per-attempt error log (zwwo0)', async () => {
     clearDiagnosticLogRingBufferForTests();
-    const refusal = new ModelBudgetExceededError({
-      timestampMs: 1,
-      reason: 'daily_budget_exceeded',
-      purpose: 'extraction',
-      provider: 'test-provider',
-      model: 'test-model',
-      service: 'extraction',
-      process: 'memory.extraction',
-      estimatedRequestCostUsd: 0.1,
-      budget: {
-        dayKey: '2026-11-28',
-        monthKey: '2026-11',
-        dailySpentUsd: 6,
-        dailyLimitUsd: 5,
-        monthlySpentUsd: 6,
-        monthlyLimitUsd: 5,
-        dailyUnknownCostAttempts: 0,
-        monthlyUnknownCostAttempts: 0,
-      },
-    });
+    const refusal = createBudgetRefusal();
     const options = buildOptions({
       llmClient: { complete: vi.fn().mockRejectedValue(refusal) } as ExtractionRunOptions['llmClient'],
     });

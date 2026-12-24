@@ -904,6 +904,7 @@ export function createReflectionTemplateRuntime(
     },
     source: ReflectionExecutionSource,
   ): Promise<Omit<ReflectionRunTemplateResult, 'queued' | 'deferredAction'>> => {
+    delete options.progress.startedEntry;
     assertTemplateExecutionAllowed(template.id, source);
 
     const requestedSource = options.requestedSource ?? (source === 'manual' ? 'manual' : 'scheduled');
@@ -1609,12 +1610,10 @@ export function createReflectionTemplateRuntime(
   };
 
   const executeTemplate: typeof executeAttempt = async (template, options, source) => {
-    const { progress } = options;
-    delete progress.startedEntry;
     try {
       return await executeAttempt(template, options, source);
     } catch (error) {
-      if (progress.startedEntry) recordFailedRun(progress.startedEntry, error);
+      if (options.progress.startedEntry) recordFailedRun(options.progress.startedEntry, error);
       throw error;
     }
   };

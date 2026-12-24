@@ -280,6 +280,20 @@
       "note": "Background-work store suite; beforeAll 90s (harness+schema), per-test 30s. Inherited pending measurement."
     },
     {
+      "file": "src/persistence/postgres/background-work-live-compaction.integration.test.ts",
+      "timeoutMs": 30000,
+      "measuredBaselineMs": 1000,
+      "baselineSource": "measured",
+      "note": "psfn-framework-hwars.15: afterAll harness stop, matching the sibling eligibility-fence suite. The whole file took 2.1s of test time on this host (2026-12-24)."
+    },
+    {
+      "file": "src/persistence/postgres/background-work-live-compaction.integration.test.ts",
+      "timeoutMs": 90000,
+      "measuredBaselineMs": 30000,
+      "baselineSource": "measured",
+      "note": "psfn-framework-hwars.15: beforeAll harness start (container reuse or cold initdb plus semaphore wait), matching the sibling eligibility-fence suite's 90s hook cap."
+    },
+    {
       "file": "src/persistence/postgres/turn-record-eligibility-fence.integration.test.ts",
       "timeoutMs": 30000,
       "measuredBaselineMs": 1000,

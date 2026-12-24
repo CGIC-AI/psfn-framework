@@ -127,6 +127,17 @@ describe('CompanionBody', () => {
       expect(faces()).toEqual(['automatic joy', 'automatic sadness']);
     });
 
+    it('stays with the newest turn when the appraisal of an older one ends late', async () => {
+      await feel('joy', 0.9);
+      await vi.advanceTimersByTimeAsync(20 * SECOND);
+      await feel('anger', 1);
+      await vi.advanceTimersByTimeAsync(5 * SECOND);
+      await feel('joy', 0.9, { trigger: 'vad_shift' });
+      await vi.advanceTimersByTimeAsync(5 * MINUTE);
+
+      expect(faces()).toEqual(['automatic joy', 'automatic anger']);
+    });
+
     it('returns to rest when the feeling has faded', async () => {
       await feel('joy', 0.9);
       await vi.advanceTimersByTimeAsync(MINUTE);

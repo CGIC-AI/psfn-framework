@@ -71,12 +71,12 @@ seconds, or for 0.5 to 30 seconds as she likes. The result says whether a screen
 that can show it is connected, and never claims that anyone looked. After six
 movements in 30 seconds she has to wait. Shards and subagents cannot move her.
 
-**Her feelings do**, in between. After each reading of her emotional state,
-fixed rules pick an expression; no model is asked. The labels of that state
-decide. If none is clear, valence, arousal and dominance choose between joy,
-surprise, sadness and anger. Her face changes at most every 12 seconds, and only
-for another expression or a step of 0.2 in intensity. From an intensity of 0.8
-her whole body joins in (`pose: mood`). After 10 minutes without a reading she
+**Her feelings do**, in between. After each turn, fixed rules pick an expression
+for her emotional state; no model is asked. The labels of that state decide. If
+none is clear, valence, arousal and dominance choose between joy, surprise,
+sadness and anger. Her face changes at most every 12 seconds, and only for
+another expression or a step of 0.2 in intensity. From an intensity of 0.8 her
+whole body joins in (`pose: mood`). After 10 minutes without a reading she
 returns to `neutral`. What she chose always wins until its hold ends. The rules
 know 12 feelings; the other 15 show only when she chooses them. There is no
 setting: the numbers are constants in `src/core/embodiment/`.

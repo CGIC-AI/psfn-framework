@@ -1527,6 +1527,8 @@ async function main(): Promise<void> {
     sender: {
       send: (channelId: string, content: string) => gateway.discordSend(channelId, content),
     },
+    // Asked when a follow-up fires: the scheduler starts after the channel view below exists.
+    isApprovedPrimaryChannel: channelId => channelId === discordChannelView.heartbeatChannel?.channelId,
   });
   agentLoop.validateToolWiring('gateway', gateway, DEFAULT_GATEWAY_TOOL_METADATA_COVERAGE);
 

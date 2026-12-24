@@ -1,5 +1,6 @@
 import { createComponentLogger } from '../../shared/logger.js';
 import type { ToolRegistrarTarget } from '../agent/tool-registrar.js';
+import { createApprovedPrimaryChannelPolicy } from '../intention/proactive-outbound.js';
 import type { MessageSender } from '../../system/lifecycle/notifications.js';
 import type { Scheduler } from './scheduler.js';
 import { createScheduleTool } from './schedule-tool.js';
@@ -65,7 +66,7 @@ export async function wireReflectionRuntime(
       agentLoop,
       sender,
       scheduledPromptStore: runtimeOptions.scheduledPromptStore,
-      ...(heartbeatChannelId ? { heartbeatChannelId } : {}),
+      isApprovedPrimaryChannel: createApprovedPrimaryChannelPolicy(heartbeatChannelId),
     });
     if (rehydratedCount > 0) {
       log.info('Rehydrated scheduled prompts', { count: rehydratedCount });

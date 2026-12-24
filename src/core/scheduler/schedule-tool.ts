@@ -30,6 +30,7 @@ import {
   type PendingFollowUpWakeCondition,
 } from '../intention/pending-follow-ups.js';
 import type { PendingFollowUpStorePort } from '../intention/pending-follow-up-store-port.js';
+import { createApprovedPrimaryChannelPolicy } from '../intention/proactive-outbound.js';
 import type { LongHorizonFollowUpInput } from '../intention/runtime-wiring.js';
 import {
   CHANNEL_TYPES,
@@ -1011,7 +1012,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
               scheduledPromptStore: options.scheduledPromptStore,
               record,
               rehydrated: false,
-              ...(options.heartbeatChannelId ? { heartbeatChannelId: options.heartbeatChannelId } : {}),
+              isApprovedPrimaryChannel: createApprovedPrimaryChannelPolicy(options.heartbeatChannelId),
             });
 
             return textResult(`Scheduled "${name}" to fire at ${runAtIso} (${scheduled.description})`);

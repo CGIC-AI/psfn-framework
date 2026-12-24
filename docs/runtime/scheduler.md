@@ -439,6 +439,12 @@ past-due rehydrated prompts fire on the next tick with a late-delivery note prep
 Busy-turn errors retry after `waitForIdle`, and `markCompleted` must succeed or the task
 throws (fail-closed so a fired prompt is never left pending).
 
+The record alone decides where the reply goes, so a restart cannot redirect it. A
+`schedule_prompt` record carries its own `deliveryChannelId`. A long-horizon follow-up
+belongs to the conversation it was formed in: its reply is sent only when that
+conversation is the approved primary private channel (`discord.heartbeatChannelId` in
+`channels.json`), and is otherwise recorded there and not sent.
+
 `createScheduleTool` (`schedule-tool.ts`) exposes the companion-facing `schedule` tool
 with actions `list`, `create_follow_up`, `activate_follow_up`, `create_reminder`,
 `trigger_reminder`, `list_templates`, `update_template`, `run_template`, and

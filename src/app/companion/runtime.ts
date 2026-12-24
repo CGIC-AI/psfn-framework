@@ -1362,6 +1362,7 @@ async function composeCompanionRuntime(
     scheduler,
     agentLoop,
     sender: outboundSender,
+    isApprovedPrimaryChannel: createApprovedPrimaryChannelPolicy(options.heartbeatChannel?.channelId),
   });
 
   const outreachOutbox = await openFileOutreachOutboxStore(

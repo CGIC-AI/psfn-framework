@@ -138,7 +138,7 @@ describe('avatar view interactions', () => {
 
 describe('touching her 3D body', () => {
   const inputs = {
-    avatar: new File(['a model'], 'canopy.vrm'), quality: 'auto', turn: 'listening', voice: null, acts: true, onShown: vi.fn(),
+    avatar: new File(['a model'], 'canopy.vrm'), quality: 'auto', turn: 'listening', voice: null, onShown: vi.fn(),
     movements: [{
       id: 'one', provenance: 'automatic', expression: 'curiosity', intensity: 1, holdMs: 1000, timestamp: '2026-01-01T00:00:00.000Z',
     }] satisfies EmbodimentActionPayload[],
@@ -212,12 +212,10 @@ describe('touching her 3D body', () => {
     expect(onInteraction).toHaveBeenCalledOnce();
   });
 
-  it('acts here on what she does and feels, or only waits while she acts on another device', () => {
-    const { getByRole, again } = renderBody();
+  it('acts out what she does and feels', () => {
+    const { getByRole } = renderBody();
     fireEvent.click(getByRole('button', { name: 'Hug' }));
     expect(body()).toMatchObject({ turn: 'listening', movements: inputs.movements, touch: { kind: 'hug' } });
-    again({ body: { ...inputs, acts: false } });
-    expect(body()).toMatchObject({ turn: 'idle', movements: [], touch: null });
   });
 
   it('is fetched when somebody first looks, and then stays', () => {

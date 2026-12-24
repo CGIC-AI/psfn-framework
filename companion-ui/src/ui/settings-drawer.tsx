@@ -8,7 +8,7 @@ import {
   Settings,
   UserRoundCog,
 } from 'lucide-react';
-import type { HubStreamState, HubStreamStore } from '../lib/stream/hub-stream.js';
+import type { HubStreamState } from '../lib/stream/hub-stream.js';
 import type { FleetRosterCompanion } from '../lib/fleet-roster.js';
 import { DrawerHeader } from './overlay-drawer.js';
 import type { DeviceLocationStatus } from './use-device-location.js';
@@ -16,19 +16,16 @@ import type { Z02LinkState } from './use-z02-link.js';
 import { Z02LinkSection } from './z02-link-section.js';
 import { AvatarDisplaySettings } from './avatar-display-settings.js';
 import { InstallAppSection } from './install-app-section.js';
-import { EmbodimentSection } from './embodiment-section.js';
 import type { CompanionDisplayController } from './use-companion-display.js';
 
 export type CompanionUiAccessPresentation = Readonly<{
-  state: 'loading' | 'offline' | 'signed_out' | 'signed_in' | 'guest';
+  state: 'loading' | 'offline' | 'signed_out' | 'signed_in';
   humanLabel: string;
   humanDetail: string;
-  guestAvailable: boolean;
 }>;
 
 export function SettingsDrawer({
   access,
-  activeStream,
   activeCompanionId,
   companions,
   connecting,
@@ -42,7 +39,6 @@ export function SettingsDrawer({
   onClose,
   onConnect,
   onDisconnect,
-  onGuest,
   onLogin,
   onLogout,
   onCompanionChange,
@@ -53,7 +49,6 @@ export function SettingsDrawer({
   onZ02Link,
 }: {
   access: CompanionUiAccessPresentation;
-  activeStream: HubStreamStore | null;
   activeCompanionId: string | null;
   companions: readonly FleetRosterCompanion[];
   connecting: boolean;
@@ -67,7 +62,6 @@ export function SettingsDrawer({
   onClose: () => void;
   onConnect: () => void;
   onDisconnect: () => void;
-  onGuest: () => void;
   onLogin: () => void;
   onLogout: () => void;
   onCompanionChange: (companionId: string) => void;
@@ -95,20 +89,17 @@ export function SettingsDrawer({
             value={attached?.place?.name ?? 'Not available'}
             detail={attached?.place ? 'Server-owned enrollment place' : 'No current place authority'}
           />
-          <p>Partner login and enrolled device/place authority remain separate. Connecting or signing in never claims primary embodiment.</p>
+          <p>Partner login and enrolled device/place authority remain separate.</p>
           <div className="drawer-actions">
             {access.state === 'signed_out' && (
               <button className="primary-action" type="button" onClick={onLogin}>
                 <LogIn aria-hidden /> Sign in
               </button>
             )}
-            {access.state === 'signed_out' && access.guestAvailable && (
-              <button type="button" onClick={onGuest}><Plug aria-hidden /> Continue as guest</button>
-            )}
             {access.state === 'signed_in' && (
               <button type="button" onClick={onSwitchUser}><UserRoundCog aria-hidden /> Switch Partner</button>
             )}
-            {(access.state === 'signed_in' || access.state === 'guest') && (
+            {access.state === 'signed_in' && (
               <button type="button" onClick={onLogout}><LogOut aria-hidden /> Log out</button>
             )}
           </div>
@@ -167,8 +158,6 @@ export function SettingsDrawer({
         </section>
 
         <AvatarDisplaySettings key={activeCompanionId} display={display} label={companionLabel} />
-        <EmbodimentSection stream={activeStream} companionId={activeCompanionId} companionName={companionLabel}
-          connected={streamState.connection === 'ready'} signedIn={access.state === 'signed_in'} />
         <InstallAppSection />
 
         <section className="settings-section" aria-label="Location awareness">

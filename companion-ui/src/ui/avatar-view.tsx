@@ -67,13 +67,9 @@ export interface BodyInputs {
   readonly turn: TurnState;
   readonly movements: readonly EmbodimentActionPayload[];
   readonly voice: AnalyserNode | null;
-  /** False while another device is her primary embodiment: there she acts, here she only waits. */
-  readonly acts: boolean;
   /** Told whenever she comes into sight here or leaves it. */
   readonly onShown: (shown: boolean) => void;
 }
-
-const NO_MOVEMENTS: readonly EmbodimentActionPayload[] = [];
 
 export function AvatarView({
   animated,
@@ -288,8 +284,8 @@ export function AvatarView({
           </span>
         </div> : body && avatar ? opened && (
           <CompanionStage avatar={avatar} label={label} active={active} animated={animated} quality={body.quality}
-            turn={body.acts ? body.turn : 'idle'} movements={body.acts ? body.movements : NO_MOVEMENTS}
-            touch={body.acts ? reaction : null} voice={body.voice}
+            turn={body.turn} movements={body.movements}
+            touch={reaction} voice={body.voice}
             onShown={body.onShown} onTouch={touchBody} onOtherAppearance={onChooseAppearance} />
         ) : (
           <div className="avatar-no-model">

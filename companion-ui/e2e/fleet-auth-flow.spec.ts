@@ -91,13 +91,10 @@ class FakeFleetProcess {
       const body = this.user === 0 ? {
         schemaVersion: 1,
         state: 'signed_out',
-        guestMode: 'explicit',
-        websocketPath: WS_PATH,
       } : {
         schemaVersion: 1,
         state: 'signed_in',
         displayStateBinding: String(this.user).repeat(64),
-        guestMode: 'explicit',
         websocketPath: WS_PATH,
         human: { provider: 'discord', label: `Discord user ${this.user}`, role: 'member' },
       };
@@ -268,12 +265,10 @@ test('fake OAuth, enrolled Hub, and shared-display lifecycle remain separated an
           ok: true,
           result: { interrupted: true, interactionId: decoded.body?.interactionId },
         }));
-      } else if (decoded.resource === 'shards.list' || decoded.resource === 'embodiment.status') {
+      } else if (decoded.resource === 'shards.list') {
         socket.send(JSON.stringify({
           schemaVersion: 1, type: 'result', requestId: decoded.requestId, ok: true,
-          result: decoded.resource === 'shards.list' ? [] : {
-            generation: 0, version: 0, primaryPresent: false, currentDeviceIsPrimary: false, lastDecision: null,
-          },
+          result: [],
         }));
       } else {
         throw new Error(`Unexpected browser action: ${decoded.resource}`);
@@ -330,30 +325,6 @@ test('fake OAuth, enrolled Hub, and shared-display lifecycle remain separated an
     await expect(page.getByLabel('Device authority', { exact: true })).toContainText('not attached');
     await expect(page.getByText(adversarial)).toHaveCount(0);
 
-    await openSettings(page);
-    await page.getByRole('button', { name: 'Continue as guest' }).click();
-    await expect(page.getByLabel('Partner authority')).toContainText('Guest');
-    await expect.poll(() => sockets.length).toBe(4);
-
-    await page.getByLabel('Message your companion').fill('guest request');
-    await page.getByLabel('Send message').click();
-    await expect(page.getByText('Reply on fresh attachment 4')).toBeVisible();
-    const guestFrame = JSON.parse(browserFrames.at(-1)!) as { requestId: string };
-    sockets.at(-1)!.send(JSON.stringify({
-      schemaVersion: 1,
-      type: 'result',
-      requestId: guestFrame.requestId,
-      ok: true,
-      result: {
-        content: 'replayed response',
-        channelId: 'replayed-channel',
-        inputTokens: 1,
-        outputTokens: 1,
-      },
-    }));
-    await expect(page.getByLabel('Partner authority')).toContainText('Signed out', { timeout: 10_000 });
-    await expect(page.getByText('replayed response')).toHaveCount(0);
-
     const crossCompanionDenied = await page.evaluate(async (path) => await new Promise<boolean>((resolveDenied) => {
       const candidate = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${path}`);
       candidate.onopen = () => { candidate.close(); resolveDenied(false); };
@@ -366,7 +337,26 @@ test('fake OAuth, enrolled Hub, and shared-display lifecycle remain separated an
     await openSettings(page);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByLabel('Partner authority')).toContainText('Discord user 3');
-    await expect.poll(() => sockets.length).toBe(5);
+    await expect.poll(() => sockets.length).toBe(4);
+
+    await page.getByLabel('Message your companion').fill('one request');
+    await page.getByLabel('Send message').click();
+    await expect(page.getByText('Reply on fresh attachment 4')).toBeVisible();
+    const answered = JSON.parse(browserFrames.at(-1)!) as { requestId: string };
+    sockets.at(-1)!.send(JSON.stringify({
+      schemaVersion: 1,
+      type: 'result',
+      requestId: answered.requestId,
+      ok: true,
+      result: {
+        content: 'replayed response',
+        channelId: 'replayed-channel',
+        inputTokens: 1,
+        outputTokens: 1,
+      },
+    }));
+    await expect.poll(() => sockets.length, { timeout: 10_000 }).toBe(5);
+    await expect(page.getByText('replayed response')).toHaveCount(0);
 
     await page.getByLabel('Message your companion').fill('Draft before session expiry');
     process.expire();
@@ -422,7 +412,6 @@ test('fake OAuth, enrolled Hub, and shared-display lifecycle remain separated an
     expect(process.requests.some(entry => /prompt|memory|wiki|persona|trust|tools?|filesystem|egress/u.test(entry.url))).toBe(false);
     expect(process.requests.every(entry => !/code=|state=|token=|assertion=/u.test(entry.url))).toBe(true);
     expect([...browserFrames, ...configureFrames].every(frame => !/deviceId|placeId|sessionId|channelId|credential|assertion/u.test(frame))).toBe(true);
-    expect(browserFrames.some(frame => JSON.parse(frame).resource === 'embodiment.handoff')).toBe(false);
     expect(browserFrames.every(frame => Object.keys(JSON.parse(frame)).sort().join(',') === 'action,body,requestId,resource,schemaVersion')).toBe(true);
     expect(requestIds.size).toBe(browserFrames.length);
     expect(configureFrames).toHaveLength(sockets.length);

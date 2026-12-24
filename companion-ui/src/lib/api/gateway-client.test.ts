@@ -323,7 +323,6 @@ describe('showing her body', () => {
   it('asks for her movements while the page shows her, on the same connection', async () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket);
-    const port = client.primaryEmbodiment;
     client.setBodyShown(true);
     client.setBodyShown(true);
     client.setBodyShown(false);
@@ -334,7 +333,6 @@ describe('showing her body', () => {
     socket.message(READY);
     await flushAsyncMessage();
     expect(client.snapshot().session.eventCapabilities).toEqual(READY.eventCapabilities);
-    expect(client.primaryEmbodiment).toBe(port);
     expect(socket.closeCalls).toEqual([]);
     socket.message(READY);
     await flushAsyncMessage();
@@ -359,101 +357,46 @@ describe('showing her body', () => {
 });
 
 describe('CompanionGatewayClient', () => {
-  it('reads redacted embodiment status and sends only an explicit generation-checked handoff', async () => {
-    const socket = new FakeSocket();
-    const client = await connectClient(socket, ['status-1', 'handoff-1']);
-    const store = new HubStreamStore(client);
-    expect(socket.sent).toEqual([]);
-    const reading = store.primaryEmbodiment!.read();
-    expect(JSON.parse(String(socket.sent[0]))).toEqual({
-      schemaVersion: 1, requestId: 'status-1', action: 'companion.read', resource: 'embodiment.status', body: {},
-    });
-    const status = { generation: 8, version: 9, primaryPresent: true, currentDeviceIsPrimary: false, lastDecision: null };
-    socket.message({ schemaVersion: 1, type: 'result', requestId: 'status-1', ok: true, result: status });
-    await expect(reading).resolves.toEqual(status);
-    expect(socket.sent).toHaveLength(1);
-
-    const switching = store.primaryEmbodiment!.handoff(status.generation);
-    expect(JSON.parse(String(socket.sent[1]))).toEqual({
-      schemaVersion: 1, requestId: 'handoff-1', action: 'embodiment.handoff', resource: 'embodiment.handoff',
-      body: { expectedGeneration: 8, decisionId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u), reason: 'user_requested' },
-    });
-    socket.message({ schemaVersion: 1, type: 'result', requestId: 'handoff-1', ok: true, result: { ...status, generation: 9, version: 10, currentDeviceIsPrimary: true } });
-    await expect(switching).resolves.toMatchObject({ generation: 9, currentDeviceIsPrimary: true });
-    store.destroy();
-  });
-
-  it('rejects denied embodiment operations and permits a fresh read without retrying handoff', async () => {
-    const socket = new FakeSocket();
-    const client = await connectClient(socket, ['handoff-1', 'status-1']);
-    const denied = expect(client.primaryEmbodiment!.handoff(4)).rejects.toThrow(/denied/);
-    socket.message({ schemaVersion: 1, type: 'result', requestId: '', ok: false, error: { code: 'denied' } });
-    await denied;
-    const reading = client.primaryEmbodiment!.read();
-    socket.message({ schemaVersion: 1, type: 'result', requestId: 'status-1', ok: true, result: {
-      generation: 5, version: 6, primaryPresent: true, currentDeviceIsPrimary: false, lastDecision: null,
-    } });
-    await expect(reading).resolves.toMatchObject({ generation: 5 });
-    expect(socket.sent).toHaveLength(2);
-    expect(JSON.parse(String(socket.sent[1])).resource).toBe('embodiment.status');
-  });
-
   it('distinguishes a server fault from a denial (psfn-framework-u42t5)', async () => {
     const socket = new FakeSocket();
-    const client = await connectClient(socket, ['handoff-1']);
-    const failed = expect(client.primaryEmbodiment!.handoff(4)).rejects.toThrow(/failed on the server/);
-    socket.message({
-      schemaVersion: 1, type: 'result', requestId: 'handoff-1', ok: false, error: { code: 'internal_error' },
-    });
-    await failed;
+    const client = await connectClient(socket);
+    const errors: string[] = [];
+    client.on('error', event => { errors.push(event.message); });
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'one', ok: false, error: { code: 'internal_error' } });
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'two', ok: false, error: { code: 'denied' } });
+    await flushAsyncMessage();
+    expect(errors).toEqual(['Companion action failed on the server', 'Companion action was denied']);
+    expect(client.snapshot().state).toBe('ready');
   });
 
-  it('rejects malformed embodiment responses and clears the attachment', async () => {
-    const socket = new FakeSocket();
-    const client = await connectClient(socket, ['status-1']);
-    const reading = expect(client.primaryEmbodiment!.read()).rejects.toThrow(/invalid/);
-    socket.message({ schemaVersion: 1, type: 'result', requestId: 'status-1', ok: true, result: {
-      generation: 0, version: 0, primaryPresent: false, currentDeviceIsPrimary: true, lastDecision: null,
-    } });
-    await reading;
-    expect(socket.closeCalls.at(-1)?.[0]).toBe(1002);
-    expect(client.primaryEmbodiment).toBeUndefined();
-  });
-
-  it('binds embodiment operations to one attachment and ignores old socket replies and close events', async () => {
+  it('ignores what an earlier socket still says after a new connection', async () => {
     const firstSocket = new FakeSocket();
     const nextSocket = new FakeSocket();
     const sockets = [firstSocket, nextSocket];
-    let requestId = 0;
     const client = new CompanionGatewayClient({
       url: 'wss://fleet.example.test/companion-ui/ws',
       webSocketFactory: () => sockets.shift()!,
-      requestIdFactory: () => `request-${++requestId}`,
+      requestIdFactory: () => 'request-1',
     });
-    const firstConnect = client.connect();
-    firstSocket.open();
-    firstSocket.message(READY);
-    await firstConnect;
-    const firstPort = client.primaryEmbodiment!;
-    const cancelled = expect(firstPort.read()).rejects.toThrow(/disconnected/);
-    client.disconnect();
-    await cancelled;
-    expect(client.primaryEmbodiment).toBeUndefined();
-    const nextConnect = client.connect();
-    nextSocket.open();
-    nextSocket.message(READY);
-    await nextConnect;
-    const nextPort = client.primaryEmbodiment!;
-    expect(nextPort).not.toBe(firstPort);
-    await expect(firstPort.handoff(1)).rejects.toThrow(/no longer current/);
-    const reading = nextPort.read();
-    const status = { generation: 1, version: 1, primaryPresent: false, currentDeviceIsPrimary: false, lastDecision: null };
-    firstSocket.message({ schemaVersion: 1, type: 'result', requestId: 'request-2', ok: true, result: { ...status, generation: 99 } });
+    const messages: unknown[] = [];
+    client.on('inbound', event => { messages.push(event); });
+    for (const socket of [firstSocket, nextSocket]) {
+      const connecting = client.connect();
+      socket.open();
+      socket.message(READY);
+      await connecting;
+      if (socket === firstSocket) client.disconnect();
+    }
+    client.sendUserText('Hello');
+    messages.length = 0;
+    firstSocket.message(reply('request-1', 'From the old socket'));
     firstSocket.serverClose(1000);
-    nextSocket.message({ schemaVersion: 1, type: 'result', requestId: 'request-2', ok: true, result: status });
-    await expect(reading).resolves.toEqual(status);
+    await flushAsyncMessage();
+    expect(messages).toEqual([]);
     expect(client.snapshot().state).toBe('ready');
-    expect(nextSocket.sent).toHaveLength(2);
+    nextSocket.message(reply('request-1', 'From this one'));
+    await flushAsyncMessage();
+    expect(messages).toHaveLength(1);
   });
 
   it('starts one authenticated PCM stream and sends sequenced binary chunks', async () => {

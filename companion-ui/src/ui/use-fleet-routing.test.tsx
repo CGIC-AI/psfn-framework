@@ -50,7 +50,7 @@ describe('fleet routing renewal recovery', () => {
     let loading!: Promise<void>;
     await act(async () => {
       loading = result.current.load({
-        schemaVersion: 1, state: 'signed_in', displayStateBinding: 'a'.repeat(64), guestMode: 'disabled', websocketPath: WEBSOCKET_PATH,
+        schemaVersion: 1, state: 'signed_in', displayStateBinding: 'a'.repeat(64), websocketPath: WEBSOCKET_PATH,
         human: { provider: 'discord', label: 'Partner', role: 'owner' },
       }, 1, () => true, true);
       await Promise.resolve();
@@ -117,7 +117,6 @@ describe('fleet routing renewal recovery', () => {
         schemaVersion: 1,
         state: 'signed_in',
         displayStateBinding: 'a'.repeat(64),
-        guestMode: 'disabled',
         websocketPath: WEBSOCKET_PATH,
         human: { provider: 'discord', label: 'Partner', role: 'owner' },
       }, 1, () => true, true);

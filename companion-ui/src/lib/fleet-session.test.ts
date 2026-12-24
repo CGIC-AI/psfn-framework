@@ -12,7 +12,6 @@ const SIGNED_IN = {
   schemaVersion: 1,
   state: 'signed_in',
   displayStateBinding: 'a'.repeat(64),
-  guestMode: 'disabled',
   websocketPath: WS_PATH,
   human: { provider: 'discord', label: 'Discord user', role: 'member' },
 };
@@ -45,20 +44,23 @@ afterEach(() => {
 describe('fleet session protocol', () => {
   it('accepts only exact sanitized status variants', () => {
     expect(parseFleetSessionStatus(SIGNED_IN)).toEqual(SIGNED_IN);
-    expect(parseFleetSessionStatus({
-      schemaVersion: 1,
-      state: 'signed_out',
-      guestMode: 'explicit',
-      websocketPath: WS_PATH,
-    })).toEqual(expect.objectContaining({ state: 'signed_out', guestMode: 'explicit' }));
+    expect(parseFleetSessionStatus({ schemaVersion: 1, state: 'signed_out' })).toEqual({ schemaVersion: 1, state: 'signed_out' });
+  });
+
+  it('reads the same from a gateway that still says there are no guests, and accepts no guest', () => {
+    const signedOut = { schemaVersion: 1, state: 'signed_out' };
+    expect(parseFleetSessionStatus({ ...SIGNED_IN, guestMode: 'disabled' })).toEqual(SIGNED_IN);
+    expect(parseFleetSessionStatus({ ...signedOut, guestMode: 'disabled' })).toEqual(signedOut);
+    expect(() => parseFleetSessionStatus({ ...SIGNED_IN, guestMode: 'explicit' })).toThrow(FleetSessionProtocolError);
+    expect(() => parseFleetSessionStatus({ ...signedOut, guestMode: 'explicit', websocketPath: WS_PATH })).toThrow(FleetSessionProtocolError);
   });
 
   it.each([
     { ...SIGNED_IN, websocketPath: `${WS_PATH}?token=x` },
     { ...SIGNED_IN, human: { ...SIGNED_IN.human, subjectId: 'secret' } },
-    { schemaVersion: 1, state: 'signed_out', guestMode: 'disabled', websocketPath: WS_PATH },
+    { schemaVersion: 1, state: 'signed_out', websocketPath: WS_PATH },
     { schemaVersion: 1, state: 'signed_out', guestMode: 'surprise' },
-    { schemaVersion: 1, state: 'signed_out', guestMode: 'disabled', displayStateBinding: 'a'.repeat(64) },
+    { schemaVersion: 1, state: 'signed_out', displayStateBinding: 'a'.repeat(64) },
   ])('rejects malformed or authority-bearing status %#', (value) => {
     expect(() => parseFleetSessionStatus(value)).toThrow(FleetSessionProtocolError);
   });
@@ -83,11 +85,10 @@ describe('fleet session protocol', () => {
     const fetchImpl = vi.fn(async () => json({
       schemaVersion: 1,
       state: 'signed_out',
-      guestMode: 'disabled',
     }));
     const client = new FleetSessionClient(fetchImpl as typeof fetch);
     await expect(client.readStatus()).resolves.toEqual({
-      schemaVersion: 1, state: 'signed_out', guestMode: 'disabled',
+      schemaVersion: 1, state: 'signed_out',
     });
     expect(fetchImpl).toHaveBeenCalledWith('/v1/fleet-auth/session/status', expect.objectContaining({
       credentials: 'include', cache: 'no-store', redirect: 'error',
@@ -199,7 +200,7 @@ describe('fleet session protocol', () => {
       try {
         const path = String(input);
         if (path === '/v1/fleet-auth/session/status') {
-          return json({ schemaVersion: 1, state: 'signed_out', guestMode: 'disabled' });
+          return json({ schemaVersion: 1, state: 'signed_out' });
         }
         if (path === '/v1/fleet-auth/session/csrf') return json({ csrfToken: 'c'.repeat(43) });
         if (path === '/v1/fleet-auth/logout') return new Response(null, { status: 204 });

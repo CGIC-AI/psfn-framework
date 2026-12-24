@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type {
   Attachment,
   ChannelType,
+  CompanionUiPage,
   ContextMessage,
   LLMContext,
   MessageModelOverride,
@@ -395,6 +396,7 @@ export class AgentApiBackend {
       hubDeviceAttachment: params.hubDeviceAttachment,
       browserAttachment: params.browserAttachment,
       companionUiCapability: params.companionUiCapability,
+      companionUiPage: params.companionUiPage,
       fleetGardenContact: params.fleetGardenContact,
       timeoutMs: params.timeoutMs,
       performance: params.performance,
@@ -528,6 +530,7 @@ export class AgentApiBackend {
       hubDeviceAttachment: input.hubDeviceAttachment,
       browserAttachment: input.browserAttachment,
       companionUiCapability: input.companionUiCapability,
+      companionUiPage: input.companionUiPage,
       onDelta: input.onDelta,
       signal: input.signal,
     });
@@ -543,6 +546,7 @@ export class AgentApiBackend {
     hubDeviceAttachment?: HubDeviceAttachmentSnapshot;
     browserAttachment?: BrowserSessionAttachmentSnapshot;
     companionUiCapability?: ApiChatCompletionRpcParams['companionUiCapability'];
+    companionUiPage?: CompanionUiPage;
     fleetGardenContact?: FleetGardenContactBinding;
     onDelta?: (text: string) => void | Promise<void>;
     signal?: AbortSignal;
@@ -1652,6 +1656,7 @@ export class AgentApiBackend {
     canonicalContactId?: string;
     satellite?: SatelliteRoutingMetadata;
     hubDeviceAttachment?: HubDeviceAttachmentSnapshot;
+    companionUiPage?: CompanionUiPage;
     isDirectMessage?: boolean;
     attachments?: Attachment[];
     /** Intake-firewall snapshots for the body and screened document attachments. */
@@ -1682,6 +1687,7 @@ export class AgentApiBackend {
       // world of AIs is charged as strangers with no cap (mech8 proof).
       ...(params.satellite?.speaker?.kind === 'ai' ? { authorIsMachineIntelligence: true } : {}),
       ...(params.hubDeviceAttachment ? { hubDeviceAttachment: params.hubDeviceAttachment } : {}),
+      ...(params.companionUiPage ? { companionUiPage: params.companionUiPage } : {}),
       ...(params.channelPrivacy ? { channelPrivacy: params.channelPrivacy } : {}),
       ...(params.overrides.completionMaxTokens !== undefined
         ? { completionMaxTokens: params.overrides.completionMaxTokens }
@@ -1700,6 +1706,7 @@ export class AgentApiBackend {
       || routing.broadcast
       || routing.satellite
       || routing.hubDeviceAttachment
+      || routing.companionUiPage
       || routing.channelPrivacy
       || routing.completionMaxTokens !== undefined
       || routing.modelOverride
@@ -1734,7 +1741,7 @@ export class AgentApiBackend {
   ): Promise<{ ok: true; value: PendingTurn } | { ok: false; error: ApiRpcFailure }> {
     const {
       requestId, request, headers, principal, clientCert,
-      hubDevicePrincipal, hubDeviceAttachment, browserAttachment, fleetGardenContact,
+      hubDevicePrincipal, hubDeviceAttachment, browserAttachment, fleetGardenContact, companionUiPage,
     } = call;
     if (isAbortSignalAborted(signal)) {
       return {
@@ -2050,6 +2057,7 @@ export class AgentApiBackend {
       canonicalContactId,
       satellite,
       ...(hubDeviceAttachment ? { hubDeviceAttachment } : {}),
+      ...(companionUiPage ? { companionUiPage } : {}),
       ...(privateDirectScope?.kind === 'dm' ? { isDirectMessage: true } : {}),
       attachments: [...lastUserAttachments, ...ingestedFiles.attachments],
       intakeEnvelopes: [

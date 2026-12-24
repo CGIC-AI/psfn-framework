@@ -297,4 +297,36 @@ describe('A browser that hears her', () => {
       },
     });
   });
+
+  it.each(['a signed-in person', 'the operator key'])('tells her what the page of %s makes of her answer', async who => {
+    const socket = who === 'the operator key'
+      ? await surface.openKey(COMPANION_ONE)
+      : (await open()).socket;
+    const pages = () => surface.agent(COMPANION_ONE).turns.map(turn => turn.routing?.companionUiPage);
+    const ask = async (...capabilities: string[]) => {
+      await socket.configure('reply.deltas.v1', ...capabilities);
+      await socket.say('Can you see me?');
+    };
+    await ask();
+    await ask('embodiment.v1');
+    await ask('embodiment.v1', 'speech.v1');
+    // The page went back to the chat, and the speaker is off again.
+    await ask();
+    expect(pages()).toEqual([
+      { heard: false, seen: false },
+      { heard: false, seen: true },
+      { heard: true, seen: true },
+      { heard: false, seen: false },
+    ]);
+  });
+
+  it('takes nobody at their word about being seen', async () => {
+    const { socket } = await open(PERSON_ONE);
+    socket.sendRaw({
+      schemaVersion: 1, requestId: 'claims', action: 'companion.interact', resource: 'conversation.interact',
+      body: { content: 'I see you.', companionUiPage: { heard: true, seen: true } },
+    });
+    await socket.closed;
+    expect(surface.agent(COMPANION_ONE).turns).toEqual([]);
+  });
 });

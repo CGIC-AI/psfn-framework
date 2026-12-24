@@ -7,6 +7,7 @@ import {
   type BrowserSessionAttachmentSnapshot,
 } from '../../shared/contracts/browser-session-attachment.js';
 import type { HubDeviceAttachmentSnapshot } from '../../shared/contracts/hub-device-ingress.js';
+import type { CompanionUiPage } from '../../shared/contracts/runtime.js';
 import type {
   SatelliteClientCertIdentity,
   SatelliteTelemetryScope,
@@ -43,6 +44,8 @@ export interface CompanionUiSocketHooks {
   readonly onReplyDelta?: (text: string) => void;
   /** Stops one of this socket's own turns; false when it is not running that turn. */
   readonly interrupt: (interactionId: string) => boolean;
+  /** What this page makes of her answer, as its last `session.ready` confirmed it. Absent behind a Hub. */
+  readonly page?: CompanionUiPage;
   /** Names an operator key's socket to the agent; for a fleet human the attachment does. */
   readonly connectionId?: string;
 }
@@ -320,6 +323,7 @@ export class GatewayCompanionUiActionBroker {
       interrupt: input.interrupt,
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.onReplyDelta ? { onReplyDelta: input.onReplyDelta } : {}),
+      ...(input.page ? { page: input.page } : {}),
     });
   }
 }

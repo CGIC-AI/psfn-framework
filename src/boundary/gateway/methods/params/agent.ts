@@ -71,6 +71,7 @@ export const agentMethodParamDecoders = {
     clientCert: Type.Optional(unknownRecord), hubDevicePrincipal: Type.Optional(unknownRecord),
     hubDeviceAttachment: Type.Optional(unknownRecord), browserAttachment: Type.Optional(unknownRecord),
     companionUiCapability: Type.Optional(unknownRecord),
+    companionUiPage: Type.Optional(strictObject({ heard: Type.Boolean(), seen: Type.Boolean() })),
     fleetGardenContact: Type.Optional(strictObject({
       principalId: nonEmptyCanonicalString, contactId: nonEmptyCanonicalString,
     })),

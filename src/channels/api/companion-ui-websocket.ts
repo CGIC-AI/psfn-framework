@@ -1067,6 +1067,10 @@ export class CompanionUiWebSocketAdapter {
         companionId,
         physicalCeiling,
         interrupt: interactionId => interactions.interrupt(interactionId),
+        page: {
+          heard: readyCapabilities.includes(COMPANION_UI_SPEECH_CAPABILITY),
+          seen: readyCapabilities.includes(COMPANION_EMBODIMENT_CAPABILITY),
+        },
         ...(signal ? { signal } : {}),
         ...(onReplyDelta ? { onReplyDelta } : {}),
       });

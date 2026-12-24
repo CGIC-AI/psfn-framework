@@ -509,6 +509,7 @@ describe('prompt-facing trust/style state', () => {
       runtime_response_style_is_concise: 'true',
       runtime_response_style_is_concise_voice: 'true',
     });
+    expect(buildResponseStylePromptState('expressive', true).runtime_response_style_is_concise_voice).toBe('true');
   });
 });
 

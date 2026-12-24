@@ -240,6 +240,7 @@ export class GatewayApiRuntime implements ApiServerRuntime {
         ...(input.hubDeviceAttachment ? { hubDeviceAttachment: input.hubDeviceAttachment } : {}),
         ...(input.browserAttachment ? { browserAttachment: input.browserAttachment } : {}),
         ...(input.companionUiCapability ? { companionUiCapability: input.companionUiCapability } : {}),
+        ...(input.companionUiPage ? { companionUiPage: input.companionUiPage } : {}),
         ...(input.fleetGardenContact ? { fleetGardenContact: input.fleetGardenContact } : {}),
         timeoutMs: computeAgentChatTurnTimeoutMs(this.chatRequestTimeoutMs),
         performance: { receivedMonotonicAtMs, receivedTimestampMs },

@@ -66,7 +66,10 @@ client drops its connection on an event it does not know:
   devices: add `embodiment.v1` to the `caps` parameter.
 
 Ask only while something can draw her: it is how her tool knows whether a screen
-can show her.
+can show her. For a message from a page that is connected directly and has
+`embodiment.v1` right then, her prompt also says that the person sees her body
+now and that she can wave or smile with `embody`. A page whose replies are read
+aloud (`speech.v1`) has her write words that can be spoken.
 
 ## What moves her
 

@@ -5,6 +5,8 @@ export interface NavItem {
   icon: string;
   groupId: string;
   indicatorTone?: 'attention' | 'waiting';
+  /** Needs the companion's browser socket, which only the gateway has. */
+  gatewayOnly?: true;
 }
 
 export interface NavGroup {
@@ -27,6 +29,7 @@ export const navGroups: NavGroup[] = [
   navGroup('operate', 'Live', [
     { id: 'dashboard', path: '/', defaultLabel: 'Dashboard', icon: '\u{1F333}' },
     { id: 'chat', path: '/chat', defaultLabel: 'Conversations', icon: '\u{1F4AC}' },
+    { id: 'presence', path: '/presence', defaultLabel: 'Presence', icon: '\u{1F9CD}', gatewayOnly: true },
     { id: 'inbox', path: '/inbox', defaultLabel: 'Inbox', icon: '\u{1F4E5}' },
     { id: 'places', path: '/places', defaultLabel: 'Places', icon: '\u{1F5FA}\u{FE0F}' },
   ]),

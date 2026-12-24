@@ -155,6 +155,7 @@ const RESPONSE_HEADER_ALLOWLIST = new Set([
   'expires',
   'last-modified',
   'location',
+  'permissions-policy',
   'referrer-policy',
   'vary',
   'x-content-type-options',

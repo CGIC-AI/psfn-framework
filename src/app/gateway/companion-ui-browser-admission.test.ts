@@ -154,6 +154,23 @@ describe('A signed-in browser at the gateway', () => {
     await expect(surface.upgrade(COMPANION_ONE, { Cookie: cookie })).resolves.not.toBeTypeOf('number');
   });
 
+  it('is told which companions admit it, whether or not the gateway hosts the PWA', async () => {
+    const list = async (session: string): Promise<{ status?: number; companionIds?: string[] }> => {
+      const [response] = await once(get({
+        host: '127.0.0.1', port: surface.port, path: '/v1/fleet-auth/companions',
+        headers: { Host: HOST, Cookie: surface.sessionCookie(session) },
+      }), 'response') as [IncomingMessage];
+      let body = '';
+      for await (const chunk of response) body += String(chunk);
+      const { companions } = JSON.parse(body) as { companions?: Array<{ companionId: string }> };
+      return { status: response.statusCode, companionIds: companions?.map(companion => companion.companionId) };
+    };
+    await expect(list(token)).resolves.toEqual({ status: 200, companionIds: [COMPANION_ONE] });
+    await expect(surface.upgrade(COMPANION_ONE, { Cookie: surface.sessionCookie(token) })).resolves.not.toBeTypeOf('number');
+    surface.authority.signOut(token);
+    await expect(list(token)).resolves.toMatchObject({ status: 401 });
+  });
+
   it('is refused for a session that is unknown, ended or not allowed at this companion', async () => {
     const refused = (companionId: string, session: string) => surface.upgrade(companionId, {
       Cookie: surface.sessionCookie(session),

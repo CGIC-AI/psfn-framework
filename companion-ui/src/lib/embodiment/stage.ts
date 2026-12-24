@@ -244,7 +244,8 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     lost = false;
     stale = true;
     studio.restore();
-    run();
+    // Its size may have changed meanwhile, or she arrived while nothing could be drawn.
+    resize();
     options.onInterrupted?.(false);
   }, { signal: ended });
   document.addEventListener('visibilitychange', run, { signal: ended });

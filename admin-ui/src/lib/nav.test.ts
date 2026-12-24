@@ -26,17 +26,18 @@ test('operator guide replaces the primer without changing its route slot', () =>
   );
 });
 
-test('Garden sidebar exposes exactly 4 groups and 16 consolidated hub destinations', () => {
+test('Garden sidebar exposes exactly 4 groups and 17 consolidated hub destinations', () => {
   assert.deepEqual(
     navGroups.map(group => ({ id: group.id, count: group.items.length })),
     [
-      { id: 'operate', count: 4 },
+      { id: 'operate', count: 5 },
       { id: 'memory', count: 4 },
       { id: 'runtime', count: 4 },
       { id: 'configure', count: 4 },
     ],
   );
-  assert.equal(navItems.length, 16);
+  assert.equal(navItems.length, 17);
+  assert.deepEqual(navItems.filter(item => item.gatewayOnly).map(item => item.path), ['/presence']);
 
   const runtimeHubs = navItems
     .filter(item => item.groupId === 'runtime')

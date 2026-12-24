@@ -31,8 +31,6 @@ function createResponseCapture(): {
   });
 
   const response = {
-    hasHeader: () => false,
-    getHeader: () => undefined,
     writeHead: vi.fn((status: number, headers?: Record<string, string>) => {
       capture.status = status;
       capture.headers = { ...(headers ?? {}) };
@@ -246,6 +244,20 @@ describe('AdminServerTransport Garden assets', () => {
     expect(captured.status).toBe(200);
     expect(captured.body).toBe('<!doctype html><html><body>spa-shell</body></html>');
     expect(captured.headers['Content-Type']).toBe('text/html');
-    expect(captured.headers['Cache-Control']).toBe('public, max-age=0, must-revalidate');
+  });
+
+  it('sends a document in full with its policy, also to a browser that kept an older one', async () => {
+    const harness = createHarness();
+    rootsToDelete.push(harness.buildDir);
+    const { response, done } = createResponseCapture();
+
+    harness.transport.serveGardenPage('/memory', makeRequest({ 'if-none-match': '*' }), response);
+
+    const captured = await done;
+    expect(captured.status).toBe(200);
+    expect(captured.headers['Cache-Control']).toBe('no-store');
+    expect(captured.headers.ETag).toBeUndefined();
+    expect(captured.headers['Content-Security-Policy']).toContain("default-src 'self'");
+    expect(captured.headers['Permissions-Policy']).toContain('microphone=()');
   });
 });

@@ -3,14 +3,13 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
+import { alias, dedupe } from './shared-code.ts';
 
 export default defineConfig({
   plugins: [
     tailwindcss(),
     sveltekit({
-      alias: {
-        $lib: 'src/lib'
-      },
+      alias,
       preprocess: vitePreprocess({ script: true }),
       adapter: adapter({
         fallback: 'index.html',
@@ -20,6 +19,7 @@ export default defineConfig({
       })
     })
   ],
+  resolve: { dedupe },
   server: {
     proxy: {
       '/api': 'http://localhost:3001',

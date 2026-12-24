@@ -402,7 +402,10 @@ static adapter), served by `AdminServerTransport` from the built bundle:
 path-traversal-safe static serving with SPA fallback to `index.html`, weak
 ETags, brotli/gzip negotiation (precompressed build siblings preferred,
 on-the-fly compression memoized and capped), and cache controls that mark
-`/_app/immutable/*` as one-year immutable.
+`/_app/immutable/*` as one-year immutable. Every page document is sent with
+`no-store` and its own content-security and permissions policy
+(`src/operator/garden/browser-headers.ts`), on a single companion's server and
+behind the gateway alike. Only [Presence](#presence) gets a wider one.
 
 The public URL contract keeps the server-authorized companion target in the
 URL: `/companions/<companionId>/garden/...` and `/fleet`. The SvelteKit
@@ -427,6 +430,45 @@ operator surface. The `/fleet` narrow-rail shell
 offers cluster views (health, usage, costs, global firewall) plus the operator
 nav groups for live operations, memory and identity, runtime and tools, review
 and safety, cognitive security, and configuration.
+
+### Presence
+
+`/companions/<companionId>/garden/presence` (Live, then Presence) shows the
+selected companion on a large 3D stage. The owner talks to her by microphone or
+text and hears her answer; the current reply stands under her as a subtitle.
+**Full conversation** opens the [Companion UI](../channels/companion-ui.md), which has to be
+deployed on the same origin.
+
+It is the browser channel, not an operator tool. The page opens the same socket
+as the Companion UI with the signed-in person's session, so it is the same
+thread with the same permissions, and nothing is ever written as the operator.
+A person who may not talk to her is told so. Words the gateway refused, for
+example because the session was renewed in another tab at that moment, come back
+to the text field. She also acts out
+[what her body does](../channels/embodiment.md) here, but only while the page is
+visible and she stands on it. A companion without an avatar can still be talked
+to.
+
+- **Shared code.** `admin-ui` imports the stage, the socket client, the
+  microphone and the playback from `companion-ui/src/lib` as `$companion`.
+  `admin-ui/src/lib/presence/shared-code.test.ts` fails when that code needs a
+  file or a package the Garden's build does not have, or when the two apps use
+  different versions of three.js.
+- **Headers.** Only this page may compile WebAssembly, use `blob:` addresses and
+  ask for the microphone. A browser takes these rights from the document it
+  loaded, so entering and leaving Presence are full page loads. Should the page
+  run without them, it reloads once and then says what is wrong.
+- **Where it works.** Behind the gateway only, which serves the Garden, the
+  socket and the avatar files from one origin. The server of a single companion
+  and the Vite dev server have no browser socket; the entry is hidden there.
+  Except for the **Full conversation** link it does not need the Companion UI:
+  who may be here comes from `/v1/fleet-auth/companions`, the list of companions
+  the session may open.
+- **Her voice.** The button asks the gateway for `speech.v1`. If the gateway
+  does not grant it, the page says that she has no voice here, and replies
+  appear as text.
+- **Leaving.** Going to another page, switching companion, signing out or
+  closing the tab ends the microphone, the sound, the socket and the 3D view.
 
 ## Health and observability
 

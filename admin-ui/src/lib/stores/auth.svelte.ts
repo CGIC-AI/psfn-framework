@@ -37,6 +37,9 @@ let sessionRefreshController: AbortController | null = null;
 let sessionRefreshGeneration = 0;
 let sessionRefreshDueAtMs: number | null = null;
 let sessionIdleExpiresAtMs: number | null = null;
+/** A renewal closes the companion's browser socket, so a conversation may ask it to wait for a pause. */
+const SESSION_BUSY_RECHECK_MS = 5_000;
+let sessionBusy: (() => boolean) | null = null;
 let authenticated = $derived(!!token || serverSessionAuthenticated);
 
 function isFleetSessionPath(): boolean {
@@ -80,10 +83,26 @@ function scheduleSessionRefreshTimer(): void {
   }
   const now = Date.now();
   const delayMs = Math.max(0, sessionRefreshDueAtMs - now);
-  sessionRefreshTimer = setTimeout(() => {
+  // A conversation may hold it up for half of the time that is left, and no longer.
+  const latestAtMs = ((sessionIdleExpiresAtMs ?? 0) + sessionRefreshDueAtMs) / 2;
+  sessionRefreshTimer = setTimeout(function due() {
+    if (sessionBusy?.() && Date.now() < latestAtMs) {
+      sessionRefreshTimer = setTimeout(due, SESSION_BUSY_RECHECK_MS);
+      return;
+    }
     sessionRefreshTimer = null;
     void requestServerSessionRefresh();
   }, delayMs);
+}
+
+/** Set by a page while somebody talks there; null when it is left. */
+export function setServerSessionBusy(busy: (() => boolean) | null): void {
+  sessionBusy = busy;
+}
+
+/** Resolves when no renewal is under way. */
+export async function serverSessionSettled(): Promise<void> {
+  await sessionRefreshPromise;
 }
 
 async function runServerSessionRefresh(

@@ -1,0 +1,201 @@
+<script lang="ts">
+  import { AvatarSource, showAvatar } from '$companion/embodiment/avatar-source.js';
+  import type { TurnState } from '$companion/embodiment/director.js';
+  import type { EmbodimentStage } from '$companion/embodiment/index.js';
+  import { AvatarModelError } from '$companion/embodiment/model-file.js';
+  import { openWithFleetSession } from '$companion/fleet-session.js';
+  import type { PresenceView } from './presence-session';
+
+  interface Props {
+    companionId: string;
+    label: string;
+    turn: TurnState;
+    movements: PresenceView['movements'];
+    voice: AnalyserNode | null;
+    /** Told whenever she comes into sight or leaves it. */
+    onShown: (shown: boolean) => void;
+  }
+  let { companionId, label, turn, movements, voice, onShown }: Props = $props();
+
+  type Status = { phase: 'loading'; percent: number }
+    | { phase: 'ready' | 'interrupted' | 'no_avatar' }
+    | { phase: 'failed'; message: string };
+
+  let frame = $state<HTMLDivElement | null>(null);
+  let stage = $state.raw<EmbodimentStage | null>(null);
+  let status = $state.raw<Status>({ phase: 'loading', percent: 0 });
+  let attempt = $state(0);
+  let pageVisible = $state(document.visibilityState === 'visible');
+  const ready = $derived(status.phase === 'ready');
+
+  $effect(() => {
+    void attempt;
+    if (!frame) return;
+    const life = new AbortController();
+    void mount(frame, new AvatarSource(companionId, openWithFleetSession), life.signal);
+    return () => { life.abort(); };
+  });
+
+  async function mount(target: HTMLDivElement, source: AvatarSource, signal: AbortSignal): Promise<void> {
+    // A canvas that has given up its graphics context never draws again, so every stage gets a new one.
+    const canvas = document.createElement('canvas');
+    let shown = false;
+    let interrupted = false;
+    const report = (next: Status): void => { if (!signal.aborted) status = next; };
+    const fail = (error: unknown): void => {
+      report({
+        phase: 'failed',
+        message: error instanceof AvatarModelError ? error.message : `${label} could not be shown in 3D.`,
+      });
+    };
+    report({ phase: 'loading', percent: 0 });
+    try {
+      const manifest = await source.manifest(signal);
+      if (signal.aborted) return;
+      if (!manifest) {
+        report({ phase: 'no_avatar' });
+        return;
+      }
+      // Keeps three.js away from every page and every companion that does not need it.
+      const { createEmbodimentStage } = await import('$companion/embodiment/index.js');
+      if (signal.aborted) return;
+      canvas.tabIndex = 0;
+      canvas.setAttribute('role', 'img');
+      canvas.setAttribute('aria-label', `${label} in 3D. Drag to look around, pinch or scroll to come closer. Arrow keys, plus and minus do the same.`);
+      canvas.addEventListener('contextmenu', (event) => { event.preventDefault(); });
+      target.append(canvas);
+      let created: EmbodimentStage;
+      try {
+        created = createEmbodimentStage(canvas, {
+          onInterrupted: (now) => {
+            interrupted = now;
+            report(now ? { phase: 'interrupted' } : shown ? { phase: 'ready' } : { phase: 'loading', percent: 100 });
+          },
+          onFailed: fail,
+        });
+      } catch {
+        canvas.remove();
+        report({ phase: 'failed', message: `This browser cannot draw ${label} in 3D (WebGL is off or missing). You can still talk with ${label}.` });
+        return;
+      }
+      signal.addEventListener('abort', () => {
+        created.dispose();
+        canvas.remove();
+        stage = null;
+      });
+      stage = created;
+      await showAvatar(created, source, manifest, {
+        signal,
+        onProgress: (share) => {
+          const percent = Math.floor(share * 100);
+          if (status.phase === 'loading' && status.percent !== percent) report({ phase: 'loading', percent });
+        },
+      });
+      shown = true;
+      if (!interrupted) report({ phase: 'ready' });
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  $effect(() => { stage?.setTurn(turn); });
+  $effect(() => { stage?.setSpeech(voice); });
+  // The subtitles lie over the lower part of the picture.
+  $effect(() => { stage?.setView('portrait', { top: 0, bottom: 0.12 }); });
+  // The stage ignores what it has acted out before.
+  $effect(() => { if (ready) for (const movement of movements) stage?.act(movement); });
+  $effect(() => {
+    if (!stage) return;
+    const lessMotion = matchMedia('(prefers-reduced-motion: reduce)');
+    const follow = (): void => { stage?.setStill(lessMotion.matches); };
+    follow();
+    lessMotion.addEventListener('change', follow);
+    return () => { lessMotion.removeEventListener('change', follow); };
+  });
+  $effect(() => {
+    if (!ready || !pageVisible) return;
+    onShown(true);
+    return () => { onShown(false); };
+  });
+</script>
+
+<svelte:document onvisibilitychange={() => { pageVisible = document.visibilityState === 'visible'; }} />
+
+<div class="presence-stage" data-stage={status.phase}>
+  <div class="presence-canvas" bind:this={frame}></div>
+  {#if status.phase === 'loading'}
+    <div class="presence-stage-notice" role="status">
+      <p>{status.percent < 100 ? `${label} is on the way…` : 'Almost there…'}</p>
+      <progress max="100" value={status.percent} aria-label="Loading"></progress>
+    </div>
+  {:else if status.phase === 'interrupted'}
+    <div class="presence-stage-notice" role="status"><p>The picture was interrupted. One moment…</p></div>
+  {:else if status.phase === 'no_avatar'}
+    <div class="presence-stage-notice" role="status">
+      <span class="presence-initial" aria-hidden="true">{label.trim().charAt(0).toUpperCase()}</span>
+      <p>{label} has no avatar yet. You can still talk here.</p>
+    </div>
+  {:else if status.phase === 'failed'}
+    <div class="presence-stage-notice" role="alert">
+      <p>{status.message}</p>
+      <button type="button" class="garden-action" onclick={() => { attempt += 1; }}>Try again</button>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .presence-stage,
+  .presence-canvas {
+    position: absolute;
+    inset: 0;
+  }
+
+  /* The wall of her studio, so that nothing flashes when the picture arrives. */
+  .presence-stage {
+    background: radial-gradient(ellipse 50% 50% at 50% 42%, #4c505c, #22252d);
+    color: #f6f1e7;
+  }
+
+  .presence-canvas :global(canvas) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    transition: opacity 700ms ease;
+    touch-action: none;
+    user-select: none;
+  }
+
+  .presence-stage[data-stage='ready'] :global(canvas) { opacity: 1; }
+  .presence-stage[data-stage='interrupted'] :global(canvas) { opacity: 0.35; }
+  .presence-canvas :global(canvas:focus-visible) {
+    outline: 2px solid var(--color-gold-500);
+    outline-offset: -4px;
+  }
+
+  .presence-stage-notice {
+    position: absolute;
+    inset: 0 1.5rem;
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 1rem;
+    text-align: center;
+    line-height: 1.6;
+  }
+
+  .presence-stage-notice p { max-width: 26rem; }
+  .presence-stage-notice progress { width: 11rem; height: 3px; accent-color: var(--color-gold-500); }
+
+  .presence-initial {
+    display: grid;
+    width: 6rem;
+    height: 6rem;
+    place-items: center;
+    border-radius: 50%;
+    background: rgb(246 228 187 / 0.16);
+    font-family: var(--font-serif);
+    font-size: 2.75rem;
+  }
+</style>

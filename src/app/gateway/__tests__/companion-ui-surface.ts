@@ -145,6 +145,19 @@ class SurfaceFleetAuthority {
     this.lookups = 'answered';
   }
 
+  /** The companions a session may read; like the store, it refuses only a session that is not good at all. */
+  async resolvePortal(sessionToken: string, companionIds: readonly CompanionId[]) {
+    const session = this.sessions.get(sessionToken);
+    if (!session || session.ended) throw new FleetAuthorizationDeniedError(session?.ended ?? 'session_absent');
+    const readable = await Promise.all(companionIds.map(companionId => (
+      this.resolveAuthorizationContext({ sessionToken, companionId, audience: 'fleet', action: 'companion.read' })
+        .then(() => [{ companionId, gardenLinkEligible: true }], (error: unknown) => {
+          if (error instanceof FleetAuthorizationDeniedError) return [];
+          throw error;
+        }))));
+    return { companions: readable.flat() };
+  }
+
   async resolveAuthorizationContext(input: unknown): Promise<FleetAuthorizationContext> {
     const request = input as FleetAuthorizationRequest;
     this.resolved.push(request);
@@ -585,7 +598,9 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     fleetAuthRequestCapabilityVerifier: verifier,
     fleetAuthRequestCapabilityReplay: { consume: async () => ({ outcome: 'consumed' }) },
     fleetAuthGardenDoorAuthorizationAudit: { record: async () => undefined },
-    fleetPortalAuthorization: { resolve: async () => ({ companions: [] }) },
+    fleetPortalAuthorization: {
+      resolve: (input: { sessionToken: string }) => authority.resolvePortal(input.sessionToken, [...agents.keys()]),
+    },
     fleetPortalIcpPosture: createGatewayFleetIcpPosture({
       fleetCompanionIds: [...agents.keys()],
       reportReadFailure: () => undefined,
@@ -605,14 +620,17 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
   if (!server) throw new Error('the gateway API surface did not start');
 
   const sockets: SurfaceSocket[] = [];
+  /** One raw upgrade, and whatever comes of it is the caller's to handle. */
+  const dial = (companionId: string, headers: Record<string, string | string[]>): WebSocket => new WebSocket(
+    `ws://127.0.0.1:${port}/companion-ui/companions/${companionId}/ws`,
+    { headers: { Host: new URL(SURFACE_ORIGIN).host, Origin: SURFACE_ORIGIN, ...headers } as Record<string, string> },
+  );
   /** Opens one raw upgrade; resolves to the socket, or to the HTTP status that refused it. */
   const upgrade = async (
     companionId: string,
     headers: Record<string, string | string[]>,
   ): Promise<SurfaceSocket | number> => {
-    const socket = new WebSocket(`ws://127.0.0.1:${port}/companion-ui/companions/${companionId}/ws`, {
-      headers: { Host: new URL(SURFACE_ORIGIN).host, Origin: SURFACE_ORIGIN, ...headers } as Record<string, string>,
-    });
+    const socket = dial(companionId, headers);
     const client = new SurfaceSocket(socket);
     return await new Promise((resolve, reject) => {
       socket.once('open', () => { sockets.push(client); resolve(client); });
@@ -659,6 +677,7 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     contactIds,
     eventBus,
     relay,
+    dial,
     upgrade,
     askRaw,
     upgradeRaw,

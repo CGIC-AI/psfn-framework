@@ -3,7 +3,8 @@
 A companion can have a body: a 3D figure that a screen draws from private files.
 The agent decides what the body does, the gateway delivers that and serves the
 files, and a screen draws it. This page is the contract between the three. The
-screen in this repository is the [Companion UI](companion-ui.md).
+screens in this repository are the [Companion UI](companion-ui.md) and, with the
+same code, the [Presence page of the Garden](../apps/garden.md#presence).
 
 The names, types and addresses are in two files that browser code can import:
 [`embodiment-action.ts`](../../src/shared/contracts/embodiment-action.ts) and

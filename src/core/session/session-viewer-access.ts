@@ -85,6 +85,23 @@ export interface SessionPrivacyLookup {
 }
 
 /**
+ * The lookup for one listing. Its items mostly share a few conversations and
+ * every answer reads the session index anew, so each is asked for once.
+ */
+export function createListingPrivacyLookup(sessions: SessionPrivacyLookup): SessionPrivacyLookup {
+  const answers = new Map<string, ReturnType<SessionPrivacyLookup['getSessionStoredPrivacy']>>();
+  return {
+    getSessionStoredPrivacy: (channelId) => {
+      const known = answers.get(channelId);
+      if (known !== undefined) return known;
+      const answer = sessions.getSessionStoredPrivacy(channelId);
+      answers.set(channelId, answer);
+      return answer;
+    },
+  };
+}
+
+/**
  * Gate for a surface that reads one persisted session by channel or session
  * id (raw recent messages, focus transcripts, wake_return writes), or a record
  * that belongs to one (scheduled items, automata tasks, journal notes). The

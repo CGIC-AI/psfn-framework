@@ -3,7 +3,10 @@ import { CANONICAL_TOOL_SURFACE_DESCRIPTIONS } from '../../../core/agent/tool-su
 import type { AgentToolResult } from '../../pi-agent/index.js';
 import type { SubstrateAgentTool } from '../../pi-agent/index.js';
 import type { JournalOperations } from './ops.js';
-import type { SessionPrivacyLookup } from '../../../core/session/session-viewer-access.js';
+import {
+  createListingPrivacyLookup,
+  type SessionPrivacyLookup,
+} from '../../../core/session/session-viewer-access.js';
 import { textResult, textResultWithError } from '../../../core/tools/results.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import { requireNonEmptyString } from '../../../shared/utils/strings.js';
@@ -186,9 +189,10 @@ async function visibleNotePaths(
   paths: readonly string[],
 ): Promise<string[]> {
   const visible: string[] = [];
+  const lookup = createListingPrivacyLookup(sessions);
   for (const path of paths) {
     const provenance = await ops.readProvenance(path);
-    if (provenance && canViewerReadJournalNote(sessions, provenance)) visible.push(path);
+    if (provenance && canViewerReadJournalNote(lookup, provenance)) visible.push(path);
   }
   return visible;
 }

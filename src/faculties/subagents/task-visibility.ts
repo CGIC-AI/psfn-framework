@@ -1,5 +1,6 @@
 import {
   canViewerReadStoredSession,
+  createListingPrivacyLookup,
   resolveViewerContextFromRequest,
   viewerAdmitsSensitivity,
   type SessionPrivacyLookup,
@@ -32,7 +33,8 @@ export function partitionSubagentTaskViews(
   sessions: SessionPrivacyLookup,
   views: readonly SubagentRuntimeTaskView[],
 ): { visible: SubagentRuntimeTaskView[]; withheldCount: number } {
-  const visible = views.filter(view => canViewerSeeSubagentTask(sessions, view.task));
+  const lookup = createListingPrivacyLookup(sessions);
+  const visible = views.filter(view => canViewerSeeSubagentTask(lookup, view.task));
   return { visible, withheldCount: views.length - visible.length };
 }
 

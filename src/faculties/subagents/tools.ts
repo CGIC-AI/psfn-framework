@@ -8,7 +8,7 @@ import type { SubagentControlPort } from './port.js';
 import { textResult, textResultWithError } from '../../core/tools/results.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import { getRequestContext } from '../../primitives/llm/request-context.js';
-import type { SessionPrivacyLookup } from '../../core/session/session-viewer-access.js';
+import { createListingPrivacyLookup, type SessionPrivacyLookup } from '../../core/session/session-viewer-access.js';
 import { buildSubagentWorkSpec } from './work-spec.js';
 import {
   canViewerSeeSubagentTask,
@@ -235,7 +235,8 @@ export function createSubagentTool(
               normalizeRequiredText(params.task_query, 'task_query'),
               params.task_limit,
             );
-            const tasks = discovered.filter(task => canViewerSeeSubagentTask(sessions, task));
+            const lookup = createListingPrivacyLookup(sessions);
+            const tasks = discovered.filter(task => canViewerSeeSubagentTask(lookup, task));
             const withheld = discovered.length - tasks.length;
             return textResult(formatPayload({
               action,

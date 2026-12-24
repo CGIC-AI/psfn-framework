@@ -1,5 +1,6 @@
 import {
   canViewerReadStoredSession,
+  createListingPrivacyLookup,
   resolveViewerContextFromRequest,
   type SessionPrivacyLookup,
 } from '../session/session-viewer-access.js';
@@ -28,7 +29,8 @@ export function partitionScheduledItemsForViewer<T extends { channelId: string }
   sessions: SessionPrivacyLookup | undefined,
   items: readonly T[],
 ): { visible: T[]; withheldCount: number } {
-  const visible = items.filter(item => canViewerSeeScheduledItem(sessions, item));
+  const lookup = sessions && createListingPrivacyLookup(sessions);
+  const visible = items.filter(item => canViewerSeeScheduledItem(lookup, item));
   return { visible, withheldCount: items.length - visible.length };
 }
 

@@ -270,6 +270,47 @@ describe('what was written in a private DM, read from another conversation', () 
     });
   });
 
+  it('asks about a conversation once per listing, however many items belong to it', async () => {
+    const channelIds = Array.from({ length: 20 }, (_, index) => (index % 2 === 0 ? HUMAN_DM : ORDINARY_ROOM));
+    const schedule = createScheduleTool(fromPartial({
+      sessions: manager,
+      scheduler: { listTasks: () => [] },
+      reflectionPolicyStore: { load: () => ({ templates: [] }) },
+      pendingFollowUpStore: { list: async () => channelIds.map(channelId => ({ channelId, content: SECRET })) },
+    }));
+    const tasks = channelIds.map(channelId => ({ sourceContext: { channelId }, task: SECRET }));
+    const automata = createSubagentTool(fromPartial({
+      getRuntimeSnapshot: () => ({ activeCount: 0, activeTasks: [], recentTasks: tasks.map(task => ({ task })) }),
+      discover: async () => tasks,
+    }), manager);
+    let journal: SubstrateAgentTool | undefined;
+    registerMarkdownJournalTools(
+      fromPartial({ registerTool: (registered: SubstrateAgentTool) => { journal = registered; } }),
+      dir,
+      manager,
+    );
+    for (const path of ['evening', 'night', 'morning']) {
+      await call(journal!, DM_ITSELF, { action: 'write', path, content: SECRET });
+    }
+    const lookup = vi.spyOn(manager, 'getSessionStoredPrivacy');
+
+    const listings: Array<[SubstrateAgentTool, Record<string, unknown>]> = [
+      [schedule, { action: 'list' }],
+      [automata, { action: 'status' }],
+      [automata, { action: 'discover', task_query: 'harbor' }],
+    ];
+    for (const [tool, params] of listings) {
+      lookup.mockClear();
+      const listed = await call(tool, TRUSTED_ROOM, params);
+      expect(listed).toContain('"withheldByVisibility": 10');
+      expect(listed).toContain(SECRET);
+      expect(lookup.mock.calls).toEqual([[HUMAN_DM], [ORDINARY_ROOM]]);
+    }
+    lookup.mockClear();
+    expect(await call(journal!, OWNER_IN_PRIVATE, { action: 'list' })).toContain('morning');
+    expect(lookup.mock.calls).toEqual([[HUMAN_DM]]);
+  });
+
   it('counts every other conversation as private when no stored privacy can be looked up', async () => {
     const tool = scheduleToolWithFollowUpIn(HUMAN_DM, undefined);
     expect(await call(tool, TRUSTED_ROOM, { action: 'list' })).toContain('"withheldByVisibility": 1');

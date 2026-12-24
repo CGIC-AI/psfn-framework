@@ -1,5 +1,9 @@
 import { createDeepgramStreamingSttConnector, type DeepgramStreamingSttConfig } from './deepgram-stream.js';
 import {
+  createElevenLabsStreamingSttConnector,
+  type ElevenLabsStreamingSttConfig,
+} from './elevenlabs-stream.js';
+import {
   createSpeechServerSttConnector,
   isSpeechServerConfigured,
   resolveSpeechServerConfig,
@@ -21,6 +25,7 @@ export {
 
 export interface StreamingSttConfigByProvider {
   deepgram: DeepgramStreamingSttConfig;
+  elevenlabs: ElevenLabsStreamingSttConfig;
   speech_server: SpeechServerSttConfig;
   [provider: string]: unknown;
 }
@@ -42,6 +47,9 @@ export interface StreamingSttProviderRuntimeConfig {
   deepgramApiKey?: string;
   deepgramModel?: string;
   deepgramSttEndpoint?: string;
+  elevenLabsApiKey?: string;
+  elevenLabsSttModelId?: string;
+  elevenLabsEndpointBase?: string;
   speechServerUrl?: string;
   speechServerApiKey?: string;
   speechServerSttModel?: string;
@@ -96,6 +104,28 @@ const providerRegistrations = new Map<string, AnyStreamingSttProviderRegistratio
         model,
         endpoint,
       };
+    },
+  }],
+  ['elevenlabs', {
+    createConnector: createElevenLabsStreamingSttConnector,
+    metadata: {
+      isConfigured: (config) => Boolean(config.elevenLabsApiKey?.trim()),
+      eligibility: { requiredTokens: ['external.web'] },
+    },
+    resolveRuntimeConfig: (config) => {
+      const apiKey = config.elevenLabsApiKey?.trim();
+      if (!apiKey) {
+        throw new Error('ElevenLabs STT provider selected but ELEVENLABS_API_KEY is not configured');
+      }
+      const model = config.elevenLabsSttModelId?.trim();
+      if (!model) {
+        throw new Error('ElevenLabs STT provider selected but elevenLabsSttModelId is not configured in settings.json');
+      }
+      const endpointBase = config.elevenLabsEndpointBase?.trim();
+      if (!endpointBase) {
+        throw new Error('ElevenLabs STT provider selected but elevenLabsEndpointBase is not configured in settings.json');
+      }
+      return { apiKey, model, endpointBase };
     },
   }],
   ['speech_server', {

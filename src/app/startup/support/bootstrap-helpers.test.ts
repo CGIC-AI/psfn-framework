@@ -1002,6 +1002,24 @@ describe('the speech server as voice provider', () => {
   });
 });
 
+describe('ElevenLabs Scribe as voice provider', () => {
+  it('hears with the ElevenLabs key alone; a voice is only needed to speak', () => {
+    const { gate: eligibilityGate } = createMutableEligibilityGate(['external.web']);
+    const config = fromPartial<SubstrateConfig>({
+      sttProvider: 'elevenlabs',
+      ttsProvider: 'elevenlabs',
+      elevenLabsApiKey: 'invented-key',
+      elevenLabsSttModelId: 'scribe-test',
+      elevenLabsEndpointBase: 'https://elevenlabs.example.test/v1',
+    });
+
+    expect(resolveRuntimeVoiceProviderGate(config, { requireElevenLabsVoiceId: true })).toMatchObject({
+      sttEnabled: true, ttsEnabled: false,
+    });
+    expect(createRuntimeVoiceSttConnector(config, { eligibilityGate })?.connector.id).toBe('elevenlabs');
+  });
+});
+
 describe('installPromotedToolsPersistenceHook', () => {
   const tempDirs: string[] = [];
 

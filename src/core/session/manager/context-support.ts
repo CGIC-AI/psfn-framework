@@ -3,6 +3,7 @@ import {
   buildAuthenticityProvenance,
   DERIVED_DETAIL_LOSS_NOTE,
 } from '../../../shared/authenticity-provenance.js';
+import { RESPONSE_CONTROL_TOOL_NAME } from '../../../shared/agent-response-disposition.js';
 import type { ChannelMeta } from '../../../system/trust/policy.js';
 import type { ChannelPrivacy } from '../../../system/trust/context-envelope.js';
 import type { UserContinuityStore } from '../continuity.js';
@@ -18,7 +19,8 @@ import {
   parseToolObservationMetadata,
   type ToolObservationMetadata,
 } from '../tool-observation.js';
-import { BODY_MOVEMENT_LEAD, readBodyMovement } from '../body-movement.js';
+import { BODY_MOVEMENT_LEAD, bodyMovementLine, readBodyMovement } from '../body-movement.js';
+import { resolveSessionEntryTurnContext } from '../turn-provenance.js';
 import {
   isUntrustedVisibility,
   parseChannelVisibility,
@@ -74,6 +76,42 @@ function renderImageToolHistoryProvenance(
 function renderBodyMovementHistory(metadata: ToolObservationMetadata): string | null {
   const movement = readBodyMovement(metadata);
   return movement ? `[Your body in that turn] ${BODY_MOVEMENT_LEAD}${movement}` : null;
+}
+
+/**
+ * Stands behind a message that she answered with a movement alone. That answer has no message of hers, so without the
+ * note the next question joins this one, and she concludes that she cannot answer without words.
+ */
+const ANSWERED_BY_MOVEMENT = '[You answered this with a movement, without words.]';
+
+/** One damaged row must not end the conversation, so it belongs to no turn. */
+function turnIdOf(entry: SessionEntry): string | null {
+  try {
+    return resolveSessionEntryTurnContext(entry).turnId;
+  } catch {
+    return null;
+  }
+}
+
+/** The turns in which she moved and wrote nothing, on purpose. Words of hers in the same turn were an answer. */
+function turnsAnsweredByMovement(entries: readonly SessionEntry[]): ReadonlySet<string | null> {
+  const moved = new Set<string | null>();
+  const silent = new Set<string | null>();
+  for (const entry of entries) {
+    if (entry.role === 'assistant') {
+      if (silent.size > 0) silent.delete(turnIdOf(entry));
+    } else if (bodyMovementLine(entry) !== null) {
+      moved.add(turnIdOf(entry));
+    } else if (
+      entry.role === 'tool'
+      && entry.authorName === RESPONSE_CONTROL_TOOL_NAME
+      && parseToolObservationMetadata(entry.metadata)?.isError === false
+    ) {
+      silent.add(turnIdOf(entry));
+    }
+  }
+  silent.delete(null);
+  return new Set([...silent].filter(turnId => moved.has(turnId)));
 }
 
 // Minute-resolution provenance stamp for rendered history. Returns undefined on
@@ -362,6 +400,7 @@ export function entriesToMessages(
   const renderEntries = interleaveMirrorEntriesChronologically(
     filterSupersededTemporalWakeupRefreshers(entries),
   );
+  const answeredByMovement = turnsAnsweredByMovement(renderEntries);
   for (const entry of renderEntries) {
     const isCapabilityTierChangeNotice = isCanonicalCapabilityTierChangeNotice(entry);
     if (isNonConversationalSessionEntry(entry)) {
@@ -435,6 +474,9 @@ export function entriesToMessages(
     // disable the security boundary around public transcript text.
     if (isUntrustedVisibility(visibility)) {
       content = wrapUntrustedContext(content);
+    }
+    if (role === 'user' && answeredByMovement.size > 0 && answeredByMovement.has(turnIdOf(entry))) {
+      content += `\n${ANSWERED_BY_MOVEMENT}`;
     }
     const provenance = provenanceForEntry(
       entry,

@@ -78,12 +78,14 @@ whose replies are read aloud (`speech.v1`) has her write words that can be spoke
 exists on every capability tier. Every field is optional, but one must be given.
 What she leaves out stays as it is. Her choice shows at once and holds for 6
 seconds, or for 0.5 to 30 seconds as she likes. The result says whether a screen
-that can show it is connected, and never claims that anyone looked. What she did
-stays in the conversation, so that a turn later she still knows she waved. Her
-memory, her nightly review and the summaries of past episodes read it too, marked
-`[body movement]`: a sentence like "I waved to you" is then true for them and not
-an invention. After six movements in 30 seconds she has to wait. Shards and
-subagents cannot move her.
+that can show it is connected, and never claims that anyone looked. A movement
+can be her whole answer: she then ends the turn with `response_control`, and the
+page shows the movement and no message. What she did stays in the conversation,
+so that a turn later she still knows that she waved, or that she answered with a
+nod and no words. Her memory, her nightly review and the summaries of past
+episodes read it too, marked `[body movement]`: a sentence like "I waved to you"
+is then true for them and not an invention. After six movements in 30 seconds
+she has to wait. Shards and subagents cannot move her.
 
 **Her feelings do**, in between. After each turn, fixed rules pick an expression
 for her emotional state; no model is asked. The labels of that state decide. If

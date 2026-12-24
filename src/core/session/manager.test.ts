@@ -1245,6 +1245,41 @@ describe('SessionManager', () => {
     expect(await history()).toContain('[Your body in that turn] You show joy at 0.7, gesture wave, for 4 seconds.');
   });
 
+  it.each([
+    ['moved and wrote nothing', { silence: 'accepted' }, true],
+    ['wrote words after all', { silence: 'accepted', words: '*nods*' }, false],
+    ['was refused the silence and the turn broke off', { silence: 'refused' }, false],
+    ['kept silent and did not move', { silence: 'accepted', still: true }, false],
+    ['simply answered', { words: 'Yes.' }, false],
+  ] as const)('tells her later whether a movement was her whole answer: she %s', async (_label, turn: {
+    silence?: 'accepted' | 'refused'; still?: boolean; words?: string;
+  }, wordless) => {
+    const mgr = new SessionManager(store, makeConfig());
+    const nod = 'You show neutral at 0.7, gesture nod, for 4 seconds.';
+    const nodding = { turnId: createTurnId(), requestId: 'req-nod', sourceMessageId: 'msg-nod' };
+    mgr.recordUserMessage('ch1', 'Just nod, no words please.', 'u1', 'User', undefined, undefined, nodding);
+    if (!turn.still) {
+      mgr.recordToolObservation('ch1', { toolName: 'embody', toolCallId: 'nod', isError: false, content: nod }, undefined, nodding);
+    }
+    if (turn.silence) {
+      mgr.recordToolObservation('ch1', {
+        toolName: 'response_control', toolCallId: 'silence', isError: turn.silence === 'refused', content: '{}',
+      }, undefined, nodding);
+    }
+    if (turn.words) mgr.recordAssistantMessage('ch1', turn.words, undefined, undefined, undefined, nodding);
+    const next = { turnId: createTurnId(), requestId: 'req-next', sourceMessageId: 'msg-next' };
+    mgr.recordUserMessage('ch1', 'What is the capital of France?', 'u1', 'User', undefined, undefined, next);
+    mgr.recordAssistantMessage('ch1', 'Paris.', undefined, undefined, undefined, next);
+
+    const history = (await mgr.buildContext('ch1', 'System prompt', '')).messages.map(message => message.content).join('\n');
+    expect(history.includes(`[Your body in that turn] ${nod}`)).toBe(!turn.still);
+    expect(history.split('[You answered this with a movement, without words.]')).toHaveLength(wordless ? 2 : 1);
+    if (wordless) {
+      // Between the two questions, which stand in one message: the second one must not look like the end of the first.
+      expect(history).toMatch(/no words please\.\n\[You answered this[^\n]+\]\n(?:\[[^\n\]]+\] )?What is the capital/u);
+    }
+  });
+
   it('stores role-envelope previews without leaking hidden body text into history or search', async () => {
     const config = makeConfig();
     const searchableStore = new SessionStore(dir, { transcriptProjection: createInMemoryTranscriptProjection() });

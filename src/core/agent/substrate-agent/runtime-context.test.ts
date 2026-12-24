@@ -1713,6 +1713,7 @@ describe('runtime subject identity', () => {
     for (const style of ['concise', 'expressive'] as const) {
       const prompt = rendered(style);
       expect(prompt.includes('<body_on_screen>The Participant sees your body on their screen right now.')).toBe(seen);
+      expect(prompt.includes('the movement can be your whole answer: call response_control with no_reply')).toBe(seen);
       expect(prompt.includes('<voice_delivery>')).toBe(heard);
     }
   });

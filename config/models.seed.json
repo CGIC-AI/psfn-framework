@@ -223,7 +223,6 @@
         "supportsReasoning": true
       },
       "tuning": { "maxOutputTokens": 8192 },
-      "routing": { "providerOrder": ["provider-a", "provider-b"] },
       "cost": { "inputPer1MUsd": 1, "outputPer1MUsd": 2 }
     },
     {

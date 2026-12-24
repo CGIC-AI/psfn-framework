@@ -500,8 +500,8 @@ export function App() {
   async function renewSession(): Promise<boolean> {
     const session = fleetSessionRef.current;
     const store = storeRef.current;
-    const conversing = ({ phase, liveUser }: HubStreamState) => phase === 'responding' || liveUser !== null
-      || browserMic.state.phase === 'requesting' || voicePlayback.active || z02Link.state.phase === 'linked';
+    const conversing = ({ phase, liveUser, voicePlayback: { bracketOpen } }: HubStreamState) => phase === 'responding'
+      || liveUser !== null || bracketOpen || browserMic.state.phase === 'requesting' || voicePlayback.active || z02Link.state.phase === 'linked';
     if (!session?.renewalDue(conversing(streamState))) return false;
     // Somebody may have begun to speak, and no word of it is known yet. Listening ends first, and shows whether there was one.
     const paused = await browserMic.pause();

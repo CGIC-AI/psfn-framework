@@ -303,6 +303,24 @@ describe('A browser that hears her', () => {
     await expect(mute.say('Hello?')).resolves.toMatchObject({ ok: true });
   });
 
+  /** Every companion waits while the one gateway process works on a reply. */
+  it.each(['.', ',', '!?', 'a.'])('holds up nobody over a reply with a long row of %j', async mark => {
+    surface.agent(COMPANION_ONE).respond = async () => `Here you are: ${mark.repeat(20_000 / mark.length)}`;
+    const { socket } = await open(PERSON_ONE, 'speech.v1');
+    let longest = 0;
+    let last = performance.now();
+    const clock = setInterval(() => {
+      longest = Math.max(longest, performance.now() - last);
+      last = performance.now();
+    }, 1);
+    await socket.say('Give me a long row of them.');
+    await eventually(() => expect(provider.spoken.length + socket.frames.filter(
+      frame => (frame.event as { type?: string } | undefined)?.type === 'error-event',
+    ).length).toBeGreaterThan(0));
+    clearInterval(clock);
+    expect(longest).toBeLessThan(300);
+  });
+
   it('keeps the reply in the chat when she cannot be heard, and says so once', async () => {
     provider.state.speechStatus = 400;
     const { socket } = await open(PERSON_ONE, 'speech.v1');

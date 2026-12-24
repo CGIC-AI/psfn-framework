@@ -1,9 +1,13 @@
 import type { LLMProviderPort } from '../../agent/contracts.js';
 import type { ReflectionTemplate } from '../reflection-policy.js';
 import { runDeliberation } from '../../../primitives/llm/deliberation.js';
-import type { DeliberationResult, DeliberationStageDefinition } from '../../../primitives/llm/deliberation.js';
+import type {
+  DeliberationResult,
+  DeliberationStageDefinition,
+  DeliberationTurn,
+} from '../../../primitives/llm/deliberation.js';
 import type { ValuesDeliberationMetadata } from '../../../faculties/values/store.js';
-import type { ContextMessage, CorrelationMetadata } from '../../../shared/contracts/runtime.js';
+import type { CorrelationMetadata } from '../../../shared/contracts/runtime.js';
 import type { OwnTimeDeliberationCaps, OwnTimeDeliberationShape } from './own-time-deliberation-caps.js';
 import type { RetryConfig } from '../../../primitives/llm/retry.js';
 import {
@@ -41,73 +45,50 @@ export interface RunExperientialTemplateDeliberationInput {
   toDeliberationMetadata(result: DeliberationResult): ValuesDeliberationMetadata;
 }
 
-const buildExperientialEvidenceMessages = (
-  template: ReflectionTemplate,
-  prompt: string,
-): { systemPrompt: string; messages: ContextMessage[] } => ({
-  systemPrompt:
+const buildStageInstruction = (template: ReflectionTemplate, stage: string, task: string): string => [
+  `Template: ${template.name} (${template.id})`,
+  `Stage: ${stage}`,
+  task,
+].join('\n\n');
+
+const buildExperientialEvidenceTurn = (template: ReflectionTemplate): DeliberationTurn => ({
+  earlierOutputs: [],
+  instruction: buildStageInstruction(
+    template,
+    'evidence',
     `This is my evidence pass on my "${template.name}" reflection. `
     + 'I gather only what is directly grounded in the reflection context in front of me — '
     + 'three to six honest observations, no speculation and nothing I cannot support.',
-  messages: [{
-    role: 'user',
-    content: [
-      `Template: ${template.name} (${template.id})`,
-      'Stage: evidence',
-      'Reflection context:',
-      prompt,
-    ].join('\n\n'),
-  }],
+  ),
 });
 
-const buildExperientialSynthesisMessages = (
-  template: ReflectionTemplate,
-  prompt: string,
-  evidence: string,
-): { systemPrompt: string; messages: ContextMessage[] } => ({
-  systemPrompt:
+const buildExperientialSynthesisTurn = (template: ReflectionTemplate, evidence: string): DeliberationTurn => ({
+  earlierOutputs: [`Grounded evidence:\n\n${evidence}`],
+  instruction: buildStageInstruction(
+    template,
+    'synthesis',
     `This is my synthesis pass on my "${template.name}" reflection. `
     + 'I write a grounded reflection using only the evidence I gathered, in two to five sentences, '
     + 'and I say plainly where the evidence is only partial rather than forcing a neat story over it.',
-  messages: [{
-    role: 'user',
-    content: [
-      `Template: ${template.name} (${template.id})`,
-      'Stage: synthesis',
-      'Original reflection context:',
-      prompt,
-      'Grounded evidence:',
-      evidence,
-    ].join('\n\n'),
-  }],
+  ),
 });
 
-const buildExperientialContradictionMessages = (
+const buildExperientialContradictionTurn = (
   template: ReflectionTemplate,
-  prompt: string,
   evidence: string,
   synthesis: string,
-): { systemPrompt: string; messages: ContextMessage[] } => ({
-  systemPrompt:
+): DeliberationTurn => ({
+  earlierOutputs: [`Grounded evidence:\n\n${evidence}`, `Candidate reflection:\n\n${synthesis}`],
+  instruction: buildStageInstruction(
+    template,
+    'contradiction',
     `This is my contradiction pass on my "${template.name}" reflection — I keep myself honest. `
     + 'I compare my candidate reflection against the grounded evidence. '
     + 'Return strict JSON with keys "revisedReflection" and "unsupportedClaims". '
     + '"unsupportedClaims" must be an array of objects with "claim", "reason", and "confidence" in [0,1]. '
-    + 'If every claim is supported, return an empty array and preserve the reflection.',
-  messages: [{
-    role: 'user',
-    content: [
-      `Template: ${template.name} (${template.id})`,
-      'Stage: contradiction',
-      'Original reflection context:',
-      prompt,
-      'Grounded evidence:',
-      evidence,
-      'Candidate reflection:',
-      synthesis,
-      'Return JSON only.',
-    ].join('\n\n'),
-  }],
+    + 'If every claim is supported, return an empty array and preserve the reflection.'
+    + '\n\nReturn JSON only.',
+  ),
 });
 
 const parseExperientialContradictionResponse = (
@@ -159,23 +140,21 @@ const buildExperientialDeliberationStages = (
   {
     name: 'evidence',
     purpose: template.deliberation?.voices?.[0] ?? 'background',
-    buildTurn: ({ prompt }) => buildExperientialEvidenceMessages(template, prompt),
+    buildTurn: () => buildExperientialEvidenceTurn(template),
   },
   {
     name: 'synthesis',
     purpose: template.deliberation?.voices?.[1] ?? template.deliberation?.voices?.[0] ?? 'reasoning',
-    buildTurn: ({ prompt, stageOutputs }) => buildExperientialSynthesisMessages(
+    buildTurn: ({ prompt, stageOutputs }) => buildExperientialSynthesisTurn(
       template,
-      prompt,
       stageOutputs.evidence || prompt,
     ),
   },
   {
     name: 'contradiction',
     purpose: 'reasoning',
-    buildTurn: ({ prompt, stageOutputs }) => buildExperientialContradictionMessages(
+    buildTurn: ({ prompt, stageOutputs }) => buildExperientialContradictionTurn(
       template,
-      prompt,
       stageOutputs.evidence || prompt,
       stageOutputs.synthesis || stageOutputs.evidence || prompt,
     ),

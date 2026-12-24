@@ -860,17 +860,10 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
     expect(capturedPrompts[0]).not.toContain('SCENARIO_SENTINEL');
     expect(capturedPrompts[1]).toContain('Stage: synthesis');
     expect(capturedPrompts[2]).toContain('Stage: contradiction');
-    expect(capturedSystemPrompts).toHaveLength(3);
-    for (const systemPrompt of capturedSystemPrompts) {
-      expect(systemPrompt.startsWith(authoritativeDeliberationSystemPrompt)).toBe(true);
-      expect(systemPrompt).toContain('IMMUTABLE_POLICY_SENTINEL');
-      expect(systemPrompt).toContain('CHARACTER_IDENTITY_SENTINEL');
-      expect(systemPrompt).toContain('PERSONALITY_SENTINEL');
-      expect(systemPrompt).toContain('CURRENT_AFFECT_SENTINEL');
-    }
-    expect(capturedSystemPrompts[0]).toContain('evidence pass');
-    expect(capturedSystemPrompts[1]).toContain('synthesis pass');
-    expect(capturedSystemPrompts[2]).toContain('contradiction pass');
+    expect(capturedSystemPrompts).toEqual(Array(3).fill(authoritativeDeliberationSystemPrompt));
+    expect(capturedPrompts[0]).toContain('evidence pass');
+    expect(capturedPrompts[1]).toContain('synthesis pass');
+    expect(capturedPrompts[2]).toContain('contradiction pass');
     for (const userPrompt of capturedPrompts) {
       expect(userPrompt).not.toContain('PERSONALITY_SENTINEL');
       expect(userPrompt).not.toContain('DESCRIPTION_SENTINEL');
@@ -1022,18 +1015,14 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
 
     expect(providerContexts).toHaveLength(2);
     for (const context of providerContexts) {
-      expect(context.systemPrompt.startsWith(authoritativeDeliberationSystemPrompt)).toBe(true);
-      expect(context.systemPrompt).toContain('IMMUTABLE_POLICY_SENTINEL');
-      expect(context.systemPrompt).toContain('CHARACTER_IDENTITY_SENTINEL');
-      expect(context.systemPrompt).toContain('PERSONALITY_SENTINEL');
-      expect(context.systemPrompt).toContain('CURRENT_AFFECT_SENTINEL');
+      expect(context.systemPrompt).toBe(authoritativeDeliberationSystemPrompt);
       const userPrompt = context.messages.map(message => message.content).join('\n\n');
       expect(userPrompt).not.toContain('CHARACTER_IDENTITY_SENTINEL');
       expect(userPrompt).not.toContain('PERSONALITY_SENTINEL');
       expect(userPrompt).not.toContain('CURRENT_AFFECT_SENTINEL');
     }
-    expect(providerContexts[0]?.systemPrompt).toContain('analytical inner voice');
-    expect(providerContexts[1]?.systemPrompt).toContain('inner synthesis layer');
+    expect(providerContexts[0]?.messages.at(-1)?.content).toContain('analytical inner voice');
+    expect(providerContexts[1]?.messages.at(-1)?.content).toContain('inner synthesis layer');
   });
 
   it('does not inject appearance context into deliberation reflection prompts', async () => {
@@ -3005,7 +2994,8 @@ describe('createReflectionTemplateRuntime concern-resolution projection (Outcome
   });
 });
 
-describe('createReflectionTemplateRuntime reliability and health surfacing (ik47b.7, ik47b.16, d5e0p.11)', () => {
+// Preempted runs (ik47b.7) are tested over the real queue in app/startup/composition/reflection-preemption.test.ts.
+describe('createReflectionTemplateRuntime reliability and health surfacing (ik47b.16, d5e0p.11)', () => {
   let tempDir: string;
 
   afterEach(() => {
@@ -3038,105 +3028,6 @@ describe('createReflectionTemplateRuntime reliability and health surfacing (ik47
       snapshotRef: buildInternalStateSnapshotRef(internalState),
     };
   }
-
-  function makeModelCallPreemptedError(): Error {
-    const error = new Error('Model call on background preempted (foreground turn arrived)');
-    error.name = 'ModelCallPreemptedError';
-    return error;
-  }
-
-  it('defers and retries a reflection preempted by ModelCallPreemptedError without silent starvation', async () => {
-    tempDir = mkdtempSync(join(tmpdir(), 'reflection-preemption-retry-'));
-    const eventBus = new EventBus();
-    const scheduler = new Scheduler(eventBus, { tickIntervalMs: 50, heartbeatIntervalMs: 1_000 });
-    const { internalState, snapshotRef } = makeInternalStateFixture();
-    let callCount = 0;
-
-    const handleMessage = vi.fn<ReflectionAgent['handleMessage']>(async () => {
-      callCount += 1;
-      if (callCount === 1) {
-        throw makeModelCallPreemptedError();
-      }
-      return { content: 'Completed after preemption retry.' };
-    });
-
-    const runtime = createReflectionTemplateRuntime({
-      scheduler,
-      agentLoop: {
-        handleMessage,
-        waitForIdle: async () => undefined,
-        getCurrentInternalState: () => internalState,
-        getCurrentInternalStateSnapshotRef: () => snapshotRef,
-        getCurrentMetacognitiveFlags: () => [],
-      },
-      dataDir: tempDir,
-      runtimeOptions: {
-        eventBus,
-      },
-    });
-
-    await expect(runtime.runTemplateNow('daily-review', { deferIfBusy: true })).resolves.toMatchObject({
-      queued: true,
-      queuedVia: 'scheduler',
-    });
-    expect(handleMessage).toHaveBeenCalledTimes(1);
-
-    // Trigger the scheduled deferred one-shot task once its backoff window elapses.
-    const deferredTasks = scheduler.listTasks().filter(task => task.type === 'one-shot');
-    expect(deferredTasks).toHaveLength(1);
-    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue((deferredTasks[0]?.runAt ?? Date.now()) + 1_000);
-    try {
-      await scheduler.tick();
-    } finally {
-      nowSpy.mockRestore();
-    }
-
-    expect(handleMessage).toHaveBeenCalledTimes(2);
-    const journalEntries = new ReflectionJournalStore(resolveReflectionJournalPath(tempDir)).listRecent();
-    expect(journalEntries[0]?.reflection).toContain('Completed after preemption retry.');
-  });
-
-  it('escalates repeated scheduled reflection preemptions via runtime.health.event', async () => {
-    tempDir = mkdtempSync(join(tmpdir(), 'reflection-preemption-health-'));
-    const eventBus = new EventBus();
-    const healthEvents: Array<EventMap['runtime.health.event']> = [];
-    eventBus.on('runtime.health.event', (payload) => {
-      healthEvents.push(payload);
-    });
-
-    const scheduler = new Scheduler(eventBus, { tickIntervalMs: 50, heartbeatIntervalMs: 1_000 });
-    const { internalState, snapshotRef } = makeInternalStateFixture();
-    const handleMessage = vi.fn<ReflectionAgent['handleMessage']>(async () => {
-      throw makeModelCallPreemptedError();
-    });
-
-    const runtime = createReflectionTemplateRuntime({
-      scheduler,
-      agentLoop: {
-        handleMessage,
-        waitForIdle: async () => undefined,
-        getCurrentInternalState: () => internalState,
-        getCurrentInternalStateSnapshotRef: () => snapshotRef,
-        getCurrentMetacognitiveFlags: () => [],
-      },
-      dataDir: tempDir,
-      runtimeOptions: {
-        eventBus,
-      },
-    });
-
-    runtime.syncReflectionTasks();
-    const scheduledTask = scheduler.listTasks().find(task => task.id === 'reflection:daily-review');
-    expect(scheduledTask).toBeDefined();
-
-    // First scheduled attempt preempts and clears lastScheduledRunAt so retry isn't blocked.
-    await scheduledTask!.handler({ signal: new AbortController().signal });
-    expect(healthEvents).toHaveLength(0);
-
-    // Second scheduled attempt hits escalationThreshold and emits scheduler_task_failed health event.
-    await scheduledTask!.handler({ signal: new AbortController().signal });
-    expect(healthEvents.some(payload => payload.event.code === 'scheduler_task_failed')).toBe(true);
-  });
 
   it('emits reflection.journal_publish.failed and runtime.health.event when journal auto-publish fails', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'reflection-publish-failure-'));

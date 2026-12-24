@@ -1,12 +1,10 @@
 import {
   cpSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 import { deriveCompanionAuthToken } from '../../../boundary/gateway/companion-auth.js';
@@ -19,6 +17,7 @@ import { DEFAULT_BACKGROUND_WORK_WELFARE_CONFIG, DEFAULT_ICP_AUTONOMY_SCHEDULER_
 import {
   resolveCompanionAdminTransportSocketPath,
 } from '../../../operator/garden/transport-paths.js';
+import { mkdtempForSockets } from '../../../test-support/unix-socket-path.js';
 import {
   CERTIFICATION_COMPANION_A,
   CERTIFICATION_COMPANION_B,
@@ -366,10 +365,14 @@ export function createIcpCertificationFixture(input: {
   seedDir?: string;
   topology?: 'multi_companion' | 'single_companion';
 }): IcpCertificationFixture {
-  const rootDir = mkdtempSync(join(tmpdir(), 'psfn-icp-certification-'));
+  // Every companion ID is a UUID, so any admin socket is as long as this one.
+  const rootDir = mkdtempForSockets('icp-cert-', resolveCompanionAdminTransportSocketPath(
+    CERTIFICATION_COMPANION_A,
+    { ADMIN_TRANSPORT_SOCKET: 'run/garden-admin.sock' },
+  ));
   const runtimeRoot = join(rootDir, 'runtime');
   const systemDataDir = join(runtimeRoot, 'system-data');
-  const socketDir = join(rootDir, 'sockets');
+  const socketDir = join(rootDir, 'run');
   const gatewaySocketPath = join(socketDir, 'gateway.sock');
   const seedDir = resolve(input.seedDir ?? 'config');
   const supportContract = createCertificationFleetContract();

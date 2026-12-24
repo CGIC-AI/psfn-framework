@@ -148,7 +148,7 @@ describe('post-turn intention appraisal on a persistent channel', () => {
       scheduler: new Scheduler(new EventBus(), { tickIntervalMs: 50, heartbeatIntervalMs: 1_000 }),
       agentLoop: agentLoop as never,
       sender: { send: vi.fn() } as never,
-      templateRuntime: { runDeferredTemplate: vi.fn() },
+      templateRuntime: { runDeferredTemplate: vi.fn(), resolveDeferredRunWait: vi.fn() },
       runtimeOptions: {
         eventBus: new EventBus(),
         postTurnActions: postTurnActions as never,

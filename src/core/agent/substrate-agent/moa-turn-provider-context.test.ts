@@ -113,16 +113,16 @@ describe('runMoaTurn provider prompt authority', () => {
 
     expect(providerContexts).toHaveLength(3);
     for (const providerContext of providerContexts) {
-      expect(providerContext.systemPrompt.startsWith(authoritativeSystemPrompt)).toBe(true);
+      expect(providerContext.systemPrompt).toBe(authoritativeSystemPrompt);
       const userContent = providerContext.messages.map(entry => entry.content).join('\n\n');
       expect(userContent).not.toContain('POLICY_SENTINEL');
       expect(userContent).not.toContain('IDENTITY_SENTINEL');
       expect(userContent).not.toContain('AFFECT_SENTINEL');
       expect(userContent).toContain('CURRENT_TURN_SENTINEL');
     }
-    expect(providerContexts[0]?.systemPrompt).toContain('analytical inner voice');
-    expect(providerContexts[1]?.systemPrompt).toContain('intuitive inner voice');
-    expect(providerContexts[2]?.systemPrompt).toContain('inner synthesis layer');
+    expect(providerContexts[0]?.messages.at(-1)?.content).toContain('analytical inner voice');
+    expect(providerContexts[1]?.messages.at(-1)?.content).toContain('intuitive inner voice');
+    expect(providerContexts[2]?.messages.at(-1)?.content).toContain('inner synthesis layer');
     expect(providerOptions[0]).toMatchObject({ modelHint: { model: 'model-ref-a', maxTokens: 120 } });
     expect(providerOptions[1]).toMatchObject({ modelHint: { model: 'model-ref-b', maxTokens: 100 } });
     expect(providerOptions[2]).toMatchObject({ modelHint: { model: 'model-agg', maxTokens: 80 } });

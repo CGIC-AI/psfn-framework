@@ -342,6 +342,7 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
       runtimeOptions: {
         postTurnActions: {
           enqueue,
+          cancel: vi.fn(() => false),
           registerHandler: vi.fn(() => () => undefined),
         } as never,
       },
@@ -352,48 +353,35 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
 
     expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'heartbeat.run_template',
-      dedupeKey: 'heartbeat.run_template:daily-review',
-      payload: { templateId: 'daily-review' },
+      dedupeKey: 'heartbeat.run_template:scheduled:daily-review',
+      // No event bus here, so nobody saw whether the tool turn started a tool.
+      payload: { templateId: 'daily-review', requestedSource: 'scheduled', toolTurnSpent: true },
     }));
-    expect(scheduler.listTasks().some(task => task.id.startsWith('reflection-run:deferred:'))).toBe(false);
     expect(scheduler.getTask('reflection:daily-review')).toMatchObject({ lastOutcome: 'succeeded' });
   });
 
-  it('leaves a failed deferred scheduled reflection on its one-shot task for Garden polling', async () => {
-    tempDir = createDailyReflectionDataDir(
-      'reflection-template-runtime-deferred-failure-',
-      'standard',
-    );
+  it('leaves a busy scheduled reflection on the scheduler task when no queue can take it', async () => {
+    tempDir = createDailyReflectionDataDir('reflection-template-runtime-no-queue-', 'standard');
     const nowSpy = vi.spyOn(Date, 'now');
     nowSpy.mockReturnValue(1_700_000_000_000);
     const scheduler = createScheduler();
-    const handleMessage = vi.fn<ReflectionAgent['handleMessage']>()
-      .mockRejectedValueOnce(new Error('Agent is already processing another prompt'))
-      .mockRejectedValueOnce(new Error('deferred upstream reflection generation timed out'));
     createReflectionTemplateRuntime({
       scheduler,
       agentLoop: {
-        handleMessage,
-        waitForIdle: vi.fn(async () => undefined),
+        handleMessage: vi.fn(async () => {
+          throw new Error('Agent is already processing another prompt');
+        }),
       },
       dataDir: tempDir,
     });
 
     nowSpy.mockReturnValue(1_700_000_000_000 + (2 * 24 * 60 * 60_000));
     await scheduler.tick();
-    const deferredTask = scheduler.listTasks().find(
-      task => task.id.startsWith('reflection-run:deferred:scheduled:daily-review:'),
-    );
-    expect(deferredTask).toBeDefined();
 
-    nowSpy.mockReturnValue((deferredTask?.runAt ?? 0) + 1);
-    await scheduler.tick();
-
-    expect(scheduler.getTask(deferredTask?.id ?? '')).toMatchObject({
-      state: 'complete',
+    expect(scheduler.getTask('reflection:daily-review')).toMatchObject({
+      state: 'idle',
       lastOutcome: 'failed',
-      lastError: 'Error: deferred upstream reflection generation timed out',
-      lastErrorAt: (deferredTask?.runAt ?? 0) + 1,
+      lastError: 'Error: Agent is already processing another prompt',
     });
   });
 });

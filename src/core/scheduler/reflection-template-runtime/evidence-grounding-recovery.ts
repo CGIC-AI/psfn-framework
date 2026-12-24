@@ -69,13 +69,25 @@ export function resolveCompletedGroundingDegradation(
   return cause === null ? null : buildDegradation(cause);
 }
 
+/** An earlier attempt of this run was cut off after its tool turn had started a tool. */
+export class ReflectionToolTurnSpentError extends Error {
+  constructor() {
+    super('The tool turn of this reflection was cut off after it had started a tool; it may have acted, so it is not repeated');
+    this.name = 'ReflectionToolTurnSpentError';
+  }
+}
+
 /**
  * Evidence grounding is optional only when its bounded execution time is
- * exhausted. Unknown, cancellation, policy, configuration, and contention
- * errors remain terminal so the scheduler can retry or surface the failure.
+ * exhausted or an earlier attempt of the run has spent it. Unknown,
+ * cancellation, policy, configuration, and contention errors remain terminal so
+ * the scheduler can retry or surface the failure.
  */
 export function isRecoverableEvidenceGroundingExhaustion(error: unknown): boolean {
-  if (error instanceof ParentTurnContinuationBudgetExceededError) {
+  if (
+    error instanceof ParentTurnContinuationBudgetExceededError
+    || error instanceof ReflectionToolTurnSpentError
+  ) {
     return true;
   }
   return classifyLLMError(error).category === 'timeout';

@@ -150,7 +150,7 @@ export interface ReflectionRuntimeOptions {
     | 'getRecentMessagesAtOrBefore'
     | 'getJournalSessionGroup'
     | 'getSessionStoredPrivacy'
-  > & Partial<Pick<SessionManager, 'recordSystemMessage' | 'recordAssistantMessage'>>;
+  > & Partial<Pick<SessionManager, 'listRecentlyActiveChannels' | 'recordSystemMessage' | 'recordAssistantMessage'>>;
   conversationalActivityWorkset?: RecoverableConversationalActivityWorksetPort;
   emotionState?: { getState(): EmotionStateSnapshot };
   contactStore?: Pick<ContactStorePort, 'getById' | 'getEmotionalSnapshot' | 'getEmotionalTimeSeries'>
@@ -415,6 +415,5 @@ export interface ReflectionRunTemplateResult {
    */
   internalStateUnavailableSkipped?: boolean;
   queued?: boolean;
-  queuedVia?: 'scheduler' | 'post_turn';
   deferredAction?: PostTurnActionCandidate;
 }

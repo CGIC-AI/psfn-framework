@@ -593,6 +593,8 @@ describe('DiscordVoiceRuntime', () => {
       daveEncryption: false,
       decryptionFailureTolerance: 9,
     }));
+    // 8 seconds of 20 ms frames; the player's own default ends a reply after 100 ms without audio.
+    expect(voiceSdkMocks.createAudioPlayer).toHaveBeenCalledWith({ behaviors: { maxMissedFrames: 400 } });
   });
 
   it('reconciles target voice state on init when client is already ready', async () => {

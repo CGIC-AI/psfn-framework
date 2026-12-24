@@ -14,6 +14,11 @@ import type { MessageHandler } from '../backplane/types.js';
 
 export const CAPTURE_SILENCE_MS = 1_200;
 export const MIN_PCM_BYTES = 32_000;
+/**
+ * How many 20 ms frames the player waits for the next sentence of a reply: 8 s,
+ * as long as for the first one. Its own default, 5, takes the reply as finished.
+ */
+export const MAX_MISSED_FRAMES = 400;
 export const UNKNOWN_VOICE_ERROR_CODE = 'VOICE_PIPELINE_ERROR';
 export const DECRYPT_RECOVERY_COOLDOWN_MS = 1_500;
 export const DECRYPT_RECOVERY_MAX_REJOINS = 3;

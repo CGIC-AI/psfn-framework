@@ -12,7 +12,7 @@ import { mixToPcm, voice } from '../../primitives/voice/connectors/stt/generated
 import { resolveVoiceReliabilityBudgets } from '../../primitives/voice/policy/reliability.js';
 import { DEFAULT_VOICE_SECURITY_LIMITS } from '../../primitives/voice/policy/security.js';
 import { EventBus } from '../../shared/event-bus.js';
-import type { ActiveVoiceTurn, VoiceTurnRuntimeContext } from './voice-types.js';
+import { MAX_MISSED_FRAMES, type ActiveVoiceTurn, type VoiceTurnRuntimeContext } from './voice-types.js';
 import {
   decodeOpusToPcmStream,
   handleVoiceUtterance,
@@ -58,7 +58,9 @@ function tone(hz: number, seconds: number): Buffer {
 
 /** A player that plays into a list of opus packets instead of a Discord call. */
 function recordingPlayer(): { player: AudioPlayer; packets: Buffer[]; resources: AudioResource[] } {
-  const player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Play } });
+  const player = createAudioPlayer({
+    behaviors: { maxMissedFrames: MAX_MISSED_FRAMES, noSubscriber: NoSubscriberBehavior.Play },
+  });
   const packets: Buffer[] = [];
   const resources: AudioResource[] = [];
   const play = player.play.bind(player);
@@ -196,6 +198,24 @@ describe('Discord voice with our own speech server', () => {
     expect(heard.hz).toBeLessThan(455);
     expect(heard.seconds).toBeGreaterThan(0.55);
     expect(heard.seconds).toBeLessThan(0.65);
+  });
+
+  it('plays the whole reply when a sentence takes longer to make than the one before takes to play', async () => {
+    const url = await speechServer((request, response) => {
+      request.resume();
+      response.writeHead(200, { 'content-type': 'audio/pcm', 'x-sample-rate': '24000' });
+      response.write(tone(440, 0.3));
+      setTimeout(() => response.end(tone(440, 0.3)), 900);
+    });
+    const { player, packets } = recordingPlayer();
+    const { runtime, turn } = voiceRuntime(player);
+
+    await playWithTtsConnector(
+      runtime, createSpeechServerTtsConnector({ url, model: 'omnivoice', voice: 'v' }), 'Yes. That is a long story.', turn,
+    );
+
+    // 0.6 s are 30 packets. The player fills the gap with silence, which is three bytes each.
+    expect(packets.filter(packet => packet.length > 3).length).toBeGreaterThan(27);
   });
 
   it('encodes a long reply while it plays, not all at once', async () => {

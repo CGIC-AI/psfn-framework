@@ -213,6 +213,10 @@ mono PCM16 at that rate and is asked for `pcm_s16le`. `createWavFromPcm16le`
 plays the PCM directly, but playing MP3 there needs `ffmpeg` on the gateway
 host.
 
+Audio is passed on as it arrives, which for `speech_server` is one sentence at a
+time. Discord waits up to 8 seconds for the next piece; a longer gap ends the
+reply there.
+
 ## Discord voice (gateway module host)
 
 The Discord adapter (`src/channels/discord/adapter.ts`) owns a

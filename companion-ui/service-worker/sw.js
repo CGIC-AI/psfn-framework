@@ -27,9 +27,12 @@ function isCacheableStaticResponse(request, response) {
 
 async function precacheAppShell() {
   const entries = await Promise.all(APP_SHELL.map(async (path) => {
+    // The gateway hands these files only to somebody who is signed in, so they are
+    // asked for as the person who has the page open. An answer that depends on who
+    // asks is refused below, the sign-in page among them.
     const request = new Request(new URL(path, self.location.origin), {
       cache: 'reload',
-      credentials: 'omit',
+      credentials: 'same-origin',
     });
     const response = await fetch(request);
     if (!isCacheableStaticResponse(request, response)) {

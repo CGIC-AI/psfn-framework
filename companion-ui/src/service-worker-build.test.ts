@@ -589,7 +589,7 @@ describe('companion-ui production service worker', () => {
       );
       expect(harness.cache.put).not.toHaveBeenCalled();
       expect(harness.fetch.mock.calls.every(([request]) => (
-        request instanceof Request && request.credentials === 'omit'
+        request instanceof Request && request.credentials === 'same-origin'
       ))).toBe(true);
     }
   });

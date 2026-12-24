@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type Server } from 'node:http';
 import { once } from 'node:events';
+import { fromAny } from '@total-typescript/shoehorn';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createGatewayRequestCapabilitySigner,
@@ -66,9 +67,9 @@ describe('unified-origin fleet portal routing', () => {
     })));
   });
 
-  async function start(options: {
-    breakGlassLogin?: { loginPath: string };
-  } = {}): Promise<{
+  async function start(
+    options: Partial<ConstructorParameters<typeof GatewayFleetSsoRouter>[0]> = {},
+  ): Promise<{
     port: number;
     resolveProjection: ReturnType<typeof vi.fn>;
     resolveModelUsageProjection: ReturnType<typeof vi.fn>;
@@ -158,6 +159,42 @@ describe('unified-origin fleet portal routing', () => {
       router,
     };
   }
+
+  // The app keeps its files for offline use and refuses an answer that is not public.
+  it('hands the files of the companion app on exactly as cacheable as their server made them', async () => {
+    const asked: string[] = [];
+    const files = createServer((incoming, response) => {
+      asked.push(incoming.url ?? '');
+      response.writeHead(200, {
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Content-Type': 'text/javascript; charset=utf-8',
+      });
+      response.end('export{}');
+    });
+    servers.push(files);
+    const harness = await start({
+      companionUi: { companionId: COMPANION_ID, origin: new URL(`http://127.0.0.1:${await listen(files)}`) },
+      broker: {
+        resolveAuthorizationContext: async input => fromAny({
+          companionId: COMPANION_ID,
+          authorization: { action: fromAny<{ action: string }>(input).action },
+        }),
+      },
+    });
+    const path = '/companion-ui/assets/index-abc.js';
+
+    const signedOut = await request(harness.port, path);
+    expect(signedOut.body).toContain('Login with Discord');
+    expect(signedOut.headers['cache-control']).toBe('no-store');
+    expect(asked).toEqual([]);
+
+    const signedIn = await request(harness.port, path, { session: SESSION_TOKEN });
+    expect(signedIn.body).toBe('export{}');
+    expect(signedIn.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+    expect(signedIn.headers.vary).toBeUndefined();
+    expect(signedIn.headers['set-cookie']).toBeUndefined();
+    expect(asked).toEqual([path]);
+  });
 
   it('renders the login landing without fleet disclosure and authenticates both portal surfaces', async () => {
     const harness = await start();

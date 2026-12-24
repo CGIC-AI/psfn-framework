@@ -158,9 +158,10 @@ source commit; local builds fall back to a deterministic bundle hash.
 Updates activate without navigating an open client. The current page keeps its
 draft, local appearance choices, and live session state, and
 shows an update-ready notice so the Partner can reload at a safe point.
-The client checks for a new worker at startup, once per minute, and when the app
+The client checks for a new worker at startup, once per hour, and when the app
 returns online or to the foreground, so a deployed build is ready before that
-Partner-chosen reload.
+Partner-chosen reload. Behind the gateway every check is an authorized and
+audited request, which is why the timer is slow.
 Clients still controlled by the original cache-first worker recover during the
 first Partner navigation to `/companion-ui/`: the client retires only the
 known legacy root registration, and the replacement worker removes its legacy

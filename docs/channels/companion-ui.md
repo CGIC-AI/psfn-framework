@@ -654,9 +654,12 @@ scope, and versioned by `COMPANION_UI_BUILD_REVISION` (pinned commit in
 container builds, deterministic bundle hash locally):
 
 - it precaches only the build-time static shell (scope, index, manifest,
-  icons, hashed assets) with credentials omitted, refusing any response that
-  is not a public static asset (no-store, private, cookie-varied, or
-  set-cookie responses are rejected);
+  icons, hashed assets), refusing any response that is not a public static
+  asset (no-store, private, cookie-varied, or set-cookie responses are
+  rejected, and with them the sign-in page). The gateway hands the shell only
+  to somebody who is signed in, so the worker asks for it with the session of
+  the page that installs it, and `index.html` names the manifest with
+  `crossorigin="use-credentials"`;
 - it handles only query-free same-origin GET shell navigations and the
   allowlisted assets; Fleet, Garden, callback, authentication, WebSocket,
   query-bearing, credential-header, and no-store traffic stays on the

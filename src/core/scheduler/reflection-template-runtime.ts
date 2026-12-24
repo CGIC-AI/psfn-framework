@@ -1673,7 +1673,10 @@ export function createReflectionTemplateRuntime(
     maxRetries: 2,
   }) satisfies PostTurnActionCandidate;
 
-  /** Keep what a run has done until its next attempt. */
+  /**
+   * Keep what a run has done until its next attempt. A second request joins the entry that still waits in
+   * the queue, and that entry goes on with what it has done itself, unless only the second has used its tools.
+   */
   const deferRun = (
     templateId: string,
     requestedSource: ReflectionRequestSource,
@@ -1681,7 +1684,10 @@ export function createReflectionTemplateRuntime(
     error: unknown,
   ): void => {
     if (isPreemptedTurnError(error)) progress.interruptedAt = Date.now();
-    deferredRunProgress.set(deferredRunKey(templateId, requestedSource), progress);
+    const dedupeKey = deferredRunKey(templateId, requestedSource);
+    const isWaiting = runtimeOptions.postTurnActions?.listQueued().some(entry => entry.dedupeKey === dedupeKey);
+    if (isWaiting && (!progress.toolTurnSpent || deferredRunProgress.get(dedupeKey)?.toolTurnSpent)) return;
+    deferredRunProgress.set(dedupeKey, progress);
   };
 
   /** The durable queue takes the run over, so a restart does not lose it (tpkqi). */

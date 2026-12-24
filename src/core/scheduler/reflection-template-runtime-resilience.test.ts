@@ -343,6 +343,7 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
         postTurnActions: {
           enqueue,
           cancel: vi.fn(() => false),
+          listQueued: vi.fn(() => []),
           registerHandler: vi.fn(() => () => undefined),
         } as never,
       },

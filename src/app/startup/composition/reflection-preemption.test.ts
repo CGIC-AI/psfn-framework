@@ -131,6 +131,22 @@ describe('scheduled reflection cut off by a chat turn', () => {
     return { scheduler, queue, chat, pass, schedule, healthEvents };
   }
 
+  /** The companion asks for the reflection during a chat turn, so it is refused and queued. */
+  const askDuringChat = async (companion: ReturnType<typeof startCompanion>, id: string): Promise<string> => {
+    model.chatTakes = new Promise((resolve) => { model.answerChat = resolve; });
+    const chatsBefore = model.chatCalls;
+    const chat = companion.chat();
+    await vi.waitFor(() => expect(model.chatCalls).toBe(chatsBefore + 1));
+    const { details } = await companion.schedule({ action: 'run_template', template_id: 'daily-review' });
+    const enqueued = companion.queue.enqueue({
+      ...details.deferredAction,
+      id, channelId: 'api:partner:session-1', sourceMessageId: id, inferredAt: Date.now(),
+    });
+    model.answerChat();
+    await chat;
+    return enqueued;
+  };
+
   const completedRuns = () => new ReflectionMetacognitionJournalStore(
     resolveReflectionMetacognitionJournalPath(dataDir),
   ).listRecent().filter(entry => entry.kind === 'reflection_run');
@@ -257,16 +273,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
 
   it('starts a run somebody asked for right after the chat turn, and waits only once it was cut off', async () => {
     const companion = startCompanion();
-    model.chatTakes = new Promise((resolve) => { model.answerChat = resolve; });
-    const chat = companion.chat();
-    await vi.waitFor(() => expect(model.chatCalls).toBe(1));
-    const { details } = await companion.schedule({ action: 'run_template', template_id: 'daily-review' });
-    companion.queue.enqueue({
-      ...details.deferredAction,
-      id: 'asked-for', channelId: 'api:partner:session-1', sourceMessageId: 'chat-1', inferredAt: Date.now(),
-    });
-    model.answerChat();
-    await chat;
+    await askDuringChat(companion, 'asked-for');
 
     model.partnerWritesDuringCall = 3;
     await companion.pass(MINUTE);
@@ -435,6 +442,37 @@ describe('scheduled reflection cut off by a chat turn', () => {
     // The next slot starts a new run.
     await restarted.pass(DAY, HOUR);
     expect(completedRuns()).toHaveLength(2);
+  });
+
+  it.each(['the same process', 'a restarted process'])('keeps what a waiting run has done when the companion is asked for it again in %s', async (process) => {
+    let companion = startCompanion();
+    expect(await askDuringChat(companion, 'asked-first')).toBe('queued');
+    model.partnerWritesDuringCall = 3;
+    await companion.pass(MINUTE);
+    model.partnerWritesDuringCall = 0;
+    expect(model.toolRuns).toEqual(TOOL_TURN_RUNS);
+
+    if (process === 'a restarted process') companion = startCompanion();
+    expect(await askDuringChat(companion, 'asked-again')).toBe('deduplicated');
+    await companion.pass(4 * HOUR, 10 * MINUTE);
+
+    expect(model.toolTurnCalls).toBe(3);
+    expect(model.toolRuns).toEqual(TOOL_TURN_RUNS);
+    expect(completedRuns()).toHaveLength(1);
+  });
+
+  it('does not repeat the tools of a second request that joined a waiting run', async () => {
+    const companion = startCompanion();
+    expect(await askDuringChat(companion, 'asked-first')).toBe('queued');
+    // Asked for again while nobody is being answered: this one starts, and is cut off after its tools.
+    model.partnerWritesDuringCall = 3;
+    const { details } = await companion.schedule({ action: 'run_template', template_id: 'daily-review' });
+    model.partnerWritesDuringCall = 0;
+    expect(details.deferredAction).toMatchObject({ dedupeKey: companion.queue.listQueued()[0]!.dedupeKey });
+    await companion.pass(4 * HOUR, 10 * MINUTE);
+
+    expect(model.toolRuns).toEqual(TOOL_TURN_RUNS);
+    expect(completedRuns()).toHaveLength(1);
   });
 
   it('ends a run without a deliberation as failed instead of acting twice, also across a restart', async () => {

@@ -183,7 +183,8 @@ guards:
 - **Busy deferral**: a run that hits a busy-turn error goes on as a
   `DEFERRED_REFLECTION_ACTION_KIND` post-turn action (`heartbeat.run_template` — a
   deliberately legacy spelling for durable queue rows). Scheduled and manual runs of one
-  template have separate queue entries. Without the durable queue the run fails.
+  template have separate queue entries. A second manual request joins the entry that still
+  waits, and its tool turn is not repeated. Without the durable queue the run fails.
 - **Quiet window**: a deferred scheduled run, or a manual run that was cut off once, waits
   until nobody has written for the owner's episodic `inactivityThresholdMinutes`; starting
   earlier would only get it cut off again. A deferred run has three attempts, and waiting

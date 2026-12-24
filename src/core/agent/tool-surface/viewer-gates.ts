@@ -206,7 +206,7 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     wardrobe_revise: write('wardrobe'),
   },
   schedule: {
-    list: inTool('follow-ups and reminders gated by their conversation (schedule-visibility)'),
+    list: inTool('follow-ups and reminders gated by their conversation (schedule-visibility); no planned prompt in a companion DM'),
     create_follow_up: inTool('refuses a target conversation the viewer cannot read'),
     activate_follow_up: inTool('only follow-ups visible to this conversation'),
     create_reminder: inTool('refuses a target conversation the viewer cannot read'),

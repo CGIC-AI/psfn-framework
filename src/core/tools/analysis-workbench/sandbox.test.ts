@@ -1177,6 +1177,25 @@ describe('REPLSandbox', () => {
     expect(result.output).toBe('1\nfalse');
   });
 
+  it('schedule_list is empty in a companion DM, since a task name carries no source (2dkv1)', async () => {
+    const eventBus = new EventBus();
+    const scheduler = new Scheduler(eventBus, { tickIntervalMs: 1000, heartbeatIntervalMs: 1000 });
+    scheduler.register({
+      id: 'planned:1', name: 'Ask how the biopsy went', type: 'every', intervalMs: 60_000, handler: () => {}, state: 'idle',
+    });
+    const sandbox = new REPLSandbox({ ...nullDeps(), scheduler, eventBus });
+    const listIn = (channelId: string) => runWithRequestContext(
+      { callType: 'tool', purpose: 'agent.turn', channelId },
+      async () => (await sandbox.execute(
+        'print(JSON.stringify((await schedule_list()).map(task => task.name)));', 5000, 8192,
+      )).output,
+    );
+
+    expect(await listIn('companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'))
+      .toBe('[]');
+    expect(await listIn('api:owner')).toBe('["Ask how the biopsy went"]');
+  });
+
   it('schedule functions fail cleanly when scheduler is unavailable', async () => {
     const sandbox = new REPLSandbox({
       ...nullDeps(),

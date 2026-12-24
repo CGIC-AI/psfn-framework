@@ -1,7 +1,7 @@
 import {
   CanvasTexture, Color, CustomToneMapping, DirectionalLight, Group, HemisphereLight, Mesh, MeshBasicMaterial,
   MeshPhysicalMaterial, MeshStandardMaterial, MultiplyBlending, PCFShadowMap, PlaneGeometry, PMREMGenerator, Scene,
-  ShaderChunk, SRGBColorSpace, type Material, type Object3D, type Texture, type Vector3, type WebGLRenderer,
+  ShaderChunk, SRGBColorSpace, Texture, type Material, type Object3D, type Vector3, type WebGLRenderer,
   type WebGLRenderTarget,
 } from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -118,7 +118,12 @@ export class Studio {
       object.castShadow = object.receiveShadow = true;
       for (const material of [object.material].flat() as Material[]) materials.add(material);
     });
+    const sharpest = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
     for (const material of materials) {
+      // Cloth curves away from the eye, where a weave would swim without this.
+      for (const value of Object.values(material)) if (value instanceof Texture) value.anisotropy = sharpest;
+      // Fur and lace end inside a triangle; the graphics card smooths those edges only when it is asked to.
+      material.alphaToCoverage = material.alphaTest > 0;
       const role = roles[material.name];
       // Baked creases darken a face more than the soft light of this room would.
       if (role === 'skin' && material instanceof MeshStandardMaterial) material.aoMapIntensity = 0.4;

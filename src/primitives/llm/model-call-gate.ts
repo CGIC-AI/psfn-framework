@@ -8,6 +8,7 @@ import {
   type RuntimeLaneClass,
 } from '../../shared/contracts/runtime-lanes.js';
 import { abortError } from '../../shared/utils/errors.js';
+import { withRetry, type RetryAttempt, type RetryConfig } from './retry.js';
 
 /**
  * Per-resource admission capacity. `capacity` is the total number of concurrent
@@ -44,6 +45,12 @@ export interface ModelCallGateRequest {
    * preempt→defer→preempt starvation loop. A non-preemptable lane is unaffected.
    */
   preemptionProtected?: boolean;
+  /**
+   * Who is calling (call type and origin stage), carried only into preemption
+   * telemetry so a preemption names both its preemptor and its victim (erv1q).
+   * Never used for admission.
+   */
+  origin?: string;
 }
 
 export interface ModelCallPreemptionTelemetry {
@@ -51,6 +58,8 @@ export interface ModelCallPreemptionTelemetry {
   resourceKey: string;
   preemptorRuntimeClass: RuntimeLaneClass;
   preemptedRuntimeClass: RuntimeLaneClass;
+  preemptorOrigin?: string;
+  preemptedOrigin?: string;
   waitedMs: number;
 }
 
@@ -76,6 +85,36 @@ export class ModelCallPreemptedError extends Error {
     );
     this.name = 'ModelCallPreemptedError';
   }
+}
+
+/**
+ * A gate preemption on either side of the gateway RPC boundary (the agent-side
+ * GatewayClient reconstructs the typed error from its wire data). It is a yield
+ * to higher-priority work on the same resource, never a failure of the model.
+ */
+export function isModelCallPreemptedError(error: unknown): error is ModelCallPreemptedError {
+  return error instanceof ModelCallPreemptedError
+    || (error instanceof Error && error.name === 'ModelCallPreemptedError');
+}
+
+/**
+ * erv1q: run a model call whose completed predecessors would be lost if a gate
+ * preemption surfaced (a deliberation voice, a turn's next model step). A
+ * preempted attempt is re-sent on the same model under the caller's LLM retry
+ * policy (bounded retries, exponential backoff); the re-acquire waits at the
+ * gate behind the preemptor instead of preempting it back. Only preemptions are
+ * retried here, and past the bound the preemption itself surfaces, so the
+ * caller still yields (defers) rather than failing or falling back.
+ */
+export async function withModelCallPreemptionRetry<T>(
+  call: () => Promise<T>,
+  retry: RetryConfig | undefined,
+  onRetry?: (attempt: RetryAttempt) => void,
+): Promise<T> {
+  return await withRetry(call, retry, {
+    isRetryable: isModelCallPreemptedError,
+    ...(onRetry ? { onRetry } : {}),
+  });
 }
 
 /**
@@ -132,6 +171,7 @@ export function modelCallPreemptedErrorFromData(
 interface ActiveCall {
   sequence: number;
   runtimeClass: RuntimeLaneClass;
+  origin: string | undefined;
   preemptable: boolean;
   preemptController: AbortController;
 }
@@ -139,6 +179,7 @@ interface ActiveCall {
 interface PendingAcquire {
   sequence: number;
   runtimeClass: RuntimeLaneClass;
+  origin: string | undefined;
   preemptionProtected: boolean;
   enqueuedAtMs: number;
   resolve: (slot: AcquiredSlot) => void;
@@ -192,6 +233,7 @@ export class ModelCallGate {
       runtimeClass: request.runtimeClass,
       capacity: request.capacity ?? DEFAULT_MODEL_CALL_GATE_CAPACITY,
       preemptionProtected: request.preemptionProtected === true,
+      origin: request.origin,
       ...(request.signal ? { signal: request.signal } : {}),
     });
     try {
@@ -217,6 +259,7 @@ export class ModelCallGate {
     runtimeClass: RuntimeLaneClass;
     capacity: ModelCallGateCapacity;
     preemptionProtected: boolean;
+    origin: string | undefined;
     signal?: AbortSignal;
   }): Promise<AcquiredSlot> {
     if (request.signal?.aborted) {
@@ -239,19 +282,20 @@ export class ModelCallGate {
     const enqueuedAtMs = this.now();
 
     if (this.canGrantImmediately(queue, request.runtimeClass)) {
-      return this.grant(resourceKey, queue, request.runtimeClass, request.preemptionProtected);
+      return this.grant(resourceKey, queue, request);
     }
 
     const victim = this.selectPreemptionVictim(queue, request.runtimeClass);
     if (victim) {
-      this.preempt(resourceKey, queue, victim, request.runtimeClass, 0);
-      return this.grant(resourceKey, queue, request.runtimeClass, request.preemptionProtected);
+      this.preempt(resourceKey, queue, victim, request, 0);
+      return this.grant(resourceKey, queue, request);
     }
 
     return await new Promise<AcquiredSlot>((resolve, reject) => {
       const pending: PendingAcquire = {
         sequence: this.nextSequence += 1,
         runtimeClass: request.runtimeClass,
+        origin: request.origin,
         preemptionProtected: request.preemptionProtected,
         enqueuedAtMs,
         resolve,
@@ -335,9 +379,10 @@ export class ModelCallGate {
     resourceKey: string,
     queue: ResourceQueue,
     victim: ActiveCall,
-    preemptorRuntimeClass: RuntimeLaneClass,
+    preemptor: { runtimeClass: RuntimeLaneClass; origin: string | undefined },
     waitedMs: number,
   ): void {
+    const preemptorRuntimeClass = preemptor.runtimeClass;
     const index = queue.active.indexOf(victim);
     if (index >= 0) {
       queue.active.splice(index, 1);
@@ -347,6 +392,8 @@ export class ModelCallGate {
       resourceKey,
       preemptorRuntimeClass,
       preemptedRuntimeClass: victim.runtimeClass,
+      ...(preemptor.origin ? { preemptorOrigin: preemptor.origin } : {}),
+      ...(victim.origin ? { preemptedOrigin: victim.origin } : {}),
       waitedMs,
     });
     if (!victim.preemptController.signal.aborted) {
@@ -359,12 +406,17 @@ export class ModelCallGate {
   private grant(
     resourceKey: string,
     queue: ResourceQueue,
-    runtimeClass: RuntimeLaneClass,
-    preemptionProtected: boolean,
+    request: {
+      runtimeClass: RuntimeLaneClass;
+      preemptionProtected: boolean;
+      origin: string | undefined;
+    },
   ): AcquiredSlot {
+    const { runtimeClass, preemptionProtected } = request;
     const active: ActiveCall = {
       sequence: this.nextSequence += 1,
       runtimeClass,
+      origin: request.origin,
       // Per-call override (mmo9.7.4): a normally-preemptable lane becomes
       // non-preemptable for this call when the caller marks it protected. The
       // single preemptable check still owns the mechanism (Law 12.4).
@@ -403,7 +455,7 @@ export class ModelCallGate {
       }
       const next = queue.pending.splice(nextIndex, 1)[0]!;
       next.cleanup();
-      next.resolve(this.grant(resourceKey, queue, next.runtimeClass, next.preemptionProtected));
+      next.resolve(this.grant(resourceKey, queue, next));
     }
   }
 

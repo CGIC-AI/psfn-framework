@@ -311,6 +311,7 @@ describe('focus tools', () => {
     };
     const focusManager: FocusSessionManager = {
       getActiveContextSessionForTool: () => channelId,
+      getSessionStoredPrivacy: () => null,
       startFocusSession: () => {
         throw new Error('not used');
       },

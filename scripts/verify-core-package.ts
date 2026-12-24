@@ -250,6 +250,8 @@ function verifyPackAndIsolatedImport(pkgName: string): void {
 
       const checks = [
         ['startCompanionRuntime', typeof core.startCompanionRuntime === 'function'],
+        ['createCompanionJevDecisionBackend', typeof core.createCompanionJevDecisionBackend === 'function'],
+        ['normalizeDecisionBackendSettings', typeof core.normalizeDecisionBackendSettings === 'function'],
         ['loadInnerLifeConfig', typeof core.loadInnerLifeConfig === 'function'],
         ['HostedAutomataExecutor', typeof core.HostedAutomataExecutor === 'function'],
         ['CANONICAL_FIRST_PARTY_TOOL_SURFACES', Array.isArray(core.CANONICAL_FIRST_PARTY_TOOL_SURFACES) && core.CANONICAL_FIRST_PARTY_TOOL_SURFACES.length > 0],

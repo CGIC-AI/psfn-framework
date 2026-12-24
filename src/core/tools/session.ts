@@ -34,6 +34,7 @@ import {
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import {
   canViewerReadSessionChannel,
+  canViewerReadStoredSession,
   gateSessionSummariesForViewer,
   resolveViewerContextFromRequest,
 } from '../session/session-viewer-access.js';
@@ -400,7 +401,7 @@ async function executeSessionResumeAction(
   if (!target) {
     return textResultWithError(`Session not found: ${requestedSessionId}`, true);
   }
-  if (!canViewerReadSessionChannel(resolveViewerContextFromRequest(), target.channelId)) {
+  if (!canViewerReadSessionChannel(resolveViewerContextFromRequest(), target.channelId, target.storedChannelPrivacy)) {
     return textResultWithError(
       `session action="resume" refused: ${requestedSessionId} is not readable from this conversation.`,
       true,
@@ -577,8 +578,7 @@ export function createSessionTool(options: UnifiedSessionToolOptions): Substrate
             // A wake_return artifact is injected into that session's future
             // prompt context, so writing it obeys the same viewer gate as
             // reading the session (psfn-framework-4i11j). Fail closed.
-            const targetChannelId = options.manager.getSessionActivity(sessionId)?.channelId ?? sessionId;
-            if (!canViewerReadSessionChannel(resolveViewerContextFromRequest(), targetChannelId)) {
+            if (!canViewerReadStoredSession(resolveViewerContextFromRequest(), options.manager, sessionId)) {
               return textResultWithError(
                 `session action="wake_return" refused: ${sessionId} is not writable from this conversation.`,
                 true,

@@ -79,6 +79,9 @@ const HEALTH_EVENT_COMPONENTS = [
   'automata',
   'cogsec', // psfn-framework-mlhn3
   'channels', // psfn-framework-6cs5j
+  'decision', // psfn-framework-na1r9
+  'llm', // psfn-framework-6lkdw
+  'model_pricing', // psfn-framework-lomm1
 ] as const;
 
 export type HealthEventComponent = typeof HEALTH_EVENT_COMPONENTS[number];
@@ -98,6 +101,14 @@ const HEALTH_EVENT_CODES = [
   'operator_alert_sinks_unconfigured',
   /** A background-work job reached its terminal failed state. */
   'background_work_job_failed',
+  /**
+   * A background-work job kept losing its model call to foreground work past
+   * its owner-file preemption bound (psfn-framework-22ovy): each further
+   * preemption now consumes an attempt instead of re-dispatching for free.
+   * Grouped by a digest of the job KIND, so a lane in a preemption loop becomes
+   * one episode in the background-failure detector.
+   */
+  'background_work_preemption_bounded', // psfn-framework-22ovy
   /** A registered scheduler task threw out of its handler. */
   'scheduler_task_failed',
   /**
@@ -198,6 +209,59 @@ const HEALTH_EVENT_CODES = [
    * tells an operator the channel is down.
    */
   'channel_surface_disabled', // psfn-framework-6cs5j
+  /**
+   * One unit of a durable memory pipeline (an episode-synthesis session, a
+   * group-memory extraction range) failed and its failure was recorded with a
+   * bounded retry (psfn-framework-d5e0p.3 / d5e0p.15). Grouped by a digest of
+   * the PIPELINE, so a pipeline that keeps failing accumulates into one episode
+   * in the background-failure detector. The failure text stays on the durable
+   * workset/watermark record and in the agent log.
+   */
+  'memory_pipeline_failed', // psfn-framework-d5e0p.3
+  /**
+   * That unit exhausted its owner-file attempt cap and was quarantined: it no
+   * longer retries on its own, its unprocessed source is kept, and it waits for
+   * newer activity or an operator release. A standalone incident keyed per
+   * unit, so each quarantined session or channel range is one incident.
+   */
+  'memory_pipeline_quarantined', // psfn-framework-d5e0p.3
+  /**
+   * The remote decision backend refused a call because the owning companion's
+   * Jev spend for the current UTC day, plus the call's worst-case price, would
+   * cross the owner-file `decisionBackend.jev.dailyBudgetUsd` ceiling (bead
+   * psfn-framework-na1r9). The site answers locally, so nothing fails; this is
+   * the signal that remote decisions are off until the day rolls over. Reported
+   * once per companion per UTC day by the emitting gateway. Evidence carries the
+   * spend and the ceiling in USD.
+   */
+  'decision_budget_exceeded', // psfn-framework-na1r9
+  /**
+   * A model provider refused a routed slot's CREDENTIAL (psfn-framework-6lkdw):
+   * a 401, or a 403 that is not a per-request moderation refusal. Routing has
+   * already demoted the slot so callers stop rediscovering the dead key; this
+   * is one system-owned observation per refusal, grouped by a digest of the
+   * PROVIDER AND MODEL, so the background-failure detector turns a key that
+   * stays dead into one episode that closes after the key is fixed. Evidence
+   * carries the HTTP status only; the provider message and the key never
+   * leave the gateway.
+   */
+  'model_provider_credential_rejected', // psfn-framework-6lkdw
+  /**
+   * One model slot's upstream price could not be read from the provider
+   * catalogue on a scheduled refresh (psfn-framework-lomm1): the catalogue was
+   * unreachable, or it does not list the model, its upstream provider, or one
+   * unambiguous price. Grouped by a digest of the SLOT KEY, so a slot that keeps
+   * failing is one episode; the failure kind stays in the gateway log.
+   */
+  'model_price_refresh_failed', // psfn-framework-lomm1
+  /**
+   * One enabled model slot has no usable price (psfn-framework-lomm1): no
+   * catalogue price fresh enough to use and no owner price in models.json. Its
+   * calls book as unknown cost, and an enforced budget refuses them. Evidence
+   * `priceStale` says whether an older catalogue price exists. Grouped by a
+   * digest of the SLOT KEY.
+   */
+  'model_price_unknown', // psfn-framework-lomm1
 ] as const;
 
 export type HealthEventCode = typeof HEALTH_EVENT_CODES[number];
@@ -304,6 +368,7 @@ const HEALTH_EVENT_EVIDENCE_KEYS = [
   'activeConnections',
   'attemptCount',
   'configuredSinkCount',
+  'deferCount', // psfn-framework-22ovy
   'durationMs',
   'elapsedMs',
   'failureCount',
@@ -318,6 +383,9 @@ const HEALTH_EVENT_EVIDENCE_KEYS = [
   'waitingRequests',
   'windowMs',
   'httpStatus', // psfn-framework-mlhn3
+  'spentUsd', // psfn-framework-na1r9
+  'limitUsd', // psfn-framework-na1r9
+  'priceStale', // psfn-framework-lomm1
 ] as const;
 
 type HealthEventEvidenceKey = typeof HEALTH_EVENT_EVIDENCE_KEYS[number];

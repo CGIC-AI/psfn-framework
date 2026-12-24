@@ -39,8 +39,10 @@
   },
   "overrides": {
     "brace-expansion": "5.0.12",
-    "minimatch": "11.0.9",
-    "source-map-js": "1.2.2"
+    "minimatch": "11.0.10",
+    "semver": "7.8.6",
+    "source-map-js": "1.2.2",
+    "vite": "8.3.8"
   },
   "engines": {
     "node": ">=24.22.1 <25"

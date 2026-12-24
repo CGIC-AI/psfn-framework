@@ -46,7 +46,8 @@ import type { ModelUsageRecorder } from '../../shared/telemetry/model-usage.js';
 import type { LLMClientRuntimeOptions } from '../../primitives/llm/client.js';
 import type { ProviderRuntime } from '../../primitives/llm/provider-runtime.js';
 import { getRequestContext } from '../../primitives/llm/request-context.js';
-import { createDecisionRuntime } from '../../primitives/llm/decision/decide.js';
+import { llmRetryConfig } from '../../primitives/llm/retry-config.js';
+import { createDecisionRuntime, type RemoteDecisionBackend } from '../../primitives/llm/decision/decide.js';
 import { createLocalDecisionBackend } from '../../primitives/llm/decision/local-backend.js';
 import { createJsonlDecisionShadowSink } from '../../primitives/llm/decision/shadow-record.js';
 import {
@@ -227,6 +228,7 @@ import {
   createCompanionPersistenceRuntime,
   type CompanionPersistenceRuntime,
 } from './persistence-runtime.js';
+import { createRoomObservations, type RoomObservations } from './room-observations.js';
 import { buildCompanionSchedulerRuntime } from './scheduler-runtime.js';
 
 const log = createComponentLogger('CompanionRuntime');
@@ -262,6 +264,8 @@ export interface StartCompanionRuntimeOptions {
   pathSnapshot?: RuntimePathSnapshot;
   /** Provider runtime for the in-process LLM client. */
   providerRuntime?: ProviderRuntime;
+  /** Host-owned remote adapter for eligible typed decisions. */
+  remoteDecisionBackend?: RemoteDecisionBackend;
   /** Model-usage recorder required for accountable foreground/autonomous calls. */
   modelUsageRecorder: ModelUsageRecorder;
   llmOptions?: Omit<LLMClientRuntimeOptions, 'runtime'>;
@@ -298,6 +302,7 @@ export interface StartCompanionRuntimeOptions {
 }
 
 export interface CompanionRuntime {
+  readonly roomObservations: RoomObservations;
   readonly agentLoop: SubstrateAgent;
   readonly eventBus: EventBus;
   readonly scheduler: Scheduler;
@@ -559,6 +564,7 @@ async function composeCompanionRuntime(
   });
   const appCache = createMemoryAppCache({ name: 'app-cache' });
   const decisionRuntime = createDecisionRuntime({
+    ...(options.remoteDecisionBackend ? { jev: options.remoteDecisionBackend } : {}),
     local: createLocalDecisionBackend({
       llmProvider,
       resolveQuestionMode: () => coreConfig.decisionBackend?.localQuestionMode ?? 'combined',
@@ -1231,7 +1237,7 @@ async function composeCompanionRuntime(
       },
     },
   });
-  const sleepConsolidator = new SleepCycleEpisodeConsolidator(firstPersonPreservingEpisodicStore, sessionManager, llmProvider, {
+  const sleepConsolidator = new SleepCycleEpisodeConsolidator(firstPersonPreservingEpisodicStore, sessionManager.storedSessionTranscriptReader, llmProvider, {
     reviewWindowMs: schedulerConfig.sleepConsolidation.reviewWindowDays * MS_PER_DAY,
     refinementWindowMs: schedulerConfig.sleepConsolidation.refinementWindowHours * MS_PER_HOUR,
     adjacencyGapMs: schedulerConfig.sleepConsolidation.adjacencyGapMinutes * MS_PER_MINUTE,
@@ -1281,7 +1287,7 @@ async function composeCompanionRuntime(
       companionAuthoredEpisodicStore.updateCompanionAuthoredEpisode(input)
     ),
   }, agentLoop, {
-    transcriptReader: sessionManager,
+    transcriptReader: sessionManager.storedSessionTranscriptReader,
     contactTrust: {
       resolveTrustRanks: async (contactIds) => {
         const entries = await Promise.all(contactIds.map(async (contactId) => {
@@ -1460,6 +1466,9 @@ async function composeCompanionRuntime(
       `${pathSnapshot.companionDataDir}/group-memory-watermarks.json`,
     ),
     memoryExtractor,
+    // This runtime uses the scheduler only to classify channel memory scope;
+    // observed extraction and its timed retry run in the agent process.
+    failureRetry: schedulerConfig.groupMemoryExtraction.failureRetry,
     contactStore,
     companionNames: [card.data.name],
     companionAuthorIds: config.discordBotId ? [config.discordBotId] : [],
@@ -1476,6 +1485,8 @@ async function composeCompanionRuntime(
     {
       eventBus,
       llmProvider,
+      reasoningEffort: agentLoop.getReasoningEffortRuntime(),
+      llmRetry: llmRetryConfig(config),
       decisionRuntime,
       automataClassLifecycle,
       capabilityTier: config.capabilityTier,
@@ -1620,6 +1631,14 @@ async function composeCompanionRuntime(
   });
 
   return {
+    roomObservations: createRoomObservations({
+      pool: persistenceRuntime.automataBusStore.getQueryPool(),
+      manager: sessionManager,
+      sessions: sessionStore,
+      classify: (sessionId, createdAtMs) => persistenceRuntime.automataSessionClassification.ensureClassifiedAtCreation({
+        companionId, sessionId, createdAtMs,
+      }),
+    }),
     agentLoop,
     eventBus,
     scheduler,

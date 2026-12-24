@@ -70,5 +70,6 @@ export type {
   ModelUsageEventInput,
   ModelUsageRecorder,
 } from '../../../src/shared/telemetry/model-usage.js';
+export type { RemoteDecisionBackend } from '../../../src/primitives/llm/decision/decide.js';
 export type { ProviderRuntime } from '../../../src/primitives/llm/provider-runtime.js';
 export type { StartupTextEmotionClassifier } from '../../../src/app/startup/support/ml-warmup.js';

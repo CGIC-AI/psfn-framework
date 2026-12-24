@@ -90,10 +90,13 @@
     "satellite:retire-synthetic": "tsx src/app/maintenance/retire-synthetic-satellite.ts",
     "fleet-auth:teardown": "tsx src/app/maintenance/teardown-fleet-auth-grants.ts",
     "background-work:jobs": "tsx src/app/maintenance/background-work-jobs.ts",
+    "memory:workset-quarantine": "tsx src/app/maintenance/memory-workset-quarantine.ts",
     "migrate:embeddings": "tsx src/app/maintenance/migrate-embeddings.ts",
+    "memory:repair:embeddings": "tsx src/app/maintenance/backfill-memory-embeddings.ts",
     "memory:repair:participant-names": "tsx src/app/maintenance/backfill-memory-participant-names.ts",
     "memory:repair:provenance": "tsx src/app/maintenance/backfill-memory-provenance.ts",
     "memory:repair:subject-attribution": "node --import tsx src/app/maintenance/reattribute-memory-subjects.ts",
+    "memory:repair:episode-threads": "tsx src/app/maintenance/recompute-episode-threads.ts",
     "migrate:prompt-layer-identifiers": "tsx src/app/maintenance/backfill-prompt-layer-identifiers.ts",
     "audit:core-memory-scopes": "tsx src/app/maintenance/audit-core-memory-scopes.ts",
     "audit:companion-memory-tenancy": "tsx src/app/maintenance/audit-companion-memory-tenancy.ts",
@@ -196,8 +199,8 @@
   "dependencies": {
     "@character-foundry/character-foundry": "0.5.0",
     "@discordjs/voice": "0.19.2",
-    "@earendil-works/pi-agent-core": "0.84.1",
-    "@earendil-works/pi-ai": "0.84.1",
+    "@earendil-works/pi-agent-core": "0.84.4",
+    "@earendil-works/pi-ai": "0.84.4",
     "@huggingface/transformers": "4.2.0",
     "@modelcontextprotocol/client": "2.3.0",
     "@modelcontextprotocol/server": "2.3.0",
@@ -215,7 +218,7 @@
     "undici": "7.30.2",
     "uuid": "11.1.1",
     "winston": "3.19.0",
-    "ws": "8.21.0",
+    "ws": "8.23.2",
     "yaml": "2.9.0"
   },
   "optionalDependencies": {
@@ -240,23 +243,24 @@
     "global-agent": "4.1.3",
     "ip-address": "10.3.1",
     "lodash": "4.18.1",
-    "minimatch": "11.0.9",
+    "minimatch": "11.0.10",
     "picomatch": "4.0.4",
     "postcss": "8.5.24",
-    "protobufjs": "7.6.5",
+    "protobufjs": "7.6.6",
     "rimraf": "6.1.4",
+    "semver": "7.8.6",
     "tar": "7.5.19",
     "rollup": "4.59.0",
     "sharp": "0.35.5",
     "source-map-js": "1.2.2",
     "vite": {
-      ".": "7.3.7"
+      ".": "7.3.8"
     },
     "eslint": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.10"
     },
     "@eslint/config-array": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.10"
     },
     "zod": "4.6.7"
   },

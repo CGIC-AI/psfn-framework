@@ -46,3 +46,44 @@ describe('primary contact outreach identity', () => {
     }
   });
 });
+
+describe('legacy addressing tolerance', () => {
+  // A pre-migration entry carries schemaVersion 1 addressing. The candidate
+  // filter must not throw on it (that failed the whole social-desire
+  // consent-moment scheduled tick on every run, psfn-framework-yr1gm).
+  const legacyMetadata = JSON.stringify({
+    messageAddressing: { schemaVersion: 1, mentionedTargets: [{ authorId: 'discord-example', authorName: 'Example Person' }] },
+  });
+
+  it('reads a legacy v1 entry as not transport addressed instead of throwing', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'outreach-identity-legacy-'));
+    try {
+      const sessions = new SessionStore(directory);
+      sessions.append({
+        channelId: 'dm-example', role: 'user', authorId: 'discord-example', timestamp: 1, content: 'hello',
+        metadata: legacyMetadata,
+      });
+      expect(resolvePrimaryContactOutreachIdentity(sessions, contact, 'dm-example')).toBeUndefined();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('skips a legacy v1 entry and resolves from the newest current addressing', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'outreach-identity-legacy-'));
+    try {
+      const sessions = new SessionStore(directory);
+      sessions.append({
+        channelId: 'dm-example', role: 'user', authorId: 'discord-example', timestamp: 1, content: 'hello',
+        metadata: legacyMetadata,
+      });
+      sessions.append({
+        channelId: 'dm-example', role: 'user', authorId: 'discord-example', timestamp: 2, content: 'again',
+        metadata: addressed('dm-example', 'discord-example', 'direct'),
+      });
+      expect(resolvePrimaryContactOutreachIdentity(sessions, contact, 'dm-example')).toBe('discord-example');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});

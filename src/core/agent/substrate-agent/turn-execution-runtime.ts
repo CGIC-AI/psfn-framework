@@ -88,6 +88,7 @@ import {
   rejectsUnfulfilledImageEditRequest,
   UNFULFILLED_IMAGE_EDIT_REQUEST_CORRECTION,
 } from '../../../primitives/images/attachment-claim-guard.js';
+import { stripBareGeneratedImageFileNameLines } from '../../../primitives/images/delivery-selection.js';
 import { stripLeadingHistoryStamps } from '../../../shared/utils/history-stamp-hygiene.js';
 import {
   detectsUnfinishedToolExecutionNarration,
@@ -1643,6 +1644,13 @@ export async function handleMessageForTurn(
           holdReason: egress.holdReason,
         });
       }
+    }
+
+    if (responseAttachments.length > 0 && safeResponseText.length > 0) {
+      safeResponseText = stripBareGeneratedImageFileNameLines(
+        safeResponseText,
+        responseAttachments.map(attachment => attachment.name),
+      );
     }
 
     if (rejectsMissingImageAttachmentClaim({

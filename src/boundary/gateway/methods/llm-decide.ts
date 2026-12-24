@@ -2,7 +2,8 @@
 // decision backend. The gateway owns the OpenRouter key and re-checks the
 // owner policy per call; a refusal is a POLICY_DENIED error before any
 // network I/O, and the agent answers locally. The audit summary is
-// content-free (site id and question count only, never the state).
+// content-free (site id and question count only, never the state). The usage
+// attribution goes to the usage row only, never to Jev.
 
 import { JSONRPCErrorException } from 'json-rpc-2.0';
 import { GatewayErrors, type LLMDecideParams, type LLMDecideResult } from '../protocol.js';
@@ -29,6 +30,7 @@ export function registerLlmDecideMethod(runtime: GatewayMethodRuntime): void {
             questions: params.questions,
             ...(companionId ? { companionId } : {}),
             ...(params.telemetryVisibility ? { telemetryVisibility: params.telemetryVisibility } : {}),
+            ...(params.usageAttribution ? { usageAttribution: params.usageAttribution } : {}),
           });
         } catch (error) {
           if (error instanceof JevDecisionRefusedError) {

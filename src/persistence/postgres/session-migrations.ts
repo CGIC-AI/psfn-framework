@@ -121,6 +121,39 @@ export const POSTGRES_TRANSCRIPT_MIGRATIONS = [
   // projection may still hold content canon has redacted). Existing rows
   // backfill to 'sync', matching their pre-migration best-effort semantics.
   `ALTER TABLE session_projection_drift ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'sync';`,
+  // psfn-framework-d5e0p.3: bounded per-session failure handling. A failing
+  // claim counts its attempts, holds until `retry_after_ms`, and after the
+  // owner-file cap is released into quarantine at its claimed revision without
+  // advancing the checkpoint, so its unprocessed source is never discarded.
+  // Additive with zero/NULL defaults: a claim already held before this column
+  // existed reads as "no recorded attempts" and enters the bounded path on its
+  // next failure.
+  `ALTER TABLE session_conversational_workset ADD COLUMN IF NOT EXISTS failure_count INTEGER NOT NULL DEFAULT 0;`,
+  `ALTER TABLE session_conversational_workset ADD COLUMN IF NOT EXISTS retry_after_ms BIGINT;`,
+  `ALTER TABLE session_conversational_workset ADD COLUMN IF NOT EXISTS quarantined_revision BIGINT;`,
+  `ALTER TABLE session_conversational_workset ADD COLUMN IF NOT EXISTS quarantined_at_ms BIGINT;`,
+  `ALTER TABLE session_conversational_workset
+    DROP CONSTRAINT IF EXISTS session_conversational_workset_failure_count_check;`,
+  `ALTER TABLE session_conversational_workset
+    ADD CONSTRAINT session_conversational_workset_failure_count_check
+      CHECK (failure_count >= 0);`,
+  `ALTER TABLE session_conversational_workset
+    DROP CONSTRAINT IF EXISTS session_conversational_workset_quarantine_check;`,
+  `ALTER TABLE session_conversational_workset
+    ADD CONSTRAINT session_conversational_workset_quarantine_check
+      CHECK (
+        (quarantined_revision IS NULL AND quarantined_at_ms IS NULL)
+        OR (
+          quarantined_revision > checkpoint_revision
+          AND quarantined_at_ms >= 0
+          AND claimed_by IS NULL
+        )
+      );`,
+  `CREATE TABLE IF NOT EXISTS host_room_observation_receipts (
+    channel_id TEXT NOT NULL, source_hash TEXT NOT NULL, sequence BIGINT NOT NULL,
+    event_hash TEXT NOT NULL, after_entry BIGINT NOT NULL, journal_entry BIGINT,
+    PRIMARY KEY (channel_id, source_hash), UNIQUE (channel_id, sequence)
+  );`,
 ];
 
 export const POSTGRES_INTERNAL_STATE_MIGRATIONS = [

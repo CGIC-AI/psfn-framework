@@ -124,6 +124,8 @@ const MAX_FALLBACK_RECENT_SUMMARY_ITEMS = 4;
 const MAX_FALLBACK_RECENT_SUMMARY_ITEM_CHARS = 140;
 
 export interface SessionMessageRecordOptions {
+  /** Original capture time on an imported observation. */
+  capturedAtMs?: number;
   trustLevel?: TrustLevel;
   mirror?: boolean;
   /**
@@ -429,12 +431,6 @@ export function collectRecentEntriesWithinTokenBudget(params: {
         sourceCount: temporalRecent.length,
         sourceEntries: temporalRecent,
       };
-    }
-
-    if (visibleRecent.length < recent.length) {
-      previousFetchedCount = recent.length;
-      limit = Math.max(limit + 1, limit * 2);
-      continue;
     }
 
     if (trimmed.length < visibleRecent.length) {

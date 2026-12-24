@@ -530,6 +530,106 @@ describe('SessionStore', () => {
     expect(operation).not.toHaveBeenCalled();
   });
 
+  it('omits an orphaned non-required surrounding entry whose TurnRecord is missing while preserving the eligible required turn', async () => {
+    const fencedStore = new SessionStore(join(dir, 'orphaned-context-entry'), {
+      turnRecordEligibilityFence: {
+        withTurnRecordEligibilityFence: async (_key, operation) => operation(),
+        withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
+      },
+    });
+    const channelId = 'api:orphaned-context-entry';
+    const orphanedTurnId = createTurnId();
+    const validTurnId = createTurnId();
+    const orphanedEntryId = fencedStore.append({
+      channelId,
+      role: 'user',
+      content: 'orphaned input from a turn that crashed before recordTurn',
+      timestamp: 1_700_000_000_000,
+      metadata: buildSessionMetadataWithTurn(undefined, {
+        turnId: orphanedTurnId,
+        requestId: 'request-orphaned',
+        role: 'user',
+        actorKind: 'human',
+      }),
+    });
+    const validUserEntryId = fencedStore.append({
+      channelId,
+      role: 'user',
+      content: 'valid follow-up turn input',
+      timestamp: 1_700_000_001_000,
+      metadata: buildSessionMetadataWithTurn(undefined, {
+        turnId: validTurnId,
+        requestId: 'request-valid',
+        role: 'user',
+        actorKind: 'human',
+      }),
+    });
+    const validAssistantEntryId = fencedStore.append({
+      channelId,
+      role: 'assistant',
+      content: 'valid follow-up turn reply',
+      timestamp: 1_700_000_002_000,
+      metadata: buildSessionMetadataWithTurn(undefined, {
+        turnId: validTurnId,
+        requestId: 'request-valid',
+        role: 'assistant',
+        actorKind: 'machine_intelligence',
+      }),
+    });
+    await fencedStore.appendTurnRecord({
+      schemaVersion: 1,
+      turnId: validTurnId,
+      requestId: 'request-valid',
+      channelId,
+      sessionId: channelId,
+      channelType: 'api',
+      startedAt: 1_700_000_001_000,
+      completedAt: 1_700_000_002_000,
+      status: 'completed',
+      userMessage: {
+        role: 'user',
+        content: 'valid follow-up turn input',
+        timestamp: 1_700_000_001_000,
+        sessionEntryId: validUserEntryId,
+      },
+      assistantMessage: {
+        role: 'assistant',
+        content: 'valid follow-up turn reply',
+        timestamp: 1_700_000_002_000,
+        sessionEntryId: validAssistantEntryId,
+      },
+      toolCalls: [],
+      extractedMemoryIds: [],
+      concernDeltaRefs: [],
+      contactDeltaRefs: [],
+      versionPointers: {
+        model: 'test-model',
+        promptVersions: {},
+      },
+    });
+
+    const exposed = await fencedStore.withStableTurnRecordEligibilitySnapshot(
+      channelId,
+      [validTurnId],
+      () => fencedStore.getRecent(channelId, 10),
+      async entries => entries,
+    );
+
+    expect(exposed.map(entry => entry.id)).toEqual([validUserEntryId, validAssistantEntryId]);
+    expect(exposed.some(entry => entry.id === orphanedEntryId)).toBe(false);
+
+    // Tombstoning an orphaned TurnID still marks it ineligible rather than missing.
+    await fencedStore.redactTurn(channelId, orphanedTurnId, {
+      actor: 'operator:test',
+      reason: 'explicit redaction of orphaned turn',
+    });
+    await expect(fencedStore.lookupSourceTurnRecordEligibility(
+      channelId,
+      channelId,
+      orphanedTurnId,
+    )).resolves.toEqual({ kind: 'ineligible' });
+  });
+
   it('accepts system-attributed turn records for internal scheduler prompts', () => {
     const turnId = createTurnId();
 
@@ -1869,6 +1969,47 @@ describe('SessionStore', () => {
     // A fresh index rebuild for a scaffolding-only session must be stable
     // (complete) rather than looping on repeated disk rereads.
     expect(reloaded.count(channelId)).toBe(1);
+  });
+
+  it('carries the most private entry stamp as the session stored privacy, on append, reload and pre-existing index rows (bioqw)', () => {
+    const humanDm = 'discord:dm-partner-stored';
+    store.append({ channelId: humanDm, role: 'user', content: 'hello', timestamp: 1_000, channelVisibility: 'invite_only' });
+    store.append({ channelId: humanDm, role: 'assistant', content: 'a private reply', timestamp: 2_000, channelVisibility: 'private' });
+    store.append({ channelId: humanDm, role: 'user', content: 'later', timestamp: 3_000, channelVisibility: 'semi_private' });
+    store.append({ channelId: 'api:unstamped', role: 'user', content: 'no stamp', timestamp: 1_500 });
+
+    expect(store.getSessionActivity(humanDm)?.storedChannelPrivacy).toBe('private');
+    expect(store.getSessionActivity('api:unstamped')).not.toHaveProperty('storedChannelPrivacy');
+    expect(new SessionStore(dir).getSessionActivity(humanDm)?.storedChannelPrivacy).toBe('private');
+
+    // An index written before stored privacy existed is rebuilt from the
+    // journal by the ordinary index-ensure path, and the result persisted.
+    const indexPath = join(dir, '_channel_index.json');
+    const index = JSON.parse(readFileSync(indexPath, 'utf-8')) as { channels: Record<string, Record<string, unknown>> };
+    for (const row of Object.values(index.channels)) delete row.storedChannelPrivacy;
+    writeFileSync(indexPath, JSON.stringify(index));
+
+    const reloaded = new SessionStore(dir);
+    const listed = reloaded.listSessionsByRecentActivity(10);
+    expect(listed.find(session => session.channelId === humanDm)?.storedChannelPrivacy).toBe('private');
+    expect(listed.find(session => session.channelId === 'api:unstamped')).not.toHaveProperty('storedChannelPrivacy');
+    const rebuilt = JSON.parse(readFileSync(indexPath, 'utf-8')) as { channels: Record<string, Record<string, unknown>> };
+    expect(Object.values(rebuilt.channels).map(row => row.storedChannelPrivacy).sort())
+      .toEqual([null, 'private'].sort());
+  });
+
+  it('keeps a pre-existing private stamp when the first write after upgrade carries a laxer one (bioqw)', () => {
+    const humanDm = 'discord:dm-upgrade-order';
+    store.append({ channelId: humanDm, role: 'user', content: 'a private word', timestamp: 1_000, channelVisibility: 'private' });
+    const indexPath = join(dir, '_channel_index.json');
+    const index = JSON.parse(readFileSync(indexPath, 'utf-8')) as { channels: Record<string, Record<string, unknown>> };
+    for (const row of Object.values(index.channels)) delete row.storedChannelPrivacy;
+    writeFileSync(indexPath, JSON.stringify(index));
+
+    const upgraded = new SessionStore(dir);
+    upgraded.append({ channelId: humanDm, role: 'assistant', content: 'reply', timestamp: 2_000, channelVisibility: 'invite_only' });
+    expect(upgraded.getSessionStoredPrivacy(humanDm)?.storedChannelPrivacy).toBe('private');
+    expect(new SessionStore(dir).getSessionActivity(humanDm)?.storedChannelPrivacy).toBe('private');
   });
 
   it('indexes appended messages for FTS keyword search across channels', async () => {
@@ -3436,6 +3577,38 @@ describe('SessionStore', () => {
     expect(new Set(contentBySessionId.values())).toEqual(new Set(['older session', 'newer session']));
 
     expect(reloaded.getRecent(channelId, 10).map(entry => entry.content)).toEqual(['newer session']);
+  });
+
+  it('groups every journal session of one channel under the channel id (d5e0p.8)', () => {
+    const channelId = 'voxta:legacy:cf0a06ea';
+    const prefixSharingChannelId = 'voxta:legacy:cf0a06e';
+    const journal = (filename: string, channel: string, content: string, timestamp: number) => {
+      writeFileSync(join(dir, filename), `${JSON.stringify({
+        type: 'message', id: 1, channelId: channel, role: 'user', content, timestamp,
+      })}\n`);
+    };
+    journal('20241119_voxta-legacy-cf0a06ea_alex_111111.jsonl', channelId, 'older chain', 1_731_994_680_409);
+    journal('20241225_voxta-legacy-cf0a06ea_alex_222222.jsonl', channelId, 'newer chain', 1_735_138_451_488);
+    journal('20241226_voxta-legacy-cf0a06e_alex_333333.jsonl', prefixSharingChannelId, 'other channel', 1_735_200_000_000);
+
+    const reloaded = new SessionStore(dir);
+    const sessionIds = reloaded.listChannels()
+      .filter(session => session.channelId === channelId)
+      .map(session => session.sessionId);
+    expect(sessionIds).toHaveLength(2);
+    const suffixedId = sessionIds.find(sessionId => sessionId !== channelId);
+    expect(suffixedId).toMatch(/^voxta:legacy:cf0a06ea#/u);
+
+    for (const sessionId of [channelId, ...sessionIds]) {
+      const group = reloaded.getJournalSessionGroup(sessionId);
+      expect(group.channelId).toBe(channelId);
+      expect(group.sessionIds[0]).toBe(channelId);
+      expect(new Set(group.sessionIds)).toEqual(new Set([channelId, ...sessionIds]));
+    }
+    expect(reloaded.getJournalSessionGroup(prefixSharingChannelId)).toEqual({
+      channelId: prefixSharingChannelId,
+      sessionIds: [prefixSharingChannelId],
+    });
   });
 
   it('resolves latest session by last message timestamp across channels', () => {

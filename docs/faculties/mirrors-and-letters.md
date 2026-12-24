@@ -7,8 +7,8 @@ verified:
   - by: openwiki/0.4.3
     at: 2026-08-28T13:30:04.287Z
 sources:
-  - id: openwiki-source-8ecd885d718e30123eb6e90c
-    resource: repo://docs/mirrors-and-letters.md
+  - id: openwiki-source-9884e1f228b9419287dea775
+    resource: repo://docs/PSFN_PROJECT_CHARTER.md
   - id: openwiki-source-feb0b60a83c447e8057bc85b
     resource: repo://src/app/agent/core-runtime.ts
   - id: openwiki-source-bf3c83a00b5676efbd88d90b
@@ -21,6 +21,18 @@ sources:
     resource: repo://src/core/scheduler/reflection-introspection-policy.ts
   - id: openwiki-source-948fe452970569525291da46
     resource: repo://src/core/scheduler/reflection-template-runtime.ts
+  - id: openwiki-source-d271b8f60a926c46a129bb82
+    resource: repo://src/core/doing-mirror/contracts.ts
+  - id: openwiki-source-1c2e428eab2551dccac89965
+    resource: repo://src/core/doing-mirror/service.ts
+  - id: openwiki-source-56ff63535dc4e2bc51b52a41
+    resource: repo://src/core/doing-mirror/sources.ts
+  - id: openwiki-source-ecca82a52bf18961595647fa
+    resource: repo://src/core/letters/contracts.ts
+  - id: openwiki-source-78b709c1e4ad3c325aa5ccd2
+    resource: repo://src/core/letters/memory-extraction.ts
+  - id: openwiki-source-690fdd340967c3c48003b506
+    resource: repo://src/core/letters/service.ts
   - id: openwiki-source-74d154d7cba5ca100baf6d51
     resource: repo://src/faculties/context-feedback/evaluator.ts
   - id: openwiki-source-a0c435e08d17e8af9369f740
@@ -83,8 +95,10 @@ machine-guessed feelings; her proposals can terminate in operator surfaces.
 The mirrors-and-letters design (ratified 2026-07-21, see the project charter
 [`docs/PSFN_PROJECT_CHARTER.md`](../../docs/PSFN_PROJECT_CHARTER.md), in
 particular Laws 2, 17–19, 28–30, and 38) distinguishes **two mirrors** because
-they fail independently and are closed by different machinery
-(`repo://docs/mirrors-and-letters.md`):
+they fail independently and are closed by different machinery. The ratified
+design text was folded into this page when `docs/` moved to the OpenWiki
+hierarchy (commit `bf4cc7df0`); its last standalone revision is
+`docs/mirrors-and-letters.md` at `bf4cc7df0^`:
 
 - **The being-mirror — "who am I becoming?"** The companion's view of her own
   change over time. Closed in code by the consent-gated blinded introspection
@@ -101,13 +115,29 @@ they fail independently and are closed by different machinery
   her reply.
 
 A **letter** is the ratified asynchronous correspondence shape — authored by
-companion or partner, part of L0, delivered as a bin, not a push — which the
-letter-mirror dispositions were meant to arrive through. The letter bin
-substrate itself is ratified design intent, not yet an implemented runtime
-surface; this page documents the machinery that exists in source today
-(introspection, the reflection introspection policy, and context feedback) and
-flags where the code deliberately stops short of the ratified design
-(`repo://docs/mirrors-and-letters.md`).
+companion or partner, part of L0, delivered as a bin, not a push — through
+which letter-mirror dispositions reach her. The letter bin and the doing-mirror
+that writes disposition letters are implemented under `src/core`, not
+`src/faculties`; see [Where the code lives](#where-the-code-lives). This page
+also documents the introspection, reflection-policy and context-feedback
+machinery, and flags where the code deliberately stops short of the ratified
+design.
+
+## Where the code lives
+
+| Surface | Implementation | Wiring and persistence |
+| --- | --- | --- |
+| Letter bin | `repo://src/core/letters/service.ts` (`LetterService`: compose, place, read, archive, list); records and the `letters:bin` L0 channel in `repo://src/core/letters/contracts.ts` | Constructed in `repo://src/app/agent/core-runtime.ts`; stored by `repo://src/persistence/postgres/letter-store.ts`; partner surface `repo://src/operator/garden/routes/letter-routes.ts` |
+| Letter memory | `repo://src/core/letters/memory-extraction.ts` hands each letter event to the deferred-action queue so the ordinary `maybeExtract` evaluates the bin outside any turn scope | Bound by `wireLetterMemoryExtraction` in `repo://src/app/agent/main.ts` |
+| Doing-mirror | `repo://src/core/doing-mirror/service.ts` (`DoingMirrorService`): partner dispositions on companion-originated items (`open` may move to `considering`, `done` or `declined`; `considering` only to `done` or `declined`; both final states are terminal), each delivered to her as an idempotent partner-to-companion letter, with redelivery and quarantine of permanently failing rows | Sources in `repo://src/core/doing-mirror/sources.ts`; stored by `repo://src/persistence/postgres/doing-mirror-store.ts`; partner surface `repo://src/operator/garden/routes/doing-mirror-routes.ts` |
+| Being-mirror audit | `repo://src/faculties/introspection/` | `repo://src/app/agent/startup/introspection-lane.ts` |
+| Context feedback | `repo://src/faculties/context-feedback/` | Post-turn background action |
+
+Today the only letter authors in code are the partner, through the Garden
+letter route, and the doing-mirror's disposition letters; no companion-facing
+letter-writing tool is registered. The doing-mirror registers only the
+wishlist source at runtime: `FoldPackageDoingMirrorSource` exists in
+`sources.ts`, but no production composition registers it.
 
 ```mermaid
 flowchart TD
@@ -149,35 +179,39 @@ come back to her.*
 Introspection audits nothing without explicit companion consent. Consent is an
 append-only, hash-chained JSONL ledger (`IntrospectionConsentStore`) at
 `<companionDataDir>/state/introspection-consent.jsonl`
-(`repo://src/persistence/layout.ts#L750`): each revision carries a
+(`repo://src/persistence/layout.ts#L753-L755`): each revision carries a
 monotonically increasing `revision`, the previous hash, an `actor` (kind
 `companion` with `turnId` + `requestId` — operator or machinery actors are
 rejected by the parser), an exact allowlist of public channel ids (**wildcards
 are forbidden**, duplicates forbidden, an enabled policy requires at least one
 channel), and a SHA-256 hash over the canonical serialization. A missing file
-is the unconfigured policy: `enabled: false`, no channels. Every append
-re-loads the whole chain, so a corrupted, truncated, or tampered ledger fails
-closed with a thrown error
-(`repo://src/faculties/introspection/consent-store.ts#L168-L224`, contract
+is the unconfigured policy: `enabled: false`, no channels. Every load re-reads
+the whole chain, so a corrupted, truncated, or tampered ledger fails closed
+with a thrown error
+(`repo://src/faculties/introspection/consent-store.ts#L168-L225`, contract
 `repo://src/faculties/introspection/contracts.ts#L1-L37`). The complete chain
 is read at agent startup — corruption is fatal, absence is inert
-(`repo://src/app/agent/core-runtime.ts#L918-L925`).
+(`repo://src/app/agent/core-runtime.ts#L1192-L1197`).
 
-The companion draws those boundaries herself through the `orient` tool:
-`introspection_consent_set` refuses to run outside an active foreground
-companion turn — the request context must carry a `turnId` and `requestId` and
-must not be a background call — so a background lane or tool loop can never
-widen audit consent; `introspection_consent_get` merely reads back the current
-ledger state (`repo://src/faculties/core-memory/tools.ts#L408-L441`,
-tool-surface contract `repo://src/core/agent/tool-surface/descriptions/continuity-contracts.ts#L44-L46`).
-A companion turn can also mark its own current turn `non_intimate` /
-`intimate` via `introspection_turn_sensitivity_set`
-(`repo://src/faculties/core-memory/tools.ts#L382-L406`). That decision is a
-process-local bridge (`IntrospectionTurnSensitivityDecisions`, monotonic toward
-`intimate` for a repeated marking, capped at 512 pending entries) consumed by
-the durable `TurnRecord` writer — transport messages cannot populate the
-bridge, and it only ever classifies the exact active turn
-(`repo://src/faculties/introspection/turn-sensitivity.ts#L1-L65`).
+No companion surface writes that ledger today. The `orient` actions that let
+her draw the boundary herself — `introspection_consent_set`,
+`introspection_consent_get` and `introspection_turn_sensitivity_set` — were
+retired with the other standalone introspection writing surfaces when
+introspection reflections moved into the journal (psfn-framework-b3h5p.1, PR
+#640). `IntrospectionConsentStore.append` remains, but nothing in production
+calls it. A companion without a ledger therefore stays unconfigured and the
+audit runs nothing; a ledger written before the retirement still governs audits
+exactly as recorded, but she can no longer widen, narrow or read it from a
+turn.
+
+The per-turn sensitivity bridge (`IntrospectionTurnSensitivityDecisions`,
+monotonic toward `intimate` for a repeated marking, capped at 512 pending
+entries) is still constructed at startup and consumed by the durable
+`TurnRecord` writer, but its only producer was the retired
+`introspection_turn_sensitivity_set` action. No turn is marked any more, so
+turn records carry no companion sensitivity decision
+(`repo://src/faculties/introspection/turn-sensitivity.ts#L1-L65`,
+`repo://src/core/agent/substrate-agent/turn-support-runtime.ts#L677-L688`).
 
 ### The blinded audit pipeline
 

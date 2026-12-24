@@ -26,6 +26,8 @@ import {
 } from '../../boundary/fleet-auth/companion-ui-action.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
+  COMPANION_UI_REPLY_DELTAS_CAPABILITY,
+  COMPANION_UI_THREAD_HISTORY_CAPABILITY,
   companionEventKindsForScopes,
   type CompanionApprovalRequestedPayload,
   type CompanionApprovalResolvedPayload,
@@ -70,6 +72,7 @@ import {
   BoundedWebSocketOutput,
   WEBSOCKET_OUTPUT_LIMITS,
 } from '../../shared/net/bounded-websocket-output.js';
+import { CompanionUiReplyDeltaStream } from './companion-ui-reply-deltas.js';
 
 const log = createComponentLogger('CompanionUiWebSocket');
 const PATH_PATTERN = /^\/companion-ui\/companions\/([0-9a-f-]+)\/ws$/u;
@@ -113,6 +116,8 @@ interface CompanionUiOperatorActionBroker {
     }>;
     /** Server-owned cancellation only; never parsed from the browser frame. */
     signal?: AbortSignal;
+    /** Server-owned reply-delta sink of the requesting socket. */
+    onReplyDelta?: (text: string) => void;
   }>): Promise<unknown>;
 }
 
@@ -245,6 +250,75 @@ function rawDataBytes(raw: RawData): Uint8Array {
 
 function sendJson(output: BoundedWebSocketOutput, value: unknown): boolean {
   return output.send(JSON.stringify(value));
+}
+
+interface ActionFailureContext {
+  requestId: string;
+  dispatching: boolean;
+  deltas?: CompanionUiReplyDeltaStream;
+}
+
+/**
+ * Report one failed action frame. A denial or internal failure closes the
+ * socket; a cancelled turn is the expected terminal of an interrupt, so the
+ * socket stays open for the next request (psfn-framework-mg891).
+ */
+function reportActionFailure(
+  target: Readonly<{
+    output: BoundedWebSocketOutput;
+    companionId: CompanionId;
+    close: (code: number, reason: string) => void;
+  }>,
+  error: unknown,
+  failure: ActionFailureContext,
+): void {
+  const code = classifyCompanionUiActionFailure(error, failure.dispatching);
+  const details = {
+    companionId: target.companionId,
+    requestId: failure.requestId,
+    code,
+    error: toErrorMessage(error),
+  };
+  sendJson(target.output, companionUiActionFailureFrame(failure.requestId, code));
+  if (code === 'cancelled') {
+    log.info('Companion UI interaction cancelled', details);
+    return;
+  }
+  if (code === 'denied') log.warn('Companion UI action denied', details);
+  else log.error('Companion UI action failed', details);
+  target.close(CLOSE.denied, code === 'denied' ? 'action denied' : 'action failed');
+}
+
+/**
+ * Echo of the negotiated wire capabilities in `session.ready`. Thread history
+ * is granted only where the session's source channel is durable across
+ * reconnects: the operator-key principal channel. A Hub attachment channel is
+ * per connection (and a guest has no thread), so an empty read there would
+ * erase the browser's in-session memory instead of restoring it.
+ */
+function readyEventCapabilities(input: Readonly<{
+  approvals: boolean;
+  replyDeltas: boolean;
+  threadHistory: boolean;
+  durableThread: boolean;
+}>): readonly string[] {
+  return [
+    ...(input.approvals ? [COMPANION_APPROVALS_V2_CAPABILITY] : []),
+    ...(input.replyDeltas ? [COMPANION_UI_REPLY_DELTAS_CAPABILITY] : []),
+    ...(input.threadHistory && input.durableThread ? [COMPANION_UI_THREAD_HISTORY_CAPABILITY] : []),
+  ];
+}
+
+/**
+ * A capability-gated read is admitted only on a session whose `session.ready`
+ * echoed that capability: the server enforces the negotiation instead of
+ * trusting the browser to send `conversation.history` only when granted.
+ */
+function assertResourceNegotiated(resource: string, readyCapabilities: readonly string[]): void {
+  if (resource === 'conversation.history'
+    && !readyCapabilities.includes(COMPANION_UI_THREAD_HISTORY_CAPABILITY)) {
+    throw new CompanionUiSocketDeniedError('thread history was not negotiated');
+  }
 }
 
 function projectCompanionEventFrame(
@@ -630,6 +704,8 @@ export class CompanionUiWebSocketAdapter {
   ): void {
     let closed = false;
     let configured = false;
+    let replyDeltas = false;
+    let readyCapabilities: readonly string[] = [];
     let audioSocket: CompanionUiAudioSocketSession | null = null;
     let unsubscribeEvents: (() => void) | null = null;
     let unsubscribeAudioOutput: (() => void) | null = null;
@@ -693,7 +769,11 @@ export class CompanionUiWebSocketAdapter {
       }
       seenRequestIds.add(requestId);
     };
-    const dispatchAction = async (body: Uint8Array, signal?: AbortSignal): Promise<unknown> => {
+    const dispatchAction = async (
+      body: Uint8Array,
+      signal?: AbortSignal,
+      onReplyDelta?: (text: string) => void,
+    ): Promise<unknown> => {
       await refreshAuthority();
       const common: Omit<CompanionUiActionBrokerInput, 'sessionToken'> = {
         rawBody: body,
@@ -702,6 +782,7 @@ export class CompanionUiWebSocketAdapter {
         physicalCeiling: authority.physicalCeiling,
         deviceTransport: authority.deviceTransport as CompanionUiActionBrokerInput['deviceTransport'],
         ...(signal ? { signal } : {}),
+        ...(onReplyDelta ? { onReplyDelta } : {}),
       };
       const result = authority.sessionToken
         ? await this.config.actionBroker!.execute({ ...common, sessionToken: authority.sessionToken })
@@ -747,10 +828,11 @@ export class CompanionUiWebSocketAdapter {
         return;
       }
       const body = rawDataBytes(raw);
-      const failure = { requestId: '', dispatching: false };
+      const failure: ActionFailureContext = { requestId: '', dispatching: false };
       void (async () => {
         if (!configured) {
-          parseCompanionUiSessionConfigureFrame(body);
+          const negotiated = parseCompanionUiSessionConfigureFrame(body);
+          replyDeltas = negotiated.replyDeltas;
           configured = true;
           const eventCapabilities = authority.sessionToken
             && authority.physicalCeiling.telemetryScopes.includes('approvals')
@@ -804,6 +886,12 @@ export class CompanionUiWebSocketAdapter {
               },
             });
           }
+          readyCapabilities = readyEventCapabilities({
+            approvals: eventCapabilities.length > 0,
+            replyDeltas,
+            threadHistory: negotiated.threadHistory,
+            durableThread: false,
+          });
           sendJson(output, {
             schemaVersion: 1,
             type: 'session.ready',
@@ -811,7 +899,7 @@ export class CompanionUiWebSocketAdapter {
             ...(authority.presentation.place ? { place: authority.presentation.place } : {}),
             capabilities: effectiveAdvertisedCapabilities,
             telemetryScopes: authority.physicalCeiling.telemetryScopes,
-            eventCapabilities,
+            eventCapabilities: readyCapabilities,
           });
           return;
         }
@@ -828,8 +916,17 @@ export class CompanionUiWebSocketAdapter {
         const frame = parseCompanionUiActionFrame(body);
         reserveRequestId(frame.requestId);
         failure.requestId = frame.requestId;
+        assertResourceNegotiated(frame.resource, readyCapabilities);
         failure.dispatching = true;
-        const result = await dispatchAction(body);
+        const deltas = CompanionUiReplyDeltaStream.forFrame({
+          negotiated: replyDeltas,
+          resource: frame.resource,
+          requestId: frame.requestId,
+          send: value => { if (!closed) sendJson(output, value); },
+        });
+        failure.deltas = deltas;
+        const result = await dispatchAction(body, undefined, deltas?.push);
+        deltas?.close();
         sendJson(output, {
           schemaVersion: 1,
           type: 'result',
@@ -838,17 +935,8 @@ export class CompanionUiWebSocketAdapter {
           result,
         });
       })().catch((error: unknown) => {
-        const code = classifyCompanionUiActionFailure(error, failure.dispatching);
-        const details = {
-          companionId: authority.companionId,
-          requestId: failure.requestId,
-          code,
-          error: toErrorMessage(error),
-        };
-        if (code === 'denied') log.warn('Companion UI action denied', details);
-        else log.error('Companion UI action failed', details);
-        sendJson(output, companionUiActionFailureFrame(failure.requestId, code));
-        close(CLOSE.denied, code === 'denied' ? 'action denied' : 'action failed');
+        failure.deltas?.close();
+        reportActionFailure({ output, companionId: authority.companionId, close }, error, failure);
       });
     });
     socket.once('close', () => {
@@ -872,6 +960,8 @@ export class CompanionUiWebSocketAdapter {
   private attachOperatorSocket(socket: WebSocket, authority: OperatorUpgradeAuthority): void {
     let closed = false;
     let configured = false;
+    let replyDeltas = false;
+    let readyCapabilities: readonly string[] = [];
     let audioSocket: CompanionUiAudioSocketSession | null = null;
     let unsubscribeEvents: (() => void) | null = null;
     let eventDelivery = Promise.resolve();
@@ -898,7 +988,11 @@ export class CompanionUiWebSocketAdapter {
       }
       seenRequestIds.add(requestId);
     };
-    const dispatchAction = async (body: Uint8Array, signal?: AbortSignal): Promise<unknown> => {
+    const dispatchAction = async (
+      body: Uint8Array,
+      signal?: AbortSignal,
+      onReplyDelta?: (text: string) => void,
+    ): Promise<unknown> => {
       if (closed || this.stopped) throw new CompanionUiSocketDeniedError('operator session closed');
       return await this.config.operatorActionBroker!.execute({
         rawBody: body,
@@ -906,6 +1000,7 @@ export class CompanionUiWebSocketAdapter {
         principal: authority.principal,
         physicalCeiling: authority.physicalCeiling,
         ...(signal ? { signal } : {}),
+        ...(onReplyDelta ? { onReplyDelta } : {}),
       });
     };
     const audioCapable = authority.physicalCeiling.capabilities.includes('speech_to_text');
@@ -942,10 +1037,11 @@ export class CompanionUiWebSocketAdapter {
         return;
       }
       const body = rawDataBytes(raw);
-      const failure = { requestId: '', dispatching: false };
+      const failure: ActionFailureContext = { requestId: '', dispatching: false };
       void (async () => {
         if (!configured) {
-          parseCompanionUiSessionConfigureFrame(body);
+          const negotiated = parseCompanionUiSessionConfigureFrame(body);
+          replyDeltas = negotiated.replyDeltas;
           configured = true;
           unsubscribeEvents = this.config.eventRelay.subscribe({
             companionId: authority.companionId,
@@ -958,13 +1054,19 @@ export class CompanionUiWebSocketAdapter {
               });
             },
           });
+          readyCapabilities = readyEventCapabilities({
+            approvals: true,
+            replyDeltas,
+            threadHistory: negotiated.threadHistory,
+            durableThread: true,
+          });
           sendJson(output, {
             schemaVersion: 1,
             type: 'session.ready',
             device: OPERATOR_KEY_DEVICE,
             capabilities: authority.physicalCeiling.capabilities,
             telemetryScopes: authority.physicalCeiling.telemetryScopes,
-            eventCapabilities,
+            eventCapabilities: readyCapabilities,
           });
           return;
         }
@@ -973,8 +1075,17 @@ export class CompanionUiWebSocketAdapter {
         const frame = parseCompanionUiActionFrame(body);
         reserveRequestId(frame.requestId);
         failure.requestId = frame.requestId;
+        assertResourceNegotiated(frame.resource, readyCapabilities);
         failure.dispatching = true;
-        const result = await dispatchAction(body);
+        const deltas = CompanionUiReplyDeltaStream.forFrame({
+          negotiated: replyDeltas,
+          resource: frame.resource,
+          requestId: frame.requestId,
+          send: value => { if (!closed) sendJson(output, value); },
+        });
+        failure.deltas = deltas;
+        const result = await dispatchAction(body, undefined, deltas?.push);
+        deltas?.close();
         sendJson(output, {
           schemaVersion: 1,
           type: 'result',
@@ -983,17 +1094,8 @@ export class CompanionUiWebSocketAdapter {
           result,
         });
       })().catch((error: unknown) => {
-        const code = classifyCompanionUiActionFailure(error, failure.dispatching);
-        const details = {
-          companionId: authority.companionId,
-          requestId: failure.requestId,
-          code,
-          error: toErrorMessage(error),
-        };
-        if (code === 'denied') log.warn('Companion UI action denied', details);
-        else log.error('Companion UI action failed', details);
-        sendJson(output, companionUiActionFailureFrame(failure.requestId, code));
-        close(CLOSE.denied, code === 'denied' ? 'action denied' : 'action failed');
+        failure.deltas?.close();
+        reportActionFailure({ output, companionId: authority.companionId, close }, error, failure);
       });
     });
     socket.once('close', () => {

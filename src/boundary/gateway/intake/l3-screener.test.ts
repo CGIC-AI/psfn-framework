@@ -586,6 +586,39 @@ describe('evaluateL3', () => {
     }
   });
 
+  it('single mode: a fallback model whose key is refused still fails closed and is reported (6lkdw)', async () => {
+    const rejections: unknown[] = [];
+    const outcome = await evaluateL3(evalInput({
+      models: [PRIMARY_MODEL, SECONDARY_MODEL],
+      // pi-ai's provider failure shape: the HTTP status leads the detail.
+      testCompletion: async ({ model }) => {
+        throw new Error(model === PRIMARY_MODEL
+          ? '503: upstream unavailable'
+          : '403: {"error":{"type":"permission_denied"}}');
+      },
+      onProviderRejected: event => rejections.push(event),
+    }));
+
+    // An incomplete deep screen can never clear an item; the refused key is
+    // additionally one content-free standing condition, the 503 is weather.
+    expect(outcome.kind).toBe('failed_closed');
+    expect(rejections).toEqual([{ tier: 'l3', modelLabel: SECONDARY_MODEL, httpStatus: 403 }]);
+  });
+
+  it('dual mode: a refused key on either model fails closed and is reported (6lkdw)', async () => {
+    const rejections: unknown[] = [];
+    const outcome = await evaluateL3(evalInput({
+      config: dualPolicy(),
+      testCompletion: async (request) => {
+        if (request.model === SECONDARY_MODEL) throw new Error('401: invalid api key');
+        return await fetchByModel({ [PRIMARY_MODEL]: CLEAR_RESPONSE })(request);
+      },
+      onProviderRejected: event => rejections.push(event),
+    }));
+    expect(outcome.kind).toBe('failed_closed');
+    expect(rejections).toEqual([{ tier: 'l3', modelLabel: SECONDARY_MODEL, httpStatus: 401 }]);
+  });
+
   it('dual mode: two independent verdicts from two DIFFERENT models, flag if EITHER flags', async () => {
     const captured: CapturedRequest[] = [];
     const outcome = await evaluateL3(evalInput({

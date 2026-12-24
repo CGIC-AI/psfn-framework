@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { FallbackRunner, NonRecoverableFallbackError } from './fallback.js';
+import { ModelCallPreemptedError } from './model-call-gate.js';
 import type { RoutingCandidate } from './routing.js';
 
 const chatPrimary: RoutingCandidate = {
@@ -15,6 +16,26 @@ const chatFallback: RoutingCandidate = {
 };
 
 describe('FallbackRunner', () => {
+  it('surfaces a model-call gate preemption without trying or cooling down any model (erv1q)', async () => {
+    const runner = new FallbackRunner({ rateLimitCooldownMs: 1000, connectivityCooldownMs: 1000, now: () => 0 });
+    const preemption = new ModelCallPreemptedError(
+      'request_base_url::https://coding.example.test/v4',
+      'maintenance_reflection',
+      'background_continuation',
+    );
+    const seen: string[] = [];
+
+    await expect(runner.run('chat', [chatPrimary, chatFallback], async (candidate) => {
+      seen.push(candidate.model);
+      throw preemption;
+    })).rejects.toBe(preemption);
+    expect(seen).toEqual([chatPrimary.model]);
+
+    // Not a failure of the primary: the next run starts on it again.
+    const next = await runner.run('chat', [chatPrimary, chatFallback], async (candidate) => candidate.model);
+    expect(next).toMatchObject({ attempts: 1, result: chatPrimary.model });
+  });
+
   it('falls back to the next candidate after retryable failure', async () => {
     const runner = new FallbackRunner({ rateLimitCooldownMs: 1000, now: () => 0 });
     const seen: string[] = [];

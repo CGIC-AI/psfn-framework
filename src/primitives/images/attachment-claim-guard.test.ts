@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { fromAny } from '@total-typescript/shoehorn';
 import {
+  detectsUnbackedSelfieRoleplay,
+  hasImageGenerationToolCallInTurn,
   healMissingImageAttachmentClaim,
   rejectsMissingImageAttachmentClaim,
   rejectsUnfulfilledImageEditRequest,
@@ -47,6 +50,30 @@ describe('rejectsMissingImageAttachmentClaim', () => {
       responseText: 'Your selfie is attached below.',
       attachmentCount: 1,
     })).toBe(false);
+  });
+
+  it.each([
+    'a1b2c3d4e5f678901234567890abcdef.jpg',
+    'a1b2c3d4e5f678901234567890abcdef-9da308f7.jpg',
+    '0123456789abcdef.png',
+    '123e4567-e89b-12d3-a456-426614174000.webp',
+    'Just took this!\n\na1b2c3d4e5f678901234567890abcdef.jpeg',
+    '`a1b2c3d4e5f678901234567890abcdef.gif`',
+    '![selfie](a1b2c3d4e5f678901234567890abcdef.jpg)',
+  ])('detects unbacked generated-image hash filenames when attachmentCount is 0: %s', (responseText) => {
+    expect(rejectsMissingImageAttachmentClaim({ responseText, attachmentCount: 0 })).toBe(true);
+    expect(rejectsMissingImageAttachmentClaim({ responseText, attachmentCount: 1 })).toBe(false);
+  });
+
+  it.each([
+    'https://images.example.test/a1b2c3d4e5f678901234567890abcdef.jpg',
+    '/var/data/images/a1b2c3d4e5f678901234567890abcdef.jpg',
+    'Check photo.jpg or selfie.png in the docs.',
+    'The asset is named profile-avatar-2026.webp.',
+    'file=a1b2c3d4e5f678901234567890abcdef.jpg',
+    'a1b2c3d4e5f678901234567890abcdef.txt',
+  ])('does not false-positive on URLs, paths, normal filenames, or non-image hashes: %s', (responseText) => {
+    expect(rejectsMissingImageAttachmentClaim({ responseText, attachmentCount: 0 })).toBe(false);
   });
 });
 
@@ -129,6 +156,19 @@ describe('healMissingImageAttachmentClaim', () => {
     const responseText = '  I could not attach an image.\nThe written concept is still ready.  ';
 
     expect(healMissingImageAttachmentClaim(responseText)).toBe(responseText);
+  });
+
+  it('strips unbacked generated-image hash filenames while preserving surrounding prose', () => {
+    expect(healMissingImageAttachmentClaim(
+      'Just finished the sketch.\n\na1b2c3d4e5f678901234567890abcdef-9da308f7.jpg\n\nWhat do you think?',
+    )).toBe('Just finished the sketch.\n\nWhat do you think?');
+    expect(healMissingImageAttachmentClaim(
+      'a1b2c3d4e5f678901234567890abcdef.jpg\n\nCozy afternoon light today.',
+    )).toBe('Cozy afternoon light today.');
+    expect(healMissingImageAttachmentClaim(
+      '![selfie](a1b2c3d4e5f678901234567890abcdef.jpg)\nCozy afternoon light today.',
+    )).toBe('Cozy afternoon light today.');
+    expect(healMissingImageAttachmentClaim('a1b2c3d4e5f678901234567890abcdef.jpg')).toBe('');
   });
 });
 
@@ -234,5 +274,89 @@ describe('rejectsUnfulfilledImageEditRequest', () => {
   it('uses a named, user-visible correction', () => {
     expect(UNFULFILLED_IMAGE_EDIT_REQUEST_CORRECTION)
       .toContain('image_edit_execution_unconfirmed');
+  });
+});
+
+describe('hasImageGenerationToolCallInTurn', () => {
+  it('returns false when no image generation tool was called or only analyze ran', () => {
+    expect(hasImageGenerationToolCallInTurn([])).toBe(false);
+    expect(hasImageGenerationToolCallInTurn([
+      fromAny({
+        role: 'assistant',
+        content: [{
+          type: 'toolCall',
+          id: 'analyze-1',
+          name: 'generate_image',
+          arguments: { action: 'analyze', input_urls: ['https://images.example.test/in.png'] },
+        }],
+      }),
+      fromAny({
+        role: 'toolResult',
+        toolCallId: 'analyze-1',
+        toolName: 'generate_image',
+        content: [{ type: 'text', text: 'Vision review: sunny window.' }],
+        details: { visionReview: { summary: 'sunny window' } },
+        isError: false,
+      }),
+    ])).toBe(false);
+  });
+
+  it('returns true when selfie_create or generate_image generate/edit was called', () => {
+    expect(hasImageGenerationToolCallInTurn([
+      fromAny({
+        role: 'assistant',
+        content: [{
+          type: 'toolCall',
+          id: 'selfie-1',
+          name: 'selfie_create',
+          arguments: { prompt: 'warm daylight portrait' },
+        }],
+      }),
+    ])).toBe(true);
+    expect(hasImageGenerationToolCallInTurn([
+      fromAny({
+        role: 'toolResult',
+        toolCallId: 'gen-1',
+        toolName: 'generate_image',
+        content: [{ type: 'text', text: 'generate_image generate failed: policy blocked' }],
+        details: { isError: true },
+        isError: true,
+      }),
+    ])).toBe(true);
+  });
+});
+
+describe('detectsUnbackedSelfieRoleplay', () => {
+  it.each([
+    ['Send me a selfie!', '*snaps a quick selfie and sends it over*'],
+    ['Can you take a cozy morning selfie?', '*takes a mirror selfie by the window*'],
+    ['Another selfie please?', '*selfie in soft afternoon light*'],
+    ['Could I get a selfie?', '[selfie] Here you go!'],
+    ['Show me a selfie', '[sends a selfie]'],
+  ])('detects explicit selfie request paired with roleplay action: %s', (requestText, responseText) => {
+    expect(detectsUnbackedSelfieRoleplay({
+      requestText,
+      responseText,
+      requestAuthoredByUser: true,
+    })).toBe(true);
+  });
+
+  it.each([
+    ['Remember that selfie from yesterday?', '*smiles warmly* Yes, that selfie was fun!', true],
+    ['Did you like my selfie?', '*grins* That was a great shot!', true],
+    ["Don't take a selfie right now.", '*snaps a quick selfie*', true],
+    ['Can you tell me how to take a selfie?', '*takes a quick selfie*', true],
+    ['Send me a selfie!', 'I cannot take a selfie right now.', true],
+    ['Send me a selfie!', '*snaps a quick selfie*', false],
+  ])('does not false-positive on past selfies, negated/how-to requests, prose, or system turns: %s', (
+    requestText,
+    responseText,
+    requestAuthoredByUser,
+  ) => {
+    expect(detectsUnbackedSelfieRoleplay({
+      requestText,
+      responseText,
+      requestAuthoredByUser,
+    })).toBe(false);
   });
 });

@@ -45,7 +45,7 @@
     "reviewer": {
       "enabled": true,
       "cadenceMs": 21600000,
-      "model": "gpt-5.4-nano",
+      "model": "gpt-6-luna",
       "similarityThreshold": 0.9,
       "maxFindingsPerRun": 100,
       "maxNominationsPerRun": 80,
@@ -55,9 +55,9 @@
       "maxEvidenceRefsPerReview": 20,
       "maxReviewInputChars": 24000,
       "maxDecisionReasonChars": 2000,
-      "maxOutputTokens": 1200,
+      "maxOutputTokens": 8192,
       "deadlineMs": 120000,
-      "tokenCeiling": 4000,
+      "tokenCeiling": 20000,
       "costCeilingUsd": 0.25
     },
     "lessonProposal": {

@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "sprites:generate": "esbuild scripts/generate-sprite-sheets.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/generate-sprite-sheets.mjs && node node_modules/.cache/generate-sprite-sheets.mjs"
+    "sprites:generate": "esbuild scripts/generate-sprite-sheets.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/generate-sprite-sheets.mjs && node node_modules/.cache/generate-sprite-sheets.mjs",
+    "sprites:pack": "esbuild scripts/pack-sprite-sheets.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/pack-sprite-sheets.mjs && node node_modules/.cache/pack-sprite-sheets.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.61.1",
@@ -29,7 +30,7 @@
     "eslint": "10.0.0",
     "jsdom": "29.1.1",
     "typescript": "5.9.3",
-    "vite": "7.3.7",
+    "vite": "7.3.8",
     "vitest": "4.1.12"
   },
   "dependencies": {
@@ -40,10 +41,17 @@
     "three": "0.180.0"
   },
   "overrides": {
+    "@babel/core": {
+      "semver": "6.3.2"
+    },
+    "@babel/helper-compilation-targets": {
+      "semver": "6.3.2"
+    },
     "brace-expansion": "5.0.12",
-    "minimatch": "11.0.9",
+    "minimatch": "11.0.10",
     "postcss": "8.5.24",
     "esbuild": "0.28.1",
+    "semver": "7.8.6",
     "source-map-js": "1.2.2",
     "undici": "7.30.2"
   }

@@ -46,6 +46,18 @@ export function deriveImageFileStem(
   return `image-${index + 1}`;
 }
 
+export const GENERATED_IMAGE_HASH_FILENAME_BODY =
+  String.raw`(?:[0-9a-f]{16,64}(?:-[0-9a-f]{4,16})?|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-[0-9a-f]{1,16})*)\.(?:jpe?g|png|webp|gif)`;
+
+const EXACT_GENERATED_IMAGE_HASH_FILENAME = new RegExp(
+  `^${GENERATED_IMAGE_HASH_FILENAME_BODY}$`,
+  'iu',
+);
+
+export function isGeneratedImageHashFileName(value: string): boolean {
+  return EXACT_GENERATED_IMAGE_HASH_FILENAME.test(value.trim());
+}
+
 export function buildImageFileName(
   asset: ImageResultAsset,
   requestId: string | undefined,

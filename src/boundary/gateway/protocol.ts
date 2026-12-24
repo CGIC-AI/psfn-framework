@@ -39,6 +39,8 @@ import type {
   ChargePolicyRuntimeLane,
   ChargePolicySurface,
 } from '../../shared/contracts/charge-policy.js';
+import type { DecisionUsageAttribution } from '../../primitives/llm/decision/types.js';
+export type { DecisionUsageAttribution } from '../../primitives/llm/decision/types.js';
 import type {
   ImageGenerationResult,
   ImageCreateParams as PrimitiveImageCreateParams,
@@ -302,7 +304,8 @@ export interface LLMEmbedParams extends GatewayCorrelationParams {
 /**
  * Typed decision request for the optional remote (Jev) decision backend
  * (epic 4lf3r). No work spec or message history crosses: only the site id,
- * the JSON state and the typed questions.
+ * the JSON state, the typed questions and the usage attribution. Jev receives
+ * the state and questions only.
  */
 export interface LLMDecideParams {
   siteId: DecisionSiteId;
@@ -310,6 +313,7 @@ export interface LLMDecideParams {
   questions: DecisionQuestionSet;
   companionId?: string;
   telemetryVisibility?: TelemetryVisibility;
+  usageAttribution?: DecisionUsageAttribution;
 }
 
 export type LLMDecideResult = DecisionOutcome;
@@ -1660,4 +1664,11 @@ export const GatewayErrors = {
    * unconfigured catalog apart from a failing provider endpoint.
    */
   MODEL_DISCOVERY_UNCONFIGURED: -32023,
+  /**
+   * 6lkdw: the provider refused the pinned model slot's credential (401, or a
+   * non-moderation 403). Carries `{ httpStatus }` so the agent's own fallback
+   * runner, which walks the chain one pinned candidate per call, can demote the
+   * slot instead of reading a flattened -32603 as weather.
+   */
+  MODEL_CREDENTIAL_REJECTED: -32024,
 } as const;

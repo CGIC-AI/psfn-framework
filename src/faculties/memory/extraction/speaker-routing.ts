@@ -62,6 +62,8 @@ export interface ExtractionFactRouting {
   sourceSpanEndMessageId?: number;
   /** Latest source-message instant (epoch ms) of the routed fact's conversation. */
   sourceConversationAt?: number;
+  /** Sole human of a private direct conversation (d5e0p.21); never persisted. */
+  directCounterpartyContactId?: string;
   /** Durable ICP relationship/activity lineage for the attributed source range. */
   icpDyadId?: string;
   sourceActivityIds?: string[];
@@ -102,6 +104,8 @@ export type FactRoutingDecision =
     sourceSpanEndMessageId?: number;
     /** Latest source-message instant (epoch ms) of this fact's conversation. */
     sourceConversationAt?: number;
+    /** Sole human of a private direct conversation (d5e0p.21). */
+    directCounterpartyContactId?: string;
     reason: ExtractionFactRoutingReason;
   }
   | {
@@ -198,6 +202,73 @@ export function resolveFactRouting(
   context: SpeakerRoutingContext,
   triggerContactId: string | undefined,
   options: FactRoutingOptions = {},
+): FactRoutingDecision {
+  const decision = resolveSpeakerFactRouting(fact, context, triggerContactId, options);
+  const counterparty = resolveDirectCounterpartyContactId(context, triggerContactId, options);
+  return decision.status === 'route' && counterparty
+    ? { ...decision, directCounterpartyContactId: counterparty }
+    : decision;
+}
+
+/**
+ * The sole human of a private direct conversation, when that human is the
+ * turn's trigger contact and a live, known human contact. Rooms, multi-speaker
+ * windows, companion peers and unattributed turns have no direct counterparty.
+ */
+function resolveDirectCounterpartyContactId(
+  context: SpeakerRoutingContext,
+  triggerContactId: string | undefined,
+  options: FactRoutingOptions,
+): string | undefined {
+  if (!options.directConversation || options.requireStructuredAddressing || !triggerContactId) {
+    return undefined;
+  }
+  const humans = context.speakers.filter(speaker => !speaker.companion);
+  if (humans.length !== 1) return undefined;
+  const contactId = humans[0]!.contactId ?? triggerContactId;
+  if (contactId !== triggerContactId) return undefined;
+  const contact = context.contacts?.find(candidate => candidate.id === contactId);
+  return contact && !contact.archivedAt && !contact.isMachineIntelligence ? contactId : undefined;
+}
+
+const DIRECT_COUNTERPARTY_SUBJECT_REASONS: ReadonlySet<ExtractionFactRoutingReason> = new Set([
+  'single_speaker_transcript',
+  'structured_source_metadata',
+]);
+
+/**
+ * Stamp the direct counterparty as the subject of a DM fact that names no
+ * other subject (psfn-framework-d5e0p.21). The subject classifier refuses a
+ * trigger or source contact as an implicit subject, so without this a DM
+ * fact about the sole human is `unattributed` and never recallable in that
+ * DM. Runs after mention-only third-party resolution, so a fact diverted to a
+ * named third party keeps that subject.
+ */
+export function stampDirectCounterpartySubject(
+  routing: ExtractionFactRouting,
+  factContactId: string | undefined,
+): ExtractionFactRouting {
+  const counterparty = routing.directCounterpartyContactId;
+  if (
+    !counterparty
+    || routing.subjectContactId
+    || routing.subjectName?.trim()
+    || !DIRECT_COUNTERPARTY_SUBJECT_REASONS.has(routing.routingReason)
+    || factContactId !== counterparty
+    || routing.routedContactId !== counterparty
+    || routing.triggerContactId !== counterparty
+    || (routing.sourceContactId !== undefined && routing.sourceContactId !== counterparty)
+  ) {
+    return routing;
+  }
+  return { ...routing, subjectContactId: counterparty };
+}
+
+function resolveSpeakerFactRouting(
+  fact: ExtractedFact,
+  context: SpeakerRoutingContext,
+  triggerContactId: string | undefined,
+  options: FactRoutingOptions,
 ): FactRoutingDecision {
   // A turn contact is proof for the sole user in a direct conversation only.
   // Group extraction must continue to resolve each source independently.
@@ -360,20 +431,10 @@ function resolveStructuredFactRouting(
     };
   }
 
-  const subjects = options.requireStructuredAddressing
-    ? context.speakers
-    : [
-      ...context.speakers,
-      ...(context.contacts ?? []).filter(contact => !contact.archivedAt
-        && !context.speakers.some(speaker => speaker.contactId === contact.id))
-        .map(contact => ({
-          key: `contact:${contact.id}`, name: contact.displayName,
-          normalizedName: normalizeSpeakerPhrase(contact.displayName),
-          aliases: extractionContactNames(contact), contactId: contact.id, entries: [],
-        })),
-    ];
   const canonicalSubject = resolveCanonicalFactSubject<TranscriptSpeaker>(
-    attribution, subjects, !options.requireStructuredAddressing,
+    attribution,
+    options.requireStructuredAddressing ? context.speakers : directSubjectCandidates(attribution, context),
+    !options.requireStructuredAddressing,
   );
   if (canonicalSubject.status === 'skip') {
     return {
@@ -461,6 +522,34 @@ function resolveStructuredFactRouting(
       ? { subjectName: attribution.subjectName ?? subject?.name }
       : {}),
   });
+}
+
+/**
+ * Subject candidates outside strict group routing (psfn-framework-7gv9e).
+ * Transcript speakers carry stable identity (session attribution, channel
+ * binding or the turn contact), so a subject that names a speaker is that
+ * speaker; another live contact sharing the display name must not make it
+ * ambiguous. The rest of the contact roster is consulted only for a subject
+ * that names no speaker, where an ambiguous name still refuses to bind.
+ */
+function directSubjectCandidates(
+  attribution: ExtractedFactAttribution,
+  context: SpeakerRoutingContext,
+): TranscriptSpeaker[] {
+  const subjectName = normalizeSpeakerPhrase(attribution.subjectName ?? '');
+  if (subjectName && context.speakers.some(speaker => speakerMatchesName(speaker, subjectName, true))) {
+    return context.speakers;
+  }
+  return [
+    ...context.speakers,
+    ...(context.contacts ?? []).filter(contact => !contact.archivedAt
+      && !context.speakers.some(speaker => speaker.contactId === contact.id))
+      .map(contact => ({
+        key: `contact:${contact.id}`, name: contact.displayName,
+        normalizedName: normalizeSpeakerPhrase(contact.displayName),
+        aliases: extractionContactNames(contact), contactId: contact.id, entries: [],
+      })),
+  ];
 }
 
 function resolveStructuredAddressMode(

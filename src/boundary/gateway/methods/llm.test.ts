@@ -21,6 +21,7 @@ import {
 } from '../../../faculties/subagents/work-spec.js';
 import { GatewayLLMRequestCancellation } from '../llm-request-cancellation.js';
 import { GatewayMcpInvocationAuthority } from '../mcp/invocation-authority.js';
+import type { CredentialRejectedEvent } from '../../../primitives/llm/fallback.js';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -194,6 +195,9 @@ function createLinkedGatewayClient(
               ? error.code
               : -32603,
             message: error instanceof Error ? error.message : String(error),
+            ...(typeof error === 'object' && error !== null && 'data' in error
+              ? { data: error.data }
+              : {}),
           },
         }),
       );
@@ -1387,5 +1391,72 @@ describe('registerLLMMethods work-spec accountability seam (psfn-framework-d8vq.
 
     // Fail closed BEFORE provider I/O: the transport is never reached.
     expect(transport.complete).not.toHaveBeenCalled();
+  });
+});
+
+describe('refused model credential across the agent/gateway split (6lkdw)', () => {
+  const HEALTHY = 'vendor/healthy-model';
+  const DEAD_KEY = 'vendor/dead-key-model';
+
+  function splitConfig(): SubstrateConfig {
+    return {
+      primaryModel: HEALTHY,
+      primaryProvider: 'openrouter',
+      primaryMaxTokens: 512,
+      openRouterApiBaseUrl: 'http://provider.test/v1',
+      defaultContextWindow: 128_000,
+      retryMaxAttempts: 0,
+      modelRegistry: {
+        schemaVersion: 1,
+        models: [HEALTHY, DEAD_KEY].map((model, index) => ({
+          id: index === 0 ? 'healthy' : 'dead-key',
+          identity: { provider: 'openrouter', model, source: { type: 'openrouter' } },
+          purposes: [{ purpose: 'background', primary: index === 0 }],
+          capabilities: { maxOutputTokens: 512, contextWindow: 128_000 },
+        })),
+      },
+    } as unknown as SubstrateConfig;
+  }
+
+  it('the agent demotes the slot the gateway saw refused and surfaces the healthy model failure', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', 'test-only-key');
+    const dialled: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const model = (JSON.parse(String(init?.body ?? '{}')) as { model?: string }).model ?? '';
+      dialled.push(model);
+      if (model === DEAD_KEY) {
+        return Response.json({ error: { type: 'permission_denied', message: 'no access' } }, { status: 403 });
+      }
+      if (model === HEALTHY) {
+        return Response.json({ error: { message: 'upstream unavailable' } }, { status: 503 });
+      }
+      throw new Error(`unexpected model dialled: ${model}`);
+    }));
+    try {
+      const gatewayEvents: CredentialRejectedEvent[] = [];
+      // Gateway side: the real serving client dials the provider (fetch stubbed).
+      const servingClient = new LLMClient(splitConfig(), {
+        onCredentialRejected: event => gatewayEvents.push(event),
+      });
+      const harness = createHarness({ llmProvider: servingClient });
+      // Agent side: walks its own chain, one pinned candidate per gateway call.
+      const agentClient = new LLMClient(splitConfig(), {
+        transport: createLinkedGatewayClient(harness.invoke),
+      });
+      const context = { systemPrompt: 'system', messages: [{ role: 'user' as const, content: 'hi' }] };
+
+      await expect(agentClient.complete(context, 'background', { disableRetry: true })).rejects.toThrow(/403/);
+      expect(dialled).toEqual([HEALTHY, DEAD_KEY]);
+      expect(gatewayEvents.map(event => [event.model, event.httpStatus])).toEqual([[DEAD_KEY, 403]]);
+
+      dialled.length = 0;
+      const second = await agentClient.complete(context, 'background', { disableRetry: true })
+        .then(() => undefined, (error: unknown) => error as Error);
+      expect(second?.message).toMatch(/503|unavailable/);
+      expect(second?.message).not.toMatch(/403/);
+      expect(dialled).toEqual([HEALTHY]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

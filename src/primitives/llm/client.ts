@@ -25,7 +25,11 @@ import {
 } from './conversion.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { abortError } from '../../shared/utils/errors.js';
-import { FallbackRunner, NonRecoverableFallbackError } from './fallback.js';
+import {
+  FallbackRunner,
+  NonRecoverableFallbackError,
+  type CredentialRejectedEvent,
+} from './fallback.js';
 import type { ImportPolicyAuditRecord, RoutingCandidate, RoutingPurpose } from './routing.js';
 import {
   evaluateImportPolicy,
@@ -47,16 +51,16 @@ import {
   ModelBudgetController,
   ModelBudgetExceededError,
   normalizeModelIdForProvider,
-  resolveModelUsageCostRates,
+  resolveModelUsagePrice,
 } from './model-budget.js';
+import type { ModelBudgetReservation } from './model-budget-reservations.js';
 import { countMessageTokens } from './tokens.js';
 import type { LLMProviderPort, LLMProviderStreamOptions } from '../../core/agent/contracts.js';
 import {
   FOREGROUND_CHAT_RUNTIME_CLASS,
   resolveRuntimeLaneClassForModelCall,
 } from '../../core/agent/worker-lanes.js';
-import { ModelCallGate, ModelCallPreemptedError, type ModelCallGateCapacity } from './model-call-gate.js';
-import { clampVisionCompletionMaxTokens } from './vision-limits.js';
+import { ModelCallGate, type ModelCallGateCapacity } from './model-call-gate.js';
 import type {
   IcpConversationCostAccountingPort,
   IcpConversationCostBreakerEvent,
@@ -64,7 +68,10 @@ import type {
   ModelUsageRecorder,
 } from '../../shared/telemetry/model-usage.js';
 import { resolveModelUsageChargeLane } from '../../shared/telemetry/model-usage-attribution.js';
-import { reconcileModelUsageAccounting } from '../../shared/telemetry/model-usage-accounting.js';
+import {
+  estimateConservativeModelUsageCostUsd,
+  reconcileModelUsageAccounting,
+} from '../../shared/telemetry/model-usage-accounting.js';
 import { getRunChargeSnapshot } from '../../shared/telemetry/run-charge.js';
 import {
   type CircuitBreakerTransition,
@@ -72,15 +79,22 @@ import {
 } from '../../shared/resilience/circuit-breaker.js';
 import { classifyLLMError } from './error-classify.js';
 import {
+  completionPartialOutput,
+  estimatePartialAttemptUsage,
+  resolveUnreportedAttemptCharge,
+  trackAttemptDispatch,
+  type UnreportedAttemptOutcome,
+} from './unreported-attempt-charge.js';
+import {
   assertProviderCompletionStopReason,
   assertUsableProviderResponse,
   capInputTokensToContextWindow,
-  resolveAbortedAttemptWorstCaseUsd,
   extractCompletionToolCalls,
   normalizeContent,
-  normalizeLLMUsageDetails,
+  normalizePiUsageDetails,
   resolveEmptyToolArgumentUsageMetadata,
   normalizeSharedRouteKey,
+  reasoningUsageMetadata,
   stripProviderResponseTerminatorArtifact,
 } from './client-response-helpers.js';
 import {
@@ -169,6 +183,11 @@ export interface LLMClientRuntimeOptions {
   icpConversationChargePolicyResolver?: IcpConversationChargePolicyResolver;
   providerCostResolver?: () => CapturedProviderEvidence | undefined;
   circuitBreaker?: SlidingWindowCircuitBreaker;
+  /**
+   * A provider refused a slot's credential (psfn-framework-6lkdw). Routing has
+   * already demoted the slot; the host projects this onto its health plane.
+   */
+  onCredentialRejected?: (event: CredentialRejectedEvent) => void;
 }
 
 export class SensitiveImportRoutePolicyError extends Error {
@@ -215,7 +234,9 @@ export class LLMClient {
       config,
       this.runtime,
     );
-    this.fallbackRunner = new FallbackRunner();
+    this.fallbackRunner = new FallbackRunner(
+      options.onCredentialRejected ? { onCredentialRejected: options.onCredentialRejected } : {},
+    );
     this.budgetController = new ModelBudgetController(config, options.usageBudgetQuery);
     this.eligibilityGate = options.eligibilityGate;
     this.onEligibilityDecision = options.onEligibilityDecision;
@@ -229,7 +250,11 @@ export class LLMClient {
       options.icpConversationChargePolicyResolver,
     );
     this.providerCostResolver = options.providerCostResolver;
-    this.modelCallGate = new ModelCallGate();
+    // erv1q: a preemption is otherwise invisible at the gateway; name both
+    // calls so the preemptor of a yielded call can be identified from the log.
+    this.modelCallGate = new ModelCallGate({
+      onPreemption: event => log.info('Model call preempted at the model-call gate', { ...event }),
+    });
     this.circuitBreaker = options.circuitBreaker ?? new SlidingWindowCircuitBreaker({
       failureThreshold: LLM_CIRCUIT_BREAKER_FAILURE_THRESHOLD,
       windowMs: LLM_CIRCUIT_BREAKER_WINDOW_MS,
@@ -255,19 +280,6 @@ export class LLMClient {
     modelHint: LLMCompletionModelHint | undefined,
   ): RoutingCandidate[] {
     return resolveModelHintCandidates(this.config, purpose, modelHint);
-  }
-
-  private applyPurposeOutputLimits(
-    purpose: RoutingPurpose,
-    candidate: RoutingCandidate,
-  ): RoutingCandidate {
-    if (purpose !== 'vision') return candidate;
-    const maxTokens = clampVisionCompletionMaxTokens(candidate.maxTokens);
-    if (maxTokens === candidate.maxTokens) return candidate;
-    return {
-      ...candidate,
-      maxTokens,
-    };
   }
 
   private estimateBudgetInputTokens(context: PiContext): number {
@@ -381,12 +393,19 @@ export class LLMClient {
    * mmo9.7.1: clamp a candidate's output token budget to the work spec's
    * declared `maxOutputTokens`. Only ever reduces the ceiling (fail closed);
    * absent cap leaves the candidate untouched.
+   *
+   * A work-spec cap sizes the visible answer. When the call carries a
+   * reasoning effort, reasoning tokens share the same max_tokens, so the cap
+   * would let the reasoning consume the answer: the candidate keeps its slot
+   * budget instead (owner tuning bounded by catalogue capability through
+   * resolveCompletionTokenBudget). psfn-framework-xzt46.
    */
   private applyWorkSpecOutputCap(
     candidate: RoutingCandidate,
     outputTokenCap: number | undefined,
   ): RoutingCandidate {
     if (outputTokenCap === undefined) return candidate;
+    if (this.requestCapability.sendsReasoning(candidate)) return candidate;
     const capped = Math.max(1, Math.min(candidate.maxTokens, Math.floor(outputTokenCap)));
     if (capped === candidate.maxTokens) return candidate;
     return { ...candidate, maxTokens: capped };
@@ -471,28 +490,20 @@ export class LLMClient {
     signal?: AbortSignal,
     preemptionProtected?: boolean,
   ): Promise<T> {
-    try {
-      return await this.modelCallGate.run({
-        resourceKey: this.resolveModelCallResourceKey(candidate),
-        runtimeClass: this.resolveModelCallRuntimeClass(purpose, correlation),
-        capacity: this.resolveModelCallCapacity(candidate),
-        signal,
-        // mmo9.7.4: a welfare-escalated autonomous call declares
-        // LLMWorkSpec.preemptionProtected; honoring it here (not a second policy)
-        // stops the gate aborting the aged background job again.
-        ...(preemptionProtected ? { preemptionProtected: true } : {}),
-      }, execute);
-    } catch (error) {
-      // A gate preemption is a deliberate yield to higher-priority work, not a
-      // transient provider failure. Stop candidate fallback so the preemption
-      // propagates to the caller (a background handler defers the job); wrapping
-      // in NonRecoverableFallbackError halts fallback while the runner rethrows
-      // the unwrapped ModelCallPreemptedError.
-      if (error instanceof ModelCallPreemptedError) {
-        throw new NonRecoverableFallbackError(error);
-      }
-      throw error;
-    }
+    // A gate preemption surfaces from here as the typed ModelCallPreemptedError;
+    // the FallbackRunner treats it as a yield (no fallback, no cooldown), so it
+    // reaches the caller, which defers or retries on the same model (erv1q).
+    return await this.modelCallGate.run({
+      resourceKey: this.resolveModelCallResourceKey(candidate),
+      runtimeClass: this.resolveModelCallRuntimeClass(purpose, correlation),
+      capacity: this.resolveModelCallCapacity(candidate),
+      signal,
+      // mmo9.7.4: a welfare-escalated autonomous call declares
+      // LLMWorkSpec.preemptionProtected; honoring it here (not a second policy)
+      // stops the gate aborting the aged background job again.
+      ...(preemptionProtected ? { preemptionProtected: true } : {}),
+      origin: describeModelCallOrigin(purpose, correlation),
+    }, execute);
   }
 
   /**
@@ -512,15 +523,20 @@ export class LLMClient {
     };
   }
 
-  private async evaluateBudgetPreflight(
+  /**
+   * Admit a candidate against the model budget. The returned reservation holds
+   * the call's worst case until the caller releases it after the call's usage
+   * is booked (psfn-framework-z18rx).
+   */
+  private async admitBudget(
     purpose: RoutingPurpose,
     candidate: RoutingCandidate,
     estimatedInputTokens: number,
     correlation: ResolvedCorrelationMetadata | undefined,
-  ): Promise<void> {
+  ): Promise<ModelBudgetReservation | null> {
     const service = this.resolveBudgetService(purpose, correlation);
     const process = this.resolveBudgetProcess(purpose, correlation);
-    const preflight = await this.budgetController.evaluatePreflight({
+    const preflight = await this.budgetController.admit({
       candidate,
       purpose,
       estimatedInputTokens: capInputTokensToContextWindow(estimatedInputTokens, candidate),
@@ -531,7 +547,7 @@ export class LLMClient {
     if (preflight.thresholdEvent) {
       this.onBudgetThresholdExceeded?.(preflight.thresholdEvent);
     }
-    if (preflight.allowed) return;
+    if (preflight.allowed) return preflight.reservation;
     if (preflight.accountingError) {
       log.error('Canonical model budget accounting query failed', {
         error: preflight.accountingError.message,
@@ -555,6 +571,7 @@ export class LLMClient {
       }
       throw error;
     }
+    return null;
   }
 
   private async reserveIcpConversationCost(
@@ -624,8 +641,10 @@ export class LLMClient {
       error?: Error;
       providerObservability?: LLMProviderObservability;
       metadata?: Record<string, unknown>;
-      /** Request bound charged when an aborted/timed-out attempt reports no usage. */
-      worstCaseTokens?: { input: number; output: number };
+      /** The request's input token estimate, charged when a dispatched attempt ends unreported (lomm1). */
+      requestInputTokens?: number;
+      /** Dispatch and cancellation evidence that settles an unreported attempt's charge (ge9w7). */
+      attemptOutcome?: UnreportedAttemptOutcome;
     },
   ): Promise<void> {
     const companionPrivate = correlation?.telemetryVisibility === 'companion_private';
@@ -653,60 +672,54 @@ export class LLMClient {
     if (options.providerObservability && providerResponse) {
       options.providerObservability.providerResponse = providerResponse;
     }
-    const accountingRates = resolveModelUsageCostRates(this.config, candidate, purpose);
-    const syntheticRoutedEndpointCost = candidate.requestBaseUrl !== undefined
-      && usageDetails?.cost?.total === 0
-      && [
-        usageDetails.cost.input,
-        usageDetails.cost.output,
-        usageDetails.cost.cacheRead,
-        usageDetails.cost.cacheWrite,
-      ].every(value => value === undefined || value === 0)
-      && accountingRates !== undefined
-      && [
-        accountingRates.inputPer1MUsd,
-        accountingRates.outputPer1MUsd,
-        accountingRates.cacheReadPer1MUsd,
-        accountingRates.cacheWritePer1MUsd,
-      ].some(value => value !== undefined && value > 0);
-    const responseUsageEvidence = usageDetails?.cost && !syntheticRoutedEndpointCost
-      ? { responseUsage: usageDetails.cost }
-      : {};
+    // Priced as of the attempt's start, the same quote its admission read (lomm1).
+    const accountingPrice = resolveModelUsagePrice(this.config, candidate, purpose, options.startedAtMs);
+    const accountingRates = accountingPrice.rates;
+    // Provider cost is only what the provider put on the wire (body usage.cost,
+    // cost headers), captured by the gateway. pi-ai's `usage.cost` is its own
+    // calculateCost() over model.cost — the bundled catalogue snapshot or the
+    // owner rates, and zeros for an unpriced route — so it is never provider
+    // evidence: counting it quarantined every real OpenRouter charge as a
+    // conflict and booked unpriced routes as a provider-reported $0 (lomm1).
     const providerCostReconciliation = mergeProviderCostEvidenceConflicts(
       reconcileProviderCostEvidence({
-        ...responseUsageEvidence,
         ...(capturedProviderCost?.providerCostEvidence ?? {}),
       }, {
         input: usageDetails?.input ?? inputTokens,
         output: usageDetails?.output ?? outputTokens,
         cacheRead: usageDetails?.cacheRead ?? 0,
         cacheWrite: usageDetails?.cacheWrite ?? 0,
-      }, combineProviderCostEvidenceObservations(
-        { providerCostEvidence: responseUsageEvidence },
-        {
-          providerCostEvidence: capturedProviderCost?.providerCostEvidence ?? {},
-          ...(capturedProviderCost?.providerCostEvidenceSummary
-            ? { providerCostEvidenceSummary: capturedProviderCost.providerCostEvidenceSummary }
-            : {}),
-        },
-      )),
+      }, combineProviderCostEvidenceObservations({
+        providerCostEvidence: capturedProviderCost?.providerCostEvidence ?? {},
+        ...(capturedProviderCost?.providerCostEvidenceSummary
+          ? { providerCostEvidenceSummary: capturedProviderCost.providerCostEvidenceSummary }
+          : {}),
+      })),
       capturedProviderCost?.providerCostEvidenceConflict,
-      usageDetails?.costEvidenceConflict,
     );
     const providerCost = providerCostReconciliation.providerCost;
-    const abortedWorstCaseUsd = resolveAbortedAttemptWorstCaseUsd({
+    const unreportedCharge = resolveUnreportedAttemptCharge({
       status: options.status,
       error: options.error,
       reportedTokens: (usageDetails?.input ?? inputTokens) + (usageDetails?.output ?? outputTokens)
         + (usageDetails?.cacheRead ?? 0) + (usageDetails?.cacheWrite ?? 0),
-      worstCaseTokens: options.worstCaseTokens
-        ? {
-          input: capInputTokensToContextWindow(options.worstCaseTokens.input, candidate),
-          output: options.worstCaseTokens.output,
-        }
+      requestInputTokens: options.requestInputTokens !== undefined
+        ? capInputTokensToContextWindow(options.requestInputTokens, candidate)
         : undefined,
-      rates: accountingRates,
+      outcome: options.attemptOutcome,
     });
+    // A never-dispatched attempt is a known $0 even on an unpriced model; any
+    // other unreported charge needs rates, and stays unknown (fail closed) without.
+    const unreportedChargeUsd = unreportedCharge?.basis === 'not_dispatched'
+      ? 0
+      : unreportedCharge
+        ? estimateConservativeModelUsageCostUsd({
+          inputTokens: unreportedCharge.inputTokens,
+          outputTokens: unreportedCharge.outputTokens,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        }, accountingRates)
+        : undefined;
     const accounting = reconcileModelUsageAccounting({
       usage: {
         inputTokens: usageDetails?.input ?? inputTokens,
@@ -718,8 +731,8 @@ export class LLMClient {
           : {}),
       },
       ...(providerCost ? { providerCost } : {}),
-      ...(abortedWorstCaseUsd !== undefined
-        ? { estimatedCost: { total: abortedWorstCaseUsd, currency: 'USD' } }
+      ...(unreportedChargeUsd !== undefined
+        ? { estimatedCost: { total: unreportedChargeUsd, currency: 'USD' } }
         : (accountingRates ? { estimatedRates: accountingRates } : {})),
     });
     const metadata = {
@@ -737,6 +750,7 @@ export class LLMClient {
           }
         : {}),
       ...(usageDetails?.raw ? { rawUsage: usageDetails.raw } : {}),
+      ...reasoningUsageMetadata(this.requestCapability.sentReasoningEffort(candidate), usageDetails),
       ...(Object.keys(providerCostReconciliation.providerCostEvidence).length > 0
         ? { providerCostEvidence: providerCostReconciliation.providerCostEvidence }
         : {}),
@@ -747,7 +761,21 @@ export class LLMClient {
         ? { providerCostEvidenceSummary: providerCostReconciliation.providerCostEvidenceSummary }
         : {}),
       ...(providerCost ? { providerCost } : {}),
-      ...(syntheticRoutedEndpointCost ? { syntheticRoutedEndpointCostIgnored: true } : {}),
+      ...(unreportedCharge ? { unreportedAttemptCharge: unreportedCharge.basis } : {}),
+      pricing: {
+        source: accountingPrice.source,
+        ...(accountingPrice.catalog
+          ? {
+              catalogModel: accountingPrice.catalog.catalogModel,
+              endpointTag: accountingPrice.catalog.endpointTag,
+              fetchedAtMs: accountingPrice.catalog.fetchedAtMs,
+              ...(accountingPrice.catalog.cacheBilledAtPromptRate
+                ? { cacheBilledAtPromptRate: accountingPrice.catalog.cacheBilledAtPromptRate }
+                : {}),
+            }
+          : {}),
+        ...(accountingPrice.catalogUnavailable ? { catalogUnavailable: accountingPrice.catalogUnavailable } : {}),
+      },
       ...(correlation?.icpCorrelation
         ? {
             icpCost: {
@@ -968,6 +996,7 @@ export class LLMClient {
             providerObservability,
             model,
           );
+          const dispatchTracker = trackAttemptDispatch(requestOptions, transportSignal);
 
           const retried = await retryCompletionOnMissingRequiredToolCall({
             candidate: candidateTarget,
@@ -988,6 +1017,7 @@ export class LLMClient {
               attempt: (attemptIndex) => withRetry(async () => {
                 physicalAttempt += 1;
                 const usageAttempt = physicalAttempt;
+                const dispatch = dispatchTracker.begin();
                 const buffered = requestOptions.requiredToolName
                   ? createBufferedStreamCallbacks(callbacks)
                   : { callbacks, flush: () => undefined };
@@ -1029,7 +1059,8 @@ export class LLMClient {
                     record.usageDetails,
                     {
                       ...record.options,
-                      worstCaseTokens: { input: accountingInputTokens, output: candidateTarget.maxTokens },
+                      requestInputTokens: accountingInputTokens,
+                      attemptOutcome: { dispatch },
                     },
                   ),
                   throwIfAborted: () => throwIfTransportAborted(transportSignal),
@@ -1203,12 +1234,14 @@ export class LLMClient {
           providerObservability,
           model,
         );
+        const dispatchTracker = trackAttemptDispatch(requestOptions, transportSignal);
 
         const request = async (emptyArgsRetries: number) => {
           // A new physical attempt cannot inherit the previous response's evidence.
           delete providerObservability.providerResponse;
           physicalAttempt += 1;
           const attempt = physicalAttempt;
+          const dispatch = dispatchTracker.begin();
           const attemptStartedAtMs = Date.now();
           await this.reserveIcpConversationCost(
             routingPurpose,
@@ -1247,7 +1280,8 @@ export class LLMClient {
                 settlement: 'unknown',
                 error: err,
                 providerObservability,
-                worstCaseTokens: { input: worstCaseInputTokens, output: candidateTarget.maxTokens },
+                requestInputTokens: worstCaseInputTokens,
+                attemptOutcome: { dispatch },
                 metadata: { completionPurpose: purpose, routingPurpose, emptyArgsRetries },
               },
             );
@@ -1276,7 +1310,7 @@ export class LLMClient {
               inputTokens?: unknown;
               outputTokens?: unknown;
             };
-            usageDetails = normalizeLLMUsageDetails(
+            usageDetails = normalizePiUsageDetails(
               response.usage,
               typeof responseWithLegacyTokenCounts.inputTokens === 'number'
                 ? responseWithLegacyTokenCounts.inputTokens
@@ -1330,14 +1364,23 @@ export class LLMClient {
           } catch (error) {
             const err = error instanceof Error ? error : new Error(String(error));
             markErrorAsNonRetryable(err);
+            // An aborted or failed completion can carry the output streamed
+            // before it stopped without the provider's usage report (ge9w7).
+            const stoppedEarly = response.stopReason === 'aborted' || response.stopReason === 'error';
+            const partialOutput = stoppedEarly && usageDetails.totalTokens === 0
+              ? completionPartialOutput(response.content)
+              : '';
+            const settledUsage = partialOutput
+              ? estimatePartialAttemptUsage(partialOutput, worstCaseInputTokens)
+              : usageDetails;
             await this.recordUsage(
               routingPurpose,
               'completion',
               candidateTarget,
-              usageDetails.input,
-              usageDetails.output,
+              settledUsage.input,
+              settledUsage.output,
               correlation,
-              usageDetails,
+              settledUsage,
               {
                 startedAtMs: attemptStartedAtMs,
                 completedAtMs: Date.now(),
@@ -1346,16 +1389,18 @@ export class LLMClient {
                 requestedProvider: requestedProvider ?? candidateTarget.provider,
                 requestedModel: requestedModel ?? candidateTarget.model,
                 status: 'failure',
-                settlement: 'complete',
+                settlement: partialOutput ? 'partial' : 'complete',
                 stopReason: response.stopReason,
                 error: err,
                 providerObservability,
-                worstCaseTokens: { input: worstCaseInputTokens, output: candidateTarget.maxTokens },
+                requestInputTokens: worstCaseInputTokens,
+                attemptOutcome: { dispatch },
                 metadata: {
                   completionPurpose: purpose,
                   routingPurpose,
                   emptyArgsRetries,
                   ...emptyToolArgumentUsageMetadata,
+                  ...(partialOutput ? { partialOutputChars: partialOutput.length } : {}),
                 },
               },
             );
@@ -1520,7 +1565,7 @@ export class LLMClient {
     const reasoning = typeof completionResponse.reasoning === 'string'
       ? completionResponse.reasoning
       : extractReasoningContent(contentBlocks);
-    const usageDetails = normalizeLLMUsageDetails(
+    const usageDetails = normalizePiUsageDetails(
       completionResponse.usage,
       completionResponse.inputTokens ?? 0,
       completionResponse.outputTokens ?? 0,
@@ -1622,33 +1667,48 @@ export class LLMClient {
       throwIfFallbackAborted(options.signal);
       try {
         const effectiveCandidate = this.applyWorkSpecOutputCap(
-          this.applyPurposeOutputLimits(purpose, candidate),
+          candidate,
           options.outputTokenCap,
         );
         options.onCandidateSelected?.(effectiveCandidate);
-        await this.evaluateBudgetPreflight(
+        const budgetReservation = await this.admitBudget(
           purpose,
           effectiveCandidate,
           options.estimatedInputTokens ?? 0,
           options.correlation,
         );
-        this.enforceImportRoutingPolicy(purpose, effectiveCandidate);
-        const result = await this.runWithModelCallGate(
-          purpose,
-          effectiveCandidate,
-          options.correlation,
-          preemptSignal => execute(effectiveCandidate, attempt, preemptSignal),
-          options.signal,
-          options.preemptionProtected,
-        );
-        throwIfFallbackAborted(options.signal);
-        return result;
+        try {
+          this.enforceImportRoutingPolicy(purpose, effectiveCandidate);
+          // `execute` books every attempt's usage before it settles, so the
+          // hold is released only once the ledger carries the call.
+          const result = await this.runWithModelCallGate(
+            purpose,
+            effectiveCandidate,
+            options.correlation,
+            preemptSignal => execute(effectiveCandidate, attempt, preemptSignal),
+            options.signal,
+            options.preemptionProtected,
+          );
+          throwIfFallbackAborted(options.signal);
+          return result;
+        } finally {
+          budgetReservation?.release();
+        }
       } catch (error) {
         throwIfFallbackAborted(options.signal);
         throw error;
       }
     }, options.correlation);
   }
+}
+
+/** Call type and origin stage of a gated call, for preemption telemetry only. */
+function describeModelCallOrigin(
+  purpose: RoutingPurpose,
+  correlation: ResolvedCorrelationMetadata | undefined,
+): string {
+  const callType = correlation?.callType ?? inferCorrelationCallType(purpose, correlation?.channelId);
+  return `${callType}:${correlation?.originStage ?? purpose}`;
 }
 
 function isAbortError(error: Error): boolean {

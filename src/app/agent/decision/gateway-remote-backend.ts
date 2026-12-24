@@ -1,5 +1,6 @@
 // Agent-side remote decision backend: forwards to the gateway's `llm.decide`
-// (the gateway owns the OpenRouter key) and re-validates the returned answers
+// (the gateway owns the OpenRouter key), with the work spec's lane and
+// correlation for the gateway's usage row, and re-validates the returned answers
 // against the questions that were asked, so a drifted or tampered result is a
 // typed failure that the decision runtime answers locally.
 
@@ -16,6 +17,7 @@ export function createGatewayRemoteDecisionBackend(
         siteId: request.siteId,
         state: { ...request.state },
         questions: request.questions,
+        usage: request.usage,
       }, signal);
       if (!result.ok) return { ...result, backend: 'jev' };
       const answers = result.backend === 'jev'

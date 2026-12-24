@@ -40,6 +40,7 @@ import {
   sessionIdForChannelFile,
 } from './session-index-keys.js';
 import { discoverSessionFileChains } from './session-file-chains.js';
+import { foldStoredChannelPrivacy } from './session-cache-metadata.js';
 import {
   deleteChannelIndexEntryIfUnchanged,
   upsertChannelIndex,
@@ -95,6 +96,8 @@ export function isIndexEntryComplete(entry: ChannelIndexEntry): boolean {
   }
 
   if (normalizeOptionalNonNegativeNumber(entry.lastExtractionCoveredUpTo) === undefined) return false;
+  // Entries indexed before stored privacy existed are rebuilt from the journal.
+  if (entry.storedChannelPrivacy === undefined) return false;
 
   if (maxId === 0) return true;
 
@@ -199,6 +202,7 @@ export function buildIndexEntry(
     lastMessagePreview: typeof lastMessageEntry?.content === 'string'
       ? toMessagePreview(lastMessageEntry.content)
       : undefined,
+    storedChannelPrivacy: foldStoredChannelPrivacy(null, metadata.messageChannelVisibilities),
     maxId: metadata.maxId,
     lastHmac: metadata.lastHmac,
     lastExtractionCoveredUpTo: metadata.lastExtractionCoveredUpTo,
@@ -279,6 +283,7 @@ export function buildIndexEntryChain(
     lastMessageRole: lastWithPreview?.lastMessageRole ?? null,
     lastMessageAuthorName: lastWithPreview?.lastMessageAuthorName,
     lastMessagePreview: lastWithPreview?.lastMessagePreview,
+    storedChannelPrivacy: foldStoredChannelPrivacy(null, perFile.map(entry => entry.storedChannelPrivacy)),
     maxId: perFile.reduce((max, entry) => Math.max(max, entry.maxId ?? 0), 0),
     lastHmac: lastNonEmpty?.lastHmac ?? null,
     lastExtractionCoveredUpTo: perFile.reduce(
@@ -374,6 +379,7 @@ export function snapshotIndexEntry(cache: ChannelCache): ChannelIndexEntry {
     lastMessageRole: cache.lastMessageRole,
     lastMessageAuthorName: cache.lastMessageAuthorName,
     lastMessagePreview: cache.lastMessagePreview || undefined,
+    storedChannelPrivacy: cache.storedChannelPrivacy,
     maxId: cache.nextId - 1,
     lastHmac: cache.lastHmac,
     lastExtractionCoveredUpTo: cache.lastExtractionCoveredUpTo,
@@ -558,6 +564,7 @@ export function createLightweightCache(
     lastMessageRole: normalizeOptionalSessionEntryRole(indexEntry.lastMessageRole) ?? null,
     lastMessageAuthorName: normalizeOptionalString(indexEntry.lastMessageAuthorName),
     lastMessagePreview: normalizeOptionalString(indexEntry.lastMessagePreview) ?? '',
+    storedChannelPrivacy: indexEntry.storedChannelPrivacy ?? null,
     fullyLoaded: false,
     archiveFingerprint: indexEntry.archiveFingerprint ?? null,
     recentEntriesByLimit: new Map(),

@@ -18,6 +18,7 @@
 // that exact call as its `localStrategy`, so its local path is byte-identical
 // to the pre-migration behaviour; new sites use the generic local backend.
 
+import type { LLMWorkSpec } from '../../../shared/contracts/runtime.js';
 import { createComponentLogger } from '../../../shared/logger.js';
 import {
   resolveDecisionSiteMode,
@@ -41,11 +42,16 @@ interface DecideOptions {
   localStrategy?: () => Promise<DecisionOutcome>;
 }
 
-/** What a remote backend receives: no work spec, no correlation. */
+/**
+ * What a remote backend receives. Only `siteId`, `state` and `questions` are
+ * decision content; `usage` (the work spec's lane and correlation) attributes
+ * the gateway's usage row and never reaches the remote model.
+ */
 interface RemoteDecisionRequest {
   siteId: DecisionSiteId;
   state: DecisionRequest['state'];
   questions: DecisionQuestionSet;
+  usage: Pick<LLMWorkSpec, 'lane' | 'correlation'>;
 }
 
 export interface RemoteDecisionBackend {
@@ -64,7 +70,11 @@ export interface DecisionRuntimeOptions {
   local: LocalDecisionBackend;
   /** Remote backend; absent when not wired (then jev/shadow degrade to local). */
   jev?: RemoteDecisionBackend;
-  /** Read per call so a settings reload applies without a restart. */
+  /**
+   * Read per call, so the runtime follows whatever its config holds. The
+   * runtime wiring does not reload that config after a settings.json write;
+   * see app/agent/decision/decision-runtime.ts.
+   */
   resolveSettings: () => DecisionBackendSettings | undefined;
   shadowSink?: DecisionShadowSink;
   now?: () => number;
@@ -89,14 +99,22 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
     const settings = options.resolveSettings();
     const jev = options.jev;
     if (!jev || !settings) {
+      log.warn('Remote decision backend is not configured; answering locally', {
+        siteId: request.siteId,
+        reason: !jev ? 'backend_not_wired' : 'settings_unavailable',
+      });
       return { ok: false, reason: 'error', backend: 'jev', latencyMs: 0 };
     }
-    const remoteRequest: RemoteDecisionRequest = {
+    const content = {
       siteId: request.siteId,
       state: request.state,
       questions: request.questions,
     };
-    if (JSON.stringify(remoteRequest).length > settings.jev.maxRequestChars) {
+    if (JSON.stringify(content).length > settings.jev.maxRequestChars) {
+      log.warn('Remote decision state exceeds the request limit; answering locally', {
+        siteId: request.siteId,
+        maxRequestChars: settings.jev.maxRequestChars,
+      });
       return { ok: false, reason: 'invalid_output', backend: 'jev', latencyMs: 0 };
     }
     const controller = new AbortController();
@@ -104,7 +122,20 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
     request.signal?.addEventListener('abort', abortFromCaller, { once: true });
     const timer = setTimeout(() => controller.abort(), settings.jev.timeoutMs);
     try {
-      return await jev.decide(remoteRequest, controller.signal);
+      const usage = {
+        lane: request.workSpec.lane,
+        ...(request.workSpec.correlation ? { correlation: request.workSpec.correlation } : {}),
+      };
+      const outcome = await jev.decide({ ...content, usage }, controller.signal);
+      if (!outcome.ok) {
+        // A declined remote answer is a fallback like a thrown one: say so.
+        log.warn('Remote decision backend returned no answer; answering locally', {
+          siteId: request.siteId,
+          reason: outcome.reason,
+          latencyMs: outcome.latencyMs,
+        });
+      }
+      return outcome;
     } catch (error) {
       log.warn('Remote decision backend failed; answering locally', {
         siteId: request.siteId,

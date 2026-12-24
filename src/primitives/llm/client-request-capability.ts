@@ -13,7 +13,7 @@ import type {
 } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import type { ResolvedCorrelationMetadata } from './correlation.js';
-import type { RoutingCandidate } from './routing.js';
+import { resolveCandidateRequestTemperature, type RoutingCandidate } from './routing.js';
 import {
   createOpenAICompatibleEndpointModel,
   requiresThinkingDisabledForRequiredTools,
@@ -37,11 +37,10 @@ import {
 } from '../../shared/contracts/credential-contracts.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { resolveExplicitToolContract } from './explicit-tool-request.js';
-import type {
-  ExplicitToolChoice,
-  ExplicitToolContract,
-} from './explicit-tool-request.js';
+import type { ExplicitToolContract } from './explicit-tool-request.js';
 import { buildExactToolArgumentsModelSchema } from './explicit-tool-arguments.js';
+import { resolveCandidateReasoningSupport } from './reasoning-support.js';
+import { reasoningCannotBeDisabled } from './declared-reasoning.js';
 import { isRecord } from '../../shared/utils/types.js';
 
 const log = createComponentLogger('LLMClient');
@@ -59,8 +58,6 @@ export interface LLMRequestOptions extends SimpleStreamOptions {
   topK?: number;
   frequencyPenalty?: number;
   repetitionPenalty?: number;
-  /** Provider-facing choice serialized by pi-ai. */
-  toolChoice?: ExplicitToolChoice | 'auto';
   /** Runtime postcondition, deliberately separate from provider wire formatting. */
   explicitToolContract?: ExplicitToolContract;
   /** Exact tool contract paired with a provider-generic `required` choice. */
@@ -79,8 +76,26 @@ export class LLMRequestCapability {
     apiKey: string | undefined;
   } {
     const modelId = candidate.model;
+    // A requested effort reaches the provider only on a reasoning model; an
+    // undeclared routed slot takes the catalogue's answer for the same model
+    // (psfn-framework-xzt46). Without a requested effort the routed model keeps
+    // the declared flag, except on a card whose reasoning cannot be switched
+    // off (`thinkingLevelMap.off: null`): pi-ai would then send its off control
+    // (z.ai: `thinking: {type: "disabled"}`, which glm-5.3 does not accept), so
+    // the call carries no reasoning control and keeps the provider default
+    // (psfn-framework-rb7v1).
+    const reasoningSupport = this.resolveReasoningLevel(candidate)
+      ? resolveCandidateReasoningSupport(this.runtime, candidate)
+      : undefined;
+    const declaredReasoning = candidate.supportsReasoning ?? candidate.thinkingEnabled ?? false;
+    const reasoning = reasoningSupport
+      ? reasoningSupport.reasoning
+      : declaredReasoning && !reasoningCannotBeDisabled(candidate.thinkingLevelMap);
+    const thinkingLevelMap = reasoning
+      ? reasoningSupport?.thinkingLevelMap ?? candidate.thinkingLevelMap
+      : undefined;
     const routedModelOptions = {
-      reasoning: candidate.supportsReasoning ?? candidate.thinkingEnabled ?? false,
+      reasoning,
       supportsVision: candidate.supportsVision ?? false,
     };
 
@@ -100,6 +115,8 @@ export class LLMRequestCapability {
           maxTokens: candidate.maxTokens,
           contextWindow: candidate.contextWindow,
           reasoning: routedModelOptions.reasoning,
+          ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+          ...(reasoning && candidate.thinkingLevelMap ? { supportsReasoningEffort: true } : {}),
           supportsVision: routedModelOptions.supportsVision,
           api: this.resolveOpenAICompatibleApi(candidate),
         }),
@@ -114,8 +131,12 @@ export class LLMRequestCapability {
         + 'Configure the provider in providers.json or update the canonical model config in models.json.',
       );
     }
+    // The registered model of a card whose reasoning cannot be switched off
+    // reasons; without an effort it must not send pi-ai's off control either.
+    const keepProviderDefault = !reasoningSupport && model.reasoning
+      && reasoningCannotBeDisabled(candidate.thinkingLevelMap);
     return {
-      model,
+      model: keepProviderDefault ? { ...model, reasoning: false } : model,
       apiKey: this.runtime.resolveProviderApiKey(candidate.provider),
     };
   }
@@ -134,8 +155,9 @@ export class LLMRequestCapability {
     if (candidate.contextWindow !== undefined) {
       requestOptions.contextWindow = candidate.contextWindow;
     }
-    if (candidate.temperature !== undefined) {
-      requestOptions.temperature = candidate.temperature;
+    const temperature = resolveCandidateRequestTemperature(candidate);
+    if (temperature !== undefined) {
+      requestOptions.temperature = temperature;
     }
     const reasoning = this.resolveReasoningLevel(candidate);
     if (reasoning) {
@@ -180,6 +202,7 @@ export class LLMRequestCapability {
     correlation: ResolvedCorrelationMetadata | undefined,
     accounting?: LLMCallAccountingContext,
   ): LLMContext {
+    const temperature = resolveCandidateRequestTemperature(candidate);
     return {
       systemPrompt: context.systemPrompt,
       messages: context.messages,
@@ -199,9 +222,7 @@ export class LLMRequestCapability {
           ? { thinkingEnabled: candidate.thinkingEnabled }
           : {}),
         ...(candidate.thinkingEffort ? { thinkingEffort: candidate.thinkingEffort } : {}),
-        ...(candidate.temperature !== undefined
-          ? { temperature: candidate.temperature }
-          : {}),
+        ...(temperature !== undefined ? { temperature } : {}),
         ...(candidate.topP !== undefined ? { topP: candidate.topP } : {}),
         ...(candidate.topK !== undefined ? { topK: candidate.topK } : {}),
         ...(candidate.frequencyPenalty !== undefined
@@ -258,28 +279,26 @@ export class LLMRequestCapability {
     });
     if (!contract) return undefined;
     requestOptions.explicitToolContract = contract;
-    if (contract.requiredToolName) requestOptions.requiredToolName = contract.requiredToolName;
-
     if (contract.requiredToolName) {
-      // The context exposes exactly one function, so the provider-generic
-      // required choice asks pi-ai to format a mandatory call without coupling
-      // the runtime to a provider-specific named-tool payload.
-      requestOptions.toolChoice = 'required';
-      if (requiresThinkingDisabledForRequiredTools(model.api, model.baseUrl)) {
-        delete requestOptions.reasoning;
-        const priorOnPayload = requestOptions.onPayload;
-        requestOptions.onPayload = async (payload, payloadModel) => {
-          const priorResult = await priorOnPayload?.(payload, payloadModel);
-          const outbound = priorResult ?? payload;
-          if (!isRecord(outbound)) {
-            throw new Error('Kimi Code required-tool payload must be an object');
-          }
-          return {
-            ...outbound,
-            thinking: { type: 'disabled' },
-          };
+      requestOptions.requiredToolName = contract.requiredToolName;
+      // Pi's simple interface supports auto/none only. A required call is
+      // expressible on both protocols accepted by resolveExplicitToolContract.
+      const disableThinking = requiresThinkingDisabledForRequiredTools(model.api, model.baseUrl);
+      if (disableThinking) delete requestOptions.reasoning;
+      const priorOnPayload = requestOptions.onPayload;
+      requestOptions.onPayload = async (payload, payloadModel) => {
+        const outbound = (await priorOnPayload?.(payload, payloadModel)) ?? payload;
+        if (!isRecord(outbound)) throw new Error('Required-tool payload must be an object');
+        if (model.api === 'pi-messages') {
+          if (!isRecord(outbound.options)) throw new Error('Expected pi-messages request options');
+          return { ...outbound, options: { ...outbound.options, toolChoice: 'required' } };
+        }
+        return {
+          ...outbound,
+          tool_choice: 'required',
+          ...(disableThinking ? { thinking: { type: 'disabled' } } : {}),
         };
-      }
+      };
     }
     return contract;
   }
@@ -339,6 +358,21 @@ export class LLMRequestCapability {
       }),
       providerWireMessages: this.toProviderWireMessages(context, systemRole),
     };
+  }
+
+  /**
+   * True when this call sends a reasoning effort to a model that reasons, so
+   * reasoning tokens will share the call's max_tokens with the answer.
+   */
+  sendsReasoning(candidate: RoutingCandidate): boolean {
+    return this.sentReasoningEffort(candidate) !== undefined;
+  }
+
+  /** The effort this call sends to a reasoning model, before pi-ai's level clamp; undefined when none reaches it. */
+  sentReasoningEffort(candidate: RoutingCandidate): ThinkingLevel | undefined {
+    const level = this.resolveReasoningLevel(candidate);
+    if (!level) return undefined;
+    return resolveCandidateReasoningSupport(this.runtime, candidate).reasoning ? level : undefined;
   }
 
   private resolveReasoningLevel(candidate: RoutingCandidate): ThinkingLevel | undefined {

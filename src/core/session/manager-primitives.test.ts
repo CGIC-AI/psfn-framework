@@ -208,3 +208,92 @@ describe('trimRecentEntriesToTokenBudget stamp-aware budgeting', () => {
     expect(result.map(e => e.id)).toEqual([1, 2, 3, 4, 5, 6]);
   });
 });
+
+describe('collectRecentEntriesWithinTokenBudget non-conversational bounding', () => {
+  it('stops expanding once token budget is saturated even when internal lane rows exist in the tail', async () => {
+    const { collectRecentEntriesWithinTokenBudget } = await import('./manager-primitives.js');
+    const allEntries: SessionEntry[] = Array.from({ length: 600 }, (_, index) => {
+      const id = index + 1;
+      if (id === 595) {
+        return entry({
+          id,
+          role: 'system',
+          authorId: 'system',
+          content: 'internal bookkeeping row',
+          metadata: JSON.stringify({
+            sessionLane: { schemaVersion: 1, kind: 'internal', source: 'internal_notice' },
+          }),
+        });
+      }
+      return entry({
+        id,
+        role: id % 2 === 0 ? 'assistant' : 'user',
+        content: `Synthetic turn message ${id} ` + 'word '.repeat(25),
+      });
+    });
+
+    const requestedLimits: number[] = [];
+    const result = collectRecentEntriesWithinTokenBudget({
+      store: {
+        getRecent: (_channelId, limit) => {
+          requestedLimits.push(limit);
+          return allEntries.slice(-limit);
+        },
+      },
+      channelId: 'synthetic:channel',
+      estimatedCount: 20,
+      tokenBudget: 300,
+    });
+
+    // Must stop on the first budget-pressure window instead of doubling to all 600 entries.
+    expect(requestedLimits).toEqual([20]);
+    expect(result.sourceEntries).toBeDefined();
+    expect(result.sourceEntries!.length).toBeLessThan(20);
+    expect(result.sourceEntries!.some(item => item.id === 1)).toBe(false);
+    expect(result.sourceEntries!.some(item => item.id === 595)).toBe(false);
+    expect(result.entries.length).toBeLessThan(result.sourceEntries!.length);
+  });
+
+  it('still expands past non-conversational rows until the token budget is actually saturated', async () => {
+    const { collectRecentEntriesWithinTokenBudget } = await import('./manager-primitives.js');
+    const allEntries: SessionEntry[] = Array.from({ length: 120 }, (_, index) => {
+      const id = index + 1;
+      // Fill the newest 18 rows with internal bookkeeping so the initial limit=20
+      // slice has only 2 visible rows and must expand to saturate the budget.
+      if (id > 102) {
+        return entry({
+          id,
+          role: 'system',
+          authorId: 'system',
+          content: 'internal bookkeeping row',
+          metadata: JSON.stringify({
+            sessionLane: { schemaVersion: 1, kind: 'internal', source: 'internal_notice' },
+          }),
+        });
+      }
+      return entry({
+        id,
+        role: id % 2 === 0 ? 'assistant' : 'user',
+        content: `Synthetic dialogue ${id} ` + 'detail '.repeat(20),
+      });
+    });
+
+    const requestedLimits: number[] = [];
+    const result = collectRecentEntriesWithinTokenBudget({
+      store: {
+        getRecent: (_channelId, limit) => {
+          requestedLimits.push(limit);
+          return allEntries.slice(-limit);
+        },
+      },
+      channelId: 'synthetic:channel',
+      estimatedCount: 20,
+      tokenBudget: 300,
+    });
+
+    expect(requestedLimits).toEqual([20, 40]);
+    expect(result.sourceEntries).toHaveLength(22);
+    expect(result.sourceEntries!.some(item => item.id === 1)).toBe(false);
+    expect(result.entries.length).toBeLessThan(result.sourceEntries!.length);
+  });
+});

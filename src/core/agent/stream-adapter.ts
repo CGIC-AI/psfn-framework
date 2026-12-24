@@ -32,7 +32,12 @@ import {
   requiresThinkingDisabledForRequiredTools,
   resolveRegisteredModel,
 } from '../../primitives/llm/models.js';
-import { resolveRoutingCandidates, type RoutingCandidate, type RoutingPurpose } from '../../primitives/llm/routing.js';
+import {
+  resolveCandidateRequestTemperature,
+  resolveRoutingCandidates,
+  type RoutingCandidate,
+  type RoutingPurpose,
+} from '../../primitives/llm/routing.js';
 import {
   buildStreamTransportModelHint,
   resolveCompanionStreamRoute,
@@ -52,6 +57,7 @@ import {
   FallbackRunner,
   NonRecoverableFallbackError,
 } from '../../primitives/llm/fallback.js';
+import { isModelCallPreemptedError } from '../../primitives/llm/model-call-gate.js';
 import {
   findRegistryEntryByModelId,
   findRegistryEntryByProviderModel,
@@ -81,6 +87,7 @@ import {
   normalizeExecutionTools,
   normalizeTransportTools,
 } from './transport-tool-schema.js';
+import type { ReasoningEffortRuntime } from './reasoning-effort/runtime.js';
 
 const log = createComponentLogger('StreamAdapter');
 const FULL_KNOB_PASSTHROUGH_PROVIDERS = new Set(['openrouter', 'local_endpoint']);
@@ -127,6 +134,12 @@ export interface SubstrateStreamRuntimeOptions {
   onTerminalFailure?: (event: StreamTerminalFailureEvent) => void | Promise<void>;
   onProviderFirstOutput?: (event: ProviderFirstOutputEvent) => void | Promise<void>;
   onProviderPayloadCaptured?: (event: ProviderPayloadCapturedEvent) => void | Promise<void>;
+  /**
+   * Sets each candidate's reasoning effort from the turn's lane and the
+   * companion's own choice (psfn-framework-xzt46). Applied per model call, so a
+   * choice made by a tool call reaches the very next request of the turn.
+   */
+  reasoningEffort?: Pick<ReasoningEffortRuntime, 'applyToCandidates'>;
   transport: SubstrateStreamTransport;
 }
 
@@ -178,12 +191,16 @@ export function createSubstrateStreamFn(
       options?.maxTokens,
       requestContext?.requestedMaxOutputTokens,
     );
-    const candidates = resolveStreamCandidates(
+    const routedCandidates = resolveStreamCandidates(
       config,
       purpose,
       model,
       callerMaxTokens,
     );
+    const reasoningEffort = runtimeOptions.reasoningEffort;
+    const candidates = reasoningEffort
+      ? reasoningEffort.applyToCandidates(routedCandidates, requestContext)
+      : routedCandidates;
     const logicalCallId = `llm:${randomUUID()}:chat:${purpose}`;
     let physicalAttempt = 0;
 
@@ -226,7 +243,9 @@ export function createSubstrateStreamFn(
         yield* fallbackStream;
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
-        if (runtimeOptions.onTerminalFailure) {
+        // erv1q: a call that ends on a gate preemption yielded; it did not fail
+        // to generate, so it raises no prompt-generation failure alert.
+        if (runtimeOptions.onTerminalFailure && !isModelCallPreemptedError(err)) {
           try {
             await runtimeOptions.onTerminalFailure({
               purpose,
@@ -464,6 +483,15 @@ function executeStreamCandidate(params: ExecuteStreamCandidateParams): AsyncGene
           throw explicitNonRecoverable ? error : new NonRecoverableFallbackError(err);
         }
 
+        // erv1q: the gateway's model-call gate preempted this call for
+        // higher-priority work on the same resource. That is not a failure of
+        // this model: re-send the same call on the same candidate under the
+        // retry policy below, so the turn keeps its completed steps (the
+        // re-acquire waits at the gate behind the preemptor). Past the bound the
+        // preemption itself surfaces; the FallbackRunner never walks it to the
+        // next model and the scheduled caller defers.
+        const preempted = isModelCallPreemptedError(err);
+
         if (error instanceof SemanticToolRetrySignal) {
           log.warn('LLM semantic tool response failed, retrying at caller boundary', {
             model: String(params.model.id),
@@ -479,14 +507,16 @@ function executeStreamCandidate(params: ExecuteStreamCandidateParams): AsyncGene
         }
 
         const canRetry = retryAttempt < maxRetries
-          && isRetryableError(err, retryConfig.retryableErrors);
+          && (preempted || isRetryableError(err, retryConfig.retryableErrors));
         if (!canRetry) {
           throw err;
         }
 
         const delayMs = baseDelayMs * (2 ** retryAttempt);
         retryAttempt += 1;
-        log.warn('LLM stream failed, retrying', {
+        log[preempted ? 'info' : 'warn'](preempted
+          ? 'Model call preempted at the model-call gate; retrying on the same model'
+          : 'LLM stream failed, retrying', {
           model: String(params.model.id),
           provider: candidate.provider,
           attempt: retryAttempt,
@@ -1046,8 +1076,12 @@ function buildStreamRequestOptions(
     requestOptions.contextWindow = candidate.contextWindow;
   }
 
-  if (candidate.temperature !== undefined && requestOptions.temperature === undefined) {
-    requestOptions.temperature = candidate.temperature;
+  const temperature = resolveCandidateRequestTemperature(candidate);
+  if (candidate.rejectsTemperature === true) {
+    // A caller's stream options cannot reintroduce what the card rejects.
+    delete requestOptions.temperature;
+  } else if (temperature !== undefined && requestOptions.temperature === undefined) {
+    requestOptions.temperature = temperature;
   }
 
   const reasoning = resolveStreamReasoningLevel(candidate);

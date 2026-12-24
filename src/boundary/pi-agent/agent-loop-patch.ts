@@ -1,4 +1,7 @@
-import { isCompanionSelfReflectionContext } from '../../primitives/llm/request-context.js';
+import {
+  isCompanionSelfCreationContext,
+  isCompanionSelfReflectionContext,
+} from '../../primitives/llm/request-context.js';
 // ── pi-agent-core Agent-Loop Graft ──
 // Part of the pi-agent version-coupling boundary (see ./index.ts). This file
 // monkey-patches PRIVATE pi-agent-core Agent internals, which no semver
@@ -73,7 +76,7 @@ export function resolveInstalledAgentTurnTools(agent: Agent): readonly AgentTool
 type PatchedRunOptions = { skipInitialSteeringPoll?: boolean };
 
 /**
- * Private pi-agent-core Agent internals (0.84.1) the scheduler graft relies on.
+ * Private pi-agent-core Agent internals (0.84.4) the scheduler graft relies on.
  *
  * `prompt()` and `continue()` both funnel into `runPromptMessages` /
  * `runContinuation`; overriding those two methods swaps the stock agent loop
@@ -238,9 +241,15 @@ export function installAgentToolSchedulerPatch(
       throw new Error('Agent is already processing.');
     }
 
+    // The companion's own time (reflection and free time) is not on a
+    // conversation clock: a turn that reasons at length keeps its entry fuse
+    // but not the wall-clock fuse (psfn-framework-xzt46).
+    const turnContext = getRequestContext();
     const continuationFuse = new ParentTurnContinuationFuse({
       ...continuationFuseLimits,
-      ...(isCompanionSelfReflectionContext(getRequestContext()) ? { maxWallTimeMs: null } : {}),
+      ...(isCompanionSelfReflectionContext(turnContext) || isCompanionSelfCreationContext(turnContext)
+        ? { maxWallTimeMs: null }
+        : {}),
     });
     const abortController = new AbortController();
     const requestId = getRequestContext()?.requestId;

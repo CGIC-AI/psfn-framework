@@ -33,6 +33,8 @@ export interface JournalFileMetadata {
   lastHmac: string | null;
   lastEntry: JournalEntry | null;
   lastExtractionCoveredUpTo: number;
+  /** Distinct `channelVisibility` stamps carried by message entries, sorted. */
+  messageChannelVisibilities: string[];
   quarantined: QuarantinedJournalEntry[];
 }
 

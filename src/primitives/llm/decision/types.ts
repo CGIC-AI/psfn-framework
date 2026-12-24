@@ -7,7 +7,7 @@
 // translation, while the local backend answers the same questions with the
 // configured background model.
 
-import type { LLMWorkSpec } from '../../../shared/contracts/runtime.js';
+import type { CorrelationMetadata, LLMWorkSpec } from '../../../shared/contracts/runtime.js';
 import type { DecisionSiteId } from '../../../system/config/decision-backend-config.js';
 
 interface NoulDecisionQuestion {
@@ -120,3 +120,29 @@ interface DecisionFailure {
 
 /** A decide() result. Callers apply their own safe default on failure. */
 export type DecisionOutcome = DecisionSuccess | DecisionFailure;
+
+/**
+ * Content-free outcome of one decision-site call as a caller applied it
+ * (d5e0p.25): `off` (site not enabled), `skipped` (enabled but not asked, e.g.
+ * nothing to decide), `applied` (answered and used), `timeout` (caller budget
+ * won), `error` (thrown, failed or unusable answer). `changed` says whether the
+ * answer altered the caller's result. Never carries state, answers or text.
+ */
+export interface DecisionSiteTrace {
+  outcome: 'off' | 'skipped' | 'applied' | 'timeout' | 'error';
+  backend?: DecisionBackendId;
+  failureReason?: DecisionFailureReason | 'thrown' | 'unusable_answer';
+  latencyMs?: number;
+  changed?: boolean;
+}
+
+/**
+ * Content-free attribution of one remote decision, for the gateway's model
+ * usage row only (psfn-framework-d5e0p.26). It is never sent to Jev.
+ * `runtimeLaneClass` is the decision work spec's lane, resolved once by the
+ * agent's single lane resolver.
+ */
+export type DecisionUsageAttribution = Partial<Pick<
+  CorrelationMetadata,
+  'sessionId' | 'turnId' | 'requestId' | 'channelId' | 'channelType' | 'callType' | 'chargeLane'
+>> & { runtimeLaneClass?: LLMWorkSpec['lane'] };

@@ -222,6 +222,16 @@
     gap: 1rem;
   }
 
+  .garden-mobile-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    border-bottom: 1px solid var(--color-line);
+    background: color-mix(in srgb, var(--color-surface) 94%, transparent);
+    padding-top: env(safe-area-inset-top, 0px);
+    backdrop-filter: blur(12px);
+  }
+
   .garden-page-header {
     margin-inline: -0.75rem;
     margin-top: -1rem;
@@ -229,12 +239,6 @@
     background: color-mix(in srgb, var(--color-canvas) 92%, transparent);
     box-shadow: 0 1px 0 rgb(38 35 30 / 0.02);
     backdrop-filter: blur(14px);
-  }
-
-  .garden-page-header--sticky {
-    position: sticky;
-    top: 0;
-    z-index: 20;
   }
 
   .page-header {
@@ -625,6 +629,12 @@
   .garden-page-header {
     margin-inline: -1.75rem;
     margin-top: -1.5rem;
+  }
+
+  .garden-page-header--sticky {
+    position: sticky;
+    top: 0;
+    z-index: 20;
   }
 
   .garden-split-view {

@@ -111,7 +111,19 @@
     "minConversationalEntries": 2,
     "minSingleEntryChars": 120,
     "topicSegmentationEnabled": true,
-    "maxPriorCandidates": 24
+    "maxPriorCandidates": 24,
+    "sessionFailure": {
+      "maxAttempts": 5,
+      "retryBaseDelayMinutes": 60
+    },
+    "finalPassIdleMinutes": 180
+  },
+  "groupMemoryExtraction": {
+    "failureRetry": {
+      "maxAttempts": 6,
+      "baseDelayMinutes": 15,
+      "sweepIntervalMinutes": 5
+    }
   },
   "sleepConsolidation": {
     "reviewWindowDays": 60,
@@ -270,10 +282,11 @@
     "freeTimeChooser": {
       "enabled": false,
       "chooserDeadlineMs": 60000,
-      "chooserMaxOutputTokens": 1024,
+      "chooserMaxOutputTokens": 4096,
       "projectListCap": 8,
       "projectMetadataChars": 120,
-      "silencePersistenceMinutes": 180
+      "silencePersistenceMinutes": 180,
+      "chooserReasoningDeadlineMs": 300000
     }
   },
   "weightedThoughtOutreach": {
@@ -399,12 +412,12 @@
     "maxCandidatesPerRun": 3,
     "maxSourceChars": 4000,
     "minConfidence": 0.7,
-    "estimatorMaxTokens": 500,
-    "comparisonMaxTokens": 300,
-    "reflectionMaxTokens": 300
+    "estimatorMaxTokens": 4096,
+    "comparisonMaxTokens": 2048,
+    "reflectionMaxTokens": 4096
   },
   "blindReviewer": {
-    "enabled": false,
+    "enabled": true,
     "intervalMs": 3600000,
     "maxWorkers": 1,
     "maxIngestPerRun": 64,
@@ -424,7 +437,7 @@
     },
     "cost": {
       "maxReviewsPerRun": 2,
-      "maxOutputTokens": 400,
+      "maxOutputTokens": 2048,
       "deadlineMs": 60000,
       "costCeilingUsd": 0.25
     },

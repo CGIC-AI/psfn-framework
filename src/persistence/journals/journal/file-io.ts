@@ -395,6 +395,7 @@ export function scanJournalFileMetadata(
       lastHmac: null,
       lastEntry: null,
       lastExtractionCoveredUpTo: 0,
+      messageChannelVisibilities: [],
       quarantined: [],
     };
   }
@@ -410,6 +411,7 @@ export function scanJournalFileMetadata(
   let lastHmac: string | null = null;
   let lastEntry: JournalEntry | null = null;
   let lastExtractionCoveredUpTo = 0;
+  const messageChannelVisibilities = new Set<string>();
   const quarantined = parsed.quarantined;
 
   for (const entry of parsed.entries) {
@@ -419,6 +421,7 @@ export function scanJournalFileMetadata(
     if (entry.type === 'message') {
       const turnId = resolveJournalMessageTurnId(entry);
       messageCountsByTurn.set(turnId, (messageCountsByTurn.get(turnId) ?? 0) + 1);
+      if (typeof entry.channelVisibility === 'string') messageChannelVisibilities.add(entry.channelVisibility);
     } else if (entry.type === 'compaction') {
       compactionCount += 1;
     } else if (entry.type === 'tombstone' && entry.tombstoneTargetType === 'turn') {
@@ -459,6 +462,7 @@ export function scanJournalFileMetadata(
     lastHmac,
     lastEntry,
     lastExtractionCoveredUpTo,
+    messageChannelVisibilities: [...messageChannelVisibilities].sort(),
     quarantined,
   };
 }

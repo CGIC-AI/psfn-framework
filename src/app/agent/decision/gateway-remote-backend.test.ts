@@ -9,6 +9,10 @@ const REQUEST = {
     relevant: { type: 'noul' as const, instructions: 'Is this relevant?' },
     tone: { type: 'choice' as const, instructions: 'Tone?', criteria: { calm: 'Calm.', urgent: 'Urgent.' } },
   },
+  usage: {
+    lane: 'background_continuation' as const,
+    correlation: { callType: 'background' as const, channelId: 'room-1' },
+  },
 };
 
 function backendReturning(result: DecisionOutcome) {
@@ -17,7 +21,7 @@ function backendReturning(result: DecisionOutcome) {
 }
 
 describe('createGatewayRemoteDecisionBackend', () => {
-  it('forwards only site, state and questions and keeps valid answers', async () => {
+  it('forwards site, state, questions and the usage attribution and keeps valid answers', async () => {
     const result: DecisionOutcome = {
       ok: true,
       answers: { relevant: { type: 'noul', pYes: 0.6 }, tone: { type: 'choice', choice: 'calm' } },

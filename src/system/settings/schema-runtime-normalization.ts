@@ -19,6 +19,7 @@ import { normalizeMemoryPresentationProfile } from '../config/memory-presentatio
 import { normalizeMemoryDeletionPolicy } from '../config/memory-deletion-policy.js';
 import { normalizeShellExecSettings } from '../config/shell-exec-config.js';
 import { normalizeDecisionBackendSettings } from '../config/decision-backend-config.js';
+import { normalizeReasoningEffortSettings } from '../config/reasoning-effort-config.js';
 import { normalizeCogSecPersonaConformanceSettings } from '../config/cogsec-persona-conformance-config.js';
 import {
   normalizeFalCreateModelSetting,
@@ -1327,6 +1328,12 @@ function normalizeCapabilityAndSessionSettings(
       'decisionBackend',
     );
   }
+  if ('reasoningEffort' in settings) {
+    normalized.reasoningEffort = normalizeReasoningEffortSettings(
+      settings.reasoningEffort,
+      'reasoningEffort',
+    );
+  }
 
   if ('sessionRestartBehavior' in settings) {
     const behavior = toSessionRestartBehavior(settings.sessionRestartBehavior);
@@ -1507,10 +1514,6 @@ function normalizeObsidianAndMoaSettings(
   if ('obsidianCliPath' in settings) {
     normalized.obsidianCliPath =
       nonEmptyStringOrUndefined(settings.obsidianCliPath) ?? 'obsidian';
-  }
-  if ('obsidianAutoPublish' in settings) {
-    normalized.obsidianAutoPublish =
-      toBoolean(settings.obsidianAutoPublish) ?? false;
   }
   if ('obsidianTimeoutMs' in settings) {
     normalized.obsidianTimeoutMs = toIntegerInRange(

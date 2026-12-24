@@ -50,6 +50,7 @@ import {
 import { trustOrd } from '../../system/trust/types.js';
 import { recordWeightedThought } from '../../core/intention/weighted-thought-store-port.js';
 import { getRequestContext } from '../../primitives/llm/request-context.js';
+import { llmRetryConfig } from '../../primitives/llm/retry-config.js';
 import { openFileOutreachOutboxStore } from '../../core/intention/outreach-outbox.js';
 import { registerMemoryTools } from '../../faculties/memory/runtime-wiring.js';
 import { recoverPendingMemoryDeletionProposals } from '../../faculties/memory/deletion-proposal-recovery.js';
@@ -99,6 +100,8 @@ import {
 import {
   subscribeRefreshFailureHealthEvents,
 } from '../../shared/observability/refresh-failure-emitter.js';
+import { subscribeMemoryPipelineFailureHealthEvents } from '../../shared/observability/memory-pipeline-failure-emitter.js';
+import { registerGroupMemoryFailureRetrySweep } from './observed-group-memory-lane.js';
 import {
   emitHealthEvent,
   processObserverId,
@@ -418,6 +421,15 @@ async function main(): Promise<void> {
   // failure observations. Subscribed here, beside the sink, so the repeated-
   // failure detector (7qeo1.24.3) has something to count from this boot onward.
   const detachRefreshFailureHealthEvents = subscribeRefreshFailureHealthEvents({
+    eventBus,
+    source: {
+      owner: resolveHealthEventOwner(config.companionId),
+      process: 'agent',
+    },
+  });
+  // Recorded memory-pipeline failures (episode synthesis sessions, group
+  // extraction ranges) reach the same detector and incident surfaces.
+  const detachMemoryPipelineFailureHealthEvents = subscribeMemoryPipelineFailureHealthEvents({
     eventBus,
     source: {
       owner: resolveHealthEventOwner(config.companionId),
@@ -1239,7 +1251,7 @@ async function main(): Promise<void> {
       },
     },
   });
-  const sleepConsolidator = new SleepCycleEpisodeConsolidator(firstPersonPreservingEpisodicStore, sessionManager, llmProvider, {
+  const sleepConsolidator = new SleepCycleEpisodeConsolidator(firstPersonPreservingEpisodicStore, sessionManager.storedSessionTranscriptReader, llmProvider, {
     reviewWindowMs: schedulerConfig.sleepConsolidation.reviewWindowDays * DAY_MS,
     refinementWindowMs: schedulerConfig.sleepConsolidation.refinementWindowHours * HOUR_MS,
     adjacencyGapMs: schedulerConfig.sleepConsolidation.adjacencyGapMinutes * MINUTE_MS,
@@ -1291,8 +1303,8 @@ async function main(): Promise<void> {
     ),
   }, agentLoop, {
     // Ground each meaning in the actual attributed turns, not the auto-summarized
-    // title/landmark (bead dtym). Same reader synthesis/consolidation use.
-    transcriptReader: sessionManager,
+    // title/landmark (bead dtym). Same stored-session reader sleep consolidation uses.
+    transcriptReader: sessionManager.storedSessionTranscriptReader,
     // Prioritized nightly budget (h4fp.6): rank participants by contact trust
     // so high-trust episodes land inside the capped pass first. Unknown
     // participant ids simply rank 0.
@@ -1716,6 +1728,7 @@ async function main(): Promise<void> {
       await persistenceRuntime.letterStore.close();
       await persistenceRuntime.doingMirrorStore.close();
       detachRefreshFailureHealthEvents();
+      detachMemoryPipelineFailureHealthEvents();
       detachIncidentAlerts();
       detachHealthEventStream();
       await persistenceRuntime.healthEventStore.close();
@@ -1855,6 +1868,8 @@ async function main(): Promise<void> {
     {
       eventBus,
       llmProvider,
+      reasoningEffort: agentLoop.getReasoningEffortRuntime(),
+      llmRetry: llmRetryConfig(config),
       decisionRuntime: coreRuntime.decisionRuntime,
       ...(coreRuntime.automataClassLifecycle
         ? { automataClassLifecycle: coreRuntime.automataClassLifecycle }
@@ -1996,6 +2011,11 @@ async function main(): Promise<void> {
   });
   if (registeredGatewayMessageHandlers.observedGroupMemory) {
     shutdownTargets.observedGroupMemory = registeredGatewayMessageHandlers.observedGroupMemory;
+    registerGroupMemoryFailureRetrySweep(
+      scheduler,
+      registeredGatewayMessageHandlers.observedGroupMemory,
+      schedulerConfig.groupMemoryExtraction.failureRetry,
+    );
   }
   const unregisterIcpTargetChannelInitiationCommand = registerIcpTargetChannelInitiationCommand(
     registeredGatewayMessageHandlers.icpTargetChannelInitiator,

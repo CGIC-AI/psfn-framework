@@ -900,6 +900,76 @@ describe('MemoryExtractor telemetry payloads', () => {
     expect((llmClient.complete as ReturnType<typeof vi.fn>).mock.calls[0][1]).toBe('extraction');
   });
 
+  it('writes every gate-passing fact of a dense window under the shipped write cap (d5e0p.14)', async () => {
+    const shippedSettings = JSON.parse(
+      readFileSync(join(process.cwd(), 'config/settings.seed.json'), 'utf8'),
+    ) as { memoryExtractionMaxWrites: number };
+    const factTexts = [
+      "User's sister is named Robin",
+      'User is training for a marathon in April',
+      'User works night shifts at a hospital',
+      'User is allergic to shellfish',
+      'User is learning to play the cello',
+    ];
+    const llmClient = fromAny({
+      complete: vi.fn().mockResolvedValue({
+        content: `<response>${factTexts.map((text, index) => `
+<fact>
+<text>${text}</text>
+<type>semantic</type>
+<importance>${(0.7 + index * 0.05).toFixed(2)}</importance>
+<emotional_valence>0.0</emotional_valence>
+<confidence>0.9</confidence>
+</fact>`).join('')}
+</response>`,
+      }),
+    });
+    const eventBus = fromAny({ emit: vi.fn().mockResolvedValue(undefined) });
+    const extractor = new MemoryExtractor(
+      llmClient,
+      fromAny({
+        getRecentMessages: vi.fn().mockReturnValue([
+          { role: 'user', content: 'Conversation content', authorName: 'user' },
+        ]),
+      }),
+      fromAny({ getMemoriesByChannel: vi.fn().mockReturnValue([]) }),
+      fromAny({ embed: vi.fn().mockResolvedValue(new Float32Array(8)), embedBatch: vi.fn(), dims: 8 }),
+      eventBus,
+      fromAny({
+        primaryModel: 'test-model',
+        primaryProvider: 'test-provider',
+        extractionModel: 'test-model',
+        extractionProvider: 'test-provider',
+        primaryMaxTokens: 4096,
+        extractionMaxTokens: 4096,
+        dataDir: '',
+        extractionInterval: 5,
+        defaultContextWindow: 16_000,
+        memoryExtractionMinImportance: 0.45,
+        memoryExtractionMinConfidence: 0.6,
+        memoryExtractionMinNovelty: 0.35,
+        memoryExtractionMaxWrites: shippedSettings.memoryExtractionMaxWrites,
+        memoryExtractionTelemetryEnabled: true,
+        modelRoster: {
+          chat: { model: 'test-model', provider: 'test-provider', maxTokens: 4096, contextWindow: 16_000 },
+        },
+      }),
+    );
+    const processFact = vi.fn(async (fact: { text: string }) => ({
+      action: 'created',
+      memory: { id: `memory:${fact.text}` },
+    }));
+    (fromAny(extractor)).processFact = processFact;
+
+    await extractor.extract('api:dense-window');
+
+    expect(processFact.mock.calls.map(call => call[0].text).sort()).toEqual([...factTexts].sort());
+    const endCall = (eventBus.emit as ReturnType<typeof vi.fn>).mock.calls
+      .find(([name]) => name === 'memory.extraction.end');
+    expect(endCall?.[1]?.writeCount).toBe(factTexts.length);
+    expect(endCall?.[1]?.rejectionBreakdown?.write_cap).toBe(0);
+  });
+
   it('caps writes by ranked value and reports write_cap rejections', async () => {
     const llmClient = fromAny({
       complete: vi.fn().mockResolvedValue({
@@ -2881,77 +2951,6 @@ describe('MemoryExtractor crash recovery markers', () => {
     expect(lastEntry.coveredUpTo).toBe(2);
   });
 
-  it('queues retroactive extraction using recovered un-extracted entries', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'psfn-extraction-recovery-'));
-    tempDirs.push(dir);
-    const sessionStore = new SessionStore(dir);
-    const channelId = 'api:crash-recovery';
-
-    sessionStore.append({
-      channelId,
-      role: 'user',
-      content: 'Message 1',
-      timestamp: 1_000,
-    });
-    sessionStore.insertExtractionMarker(channelId, 1, 1_500);
-    sessionStore.append({
-      channelId,
-      role: 'user',
-      content: 'Message 2',
-      timestamp: 2_000,
-    });
-    sessionStore.append({
-      channelId,
-      role: 'assistant',
-      content: 'Message 3',
-      timestamp: 3_000,
-    });
-
-    const candidates = sessionStore.getCrashRecoveryExtractionCandidates();
-    expect(candidates).toHaveLength(1);
-    expect(candidates[0].unextractedEntries.map(entry => entry.content)).toEqual(['Message 2', 'Message 3']);
-
-    const llmClient = fromAny({
-      complete: vi.fn().mockResolvedValue({ content: '<response></response>' }),
-    });
-    const sessionManager = fromAny({
-      getRecentMessages: vi.fn().mockImplementation((id: string, limit = 10) => sessionStore.getRecent(id, limit)),
-      getMessageCount: vi.fn().mockImplementation((id: string) => sessionStore.count(id)),
-    });
-    const memoryStore = fromAny({
-      getMemoriesByChannel: vi.fn().mockReturnValue([]),
-    });
-    const embeddingService = fromAny({
-      embed: vi.fn().mockResolvedValue(new Float32Array(8)),
-      embedBatch: vi.fn(),
-      dims: 8,
-    });
-    const eventBus = fromAny({
-      emit: vi.fn().mockResolvedValue(undefined),
-    });
-
-    const extractor = new MemoryExtractor(
-      llmClient,
-      sessionManager,
-      memoryStore,
-      embeddingService,
-      eventBus,
-      { extractionInterval: 5 },
-      null,
-      sessionStore,
-    );
-
-    await extractor.queueRetroactiveExtraction(channelId, candidates[0].unextractedEntries);
-
-    expect(llmClient.complete).toHaveBeenCalledTimes(1);
-    const prompt = (llmClient.complete as ReturnType<typeof vi.fn>).mock.calls[0][0].systemPrompt as string;
-    expect(prompt).toContain('Message 2');
-    expect(prompt).toContain('Message 3');
-
-    const afterRecovery = sessionStore.getCrashRecoveryExtractionCandidates();
-    expect(afterRecovery).toHaveLength(0);
-  });
-
   it('prefers contact nickname in extraction naming guidance', async () => {
     const llmClient = fromAny({
       complete: vi.fn().mockResolvedValue({ content: '<response></response>' }),
@@ -3122,24 +3121,6 @@ describe('MemoryExtractor interval watermark coverage', () => {
     // The failed batch is still covered by the next interval trigger.
     await extractor.maybeExtract(channelId);
     expect(llmClient.complete).toHaveBeenCalledTimes(2);
-  });
-
-  it('advances the watermark after crash-recovery extraction covers the backlog', async () => {
-    const channelId = 'api:watermark-recovery';
-    const { extractor, entries, llmClient, eventBus } = buildWatermarkHarness(channelId);
-
-    // Crash recovery re-extracts the whole unextracted backlog.
-    await extractor.queueRetroactiveExtraction(channelId, entries);
-    expect(llmClient.complete).toHaveBeenCalledTimes(1);
-
-    const startReasons = (eventBus.emit as ReturnType<typeof vi.fn>).mock.calls
-      .filter(([name]) => name === 'memory.extraction.start')
-      .map(([, payload]) => payload?.triggerReason);
-    expect(startReasons).toEqual(['crash_recovery']);
-
-    // The recovered range is covered; the interval trigger does not re-send it.
-    await extractor.maybeExtract(channelId);
-    expect(llmClient.complete).toHaveBeenCalledTimes(1);
   });
 
   it('evaluates and advances delayed bounded snapshots without consuming live-through-J coverage', async () => {

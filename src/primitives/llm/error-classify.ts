@@ -231,3 +231,40 @@ export function classifyLLMError(error: unknown): LLMErrorClassification {
 
   return { category: 'unknown', retryable: true, ...(statusCode !== undefined ? { statusCode } : {}) };
 }
+
+// pi-ai composes provider failures with the HTTP status FIRST ("403 ..."); the
+// stream path surfaces that raw text without a structured status. Anchored, so
+// a status-looking number elsewhere in a provider body is never read as one.
+const LEADING_PROVIDER_STATUS = /^\s*([1-5]\d{2})\b/u;
+
+// A 403 is not always about the key: OpenRouter answers 403 when a moderated
+// model flags the INPUT. That is a property of one request, not of the slot.
+const CONTENT_MODERATION_PATTERNS = [
+  'moderation',
+  'flagged',
+] as const;
+
+/** Content-free identity of a provider refusing the slot's credential. */
+interface CredentialRejection {
+  httpStatus: 401 | 403;
+}
+
+/**
+ * True when the provider refused the CREDENTIAL itself (psfn-framework-6lkdw):
+ * a 401, or a 403 that is not a per-request content-moderation refusal. Unlike
+ * weather (timeouts, 5xx, 429) this is a standing condition of the slot: it
+ * fails every call until the key changes, so routing demotes the slot and the
+ * health plane reports it instead of every caller rediscovering it.
+ */
+export function credentialRejection(error: unknown): CredentialRejection | undefined {
+  const err = toError(error);
+  const statusCode = getStatusCode(err as ErrorLike)
+    ?? Number(LEADING_PROVIDER_STATUS.exec(err.message)?.[1] ?? Number.NaN);
+  if (statusCode !== 401 && statusCode !== 403) return undefined;
+  if (includesAny(err.message.toLowerCase(), CONTENT_MODERATION_PATTERNS)) return undefined;
+  // A 403 whose text names a rate limit, payment, or context problem is that
+  // problem, not a dead key.
+  const { category } = classifyLLMError(err);
+  if (category !== 'auth' && category !== 'unknown') return undefined;
+  return { httpStatus: statusCode };
+}

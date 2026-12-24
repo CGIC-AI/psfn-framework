@@ -414,6 +414,23 @@ export class FakeEpisodicPool {
       return queryResult(row ? [{ id: row.id }] : []);
     }
 
+    if (normalized.startsWith('select pg_advisory_xact_lock(')) {
+      // d5e0p.1: per-thread union serialization; the fake runs queries serially.
+      return queryResult([]);
+    }
+
+    if (normalized.startsWith('select count(*)::int as member_count from l01_episodes where (thread_id =')) {
+      // d5e0p.1: the winning thread's live members, excluding the movers.
+      const threadId = String(values[0] ?? '');
+      const excluded = new Set(Array.isArray(values[1]) ? values[1].map(String) : []);
+      const memberCount = [...this.episodes.values()]
+        .filter(isActiveEpisode)
+        .filter(row => row.thread_id === threadId || (row.thread_id === null && row.id === threadId))
+        .filter(row => !excluded.has(row.id))
+        .length;
+      return queryResult([{ member_count: memberCount }]);
+    }
+
     if (normalized.startsWith('select id from l01_episodes where (thread_id =')) {
       // apq0 atomic thread union: the losing thread's live members, capped.
       // The `id = any` variant restricts to specific members (legacy
@@ -499,6 +516,7 @@ export class FakeEpisodicPool {
 
     if (normalized.startsWith('select arcs.id, arcs.arc_json from l01_episode_arcs arcs')) {
       const limit = Number(values[0] ?? this.arcs.size);
+      const threadFormingKinds = new Set(Array.isArray(values[1]) ? values[1].map(String) : []);
       const hasLegacySessionThread = (row: StoredEpisodeRow): boolean => {
         if (row.thread_id === null || row.thread_id === row.id) return false;
         const episode = parseEpisodeJson(row.episode_json);
@@ -511,6 +529,7 @@ export class FakeEpisodicPool {
       };
       const rows = [...this.arcs.values()]
         .filter(isActiveArc)
+        .filter(arc => threadFormingKinds.has(arc.arc_kind))
         .filter((arc) => {
           const source = this.episodes.get(arc.source_episode_id);
           const target = this.episodes.get(arc.target_episode_id);
@@ -682,14 +701,18 @@ export class FakeEpisodicPool {
       const threadId = String(values[cursor++] ?? '');
       rows = rows.filter(row => row.thread_id === threadId);
     }
-    if (normalized.includes('episode_json @>')) {
-      // apq0 real session scope: jsonb containment on spanRefs[].sessionId.
-      const containment = parseEpisodeJson(values[cursor++]);
-      const spanRefs = Array.isArray(containment.spanRefs) ? containment.spanRefs : [];
-      const wantedSession = spanRefs.length > 0 && spanRefs[0] !== null && typeof spanRefs[0] === 'object'
-        ? String((spanRefs[0] as { sessionId?: unknown }).sessionId ?? '')
-        : '';
-      rows = rows.filter(row => episodeJsonMatchesSession(row.episode_json, wantedSession));
+    const containmentCount = normalized.split('episode_json @>').length - 1;
+    if (containmentCount > 0) {
+      // apq0 real session scope: jsonb containment on spanRefs[].sessionId,
+      // OR-ed when several sessions are in scope.
+      const wantedSessions = Array.from({ length: containmentCount }, () => {
+        const containment = parseEpisodeJson(values[cursor++]);
+        const spanRefs = Array.isArray(containment.spanRefs) ? containment.spanRefs : [];
+        return spanRefs.length > 0 && spanRefs[0] !== null && typeof spanRefs[0] === 'object'
+          ? String((spanRefs[0] as { sessionId?: unknown }).sessionId ?? '')
+          : '';
+      });
+      rows = rows.filter(row => wantedSessions.some(session => episodeJsonMatchesSession(row.episode_json, session)));
     }
 
     const limit = Number(values[cursor++] ?? rows.length);

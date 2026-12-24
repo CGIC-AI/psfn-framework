@@ -9,6 +9,15 @@ export {
   type CompanionRuntime,
   type StartCompanionRuntimeOptions,
 } from '../../../src/app/companion/runtime.js';
+export {
+  createCompanionJevDecisionBackend,
+  type CompanionJevDecisionOptions,
+} from '../../../src/app/companion/jev-decisions.js';
+export type { RemoteDecisionBackend } from '../../../src/primitives/llm/decision/decide.js';
+export {
+  normalizeDecisionBackendSettings,
+  type DecisionBackendSettings,
+} from '../../../src/system/config/decision-backend-config.js';
 export type { CompanionPersistenceRuntime } from '../../../src/app/companion/persistence-runtime.js';
 export {
   AUTOMATA_FILE_NAME,
@@ -120,3 +129,5 @@ export {
   COMPANION_SEED_FILES,
   type CompanionSeedFileName,
 } from './seeds.js';
+
+export type { HostRoomObservation as RoomObservation, RoomObservations } from '../../../src/app/companion/room-observations.js';

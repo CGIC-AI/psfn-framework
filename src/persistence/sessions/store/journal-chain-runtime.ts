@@ -185,6 +185,7 @@ function loadJournalArchiveChainAttempt(
     lastMessageRole: null,
     lastMessageAuthorName: undefined,
     lastMessagePreview: '',
+    storedChannelPrivacy: null,
     fullyLoaded: true,
     archiveFingerprint: null,
     recentEntriesByLimit: new Map(),

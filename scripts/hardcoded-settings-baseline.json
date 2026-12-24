@@ -800,6 +800,24 @@
       "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
+      "file": "src/app/companion/room-observations.ts",
+      "name": "MAX_ID",
+      "value": "128",
+      "note": "Host room protocol bounds opaque source and actor identifiers to 128 UTF-16 code units."
+    },
+    {
+      "file": "src/app/companion/room-observations.ts",
+      "name": "MAX_RECENT",
+      "value": "12",
+      "note": "The room-context wire contract permits up to twelve events per read."
+    },
+    {
+      "file": "src/app/companion/room-observations.ts",
+      "name": "MAX_TEXT",
+      "value": "200_000",
+      "note": "Host room event protocol bounds one delivered message to 200,000 UTF-16 code units."
+    },
+    {
       "file": "src/app/e2e/contact-lifecycle-certification/agent-process.ts",
       "name": "main.gateway.keepaliveIntervalMs",
       "value": "60_000",
@@ -7920,7 +7938,7 @@
     {
       "file": "src/faculties/memory/extraction/types.ts",
       "name": "DEFAULT_MAX_WRITES",
-      "value": "2"
+      "value": "12"
     },
     {
       "file": "src/faculties/memory/extraction/types.ts",
@@ -8476,13 +8494,6 @@
     },
     {
       "file": "src/faculties/memory/writer.ts",
-      "name": "MemoryWriter.upsert.$call:truncation:slice.arg1#4",
-      "value": "60",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/faculties/memory/writer.ts",
       "name": "MemoryWriter.writeWithEmbedding.$call:truncation:slice.arg1#1",
       "value": "60",
       "form": "truncation",
@@ -8505,13 +8516,6 @@
     {
       "file": "src/faculties/memory/writer.ts",
       "name": "MemoryWriter.writeWithEmbedding.$call:truncation:slice.arg1#4",
-      "value": "60",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/faculties/memory/writer.ts",
-      "name": "MemoryWriter.writeWithEmbedding.$call:truncation:slice.arg1#5",
       "value": "60",
       "form": "truncation",
       "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
@@ -9887,10 +9891,10 @@
     },
     {
       "file": "src/persistence/journals/journal/file-io.ts",
-      "name": "scanJournalFileMetadata.maxId@L404",
+      "name": "scanJournalFileMetadata.maxId@L405",
       "value": "0",
       "form": "number",
-      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L404; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
+      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L404; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold. Re-keyed after bioqw moved the surrounding lines."
     },
     {
       "file": "src/persistence/journals/journal/file-io.ts",
@@ -10769,11 +10773,6 @@
       "name": "TOKEN_COUNT_CACHE_MIN_TEXT_UNITS",
       "value": "256",
       "note": "Code-owned memo threshold for the token-count cache (psfn-framework-z9rkr): below it hashing costs about as much as counting; affects only CPU, never a count."
-    },
-    {
-      "file": "src/primitives/llm/vision-limits.ts",
-      "name": "VISION_COMPLETION_MAX_TOKENS",
-      "value": "1024"
     },
     {
       "file": "src/primitives/voice/connectors/stt/deepgram-stream.ts",
@@ -12588,7 +12587,7 @@
     {
       "file": "src/system/config/free-time-chooser-config.ts",
       "name": "createDefaultFreeTimeChooserSettings.chooserMaxOutputTokens",
-      "value": "1_024",
+      "value": "4_096",
       "form": "object-member",
       "note": "Canonical owner-file/schema metadata createDefaultFreeTimeChooserSettings.chooserMaxOutputTokens; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
     },
@@ -12972,7 +12971,7 @@
     {
       "file": "src/system/config/load-config.ts",
       "name": "DEFAULT_MEMORY_EXTRACTION_MAX_WRITES",
-      "value": "2"
+      "value": "12"
     },
     {
       "file": "src/system/config/load-config.ts",
@@ -13072,17 +13071,17 @@
     {
       "file": "src/system/config/load-config.ts",
       "name": "DEFAULT_THINK_MAX_SUB_QUERIES",
-      "value": "24"
+      "value": "60"
     },
     {
       "file": "src/system/config/load-config.ts",
       "name": "DEFAULT_THINK_MAX_TOKENS",
-      "value": "76_000"
+      "value": "256_000"
     },
     {
       "file": "src/system/config/load-config.ts",
       "name": "DEFAULT_THINK_MAX_WALL_TIME_MS",
-      "value": "300_000"
+      "value": "600_000"
     },
     {
       "file": "src/system/config/load-config.ts",
@@ -13670,6 +13669,13 @@
       "note": "Canonical scheduler.json owner-file default value relocated by aicg6.30 domain split; seed/default literal preserved, not an operator-tunable policy constant."
     },
     {
+      "file": "src/system/config/scheduler-config/background-work.ts",
+      "name": "DEFAULT_BACKGROUND_WORK_WELFARE_CONFIG.maxDefers",
+      "value": "16",
+      "form": "object-member",
+      "note": "Canonical scheduler.json owner-file default value added by 22ovy (backgroundWorkWelfare.maxDefers, validated to exceed deferThreshold); default literal, not an operator-tunable policy constant; owner approved this entry on 2026-11-28."
+    },
+    {
       "file": "src/system/config/scheduler-config/blind-review.ts",
       "name": "DEFAULT_BLIND_REVIEWER_CONFIG.alertMinConfidence",
       "value": "0.7",
@@ -13714,7 +13720,7 @@
     {
       "file": "src/system/config/scheduler-config/blind-review.ts",
       "name": "DEFAULT_BLIND_REVIEWER_CONFIG.cost.maxOutputTokens",
-      "value": "400",
+      "value": "2_048",
       "form": "object-member",
       "note": "Canonical scheduler.json owner-file default for the passive Blind Reviewer (psfn-framework-yxz0z.3). Operators tune blindReviewer.* in scheduler.json and the lane reads the loaded owner value; this literal is the seed default the owner file is written from, never a value the lane consults directly."
     },
@@ -13959,14 +13965,14 @@
     {
       "file": "src/system/config/scheduler-config/introspection.ts",
       "name": "DEFAULT_INTROSPECTION_AUDIT_CONFIG.comparisonMaxTokens",
-      "value": "300",
+      "value": "2_048",
       "form": "object-member",
       "note": "Canonical scheduler.json owner-file default value relocated by aicg6.30 P3 domain split; seed/default literal preserved, not an operator-tunable policy constant."
     },
     {
       "file": "src/system/config/scheduler-config/introspection.ts",
       "name": "DEFAULT_INTROSPECTION_AUDIT_CONFIG.estimatorMaxTokens",
-      "value": "500",
+      "value": "4_096",
       "form": "object-member",
       "note": "Canonical scheduler.json owner-file default value relocated by aicg6.30 P3 domain split; seed/default literal preserved, not an operator-tunable policy constant."
     },
@@ -14015,7 +14021,7 @@
     {
       "file": "src/system/config/scheduler-config/introspection.ts",
       "name": "DEFAULT_INTROSPECTION_AUDIT_CONFIG.reflectionMaxTokens",
-      "value": "300",
+      "value": "4_096",
       "form": "object-member",
       "note": "Canonical scheduler.json owner-file default value relocated by aicg6.30 P3 domain split; seed/default literal preserved, not an operator-tunable policy constant."
     },

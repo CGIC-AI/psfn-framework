@@ -7,6 +7,12 @@
 // before doing any work, so an unset variable exits non-zero naming the
 // variable.
 
+// The entrypoints start behind `import.meta.main`. A Node without it would skip
+// their work and still exit 0, which a caller reads as green.
+if (import.meta.main === undefined) {
+  throw new Error(`The shakedown harness needs the Node version in package.json "engines"; this is ${process.version}.`);
+}
+
 export class MissingEnvError extends Error {
   constructor(name, hint) {
     super(

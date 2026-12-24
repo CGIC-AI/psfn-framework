@@ -696,14 +696,15 @@ first, and each device remembers it for the person who switched it on.
 {"schemaVersion":1,"type":"event","event":{"type":"text","data":"audio-end"}}
 ```
 
-After an `audio-end` the next `audio-init` follows at once while she has more to
-say. The words are in the chat before the first sound. Links, code, emoji and
+The first `audio-init` comes with the reply, before its first sentence is made,
+and after an `audio-end` the next one follows at once while she has more to say:
+an open bracket means that she speaks or is about to. The words are in the chat before the first sound. Links, code, emoji and
 stage directions are not read, and a very long reply is read up to the last whole
 sentence that fits.
 
 **What stops her.** The next turn, `conversation.interrupt`, `audio.interrupt`, a
 `session.configure` without `speech.v1`, lost authority and the end of the socket.
-The request at the provider is cancelled, and a page that already had sound gets
+The request at the provider is cancelled, and a page that was told of her voice gets
 `{"type":"action","data":"pause-audio"}` once. `audio.stop` does not stop her. The
 app itself falls silent and sends `audio.interrupt` as soon as words are
 recognised while she speaks. Noise without words does not stop her.

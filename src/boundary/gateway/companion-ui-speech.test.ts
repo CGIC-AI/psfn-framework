@@ -19,6 +19,7 @@ const NOTICE = {
   type: 'error-event',
   data: { message: 'Spoken reply unavailable; the reply remains in chat', scope: 'speech' },
 };
+const OPEN = { type: 'text', data: 'audio-init' };
 const PAUSE = { type: 'action', data: 'pause-audio' };
 const FOUR = 'This is the first sentence. This is the second sentence. This is the third sentence. This is the fourth sentence.';
 
@@ -213,13 +214,15 @@ describe('Her voice on one Companion UI socket', () => {
     expect(sent.map(event => event.type)).toEqual(['text', 'audio', 'action']);
   });
 
-  it('sends no pause when nothing was heard yet', async () => {
+  it('tells the browser that she is about to speak before the first sentence is made', async () => {
     voice.take = async () => { await new Promise(() => undefined); };
     const { events, session } = socketOn(service(voice));
     session.beginTurn()(reply(FOUR));
     await settle();
+    expect(voice.asked).toHaveLength(1);
+    expect(events).toEqual([OPEN]);
     session.stop();
-    expect(events).toEqual([]);
+    expect(events).toEqual([OPEN, PAUSE]);
   });
 
   it('does not say the reply of a turn that was stopped or overtaken', async () => {
@@ -251,7 +254,7 @@ describe('Her voice on one Companion UI socket', () => {
     session.beginTurn()(reply(FOUR));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(voice.asked).toHaveLength(1);
-    expect(events).toEqual([NOTICE]);
+    expect(events).toEqual([OPEN, NOTICE]);
   });
 
   it('lets her finish what the browser already has before it says that the rest failed', async () => {
@@ -272,11 +275,11 @@ describe('Her voice on one Companion UI socket', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(voice.asked).toHaveLength(2);
     expect(voice.cancelled).toHaveLength(2);
-    expect(events).toEqual([NOTICE]);
+    expect(events).toEqual([OPEN, NOTICE]);
   });
 
-  it('checks the authority of the socket before every sentence, and says nothing without it', async () => {
-    let allowed = 1;
+  it('checks the authority of the socket before she begins and before every sentence, and says nothing without it', async () => {
+    let allowed = 2;
     const { events, session } = socketOn(service(voice), {
       refresh: async () => { if (allowed-- <= 0) { session.close(); throw new Error('session revoked'); } },
     });
@@ -320,7 +323,7 @@ describe('Her voice on one Companion UI socket', () => {
     voice.clip = () => Buffer.alloc(4 * 1024 * 1024);
     session.beginTurn()(reply('This one is too long by a few bytes.'));
     await vi.advanceTimersByTimeAsync(0);
-    expect(events).toEqual([PAUSE, NOTICE]);
+    expect(events).toEqual([PAUSE, OPEN, NOTICE]);
   });
 
   it('makes one clip at a time for a socket and four for all of them', async () => {

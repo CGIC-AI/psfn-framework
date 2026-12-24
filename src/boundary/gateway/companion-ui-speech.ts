@@ -27,7 +27,8 @@ const BROWSER_LAG_MS = 1_000;
 
 /**
  * The events a browser hears her by. It plays what stands between `audio-init` and `audio-end` as one file.
- * The next `audio-init` follows at once while there is more to say, so that the browser knows she has not finished.
+ * The first `audio-init` comes with the reply, and the next one at once while there is more to say. So the browser
+ * knows that she speaks, or is about to, also while a sentence is being made.
  */
 export type CompanionUiSpeechEvent =
   | Readonly<{ type: 'text'; data: 'audio-init' | 'audio-end' }>
@@ -214,11 +215,12 @@ export class CompanionUiSpeechSession {
     try {
       const connector = this.service.connector(this.socket.companionId);
       const sentences = this.service.sentences(text);
+      await this.socket.refresh();
+      await this.send({ type: 'text', data: 'audio-init' }, voice);
       for (const [index, sentence] of sentences.entries()) {
         await until(heard[index - CLIPS_AHEAD - 1] ?? 0, signal);
         const clip = await this.makeClip(connector, sentence, signal);
         await this.socket.refresh();
-        if (index === 0) await this.send({ type: 'text', data: 'audio-init' }, voice);
         for (let offset = 0; offset < clip.file.byteLength; offset += CHUNK_BYTES) {
           await this.send({ type: 'audio', data: clip.file.toString('base64', offset, offset + CHUNK_BYTES) }, voice);
         }

@@ -223,6 +223,8 @@ describe('auto-compaction next to a live chat turn', () => {
       render,
       /** Someone else talks in the room without starting a turn. */
       observe: () => { user(createTurnId(), JSON.stringify({ type: 'observed_message' })); },
+      /** Stored as hers without a turn id and without a statement about it. */
+      appendUnstated: () => { sessionManager.recordAssistantMessage(SESSION, nextText()); },
       nextPrompt: async () => await render(await capture()),
       stored: () => new SessionStore(sessionsDir)
         .getEntriesInRange(SESSION, 1, Number.MAX_SAFE_INTEGER)
@@ -338,6 +340,30 @@ describe('auto-compaction next to a live chat turn', () => {
     await compact(rig, await completeTurn(rig));
 
     expect(await rig.nextPrompt()).toEqual(upTo(10));
+  });
+
+  // psfn-framework-eemsr: a message without a turn whose writer does not state
+  // that no TurnRecord will exist is not given to the summary, and the cut hides
+  // it all the same: today MSG(3) is missing. API outbound and API history
+  // seeding store such rows, and so did every writer before the statement
+  // existed. The summary has to stay without them, so the cut has to spare them.
+  // No live turn is needed, the lease does not help.
+  it.fails('keeps a message without a turn when its writer states nothing', async () => {
+    const rig = await setupRig();
+    await completeTurn(rig);
+    rig.appendUnstated(); // MSG(3)
+    rig.observe();
+    rig.observe(); // The cut falls behind this one, MSG(5).
+    await completeTurn(rig);
+    const job = rig.compactionJob(await completeTurn(rig));
+    const before = await rig.nextPrompt();
+    await rig.supervisor.enqueue([job]);
+    await rig.summaryRequested;
+    rig.releaseSummary();
+    await rig.supervisor.waitForIdle();
+
+    // Summarized or verbatim, either is fine, so the order is not compared.
+    expect((await rig.nextPrompt()).sort((a, b) => a - b)).toEqual(before);
   });
 
   /**

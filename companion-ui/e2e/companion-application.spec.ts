@@ -1,21 +1,18 @@
 import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
 import { humanoidModel } from '../src/lib/avatar/model-fixture.js';
+import { startDevServer } from './fixtures/dev-server.js';
 
 const CANOPY = '11111111-1111-4111-8111-111111111111';
 const MEADOW = '22222222-2222-4222-8222-222222222222';
 const pathFor = (id: string) => `/companion-ui/companions/${id}/ws`;
-let server: ViteDevServer;
+let server: Awaited<ReturnType<typeof startDevServer>>;
 let origin: string;
 
 test.beforeAll(async () => {
-  server = await createServer({ root: resolve(import.meta.dirname, '..'), logLevel: 'error', server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  const address = server.httpServer?.address();
-  if (!address || typeof address === 'string') throw new Error('Companion application fixture did not bind');
-  origin = `http://127.0.0.1:${address.port}`;
+  server = await startDevServer();
+  origin = server.origin;
 });
 test.afterAll(async () => { await server?.close(); });
 

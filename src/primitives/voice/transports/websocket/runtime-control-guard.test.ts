@@ -74,7 +74,6 @@ function createTtsChunk(bytes: number[]): TtsAudioChunk {
   return {
     audio: new Uint8Array(bytes),
     sequence: 0,
-    isFinal: true,
     encoding: 'pcm_s16le',
     source: 'stream',
   };

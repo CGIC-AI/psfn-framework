@@ -297,8 +297,8 @@ describe('WebSocketVoiceRuntime', () => {
   it('finalizes STT, calls assistant handler, and streams playback on session.end', async () => {
     const harness = createHarness();
 
-    harness.ttsQueue.push(createTtsChunk(0, [10, 11], false));
-    harness.ttsQueue.push(createTtsChunk(1, [12, 13], true));
+    harness.ttsQueue.push(createTtsChunk(0, [10, 11]));
+    harness.ttsQueue.push(createTtsChunk(1, [12, 13]));
     harness.ttsQueue.close();
 
     await harness.runtime.handleFrame(harness.transportSession, {
@@ -374,7 +374,7 @@ describe('WebSocketVoiceRuntime', () => {
     });
 
     await waitForCondition(() => harness.synthesizeStream.mock.calls.length === 1);
-    harness.ttsQueue.push(createTtsChunk(0, [21, 22], false));
+    harness.ttsQueue.push(createTtsChunk(0, [21, 22]));
     await flushPromises();
 
     await harness.runtime.handleFrame(harness.transportSession, {
@@ -491,7 +491,7 @@ describe('WebSocketVoiceRuntime', () => {
       cancel: vi.fn(async () => { events.push('cancel-prior'); }),
     };
     const secondQueue = new AsyncQueue<TtsAudioChunk>();
-    secondQueue.push(createTtsChunk(0, [7, 8], true));
+    secondQueue.push(createTtsChunk(0, [7, 8]));
     secondQueue.close();
     const secondSession = { audio: secondQueue, cancel: vi.fn(async () => {}) };
 
@@ -637,11 +637,10 @@ function findAckFrame(
   return frames.find((frame) => frame.type === 'ack' && frame.ackType === ackType);
 }
 
-function createTtsChunk(sequence: number, bytes: number[], isFinal: boolean): TtsAudioChunk {
+function createTtsChunk(sequence: number, bytes: number[]): TtsAudioChunk {
   return {
     audio: new Uint8Array(bytes),
     sequence,
-    isFinal,
     encoding: 'pcm_s16le',
     source: 'stream',
   };

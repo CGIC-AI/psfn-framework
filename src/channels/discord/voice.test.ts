@@ -335,14 +335,12 @@ async function* makeTranscriptStream(): AsyncGenerator<{
 async function* makeAudioStream(): AsyncGenerator<{
   audio: Uint8Array;
   sequence: number;
-  isFinal: boolean;
   encoding: 'mp3';
   source: 'stream';
 }> {
   yield {
     audio: new Uint8Array([1, 2, 3]),
     sequence: 0,
-    isFinal: true,
     encoding: 'mp3',
     source: 'stream',
   };

@@ -342,6 +342,24 @@ jq -r '.results[] | select(.caseStatus != "ok")
   | join("\n  ")' "$PSFN_MATRIX_DIR"/live-system-shakedown.{nursery,apprentice,autonomous,custom}.json
 ```
 
+If the model is too slow for the deadline, run the same steps by hand. The
+evidence is the same; only the sub-hour promise is gone:
+
+```bash
+npm run verify:startup-owner-files && npm run verify:settings-contract && npm run verify:backup-restore
+
+PSFN_NURSERY_CASES="$(jq -r '[.smoke.caseIds[], .capabilityMatrixCaseId] | join(",")' shakedown/harness/profiles/lite.manifest.json)" \
+PSFN_APPRENTICE_CASES=capability_refusal_matrix \
+PSFN_AUTONOMOUS_CASES=capability_refusal_matrix \
+  shakedown/harness/run-live-shakedown-matrix.sh
+
+PSFN_PROFILE=lite \
+PSFN_SCORECARD_INPUTS="$(printf "$PSFN_MATRIX_DIR/live-system-shakedown.%s.json," nursery apprentice autonomous custom)" \
+PSFN_SCORECARD_JSON=$PSFN_MATRIX_DIR/shakedown-scorecard.lite.json \
+PSFN_SCORECARD_MD=$PSFN_MATRIX_DIR/SHAKEDOWN-SCORECARD.lite.md \
+  node shakedown/harness/shakedown-scorecard.mjs
+```
+
 ### External sends without Discord or email
 
 Without the three sink variables the matrix case is a `coverage_hole` in every
@@ -363,6 +381,11 @@ and `custom` is `ok`:
 capability matrix has 1 expected-vs-actual mismatch(es): external.discord expected allow but observed handler_error
 capability matrix certification is incomplete: unimplemented exemption(s) external.email (psfn-framework-gvic)
 ```
+
+The scorecard gives three reasons for that red: the three failed cases, the
+incomplete attestation, and uncovered appendix surfaces, because it skips that
+cross-check only when the attestation is complete. So judge such a run by the case
+list above, not by the exit code.
 
 ## Running the kube tier-conformance sweep
 

@@ -178,8 +178,8 @@ The lite profile is a **thin wrapper** — it never forks the matrix logic. It:
    sweep so *its own* exit trap restores and verifies the whole pre-sweep owner
    object (tier, `customTokens` and `disabledTools`) through the capabilities
    admin API. It never edits `capability-tier.json` on the PVC.
-5. **Runs the scorecard with `PSFN_PROFILE=lite`.** Only lite artifacts and lite
-   scorecards are stamped `profile: "lite"`; full-profile output is byte-for-byte
+5. **Runs the scorecard with `PSFN_PROFILE=lite`.** Only the lite scorecard is
+   stamped `profile: "lite"`; full-profile output is byte-for-byte
    unchanged and gains no stamp. The scorecard **skips the coverage-appendix
    completeness cross-check only when every lite attestation is present** — the
    capability-gate matrix ran green, both stable coverage ids are stamped, and the

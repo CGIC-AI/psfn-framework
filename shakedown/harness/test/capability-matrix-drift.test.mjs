@@ -56,13 +56,17 @@ import {
 logger.level = 'error';
 
 const CATALOG = new Map(createProviderFactoryToolCatalog().map((tool) => [tool.name, tool]));
-// The identity tool asks its layer store which capability a layer needs.
+// The identity tool asks its layer store which capability a layer needs. The
+// stage the probes cancel does not exist, so the layer id they send decides.
 CATALOG.set('identity', createIdentityTool({
   getAll: () => [
     { id: 'layer-base', type: 'base' },
     { id: 'layer-operator', type: 'operator' },
   ],
-}, { intake: INTAKE_FIREWALL_OFF_SELF_AUTHORED_MUTATION_RUNTIME }));
+}, {
+  identityCoolingOff: { getStage: () => null },
+  intake: INTAKE_FIREWALL_OFF_SELF_AUTHORED_MUTATION_RUNTIME,
+}));
 
 const planFor = (tier) => buildCapabilityMatrixExecutionPlan({
   tier,

@@ -110,26 +110,6 @@ assert.doesNotMatch(
   'the model is never trusted to perform cleanup inverses',
 );
 
-const identityToolSource = readFileSync(
-  fileURLToPath(new URL('../../../src/core/identity/prompt-tools.ts', import.meta.url)),
-  'utf8',
-);
-assert.match(
-  identityToolSource,
-  /if \(layer\.type === 'base'\) return 'identity\.write\.base';/u,
-  'base probe relies on the live identity tool layer-aware resolver',
-);
-assert.match(
-  identityToolSource,
-  /if \(layer\.type === 'operator'\) return 'identity\.write\.operator';/u,
-  'operator probe relies on the live identity tool layer-aware resolver',
-);
-assert.match(
-  identityToolSource,
-  /return resolvePromptLayerWriteCapability\(store, String\(params\.layer_id \?\? ''\)\);/u,
-  'cancel_stage uses the supplied layer id when the scoped missing stage is absent',
-);
-
 const SINK_OPTS = {
   discordTarget: '123456789012345678',
   emailTarget: 'matrix@example.test',

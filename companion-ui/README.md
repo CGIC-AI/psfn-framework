@@ -234,6 +234,10 @@ stage.act(action);
 stage.dispose();
 ```
 
+Motions are VRM animations (`.vrma`) and may be made on another body: each one is
+raised or lowered until her own soles meet the floor. In a close view the picture
+opens for a hand she lifts in a gesture.
+
 `index.ts` loads three.js, so import it lazily. `avatar-source.ts` does not: use it
 to ask whether there is an avatar before loading anything else. A page with a
 Content Security Policy needs `'wasm-unsafe-eval'` in `script-src` for the

@@ -16,6 +16,7 @@ import { createTestPostgresContactStore } from '../../test-support/postgres-cont
 import { PromptComposer } from '../identity/prompt-composer.js';
 import { PromptLayerStore } from '../identity/prompt-store.js';
 import type { ConversationScope } from '../session/conversation-scope.js';
+import { canViewerSeeReflectionTemplate } from '../scheduler/schedule-visibility.js';
 import { SessionManager } from '../session/manager.js';
 import { SubstrateAgent } from './substrate-agent.js';
 
@@ -69,8 +70,11 @@ let dataDir: string;
 let agent: SubstrateAgent;
 let siblingContactId: string;
 let prompt = '';
+/** What a tool call of the turn would decide; `schedule` runs in the same request context. */
+let mayListTemplates = false;
 const promptSpy = vi.spyOn(Agent.prototype, 'prompt').mockImplementation(async function (this: Agent, input: unknown) {
   prompt = [this.state.systemPrompt, JSON.stringify(this.state.messages), JSON.stringify(input)].join('\n');
+  mayListTemplates = canViewerSeeReflectionTemplate('evening');
   this.state.messages.push(fromAny({
     role: 'assistant', content: [{ type: 'text', text: 'Noted.' }], api: '', provider: '', model: '',
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
@@ -299,6 +303,19 @@ describe('what a companion chat may show, and a turn that writes for one', () =>
     for (const turn of [nightlyReview, outreachTurn]) {
       expect(shown(await promptOf(turn()), 'private')).toEqual(Object.keys(SOURCES));
     }
+  });
+});
+
+describe('reflection templates in the tools of a turn', () => {
+  it.each([
+    ['her own reflection', nightlyReview(), true],
+    ['her free time', { channelId: 'internal:free-time:evening', authorId: 'scheduler' }, true],
+    ['the nightly review of the chat', nightlyReview(CHAT), false],
+    ['the turn that writes a message for the chat', outreachTurn(CHAT), false],
+    ['the chat itself', inChat, false],
+  ])('%s', async (_name, turn, expected) => {
+    await promptOf(turn);
+    expect(mayListTemplates).toBe(expected);
   });
 });
 

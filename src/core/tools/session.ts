@@ -101,6 +101,7 @@ SessionManager,
   'appendSystemNote'
   | 'listRecentSessions'
   | 'getSessionActivity'
+  | 'followsActiveContext'
   | 'setActiveContextSession'
   | 'getActiveContextSessionForTool'
   | 'recordSessionContinuityArtifact'
@@ -404,6 +405,13 @@ async function executeSessionResumeAction(
   if (!canViewerReadSessionChannel(resolveViewerContextFromRequest(), target.channelId, target.storedChannelPrivacy)) {
     return textResultWithError(
       `session action="resume" refused: ${requestedSessionId} is not readable from this conversation.`,
+      true,
+    );
+  }
+  if (!manager.followsActiveContext(target.channelId)) {
+    return textResultWithError(
+      `session action="resume" refused: ${requestedSessionId} cannot become the active session, because only api: `
+      + 'and terminal: sessions can; read it with session action="search" or action="grep".',
       true,
     );
   }

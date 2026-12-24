@@ -547,10 +547,10 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
   ] as const;
 
   for (const room of rooms) {
-    it(`lists, resumes and finds every ICP entry from the ${room.room}`, async () => {
+    it(`lists and finds every ICP entry from the ${room.room}`, async () => {
       const seen = await surfaces(room, ICP_DM);
       expect(seen.listed).toBe(true);
-      expect(seen.resumed).toBe(true);
+      expect(seen.resumed).toBe(false);
       expect(seen.snippets.some(snippet => snippet.includes('Sibling asks'))).toBe(true);
       expect(seen.snippets.some(snippet => snippet.includes('from the DM turn'))).toBe(true);
     });
@@ -571,7 +571,7 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
     const trusted = await surfaces(rooms[1], ICP_DM);
     expect(trusted).toEqual({ listed: false, resumed: false, snippets: [] });
     const owner = await surfaces(rooms[0], ICP_DM);
-    expect(owner.listed && owner.resumed).toBe(true);
+    expect(owner.listed).toBe(true);
     expect(owner.snippets).toHaveLength(2);
   });
 
@@ -655,14 +655,43 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
     const icpRoom: Room = { channelId: ICP_DM, trust: 'primary', privacy: 'private' };
     expect(await surfaces(icpRoom, unknown)).toEqual({ listed: false, resumed: false, snippets: [] });
     const owner = await surfaces(rooms[0], unknown);
-    expect(owner.listed && owner.resumed && owner.snippets.length === 1).toBe(true);
+    expect(owner.listed && owner.snippets.length === 1).toBe(true);
 
     // A worker runs in a channel of its own but answers into the conversation that spawned it.
     const worker: Room = { channelId: 'subagent:worker', trust: 'regular', privacy: 'invite_only' };
     expect(await surfaces({ ...worker, audienceChannelId: ICP_DM }, unknown))
       .toEqual({ listed: false, resumed: false, snippets: [] });
     const ownersWorker = await surfaces({ ...worker, audienceChannelId: rooms[0].channelId }, unknown);
-    expect(ownersWorker.listed && ownersWorker.resumed && ownersWorker.snippets.length === 1).toBe(true);
+    expect(ownersWorker.listed && ownersWorker.snippets.length === 1).toBe(true);
+  });
+
+  // A resumed session becomes the active one, and every api: and terminal:
+  // message is then written into it, word for word.
+  const receivers = [
+    { what: 'a companion chat', sessionId: ICP_DM, readers: [{ channelId: ICP_DM, trust: 'regular', privacy: 'invite_only' }] },
+    { what: 'a group room', sessionId: GROUP_CHAT, readers: [] },
+    { what: 'the direct message of somebody else', sessionId: HUMAN_DM, readers: [] },
+  ] satisfies Array<{ what: string; sessionId: string; readers: Room[] }>;
+  it.each(receivers)('never lets the words of the owner console into $what by resuming it', async ({ sessionId, readers }) => {
+    for (const room of [rooms[0], ...readers]) {
+      const result = await asRoom(room, () => makeTool().execute('resume', { action: 'resume', sessionId }));
+      manager.recordUserMessage('api:owner-console', 'Tell nobody about the clinic appointment', 'partner', 'Partner', true);
+      const received = await manager.buildContext(sessionId, 'SYSTEM', '');
+      expect(JSON.stringify(received.messages)).not.toContain('clinic appointment');
+      expect(toolText(result)).toBe(
+        `session action="resume" refused: ${sessionId} cannot become the active session, because only api: and terminal: `
+        + 'sessions can; read it with session action="search" or action="grep".',
+      );
+      expect(readLastActiveSession(dir)).toBeNull();
+    }
+  });
+
+  it('refuses to resume a companion chat by the id it got after a reset', async () => {
+    const { newLogicalSessionId } = manager.resetSourceChannelSession({ sourceChannelId: ICP_DM, reason: 'start over' });
+    manager.recordUserMessage(ICP_DM, 'Are you there?', 'companion:bbbbbbbb', 'Sibling', true);
+    const result = await asRoom(rooms[0], () => makeTool().execute('resume', { action: 'resume', sessionId: newLogicalSessionId }));
+    expect(toolText(result)).toContain('cannot become the active session');
+    expect(manager.getActiveContextSession()).toBeNull();
   });
 
   it('gates raw messages of a DM that holds only private system notes on their stamp', async () => {
@@ -708,7 +737,7 @@ describe('ICP sessions follow one privacy rule on list, search and resume (pnktt
 
   it('keeps a private-stored human DM readable for the owner in private on every surface', async () => {
     expect(await humanDmSurfaces(rooms[0])).toEqual({
-      listed: true, resumed: true, searched: true, messagesRead: true, focusStarted: true,
+      listed: true, resumed: false, searched: true, messagesRead: true, focusStarted: true,
     });
   });
 

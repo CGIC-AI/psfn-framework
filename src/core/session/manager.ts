@@ -409,7 +409,13 @@ export class SessionManager implements SessionManagerTypeSurface {
     return this.compressionGuidelineRuntime.buildCompactionPrompt(basePrompt);
   }
 
-  private shouldOverrideSessionContext(channelId: string): boolean {
+  /**
+   * Whether messages on this channel are recorded in the session the companion
+   * switched to. Only such a session may become the active one: every message
+   * the others hold was written for the people in that one conversation
+   * (psfn-framework-2dkv1).
+   */
+  followsActiveContext(channelId: string): boolean {
     // The explicitly configured testing-harness principal is a durable API
     // room, not a transient API request that may inherit mutable UI context.
     if (channelId === `api:${TESTING_HARNESS_API_PRINCIPAL_ID}`) return false;
@@ -506,7 +512,7 @@ export class SessionManager implements SessionManagerTypeSurface {
     this.assertMutableSessionReadAllowed('SessionManager.resolveSessionOfSourceChannel');
     const routedSessionId = this.sessionRouteStore.resolve(sourceChannelId);
     if (routedSessionId) return routedSessionId;
-    if (!this.shouldOverrideSessionContext(sourceChannelId)) return sourceChannelId;
+    if (!this.followsActiveContext(sourceChannelId)) return sourceChannelId;
     const latestSessionId = this.store.getRecentSourceTurnRecords(sourceChannelId, 1).at(-1)?.sessionId;
     return latestSessionId && !this.isSessionRetiredOrQuarantined(latestSessionId)
       ? latestSessionId
@@ -533,7 +539,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       ) {
         return capturedOwner.logicalSessionId;
       }
-      if (this.shouldOverrideSessionContext(channelId)) {
+      if (this.followsActiveContext(channelId)) {
         throw new CapturedSessionOwnerInvariantError(
           'SessionManager.resolveSessionChannelId cannot apply mutable '
           + `active-context resolution for "${channelId}" during an admitted `
@@ -546,7 +552,7 @@ export class SessionManager implements SessionManagerTypeSurface {
     }
     if (isTestingSessionId(channelId)) return channelId;
     if (!this.activeContextSessionId) return channelId;
-    if (!this.shouldOverrideSessionContext(channelId)) return channelId;
+    if (!this.followsActiveContext(channelId)) return channelId;
     return this.activeContextSessionId;
   }
 

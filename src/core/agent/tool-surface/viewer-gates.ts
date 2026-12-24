@@ -147,7 +147,7 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
   session: {
     list: inTool('gateSessionSummariesForViewer'),
     new: na('starts a new session'),
-    resume: inTool('canViewerReadSessionChannel'),
+    resume: inTool('canViewerReadSessionChannel; only a session that follows the active context'),
     search: inTool('canViewerAccessSessionHit with gatedOutCount'),
     grep: inTool('canViewerAccessSessionHit with gatedOutCount'),
     wake_return: inTool('canViewerReadStoredSession before writing'),

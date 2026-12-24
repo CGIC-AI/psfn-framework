@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Mesh, Quaternion, Ray, Vector3 } from 'three';
 import type { VRM, VRMHumanBoneName, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import type { EmbodimentAction } from './actions.js';
@@ -90,6 +90,20 @@ describe('Companion', () => {
     }
     expect(Math.min(...heights)).toBeCloseTo(lowest, 2);
     expect(Math.max(...heights)).toBeCloseTo(highest, 2);
+  });
+
+  it('swings the same way however slowly the frames come', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const tips: Vector3[] = [];
+    for (const steps of [1, 2, 6]) {
+      const { vrm, companion } = await open();
+      companion.act(action({ expression: 'joy', holdMs: 3000 }));
+      for (let done = 0; done < 48; done += steps) companion.advance(steps * STEP, WATCHING, false);
+      tips.push(vrm.scene.getObjectByName('tail-tip')!.getWorldPosition(new Vector3()));
+    }
+    vi.restoreAllMocks();
+    expect(tips[1]!.distanceTo(tips[0]!)).toBeLessThan(1e-6);
+    expect(tips[2]!.distanceTo(tips[0]!)).toBeLessThan(1e-6);
   });
 
   it('lets two runs of the same gesture blend into each other', async () => {

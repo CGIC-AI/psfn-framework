@@ -125,8 +125,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     const calm = still || lessMotion.matches;
     const expressing = (): boolean => companion?.expressing ?? false;
     const changing = [view.advance(elapsed, companion?.headMoved ?? new Vector3()), stale, !calm, expressing()];
-    // Springs lose their footing when a long pause arrives as one step.
-    current.advance(Math.min(elapsed, 0.1), view.camera.position, calm);
+    current.advance(elapsed, view.camera.position, calm);
     if (!changing.includes(true) && !expressing()) return;
     stale = false;
     studio.ground(companion?.feet() ?? [], current.figure.floor);

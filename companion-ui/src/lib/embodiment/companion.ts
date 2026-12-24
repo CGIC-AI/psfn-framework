@@ -69,7 +69,13 @@ export class Companion {
   }
 
   /** Poses her for the next frame. `eye` is where the person watching looks from. */
-  advance(dt: number, eye: Vector3, still: boolean): void {
+  advance(seconds: number, eye: Vector3, still: boolean): void {
+    // In one long step a strand of hair would jump through a shoulder and hang on its far side.
+    const steps = clamp(Math.round(seconds * 60), 1, 6);
+    for (let step = 0; step < steps; step += 1) this.move(Math.min(seconds, 0.1) / steps, eye, still);
+  }
+
+  private move(dt: number, eye: Vector3, still: boolean): void {
     const { body, director, gaze, blink, mouth } = this;
     director.advance(dt, still);
     mouth.advance(dt);

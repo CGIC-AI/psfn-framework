@@ -146,6 +146,17 @@ describe('OpenRouter routing and sampling on the provider wire', () => {
       expect(wire.requests).toEqual([]);
     });
 
+    it('refuses a zero-retention slot on OpenRouter whose catalogue entry speaks an API without the control', async () => {
+      // No entry reaches us so today; pi decides that with every update of its catalogue.
+      const runtime = new PiProviderRuntime();
+      const listed = runtime.getModels.bind(runtime);
+      runtime.getModels = provider => listed(provider).map(model => ({ ...model, api: 'openai-responses' }));
+      await expect(call(clientFor(
+        [slot('zdr', { routing: { zdrOnly: true } })], { openRouterApiBaseUrl: undefined }, { runtime },
+      ))).rejects.toThrow(/zero-retention/u);
+      expect(wire.requests).toEqual([]);
+    });
+
     it('lets the next slot answer for a refused one, on that slot\'s own terms', async () => {
       await call(clientFor([
         labSlot('refused', 'openai-completions', { rank: 1, routing: { zdrOnly: true, providerOrder: ['parasail'] } }),

@@ -271,15 +271,16 @@ endpoints (`provider.zdr`); on any other provider the call is refused before
 anything is sent, and the lane's next slot answers on its own terms.
 `routing.providerOrder`, or the install's `openRouterProviderOrder` for slots
 without one and for images and web tools, names the providers OpenRouter tries
-first before it falls back to others; `tuning.topP`, `topK`, `frequencyPenalty`
-and `repetitionPenalty` are sent as set, to `generic_openai` endpoints too.
+first before it falls back to others; `routing` takes no other key.
+`tuning.topP`, `topK`, `frequencyPenalty` and `repetitionPenalty` are sent as
+set, to `generic_openai` endpoints too.
 `importProcessingRouteMode: "openrouter_zdr"` makes the zero-retention demand
 for every call on the `import_processing` lane, and
 `importProcessingStrictPolicy` refuses any call there without it, but no import
 job runs on that lane yet, so set `zdrOnly` on the slots that read imported
 material. OpenRouter counts "Safety Retention" endpoints as zero retention
 unless the account's privacy settings say "ZDR only", and embeddings, image
-models and web tools have no zero-retention setting here (psfn-framework-s9z49).
+models and web tools have no zero-retention setting here (psfn-framework-0z8tv).
 
 Guarantees:
 

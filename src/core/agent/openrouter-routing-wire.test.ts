@@ -108,8 +108,6 @@ describe('OpenRouter routing of a companion\'s calls on the provider wire', () =
       transport: { stream: boundary.client.stream.bind(boundary.client) },
     });
     return {
-      config,
-      runtime,
       gateway: boundary.client as LLMProviderPort,
       usage,
       /** One model call of a turn, for the purpose its request context names. */
@@ -318,33 +316,24 @@ describe('OpenRouter routing of a companion\'s calls on the provider wire', () =
       }],
     });
 
-    /** Through the gateway, as the agent wires it, or straight to the provider, as the reviewer can without one. */
-    async function review(through: 'gateway' | 'provider', card: Card, install: Partial<SubstrateConfig> = {}) {
-      const { config, runtime, gateway } = companion([slot('vision', 'vision', {
+    async function review(card: Card, install: Partial<SubstrateConfig> = {}) {
+      const { gateway } = companion([slot('vision', 'vision', {
         capabilities: { maxOutputTokens: 8192, contextWindow: 200_000, supportsVision: true },
         ...card,
       })], install);
-      await new DefaultImageVisionReviewer(config, {
-        runtime,
+      await new DefaultImageVisionReviewer({
+        llmProvider: gateway,
         binaryFetcher: async () => ({ dataBase64: 'AQID', mimeType: 'image/png', sizeBytes: 3 }),
-        ...(through === 'gateway' ? { llmProvider: gateway } : {}),
       }).analyze({ imageUrls: ['https://images.example.test/a.png'], question });
     }
 
     it.each(SETTINGS)('sends exactly what %s asks for', async (_name, card, install, sent) => {
-      await review('gateway', card, install);
+      await review(card, install);
       expect(bodies()).toEqual([{ ...reviewBody(), ...sent }]);
     });
 
-    it.each(SETTINGS.filter(([, , , sent]) => !('top_p' in sent)))(
-      'sends the routing %s asks for without a gateway too', async (_name, card, install, sent) => {
-        await review('provider', card, install);
-        expect(bodies()).toEqual([{ ...reviewBody(), ...sent }]);
-      },
-    );
-
-    it.each(['gateway', 'provider'] as const)('is refused by the %s path when its slot cannot ask for zero retention', async (through) => {
-      await expect(review(through, { ...LAB, ...ZDR })).rejects.toThrow(/zero_retention_unsupported/u);
+    it('is refused when its slot cannot ask for zero retention', async () => {
+      await expect(review({ ...LAB, ...ZDR })).rejects.toThrow(/zero_retention_unsupported/u);
       expect(wire.requests).toEqual([]);
     });
   });

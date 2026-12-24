@@ -82,7 +82,7 @@ export class ZeroRetentionUnsupportedError extends Error {
  * completions carry it, so a zero-retention demand on any other route is refused here, where every request
  * gets its model (psfn-framework-s9z49).
  */
-export function withOpenRouterRouting(model: Model<any>, candidate: RoutingCandidate): Model<any> {
+function withOpenRouterRouting(model: Model<any>, candidate: RoutingCandidate): Model<any> {
   const zdr = candidate.openRouterZdrOnly === true;
   if (candidate.provider !== 'openrouter' || model.api !== 'openai-completions') {
     if (zdr) throw new ZeroRetentionUnsupportedError(candidate);

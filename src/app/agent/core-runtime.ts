@@ -984,10 +984,9 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   // is unavailable); pre-turn assembly consults it AFTER memory context.
   agentLoop.wikiRetrieval = wikiRuntime.retrievalService;
   const imageReferenceStore = new ImageReferenceStore(pathSnapshot.companionDataDir);
-  const imageVisionReviewer = new DefaultImageVisionReviewer(config, {
+  const imageVisionReviewer = new DefaultImageVisionReviewer({
     binaryFetcher: gateway.webFetchBinary.bind(gateway),
     llmProvider,
-    runtime,
     referenceResolver: imageReferenceStore,
   });
   registerImageTools(agentLoop, new GatewayImageOps(gateway, () => ({

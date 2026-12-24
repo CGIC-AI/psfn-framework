@@ -4,20 +4,22 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import { DefaultImageVisionReviewer } from './vision-reviewer.js';
-import { resolveModel } from '../../core/agent/stream-adapter.js';
+import type { LLMProviderPort } from '../../core/agent/contracts.js';
 import { VISION_IMAGE_MAX_BYTES } from './vision-policy.js';
 import { runWithRequestContext } from '../llm/request-context.js';
-import type { TurnID } from '../../shared/contracts/runtime.js';
+import type { LLMContext, TurnID } from '../../shared/contracts/runtime.js';
 
-vi.mock('../../core/agent/stream-adapter.js', () => ({
-  resolveModel: vi.fn(() => ({
-    id: 'vision-model',
-    provider: 'openrouter',
-    maxTokens: 6144,
-    input: ['text', 'image'],
-  })),
-  resolveModelSelection: vi.fn(() => ({ provider: 'openrouter', model: 'vision-model', maxTokens: 6144 })),
-}));
+/** A provider that answers every review with `summary`, after `inspect` looked at the content it was sent. */
+function reviewing(
+  summary: string,
+  inspect: (content: Array<{ type: string; data?: string; mimeType?: string }>) => void = () => {},
+) {
+  const complete = vi.fn(async (context: LLMContext) => {
+    inspect(fromAny(context.messages[0]!.content));
+    return { content: summary, toolCalls: [], model: 'vision-model', inputTokens: 1, outputTokens: 1, stopReason: 'stop' };
+  });
+  return fromAny<LLMProviderPort & { complete: typeof complete }, unknown>({ complete });
+}
 
 describe('DefaultImageVisionReviewer', () => {
   it('uses gateway binary fetch when available', async () => {
@@ -26,32 +28,13 @@ describe('DefaultImageVisionReviewer', () => {
       mimeType: 'image/png',
       sizeBytes: 3,
     }));
-    const completeImpl = vi.fn(async (_model, context) => {
-      expect(context.messages).toHaveLength(1);
-      const message = context.messages[0] as {
-        content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
-      };
-      expect(message.content[0]?.type).toBe('text');
-      expect(message.content[1]).toEqual({
-        type: 'image',
-        data: 'AQID',
-        mimeType: 'image/png',
-      });
-      return {
-        model: 'vision-model',
-        content: [{ type: 'text', text: 'The image reads clearly and matches the expected look.' }],
-      };
-    });
-
-    const reviewer = new DefaultImageVisionReviewer(
-      fromAny({
-        primaryProvider: 'openrouter',
+    const reviewer = new DefaultImageVisionReviewer({
+      binaryFetcher,
+      llmProvider: reviewing('The image reads clearly and matches the expected look.', (content) => {
+        expect(content[0]?.type).toBe('text');
+        expect(content[1]).toEqual({ type: 'image', data: 'AQID', mimeType: 'image/png' });
       }),
-      {
-        binaryFetcher,
-        completeImpl,
-      },
-    );
+    });
 
     const result = await reviewer.analyze({
       imageUrls: ['https://images.example.test/review.png'],
@@ -64,52 +47,14 @@ describe('DefaultImageVisionReviewer', () => {
     );
     expect(result.summary).toContain('matches the expected look');
     expect(result.model).toBe('vision-model');
-    // The vision slot's resolved budget is sent as-is (no 1024 clamp).
-    expect(completeImpl.mock.calls[0]?.[2]).toMatchObject({ maxTokens: 6144 });
-  });
-
-  it('fails loudly when the vision slot carries no output budget instead of inventing one', async () => {
-    vi.mocked(resolveModel).mockReturnValueOnce(fromAny({
-      id: 'vision-model',
-      provider: 'openrouter',
-      maxTokens: 0,
-      input: ['text', 'image'],
-    }));
-    const completeImpl = vi.fn();
-    const reviewer = new DefaultImageVisionReviewer(
-      fromAny({ primaryProvider: 'openrouter' }),
-      {
-        binaryFetcher: vi.fn(async () => ({ dataBase64: 'AQID', mimeType: 'image/png', sizeBytes: 3 })),
-        completeImpl,
-      },
-    );
-
-    await expect(reviewer.analyze({
-      imageUrls: ['https://images.example.test/review.png'],
-      question: 'What is in this image?',
-    })).rejects.toThrow(/positive output budget/u);
-    expect(completeImpl).not.toHaveBeenCalled();
   });
 
   it('routes configured ComfyUI output URLs through the default lane and still fails closed on gateway denial', async () => {
     const binaryFetcher = vi.fn(async () => {
       throw new Error('gateway denied');
     });
-    const completeImpl = vi.fn(async () => ({
-      model: 'vision-model',
-      content: [{ type: 'text', text: 'The Comfy output still looks like the companion.' }],
-    }));
-
-    const reviewer = new DefaultImageVisionReviewer(
-      fromAny({
-        primaryProvider: 'openrouter',
-        comfyUiBaseUrl: 'https://comfy.local.example.test',
-      }),
-      {
-        binaryFetcher,
-        completeImpl,
-      },
-    );
+    const llmProvider = reviewing('The Comfy output still looks like the companion.');
+    const reviewer = new DefaultImageVisionReviewer({ binaryFetcher, llmProvider });
 
     await expect(reviewer.analyze({
       imageUrls: ['https://comfy.local.example.test/view?filename=review.png'],
@@ -122,10 +67,10 @@ describe('DefaultImageVisionReviewer', () => {
       'https://comfy.local.example.test/view?filename=review.png',
       { lane: 'default', maxBytes: VISION_IMAGE_MAX_BYTES },
     );
-    expect(completeImpl).not.toHaveBeenCalled();
+    expect(llmProvider.complete).not.toHaveBeenCalled();
   });
 
-  it('uses injected llmProvider transport instead of local completion transport', async () => {
+  it('asks the injected provider for a vision completion', async () => {
     const llmProvider = {
       complete: vi.fn(async () => ({
         content: 'Gateway review summary',
@@ -136,21 +81,14 @@ describe('DefaultImageVisionReviewer', () => {
         stopReason: 'stop',
       })),
     };
-    const completeImpl = vi.fn();
-    const reviewer = new DefaultImageVisionReviewer(
-      fromAny({
-        primaryProvider: 'openrouter',
-      }),
-      {
-        llmProvider: fromAny(llmProvider),
-        binaryFetcher: vi.fn(async () => ({
-          dataBase64: 'AQID',
-          mimeType: 'image/png',
-          sizeBytes: 3,
-        })),
-        completeImpl,
-      },
-    );
+    const reviewer = new DefaultImageVisionReviewer({
+      llmProvider: fromAny(llmProvider),
+      binaryFetcher: vi.fn(async () => ({
+        dataBase64: 'AQID',
+        mimeType: 'image/png',
+        sizeBytes: 3,
+      })),
+    });
 
     const result = await reviewer.analyze({
       imageUrls: ['https://images.example.test/review.png'],
@@ -172,7 +110,6 @@ describe('DefaultImageVisionReviewer', () => {
     );
     const completionContext = llmProvider.complete.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(completionContext.modelHint).toBeUndefined();
-    expect(completeImpl).not.toHaveBeenCalled();
     expect(result.summary).toBe('Gateway review summary');
     expect(result.model).toBe('gateway-vision-model');
   });
@@ -188,19 +125,14 @@ describe('DefaultImageVisionReviewer', () => {
         stopReason: 'stop',
       })),
     };
-    const reviewer = new DefaultImageVisionReviewer(
-      fromAny({
-        primaryProvider: 'openrouter',
-      }),
-      {
-        llmProvider: fromAny(llmProvider),
-        binaryFetcher: vi.fn(async () => ({
-          dataBase64: 'AQID',
-          mimeType: 'image/png',
-          sizeBytes: 3,
-        })),
-      },
-    );
+    const reviewer = new DefaultImageVisionReviewer({
+      llmProvider: fromAny(llmProvider),
+      binaryFetcher: vi.fn(async () => ({
+        dataBase64: 'AQID',
+        mimeType: 'image/png',
+        sizeBytes: 3,
+      })),
+    });
 
     await runWithRequestContext(
       {
@@ -264,19 +196,14 @@ describe('DefaultImageVisionReviewer', () => {
         stopReason: 'stop',
       })),
     };
-    const reviewer = new DefaultImageVisionReviewer(
-      fromAny({
-        primaryProvider: 'openrouter',
-      }),
-      {
-        llmProvider: fromAny(llmProvider),
-        binaryFetcher: vi.fn(async () => ({
-          dataBase64: 'AQID',
-          mimeType: 'image/png',
-          sizeBytes: 3,
-        })),
-      },
-    );
+    const reviewer = new DefaultImageVisionReviewer({
+      llmProvider: fromAny(llmProvider),
+      binaryFetcher: vi.fn(async () => ({
+        dataBase64: 'AQID',
+        mimeType: 'image/png',
+        sizeBytes: 3,
+      })),
+    });
 
     await expect(reviewer.analyze({
       imageUrls: ['https://images.example.test/review.png'],
@@ -294,19 +221,14 @@ describe('DefaultImageVisionReviewer', () => {
         throw new Error('all vision candidates exhausted');
       }),
     };
-    const reviewer = new DefaultImageVisionReviewer(
-      fromAny({
-        primaryProvider: 'openrouter',
-      }),
-      {
-        llmProvider: fromAny(llmProvider),
-        binaryFetcher: vi.fn(async () => ({
-          dataBase64: 'AQID',
-          mimeType: 'image/png',
-          sizeBytes: 3,
-        })),
-      },
-    );
+    const reviewer = new DefaultImageVisionReviewer({
+      llmProvider: fromAny(llmProvider),
+      binaryFetcher: vi.fn(async () => ({
+        dataBase64: 'AQID',
+        mimeType: 'image/png',
+        sizeBytes: 3,
+      })),
+    });
 
     await expect(reviewer.analyze({
       imageUrls: ['https://images.example.test/review.png'],
@@ -324,26 +246,19 @@ describe('DefaultImageVisionReviewer', () => {
         description: 'default selfie',
       })),
     };
-    const makeReviewer = (text: string) => new DefaultImageVisionReviewer(
-      fromAny({ primaryProvider: 'openrouter' }),
-      {
-        referenceResolver,
-        binaryFetcher: vi.fn(async () => ({
-          dataBase64: 'BAUG',
-          mimeType: 'image/png',
-          sizeBytes: 3,
-        })),
-        completeImpl: vi.fn(async (_model, context) => {
-          const message = context.messages[0] as {
-            content: Array<{ type: string; data?: string }>;
-          };
-          // Reference identity image is attached first, render(s) after it.
-          expect(message.content[1]).toMatchObject({ type: 'image', data: 'AQID' });
-          expect(message.content[2]).toMatchObject({ type: 'image', data: 'BAUG' });
-          return { model: 'vision-model', content: [{ type: 'text', text }] };
-        }),
-      },
-    );
+    const makeReviewer = (text: string) => new DefaultImageVisionReviewer({
+      referenceResolver,
+      binaryFetcher: vi.fn(async () => ({
+        dataBase64: 'BAUG',
+        mimeType: 'image/png',
+        sizeBytes: 3,
+      })),
+      llmProvider: reviewing(text, (content) => {
+        // Reference identity image is attached first, render(s) after it.
+        expect(content[1]).toMatchObject({ type: 'image', data: 'AQID' });
+        expect(content[2]).toMatchObject({ type: 'image', data: 'BAUG' });
+      }),
+    });
 
     const same = await makeReviewer('Looks consistent. EMBODIMENT: same_me — same eyes and jaw.').analyze({
       imageUrls: ['https://images.example.test/render.png'],
@@ -372,21 +287,15 @@ describe('DefaultImageVisionReviewer', () => {
 
   it('skips embodiment when the review does not opt into reference comparison', async () => {
     const referenceResolver = { resolveForTool: vi.fn() };
-    const reviewer = new DefaultImageVisionReviewer(
-      fromAny({ primaryProvider: 'openrouter' }),
-      {
-        referenceResolver,
-        binaryFetcher: vi.fn(async () => ({
-          dataBase64: 'AQID',
-          mimeType: 'image/png',
-          sizeBytes: 3,
-        })),
-        completeImpl: vi.fn(async () => ({
-          model: 'vision-model',
-          content: [{ type: 'text', text: 'A clear image.' }],
-        })),
-      },
-    );
+    const reviewer = new DefaultImageVisionReviewer({
+      referenceResolver,
+      binaryFetcher: vi.fn(async () => ({
+        dataBase64: 'AQID',
+        mimeType: 'image/png',
+        sizeBytes: 3,
+      })),
+      llmProvider: reviewing('A clear image.'),
+    });
 
     const result = await reviewer.analyze({
       imageUrls: ['https://images.example.test/render.png'],
@@ -398,21 +307,15 @@ describe('DefaultImageVisionReviewer', () => {
 
   it('reviews without an embodiment descriptor when no active reference is set', async () => {
     const referenceResolver = { resolveForTool: vi.fn(async () => null) };
-    const reviewer = new DefaultImageVisionReviewer(
-      fromAny({ primaryProvider: 'openrouter' }),
-      {
-        referenceResolver,
-        binaryFetcher: vi.fn(async () => ({
-          dataBase64: 'AQID',
-          mimeType: 'image/png',
-          sizeBytes: 3,
-        })),
-        completeImpl: vi.fn(async () => ({
-          model: 'vision-model',
-          content: [{ type: 'text', text: 'A clear render. EMBODIMENT: same_me — ignored without a reference.' }],
-        })),
-      },
-    );
+    const reviewer = new DefaultImageVisionReviewer({
+      referenceResolver,
+      binaryFetcher: vi.fn(async () => ({
+        dataBase64: 'AQID',
+        mimeType: 'image/png',
+        sizeBytes: 3,
+      })),
+      llmProvider: reviewing('A clear render. EMBODIMENT: same_me — ignored without a reference.'),
+    });
 
     const result = await reviewer.analyze({
       imageUrls: ['https://images.example.test/render.png'],
@@ -435,30 +338,16 @@ describe('DefaultImageVisionReviewer', () => {
         mimeType: 'image/png',
         sizeBytes: 3,
       }));
-      const completeImpl = vi.fn(async (_model, context) => {
-        const message = context.messages[0] as {
-          content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
-        };
-        expect(message.content[1]).toEqual({
-          type: 'image',
-          data: Buffer.from([1, 2, 3, 4]).toString('base64'),
-          mimeType: 'image/png',
-        });
-        return {
-          model: 'vision-model',
-          content: [{ type: 'text', text: 'The saved local image was reviewed directly.' }],
-        };
-      });
-
-      const reviewer = new DefaultImageVisionReviewer(
-        fromAny({
-          primaryProvider: 'openrouter',
+      const reviewer = new DefaultImageVisionReviewer({
+        binaryFetcher,
+        llmProvider: reviewing('The saved local image was reviewed directly.', (content) => {
+          expect(content[1]).toEqual({
+            type: 'image',
+            data: Buffer.from([1, 2, 3, 4]).toString('base64'),
+            mimeType: 'image/png',
+          });
         }),
-        {
-          binaryFetcher,
-          completeImpl,
-        },
-      );
+      });
 
       const result = await reviewer.analyze({
         imageUrls: ['https://images.example.test/review.png'],

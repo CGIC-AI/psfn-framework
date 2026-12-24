@@ -89,6 +89,19 @@ describe('a file of an avatar', () => {
     const { source } = server({ large: () => new Response('gone', { status: 404 }) });
     await expect(source.file(large!, signal())).rejects.toThrow(/could not be downloaded/);
   });
+
+  it.each([
+    ['before', () => { throw new TypeError('Failed to fetch'); }],
+    ['while', () => new Response(new ReadableStream({ pull(stream) { stream.error(new TypeError('network error')); } }))],
+  ])('tells of a connection that broke %s it was arriving', async (_, answer) => {
+    await expect(server({ large: answer }).source.file(large!, signal())).rejects.toThrow(/connection was interrupted/);
+  });
+
+  it('does not call it a broken connection when nobody waits any more', async () => {
+    const life = new AbortController();
+    const { source } = server({ large: () => { life.abort(); return new Response(body('large')); } });
+    await expect(source.file(large!, life.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  });
 });
 
 describe('showAvatar', () => {
@@ -118,6 +131,12 @@ describe('showAvatar', () => {
     const { learned, stage: handle } = stage('desktop');
     await showAvatar(handle, server({ 'joy-body': () => new Response('no', { status: 500 }) }).source, parseAvatarManifest(MANIFEST), { signal: signal() });
     await vi.waitFor(() => { expect(learned).toEqual(['wave-hand']); });
+  });
+
+  it('shows her even when the motion she stands with arrived damaged', async () => {
+    const { loaded, stage: handle } = stage('desktop');
+    await showAvatar(handle, server({ stand: () => new Response(body('STAND')) }).source, parseAvatarManifest(MANIFEST), { signal: signal() });
+    expect(loaded[0]!.motions).toEqual([]);
   });
 
   it('takes the other model when none was made for this device', async () => {

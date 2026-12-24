@@ -116,6 +116,19 @@ describe('her body on the page', () => {
     expect(view.queryByRole('alert')).toBeNull();
   });
 
+  it('stays with a failure while other files are still arriving', async () => {
+    nextStage();
+    let more: () => void = () => undefined;
+    show.mockImplementationOnce(async (_stage, _source, _manifest, { onProgress }) => {
+      more = () => { onProgress?.(1); };
+      throw new AvatarModelError('A part of the avatar arrived damaged.');
+    });
+    const view = render(<CompanionStage {...props} avatar={own()} />);
+    await view.findByRole('alert');
+    act(() => { more(); });
+    expect(view.getByRole('alert').textContent).toContain('arrived damaged');
+  });
+
   it('keeps details of an unexpected failure to itself, as on a device without 3D', async () => {
     engine.create.mockImplementationOnce(() => { throw new Error('GL_OUT_OF_MEMORY at 0x1234'); });
     const view = render(<CompanionStage {...props} />);

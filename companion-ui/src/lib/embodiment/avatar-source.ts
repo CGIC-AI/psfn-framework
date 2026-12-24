@@ -93,7 +93,14 @@ export class AvatarSource {
   }
 
   /** Downloads one file and proves that it is the one the manifest promised. */
-  async file({ sha256, bytes }: AvatarFile, signal: AbortSignal, onBytes?: (count: number) => void): Promise<ArrayBuffer> {
+  async file(file: AvatarFile, signal: AbortSignal, onBytes?: (count: number) => void): Promise<ArrayBuffer> {
+    try { return await this.download(file, signal, onBytes); } catch (error) {
+      if (signal.aborted || error instanceof AvatarModelError) throw error;
+      throw new AvatarModelError('The connection was interrupted while the avatar was arriving.');
+    }
+  }
+
+  private async download({ sha256, bytes }: AvatarFile, signal: AbortSignal, onBytes?: (count: number) => void): Promise<ArrayBuffer> {
     const response = await this.open(`${this.base}/avatar/files/${sha256}`, signal);
     if (!response.ok || !response.body) throw new AvatarModelError('A part of the avatar could not be downloaded.');
     const data = new Uint8Array(bytes);
@@ -137,9 +144,10 @@ export async function showAvatar(stage: EmbodimentStage, source: AvatarSource, m
   const fetchMotion = async ({ sha256, bytes, ...motion }: AvatarMotion, onBytes?: typeof count): Promise<StageMotion> =>
     ({ ...motion, data: await source.file({ sha256, bytes }, signal, onBytes) });
   const [data, ...motions] = await Promise.all([
-    source.file(model, signal, count), ...standing.map(motion => fetchMotion(motion, count)),
+    source.file(model, signal, count), ...standing.map(motion => fetchMotion(motion, count).catch(() => null)),
   ]);
-  await stage.load({ data, motions, deviceClass: model.deviceClass, materialRoles: model.materialRoles }, signal);
+  const { materialRoles } = model;
+  await stage.load({ data, motions: motions.filter(motion => motion !== null), deviceClass: model.deviceClass, materialRoles }, signal);
 
   const waiting = manifest.motions.filter(motion => motion.kind !== 'idle');
   const lane = async (): Promise<void> => {

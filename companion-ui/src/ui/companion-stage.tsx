@@ -47,29 +47,28 @@ export function CompanionStage({
     let created: EmbodimentStage | null = null;
     let shown = false;
     const report = (next: Status): void => { if (!life.signal.aborted) setStatus(next); };
-    const loading = (share: number): void => {
+    // One file may have failed while others are still arriving.
+    const progress = (share: number): void => {
       const percent = Math.floor(share * 100);
-      if (!life.signal.aborted) setStatus(current => current.phase === 'loading' && current.percent === percent ? current : { phase: 'loading', percent });
+      if (!life.signal.aborted) setStatus(current => current.phase === 'loading' && current.percent !== percent ? { phase: 'loading', percent } : current);
     };
     const fail = (error: unknown): void => {
       report({ phase: 'failed', message: error instanceof AvatarModelError ? error.message : `${label} could not be shown in 3D.` });
     };
-    loading(0);
+    report({ phase: 'loading', percent: 0 });
     // Keeps three.js out of the bundle that opens the chat.
     import('../lib/embodiment/index.js').then(async ({ createEmbodimentStage }) => {
       if (life.signal.aborted) return;
       created = createEmbodimentStage(canvas, {
         onTouch: (region, event) => onTouchRef.current(region, event),
         onInterrupted: (interrupted) => {
-          if (interrupted) report({ phase: 'interrupted' });
-          else if (shown) report({ phase: 'ready' });
-          else loading(1);
+          report(interrupted ? { phase: 'interrupted' } : shown ? { phase: 'ready' } : { phase: 'loading', percent: 100 });
         },
         onFailed: fail,
       });
       setStage(created);
       if (avatar instanceof File) await created.load({ data: avatar, deviceClass: created.deviceClass(quality) }, life.signal);
-      else await showAvatar(created, avatar.source, avatar.manifest, { quality, signal: life.signal, onProgress: loading });
+      else await showAvatar(created, avatar.source, avatar.manifest, { quality, signal: life.signal, onProgress: progress });
       shown = true;
       report({ phase: 'ready' });
     }).catch(fail);

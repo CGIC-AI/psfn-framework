@@ -705,7 +705,7 @@ export function App() {
             manifest={selectedSpriteManifest}
             emotion={streamState.emotion}
             onInteraction={touch.interact}
-            panel={(
+            panel={activeView === 'avatar' && (
               <PresencePanel
                 label={identityLabel}
                 presence={presence}

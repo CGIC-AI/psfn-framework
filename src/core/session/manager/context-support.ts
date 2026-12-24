@@ -449,8 +449,9 @@ export function entriesToMessages(
     // user/system stamps alone carry the timeline.
     const stampLabel = role === 'assistant' ? undefined : entryStampLabel(entry.timestamp);
 
-    // Merge consecutive same-role messages
-    const last = messages.at(-1);
+    // Merge consecutive same-role messages. The line of a tool in between is none of them: it moves to the system
+    // prompt, and some models refuse a history whose roles do not alternate.
+    const last = messages.findLast(message => message.sourceRole !== 'tool');
     const canMerge = attribution.role !== 'tool'
       && !isCapabilityTierChangeNotice
       && last?.provenance?.notes?.includes(CAPABILITY_TIER_CHANGE_NOTICE_PROVENANCE_NOTE) !== true;
@@ -477,8 +478,9 @@ export function entriesToMessages(
   }
 
   // Drop any leading assistant response without preceding user/system context.
-  if (!preserveLeadingAssistant && messages.length > 0 && messages[0]?.role === 'assistant') {
-    messages.shift();
+  const first = messages.findIndex(message => message.sourceRole !== 'tool');
+  if (!preserveLeadingAssistant && messages[first]?.role === 'assistant') {
+    messages.splice(first, 1);
   }
 
   return messages.map(({ role, content, provenance }) => ({

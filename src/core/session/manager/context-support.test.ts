@@ -466,6 +466,35 @@ describe('entriesToMessages', () => {
     expect(messages).toEqual([]);
   });
 
+  // On the way to the model these lines move to the system prompt. What is left has to alternate as if they were not there.
+  it.each([
+    ['movement', { toolName: 'embody', isError: false, content: 'You show joy at 0.7, gesture wave, for 4 seconds.' }],
+    ['picture', { toolName: 'generate_image', isError: false, content: '{"status":"image_generated","attachmentPending":true}' }],
+  ])('keeps the messages around the line of a %s in order', (_what, observed) => {
+    const observation = normalizeToolObservation(observed);
+    const line = makeEntry({
+      role: 'tool',
+      content: observation.content,
+      metadata: buildToolObservationMetadata(undefined, observation.metadata),
+    });
+    const question = makeEntry({ content: 'Can you wave?' });
+    const answer = makeEntry({ role: 'assistant', content: 'I thought of you.' });
+    const alternates = (...entries: SessionEntry[]): string[] => {
+      const messages = entriesToMessages(entries, 'private');
+      expect(messages.filter(message => message.role === 'system')).toHaveLength(1);
+      const spoken = messages.filter(message => message.role !== 'system');
+      const without = entriesToMessages(entries.filter(entry => entry !== line), 'private');
+      expect(spoken.map(({ role, content }) => ({ role, content })))
+        .toEqual(without.map(({ role, content }) => ({ role, content })));
+      return spoken.map(message => message.role);
+    };
+
+    expect(alternates(question, line, answer)).toEqual(['user', 'assistant']);
+    expect(alternates(question, line, question)).toEqual(['user']);
+    expect(alternates(question, answer, line, answer, question)).toEqual(['user', 'assistant', 'user']);
+    expect(alternates(line, answer, question)).toEqual(['user']);
+  });
+
   it('marks direct user, companion, and system context with distinct authenticity provenance', () => {
     const observation = normalizeToolObservation({
       toolName: 'search',

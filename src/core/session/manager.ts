@@ -1835,10 +1835,14 @@ export class SessionManager implements SessionManagerTypeSurface {
    * speech, and partner-activity/idle accounting (user/assistant roles only)
    * is unaffected.
    */
-  appendContextSystemNote(channelId: string, note: string, source = 'appendContextSystemNote'): void {
-    const resolvedChannelId = this.resolveSessionChannelId(channelId);
+  appendContextSystemNote(
+    channelId: string,
+    note: string,
+    source = 'appendContextSystemNote',
+    sourceChannelId?: string,
+  ): void {
+    const { resolvedChannelId, originChannelId } = this.resolveSessionWriteTarget(channelId, sourceChannelId);
     if (!shouldPersistSessionChannel(resolvedChannelId)) return;
-    const originChannelId = this.resolveOriginChannelId(channelId, resolvedChannelId);
     this.store.append({
       channelId: resolvedChannelId,
       role: 'system',

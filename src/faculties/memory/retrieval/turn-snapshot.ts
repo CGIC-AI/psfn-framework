@@ -42,6 +42,7 @@ import {
 import {
   cloneEpisodicRetrievalChain,
   type EpisodicRetrievalChain,
+  type EpisodicRetrievalInput,
 } from './episodic.js';
 import {
   mergeMemoryWithheldSummaries,
@@ -53,7 +54,6 @@ import {
   createEpisodicQuarantineWithheldCollector,
   type MemoryQuarantineCandidate,
 } from './session-quarantine.js';
-import type { EpisodicQuarantineWithheld } from './episodic-types.js';
 import type {
   RetrievalQueryEmbeddingProvenance,
   TurnRetrievalQueryEmbedding,
@@ -110,16 +110,9 @@ export interface CaptureTurnMemorySnapshotDeps {
   resolveEmotionalSnapshot(contactId: string): Promise<TurnMemorySnapshot['emotionalSnapshot']>;
   collectContactEmotionalMemories(canonicalContactId: string): Promise<PurrMemory[]>;
   collectProactiveRecallCandidates(channelId: string, canonicalContactId?: string): Promise<PurrMemory[]>;
-  resolveEpisodicChains(input: {
-    contextText: string;
-    channelId: string;
-    rolledOutSessionBoundary?: RolledOutSessionBoundary;
-    trustLevel: TrustLevel;
-    channelDisclosure: ReturnType<typeof classifyChannelDisclosure>;
-    canonicalContactId?: string;
-    scopeQuery?: MemoryScopeQuery;
-    onQuarantineWithheld?: (withheld: EpisodicQuarantineWithheld) => void;
-  }): Promise<EpisodicRetrievalChain[]>;
+  resolveEpisodicChains(
+    input: Omit<EpisodicRetrievalInput, 'sessionQuarantineFilter'>,
+  ): Promise<EpisodicRetrievalChain[]>;
   filterQuarantinedMemories<T extends MemoryQuarantineCandidate>(
     memories: readonly T[],
   ): { memories: T[]; summary?: MemoryWithheldSummary; withheldIds: string[] };
@@ -283,6 +276,7 @@ export async function captureTurnMemorySnapshot(
   const episodicChains = deps.filterQuarantinedEpisodicChains(await deps.resolveEpisodicChains({
     contextText,
     channelId,
+    audienceChannelId: access.audienceChannelId,
     ...(rolledOutSessionBoundary ? { rolledOutSessionBoundary } : {}),
     trustLevel: effectiveTrust,
     channelDisclosure,

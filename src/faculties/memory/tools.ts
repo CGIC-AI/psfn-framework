@@ -1218,6 +1218,7 @@ export function createMemoryTool(
             const searchInput = {
               query,
               channelId: visibility.channelId,
+              audienceChannelId: visibility.audienceChannelId,
               trustLevel: visibility.trustLevel,
               channelDisclosure: {
                 channelPrivacy: visibility.channelVisibility,
@@ -1315,6 +1316,7 @@ export function createMemoryTool(
               {
                 episodeId,
                 channelId: visibility.channelId,
+                audienceChannelId: visibility.audienceChannelId,
                 trustLevel: visibility.trustLevel,
                 channelDisclosure: {
                   channelPrivacy: visibility.channelVisibility,
@@ -1454,6 +1456,7 @@ export function createMemoryTool(
               ...(range.from ? { from: range.from } : {}),
               ...(range.to ? { to: range.to } : {}),
               channelId: visibility.channelId,
+              audienceChannelId: visibility.audienceChannelId,
               trustLevel: visibility.trustLevel,
               channelDisclosure: {
                 channelPrivacy: visibility.channelVisibility,

@@ -144,6 +144,7 @@ export function createHybridEpisodeSearch(
           rootScore: clampSimilarity(candidate.similarity),
           contextText: input.query,
           channelId: input.channelId,
+          audienceChannelId: input.audienceChannelId,
           trustLevel: input.trustLevel,
           channelDisclosure: input.channelDisclosure,
           ...(input.canonicalContactId

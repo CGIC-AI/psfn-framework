@@ -13,6 +13,8 @@ import type { ScratchpadEntry, ScratchpadProvenance } from './scratchpad-types.j
  */
 export interface ScratchpadViewer {
   channelId?: string;
+  /** The conversation that receives the result, when it is not `channelId` (a delegated worker). */
+  audienceChannelId?: string;
   trustLevel?: TrustLevel;
 }
 
@@ -23,7 +25,8 @@ export function canViewerSeeScratchpadEntry(entry: ScratchpadEntry, viewer: Scra
     case 'conversation':
       return viewer.channelId !== undefined && entry.provenance.channelId === viewer.channelId;
     case 'unknown':
-      return viewer.trustLevel === 'primary' && !isCompanionDmChannel(viewer.channelId);
+      return viewer.trustLevel === 'primary'
+        && !isCompanionDmChannel(viewer.audienceChannelId ?? viewer.channelId);
   }
 }
 

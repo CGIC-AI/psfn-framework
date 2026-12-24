@@ -119,6 +119,7 @@ describe('createMemoryCapabilities session_search', () => {
 
     const result = await runWithRequestContext({
       channelId: 'api:research',
+      audienceChannelId: 'api:asked-from',
       viewerTrustLevel: 'trusted',
       viewerChannelPrivacy: 'private',
       viewerMemorySubjectContactId: 'contact:primary',
@@ -140,6 +141,7 @@ describe('createMemoryCapabilities session_search', () => {
       query: 'what did repair teach me?',
       limit: 4,
       channelId: 'api:research',
+      audienceChannelId: 'api:asked-from',
       accessScope: 'channel_participant',
       sessionQuarantineFilter: expect.any(Object),
     }));

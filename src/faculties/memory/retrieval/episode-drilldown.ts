@@ -34,6 +34,7 @@ export interface EpisodeDrilldownSessionReader {
 export interface EpisodeDrilldownInput {
   episodeId: string;
   channelId: string;
+  audienceChannelId: string | undefined;
   trustLevel: TrustLevel;
   channelDisclosure: ChannelDisclosureContext;
   canonicalContactId?: string;
@@ -186,6 +187,7 @@ export async function retrieveEpisodeDrilldown(
   const visibilityInput = {
     contextText: '',
     channelId: input.channelId,
+    audienceChannelId: input.audienceChannelId,
     trustLevel: input.trustLevel,
     channelDisclosure: input.channelDisclosure,
     ...(input.canonicalContactId ? { canonicalContactId: input.canonicalContactId } : {}),

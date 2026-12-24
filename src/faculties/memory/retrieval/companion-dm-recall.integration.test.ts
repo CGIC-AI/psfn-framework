@@ -55,6 +55,7 @@ const TRUSTED_DM = 'discord:dm-riley-fixture';
 const GROUP_ROOM = 'discord:guild-reading-club';
 const REFLECTION_CHANNEL = 'internal:reflection:evening';
 const WORKER_CHANNEL = 'subagent:lantern-research';
+const SHARD_CHAT = 'shard:lantern-shard:human';
 
 const QUERY = 'What do you remember about the lantern walk along the canal?';
 const PEER_LINE = 'I loved the lantern walk along the canal last night.';
@@ -496,6 +497,33 @@ describe('recall into a companion DM', () => {
     ]) {
       expectNothingPrivate(await useMemoryTool(workerTurn(COMPANION_DM), params));
     }
+  });
+
+  // A human can talk to a shard directly, at up to the trust of whoever it was spawned for.
+  it('holds a shard to it while the owner talks to the shard', async () => {
+    const shardRecall = async (spawnedFrom: string): Promise<string[]> => {
+      const context: Partial<CorrelationMetadata> = {
+        ...workerTurn(spawnedFrom),
+        channelId: SHARD_CHAT,
+        sessionId: SHARD_CHAT,
+        requesterProvenance: 'human',
+        viewerTrustLevel: 'primary',
+        viewerChannelPrivacy: 'private',
+        viewerIsDirectMessage: true,
+        viewerMemorySubjectContactId: morganId,
+      };
+      return [
+        ...await runWithRequestContext(context, async () => (
+          await recall({ channelId: SHARD_CHAT, contactId: morganId, trust: 'primary', spawnedFrom })
+        )),
+        await useMemoryTool(context, { action: 'timeline', date: '2026-07-10' }),
+        await useMemoryTool(context, { action: 'episode_search', query: 'lantern walk' }),
+        await useMemoryTool(context, { action: 'get', episode_id: 'ep-private' }),
+      ];
+    };
+
+    for (const output of await shardRecall(HUMAN_DM)) expect(output).toContain(PRIVATE_EPISODES.own);
+    for (const output of await shardRecall(COMPANION_DM)) expectNothingPrivate(output);
   });
 });
 

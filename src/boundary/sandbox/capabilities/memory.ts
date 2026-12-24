@@ -363,6 +363,7 @@ export function createMemoryCapabilities(options: CreateMemoryCapabilitiesOption
       query: normalizedQuery,
       limit,
       channelId: visibility.channelId,
+      audienceChannelId: visibility.audienceChannelId,
       trustLevel: visibility.trustLevel,
       channelDisclosure: {
         channelPrivacy: visibility.channelVisibility,

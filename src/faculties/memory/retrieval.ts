@@ -126,6 +126,7 @@ import {
   collectEpisodicChainProvenanceRefs,
   countEpisodicChainEpisodes,
   type EpisodicRetrievalChain,
+  type EpisodicRetrievalInput,
   type EpisodicRetrievalStore,
 } from './retrieval/episodic.js';
 import {
@@ -164,7 +165,6 @@ import {
   type MemoryQuarantineCandidate,
   type MemorySessionQuarantineFilter,
 } from './retrieval/session-quarantine.js';
-import type { EpisodicQuarantineWithheld } from './retrieval/episodic-types.js';
 import {
   isMemoryOwnedByCompanion,
   type CompanionRoomMembershipAuthority,
@@ -1159,6 +1159,7 @@ export class MemoryRetriever implements MemoryProvider {
         : await this.resolveEpisodicChains({
           contextText,
           channelId,
+          audienceChannelId: access.audienceChannelId,
           trustLevel: effectiveTrust,
           channelDisclosure,
           canonicalContactId,
@@ -1852,16 +1853,9 @@ export class MemoryRetriever implements MemoryProvider {
     }
   }
 
-  private async resolveEpisodicChains(input: {
-    contextText: string;
-    channelId: string;
-    rolledOutSessionBoundary?: RolledOutSessionBoundary;
-    trustLevel: TrustLevel;
-    channelDisclosure: ReturnType<typeof classifyChannelDisclosure>;
-    canonicalContactId?: string;
-    scopeQuery?: MemoryScopeQuery;
-    onQuarantineWithheld?: (withheld: EpisodicQuarantineWithheld) => void;
-  }): Promise<EpisodicRetrievalChain[]> {
+  private async resolveEpisodicChains(
+    input: Omit<EpisodicRetrievalInput, 'sessionQuarantineFilter'>,
+  ): Promise<EpisodicRetrievalChain[]> {
     return resolveEpisodicChainsWithDeps({
       episodicStore: this.episodicStore,
       sessionQuarantineFilter: this.sessionQuarantineFilter,

@@ -1,15 +1,10 @@
-import type { ChannelDisclosureContext } from '../../../system/trust/policy.js';
-import type { TrustLevel } from '../../../system/trust/types.js';
-import type { MemoryRetrievalPolicy } from '../../../system/config/memory-retrieval-policy.js';
-import type { MemoryScopeQuery } from '../types.js';
-import type { RolledOutSessionBoundary } from '../../../core/session/rolled-out-session-boundary.js';
 import {
   cloneEpisodicRetrievalChain,
   retrieveEpisodicChains,
   type EpisodicRetrievalChain,
+  type EpisodicRetrievalInput,
   type EpisodicRetrievalStore,
 } from './episodic.js';
-import type { EpisodicQuarantineWithheld } from './episodic-types.js';
 import {
   filterQuarantinedEpisodicChains,
   type MemorySessionQuarantineFilter,
@@ -18,17 +13,7 @@ import {
 export async function resolveEpisodicChains(input: {
   episodicStore: EpisodicRetrievalStore | null;
   sessionQuarantineFilter: MemorySessionQuarantineFilter | null;
-  request: {
-    contextText: string;
-    channelId: string;
-    rolledOutSessionBoundary?: RolledOutSessionBoundary;
-    trustLevel: TrustLevel;
-    channelDisclosure: ChannelDisclosureContext;
-    canonicalContactId?: string;
-    scopeQuery?: MemoryScopeQuery;
-    memoryRetrievalPolicy?: MemoryRetrievalPolicy;
-    onQuarantineWithheld?: (withheld: EpisodicQuarantineWithheld) => void;
-  };
+  request: Omit<EpisodicRetrievalInput, 'sessionQuarantineFilter'>;
   wrapError(error: unknown): Error;
 }): Promise<EpisodicRetrievalChain[]> {
   if (!input.episodicStore) {

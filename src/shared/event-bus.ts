@@ -63,6 +63,7 @@ import type {
   CompanionEmotionSnapshotTrigger,
   CompanionToolActivityPayload,
 } from './contracts/companion-relay.js';
+import type { EmbodimentActionPayload } from './contracts/embodiment-action.js';
 import type { AcacAxis, VADVector } from './contracts/emotion-contracts.js';
 import type { DecisionSiteTrace } from '../primitives/llm/decision/types.js';
 import { createComponentLogger } from './logger.js';
@@ -737,8 +738,9 @@ export interface EventMap {
   // a CONTENT-FREE numeric projection of `InternalState.emotional` (VAD/mood,
   // discrete scores, confidence, ACAC axis SCORES only — never rationale text,
   // concerns, or salient entities). The companion event forwarder redacts and
-  // forwards these to the gateway relay; nothing else consumes them. Fired on
-  // the steady per-turn cadence (`post_turn`) and on `vad_shift` appraisal.
+  // forwards these to the gateway relay, and her body follows them; nothing
+  // else consumes them. Fired on the steady per-turn cadence (`post_turn`) and
+  // on `vad_shift` appraisal.
   'agent.emotion.snapshot': {
     trigger: CompanionEmotionSnapshotTrigger;
     vad: VADVector;
@@ -750,6 +752,11 @@ export interface EventMap {
     channelId?: string;
     timestamp: number;
   };
+  // What her body does (bead psfn-framework-h4fp.19), chosen by her or following
+  // from the snapshots above. Already the wire payload: vocabulary words and
+  // numbers only. The companion event forwarder sends it to the gateway relay,
+  // and the Garden's live telemetry shows it.
+  'agent.embodiment.action': EmbodimentActionPayload;
   'agent.compaction.start': {
     channelId: string;
     reason: 'threshold' | 'overflow';
@@ -1531,6 +1538,13 @@ export interface EventMap {
   'companion.emotion.snapshot': {
     payload: CompanionEmotionSnapshotPayload;
     channelId?: string;
+    companionId?: string;
+    timestamp: number;
+  };
+  // Embodiment action re-emitted after the same boundary check, fanned out
+  // under the same `emotion` scope. It names no channel.
+  'companion.embodiment.action': {
+    payload: EmbodimentActionPayload;
     companionId?: string;
     timestamp: number;
   };

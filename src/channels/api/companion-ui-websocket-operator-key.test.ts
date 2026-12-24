@@ -434,6 +434,7 @@ describe('Companion UI WebSocket operator key path', () => {
       [['reply.deltas.v1']],
       [['approvals.v2', 'thread.history.v1', 'reply.deltas.v1']],
       [['approvals.v2', 'reply.deltas.v1', 'reply.deltas.v1']],
+      [['approvals.v2', 'embodiment.v1', 'thread.history.v1']],
       [['approvals.v2', 'transcript.everyone.v1']],
     ])('denies the non-canonical capability set %j', async (capabilities) => {
       const f = fixture();
@@ -497,6 +498,38 @@ describe('Companion UI WebSocket operator key path', () => {
       expect(JSON.parse(f.webSocket.sent[2]!)).toMatchObject({ requestId: 'req-next', ok: true });
       await f.adapter.stop();
     });
+  });
+
+  it('shows her body to a key session that asked for it, and never to one that did not', async () => {
+    const payload = {
+      id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
+      provenance: 'chosen' as const,
+      expression: 'joy' as const,
+      intensity: 0.7,
+      gesture: 'wave' as const,
+      holdMs: 6_000,
+      timestamp: '2026-01-02T03:04:05.000Z',
+    };
+    for (const capabilities of [['approvals.v2', 'embodiment.v1'], ['approvals.v2']]) {
+      const f = fixture();
+      await admitted(f, keyRequest());
+      f.webSocket.emit('message', Buffer.from(JSON.stringify({
+        schemaVersion: 1, type: 'session.configure', eventCapabilities: capabilities,
+      })), false);
+      await vi.waitFor(() => expect(f.webSocket.sent).toHaveLength(1));
+      expect(JSON.parse(f.webSocket.sent[0]!)).toMatchObject({ eventCapabilities: capabilities });
+
+      await f.eventBus.emit('companion.embodiment.action', { payload, companionId, timestamp: Date.now() });
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(f.webSocket.sent.slice(1).map(frame => JSON.parse(frame))).toEqual(
+        capabilities.includes('embodiment.v1')
+          ? [{ schemaVersion: 1, type: 'event', event: { type: 'embodiment.action', data: payload } }]
+          : [],
+      );
+      expect(f.webSocket.closeArgs).toEqual([]);
+      await f.adapter.stop();
+    }
   });
 
   describe('browser ADMIN_TOKEN cookie (key-or-SSO ruling)', () => {

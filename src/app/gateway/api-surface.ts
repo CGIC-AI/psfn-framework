@@ -37,7 +37,11 @@ import type { GatewayServer } from '../../boundary/gateway/server.js';
 import type { EligibilityGate } from '../../system/capabilities/eligibility.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { buildExternalChannelProfiles, type RuntimeChannelsConfig } from '../../channels/backplane/config.js';
-import { resolveCompanionNameFromConfig } from '../../core/identity/companion-runtime.js';
+import {
+  resolveCompanionNameFromConfig,
+  resolveCoreCompanionIdFromConfig,
+} from '../../core/identity/companion-runtime.js';
+import { resolveConfiguredCompanionDataDir } from '../../persistence/layout.js';
 import type { EventBus } from '../../shared/event-bus.js';
 import type { CompanionRelayHttpDeps } from '../../channels/api/server/companion-relay-routes.js';
 import { CompanionStimulusIngress } from '../../channels/api/server/companion-stimuli.js';
@@ -89,6 +93,7 @@ import {
 import { dispatchCompanionUiApproval } from '../../boundary/gateway/companion-ui-approvals.js';
 import { dispatchCompanionUiKeyShard } from '../../boundary/gateway/companion-ui-key-shards.js';
 import { runCompanionUiConversationTurn } from '../../boundary/gateway/companion-ui-conversation-turn.js';
+import { CompanionAvatarRoute } from '../../boundary/gateway/companion-avatar-route.js';
 import { FleetAuthHttpRoutes } from '../../channels/api/server/fleet-auth-routes.js';
 import type { GatewayOperatorAccountAuthorityService } from '../../boundary/fleet-auth/operator-account-authority.js';
 import type { FleetEscalationCoordinator } from '../../boundary/fleet-auth/escalation.js';
@@ -1275,6 +1280,22 @@ export async function startOptionalGatewayApiServer(
     // fleet-auth one.
     confirmationOperatorRequiresCompanionId: options.multiCompanion === true,
     ...(fleetSsoRouter ? { fleetSsoRouter } : {}),
+    ...(companionUiOrigin ? {
+      companionAvatars: new CompanionAvatarRoute({
+        canonicalOrigin: companionUiOrigin,
+        companions: options.config.companionFleet?.companions ?? [{
+          companionId: resolveCoreCompanionIdFromConfig(options.config),
+          companionDataDir: resolveConfiguredCompanionDataDir(options.config),
+        }],
+        ...(env.ADMIN_TOKEN?.trim() ? { adminToken: env.ADMIN_TOKEN } : {}),
+        ...(options.fleetAuthBroker ? {
+          fleet: {
+            broker: options.fleetAuthBroker,
+            trustProxy: isExplicitTrue(env.FLEET_SSO_TRUST_PROXY),
+          },
+        } : {}),
+      }),
+    } : {}),
     ...(options.fleetAuthChildAssertions
       ? {
           fleetAuthChildAssertions: options.fleetAuthChildAssertions,

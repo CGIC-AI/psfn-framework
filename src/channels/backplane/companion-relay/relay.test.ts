@@ -27,6 +27,14 @@ describe('companionEventKindsForScopes', () => {
     expect(companionEventKindsForScopes(['approvals', 'artifacts', 'tool_activity']))
       .not.toContain('emotion.snapshot');
   });
+
+  it('adds embodiment.action to the emotion scope only for a client that negotiated it', () => {
+    expect(companionEventKindsForScopes(['emotion'], { embodiment: true }))
+      .toEqual(['emotion.snapshot', 'embodiment.action']);
+    expect(companionEventKindsForScopes(['emotion'], { embodiment: false })).toEqual(['emotion.snapshot']);
+    expect(companionEventKindsForScopes(['approvals', 'tool_activity'], { embodiment: true }))
+      .not.toContain('embodiment.action');
+  });
 });
 
 describe('CompanionEventRelay', () => {

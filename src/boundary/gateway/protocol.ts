@@ -1362,6 +1362,7 @@ export interface GatewayMethods {
   'companion.episode.end_activity': [IcpEpisodeActivityEndParams, IcpConversationEpisode];
   'companion.initiation.permit.revoke': [IcpPermitRevokeParams, IcpPermitRevokeResult];
   'companion.initiation.permit.invalidate_for_self': [IcpPermitInvalidateSelfParams, { revokedCount: number }];
+  'companion.embodiment.screen': [Record<string, never>, { connected: boolean }];
   'companion.dyad.list_open': [IcpOpenDyadListParams, import('./icp-autonomy-contract.js').IcpOpenDyadProjection[]];
   'companion.dyad.list': [IcpOpenDyadListParams, import('../../shared/contracts/icp-gateway-contract.js').IcpDyadLifecycleProjection[]];
   'companion.dyad.transition': [IcpDyadLifecycleParams, import('../../shared/contracts/icp-gateway-contract.js').IcpDyadLifecycleResult];

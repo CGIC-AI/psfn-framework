@@ -2100,6 +2100,31 @@ describe('ShardManager', () => {
     expect(injected).not.toContain('north_star');
   });
 
+  it('leaves her body to her, even for an autonomous shard whose toolset names it', async () => {
+    const memory = makeTestTool('memory');
+    const embody = makeTestTool('embody');
+
+    const manager = createTestShardManager({
+      eventBus,
+      llmProvider: mockLLM(),
+      sessionStore,
+      embeddingService: null,
+      memoryProvider: null,
+      config: {
+        ...TEST_CONFIG,
+        capabilityTier: 'autonomous',
+        shardToolsets: { autonomous: ['embody', 'memory'] },
+      },
+      parentSystemPrompt: 'test',
+      toolCatalogProvider: () => ({ core: [memory.tool, embody.tool], extended: [] }),
+    });
+
+    await manager.spawn({ name: 'toolset-embody-blocked', task: 'test' });
+
+    expect(lastSetToolNames()).toContain('memory');
+    expect(lastSetToolNames()).not.toContain('embody');
+  });
+
   it('blocks canonical contact even when a shard toolset override names it (psfn-framework-gjkh)', async () => {
     // Fail closed: a blocked trust surface can never be re-enabled through a
     // toolset override; BLOCKED_SHARD_TOOL_NAMES is applied before selection.

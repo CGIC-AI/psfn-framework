@@ -15,8 +15,8 @@
 //     identity, skill, wiki, schedule, north_star, scratchpad, journal,
 //     toolset, tool_search, self_status) → read_only.
 //   - boundary/external/side-effecting surfaces (fs, repo, shell, web,
-//     analysis_workbench sandbox, notify, generate_image, selfie_create, subagent,
-//     beads, world, response_control) → schema_only. Their only "read"
+//     analysis_workbench sandbox, notify, generate_image, selfie_create, embody,
+//     subagent, beads, world, response_control) → schema_only. Their only "read"
 //     actions depend on a live gateway, external processes, or arguments that
 //     do not belong in a hermetic handler smoke, and several have no read
 //     action at all.
@@ -96,6 +96,7 @@ export const TOOL_CONFORMANCE_PROBE_REGISTRY: Readonly<Record<string, ToolProbeS
   notify: { kind: 'schema_only' },
   generate_image: { kind: 'schema_only' },
   selfie_create: { kind: 'schema_only' },
+  embody: { kind: 'schema_only' },
   // publication submits/revises share candidates onto the operator approval queue
   // (mutating, gated by Operator approval) and its status read requires a live,
   // wired approval-queue port that fails closed in partial runtimes — no hermetic

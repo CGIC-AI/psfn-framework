@@ -25,6 +25,7 @@ import { createWikiTool } from '../../../faculties/wiki/tools.js';
 import { createProjectsTool } from '../../../faculties/wiki/projects-tool.js';
 import { createPublicationTool } from '../../cogsec/disclosure/publication-tool.js';
 import { createGenerateImageTool, createSelfieTool } from '../../../primitives/images/tools.js';
+import { createEmbodyTool } from '../../embodiment/embody-tool.js';
 import { createResponseControlTool } from '../no-reply-tool.js';
 import { createCodeModeExecuteTool } from '../../tools/code-mode-execute.js';
 import { createToolSearchTool, createToolsetTool } from '../substrate-agent/adaptive-tools-runtime.js';
@@ -95,7 +96,8 @@ export function createProviderFactoryToolCatalog(): AgentTool<any>[] {
       intake: INTAKE_FIREWALL_OFF_SELF_AUTHORED_MUTATION_RUNTIME,
     }), createProjectsTool(inert), createScheduleTool(inert),
     createNorthStarTool(inert), createNotifyTool(inert),
-    createGenerateImageTool(inert), createSelfieTool(inert), createSubagentTool(inert),
+    createGenerateImageTool(inert), createSelfieTool(inert), createEmbodyTool(inert),
+    createSubagentTool(inert),
     createJournalTool(inert), createPublicationTool(inert),
   ];
 }

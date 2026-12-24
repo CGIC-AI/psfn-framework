@@ -658,6 +658,39 @@ describe('companion relay routes', () => {
       hubStream.close();
     });
 
+    it('streams embodiment.action only to an emotion-scoped endpoint that advertised embodiment.v1', async () => {
+      const shows = await openSseStream(port, `/v1/companion/events?${EMOTION_QUERY}&caps=embodiment.v1`, AUTH);
+      const deployed = await openSseStream(port, `/v1/companion/events?${EMOTION_SECONDARY_QUERY}&caps=approvals.v2`, AUTH);
+      const withoutScope = await openSseStream(port, `/v1/companion/events?${HUB_QUERY}&caps=embodiment.v1`, AUTH);
+      const payload = {
+        id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
+        provenance: 'automatic' as const,
+        expression: 'joy' as const,
+        intensity: 0.8,
+        pose: 'mood' as const,
+        holdMs: 12_000,
+        timestamp: new Date(nowMs).toISOString(),
+      };
+      await eventBus.emit('companion.embodiment.action', { payload, timestamp: Date.now() });
+      // Later frames prove that the other two streams were live meanwhile.
+      await eventBus.emit('companion.emotion.snapshot', { payload: snapshotFixture(), timestamp: Date.now() });
+      await eventBus.emit('companion.tool.activity', {
+        payload: { id: 'call-e', tool: 'shell', phase: 'started', timestamp: new Date(nowMs).toISOString() },
+        timestamp: Date.now(),
+      });
+      await waitFor(() => shows.frames.length >= 2, 'embodiment stream frames');
+      await waitFor(() => deployed.frames.length >= 1, 'deployed stream frame');
+      await waitFor(() => withoutScope.frames.length >= 1, 'unscoped stream frame');
+
+      const kindsOf = (stream: { frames: Array<{ data: string }> }) => stream.frames
+        .map(frame => (JSON.parse(frame.data) as { kind: string }).kind);
+      expect(kindsOf(shows)).toEqual(['embodiment.action', 'emotion.snapshot']);
+      expect((JSON.parse(shows.frames[0]!.data) as { payload: unknown }).payload).toEqual(payload);
+      expect(kindsOf(deployed)).toEqual(['emotion.snapshot']);
+      expect(kindsOf(withoutScope)).toEqual(['tool.activity']);
+      for (const stream of [shows, deployed, withoutScope]) stream.close();
+    });
+
     it('isolates a disconnected emotion consumer without disturbing another emotion consumer', async () => {
       const dropped = await openSseStream(port, `/v1/companion/events?${EMOTION_QUERY}`, AUTH);
       const survivor = await openSseStream(port, `/v1/companion/events?${EMOTION_SECONDARY_QUERY}`, AUTH);

@@ -199,6 +199,7 @@ export const TOOL_NAME_DOMAIN: Readonly<Record<string, FirstPartyToolDomain>> = 
   notify: 'notification',
   generate_image: 'media',
   selfie_create: 'self_expression',
+  embody: 'self_expression',
   publication: 'self_expression',
   subagent: 'subagents',
   journal: 'memory',

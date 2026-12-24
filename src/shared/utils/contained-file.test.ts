@@ -10,8 +10,8 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { afterEach, describe, expect, it } from 'vitest';
-import { materializeContainedFileSync } from './contained-file.js';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { materializeContainedFileSync, openContainedFile } from './contained-file.js';
 import { measurePlantedFifoRejection } from '../../test-support/planted-fifo.js';
 
 describe('materializeContainedFileSync', () => {
@@ -110,5 +110,40 @@ describe('materializeContainedFileSync', () => {
     }));
     expect(String(error)).toMatch(/must be a regular file/u);
     expect(elapsedMs).toBeLessThan(1_000);
+  });
+});
+
+describe('openContainedFile', () => {
+  let root: string;
+  let allowed: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'psfn-contained-open-'));
+    allowed = join(root, 'allowed');
+    mkdirSync(allowed);
+    writeFileSync(join(allowed, 'model.glb'), 'inside');
+    writeFileSync(join(root, 'secret.glb'), 'outside');
+  });
+  afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+
+  it('hands over the validated file itself, open', async () => {
+    const opened = await openContainedFile({ path: join(allowed, 'model.glb'), root: allowed });
+    // The name may point elsewhere by now. The handle still reads the file that was checked.
+    unlinkSync(join(allowed, 'model.glb'));
+    symlinkSync(join(root, 'secret.glb'), join(allowed, 'model.glb'));
+    try {
+      expect(opened.stats.size).toBe(6);
+      expect(await opened.handle.readFile('utf8')).toBe('inside');
+    } finally {
+      await opened.handle.close();
+    }
+  });
+
+  it('refuses a link, a path that leads outside and a folder', async () => {
+    symlinkSync(join(root, 'secret.glb'), join(allowed, 'link.glb'));
+    symlinkSync(root, join(allowed, 'up'), 'dir');
+    await expect(openContainedFile({ path: join(allowed, 'link.glb'), root: allowed })).rejects.toThrow('ELOOP');
+    await expect(openContainedFile({ path: join(allowed, 'up', 'secret.glb'), root: allowed }))
+      .rejects.toThrow('outside its authenticated root');
+    await expect(openContainedFile({ path: allowed, root })).rejects.toThrow('must be a regular file');
   });
 });

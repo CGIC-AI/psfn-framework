@@ -239,6 +239,7 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
   },
   generate_image: { generate: write('image'), edit: write('image'), analyze: na('analyzes a provided image') },
   selfie_create: { [TOOL_WITHOUT_ACTIONS]: write('image') },
+  embody: { [TOOL_WITHOUT_ACTIONS]: write('her own body') },
   publication: {
     submit: write('publication'),
     revise: write('publication'),

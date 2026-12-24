@@ -902,6 +902,9 @@ describe('SubagentFaculty', () => {
     // never sees it — a stronger guarantee than the capability-denial the other
     // tools below rely on. Its absence is asserted explicitly after injection.
     const notify = makeUnannotatedCatalogTool('notify');
+    // embody needs no capability at all, so only the name block keeps a bounded
+    // child from moving her body.
+    const embody = makeUnannotatedCatalogTool('embody');
     const definitions = [
       {
         name: 'system',
@@ -947,7 +950,7 @@ describe('SubagentFaculty', () => {
       config: { ...TEST_CONFIG, capabilityTier: 'autonomous' },
       parentSystemPrompt: 'test prompt',
       toolCatalogProvider: () => ({
-        core: [notify.tool, ...definitions.map(definition => definition.tool)],
+        core: [notify.tool, embody.tool, ...definitions.map(definition => definition.tool)],
         extended: [],
       }),
     });
@@ -963,6 +966,7 @@ describe('SubagentFaculty', () => {
     // dispatched regardless of provenance (psfn-framework-69yo4).
     expect(installedByName.has('notify')).toBe(false);
     expect(notify.execute).not.toHaveBeenCalled();
+    expect(installedByName.has('embody')).toBe(false);
     for (const definition of definitions) {
       const result = await installedByName.get(definition.name)!.execute(
         `call-${definition.name}`,

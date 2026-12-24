@@ -26,6 +26,7 @@ import {
 } from '../../boundary/fleet-auth/companion-ui-action.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
+  COMPANION_EMBODIMENT_CAPABILITY,
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
   companionEventKindsForScopes,
@@ -301,11 +302,13 @@ function readyEventCapabilities(input: Readonly<{
   replyDeltas: boolean;
   threadHistory: boolean;
   durableThread: boolean;
+  embodiment: boolean;
 }>): readonly string[] {
   return [
     ...(input.approvals ? [COMPANION_APPROVALS_V2_CAPABILITY] : []),
     ...(input.replyDeltas ? [COMPANION_UI_REPLY_DELTAS_CAPABILITY] : []),
     ...(input.threadHistory && input.durableThread ? [COMPANION_UI_THREAD_HISTORY_CAPABILITY] : []),
+    ...(input.embodiment ? [COMPANION_EMBODIMENT_CAPABILITY] : []),
   ];
 }
 
@@ -838,12 +841,13 @@ export class CompanionUiWebSocketAdapter {
             && authority.physicalCeiling.telemetryScopes.includes('approvals')
             ? [COMPANION_APPROVALS_V2_CAPABILITY] as const
             : [];
+          const allowedKinds = authority.sessionToken
+            ? companionEventKindsForScopes(authority.physicalCeiling.telemetryScopes, negotiated)
+            : [];
           if (authority.sessionToken) {
             unsubscribeEvents = this.config.eventRelay.subscribe({
               companionId: authority.companionId,
-              allowedKinds: companionEventKindsForScopes(
-                authority.physicalCeiling.telemetryScopes,
-              ),
+              allowedKinds,
               onEvent: (envelope) => {
                 eventDelivery = eventDelivery.then(async () => {
                   await refreshAuthority();
@@ -891,6 +895,7 @@ export class CompanionUiWebSocketAdapter {
             replyDeltas,
             threadHistory: negotiated.threadHistory,
             durableThread: false,
+            embodiment: allowedKinds.includes('embodiment.action'),
           });
           sendJson(output, {
             schemaVersion: 1,
@@ -1043,9 +1048,12 @@ export class CompanionUiWebSocketAdapter {
           const negotiated = parseCompanionUiSessionConfigureFrame(body);
           replyDeltas = negotiated.replyDeltas;
           configured = true;
+          const allowedKinds = companionEventKindsForScopes(
+            authority.physicalCeiling.telemetryScopes, negotiated,
+          );
           unsubscribeEvents = this.config.eventRelay.subscribe({
             companionId: authority.companionId,
-            allowedKinds: companionEventKindsForScopes(authority.physicalCeiling.telemetryScopes),
+            allowedKinds,
             onEvent: (envelope) => {
               eventDelivery = eventDelivery.then(() => {
                 if (!closed) sendJson(output, projectCompanionEventFrame(envelope, eventCapabilities));
@@ -1059,6 +1067,7 @@ export class CompanionUiWebSocketAdapter {
             replyDeltas,
             threadHistory: negotiated.threadHistory,
             durableThread: true,
+            embodiment: allowedKinds.includes('embodiment.action'),
           });
           sendJson(output, {
             schemaVersion: 1,

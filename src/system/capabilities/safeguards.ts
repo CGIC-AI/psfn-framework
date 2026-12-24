@@ -35,6 +35,7 @@ const TOOL_REVERSIBILITY_BY_NAME: Readonly<Record<string, ToolReversibility>> = 
   contact: 'irreversible',
   generate_image: 'irreversible',
   selfie_create: 'irreversible',
+  embody: 'reversible',
   memory: 'irreversible',
   scratchpad: 'irreversible',
   file_editor: 'irreversible',

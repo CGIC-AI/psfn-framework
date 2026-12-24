@@ -78,7 +78,12 @@ function request(overrides: Partial<IncomingMessage> = {}): IncomingMessage {
   } as IncomingMessage;
 }
 
-function fixture(options: { guest?: boolean; audio?: boolean; audioOutput?: boolean } = {}) {
+function fixture(options: {
+  guest?: boolean;
+  audio?: boolean;
+  audioOutput?: boolean;
+  telemetryScopes?: readonly string[];
+} = {}) {
   const eventBus = new EventBus();
   const eventRelay = new CompanionEventRelay({
     eventBus,
@@ -160,7 +165,7 @@ function fixture(options: { guest?: boolean; audio?: boolean; audioOutput?: bool
             ...(options.audio ? ['audio_input' as const, 'speech_to_text' as const] : []),
             ...(options.audioOutput ? ['audio_output' as const] : []),
           ],
-          telemetryScopes: ['status', 'approvals'],
+          telemetryScopes: options.telemetryScopes ?? ['status', 'approvals'],
           hubDeviceEnrollment: { deviceId: 'display', enrollmentVersion: 1, enrollmentStatus: 'active' },
         }],
       }],
@@ -188,6 +193,7 @@ function fixture(options: { guest?: boolean; audio?: boolean; audioOutput?: bool
     adapter,
     admit,
     eventBus,
+    eventRelay,
     execute,
     guestExecute,
     handleUpgrade,
@@ -526,6 +532,45 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       type: 'session.ready',
       eventCapabilities: [],
     });
+    await built.adapter.stop();
+  });
+
+  it.each([
+    ['the emotion scope and embodiment.v1', { scopes: 'emotion', capabilities: ['approvals.v2', 'embodiment.v1'] }, true],
+    ['the emotion scope but no capability', { scopes: 'emotion', capabilities: ['approvals.v2'] }, false],
+    ['the capability but no emotion scope', { scopes: 'approvals', capabilities: ['approvals.v2', 'embodiment.v1'] }, false],
+    ['both, but as a guest', { scopes: 'emotion', capabilities: ['approvals.v2', 'embodiment.v1'], guest: true }, false],
+  ])('decides by scope, capability and sign-in whether a Hub session sees her body: %s', async (_label, session, shown) => {
+    const built = fixture({ telemetryScopes: ['status', 'approvals', 'emotion'], guest: 'guest' in session });
+    const candidate = request();
+    candidate.headers['x-psfn-satellite-telemetry-scopes'] = session.scopes;
+    if ('guest' in session) delete candidate.headers.cookie;
+    candidate.rawHeaders = Object.entries(candidate.headers)
+      .flatMap(([name, value]) => [name, String(value)]);
+    built.adapter.handleUpgrade(candidate, new FakeSocket() as unknown as Duplex, Buffer.alloc(0));
+    await vi.waitFor(() => expect(built.handleUpgrade).toHaveBeenCalledOnce());
+    built.webSocket.emit('message', Buffer.from(JSON.stringify({
+      schemaVersion: 1, type: 'session.configure', eventCapabilities: session.capabilities,
+    })), false);
+    await vi.waitFor(() => expect(built.webSocket.sent).toHaveLength(1));
+    const ready = JSON.parse(built.webSocket.sent[0]!) as { eventCapabilities: string[] };
+    expect(ready.eventCapabilities.includes('embodiment.v1')).toBe(shown);
+    expect(built.eventRelay.hasEmbodimentScreen(companionId)).toBe(shown);
+
+    const payload = {
+      id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
+      provenance: 'automatic' as const,
+      expression: 'curiosity' as const,
+      intensity: 0.4,
+      holdMs: 12_000,
+      timestamp: '2026-01-02T03:04:05.000Z',
+    };
+    await built.eventBus.emit('companion.embodiment.action', { payload, companionId, timestamp: Date.now() });
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(built.webSocket.sent.slice(1).map(frame => JSON.parse(frame))).toEqual(shown
+      ? [{ schemaVersion: 1, type: 'event', event: { type: 'embodiment.action', data: payload } }]
+      : []);
     await built.adapter.stop();
   });
 

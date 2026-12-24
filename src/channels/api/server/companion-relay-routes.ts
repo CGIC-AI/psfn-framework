@@ -11,6 +11,7 @@ import type {
 } from '../../../shared/contracts/companion-relay.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
+  COMPANION_EMBODIMENT_CAPABILITY,
   companionEventKindsForScopes,
 } from '../../../shared/contracts/companion-relay.js';
 import { projectApprovalRequestedPayload } from '../../backplane/companion-relay/redaction.js';
@@ -224,12 +225,12 @@ function relayQueryParam(url: URL, name: string): string | undefined {
   return value ? value : undefined;
 }
 
-/** True when the subscriber advertised the `approvals.v2` capability token. */
-function advertisesApprovalsV2(url: URL): boolean {
+/** True when the subscriber advertised this wire capability in `caps`. */
+function advertises(url: URL, capability: string): boolean {
   return url.searchParams
     .getAll('caps')
     .flatMap((value) => value.split(','))
-    .some((token) => token.trim() === COMPANION_APPROVALS_V2_CAPABILITY);
+    .some((token) => token.trim() === capability);
 }
 
 /**
@@ -266,7 +267,9 @@ export function handleCompanionEventsStream(ctx: CompanionRelayRequestContext): 
     return;
   }
 
-  const allowedKinds = companionEventKindsForScopes(access.value.telemetryScopes);
+  const allowedKinds = companionEventKindsForScopes(access.value.telemetryScopes, {
+    embodiment: advertises(ctx.url, COMPANION_EMBODIMENT_CAPABILITY),
+  });
   if (allowedKinds.length === 0) {
     sendApiError(
       ctx.res,
@@ -277,7 +280,7 @@ export function handleCompanionEventsStream(ctx: CompanionRelayRequestContext): 
     return;
   }
 
-  const includeApprovalsV2 = advertisesApprovalsV2(ctx.url);
+  const includeApprovalsV2 = advertises(ctx.url, COMPANION_APPROVALS_V2_CAPABILITY);
 
   let unsubscribe: (() => void) | null = null;
   try {

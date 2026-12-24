@@ -6,6 +6,7 @@ import type {
 } from './approval-envelope.js';
 import type { ToolCallOutcome } from './tool-call-outcome.js';
 import type { AcacAxis } from './emotion-contracts.js';
+import type { EmbodimentActionPayload } from './embodiment-action.js';
 
 export type {
   ApprovalAttribution,
@@ -39,6 +40,7 @@ export const COMPANION_EVENT_KINDS = [
   'artifact.created',
   'tool.activity',
   'emotion.snapshot',
+  'embodiment.action',
 ] as const;
 
 export type CompanionEventKind = typeof COMPANION_EVENT_KINDS[number];
@@ -61,10 +63,20 @@ export const COMPANION_UI_REPLY_DELTAS_CAPABILITY = 'reply.deltas.v1' as const;
  */
 export const COMPANION_UI_THREAD_HISTORY_CAPABILITY = 'thread.history.v1' as const;
 
+/**
+ * Opt-in wire capability for `embodiment.action` events (psfn-framework-h4fp.19),
+ * on the Companion UI socket and on the event stream. A deployed client drops
+ * its connection on an event type it does not know, so only a screen that can
+ * draw her body asks for it. That also makes her `embody` tool honest about
+ * whether such a screen is connected.
+ */
+export const COMPANION_EMBODIMENT_CAPABILITY = 'embodiment.v1' as const;
+
 /** Optional Companion UI capabilities, in their canonical negotiation order. */
 export const COMPANION_UI_OPTIONAL_EVENT_CAPABILITIES = Object.freeze([
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
+  COMPANION_EMBODIMENT_CAPABILITY,
 ] as const);
 
 export const COMPANION_APPROVAL_RESOLUTION_STATUSES = [
@@ -221,7 +233,8 @@ export type CompanionEventPayload =
   | CompanionApprovalResolvedPayload
   | CompanionArtifactCreatedPayload
   | CompanionToolActivityPayload
-  | CompanionEmotionSnapshotPayload;
+  | CompanionEmotionSnapshotPayload
+  | EmbodimentActionPayload;
 
 export interface CompanionEventEnvelope {
   kind: CompanionEventKind;
@@ -249,14 +262,18 @@ export const COMPANION_EVENT_SCOPE_BY_KIND: Readonly<
   'artifact.created': 'artifacts',
   'tool.activity': 'tool_activity',
   'emotion.snapshot': 'emotion',
+  // Her body shows how she feels, so it takes the same grant.
+  'embodiment.action': 'emotion',
 });
 
 export function companionEventKindsForScopes(
   scopes: readonly SatelliteTelemetryScope[],
+  negotiated: { embodiment?: boolean } = {},
 ): CompanionEventKind[] {
   const granted = new Set(scopes);
   return COMPANION_EVENT_KINDS.filter(
-    (kind) => granted.has(COMPANION_EVENT_SCOPE_BY_KIND[kind]),
+    (kind) => granted.has(COMPANION_EVENT_SCOPE_BY_KIND[kind])
+      && (kind !== 'embodiment.action' || negotiated.embodiment === true),
   );
 }
 

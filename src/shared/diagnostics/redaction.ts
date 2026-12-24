@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { constants } from 'node:os';
 
 const SECRET_VALUE = '[REDACTED_SECRET]';
@@ -10,7 +11,7 @@ const CAPABILITY_SECRET_KEY_PATTERN = /(?:^|[_-])(?:permit(?:[_-]?(?:id|token))?
 const CAMEL_CAPABILITY_SECRET_KEY_PATTERN = /(?:Permit(?:Id|Token)?|Grant(?:Id|Digest)|Csrf(?:Token)?)$|^(?:permit(?:Id|Token)?|grant(?:Id|Digest)|csrf(?:Token)?)$/;
 const EXACT_SECRET_KEY_PATTERN = /^(?:auth|code|key|session|sig|signature)$/i;
 const CONTENT_KEY_PATTERN = /(?:content|conversation|message|messages|prompt|response|transcript|utterance|delta|partialresult|body|text|attachment|filename|filepath|originalname|excerpt)/i;
-const OPERATIONAL_STRING_KEY = /^(?:requestId|correlationId|companionId|runId|jobId|receiptId|proposalId|taskId|routeId|siteId|eventId|providerResponseId|provider|backendProvider|servingProvider|model|modelSlot|slotKey|component|status|state|phase|action|outcome|code|errorName|toolName|process|source|timestamp|finishReason|purpose|digest|blockedBy)$/;
+const OPERATIONAL_STRING_KEY = /^(?:correlationId|companionId|runId|jobId|receiptId|proposalId|taskId|routeId|siteId|eventId|providerResponseId|provider|backendProvider|servingProvider|model|modelSlot|slotKey|component|status|state|phase|action|outcome|code|errorName|toolName|process|source|timestamp|finishReason|purpose|digest|blockedBy)$/;
 const OPERATIONAL_STRING_VALUE = /^[a-zA-Z0-9][a-zA-Z0-9._:/+ -]{0,127}$/;
 const ISO_TIMESTAMP_VALUE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
 
@@ -19,8 +20,12 @@ const CODE = /^(?=.{1,64}$)[A-Za-z][A-Za-z0-9]*(?:[._:+/-][A-Za-z0-9]+)*$/;
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:#-]{0,239}$/;
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
+function words(text: string): string[] {
+  return text.trim().split(/\s+/);
+}
+
 function shaped(shape: RegExp, keys: string): Array<[string, RegExp]> {
-  return keys.trim().split(/\s+/).map(key => [key, shape]);
+  return words(keys).map(key => [key, shape]);
 }
 
 /**
@@ -30,10 +35,8 @@ function shaped(shape: RegExp, keys: string): Array<[string, RegExp]> {
  * - Codes are written by our own source: lanes, modes, stages, outcomes. Names
  *   that other records use for people or text (type, target, from, to, role,
  *   name, title, hint) stay out.
- * - Identifiers join log lines. These stay out: ids that are accepted back as
- *   authority (permits, grants, approvals, confirmations, escalations), the
- *   platform ids of people, and ids made from a name someone typed (a wiki
- *   page's documentId, a room's placeId).
+ * - Identifiers are the ones our own source writes whole. Every other id that
+ *   joins log lines belongs in DIGESTED_ID_KEYS.
  */
 const STRICT_OPERATIONAL_STRING_VALUES: ReadonlyMap<string, RegExp> = new Map([
   ...shaped(REASON_CODE, 'reason reasonCode skippedReason'),
@@ -49,20 +52,43 @@ const STRICT_OPERATIONAL_STRING_VALUES: ReadonlyMap<string, RegExp> = new Map([
     artifactKind destinationKind resourceKind backend persistenceBackend encryption sttProvider ttsProvider
     ownerFile notification
   `),
-  ...shaped(IDENTIFIER, `
-    principalId requestId turnId actionId templateId envelopeId candidateId caseId cogSecCaseId concernId incidentId
-    channelId sourceChannelId requestedChannelId sessionId logicalSessionId ownerSessionId sourceSessionId targetSessionId
-    contactId canonicalContactId peerContactId triggerContactId artifactId memoryId sourceMemoryId targetMemoryId oldMemoryId
-    episodeId sourceEpisodeId targetEpisodeId consolidatedEpisodeId sourceEpisodeIds candidateEpisodeIds arcId
-    shardId subagentId sidecarId traceId operationId toolCallId followUpId pendingFollowUpId auditId noReplyAuditId
-    chargeRunId chargeRootRunId rootInitiationId adapterId moduleId pluginId satelliteId guildId
-    localCompanionId initiatedByCompanionId senderCompanionId recipientCompanionId peerCompanionId leaderCompanionId
-    reportingCompanionId
-  `),
+  ...shaped(IDENTIFIER, 'principalId caseId cogSecCaseId shardId subagentId operationId adapterId pluginId'),
   ...shaped(MODEL_NAME, `
     failedModel failedProvider nextModel nextProvider backendModel backendApi catalogModel upstreamProvider
   `),
 ]);
+
+/**
+ * Ids that join log lines but can spell out a person, a room or a name someone
+ * typed: a private chat's channel is the person's platform id, a room's channel
+ * holds the room's name, and session, turn and request ids are built from both.
+ * They are printed as the digest the Satellite Hub's log prints, so lines join
+ * across processes; a bare UUID names nobody and stays readable.
+ *
+ * Ids that are accepted back as authority (permits, grants, approvals,
+ * confirmations, escalations) are on neither list, nor are a person's platform
+ * id (userId, authorId) and message, conversation, wiki page and place ids.
+ */
+const DIGESTED_ID_KEYS: ReadonlySet<string> = new Set(words(`
+  channelId sourceChannelId requestedChannelId guildId satelliteId
+  sessionId logicalSessionId ownerSessionId sourceSessionId targetSessionId
+  requestId traceId turnId actionId toolCallId auditId noReplyAuditId followUpId pendingFollowUpId
+  contactId canonicalContactId peerContactId triggerContactId templateId concernId sidecarId moduleId
+  envelopeId candidateId incidentId artifactId chargeRunId chargeRootRunId rootInitiationId
+  memoryId sourceMemoryId targetMemoryId oldMemoryId arcId
+  episodeId sourceEpisodeId targetEpisodeId consolidatedEpisodeId sourceEpisodeIds candidateEpisodeIds
+  localCompanionId initiatedByCompanionId senderCompanionId recipientCompanionId peerCompanionId leaderCompanionId
+  reportingCompanionId
+`));
+const ONE_WORD = /^[^\s[\]]{1,240}$/;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const ID_DIGEST = /^sha256:[0-9a-f]{16}$/;
+
+function digestId(id: string): string {
+  if (!ONE_WORD.test(id)) return CONTENT_VALUE;
+  if (UUID.test(id) || ID_DIGEST.test(id)) return id;
+  return `sha256:${createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
+}
 
 const ERROR_KEY = /^(?:error|err|cause)$|Error$/;
 const ERROR_NAME = /^[A-Z][A-Za-z]{2,47}Error$/;
@@ -217,6 +243,7 @@ export function sanitizeOperationalMetadata(value: unknown): unknown {
     }
     if (typeof entry === 'string') {
       if (ERROR_KEY.test(key)) return REASON_CODE.test(entry) ? entry : describeErrorText(entry);
+      if (DIGESTED_ID_KEYS.has(key)) return digestId(entry);
       return isOperationalString(key, entry) ? sanitizeDiagnosticText(entry) : CONTENT_VALUE;
     }
     if (entry === null || typeof entry !== 'object') return sanitizeDiagnosticValue(entry, key);

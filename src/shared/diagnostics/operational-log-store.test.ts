@@ -23,12 +23,14 @@ describe('durable operational metadata', () => {
     const logsDir = root();
     configureOperationalLogPersistence({ logsDir, process: 'gateway', retentionDays: 30 });
     try {
-      logger.info('LLM request completed', { providerResponseId: 'gen-example', servingProvider: 'Example Provider', totalTokens: 100, body: 'private reply', requestId: 'request-example' });
+      logger.info('LLM request completed', { providerResponseId: 'gen-example', servingProvider: 'Example Provider', totalTokens: 100, body: 'private reply', requestId: 'review:555000111#2026_9_13_1:1', channelId: 'telegram:555000111' });
       logger.debug('Debug event is disabled');
       const history = readOperationalLogHistory(getOperationalLogDirectory()!, { sinceMs: 0, untilMs: Date.now(), limit: 10 });
       expect(history.records).toHaveLength(1);
-      expect(history.records[0]?.context).toEqual({ providerResponseId: 'gen-example', servingProvider: 'Example Provider', totalTokens: 100, requestId: 'request-example' });
-      expect(JSON.stringify(history)).not.toContain('private reply');
+      expect(history.records[0]?.context).toEqual({ providerResponseId: 'gen-example', servingProvider: 'Example Provider', totalTokens: 100, requestId: 'sha256:044a106d5d2f4347' });
+      const persisted = readFileSync(join(getOperationalLogDirectory()!, readdirSync(getOperationalLogDirectory()!)[0]!), 'utf8');
+      expect(JSON.parse(persisted).metadata).toMatchObject({ requestId: history.records[0]?.context?.requestId, channelId: 'sha256:76afc7a692bfcdf0' });
+      expect(persisted).not.toMatch(/private reply|555000111/);
       const diagnostics = buildRuntimeDiagnosticsSnapshot({ logsDir, includeFileLogs: true });
       expect(diagnostics.fileLogs).toMatchObject({ status: 'available', directory: getOperationalLogDirectory(), records: history.records });
     } finally {

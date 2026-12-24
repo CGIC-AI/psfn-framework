@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   isDiagnosticSecretKey,
@@ -79,14 +80,29 @@ describe('shared secret redaction', () => {
 describe('facts an operator needs from a log line', () => {
   it('keeps the ids, codes and model names that place a failure', () => {
     const line = {
-      channelId: 'discord:dm-example', sessionId: '4812#2026_9_13_1', turnId: 'turn-a', actionId: 'action-a',
-      requestId: 'automata-bus-review:4812#2026_9_13_1:post_turn_appraisal:1:attempt',
+      turnId: '01990000-0000-7000-8000-0000000000a1', contactId: '01990000-0000-7000-8000-0000000000c1',
+      caseId: 'cogsec_inline_0123456789abcdef', shardId: 'shard-00000000-0000-4000-8000-0000000000d1', adapterId: 'discord',
       originStage: 'free_time.chooser', callType: 'background', errorCategory: 'empty_response', method: 'llm.chat',
       failedModel: 'example/model-v4.1-flash', nextProvider: 'openrouter', ownerFile: 'models.json',
       reason: 'turn-start', skippedReason: 'weighted_thought:curiosity', riskLabels: ['prompt_injection'],
       nextRunAt: '2026-09-13T12:28:00.000Z',
     };
     expect(sanitizeOperationalMetadata(line)).toEqual(line);
+  });
+
+  it('prints an id that can spell out a person, a room or a typed name as a digest that still joins lines', () => {
+    const line = {
+      channelId: 'telegram:555000111', sourceChannelId: 'external:signal:+15555550123', requestedChannelId: 'companion-room:example-bedroom',
+      sessionId: '555000111#2026_9_13_1', logicalSessionId: 'api:operator:example-surprise-party', traceId: 'telegram:555000111:42',
+      requestId: 'automata-bus-review:555000111#2026_9_13_1:post_turn_appraisal:1:attempt', actionId: 'follow-up:555000111:1',
+      contactId: '15555550123', templateId: 'example-surprise-party', satelliteId: 'example-bedroom-pi',
+      sourceEpisodeIds: ['example-first-walk', 'example-first-snow'],
+    };
+    const digest = (id: string) => `sha256:${createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
+    const printed = sanitizeOperationalMetadata(line);
+    expect(printed).toEqual(Object.fromEntries(Object.entries(line)
+      .map(([key, id]) => [key, Array.isArray(id) ? id.map(digest) : digest(id)])));
+    expect(sanitizeOperationalMetadata(printed)).toEqual(printed);
   });
 
   it('hides prose and names under those same keys, and ids that grant something or name someone', () => {

@@ -1,0 +1,177 @@
+import { Box3, Mesh, SkinnedMesh, Vector3, type AnimationClip, type Object3D, type Ray } from 'three';
+import type { VRM, VRMHumanBoneName, VRMSpringBoneColliderGroup, VRMSpringBoneJoint } from '@pixiv/three-vrm';
+import { Accessories } from './accessories.js';
+import type { EmbodimentAction } from './actions.js';
+import { Blink } from './blink.js';
+import { Body, standingClip } from './body.js';
+import { Director, type MotionInfo, type TurnState } from './director.js';
+import { clamp } from './ease.js';
+import { FaceRig } from './face-rig.js';
+import type { Figure } from './framing.js';
+import { Gaze } from './gaze.js';
+import { loadMotion, type LoadedModel } from './load-model.js';
+import { AvatarModelError } from './model-file.js';
+import { Mouth } from './mouth.js';
+import { touchedRegion, type BodyRegion } from './touch.js';
+
+const STANDING = 'standing';
+
+/** A VRM animation and what it is for. */
+export interface StageMotion extends Omit<MotionInfo, 'duration'> {
+  readonly data: ArrayBuffer;
+}
+
+/** One companion on the stage: what she is asked to do, says and looks at, as a pose for every frame. */
+export class Companion {
+  readonly mouth = new Mouth();
+  readonly figure: Figure;
+  private readonly director = new Director();
+  private readonly gaze = new Gaze();
+  private readonly blink = new Blink();
+  private readonly face: FaceRig;
+  private readonly body: Body;
+  private readonly restingHead: Vector3;
+  /** Hair and cloth, and what they normally cannot pass. */
+  private readonly springs: readonly (readonly [joint: VRMSpringBoneJoint, obstacles: VRMSpringBoneColliderGroup[]])[];
+
+  private constructor(private readonly vrm: VRM, private readonly accessories: Accessories) {
+    this.figure = measure(vrm.scene, vrm);
+    this.restingHead = this.headPlace();
+    this.springs = [...vrm.springBoneManager?.joints ?? []].map(joint => [joint, joint.colliderGroups]);
+    this.body = new Body(vrm, this.figure);
+    this.face = new FaceRig(vrm);
+    this.add({ id: STANDING, kind: 'idle', loop: true }, standingClip(vrm));
+  }
+
+  static async from({ gltf }: LoadedModel, vrm: VRM): Promise<Companion> {
+    return new Companion(vrm, await Accessories.read(gltf, vrm));
+  }
+
+  /** Learns motions one after the other; she can use each of them as soon as it is read. */
+  async learn(motions: readonly StageMotion[], signal: AbortSignal): Promise<void> {
+    for (const { data, ...motion } of motions) {
+      this.add(motion, await loadMotion(data, this.vrm, signal));
+      if (motion.kind === 'idle') this.director.dropMotion(STANDING);
+    }
+  }
+
+  private add(motion: Omit<MotionInfo, 'duration'>, clip: AnimationClip): void {
+    this.body.addClip(motion.id, clip);
+    this.director.addMotion({ ...motion, duration: clip.duration });
+  }
+
+  setTurn(turn: TurnState): void { this.director.setTurn(turn); }
+
+  act(action: EmbodimentAction): boolean { return this.director.act(action); }
+
+  touched(ray: Ray): BodyRegion | null {
+    return touchedRegion(ray, this.vrm, this.figure.crown - this.restingHead.y);
+  }
+
+  /** Poses her for the next frame. `eye` is where the person watching looks from. */
+  advance(seconds: number, eye: Vector3, still: boolean): void {
+    // In one long step a strand of hair would jump through a shoulder and hang on its far side.
+    const steps = clamp(Math.round(seconds * 60), 1, 6);
+    for (let step = 0; step < steps; step += 1) this.move(Math.min(seconds, 0.1) / steps, eye, still);
+  }
+
+  private move(dt: number, eye: Vector3, still: boolean): void {
+    const { body, director, gaze, blink, mouth } = this;
+    director.advance(dt, still);
+    mouth.advance(dt);
+    body.pose(director.layers);
+    const partner = body.lookTo(eye);
+    if (still) { gaze.rest(partner); blink.rest(); }
+    else {
+      if (gaze.advance(dt, director.gaze, director.state, partner)) blink.now();
+      blink.advance(dt);
+    }
+    // Eyes stay on their mark while the head nods or shakes around them.
+    const gesture = headTurn(director);
+    body.turnHead({ yaw: gaze.head.yaw + gesture.yaw, pitch: gaze.head.pitch + gesture.pitch });
+    const eyes = { yaw: gaze.eyes.yaw - gesture.yaw, pitch: gaze.eyes.pitch - gesture.pitch };
+    body.turnEyes(eyes, this.headPlace().distanceTo(eye));
+    const moods = director.moods.weights();
+    // The upper lid follows an eye that looks down.
+    this.face.apply(moods, mouth, Math.max(blink.value, clamp(eyes.pitch / 11, 0, 1) * 0.25));
+    this.accessories.apply(moods, dt, still);
+    // Hair that fell over a shoulder while she bent down would stay there. It slips past as she rises.
+    for (const [joint, obstacles] of this.springs) joint.colliderGroups = director.recovering ? [] : obstacles;
+    this.vrm.update(dt);
+  }
+
+  /** True while the face is on its way from one expression to another. */
+  get expressing(): boolean { return this.director.moods.moving || this.mouth.open > 0; }
+
+  /** How far she has carried her head from where it is when she stands upright. */
+  get headMoved(): Vector3 { return this.headPlace().sub(this.restingHead); }
+
+  /** Where the soles touch the ground, for the shadows under them. */
+  feet(): Vector3[] {
+    return (['left', 'right'] as const).flatMap((side) => {
+      const ankle = this.place(`${side}Foot`);
+      const toes = this.place(`${side}Toes`);
+      return ankle ? [toes ? toes.lerp(ankle, 0.6) : ankle] : [];
+    });
+  }
+
+  /** The fingertips of the hands she lifts, for a camera that wants to show them; null while she makes no gesture. */
+  liftedHands(): Vector3[] | null {
+    if (!this.director.performing) return null;
+    return (['left', 'right'] as const).flatMap((side) => {
+      const elbow = this.place(`${side}LowerArm`);
+      const forearm = elbow && this.place(`${side}Hand`)?.sub(elbow);
+      // An arm on its way up or down sweeps far out to the side; only a hand held up is meant to be seen.
+      return forearm && forearm.y > forearm.length() * 0.6 ? [elbow.addScaledVector(forearm, 1.6)] : [];
+    });
+  }
+
+  dispose(): void { this.body.dispose(); }
+
+  private headPlace(): Vector3 { return this.place('head') ?? new Vector3(0, this.figure.eyes, 0); }
+
+  private place(bone: VRMHumanBoneName): Vector3 | null {
+    return this.vrm.humanoid.getRawBoneNode(bone)?.getWorldPosition(new Vector3()) ?? null;
+  }
+}
+
+function headTurn({ headGesture }: Director): { yaw: number; pitch: number } {
+  if (!headGesture) return { yaw: 0, pitch: 0 };
+  const { gesture, progress } = headGesture;
+  // Two strokes, the second one smaller.
+  if (gesture === 'nod') return { yaw: 0, pitch: 11 * (0.5 - 0.5 * Math.cos(4 * Math.PI * progress)) * (1 - 0.4 * progress) };
+  return { yaw: 13 * Math.sin(4 * Math.PI * progress) * Math.sin(Math.PI * progress), pitch: 0 };
+}
+
+/** Measures the resting figure from the bounds in the file, without touching a single vertex. */
+export function measure(scene: Object3D, vrm: VRM | null): Figure {
+  scene.updateMatrixWorld(true);
+  const bounds = new Box3();
+  scene.traverse((object) => {
+    if (!(object instanceof Mesh)) return;
+    if (!object.geometry.boundingBox) object.geometry.computeBoundingBox();
+    const place = object.matrixWorld.clone();
+    if (object instanceof SkinnedMesh) {
+      // At rest every bone moves the skin by the same amount, so the first one speaks for all.
+      const { bones: [bone], boneInverses: [inverse] } = object.skeleton;
+      if (bone && inverse) place.multiplyMatrices(bone.matrixWorld, inverse).multiply(object.bindMatrix);
+    }
+    bounds.union((object.geometry.boundingBox ?? new Box3()).clone().applyMatrix4(place));
+  });
+  const size = bounds.getSize(new Vector3());
+  if (bounds.isEmpty() || !size.toArray().every(Number.isFinite) || size.length() === 0) {
+    throw new AvatarModelError('The model does not contain visible geometry with valid dimensions.');
+  }
+  const { x, z } = bounds.getCenter(new Vector3());
+  const at = (name: VRMHumanBoneName): Vector3 | null => vrm?.humanoid.getRawBoneNode(name)?.getWorldPosition(new Vector3()) ?? null;
+  const [hips, head, eye, left, right] = [at('hips'), at('head'), at('leftEye'), at('leftUpperArm'), at('rightUpperArm')];
+  return {
+    x: hips?.x ?? x,
+    z: hips?.z ?? z,
+    floor: bounds.min.y,
+    hips: hips?.y ?? bounds.min.y + size.y / 2,
+    eyes: eye?.y ?? (head ? head.y + size.y * 0.05 : bounds.min.y + size.y * 0.9),
+    crown: bounds.max.y,
+    halfWidth: left && right ? left.distanceTo(right) / 2 + size.y * 0.065 : Math.max(size.x, size.z) / 2,
+  };
+}

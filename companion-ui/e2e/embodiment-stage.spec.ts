@@ -1,0 +1,169 @@
+import { expect, test, type Page } from '@playwright/test';
+import type {} from './fixtures/embodiment-stage.js';
+import { startDevServer } from './fixtures/dev-server.js';
+
+/** The 3D stage on its own, without the app, drawn by software with a companion made of a few triangles. */
+let server: Awaited<ReturnType<typeof startDevServer>>;
+test.beforeAll(async () => { server = await startDevServer(); });
+test.afterAll(async () => { await server?.close(); });
+
+async function open(page: Page) {
+  const complaints: string[] = [];
+  page.on('console', (message) => {
+    // Reading the picture back is this test's own doing.
+    if (['error', 'warning'].includes(message.type()) && !message.text().includes('ReadPixels')) complaints.push(message.text());
+  });
+  page.on('pageerror', (error) => { complaints.push(error.message); });
+  await page.goto(`${server.origin}/companion-ui/e2e/fixtures/embodiment-stage.html`);
+  await page.waitForFunction(() => 'fixture' in window);
+  return complaints;
+}
+
+test('shows her, moves her and lets her act once', async ({ page }) => {
+  const complaints = await open(page);
+  const seen = await page.evaluate(async () => {
+    const { fixture } = window;
+    const { canvas, stage } = fixture.open();
+    const wait = (ms: number) => new Promise(resolve => { setTimeout(resolve, ms); });
+    stage.setView('full');
+    await stage.load({ data: fixture.companionModel() });
+    await stage.addMotions([{ id: 'wave', kind: 'gesture', gesture: 'wave', loop: false, data: fixture.motionFile({ seconds: 1.6 }) }]);
+    const action = {
+      id: 'one', provenance: 'chosen', expression: 'joy', intensity: 1, gesture: 'wave', holdMs: 1600, timestamp: new Date().toISOString(),
+    } as const;
+    await wait(300);
+    const before = await fixture.look(canvas);
+    const taken = [stage.act(action), stage.act(action)];
+    await wait(800);
+    const during = await fixture.look(canvas);
+    for (const turn of ['listening', 'thinking', 'talking', 'idle'] as const) stage.setTurn(turn);
+    stage.setSpeech(() => 0.4);
+    await wait(2200);
+    const after = await fixture.look(canvas);
+    stage.dispose();
+    return { before, during, after, taken };
+  });
+  expect(seen.taken).toEqual([true, false]);
+  expect(seen.before.purple).toBeGreaterThan(0.02);
+  expect(seen.during.hand).toBeGreaterThan(seen.before.hand + 0.2);
+  expect(Math.abs(seen.after.hand - seen.before.hand)).toBeLessThan(0.05);
+  expect(complaints).toEqual([]);
+});
+
+test('keeps the shadow under her feet wherever she stands', async ({ page }) => {
+  await open(page);
+  const [front, back] = await page.evaluate(async () => {
+    const { fixture } = window;
+    const shades: number[] = [];
+    for (const forward of [0.02, -0.02]) {
+      const { canvas, stage } = fixture.open();
+      stage.setView('full');
+      await stage.load({ data: fixture.companionModel(), motions: [{ id: 'idle', kind: 'idle', loop: true, data: fixture.motionFile({ forward }) }] });
+      await new Promise(resolve => { setTimeout(resolve, 300); });
+      shades.push((await fixture.look(canvas)).shade);
+      stage.dispose();
+      canvas.remove();
+    }
+    return shades;
+  });
+  expect(Math.abs(front! - back!)).toBeLessThan(12);
+});
+
+test('draws nothing while nobody looks, and keeps still for people who prefer it', async ({ page }) => {
+  await open(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const drawn = await page.evaluate(async () => {
+    const { fixture } = window;
+    const { stage } = fixture.open();
+    const count = async (ms: number) => {
+      const from = fixture.draws();
+      await new Promise(resolve => { setTimeout(resolve, ms); });
+      return fixture.draws() - from;
+    };
+    await stage.load({ data: fixture.companionModel() });
+    await count(1500);
+    const still = await count(400);
+    stage.act({ id: 'smile', provenance: 'automatic', expression: 'joy', intensity: 1, holdMs: 3000, timestamp: new Date().toISOString() });
+    const smiling = await count(400);
+    stage.setPaused(true);
+    await count(50);
+    const paused = await count(400);
+    stage.setPaused(false);
+    stage.setView('full');
+    const back = await count(400);
+    stage.dispose();
+    return { still, smiling, paused, back };
+  });
+  expect(drawn).toEqual({ still: 0, smiling: expect.any(Number), paused: 0, back: expect.any(Number) });
+  expect(drawn.smiling).toBeGreaterThan(0);
+  expect(drawn.back).toBeGreaterThan(0);
+});
+
+test('leaves nothing behind when models change and when the stage closes', async ({ page }) => {
+  const complaints = await open(page);
+  const found = await page.evaluate(async () => {
+    const { fixture } = window;
+    const settle = () => new Promise(resolve => { setTimeout(resolve, 250); });
+    const { canvas, stage } = fixture.open();
+    const motions = () => [{ id: 'idle', kind: 'idle', loop: true, data: fixture.motionFile() }] as const;
+    const change = async () => { await stage.load({ data: fixture.companionModel(), motions: motions() }); await settle(); };
+    await change();
+    await change();
+    const early = fixture.held();
+    for (let index = 0; index < 4; index += 1) await change();
+    const late = fixture.held();
+    const gone = new AbortController();
+    const abandoned = stage.load({ data: fixture.companionModel() }, gone.signal).then(() => 'shown', () => 'dropped');
+    gone.abort();
+    const outcome = await abandoned;
+    await settle();
+    const dropped = fixture.held();
+    stage.dispose();
+    await settle();
+    const lost = fixture.graphics(canvas).isContextLost();
+    const from = fixture.draws();
+    await settle();
+    const drawnAfterwards = fixture.draws() - from;
+    // A browser allows only a handful of live contexts, so a stage that kept its own would show here.
+    for (let index = 0; index < 18; index += 1) {
+      const next = fixture.open();
+      next.stage.dispose();
+      next.canvas.remove();
+      await new Promise(resolve => { setTimeout(resolve); });
+    }
+    return { early, late, dropped, outcome, lost, drawnAfterwards };
+  });
+  expect(found.late).toEqual(found.early);
+  expect(found.outcome).toBe('dropped');
+  expect(found.dropped).toEqual(found.early);
+  expect(found).toMatchObject({ lost: true, drawnAfterwards: 0 });
+  expect(complaints.filter(text => !text.includes('Context Lost'))).toEqual([]);
+});
+
+test('comes back after the graphics card dropped the picture', async ({ page }) => {
+  await open(page);
+  const found = await page.evaluate(async () => {
+    const { fixture } = window;
+    const interruptions: boolean[] = [];
+    const { canvas, stage } = fixture.open({ onInterrupted: (interrupted) => { interruptions.push(interrupted); } });
+    const settle = () => new Promise(resolve => { setTimeout(resolve, 400); });
+    stage.setView('full');
+    await stage.load({ data: fixture.companionModel() });
+    await settle();
+    const before = await fixture.look(canvas);
+    const loss = fixture.graphics(canvas).getExtension('WEBGL_lose_context')!;
+    loss.loseContext();
+    await settle();
+    const during = fixture.draws();
+    await settle();
+    const drawnWithoutCard = fixture.draws() - during;
+    loss.restoreContext();
+    await settle();
+    const after = await fixture.look(canvas);
+    stage.dispose();
+    return { interruptions, before, after, drawnWithoutCard };
+  });
+  expect(found.interruptions).toEqual([true, false]);
+  expect(found.drawnWithoutCard).toBe(0);
+  expect(found.after.purple).toBeGreaterThan(found.before.purple * 0.9);
+});

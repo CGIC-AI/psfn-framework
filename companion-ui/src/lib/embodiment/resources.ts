@@ -4,7 +4,7 @@ import {
 } from 'three';
 
 /** Dispose shared resources once, including decoded images and skinning textures. */
-export function disposeAvatarScenes(roots: readonly Object3D[]): void {
+export function disposeScenes(roots: readonly Object3D[]): void {
   const geometries = new Set<BufferGeometry>();
   const materials = new Set<Material>();
   const textures = new Set<Texture>();

@@ -1,0 +1,228 @@
+import { describe, expect, it, vi } from 'vitest';
+import { Mesh, Quaternion, Ray, Vector3 } from 'three';
+import type { VRM, VRMHumanBoneName, VRMSpringBoneJoint } from '@pixiv/three-vrm';
+import type { EmbodimentAction } from './actions.js';
+import { Companion, measure } from './companion.js';
+import { loadModel } from './load-model.js';
+import { companionModel, humanoidModel, motionFile, triangleModel } from './model-fixture.js';
+
+const signal = new AbortController().signal;
+const STEP = 1 / 60;
+const WATCHING = new Vector3(0, 1.75, 1.6);
+
+async function open(data = companionModel()): Promise<{ vrm: VRM; companion: Companion }> {
+  const model = await loadModel(data, signal);
+  const vrm = model.vrm!;
+  return { vrm, companion: await Companion.from(model, vrm) };
+}
+function run(companion: Companion, seconds: number, { eye = WATCHING, still = false } = {}): void {
+  for (let time = 0; time < seconds - STEP / 2; time += STEP) companion.advance(STEP, eye, still);
+}
+const place = (vrm: VRM, bone: VRMHumanBoneName): Vector3 => vrm.humanoid.getRawBoneNode(bone)!.getWorldPosition(new Vector3());
+/** Where a bone faces in the world. */
+const facing = (vrm: VRM, bone: VRMHumanBoneName): Vector3 =>
+  new Vector3(0, 0, 1).applyQuaternion(vrm.humanoid.getRawBoneNode(bone)!.getWorldQuaternion(new Quaternion()));
+const action = (fields: Partial<EmbodimentAction>): EmbodimentAction => ({
+  id: 'a', provenance: 'chosen', expression: 'neutral', intensity: 1, holdMs: 1000, timestamp: '2026-01-01T00:00:00.000Z', ...fields,
+});
+
+describe('Companion', () => {
+  it.each(['0', '1'] as const)('stands with her arms down when a VRM %s comes without motions', async (version) => {
+    const { vrm, companion } = await open(humanoidModel(version));
+    run(companion, 0.1);
+    for (const side of ['left', 'right'] as const) {
+      expect(place(vrm, `${side}Hand`).y).toBeLessThan(place(vrm, `${side}UpperArm`).y - 0.4);
+      expect(place(vrm, `${side}Hand`).z).toBeGreaterThan(place(vrm, `${side}UpperArm`).z);
+    }
+  });
+
+  it('meets the eyes of the person watching, wherever they stand', async () => {
+    const { vrm, companion } = await open();
+    companion.act(action({ gaze: 'partner', holdMs: 30_000 }));
+    for (const eye of [new Vector3(0, 1.75, 1.2), new Vector3(0.6, 1.9, 1.2), new Vector3(-0.5, 1.5, 1.5)]) {
+      const angles: number[] = [];
+      run(companion, 1.5, { eye });
+      for (let step = 0; step < 120; step += 1) {
+        companion.advance(STEP, eye, false);
+        angles.push(facing(vrm, 'leftEye').angleTo(eye.clone().sub(place(vrm, 'leftEye'))) * 180 / Math.PI);
+      }
+      angles.sort((a, b) => a - b);
+      expect(angles[60]).toBeLessThan(2.5);
+      // Both eyes meet on one point instead of staring past it in parallel.
+      expect(facing(vrm, 'leftEye').x).toBeLessThan(facing(vrm, 'rightEye').x - 0.02);
+    }
+  });
+
+  it('turns the head only part of the way and never lets the turn add up', async () => {
+    const { vrm, companion } = await open();
+    companion.act(action({ gaze: 'partner', holdMs: 30_000 }));
+    run(companion, 20, { eye: new Vector3(1.2, 1.78, 1.6) });
+    const yaw = Math.atan2(facing(vrm, 'head').x, facing(vrm, 'head').z) * 180 / Math.PI;
+    expect(yaw).toBeGreaterThan(8);
+    expect(yaw).toBeLessThan(20);
+  });
+
+  it('plays a motion that arrives while she is on screen, and returns to rest after a gesture', async () => {
+    const { vrm, companion } = await open();
+    run(companion, 0.5);
+    const lowered = place(vrm, 'rightHand').y;
+    await companion.learn([{ id: 'wave', kind: 'gesture', gesture: 'wave', loop: false, data: motionFile({ seconds: 2, lift: 1.4 }) }], signal);
+    companion.act(action({ gesture: 'wave' }));
+    expect(companion.liftedHands()).toEqual([]);
+    run(companion, 0.4);
+    // Half way up the arm only passes by.
+    expect(place(vrm, 'rightHand').y).toBeGreaterThan(place(vrm, 'rightLowerArm').y);
+    expect(companion.liftedHands()).toEqual([]);
+    run(companion, 0.6);
+    expect(place(vrm, 'rightHand').y).toBeGreaterThan(lowered + 0.6);
+    // The camera has to see how far she reaches, fingers included.
+    expect(companion.liftedHands()).toHaveLength(1);
+    expect(companion.liftedHands()![0]!.y).toBeGreaterThan(place(vrm, 'rightHand').y);
+    run(companion, 2);
+    expect(place(vrm, 'rightHand').y).toBeCloseTo(lowered, 1);
+    expect(companion.liftedHands()).toBeNull();
+  });
+
+  it('does not ask for room while she only talks with her hands', async () => {
+    const { vrm, companion } = await open();
+    await companion.learn([{ id: 'talk', kind: 'talking', loop: true, data: motionFile({ seconds: 2, lift: 1.4 }) }], signal);
+    companion.setTurn('talking');
+    run(companion, 1);
+    expect(place(vrm, 'rightHand').y).toBeGreaterThan(place(vrm, 'rightLowerArm').y);
+    expect(companion.liftedHands()).toBeNull();
+  });
+
+  it.each([
+    ['stands on her own feet in a motion made on longer legs, and can still leave the ground', { rise: 0.08, hop: 0.2 }, [0, 0.2]],
+    ['comes up when the other legs were shorter', { rise: -0.05 }, [0, 0]],
+    ['is left where she is by a motion in which she does not stand', { rise: 0.4 }, [0.4, 0.4]],
+  ])('%s', async (_, made, [lowest = 0, highest = 0]) => {
+    const { vrm, companion } = await open();
+    const standing = place(vrm, 'leftFoot').y;
+    await companion.learn([{ id: 'idle', kind: 'idle', loop: true, data: motionFile({ seconds: 1, ...made }) }], signal);
+    run(companion, 1);
+    const heights: number[] = [];
+    for (let step = 0; step < 60; step += 1) {
+      companion.advance(STEP, WATCHING, false);
+      heights.push(place(vrm, 'leftFoot').y - standing);
+    }
+    expect(Math.min(...heights)).toBeCloseTo(lowest, 2);
+    expect(Math.max(...heights)).toBeCloseTo(highest, 2);
+  });
+
+  it('swings the same way however slowly the frames come', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const tips: Vector3[] = [];
+    for (const steps of [1, 2, 6]) {
+      const { vrm, companion } = await open();
+      companion.act(action({ expression: 'joy', holdMs: 3000 }));
+      for (let done = 0; done < 48; done += steps) companion.advance(steps * STEP, WATCHING, false);
+      tips.push(vrm.scene.getObjectByName('tail-tip')!.getWorldPosition(new Vector3()));
+    }
+    vi.restoreAllMocks();
+    expect(tips[1]!.distanceTo(tips[0]!)).toBeLessThan(1e-6);
+    expect(tips[2]!.distanceTo(tips[0]!)).toBeLessThan(1e-6);
+  });
+
+  it('lets two runs of the same gesture blend into each other', async () => {
+    const { vrm, companion } = await open();
+    await companion.learn([{ id: 'wave', kind: 'gesture', gesture: 'wave', loop: false, data: motionFile({ seconds: 2, lift: 1.4 }) }], signal);
+    companion.act(action({ gesture: 'wave' }));
+    run(companion, 1);
+    let before = place(vrm, 'rightHand');
+    companion.act(action({ id: 'b', gesture: 'wave' }));
+    let largest = 0;
+    for (let step = 0; step < 40; step += 1) {
+      companion.advance(STEP, WATCHING, false);
+      const now = place(vrm, 'rightHand');
+      largest = Math.max(largest, now.distanceTo(before));
+      before = now;
+    }
+    expect(largest).toBeLessThan(0.08);
+  });
+
+  it('nods with the head alone while the eyes stay on their mark', async () => {
+    const { vrm, companion } = await open();
+    companion.act(action({ gesture: 'nod', gaze: 'partner', holdMs: 3000 }));
+    let lowest = 0;
+    let stray = 0;
+    run(companion, 0.1);
+    for (let step = 0; step < 60; step += 1) {
+      companion.advance(STEP, WATCHING, false);
+      lowest = Math.min(lowest, facing(vrm, 'head').y);
+      stray = Math.max(stray, facing(vrm, 'leftEye').angleTo(WATCHING.clone().sub(place(vrm, 'leftEye'))));
+    }
+    expect(lowest).toBeLessThan(-0.12);
+    expect(stray).toBeLessThan(0.12);
+  });
+
+  it('lets hair slip past her shoulders while she rises from a mood, and only then', async () => {
+    const model = await loadModel(companionModel(), signal);
+    const joints = (): VRMSpringBoneJoint[] => [...model.vrm!.springBoneManager!.joints];
+    const shoulder = { colliders: [] };
+    for (const joint of joints()) joint.colliderGroups = [shoulder];
+    const companion = await Companion.from(model, model.vrm!);
+    await companion.learn([{ id: 'sorrow', kind: 'mood', expression: 'grief', loop: false, data: motionFile({ seconds: 1 }) }], signal);
+    companion.act(action({ expression: 'grief' }));
+
+    run(companion, 0.9);
+    expect(joints().every(joint => joint.colliderGroups.includes(shoulder))).toBe(true);
+    run(companion, 0.3);
+    expect(joints().some(joint => joint.colliderGroups.length > 0)).toBe(false);
+    run(companion, 0.5);
+    expect(joints().every(joint => joint.colliderGroups.includes(shoulder))).toBe(true);
+  });
+
+  it('holds still for a person who asked for less motion, but still shows how she feels', async () => {
+    const { vrm, companion } = await open();
+    run(companion, 1, { still: true });
+    const before = [place(vrm, 'leftHand'), place(vrm, 'head')];
+    companion.act(action({ expression: 'joy', gesture: 'nod' }));
+    expect(companion.expressing).toBe(true);
+    run(companion, 0.6, { still: true });
+    expect(vrm.expressionManager!.getValue('joy')).toBeCloseTo(1, 3);
+    expect(place(vrm, 'leftHand').distanceTo(before[0]!)).toBeLessThan(1e-6);
+    expect(place(vrm, 'head').distanceTo(before[1]!)).toBeLessThan(1e-6);
+  });
+
+  it('can be touched on the head, a cheek and the body', async () => {
+    const { vrm, companion } = await open();
+    companion.advance(STEP, WATCHING, true);
+    const eyes = place(vrm, 'leftEye').add(place(vrm, 'rightEye')).multiplyScalar(0.5);
+    const from = (target: Vector3): Ray => {
+      const origin = new Vector3(0, 1.6, 3);
+      return new Ray(origin, target.clone().sub(origin).normalize());
+    };
+    expect(companion.touched(from(eyes.clone().add(new Vector3(0, 0.08, 0))))).toBe('head');
+    expect(companion.touched(from(eyes.clone().add(new Vector3(0.042, -0.045, 0))))).toBe('cheek');
+    expect(companion.touched(from(place(vrm, 'chest')))).toBe('body');
+    expect(companion.touched(from(place(vrm, 'leftHand')))).toBe('body');
+    expect(companion.touched(from(eyes.clone().add(new Vector3(0.6, 0, 0))))).toBeNull();
+    expect(companion.touched(from(new Vector3(0, 2.05, 0)))).toBeNull();
+    // From behind there is no cheek to kiss.
+    const behind = new Vector3(0.042, eyes.y - 0.045, -3);
+    expect(companion.touched(new Ray(behind, new Vector3(0, 0, 1)))).toBe('head');
+  });
+});
+
+it('feels a touch on ears that stand high above the head', async () => {
+  const model = await loadModel(companionModel(), signal);
+  model.gltf.scene.traverse((object) => { if (object instanceof Mesh) object.geometry.boundingBox?.max.setY(2.15); });
+  const companion = await Companion.from(model, model.vrm!);
+  companion.advance(STEP, WATCHING, true);
+  expect(companion.touched(new Ray(new Vector3(0.08, 2.05, 3), new Vector3(0, 0, -1)))).toBe('head');
+});
+
+describe('measure', () => {
+  it('reads the figure from the rig', async () => {
+    const { gltf, vrm } = await loadModel(companionModel(), signal);
+    expect(measure(gltf.scene, vrm)).toMatchObject({ x: 0, z: 0, floor: 0, hips: 1 });
+    expect(measure(gltf.scene, vrm).eyes).toBeCloseTo(1.78, 5);
+    expect(measure(gltf.scene, vrm).crown).toBeCloseTo(1.9, 5);
+  });
+
+  it('falls back to the bounds of a plain object', async () => {
+    const { gltf } = await loadModel(triangleModel(), signal);
+    expect(measure(gltf.scene, null)).toMatchObject({ floor: 0, hips: 1, crown: 2, halfWidth: 1 });
+  });
+});

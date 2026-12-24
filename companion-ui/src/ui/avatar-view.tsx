@@ -5,6 +5,10 @@ import {
   useRef,
   useState,
 } from 'react';
+import { touchAction } from '../lib/embodiment-actions.js';
+import type { EmbodimentAction } from '../lib/embodiment/actions.js';
+import type { TurnState } from '../lib/embodiment/director.js';
+import type { QualityChoice } from '../lib/embodiment/quality.js';
 import {
   AVATAR_REGION_GESTURES,
   LONG_PRESS_MS,
@@ -25,6 +29,8 @@ import type {
 } from '../lib/touch-interactions.js';
 import type { SpriteState } from './types.js';
 import { CssFace, SpriteFrame } from './companion-sprite.js';
+import { CompanionStage } from './companion-stage.js';
+import type { OwnAvatar } from './use-companion-avatar.js';
 import { useSpriteInputs } from './use-sprite-inputs.js';
 import type { CompanionDisplayMode } from './use-companion-display.js';
 import '../styles/avatar-presentation.css';
@@ -39,6 +45,8 @@ const REACTION_COPY: Readonly<Record<TouchStimulusKind, string>> = {
   kiss: 'Kiss ♥',
 };
 
+type Pointer = Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY'>;
+
 interface PointerStart {
   readonly pointerId: number;
   readonly region: TouchRegion;
@@ -52,41 +60,54 @@ interface LocalReaction {
   readonly kind: TouchStimulusKind;
 }
 
+/** What her 3D body needs to know about the conversation. */
+export interface BodyInputs {
+  /** Her own avatar, or a file from this device. */
+  readonly avatar: OwnAvatar | File | null;
+  readonly quality: QualityChoice;
+  readonly turn: TurnState;
+  readonly action: EmbodimentAction | null;
+  readonly voice: AnalyserNode | null;
+  /** False while another device is her primary embodiment: there she acts, here she only waits. */
+  readonly acts: boolean;
+}
+
 export function AvatarView({
   animated,
   active = true,
+  body = null,
   displayMode = 'sprite',
-  model,
   mouthOpen = false,
   toolActivity = null,
-  onChooseAppearance,
+  onChooseAppearance = () => undefined,
+  onRetry,
   emotion = null,
   label,
+  looking = false,
   manifest,
-  handsFreeActive = false,
-  handsFreeAvailable = false,
-  handsFreeDetail,
   now = () => Date.now(),
   onInteraction,
-  onToggleHandsFree,
+  panel,
   state,
 }: {
   animated: boolean;
   active?: boolean;
+  body?: BodyInputs | null;
   displayMode?: CompanionDisplayMode;
-  model?: ReactNode;
   mouthOpen?: boolean;
   toolActivity?: ToolActivityStreamEntry | null;
   onChooseAppearance?: () => void;
+  /** Set when her own avatar could not be fetched. */
+  onRetry?: (() => void) | undefined;
   emotion?: EmotionSnapshotStreamEntry | null;
   label: string;
+  /** It is not known yet whether she has an avatar of her own. */
+  looking?: boolean;
   manifest: SpriteManifest | null;
-  handsFreeActive?: boolean;
-  handsFreeAvailable?: boolean;
-  handsFreeDetail?: string;
   now?: () => number;
   onInteraction: (interaction: TouchInteractionInput) => void;
-  onToggleHandsFree?: () => void;
+  /** Words and controls that belong to every way of seeing her. */
+  panel?: ReactNode;
   state: SpriteState;
 }) {
   const pointerStartRef = useRef<PointerStart | null>(null);
@@ -97,9 +118,18 @@ export function AvatarView({
   });
   const reactionTimerRef = useRef<number | null>(null);
   const reactionSequenceRef = useRef(0);
+  const strokeRef = useRef<AbortController | null>(null);
   const [reaction, setReaction] = useState<LocalReaction | null>(null);
+  /** The newest thing to act out, whether it came from her or from a touch. */
+  const [acting, setActing] = useState<EmbodimentAction | null>(null);
+  // Her body is large. It is fetched when somebody opens this view, and then it stays.
+  const [opened, setOpened] = useState(active);
 
+  useEffect(() => { if (active) setOpened(true); }, [active]);
+  const action = body?.action ?? null;
+  useEffect(() => { setActing(action); }, [action]);
   useEffect(() => () => {
+    strokeRef.current?.abort();
     if (reactionTimerRef.current !== null) window.clearTimeout(reactionTimerRef.current);
   }, []);
 
@@ -114,30 +144,26 @@ export function AvatarView({
     ? manifest.sheets[manifest.entries[entryId]?.sheet ?? '']?.src : undefined;
   const hasSprite = Boolean(sheetSrc && sheetSrc !== failedSheet);
 
-  function beginGesture(region: TouchRegion, event: ReactPointerEvent<HTMLButtonElement>) {
+  function beginGesture(region: TouchRegion, pointer: Pointer) {
     if (pointerStartRef.current) return;
     pointerStartRef.current = {
-      pointerId: event.pointerId,
+      pointerId: pointer.pointerId,
       region,
       atMs: now(),
-      x: event.clientX,
-      y: event.clientY,
+      x: pointer.clientX,
+      y: pointer.clientY,
     };
-    event.currentTarget.setPointerCapture?.(event.pointerId);
   }
 
-  function finishGesture(region: TouchRegion, event: ReactPointerEvent<HTMLButtonElement>) {
+  function finishGesture(region: TouchRegion, pointer: Pointer) {
     const start = pointerStartRef.current;
-    if (!start || start.pointerId !== event.pointerId || start.region !== region) return;
+    if (!start || start.pointerId !== pointer.pointerId || start.region !== region) return;
     pointerStartRef.current = null;
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
 
     const endedAt = now();
     const durationMs = Math.min(Math.max(endedAt - start.atMs, 0), 60_000);
-    const deltaX = event.clientX - start.x;
-    const deltaY = event.clientY - start.y;
+    const deltaX = pointer.clientX - start.x;
+    const deltaY = pointer.clientY - start.y;
     const distancePx = Math.hypot(deltaX, deltaY);
     const tapLike = distancePx < MOVE_GESTURE_PX && durationMs < LONG_PRESS_MS;
     const sinceLastTapMs = tapLike
@@ -160,13 +186,41 @@ export function AvatarView({
     onInteraction(interaction);
   }
 
-  function cancelGesture(event: ReactPointerEvent<HTMLButtonElement>) {
-    if (pointerStartRef.current?.pointerId === event.pointerId) {
+  function cancelGesture(pointer: Pick<Pointer, 'pointerId'>) {
+    if (pointerStartRef.current?.pointerId === pointer.pointerId) {
       pointerStartRef.current = null;
     }
   }
 
+  /**
+   * A touch on her 3D body. A stroke over head or cheek belongs to her. On the body only a still hand
+   * does: moving it turns the view, and a second finger zooms.
+   */
+  function touchBody(region: TouchRegion, down: PointerEvent): boolean {
+    beginGesture(region, down);
+    strokeRef.current?.abort();
+    const stroke = strokeRef.current = new AbortController();
+    const { signal } = stroke;
+    const cancel = () => { stroke.abort(); cancelGesture(down); };
+    const follow = (type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel', handle: (event: PointerEvent) => void) => {
+      window.addEventListener(type, handle, { signal });
+    };
+    follow('pointerdown', (event) => { if (event.pointerId !== down.pointerId) cancel(); });
+    follow('pointermove', ({ pointerId, clientX, clientY }) => {
+      if (region === 'body' && pointerId === down.pointerId
+        && Math.hypot(clientX - down.clientX, clientY - down.clientY) >= MOVE_GESTURE_PX) cancel();
+    });
+    follow('pointercancel', cancel);
+    follow('pointerup', (event) => {
+      if (event.pointerId !== down.pointerId) return;
+      stroke.abort();
+      finishGesture(region, event);
+    });
+    return region !== 'body';
+  }
+
   function showReaction(kind: TouchStimulusKind) {
+    setActing(touchAction(kind));
     reactionSequenceRef.current += 1;
     setReaction({ key: reactionSequenceRef.current, kind });
     if (reactionTimerRef.current !== null) window.clearTimeout(reactionTimerRef.current);
@@ -178,9 +232,16 @@ export function AvatarView({
 
   const regionProps = (region: TouchRegion) => ({
     onPointerCancel: cancelGesture,
-    onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => beginGesture(region, event),
-    onPointerUp: (event: ReactPointerEvent<HTMLButtonElement>) => finishGesture(region, event),
+    onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
+      beginGesture(region, event);
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    },
+    onPointerUp: (event: ReactPointerEvent<HTMLButtonElement>) => {
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+      finishGesture(region, event);
+    },
   });
+  const avatar = displayMode === 'model' ? body?.avatar ?? null : null;
 
   return (
     <section className="avatar-view" aria-label={`${label} avatar`}>
@@ -227,14 +288,20 @@ export function AvatarView({
               {...regionProps('body')}
             />
           </span>
-        </div> : displayMode === 'model' && model ? (
-          <div className="avatar-model-stage">{model}</div>
+        </div> : body && avatar ? opened && (
+          <CompanionStage avatar={avatar} label={label} active={active} animated={animated} quality={body.quality}
+            turn={body.acts ? body.turn : 'idle'} action={body.acts ? acting : null} voice={body.voice}
+            onTouch={touchBody} onOtherAppearance={onChooseAppearance} />
         ) : (
           <div className="avatar-no-model">
             <span className="avatar-initial" aria-hidden>{label.trim().charAt(0).toUpperCase()}</span>
             <h1>{label}</h1>
-            <p>{displayMode === 'model' ? 'Choose a model to bring this view to life.' : 'A voice can be all you need. An avatar is optional.'}</p>
-            <button type="button" onClick={onChooseAppearance}>Choose an appearance</button>
+            {looking ? <p>One moment…</p> : <>
+              <p>{onRetry ? `The avatar of ${label} is not available right now.`
+                : displayMode === 'model' ? 'Choose a model to bring this view to life.' : 'A voice can be all you need. An avatar is optional.'}</p>
+              {onRetry && <button type="button" onClick={onRetry}>Try again</button>}
+              <button type="button" onClick={onChooseAppearance}>Choose an appearance</button>
+            </>}
           </div>
         )}
         {reaction && (
@@ -247,27 +314,15 @@ export function AvatarView({
             {REACTION_COPY[reaction.kind]}
           </div>
         )}
-        <div className="avatar-voice-control">
-          <button
-            type="button"
-            className={handsFreeActive ? 'active' : ''}
-            disabled={!handsFreeAvailable && !handsFreeActive}
-            onClick={onToggleHandsFree}
-            aria-pressed={handsFreeActive}
-            aria-label={handsFreeActive ? 'Stop hands-free voice' : 'Start hands-free voice'}
-          >
-            {handsFreeActive ? 'Stop listening' : 'Hands-free voice'}
-          </button>
-          {handsFreeDetail && <p role="status">{handsFreeDetail}</p>}
-        </div>
         {displayMode === 'sprite' && <p className="avatar-gesture-hint">Tap or stroke the head · double-tap the cheek · hold the body for a hug</p>}
-        {displayMode === 'model' && model && (
-          <div className="avatar-model-affection" aria-label="Companion gestures">
+        {avatar && (
+          <div className="avatar-model-affection" role="group" aria-label="Companion gestures">
             <button type="button" onClick={() => { showReaction('headpat'); onInteraction({ kind: 'headpat', region: 'head', durationMs: 0 }); }}>Headpat</button>
             <button type="button" onClick={() => { showReaction('hug'); onInteraction({ kind: 'hug', region: 'body', durationMs: 0 }); }}>Hug</button>
           </div>
         )}
       </div>
+      {panel}
     </section>
   );
 }

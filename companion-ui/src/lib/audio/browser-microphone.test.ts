@@ -57,6 +57,35 @@ describe('BrowserMicrophoneCapture', () => {
     expect(fixture.relay.write).toHaveBeenNthCalledWith(2, second);
   });
 
+  it('keeps up with speech when an answer takes longer than a chunk lasts', async () => {
+    vi.useFakeTimers();
+    try {
+      const fixture = captureFixture();
+      vi.mocked(fixture.relay.write).mockImplementation(() => new Promise(resolve => { setTimeout(resolve, 120); }));
+      await fixture.capture.startFromUserGesture();
+
+      for (let index = 0; index < 200; index += 1) {
+        fixture.callbacks?.pcm(new Uint8Array(COMPANION_PCM_CHUNK_BYTES).fill(index));
+        await vi.advanceTimersByTimeAsync(20);
+      }
+
+      expect(fixture.failures).toEqual([]);
+      expect(vi.mocked(fixture.relay.write).mock.calls.map(([pcm]) => pcm[0])).toEqual(Array.from({ length: 200 }, (_, index) => index));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps what was said while the page was busy', async () => {
+    const fixture = captureFixture();
+    await fixture.capture.startFromUserGesture();
+
+    for (let index = 0; index < 50; index += 1) fixture.callbacks?.pcm(new Uint8Array(COMPANION_PCM_CHUNK_BYTES).fill(index));
+    await vi.waitFor(() => expect(fixture.relay.write).toHaveBeenCalledTimes(50));
+
+    expect(fixture.failures).toEqual([]);
+  });
+
   it('fails loudly to text and closes the gateway stream on permission loss', async () => {
     const fixture = captureFixture();
     await fixture.capture.startFromUserGesture();
@@ -80,32 +109,26 @@ describe('BrowserMicrophoneCapture', () => {
   });
 
   it('fails closed when acknowledged gateway delivery cannot keep up with capture', async () => {
-    let callbacks: Parameters<BrowserMicrophoneOpener>[0] | undefined;
-    let releaseWrite: (() => void) | undefined;
-    const relay: PcmAudioStreamPort = {
-      start: async () => undefined,
-      write: vi.fn(() => new Promise<void>(resolve => { releaseWrite = resolve; })),
-      stop: vi.fn(async () => undefined),
-    };
-    const failures: Error[] = [];
-    const capture = new BrowserMicrophoneCapture(relay, {
-      maxQueuedChunks: 1,
-      openMicrophone: async (next) => {
-        callbacks = next;
-        return { activate() {}, async close() {} };
-      },
-      onFailure: error => failures.push(error),
-    });
-    await capture.startFromUserGesture();
-    const chunk = new Uint8Array(COMPANION_PCM_CHUNK_BYTES);
+    const fixture = captureFixture();
+    const answers: (() => void)[] = [];
+    vi.mocked(fixture.relay.write).mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
+    await fixture.capture.startFromUserGesture();
 
-    callbacks?.pcm(chunk);
-    callbacks?.pcm(chunk);
-    callbacks?.pcm(chunk);
-    await vi.waitFor(() => expect(failures).toHaveLength(1));
-    releaseWrite?.();
+    let taken = 0;
+    while (fixture.failures.length === 0 && taken < 1000) {
+      fixture.callbacks?.pcm(new Uint8Array(COMPANION_PCM_CHUNK_BYTES));
+      taken += 1;
+    }
+    // Two seconds may wait, and no more than the gateway accepts are on their way.
+    expect(taken).toBeLessThan(150);
+    expect(fixture.failures[0]?.message).toMatch(/backlog/u);
+    expect(answers.length).toBeLessThan(32);
 
-    expect(failures[0]?.message).toMatch(/backlog/u);
+    // The gateway may close the stream only after it has answered every chunk it got.
+    await vi.waitFor(() => expect(fixture.opened.close).toHaveBeenCalled());
+    expect(fixture.relay.stop).not.toHaveBeenCalled();
+    for (const answer of answers) answer();
+    await vi.waitFor(() => expect(fixture.relay.stop).toHaveBeenCalledTimes(1));
   });
 });
 

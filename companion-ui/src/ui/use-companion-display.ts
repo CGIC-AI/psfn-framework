@@ -1,19 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
+import type { QualityChoice } from '../lib/embodiment/quality.js';
 import type { LocalSpritePack } from '../lib/sprites/import-sprite-pack.js';
 
 export type CompanionDisplayMode = 'none' | 'sprite' | 'model';
 
 interface DisplayChoice {
-  readonly mode: CompanionDisplayMode;
+  /** Null until the person chooses: then she appears as herself when she can. */
+  readonly mode: CompanionDisplayMode | null;
   readonly file: File | null;
   readonly spritePack: LocalSpritePack | null;
 }
 
-const EMPTY_DISPLAY: DisplayChoice = { mode: 'none', file: null, spritePack: null };
+const EMPTY_DISPLAY: DisplayChoice = { mode: null, file: null, spritePack: null };
 
 /** Local presentation choices belong to exactly one companion and open login. */
-export function useCompanionDisplay(companionId: string | null) {
+export function useCompanionDisplay(companionId: string | null, hasOwnAvatar = false) {
   const [choices, setChoices] = useState<ReadonlyMap<string, DisplayChoice>>(() => new Map());
+  // How much this device can draw says nothing about a companion or a person.
+  const [quality, setQuality] = useState<QualityChoice>('auto');
   const owned = useRef(choices);
   const selected = companionId ? choices.get(companionId) ?? EMPTY_DISPLAY : EMPTY_DISPLAY;
 
@@ -40,7 +44,7 @@ export function useCompanionDisplay(companionId: string | null) {
   }
 
   function removeFile() {
-    update({ mode: 'none', file: null });
+    update({ mode: null, file: null });
   }
 
   function selectSpritePack(spritePack: LocalSpritePack) {
@@ -56,6 +60,10 @@ export function useCompanionDisplay(companionId: string | null) {
 
   return {
     ...selected,
+    mode: selected.mode ?? (hasOwnAvatar ? 'model' as const : 'none' as const),
+    hasOwnAvatar,
+    quality,
+    setQuality,
     available: companionId !== null,
     choose,
     selectFile,

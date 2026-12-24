@@ -1,0 +1,171 @@
+import {
+  AnimationClip, AnimationMixer, Euler, MathUtils, Quaternion, QuaternionKeyframeTrack, Vector3,
+  type AnimationAction, type Object3D,
+} from 'three';
+import { VRMLookAtExpressionApplier, type VRM, type VRMHumanBoneName } from '@pixiv/three-vrm';
+import type { MotionLayer } from './director.js';
+import type { Figure } from './framing.js';
+import type { Look } from './gaze.js';
+
+const NECK_SHARE = 0.35;
+/** Bones that turn on top of what the motion gave them. */
+const TURNED = ['neck', 'head', 'leftEye', 'rightEye'] as const;
+const STANDS_ON = ['leftFoot', 'leftToes', 'rightFoot', 'rightToes'] as const;
+/** How far other legs and shoes can carry her from the ground, as a share of the height of her hips. */
+const OTHER_LEGS = 0.15;
+
+interface Turned {
+  readonly bone: Object3D;
+  /** The rotation the motion alone asks for. */
+  readonly base: Quaternion;
+}
+
+/** The skeleton: blends the motions the director chose, then turns head and eyes over them. */
+export class Body {
+  private readonly mixer: AnimationMixer;
+  private readonly clips = new Map<string, AnimationClip>();
+  private readonly playing = new Map<string, AnimationAction>();
+  private readonly turned = new Map<typeof TURNED[number], Turned>();
+  /** A VRM 0 model looks down its negative z axis, which flips every turn except the one around y. */
+  private readonly front: 1 | -1;
+  private readonly eyesInHead: Vector3;
+  private readonly halfEyeGap: number;
+  /** The same skeleton once more, unseen, to try a motion on. */
+  private readonly double: Object3D;
+  /** What touches the ground when she stands, as points below the bones of her double. */
+  private readonly soles: readonly { readonly bone: Object3D; readonly point: Vector3 }[];
+
+  constructor(private readonly vrm: VRM, private readonly figure: Figure) {
+    this.mixer = new AnimationMixer(vrm.scene);
+    this.front = vrm.meta.metaVersion === '0' ? -1 : 1;
+    for (const name of TURNED) {
+      const bone = vrm.humanoid.getNormalizedBoneNode(name);
+      if (bone) this.turned.set(name, { bone, base: bone.quaternion.clone() });
+    }
+    const [left, right] = (['leftEye', 'rightEye'] as const).map(name => this.turned.get(name)?.bone.position);
+    this.eyesInHead = left && right ? left.clone().add(right).multiplyScalar(0.5) : new Vector3(0, 0.07, 0.07 * this.front);
+    this.halfEyeGap = left && right ? left.distanceTo(right) / 2 : 0;
+    this.double = vrm.humanoid.normalizedHumanBonesRoot.clone();
+    this.soles = STANDS_ON.flatMap((name) => {
+      const bone = this.double.getObjectByName(vrm.humanoid.getNormalizedBoneNode(name)?.name ?? '');
+      return bone ? [{ bone, point: new Vector3(0, figure.floor - bone.getWorldPosition(new Vector3()).y, 0) }] : [];
+    });
+  }
+
+  addClip(id: string, clip: AnimationClip): void {
+    this.bringToGround(clip);
+    this.clips.set(id, clip);
+  }
+
+  /** Motions are made on other legs, on which she would hover or sink. Her own soles reach the ground once in each. */
+  private bringToGround({ tracks, duration }: AnimationClip): void {
+    const hips = this.vrm.humanoid.getNormalizedBoneNode('hips');
+    const height = tracks.find(({ name }) => name === `${hips?.name}.position`);
+    if (!height) return;
+    const mixer = new AnimationMixer(this.double);
+    mixer.clipAction(new AnimationClip('', duration, tracks)).play();
+    let lowest = Infinity;
+    for (let step = 0; step < 12; step += 1) {
+      mixer.setTime(duration * step / 12);
+      for (const { bone, point } of this.soles) lowest = Math.min(lowest, bone.localToWorld(point.clone()).y);
+    }
+    mixer.stopAllAction();
+    const gap = lowest - this.figure.floor;
+    // Further away she does not stand but sit, lie or fly.
+    if (Math.abs(gap) > (this.figure.hips - this.figure.floor) * OTHER_LEGS) return;
+    for (let at = 1; at < height.values.length; at += 3) height.values[at]! -= gap;
+  }
+
+  pose(layers: readonly MotionLayer[]): void {
+    // The mixer writes a bone only when its value changes, so last frame's turns have to go first.
+    for (const { bone, base } of this.turned.values()) bone.quaternion.copy(base);
+    const wanted = new Set<string>();
+    for (const { motion, slot, time, weight } of layers) {
+      const key = `${motion.id} ${slot}`;
+      const action = this.playing.get(key) ?? this.start(key, motion.id, slot);
+      if (!action) continue;
+      wanted.add(key);
+      action.time = time;
+      action.setEffectiveWeight(weight);
+    }
+    for (const [key, action] of this.playing) {
+      if (!wanted.has(key)) { action.stop(); this.playing.delete(key); }
+    }
+    this.mixer.update(0);
+    for (const { bone, base } of this.turned.values()) base.copy(bone.quaternion);
+  }
+
+  /** Direction from her face, as the motion holds it, to a point in the world. */
+  lookTo(point: Vector3): Look {
+    const head = this.turned.get('head')?.bone;
+    if (!head) return { yaw: 0, pitch: 0 };
+    const local = head.worldToLocal(point.clone()).sub(this.eyesInHead);
+    const ahead = local.z * this.front;
+    return {
+      yaw: MathUtils.radToDeg(Math.atan2(local.x * this.front, ahead)),
+      pitch: MathUtils.radToDeg(Math.atan2(-local.y, Math.hypot(local.x, ahead))),
+    };
+  }
+
+  turnHead({ yaw, pitch }: Look): void {
+    this.turn('neck', yaw * NECK_SHARE, pitch * NECK_SHARE);
+    this.turn('head', yaw * (1 - NECK_SHARE), pitch * (1 - NECK_SHARE));
+  }
+
+  /** `distance` is how far away the thing is that she looks at: near things bring the eyes together. */
+  turnEyes({ yaw, pitch }: Look, distance: number): void {
+    const { lookAt } = this.vrm;
+    if (lookAt?.applier instanceof VRMLookAtExpressionApplier) {
+      lookAt.yaw = yaw;
+      lookAt.pitch = pitch;
+      return;
+    }
+    const inward = MathUtils.radToDeg(Math.atan2(this.halfEyeGap, Math.max(distance, 0.3)));
+    this.turn('leftEye', yaw - inward, pitch);
+    this.turn('rightEye', yaw + inward, pitch);
+  }
+
+  private turn(name: typeof TURNED[number], yaw: number, pitch: number): void {
+    const turn = new Quaternion().setFromEuler(new Euler(MathUtils.degToRad(pitch) * this.front, MathUtils.degToRad(yaw), 0, 'YXZ'));
+    this.turned.get(name)?.bone.quaternion.multiply(turn);
+  }
+
+  private start(key: string, id: string, slot: number): AnimationAction | null {
+    const clip = this.clips.get(id);
+    if (!clip) return null;
+    // One clip has one action; a second run that overlaps the first needs a clip object of its own.
+    const own = slot === 0 ? clip : new AnimationClip(key, clip.duration, clip.tracks);
+    const action = this.mixer.clipAction(own).reset().play();
+    this.playing.set(key, action);
+    return action;
+  }
+
+  dispose(): void {
+    this.mixer.stopAllAction();
+    this.mixer.uncacheRoot(this.vrm.scene);
+  }
+}
+
+/** Standing and breathing with the arms down, for a model that came without motions. */
+export function standingClip({ humanoid, meta }: VRM): AnimationClip {
+  const front = meta.metaVersion === '0' ? -1 : 1;
+  const times = [0, 0.7, 1.4, 2.1, 2.8, 3.5, 4.2];
+  const turn = (name: VRMHumanBoneName, angles: (breath: number) => readonly [number, number, number]): QuaternionKeyframeTrack[] => {
+    const bone = humanoid.getNormalizedBoneNode(name);
+    if (!bone) return [];
+    const values = times.flatMap((time) => {
+      const [x, y, z] = angles(0.5 - 0.5 * Math.cos(2 * Math.PI * time / 4.2));
+      return new Quaternion().setFromEuler(new Euler(x * front, y, z * front)).toArray();
+    });
+    return [new QuaternionKeyframeTrack(`${bone.name}.quaternion`, times, values)];
+  };
+  return new AnimationClip('standing', 4.2, [
+    ...turn('spine', breath => [0.012 * breath, 0, 0]),
+    ...turn('chest', breath => [-0.03 * breath, 0, 0]),
+    ...turn('neck', breath => [0.016 * breath, 0, 0]),
+    ...turn('leftUpperArm', breath => [0.08, 0, -1.2 + 0.02 * breath]),
+    ...turn('rightUpperArm', breath => [0.08, 0, 1.2 - 0.02 * breath]),
+    ...turn('leftLowerArm', () => [0, -0.22, 0]),
+    ...turn('rightLowerArm', () => [0, 0.22, 0]),
+  ]);
+}

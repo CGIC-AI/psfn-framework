@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FleetSessionClient,
   FleetSessionProtocolError,
+  openWithFleetSession,
   parseFleetSessionStatus,
 } from './fleet-session.js';
 
@@ -247,5 +248,39 @@ describe('ADMIN_TOKEN key mode (key-or-SSO ruling)', () => {
       ...SIGNED_IN,
       human: { provider: 'github', label: 'x', role: 'owner' },
     })).toThrow(FleetSessionProtocolError);
+  });
+});
+
+describe('private downloads', () => {
+  it('carry the session, bypass every cache and hold the session only until the answer begins', async () => {
+    let holding = false;
+    vi.stubGlobal('navigator', { locks: { request: async <T>(_name: string, _options: LockOptions, callback: () => Promise<T>): Promise<T> => {
+      holding = true;
+      try { return await callback(); } finally { holding = false; }
+    } } });
+    let finish: () => void = () => undefined;
+    const fetchImpl = vi.fn(async (_url: string, _init: RequestInit) => {
+      expect(holding).toBe(true);
+      return new Response(new ReadableStream({ start(controller) { finish = () => { controller.close(); }; } }));
+    });
+    vi.stubGlobal('fetch', fetchImpl);
+    const response = await openWithFleetSession('/private/file', new AbortController().signal);
+    expect(holding).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledWith('/private/file', expect.objectContaining({ credentials: 'include', cache: 'no-store', redirect: 'error' }));
+    finish();
+    await expect(response.text()).resolves.toBe('');
+  });
+
+  it('end with their owner, not with the time limit for an answer', async () => {
+    const limit = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal);
+    let used: AbortSignal | null | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => { used = init.signal; return new Response('body'); }));
+    const owner = new AbortController();
+    await openWithFleetSession('/private/file', owner.signal);
+    limit.abort();
+    expect(used?.aborted).toBe(false);
+    owner.abort();
+    expect(used?.aborted).toBe(true);
   });
 });

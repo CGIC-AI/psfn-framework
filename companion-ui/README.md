@@ -186,7 +186,16 @@ This package builds a PWA; signed native Android/iOS packages are not included.
 
 ## Companion appearance and embodiment
 
-Open Settings → Appearance for the selected companion:
+A companion who has an avatar of her own is shown without any setup. **Avatar**
+opens a view that belongs to her: she stands in front of you, her current reply
+is written under her, and there is one control for voice, one to stop her
+speaking and one to write. Thread is one tap away. She listens, thinks and talks
+with the conversation, and shows how she feels. Tap or stroke her head,
+double-tap a cheek, or hold the body for a hug; drag to look around her, pinch or
+scroll to come closer. The arrow, plus and minus keys do the same, and the
+gestures are buttons for a keyboard or a screen reader.
+
+Settings → Appearance changes what this device shows for the selected companion:
 
 - **No avatar** keeps chat available with a name and initial.
 - **Animated sprite** uses the expression, tool, and touch animation catalog.
@@ -194,22 +203,52 @@ Open Settings → Appearance for the selected companion:
   sheets together. The importer checks the frozen animation layout, filenames,
   PNG structure, and pixel dimensions. Local files replace the default preview
   for that companion only.
-- **3D model** opens a local, self-contained `.vrm` or `.glb` file with
-  `@pixiv/three-vrm`. VRM 0 and VRM 1 humanoids support idle movement, expressions,
-  and amplitude mouth movement. Other binary glTF models can be viewed with
-  orbit, pan, zoom, and Reset view. External model resources and compressed
-  extensions requiring additional decoders must be embedded or re-exported
-  before import. Invalid files show an actionable error.
+- **3D model** shows her own avatar, or a self-contained `.vrm` or `.glb` file
+  from this device in its place. VRM 0 and VRM 1 humanoids breathe, blink, look at
+  you, speak and show feelings, also without motions of their own. Other binary
+  glTF models can be looked at from all sides. Meshopt compression and WebP
+  textures are supported; Draco, KTX2 and external resources are not. Invalid
+  files show an actionable error.
+- **Picture quality** is Auto, High or Light. Auto picks the model that suits the
+  device and lowers the resolution while frames are slow.
 
-Models and sprite packs stay in memory for the open account. They are never
-uploaded and are released on removal, sign-out, or authority loss. Animation
-pauses when the view is hidden or reduced motion is requested. The 3D renderer
-loads separately from the ordinary chat bundle.
+Models and sprite packs stay in memory for the open account and are released on
+removal, sign-out, or authority loss. Her own avatar is private: the app fetches it
+with the session, checks every file against its fingerprint, and neither the
+service worker nor the browser cache keeps a copy. Local files are never
+uploaded. Drawing pauses while the view is hidden, and reduced motion keeps one
+pose and changes only her face. Without WebGL, or after an error, the sprite and
+the text still work.
 
 Settings → Embodiment reports whether this device is primary. Selecting **Use
 this device as primary** sends an explicit handoff against the observed server
 generation. Connecting, opening settings, and choosing an avatar never claim
-primary embodiment.
+primary embodiment. Only the primary device acts out what she feels and does;
+she stands quietly on every other one.
+
+### The stage
+
+`src/lib/embodiment/` draws her. It knows nothing about React, this app or its
+build, so another page can use the same folder:
+
+```ts
+const { createEmbodimentStage, showAvatar } = await import('./lib/embodiment/index.js');
+const stage = createEmbodimentStage(canvas, { onFailed: showText });
+await showAvatar(stage, source, manifest, { signal });
+stage.setTurn('talking');
+stage.setSpeech(analyser); // a Web Audio AnalyserNode on what she says
+stage.act(action);
+stage.dispose();
+```
+
+Motions are VRM animations (`.vrma`) and may be made on another body: each one is
+raised or lowered until her own soles meet the floor. In a close view the picture
+opens for a hand she lifts in a gesture.
+
+`index.ts` loads three.js, so import it lazily. `avatar-source.ts` does not: use it
+to ask whether there is an avatar before loading anything else. A page with a
+Content Security Policy needs `'wasm-unsafe-eval'` in `script-src` for the
+Meshopt decoder and `blob:` in `connect-src` and `img-src` for the textures inside a model.
 
 ## Emotion Sprite Sheets
 
@@ -416,7 +455,7 @@ The plus button opens one attachment menu:
 
 These actions are visibly disabled because file sharing has no authenticated
 upload transport yet. The app does not collect a file that Send cannot deliver.
-Local avatar and sprite import are available separately in Appearance settings.
+Local models and sprite packs are chosen separately in Appearance settings.
 
 The microphone button starts Voice chat and sends spoken turns to the selected
 companion automatically. Use the text composer to review a message before

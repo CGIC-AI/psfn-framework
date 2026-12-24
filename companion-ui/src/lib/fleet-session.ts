@@ -140,6 +140,28 @@ export async function withFleetSessionTransitionLock<T>(
   return await withFleetSessionLock('exclusive', operation);
 }
 
+/**
+ * Opens a private file. Only the beginning of the answer needs the session, so a long download does
+ * not hold up its renewal; `signal` ends the download as well.
+ */
+export async function openWithFleetSession(url: string, signal: AbortSignal): Promise<Response> {
+  return await withFleetSessionRequestLock(async requestSignal => {
+    const unanswered = new AbortController();
+    const giveUp = () => { unanswered.abort(requestSignal.reason); };
+    requestSignal.addEventListener('abort', giveUp);
+    try {
+      return await fetch(url, {
+        credentials: 'include',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.any([signal, unanswered.signal]),
+      });
+    } finally {
+      requestSignal.removeEventListener('abort', giveUp);
+    }
+  });
+}
+
 export class FleetSessionClient {
   private renewalDueAtMs = 0;
   /** A busy page may put renewal off until here, still well before the session expires. */

@@ -58,7 +58,6 @@ const EPISODIC_THEME_TAXONOMY: readonly EpisodicThemeCategory[] = [
   },
 ];
 
-const BROAD_TAXONOMY_THEME_IDS = new Set(EPISODIC_THEME_TAXONOMY.map(category => category.id));
 const GENERIC_FALLBACK_THEMES = new Set(['conversation', 'general']);
 
 /**
@@ -125,11 +124,7 @@ export function isNonSubstantiveTheme(theme: string): boolean {
     || CONVERSATIONAL_FILLER_WORDS.has(normalized);
 }
 
-export function isBroadTaxonomyTheme(theme: string): boolean {
-  return BROAD_TAXONOMY_THEME_IDS.has(theme.trim().toLowerCase());
-}
-
-function normalizeTopicThemeSlug(topic: string | undefined): string | null {
+export function normalizeTopicThemeSlug(topic: string | undefined): string | null {
   if (!topic) return null;
   const slug = topic
     .toLowerCase()

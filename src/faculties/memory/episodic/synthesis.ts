@@ -1080,7 +1080,7 @@ export class EpisodicSynthesizer {
 
     if (created) {
       const priorCandidates = await this.resolvePriorCandidates(episode, state.createdEpisodes);
-      const related = findRelatedSource(episode, priorCandidates);
+      const related = findRelatedSource(episode, priorCandidates, group.topic);
       if (!related) return;
       const arc = await this.store.writeEpisodeArc(buildArcInput(related, episode, stableId));
       state.linkedArcs.push(arc);

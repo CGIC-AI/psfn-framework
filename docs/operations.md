@@ -742,8 +742,8 @@ A companion does not take over an edit that drops a slot its
 `modelPurposeSelection` uses: its Garden shows `models` as diverged and names the
 slot. The gateway has taken the edit over by then and refuses the calls that ask
 for that slot, so put the slot back, or change the selection and restart the
-agent. A Garden refuses such a save while its own companion's saved selection
-uses the slot.
+agent. A Garden refuses such a save while its own companion uses the slot, by its
+saved selection or by the one it still runs on until its restart.
 
 `settings.json` is not reloaded. A save in the Garden reaches the companion
 that Garden belongs to at once, but only for the settings the companion reads

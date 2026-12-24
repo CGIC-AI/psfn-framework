@@ -1,4 +1,5 @@
 import { EXTERNAL_MEMORY_CHANNEL, externalMemoryPolicyChannelId } from '../../../shared/routing/external-memory-channel.js';
+import type { ModelPurposeSelection } from '../../../shared/contracts/runtime.js';
 import { validateActiveTimezone } from '../../../shared/time/active-timezone.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
@@ -58,6 +59,7 @@ import {
 } from '../../../primitives/images/types.js';
 import {
   assertModelPurposeSelectionResolvable,
+  listEnabledModelRegistrySlotKeys,
   normalizeModelPurposeSelectionSetting,
 } from '../../../system/config/model-selection-config.js';
 import {
@@ -256,17 +258,28 @@ export async function applyAdminModelsConfigMutation(options: {
   config: SubstrateConfig;
   configStore: ConfigStorePort;
   payload: unknown;
+  /** The selection the companion runs on; another one can be saved and wait for a restart. */
+  selectionInUse: ModelPurposeSelection | undefined;
   systemDataWriter?: GatewaySystemDataWriterPort;
 }): Promise<SettingsMutationResult> {
-  const { config, configStore, payload, systemDataWriter } = options;
+  const { config, configStore, payload, selectionInUse, systemDataWriter } = options;
   try {
     // The gateway serves calls from the saved file and refuses a slot it no longer
     // offers, and so does the next startup. Never save a file that drops a slot
-    // this companion is pinned to.
+    // this companion is pinned to, now or after its next start.
+    const modelRegistry = normalizeCanonicalModelRegistry(payload, 'models.json');
     assertModelPurposeSelectionResolvable({
       modelPurposeSelection: config.modelPurposeSelection,
-      modelRegistry: normalizeCanonicalModelRegistry(payload, 'models.json'),
+      modelRegistry,
     });
+    const offeredSlots = listEnabledModelRegistrySlotKeys({ modelRegistry });
+    const droppedSlot = Object.values(selectionInUse ?? {}).find(slot => !offeredSlots.includes(slot));
+    if (droppedSlot !== undefined) {
+      throw new Error(
+        `The companion still runs on model slot "${droppedSlot}", which this models.json does not offer. `
+        + 'Restart the companion first, so that it takes over the saved model selection.',
+      );
+    }
     const saved = systemDataWriter
       ? await systemDataWriter.writeSystemData({
           kind: 'owner_file',
@@ -1796,6 +1809,7 @@ export class AdminSettingsDataService implements AdminSettingsService {
             config: this.deps.config,
             configStore: this.deps.configStore,
             payload: parsed,
+            selectionInUse: this.settingsInUse.current().modelPurposeSelection,
             ...(this.deps.systemDataWriter
               ? { systemDataWriter: this.deps.systemDataWriter }
               : {}),

@@ -593,6 +593,29 @@ describe('AdminSettingsDataService', () => {
     expect(loadModelsConfig(root).modelRegistry).not.toEqual(before);
   });
 
+  it('refuses a models.json save without the slot the companion still runs on after another one was chosen', async () => {
+    const root = makeTempDir();
+    const [running, chosen] = loadModelsConfig(root).modelRegistry.models
+      .filter(model => model.enabled !== false)
+      .map(model => model.id);
+    editSettingsFile(root, { modelPurposeSelection: { chat: running } });
+    const service = buildService(buildConfig(root));
+    await service.updateSettings(JSON.stringify({ modelPurposeSelection: { chat: chosen } }));
+    const before = loadModelsConfig(root).modelRegistry;
+    const without = JSON.stringify(before).replace(`"id":"${running}"`, '"id":"renamed"');
+    expect(without).toContain('"id":"renamed"');
+
+    expect(await service.saveSubConfigJson('models', without)).toEqual({
+      ok: false,
+      message: `The companion still runs on model slot "${running}", which this models.json does not offer. `
+        + 'Restart the companion first, so that it takes over the saved model selection.',
+    });
+    expect(loadModelsConfig(root).modelRegistry).toEqual(before);
+
+    const restarted = buildService(buildConfig(root));
+    expect(await restarted.saveSubConfigJson('models', without)).toMatchObject({ ok: true });
+  });
+
   it('rejects model purpose selections with unknown purpose keys (23pp)', async () => {
     const root = makeTempDir();
     const service = buildService(buildConfig(root));

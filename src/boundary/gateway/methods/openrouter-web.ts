@@ -23,6 +23,8 @@ export interface OpenRouterWebBackend {
   apiKey: string;
   /** Model slug used to drive the server tools, e.g. openai/gpt-4o-mini. */
   model: string;
+  /** settings.json: the providers OpenRouter should try first. */
+  providerOrder?: string[];
 }
 
 export interface OpenRouterWebSearchResult {
@@ -130,7 +132,10 @@ async function callOpenRouter(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${backend.apiKey}`,
       },
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        ...body,
+        ...(backend.providerOrder ? { provider: { order: backend.providerOrder } } : {}),
+      }),
       signal: controller.signal,
     });
   } finally {

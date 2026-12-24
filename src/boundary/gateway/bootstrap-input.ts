@@ -256,7 +256,12 @@ function resolveWebBackendPolicy(
 
   return {
     kind: 'openrouter',
-    openRouter: { apiBaseUrl, apiKey, model: webTools.model },
+    openRouter: {
+      apiBaseUrl,
+      apiKey,
+      model: webTools.model,
+      ...(config.openRouterProviderOrder?.length ? { providerOrder: config.openRouterProviderOrder } : {}),
+    },
   };
 }
 

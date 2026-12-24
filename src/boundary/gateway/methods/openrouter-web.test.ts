@@ -114,6 +114,22 @@ describe('openRouterWebSearch', () => {
   });
 });
 
+describe('the install\'s OpenRouter provider order', () => {
+  it('is the only thing it adds to a search and a fetch', async () => {
+    const sent = async (backend: OpenRouterWebBackend) => {
+      const fetchMock = vi.fn<OpenRouterFetch>(async () => jsonResponse(completion('text')));
+      await openRouterWebSearch(backend, 'q', undefined, { fetch: fetchMock });
+      await openRouterWebFetch(backend, 'https://example.com', undefined, { fetch: fetchMock });
+      return fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body) as Record<string, unknown>);
+    };
+
+    const plain = await sent(BACKEND);
+    expect(plain.map(body => Object.keys(body).sort())).toEqual([['messages', 'model', 'tools'], ['messages', 'model', 'tools']]);
+    expect(await sent({ ...BACKEND, providerOrder: ['azure', 'openai'] }))
+      .toEqual(plain.map(body => ({ ...body, provider: { order: ['azure', 'openai'] } })));
+  });
+});
+
 describe('normalizeSearchMaxResults', () => {
   it('clamps to [1, 10] and defaults non-numbers', () => {
     expect(normalizeSearchMaxResults(undefined)).toBe(5);

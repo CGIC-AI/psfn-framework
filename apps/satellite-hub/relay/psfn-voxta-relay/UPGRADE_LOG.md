@@ -1,5 +1,17 @@
 # Relay dependency upgrade log
 
+Date: 2026-12-24.
+
+## Microsoft.AspNetCore.SignalR.Client 8.0.32 → 8.0.34
+
+Servicing update, no API or call-site change. Published
+[November 10, 2026](https://github.com/dotnet/aspnetcore/releases/tag/v8.0.34).
+The locked single-file analyzer (`Microsoft.NET.ILLink.Tasks`) follows the SDK's
+own runtime patch, so a locked restore needs the matching SDK: 8.0.134 (or
+8.0.428) for this lock. Validated with SDK 8.0.134 and runtime 8.0.34.
+
+---
+
 Date: 2026-10-23. Project: PsfnVoxtaRelay, C# / .NET 8.
 Tracked work: psfn-framework-zbbxj.10.
 

@@ -13,7 +13,7 @@
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="[8.0.32]" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="[8.0.34]" />
     <PackageReference Include="NAudio" Version="2.2.1" />
   </ItemGroup>
 

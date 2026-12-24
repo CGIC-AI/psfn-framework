@@ -4,47 +4,47 @@
     "net8.0": {
       "Microsoft.AspNetCore.Connections.Abstractions": {
         "type": "Transitive",
-        "resolved": "8.0.32",
-        "contentHash": "99C0Pw22j0917Hmt21Yk2IPgTf3Atx9lh9D5cnCf5TGZ7iUUfdD1kPNg/LFyxdIzE27oG2LkkgWP7eDsLILQIw==",
+        "resolved": "8.0.34",
+        "contentHash": "fr9GYwfv7T+61Mm9pN+6m4fEeiC4gNhE1bPIYMetinR2zVyvxmUJ8xtWLCq4pMYe6ZA9qo5IMIuu7IlPVJXrJg==",
         "dependencies": {
-          "Microsoft.Extensions.Features": "8.0.32",
+          "Microsoft.Extensions.Features": "8.0.34",
           "System.IO.Pipelines": "8.0.0"
         }
       },
       "Microsoft.AspNetCore.Http.Connections.Client": {
         "type": "Transitive",
-        "resolved": "8.0.32",
-        "contentHash": "riH2thn4xzrKiCmuH4YRZ77oToxHZmCEaJst56k63pVswi0p1A2/7gbLMjUzeQOI81cEV0sRZnwdrVz1DOZ5uA==",
+        "resolved": "8.0.34",
+        "contentHash": "gU92+8nzgVniLPHQ6/ZIr5qVqAcfEbRX4S2B9L80n2fF7PzRNCf5EgwSWZscS4vNM4sC/QIbXWlsRMc9MXBG3g==",
         "dependencies": {
-          "Microsoft.AspNetCore.Http.Connections.Common": "8.0.32",
+          "Microsoft.AspNetCore.Http.Connections.Common": "8.0.34",
           "Microsoft.Extensions.Logging.Abstractions": "8.0.3",
           "Microsoft.Extensions.Options": "8.0.2"
         }
       },
       "Microsoft.AspNetCore.Http.Connections.Common": {
         "type": "Transitive",
-        "resolved": "8.0.32",
-        "contentHash": "1KG2+fyhRL231t5fFCtL7Bz5NCRAIACKIIBFnHteM6hkL2rlHUXbEOarWX5E7pnWU05yFyY/yjasLWm4Q9uApw==",
+        "resolved": "8.0.34",
+        "contentHash": "bGr2szj86nvoywJfZBjBPz0IQ3ON+n+QOGola0Tk1AFN7KUexRCMMC/sLjDRRgVS/7cX0GHtFj7MCzPDTyEMUg==",
         "dependencies": {
-          "Microsoft.AspNetCore.Connections.Abstractions": "8.0.32"
+          "Microsoft.AspNetCore.Connections.Abstractions": "8.0.34"
         }
       },
       "Microsoft.AspNetCore.SignalR.Client": {
         "type": "Transitive",
-        "resolved": "8.0.32",
-        "contentHash": "57e2LoH5kyGQnPcM9y2scHorg/1c7FdxurBB5vFRV5Vbz/4X7zoChqZRV1k33McYVvP7zX7kqkJ3dQTkxE/Oow==",
+        "resolved": "8.0.34",
+        "contentHash": "Z49bJC7HUjrBIQ5rXkOvzCYjx6T6TH/PrcFqOB4OhsBXYjJgw4JMrqisZGQK6gKsFaxAHnQ1V6HU1YJCzXnSbA==",
         "dependencies": {
-          "Microsoft.AspNetCore.Http.Connections.Client": "8.0.32",
-          "Microsoft.AspNetCore.SignalR.Client.Core": "8.0.32"
+          "Microsoft.AspNetCore.Http.Connections.Client": "8.0.34",
+          "Microsoft.AspNetCore.SignalR.Client.Core": "8.0.34"
         }
       },
       "Microsoft.AspNetCore.SignalR.Client.Core": {
         "type": "Transitive",
-        "resolved": "8.0.32",
-        "contentHash": "rf5/yrFwEMXHXc8novvNBgNC6ouUSoqfvQQYP35D+jrd3ZwqpDYSGgRZ/2j+XXvpLnQtQCo1BFu8PzvLtJ3FMw==",
+        "resolved": "8.0.34",
+        "contentHash": "oEx48tGld9jP+b85Rvk3QseBEhqHOwIA0x5VyDvDkZBKh55v9GhIFcXmeKpjUAa1Jfk15iKO5MC2LxgReF3fjw==",
         "dependencies": {
-          "Microsoft.AspNetCore.SignalR.Common": "8.0.32",
-          "Microsoft.AspNetCore.SignalR.Protocols.Json": "8.0.32",
+          "Microsoft.AspNetCore.SignalR.Common": "8.0.34",
+          "Microsoft.AspNetCore.SignalR.Protocols.Json": "8.0.34",
           "Microsoft.Extensions.DependencyInjection": "8.0.1",
           "Microsoft.Extensions.Logging": "8.0.1",
           "System.Threading.Channels": "8.0.0"
@@ -52,19 +52,19 @@
       },
       "Microsoft.AspNetCore.SignalR.Common": {
         "type": "Transitive",
-        "resolved": "8.0.32",
-        "contentHash": "GLmNeHYPJoZdcGHN/ukDjSipdcKu0c8AmWCal9nm1yevSRlTEObrOyHPPpJMUtPGvpcXfn465tprJ2EZNTnyAA==",
+        "resolved": "8.0.34",
+        "contentHash": "uZYFV5VnMxLGbdAMs6o+zd11/M1a10k06dCvNtSPj2EYTd8bXMtBtvIO57S2OkglaBp6SMkbowK6vivvLojZ6Q==",
         "dependencies": {
-          "Microsoft.AspNetCore.Connections.Abstractions": "8.0.32",
+          "Microsoft.AspNetCore.Connections.Abstractions": "8.0.34",
           "Microsoft.Extensions.Options": "8.0.2"
         }
       },
       "Microsoft.AspNetCore.SignalR.Protocols.Json": {
         "type": "Transitive",
-        "resolved": "8.0.32",
-        "contentHash": "e2uccBdjaRpUaYLEGXvgth1xZsPjh38qOohft/NkPTFr4qwpD9W1CVGuOZnJnlaL3JHgpidFqYtkSsf6EMbZEw==",
+        "resolved": "8.0.34",
+        "contentHash": "auFD1HcdINHbSlof4wkjmteA8agMPdpO/TnrW60vih+bT3oB8NeP/4hn08+MttTtg6BxnzWifPNjQh9AEV26jg==",
         "dependencies": {
-          "Microsoft.AspNetCore.SignalR.Common": "8.0.32"
+          "Microsoft.AspNetCore.SignalR.Common": "8.0.34"
         }
       },
       "Microsoft.Extensions.DependencyInjection": {
@@ -82,8 +82,8 @@
       },
       "Microsoft.Extensions.Features": {
         "type": "Transitive",
-        "resolved": "8.0.32",
-        "contentHash": "EIAf4swX7/sUjllZ4B3qE6oHy47YK8Bkge5vYdP/pxWmsRPmmt2bNMRMKbIp0vDdnDBlXpuM28wc/n02MxKe/g=="
+        "resolved": "8.0.34",
+        "contentHash": "cMnYbfFxX8yz7mO0I8KVrD2V5gnTVJK3MscM3Qivs1WlDmAm1WeH50OMAa5jHyjtyV5V43vphs1+yPUDAy2NMg=="
       },
       "Microsoft.Extensions.Logging": {
         "type": "Transitive",
@@ -209,7 +209,7 @@
       "psfnvoxtarelay": {
         "type": "Project",
         "dependencies": {
-          "Microsoft.AspNetCore.SignalR.Client": "[8.0.32, 8.0.32]",
+          "Microsoft.AspNetCore.SignalR.Client": "[8.0.34, 8.0.34]",
           "NAudio": "[2.2.1, )"
         }
       }

@@ -3891,7 +3891,7 @@ describe('SessionManager', () => {
 
     // Precondition: the compaction decision genuinely triggers (>4 entries and
     // over budget) — this is not a no-op path.
-    const captured = mgr.captureAutoCompactionRecentEntries({ channelId: 'ch1', now: new Date() });
+    const captured = mgr.captureAutoCompactionRecentEntries({ channelId: 'ch1' });
     expect(captured.length).toBeGreaterThan(4);
 
     await runScheduledCompaction(mgr, mockLLM);
@@ -3956,7 +3956,6 @@ describe('SessionManager', () => {
     const captured = mgr.captureAutoCompactionRecentEntries({
       channelId: 'ch1',
       maxSessionEntryId: sourceEntryId!,
-      now: new Date(),
     });
 
     expect(captured.map(entry => entry.content)).toEqual([

@@ -473,12 +473,10 @@ async function runPostTurnBackgroundWork(
   }
   if (payload.kind === 'auto_compaction') {
     const maxSessionEntryId = requireMaxSessionEntryId(payload.source);
-    const snapshotAt = new Date();
     const captureParams = {
       adaptiveProfile: payload.adaptiveProfile,
       turnBudgetCharacteristics: payload.turnBudgetCharacteristics,
       maxSessionEntryId,
-      now: snapshotAt,
     } as const;
     await withStableConsumedSnapshot(
       input,

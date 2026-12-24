@@ -19,7 +19,7 @@ import {
   resolveSessionHistoryBudget,
 } from '../../../shared/context-budget.js';
 import { shouldPersistSessionChannel } from './compaction-boundary-store.js';
-import { collectRecentEntriesWithinTokenBudget } from '../manager-primitives.js';
+import { collectRecentEntriesWithinTokenBudget, isNonConversationalSessionEntry } from '../manager-primitives.js';
 import { applyObservationMasking, DEFAULT_OBSERVATION_MASKING_WINDOW } from './context-builder.js';
 import { runAutoCompaction } from './compaction-service.js';
 import { applyFocusCompactionRanges, type FocusCompactionRange } from '../focus-knowledge.js';
@@ -37,6 +37,7 @@ import type { createComponentLogger } from '../../../shared/logger.js';
 
 type Log = ReturnType<typeof createComponentLogger>;
 
+const MAX_ENTRIES_BEHIND_WINDOW = 512;
 
 export interface AutoCompactionLaneDeps {
   config: SubstrateConfig;
@@ -233,15 +234,19 @@ export class AutoCompactionLane {
             )
           ),
         };
+    // Not narrowed to the time this turn asks about, as a prompt is: the cut hides
+    // every message before it, whatever the turn was about.
     const collected = collectRecentEntriesWithinTokenBudget({
       store: boundedStore,
       channelId: resolvedChannelId,
       estimatedCount: historyBudget.estimatedCount,
       tokenBudget: historyBudget.tokenBudget,
-      turnBudgetCharacteristics: params.turnBudgetCharacteristics,
-      ...(params.now ? { now: params.now } : {}),
     });
-    let recent = collected.sourceEntries ?? collected.entries;
+    const window = collected.sourceEntries ?? collected.entries;
+    let recent = [
+      ...this.captureBehindWindow(resolvedChannelId, window, historyBudget.tokenBudget),
+      ...window,
+    ];
     // A compaction summary is a served surface: never let it reintroduce room
     // content from before the current presence window.
     const roomWindow = this.deps.resolveRoomContentWindow(resolvedChannelId);
@@ -257,5 +262,38 @@ export class AutoCompactionLane {
       recent,
       this.deps.config.observationMaskingWindow ?? DEFAULT_OBSERVATION_MASKING_WINDOW,
     ).entries;
+  }
+
+  /**
+   * What stands between the last cut and the window: one long turn can fill the
+   * window before it reaches back that far. These messages were in the prompt until
+   * now, so they fit one more budget. What does not fit is a backlog from a time
+   * without compactions; it left the prompt long ago and stays out.
+   */
+  private captureBehindWindow(
+    channelId: string,
+    window: readonly SessionEntry[],
+    tokenBudget: number,
+  ): SessionEntry[] {
+    const [first] = window;
+    if (first === undefined) return [];
+    const behind = applyObservationMasking(
+      this.deps.compactionBoundaryStore
+        .getEntriesBefore(channelId, first.id, MAX_ENTRIES_BEHIND_WINDOW)
+        .filter(entry => !isNonConversationalSessionEntry(entry)),
+      0,
+    ).entries;
+    let room = tokenBudget;
+    const lastLeftOut = behind.findLastIndex((entry) => {
+      room -= countTokens(entry.content);
+      return room < 0;
+    });
+    if (lastLeftOut >= 0) {
+      this.deps.log.warn('Compaction leaves an old backlog out of its summary', {
+        channelId,
+        atLeast: lastLeftOut + 1,
+      });
+    }
+    return behind.slice(lastLeftOut + 1);
   }
 }

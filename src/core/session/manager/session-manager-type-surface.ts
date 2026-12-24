@@ -44,7 +44,6 @@ export type AutoCompactionRecentEntriesCaptureParams = Pick<
   'channelId' | 'adaptiveProfile' | 'turnBudgetCharacteristics'
 > & {
   maxSessionEntryId?: number;
-  now?: Date;
 };
 
 export interface TurnSessionContextCaptureParams {

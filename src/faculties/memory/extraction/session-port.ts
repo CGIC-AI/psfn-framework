@@ -8,6 +8,6 @@ export type ExtractionSessionReader = Pick<
 export type MemoryExtractionSessionPort = ExtractionSessionReader & Pick<
   SessionManager,
   | 'getMessageCount'
-  | 'resolveSessionChannelId'
+  | 'resolveStoredSessionId'
   | 'isSessionRetiredOrQuarantined'
 >;

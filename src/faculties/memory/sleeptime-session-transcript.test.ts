@@ -121,11 +121,10 @@ describe('sleeptime transcript loading through the real session store (5qipi)', 
     const { workset, failures, done } = makeWorkset(items);
     // The day-transcript loader, observed without replacing it.
     const loader = vi.spyOn(manager, 'getRecentMessagesAtOrBefore');
-    // The consolidator and dream pass read through the reader composition
-    // wires for them (`storedSessionTranscriptReader`).
+    // The consolidator and dream pass read the plain way.
     const stageReads: SessionEntry[][] = [];
     const readForStage = async (input: { sessionId: string }) => {
-      stageReads.push(manager.storedSessionTranscriptReader.getRecentMessages(input.sessionId, 50));
+      stageReads.push(manager.getRecentMessages(input.sessionId, 50));
       return { ran: false };
     };
     const agent = new SleeptimeMemoryAgent({

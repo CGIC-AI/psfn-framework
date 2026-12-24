@@ -1237,7 +1237,7 @@ async function composeCompanionRuntime(
       },
     },
   });
-  const sleepConsolidator = new SleepCycleEpisodeConsolidator(firstPersonPreservingEpisodicStore, sessionManager.storedSessionTranscriptReader, llmProvider, {
+  const sleepConsolidator = new SleepCycleEpisodeConsolidator(firstPersonPreservingEpisodicStore, sessionManager, llmProvider, {
     reviewWindowMs: schedulerConfig.sleepConsolidation.reviewWindowDays * MS_PER_DAY,
     refinementWindowMs: schedulerConfig.sleepConsolidation.refinementWindowHours * MS_PER_HOUR,
     adjacencyGapMs: schedulerConfig.sleepConsolidation.adjacencyGapMinutes * MS_PER_MINUTE,
@@ -1287,7 +1287,7 @@ async function composeCompanionRuntime(
       companionAuthoredEpisodicStore.updateCompanionAuthoredEpisode(input)
     ),
   }, agentLoop, {
-    transcriptReader: sessionManager.storedSessionTranscriptReader,
+    transcriptReader: sessionManager,
     contactTrust: {
       resolveTrustRanks: async (contactIds) => {
         const entries = await Promise.all(contactIds.map(async (contactId) => {

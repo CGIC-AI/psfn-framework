@@ -366,7 +366,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       compressionGuidelineRuntime: this.compressionGuidelineRuntime,
       getCoreMemoryProvider: () => this.coreMemoryProvider,
       assertMutableSessionReadAllowed: (callSite) => this.assertMutableSessionReadAllowed(callSite),
-      resolveSessionChannelId: (channelId) => this.resolveSessionChannelId(channelId),
+      resolveStoredSessionId: (sessionId) => this.resolveStoredSessionId(sessionId),
       resolveCompactionPromptText: (basePrompt) => this.resolveCompactionPromptText(basePrompt),
       buildCoreMemoryFormatContext: (scope) => this.buildCoreMemoryFormatContext(scope),
       resolveConversationScopeForResolvedChannel: (resolvedChannelId, input) => this.resolveConversationScopeForResolvedChannel(resolvedChannelId, input),
@@ -467,18 +467,24 @@ export class SessionManager implements SessionManagerTypeSurface {
   }
 
   /**
-   * A stored session id (a workset item, an episode span) names one session:
-   * only its deterministic source route may redirect it. The mutable API active
-   * context that `session new|resume` sets steers ingress, so following it here
-   * would read whichever session the companion last switched to
-   * (psfn-framework-5qipi).
+   * The session an id names, which is what reads and notes go by. An id names
+   * itself, with two exceptions: a channel that was reset names its current
+   * session, and the channel of the turn in progress names the session that
+   * turn was admitted to. The active context `session new|resume` sets is not
+   * one of them. It steers ingress alone, so a workset item, an episode span or
+   * a wake target never turns into the session the companion last switched to
+   * (psfn-framework-5qipi, -sjc5b).
    */
-  private resolveStoredSessionId(sessionId: string): string {
-    return this.sessionRouteStore.resolve(sessionId) ?? sessionId;
+  resolveStoredSessionId(sessionId: string): string {
+    const routedSessionId = this.sessionRouteStore.resolve(sessionId);
+    if (routedSessionId) return routedSessionId;
+    const capturedOwner = getCapturedSessionOwnerIdentity(this);
+    return capturedOwner?.sourceChannelId === sessionId ? capturedOwner.logicalSessionId : sessionId;
   }
 
   /**
-   * Mutable active-context resolution is an ingress operation. Admitted work
+   * The session a message arriving on this channel belongs to right now.
+   * Mutable active-context resolution is an ingress operation: admitted work
    * receives CapturedSessionReads instead and cannot call this through its
    * narrowed turn-runtime contract.
    */
@@ -700,8 +706,7 @@ export class SessionManager implements SessionManagerTypeSurface {
    */
   hasPendingAutoCompaction(channelId: string): boolean {
     this.assertMutableSessionReadAllowed('SessionManager.hasPendingAutoCompaction');
-    const resolvedChannelId = this.resolveSessionChannelId(channelId);
-    return this.pendingAutoCompactions.has(resolvedChannelId);
+    return this.pendingAutoCompactions.has(this.resolveStoredSessionId(channelId));
   }
 
   listRecentSessions(limit?: number, offset = 0): SessionActivitySummary[] {
@@ -1345,14 +1350,14 @@ export class SessionManager implements SessionManagerTypeSurface {
   }
 
   hasRecordedTurn(channelId: string, turnId: string): boolean {
-    const resolvedChannelId = this.resolveSessionChannelId(channelId);
+    const resolvedChannelId = this.resolveStoredSessionId(channelId);
     // Recovery markers must not age out behind an arbitrary recent-turn cap:
     // an old lost acknowledgement can replay after any number of newer turns.
     return this.store.findTurnRecord(resolvedChannelId, turnId)?.status === 'completed';
   }
 
   findRecordedTurn(channelId: string, turnId: string): TurnRecord | null {
-    const resolvedChannelId = this.resolveSessionChannelId(channelId);
+    const resolvedChannelId = this.resolveStoredSessionId(channelId);
     return this.store.findTurnRecord(resolvedChannelId, turnId);
   }
 
@@ -1485,7 +1490,7 @@ export class SessionManager implements SessionManagerTypeSurface {
   getRoleEnvelopeRefsForEntries(channelId: string, sessionEntryIds: readonly number[]): string[] {
     this.assertMutableSessionReadAllowed('SessionManager.getRoleEnvelopeRefsForEntries');
     return this.getRoleEnvelopeRefsForEntriesForResolvedChannel(
-      this.resolveSessionChannelId(channelId),
+      this.resolveStoredSessionId(channelId),
       sessionEntryIds,
     );
   }
@@ -1565,7 +1570,7 @@ export class SessionManager implements SessionManagerTypeSurface {
     channelId: string,
   ): Promise<{ maxEntryId: number; lastMessageEntryId: number | null } | null> {
     this.assertMutableSessionReadAllowed('SessionManager.reconcileSessionChannelFromDisk');
-    return await this.store.reloadChannelFromDisk(this.resolveSessionChannelId(channelId));
+    return await this.store.reloadChannelFromDisk(this.resolveStoredSessionId(channelId));
   }
 
   /**
@@ -1769,6 +1774,16 @@ export class SessionManager implements SessionManagerTypeSurface {
     });
   }
 
+  /** A note belongs in the session it was addressed to; only `record*` follows ingress. */
+  private resolveNoteTarget(
+    channelId: string,
+    sourceChannelId: string | undefined,
+  ): ReturnType<SessionManager['resolveSessionWriteTarget']> {
+    return sourceChannelId === undefined
+      ? this.resolveSessionWriteTarget(this.resolveStoredSessionId(channelId), channelId)
+      : this.resolveSessionWriteTarget(channelId, sourceChannelId);
+  }
+
   /** Append a system note to a session's internal lane. Hidden from ordinary context builds. */
   appendSystemNote(
     channelId: string,
@@ -1776,8 +1791,7 @@ export class SessionManager implements SessionManagerTypeSurface {
     source = 'appendSystemNote',
     sourceChannelId?: string,
   ): void {
-    const target = this.resolveSessionWriteTarget(channelId, sourceChannelId);
-    const { resolvedChannelId, originChannelId } = target;
+    const { resolvedChannelId, originChannelId } = this.resolveNoteTarget(channelId, sourceChannelId);
     if (!shouldPersistSessionChannel(resolvedChannelId)) return;
     this.appendInternalSystemNote(resolvedChannelId, note, source, originChannelId);
   }
@@ -1841,7 +1855,7 @@ export class SessionManager implements SessionManagerTypeSurface {
     source = 'appendContextSystemNote',
     sourceChannelId?: string,
   ): void {
-    const { resolvedChannelId, originChannelId } = this.resolveSessionWriteTarget(channelId, sourceChannelId);
+    const { resolvedChannelId, originChannelId } = this.resolveNoteTarget(channelId, sourceChannelId);
     if (!shouldPersistSessionChannel(resolvedChannelId)) return;
     this.store.append({
       channelId: resolvedChannelId,
@@ -1862,14 +1876,13 @@ export class SessionManager implements SessionManagerTypeSurface {
   }
 
   getRecentSessionEntries(channelId: string, limit: number): SessionEntry[] {
-    const resolvedChannelId = this.resolveSessionChannelId(channelId);
-    return this.store.getRecent(resolvedChannelId, limit);
+    return this.store.getRecent(this.resolveStoredSessionId(channelId), limit);
   }
 
   /** The latest assistant entry recorded for the turn triggered by `sourceMessageId`. */
   findAssistantEntryForSourceMessage(channelId: string, sourceMessageId: string): SessionEntry | null {
     return this.store.findLatestEntries(
-      this.resolveSessionChannelId(channelId),
+      this.resolveStoredSessionId(channelId),
       (entry) => entry.role === 'assistant'
         && resolveSessionEntryTurnContext(entry).sourceMessageId === sourceMessageId,
       1,
@@ -1881,7 +1894,7 @@ export class SessionManager implements SessionManagerTypeSurface {
     sourceMessageId: string,
   ): { content: string; correlation: IcpConversationCorrelation; recoveryResponse: AgentResponse } | null {
     const entries = this.store.findLatestEntries(
-      this.resolveSessionChannelId(channelId),
+      this.resolveStoredSessionId(channelId),
       (entry) => entry.role === 'assistant'
         && resolveSessionEntryTurnContext(entry).sourceMessageId === sourceMessageId,
       1,
@@ -1907,7 +1920,7 @@ export class SessionManager implements SessionManagerTypeSurface {
     channelId: string,
     sourceMessageId: string,
   ): IcpDeliveryObservation | null {
-    const resolvedChannelId = this.resolveSessionChannelId(channelId);
+    const resolvedChannelId = this.resolveStoredSessionId(channelId);
     const entries = this.store.findLatestEntries(
       resolvedChannelId,
       entry => entry.role === 'system'
@@ -1929,7 +1942,7 @@ export class SessionManager implements SessionManagerTypeSurface {
   ): RecordedCompanionSourceMessage | null {
     const entry = this.findRecordedSourceMessageEntry(channelId, sourceMessageId);
     if (!entry) return null;
-    const resolvedChannelId = this.resolveSessionChannelId(channelId);
+    const resolvedChannelId = this.resolveStoredSessionId(channelId);
     if (typeof entry.authorId !== 'string' || !entry.authorId.trim()
       || typeof entry.authorName !== 'string' || !entry.authorName.trim()
       || !Number.isFinite(entry.timestamp) || entry.timestamp <= 0) {
@@ -1956,9 +1969,8 @@ export class SessionManager implements SessionManagerTypeSurface {
     channelId: string,
     sourceMessageId: string,
   ): SessionEntry | null {
-    const resolvedChannelId = this.resolveSessionChannelId(channelId);
     const entries = this.store.findLatestEntries(
-      resolvedChannelId,
+      this.resolveStoredSessionId(channelId),
       (entry) => {
         if (entry.role !== 'user' && entry.role !== 'system') return false;
         if (!entry.metadata?.includes(sourceMessageId)) return false;
@@ -2134,7 +2146,7 @@ export class SessionManager implements SessionManagerTypeSurface {
    */
   renderActiveCoreMemoryBlock(channelId: string): string {
     if (!this.coreMemoryProvider) return '';
-    const resolvedChannelId = this.resolveSessionChannelId(channelId);
+    const resolvedChannelId = this.resolveStoredSessionId(channelId);
     let userId: string | undefined;
     let channelVisibility: string | undefined;
     const recent = this.store.getRecent(resolvedChannelId, 50);
@@ -2230,7 +2242,7 @@ export class SessionManager implements SessionManagerTypeSurface {
   getRecentMessages(channelId: string, limit?: number): SessionEntry[] {
     this.assertMutableSessionReadAllowed('SessionManager.getRecentMessages');
     return this.getRecentMessagesForResolvedChannel(
-      this.resolveSessionChannelId(channelId),
+      this.resolveStoredSessionId(channelId),
       limit,
     );
   }
@@ -2262,7 +2274,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       throw new Error('Conversation evidence window limit must be a positive safe integer');
     }
 
-    const resolvedChannelId = this.resolveSessionChannelId(channelId);
+    const resolvedChannelId = this.resolveStoredSessionId(channelId);
     const matched = this.deliveryProjectionStore.findLatestEntries(
       resolvedChannelId,
       entry => (
@@ -2315,10 +2327,7 @@ export class SessionManager implements SessionManagerTypeSurface {
     }).entries;
   }
 
-  /**
-   * `maxEntryId` is a revision in one session's entry-id space, so the session
-   * is resolved as a stored id, never through the mutable active context.
-   */
+  /** `maxEntryId` is a revision in this session's entry-id space. */
   getRecentMessagesAtOrBefore(
     channelId: string,
     maxEntryId: number,
@@ -2331,19 +2340,6 @@ export class SessionManager implements SessionManagerTypeSurface {
       limit,
     );
   }
-
-  /**
-   * Transcript reads for background passes keyed by a stored session id (the
-   * sleeptime stages, the dream pass). Same entries as `getRecentMessages`, but
-   * the session is resolved as a stored id.
-   */
-  readonly storedSessionTranscriptReader = {
-    getRecentMessages: (sessionId: string, limit: number): SessionEntry[] => {
-      this.assertMutableSessionReadAllowed('SessionManager.storedSessionTranscriptReader');
-      return this.getRecentMessagesForResolvedChannel(this.resolveStoredSessionId(sessionId), limit);
-    },
-    getJournalSessionGroup: (sessionId: string): JournalSessionGroup => this.getJournalSessionGroup(sessionId),
-  };
 
   private getRecentMessagesAtOrBeforeForResolvedChannel(
     resolvedChannelId: string,
@@ -2401,8 +2397,7 @@ export class SessionManager implements SessionManagerTypeSurface {
   }
 
   getMessageCount(channelId: string): number {
-    const resolvedChannelId = this.resolveSessionChannelId(channelId);
-    return this.store.count(resolvedChannelId);
+    return this.store.count(this.resolveStoredSessionId(channelId));
   }
 
   getLatestCompactionSourceRange(

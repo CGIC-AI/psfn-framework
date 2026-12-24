@@ -352,7 +352,7 @@ describe('registerGatewayMessageHandlers', () => {
     expect(message.timestamp).toBeInstanceOf(Date);
     expect(harness.trackSessionActivity).toHaveBeenCalledWith(message);
     expect(harness.log.info).toHaveBeenCalledWith(
-      'Message from User: hello from api...',
+      'Message received',
       {
         channelId: 'discord:general',
         attachmentCount: 1,
@@ -366,6 +366,22 @@ describe('registerGatewayMessageHandlers', () => {
       expect(harness.gateway.discordSend).toHaveBeenCalledWith('discord:general', 'discord response');
     });
   });
+
+  it.each(['onHandleMessage', 'onDiscordMessage', 'onCompanionMessage'] as const)(
+    'logs a message from %s without its author or its text',
+    async (route) => {
+      const harness = createHarness();
+
+      await harness[route](makeMessage({ authorName: 'Invented Author', content: 'invented private words' }));
+
+      const lines = harness.log.info.mock.calls;
+      expect(lines).toContainEqual([
+        expect.stringMatching(/essage received$/),
+        expect.objectContaining({ channelId: 'api:test-channel' }),
+      ]);
+      expect(JSON.stringify(lines)).not.toMatch(/Invented|invented/);
+    },
+  );
 
   it('records a delivered discord reply with the outbound reply guard (psfn-framework-mdxu)', async () => {
     const outboundReplyGuard = {

@@ -719,27 +719,6 @@
       "note": "Code-owned protocol and safety ceiling matching Discord's 2,000-character message limit; it bounds untrusted prompt input independently of operator tuning."
     },
     {
-      "file": "src/app/agent/gateway-message-handlers.ts",
-      "name": "registerGatewayMessageHandlers.$call:truncation:slice.arg1#1",
-      "value": "50",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/app/agent/gateway-message-handlers.ts",
-      "name": "registerGatewayMessageHandlers.$call:truncation:slice.arg1#2",
-      "value": "50",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/app/agent/gateway-message-handlers.ts",
-      "name": "registerGatewayMessageHandlers.processMessage.$call:truncation:slice.arg1#1",
-      "value": "50",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
       "file": "src/app/agent/human-relay-response-path.ts",
       "name": "createTargetHumanRelayReturn.created.targetEgressGate.policyRef",
       "value": "'cogsec:human-relay:single-attributed-source'",

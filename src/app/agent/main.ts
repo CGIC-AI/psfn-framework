@@ -145,6 +145,7 @@ import {
   createSignalShutdownHandler,
   installSignalHandlers,
   registerProcessErrorHandlers,
+  FATAL_ERROR_MESSAGE,
 } from '../startup/support/signal-shutdown.js';
 import { buildAgentControlPlane } from './control-plane.js';
 import type { AgentControlPlaneShutdownTargets } from './control-plane.js';
@@ -2074,7 +2075,7 @@ async function main(): Promise<void> {
 }
 
 runWithPostgresPoolOwner(postgresPoolOwner, main).catch(async (err) => {
-  log.error('Fatal error', { error: String(err) });
+  log.error(FATAL_ERROR_MESSAGE, { error: err });
   await postgresPoolOwner.close().catch(() => undefined);
   process.exit(1);
 });

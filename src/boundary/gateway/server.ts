@@ -51,6 +51,7 @@ import { GatewayRuntimeHealthTracker } from './runtime-health.js';
 import { evaluatePolicy } from './policy.js';
 import type { ApiChatCompletionRpcResult } from '../../channels/api/types.js';
 import { createCanaryEgressGuard, type CanaryEgressGuard } from './canary-egress-guard.js';
+import { createRpcFailureListeners } from './rpc-failure-log.js';
 import type { GardenQueueName } from '../../shared/event-bus.js';
 import type {
   ConfirmationQueueEntry,
@@ -644,11 +645,8 @@ export class GatewayServer {
     const rpcClient = new GatewayRpcClient((request) => {
       if (!conn.send(request)) throw new Error('Gateway RPC outbound frame rejected');
     });
-    const serverAndClient = new JSONRPCServerAndClient(
-      new JSONRPCServer({ errorListener: () => log.error('Gateway RPC method execution failed') }),
-      rpcClient,
-      { errorListener: () => log.error('Gateway RPC message processing failed') },
-    );
+    const failures = createRpcFailureListeners(log);
+    const serverAndClient = new JSONRPCServerAndClient(new JSONRPCServer(failures.method), rpcClient, failures.message);
     this.rpcMethods.registerMethods(serverAndClient, conn);
     this.rpcClients.set(conn, serverAndClient);
     if (!this.multiCompanion.enabled) {

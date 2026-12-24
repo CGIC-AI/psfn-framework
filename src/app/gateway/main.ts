@@ -78,6 +78,7 @@ import {
   createSignalShutdownHandler,
   installSignalHandlers,
   registerProcessErrorHandlers,
+  FATAL_ERROR_MESSAGE,
 } from '../startup/support/signal-shutdown.js';
 import { resolveGatewayApiSurfaceBindings, startOptionalGatewayApiServer } from './api-surface.js';
 import { listExternalChannelAdapters } from '../../channels/external/plugin.js';
@@ -1509,7 +1510,7 @@ function serializeMessage(msg: SubstrateMessage): Record<string, unknown> {
 }
 
 runWithPostgresPoolOwner(postgresPoolOwner, main).catch(async (err) => {
-  log.error('Fatal error', { error: String(err) });
+  log.error(FATAL_ERROR_MESSAGE, { error: err });
   await postgresPoolOwner.close().catch(() => undefined);
   process.exit(1);
 });

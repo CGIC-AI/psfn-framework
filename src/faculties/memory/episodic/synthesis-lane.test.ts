@@ -1315,8 +1315,8 @@ describe('EpisodeSynthesisLane', () => {
     // Log transports keep the per-session record but never free-text error
     // detail (zbbxj.5); the thrown AggregateError still carries inner causes.
     expect(failureLogs.map(record => record.context)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ revision: 1, error: '[REDACTED_CONTENT]' }),
-      expect.objectContaining({ revision: 2, error: '[REDACTED_CONTENT]' }),
+      expect.objectContaining({ revision: 1, error: 'rate_limited [REDACTED_ERROR_DETAIL]' }),
+      expect.objectContaining({ revision: 2, error: '[REDACTED_ERROR_DETAIL]' }),
     ]));
     expect(JSON.stringify(failureLogs)).not.toContain('upstream rate limit');
     expect(JSON.stringify(failureLogs)).not.toContain('segmentation schema mismatch');

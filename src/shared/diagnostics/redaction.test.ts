@@ -76,6 +76,61 @@ describe('shared secret redaction', () => {
   });
 });
 
+describe('facts an operator needs from a log line', () => {
+  it('keeps the ids, codes and model names that place a failure', () => {
+    const line = {
+      channelId: 'discord:dm-example', sessionId: '4812#2026_9_13_1', turnId: 'turn-a', actionId: 'action-a',
+      requestId: 'automata-bus-review:4812#2026_9_13_1:post_turn_appraisal:1:attempt',
+      originStage: 'free_time.chooser', callType: 'background', errorCategory: 'empty_response', method: 'llm.chat',
+      failedModel: 'example/model-v4.1-flash', nextProvider: 'openrouter', ownerFile: 'models.json',
+      reason: 'turn-start', skippedReason: 'weighted_thought:curiosity', riskLabels: ['prompt_injection'],
+      nextRunAt: '2026-09-13T12:28:00.000Z',
+    };
+    expect(sanitizeOperationalMetadata(line)).toEqual(line);
+  });
+
+  it('hides prose and names under those same keys, and ids that grant something or name someone', () => {
+    const hidden = {
+      channelId: 'the family channel', reason: 'because the reply was private', stage: 'she was sad', failedModel: 'a b',
+      errorCategory: 'person@example.test', skippedReason: 'Private', ownerFile: '/home/example/models.json',
+      approvalId: 'approval-a', confirmationId: 'confirmation-a', escalationId: 'escalation-a', userId: '4812', authorId: '4812',
+      documentId: 'surgery-plan', placeId: 'bedroom', title: 'diary', type: 'diary', target: 'person-a', name: 'person-a',
+    };
+    expect(sanitizeOperationalMetadata(hidden))
+      .toEqual(Object.fromEntries(Object.keys(hidden).map(key => [key, '[REDACTED_CONTENT]'])));
+  });
+
+  it('describes an error by its kind and none of its text, the same after every sink', () => {
+    const cause = Object.assign(new Error('connect ECONNREFUSED 10.0.0.1:5432 private-host'), { code: 'ECONNREFUSED' });
+    const described = sanitizeOperationalMetadata({
+      error: new TypeError('fetch failed for "private words"', { cause }),
+      lastError: 'PostgresError: connection terminated while saving "private words"',
+      err: 'Provider answered HTTP 429: private words',
+      providerError: 'The request timed out and was aborted: private words',
+      failures: [new AggregateError([new RangeError('private words')], 'private words')],
+      cause: 'read_failed',
+      parseError: 'EVERY PRIVATE WORD',
+    });
+    expect(described).toEqual({
+      error: 'TypeError ECONNREFUSED [REDACTED_ERROR_DETAIL]',
+      lastError: 'PostgresError connection_lost [REDACTED_ERROR_DETAIL]',
+      err: 'http_429 [REDACTED_ERROR_DETAIL]',
+      providerError: 'timeout cancelled [REDACTED_ERROR_DETAIL]',
+      failures: ['AggregateError RangeError [REDACTED_ERROR_DETAIL]'],
+      cause: 'read_failed',
+      parseError: '[REDACTED_ERROR_DETAIL]',
+    });
+    const { failures: _objects, ...strings } = described as Record<string, unknown>;
+    expect(sanitizeOperationalMetadata(strings)).toEqual(strings);
+  });
+
+  it('finishes on an error that is its own cause', () => {
+    const error = new RangeError('private words');
+    error.cause = error;
+    expect(sanitizeOperationalMetadata({ error })).toEqual({ error: 'RangeError [REDACTED_ERROR_DETAIL]' });
+  });
+});
+
 describe('numeric telemetry under content-shaped keys (d5e0p.18)', () => {
   it('keeps numbers and numeric lists while masking string content under the same keys', () => {
     expect(sanitizeOperationalMetadata({

@@ -189,9 +189,9 @@ async function createRig(jevAnswer: DecisionOutcome) {
       ),
     },
     delivery: {
-      send: async (channelType, channelId, content) => {
+      send: async (_channelType, channelId, content) => {
         await roomReplyOutbound.send({
-          channelType,
+          channelType: 'external',
           channelId,
           content,
           companionId: EXTERNAL_CHANNEL_TEST_COMPANION_ID,
@@ -365,6 +365,7 @@ describe('external group room through the real speaking arbiter (znqh6)', () => 
       expect(egress).toMatchObject({ action: 'reply', outcome: 'below_confidence_bar' });
       expect(egress?.confidence as number).toBeCloseTo(0.2 / 0.9, 10);
       expect(rig.adapter.pullOutbound({ protocolVersion: 1 }).messages).toEqual([]);
+      expect(rig.sessionStore.getRecent(`external:loopback:${ROOM}`, 10)).toEqual([]);
     } finally {
       await rig.close();
     }

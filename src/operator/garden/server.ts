@@ -62,7 +62,7 @@ export class AdminServer implements Lifecycle {
     };
     this.admission = resolveGardenAdmissionMode(modeSelection);
     this.companionId = config.config.companionId;
-    this.transport = new AdminServerTransport(log);
+    this.transport = new AdminServerTransport(log, config.publicOrigin);
     this.telemetryTransport = new AdminServerTelemetryTransport(
       config.eventBus,
       (req) => this.checkUpgradeAuth(req),

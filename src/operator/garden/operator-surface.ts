@@ -112,7 +112,7 @@ export class GardenOperatorSurface implements Lifecycle {
         ? { operatorConfirmationResolver: config.operatorConfirmationResolver }
         : {}),
     });
-    this.transport = new AdminServerTransport(log);
+    this.transport = new AdminServerTransport(log, config.publicOrigin);
     const handler = (req: IncomingMessage, res: ServerResponse) => this.handleRequest(req, res);
     this.server = config.fleetSsoTls
       ? createHttpsServer({

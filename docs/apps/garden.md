@@ -402,7 +402,10 @@ static adapter), served by `AdminServerTransport` from the built bundle:
 path-traversal-safe static serving with SPA fallback to `index.html`, weak
 ETags, brotli/gzip negotiation (precompressed build siblings preferred,
 on-the-fly compression memoized and capped), and cache controls that mark
-`/_app/immutable/*` as one-year immutable.
+`/_app/immutable/*` as one-year immutable. Every page document is sent with
+`no-store` and its own content-security and permissions policy
+(`src/operator/garden/browser-headers.ts`), on a single companion's server and
+behind the gateway alike.
 
 The public URL contract keeps the server-authorized companion target in the
 URL: `/companions/<companionId>/garden/...` and `/fleet`. The SvelteKit

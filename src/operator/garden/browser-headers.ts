@@ -12,3 +12,15 @@ export function gardenBrowserCsp(html = '', publicOrigin?: string): string {
     "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
   ].join('; ');
 }
+
+/**
+ * The headers one Garden document takes to the browser. A page keeps the policy
+ * it was loaded with, and a 304 does not replace it, so a document is never stored.
+ */
+export function gardenDocumentHeaders(html: string, publicOrigin?: string): Record<string, string> {
+  return {
+    'Cache-Control': 'no-store',
+    'Content-Security-Policy': gardenBrowserCsp(html, publicOrigin),
+    'Permissions-Policy': 'camera=(), display-capture=(), geolocation=(), microphone=()',
+  };
+}

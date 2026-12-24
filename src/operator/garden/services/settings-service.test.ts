@@ -1823,6 +1823,9 @@ describe('settings the running processes do not use yet', () => {
       echoTtsVoice: '',
       echoTtsPreset: '',
       obsidianCliPath: 'obsidian',
+      discordTriggerWords: '',
+      telegramAuthorizedUsers: '',
+      moaAggregatorModel: '',
     }));
 
     expect(loadSettings(root)).toMatchObject({ voiceId: '', openRouterProviderOrder: [] });
@@ -1859,16 +1862,22 @@ describe('settings the running processes do not use yet', () => {
 
   it('notices what somebody changed in the file since the processes started', async () => {
     const root = makeTempDir();
+    editSettingsFile(root, { satelliteHeartbeatStaleAfterMs: 90_000 });
     const startupRuntimeSettings = loadSettings(root);
-    // Between the start of the process and the start of its Garden.
-    editSettingsFile(root, { fsReadMaxBytes: 1_000, voiceReplySegmenter: undefined });
+    // Between the start of the process and the start of its Garden. The first setting without its
+    // line gets the default it had anyway, the second one a default the Garden does not know.
+    editSettingsFile(root, {
+      fsReadMaxBytes: 1_000,
+      voiceReplySegmenter: undefined,
+      satelliteHeartbeatStaleAfterMs: undefined,
+    });
     const service = buildService(buildConfig(root), undefined, undefined, undefined, startupRuntimeSettings);
     // And while the Garden runs.
     editSettingsFile(root, { extractionInterval: 9 });
 
     expect((await service.getSettingsData()).status.detail).toBe(
       'extractionInterval: saved, but not in use until you restart this companion. '
-      + 'fsReadMaxBytes, voiceReplySegmenter: saved, but not in use until you restart '
+      + 'fsReadMaxBytes, satelliteHeartbeatStaleAfterMs: saved, but not in use until you restart '
       + 'the gateway, the Garden and the companion.',
     );
   });

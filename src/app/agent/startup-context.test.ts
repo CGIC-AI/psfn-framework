@@ -147,7 +147,7 @@ async function saveAnyChange(
 }
 
 describe('prepareAgentStartupContext', () => {
-  function prepareContext(settingsOverlay?: Record<string, unknown>) {
+  function prepareContext(files: { settings?: Record<string, unknown>; overlay?: Record<string, unknown> } = {}) {
     const rootDir = mkdtempSync(join(tmpdir(), 'psfn-agent-startup-context-'));
     TEMP_DIRS.push(rootDir);
     const systemDataDir = join(rootDir, 'system-data');
@@ -160,8 +160,9 @@ describe('prepareAgentStartupContext', () => {
     for (const ownerFile of REQUIRED_OWNER_EXAMPLES) {
       copyOwnerExample(systemDataDir, companionDataDir, ownerFile);
     }
-    if (settingsOverlay) {
-      writeFileSync(join(companionDataDir, 'settings.overlay.json'), JSON.stringify(settingsOverlay), 'utf8');
+    if (files.settings) writeFileSync(join(systemDataDir, 'settings.json'), JSON.stringify(files.settings), 'utf8');
+    if (files.overlay) {
+      writeFileSync(join(companionDataDir, 'settings.overlay.json'), JSON.stringify(files.overlay), 'utf8');
     }
     // The companions.json fleet manifest is mandatory. A one-entry manifest is
     // the single-companion topology (multiCompanion=false).
@@ -530,7 +531,7 @@ describe('prepareAgentStartupContext', () => {
   });
 
   it('keeps a setting pinned for this companion when the shared one changes', async () => {
-    const started = prepareContext({ reasoningEffort: { chat: 'minimal' } });
+    const started = prepareContext({ overlay: { reasoningEffort: { chat: 'minimal' } } });
     const { context } = started;
 
     try {
@@ -552,6 +553,20 @@ describe('prepareAgentStartupContext', () => {
       expect(context.coreConfig.extractionInterval).toBe(3);
     } finally {
       context.stopDebugObserver();
+    }
+  });
+
+  it('does not ask for a restart when settings.json is older than some of the settings', async () => {
+    // A start fills in the ones the file does not have yet (applyMissingRuntimeSettingsDefaults).
+    const started = prepareContext({ settings: {}, overlay: { reasoningEffort: { chat: 'minimal' } } });
+
+    try {
+      const saved = await openGardenSettings(started).save({ extractionInterval: 3 });
+
+      expect(saved).toMatchObject({ ok: true, message: 'Settings updated', status: { status: 'healthy' } });
+      expect(started.context.coreConfig.extractionInterval).toBe(3);
+    } finally {
+      started.context.stopDebugObserver();
     }
   });
 

@@ -18,6 +18,7 @@ import {
   resolveReflectionMetacognitionJournalPath,
 } from '../../persistence/layout.js';
 import type { CharacterCardV2 } from '../../core/identity/types.js';
+import { createOwnerFileConfigStore } from '../../system/config/config-store.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import type { LLMProviderPort } from '../../core/agent/contracts.js';
 import { readLastActiveSession } from '../../system/lifecycle/notifications.js';
@@ -149,6 +150,8 @@ describe('createInProcessGardenAdminContract per-companion dataDir rooting (dnll
       config,
       embeddingService: null,
       promptState: createPromptStatePort({}),
+      startupRuntimeSettings: createOwnerFileConfigStore({ dataDir: systemDataDir, companionDataDir })
+        .loadEffectiveRuntimeSettings(),
     });
   }
 

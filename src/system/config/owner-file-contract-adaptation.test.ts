@@ -18,6 +18,7 @@ import {
   clearDiagnosticLogRingBufferForTests,
   getRecentDiagnosticLogRecords,
 } from '../../shared/logger.js';
+import { createOwnerFileConfigStore } from './config-store.js';
 import { invalidateCachedJsonValue } from './load-or-seed.js';
 import {
   applyMissingRuntimeSettingsDefaults,
@@ -92,6 +93,9 @@ describe('settings owner-file contract adaptation', () => {
       // The runtime-owned projection is what boot applies to SubstrateConfig.
       expect(loaded.settingsDomains.runtime[field]).toBe(expected[field]);
     }
+    // The Garden shows and compares the same values.
+    expect(createOwnerFileConfigStore({ dataDir, seedDir: SEED_DIR }).loadEffectiveRuntimeSettings())
+      .toEqual(loaded.settingsDomains.runtime);
     // In memory only: the fleet Garden mounts companion data read-only and
     // every app container runs a read-only root filesystem, so a boot that
     // rewrote the owner file would trade one crash loop for another.

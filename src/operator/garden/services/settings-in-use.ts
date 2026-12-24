@@ -86,7 +86,7 @@ export class SettingsInUse {
   findChanged(previous: EditableSettings, next: EditableSettings): SettingsFileKey[] {
     const before = getRuntimeSettingsSnapshot(this.resolve(previous));
     const after = getRuntimeSettingsSnapshot(this.resolve(next));
-    // Without a key that was there a start falls back to a default that is not known here.
+    // Gone from the file, and the seed has none: what a start falls back to is not known here.
     const wasRemoved = (key: SettingsFileKey, from: SettingsFileValues, to: SettingsFileValues) => (
       from[key] !== undefined && to[key] === undefined
     );

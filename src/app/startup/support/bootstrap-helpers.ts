@@ -39,7 +39,6 @@ import {
 } from '../../../system/config/observer-eval-sidecar-config.js';
 import {
   loadCompanionSettingsOverlay,
-  resolveEffectiveRuntimeSettings,
 } from '../../../system/config/settings-overlay.js';
 import { assertModelPurposeSelectionResolvable } from '../../../system/config/model-selection-config.js';
 import type { GatewaySystemDataWriterPort } from '../../../boundary/gateway/system-data-writer.js';
@@ -271,15 +270,11 @@ export function hydrateCanonicalStartupConfig(
     env,
   });
   assertPersistenceCutoverReady(buildPersistenceCutoverOptionsFromConfig(config, env));
-  const startupRuntimeSettings = configStore.loadStartupRuntimeSettings();
-  const { settingsDomains } = startupRuntimeSettings;
+  const { settingsDomains } = configStore.loadStartupRuntimeSettings();
   // Per-companion overlay (dnll.1): deep-merge companion-data/settings.overlay.json
   // over the global runtime settings for the whitelisted keys. Absent overlay =
   // byte-identical to the global settings.
-  const effectiveRuntimeSettings = resolveEffectiveRuntimeSettings(
-    settingsDomains.runtime,
-    companionDataDir,
-  );
+  const effectiveRuntimeSettings = configStore.loadEffectiveRuntimeSettings();
   applySettings(config, effectiveRuntimeSettings);
   bindCompanionObserverEvalSidecar(config);
   validateObserverEvalSidecarStartupConfig(config, pathSnapshot);

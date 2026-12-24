@@ -66,6 +66,19 @@ describe('settings owner-file load logging', () => {
     expect(loggerSpies.info).toHaveBeenCalledWith('Loaded saved settings');
   });
 
+  it('loads after a save what the next start will read, not what was handed in', () => {
+    const root = mkdtempSync(join(tmpdir(), 'psfn-settings-save-'));
+    roots.push(root);
+
+    saveSettings(root, { discordTriggerWords: ' ', extractionInterval: 9 });
+
+    expect(loadSettings(root)).toStrictEqual({
+      extractionInterval: 9,
+      sttProvider: 'disabled',
+      ttsProvider: 'disabled',
+    });
+  });
+
   it('strictly validates the settings-owned wiki startup hydration group', () => {
     const root = mkdtempSync(join(tmpdir(), 'psfn-settings-wiki-hydration-'));
     roots.push(root);

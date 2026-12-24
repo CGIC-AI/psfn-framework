@@ -265,14 +265,15 @@ export interface LLMModelHint extends ModelControlKnobs {
   provider?: string;
   pin?: boolean;
   /**
-   * Per-companion model selection (23pp): a models.json registry entry id
-   * (catalog slot key) chosen by the companion's settings overlay. Resolved
-   * fail-closed against the serving-side model registry — an unknown or
-   * disabled slot key rejects the call rather than silently substituting a
-   * model. Explicit `model`/`provider` hint fields take precedence over the
-   * slot selection when both are present.
+   * The models.json registry entry id (catalog slot key) that answers for this
+   * call. Alone it is a per-companion selection (23pp): the serving registry
+   * refuses the call when it has no such enabled slot. Next to an explicit
+   * `provider` and `model`, which take precedence, it says which card describes
+   * that model; a slot the serving side does not have is then ignored.
    */
   slotKey?: string;
+  /** The slot itself was chosen, not only its model: refuse the call where `slotKey` is unknown. */
+  slotRequired?: boolean;
   /**
    * The whole call may only use zero-retention endpoints. A hint can add this
    * demand to what the serving registry says, never lift it, so only `true`
@@ -1600,9 +1601,9 @@ export interface CanonicalProviderRegistry {
  * An OpenRouter slot defaults to its own model id; any other route (a coding
  * plan, a direct vendor endpoint) names the catalogue model it serves.
  * `upstreamProvider` is the OpenRouter endpoint tag whose price applies —
- * unless set, the first provider in the slot's `routing.providerOrder`, which
- * OpenRouter tries first, else the model's own vendor (the model id's author
- * slug). A bare slug matches that provider's endpoints (its standard `slug`
+ * unless set, the first provider OpenRouter is asked to try (the slot's
+ * `routing.providerOrder`, else the install's) that hosts the model, else the
+ * model's own vendor (the model id's author slug). A bare slug matches that provider's endpoints (its standard `slug`
  * endpoint first) and a full tag (`slug/variant`) exactly one.
  */
 export interface ModelRegistryPricingReference {

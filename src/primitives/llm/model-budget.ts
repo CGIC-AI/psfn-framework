@@ -69,14 +69,23 @@ export class ModelBudgetExceededError extends Error {
   }
 }
 
-function toModelKey(provider: string, model: string): string {
+interface ModelIdentity {
+  provider: string;
+  model: string;
+}
+
+/** Model ids name the same model in any case: OpenRouter serves every spelling (psfn-framework-s9z49). */
+export function sameModelIdentity(left: ModelIdentity, right: ModelIdentity): boolean {
+  return toModelKey(left) === toModelKey(right);
+}
+
+function toModelKey({ provider, model }: ModelIdentity): string {
   const normalizedProvider = provider.trim().toLowerCase();
-  const normalizedModel = normalizeModelIdForProvider(normalizedProvider, model);
-  return `${normalizedProvider}::${normalizedModel}`;
+  return `${normalizedProvider}::${normalizeModelIdForProvider(normalizedProvider, model.toLowerCase())}`;
 }
 
 function normalizeModelIdLoose(model: string): string {
-  const trimmed = model.trim();
+  const trimmed = model.trim().toLowerCase();
   return trimmed.startsWith('openrouter/')
     ? trimmed.slice('openrouter/'.length)
     : trimmed;
@@ -115,17 +124,13 @@ function resolveRegistryEntryForIdentity(
   if (identity.slotKey) {
     const byId = registry.models.find(entry => entry.id === identity.slotKey);
     if (!byId || byId.enabled === false) return undefined;
-    return toModelKey(byId.identity.provider, byId.identity.model)
-      === toModelKey(identity.provider, identity.model)
-      ? byId
-      : undefined;
+    return sameModelIdentity(byId.identity, identity) ? byId : undefined;
   }
 
-  const candidateKey = toModelKey(identity.provider, identity.model);
   const matches = registry.models.filter(
     entry => entry.enabled !== false
       && (!purpose || entry.purposes.some(tag => tag.purpose === purpose))
-      && toModelKey(entry.identity.provider, entry.identity.model) === candidateKey,
+      && sameModelIdentity(entry.identity, identity),
   );
   return matches.length === 1 ? matches[0] : undefined;
 }
@@ -314,10 +319,7 @@ export function findRegistryEntryByProviderModel(
 ): ModelRegistryEntry | undefined {
   const registry = config.modelRegistry;
   if (!registry) return undefined;
-  const targetKey = toModelKey(provider, model);
-  const matches = registry.models.filter(
-    entry => toModelKey(entry.identity.provider, entry.identity.model) === targetKey,
-  );
+  const matches = registry.models.filter(entry => sameModelIdentity(entry.identity, { provider, model }));
   return matches.length === 1 ? matches[0] : undefined;
 }
 

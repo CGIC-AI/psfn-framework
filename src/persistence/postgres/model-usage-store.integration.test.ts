@@ -1856,7 +1856,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
           runtime: mockRuntime,
         },
       );
-      const reviewer = new DefaultImageVisionReviewer(config, {
+      const reviewer = new DefaultImageVisionReviewer({
         llmProvider: llmClient,
         binaryFetcher: vi.fn(async () => ({
           dataBase64: 'AQID',

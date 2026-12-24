@@ -370,8 +370,11 @@ describe('createSubstrateStreamFn', () => {
         onText: expect.any(Function),
       }),
     );
-    expect((transport.stream.mock.calls[0]?.[0] as LLMContext).modelHint)
-      .not.toHaveProperty('slotKey');
+    // The slot key names the card that speaks for this model; without a companion's own choice it
+    // demands nothing, so a gateway that no longer has the slot still serves the model.
+    const { modelHint } = transport.stream.mock.calls[0]?.[0] as LLMContext;
+    expect(modelHint).toMatchObject({ slotKey: 'chat' });
+    expect(modelHint).not.toHaveProperty('slotRequired');
     expect(events.map((event: any) => event.type)).toEqual([
       'start',
       'text_start',
@@ -1528,6 +1531,7 @@ describe('createSubstrateStreamFn', () => {
     expect((streamAdapterMocks.transportStream.mock.calls[0]?.[0] as LLMContext).modelHint)
       .toMatchObject({
         slotKey: 'companion-chat',
+        slotRequired: true,
         model: 'z-ai/glm-5.2',
         provider: 'openrouter',
         pin: true,
@@ -1660,6 +1664,7 @@ describe('createSubstrateStreamFn', () => {
       { slotKey: 'companion-chat', model: 'z-ai/glm-5.2' },
       { slotKey: 'chat', model: 'deepseek/deepseek-v3.2' },
     ]);
+    expect(hints[1]).not.toHaveProperty('slotRequired');
   });
 
   it('uses one logical call with monotonic physical attempts and pinned transport candidates', async () => {

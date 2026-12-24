@@ -164,6 +164,39 @@ describe('model price book (lomm1)', () => {
     expect(book.resolve(named, Date.now())).toMatchObject({ source: 'catalog', catalog: { endpointTag: 'acme/fp8' } });
   });
 
+  it('prices a slot without an order of its own at the first of the install\'s providers that hosts its model', async () => {
+    const book = new ModelPriceBook({
+      config: {
+        providerRegistry,
+        openRouterProviderOrder: ['not-a-host', 'CheapHost'],
+        modelRegistry: registry([
+          entry('install'),
+          entry('own', { routing: { providerOrder: ['acme'] } }),
+          entry('elsewhere', {
+            identity: { provider: 'acme-plan', model: 'model-7', source: { type: 'configured' } },
+            pricing: { catalogModel: 'acme/model-7' },
+          }),
+        ]),
+      },
+      fetch: async () => jsonResponse(vendorListing()),
+    });
+    await book.refresh();
+    expect(book.status().map(({ slotKey, upstreamProvider, endpointTag }) => ({ slotKey, upstreamProvider, endpointTag }))).toEqual([
+      { slotKey: 'install', upstreamProvider: 'cheaphost', endpointTag: 'cheaphost' },
+      { slotKey: 'own', upstreamProvider: 'acme', endpointTag: 'acme/fp8' },
+      { slotKey: 'elsewhere', upstreamProvider: 'acme', endpointTag: 'acme/fp8' },
+    ]);
+  });
+
+  it('prices a slot none of whose preferred providers hosts its model at the vendor, as without an order', async () => {
+    const config = { providerRegistry, openRouterProviderOrder: ['not-a-host'], modelRegistry: registry([entry('glm')]) };
+    const book = new ModelPriceBook({ config, fetch: async () => jsonResponse(vendorListing()) });
+    await book.refresh();
+    expect(book.resolve(config.modelRegistry.models[0]!, Date.now())).toMatchObject({
+      source: 'catalog', catalog: { upstreamProvider: 'acme', endpointTag: 'acme/fp8' },
+    });
+  });
+
   it('reports a slot it cannot price as a refresh failure and an unknown price on the health plane', async () => {
     const health = healthSink();
     const book = new ModelPriceBook({

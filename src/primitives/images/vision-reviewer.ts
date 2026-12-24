@@ -1,24 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
-import type {
-  Context as PiContext,
-  ImageContent,
-  Model,
-  SimpleStreamOptions,
-} from '@earendil-works/pi-ai';
+import type { ImageContent } from '@earendil-works/pi-ai';
 import type { LLMProviderPort } from '../../core/agent/contracts.js';
-import { resolveModel, resolveModelSelection } from '../../core/agent/stream-adapter.js';
-import { withOpenRouterRouting } from '../llm/client-request-capability.js';
-import type { ProviderRuntime } from '../llm/provider-runtime.js';
-import { PiProviderRuntime } from '../llm/provider-runtime.js';
 import { getRequestContext } from '../llm/request-context.js';
 import {
   normalizeCorrelationValue,
   resolveCorrelationMetadata,
 } from '../llm/correlation.js';
-import { sanitizeCoreSubstrateConfig, type SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
-import { extractTextContent } from '../llm/conversion.js';
-import { requireVisionCompletionMaxTokens } from '../llm/vision-limits.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import type { CorrelationMetadata, LLMContext } from '../../shared/contracts/runtime.js';
@@ -99,18 +87,9 @@ type BinaryFetcher = (
 
 export interface ImageVisionReviewerOptions {
   binaryFetcher?: BinaryFetcher;
-  llmProvider?: LLMProviderPort;
-  runtime?: ProviderRuntime;
+  llmProvider: LLMProviderPort;
   /** Loads the active identity reference for embodiment-consistency reviews. */
   referenceResolver?: VisionReviewReferenceResolver;
-  completeImpl?: (
-    model: Model<any>,
-    context: PiContext,
-    options?: SimpleStreamOptions,
-  ) => Promise<{
-    model?: string;
-    content?: unknown[];
-  }>;
 }
 
 function normalizeQuestion(input: ImageVisionReviewRequest): string {
@@ -125,18 +104,6 @@ function normalizeQuestion(input: ImageVisionReviewRequest): string {
     : 'Describe the generated image, check whether the appearance stays consistent, and call out any visible issues.';
 
   return `${modeLine}\n${promptLine}`;
-}
-
-function resolveApiKey(
-  model: Model<any>,
-  runtime: ProviderRuntime,
-  primaryProvider: string,
-): string | undefined {
-  const modelProvider = (model as { provider?: unknown }).provider;
-  if (typeof modelProvider === 'string' && modelProvider.trim().length > 0) {
-    return runtime.resolveProviderApiKey(modelProvider);
-  }
-  return runtime.resolveProviderApiKey(primaryProvider);
 }
 
 function validateFetchedImage(payload: {
@@ -183,12 +150,6 @@ function inferMimeTypeFromLocalPath(localPath: string): string {
   }
 }
 
-function extractVisionResponseSummary(response: { content?: unknown[] | string }): string {
-  return typeof response.content === 'string'
-    ? response.content.trim()
-    : extractTextContent(response.content).trim();
-}
-
 export class VisionEmptyResponseError extends Error {
   readonly code = 'vision_empty_response';
 
@@ -213,16 +174,7 @@ function buildVisionReviewCorrelation(): CorrelationMetadata {
 }
 
 export class DefaultImageVisionReviewer implements ImageVisionReviewer {
-  private readonly runtime: ProviderRuntime;
-  private readonly completeImpl: NonNullable<ImageVisionReviewerOptions['completeImpl']>;
-
-  constructor(
-    private readonly config: SubstrateConfig,
-    private readonly options: ImageVisionReviewerOptions = {},
-  ) {
-    this.runtime = options.runtime ?? new PiProviderRuntime();
-    this.completeImpl = options.completeImpl ?? this.runtime.complete.bind(this.runtime);
-  }
+  constructor(private readonly options: ImageVisionReviewerOptions) {}
 
   async analyze(input: ImageVisionReviewRequest): Promise<ImageVisionReview> {
     const imageUrls = input.imageUrls
@@ -284,71 +236,41 @@ export class DefaultImageVisionReviewer implements ImageVisionReviewer {
       }],
     };
 
-    if (this.options.llmProvider) {
-      // The LLM client owns 'vision'-purpose candidate resolution, fallback
-      // iteration, per-candidate retries, and circuit-breaker cooldowns; the
-      // reviewer only supplies the context and correlation metadata.
-      const correlation = buildVisionReviewCorrelation();
-      try {
-        const response = await this.options.llmProvider.complete(
-          {
-            systemPrompt: context.systemPrompt,
-            messages: context.messages as unknown as LLMContext['messages'],
-            correlation,
-          },
-          'vision',
-        );
-        const summary = extractVisionResponseSummary(response);
-        if (!summary) {
-          throw new VisionEmptyResponseError(response.model);
-        }
-        const embodiment = activeReference
-          ? parseEmbodimentConsistency(summary, activeReference)
-          : undefined;
-        return {
-          question,
-          summary,
-          model: response.model,
-          imageCount: imageBlocks.length,
-          ...(embodiment ? { embodiment } : {}),
-        };
-      } catch (error) {
-        log.warn('Vision review completion failed', {
-          imageCount: imageBlocks.length,
-          error: toErrorMessage(error),
-          ...correlation,
-        });
-        throw error;
+    // The LLM client owns 'vision'-purpose candidate resolution, fallback
+    // iteration, per-candidate retries, and circuit-breaker cooldowns; the
+    // reviewer only supplies the context and correlation metadata.
+    const correlation = buildVisionReviewCorrelation();
+    try {
+      const response = await this.options.llmProvider.complete(
+        {
+          systemPrompt: context.systemPrompt,
+          messages: context.messages as unknown as LLMContext['messages'],
+          correlation,
+        },
+        'vision',
+      );
+      const summary = response.content.trim();
+      if (!summary) {
+        throw new VisionEmptyResponseError(response.model);
       }
+      const embodiment = activeReference
+        ? parseEmbodimentConsistency(summary, activeReference)
+        : undefined;
+      return {
+        question,
+        summary,
+        model: response.model,
+        imageCount: imageBlocks.length,
+        ...(embodiment ? { embodiment } : {}),
+      };
+    } catch (error) {
+      log.warn('Vision review completion failed', {
+        imageCount: imageBlocks.length,
+        error: toErrorMessage(error),
+        ...correlation,
+      });
+      throw error;
     }
-
-    const coreConfig = sanitizeCoreSubstrateConfig(this.config);
-    const model = withOpenRouterRouting(
-      resolveModel(coreConfig, this.runtime, 'vision'),
-      resolveModelSelection(coreConfig, this.runtime, 'vision'),
-    );
-    const response = await this.completeImpl(
-      model,
-      context as unknown as PiContext,
-      {
-        apiKey: resolveApiKey(model, this.runtime, this.config.primaryProvider),
-        maxTokens: requireVisionCompletionMaxTokens(model.maxTokens),
-      },
-    );
-    const summary = extractVisionResponseSummary(response);
-    if (!summary) {
-      throw new VisionEmptyResponseError(response.model ?? String(model.id));
-    }
-    const embodiment = activeReference
-      ? parseEmbodimentConsistency(summary, activeReference)
-      : undefined;
-    return {
-      question,
-      summary,
-      model: response.model ?? String(model.id),
-      imageCount: imageBlocks.length,
-      ...(embodiment ? { embodiment } : {}),
-    };
   }
 
   private async loadEmbodimentReference(): Promise<{

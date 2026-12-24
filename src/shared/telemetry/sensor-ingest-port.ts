@@ -71,6 +71,11 @@ function copyScalar(
   }
 }
 
+/** The lane a shared device's observations land in, whatever channel its sender names. */
+export function sharedSatelliteObservationChannelId(satelliteId: string): string {
+  return `satellite-observation:${satelliteId}`;
+}
+
 /**
  * Resolve exact recipients and strip a shared-device observation to the
  * minimum normalized fields cognition consumes. Raw payload keys, room
@@ -156,7 +161,7 @@ export function resolveSharedSatelliteObservationDeliveries(input: {
   const event: ExternalTelemetryEvent = {
     ...input.event,
     payload,
-    channelId: `satellite-observation:${satellite.satelliteId}`,
+    channelId: sharedSatelliteObservationChannelId(satellite.satelliteId),
     scope: rawScope === 'face' ? 'face' : scope,
   };
   return {

@@ -223,10 +223,11 @@ The world-facing surface of the registry:
   ([`src/shared/telemetry/sensor-ingest-port.ts`](/src/shared/telemetry/sensor-ingest-port.ts)).
   The agent answers with HTTP 422 what it would otherwise drop: the satellite
   has no place, the payload names another place or has an unknown shape, or the
-  event names no conversation
+  event names no conversation of its satellite
   ([`src/core/agent/perception/sensor-cognition-bridge.ts`](/src/core/agent/perception/sensor-cognition-bridge.ts)).
   `error.type` is the reason, the gateway logs a warning, and nothing is
-  audited. The conversation is the event's `channelId`.
+  audited. The conversation is the `channelId` the satellite's own chat turns
+  land in, `satellite:<claimType>:<sessionId>`.
   An accepted observation appears in the Garden audit history under its event
   id and leaves a `[Presence]` or `[Location]` note in that conversation, which
   the companion reads with the next message there. The note is a fixed sentence

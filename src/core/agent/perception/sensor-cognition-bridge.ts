@@ -18,12 +18,16 @@ import type {
 import type {
   SatelliteConfig,
   SatelliteRegistryConfig,
+  SatelliteTelemetryAuthContext,
   SatelliteTelemetryScope,
 } from '../../../shared/contracts/satellite-registry.js';
 import { satelliteAdmitsAuthenticatedOrigin } from '../../../shared/contracts/satellite-registry.js';
 import { createComponentLogger } from '../../../shared/logger.js';
 import type { CompanionId } from '../../../shared/routing/companion-id.js';
-import { resolveTelemetrySatelliteId } from '../../../shared/telemetry/sensor-ingest-port.js';
+import {
+  resolveTelemetrySatelliteId,
+  sharedSatelliteObservationChannelId,
+} from '../../../shared/telemetry/sensor-ingest-port.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import { isRecord } from '../../../shared/utils/types.js';
 
@@ -251,6 +255,25 @@ function readOriginRecord(payload: Record<string, unknown>): Record<string, unkn
   return readRecord(payload, ['origin', 'satellite', 'site', 'sensor']);
 }
 
+/**
+ * A sensor is heard where a chat turn with the same credential would land, so
+ * its key opens no conversation it has no part in. The gateway gives a shared
+ * device a lane of its own.
+ */
+function isConversationOfSatellite(
+  satellite: SatelliteConfig,
+  auth: SatelliteTelemetryAuthContext,
+  channelId: string,
+): boolean {
+  if (satellite.sharedDevice) {
+    return channelId === sharedSatelliteObservationChannelId(satellite.satelliteId);
+  }
+  return satellite.endpoints.some(endpoint => (
+    endpoint.claimTypes.some(claimType => channelId.startsWith(`satellite:${claimType}:`))
+    && satelliteAdmitsAuthenticatedOrigin({ ...satellite, endpoints: [endpoint] }, auth)
+  ));
+}
+
 function resolveTelemetryOrigin(
   event: ExternalTelemetryEvent,
   scope: PerceptionScope,
@@ -328,11 +351,11 @@ function resolveTelemetryOrigin(
   }
 
   const { channelId } = event;
-  if (!channelId) {
+  if (!channelId || !isConversationOfSatellite(satellite, event.auth, channelId)) {
     return {
       ok: false,
       kind: 'malformed',
-      reason: 'observation_names_no_conversation',
+      reason: channelId ? 'observation_names_foreign_conversation' : 'observation_names_no_conversation',
       satelliteId,
       placeId: place.placeId,
     };

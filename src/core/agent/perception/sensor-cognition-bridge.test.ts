@@ -647,12 +647,34 @@ describe('the answer to the sender of an observation', () => {
 
   it.each<[string, Partial<ExternalTelemetryEvent>]>([
     ['observation_names_no_conversation', { channelId: undefined }],
+    ['observation_names_foreign_conversation', { channelId: 'api:operator' }],
+    ['observation_names_foreign_conversation', { channelId: 'satellite-observation:sat.living' }],
     ['unrecognized_presence_event_shape', { payload: { satelliteId: 'sat.living', confidence: 1 } }],
     ['claimed_place_does_not_match_satellite_binding', {
       payload: { satelliteId: 'sat.living', placeId: 'place.other', present: true },
     }],
   ])('is no, with the reason, for an event the bridge drops: %s', (reason, overrides) => {
     expect(resolveObservationRefusal(telemetryEvent(overrides), context)).toBe(reason);
+  });
+
+  it('is no for the conversation of an endpoint that does not admit the sender', () => {
+    const [sensor] = living!.endpoints;
+    const satelliteRegistry: SatelliteRegistryConfig = {
+      ...SATELLITE_REGISTRY,
+      satellites: [{
+        ...living!,
+        endpoints: [sensor!, {
+          ...sensor!,
+          endpointId: 'panel',
+          claimTypes: ['wall-panel'],
+          auth: { mode: 'api_key', apiKeyPrincipalIds: ['api-key-panel'] },
+        }],
+      }],
+    };
+    expect(resolveObservationRefusal(
+      telemetryEvent({ channelId: 'satellite:wall-panel:hallway' }),
+      { ...context, satelliteRegistry },
+    )).toBe('observation_names_foreign_conversation');
   });
 
   it('is no when the satellite stands nowhere or no registry is in force', () => {

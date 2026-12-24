@@ -336,6 +336,7 @@ describe('a presence observation', () => {
     expect((await sayInTheStudio('Who came in?')).prompt).toContain(note);
 
     // What nobody can be told is refused and leaves no trace.
+    const chat = await say('Is anyone home?');
     const refusal = async (...observation: Parameters<typeof report>) => {
       const { status, refusal: reason } = await report(...observation);
       return `${status} ${reason}`;
@@ -343,6 +344,7 @@ describe('a presence observation', () => {
     const display = ['studio-display', STUDIO_DISPLAY_KEY] as const;
     expect([
       await refusal(...display, { present: true }),
+      await refusal(...display, { present: true }, chat.channelId),
       await refusal(...display, { confidence: 1 }, studio.channelId),
       await refusal(...display, { present: true, placeId: 'hall' }, studio.channelId),
       await refusal('phone', PHONE_KEY, { present: true }, studio.channelId),
@@ -350,6 +352,7 @@ describe('a presence observation', () => {
       await refusal('studio-display', OPERATOR_KEY, { present: true }, studio.channelId),
     ]).toEqual([
       '422 observation_names_no_conversation',
+      '422 observation_names_foreign_conversation',
       '422 unrecognized_presence_event_shape',
       '422 claimed_place_does_not_match_satellite_binding',
       '422 satellite_has_no_place_binding',

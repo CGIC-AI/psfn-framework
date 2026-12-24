@@ -18,6 +18,7 @@ import {
   buildCompactionSourceHashTag,
 } from '../compaction-audit.js';
 import type { SessionStore } from '../../../persistence/sessions/store.js';
+import { isSessionEntryWithoutTurnRecord } from '../turn-provenance.js';
 import type { SessionEntry } from '../types.js';
 import {
   appendCompactionMetadataBlocks,
@@ -347,11 +348,13 @@ export async function runAutoCompaction(params: CompactionParams): Promise<Compa
     tokenBudget,
   });
 
-  if (toCompact.length > 0 && params.preCompactionExtractionHandler) {
+  // Memory extraction works on turns; what never had one is only summarized.
+  const extractable = toCompact.filter(entry => !isSessionEntryWithoutTurnRecord(entry));
+  if (extractable.length > 0 && params.preCompactionExtractionHandler) {
     try {
       await params.preCompactionExtractionHandler({
         channelId: params.channelId,
-        entries: [...toCompact],
+        entries: extractable,
         canonicalContactId: params.userId,
       });
     } catch (error) {

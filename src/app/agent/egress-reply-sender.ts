@@ -62,6 +62,7 @@ import {
 } from '../../core/cogsec/disclosure/index.js';
 import { sanitizeDisplayName, sanitizeMessageBody } from '../../core/participation/appraiser.js';
 import { wrapUntrustedContext } from '../../core/session/manager-primitives.js';
+import { buildSessionMetadataWithoutTurnRecord } from '../../core/session/turn-provenance.js';
 import type { SessionStore } from '../../persistence/sessions/store.js';
 import type { OutboundReplyGuardPort } from '../../system/lifecycle/outbound-reply-dedupe.js';
 import type { ChannelDisclosureContext } from '../../system/trust/policy.js';
@@ -130,6 +131,8 @@ export function createSessionRoomTranscript(
         content: entry.content,
         timestamp: entry.timestampMs,
         channelVisibility: entry.channelVisibility,
+        // The turn that wrote the reply ran on an internal channel, not here.
+        metadata: buildSessionMetadataWithoutTurnRecord(undefined),
       });
     },
   };

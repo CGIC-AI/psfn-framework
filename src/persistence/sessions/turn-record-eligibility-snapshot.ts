@@ -78,6 +78,10 @@ function referenceKey(reference: Pick<ConsumedTurnReference, 'sourceChannelId' |
  * unverified entry's content is withheld from the consumer rather than
  * permanently poisoning subsequent turns. Required TurnIDs — and any
  * duplicated, tombstoned, or cross-session TurnRecord — still fail closed.
+ *
+ * A missing record is expected, and the entry exposed, when its writer stated
+ * that none will ever exist (`turnRecordExpectation: 'none'`). The lookup still
+ * runs: the statement explains a missing record, never an ineligible one.
  */
 export async function selectEligibleTurnRecordSnapshotEntries(input: {
   entries: readonly SessionEntry[];
@@ -100,6 +104,7 @@ export async function selectEligibleTurnRecordSnapshotEntries(input: {
     const key = referenceKey(reference);
     const existing = uniqueConsumed.get(key);
     if (!existing
+      || existing.turnRecordExpectation === 'none'
       || (existing.turnRecordExpectation === 'not_expected'
         && reference.turnRecordExpectation === 'required')
       || (existing.turnRecordExpectation === reference.turnRecordExpectation
@@ -120,6 +125,9 @@ export async function selectEligibleTurnRecordSnapshotEntries(input: {
       input.logicalSessionId,
       reference.turnId,
     );
+    if (eligibility.kind === 'missing' && reference.turnRecordExpectation === 'none') {
+      continue;
+    }
     if (eligibility.kind === 'missing'
       && (reference.turnIdSource === 'backfilled'
         || (requiredTurnIdSet.size > 0 && !requiredTurnIdSet.has(reference.turnId)))) {

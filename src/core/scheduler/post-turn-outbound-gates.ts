@@ -18,6 +18,7 @@ import {
   evaluatePendingFollowUpActivationState,
   isPendingFollowUpExpired,
 } from '../intention/pending-follow-ups.js';
+import { buildSessionMetadataWithoutTurnRecord } from '../session/turn-provenance.js';
 import type { EventBus } from '../../shared/event-bus.js';
 import type { ReflectionRuntimeOptions } from './reflection-runtime-contracts.js';
 
@@ -396,7 +397,7 @@ export function createPostTurnOutboundGates(deps: PostTurnOutboundGatesDeps) {
         undefined,
         {
           sourceMessageId: action.sourceMessageId,
-          metadata: JSON.stringify({
+          metadata: buildSessionMetadataWithoutTurnRecord(JSON.stringify({
             type: 'proactive_outbound_message',
             status: 'sent',
             actionId: action.id,
@@ -404,7 +405,7 @@ export function createPostTurnOutboundGates(deps: PostTurnOutboundGatesDeps) {
             channelId: payload.channelId,
             channelType: payload.channelType,
             ...(payload.reason ? { reason: payload.reason } : {}),
-          }),
+          })),
           roleEnvelopePreview: {
             schemaVersion: 1,
             envelopeId: `proactive_outbound:${action.id}`,

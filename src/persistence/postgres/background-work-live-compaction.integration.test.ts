@@ -462,11 +462,15 @@ describe('auto-compaction next to a live chat turn', () => {
       expect(outcome).toBe('delivered');
     }
 
-    it.fails.each([
+    it.each([
       ['sent on her own', sendOutreach],
       ['answered in a room', replyInRoom],
     ])('summarizes what she %s', async (_case, store) => {
       const rig = await setupRig();
+      const extracted: number[] = [];
+      rig.sessionManager.setPreCompactionExtractionHandler(async ({ entries }) => {
+        extracted.push(...entries.flatMap(entry => markersIn(entry.content)));
+      });
       await completeTurn(rig);
       await store(rig); // MSG(3)
       rig.observe(); // The cut falls behind this one, MSG(4).
@@ -475,6 +479,8 @@ describe('auto-compaction next to a live chat turn', () => {
 
       expect(rig.summaries().map(summary => summary.markers)).toEqual([upTo(4)]);
       expect(await rig.nextPrompt()).toEqual(upTo(8));
+      // Memory extraction never saw such a message and still does not.
+      expect(extracted).toEqual([1, 2, 4]);
     });
 
     /** Everything a model still reads of the session: the summary and the prompt. */

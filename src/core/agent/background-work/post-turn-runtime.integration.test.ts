@@ -22,6 +22,7 @@ import { PiProviderRuntime } from '../../../primitives/llm/provider-runtime.js';
 import type { TurnID, TurnRecord } from '../../../shared/contracts/runtime.js';
 import { buildTurnRecordInternalStateSnapshotRef } from '../../../shared/contracts/turn-record-internal-state-ref.js';
 import { EventBus } from '../../../shared/event-bus.js';
+import { createCompanionId } from '../../../shared/routing/companion-id.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import {
   DEFAULT_BACKGROUND_WORK_TUNING,
@@ -62,7 +63,7 @@ import type { BackgroundWorkKind, EnqueueBackgroundWorkInput } from './types.js'
 
 const INTEGRATION_TIMEOUT_MS = 120_000;
 const SCHEMA = 'companion_lumen';
-const COMPANION_ID = 'companion-lumen';
+const COMPANION_ID = createCompanionId('5f1d7a52-3c0b-4e86-9a47-2f6b8c9d0e13');
 const SESSION_ID = 'api:garden-notes';
 const API_KEY_ENV = 'PSFN_POST_TURN_RUNTIME_TEST_KEY';
 const OUTPUT_CAP = 4_096;
@@ -275,7 +276,7 @@ async function startAgent(
         turnId,
         requestId,
         role,
-        actorKind: role === 'user' ? 'human' : 'companion',
+        actorKind: role === 'user' ? 'human' : 'machine_intelligence',
       }),
     });
     const sessionReads = sessionManager.createCapturedSessionReads({

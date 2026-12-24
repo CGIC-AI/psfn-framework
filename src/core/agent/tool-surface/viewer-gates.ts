@@ -68,7 +68,7 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     act: write('world plane'),
   },
   analysis_workbench: {
-    [TOOL_WITHOUT_ACTIONS]: inTool('sandbox session helpers use the request-context viewer gate (k0sr0); read_file refuses the journal; memory helpers use memory visibility; workspace files and human-DM memories stay out of companion DMs (2dkv1)'),
+    [TOOL_WITHOUT_ACTIONS]: inTool('sandbox session helpers use the request-context viewer gate (k0sr0); read_file refuses the journal; memory helpers use memory visibility; workspace files and human-DM memories stay out of companion DMs (2dkv1); schedule_list leaves out the tasks schedule list withholds (schedule-visibility)'),
   },
   orient: {
     append: write('core memory block of this conversation'),
@@ -208,7 +208,7 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     wardrobe_revise: write('wardrobe'),
   },
   schedule: {
-    list: inTool('follow-ups and reminders only where canViewerReadStoredSession admits their conversation (schedule-visibility); no planned prompt in a companion DM'),
+    list: inTool('follow-ups and reminders only where canViewerReadStoredSession admits their conversation; planned prompts, whose names the companion chose, as items of an internal channel (schedule-visibility)'),
     create_follow_up: inTool('refuses a target conversation the viewer cannot read'),
     activate_follow_up: inTool('only follow-ups visible to this conversation'),
     create_reminder: inTool('refuses a target conversation the viewer cannot read'),

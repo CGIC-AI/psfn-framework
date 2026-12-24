@@ -84,7 +84,7 @@ export interface SessionManagerTypeSurface {
   getRecentMessages(channelId: string, limit?: number): SessionEntry[];
 
   getConversationEvidenceWindow(
-    channelId: string,
+    sourceChannelId: string,
     options: { fromMs: number; toMs: number; limit: number },
   ): {
     entries: SessionEntry[];

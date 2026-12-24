@@ -2,6 +2,7 @@ import { Type, type Static } from '@sinclair/typebox';
 import {
   assertViewerMayScheduleInto,
   canViewerSeeScheduledItem,
+  canViewerSeeScheduledTask,
   partitionScheduledItemsForViewer,
 } from './schedule-visibility.js';
 import { createHash } from 'node:crypto';
@@ -38,8 +39,6 @@ import {
   type PostTurnActionCandidate,
 } from '../../shared/contracts/runtime.js';
 import { supportsScheduledContinuity } from '../../shared/contracts/channel-types.js';
-import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
-import { resolveAudienceChannelId } from '../../primitives/llm/request-context.js';
 import type { MessageSender } from '../../system/lifecycle/notifications.js';
 import { textResult, textResultWithError } from '../tools/results.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
@@ -628,11 +627,10 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
               : []);
             const reminders = reminderPartition.visible.map(mapReminder);
             const followUps = followUpPartition.visible.map(mapFollowUp);
-            const planned = options.scheduler.listTasks().filter(task => task.id.startsWith('planned:'));
-            // A planned prompt records no source conversation, so a companion DM is shown none (2dkv1).
-            const plannedTasks = isCompanionDmChannel(resolveAudienceChannelId()) ? [] : planned.map(mapPlannedTask);
+            const allPlannedTasks = options.scheduler.listTasks().filter(task => task.id.startsWith('planned:'));
+            const plannedTasks = allPlannedTasks.filter(canViewerSeeScheduledTask).map(mapPlannedTask);
             const withheld = reminderPartition.withheldCount + followUpPartition.withheldCount
-              + planned.length - plannedTasks.length;
+              + allPlannedTasks.length - plannedTasks.length;
             const reflectionPolicy = options.reflectionPolicyStore.load();
             const templates = reflectionPolicy.templates.map(template => ({
               id: template.id,
@@ -654,7 +652,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
               ...(withheld > 0
                 ? {
                   withheldByVisibility: withheld,
-                  withheldNote: 'Some scheduled items belong to other conversations, or record none, and are not shown here.',
+                  withheldNote: 'Some reminders, follow-ups or planned prompts may belong to other conversations and are not shown here.',
                 }
                 : {}),
               reflectionPolicy: {

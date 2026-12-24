@@ -19,6 +19,7 @@ import type { ContactStorePort } from '../../../core/contacts/contact-store-port
 import type { Contact } from '../../../core/contacts/types.js';
 import type { DisclosureLineage } from '../../../core/cogsec/disclosure/contracts.js';
 import { deriveConversationScopeEnvelope } from '../../../core/session/conversation-scope.js';
+import type { SessionManager } from '../../../core/session/manager.js';
 import type { SessionEntry } from '../../../core/session/types.js';
 import { summarizeRecentSessionEntries } from '../../../core/session/manager/compaction-service.js';
 import {
@@ -64,7 +65,7 @@ import type { ProductionAutomataClassId } from '../../../faculties/automata/regi
 
 export interface FreeTimeLaneDeps {
   scheduler: FreeTimeRuntimeOptions['scheduler'];
-  sessionManager: FreeTimeRuntimeOptions['sessionManager'];
+  sessionManager: FreeTimeRuntimeOptions['sessionManager'] & Pick<SessionManager, 'resolveSessionOfSourceChannel'>;
   config: FreeTimeRuntimeOptions['config'];
   restWindow: FreeTimeRuntimeOptions['restWindow'];
   /** Fleet poll-phase stagger; absent for a single-companion deployment. */
@@ -117,14 +118,14 @@ function mostRecentPrivateConversationChannel(contact: Contact | undefined): str
   return candidates[0]?.channelId ?? null;
 }
 
-async function resolveWorkspaceContactDmSession(
+async function resolveWorkspaceContactDm(
   workspace: FreeTimeWorkspace,
   contactStore: Pick<ContactStorePort, 'getById'>,
-): Promise<{ contactId: string; sessionId: string } | null> {
+): Promise<{ contactId: string; channelId: string } | null> {
   if (workspace.returnPolicy.kind !== 'contact_dm') return null;
   const contactId = workspace.returnPolicy.contactId;
-  const sessionId = mostRecentPrivateConversationChannel(await contactStore.getById(contactId));
-  return sessionId ? { contactId, sessionId } : null;
+  const channelId = mostRecentPrivateConversationChannel(await contactStore.getById(contactId));
+  return channelId ? { contactId, channelId } : null;
 }
 
 export function registerFreeTimeLane(deps: FreeTimeLaneDeps): void {
@@ -148,7 +149,7 @@ export function registerFreeTimeLane(deps: FreeTimeLaneDeps): void {
   } = deps;
 
   let selectedWorkspace: FreeTimeWorkspace | undefined;
-  let selectedContactDmSession: { contactId: string; sessionId: string } | null = null;
+  let selectedContactDm: { contactId: string; channelId: string } | null = null;
   const entryDisclosureLineage = new Map<string, DisclosureLineage>();
 
   // Companion free-time chooser (jp36.2.1.2): supersedes the LRU auto-select.
@@ -382,12 +383,12 @@ export function registerFreeTimeLane(deps: FreeTimeLaneDeps): void {
     // for the quiet period (fails closed to rest, never a forced workspace).
     chooseWorkspace: async ({ lane, nowMs, beforePrompt }) => {
       selectedWorkspace = undefined;
-      selectedContactDmSession = null;
+      selectedContactDm = null;
       const outcome = await freeTimeChooser.chooseWorkspace({ lane, nowMs, beforePrompt });
       if (outcome.kind === 'workspace') {
         selectedWorkspace = outcome.workspace;
         try {
-          selectedContactDmSession = await resolveWorkspaceContactDmSession(
+          selectedContactDm = await resolveWorkspaceContactDm(
             outcome.workspace,
             contactStore,
           );
@@ -401,8 +402,8 @@ export function registerFreeTimeLane(deps: FreeTimeLaneDeps): void {
     },
     resolveWorkspaceChannelId: () => selectedWorkspace?.sessionId ?? freeTimeWorkspaceChannelId(),
     resolveContactDmSessionId: (contactId) => (
-      selectedContactDmSession?.contactId === contactId
-        ? selectedContactDmSession.sessionId
+      selectedContactDm?.contactId === contactId
+        ? sessionManager.resolveSessionOfSourceChannel(selectedContactDm.channelId)
         : null
     ),
     resolveEntryDisclosureLineage: (entry) => entryDisclosureLineage.get(sessionEntryLineageKey(entry)),

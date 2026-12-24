@@ -1,8 +1,7 @@
 import type { EventBus, EventName } from '../../../shared/event-bus.js';
+import { canViewerSeeScheduledTask } from '../../../core/scheduler/schedule-visibility.js';
 import type { Scheduler } from '../../../core/scheduler/scheduler.js';
 import type { TaskState } from '../../../core/scheduler/types.js';
-import { resolveAudienceChannelId } from '../../../primitives/llm/request-context.js';
-import { isCompanionDmChannel } from '../../../shared/contracts/companion-channels.js';
 import type { ContextGetter, ScheduleMutationResult, ScheduleView } from './contracts.js';
 import { parseRunAt, REPL_EVENT_ALLOWLIST, nextReplTaskId, toTrimmedString, VALID_TASK_STATES } from './common.js';
 
@@ -30,12 +29,10 @@ interface CreateSchedulerCapabilitiesOptions {
 
 export function createSchedulerCapabilities(options: CreateSchedulerCapabilitiesOptions): SchedulerCapabilities {
   const schedule_list = (): ScheduleView[] => {
-    // A task name is free text that records no source conversation, so a
-    // companion DM is shown no task (psfn-framework-2dkv1).
-    if (!options.scheduler || isCompanionDmChannel(resolveAudienceChannelId())) {
+    if (!options.scheduler) {
       return [];
     }
-    return options.scheduler.listTasks().map(task => ({
+    return options.scheduler.listTasks().filter(canViewerSeeScheduledTask).map(task => ({
       id: task.id,
       name: task.name,
       type: task.type,

@@ -482,6 +482,27 @@ describe('schedule tool', () => {
       expect(resultText(ownRoom)).toContain('retirement dinner');
     });
 
+    it('shows the name the companion gave a planned prompt only to its owner in private', async () => {
+      const { tool } = createTool();
+      const list = () => executeScheduleCallAsViewer(tool, { action: 'list' });
+      await inRoom(TRUSTED_ROOM, 'trusted', () => executeScheduleCallAsViewer(tool, {
+        action: 'schedule_prompt',
+        name: 'Ask how the surprise dinner went',
+        prompt: 'Ask how the surprise dinner at the harbor bistro went.',
+        delay_minutes: 30,
+      }));
+
+      for (const listed of [
+        await inRoom(PUBLIC_ROOM, 'public', list),
+        await inRoom(TRUSTED_ROOM, 'trusted', list),
+        await inRoom(COMPANION_DM, 'primary', list),
+      ]) {
+        expect(resultText(listed)).not.toContain('surprise dinner');
+        expect(JSON.parse(resultText(listed))).toMatchObject({ counts: { plannedTasks: 0 }, withheldByVisibility: 1 });
+      }
+      expect(resultText(await asOwner(list))).toContain('surprise dinner');
+    });
+
     it('refuses to schedule a follow-up into a room the conversation cannot read', async () => {
       const pendingFollowUpStore = createPendingFollowUpStore();
       const { tool } = createTool({ pendingFollowUpStore });
@@ -515,21 +536,6 @@ describe('schedule tool', () => {
       const ownerList = resultText(await executeScheduleCall(tool, { action: 'list' }));
       expect(ownerList).toContain('biopsy');
       expect(ownerList).toContain('Swap the seed list.');
-    });
-
-    it('names no planned prompt in a companion DM, since none records where it came from (2dkv1)', async () => {
-      const task = { type: 'one-shot', state: 'idle', intervalMs: 0, handler: vi.fn() };
-      const { tool } = createTool({
-        scheduler: fromPartial({
-          listTasks: vi.fn(() => [{ ...task, id: 'planned:1', name: 'Ask how the biopsy went' }]),
-        }),
-      });
-
-      const siblingList = resultText(await inRoom(COMPANION_DM, 'primary', () => executeScheduleCallAsViewer(tool, { action: 'list' })));
-      expect(JSON.parse(siblingList)).toMatchObject({ plannedTasks: [], withheldByVisibility: 1 });
-      expect(siblingList).not.toContain('biopsy');
-
-      expect(resultText(await executeScheduleCall(tool, { action: 'list' }))).toContain('Ask how the biopsy went');
     });
   });
 });

@@ -1,5 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { fromAny } from '@total-typescript/shoehorn';
+import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -39,7 +39,23 @@ import { Scheduler } from './scheduler.js';
 import { createReflectionTemplateRuntime } from './reflection-template-runtime.js';
 import { createGroupConversationScope } from '../session/conversation-scope.js';
 import { getRequestContext } from '../../primitives/llm/request-context.js';
-import type { ReflectionAgent } from './reflection-runtime-contracts.js';
+import type { ReflectionAgent, ReflectionRuntimeOptions } from './reflection-runtime-contracts.js';
+import type { SessionEntry } from '../session/types.js';
+
+/** The sessions of channels that were never reset or switched: each channel is its own session. */
+function makeSessionReader(
+  entriesOf: (channelId: string) => SessionEntry[],
+): NonNullable<ReflectionRuntimeOptions['sessionManager']> {
+  return fromPartial({
+    resolveSessionOfSourceChannel: channelId => channelId,
+    getRecentSourceMessages: (channelId, limit) => entriesOf(channelId).slice(-limit),
+    getConversationEvidenceWindow: (channelId, { fromMs, toMs }) => ({
+      entries: entriesOf(channelId).filter(entry => entry.timestamp >= fromMs && entry.timestamp <= toMs),
+      saturated: false,
+      promptAssemblyGate: { withheldEntryIds: [], deniedEntryIds: [], markedEntryIds: [] },
+    }),
+  });
+}
 
 describe('createReflectionTemplateRuntime reflection metacognition journal', () => {
   let tempDir: string;
@@ -748,21 +764,18 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
           description: 'DESCRIPTION_SENTINEL',
           scenario: 'SCENARIO_SENTINEL',
         }),
-        sessionManager: {
-          resolveSessionChannelId: (channelId: string) => channelId,
-          getRecentMessages: (channelId: string, limit?: number) => (
-            channelId === 'discord:primary-session'
-              ? [{
-                id: 1,
-                channelId,
-                role: 'user' as const,
-                content: 'We should revisit the recovery plan tomorrow.',
-                timestamp: 1_700_000_000_000,
-                authorName: 'Ari',
-              }].slice(0, limit ?? 1)
-              : []
-          ),
-        },
+        sessionManager: makeSessionReader(channelId => (
+          channelId === 'discord:primary-session'
+            ? [{
+              id: 1,
+              channelId,
+              role: 'user' as const,
+              content: 'We should revisit the recovery plan tomorrow.',
+              timestamp: 1_700_000_000_000,
+              authorName: 'Ari',
+            }]
+            : []
+        )),
         contactStore: {
           getById: async (id: string) => (id === 'contact-1' ? currentContact : undefined),
           getEmotionalSnapshot: async () => ({
@@ -1239,14 +1252,11 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
         dataDir: tempDir,
         runtimeOptions: {
           eventBus,
-          sessionManager: {
-            resolveSessionChannelId: (channelId: string) => channelId,
-            getRecentMessages: (channelId: string, limit?: number) => (
-              channelId === 'discord:primary-session'
-                ? recentSessionMessages.slice(0, limit ?? recentSessionMessages.length)
-                : []
-            ),
-          },
+          sessionManager: makeSessionReader(channelId => (
+            channelId === 'discord:primary-session'
+              ? recentSessionMessages
+              : []
+          )),
           contactStore: {
             getById: async (id: string) => (id === 'contact-1' ? currentContact : undefined),
             getEmotionalSnapshot: async (id: string) => (
@@ -1495,14 +1505,11 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
       runtimeOptions: fromAny({
         eventBus,
-        sessionManager: {
-          resolveSessionChannelId: (channelId: string) => channelId,
-          getRecentMessages: (channelId: string, limit?: number) => (
-            channelId === 'discord:primary-session'
-              ? recentSessionMessages.slice(0, limit ?? recentSessionMessages.length)
-              : []
-          ),
-        },
+        sessionManager: makeSessionReader(channelId => (
+          channelId === 'discord:primary-session'
+            ? recentSessionMessages
+            : []
+        )),
         contactStore: {
           getById: async (id: string) => (id === 'contact-1' ? currentContact : undefined),
           getEmotionalSnapshot: async () => undefined,
@@ -1814,10 +1821,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
       runtimeOptions: {
         eventBus,
-        sessionManager: {
-          resolveSessionChannelId: (channelId: string) => channelId,
-          getRecentMessages: () => [],
-        },
+        sessionManager: makeSessionReader(() => []),
         contactStore: {
           getById: async () => ({
             id: 'contact-1',
@@ -1913,31 +1917,28 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
       runtimeOptions: {
         eventBus,
-        sessionManager: {
-          resolveSessionChannelId: (channelId: string) => channelId,
-          getRecentMessages: (channelId: string) => (
-            channelId === 'discord:primary-session'
-              ? [
-                {
-                  id: 1,
-                  channelId,
-                  role: 'user' as const,
-                  content: 'I just sent the update.',
-                  timestamp: now - 120_000,
-                  authorName: 'Ari',
-                },
-                {
-                  id: 2,
-                  channelId,
-                  role: 'assistant' as const,
-                  content: 'I saw it and I am here.',
-                  timestamp: now - 60_000,
-                  authorName: 'Companion',
-                },
-              ]
-              : []
-          ),
-        },
+        sessionManager: makeSessionReader(channelId => (
+          channelId === 'discord:primary-session'
+            ? [
+              {
+                id: 1,
+                channelId,
+                role: 'user' as const,
+                content: 'I just sent the update.',
+                timestamp: now - 120_000,
+                authorName: 'Ari',
+              },
+              {
+                id: 2,
+                channelId,
+                role: 'assistant' as const,
+                content: 'I saw it and I am here.',
+                timestamp: now - 60_000,
+                authorName: 'Companion',
+              },
+            ]
+            : []
+        )),
         contactStore: {
           getById: async () => ({
             id: 'contact-1',
@@ -2121,14 +2122,11 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
           description: 'DESCRIPTION_SENTINEL',
           scenario: 'SCENARIO_SENTINEL',
         }),
-        sessionManager: {
-          resolveSessionChannelId: (channelId: string) => channelId,
-          getRecentMessages: (channelId: string, limit?: number) => (
-            channelId === 'discord:primary-session'
-              ? recentSessionMessages.slice(0, limit ?? recentSessionMessages.length)
-              : []
-          ),
-        },
+        sessionManager: makeSessionReader(channelId => (
+          channelId === 'discord:primary-session'
+            ? recentSessionMessages
+            : []
+        )),
         contactStore: {
           getById: async (id: string) => (id === 'contact-1' ? currentContact : undefined),
           getEmotionalSnapshot: async (id: string) => (
@@ -2337,14 +2335,11 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
         runtimeOptions: {
           eventBus,
           llmProvider: fromAny(llmProvider),
-          sessionManager: {
-            resolveSessionChannelId: (channelId: string) => channelId,
-            getRecentMessages: (channelId: string, limit?: number) => (
-              channelId === 'discord:primary-session'
-                ? recentSessionMessages.slice(0, limit ?? recentSessionMessages.length)
-                : []
-            ),
-          },
+          sessionManager: makeSessionReader(channelId => (
+            channelId === 'discord:primary-session'
+              ? recentSessionMessages
+              : []
+          )),
           contactStore: {
             getById: async (id: string) => (id === 'contact-1' ? currentContact : undefined),
             getEmotionalSnapshot: async (id: string) => (
@@ -2544,31 +2539,28 @@ describe('createReflectionTemplateRuntime reflection novelty gate', () => {
         llmProvider: fromAny(llmProvider),
         reflectionNoveltyGate: { minNewEntries: 1 },
         episodicWatermarkStore: fromAny(watermarkStore),
-        sessionManager: {
-          resolveSessionChannelId: (channelId: string) => channelId,
-          getRecentMessages: (channelId: string, limit?: number) => (
-            channelId === 'discord:primary-session'
-              ? [
-                {
-                  id: 1,
-                  channelId,
-                  role: 'user' as const,
-                  content: 'We should revisit the recovery plan tomorrow.',
-                  timestamp: 1_700_000_000_000,
-                  authorName: 'Ari',
-                },
-                {
-                  id: 2,
-                  channelId,
-                  role: 'assistant' as const,
-                  content: 'I will keep the thread active.',
-                  timestamp: 1_700_000_000_100,
-                  authorName: 'Companion',
-                },
-              ].slice(0, limit ?? 2)
-              : []
-          ),
-        },
+        sessionManager: makeSessionReader(channelId => (
+          channelId === 'discord:primary-session'
+            ? [
+              {
+                id: 1,
+                channelId,
+                role: 'user' as const,
+                content: 'We should revisit the recovery plan tomorrow.',
+                timestamp: 1_700_000_000_000,
+                authorName: 'Ari',
+              },
+              {
+                id: 2,
+                channelId,
+                role: 'assistant' as const,
+                content: 'I will keep the thread active.',
+                timestamp: 1_700_000_000_100,
+                authorName: 'Companion',
+              },
+            ]
+            : []
+        )),
         contactStore: {
           getById: async (id: string) => (id === 'contact-1' ? currentContact : undefined),
           getEmotionalSnapshot: async () => null,

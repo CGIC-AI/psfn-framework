@@ -139,10 +139,18 @@ export interface ReflectionRuntimeOptions {
   memoryWriter?: Pick<MemoryWriter, 'write'>;
   promptRegistry?: PromptRegistryStatePort | null;
   reflectionStore?: ReflectionMetacognitionJournalStore;
-  sessionManager?: Pick<SessionManager, 'resolveSessionChannelId' | 'getSessionRoute' | 'getRecentMessages' | 'getRecentMessagesAtOrBefore' | 'getJournalSessionGroup' | 'getSessionStoredPrivacy'> & Partial<Pick<
+  sessionManager?: Pick<
     SessionManager,
-    'getConversationEvidenceWindow' | 'recordSystemMessage' | 'recordAssistantMessage'
-  >>;
+    | 'resolveSessionChannelId'
+    | 'resolveSessionOfSourceChannel'
+    | 'getSessionRoute'
+    | 'getRecentSourceMessages'
+    | 'getConversationEvidenceWindow'
+    | 'getRecentMessages'
+    | 'getRecentMessagesAtOrBefore'
+    | 'getJournalSessionGroup'
+    | 'getSessionStoredPrivacy'
+  > & Partial<Pick<SessionManager, 'recordSystemMessage' | 'recordAssistantMessage'>>;
   conversationalActivityWorkset?: RecoverableConversationalActivityWorksetPort;
   emotionState?: { getState(): EmotionStateSnapshot };
   contactStore?: Pick<ContactStorePort, 'getById' | 'getEmotionalSnapshot' | 'getEmotionalTimeSeries'>

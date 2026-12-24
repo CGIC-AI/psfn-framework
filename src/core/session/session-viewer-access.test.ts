@@ -254,6 +254,22 @@ describe('what was written in a private DM, read from another conversation', () 
       await expectOnlyTheDmWithheld(manager);
     });
 
+    it.each(viewers)('a reminder formed after a reset is readable from $from: $reads', async ({ viewer, reads }) => {
+      const { newLogicalSessionId } = manager.resetSourceChannelSession({ sourceChannelId: HUMAN_DM, reason: 'start over' });
+      manager.recordUserMessage(HUMAN_DM, 'Remind me about the bistro.', 'partner', 'Partner', true);
+      // The appraisal after a turn stores a reminder under the turn's session (post-turn-runtime.ts).
+      const reminder: CareReminder = fromPartial({ id: 'reminder-1', channelId: newLogicalSessionId, content: SECRET });
+      const tool = createScheduleTool(fromPartial({
+        sessions: manager,
+        scheduler: { listTasks: () => [] },
+        reflectionPolicyStore: { load: () => ({ templates: [] }) },
+        careReminderStore: { list: () => [reminder], getById: () => reminder, markTriggered: () => reminder },
+      }));
+
+      expect((await call(tool, viewer, { action: 'list' })).includes(SECRET)).toBe(reads);
+      expect((await call(tool, viewer, { action: 'trigger_reminder', reminder_id: reminder.id })).includes(SECRET)).toBe(reads);
+    });
+
     it('judges it by its older journal chains too, not only by the newest', async () => {
       const newest = Date.now() + 60_000;
       for (const channelId of [HUMAN_DM, ORDINARY_ROOM]) {

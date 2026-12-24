@@ -34,6 +34,18 @@ export function partitionScheduledItemsForViewer<T extends { channelId: string }
   return { visible, withheldCount: items.length - visible.length };
 }
 
+/**
+ * Whether the viewer may read a scheduled task, that is, its name. Most tasks
+ * have a fixed one. The companion names planned prompts and the tasks a
+ * workbench run adds; such a name can quote the conversation it was formed in,
+ * and nothing records which one that was, so the task counts as an item of an
+ * internal channel.
+ */
+export function canViewerSeeScheduledTask(task: { id: string }): boolean {
+  return !/^(?:planned|repl):/.test(task.id)
+    || canViewerSeeScheduledItem(undefined, { channelId: `internal:${task.id}` });
+}
+
 export function assertViewerMayScheduleInto(
   sessions: SessionPrivacyLookup | undefined,
   channelId: string,

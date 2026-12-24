@@ -62,6 +62,7 @@ import {
 } from '../../core/cogsec/disclosure/index.js';
 import { sanitizeDisplayName, sanitizeMessageBody } from '../../core/participation/appraiser.js';
 import { wrapUntrustedContext } from '../../core/session/manager-primitives.js';
+import type { SessionStore } from '../../persistence/sessions/store.js';
 import type { OutboundReplyGuardPort } from '../../system/lifecycle/outbound-reply-dedupe.js';
 import type { ChannelDisclosureContext } from '../../system/trust/policy.js';
 import type { AgentResponse, SubstrateMessage } from '../../shared/contracts/runtime.js';
@@ -115,6 +116,23 @@ export interface EgressReplyRoomTranscriptPort {
     timestampMs: number;
     channelVisibility: string;
   }): void;
+}
+
+/** Records delivered room replies as the companion's own rows in the room's session. */
+export function createSessionRoomTranscript(
+  sessionStore: Pick<SessionStore, 'append'>,
+): EgressReplyRoomTranscriptPort {
+  return {
+    recordCompanionRoomReply: (entry) => {
+      sessionStore.append({
+        channelId: entry.channelId,
+        role: 'assistant',
+        content: entry.content,
+        timestamp: entry.timestampMs,
+        channelVisibility: entry.channelVisibility,
+      });
+    },
+  };
 }
 
 export interface AgentLoopEgressReplySenderDeps {

@@ -595,6 +595,15 @@ export class AdminSettingsDataService implements AdminSettingsService {
     return this.buildSettingsStatus();
   }
 
+  /** The watcher's reload of a models.json edited on disk. Its outcome shows in the settings status, like a save's. */
+  reloadModelsFromDisk(): void {
+    const result = reloadOwnerModelsFromDisk(this.deps);
+    if (!result.ok) {
+      throw new Error(`models.json disk reload failed: ${result.message}`);
+    }
+    this.updateDivergences(result.refreshedKeys, result.divergences);
+  }
+
   /**
    * A restart-required setting whose on-disk value differs from the value this
    * process loaded at startup. The Garden's own config view takes a save at

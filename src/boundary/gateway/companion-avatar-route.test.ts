@@ -24,7 +24,7 @@ import {
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { ApiServer } from '../../channels/api/server.js';
 import type { SubstrateAgent } from '../../core/agent/substrate-agent.js';
 import type { SessionManager } from '../../core/session/manager.js';
@@ -540,10 +540,18 @@ describe('companion avatar route', () => {
     const big = Buffer.alloc(3 * 1024 * 1024 + 17, 'big synthetic model ');
     const bigFile = avatarFilePath(HERS, sha256Of(big));
 
+    let handle: MockInstance<CompanionAvatarRoute['handle']>;
+
     beforeEach(() => {
       put(avatarPath(HERS, 'models', 'desk.vrm'), big);
       putManifest(manifestOf({ model: { sha256: sha256Of(big), bytes: big.byteLength } }));
+      handle = vi.spyOn(route, 'handle');
     });
+
+    /** The browser sees the end first. Only then does the gateway close the file and write its log line. */
+    const handled = async (): Promise<void> => {
+      await Promise.all(handle.mock.results.map(result => result.value as Promise<void>));
+    };
 
     /** Bytes read from disk in pieces, without the manifest. */
     const countReads = async (run: () => Promise<unknown>): Promise<{ bytes: number; largest: number }> => {
@@ -612,6 +620,7 @@ describe('companion avatar route', () => {
         for await (const piece of response) received += (piece as Buffer).byteLength;
       })()).rejects.toThrow('aborted');
       expect(received).toBeLessThan(48 * 1024 * 1024);
+      await handled();
       expect(warn).toHaveBeenCalledExactlyOnceWith('Avatar request failed', {
         companionId: HERS, reason: 'it changed while it was being read',
       });
@@ -621,7 +630,8 @@ describe('companion avatar route', () => {
       const response = await open_(putHuge(), SIGNED_IN);
       expect(openFiles()).toBe(1);
       response.destroy();
-      await vi.waitFor(() => { expect(openFiles()).toBe(0); });
+      await handled();
+      expect(openFiles()).toBe(0);
       expect(warn).not.toHaveBeenCalled();
     });
 
@@ -632,7 +642,8 @@ describe('companion avatar route', () => {
       waiting.end();
       await vi.waitFor(() => { expect(openFiles()).toBe(1); }, { interval: 1 });
       waiting.destroy();
-      await vi.waitFor(() => { expect(openFiles()).toBe(0); });
+      await handled();
+      expect(openFiles()).toBe(0);
       expect(warn).not.toHaveBeenCalled();
     });
   });

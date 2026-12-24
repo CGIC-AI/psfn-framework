@@ -160,7 +160,13 @@ export function createCompanionCoreConfig(config: SubstrateConfig): CoreSubstrat
     }
     coreConfig.runtimeHooks?.refreshModels?.(registry);
   };
-  hooks.refreshCapabilities = () => coreConfig.runtimeHooks?.refreshCapabilities?.();
+  hooks.refreshCapabilities = () => {
+    coreConfig.runtimeHooks?.refreshCapabilities?.();
+    // The agent re-reads the owner file into its own copy; shards and subagents
+    // take their tier from the process config.
+    config.capabilityTier = coreConfig.capabilityTier;
+    config.disabledTools = coreConfig.disabledTools;
+  };
   hooks.invalidatePromptPrefixCache = reason => coreConfig.runtimeHooks?.invalidatePromptPrefixCache?.(reason);
   return coreConfig;
 }

@@ -341,6 +341,25 @@ describe('prepareAgentStartupContext', () => {
     }
   });
 
+  it('brings a capability change to the companion and to the process config its shards and subagents read', () => {
+    const { context, companionDataDir } = prepareContext();
+
+    try {
+      const { agent } = runCompanion(context.coreConfig);
+      agent.setCapabilityRuntime(context.capabilityRuntime);
+      expect(context.config).toMatchObject({ capabilityTier: 'autonomous', disabledTools: [] });
+
+      writeFileSync(join(companionDataDir, 'capability-tier.json'), JSON.stringify({ tier: 'nursery', customTokens: [], disabledTools: ['web'] }), 'utf8');
+      context.config.runtimeHooks?.refreshCapabilities?.();
+
+      for (const config of [context.coreConfig, context.config]) {
+        expect(config).toMatchObject({ capabilityTier: 'nursery', disabledTools: ['web'] });
+      }
+    } finally {
+      context.stopDebugObserver();
+    }
+  });
+
   it('drops the cached prompt prefix of the running companion when a prompt changes', () => {
     const { context } = prepareContext();
 

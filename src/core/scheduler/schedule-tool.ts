@@ -2,6 +2,7 @@ import { Type, type Static } from '@sinclair/typebox';
 import {
   assertViewerMayScheduleInto,
   canViewerSeeScheduledItem,
+  canViewerSeeScheduledTask,
   partitionScheduledItemsForViewer,
 } from './schedule-visibility.js';
 import { createHash } from 'node:crypto';
@@ -626,10 +627,10 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
               : []);
             const reminders = reminderPartition.visible.map(mapReminder);
             const followUps = followUpPartition.visible.map(mapFollowUp);
-            const withheld = reminderPartition.withheldCount + followUpPartition.withheldCount;
-            const plannedTasks = options.scheduler.listTasks()
-              .filter(task => task.id.startsWith('planned:'))
-              .map(mapPlannedTask);
+            const allPlannedTasks = options.scheduler.listTasks().filter(task => task.id.startsWith('planned:'));
+            const plannedTasks = allPlannedTasks.filter(canViewerSeeScheduledTask).map(mapPlannedTask);
+            const withheld = reminderPartition.withheldCount + followUpPartition.withheldCount
+              + allPlannedTasks.length - plannedTasks.length;
             const reflectionPolicy = options.reflectionPolicyStore.load();
             const templates = reflectionPolicy.templates.map(template => ({
               id: template.id,
@@ -651,7 +652,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
               ...(withheld > 0
                 ? {
                   withheldByVisibility: withheld,
-                  withheldNote: 'Some reminders and follow-ups belong to other conversations and are not shown here.',
+                  withheldNote: 'Some reminders, follow-ups or planned prompts may belong to other conversations and are not shown here.',
                 }
                 : {}),
               reflectionPolicy: {

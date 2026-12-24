@@ -1177,6 +1177,28 @@ describe('REPLSandbox', () => {
     expect(result.output).toBe('1\nfalse');
   });
 
+  it('schedule_list shows the names the companion gave its tasks only to its owner in private', async () => {
+    const scheduler = new Scheduler(new EventBus(), { tickIntervalMs: 1000, heartbeatIntervalMs: 1000 });
+    for (const [id, name] of [
+      ['fixed-task', 'Fixed Task'],
+      ['planned:1-a', 'Ask how the surprise dinner went'],
+      ['repl:1-b', 'Count the days to the surprise dinner'],
+    ]) {
+      scheduler.register({ id, name, type: 'every', intervalMs: 60_000, handler: () => {}, state: 'idle' });
+    }
+    const sandbox = new REPLSandbox({ ...nullDeps(), scheduler });
+    const listFor = async (viewerTrustLevel: 'primary' | 'trusted') => (await runWithRequestContext({
+      callType: 'tool',
+      purpose: 'agent.turn',
+      channelId: 'api:kitchen-room',
+      viewerTrustLevel,
+      viewerChannelPrivacy: 'private',
+    }, () => sandbox.execute('print((await schedule_list()).map(task => task.name).join(", "));', 5000, 8192))).output;
+
+    expect(await listFor('trusted')).toBe('Fixed Task');
+    expect(await listFor('primary')).toBe('Fixed Task, Ask how the surprise dinner went, Count the days to the surprise dinner');
+  });
+
   it('schedule functions fail cleanly when scheduler is unavailable', async () => {
     const sandbox = new REPLSandbox({
       ...nullDeps(),

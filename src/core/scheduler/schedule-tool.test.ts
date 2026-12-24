@@ -440,8 +440,9 @@ describe('schedule tool', () => {
   describe('viewer visibility (o5wf5)', () => {
     const TRUSTED_ROOM = 'api:api-key-owner:kitchen-room';
     const PUBLIC_ROOM = 'api:api-key-stranger:checkin-room';
+    const COMPANION_DM = 'companion-dm:aaaaaaaa-0000-4000-8000-00000000000a:bbbbbbbb-0000-4000-8000-00000000000b';
 
-    function inRoom<T>(channelId: string, trust: 'trusted' | 'public', fn: () => Promise<T>): Promise<T> {
+    function inRoom<T>(channelId: string, trust: 'primary' | 'trusted' | 'public', fn: () => Promise<T>): Promise<T> {
       return runWithRequestContext({
         callType: 'tool', purpose: 'agent.turn', channelId,
         viewerTrustLevel: trust, viewerChannelPrivacy: 'private',
@@ -476,6 +477,27 @@ describe('schedule tool', () => {
 
       const ownRoom = await inRoom(TRUSTED_ROOM, 'trusted', () => executeScheduleCallAsViewer(tool, { action: 'list' }));
       expect(resultText(ownRoom)).toContain('retirement dinner');
+    });
+
+    it('shows the name the companion gave a planned prompt only to its owner in private', async () => {
+      const { tool } = createTool();
+      const list = () => executeScheduleCallAsViewer(tool, { action: 'list' });
+      await inRoom(TRUSTED_ROOM, 'trusted', () => executeScheduleCallAsViewer(tool, {
+        action: 'schedule_prompt',
+        name: 'Ask how the surprise dinner went',
+        prompt: 'Ask how the surprise dinner at the harbor bistro went.',
+        delay_minutes: 30,
+      }));
+
+      for (const listed of [
+        await inRoom(PUBLIC_ROOM, 'public', list),
+        await inRoom(TRUSTED_ROOM, 'trusted', list),
+        await inRoom(COMPANION_DM, 'primary', list),
+      ]) {
+        expect(resultText(listed)).not.toContain('surprise dinner');
+        expect(JSON.parse(resultText(listed))).toMatchObject({ counts: { plannedTasks: 0 }, withheldByVisibility: 1 });
+      }
+      expect(resultText(await asOwner(list))).toContain('surprise dinner');
     });
 
     it('refuses to schedule a follow-up into a room the conversation cannot read', async () => {

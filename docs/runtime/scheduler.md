@@ -452,6 +452,12 @@ with actions `list`, `create_follow_up`, `activate_follow_up`, `create_reminder`
 scheduled prompts; template edits are validated by `ReflectionPolicyStore` and trigger
 `syncReflectionTasks` so the scheduler re-registers the cadence.
 
+`list` returns only what the asking conversation may read and counts the rest
+(`schedule-visibility.ts`). Follow-ups and reminders go by the conversation they belong
+to. The companion names a planned prompt, and no record says in which conversation, so
+planned prompts are listed for the owner in private only. The workbench's
+`schedule_list` applies the same rule, also to the tasks a workbench run named.
+
 ## Configuration and composition
 
 `scheduler.json` is validated by `validateSchedulerConfig` (`src/system/config/

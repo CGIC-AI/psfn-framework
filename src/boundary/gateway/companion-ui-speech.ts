@@ -107,7 +107,7 @@ export class GatewayCompanionUiSpeech {
     // Word by word, so that text without an end of sentence is cut at its length as well.
     const all = [...start.split(/(?<=\s)/u).flatMap(word => splitter.push(word)), ...splitter.flush()]
       .map(sentence => sentence.trim())
-      .filter(Boolean);
+      .filter(sentence => /[\p{L}\p{N}]/u.test(sentence));
     let bytes = 0;
     const tooMuch = all.findIndex(sentence => {
       bytes += Buffer.byteLength(sentence);

@@ -307,6 +307,16 @@ describe('Her voice on one Companion UI socket', () => {
     for (const text of voice.asked) expect(text.length).toBeLessThan(260);
   });
 
+  it('leaves out marks that stand alone, for which a provider makes no sound', async () => {
+    voice.clip = text => (/\w/u.test(text) ? Buffer.alloc(RATE) : Buffer.alloc(0));
+    const { events, session } = socketOn(service(voice));
+    session.beginTurn()(reply('I was not sure what to say to that.\n\n...'));
+    await settle();
+    expect(voice.asked).toEqual(['I was not sure what to say to that.']);
+    expect(clips(events)).toHaveLength(1);
+    expect(events).not.toContainEqual(NOTICE);
+  });
+
   it('refuses a clip that a browser would refuse, and stays below its limits', async () => {
     const { events, session } = socketOn(service(voice));
     voice.clip = () => Buffer.alloc(4 * 1024 * 1024 - 44);

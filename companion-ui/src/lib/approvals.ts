@@ -26,19 +26,17 @@ export interface ApprovalPanelState {
   blockedReason: string | null;
 }
 
-/** Transport able to relay an approval decision to the hub (fails closed). */
+/** Takes an approval decision to the gateway, or refuses it. */
 export interface ApprovalDecisionTransport {
   submitApprovalDecision(id: string, decision: 'approve' | 'deny'): void;
 }
 
 export const APPROVALS_UNSUPPORTED_REASON =
-  'Satellite Hub session has not acknowledged the approvals control capability';
+  'This connection has not granted approval decisions';
 
 /**
- * The approval surface is only "available" once the hub has acked our
- * `approvals` control capability on this session. The hub relays approval
- * families only to satellites that advertise them, so an absent ack means the
- * surface stays fail-closed regardless of any events that may have arrived.
+ * The gateway sends approvals only to a connection it granted them. Until it
+ * has, none are shown, whatever may have arrived.
  */
 function approvalsCapabilityAcked(stream: HubStreamState): boolean {
   return (stream.session?.capabilities?.control?.includes('approvals') ?? false)
@@ -108,7 +106,7 @@ function toRequestView(entry: ApprovalStreamEntry, now: number): ApprovalRequest
 
   const remainingMs = expiresAtMs - now;
   if (remainingMs <= 0) {
-    // Client-side aging: the request lapsed before the hub sent a resolution.
+    // Client-side aging: the request lapsed before a resolution came.
     return { ...view, status: 'expired', expiresInSeconds: 0 };
   }
   return { ...view, expiresInSeconds: Math.ceil(remainingMs / 1000) };

@@ -69,7 +69,7 @@ function eventToTrace(
         ...common,
         operationClass: 'hub_status',
         status: 'info',
-        summary: 'Hub status update',
+        summary: 'Status update',
         metadata: { detailChars: message.data.length },
       };
     case 'message':
@@ -106,7 +106,7 @@ function eventToTrace(
         ...common,
         operationClass: 'hub_error',
         status: 'failed',
-        summary: 'Hub reported an error',
+        summary: 'The gateway reported an error',
         metadata: {},
       };
     case 'device.location.status':

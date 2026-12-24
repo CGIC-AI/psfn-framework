@@ -2,8 +2,8 @@
 // ── Compose smoke Hub device enrollment (psfn-framework-gdv64) ──
 // Gives the smoke Satellite Hub a device registry with ONE enrolled test
 // device, so a websocket session that authenticates as that device receives
-// the capabilities its enrollment grants (including the `emotion` output that
-// companion-ui advertises). A registry-less Hub deliberately clamps every hello
+// the capabilities its enrollment grants (including the `emotion` output). A
+// registry-less Hub deliberately clamps every hello
 // to the presentation-only ceiling; this does not relax that ceiling, it takes
 // the enrolled path instead.
 //
@@ -28,11 +28,8 @@ export const SMOKE_HUB_DEVICE_ID = 'smoke-companion-ui-device';
 const SMOKE_HUB_DEVICE_REGISTRY_FILE = 'devices.json';
 const SMOKE_HUB_DEVICE_ASSERTION_KEY_FILE = 'device-assertion-key.pem';
 
-// Least privilege: exactly what companion-ui's default hello advertises
-// (companion-ui/src/lib/api/auth.ts MOBILE_CHAT_APP_CAPABILITIES), which the
-// Hub intersects with this ceiling. Asserted against the real constant in
-// scripts/compose-hub-verification.test.ts.
-const SMOKE_DEVICE_MAX_CAPABILITIES = Object.freeze({
+/** What the smoke device asks for in its hello, and the most its enrollment allows. */
+export const SMOKE_DEVICE_CAPABILITIES = Object.freeze({
   input: ['text', 'device_location'],
   output: ['text', 'subtitle', 'artifact', 'tool_activity', 'emotion'],
   control: ['interrupt', 'presence', 'session_attach', 'approvals', 'touch'],
@@ -68,10 +65,10 @@ export function buildSmokeHubDeviceRegistry(options) {
         enrollmentStatus: 'active',
         companionId,
         maxCapabilities: {
-          input: [...SMOKE_DEVICE_MAX_CAPABILITIES.input],
-          output: [...SMOKE_DEVICE_MAX_CAPABILITIES.output],
-          control: [...SMOKE_DEVICE_MAX_CAPABILITIES.control],
-          safety: [...SMOKE_DEVICE_MAX_CAPABILITIES.safety],
+          input: [...SMOKE_DEVICE_CAPABILITIES.input],
+          output: [...SMOKE_DEVICE_CAPABILITIES.output],
+          control: [...SMOKE_DEVICE_CAPABILITIES.control],
+          safety: [...SMOKE_DEVICE_CAPABILITIES.safety],
         },
       },
     ],

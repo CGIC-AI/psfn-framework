@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildSatelliteHello } from '../api/auth.js';
 import type { HubToClientMessage } from '../protocol/events.js';
 import { CompanionThreadMemory } from './companion-thread-memory.js';
 import {
@@ -140,7 +139,7 @@ describe('CompanionThreadMemory', () => {
       sendDeviceLocation: vi.fn(),
       snapshot: () => ({
         state: 'idle', ready: false, url: 'wss://hub.example.test/',
-        hello: buildSatelliteHello(), session: {},
+        session: {},
       }),
     };
     const store = new HubStreamStore(client, memory.restore('companion-a', AT));

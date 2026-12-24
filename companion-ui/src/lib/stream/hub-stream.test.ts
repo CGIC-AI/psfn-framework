@@ -3,7 +3,6 @@ import type {
   SatelliteHubClientEventMap,
   SatelliteHubSnapshot,
 } from '../api/client.js';
-import { buildSatelliteHello } from '../api/auth.js';
 import type { HubToClientMessage } from '../protocol/events.js';
 import { parseHubToClientMessage } from '../protocol/framing.js';
 import {
@@ -802,7 +801,6 @@ class FakeHubClient implements HubStreamClientLike {
     stop: () => Promise.resolve(),
   };
   private readonly listeners = new Map<keyof SatelliteHubClientEventMap, Set<(event: never) => void>>();
-  private readonly hello = buildSatelliteHello();
 
   on<K extends keyof SatelliteHubClientEventMap>(
     type: K,
@@ -860,7 +858,6 @@ class FakeHubClient implements HubStreamClientLike {
       state: 'idle',
       ready: false,
       url: 'ws://hub.local:8787/',
-      hello: this.hello,
       session: {},
     };
   }
@@ -1027,7 +1024,7 @@ describe('hub stream voice playback wiring', () => {
     state = inbound(state, parseHubToClientMessage('{"type":"error-event","data":{"message":"Session failed"}}'), at);
     expect(state.connection).toBe('failed');
     expect(state.phase).toBe('failed');
-    expect(state.failure?.message).toBe('Satellite Hub reported an error');
+    expect(state.failure?.message).toBe('The gateway reported an error');
     const failure = state.failure;
     state = inbound(state, { type: 'error-event', data: { message: 'Late speech failure', scope: 'speech' } }, at);
     expect(state.connection).toBe('failed');

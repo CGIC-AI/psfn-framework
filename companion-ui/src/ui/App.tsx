@@ -14,7 +14,6 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { PSFN_SATELLITE_MOBILE_CHAT_APP_NAME } from '../lib/api/auth.js';
 import { CompanionGatewayClient } from '../lib/api/gateway-client.js';
 import {
   hasPendingApprovalExpiry,
@@ -280,7 +279,7 @@ export function App() {
 
   const identityLabel = useMemo(
     () => fleet.roster.find(entry => entry.companionId === fleet.activeCompanionId)?.displayName
-      ?? streamState.session?.identity?.companion?.name ?? PSFN_SATELLITE_MOBILE_CHAT_APP_NAME,
+      ?? streamState.session?.identity?.companion?.name ?? 'PSFN Companion UI',
     [fleet.activeCompanionId, fleet.roster, streamState.session?.identity?.companion?.name],
   );
   const accessPresentation = useMemo(() => presentAccess(access), [access]);

@@ -751,7 +751,7 @@ function applyInboundMessage(
         connection: 'failed',
         phase: 'failed',
         failure: {
-          message: 'Satellite Hub reported an error',
+          message: 'The gateway reported an error',
           recoverable: true,
           at,
         },

@@ -1,7 +1,6 @@
 import { act, fireEvent, render } from '@testing-library/react';
 import { useEffect, useState } from 'react';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { buildSatelliteHello } from '../lib/api/auth.js';
 import type { SatelliteHubClientEventMap, SatelliteHubSnapshot } from '../lib/api/client.js';
 import { HubStreamStore, type HubStreamClientLike } from '../lib/stream/hub-stream.js';
 import { CompanionViewLayout, type CompanionView } from './companion-view-layout.js';
@@ -13,7 +12,6 @@ import { ThreadView } from './thread-view.js';
  */
 class FakeHubClient implements HubStreamClientLike {
   private readonly listeners = new Map<keyof SatelliteHubClientEventMap, Set<(event: never) => void>>();
-  private readonly hello = buildSatelliteHello();
 
   on<K extends keyof SatelliteHubClientEventMap>(
     type: K,
@@ -67,7 +65,6 @@ class FakeHubClient implements HubStreamClientLike {
       state: 'idle',
       ready: false,
       url: 'ws://companion.invalid/',
-      hello: this.hello,
       session: {},
     };
   }

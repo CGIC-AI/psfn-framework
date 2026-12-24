@@ -1,13 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { COMPANION_EVENT_KINDS, COMPANION_TOOL_ACTIVITY_PHASES } from '../../../../src/shared/contracts/companion-relay.js';
 import { TOOL_CALL_OUTCOMES } from '../../../../src/shared/contracts/tool-call-outcome.js';
-import type { ClientToHubMessage, HubToClientMessage } from './events.js';
-import {
-  HubFramingError,
-  parseHubToClientMessage,
-  parseSseEvents,
-  serializeClientToHubMessage,
-} from './framing.js';
+import type { HubToClientMessage } from './events.js';
+import { HubFramingError, parseHubToClientMessage } from './framing.js';
 
 describe('hub websocket framing', () => {
   const hubMessages: HubToClientMessage[] = [
@@ -178,42 +173,12 @@ describe('hub websocket framing', () => {
     { type: 'device.location.status', status: 'rejected', reason: 'invalid_sample' },
   ];
 
-  const clientMessages: ClientToHubMessage[] = [
-    {
-      type: 'hello',
-      capabilities: {
-        input: ['text'],
-        output: ['text', 'subtitle', 'emotion'],
-        control: ['interrupt', 'presence', 'session_attach'],
-        safety: ['confirmation_required'],
-      },
-      eventCapabilities: ['approvals.v2'],
-    },
-    { type: 'audio', audio: 'YWJj' },
-    { type: 'user.text', text: 'hello', interrupt: true },
-    { type: 'text', data: 'audio-end' },
-    { type: 'ping', sentAt: 123 },
-    { type: 'interrupt' },
-    { type: 'relay.stt', requestId: 'stt-1', audio: 'YWJj', mimeType: 'audio/wav' },
-    { type: 'relay.tts', requestId: 'tts-1', text: 'hello', voice: 'default' },
-    { type: 'turn.start', interrupt: true },
-    { type: 'turn.end', reason: 'typed_submit' },
-    { type: 'approval.decision', id: 'ap-1', decision: 'approve' },
-    { type: 'artifact.preview', requestId: 'req-1', artifactId: 'art-1' },
-    { type: 'device.location', lat: 37.42, lon: -122.08, accuracyM: 12, timestamp: 1_700_000_000_000 },
-    { type: 'device.location', lat: -90, lon: 180, accuracyM: 0, timestamp: 1 },
-  ];
-
   it.each(hubMessages)('parses known hub message %s', (message) => {
     expect(parseHubToClientMessage(JSON.stringify(message))).toEqual(message);
   });
 
   it('knows every event the gateway relays', () => {
     expect(hubMessages.map(({ type }) => type)).toEqual(expect.arrayContaining([...COMPANION_EVENT_KINDS]));
-  });
-
-  it.each(clientMessages)('serializes known client message %s', (message) => {
-    expect(JSON.parse(serializeClientToHubMessage(message))).toEqual(message);
   });
 
   it.each(COMPANION_TOOL_ACTIVITY_PHASES)('accepts every relay tool-activity phase %s (ik47b.15)', (phase) => {
@@ -258,12 +223,6 @@ describe('hub websocket framing', () => {
     expect(() => parseHubToClientMessage(JSON.stringify({
       type: 'error-event', data: { message: 'failure', scope },
     }))).toThrow(HubFramingError);
-  });
-
-  it('rejects unknown client message types', () => {
-    const message = { type: 'session.reset' } as unknown as ClientToHubMessage;
-
-    expect(() => serializeClientToHubMessage(message)).toThrow(HubFramingError);
   });
 
   it('decodes the hub session.ready frame carrying the negotiated capability ceiling', () => {
@@ -353,46 +312,5 @@ describe('hub websocket framing', () => {
     expect(() => parseHubToClientMessage(
       '{"type":"approval.resolved","data":{"id":"1","status":"approved","resolvedAt":"2026-06-17T00:00:01.000Z","surprise":1}}',
     )).toThrow(HubFramingError);
-  });
-
-  it('rejects browser authority fields from the initial hello', () => {
-    expect(() => serializeClientToHubMessage({
-      type: 'hello',
-      capabilities: {},
-      deviceId: 'forged',
-    } as unknown as ClientToHubMessage)).toThrow(HubFramingError);
-  });
-
-  it('rejects malformed client control messages', () => {
-    const badDecision = { type: 'approval.decision', id: 'ap-1', decision: 'maybe' } as unknown as ClientToHubMessage;
-    expect(() => serializeClientToHubMessage(badDecision)).toThrow(HubFramingError);
-
-    const badPreview = { type: 'artifact.preview', artifactId: 'art-1' } as unknown as ClientToHubMessage;
-    expect(() => serializeClientToHubMessage(badPreview)).toThrow(HubFramingError);
-  });
-
-  const malformedDeviceLocation: Array<[string, Record<string, unknown>]> = [
-    ['latitude out of range', { type: 'device.location', lat: 91, lon: 0, accuracyM: 5, timestamp: 1 }],
-    ['longitude out of range', { type: 'device.location', lat: 0, lon: 181, accuracyM: 5, timestamp: 1 }],
-    ['latitude NaN', { type: 'device.location', lat: Number.NaN, lon: 0, accuracyM: 5, timestamp: 1 }],
-    ['longitude infinite', { type: 'device.location', lat: 0, lon: Number.POSITIVE_INFINITY, accuracyM: 5, timestamp: 1 }],
-    ['negative accuracy', { type: 'device.location', lat: 0, lon: 0, accuracyM: -1, timestamp: 1 }],
-    ['zero timestamp', { type: 'device.location', lat: 0, lon: 0, accuracyM: 5, timestamp: 0 }],
-    ['non-integer timestamp', { type: 'device.location', lat: 0, lon: 0, accuracyM: 5, timestamp: 1.5 }],
-    ['missing accuracy', { type: 'device.location', lat: 0, lon: 0, timestamp: 1 }],
-    ['extra field', { type: 'device.location', lat: 0, lon: 0, accuracyM: 5, timestamp: 1, placeId: 'home' }],
-    ['string coordinate', { type: 'device.location', lat: '0', lon: 0, accuracyM: 5, timestamp: 1 }],
-  ];
-
-  it.each(malformedDeviceLocation)('fails closed on malformed device.location: %s', (_label, message) => {
-    expect(() => serializeClientToHubMessage(message as unknown as ClientToHubMessage)).toThrow(HubFramingError);
-  });
-});
-
-describe('SSE parser primitive', () => {
-  it('parses complete SSE events without changing payload types', () => {
-    expect(parseSseEvents(': keepalive\n\nevent: message\ndata: {"type":"status"}\ndata: {"data":"ready"}\n\n')).toEqual([
-      { event: 'message', data: '{"type":"status"}\n{"data":"ready"}' },
-    ]);
   });
 });

@@ -7,32 +7,9 @@ import { parseEmbodimentAction } from '../../../../src/shared/contracts/embodime
 import { ACAC_AXES } from '../../../../src/shared/contracts/emotion-contracts.js';
 import { COMPANION_TOOL_ACTIVITY_PHASES } from '../../../../src/shared/contracts/companion-relay.js';
 import { TOOL_CALL_OUTCOMES } from '../../../../src/shared/contracts/tool-call-outcome.js';
-/**
- * Wire framing for the Companion Cockpit <-> PSFN-Satellite-Hub transport.
- *
- * Real transport (apps/satellite-hub/src/ts/hub/server.ts and pi-client/client.ts): plain
- * WebSocket, ONE JSON-serialized message per text frame, both directions:
- *   socket.send(JSON.stringify(message))
- *   JSON.parse(raw) as <Direction>Message
- *
- * This module implements that codec. Unknown message types are REJECTED
- * (fail closed, charter §8.5 / §12.6) — the hub's own server.ts does the
- * same on its side (it replies with an `error-event` for unknown types).
- *
- ///////////////////////////////////////////////////////////////////////////////////////////////////
- *
- * An SSE parsing primitive is also provided because a future/alternate
- * hub transport may stream the same message union over Server-Sent Events.
- * It parses the SSE wire format into data strings; the caller then runs
- * `parseHubToClientMessage` on each data frame. It is a transport parser,
- * NOT an invented hub endpoint.
- */
+import type { HubToClientMessage } from './events.js';
 
-import type {
-  ClientToHubMessage,
-  HubToClientMessage,
-} from './events.js';
-
+/** An event of unknown type or shape is refused, never passed on (charter §8.5, §12.6). */
 export class HubFramingError extends Error {
   public override readonly name = 'HubFramingError';
   constructor(
@@ -69,24 +46,6 @@ const HUB_TO_CLIENT_TYPES: ReadonlySet<HubToClientMessage['type']> = new Set([
   'device.location.status',
 ]);
 
-const CLIENT_TO_HUB_TYPES: ReadonlySet<ClientToHubMessage['type']> = new Set([
-  'hello',
-  'audio',
-  'user.text',
-  'text',
-  'ping',
-  'interrupt',
-  'relay.stt',
-  'relay.tts',
-  'turn.start',
-  'turn.end',
-  'approval.decision',
-  'artifact.preview',
-  'touch.interaction',
-  'device.location',
-]);
-
-
 function readType(payload: unknown): unknown {
   if (!isRecord(payload)) {
     return undefined;
@@ -112,10 +71,6 @@ function oneOf(value: unknown, allowed: readonly string[]): boolean {
 
 function nonNegativeInteger(value: unknown, maximum = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= maximum;
-}
-
-function finiteNumberInRange(value: unknown, min: number, max: number): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 }
 
 function isoTimestamp(value: unknown): value is string {
@@ -423,75 +378,6 @@ const STRICT_HUB_VALIDATORS: Record<HubToClientMessage['type'], (payload: unknow
   },
 };
 
-const STRICT_CLIENT_VALIDATORS: Record<ClientToHubMessage['type'], (payload: unknown) => boolean> = {
-  hello: payload => {
-    const record = exactRecord(payload, ['type', 'capabilities', 'eventCapabilities']);
-    return record !== null
-      && capabilities(record.capabilities)
-      && eventCapabilities(record.eventCapabilities);
-  },
-  audio: payload => {
-    const record = exactRecord(payload, ['type', 'audio']);
-    return record !== null && base64(record.audio);
-  },
-  'user.text': payload => {
-    const record = exactRecord(payload, ['type', 'text'], ['interrupt']);
-    return record !== null && boundedString(record.text)
-      && (record.interrupt === undefined || typeof record.interrupt === 'boolean');
-  },
-  text: payload => {
-    const record = exactRecord(payload, ['type', 'data']);
-    return record !== null && boundedString(record.data);
-  },
-  ping: payload => {
-    const record = exactRecord(payload, ['type', 'sentAt']);
-    return record !== null && nonNegativeInteger(record.sentAt);
-  },
-  interrupt: payload => exactRecord(payload, ['type']) !== null,
-  'relay.stt': payload => {
-    const record = exactRecord(payload, ['type', 'requestId', 'audio'], ['mimeType', 'prompt', 'language']);
-    return record !== null && boundedString(record.requestId, 256) && base64(record.audio)
-      && optionalBoundedString(record.mimeType, 256) && optionalBoundedString(record.prompt, 4096)
-      && optionalBoundedString(record.language, 64);
-  },
-  'relay.tts': payload => {
-    const record = exactRecord(payload, ['type', 'requestId', 'text'], ['voice', 'model']);
-    return record !== null && boundedString(record.requestId, 256) && boundedString(record.text)
-      && optionalBoundedString(record.voice, 256) && optionalBoundedString(record.model, 256);
-  },
-  'turn.start': payload => {
-    const record = exactRecord(payload, ['type'], ['interrupt']);
-    return record !== null && (record.interrupt === undefined || typeof record.interrupt === 'boolean');
-  },
-  'turn.end': payload => {
-    const record = exactRecord(payload, ['type', 'reason']);
-    return record !== null && boundedString(record.reason, 256);
-  },
-  'approval.decision': payload => {
-    const record = exactRecord(payload, ['type', 'id', 'decision']);
-    return record !== null && boundedString(record.id, 256) && oneOf(record.decision, ['approve', 'deny']);
-  },
-  'artifact.preview': payload => {
-    const record = exactRecord(payload, ['type', 'requestId', 'artifactId']);
-    return record !== null && boundedString(record.requestId, 256) && boundedString(record.artifactId, 256);
-  },
-  'touch.interaction': payload => {
-    const record = exactRecord(payload, ['type', 'kind', 'region', 'count', 'durationMs']);
-    return record !== null && oneOf(record.kind, ['headpat', 'petting', 'hug', 'kiss'])
-      && oneOf(record.region, ['head', 'cheek', 'body'])
-      && nonNegativeInteger(record.count, 20) && Number(record.count) >= 1
-      && nonNegativeInteger(record.durationMs, 60_000);
-  },
-  'device.location': payload => {
-    const record = exactRecord(payload, ['type', 'lat', 'lon', 'accuracyM', 'timestamp']);
-    return record !== null
-      && finiteNumberInRange(record.lat, -90, 90)
-      && finiteNumberInRange(record.lon, -180, 180)
-      && finiteNumberInRange(record.accuracyM, 0, 1_000_000)
-      && nonNegativeInteger(record.timestamp) && Number(record.timestamp) > 0;
-  },
-};
-
 /**
  * Parse one inbound WS text frame into a typed hub->client message.
  * Throws HubFramingError on malformed JSON or any unknown/missing `type`.
@@ -513,99 +399,4 @@ export function parseHubToClientMessage(raw: string): HubToClientMessage {
     throw new HubFramingError(`Malformed hub->client message body for type: ${type}`);
   }
   return payload as HubToClientMessage;
-}
-
-/**
- * Serialize one outbound client->hub message to a WS text frame.
- * Rejects anything whose `type` is not a known client->hub discriminator.
- */
-export function serializeClientToHubMessage(message: ClientToHubMessage): string {
-  const type = readType(message);
-  if (
-    typeof type !== 'string' ||
-    !CLIENT_TO_HUB_TYPES.has(type as ClientToHubMessage['type'])
-  ) {
-    throw new HubFramingError(`Unknown client->hub message type: ${String(type)}`);
-  }
-  const validate = STRICT_CLIENT_VALIDATORS[type as ClientToHubMessage['type']];
-  if (validate && !validate(message)) {
-    throw new HubFramingError(`Malformed client->hub message body for type: ${type}`);
-  }
-  return JSON.stringify(message);
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// SSE transport primitive (alternate transport; same message union applies)
-// ─────────────────────────────────────────────────────────────────────────────
-
-export interface SseEvent {
-  /** SSE `event:` field, or null if omitted (default message stream). */
-  event: string | null;
-  /** Joined `data:` lines for this event. */
-  data: string;
-}
-
-/**
- * Parse a complete SSE-formatted stream into discrete events.
- *
- * Handles the RFC-documented framing: events separated by blank lines,
- * `data:` lines joined with `\n`, one leading space after the colon trimmed,
- * `\r\n` line endings, and `:`-prefixed comments ignored. Callers feeding
- * incremental socket chunks should buffer until a blank line terminates an
- * event; this pure parser operates on an already-complete event block.
- */
-export function parseSseEvents(stream: string): SseEvent[] {
-  const events: SseEvent[] = [];
-  let event: string | null = null;
-  const dataLines: string[] = [];
-  let pending = false;
-
-  const flush = (): void => {
-    if (!pending) {
-      return;
-    }
-    events.push({ event, data: dataLines.join('\n') });
-    event = null;
-    dataLines.length = 0;
-    pending = false;
-  };
-
-  const lines = stream.split('\n');
-  for (const rawLine of lines) {
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-    if (line === '') {
-      flush();
-      continue;
-    }
-    if (line.startsWith(':')) {
-      // SSE comment / keep-alive.
-      continue;
-    }
-    let field: string;
-    let value: string;
-    const colon = line.indexOf(':');
-    if (colon === -1) {
-      field = line;
-      value = '';
-    } else {
-      field = line.slice(0, colon);
-      // A single leading space after the colon is part of the SSE spec, not data.
-      value = line.slice(colon + 1);
-      if (value.startsWith(' ')) {
-        value = value.slice(1);
-      }
-    }
-    if (field === 'event') {
-      event = value;
-      pending = true;
-    } else if (field === 'data') {
-      dataLines.push(value);
-      pending = true;
-    }
-    // All other SSE fields (id:, retry:) are ignored by this projection.
-  }
-
-  // Flush a trailing event that was not followed by a blank line.
-  flush();
-  return events;
 }

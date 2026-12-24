@@ -2,7 +2,6 @@ import type { TouchInteraction } from '../touch-interactions.js';
 import type { DeviceLocationSample } from '../geolocation.js';
 import { PcmAudioNotUnderstoodError, type PcmAudioStreamPort } from './pcm-audio.js';
 import type { HubToClientMessage } from '../protocol/events.js';
-import { buildSatelliteHello } from './auth.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
@@ -191,7 +190,6 @@ export class CompanionGatewayClient {
       state: this.state,
       ready: this.ready,
       url: this.options.url,
-      hello: buildSatelliteHello(),
       session: cloneGatewaySession(this.session),
     };
   }

@@ -211,7 +211,7 @@ two modes:
   same bytes: the authoritative system prompt, then the reflection context, then what earlier
   calls wrote. The instruction of the stage, voice or aggregator comes last, as a message with
   the role `user`. This saves money on providers that cache prefixes on their own. Claude
-  caches only up to a marked block, and the shared part carries no marker.
+  caches only up to a marked block; the system prompt is one, the reflection context is not.
 
 Outputs persist durably: reflection journal, daily journal, metacognition journal
 (`reflection_run` rows that double as cadence anchors), discrepancy journal (verbatim,

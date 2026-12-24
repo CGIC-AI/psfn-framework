@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { EmotionalBase } from '../lib/sprites/taxonomy.js';
 import type { AvatarPlaybackState, AvatarPlayerHandle } from '../lib/avatar/renderer.js';
-import { LocalAvatarError } from '../lib/avatar/local-model.js';
+import { AvatarModelError } from '../lib/embodiment/model-file.js';
 import './vrm-avatar-player.css';
 
 export function VrmAvatarPlayer({
@@ -45,7 +45,7 @@ export function VrmAvatarPlayer({
     setStatus({ file });
     function report(error: unknown) {
       if (controller.signal.aborted) return;
-      setStatus({ file, error: error instanceof LocalAvatarError ? error.message : 'This model could not be displayed. Try another VRM or GLB export.' });
+      setStatus({ file, error: error instanceof AvatarModelError ? error.message : 'This model could not be displayed. Try another VRM or GLB export.' });
     }
     // Keep Three.js and Pixiv out of the normal chat startup bundle.
     void import('../lib/avatar/renderer.js').then(async ({ createAvatarPlayer }) => {

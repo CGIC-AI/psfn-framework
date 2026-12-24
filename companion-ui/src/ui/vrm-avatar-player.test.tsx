@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AvatarPlayerHandle } from '../lib/avatar/renderer.js';
-import { LocalAvatarError } from '../lib/avatar/local-model.js';
+import { AvatarModelError } from '../lib/embodiment/model-file.js';
 import { VrmAvatarPlayer } from './vrm-avatar-player.js';
 
 const engine = vi.hoisted(() => ({ create: vi.fn() }));
@@ -78,7 +78,7 @@ describe('VRM avatar player lifecycle', () => {
   });
 
   it('offers a retry after a recoverable loader error', async () => {
-    engine.create.mockRejectedValueOnce(new LocalAvatarError('Choose an embedded model.'));
+    engine.create.mockRejectedValueOnce(new AvatarModelError('Choose an embedded model.'));
     const handle = player();
     engine.create.mockResolvedValueOnce(handle);
     const view = render(<VrmAvatarPlayer {...props} />);

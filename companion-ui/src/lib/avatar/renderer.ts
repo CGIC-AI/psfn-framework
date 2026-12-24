@@ -4,9 +4,9 @@ import {
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { EmotionalBase } from '../sprites/taxonomy.js';
-import { loadLocalAvatar } from './load-avatar.js';
-import { LocalAvatarError } from './local-model.js';
-import { disposeAvatarScenes } from './resources.js';
+import { loadModel } from '../embodiment/load-model.js';
+import { AvatarModelError } from '../embodiment/model-file.js';
+import { disposeScenes } from '../embodiment/resources.js';
 
 export interface AvatarPlaybackState {
   active: boolean;
@@ -41,11 +41,11 @@ export async function createAvatarPlayer(
   try {
     renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' });
   } catch {
-    throw new LocalAvatarError('3D rendering is unavailable on this device. You can still use sprites or chat.');
+    throw new AvatarModelError('3D rendering is unavailable on this device. You can still use sprites or chat.');
   }
-  let model: Awaited<ReturnType<typeof loadLocalAvatar>>;
+  let model: Awaited<ReturnType<typeof loadModel>>;
   try {
-    model = await loadLocalAvatar(file, signal);
+    model = await loadModel(file, signal);
   } catch (error) {
     renderer.dispose();
     renderer.forceContextLoss();
@@ -81,7 +81,7 @@ export async function createAvatarPlayer(
     const bounds = new Box3().setFromObject(gltf.scene).getBoundingSphere(new Sphere());
     if (!Number.isFinite(bounds.radius) || bounds.radius <= 0
       || !bounds.center.toArray().every(Number.isFinite)) {
-      throw new LocalAvatarError('The model does not contain visible geometry with valid dimensions.');
+      throw new AvatarModelError('The model does not contain visible geometry with valid dimensions.');
     }
     let state: AvatarPlaybackState = { active: false, animated: false, mouthOpen: false, emotionalBase: null };
     let disposed = false;
@@ -107,7 +107,7 @@ export async function createAvatarPlayer(
       controls.dispose();
       mixer.stopAllAction();
       mixer.uncacheRoot(gltf.scene);
-      disposeAvatarScenes(gltf.scenes);
+      disposeScenes(gltf.scenes);
       renderer.dispose();
       renderer.forceContextLoss();
     }
@@ -181,7 +181,7 @@ export async function createAvatarPlayer(
     }
     function contextLost(event: Event) {
       event.preventDefault();
-      fail(new LocalAvatarError('The 3D view was interrupted. Reload the model to continue.'));
+      fail(new AvatarModelError('The 3D view was interrupted. Reload the model to continue.'));
     }
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(resize);
     observer?.observe(canvas);
@@ -205,7 +205,7 @@ export async function createAvatarPlayer(
     controls.dispose();
     mixer.stopAllAction();
     mixer.uncacheRoot(gltf.scene);
-    disposeAvatarScenes(gltf.scenes);
+    disposeScenes(gltf.scenes);
     renderer.dispose();
     renderer.forceContextLoss();
     throw error;

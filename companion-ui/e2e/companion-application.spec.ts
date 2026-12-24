@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
 import { createServer, type ViteDevServer } from 'vite';
-import { humanoidModel } from '../src/lib/avatar/model-fixture.js';
+import { humanoidModel } from '../src/lib/embodiment/model-fixture.js';
 
 const CANOPY = '11111111-1111-4111-8111-111111111111';
 const MEADOW = '22222222-2222-4222-8222-222222222222';

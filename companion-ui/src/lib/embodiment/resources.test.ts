@@ -1,6 +1,6 @@
 import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Texture } from 'three';
 import { describe, expect, it, vi } from 'vitest';
-import { disposeAvatarScenes } from './resources.js';
+import { disposeScenes } from './resources.js';
 
 describe('avatar resource disposal', () => {
   it('releases shared geometry, material and texture once across all scenes', () => {
@@ -16,7 +16,7 @@ describe('avatar resource disposal', () => {
     const freeGeometry = vi.spyOn(geometry, 'dispose');
     const freeMaterial = vi.spyOn(material, 'dispose');
     const freeTexture = vi.spyOn(texture, 'dispose');
-    disposeAvatarScenes([root, second]);
+    disposeScenes([root, second]);
     expect(freeGeometry).toHaveBeenCalledOnce();
     expect(freeMaterial).toHaveBeenCalledOnce();
     expect(freeTexture).toHaveBeenCalledOnce();

@@ -131,7 +131,8 @@ describe('model registry helpers', () => {
     });
   });
 
-  it('tolerantly drops legacy per-model routing metadata written by old admin builds', () => {
+  it("carries a slot's routing through, so a save never drops its zero-retention demand", () => {
+    const routing = { providerOrder: ['deepinfra', 'together'], zdrOnly: true };
     const registry = parseModelRegistryJson(JSON.stringify({
       schemaVersion: 1,
       models: [
@@ -145,26 +146,12 @@ describe('model registry helpers', () => {
           },
           purposes: [{ purpose: 'chat', primary: true }],
           capabilities: { maxOutputTokens: 16384 },
-          routing: { providerOrder: ['a', 'b'] },
+          routing,
         },
       ],
     }));
 
-    const entry = registry.models[0];
-    // The legacy field is stripped entirely rather than throwing or surviving.
-    expect(entry).toBeDefined();
-    expect(entry && 'routing' in entry).toBe(false);
-    // Sibling canonical fields still survive the normalization.
-    expect(entry?.id).toBe('primary');
-    expect(entry?.rank).toBe(10);
-    expect(entry?.identity).toEqual(expect.objectContaining({
-      provider: 'openrouter',
-      model: 'z-ai/glm-5',
-    }));
-    expect(entry?.purposes).toEqual([{ purpose: 'chat', primary: true }]);
-    expect(entry?.capabilities).toEqual({ maxOutputTokens: 16384 });
-    // A round-trip through the save shape must not reintroduce `routing`.
-    expect(JSON.stringify(registry)).not.toContain('routing');
+    expect(registry.models[0]?.routing).toEqual(routing);
   });
 
   it('labels the dedicated memory purpose for operator-facing model assignment', () => {

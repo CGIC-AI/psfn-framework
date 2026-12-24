@@ -192,7 +192,9 @@ describe('the line to her', () => {
     expect(page.view().phase).toBe('here');
   });
 
-  it('gives denied words back, and goes on with the session that has replaced the old one', async () => {
+  it.each([
+    ['in words', 'There you are.'], ['without words', ''],
+  ])('gives denied words back, and goes on with the session that has replaced the old one: answered %s', async (_label, answer) => {
     const page = setup();
     await page.openLine();
     page.session.send('Hello');
@@ -204,7 +206,7 @@ describe('the line to her', () => {
 
     // Her answer proves that this person may talk to her, so the next denial is a first one again.
     page.session.send('Hello');
-    reply(page.sockets[1]!, 'There you are.');
+    reply(page.sockets[1]!, answer);
     await page.flush();
     page.session.send('Yes');
     page.sockets[1]!.end(4403, 'action denied');
@@ -344,6 +346,21 @@ describe('talking with her', () => {
     expect(page.view()).toMatchObject({ phase: 'here', subtitle: 'Very well.', canStop: false });
     await vi.advanceTimersByTimeAsync(3_700);
     expect(page.view().subtitle).toBeNull();
+  });
+
+  it('is over when she answers without words', async () => {
+    const page = setup();
+    await page.openLine();
+    page.session.send('Just nod');
+    expect(page.view()).toMatchObject({ phase: 'thinking', heard: 'Just nod' });
+    await expect(conversationUnderWay()).resolves.toBe(true);
+    reply(page.sockets[0]!, '');
+    await page.flush();
+    expect(page.view()).toMatchObject({ phase: 'here', heard: null, subtitle: null });
+    await expect(conversationUnderWay()).resolves.toBe(false);
+    // Nor are the words given back that she has answered already.
+    page.sockets[0]!.end(4403, 'action denied');
+    expect(page.view()).toMatchObject({ phase: 'lost', returned: null });
   });
 
   it('does not show the last words of yesterday', async () => {

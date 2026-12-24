@@ -77,7 +77,7 @@ function eventToTrace(
         ...common,
         operationClass: `${message.data.role}_message`,
         status: message.data.final ? 'done' : 'active',
-        summary: `${roleDisplayName(message.data.role, labels)} message`,
+        summary: `${roleDisplayName(message.data.role, labels)} ${message.data.content || message.data.role === 'user' ? 'message' : 'finished without words'}`,
         metadata: {
           role: message.data.role,
           live: message.data.live ?? false,

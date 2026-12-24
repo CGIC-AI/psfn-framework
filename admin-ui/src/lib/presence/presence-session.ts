@@ -288,7 +288,8 @@ export class PresenceSession {
     if (stream.connection !== 'ready') return;
     const asked = this.stream.phase === 'responding';
     this.stream = stream;
-    if (stream.liveAssistant || (asked && stream.messages.at(-1)?.role === 'assistant')) this.refused = false;
+    const answered = stream.messages.at(-1)?.role === 'assistant' || (stream.phase === 'listening' && !stream.liveUser);
+    if (stream.liveAssistant || (asked && answered)) this.refused = false;
     if (stream.failure?.scope === 'speech') this.notice = stream.failure.message;
     if (stream.voicePlayback.resetGeneration !== this.playbackGeneration) {
       this.playbackGeneration = stream.voicePlayback.resetGeneration;

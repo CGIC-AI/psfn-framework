@@ -985,6 +985,11 @@ function applyConversationMessage(
     };
   }
 
+  // She has finished without words: what was streamed goes, and nobody waits for an answer any more.
+  if (message.data.role === 'assistant' && !streamMessage.content) {
+    return { ...state, phase: 'listening', liveAssistant: null };
+  }
+
   if (message.data.role === 'user' && streamMessage.live && !streamMessage.final) {
     // What was being heard turned out not to be words.
     if (!streamMessage.content) return { ...state, liveUser: null };

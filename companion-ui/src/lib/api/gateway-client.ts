@@ -151,6 +151,8 @@ export class CompanionGatewayClient {
   private readonly audioStreams = new Set<string>();
   /** The stream whose words she is answering now. */
   private spokenTurn: string | null = null;
+  /** The person has said something, and she has not answered in words. */
+  private awaitingWords = false;
   private authorizedShardId: string | null = null;
   private session: SatelliteHubSession = {};
   private readonly replyStreams = new Map<string, ReplyStream>();
@@ -313,6 +315,7 @@ export class CompanionGatewayClient {
     this.lastAnswered = null;
     this.audioStreams.clear();
     this.spokenTurn = null;
+    this.awaitingWords = false;
     this.conversingAloud = false;
     this.authorizedShardId = null;
     this.session = {};
@@ -705,7 +708,7 @@ export class CompanionGatewayClient {
     this.pending.delete(requestId);
     this.stoppedReplies.delete(requestId);
     this.replyStreams.delete(requestId);
-    this.emitAssistantInterrupted();
+    this.emitInbound({ type: 'assistant.interrupted', sessionId: this.session.sessionId ?? '' });
     return false;
   }
 
@@ -745,6 +748,7 @@ export class CompanionGatewayClient {
         return this.failProtocol('Companion audio turn ended out of order');
       }
       this.spokenTurn = null;
+      this.finishWithoutWords();
       return false;
     }
     const audio = this.activeAudio;
@@ -825,13 +829,8 @@ export class CompanionGatewayClient {
           return;
         }
         if (this.speaks()) this.lastAnswered = { requestId };
-        if (response.content
-          && (pending.resource !== 'conversation.interact' || !this.session.activeShardId)) {
-          this.emitInbound({ type: 'message', data: { role: 'assistant', content: response.content, final: true } });
-        } else if (liveRendered) {
-          // No final text (intentional no-reply): clear the streamed partial.
-          this.emitAssistantInterrupted();
-        }
+        if (pending.resource === 'conversation.interact' && this.session.activeShardId) return;
+        this.finish(response.content, liveRendered);
         return;
       }
       case 'shards.list': {
@@ -883,13 +882,7 @@ export class CompanionGatewayClient {
           this.failProtocol('Shard response was malformed');
           return;
         }
-        if (response.content && this.session.activeShardId === shardId
-          && this.authorizedShardId === shardId) {
-          this.emitInbound({
-            type: 'message',
-            data: { role: 'assistant', content: response.content, final: true },
-          });
-        }
+        if (this.session.activeShardId === shardId && this.authorizedShardId === shardId) this.finish(response.content);
         return;
       }
       case 'conversation.interrupt':
@@ -941,12 +934,23 @@ export class CompanionGatewayClient {
     }
   }
 
-  /** Clears the live assistant partial through the store's existing reducer. */
-  private emitAssistantInterrupted(): void {
-    this.emitInbound({ type: 'assistant.interrupted', sessionId: this.session.sessionId ?? '' });
+  /** Shows what she answered in the end. */
+  private finish(content: string, streamed = false): void {
+    if (content) this.emitInbound({ type: 'message', data: { role: 'assistant', content, final: true } });
+    else this.finishWithoutWords(streamed);
+  }
+
+  /**
+   * She has nodded, or was stopped before her first word. An empty message says so: what was streamed
+   * goes, and nobody waits for her any more, unless she has something else to answer.
+   */
+  private finishWithoutWords(streamed = false): void {
+    const waiting = this.awaitingWords && !this.spokenTurn && !this.runningInteraction();
+    if (streamed || waiting) this.emitInbound({ type: 'message', data: { role: 'assistant', content: '', final: true } });
   }
 
   private emitInbound(message: HubToClientMessage): void {
+    if (message.type === 'message' && message.data.final) this.awaitingWords = message.data.role === 'user';
     this.emit('inbound', { message });
   }
 

@@ -131,11 +131,11 @@ and another person never does.
 
 The thread is always private: the turn says so, and the id alone classifies as
 private too (`src/system/trust/policy.ts`), so recall, memories and reports
-that only see the channel id treat it the same way. The
+that only see the channel id treat it the same way. Unlike for other channels,
+no operator label or trust-policy override can change that; a label for the
+thread still sets its contact tracking and delivery style. The
 `companionUi.channelPrivacy` label in `channels.json` applies to Hub turns
-only. As for every channel, an operator's channel label or trust-policy
-override that matches still wins, and a prefix override for `companion-ui`
-matches this thread too.
+only.
 
 A Hub attachment has no such thread: its channel, `hub-device:<hex>`, lasts as
 long as the connection.

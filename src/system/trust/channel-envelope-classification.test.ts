@@ -27,6 +27,7 @@ import {
   setRuntimeChannelEnvelopeLabels,
 } from './runtime-channel-labels.js';
 import type { TrustPolicyConfig } from '../config/trust-policy-config.js';
+import type { ChannelEnvelopeLabel } from './context-envelope.js';
 import { companionUiThreadChannelId } from '../../shared/contracts/browser-session-attachment.js';
 
 function policyWithOverrides(overrides: Partial<TrustPolicyConfig['channelClassification']['visibilityOverrides']>): TrustPolicyConfig {
@@ -82,15 +83,38 @@ describe('a signed-in person\'s own browser thread', () => {
     expect(classifyChannelDisclosure(thread, { privacyLevel: 'public' })).toEqual(PRIVATE_PAIR);
   });
 
+  it.each<[string, Parameters<typeof policyWithOverrides>[0]]>([
+    ['a prefix override meant for other channels', { prefix: { 'companion-ui': { privacy: 'public', broadcast: false } } }],
+    ['a broadcast prefix override', { prefix: { 'companion-ui-thread:': { privacy: 'public', broadcast: true } } }],
+    ['an override for exactly this thread', { exact: { [thread]: { privacy: 'public', broadcast: false } } }],
+  ])('is not opened by %s', (_name, overrides) => {
+    setRuntimeTrustPolicy(policyWithOverrides(overrides));
+    expect(classifyChannelDisclosure(thread)).toEqual(PRIVATE_PAIR);
+  });
+
+  it.each<[string, ChannelEnvelopeLabel]>([
+    ['public', { privacy: 'public' }],
+    ['broadcast', { broadcast: true }],
+    ['invite-only', { privacy: 'invite_only' }],
+    ['operator-confirmed public', { privacy: 'public', classificationSource: 'operator_confirmed' }],
+  ])('is not opened by its own %s label', (_name, label) => {
+    setRuntimeChannelEnvelopeLabels({ [thread]: label });
+    expect(classifyChannelEnvelope(thread)).toMatchObject({
+      privacy: 'private', broadcast: false, source: 'derived_default',
+    });
+  });
+
+  it('still takes contact tracking and delivery style from its label', () => {
+    setRuntimeChannelEnvelopeLabels({ [thread]: { contactTracking: 'off', deliveryStyle: 'concise' } });
+    expect(classifyChannelEnvelope(thread)).toMatchObject({
+      privacy: 'private', contactTracking: 'off', deliveryStyle: 'concise', deliveryStyleSource: 'channel_label',
+    });
+  });
+
   it('continues only in channels that are just as private', () => {
     expect(channelsShareContinuity(thread, 'discord:guild:room')).toBe(false);
     expect(channelsShareContinuity(thread, 'twitter:main')).toBe(false);
     expect(channelsShareContinuity(thread, 'api:session-9')).toBe(true);
-  });
-
-  it('still follows an explicit operator decision, like every other channel', () => {
-    setRuntimeChannelEnvelopeLabels({ [thread]: { privacy: 'invite_only' } });
-    expect(classifyChannelEnvelope(thread)).toMatchObject({ privacy: 'invite_only', source: 'channel_label' });
   });
 });
 

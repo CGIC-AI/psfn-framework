@@ -354,6 +354,7 @@ export function evaluateMemoryPolicy(ctx: PolicyContext): PolicyResult {
 //   3. derived default       — adapter-declared runtime metadata and DEMOTED
 //                              prefix heuristics; isDirectMessage → private,
 //                              else invite_only
+// A signed-in person's own browser thread is private ahead of all three.
 // E3.3 deleted the transitional 4-value ChannelVisibility projection: the
 // pair IS the classification.
 //
@@ -448,6 +449,15 @@ export function resolveChannelEnvelopeClassification(
     needsReview,
   });
 
+  // ── Above every tier: a signed-in person's own browser thread ──
+  // The gateway derives this channel from who the person is, so nobody else is
+  // ever in it. No label, override, default or hint may open it: an operator's
+  // `companion-ui` prefix override is meant for other channels and matches this
+  // one too.
+  if (channelId.startsWith(COMPANION_UI_THREAD_CHANNEL_PREFIX)) {
+    return finalize({ privacy: 'private', broadcast: false }, 'derived_default');
+  }
+
   // ── Tier 1: channel-owned label (channels.json contextEnvelope) ──
   if (label?.broadcast === true) {
     // Contract: a broadcast surface is always channelPrivacy 'public'.
@@ -494,13 +504,6 @@ export function resolveChannelEnvelopeClassification(
   // unlabeled channels classify byte-identically.
   const derived = (pair: { privacy: ChannelPrivacy; broadcast: boolean }): ChannelEnvelopeClassification =>
     finalize(applyPin(pair), 'derived_default');
-
-  // The thread of one signed-in person in their own browser. The gateway derives
-  // the channel from who they are, so no configured default or adapter hint may
-  // open it.
-  if (channelId.startsWith(COMPANION_UI_THREAD_CHANNEL_PREFIX)) {
-    return derived({ privacy: 'private', broadcast: false });
-  }
 
   if (trustPolicy.channelClassification.broadcastPrefixes.some(prefix => channelId.startsWith(prefix))) {
     return derived({ privacy: 'public', broadcast: true });

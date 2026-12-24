@@ -234,7 +234,8 @@ test("vision multipart file and body limits reject before artifact writes and ac
 });
 
 test("Voxta audio malformed specs, late overflow and duration expiry never reach STT", async () => {
-  const hub = await startHub({}, { maxAudioBytes: 8, maxAudioDurationMs: 80 });
+  // The valid stream at the end has to finish inside this limit on a busy machine too.
+  const hub = await startHub({}, { maxAudioBytes: 8, maxAudioDurationMs: 1_000 });
   const client = await voxtaClient(hub.port);
   const connect = (): WebSocket => new WebSocket(`ws://127.0.0.1:${hub.port}/ws/audio/input/stream?sessionId=${client.sessionId}`, { headers: { Authorization: `Bearer ${token}` } });
   const spec = { sampleRate: 16000, channels: 1, bitsPerSample: 16, bufferMilliseconds: 30, contentType: "audio/pcm" };

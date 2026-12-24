@@ -135,6 +135,7 @@
         "model": "minimax/minimax-m2.7",
         "source": { "type": "openrouter" }
       },
+      "pricing": { "upstreamProvider": "groq" },
       "purposes": [{ "purpose": "chat", "primary": false }],
       "capabilities": { "maxOutputTokens": 131072, "contextWindow": 100000 },
       "tuning": { "maxOutputTokens": 32768 }
@@ -172,6 +173,7 @@
         "model": "google/gemma-4-31b-it",
         "source": { "type": "openrouter" }
       },
+      "pricing": { "upstreamProvider": "amazon-bedrock" },
       "purposes": [{ "purpose": "chat", "primary": false }],
       "capabilities": { "maxOutputTokens": 16384, "contextWindow": 128000 },
       "tuning": { "maxOutputTokens": 16384 }

@@ -176,7 +176,7 @@ export function App() {
     },
   }), []);
   const z02Link = useZ02Link(undefined, { audioRelay: z02AudioRelay });
-  const voicePlayback = useVoicePlayback(streamState.voicePlayback, storeRef.current);
+  const voicePlayback = useVoicePlayback(streamState.voicePlayback, storeRef.current, display.readAloud);
   const mouthOpen = voicePlayback.mouthOpen;
   const speaks = access.state === 'signed_in' && streamState.voicePlayback.supported;
   const presence = presenceOf({
@@ -579,8 +579,6 @@ export function App() {
   }
 
   function sendUserText(text: string) {
-    // The speaker may be on since the last visit; on a phone this is then the first touch of this one.
-    if (display.readAloud) voicePlayback.prepare();
     if (canSend) storeRef.current?.sendUserText(text, { interrupt: true });
   }
 

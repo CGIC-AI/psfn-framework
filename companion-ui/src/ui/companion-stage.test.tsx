@@ -69,6 +69,23 @@ describe('her body on the page', () => {
     expect(stage.dispose).toHaveBeenCalledOnce();
   });
 
+  it('is seen by nobody while the page is in the background', async () => {
+    nextStage();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    const turnPage = (away: boolean) => { hidden.mockReturnValue(away); fireEvent(document, new Event('visibilitychange')); };
+    const view = render(<CompanionStage {...props} />);
+    await view.findByRole('button', { name: 'Show the whole figure' });
+    expect(props.onShown).not.toHaveBeenCalledWith(true);
+    turnPage(false);
+    expect(props.onShown).toHaveBeenLastCalledWith(true);
+    turnPage(true);
+    expect(props.onShown).toHaveBeenLastCalledWith(false);
+    view.rerender(<CompanionStage {...props} active={false} />);
+    turnPage(false);
+    expect(props.onShown).toHaveBeenLastCalledWith(false);
+    hidden.mockRestore();
+  });
+
   it('brings her own avatar, shows how far it is, and lets her act only once she stands there', async () => {
     const { stage } = nextStage();
     let arrive: () => void = () => undefined;

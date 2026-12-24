@@ -13,6 +13,9 @@ type ManagedAudioContext = AudioContextLike & {
   createAnalyser?: () => AnalyserNode;
 };
 
+/** What browsers take for a deliberate act of the person, after which a page may make a sound. */
+const TOUCHES = ['pointerup', 'touchend', 'keydown'] as const;
+
 type AudioContextCtor = new () => ManagedAudioContext;
 
 function resolveAudioContextCtor(): AudioContextCtor | null {
@@ -46,6 +49,8 @@ export interface VoicePlaybackPresentation {
 export function useVoicePlayback(
   voicePlayback: VoicePlaybackState,
   store: HubStreamStore | null,
+  /** Her voice is wanted whatever the person does next: any touch then makes the page ready to be heard. */
+  readAloud = false,
 ): VoicePlaybackPresentation {
   const [mouthOpen, setMouthOpen] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -76,6 +81,13 @@ export function useVoicePlayback(
     }
     void contextRef.current?.resume?.();
   }, []);
+
+  useEffect(() => {
+    if (!readAloud) return undefined;
+    // Caught on the way down: her body keeps its touches to itself.
+    for (const touch of TOUCHES) window.addEventListener(touch, prepare, true);
+    return () => { for (const touch of TOUCHES) window.removeEventListener(touch, prepare, true); };
+  }, [prepare, readAloud]);
 
   useEffect(() => () => {
     controllerRef.current?.dispose();

@@ -192,6 +192,11 @@ test('reads a reply aloud when asked to, and her mouth follows the sound', async
   await page.reload();
   await expect(speaker).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => connections.at(-1)!.hears).toBe(true);
+  // A phone plays nothing before a touch, and the first one may be a stroke of her hair.
+  const canBeHeard = () => page.evaluate(() => 'heardLevel' in window);
+  expect(await canBeHeard()).toBe(false);
+  await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+  expect(await canBeHeard()).toBe(true);
 });
 
 test('falls silent when somebody talks over her, and goes on listening', async ({ page }) => {

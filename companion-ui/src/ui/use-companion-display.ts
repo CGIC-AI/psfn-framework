@@ -14,6 +14,15 @@ interface DisplayChoice {
 /** Holds who switched it on. Whoever signs in next on this device does not inherit it. */
 const READ_ALOUD_KEY = 'companion-ui.read-aloud';
 
+/** A browser may forbid a page to keep anything. The choice then lasts as long as the page is open. */
+function onDevice<T>(access: () => T): T | null {
+  try {
+    return access();
+  } catch {
+    return null;
+  }
+}
+
 const EMPTY_DISPLAY: DisplayChoice = { mode: null, file: null, spritePack: null };
 
 /**
@@ -24,7 +33,7 @@ export function useCompanionDisplay(companionId: string | null, hasOwnAvatar = f
   const [choices, setChoices] = useState<ReadonlyMap<string, DisplayChoice>>(() => new Map());
   // How much this device can draw says nothing about a companion or a person.
   const [quality, setQuality] = useState<QualityChoice>('auto');
-  const [readAloudFor, setReadAloudFor] = useState(() => localStorage.getItem(READ_ALOUD_KEY));
+  const [readAloudFor, setReadAloudFor] = useState(() => onDevice(() => localStorage.getItem(READ_ALOUD_KEY)));
   const owned = useRef(choices);
   const selected = companionId ? choices.get(companionId) ?? EMPTY_DISPLAY : EMPTY_DISPLAY;
 
@@ -36,8 +45,7 @@ export function useCompanionDisplay(companionId: string | null, hasOwnAvatar = f
   useEffect(() => { if (person === null) keepReadAloudFor(null); }, [person]);
 
   function keepReadAloudFor(owner: string | null) {
-    if (owner === null) localStorage.removeItem(READ_ALOUD_KEY);
-    else localStorage.setItem(READ_ALOUD_KEY, owner);
+    onDevice(() => { if (owner === null) localStorage.removeItem(READ_ALOUD_KEY); else localStorage.setItem(READ_ALOUD_KEY, owner); });
     setReadAloudFor(owner);
   }
 

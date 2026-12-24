@@ -132,6 +132,25 @@ describe('useVoicePlayback interruption bridge', () => {
     expect(opened[0]!.close).toHaveBeenCalledOnce();
   });
 
+  it('opens the audio device with any touch while replies are read aloud, and with none otherwise', () => {
+    const opened: FakeAudioContext[] = [];
+    vi.stubGlobal('AudioContext', class extends FakeAudioContext { constructor() { super(); opened.push(this); } });
+    const { voicePlayback } = createInitialHubStreamState(AT);
+    const { rerender } = renderHook(({ aloud }) => useVoicePlayback(voicePlayback, null, aloud), { initialProps: { aloud: false } });
+    const touch = () => { act(() => { document.body.dispatchEvent(new Event('touchend', { bubbles: true })); }); };
+    touch();
+    expect(opened).toHaveLength(0);
+    rerender({ aloud: true });
+    expect(opened).toHaveLength(0);
+    // Her body on the page keeps its touches to itself.
+    document.body.addEventListener('touchend', event => { event.stopPropagation(); }, { once: true });
+    touch();
+    expect(opened).toHaveLength(1);
+    rerender({ aloud: false });
+    touch();
+    expect(opened[0]!.resume).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['assistant.interrupted', (state: HubStreamState) => reduceHubStreamState(state, {
       type: 'hub.inbound' as const,

@@ -119,6 +119,18 @@ describe('reading replies aloud', () => {
     expect(device('ada').result.current.readAloud).toBe(false);
   });
 
+  it('works until the page is closed in a browser that keeps nothing', () => {
+    vi.stubGlobal('localStorage', new Proxy({}, { get: () => { throw new DOMException('denied', 'SecurityError'); } }));
+    try {
+      const { result } = device('ada');
+      expect(result.current.readAloud).toBe(false);
+      act(() => result.current.setReadAloud(true));
+      expect(result.current.readAloud).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('is nothing the next person inherits', () => {
     const { result, rerender } = device('ada');
     act(() => result.current.setReadAloud(true));

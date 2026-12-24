@@ -98,8 +98,14 @@ export function CompanionStage({
   const ready = status.phase === 'ready';
   useEffect(() => {
     if (!ready || !active) return;
-    onShown(true);
-    return () => { onShown(false); };
+    // Behind another page or a locked screen nobody sees her.
+    const tell = (): void => { onShown(!document.hidden); };
+    tell();
+    document.addEventListener('visibilitychange', tell);
+    return () => {
+      document.removeEventListener('visibilitychange', tell);
+      onShown(false);
+    };
   }, [ready, active, onShown]);
   // The stage ignores what it has acted out before.
   useEffect(() => { if (ready) for (const movement of movements) stage?.act(movement); }, [stage, movements, ready]);

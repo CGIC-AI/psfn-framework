@@ -200,6 +200,21 @@ test('shows a companion’s own body without any setup, and a local file only in
   await expect(page.locator('.companion-stage canvas')).toHaveCount(0);
 });
 
+test('keeps a long answer off her face on a small phone, and the controls in reach', async ({ page }) => {
+  const avatar = keptAvatar();
+  await page.route('**/companion-ui/companions/*/avatar/**', route => avatar.answer(route));
+  await page.setViewportSize({ width: 360, height: 640 });
+  const { sockets } = await attachCluster(page);
+  await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+  await page.getByRole('button', { name: 'Write a message', exact: true }).click();
+  const content = 'Two letters are waiting for you, and one of them made me laugh. '.repeat(8);
+  sockets.get(CANOPY)!.send(JSON.stringify({ schemaVersion: 1, type: 'event', event: { type: 'message', data: { role: 'assistant', content, live: true, final: false } } }));
+  await expect(page.getByRole('region', { name: 'Canopy says' })).toContainText('one of them made me laugh');
+  const [top, voice] = await Promise.all([page.locator('.presence-state').boundingBox(), page.getByRole('button', { name: 'Start hands-free voice' }).boundingBox()]);
+  expect(top!.y).toBeGreaterThan(300);
+  expect(voice!.y + voice!.height).toBeLessThan(640);
+});
+
 test('never shows a body that arrived damaged, and gets it on the next try', async ({ page }) => {
   const avatar = keptAvatar();
   avatar.damage(true);

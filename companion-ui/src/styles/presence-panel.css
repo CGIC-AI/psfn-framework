@@ -7,9 +7,14 @@
   position: absolute;
   inset: auto 0 0;
   z-index: 7;
-  display: grid;
-  justify-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* What does not fit leaves at the top, never the controls. */
+  justify-content: flex-end;
   gap: 0.7rem;
+  /* Her face is in the upper half. The padding above the words is only a gradient. */
+  max-height: calc(50dvh + 4.5rem);
   padding: 4.5rem max(1rem, env(safe-area-inset-right)) calc(1.1rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
   color: var(--presence-ink);
   /* She can be touched wherever there is no control. */
@@ -17,6 +22,7 @@
 }
 
 .presence-panel > * {
+  flex: none;
   margin: 0;
   pointer-events: auto;
 }
@@ -65,6 +71,7 @@
 /* A reversed column stays at her newest words until somebody scrolls back. */
 .presence-subtitles {
   display: flex;
+  flex: 0 1 auto;
   flex-direction: column-reverse;
   max-width: min(100%, 42rem);
   max-height: min(30dvh, 17rem);
@@ -219,8 +226,8 @@
 @media (orientation: landscape) and (max-height: 520px) {
   .presence-panel {
     inset: 0 0 0 auto;
-    align-content: end;
     width: 38%;
+    max-height: none;
     padding-top: 4.2rem;
     padding-left: 0;
   }

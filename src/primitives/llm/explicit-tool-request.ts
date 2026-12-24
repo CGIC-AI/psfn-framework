@@ -1,6 +1,5 @@
-import { validateToolArguments, type Tool, type ToolCall as PiToolCall } from '@earendil-works/pi-ai';
 import type { LLMContext } from '../../shared/contracts/runtime.js';
-import type { ToolSchema } from '../../shared/contracts/runtime.js';
+import type { ToolCall, ToolSchema } from '../../shared/contracts/runtime.js';
 import {
   isHeldToolCallResult,
   isToolResultOutcomeProjection,
@@ -12,6 +11,7 @@ import {
   exactToolArgumentsMatch,
   resolveExactExplicitToolArguments,
 } from './explicit-tool-arguments.js';
+import { validateToolArguments } from './tool-argument-validation.js';
 
 export interface ExplicitNamedToolChoice {
   type: 'function';
@@ -154,7 +154,7 @@ export function assertExplicitToolContractSatisfied(input: {
 function assertExplicitToolArgumentsValid(input: {
   contract: ExplicitToolContract | undefined;
   corruptToolNames: readonly string[];
-  toolCalls: ReadonlyArray<{ id: string; name: string; input: Record<string, unknown> }>;
+  toolCalls: readonly ToolCall[];
   tools: readonly ToolSchema[] | undefined;
 }): void {
   if (input.contract && input.corruptToolNames.length > 0) {
@@ -170,11 +170,17 @@ function assertExplicitToolArgumentsValid(input: {
   if (!toolCall || !tool) {
     throw new Error(`Explicit tool schema unavailable for ${requiredToolName}`);
   }
+  if (toolCall.argumentsError !== undefined) {
+    throw new ExplicitToolContractError(
+      `Provider returned malformed arguments for required tool call: ${requiredToolName}`,
+      'invalid_arguments',
+    );
+  }
 
   validateExplicitToolArguments({
     requiredToolName,
     tool,
-    toolCall,
+    args: toolCall.input,
     failureSubject: 'Provider returned',
   });
   if (
@@ -191,22 +197,13 @@ function assertExplicitToolArgumentsValid(input: {
 function validateExplicitToolArguments(input: {
   requiredToolName: string;
   tool: ToolSchema;
-  toolCall: { id: string; name: string; input: Record<string, unknown> };
+  args: Record<string, unknown>;
   failureSubject: 'Provider returned' | 'Requested exact arguments are';
 }): void {
   try {
     validateToolArguments(
-      {
-        name: input.tool.name,
-        description: input.tool.description,
-        parameters: input.tool.inputSchema as Tool['parameters'],
-      },
-      {
-        type: 'toolCall',
-        id: input.toolCall.id,
-        name: input.toolCall.name,
-        arguments: input.toolCall.input,
-      } satisfies PiToolCall,
+      { name: input.tool.name, parameters: input.tool.inputSchema },
+      input.args,
     );
   } catch (error) {
     if (!(error instanceof Error) || !error.message.startsWith('Validation failed for tool ')) {
@@ -243,7 +240,7 @@ export function assertExactExplicitToolArgumentsAdmissible(input: {
   validateExplicitToolArguments({
     requiredToolName,
     tool,
-    toolCall: { id: 'explicit-request-preflight', name: requiredToolName, input: expectedArguments },
+    args: expectedArguments,
     failureSubject: 'Requested exact arguments are',
   });
 }
@@ -255,13 +252,11 @@ export function assertExactExplicitToolArgumentsAdmissible(input: {
  * argument copy, validate the participant's JSON against the canonical execution
  * schema so an invalid prompt can never gain execution authority.
  */
-export function applyExactExplicitToolArguments<
-  T extends { id: string; name: string; input: Record<string, unknown> },
->(input: {
+export function applyExactExplicitToolArguments(input: {
   contract: ExplicitToolContract | undefined;
-  toolCalls: readonly T[];
+  toolCalls: readonly ToolCall[];
   tools: readonly ToolSchema[] | undefined;
-}): T[] {
+}): ToolCall[] {
   const requiredToolName = input.contract?.requiredToolName;
   const expectedArguments = input.contract?.expectedArguments;
   if (!requiredToolName || !expectedArguments) return [...input.toolCalls];
@@ -275,17 +270,13 @@ export function applyExactExplicitToolArguments<
   if (!tool) {
     throw new Error(`Explicit tool schema unavailable for ${requiredToolName}`);
   }
-  const toolCall = input.toolCalls[0];
   validateExplicitToolArguments({
     requiredToolName,
     tool,
-    toolCall: {
-      id: toolCall.id,
-      name: toolCall.name,
-      input: expectedArguments,
-    },
+    args: expectedArguments,
     failureSubject: 'Requested exact arguments are',
   });
+  const { argumentsError: _replaced, ...toolCall } = input.toolCalls[0];
   return [{
     ...toolCall,
     input: structuredClone(expectedArguments),
@@ -295,7 +286,7 @@ export function applyExactExplicitToolArguments<
 export function assertExplicitToolResponseSatisfied(input: {
   contract: ExplicitToolContract | undefined;
   corruptToolNames: readonly string[];
-  toolCalls: ReadonlyArray<{ id: string; name: string; input: Record<string, unknown> }>;
+  toolCalls: readonly ToolCall[];
   tools: readonly ToolSchema[] | undefined;
 }): void {
   assertExplicitToolContractSatisfied({

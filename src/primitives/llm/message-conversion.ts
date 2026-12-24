@@ -2,6 +2,7 @@ import { isObjectRecord as isRecord } from '../../shared/utils/types.js';
 import type {
   AssistantMessage,
   ImageContent,
+  JsonObject,
   TextContent,
   ThinkingContent,
   ToolCall,
@@ -157,7 +158,7 @@ function normalizeAssistantContent(
         id: candidate.id,
         name: candidate.name,
         arguments: isRecord(candidate.arguments)
-          ? candidate.arguments
+          ? candidate.arguments as JsonObject
           : {},
       });
     }

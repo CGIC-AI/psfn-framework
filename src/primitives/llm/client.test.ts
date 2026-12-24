@@ -929,6 +929,7 @@ describe('LLMClient provider observability', () => {
         provider,
         name: 'z-ai/glm-5',
         api: 'openai-completions',
+        baseUrl: 'https://openrouter.ai/api/v1',
         input: ['text'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 128_000,
@@ -1089,10 +1090,10 @@ describe('LLMClient provider observability', () => {
       requestedProvider: 'openrouter',
       backendApi: 'openai-completions',
       systemRole: {
-        transport: 'openai_developer',
+        transport: 'openai_system',
       },
       providerWireMessages: [
-        { role: 'developer', source: 'system_prompt', content: 'System prompt' },
+        { role: 'system', source: 'system_prompt', content: 'System prompt' },
         { role: 'user', source: 'message', content: 'Hi' },
       ],
     });
@@ -1379,10 +1380,10 @@ describe('LLMClient provider observability', () => {
       requestedProvider: 'openrouter',
       backendApi: 'openai-completions',
       systemRole: {
-        transport: 'openai_developer',
+        transport: 'openai_system',
       },
       providerWireMessages: [
-        { role: 'developer', source: 'system_prompt', content: 'System prompt' },
+        { role: 'system', source: 'system_prompt', content: 'System prompt' },
         { role: 'user', source: 'message', content: 'Hi' },
       ],
     });
@@ -1409,7 +1410,7 @@ describe('LLMClient provider observability', () => {
     expect(response.providerObservability).toMatchObject({
       providerWireMessages: [
         {
-          role: 'developer',
+          role: 'system',
           source: 'system_prompt',
           content: [
             'System prompt',
@@ -1777,6 +1778,7 @@ describe('LLMClient empty-tool-args completion retry (mihm)', () => {
         provider,
         name: 'z-ai/glm-5',
         api: 'openai-completions',
+        baseUrl: 'https://openrouter.ai/api/v1',
         input: ['text'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 128_000,
@@ -2060,7 +2062,7 @@ describe('LLMClient prompt caching', () => {
     mocks.getEnvApiKey.mockReturnValue(undefined);
   });
 
-  it('routes prompt-cached completions through openai-responses and exposes engaged observability', async () => {
+  it('engages the strategy of a card on OpenRouter, which is called through chat completions', async () => {
     const client = new LLMClient(makeConfig({
       openRouterApiBaseUrl: 'http://litellm.test/v1',
       modelRegistry: {
@@ -2119,13 +2121,13 @@ describe('LLMClient prompt caching', () => {
     const model = mocks.completeSimple.mock.calls[0][0] as { id: string; api: string };
     const requestOptions = mocks.completeSimple.mock.calls[0][2] as { cacheRetention?: string; sessionId?: string };
     expect(model.id).toBe('summary/cached');
-    expect(model.api).toBe('openai-responses');
+    expect(model.api).toBe('openai-completions');
     expect(requestOptions).toMatchObject({
       cacheRetention: 'long',
       sessionId: providerCacheSessionId('companion-cache-1', 'discord:cache-channel'),
     });
     expect(response.providerObservability).toMatchObject({
-      backendApi: 'openai-responses',
+      backendApi: 'openai-completions',
       promptCaching: {
         configured: true,
         engaged: true,
@@ -2193,7 +2195,7 @@ describe('LLMClient prompt caching', () => {
 
     const model = mocks.completeSimple.mock.calls[0][0] as { api: string };
     const requestOptions = mocks.completeSimple.mock.calls[0][2] as { cacheRetention?: string; sessionId?: string };
-    expect(model.api).toBe('openai-responses');
+    expect(model.api).toBe('openai-completions');
     expect(requestOptions.cacheRetention).toBeUndefined();
     expect(requestOptions.sessionId).toBeUndefined();
     expect(response.providerObservability).toMatchObject({

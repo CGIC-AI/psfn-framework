@@ -1,8 +1,8 @@
-import { validateToolArguments } from '@earendil-works/pi-ai';
 import type { AgentMessage, AgentTool, AgentToolResult } from '../../boundary/pi-agent/index.js';
-import type { AssistantMessage, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai';
+import type { AssistantMessage, JsonValue, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai';
 import type { ScheduledAgentEvent } from './agent-loop-events.js';
 import type { ToolCallOutcome } from '../../shared/contracts/runtime.js';
+import { validateToolArguments } from '../../primitives/llm/tool-argument-validation.js';
 import {
   blocksSequentialDependents,
   classifyExecutedToolCallOutcome,
@@ -177,43 +177,6 @@ type QueuedMessageSkipReason =
 interface QueuedMessageAttribution {
   telemetryReason: QueuedMessageSkipReason;
   resultText: string;
-}
-
-const normalizedValidationParameters = new WeakMap<object, unknown>();
-
-function normalizeToolParametersForPiAiValidation(parameters: unknown): unknown {
-  if (!parameters || typeof parameters !== 'object') return parameters;
-  const schema = parameters as object;
-  // pi-ai 0.73.1 only applies JSON Schema coercion when TypeBox symbols are absent.
-  // Repo tools still use @sinclair/typebox schemas, so strip those symbols on a cached clone.
-  if (Object.getOwnPropertySymbols(schema).length === 0) return parameters;
-  const cached = normalizedValidationParameters.get(schema);
-  if (cached) return cached;
-  const normalized = structuredClone(parameters);
-  normalizedValidationParameters.set(schema, normalized);
-  return normalized;
-}
-
-function hasNonStringDiscordFollowUpChannelId(tool: AgentTool<any>, toolCall: ToolCall): boolean {
-  if (tool.name !== 'schedule') return false;
-  const args: unknown = toolCall.arguments;
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return false;
-  const record = args as Record<string, unknown>;
-  return record.action === 'create_follow_up'
-    && record.channel_type === 'discord'
-    && Object.prototype.hasOwnProperty.call(record, 'channel_id')
-    && typeof record.channel_id !== 'string';
-}
-
-function normalizeToolForPiAiValidation(tool: AgentTool<any>, toolCall: ToolCall): AgentTool<any> {
-  // Discord snowflakes exceed Number.MAX_SAFE_INTEGER. Preserve the original
-  // TypeBox string check for this one destination boundary so pi-ai cannot
-  // stringify an already precision-damaged JavaScript number.
-  if (hasNonStringDiscordFollowUpChannelId(tool, toolCall)) return tool;
-  const parameters = normalizeToolParametersForPiAiValidation(tool.parameters);
-  return parameters === tool.parameters
-    ? tool
-    : { ...tool, parameters } as AgentTool<any>;
 }
 
 function toolResultDetailsFlagError(result: { details?: unknown } | undefined): boolean {
@@ -511,13 +474,10 @@ async function executeSingleToolCall(
         toolCall.name,
         descriptor.resolveAvailableToolNames(),
       );
-    } else if (isMalformedToolArguments(toolCall.arguments)) {
-      correction = buildMalformedArgumentsCorrection(toolCall.name, toolCall.arguments);
+    } else if (toolCall.argumentsError !== undefined || isMalformedToolArguments(toolCall.arguments)) {
+      correction = buildMalformedArgumentsCorrection(toolCall.name, toolCall.arguments, toolCall.argumentsError);
     } else {
-      const validatedArgs = validateToolArguments(
-        normalizeToolForPiAiValidation(tool, toolCall),
-        toolCall,
-      );
+      const validatedArgs = validateToolArguments(tool, toolCall.arguments);
       result = await tool.execute(toolCall.id, validatedArgs, context.signal, (partialResult) => {
         context.stream.push({
           type: 'tool_execution_update',
@@ -748,7 +708,7 @@ async function executeSingleToolCall(
     toolCallId: toolCall.id,
     toolName: toolCall.name,
     content: result.content,
-    details: result.details,
+    details: result.details as JsonValue | undefined,
     isError,
     outcome,
     timestamp: Date.now(),
@@ -862,7 +822,7 @@ function buildToolResultInvocationAudit(
 }
 
 function buildToolCallSignature(toolCall: ToolCall): string {
-  return `${String(toolCall.name)}:${stableStringify(toolCall.arguments)}`;
+  return `${String(toolCall.name)}:${toolCall.argumentsError ?? stableStringify(toolCall.arguments)}`;
 }
 
 function resolveToolCallAction(toolCall: ToolCall): string {
@@ -923,22 +883,13 @@ function normalizeRequiredFieldLabel(value: string): string {
 }
 
 function parseMissingArgumentRequirement(text: string): MissingArgumentRequirement | null {
-  const normalized = normalizeRequiredFieldLabel(text);
-  const typeboxMatch = /(?:^|[-\s])(?:[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)?\s*:\s*)?must have required properties?\s+([a-z][a-z0-9_]*(?:\s*,\s*[a-z][a-z0-9_]*)*)/iu.exec(normalized);
-  if (typeboxMatch?.[1]) {
-    const alternatives = typeboxMatch[1]
-      .split(/\s*,\s*/u)
-      .map(field => field.trim())
-      .filter(Boolean);
-    if (alternatives.length > 0) {
-      return {
-        label: alternatives.join(', '),
-        alternatives,
-        mode: 'all',
-      };
-    }
+  // The argument validator's own lines. Only a top-level field can be looked up in the next call.
+  const missing = [...text.matchAll(/^ {2}- (\w+): missing$/gmu)].flatMap(line => line[1] ?? []);
+  if (missing.length > 0) {
+    return { label: missing.join(', '), alternatives: missing, mode: 'all' };
   }
 
+  const normalized = normalizeRequiredFieldLabel(text);
   const match = /(?:^|[.:\s])([a-z][a-z0-9_]*(?:\s+or\s+[a-z][a-z0-9_]*)*)\s+is\s+required(?:[.\s]|$)/iu.exec(normalized);
   if (!match?.[1]) return null;
   const alternatives = match[1]

@@ -66,8 +66,8 @@ function fakeInjectionBackendFactory(): Promise<InjectionClassifierBackend> {
 }
 
 // Canonical purpose models from config/models.seed.json.
-const L2_MODEL = 'deepseek/deepseek-v3.2';
-const L3_MODEL = 'z-ai/glm-5';
+const L2_MODEL = 'deepseek/deepseek-v4.1-flash-1214';
+const L3_MODEL = 'z-ai/glm-5.4';
 
 const BACKEND = {};
 

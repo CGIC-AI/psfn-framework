@@ -64,7 +64,7 @@ describe('tool-call-correction', () => {
 
   describe('schema_invalid', () => {
     it('preserves the original validation message and appends a reprompt instruction', () => {
-      const raw = 'Validation failed for tool "memory":\n  - action: must have required properties action';
+      const raw = 'Validation failed for tool "memory":\n  - action: missing';
       const correction = buildSchemaValidationCorrection('memory', raw);
       expect(correction.defectClass).toBe('schema_invalid');
       expect(correction.text).toContain(raw);

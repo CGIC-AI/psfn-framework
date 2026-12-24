@@ -19,6 +19,7 @@ import {
   requiresThinkingDisabledForRequiredTools,
   resolveRegisteredModel,
   resolveSystemRoleCapabilityMetadata,
+  usesDirectZaiEndpoint,
   type OpenAICompatibleApi,
 } from './models.js';
 import type { ProviderRuntime } from './provider-runtime.js';
@@ -39,7 +40,7 @@ import { createComponentLogger } from '../../shared/logger.js';
 import { resolveExplicitToolContract } from './explicit-tool-request.js';
 import type { ExplicitToolContract } from './explicit-tool-request.js';
 import { buildExactToolArgumentsModelSchema } from './explicit-tool-arguments.js';
-import { resolveCandidateReasoningSupport } from './reasoning-support.js';
+import { resolveCandidateReasoningSupport, resolveRoutedReasoning } from './reasoning-support.js';
 import { reasoningCannotBeDisabled } from './declared-reasoning.js';
 import { isRecord } from '../../shared/utils/types.js';
 
@@ -76,28 +77,7 @@ export class LLMRequestCapability {
     apiKey: string | undefined;
   } {
     const modelId = candidate.model;
-    // A requested effort reaches the provider only on a reasoning model; an
-    // undeclared routed slot takes the catalogue's answer for the same model
-    // (psfn-framework-xzt46). Without a requested effort the routed model keeps
-    // the declared flag, except on a card whose reasoning cannot be switched
-    // off (`thinkingLevelMap.off: null`): pi-ai would then send its off control
-    // (z.ai: `thinking: {type: "disabled"}`, which glm-5.3 does not accept), so
-    // the call carries no reasoning control and keeps the provider default
-    // (psfn-framework-rb7v1).
-    const reasoningSupport = this.resolveReasoningLevel(candidate)
-      ? resolveCandidateReasoningSupport(this.runtime, candidate)
-      : undefined;
-    const declaredReasoning = candidate.supportsReasoning ?? candidate.thinkingEnabled ?? false;
-    const reasoning = reasoningSupport
-      ? reasoningSupport.reasoning
-      : declaredReasoning && !reasoningCannotBeDisabled(candidate.thinkingLevelMap);
-    const thinkingLevelMap = reasoning
-      ? reasoningSupport?.thinkingLevelMap ?? candidate.thinkingLevelMap
-      : undefined;
-    const routedModelOptions = {
-      reasoning,
-      supportsVision: candidate.supportsVision ?? false,
-    };
+    const effortRequested = this.resolveReasoningLevel(candidate) !== undefined;
 
     if (candidate.requestBaseUrl) {
       const apiKey = candidate.requestApiKeyEnv
@@ -114,10 +94,8 @@ export class LLMRequestCapability {
           routeLabel: candidate.provider.replace(/_/g, ' '),
           maxTokens: candidate.maxTokens,
           contextWindow: candidate.contextWindow,
-          reasoning: routedModelOptions.reasoning,
-          ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-          ...(reasoning && candidate.thinkingLevelMap ? { supportsReasoningEffort: true } : {}),
-          supportsVision: routedModelOptions.supportsVision,
+          ...resolveRoutedReasoning(this.runtime, candidate, effortRequested),
+          supportsVision: candidate.supportsVision ?? false,
           api: this.resolveOpenAICompatibleApi(candidate),
         }),
         apiKey,
@@ -133,8 +111,11 @@ export class LLMRequestCapability {
     }
     // The registered model of a card whose reasoning cannot be switched off
     // reasons; without an effort it must not send pi-ai's off control either.
-    const keepProviderDefault = !reasoningSupport && model.reasoning
-      && reasoningCannotBeDisabled(candidate.thinkingLevelMap);
+    // pi-ai heeds its own catalogue there, except in the z.ai format, which
+    // always sends `thinking: {type: "disabled"}` (psfn-framework-rb7v1).
+    const keepProviderDefault = !effortRequested && model.reasoning && reasoningCannotBeDisabled(
+      candidate.thinkingLevelMap ?? (usesDirectZaiEndpoint(model.baseUrl) ? model.thinkingLevelMap : undefined),
+    );
     return {
       model: keepProviderDefault ? { ...model, reasoning: false } : model,
       apiKey: this.runtime.resolveProviderApiKey(candidate.provider),
@@ -149,6 +130,10 @@ export class LLMRequestCapability {
     const requestOptions: LLMRequestOptions = {
       apiKey,
       maxTokens: candidate.maxTokens,
+      // Every request carries its whole conversation. pi would otherwise let Anthropic keep a cached
+      // one on its side and send only what is new: state at the provider nobody asked for, and a
+      // recorded request body that is not the one that was sent.
+      disableContinuation: true,
       ...(extra.signal ? { signal: extra.signal } : {}),
     };
 
@@ -387,10 +372,9 @@ export class LLMRequestCapability {
       || !!candidate.requestBaseUrl;
   }
 
+  /** A routed endpoint's API. OpenRouter gets chat completions: pi has no other OpenAI API for it. */
   private resolveOpenAICompatibleApi(candidate: RoutingCandidate): OpenAICompatibleApi {
-    return candidate.apiKind ?? (candidate.promptCacheStrategy === 'openai_responses'
-      ? 'openai-responses'
-      : 'openai-completions');
+    return candidate.provider === 'openrouter' ? 'openai-completions' : candidate.apiKind ?? 'openai-completions';
   }
 
   private toProviderWireMessages(

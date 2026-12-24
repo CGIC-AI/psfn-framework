@@ -19,6 +19,7 @@ import type {
   ContextMessage,
   LLMProviderObservability,
   LLMCallAccountingContext,
+  LLMResponse,
   LLMStreamFirstOutputObservation,
   LLMSystemPromptCacheBoundaries,
   LLMUsageDetails,
@@ -857,10 +858,7 @@ export interface LLMChatResult {
   content: string;
   reasoning?: string;
   providerObservability?: LLMProviderObservability;
-  toolCalls: Array<{
-    id: string;
-    name: string;
-    input: Record<string, unknown>;
+  toolCalls: Array<LLMResponse['toolCalls'][number] & {
     /** Gateway-client transport detail; stripped before the model loop sees the tool call. */
     gatewayMcpPermit?: string;
   }>;

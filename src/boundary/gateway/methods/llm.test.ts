@@ -858,6 +858,46 @@ describe('registerLLMMethods', () => {
     expect(autonomousResult.toolCalls[0]).not.toHaveProperty('gatewayMcpPermit');
   });
 
+  it('hands over a call whose arguments did not parse without a permit, and accepts it back as history', async () => {
+    const harness = createHarness({ authenticatedCompanionId: '4b90c2e6-0663-4f01-9965-9d228fa848bd' });
+    const unreadable = { id: 'mcp-call-1', name: 'mcp', input: {}, argumentsError: 'Unexpected end of JSON input' };
+    harness.stream.mockResolvedValue({
+      content: '',
+      toolCalls: [unreadable],
+      model: 'mock-model',
+      inputTokens: 5,
+      outputTokens: 3,
+      stopReason: 'length',
+    });
+    const request = {
+      model: '',
+      provider: '',
+      channelId: 'discord:dm:operator',
+      messages: [{ role: 'user', content: 'search notes' }],
+      systemPrompt: 'system',
+      tools: [{ name: 'mcp', description: 'MCP', inputSchema: { type: 'object' } }],
+      mcpOutboundSensitivity: 'public',
+    };
+
+    expect((await harness.invoke('llm.chat', request)).toolCalls).toEqual([unreadable]);
+
+    const { input, ...call } = unreadable;
+    await expect(harness.invoke('llm.chat', {
+      ...request,
+      messages: [
+        ...request.messages,
+        { role: 'assistant', content: [{ type: 'toolCall', arguments: input, ...call }] },
+        {
+          role: 'toolResult',
+          toolCallId: call.id,
+          toolName: call.name,
+          content: [{ type: 'text', text: 'malformed arguments' }],
+          isError: true,
+        },
+      ],
+    })).resolves.toMatchObject({ model: 'mock-model' });
+  });
+
   it('preserves model knob fields from llm.complete params into provider context hints', async () => {
     const harness = createHarness();
 

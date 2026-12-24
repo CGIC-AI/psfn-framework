@@ -136,39 +136,31 @@ describe('createOpenAICompatibleEndpointModel', () => {
 });
 
 describe('resolveSystemRoleCapabilityMetadata', () => {
-  it('marks OpenAI-compatible endpoints as developer-role capable when reasoning is enabled', () => {
-    const model = createOpenAICompatibleEndpointModel({
-      baseUrl: 'http://localhost:4000/v1',
-      modelId: 'test-model',
-      provider: 'shared-router',
-      maxTokens: 8192,
-      reasoning: true,
-    });
+  it.each(['openai-completions', 'openai-responses'] as const)(
+    'gives a reasoning model the developer role on OpenAI\'s own %s endpoint only',
+    (api) => {
+      const at = (provider: string, baseUrl: string, reasoning = true) => resolveSystemRoleCapabilityMetadata(
+        createOpenAICompatibleEndpointModel({
+          baseUrl, provider, api, reasoning, modelId: 'test-model', maxTokens: 8192,
+        }),
+      );
 
-    expect(resolveSystemRoleCapabilityMetadata(model)).toEqual({
-      transport: 'openai_developer',
-      supportsSystemRole: true,
-      supportsDeveloperRole: true,
-      usesOutOfBandSystemPrompt: false,
-    });
-  });
-
-  it('keeps non-reasoning OpenAI-compatible models on the system role', () => {
-    const model = createOpenAICompatibleEndpointModel({
-      baseUrl: 'http://localhost:4000/v1',
-      modelId: 'test-model',
-      provider: 'shared-router',
-      maxTokens: 8192,
-      reasoning: false,
-    });
-
-    expect(resolveSystemRoleCapabilityMetadata(model)).toEqual({
-      transport: 'openai_system',
-      supportsSystemRole: true,
-      supportsDeveloperRole: true,
-      usesOutOfBandSystemPrompt: false,
-    });
-  });
+      expect(at('shared-router', 'https://api.openai.com/v1')).toEqual({
+        transport: 'openai_developer',
+        supportsSystemRole: true,
+        supportsDeveloperRole: true,
+        usesOutOfBandSystemPrompt: false,
+      });
+      expect(at('shared-router', 'https://api.openai.com/v1', false).transport).toBe('openai_system');
+      expect(at('shared-router', 'http://localhost:4000/v1')).toEqual({
+        transport: 'openai_system',
+        supportsSystemRole: true,
+        supportsDeveloperRole: false,
+        usesOutOfBandSystemPrompt: false,
+      });
+      expect(at('openrouter', 'https://openrouter.ai/api/v1').transport).toBe('openai_system');
+    },
+  );
 
   it('keeps Moonshot and Cloudflare OpenAI-compatible endpoints off the developer role', () => {
     const endpoints = [
@@ -199,9 +191,8 @@ describe('resolveSystemRoleCapabilityMetadata', () => {
         reasoning: true,
       });
 
-      // pi-ai reads this flag while constructing the real OpenAI wire body.
-      // Metadata-only detection is insufficient: without the explicit compat
-      // value it defaults reasoning models to the rejected `developer` role.
+      // pi-ai reads this flag while constructing the real OpenAI wire body:
+      // without it the Responses API gets the developer role on every endpoint.
       expect(model.compat?.supportsDeveloperRole).toBe(false);
       expect(resolveSystemRoleCapabilityMetadata(model)).toEqual({
         transport: 'openai_system',

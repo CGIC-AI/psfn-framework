@@ -1,6 +1,6 @@
 {
   "name": "@cgic/psfn-core",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Companion core runtime, typed host ports, lifecycle contracts, and operator services extracted from PSFN Framework",
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -43,8 +43,8 @@
     "./config/*": "./config/*"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "0.84.4",
-    "@earendil-works/pi-ai": "0.84.4",
+    "@earendil-works/pi-agent-core": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
     "@huggingface/transformers": "4.2.0",
     "@sinclair/typebox": "0.34.48",
     "js-tiktoken": "1.0.21",
@@ -53,6 +53,6 @@
     "winston": "3.19.0"
   },
   "engines": {
-    "node": ">=24.22.1 <25"
+    "node": ">=24.24.0 <25"
   }
 }

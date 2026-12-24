@@ -122,7 +122,7 @@ describe('Prompt Layer Tools', () => {
       );
 
       const validationText = result.toolResults[0]?.content[0]?.text ?? '';
-      expect(validationText).toContain('must match pattern');
+      expect(validationText).toContain('expected to match');
       for (const action of [
         'list_layers',
         'get_layer',

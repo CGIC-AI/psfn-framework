@@ -218,8 +218,8 @@ mise run evals:check
 | Component | Technology |
 |-----------|-----------|
 | Language | TypeScript (strict) |
-| Runtime | Node.js 24 LTS (24.22.1 or newer 24.x) |
-| LLM | `@earendil-works/pi-ai@0.84.4` + `@earendil-works/pi-agent-core@0.84.4` |
+| Runtime | Node.js 24 LTS (24.24.0 or newer 24.x) |
+| LLM | `@earendil-works/pi-ai@1.11.0` + `@earendil-works/pi-agent-core@1.11.0` |
 | Database | PostgreSQL 17 + pgvector (no SQLite) |
 | Garden UI | Svelte 5 |
 | Companion PWA | React + Vite |

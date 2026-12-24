@@ -678,9 +678,10 @@ export class LLMClient {
     // Provider cost is only what the provider put on the wire (body usage.cost,
     // cost headers), captured by the gateway. pi-ai's `usage.cost` is its own
     // calculateCost() over model.cost — the bundled catalogue snapshot or the
-    // owner rates, and zeros for an unpriced route — so it is never provider
-    // evidence: counting it quarantined every real OpenRouter charge as a
-    // conflict and booked unpriced routes as a provider-reported $0 (lomm1).
+    // owner rates, and zeros for an unpriced route — or at best a copy of what
+    // the capture already holds, so it is not evidence: counting it quarantined
+    // every real OpenRouter charge as a conflict and booked unpriced routes as
+    // a provider-reported $0 (lomm1).
     const providerCostReconciliation = mergeProviderCostEvidenceConflicts(
       reconcileProviderCostEvidence({
         ...(capturedProviderCost?.providerCostEvidence ?? {}),

@@ -1,5 +1,5 @@
 // ── pi-agent-core Stream Adapter ──
-// Bridges our model-routing configuration into pi-agent-core's StreamFn interface.
+// Bridges our model-routing configuration into the agent loop's stream function.
 // Core always uses an injected transport port so provider credentials remain outside
 // the core runtime boundary.
 
@@ -7,13 +7,13 @@ import { randomUUID } from 'node:crypto';
 import type {
   AssistantMessage,
   AssistantMessageEvent,
-  AssistantMessageEventStream,
+  JsonObject,
   Model,
   SimpleStreamOptions,
   StopReason,
   ThinkingLevel,
 } from '@earendil-works/pi-ai';
-import type { StreamFn } from '../../boundary/pi-agent/index.js';
+import type { SubstrateStreamFn } from '../../boundary/pi-agent/index.js';
 import type {
   CorrelationMetadata,
   LLMCapturedProviderWirePayload,
@@ -165,7 +165,7 @@ export type ProviderPayloadCapturedEvent = {
   };
 
 /**
- * Create a StreamFn for pi-agent-core's Agent.
+ * Create the stream function an Agent's scheduled loop calls.
  *
  * The model is passed in by the Agent — use `resolveModel()` to create it
  * from SubstrateConfig and set it via `agent.state.model = model`.
@@ -173,7 +173,7 @@ export type ProviderPayloadCapturedEvent = {
 export function createSubstrateStreamFn(
   config: CoreSubstrateConfig,
   runtimeOptions?: SubstrateStreamRuntimeOptions,
-): StreamFn {
+): SubstrateStreamFn {
   if (!runtimeOptions?.transport) {
     throw new Error(
       'Core stream adapter requires an injected transport; direct provider transport is not supported.',
@@ -181,7 +181,7 @@ export function createSubstrateStreamFn(
   }
   const fallbackRunner = new FallbackRunner();
 
-  const wrappedStreamFn: StreamFn = async (model, context, options) => {
+  const wrappedStreamFn: SubstrateStreamFn = async (model, context, options) => {
     const requestContext = getRequestContext();
     const correlationFields = toCorrelationLogFields(requestContext);
     const purpose = resolveStreamBudgetPurpose(requestContext);
@@ -238,7 +238,7 @@ export function createSubstrateStreamFn(
       requestContext,
     );
 
-    const streamWithHook: AsyncGenerator<AssistantMessageEvent, void, unknown> = (async function* streamWithTerminalFailureHook() {
+    return (async function* streamWithTerminalFailureHook(): AsyncGenerator<AssistantMessageEvent, void, unknown> {
       try {
         yield* fallbackStream;
       } catch (error) {
@@ -269,16 +269,6 @@ export function createSubstrateStreamFn(
         throw err;
       }
     })();
-    // The generator above yields the full AssistantMessageEvent protocol and
-    // is consumed by the repo's scheduled loop as an AsyncIterable with
-    // terminal-event resolution (resolveStreamResult tolerates a stream with
-    // no `result()` method). pi-agent-core, however, declares StreamFn's
-    // result as the AssistantMessageEventStream CLASS, whose private fields
-    // no generator can structurally satisfy — so this single documented
-    // conversion bridges the declared type at the boundary without erasing
-    // the event type. Do not hand this streamFn to a consumer that calls the
-    // class-only surface (push/end/result) on it.
-    return streamWithHook as unknown as AssistantMessageEventStream;
   };
   return wrappedStreamFn;
 }
@@ -845,23 +835,20 @@ function enqueueToolCallEvents(
       tools: toolSchemas,
     });
     const contentIndex = state.partial.content.length;
-    state.partial.content.push({
-      type: 'toolCall',
+    const block = {
+      type: 'toolCall' as const,
       id: toolCall.id,
       name: toolCall.name,
-      arguments: repairedInput,
-    });
+      arguments: repairedInput as JsonObject,
+      ...(toolCall.argumentsError !== undefined ? { argumentsError: toolCall.argumentsError } : {}),
+    };
+    state.partial.content.push(block);
     queue.push({
       type: 'toolcall_end',
       contentIndex,
       partial: cloneAssistantMessage(state.partial),
-      toolCall: {
-        type: 'toolCall',
-        id: toolCall.id,
-        name: toolCall.name,
-        arguments: repairedInput,
-      },
-    } as AssistantMessageEvent);
+      toolCall: { ...block },
+    });
   }
 }
 

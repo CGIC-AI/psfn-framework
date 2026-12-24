@@ -12,6 +12,7 @@ import {
   projectCanonicalModelRegistry,
 } from '../../src/system/settings/schema-model-registry.js';
 import type { OnboardingPlan } from './types.js';
+import { defaultModelSlugs } from './discovery.js';
 import {
   buildChannelsOwnerFile,
   buildModelsRegistry,
@@ -47,8 +48,8 @@ function makeBasePlan(overrides: Partial<OnboardingPlan>): Omit<OnboardingPlan, 
       apiKeyValue: 'sk-or-secret-value',
     },
     models: {
-      primaryModelSlug: 'z-ai/glm-5',
-      extractionModelSlug: 'deepseek/deepseek-v3.2',
+      primaryModelSlug: 'z-ai/glm-5.4',
+      extractionModelSlug: 'deepseek/deepseek-v4.1-flash-1214',
       visionModelSlug: 'google/gemini-3.1-flash',
     },
     voice: { enabled: false, secrets: [] },
@@ -175,6 +176,40 @@ describe('config generation passes the real settings-contract guard', () => {
     expect(vision?.capabilities?.supportsVision).toBe(true);
   });
 
+  it('keeps what the seed says about its own model only while that model serves the slot', () => {
+    const { fallbackChat: _fallbackChat, ...slugs } = defaultModelSlugs(SEED_DIR);
+    const kept = { primaryModelSlug: slugs.primary, extractionModelSlug: slugs.extraction, visionModelSlug: slugs.vision };
+    const claims = (plan: OnboardingPlan) => normalizeCanonicalModelRegistry(buildModelsRegistry(plan)).models
+      .filter(entry => entry.id !== 'chat-fallback')
+      .map(entry => ({ reasons: entry.capabilities?.supportsReasoning, priceFrom: entry.pricing?.upstreamProvider }));
+
+    expect(claims(makePlan({ models: kept }))).toEqual([
+      { reasons: undefined, priceFrom: undefined },
+      { reasons: true, priceFrom: undefined },
+      { reasons: undefined, priceFrom: 'google-ai-studio' },
+    ]);
+    const none = Array.from({ length: 3 }, () => ({ reasons: undefined, priceFrom: undefined }));
+    expect(claims(makePlan({
+      models: { primaryModelSlug: 'example/chat', extractionModelSlug: 'example/background', visionModelSlug: 'example/vision' },
+    }))).toEqual(none);
+    expect(claims(makePlan({
+      models: kept,
+      provider: {
+        id: 'local-endpoint',
+        type: 'generic_openai',
+        label: 'Local endpoint',
+        apiBaseUrl: 'https://models.example.test/v1',
+        apiKeyEnvName: 'PSFN_PROVIDER_API_KEY',
+        apiKeyValue: 'test-key',
+      },
+    }))).toEqual(none);
+  });
+
+  it('keeps the price refresh, without which a generated install prices nothing', () => {
+    const seed = JSON.parse(readFileSync(join(SEED_DIR, 'models.seed.json'), 'utf-8')) as { pricing: unknown };
+    expect(normalizeCanonicalModelRegistry(buildModelsRegistry(makePlan())).pricing).toEqual(seed.pricing);
+  });
+
   it('feeds generated OpenRouter roles through the startup screener resolver', () => {
     const registry = normalizeCanonicalModelRegistry(buildModelsRegistry(makePlan()));
     const runtime = projectCanonicalModelRegistry(registry) as SubstrateConfig;
@@ -191,8 +226,8 @@ describe('config generation passes the real settings-contract guard', () => {
         ? `${models.vision.provider}:${models.vision.model}`
         : undefined,
     }).toEqual({
-      l2: 'openrouter:deepseek/deepseek-v3.2',
-      l3: ['openrouter:z-ai/glm-5', 'openrouter:deepseek/deepseek-v3.2'],
+      l2: 'openrouter:deepseek/deepseek-v4.1-flash-1214',
+      l3: ['openrouter:z-ai/glm-5.4', 'openrouter:deepseek/deepseek-v4.1-flash-1214'],
       vision: 'openrouter:google/gemini-3.1-flash',
     });
   });

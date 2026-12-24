@@ -1392,6 +1392,8 @@ export interface ToolCall {
   id: string;
   name: string;
   input: Record<string, unknown>;
+  /** Why the model's argument text is no JSON object. `input` is then `{}`, and the call must not run. */
+  argumentsError?: string;
 }
 
 // ── Model roster ──

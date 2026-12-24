@@ -27,14 +27,14 @@ describe('seed defaults', () => {
     const defaults = loadModelSeedDefaults();
     expect(defaults.primary).toEqual({
       provider: 'openrouter',
-      model: 'z-ai/glm-5',
+      model: 'z-ai/glm-5.4',
       maxOutputTokens: 131_072,
       contextWindow: 128_000,
     });
     expect(defaults.extraction).toEqual({
       provider: 'openrouter',
-      model: 'deepseek/deepseek-v3.2',
-      maxOutputTokens: 147_456,
+      model: 'deepseek/deepseek-v4.1-flash-1214',
+      maxOutputTokens: 393_216,
       contextWindow: 128_000,
     });
   });

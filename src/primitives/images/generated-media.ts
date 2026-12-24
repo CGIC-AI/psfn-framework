@@ -201,7 +201,7 @@ function imageResultFromPendingDeliverable(
       content: [],
       details: { imageResult: result },
       isError: false,
-    } as CollectedImageGenerationResult['message'],
+    } as unknown as CollectedImageGenerationResult['message'],
     result,
   };
 }

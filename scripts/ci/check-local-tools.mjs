@@ -5,8 +5,8 @@ import { pathToFileURL } from 'node:url';
 
 const REQUIRED_UBS_VERSION = '5.3.7';
 const REQUIRED_NODE_MAJOR = 24;
-const REQUIRED_NODE_MINOR = 22;
-const REQUIRED_NODE_PATCH = 1;
+const REQUIRED_NODE_MINOR = 24;
+const REQUIRED_NODE_PATCH = 0;
 
 function run(executable, args) {
   try {
@@ -29,7 +29,7 @@ export function validateToolReport({ nodeVersion, ubsVersion }) {
     minor < REQUIRED_NODE_MINOR
     || (minor === REQUIRED_NODE_MINOR && patch < REQUIRED_NODE_PATCH);
   if (major !== REQUIRED_NODE_MAJOR || belowMinimum) {
-    throw new Error(`Node >=24.22.1 <25 is required; found ${nodeVersion || 'unknown'}`);
+    throw new Error(`Node >=24.24.0 <25 is required; found ${nodeVersion || 'unknown'}`);
   }
   if (!new RegExp(`\\bv${REQUIRED_UBS_VERSION.replaceAll('.', '\\.')}\\b`).test(ubsVersion)) {
     throw new Error(`UBS ${REQUIRED_UBS_VERSION} is required; found ${ubsVersion || 'unknown'}`);

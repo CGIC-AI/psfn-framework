@@ -557,6 +557,33 @@ describe('explicit tool request choice', () => {
     })).toThrow('changed exact requested arguments for required tool call: repo');
   });
 
+  it('rejects a call whose value would have to be made up to fit the schema', () => {
+    expect(() => assertExplicitToolResponseSatisfied({
+      contract: { choice: 'required', requiredToolName: 'notify' },
+      corruptToolNames: [],
+      toolCalls: [{ id: 'notify-1', name: 'notify', input: { recipients: 'everyone' } }],
+      tools: [{
+        name: 'notify',
+        description: 'Notify',
+        inputSchema: { type: 'object', properties: { recipients: { type: 'array', items: { type: 'string' } } } },
+      }],
+    })).toThrow('Provider returned schema-invalid for required tool call: notify');
+  });
+
+  it('refuses a call whose arguments did not parse, unless the participant supplied them', () => {
+    const tools = [{ name: 'notify', description: 'Notify', inputSchema: { type: 'object' } }];
+    const toolCalls = [{ id: 'notify-1', name: 'notify', input: {}, argumentsError: 'Unexpected end of JSON input' }];
+    const contract = { choice: 'required' as const, requiredToolName: 'notify' };
+
+    expect(() => assertExplicitToolResponseSatisfied({ contract, corruptToolNames: [], toolCalls, tools }))
+      .toThrow('Provider returned malformed arguments for required tool call: notify');
+    expect(applyExactExplicitToolArguments({
+      contract: { ...contract, expectedArguments: { text: 'hello' } },
+      toolCalls,
+      tools,
+    })).toEqual([{ id: 'notify-1', name: 'notify', input: { text: 'hello' } }]);
+  });
+
   it('rejects participant-supplied exact arguments that violate the execution schema', () => {
     expect(() => applyExactExplicitToolArguments({
       contract: {

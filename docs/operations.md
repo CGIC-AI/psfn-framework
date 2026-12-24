@@ -744,7 +744,8 @@ A companion does not take over an edit that drops a slot its
 `modelPurposeSelection` uses: its Garden shows `models` as diverged and names the
 slot. The gateway has taken the edit over by then and refuses the calls that ask
 for that slot, so put the slot back, or change the selection and restart the
-agent. A Garden refuses a save that would do this to its own companion.
+agent. A Garden refuses such a save while its own companion's saved selection
+uses the slot.
 
 ## Owner-file contract upgrades
 

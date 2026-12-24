@@ -234,7 +234,13 @@ somebody else: no `Authorization`, no `x-psfn-*` and no `x-identity-claim-*`
 header, and one `Cookie` header with one session cookie in it.
 `GatewayCompanionUiActionBroker.admitBrowserSession` resolves the person's
 `companion.read` authority for this companion before the upgrade completes.
-Without it there is no socket; there is no guest on this path.
+Without it there is no socket; there is no guest on this path. An authority
+store that cannot answer is logged and answered `503`.
+
+A reverse proxy that asserts client certificates (`x-psfn-client-cert-*`, see
+[Certificates](../operator/certificates.md)) must add those headers to
+satellite requests only: on a browser's upgrade they are a foreign authority
+claim, and the upgrade is refused.
 
 - **Attachment** — a `BrowserSessionAttachmentSnapshot`: a device actor of
   kind `browser_session` (the session record and a connection id made by the

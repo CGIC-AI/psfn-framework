@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { createServer, get, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { clearDiagnosticLogRingBufferForTests, getRecentDiagnosticLogRecords } from '../../shared/logger.js';
 import type { FleetAuthRole } from '../../system/config/fleet-auth-config.js';
 import {
   COMPANION_ONE,
@@ -152,6 +153,19 @@ describe('A signed-in browser at the gateway', () => {
     const old = surface.authority.signIn(PERSON_ONE);
     surface.authority.expire(old);
     await expect(refused(COMPANION_ONE, old)).resolves.toBe(403);
+  });
+
+  it('is turned away with a trace for the operator when the authority store does not answer', async () => {
+    clearDiagnosticLogRingBufferForTests();
+    const upgrade = (session: string) => surface.upgrade(COMPANION_ONE, { Cookie: surface.sessionCookie(session) });
+    await expect(upgrade(randomBytes(32).toString('base64url')), 'an ordinary refusal').resolves.toBe(403);
+    expect(getRecentDiagnosticLogRecords()).toEqual([]);
+
+    surface.authority.breakDown();
+    await expect(upgrade(token)).resolves.toBe(503);
+    expect(getRecentDiagnosticLogRecords()).toEqual([
+      expect.objectContaining({ level: 'error', message: 'Companion UI upgrade failed' }),
+    ]);
   });
 
   it('goes through a Hub where the deployment names one for browsers', async () => {

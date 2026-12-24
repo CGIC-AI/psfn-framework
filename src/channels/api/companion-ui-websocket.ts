@@ -517,6 +517,7 @@ export class CompanionUiWebSocketAdapter {
     };
     socket.once('close', releasePending);
     let authority: UpgradeAuthority;
+    let resolvingPerson = false;
     try {
       const cookieKey = this.adminTokenFromCookie(request);
       const sessionToken = cookieKey === undefined ? this.browserSessionToken(request) : undefined;
@@ -531,6 +532,7 @@ export class CompanionUiWebSocketAdapter {
         assertNoDelegatedAuthority(request);
         delete request.headers.authorization;
         delete request.headers.cookie;
+        resolvingPerson = operatorKey === undefined;
         const session = operatorKey !== undefined
           ? this.operatorKeySession(companionId, operatorKey)
           : await this.browserSession(companionId, sessionToken!);
@@ -558,9 +560,16 @@ export class CompanionUiWebSocketAdapter {
         if (!promote(webSocket)) return;
         this.attachSocket(webSocket, authority, admission.attachment);
       });
-    } catch {
+    } catch (error) {
       releasePending();
-      rejectUpgrade(socket, 403);
+      if (classifyCompanionUiActionFailure(error, resolvingPerson) === 'denied') {
+        rejectUpgrade(socket, 403);
+        return;
+      }
+      // A refused person is on the fleet audit record. A store that cannot
+      // answer leaves no other trace than this.
+      log.error('Companion UI upgrade failed', { companionId, error: toErrorMessage(error) });
+      rejectUpgrade(socket, 503);
     }
   }
 

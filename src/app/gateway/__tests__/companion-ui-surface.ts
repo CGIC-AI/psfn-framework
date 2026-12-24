@@ -88,6 +88,7 @@ class SurfaceFleetAuthority {
     grantVersion: number;
   }>();
   private globalAuthEpoch = 1;
+  private outage = false;
   readonly resolved: FleetAuthorizationRequest[] = [];
 
   constructor(private readonly disabledActionsByRole: DisabledActionsByRole) {}
@@ -128,9 +129,15 @@ class SurfaceFleetAuthority {
     this.globalAuthEpoch += 1;
   }
 
+  /** The store stops answering, as when its database is unreachable. */
+  breakDown(): void {
+    this.outage = true;
+  }
+
   async resolveAuthorizationContext(input: unknown): Promise<FleetAuthorizationContext> {
     const request = input as FleetAuthorizationRequest;
     this.resolved.push(request);
+    if (this.outage) throw new Error('synthetic authority store outage');
     const session = this.sessions.get(request.sessionToken);
     if (!session) throw new FleetAuthorizationDeniedError('session_absent');
     if (session.ended) throw new FleetAuthorizationDeniedError(session.ended);

@@ -35,6 +35,9 @@ import { INTAKE_POLICY_SCHEMA_VERSION } from '../../../system/config/intake-poli
 
 let tempDir: string | null = null;
 
+/** Ends every notice about a setting the gateway reads: it goes away when only the companion restarts. */
+const GATEWAY_NOT_SEEN = 'This page cannot see whether the gateway was restarted.';
+
 function makeTempDir(): string {
   tempDir = mkdtempSync(join(tmpdir(), 'psfn-settings-service-'));
   for (const ownerFile of [
@@ -789,7 +792,7 @@ describe('AdminSettingsDataService', () => {
       ok: true,
       message: 'Settings updated. analysisWorkbenchMaxSubQueries, analysisWorkbenchMaxTokens, '
         + 'analysisWorkbenchMaxWallTimeMs, openRouterProviderOrder: saved, but not in use until you restart '
-        + 'the gateway, the Garden and the companion.',
+        + `the gateway, the Garden and the companion. ${GATEWAY_NOT_SEEN}`,
       status: { status: 'degraded' },
     });
     expect(refreshModelsSpy).toHaveBeenCalledTimes(0);
@@ -908,7 +911,7 @@ describe('AdminSettingsDataService', () => {
       message: 'Settings updated',
       status: {
         status: 'healthy',
-        detail: 'All saved settings are in use.',
+        detail: 'This companion uses all saved settings.',
         divergences: [],
       },
     });
@@ -1051,7 +1054,7 @@ describe('AdminSettingsDataService', () => {
       message: 'capability-tier.json saved',
       status: {
         status: 'healthy',
-        detail: 'All saved settings are in use.',
+        detail: 'This companion uses all saved settings.',
         divergences: [],
       },
     });
@@ -1279,7 +1282,7 @@ describe('AdminSettingsDataService', () => {
       message: 'models.json saved',
       status: {
         status: 'healthy',
-        detail: 'All saved settings are in use.',
+        detail: 'This companion uses all saved settings.',
         divergences: [],
       },
     });
@@ -1787,7 +1790,7 @@ describe('AdminSettingsDataService', () => {
       message: 'providers.json saved',
       status: {
         status: 'healthy',
-        detail: 'All saved settings are in use.',
+        detail: 'This companion uses all saved settings.',
         divergences: [],
       },
     });
@@ -1814,7 +1817,7 @@ describe('settings the running processes do not use yet', () => {
     }));
 
     const detail = 'fsReadMaxBytes, shardMaxConcurrent: saved, but not in use until you restart '
-      + 'the gateway, the Garden and the companion.';
+      + `the gateway, the Garden and the companion. ${GATEWAY_NOT_SEEN}`;
     expect(saved).toMatchObject({
       ok: true,
       message: `Settings updated. ${detail}`,
@@ -1828,6 +1831,9 @@ describe('settings the running processes do not use yet', () => {
       },
     });
     expect((await service.getSettingsData()).status.detail).toBe(detail);
+    // Only the companion was restarted. The gateway may still use the old values, so it is left out.
+    expect((await buildService(buildConfig(root)).getSettingsData()).status.detail)
+      .toBe('This companion uses all saved settings.');
 
     const reverted = await service.updateSettings(JSON.stringify({ fsReadMaxBytes, shardMaxConcurrent }));
 
@@ -1905,7 +1911,7 @@ describe('settings the running processes do not use yet', () => {
     expect((await service.getSettingsData()).status.detail).toBe(
       'extractionInterval: saved, but not in use until you restart this companion. '
       + 'fsReadMaxBytes, satelliteHeartbeatStaleAfterMs: saved, but not in use until you restart '
-      + 'the gateway, the Garden and the companion.',
+      + `the gateway, the Garden and the companion. ${GATEWAY_NOT_SEEN}`,
     );
   });
 
@@ -1973,9 +1979,10 @@ describe('settings the running processes do not use yet', () => {
       unused[0],
       'extractionInterval, promotedExtendedTools: in use by this companion; the others follow when you restart them.',
       unused[1],
+      GATEWAY_NOT_SEEN,
     ].join(' '));
     // From here on each of the others says so in its own Garden.
-    expect((await service.getSettingsData()).status.detail).toBe(unused.join(' '));
+    expect((await service.getSettingsData()).status.detail).toBe([...unused, GATEWAY_NOT_SEEN].join(' '));
   });
 
   it('opens the page when the file holds a value no process would start with', async () => {
@@ -1998,7 +2005,7 @@ describe('a setting this companion has pinned in its own file', () => {
     const open = (name: string, ownSettings?: EditableSettings) => {
       const companionDataDir = join(root, name);
       mkdirSync(companionDataDir);
-      for (const file of ['scheduler.json', 'capability-tier.json']) {
+      for (const file of ['scheduler.json', 'capability-tier.json', 'skills.json', 'charge-policy.json']) {
         writeFileSync(join(companionDataDir, file), readFileSync(join(root, file), 'utf8'), 'utf8');
       }
       if (ownSettings) writeFileSync(join(companionDataDir, 'settings.overlay.json'), JSON.stringify(ownSettings), 'utf8');
@@ -2060,12 +2067,27 @@ describe('a setting this companion has pinned in its own file', () => {
     });
   });
 
-  it('can still be changed for the others', async () => {
-    const { root, pinned } = buildFleet({ reasoningEffort: { chat: 'minimal' } } as EditableSettings);
+  it('can still be changed for the others, and says that they wait for a restart', async () => {
+    const { root, pinned, other } = buildFleet({
+      reasoningEffort: { chat: 'minimal' },
+      discordTriggerWords: 'lantern',
+    } as EditableSettings);
 
-    await pinned.save({ reasoningEffort: { ...pinned.shown.reasoningEffort!, chat: 'high' } });
+    const saved = await pinned.save({
+      reasoningEffort: { ...pinned.shown.reasoningEffort!, chat: 'high' },
+      discordTriggerWords: 'harbour',
+    });
 
-    expect(loadSettings(root).reasoningEffort!.chat).toBe('high');
+    expect(loadSettings(root)).toMatchObject({ reasoningEffort: { chat: 'high' }, discordTriggerWords: 'harbour' });
+    expect(saved.status?.detail).toBe(
+      'discordTriggerWords: saved, but not in use until you restart the gateway, the Garden and the other companions. '
+      + 'This companion keeps its own value. '
+      + 'reasoningEffort: saved, but not in use until you restart the other companions. '
+      + `This companion keeps its own value. ${GATEWAY_NOT_SEEN}`,
+    );
+    // From here on each of the others says so in its own Garden.
+    expect(await pinned.statusDetail()).toBe('This companion uses all saved settings.');
+    expect(await other.statusDetail()).toContain('reasoningEffort: saved, but not in use until you restart this companion.');
   });
 });
 

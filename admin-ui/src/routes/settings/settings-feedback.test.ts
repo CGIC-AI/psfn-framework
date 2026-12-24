@@ -45,7 +45,7 @@ test('a save that leaves settings waiting for a restart says so and stays', () =
 
   const done = resolveSaveFeedback({
     ...save,
-    status: { status: 'healthy', detail: 'All saved settings are in use.', divergences: [] },
+    status: { status: 'healthy', detail: 'This companion uses all saved settings.', divergences: [] },
   });
   assert.equal(done.message, 'Settings updated.');
   assert.equal(done.autoDismissMs, SAVE_SUCCESS_AUTO_DISMISS_MS);

@@ -749,10 +749,19 @@ uses the slot.
 that Garden belongs to at once, but only for the settings the companion reads
 from its config whenever it needs them. For every other setting, and for the
 other companions of a fleet, the Garden says after the save which processes to
-restart, and its settings page keeps naming the waiting settings until then,
-direct edits of the file included. `LIVE_SETTINGS_FIELDS` and
-`RESTART_REQUIRED_SETTINGS_FIELDS` in `src/system/config/settings-contract.ts`
-say which is which.
+restart.
+
+After that, each settings page speaks for its own companion only. It names the
+settings that companion does not use yet, direct edits of the file included,
+until that companion restarts. It does not know what the gateway or another
+companion loaded: once its own companion is back, it is silent even if the
+gateway was not restarted. So restart everything the notice names. A companion
+that is still behind says so on its own page. A value pinned in a companion's
+`settings.overlay.json` stays in use there, and changing another part of the same
+setting does not copy it into `settings.json`.
+
+`LIVE_SETTINGS_FIELDS` and `RESTART_REQUIRED_SETTINGS_FIELDS` in
+`src/system/config/settings-contract.ts` say which setting is which.
 
 Other owner files load at startup and need a restart after a direct edit unless
 their own section says otherwise.

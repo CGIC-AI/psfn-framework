@@ -242,7 +242,8 @@ the model's off control when the model can stop thinking: on OpenRouter,
 `deepseek/deepseek-v4.1-flash-1214` gets `reasoning: {"effort": "none"}`. A
 model that always thinks refuses that control, so the call carries none and the
 provider's default applies. For `z-ai/glm-5.4` that default is `max`, the
-longest and most expensive one; `thinkingEffort: "low"` is the least it takes.
+longest and most expensive one; `thinkingEffort: "low"` is the least it takes,
+and what the seeded chat slot asks for.
 A slot that should stay quiet unless a lane asks for an effort, such as the
 seeded background slot, sets `tuning.thinkingEffort: "none"` instead. For a
 model the provider catalogue does not list, either setting also needs

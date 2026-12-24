@@ -185,7 +185,7 @@ describe('config generation passes the real settings-contract guard', () => {
 
     const seeded = slots(makePlan({ models: kept }));
     expect(seeded).toEqual([
-      { thinking: undefined, priceFrom: undefined },
+      { thinking: 'low', priceFrom: undefined },
       { thinking: 'none', priceFrom: undefined },
       { thinking: undefined, priceFrom: 'google-ai-studio' },
     ]);

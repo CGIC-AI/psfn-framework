@@ -42,7 +42,8 @@
         "contextWindow": 128000
       },
       "tuning": {
-        "maxOutputTokens": 32768
+        "maxOutputTokens": 32768,
+        "thinkingEffort": "low"
       }
     },
     {

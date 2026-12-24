@@ -125,12 +125,12 @@ describe('thinking control on the provider wire', () => {
       expectBody(GLM, effortBody('low'));
     });
 
-    it('a fresh install (models.seed.json) without an effort: chat thinks at the default, background not', async () => {
+    it('a fresh install (models.seed.json) without an effort: chat thinks at low, background not', async () => {
       const seed = normalizeCanonicalModelRegistry(JSON.parse(readFileSync('config/models.seed.json', 'utf8')));
       const fresh = clientFor(openRouterWireConfig(wire.dataDir, seed.models));
 
       await fresh.stream(CONTEXT);
-      expectBody(GLM, effortBody(undefined, 32_768));
+      expectBody(GLM, effortBody('low', 32_768));
 
       wire.requests.length = 0;
       await fresh.complete(CONTEXT, 'background');

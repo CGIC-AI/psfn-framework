@@ -220,8 +220,9 @@ describe('screener sampling constraints from the model card', () => {
 describe('the seeded screener models on the provider wire', () => {
   const wire = useProviderWire();
 
-  // L2 answers within 30 seconds or fails closed, so its model must not think at its own default first.
-  it('asks DeepSeek not to think, and sends GLM 5.4, which cannot stop, no control', async () => {
+  // Both have 30 seconds, L3 also 4,096 tokens, for thinking and answer together. A model left at its own
+  // default can miss that: L2 then fails closed, and L3 leaves the verdict to L2's model.
+  it('asks DeepSeek not to think, and GLM 5.4, which cannot stop, for its lowest level', async () => {
     const seed = normalizeCanonicalModelRegistry(JSON.parse(readFileSync('config/models.seed.json', 'utf8')));
     const config = openRouterWireConfig(wire.dataDir, seed.models);
     const runtime = new PiProviderRuntime(undefined, config);
@@ -244,7 +245,7 @@ describe('the seeded screener models on the provider wire', () => {
 
     expect(wire.requests.map(({ body }) => ({ model: body.model, reasoning: body.reasoning }))).toEqual([
       { model: 'deepseek/deepseek-v4.1-flash-1214', reasoning: { effort: 'none' } },
-      { model: 'z-ai/glm-5.4', reasoning: undefined },
+      { model: 'z-ai/glm-5.4', reasoning: { effort: 'low' } },
     ]);
   });
 });

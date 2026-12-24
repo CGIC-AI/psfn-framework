@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,9 +13,11 @@ import { prepareSplitRuntime, superviseSplitRuntime } from '../lib/split-runtime
 
 async function startFixture(confirmationOperator) {
   const root = mkdtempSync(join(tmpdir(), 'psfn-split-http-'));
+  // The gateway refuses weak or reused credentials, so each role gets its own random one.
+  const credential = () => randomBytes(32).toString('base64url');
   const env = {
-    API_KEY: 'fixture-api-token', ADMIN_TOKEN: 'fixture-operator-token',
-    GATEWAY_SESSION_HMAC_KEY: 'fixture-hmac-key', PSFN_BACKUP_ENCRYPTION_KEY: 'fixture-backup-key',
+    API_KEY: credential(), ADMIN_TOKEN: credential(),
+    GATEWAY_SESSION_HMAC_KEY: credential(), PSFN_BACKUP_ENCRYPTION_KEY: credential(),
     PSFN_TEMP_DIR: root,
   };
   const server = new ApiServer({
@@ -40,7 +43,8 @@ async function startFixture(confirmationOperator) {
     };
   } catch (error) {
     prepared?.cleanup();
-    await server.stop();
+    // Stopping a server that never started also fails; the first error is the one to report.
+    await server.stop().catch(() => {});
     rmSync(root, { recursive: true, force: true });
     throw error;
   }

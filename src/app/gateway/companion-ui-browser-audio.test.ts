@@ -158,6 +158,28 @@ describe('A signed-in browser with a microphone', () => {
     expect(JSON.stringify(second.socket.frames)).not.toContain('Reply to');
   });
 
+  it('finishes the reply to speech when its connection is lost, and has it on the next one', async () => {
+    let finish!: () => void;
+    surface.agent(COMPANION_ONE).respond = async ({ message }) => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      return `Reply to: ${message.content}`;
+    };
+    const { socket, microphone, token } = await openMicrophone(PERSON_ONE);
+    microphone.hear('tell me a story');
+    await eventually(() => expect(surface.agent(COMPANION_ONE).turns).toHaveLength(1));
+    await socket.close();
+    await eventually(() => expect(microphone.cancelled).toBe(true));
+
+    const next = await surface.openBrowser(COMPANION_ONE, token);
+    await next.configure('thread.history.v1');
+    const history = async () => (await next.request('companion.read', 'conversation.history')).result;
+    await expect(history()).resolves.toMatchObject([{ content: 'tell me a story', pending: true }]);
+    finish();
+    await eventually(async () => expect(await history()).toMatchObject([
+      { content: 'tell me a story' }, { content: 'Reply to: tell me a story' },
+    ]));
+  });
+
   it('opens no microphone for a person who has signed out', async () => {
     const token = surface.authority.signIn(PERSON_ONE);
     const socket = await surface.openBrowser(COMPANION_ONE, token);

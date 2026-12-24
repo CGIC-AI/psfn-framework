@@ -145,13 +145,14 @@ export class CompanionUiAudioSocketSession {
     return true;
   }
 
+  /** Stops listening. A reply already being written goes on, as it does for a typed message. */
   close(reason: string): void {
     if (this.closed) return;
     this.closed = true;
     this.startingRequestId = null;
     const audio = this.active;
     this.active = null;
-    if (audio) this.cancel(audio, reason);
+    if (audio) this.stopListening(audio, reason);
   }
 
   private async start(requestId: string): Promise<void> {
@@ -268,14 +269,14 @@ export class CompanionUiAudioSocketSession {
       },
     });
     this.active = null;
-    this.cancel(audio, reason);
+    if (audio.interactionId) this.options.interactions.interrupt(audio.interactionId);
+    this.stopListening(audio, reason);
     this.closed = true;
     this.startingRequestId = null;
     this.options.terminateSocket('audio relay failed');
   }
 
-  private cancel(audio: ActiveAudioStream, reason: string): void {
-    if (audio.interactionId) this.options.interactions.interrupt(audio.interactionId);
+  private stopListening(audio: ActiveAudioStream, reason: string): void {
     void audio.session.cancel(reason).catch(reportCancellationFailure);
   }
 

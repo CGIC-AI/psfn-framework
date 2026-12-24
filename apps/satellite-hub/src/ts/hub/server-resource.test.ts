@@ -41,6 +41,23 @@ function streamingRequest(port: number, route: string, body: string | null, cont
   return { request, response };
 }
 
+interface HubStatus { providerCalls: number; pendingProviders: number }
+
+async function hubStatus(child: ChildProcess): Promise<HubStatus> {
+  const status = once(child, "message"); child.send("status");
+  return (await status)[0] as HubStatus;
+}
+
+/** A client sees its socket closed before the Hub has passed the audio on, so ask until the provider was called. */
+async function untilProviderCalls(child: ChildProcess, count: number): Promise<HubStatus> {
+  for (let attempt = 0; attempt < 400; attempt += 1) {
+    const status = await hubStatus(child);
+    if (status.providerCalls >= count) return status;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  throw new Error(`The Hub did not reach ${count} provider calls`);
+}
+
 async function startHub(overrides: Record<string, string> = {}, limits: Record<string, number> = {}): Promise<{
   child: ChildProcess; port: number; root: string; close: () => Promise<void>;
 }> {
@@ -253,8 +270,7 @@ test("Voxta audio malformed specs, late overflow and duration expiry never reach
     const valid = connect(); await once(valid, "open");
     valid.send(JSON.stringify(spec)); valid.send(Buffer.alloc(8)); valid.close(1000);
     await once(valid, "close");
-    const recovered = once(hub.child, "message"); hub.child.send("status");
-    assert.equal((await recovered)[0].providerCalls, 1);
+    assert.equal((await untilProviderCalls(hub.child, 1)).providerCalls, 1);
     assert.equal(fs.existsSync(path.join(hub.root, "artifacts")), false);
   } finally { client.socket.terminate(); await hub.close(); }
 });
@@ -398,10 +414,11 @@ test("post-close provider deadlines release quotas and shutdown aborts pending w
   };
   try {
     await begin();
+    await untilProviderCalls(hub.child, 1);
     await new Promise(resolve => setTimeout(resolve, 150));
-    const status = once(hub.child, "message"); hub.child.send("status");
-    assert.equal((await status)[0].pendingProviders, 0);
+    assert.equal((await hubStatus(hub.child)).pendingProviders, 0);
     await begin();
+    await untilProviderCalls(hub.child, 2);
     const exited = once(hub.child, "exit"); hub.child.kill("SIGTERM");
     assert.equal((await exited)[0], 0);
   } finally { client.socket.terminate(); await hub.close(); }
@@ -417,21 +434,19 @@ test("abort-ignoring provider work remains charged after timeout and shutdown ha
     socket.send(JSON.stringify({ sampleRate: 16000, channels: 1, bitsPerSample: 16, bufferMilliseconds: 30, contentType: "audio/pcm" }));
     socket.send(Buffer.alloc(8)); socket.close(1000); await once(socket, "close");
   };
-  const status = async (): Promise<{ pendingProviders: number; providerCalls: number }> => {
-    const result = once(hub.child, "message"); hub.child.send("status"); return (await result)[0];
-  };
   try {
-    await begin(); await new Promise(resolve => setTimeout(resolve, 120));
-    assert.equal((await status()).pendingProviders, 1);
+    await begin(); await untilProviderCalls(hub.child, 1);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.equal((await hubStatus(hub.child)).pendingProviders, 1);
     const denied = await new Promise<number>((resolve, reject) => {
       const socket = new WebSocket(route, { headers: { Authorization: `Bearer ${token}` } });
       socket.once("unexpected-response", (_request, response) => { response.resume(); socket.terminate(); resolve(response.statusCode!); });
       socket.once("error", () => undefined); socket.once("open", () => { socket.terminate(); reject(new Error("Detached provider quota bypass")); });
     });
-    assert.equal(denied, 429); assert.equal((await status()).providerCalls, 1);
+    assert.equal(denied, 429); assert.equal((await hubStatus(hub.child)).providerCalls, 1);
     hub.child.send("releaseStt");
-    for (let attempt = 0; attempt < 100 && (await status()).pendingProviders; attempt += 1) await new Promise(resolve => setTimeout(resolve, 5));
-    await begin(); assert.equal((await status()).pendingProviders, 1);
+    for (let attempt = 0; attempt < 100 && (await hubStatus(hub.child)).pendingProviders; attempt += 1) await new Promise(resolve => setTimeout(resolve, 5));
+    await begin(); assert.equal((await untilProviderCalls(hub.child, 2)).pendingProviders, 1);
     const started = Date.now(); const exited = once(hub.child, "exit"); hub.child.kill("SIGTERM");
     assert.equal((await exited)[0], 1);
     assert.ok(Date.now() - started < 1000);

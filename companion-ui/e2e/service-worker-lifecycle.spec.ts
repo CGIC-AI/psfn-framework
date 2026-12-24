@@ -40,11 +40,21 @@ class MutableBuildServer {
   private precaching: () => void = () => undefined;
   private readonly precached = new Promise<void>((resolvePrecached) => { this.precaching = resolvePrecached; });
 
+  /** A worker that installs by now has asked for the app as the session that a renewal ends. */
+  private async workerInstalling(): Promise<void> {
+    await Promise.race([this.precached, new Promise((waited) => { setTimeout(waited, 1_000); })]);
+  }
+
+  private statusReads = 0;
+
   /** Who is signed in, and a renewal that ends the session it replaces, as in the gateway. */
   private async answerSession(path: string): Promise<{ body: unknown; cookie?: string } | null> {
     const csrfToken = 'c'.repeat(43);
     if (path === '/v1/fleet-auth/session/csrf') return { body: { csrfToken } };
     if (path === '/v1/fleet-auth/session/status') {
+      // The check that overtakes the first one is the one that renews.
+      this.statusReads += 1;
+      if (this.statusReads === 2) await this.workerInstalling();
       return { body: {
         schemaVersion: 1, state: 'signed_in', displayStateBinding: 'a'.repeat(64),
         websocketPath: '/companion-ui/companions/11111111-1111-4111-8111-111111111111/ws',
@@ -52,8 +62,7 @@ class MutableBuildServer {
       } };
     }
     if (path !== '/v1/fleet-auth/session/refresh') return null;
-    // A worker that installs meanwhile has asked for the app as the session that ends here.
-    await Promise.race([this.precached, new Promise((waited) => { setTimeout(waited, 1_000); })]);
+    await this.workerInstalling();
     this.sessionCookie = 'session=renewed';
     return {
       cookie: `${this.sessionCookie}; Path=/; HttpOnly; SameSite=Strict`,
@@ -472,6 +481,15 @@ test('installs although opening the page renews the session', async ({ context, 
   page.on('console', (message) => { if (/service worker/u.test(message.text())) refused.push(message.text()); });
   try {
     await context.addCookies([{ name: 'session', value: 'signed-in', url: origin, httpOnly: true, sameSite: 'Strict' }]);
+    await page.addInitScript(() => {
+      // The network comes back while the page asks who is signed in, and so it asks once more.
+      const realFetch = window.fetch.bind(window);
+      window.fetch = (...request) => {
+        window.fetch = realFetch;
+        window.dispatchEvent(new Event('online'));
+        return realFetch(...request);
+      };
+    });
     await page.goto(`${origin}/companion-ui/`);
     await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller), undefined, { timeout: 10_000 });
     expect((await context.cookies()).map(({ value }) => value)).toEqual(['renewed']);

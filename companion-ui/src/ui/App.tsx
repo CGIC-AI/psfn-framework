@@ -102,6 +102,7 @@ export function App({ onAccessSettled }: {
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef(0);
   const authorityEpochRef = useRef(0);
+  const authorityChecksRef = useRef(0);
   const displayStateBindingRef = useRef<string | null>(null);
   const manualDisconnectRef = useRef(false);
   /** Who switched the microphone on, and to talk to whom. */
@@ -229,7 +230,7 @@ export function App({ onAccessSettled }: {
     try {
       setRuntime(readCompanionUiRuntimeConfig());
       fleetSessionRef.current = new FleetSessionClient();
-      void refreshAuthority(true).finally(onAccessSettled);
+      void refreshAuthority(true);
     } catch (error) {
       setConfigError(error instanceof Error ? error.message : 'Companion UI configuration is invalid');
       setAccess({ state: 'offline' });
@@ -357,6 +358,7 @@ export function App({ onAccessSettled }: {
       goOffline();
       return;
     }
+    authorityChecksRef.current += 1;
     try {
       const status = await fleetSession.readStatus();
       if (authorityEpoch !== authorityEpochRef.current) return;
@@ -390,6 +392,10 @@ export function App({ onAccessSettled }: {
         setAccess({ state: 'offline' });
         setConfigError(message);
       }
+    } finally {
+      // A check that a newer one has overtaken ends early, and the newer one may still renew.
+      authorityChecksRef.current -= 1;
+      if (authorityChecksRef.current === 0) onAccessSettled?.();
     }
   }
 

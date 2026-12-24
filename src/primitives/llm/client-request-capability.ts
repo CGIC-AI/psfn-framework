@@ -130,6 +130,10 @@ export class LLMRequestCapability {
     const requestOptions: LLMRequestOptions = {
       apiKey,
       maxTokens: candidate.maxTokens,
+      // Every request carries its whole conversation. pi would otherwise let Anthropic keep a cached
+      // one on its side and send only what is new: state at the provider nobody asked for, and a
+      // recorded request body that is not the one that was sent.
+      disableContinuation: true,
       ...(extra.signal ? { signal: extra.signal } : {}),
     };
 

@@ -158,14 +158,18 @@ export interface CompanionUiPhysicalCapabilityCeiling {
 
 /**
  * Physical ceiling of a session without a Hub device: an operator key or a
- * signed-in browser. No device means no audio output and no device telemetry.
- * Audio input joins only where the gateway composes audio ingress.
+ * signed-in browser. No device means no device telemetry. The gateway hears and
+ * speaks only where it has a provider for it; an agent, which cannot know that,
+ * allows both.
  */
-export function companionUiDeviceFreeCeiling(audioIngress: boolean): CompanionUiPhysicalCapabilityCeiling {
+export function companionUiDeviceFreeCeiling(
+  audio: Readonly<{ hears: boolean; speaks: boolean }>,
+): CompanionUiPhysicalCapabilityCeiling {
   return physicalCeiling(
     [
       'text', 'vision', 'image_upload', 'touch',
-      ...(audioIngress ? ['audio_input', 'speech_to_text'] as const : []),
+      ...(audio.hears ? ['audio_input', 'speech_to_text'] as const : []),
+      ...(audio.speaks ? ['audio_output'] as const : []),
     ],
     ['status', 'approvals', 'artifacts', 'tool_activity', 'emotion'],
   );

@@ -415,6 +415,8 @@ export interface CompanionUiSurfaceOptions {
   readonly disabledActionsByRole?: DisabledActionsByRole;
   readonly shardDirectory?: (companionId: CompanionId) => ShardDirectoryPort;
   readonly confirmations?: readonly unknown[];
+  /** Refuses the companions that may not use a speech provider. */
+  readonly mayUseProviders?: (companionId: string | undefined) => boolean;
 }
 
 export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions = {}) {
@@ -573,7 +575,11 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
       },
       ...options.config,
     },
-    eligibilityGate: {},
+    eligibilityGate: {
+      requireAllowed: (_operation: unknown, _requirements: unknown, companionId?: string) => {
+        if (options.mayUseProviders?.(companionId) === false) throw new Error('not eligible');
+      },
+    },
     multiCompanion: true,
     intakeScreeningMode: 'shadow',
     intakeScreeningForCompanion: () => testShadowIntakeScreening(),

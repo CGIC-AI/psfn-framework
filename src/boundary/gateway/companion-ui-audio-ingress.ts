@@ -8,6 +8,7 @@ import type { CompanionId } from '../../shared/routing/companion-id.js';
 export interface CompanionUiAudioIngressCallbacks {
   readonly companionId: CompanionId;
   readonly onPartial: (text: string) => void;
+  /** Called in the order they were spoken; settles once that utterance has been answered. */
   readonly onUtterance: (text: string) => Promise<void>;
   readonly onError: (error: Error) => void;
 }
@@ -61,7 +62,6 @@ export class GatewayCompanionUiAudioIngress implements CompanionUiAudioIngressPo
       failure: null,
     };
     let pendingUtterances = 0;
-    let delivery = Promise.resolve();
     const finalSegments: string[] = [];
 
     const fail = (error: unknown): Error => {
@@ -95,8 +95,7 @@ export class GatewayCompanionUiAudioIngress implements CompanionUiAudioIngressPo
         return;
       }
       pendingUtterances += 1;
-      delivery = delivery
-        .then(() => callbacks.onUtterance(text))
+      void callbacks.onUtterance(text)
         .catch(error => { fail(error); })
         .finally(() => { pendingUtterances -= 1; });
     };
@@ -141,8 +140,8 @@ export class GatewayCompanionUiAudioIngress implements CompanionUiAudioIngressPo
       } else {
         await stream.endInput();
       }
+      // Until the last words are written down. What she answers takes its own time.
       await pump;
-      await delivery;
     };
 
     return Object.freeze({

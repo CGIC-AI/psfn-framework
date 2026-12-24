@@ -480,12 +480,12 @@ export class AgentApiBackend {
       if (rawBody.toString('base64url') !== params.rawBodyBase64Url) {
         throw new Error('non-canonical body');
       }
-      // Re-apply the key session's device-free ceiling (shards.interrupt needs
-      // audio_output, which a key session never holds).
+      // Re-apply the key session's device-free ceiling. No microphone comes in
+      // this way, and only the gateway knows whether she has a voice.
       const { frame } = compileCompanionUiAction(
         rawBody,
         this.companionId as CompanionId,
-        companionUiDeviceFreeCeiling(false),
+        companionUiDeviceFreeCeiling({ hears: false, speaks: true }),
       );
       resource = frame.resource;
       if (frame.resource === 'conversation.history') {

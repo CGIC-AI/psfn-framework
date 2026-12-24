@@ -39,8 +39,8 @@ import {
 } from '../../primitives/llm/routing.js';
 import { buildCandidateModelHint, enforceImportRoutingPolicy } from '../../primitives/llm/model-hint-routing.js';
 import {
+  isCompanionSelectedSlot,
   resolveCompanionStreamRoute,
-  resolveCompanionTransportSlotKey,
 } from './stream-model-selection.js';
 import {
   DEFAULT_BASE_DELAY_MS,
@@ -61,6 +61,7 @@ import {
   findRegistryEntryByModelId,
   findRegistryEntryByProviderModel,
   normalizeModelIdForProvider,
+  sameModelIdentity,
 } from '../../primitives/llm/model-budget.js';
 import { repairStringifiedJsonArrayToolArguments } from './tool-argument-repair.js';
 import { isRecord } from '../../shared/utils/types.js';
@@ -352,9 +353,7 @@ function executeStreamCandidate(params: ExecuteStreamCandidateParams): AsyncGene
       try {
         const stream = createTransportEventStream({
           candidate: requestCandidate,
-          ...(resolveCompanionTransportSlotKey(params.config, params.purpose, candidate)
-            ? { transportSlotKey: candidate.slotKey }
-            : {}),
+          slotRequired: isCompanionSelectedSlot(params.config, params.purpose, candidate),
           model: params.model,
           context: params.context,
           requestContext: params.requestContext,
@@ -548,7 +547,7 @@ function hasExplicitToolExecutionRequest(context: unknown): boolean {
 
 interface TransportEventStreamParams {
   candidate: RoutingCandidate;
-  transportSlotKey?: string;
+  slotRequired: boolean;
   model: Model<any>;
   context: unknown;
   requestContext: Partial<CorrelationMetadata> | undefined;
@@ -589,7 +588,7 @@ function createTransportEventStream(
           params.context,
           params.requestContext,
           params.accounting,
-          params.transportSlotKey,
+          params.slotRequired,
         );
         const transportCallbacks: StreamCallbacks = {
           onText: (delta) => {
@@ -684,7 +683,7 @@ function buildTransportContext(
   context: unknown,
   requestContext: Partial<CorrelationMetadata> | undefined,
   accounting: NonNullable<LLMContext['accounting']>,
-  transportSlotKey: string | undefined,
+  slotRequired: boolean,
 ): LLMContext {
   const llmContext = context as LLMContext;
   const tools = normalizeTransportTools((context as { tools?: unknown }).tools);
@@ -697,7 +696,7 @@ function buildTransportContext(
       : {}),
     modelHint: {
       ...buildCandidateModelHint(candidate),
-      ...(transportSlotKey ? { slotKey: transportSlotKey } : {}),
+      ...(slotRequired ? { slotRequired } : {}),
     },
     accounting,
     ...(requestContext ? { correlation: requestContext as CorrelationMetadata } : {}),
@@ -1143,14 +1142,6 @@ function candidatesEquivalent(left: RoutingCandidate, right: RoutingCandidate): 
     && (left.slotKey ?? '') === (right.slotKey ?? '');
 }
 
-function candidatesShareIdentity(left: RoutingCandidate, right: RoutingCandidate): boolean {
-  const leftProvider = left.provider.trim().toLowerCase();
-  const rightProvider = right.provider.trim().toLowerCase();
-  return leftProvider === rightProvider
-    && normalizeModelIdForProvider(leftProvider, left.model)
-      === normalizeModelIdForProvider(rightProvider, right.model);
-}
-
 function findUniquePurposeMatchIndex(
   config: CoreSubstrateConfig,
   purpose: RoutingPurpose,
@@ -1160,20 +1151,13 @@ function findUniquePurposeMatchIndex(
   const matchingEntries = config.modelRegistry?.models.filter((entry) => {
     if (entry.enabled === false) return false;
     if (!entry.purposes.some((tag) => tag.purpose === purpose)) return false;
-    return candidatesShareIdentity(
-      {
-        provider: entry.identity.provider,
-        model: entry.identity.model,
-        maxTokens: currentCandidate.maxTokens,
-      },
-      currentCandidate,
-    );
+    return sameModelIdentity(entry.identity, currentCandidate);
   }) ?? [];
   if (matchingEntries.length !== 1) return -1;
 
   const slotKey = matchingEntries[0]!.id;
   return routingCandidates.findIndex(
-    candidate => candidate.slotKey === slotKey && candidatesShareIdentity(candidate, currentCandidate),
+    candidate => candidate.slotKey === slotKey && sameModelIdentity(candidate, currentCandidate),
   );
 }
 

@@ -13,6 +13,7 @@ import { resolveDeclaredReasoningCapability } from './declared-reasoning.js';
 import {
   findRegistryEntryByModelId,
   normalizeModelIdForProvider,
+  sameModelIdentity,
 } from './model-budget.js';
 import {
   applyGlobalPromptCachePolicy,
@@ -111,28 +112,6 @@ export function resolveModelSelectionSlotForPurpose(
   return selection[purpose];
 }
 
-/**
- * Resolve a selection slot key to its enabled models.json registry entry.
- * Fail closed: unknown or disabled slot keys throw
- * {@link UnknownModelSelectionSlotError} with the valid ids.
- */
-export function resolveEnabledRegistryEntryBySlotKey(
-  config: SubstrateConfig,
-  slotKey: string,
-): ModelRegistryEntry {
-  const registryModels = config.modelRegistry?.models ?? [];
-  const entry = registryModels.find(
-    (candidate) => candidate.enabled !== false && candidate.id === slotKey,
-  );
-  if (!entry) {
-    throw new UnknownModelSelectionSlotError(
-      slotKey,
-      registryModels.filter((candidate) => candidate.enabled !== false).map((candidate) => candidate.id),
-    );
-  }
-  return entry;
-}
-
 export function normalizeModelHint(
   modelHint: LLMCompletionModelHint | undefined,
 ): LLMCompletionModelHint | null;
@@ -167,6 +146,7 @@ export function normalizeModelHint(
     ...(rawModel ? { model: rawModel } : {}),
     ...(provider ? { provider } : {}),
     ...(slotKey ? { slotKey } : {}),
+    ...(modelHint.slotRequired === true ? { slotRequired: true } : {}),
     ...(modelHint.zdrOnly === true ? { zdrOnly: true } : {}),
     ...(pin !== undefined ? { pin } : {}),
     ...(maxTokens !== undefined ? { maxTokens } : {}),
@@ -205,14 +185,15 @@ function parseProviderQualifiedHint(value: string): { provider: string; model: s
 }
 
 /**
- * The hint that asks a gateway for exactly this candidate. Its provider order stays behind: the gateway
- * reads that preference from its own card.
+ * The hint that asks a gateway for exactly this candidate. Its slot key says which card speaks for the
+ * model, so the gateway reads the provider order there and a setting the slot leaves out stays out.
  */
 export function buildCandidateModelHint(candidate: RoutingCandidate): LLMCompletionModelHint {
   const temperature = resolveCandidateRequestTemperature(candidate);
   return {
     model: candidate.model,
     provider: candidate.provider,
+    ...(candidate.slotKey ? { slotKey: candidate.slotKey } : {}),
     pin: true,
     ...(candidate.openRouterZdrOnly ? { zdrOnly: true } : {}),
     maxTokens: candidate.maxTokens,
@@ -271,26 +252,34 @@ function resolveModelHintCandidate(
   config: SubstrateConfig,
   modelHint: LLMCompletionModelHint,
   fallbackCandidates: RoutingCandidate[],
-  exactSelection?: {
-    entry: ModelRegistryEntry;
-    candidate: RoutingCandidate;
-  },
+  exactSelection: SlotSelection | undefined,
 ): RoutingCandidate | null {
-  const baseCandidate = exactSelection?.candidate ?? fallbackCandidates.at(0);
-  if (baseCandidate === undefined) return null;
+  const laneCandidate = exactSelection?.candidate ?? fallbackCandidates.at(0);
+  if (laneCandidate === undefined) return null;
   const hintedModel = modelHint.model?.trim();
   const qualified = hintedModel ? parseProviderQualifiedHint(hintedModel) : null;
 
-  let provider = modelHint.provider ?? qualified?.provider ?? baseCandidate.provider;
-  let model = qualified?.model ?? hintedModel ?? baseCandidate.model;
+  let provider = modelHint.provider ?? qualified?.provider ?? laneCandidate.provider;
+  let model = qualified?.model ?? hintedModel ?? laneCandidate.model;
   const hintedEntries = exactSelection
     ? [exactSelection.entry]
     : findHintedEntries(config, provider, model, fallbackCandidates);
   // Usage and budget attribution need the ONE registry entry serving this
   // identity for this purpose; tuning may fall back to a looser match.
-  const attributionEntry = hintedEntries.length === 1 ? hintedEntries[0] : undefined;
+  const attributionEntry = hintedEntries.length === 1
+    ? hintedEntries[0]
+    : hintedEntries.find(entry => entry.id === laneCandidate.slotKey);
   const registryEntry = attributionEntry
+    ?? hintedEntries[0]
     ?? findRegistryModelEntry(config, provider, model);
+  // A model that is a slot answers for itself, endpoint included. The lane's
+  // first candidate speaks only for a model that is no slot.
+  const slotCandidate = exactSelection?.candidate
+    ?? (registryEntry && hintedEntries.includes(registryEntry)
+      ? resolveRoutingCandidateForRegistryEntry(config, registryEntry)
+      : null);
+  const baseCandidate = slotCandidate ?? laneCandidate;
+  if (slotCandidate) ({ provider, model } = slotCandidate);
   // The hinted model's own catalog output cap beats the base candidate's:
   // inheriting a roster default above the target model's maximum is a guaranteed
   // 400 from the provider.
@@ -321,11 +310,13 @@ function resolveModelHintCandidate(
   const thinkingEnabled = modelHint.thinkingEnabled ?? registryTuning.thinkingEnabled ?? baseThinking?.thinkingEnabled;
   const thinkingEffort = modelHint.thinkingEffort ?? registryTuning.thinkingEffort ?? baseThinking?.thinkingEffort;
   const thinkingOffByDefault = registryTuning.thinkingOffByDefault ?? baseThinking?.thinkingOffByDefault;
-  const temperature = modelHint.temperature ?? registryTuning.temperature ?? baseCandidate.temperature;
-  const topP = modelHint.topP ?? registryTuning.topP ?? baseCandidate.topP;
-  const topK = modelHint.topK ?? registryTuning.topK ?? baseCandidate.topK;
-  const frequencyPenalty = modelHint.frequencyPenalty ?? registryTuning.frequencyPenalty ?? baseCandidate.frequencyPenalty;
-  const repetitionPenalty = modelHint.repetitionPenalty ?? registryTuning.repetitionPenalty ?? baseCandidate.repetitionPenalty;
+  // Nor does a card without a sampling value take one from the lane.
+  const sampling = registryEntry ? registryTuning : baseCandidate;
+  const temperature = modelHint.temperature ?? sampling.temperature;
+  const topP = modelHint.topP ?? sampling.topP;
+  const topK = modelHint.topK ?? sampling.topK;
+  const frequencyPenalty = modelHint.frequencyPenalty ?? sampling.frequencyPenalty;
+  const repetitionPenalty = modelHint.repetitionPenalty ?? sampling.repetitionPenalty;
   const supportsVision = typeof registryEntry?.capabilities?.supportsVision === 'boolean'
     ? registryEntry.capabilities.supportsVision
     : hasExplicitIdentityHint
@@ -360,9 +351,8 @@ function resolveModelHintCandidate(
 
   if (!Number.isFinite(maxTokens) || maxTokens <= 0) return null;
 
-  const slotKey = resolveHintedSlotKey(baseCandidate, attributionEntry, provider, model);
   const hinted: RoutingCandidate = {
-    ...(slotKey ? { slotKey } : {}),
+    ...(attributionEntry ? { slotKey: attributionEntry.id } : {}),
     provider,
     model,
     maxTokens: Math.floor(maxTokens),
@@ -396,7 +386,6 @@ function resolveModelHintCandidate(
     if (baseCandidate.promptCacheStrategy) hinted.promptCacheStrategy = baseCandidate.promptCacheStrategy;
     if (baseCandidate.promptCacheRetention) hinted.promptCacheRetention = baseCandidate.promptCacheRetention;
     if (baseCandidate.promptCacheScope) hinted.promptCacheScope = baseCandidate.promptCacheScope;
-    if (baseCandidate.importRouteMode) hinted.importRouteMode = baseCandidate.importRouteMode;
   }
 
   // The registry-wide promptCaching policy is model-agnostic: hinted
@@ -407,51 +396,12 @@ function resolveModelHintCandidate(
   );
 }
 
-function sameModelIdentity(
-  leftProvider: string,
-  leftModel: string,
-  rightProvider: string,
-  rightModel: string,
-): boolean {
-  const left = leftProvider.trim().toLowerCase();
-  const right = rightProvider.trim().toLowerCase();
-  return left === right
-    && normalizeModelIdForProvider(left, leftModel) === normalizeModelIdForProvider(right, rightModel);
-}
-
 /**
- * The slot key identifies the registry entry that actually serves the
- * candidate; budget pricing and usage attribution resolve by it. A hint that
- * retargets provider/model must carry the matched entry's id, never the base
- * lane's slot. An unregistered override carries no slot key.
- */
-function resolveHintedSlotKey(
-  baseCandidate: RoutingCandidate,
-  registryEntry: ModelRegistryEntry | undefined,
-  provider: string,
-  model: string,
-): string | undefined {
-  if (
-    registryEntry
-    && sameModelIdentity(registryEntry.identity.provider, registryEntry.identity.model, provider, model)
-  ) {
-    return registryEntry.id;
-  }
-  if (
-    baseCandidate.slotKey
-    && sameModelIdentity(baseCandidate.provider, baseCandidate.model, provider, model)
-  ) {
-    return baseCandidate.slotKey;
-  }
-  return undefined;
-}
-
-/**
- * The enabled registry entries a hinted provider/model may mean. Several may
- * share one identity (e.g. the same model as a background slot and as a chat
- * fallback, priced differently), so those on the purpose's own routing chain
- * decide first. Only a single entry can be attributed: with more, budget
- * pricing fails closed.
+ * The enabled registry entries a hinted provider/model may mean. The exact
+ * spelling of a model id decides first, then the purpose's own routing chain:
+ * several slots may share one identity (e.g. the same model as a background
+ * slot and as a chat fallback, priced differently). Only a single entry can be
+ * attributed: with more, budget pricing fails closed.
  */
 function findHintedEntries(
   config: SubstrateConfig,
@@ -459,16 +409,18 @@ function findHintedEntries(
   model: string,
   purposeCandidates: readonly RoutingCandidate[],
 ): ModelRegistryEntry[] {
+  const chainSlotKeys = new Set(purposeCandidates
+    .filter(candidate => sameModelIdentity(candidate, { provider, model }))
+    .map(candidate => candidate.slotKey));
   const matches = (config.modelRegistry?.models ?? []).filter(entry => (
     entry.enabled !== false
-    && sameModelIdentity(entry.identity.provider, entry.identity.model, provider, model)
+    && (chainSlotKeys.has(entry.id) || sameModelIdentity(entry.identity, { provider, model }))
   ));
-  const chainSlotKeys = new Set(purposeCandidates
-    .filter(candidate => candidate.slotKey
-      && sameModelIdentity(candidate.provider, candidate.model, provider, model))
-    .map(candidate => candidate.slotKey));
-  const inChain = matches.filter(entry => chainSlotKeys.has(entry.id));
-  return inChain.length > 0 ? inChain : matches;
+  const modelId = normalizeModelIdForProvider(provider, model);
+  const spelledAlike = matches.filter(entry => normalizeModelIdForProvider(provider, entry.identity.model) === modelId);
+  const named = spelledAlike.length > 0 ? spelledAlike : matches;
+  const inChain = named.filter(entry => chainSlotKeys.has(entry.id));
+  return inChain.length > 0 ? inChain : named;
 }
 
 function findRegistryModelEntry(
@@ -476,34 +428,28 @@ function findRegistryModelEntry(
   provider: string,
   model: string,
 ): ModelRegistryEntry | undefined {
-  const registryModels = config.modelRegistry?.models ?? [];
-  const normalizedProvider = provider.trim().toLowerCase();
-  const normalizedModel = normalizeModelIdForProvider(normalizedProvider, model);
-
-  const directMatch = registryModels.find((entry) => (
-    entry.identity.provider.trim().toLowerCase() === normalizedProvider
-    && normalizeModelIdForProvider(entry.identity.provider, entry.identity.model) === normalizedModel
-  ));
-  if (directMatch) {
-    return directMatch;
-  }
-
-  return findRegistryEntryByModelId(config, normalizedModel);
+  return config.modelRegistry?.models.find(entry => sameModelIdentity(entry.identity, { provider, model }))
+    ?? findRegistryEntryByModelId(config, normalizeModelIdForProvider(provider, model));
 }
 
-function modelHintTargetsRegistryEntry(
-  modelHint: LLMCompletionModelHint,
-  entry: ModelRegistryEntry,
-): boolean {
-  const hintedModel = modelHint.model?.trim();
-  if (!hintedModel) return false;
-  const qualified = parseProviderQualifiedHint(hintedModel);
-  const provider = (modelHint.provider ?? qualified?.provider)?.trim().toLowerCase();
-  const model = qualified?.model ?? hintedModel;
-  const entryProvider = entry.identity.provider.trim().toLowerCase();
-  return provider === entryProvider
-    && normalizeModelIdForProvider(provider, model)
-      === normalizeModelIdForProvider(entryProvider, entry.identity.model);
+/** The provider and model a hint names, or undefined when it leaves either to the serving side. */
+function namedIdentity(modelHint: LLMCompletionModelHint | null): { provider: string; model: string } | undefined {
+  const qualified = modelHint?.model ? parseProviderQualifiedHint(modelHint.model) : null;
+  const provider = modelHint?.provider ?? qualified?.provider;
+  const model = qualified?.model ?? modelHint?.model;
+  return provider && model ? { provider, model } : undefined;
+}
+
+interface SlotSelection {
+  entry: ModelRegistryEntry;
+  candidate: RoutingCandidate;
+}
+
+/** The slot behind a slot key, or undefined when no enabled registry entry can be called by it. */
+function findSlot(config: SubstrateConfig, slotKey: string): SlotSelection | undefined {
+  const entry = config.modelRegistry?.models.find(candidate => candidate.id === slotKey);
+  const candidate = entry && resolveRoutingCandidateForRegistryEntry(config, entry);
+  return entry && candidate ? { entry, candidate } : undefined;
 }
 
 function ensureNonLegacyModelHint(
@@ -592,13 +538,24 @@ function resolveSlotCandidates(
     ? undefined
     : resolveModelSelectionSlotForPurpose(config.modelPurposeSelection, purpose);
   const selectionSlotKey = normalizedHint?.slotKey ?? configSelectionSlotKey;
+  const hintedIdentity = namedIdentity(normalizedHint);
   let effectiveHint = normalizedHint;
-  let exactSelection: {
-    entry: ModelRegistryEntry;
-    candidate: RoutingCandidate;
-  } | undefined;
-  if (selectionSlotKey !== undefined) {
-    const selectedEntry = resolveEnabledRegistryEntryBySlotKey(config, selectionSlotKey);
+  let exactSelection: SlotSelection | undefined;
+  const selection = selectionSlotKey === undefined ? undefined : findSlot(config, selectionSlotKey);
+  // Agent and gateway reload models.json each on their own, so an ordinary call
+  // may name a slot this process does not have. Its key only described the
+  // model the hint also names, and the call goes on by that name. A slot that
+  // was itself the choice is refused.
+  const slotKeyOnlyDescribes = normalizedHint?.slotKey !== undefined
+    && normalizedHint.slotRequired !== true
+    && hintedIdentity !== undefined;
+  if (selectionSlotKey !== undefined && !selection && !slotKeyOnlyDescribes) {
+    throw new UnknownModelSelectionSlotError(
+      selectionSlotKey,
+      (config.modelRegistry?.models ?? []).map(entry => entry.id).filter(id => findSlot(config, id)),
+    );
+  }
+  if (selection) {
     const localImportRoute = purpose === 'import_processing'
       && config.importProcessingRouteMode === 'local_endpoint';
     if (localImportRoute) {
@@ -607,41 +564,21 @@ function resolveSlotCandidates(
       // it cannot redirect private imports to a remote registry provider.
       const { slotKey: _ignoredSelection, ...explicitHint } = effectiveHint ?? {};
       effectiveHint = normalizeModelHint(explicitHint);
-    } else {
-      let selectedCandidate = resolveRoutingCandidateForRegistryEntry(config, selectedEntry);
-      if (!selectedCandidate) {
-        throw new UnknownModelSelectionSlotError(
-          selectionSlotKey,
-          (config.modelRegistry?.models ?? [])
-            .filter((entry) => resolveRoutingCandidateForRegistryEntry(config, entry) !== null)
-            .map((entry) => entry.id),
-        );
-      }
-      if (purpose === 'import_processing') {
-        selectedCandidate = {
-          ...selectedCandidate,
-          importRouteMode: config.importProcessingRouteMode ?? 'background',
-        };
-      }
-      if (!effectiveHint?.model) {
-        exactSelection = {
-          entry: selectedEntry,
-          candidate: selectedCandidate,
-        };
-        effectiveHint = {
-          ...(effectiveHint ?? {}),
-          model: selectedEntry.identity.model,
-          provider: selectedEntry.identity.provider.trim().toLowerCase(),
-        };
-      } else if (modelHintTargetsRegistryEntry(effectiveHint, selectedEntry)) {
-        // The agent-side stream adapter pins the already-resolved model and
-        // transports its slot identity. Preserve the exact slot so gateway
-        // fallback logs and usage attribution name the companion selection.
-        exactSelection = {
-          entry: selectedEntry,
-          candidate: selectedCandidate,
-        };
-      }
+    } else if (!effectiveHint?.model) {
+      exactSelection = selection;
+      effectiveHint = {
+        ...(effectiveHint ?? {}),
+        model: selection.candidate.model,
+        provider: selection.candidate.provider,
+      };
+    } else if (
+      hintedIdentity
+      && (sameModelIdentity(selection.candidate, hintedIdentity) || sameModelIdentity(selection.entry.identity, hintedIdentity))
+    ) {
+      // The turn loop pins the already-resolved model and transports its slot
+      // identity. Preserve the exact slot so its card, and no lookalike's,
+      // decides the request, its price and its usage attribution.
+      exactSelection = selection;
     }
   }
 
@@ -655,6 +592,9 @@ function resolveSlotCandidates(
     exactSelection,
   );
   if (!hintedCandidate) return candidates;
+  if (purpose === 'import_processing') {
+    hintedCandidate.importRouteMode = config.importProcessingRouteMode ?? 'background';
+  }
   if (purpose === 'vision' && hintedCandidate.supportsVision !== true) {
     throw new VisionPurposeResolvedNonVisionModelError(hintedCandidate);
   }

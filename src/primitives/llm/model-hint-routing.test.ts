@@ -233,6 +233,22 @@ describe('resolveCandidates per-companion model selection (23pp)', () => {
       .toThrow(/no-such-slot.*chat-primary, vision-primary, vision-flash, background-primary/s);
   });
 
+  it('ignores an unknown slot key that only describes the model a hint names, unless the slot is required', () => {
+    const described = { slotKey: 'no-such-slot', provider: 'openrouter', model: 'background/model', pin: true };
+    expect(resolveCandidates(makeConfig(), 'chat', described)).toEqual([
+      expect.objectContaining({ slotKey: 'background-primary', model: 'background/model' }),
+    ]);
+    for (const hint of [{ ...described, slotRequired: true }, { slotKey: 'no-such-slot', model: 'background/model' }]) {
+      expect(() => resolveCandidates(makeConfig(), 'chat', hint)).toThrow(UnknownModelSelectionSlotError);
+    }
+  });
+
+  it('keeps the model a hint names when its slot key belongs to another one', () => {
+    expect(resolveCandidates(makeConfig(), 'chat', {
+      slotKey: 'background-primary', provider: 'openrouter', model: 'vision/flash', pin: true,
+    })).toEqual([expect.objectContaining({ slotKey: 'vision-flash', model: 'vision/flash' })]);
+  });
+
   it('rejects config-level selections that reference disabled entries', () => {
     const registry = makeBaseRegistry();
     const disabledEntry = registry.models.find((entry) => entry.id === 'vision-flash');
@@ -632,6 +648,16 @@ describe('resolveCandidates hinted slot attribution (iu5dw)', () => {
       pin: true,
     });
     expect(backgroundHint?.slotKey).toBe('background-twin');
+  });
+
+  it('tells two slots apart whose model ids differ only in case', () => {
+    const base = makeFailoverConfig();
+    const [plan, failover] = base.modelRegistry!.models;
+    const cased = { ...failover!, id: 'other-case', identity: { ...failover!.identity, model: 'Failover-Model' } };
+    const config = makeConfig({ ...base, modelRegistry: { ...base.modelRegistry!, models: [plan!, cased, failover!] } });
+    for (const { id, identity: { provider, model } } of [failover!, cased]) {
+      expect(resolveCandidates(config, 'chat', { provider, model })[0]).toMatchObject({ slotKey: id, model });
+    }
   });
 
   it('leaves an ambiguous identity off the purpose chain unattributed', () => {

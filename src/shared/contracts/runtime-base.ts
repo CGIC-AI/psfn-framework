@@ -265,14 +265,15 @@ export interface LLMModelHint extends ModelControlKnobs {
   provider?: string;
   pin?: boolean;
   /**
-   * Per-companion model selection (23pp): a models.json registry entry id
-   * (catalog slot key) chosen by the companion's settings overlay. Resolved
-   * fail-closed against the serving-side model registry — an unknown or
-   * disabled slot key rejects the call rather than silently substituting a
-   * model. Explicit `model`/`provider` hint fields take precedence over the
-   * slot selection when both are present.
+   * The models.json registry entry id (catalog slot key) that answers for this
+   * call. Alone it is a per-companion selection (23pp): the serving registry
+   * refuses the call when it has no such enabled slot. Next to an explicit
+   * `provider` and `model`, which take precedence, it says which card describes
+   * that model; a slot the serving side does not have is then ignored.
    */
   slotKey?: string;
+  /** The slot itself was chosen, not only its model: refuse the call where `slotKey` is unknown. */
+  slotRequired?: boolean;
   /**
    * The whole call may only use zero-retention endpoints. A hint can add this
    * demand to what the serving registry says, never lift it, so only `true`

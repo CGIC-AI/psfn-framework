@@ -36,13 +36,12 @@ export function resolveCompanionStreamRoute(
   };
 }
 
-/** Carry slot identity only when this companion configured the current lane. */
-export function resolveCompanionTransportSlotKey(
+/** Whether this companion chose the candidate's slot for the lane, so nothing may stand in for it. */
+export function isCompanionSelectedSlot(
   config: CoreSubstrateConfig,
   purpose: RoutingPurpose,
   candidate: RoutingCandidate,
-): string | undefined {
-  return resolveModelSelectionSlotForPurpose(config.modelPurposeSelection, purpose)
-    ? candidate.slotKey
-    : undefined;
+): boolean {
+  return candidate.slotKey !== undefined
+    && candidate.slotKey === resolveModelSelectionSlotForPurpose(config.modelPurposeSelection, purpose);
 }

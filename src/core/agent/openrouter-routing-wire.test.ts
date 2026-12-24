@@ -8,9 +8,10 @@ import { createGatewayRpcBoundary } from '../../boundary/gateway/rpc-boundary.te
 import { DefaultImageVisionReviewer } from '../../primitives/images/vision-reviewer.js';
 import { LLMClient } from '../../primitives/llm/client.js';
 import { PiProviderRuntime } from '../../primitives/llm/provider-runtime.js';
-import { openRouterWireConfig, useProviderWire } from '../../primitives/llm/provider-wire.test-fixtures.js';
+import { chatCompletionStream, openRouterWireConfig, useProviderWire } from '../../primitives/llm/provider-wire.test-fixtures.js';
 import { runWithRequestContext } from '../../primitives/llm/request-context.js';
 import type { CanonicalModelPurpose, LLMContext, ModelRegistryEntry } from '../../shared/contracts/runtime.js';
+import type { ModelUsageEvent } from '../../shared/telemetry/model-usage.js';
 import { sanitizeCoreSubstrateConfig, type SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import type { LLMProviderPort } from './contracts.js';
 import { createSubstrateStreamFn, resolveModel } from './stream-adapter.js';
@@ -66,7 +67,12 @@ describe('OpenRouter routing of a companion\'s calls on the provider wire', () =
     for (const boundary of boundaries.splice(0)) boundary.destroy();
   });
 
-  function companion(models: ModelRegistryEntry[], settings: Partial<SubstrateConfig> = {}) {
+  /** `agent` is what the companion's process reads differently from its gateway: a selection, or an older list. */
+  function companion(
+    models: ModelRegistryEntry[],
+    settings: Partial<SubstrateConfig> = {},
+    agent: Partial<SubstrateConfig> = {},
+  ) {
     const base = openRouterWireConfig(wire.dataDir, models);
     const config: SubstrateConfig = {
       ...base,
@@ -86,9 +92,10 @@ describe('OpenRouter routing of a companion\'s calls on the provider wire', () =
     const runtime = new PiProviderRuntime(undefined, config);
     const boundary = createGatewayRpcBoundary();
     boundaries.push(boundary);
+    const usage: Partial<ModelUsageEvent>[] = [];
     registerLLMMethods(fromAny<GatewayMethodRuntime, Partial<GatewayMethodRuntime>>({
       target: fromAny(boundary.server),
-      llmProvider: new LLMClient(config, { runtime, usageRecorder: { recordUsageEvent: async () => {} } }),
+      llmProvider: new LLMClient(config, { runtime, usageRecorder: { recordUsageEvent: async (event) => { usage.push(event); } } }),
       notifyRequester: () => undefined,
       nextStreamRequestId: () => 'gateway-stream',
       authenticatedCompanionId: () => undefined,
@@ -96,7 +103,7 @@ describe('OpenRouter routing of a companion\'s calls on the provider wire', () =
       mcpInvocationAuthority: new GatewayMcpInvocationAuthority(),
       audited: (_method, handler) => handler,
     }));
-    const coreConfig = sanitizeCoreSubstrateConfig(config);
+    const coreConfig = sanitizeCoreSubstrateConfig({ ...config, ...agent });
     const streamFn = createSubstrateStreamFn(coreConfig, {
       transport: { stream: boundary.client.stream.bind(boundary.client) },
     });
@@ -104,6 +111,7 @@ describe('OpenRouter routing of a companion\'s calls on the provider wire', () =
       config,
       runtime,
       gateway: boundary.client as LLMProviderPort,
+      usage,
       /** One model call of a turn, for the purpose its request context names. */
       turn: async (purpose = 'agent.turn.prompt') => {
         await runWithRequestContext({ callType: 'chat', channelId: 'channel-1', requestId: 'request-1', purpose }, async () => {
@@ -180,6 +188,121 @@ describe('OpenRouter routing of a companion\'s calls on the provider wire', () =
       : new Response('{}', { status: 400 }));
     await expect(companion([slot('zdr', 'chat', ZDR), slot('fallback', 'chat', OTHER, false)]).turn()).rejects.toThrow();
     expect(bodies()).toEqual([{ ...plainBody(), provider: { zdr: true } }, plainBody(OTHER_MODEL)]);
+  });
+
+  describe('a slot that sets no sampling, in a lane whose first slot does', () => {
+    const TUNED: Card = { tuning: { temperature: 0.3, topP: 0.9, topK: 40, frequencyPenalty: 0.25, repetitionPenalty: 1.1 } };
+    const tuned = slot('tuned', 'chat', TUNED);
+    const sampled = { temperature: 0.3, top_p: 0.9, top_k: 40, frequency_penalty: 0.25, repetition_penalty: 1.1 };
+
+    it('is called without it when a turn falls back to the slot', async () => {
+      wire.reply = ({ body }) => (body.model === MODEL
+        ? Response.json({ error: { message: 'No endpoints found', code: 404 } }, { status: 404 })
+        : chatCompletionStream([{ role: 'assistant', content: 'ok' }]));
+      await companion([tuned, slot('fallback', 'chat', OTHER, false)]).turn();
+      expect(bodies()).toEqual([{ ...plainBody(), ...sampled }, plainBody(OTHER_MODEL)]);
+    });
+
+    it.each([['another model', OTHER], ['the same model', {}]])('is called without it for a background turn on %s', async (_name, card) => {
+      await companion([tuned, slot('background', 'background', card)]).turn('agent.background.turn');
+      expect(bodies()).toEqual([plainBody(card === OTHER ? OTHER_MODEL : MODEL)]);
+    });
+
+    it('is called without it when a call names the slot\'s model', async () => {
+      const { gateway } = companion([tuned, slot('reasoning', 'reasoning', TUNED), slot('named', 'summary', OTHER)]);
+      const modelHint = { provider: 'openrouter', model: OTHER_MODEL };
+      await gateway.stream({ ...CONTEXT, modelHint });
+      await gateway.complete(CONTEXT, 'reasoning', { modelHint });
+      expect(bodies()).toEqual([plainBody(OTHER_MODEL), plainBody(OTHER_MODEL)]);
+    });
+
+    it('lends it to a model that is no slot', async () => {
+      await companion([tuned]).gateway.stream({ ...CONTEXT, modelHint: { provider: 'openrouter', model: OTHER_MODEL } });
+      expect(bodies()).toEqual([{ ...plainBody(OTHER_MODEL), ...sampled }]);
+    });
+  });
+
+  describe('a slot of another provider than the lane\'s first', () => {
+    it.each([
+      ['a background turn', (own: ReturnType<typeof companion>) => own.turn('agent.background.turn')],
+      ['a call that names it', (own: ReturnType<typeof companion>) => own.gateway.stream({
+        ...CONTEXT, modelHint: { provider: 'lab', model: 'lab-model' },
+      })],
+    ])('keeps its own sampling and endpoint in %s', async (_name, call) => {
+      await call(companion([
+        slot('chat', 'chat'),
+        slot('lab', 'background', { ...LAB, tuning: { topP: 0.9, topK: 40 } }),
+      ]));
+      expect(wire.requests.map(({ url, body }) => ({ url, body }))).toEqual([{
+        url: 'http://lab.example.test/v1/chat/completions',
+        body: { ...plainBody('lab-model'), top_p: 0.9, top_k: 40 },
+      }]);
+    });
+
+    it('is called at the install\'s OpenRouter address', async () => {
+      await companion(
+        [slot('lab', 'chat', LAB), slot('background', 'background')],
+        { openRouterApiBaseUrl: 'https://openrouter-proxy.example.test/v1' },
+      ).turn('agent.background.turn');
+      expect(wire.requests.map(request => request.url)).toEqual(['https://openrouter-proxy.example.test/v1/chat/completions']);
+    });
+  });
+
+  it('a slot answers for its model in whatever case a caller spells it', async () => {
+    const own = companion([
+      slot('chat', 'chat'), slot('reasoning', 'reasoning'), slot('private', 'summary', { ...OTHER, ...ZDR }),
+    ]);
+    await own.gateway.stream({ ...CONTEXT, modelHint: { provider: 'openrouter', model: 'Qwen/Qwen3.5-27B' } });
+    await own.gateway.complete(CONTEXT, 'reasoning', { modelHint: { model: 'openrouter:QWEN/QWEN3.5-27B' } });
+    const held = { ...plainBody(OTHER_MODEL), provider: { zdr: true } };
+    expect(bodies()).toEqual([held, held]);
+  });
+
+  describe('two slots with one model', () => {
+    const twin = (id: string, purpose: CanonicalModelPurpose, providerOrder: string[], inputPer1MUsd: number) => slot(id, purpose, {
+      routing: { providerOrder },
+      cost: { inputPer1MUsd, outputPer1MUsd: 0, currency: 'USD' },
+    });
+
+    it('a turn asks for its own slot\'s providers and is booked on that slot at its price', async () => {
+      const both = companion([
+        twin('chat', 'chat', ['parasail'], 1_000),
+        twin('background-a', 'background', ['novita'], 2_000),
+        { ...twin('background-b', 'background', ['azure'], 4_000), rank: 0 },
+      ]);
+      await both.turn('agent.background.turn');
+      expect(bodies()).toEqual([{ ...plainBody(), provider: { order: ['azure'] } }]);
+      expect(both.usage).toEqual([expect.objectContaining({ slotKey: 'background-b', estimatedCostUsd: 0.012 })]);
+    });
+  });
+
+  describe('a slot the gateway no longer has', () => {
+    const chosen = slot('chosen', 'chat', { ...OTHER, tuning: { topP: 0.9 } }, false);
+    const older = { modelRegistry: { schemaVersion: 1 as const, models: [slot('chat', 'chat'), chosen] } };
+
+    it('does not stop an ordinary turn: its model is called as the gateway knows it', async () => {
+      await companion([slot('renamed', 'chat', { routing: { zdrOnly: true } })], {}, older).turn();
+      expect(bodies()).toEqual([{ ...plainBody(), provider: { zdr: true } }]);
+    });
+
+    it('is refused when the companion chose it, and never called', async () => {
+      const own = companion([slot('chat', 'chat'), slot('renamed', 'chat', OTHER, false)], {}, {
+        ...older, modelPurposeSelection: { chat: 'chosen' },
+      });
+      await own.turn();
+      // The refusal ends that slot only: the lane's next slot answers, as for any other failure.
+      expect(bodies()).toEqual([plainBody()]);
+      wire.requests.length = 0;
+      await expect(companion([slot('renamed', 'chat', OTHER)], {}, {
+        modelRegistry: { schemaVersion: 1, models: [chosen] }, modelPurposeSelection: { chat: 'chosen' },
+      }).turn()).rejects.toThrow(/"chosen" is not an enabled models\.json registry entry/u);
+      expect(wire.requests).toEqual([]);
+    });
+
+    it('does not change the model a turn asked for when the slot now holds another', async () => {
+      await companion([slot('chat', 'chat', OTHER)], {}, older).turn();
+      expect(bodies()).toEqual([plainBody()]);
+    });
   });
 
   describe('a vision review', () => {

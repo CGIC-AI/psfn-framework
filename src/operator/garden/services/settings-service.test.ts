@@ -1937,12 +1937,12 @@ describe('settings the running processes do not use yet', () => {
     const chatModel = async () => (await service.getSettingsData()).effectiveModelSelection.chat;
     const inUse = await chatModel();
 
-    const saved = await service.updateSettings(JSON.stringify({ modelPurposeSelection: { chat: 'kimi-k2.5' } }));
+    const saved = await service.updateSettings(JSON.stringify({ modelPurposeSelection: { chat: 'kimi-k2.6' } }));
 
     expect(saved.status?.divergences).toMatchObject([{ key: 'modelPurposeSelection', state: 'restart_required' }]);
     expect(await chatModel()).toEqual(inUse);
     expect(await buildService(buildConfig(root)).getSettingsData()).toMatchObject({
-      effectiveModelSelection: { chat: { source: 'companion_selection', slotKey: 'kimi-k2.5' } },
+      effectiveModelSelection: { chat: { source: 'companion_selection', slotKey: 'kimi-k2.6' } },
       status: { status: 'healthy' },
     });
   });

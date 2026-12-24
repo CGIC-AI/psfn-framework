@@ -3210,6 +3210,7 @@ function buildCapabilityMatrixCase(ctx) {
           tier: EXPECTED_CAPABILITY_TIER,
           turnRecord: approvalTurn,
           confirmationSurface: confirmationsResponse,
+          gatewayAuditRows,
           scope: approvalExecution.args.path,
         });
       }

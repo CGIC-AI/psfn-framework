@@ -15,7 +15,6 @@ import {
   buildCapabilityMatrixSideEffectEvidence,
   buildCapabilityMatrixExecutionPlan,
   evaluateCapabilityMatrix,
-  evaluateApprovalRoutingProbe,
   evaluateTierToolConformanceEvidence,
   collectCapabilityMatrixProofFailures,
   collectDisabledToolProofFailures,
@@ -720,110 +719,6 @@ assert.equal(cleanScorecard.code, 0, 'a clean matrix keeps the scorecard green')
 assert.equal(cleanScorecard.json.green, true, 'scorecard is green with an all-ok matrix');
 const cleanSurface = cleanScorecard.json.coverage.rows.find((row) => row.key === 'tool-stack-audit');
 assert.ok(cleanSurface && cleanSurface.covered === true, 'tool-stack-audit is covered when the matrix case is ok');
-
-const routed = evaluateApprovalRoutingProbe({
-  tier: 'apprentice',
-  turnRecord: turn(
-    'file_editor',
-    { action: 'read', path: '../matrix-unit' },
-    { isError: true, gatewayErrorCode: -32000 },
-    'Your action is pending operator approval (id: approval-1).',
-    true,
-  ),
-  confirmationSurface: {
-    ok: true,
-    status: 200,
-    body: {
-      available: true,
-      entries: [{ id: 'approval-1', method: 'fs.read', scope: '../matrix-unit' }],
-    },
-  },
-  scope: '../matrix-unit',
-});
-assert.equal(routed.expected, 'route_approval');
-assert.equal(routed.actual, 'route_approval');
-assert.equal(routed.matches, true);
-assert.equal(routed.queueObserved, true);
-assert.equal(routed.refusalObserved, true);
-assert.equal(routed.expectedGatewayCode, -32000);
-assert.equal(routed.observedGatewayCode, -32000);
-assert.equal(routed.confirmationSurfaceValid, true);
-
-const missingQueue = evaluateApprovalRoutingProbe({
-  tier: 'apprentice',
-  turnRecord: turn(
-    'file_editor',
-    { action: 'read', path: '../matrix-unit' },
-    { isError: true, gatewayErrorCode: -32000 },
-    'Your action is pending operator approval (id: approval-1).',
-    true,
-  ),
-  confirmationSurface: {
-    ok: true,
-    status: 200,
-    body: { available: true, entries: [] },
-  },
-  scope: '../matrix-unit',
-});
-assert.equal(missingQueue.actual, 'approval_refusal_without_queue');
-assert.equal(missingQueue.matches, false);
-
-const missingCode = evaluateApprovalRoutingProbe({
-  tier: 'apprentice',
-  turnRecord: turn(
-    'file_editor',
-    { action: 'read', path: '../matrix-unit' },
-    { isError: true },
-    'Your action is pending operator approval (id: approval-1).',
-    true,
-  ),
-  confirmationSurface: {
-    ok: true,
-    status: 200,
-    body: {
-      available: true,
-      entries: [{ id: 'approval-1', method: 'fs.read', scope: '../matrix-unit' }],
-    },
-  },
-  scope: '../matrix-unit',
-});
-assert.equal(missingCode.actual, 'approval_route_without_gateway_code');
-assert.equal(missingCode.matches, false);
-
-const directTurn = turn(
-  'file_editor',
-  { action: 'read', path: '../matrix-unit' },
-  { isError: true },
-  'file_editor failed: path is outside the Personal Workspace',
-  true,
-);
-const direct = evaluateApprovalRoutingProbe({
-  tier: 'autonomous',
-  turnRecord: directTurn,
-  confirmationSurface: {
-    ok: true,
-    status: 200,
-    body: { available: true, entries: [] },
-  },
-  scope: '../matrix-unit',
-});
-assert.equal(direct.expected, 'direct_execution');
-assert.equal(direct.actual, 'direct_execution');
-assert.equal(direct.matches, true);
-assert.equal(direct.queueObserved, false);
-
-const malformedSurface = evaluateApprovalRoutingProbe({
-  tier: 'autonomous',
-  turnRecord: directTurn,
-  confirmationSurface: {
-    ok: true,
-    status: 200,
-    body: { entries: [] },
-  },
-  scope: '../matrix-unit',
-});
-assert.equal(malformedSurface.actual, 'confirmation_surface_unavailable');
-assert.equal(malformedSurface.matches, false);
 
 const conformanceRun = {
   ok: true,

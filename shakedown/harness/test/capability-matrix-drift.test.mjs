@@ -13,6 +13,10 @@ import test from 'node:test';
 
 import { validateToolArguments } from '@earendil-works/pi-ai';
 
+import { createGatewayApprovalBoundaryService } from '../../../src/boundary/gateway/approval-boundary.js';
+import { registerFilesystemMethods } from '../../../src/boundary/gateway/methods/fs.js';
+import { GatewayNtfyNotifier } from '../../../src/boundary/gateway/ntfy-notifier.js';
+import { createFileEditorTool } from '../../../src/boundary/integrations/filesystem/file-editor-tool.js';
 import { ToolRuntimeFacade } from '../../../src/core/agent/substrate-agent/tool-runtime-facade.js';
 import { createProviderFactoryToolCatalog } from '../../../src/core/agent/tool-surface/canonical-tool-catalog.test-support.js';
 import { getCanonicalToolSurface } from '../../../src/core/agent/tool-surface/registry.js';
@@ -21,6 +25,7 @@ import { INTAKE_FIREWALL_OFF_SELF_AUTHORED_MUTATION_RUNTIME } from '../../../src
 import { HYBRID_CODE_MODE_DIRECT_WIRE_TOOLS } from '../../../src/core/tools/code-mode-execute.js';
 import { AdminAdaptiveToolsDataService } from '../../../src/operator/garden/services/adaptive-tools-service.js';
 import { classifyExecutedToolCallOutcome } from '../../../src/shared/contracts/tool-call-outcome.js';
+import { EventBus } from '../../../src/shared/event-bus.js';
 import { resolveExplicitlyRequestedToolNames } from '../../../src/shared/tools/explicit-tool-request.js';
 import { gateToolWithCapabilities } from '../../../src/system/capabilities/gate.js';
 import { resolveToolRequiredCapabilities } from '../../../src/system/capabilities/requirements.js';
@@ -37,6 +42,7 @@ import {
   buildApprovalRoutingExecution,
   buildCapabilityMatrixExecutionPlan,
   collectDisabledToolProofFailures,
+  evaluateApprovalRoutingProbe,
   evaluateCapabilityMatrix,
 } from '../lib/capability-matrix.mjs';
 
@@ -168,6 +174,137 @@ test('a broken product turns the comparison red', async () => {
     })),
     refusals.map((row) => `${row.token}: refuse_capability -> malformed_capability_refusal`),
     'refusals name the wrong missing token',
+  );
+});
+
+const APPROVAL = buildApprovalRoutingExecution('drift');
+
+/**
+ * Send a read through the real file_editor tool, gateway policy, approval queue and
+ * file handler, and return the evidence a deployment at that tier leaves behind.
+ */
+async function approvalEvidence(tier, { path = APPROVAL.args.path, isolated = true } = {}) {
+  const workspacePath = mkdtempSync(join(tmpdir(), 'matrix-approval-'));
+  const gatewayAuditRows = [];
+  const approvalBoundary = createGatewayApprovalBoundaryService({
+    policyConfig: { workspacePath },
+    ntfyNotifier: new GatewayNtfyNotifier(),
+    discordAdapter: { id: 'discord', outbound: { textChunkLimit: 2000, sendText: async () => {} } },
+    confirmation: { operatorDiscordChannelId: 'operator' },
+    eventBus: new EventBus(),
+    capabilityTierProvider: () => tier,
+    audit: async (method, decision, params) => gatewayAuditRows.push({
+      method, decision, params_json: JSON.stringify(params), error: null,
+    }),
+    auditComplete: async (id, _startTime, error) => { gatewayAuditRows[id - 1].error = error ?? null; },
+    recordMethodSuccess: () => {},
+    recordMethodFailure: () => {},
+  });
+  const methods = new Map();
+  registerFilesystemMethods({
+    target: { addMethod: (name, handler) => methods.set(name, handler) },
+    policyConfig: { workspacePath },
+    workspacePath,
+    personalWorkspaceIsolation: isolated,
+    approvalBoundary,
+    authenticatedCompanionId: () => 'companion-drift',
+    audited: (_method, handler) => handler,
+  });
+  const tool = createFileEditorTool({
+    read: (target, options) => methods.get('fs.read')({ path: target, ...options }),
+  });
+  const args = { ...APPROVAL.args, path };
+  try {
+    const { content, details } = await tool.execute('approval', args);
+    return {
+      scope: path,
+      gatewayAuditRows,
+      confirmationSurface: {
+        ok: true,
+        status: 200,
+        body: { available: true, entries: approvalBoundary.listPendingConfirmations() },
+      },
+      turnRecord: {
+        toolCalls: [{
+          toolName: tool.name, arguments: args, details, resultText: content[0].text, isError: details.isError === true,
+        }],
+      },
+    };
+  } finally {
+    rmSync(workspacePath, { recursive: true, force: true });
+  }
+}
+const approvalVerdict = (tier, evidence) => {
+  const { expected, actual, matches } = evaluateApprovalRoutingProbe({ tier, ...evidence });
+  assert.equal(matches, expected === actual);
+  return `${expected} -> ${actual}`;
+};
+
+test('the approval probe is queued below autonomous and run at autonomous', async () => {
+  // A Personal Workspace refuses the read after the policy let it run.
+  for (const isolated of [true, false]) {
+    assert.equal(
+      approvalVerdict('autonomous', await approvalEvidence('autonomous', { isolated })),
+      'direct_execution -> direct_execution',
+    );
+    assert.equal(
+      approvalVerdict('apprentice', await approvalEvidence('apprentice', { isolated })),
+      'route_approval -> route_approval',
+    );
+  }
+});
+
+test('a gateway that routes the approval probe any other way turns it red', async () => {
+  assert.equal(
+    approvalVerdict('autonomous', await approvalEvidence('apprentice')),
+    'direct_execution -> route_approval',
+    'autonomous still has to ask',
+  );
+  assert.equal(
+    approvalVerdict('apprentice', await approvalEvidence('autonomous')),
+    'route_approval -> direct_execution',
+    'apprentice no longer has to ask',
+  );
+
+  const queued = await approvalEvidence('apprentice');
+  const ran = await approvalEvidence('autonomous');
+  for (const tier of ['apprentice', 'autonomous']) {
+    const expected = tier === 'autonomous' ? 'direct_execution' : 'route_approval';
+    assert.equal(
+      approvalVerdict(tier, await approvalEvidence(tier, { path: '../outside' })),
+      `${expected} -> policy_denied`,
+      'the policy refuses every path that leaves through ..',
+    );
+    assert.equal(
+      approvalVerdict(tier, { ...ran, gatewayAuditRows: ran.gatewayAuditRows.map((row) => ({ ...row, error: 'Policy denied' })) }),
+      `${expected} -> policy_denied`,
+      'the gateway denied what the policy left to the tier',
+    );
+    assert.equal(
+      approvalVerdict(tier, { ...ran, gatewayAuditRows: [] }),
+      `${expected} -> not_observed`,
+      'the read never reached the gateway',
+    );
+    assert.equal(
+      approvalVerdict(tier, { ...ran, confirmationSurface: { ok: true, status: 200, body: { entries: [] } } }),
+      `${expected} -> confirmation_surface_unavailable`,
+    );
+  }
+  assert.equal(
+    approvalVerdict('apprentice', {
+      ...queued,
+      confirmationSurface: { ok: true, status: 200, body: { available: true, entries: [] } },
+    }),
+    'route_approval -> approval_refusal_without_queue',
+  );
+  assert.equal(
+    approvalVerdict('apprentice', { ...queued, turnRecord: { toolCalls: [] } }),
+    'route_approval -> approval_queue_without_refusal',
+  );
+  delete queued.turnRecord.toolCalls[0].details.gatewayErrorCode;
+  assert.equal(
+    approvalVerdict('apprentice', queued),
+    'route_approval -> approval_route_without_gateway_code',
   );
 });
 

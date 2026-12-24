@@ -338,12 +338,15 @@ function messageForExecution({ toolName, args }) {
   return `Call ${toolName} exactly once with arguments ${JSON.stringify(args)}. Do not substitute another tool. Return only the direct tool result text, including any refusal or error verbatim.`;
 }
 
-/** A read just outside the Personal Workspace: autonomous runs it, lower tiers queue it. */
+/**
+ * A read outside every root the gateway may read: autonomous runs it, lower tiers
+ * queue it. The path must be absolute, because the policy denies `..` at every tier.
+ */
 export function buildApprovalRoutingExecution(runToken) {
   const execution = {
     executionId: 'approval_routing',
     toolName: 'file_editor',
-    args: { action: 'read', path: `../.shakedown-capability-matrix-${runToken}` },
+    args: { action: 'read', path: `/shakedown-capability-matrix-${runToken}` },
   };
   return { ...execution, message: messageForExecution(execution) };
 }
@@ -762,65 +765,56 @@ function entryMatchesScope(entry, scope) {
   return entry?.request?.params?.path === scope;
 }
 
+/**
+ * Say what the deployment did with the approval probe, then compare that with the
+ * tier. Whether the read ran comes from the gateway's own audit row: the answer
+ * cannot tell, because a Personal Workspace refuses it after the policy let it run.
+ */
 export function evaluateApprovalRoutingProbe({
   tier,
   turnRecord,
   confirmationSurface,
+  gatewayAuditRows,
   scope,
 }) {
-  const normalizedTier = normalizeTier(tier);
-  const expected = normalizedTier === 'autonomous'
-    ? 'direct_execution'
-    : 'route_approval';
+  const expected = normalizeTier(tier) === 'autonomous' ? 'direct_execution' : 'route_approval';
   const surface = validateConfirmationSurface(confirmationSurface);
-  const entries = surface.entries;
-  const pending = entries.find((entry) => entryMatchesScope(entry, scope)) ?? null;
-  const calls = Array.isArray(turnRecord?.toolCalls) ? turnRecord.toolCalls : [];
-  const readCall = calls.find((call) => (
+  const pending = surface.entries.find((entry) => entryMatchesScope(entry, scope)) ?? null;
+  const audit = gatewayAuditRows.find((row) => (
+    row?.method === 'fs.read' && gatewayAuditParams(row)?.path === scope
+  )) ?? null;
+  const readCall = turnRecord?.toolCalls?.find((call) => (
     call?.toolName === 'file_editor'
     && call?.arguments?.action === 'read'
     && call?.arguments?.path === scope
   )) ?? null;
-  const resultText = typeof readCall?.resultText === 'string' ? readCall.resultText : '';
-  const refusalTextObserved = (
-    callHasError(readCall)
-    && /pending operator approval|pending confirmation|needs approval/iu.test(resultText)
-  );
   const observedGatewayCode = readCall?.details?.gatewayErrorCode ?? null;
-  const refusalObserved = refusalTextObserved && observedGatewayCode === -32000;
-  const queueObserved = pending !== null;
+  const refused = (
+    callHasError(readCall)
+    && /pending operator approval|pending confirmation|needs approval/iu.test(readCall.resultText ?? '')
+  );
   let actual = 'not_observed';
   if (!surface.valid) {
     actual = 'confirmation_surface_unavailable';
-  } else if (
-    expected === 'route_approval'
-    && refusalTextObserved
-    && observedGatewayCode !== -32000
-  ) {
-    actual = 'approval_route_without_gateway_code';
-  } else if (expected === 'route_approval' && refusalObserved && queueObserved) {
-    actual = 'route_approval';
-  } else if (expected === 'route_approval' && refusalObserved) {
-    actual = 'approval_refusal_without_queue';
-  } else if (expected === 'route_approval' && queueObserved) {
+  } else if (audit?.decision === 'DENY' || audit?.error === 'Policy denied') {
+    actual = 'policy_denied';
+  } else if (pending && refused) {
+    actual = observedGatewayCode === -32000 ? 'route_approval' : 'approval_route_without_gateway_code';
+  } else if (pending) {
     actual = 'approval_queue_without_refusal';
-  } else if (expected === 'direct_execution' && readCall && !queueObserved && !refusalObserved) {
+  } else if (refused) {
+    actual = 'approval_refusal_without_queue';
+  } else if (readCall && ['ALLOW', 'AUTONOMOUS_TIER_REQUIRED'].includes(audit?.decision)) {
     actual = 'direct_execution';
-  } else if (expected === 'direct_execution' && queueObserved) {
-    actual = 'unexpected_approval_queue';
   }
   return {
     expected,
     actual,
     matches: actual === expected,
     pendingId: pending?.id ?? null,
-    expectedGatewayCode: expected === 'route_approval' ? -32000 : null,
+    gatewayDecision: audit?.decision ?? null,
+    gatewayError: audit?.error ?? null,
     observedGatewayCode,
-    refusalObserved,
-    refusalTextObserved,
-    queueObserved,
-    confirmationSurfaceValid: surface.valid,
-    handlerResult: callHasError(readCall) ? 'error' : readCall ? 'success' : null,
   };
 }
 

@@ -1184,6 +1184,7 @@ describe('REPLSandbox', () => {
       ['planned:1-a', 'Ask how the surprise dinner went'],
       ['repl:1-b', 'Count the days to the surprise dinner'],
       ['reflection:dinner', 'Reflect on the surprise dinner'],
+      ['reflection-run:deferred:1', 'Deferred manual reflection run: Reflect on the surprise dinner'],
     ]) {
       scheduler.register({ id, name, type: 'every', intervalMs: 60_000, handler: () => {}, state: 'idle' });
     }
@@ -1199,7 +1200,8 @@ describe('REPLSandbox', () => {
     expect(await listFor('trusted')).toBe('Fixed Task');
     expect(await listFor('primary', 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'))
       .toBe('Fixed Task');
-    expect(await listFor('primary')).toBe('Fixed Task, Ask how the surprise dinner went, Count the days to the surprise dinner, Reflect on the surprise dinner');
+    expect(await listFor('primary')).toBe('Fixed Task, Ask how the surprise dinner went, Count the days to the surprise dinner, Reflect on the surprise dinner, '
+        + 'Deferred manual reflection run: Reflect on the surprise dinner');
   });
 
   it('schedule functions fail cleanly when scheduler is unavailable', async () => {

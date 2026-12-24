@@ -42,7 +42,7 @@ export function partitionScheduledItemsForViewer<T extends { channelId: string }
  * an item of an internal channel.
  */
 export function canViewerSeeScheduledTask(task: { id: string }): boolean {
-  return !/^(?:planned|reflection|repl):/.test(task.id)
+  return !/^(?:planned|reflection(?:-run)?|repl):/.test(task.id)
     || canViewerSeeScheduledItem(undefined, { channelId: `internal:${task.id}` });
 }
 

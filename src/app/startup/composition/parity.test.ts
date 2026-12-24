@@ -10,6 +10,7 @@ import type { LLMProviderPort } from '../../../core/agent/contracts.js';
 import type { ToolRegistrarTarget } from '../../../core/agent/tool-registrar.js';
 import { readLastActiveSession } from '../../../system/lifecycle/notifications.js';
 import { buildInternalStateSnapshotRef, InternalStateComputer } from '../../../core/self-model/state.js';
+import { runWithRequestContext } from '../../../primitives/llm/request-context.js';
 import { SessionManager } from '../../../core/session/manager.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import {
@@ -63,6 +64,12 @@ function createInternalStateNarrativeFixture() {
     ],
   };
 }
+
+/** Only the owner in private reads a template's name and what its run wrote. */
+const OWNER_IN_PRIVATE = {
+  callType: 'tool', purpose: 'agent.turn', channelId: 'api:owner-console',
+  viewerTrustLevel: 'primary', viewerChannelPrivacy: 'private',
+} as const;
 
 describe('wireSessionToolsRuntime', () => {
   let tempDir: string;
@@ -742,11 +749,11 @@ describe('wireReflectionRuntime', () => {
     const runTemplateTool = registeredTools.find((tool: { name?: string }) => tool.name === 'schedule');
     expect(runTemplateTool).toBeDefined();
 
-    const runResult = await runTemplateTool.execute(
+    const runResult = await runWithRequestContext(OWNER_IN_PRIVATE, async () => await runTemplateTool.execute(
       'manual-daily-review',
       { action: 'run_template', template_id: 'daily-review', defer_if_busy: false },
       new AbortController().signal,
-    );
+    ));
     const runText = runResult.content.map((part: { text: string }) => part.text).join('');
     expect(runText).toContain('Triggered reflection template "Daily Reflection" (daily-review).');
 
@@ -804,11 +811,11 @@ describe('wireReflectionRuntime', () => {
       const runTemplateTool = registeredTools.find((tool: { name?: string }) => tool.name === 'schedule');
       expect(runTemplateTool).toBeDefined();
 
-      const runResult = await runTemplateTool.execute(
+      const runResult = await runWithRequestContext(OWNER_IN_PRIVATE, async () => await runTemplateTool.execute(
         'manual-1',
         { action: 'run_template', template_id: 'daily-review' },
         new AbortController().signal,
-      );
+      ));
       const runText = runResult.content.map((part: { text: string }) => part.text).join('');
       expect(runText).toContain('Queued manual reflection run "Daily Reflection" (daily-review) for post-turn execution.');
 
@@ -912,11 +919,11 @@ describe('wireReflectionRuntime', () => {
     const runTemplateTool = registeredTools.find((tool: { name?: string }) => tool.name === 'schedule');
     expect(runTemplateTool).toBeDefined();
 
-    const runResult = await runTemplateTool.execute(
+    const runResult = await runWithRequestContext(OWNER_IN_PRIVATE, async () => await runTemplateTool.execute(
       'manual-2',
       { action: 'run_template', template_id: 'daily-review' },
       new AbortController().signal,
-    );
+    ));
     const runText = runResult.content.map((part: { text: string }) => part.text).join('');
     expect(runText).toContain('Queued manual reflection run "Daily Reflection" (daily-review) for post-turn execution.');
     expect((runResult.details as { deferredAction?: { kind?: string } }).deferredAction?.kind)

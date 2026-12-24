@@ -65,8 +65,7 @@ export function resolveTargetName(env = process.env) {
 /**
  * Resolve the full transport contract for the active target. Every required
  * value is read fail-closed — a missing one throws a MissingEnvError naming it,
- * so an unset variable exits non-zero at the entrypoint that resolves it. The
- * kube hints spell out the port-forward the operator must stand up.
+ * so an unset variable exits non-zero at the entrypoint that resolves it.
  */
 export function resolveTarget(env = process.env) {
   const target = resolveTargetName(env);
@@ -365,7 +364,7 @@ async function cliMain(argv) {
       if (!result.ok) {
         throw new Error(
           `gateway not reachable at ${contract.chatBaseUrl} (${result.detail ?? `HTTP ${result.status}`}); `
-          + 'is the :10053 port-forward up?',
+          + 'check PSFN_API_BASE, on kube the fleet HTTPS origin',
         );
       }
       process.stdout.write('ok\n');

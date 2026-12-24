@@ -153,9 +153,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if [[ "$TARGET" == "kube" ]]; then
-  # Preflight the kube transport before touching the tier: gateway reachable
-  # (:10053 port-forward), Postgres reachable (proof queries), and the settings
-  # API answers. get-owner fails closed on a missing admin base/token, naming it.
+  # Preflight the kube transport before touching the tier: gateway reachable,
+  # Postgres reachable (proof queries), and the settings API answers. get-owner
+  # fails closed on a missing variable, naming it.
   node "$TARGET_LIB" check-gateway >/dev/null
   node "$TARGET_LIB" check-postgres >/dev/null
   ORIGINAL_OWNER="$(node "$TARGET_LIB" get-owner)"

@@ -175,6 +175,28 @@ test('placeless and shared-mindspace proofs fail closed in opposite directions',
     }).join('\n'),
     /must not persist/u,
   );
+  assert.match(
+    validateSituatedPresenceProof({
+      turnRecord: mindspace,
+      expected: {
+        mode: 'mindspace',
+        placeId: 'reading_nook',
+        mirrorsPlaceId: 'living_room',
+        placesRegistry: {
+          places: [
+            { placeId: 'living_room', displayName: 'Living Room', kind: 'physical' },
+            {
+              placeId: 'reading_nook',
+              displayName: 'Reading Nook',
+              kind: 'virtual',
+              mirrorsPlaceId: 'living_room',
+            },
+          ],
+        },
+      },
+    }).join('\n'),
+    /does not name its virtual room Reading Nook/u,
+  );
 });
 
 test('CogSec proof requires quarantine plus session envelope and rejects memory/appraisal leakage', () => {

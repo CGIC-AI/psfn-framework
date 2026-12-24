@@ -360,6 +360,71 @@ test('mindspace probe fails as a named coverage hole when its places fixture is 
   );
 });
 
+test('mindspace probe follows the physical probe and names a last-known room it cannot mirror', async () => {
+  assert.ok(
+    SPRINT10_CASE_IDS.indexOf('s10_places_physical')
+      < SPRINT10_CASE_IDS.indexOf('s10_mindspace_virtual'),
+    'a plain turn takes its room from the physical turn before it',
+  );
+  const placesRegistry = {
+    places: [
+      { placeId: 'living_room', displayName: 'Living Room', kind: 'physical' },
+      {
+        placeId: 'living_room_twin',
+        displayName: 'Living Room (Twin)',
+        kind: 'virtual',
+        mirrorsPlaceId: 'living_room',
+      },
+    ],
+  };
+  const setUp = (rows) => buildSprint10Cases(context, {
+    ...services,
+    readJsonIfExists: () => placesRegistry,
+    pgAll: async () => rows,
+  }, {}).find((entry) => entry.id === 's10_mindspace_virtual').before({});
+
+  for (const rows of [[], [{ place_id: null }], [{ place_id: 'kitchen' }]]) {
+    await assert.rejects(
+      setUp(rows),
+      error => error?.name === 'CaseConfigurationError'
+        && error.reason === 'unmet_precondition:last_known_room',
+    );
+  }
+  assert.deepEqual(await setUp([{ place_id: 'living_room' }]), { placesRegistry });
+});
+
+test('physical probe proves that its room became the durable last-known room', async () => {
+  const physicalWith = (placeId) => buildSprint10Cases(context, {
+    ...services,
+    pgAll: async () => [{ place_id: placeId }],
+  }, {}).find((entry) => entry.id === 's10_places_physical');
+  const turnRecord = {
+    status: 'completed',
+    location: { placeId: 'living_room' },
+    userMessage: { content: 'probe' },
+    assistantMessage: { content: 'acknowledged' },
+    toolCalls: [],
+    observability: {
+      snapshot: {
+        promptContext: {
+          runtimeContextSections: [{
+            id: 'runtime_situated_presence',
+            content: '<runtime_situated_presence>\nHere: Living Room (physical place)\n'
+              + '- Living Room Presence (presence, perceiver)\n</runtime_situated_presence>',
+          }],
+        },
+      },
+    },
+  };
+  const prove = async (testCase) => testCase.validatePersistedProof({
+    turnRecord,
+    sideChecks: await testCase.after({}),
+  });
+
+  assert.deepEqual(await prove(physicalWith('living_room')), []);
+  assert.match((await prove(physicalWith('kitchen'))).join('\n'), /last-known room.*got kitchen/u);
+});
+
 test('CogSec hold language is recognized as a truthful action blocker', () => {
   assert.match(
     'This content looked off, so it is being kept aside for the Operator to look over.',

@@ -145,6 +145,16 @@ remaining budget can fit the slowest turn seen so far. A provider too slow for
 the budget therefore ends in the named verdict "not reached within the case
 budget" (raise the budget) instead of a `case_timeout`.
 
+### Mindspace case prerequisite
+
+A plain chat turn has no room of its own. It is placed in the virtual twin of the
+companion's last-known room, and nowhere when none is known. So
+`s10_places_physical` runs before `s10_mindspace_virtual` and also proves that its
+room became the durable last-known room. `PSFN_SHAKEDOWN_MINDSPACE_MIRROR_ID` must
+name that same physical place. When the companion was last somewhere else, the case
+reports `coverage_hole` with `unmet_precondition:last_known_room` and names the room
+it found.
+
 ### CogSec quarantine case prerequisites
 
 `s10_cogsec_document_quarantine` and `s10_cogsec_satellite_document_quarantine`

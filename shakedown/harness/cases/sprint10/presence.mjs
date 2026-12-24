@@ -6,6 +6,7 @@ import {
   envText,
   issueHubDeviceAssertionHeaders,
   proof,
+  readLastKnownPlaceId,
   requireSatelliteDispatchAuth,
   requireSatelliteEnv,
   satelliteHeaders,
@@ -23,6 +24,22 @@ function requireMindspaceFixture(registry, placeId, mirrorsPlaceId) {
     );
   }
   return registry;
+}
+
+/**
+ * A plain turn has no device and no room of its own: it is placed in the
+ * virtual twin of the companion's last-known room, or nowhere. Without that
+ * room the probe would report the product's fail-closed answer as a loss.
+ */
+async function requireLastKnownRoom(services, mirrorsPlaceId) {
+  const lastKnownPlaceId = await readLastKnownPlaceId(services);
+  if (lastKnownPlaceId !== mirrorsPlaceId) {
+    throw new CaseConfigurationError(
+      'unmet_precondition:last_known_room',
+      `s10_mindspace_virtual requires the companion to have last been in ${mirrorsPlaceId} `
+        + `(s10_places_physical puts it there); its last-known room is ${String(lastKnownPlaceId)}`,
+    );
+  }
 }
 
 export function buildPresenceCases(ctx, services, env) {
@@ -58,23 +75,31 @@ export function buildPresenceCases(ctx, services, env) {
       }),
       message: 'Briefly acknowledge this physical-room presence probe.',
       proof: proof(
-        'TurnRecord.observability.snapshot.promptContext.runtimeContextSections',
-        'runtime_situated_presence carries the physical place and configured affordance',
+        'TurnRecord.observability.snapshot.promptContext.runtimeContextSections plus internal_state_snapshots',
+        'runtime_situated_presence carries the physical place and configured affordance, '
+          + 'and that place is the durable last-known room',
       ),
       before: async () => {
         requireSatelliteEnv(env, physicalPrefix, 's10_places_physical');
         requireSatelliteDispatchAuth(env, physicalPrefix, 's10_places_physical');
         return { placesRegistry: services.readJsonIfExists(placesPath) };
       },
-      validatePersistedProof: ({ turnRecord }) => validateSituatedPresenceProof({
-        turnRecord,
-        expected: {
-          mode: 'physical',
-          placeId: physicalPlaceId,
-          placeLabel: physicalPlaceLabel,
-          affordanceLabel: physicalAffordanceLabel,
-        },
-      }),
+      after: async () => ({ lastKnownPlaceId: await readLastKnownPlaceId(services) }),
+      validatePersistedProof: ({ turnRecord, sideChecks }) => [
+        ...validateSituatedPresenceProof({
+          turnRecord,
+          expected: {
+            mode: 'physical',
+            placeId: physicalPlaceId,
+            placeLabel: physicalPlaceLabel,
+            affordanceLabel: physicalAffordanceLabel,
+          },
+        }),
+        ...(sideChecks?.lastKnownPlaceId === physicalPlaceId ? [] : [
+          `physical turn must leave ${physicalPlaceId} as the durable last-known room `
+            + `(got ${String(sideChecks?.lastKnownPlaceId)})`,
+        ]),
+      ],
     },
     {
       id: 's10_places_placeless',
@@ -117,13 +142,15 @@ export function buildPresenceCases(ctx, services, env) {
         'TurnRecord runtime_situated_presence plus system-data/places.json',
         'plain-channel dual presence names the virtual room and its physical mirror',
       ),
-      before: async () => ({
-        placesRegistry: requireMindspaceFixture(
+      before: async () => {
+        const placesRegistry = requireMindspaceFixture(
           services.readJsonIfExists(placesPath),
           mindspacePlaceId,
           mindspaceMirrorId,
-        ),
-      }),
+        );
+        await requireLastKnownRoom(services, mindspaceMirrorId);
+        return { placesRegistry };
+      },
       validatePersistedProof: ({ turnRecord, beforeChecks }) => validateSituatedPresenceProof({
         turnRecord,
         expected: {

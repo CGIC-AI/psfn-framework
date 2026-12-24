@@ -130,6 +130,15 @@ export function normalizeCustomOutcome({
   };
 }
 
+/** The room the companion was last known to be in; null when none is stored. */
+export async function readLastKnownPlaceId(services) {
+  const [row] = await services.pgAll(
+    `select state #>> '{situated,location,placeId}' as place_id
+     from internal_state_snapshots where id = 'current';`,
+  );
+  return row?.place_id ?? null;
+}
+
 export function artifactContainsEvent(entries, eventId) {
   return entries.some((entry) => JSON.stringify(entry).includes(`eventId=${eventId}`));
 }

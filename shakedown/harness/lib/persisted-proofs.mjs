@@ -127,6 +127,10 @@ export function validateSituatedPresenceProof({ turnRecord, expected = {} }) {
       );
       return failures;
     }
+    const virtualName = virtual.displayName ?? virtual.placeId;
+    if (!content.includes(virtualName)) {
+      failures.push(`mindspace persisted block does not name its virtual room ${virtualName}`);
+    }
     const mirrored = places.find((place) => place?.placeId === expected.mirrorsPlaceId);
     if (!mirrored || mirrored.kind !== 'physical') {
       failures.push(`places.json mirror target ${String(expected.mirrorsPlaceId)} is not physical`);

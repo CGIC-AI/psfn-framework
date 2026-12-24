@@ -4,6 +4,7 @@ interface OutputSocket {
   readonly bufferedAmount: number;
   send(data: string | Buffer, callback: (error?: Error) => void): void;
   pong?(data: Buffer, mask: boolean | undefined, callback: (error?: Error) => void): void;
+  ping?(data: undefined, mask: boolean | undefined, callback: (error?: Error) => void): void;
   close?(code?: number, reason?: string | Buffer): void;
   terminate(): void;
 }
@@ -35,6 +36,13 @@ export class SocketOutput {
     this.write(data, callback => {
       if (!this.socket.pong) throw new Error("Hub provider control output unavailable");
       this.socket.pong(data, undefined, callback);
+    });
+  }
+
+  ping(): void {
+    this.write(0, callback => {
+      if (!this.socket.ping) throw new Error("Hub ping output unavailable");
+      this.socket.ping(undefined, undefined, callback);
     });
   }
 

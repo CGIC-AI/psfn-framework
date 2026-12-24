@@ -1,4 +1,8 @@
-import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
+import {
+  sanitizeCoreSubstrateConfig,
+  type CoreSubstrateConfig,
+  type SubstrateConfig,
+} from '../../../system/config/runtime-config-contracts.js';
 import {
   applySettings,
   type EditableSettings,
@@ -129,6 +133,34 @@ function createDefaultConfigStore(options: {
   });
 }
 
+/**
+ * The companion runs on a credential-free copy of the process config, and the
+ * Garden on another copy. A model change (a Garden save, or a models.json edit
+ * its watcher picks up) lands on the Garden's copy, and the hooks on the process
+ * config carry it on: the new registry goes to the copy the companion reads, and
+ * the refresh to the agent running on it. Without this a model switch is
+ * reported as applied and changes nothing until the agent restarts.
+ */
+export function createCompanionCoreConfig(config: SubstrateConfig): CoreSubstrateConfig {
+  const hooks = (config.runtimeHooks ??= {});
+  const coreConfig = sanitizeCoreSubstrateConfig(config);
+  // The agent extends the hooks of its own copy. The writer is looked up per
+  // call because the gateway one is installed later (psfn-framework-97epu).
+  coreConfig.runtimeHooks = {
+    persistPromotedExtendedTools: toolNames => hooks.persistPromotedExtendedTools?.(toolNames),
+  };
+  hooks.refreshModels = (registry) => {
+    if (registry) {
+      applySettings(config, { modelRegistry: registry });
+      applySettings(coreConfig, { modelRegistry: registry });
+    }
+    coreConfig.runtimeHooks?.refreshModels?.(registry);
+  };
+  hooks.refreshCapabilities = () => coreConfig.runtimeHooks?.refreshCapabilities?.();
+  hooks.invalidatePromptPrefixCache = reason => coreConfig.runtimeHooks?.invalidatePromptPrefixCache?.(reason);
+  return coreConfig;
+}
+
 export function installPromotedToolsPersistenceHook(
   config: SubstrateConfig,
   options: {
@@ -138,10 +170,10 @@ export function installPromotedToolsPersistenceHook(
   } = {},
 ): void {
   // Mutate the shared hooks object in place (psfn-framework-97epu): the agent
-  // runtime runs on a sanitized shallow copy of this config taken before the
-  // gateway writer is installed, so replacing config.runtimeHooks left that
-  // copy on the direct file writer, which fails on the read-only system-data
-  // mount. Every copy that shares the hooks object sees the gateway writer.
+  // runtime runs on a copy of this config taken before the gateway writer is
+  // installed (createCompanionCoreConfig), so replacing config.runtimeHooks left
+  // that copy on the direct file writer, which fails on the read-only
+  // system-data mount.
   config.runtimeHooks ??= {};
   const hooks = config.runtimeHooks;
   const env = options.env ?? process.env;

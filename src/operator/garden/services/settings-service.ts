@@ -189,7 +189,7 @@ function splitCompanionScopedSettings(
 
 function refreshModels(config: SubstrateConfig): AdminSettingsDivergence | null {
   try {
-    config.runtimeHooks?.refreshModels?.();
+    config.runtimeHooks?.refreshModels?.(config.modelRegistry);
     return null;
   } catch (error) {
     const message = toErrorMessage(error);

@@ -2045,7 +2045,8 @@ export interface ObserverEvalSidecarSettings {
 }
 
 export interface RuntimeConfigHooks {
-  refreshModels?: () => void;
+  /** A changed models.json: the registry now in force on the config that changed. */
+  refreshModels?: (registry?: CanonicalModelRegistry) => void;
   refreshCapabilities?: () => void;
   invalidatePromptPrefixCache?: (reason?: string) => void;
   persistPromotedExtendedTools?: (toolNames: readonly string[]) => void | Promise<void>;

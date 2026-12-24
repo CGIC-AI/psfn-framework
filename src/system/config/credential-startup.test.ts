@@ -85,7 +85,8 @@ describe('public credential startup boundaries', () => {
       for (const output of [result.stdout + result.stderr, diagnostics]) {
         expect(output).toContain('Fatal error');
         expect(output.indexOf('runtime_credentials_validated')).toBeLessThan(output.indexOf('Fatal error'));
-        expect(output).toContain('"error":"[REDACTED_CONTENT]"');
+        expect(output).toContain('"error":"[REDACTED_ERROR_DETAIL]"');
+        expect(output).toContain('run preflight-startup-owner-files');
         expect(output).not.toContain('The fleet manifest is required but missing');
         expect(output).not.toContain(directory);
         for (const credential of [single, current, env.API_KEY]) expect(output).not.toContain(credential);

@@ -1,7 +1,13 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fromAny, fromPartial } from '@total-typescript/shoehorn';
+import { SubstrateAgent } from '../../core/agent/substrate-agent.js';
+import { reloadOwnerModelsFromDisk } from '../../operator/garden/services/settings-service.js';
+import { resolveRoutingCandidates } from '../../primitives/llm/routing.js';
+import { EventBus } from '../../shared/event-bus.js';
+import { createOwnerFileConfigStore } from '../../system/config/config-store.js';
 import { loadAutomataPolicySeedDefaults, saveAutomataPolicyConfig } from '../../system/config/automata-policy-config.js';
 import { saveModelsConfig } from '../../system/config/models-config.js';
 import { saveProvidersConfig } from '../../system/config/providers-config.js';
@@ -53,7 +59,7 @@ function copyOwnerExample(
 }
 
 describe('prepareAgentStartupContext', () => {
-  it('hydrates owner-file model settings before freezing core runtime config', () => {
+  function prepareContext() {
     const rootDir = mkdtempSync(join(tmpdir(), 'psfn-agent-startup-context-'));
     TEMP_DIRS.push(rootDir);
     const systemDataDir = join(rootDir, 'system-data');
@@ -235,6 +241,11 @@ describe('prepareAgentStartupContext', () => {
         error: () => undefined,
       },
     });
+    return { context, systemDataDir };
+  }
+
+  it('hydrates owner-file model settings before freezing core runtime config', () => {
+    const { context } = prepareContext();
 
     try {
       expect(context.config.primaryModel).toBe('openrouter/z-ai/glm-5.1');
@@ -252,6 +263,41 @@ describe('prepareAgentStartupContext', () => {
         kind: 'unix',
         socketPath: '/run/psfn/gateway.sock',
       });
+    } finally {
+      context.stopDebugObserver();
+    }
+  });
+
+  it('brings a models.json change to the running companion without a restart', () => {
+    const { context, systemDataDir } = prepareContext();
+
+    try {
+      const agent = new SubstrateAgent(
+        new EventBus(),
+        fromPartial({ stream: vi.fn(), complete: vi.fn() }),
+        fromPartial({}),
+        'System prompt',
+        context.coreConfig,
+        { backgroundWorkDisabled: true },
+      );
+      const currentModel = () => fromAny<{ agent: { state: { model: { id: string } } } }, unknown>(agent).agent.state.model.id;
+      expect(currentModel()).toContain('glm-5.1');
+
+      // The Garden works on its own copy of the process config, as in admin-surface.ts.
+      const gardenConfig = { ...context.config };
+      const modelsPath = join(systemDataDir, 'models.json');
+      writeFileSync(modelsPath, readFileSync(modelsPath, 'utf8').replaceAll('z-ai/glm-5.1', 'z-ai/glm-5.4'), 'utf8');
+      const reloaded = reloadOwnerModelsFromDisk({
+        config: gardenConfig,
+        configStore: createOwnerFileConfigStore({ dataDir: systemDataDir, defaultContextWindow: 128_000 }),
+      });
+
+      expect(reloaded).toMatchObject({ ok: true, divergences: [] });
+      expect(currentModel()).toContain('glm-5.4');
+      for (const config of [context.config, context.coreConfig, gardenConfig]) {
+        expect(config.primaryModel).toBe('openrouter/z-ai/glm-5.4');
+        expect(resolveRoutingCandidates(fromAny(config), 'chat')[0]?.model).toContain('glm-5.4');
+      }
     } finally {
       context.stopDebugObserver();
     }

@@ -218,6 +218,7 @@ export class HubSocketFlow {
   private idle: NodeJS.Timeout;
   private closeTimer: NodeJS.Timeout | undefined;
   private authenticationTimer: NodeJS.Timeout | undefined;
+  private keepAliveTimer: NodeJS.Timeout | undefined;
   constructor(private readonly socket: WebSocket, private readonly limits: HubResourceLimits,
     authenticated: boolean, private readonly cleanup: (rejected: boolean) => void = () => undefined,
     terminal: () => void = () => undefined) {
@@ -226,6 +227,7 @@ export class HubSocketFlow {
       get bufferedAmount() { return socket.bufferedAmount; },
       send: (data, callback) => socket.send(data, callback),
       pong: (data, mask, callback) => socket.pong(data, mask, callback),
+      ping: (data, mask, callback) => socket.ping(data, mask, callback),
       close,
       terminate: () => socket.terminate(),
     }, { ...limits, providerTimeoutMs: limits.authenticationTimeoutMs }, () => {
@@ -257,6 +259,23 @@ export class HubSocketFlow {
   }
   authenticate(): void { clearTimeout(this.authenticationTimer); }
   touch(): void { if (!this.stopped) this.idle.refresh(); }
+  /**
+   * Keep a device that only listens connected while it answers pings. `check`
+   * runs on an answer, in order with the device's messages and never queued twice.
+   */
+  keepAlive(check: () => Promise<void>): void {
+    let waiting = false;
+    this.socket.on("pong", () => {
+      this.touch();
+      if (waiting) return;
+      waiting = true;
+      this.enqueue(Buffer.alloc(0), async () => { waiting = false; await check(); });
+    });
+    this.keepAliveTimer = setInterval(() => {
+      try { this.output.ping(); }
+      catch { /* Output failure already fenced and terminated the transport. */ }
+    }, this.limits.idleTimeoutMs / 2);
+  }
   enqueue(raw: RawData, handler: () => Promise<void>): void {
     if (this.stopped) return;
     const bytes = rawBytes(raw);
@@ -290,7 +309,8 @@ export class HubSocketFlow {
   }
   private stop(): void {
     if (this.stopped) return;
-    this.stopped = true; clearTimeout(this.idle); clearTimeout(this.authenticationTimer); this.cleanup(this.rejected);
+    this.stopped = true; clearTimeout(this.idle); clearTimeout(this.authenticationTimer); clearInterval(this.keepAliveTimer);
+    this.cleanup(this.rejected);
   }
 }
 

@@ -952,6 +952,25 @@ Do not weaken policy or add a second configuration path to make a failed health
 check green. Repair the owning file, credential, volume, or workload and rerun
 the same lifecycle command.
 
+## What a log line keeps
+
+Logs never carry message text, names, or the text of an error, because an error
+can quote a prompt, a reply, or a file. A field keeps its value only when
+`src/shared/diagnostics/redaction.ts` lists its key and the value is one word in
+the expected shape: ids that join log lines, codes our own source writes, and
+model names. Everything else reads `[REDACTED_CONTENT]`. To log a new field, add
+its key there; do not put the value into the message instead.
+
+An error reads as its kind followed by `[REDACTED_ERROR_DETAIL]`, for example
+`PostgresError connection_lost [REDACTED_ERROR_DETAIL]`. The full text stays
+where only the operator can read it: the failure record of the job, session, or
+action that the line's ids point to.
+
+A process that stops at startup logs `Fatal error` and no reason. The owner-file
+check prints the refused setting: `npm run preflight:startup-owner-files` in a
+checkout, `node dist/preflight-startup-owner-files.js` in the deployed image
+with the same environment and volumes.
+
 ## Public/private deployment boundary
 
 The generic public deployment authorities are `scripts/compose-lifecycle.ts`

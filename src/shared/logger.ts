@@ -9,7 +9,9 @@ import { sanitizeDiagnosticText, sanitizeDiagnosticValue, sanitizeOperationalMet
 
 export type { DiagnosticLogRecord } from './diagnostics/operational-log-store.js';
 
-const LOG_LEVEL = process.env.LOG_LEVEL ?? 'info';
+// Not `??`: a deployment may hand the variable over empty, and a line at a level
+// nobody knows ends the process.
+const LOG_LEVEL = process.env.LOG_LEVEL || 'info';
 const DIAGNOSTIC_LOG_RING_LIMIT = 256;
 const DIAGNOSTIC_LOG_CONTEXT_KEYS = new Set([
   'attempt',

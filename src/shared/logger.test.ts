@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -137,4 +138,21 @@ it('keeps a line whose level is written in capitals in the durable log', () => {
 
   expect(durable('Capital level')).toEqual(['warn']);
   expect(ring('Capital level')).toEqual(['warn']);
+});
+
+// The level is read once, when the module is loaded, so only a process of its
+// own can show what an empty variable does.
+it('writes at the usual level when LOG_LEVEL is there but empty', () => {
+  const source = `
+    import { logger } from './src/shared/logger.ts';
+    logger.info('Tram leaves');
+    logger.debug('Tram is counted');
+  `;
+  const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', source], {
+    env: { ...process.env, LOG_LEVEL: '' }, encoding: 'utf8',
+  });
+
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain('Tram leaves');
+  expect(result.stdout).not.toContain('Tram is counted');
 });

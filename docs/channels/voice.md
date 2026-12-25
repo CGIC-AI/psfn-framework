@@ -56,7 +56,7 @@ generated: { by: "openwiki/0.4.3", at: "2026-08-28T13:30:04.287Z" }
 
 # Voice
 
-Voice is the spoken-turn surface of PSFN. There are exactly three live voice
+Voice is the spoken-turn surface of PSFN. There are exactly four live voice
 paths, all of which funnel into the same companion turn pipeline; everything
 else named "Wyoming" in the codebase is retired or leftover, not a setup path.
 
@@ -70,6 +70,11 @@ else named "Wyoming" in the codebase is retired or leftover, not a setup path.
   configured STT and TTS providers, transport control intents (stop / interrupt
   / repeat handled locally with zero model calls), and both a final-only and a
   live streaming reply path.
+- **The browser app**: a page sends its microphone over its own gateway socket
+  (`src/channels/api/companion-ui-audio-socket.ts`) and hears replies there,
+  sentence by sentence (`src/boundary/gateway/companion-ui-speech.ts`), with the
+  configured STT and TTS providers. See
+  [companion-ui.md](./companion-ui.md#speaking-with-her).
 - **Satellite Hub**: the endpoint and embodiment runtime under
   `apps/satellite-hub` with two voice transports — an ESPHome Native API
   fallback (Python hub) and a custom realtime websocket hub (TypeScript) — both
@@ -90,6 +95,7 @@ flowchart TD
     subgraph SURFACES["Live voice surfaces"]
         DISCORD["Discord voice - DiscordVoiceRuntime"]
         APIWS["API voice websocket - /v1/voice/ws"]
+        BROWSER["Browser app - its gateway socket"]
         HUB["Satellite Hub - ESPHome Native API and realtime websocket"]
     end
 
@@ -98,6 +104,7 @@ flowchart TD
         GWSTREAM["GatewayServer.requestAgentVoiceStream"]
         VPR["voice-provider-runtime - gated STT and TTS connectors"]
         APISRV["ApiServer - ApiVoiceWebSocketAdapter"]
+        PAGE["CompanionUiAudioSocketSession and CompanionUiSpeechSession"]
     end
 
     subgraph AGENT["Agent process"]
@@ -114,6 +121,9 @@ flowchart TD
     GWSTREAM --> RRPC
     RRPC --> LOOP
     APIWS --> VPR
+    BROWSER --> PAGE
+    PAGE --> LOOP
+    PAGE --> VPR
     VPR --> PROVIDERS
     HUB --> API["PSFN OpenAI-compatible API edge"]
     API --> AGENT
@@ -121,15 +131,15 @@ flowchart TD
 
 *Voice surface topology: Discord voice and the API voice websocket run on the
 gateway process and reach the agent through the gateway's reverse voice-stream
-RPC; Satellite Hub reaches the agent through the PSFN API edge; the
-voice-provider runtime owns connector selection and eligibility gating on the
-gateway side.*
+RPC; what is said in the browser app is an ordinary message of the page;
+Satellite Hub reaches the agent through the PSFN API edge; the voice-provider
+runtime owns connector selection and eligibility gating on the gateway side.*
 
 ## Voice-provider runtime
 
 `src/channels/backplane/voice-provider-runtime.ts` is the shared backbone that
-resolves and constructs the streaming STT/TTS connectors used by Discord voice
-and the API voice websocket.
+resolves and constructs the streaming STT/TTS connectors used by Discord voice,
+the API voice websocket and the browser app.
 
 - `resolveRuntimeVoiceProviderGate` reads `sttProvider` and `ttsProvider` from
   config (`settings.json`); each may be a registered provider id or `"disabled"`.
@@ -193,8 +203,11 @@ it.
 `pipecat` is for a speech server that runs [Pipecat](https://github.com/pipecat-ai/pipecat)
 in front of its transcription (`stt/pipecat-stream.ts`). It hears better where a
 turn ends: Pipecat finds the voice with Silero and then judges by its sound, with
-Smart Turn, whether the person has finished or only hesitates. A finished sentence
-is answered sooner, and a pause for thought is not taken for the end.
+Smart Turn, whether the person has finished or only hesitates. On 80 public recordings
+the words were ready 0.32 seconds after a finished sentence, against 0.72 with the
+gateway's own rule, and 5 of 40 hesitations were taken for the end, against 39. A
+finished sentence was heard as several turns more often, 14 of 40 against 6. The browser
+app joins such turns again when they follow each other within 2.5 seconds.
 
 The gateway opens `ws {speechServerUrl}/v1/listen`, with an optional `language` and
 the same key as for the other calls, and sends the microphone as binary messages of

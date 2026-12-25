@@ -196,6 +196,11 @@ export interface MemoryProvider {
     retrievalMode?: RetrievalModeInput,
     conversationScope?: ConversationScope,
   ): Promise<string>;
+  /**
+   * `retrieve` returns before it has written the access counters of what it
+   * recalled. Waits for those writes; false when `timeoutMs` ran out first.
+   */
+  drainAccessRecording?(options: { timeoutMs: number }): Promise<boolean>;
 }
 
 export interface FinalReflectionExtractionInput {

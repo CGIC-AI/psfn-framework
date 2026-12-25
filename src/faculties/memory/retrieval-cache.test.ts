@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDmConversationScope } from '../../core/session/conversation-scope.js';
 import type { EmbeddingProviderPort } from '../../shared/contracts/embedding-provider.js';
-import type { MemoryStorePort } from './memory-store-port.js';
+import type { MemoryAccess, MemoryStorePort } from './memory-store-port.js';
 import { MemoryRetriever } from './retrieval.js';
 import type { PurrMemory } from './types.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
@@ -38,7 +38,7 @@ function makeStore(initialMemories: Array<PurrMemory & { similarity: number }>) 
     getRetrievalCorpusVersion: vi.fn(() => corpusVersion),
     searchByEmbedding: vi.fn(async () => memories),
     searchByText: vi.fn(async () => []),
-    updateMemory: vi.fn(async () => undefined),
+    recordMemoryAccess: vi.fn(async ({ memoryIds }: MemoryAccess) => memoryIds.length),
     getRecentContactShape: vi.fn(async () => undefined),
     getById: vi.fn(async (id: string) => memories.find(memory => memory.id === id)),
     getMemoriesByContact: vi.fn(async () => []),
@@ -93,10 +93,13 @@ describe('active-memory refresh cache', () => {
 
     const first = await retriever.refreshActiveMemoryContext(request);
     const second = await retriever.refreshActiveMemoryContext(request);
+    await retriever.drainAccessRecording({ timeoutMs: 1_000 });
 
     expect(JSON.stringify(second)).toBe(JSON.stringify(first));
     expect(embedding.embed).toHaveBeenCalledTimes(1);
     expect(store.searchByEmbedding).toHaveBeenCalledTimes(1);
+    // What was handed over twice was recalled once.
+    expect(store.recordMemoryAccess).toHaveBeenCalledTimes(1);
   });
 
   it('reruns the pipeline and returns current results when the query or corpus changes', async () => {

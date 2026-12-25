@@ -4,7 +4,7 @@ import { normalizeTrustLevel } from '../../core/contacts/store/identity-utils.js
 import { createContactTool } from '../../core/contacts/tools.js';
 import { INTAKE_FIREWALL_OFF_SELF_AUTHORED_MUTATION_RUNTIME } from '../../core/session/intake-sink-gating.js';
 import { MemoryRetriever } from '../../faculties/memory/retrieval.js';
-import type { MemoryStorePort } from '../../faculties/memory/memory-store-port.js';
+import type { MemoryAccess, MemoryStorePort } from '../../faculties/memory/memory-store-port.js';
 import type { PurrMemory } from '../../faculties/memory/types.js';
 import { createTestPostgresContactStore } from '../../test-support/postgres-contact-store.js';
 import {
@@ -61,7 +61,7 @@ function makeMemory(overrides: Partial<ScenarioMemory> & { text: string }): Scen
 function makeMockStore(memories: ScenarioMemory[]): MemoryStorePort {
   return {
     searchByEmbedding: vi.fn().mockReturnValue(memories),
-    updateMemory: vi.fn(),
+    recordMemoryAccess: vi.fn(async ({ memoryIds }: MemoryAccess) => memoryIds.length),
     getRecentContactShape: vi.fn().mockReturnValue(undefined),
     getMemoriesByContact: vi.fn().mockReturnValue([]),
     getMemoriesByChannel: vi.fn().mockReturnValue([]),

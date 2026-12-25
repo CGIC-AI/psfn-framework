@@ -40,7 +40,7 @@ import type { Contact } from '../../contacts/types.js';
 import type { SubstrateMessage } from '../../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import { CoreMemoryStore, coreMemoryChannelScope } from '../../../faculties/core-memory/store.js';
-import type { MemoryStorePort } from '../../../faculties/memory/memory-store-port.js';
+import type { MemoryAccess, MemoryStorePort } from '../../../faculties/memory/memory-store-port.js';
 import type { MemoryScopeRef, PurrMemory } from '../../../faculties/memory/types.js';
 import type { ConsentFlags } from '../../../system/trust/types.js';
 import { SessionStore } from '../../../persistence/sessions/store.js';
@@ -589,7 +589,7 @@ export function makeLeakProbeMemories(): ScopedMemory[] {
 export function makeLeakProbeStore(memories: ScopedMemory[]): MemoryStorePort {
   return {
     searchByEmbedding: () => memories,
-    updateMemory: () => undefined,
+    recordMemoryAccess: async ({ memoryIds }: MemoryAccess) => memoryIds.length,
     getRecentContactShape: () => undefined,
     getMemoriesByContact: () => [],
     getMemoriesByChannel: () => [],

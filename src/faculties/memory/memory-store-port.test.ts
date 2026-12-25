@@ -515,10 +515,13 @@ describe('MemoryStorePort', () => {
       sourceRef: 'api:test:conversation',
     });
     const retrieved = await retriever.retrieve('oolong tea', 'api:test', 'primary');
+    await retriever.drainAccessRecording({ timeoutMs: 1_000 });
 
     expect(write.action).toBe('created');
     expect(await store.countActiveMemories()).toBe(1);
     expect(retrieved).toContain('Morgan prefers oolong tea in the morning');
+    // The writer starts at one, the search adds one.
+    expect(store.getAllActiveMemories()[0]?.accessCount).toBe(2);
   });
 
   it('lists archived memories separately from active memory reads', () => {

@@ -212,6 +212,14 @@ describe('a first layer that breaks', () => {
     );
   });
 
+  it('does not have a skill reported as one that passed its check', async () => {
+    const onAdmission = vi.fn();
+    await admissionBehind(screeningIn('shadow'), async () => null, onAdmission).admit(SKILL);
+
+    await vi.waitFor(() => { expect(onAdmission).toHaveBeenCalledOnce(); });
+    expect(onAdmission.mock.calls[0]).toMatchObject([{ outcome: 'released_unscreened' }]);
+  });
+
   it('still fails a caller that names a surface the policy does not know', async () => {
     await expect(screeningIn('shadow').screen(WORDS, {
       ...TOOL_RESULT,

@@ -117,7 +117,8 @@ export interface CogSecArtifactAdmissionEvent {
   artifactKind: CogSecAdmittedArtifactKind;
   artifactRef: string;
   contentSha256: string;
-  outcome: 'receipt_reused' | 'screened_admitted' | 'held';
+  /** `released_unscreened`: global shadow let the artifact go, but its scan broke. */
+  outcome: 'receipt_reused' | 'screened_admitted' | 'released_unscreened' | 'held';
   /**
    * Why a receipt could not be reused, when it could not:
    * a `CogSecReceiptVerification` refusal reason, or `contract_unpredictable`
@@ -245,7 +246,9 @@ export function createCogSecArtifactAdmission(
           artifactKind: kind,
           artifactRef: request.artifactRef,
           contentSha256,
-          outcome: 'screened_admitted',
+          outcome: result.receiptAbsence === 'screening_incomplete'
+            ? 'released_unscreened'
+            : 'screened_admitted',
           receiptRefusal,
           riskLabels: result.envelope.riskLabels,
           durationMs: performance.now() - startedAt,

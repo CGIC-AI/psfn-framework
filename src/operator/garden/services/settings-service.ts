@@ -84,6 +84,7 @@ import {
   isStreamingSttProviderConfigured,
   listStreamingSttProviders,
 } from '../../../primitives/voice/connectors/stt/index.js';
+import { assertSavableSpeechServerAddress } from '../../../primitives/voice/connectors/speech-server.js';
 import {
   getStreamingTtsProviderMetadata,
   isStreamingTtsProvider,
@@ -803,6 +804,24 @@ export class AdminSettingsDataService implements AdminSettingsService {
     }
   }
 
+  /** By the rule of the voice connectors, and without the /v1 that they add themselves. */
+  private validateSpeechServerUrlField(
+    payload: Record<string, unknown>,
+    errors: SettingsValidationError[],
+  ): void {
+    const { speechServerUrl } = payload;
+    if (typeof speechServerUrl !== 'string') {
+      this.validateHttpUrlField(payload, 'speechServerUrl', errors);
+      return;
+    }
+    if (!speechServerUrl.trim()) return;
+    try {
+      assertSavableSpeechServerAddress(speechServerUrl.trim());
+    } catch (error) {
+      this.pushFieldError(errors, 'speechServerUrl', toErrorMessage(error), 'invalid_url');
+    }
+  }
+
   private validateActiveTimezoneField(
     payload: Record<string, unknown>,
     errors: SettingsValidationError[],
@@ -1001,7 +1020,7 @@ export class AdminSettingsDataService implements AdminSettingsService {
     this.validateHttpUrlField(payload, 'importProcessingLocalEndpointUrl', errors);
     this.validateHttpUrlField(payload, 'chatApiBaseUrl', errors);
     this.validateHttpUrlField(payload, 'comfyUiBaseUrl', errors);
-    this.validateHttpUrlField(payload, 'speechServerUrl', errors);
+    this.validateSpeechServerUrlField(payload, errors);
     this.validateHttpUrlField(payload, 'openRouterModelsApiUrl', errors);
     this.validateActiveTimezoneField(payload, errors);
     this.validateCompositionalPolicyField(payload, errors);

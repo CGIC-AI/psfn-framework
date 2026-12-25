@@ -115,6 +115,7 @@ const CHANGED_SETTINGS: Partial<Record<SettingsFileKey, unknown>> = {
   reasoningEffort: { chat: 'high', freeTime: 'high', reflection: 'high', selfDirected: 'high' },
   sessionMirrorChannelOverrides: { discord: true },
   shardToolsets: { nursery: ['memory'] },
+  speechServerUrl: 'http://speech.example.test:9100',
 };
 
 /** Values that differ from `current` in one place. */

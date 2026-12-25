@@ -202,7 +202,10 @@ OpenAI-shaped calls:
 To use it, set `speechServerUrl` to the address without `/v1`, give the gateway
 `SPEECH_SERVER_API_KEY` if the server asks for a key, choose `speech_server` as
 `sttProvider`, `ttsProvider` or both, and restart the gateway. The address may
-be http or https and may be private. Nothing is sent to it until it is chosen.
+be http or https and may be private. The Garden refuses one that cannot work, such
+as one with `/v1`, a password or a query. With a `/v1` that was saved before, the
+gateway starts, but no spoken turn works until it is corrected. Whether the server
+answers shows at the first spoken turn. Nothing is sent to it until it is chosen.
 
 The key goes to that address only: a redirect is an error and is never
 followed. Answers are limited in size and time. Errors and logs carry the HTTP
@@ -299,9 +302,10 @@ emoji, and what she does between single asterisks: `*smiles softly*`, `*tilts he
 a whole line of it, or several words set off by pauses, as in `I am... *barely above a
 whisper* ...glad`. Other words between asterisks are stressed ones and are read with
 their sentence, as in `do *not* touch it` or `*hugging you* never gets old`. So are the
-entries of a list, with a bullet or a number: `- *Take it at night.*` Where it is not clear
-which they are, they are read: an action that is heard is a blemish, a missing "not" says
-the opposite. The filter knows the usual English actions, and notes of them such as
+entries of a list, with a bullet, a number or a check mark, or with a dash on two lines or
+more: `- *Take it at night.*` And so is what tells what a thing does: `What does the strip do?
+*Turns red.*` Where it is not clear which they are, they are read: an action that is heard
+is a blemish, a missing "not" says the opposite. The filter knows the usual English actions, and notes of them such as
 `*soft laugh*`. Actions in other languages, and those written in another way, such as
 `(smiles)` or `_smiles_`, may be read.
 
@@ -492,6 +496,8 @@ before the text becomes a delta (`createPseudoToolCallStreamGuard`, in the event
 bridge every live reader shares). A genuine system withhold (no-reply /
 broadcast hold / notification-ack / empty) resolves to `bridge.withhold` — stop,
 don't speak the tail — and only a `send` disposition flushes the segmenter tail.
+A sentence ends at a mark with a space after it, or at `。！？` with the next letter,
+because Chinese and Japanese write no space.
 
 ### Gateway-mode composition
 

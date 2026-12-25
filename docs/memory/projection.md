@@ -188,6 +188,13 @@ captured turn snapshot, and on failure marks the entry `degraded` while keeping
 the previous snapshot (`markActiveMemoryDegraded` — last-good, never empty-on-
 error).
 
+`captureTurnMemorySnapshot` (`src/faculties/memory/retrieval/turn-snapshot.ts`)
+loads in two lanes: the embedding and the search by meaning in one, all other
+reads one after the other in the second, so a refresh uses at most two database
+connections at once. The optional `memory.query_intent` decision is asked beside
+the loading. Retrieval telemetry reports the loading as the `loading` stage;
+`total` covers the retrieval after it.
+
 ### Retention with miss decay, and ranked capped selection
 
 The refresh is not a blind snapshot. `applyActiveMemoryContextRefresh`

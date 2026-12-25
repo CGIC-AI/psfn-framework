@@ -24,6 +24,7 @@ import { splitApprovals } from '../lib/approvals.js';
 import { deriveArtifactShelfState, readArtifactPreview } from '../lib/artifacts.js';
 import { FleetSessionClient } from '../lib/fleet-session.js';
 import { markConversation } from '../lib/fleet-session-renewal.js';
+import { fullScreen } from '../lib/full-screen.js';
 import { readStartView, rememberView } from '../lib/start-view.js';
 import {
   getServiceWorkerUpdateReady,
@@ -57,6 +58,7 @@ import {
   type CompanionUiRuntimeConfig,
 } from './config.js';
 import { ToastLayer } from './context-layers.js';
+import { FullScreenButton } from './full-screen.js';
 import { OverlayFrame } from './overlay-drawer.js';
 import {
   describeLocationNotice,
@@ -99,6 +101,7 @@ export function App({ onAccessSettled }: {
     getServiceWorkerUpdateReady,
     () => false,
   );
+  const shellRef = useRef<HTMLElement>(null);
   const fleetSessionRef = useRef<FleetSessionClient | null>(null);
   const storeRef = useRef<HubStreamStore | null>(null);
   const threadMemoryRef = useRef(new CompanionThreadMemory());
@@ -293,6 +296,8 @@ export function App({ onAccessSettled }: {
 
   useEffect(() => {
     if (overlay === null) return undefined;
+    // A drawer belongs to the whole page.
+    fullScreen.leave();
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') setOverlay(null);
     };
@@ -693,7 +698,7 @@ export function App({ onAccessSettled }: {
   }
 
   return (
-    <main className={`app-shell ${activeView === 'avatar' && display.mode === 'model' && body.avatar ? 'on-stage' : ''}`}
+    <main ref={shellRef} className={`app-shell ${activeView === 'avatar' && display.mode === 'model' && body.avatar ? 'on-stage' : ''}`}
       data-tone={isBright(display.scene) ? 'bright' : 'dark'}>
       <div className="ornament ornament-left" aria-hidden />
       <div className="ornament ornament-right" aria-hidden />
@@ -822,6 +827,7 @@ export function App({ onAccessSettled }: {
           />
         )}
       />
+      {activeView === 'avatar' && <FullScreenButton view={shellRef} />}
       <SightTiles sight={sight} label={identityLabel} />
       <ToastLayer
         approvals={approvalsHere}

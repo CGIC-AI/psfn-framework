@@ -1,31 +1,3 @@
-/* What lies over her is glass: dark over a dark room, pale over a bright one. */
-.app-shell[data-tone="dark"] {
-  --stage-ink: #f6f1e7;
-  --stage-quiet: rgba(246, 241, 231, 0.76);
-  --stage-link: var(--color-gold-soft);
-  --stage-glass: rgba(26, 28, 35, 0.52);
-  --stage-line: rgba(255, 255, 255, 0.2);
-  --stage-hover: rgba(255, 255, 255, 0.1);
-  --stage-pressed: rgba(255, 255, 255, 0.2);
-  --stage-veil: transparent, rgba(20, 22, 28, 0.2) 18%, rgba(20, 22, 28, 0.64) 48%, rgba(20, 22, 28, 0.84);
-  --stage-halo: 0 1px 3px rgba(10, 11, 14, 0.8);
-  /* The wall of her studio, so that nothing flashes when the picture arrives. */
-  --stage-wall: radial-gradient(ellipse 50% 50% at 50% 42%, #4c505c, #22252d);
-}
-
-.app-shell[data-tone="bright"] {
-  --stage-ink: #2c2822;
-  --stage-quiet: rgba(44, 40, 34, 0.8);
-  --stage-link: #7a5a16;
-  --stage-glass: rgba(255, 253, 249, 0.68);
-  --stage-line: rgba(255, 255, 255, 0.8);
-  --stage-hover: rgba(44, 40, 34, 0.08);
-  --stage-pressed: rgba(201, 163, 90, 0.38);
-  --stage-veil: transparent, rgba(250, 247, 242, 0.3) 48%, rgba(250, 247, 242, 0.5);
-  --stage-halo: 0 0 5px rgba(255, 253, 249, 0.95);
-  --stage-wall: linear-gradient(#e6e3de, #dcd6cd);
-}
-
 .companion-stage {
   position: absolute;
   inset: 0;
@@ -277,7 +249,7 @@ body:has(.on-stage)::after {
 
   /* Next to her head there is only wall. */
   .stage-controls {
-    top: calc(max(1rem, env(safe-area-inset-top)) + 3.4rem);
+    top: calc(var(--corner-top) + 3.4rem);
     bottom: auto;
   }
 
@@ -338,8 +310,52 @@ body:has(.on-stage)::after {
   }
 
   .on-stage .companion-view-switcher {
-    right: 12.5rem;
+    right: 16rem;
     left: auto;
     transform: none;
   }
+}
+
+/* Full screen: the button sits beside the gear, and on an upright phone below it. */
+.app-shell {
+  --corner-top: max(1rem, env(safe-area-inset-top));
+  --corner-right: calc(max(1rem, env(safe-area-inset-right)) + 58px);
+}
+
+.app-shell .full-screen-button {
+  position: absolute;
+  top: var(--corner-top);
+  right: var(--corner-right);
+  z-index: 8;
+}
+
+@media (min-width: 721px), (orientation: landscape) {
+  .app-shell:has(.full-screen-button) .floating-status {
+    right: calc(var(--corner-right) + 56px);
+  }
+}
+
+@media (max-width: 720px) and (orientation: portrait) {
+  .app-shell {
+    --corner-top: calc(max(1rem, env(safe-area-inset-top)) + 3.4rem);
+    --corner-right: max(1rem, env(safe-area-inset-right));
+  }
+}
+
+/* What belongs to the page and not to her is gone, and the button takes the corner. */
+.app-shell[data-full-screen] {
+  --corner-top: max(1rem, env(safe-area-inset-top));
+  --corner-right: max(1rem, env(safe-area-inset-right));
+}
+
+.app-shell[data-full-screen] :is(.floating-button, .floating-status, .companion-view-switcher, .authority-summary) {
+  display: none;
+}
+
+.app-shell[data-full-screen] .companion-stage-frame {
+  padding-top: calc(1.6rem + env(safe-area-inset-top));
+}
+
+.app-shell[data-full-screen] .sight-tiles {
+  top: var(--corner-top);
 }

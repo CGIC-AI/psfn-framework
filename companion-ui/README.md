@@ -190,6 +190,13 @@ double-tap a cheek, or hold the body for a hug; drag to look around her, pinch o
 scroll to come closer. The arrow, plus and minus keys do the same, and the
 gestures are buttons for a keyboard or a screen reader.
 
+**Full screen** leaves only her, her words and what one needs to talk. The controls
+fade when nobody does anything for a few seconds and come back with a touch, a key
+or a new message; an open text field and a running microphone stay. The same
+button, Escape, or the browser's own gesture leads back. Safari on an iPhone gives
+real full screen to videos only. There she fills the page, and a line says once how
+to lose Safari's bars too: Share, then Add to Home Screen.
+
 The app starts in the view that was used last on the device. The address
 `/companion-ui/#avatar` opens it with her in sight.
 

@@ -655,8 +655,11 @@ other modes. What only records or observes runs beside the work
   other. Whatever it finds, or if it fails, no skill and no page is hidden.
 - **Delivery records** of an egress, a denied one included, are written after the
   decision. The decision itself does not change.
-- **A look through the world camera** shows the picture at once. The call that
-  has the gateway check it (§5) runs beside the look.
+- **Pictures**, those of a message as well as a look through the world camera, are
+  shown at once. The call that has the gateway check them (§5) runs beside. It
+  also leaves the bytes of an inline picture with the gateway for a minute: a
+  model request refers to them once the call has ended, and carries them itself
+  before that.
 - **A scan that breaks hides nothing.** The text goes on with a snapshot that
   claims no check: state `released`, the true source tier, posture `shadow`, no
   labels and no receipt. The error is logged
@@ -674,9 +677,6 @@ What a turn still waits for in shadow:
 
 - the custody snapshot and the context manifest of its answer, because the turn
   record is written right after them and says whether they exist;
-- the gateway call for a picture that came with a message: the gateway answers at
-  once, and it keeps the picture for the model call that follows. If the call
-  fails, the picture goes on;
 - decisions, which are no observations: disclosure, approvals, capability gates,
   memory candidacy (§9) and the hard trifecta tier (§7).
 

@@ -91,19 +91,23 @@ export function createAgentArtifactAdmission(
 }
 
 /**
- * The gateway's check of what the companion sees through the world camera. In
- * shadow its answer is known beforehand, so the look does not wait for it.
+ * The gateway's check of pictures: those of a message and what the companion
+ * sees through the world camera. In shadow its answer is known beforehand, so
+ * nobody waits for it. The gateway keeps the bytes that come with the call; a
+ * model request that is faster than the call carries them itself.
  */
-export function createAgentLookScreening(
+export function createAgentPictureScreening(
   gateway: VisionIntakeImageScreenerPort,
   observations: ObservationQueue | null,
 ): VisionIntakeImageScreenerPort {
-  const screenImageIntake: VisionIntakeImageScreenerPort['screenImageIntake'] =
-    input => gateway.screenImageIntake(input);
-  if (!observations) return { screenImageIntake };
+  if (!observations) return gateway;
   return {
     async screenImageIntake(input) {
-      void observations.run('world_look', () => screenImageIntake(input), input.imageBase64?.length);
+      void observations.run(
+        'picture',
+        () => gateway.screenImageIntake(input),
+        input.imageBase64?.length,
+      );
       return { kind: 'screened', mode: 'shadow', flagged: false, withheld: false };
     },
   };

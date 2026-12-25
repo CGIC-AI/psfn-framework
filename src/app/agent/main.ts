@@ -202,7 +202,7 @@ import { FoldPackageDoingMirrorSource } from '../../core/doing-mirror/sources.js
 import { wireLetterMemoryExtraction } from '../../core/letters/memory-extraction.js';
 import { wireAgentCognitionIntake } from './startup/cognition-intake-wiring.js';
 import {
-  createAgentLookScreening,
+  createAgentPictureScreening,
   OBSERVATION_SHUTDOWN_GRACE_MS,
 } from './startup/cogsec-observation-wiring.js';
 import { wireAgentApiBackend } from './startup/api-backend-wiring.js';
@@ -1480,7 +1480,7 @@ async function main(): Promise<void> {
     worldNotes: coreRuntime.worldNotes,
     // A snapshot from the world camera is an inbound image: it reaches the
     // model only through the same vision intake screening as any attachment.
-    screenImage: createAgentLookScreening(gateway, coreRuntime.cogSecObservations),
+    screenImage: createAgentPictureScreening(gateway, coreRuntime.cogSecObservations),
     resolvePlaceDeviceStatus: placeId => resolvePlaceDeviceStatus(
       satelliteRegistryConfig,
       satelliteDeviceHealth,

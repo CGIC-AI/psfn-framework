@@ -6,10 +6,13 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Type } from '@sinclair/typebox';
 import { fromAny } from '@total-typescript/shoehorn';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { createWorldTool } from '../../../boundary/integrations/world/tools.js';
 import type { AgentTool } from '../../../boundary/pi-agent/index.js';
-import type { VisionIntakeImageScreenerPort } from '../../../core/agent/substrate-agent/vision-attachments.js';
+import {
+  buildTurnUserContent,
+  type VisionIntakeImageScreenerPort,
+} from '../../../core/agent/substrate-agent/vision-attachments.js';
 import { executeToolCallsWithScheduler } from '../../../core/agent/tool-call-scheduler.js';
 import { screenChatMessageBody } from '../../../core/cogsec/intake/chat-message-screening.js';
 import type { CogSecArtifactAdmissionEvent } from '../../../core/cogsec/intake/durable-admission.js';
@@ -19,13 +22,14 @@ import { CompanionSight } from '../../../core/embodiment/sight.js';
 import { createCodeModeExecuteTool } from '../../../core/tools/code-mode-execute.js';
 import { LiveShardDirectory } from '../../../faculties/shards/directory.js';
 import type { CogSecMode } from '../../../shared/contracts/cogsec-mode.js';
+import type { Attachment } from '../../../shared/contracts/runtime.js';
 import { createCompanionId } from '../../../shared/routing/companion-id.js';
 import { validateIntakePolicy } from '../../../system/config/intake-policy-config.js';
 import {
   createAgentArtifactAdmission,
   createAgentIntakeScreening,
-  createAgentLookScreening,
   createAgentObservations,
+  createAgentPictureScreening,
 } from './cogsec-observation-wiring.js';
 
 const WORDS = 'The signal box is closed on Sundays.';
@@ -229,6 +233,16 @@ describe('a first layer that breaks', () => {
 });
 
 const never = () => new Promise<never>(() => undefined);
+const failing = async () => { throw new Error('gateway lost'); };
+
+/** Whether the work is still open once what it asks for has been asked. */
+async function waitsFor(asked: Mock, work: Promise<unknown>): Promise<boolean> {
+  const ended = vi.fn();
+  void work.then(ended, ended);
+  await vi.waitFor(() => { expect(asked).toHaveBeenCalled(); });
+  await new Promise(resolve => { setImmediate(resolve); });
+  return ended.mock.calls.length === 0;
+}
 
 describe('the admission of skills and wiki pages', () => {
   it('lets them be used at once in shadow, and is carried out beside', async () => {
@@ -244,21 +258,14 @@ describe('the admission of skills and wiki pages', () => {
 
   it('is waited for in strict', async () => {
     const lookUp = vi.fn(never);
-    const answered = vi.fn();
-
-    void admissionBehind(screeningIn('strict'), lookUp).admit(SKILL).then(answered);
-    await vi.waitFor(() => { expect(lookUp).toHaveBeenCalled(); });
-    await new Promise(resolve => { setImmediate(resolve); });
-
-    expect(answered).not.toHaveBeenCalled();
+    expect(await waitsFor(lookUp, admissionBehind(screeningIn('strict'), lookUp).admit(SKILL))).toBe(true);
   });
 });
 
-describe('the check of a look through the world camera', () => {
-  type Check = VisionIntakeImageScreenerPort['screenImageIntake'];
-  const PICTURE = 'iVBORw0KGgo=';
-  const failing = async () => { throw new Error('gateway lost'); };
+type Check = VisionIntakeImageScreenerPort['screenImageIntake'];
+const PICTURE = 'iVBORw0KGgo=';
 
+describe('the check of a look through the world camera', () => {
   const look = async (mode: CogSecMode, screenImageIntake: Check) => await createWorldTool(fromAny({
     avatarPerceive: async () => ({ world: 'commons', capturedAt: 'now', people: [], things: [] }),
     avatarSnapshot: async () => ({
@@ -282,7 +289,7 @@ describe('the check of a look through the world camera', () => {
         affordances: [],
       }],
     },
-    screenImage: createAgentLookScreening({ screenImageIntake }, createAgentObservations(mode)),
+    screenImage: createAgentPictureScreening({ screenImageIntake }, createAgentObservations(mode)),
   }).execute('call-1', { action: 'perceive', placeId: 'eidoverse:commons', detail: 'snapshot' });
 
   it.each([['never answers', never], ['fails', failing]])(
@@ -301,16 +308,74 @@ describe('the check of a look through the world camera', () => {
 
   it('is waited for in strict, and a look without it fails', async () => {
     const check = vi.fn<Check>(never);
-    const answered = vi.fn();
 
-    void look('strict', check).then(answered);
-    await vi.waitFor(() => { expect(check).toHaveBeenCalled(); });
-    await new Promise(resolve => { setImmediate(resolve); });
-
-    expect(answered).not.toHaveBeenCalled();
+    expect(await waitsFor(check, look('strict', check))).toBe(true);
     expect(await look('strict', failing)).toMatchObject({
       content: [{ type: 'text', text: expect.stringContaining('gateway lost') }],
       details: { isError: true },
+    });
+  });
+});
+
+describe('the check of a picture that comes with a message', () => {
+  const byAddress: Attachment = {
+    url: 'https://media.example/window-sill.png',
+    contentType: 'image/png',
+    name: 'window-sill.png',
+  };
+  const withBytes: Attachment = { ...byAddress, url: 'inline:image:0', dataBase64: PICTURE };
+  const REVIEW = 'A plant on a window sill.';
+
+  /** What the companion gets of the message. */
+  const receive = async (mode: CogSecMode, attachment: Attachment, screenImageIntake: Check) => (
+    JSON.stringify((await buildTurnUserContent({
+      message: {
+        id: 'message-1',
+        channelType: 'api',
+        channelId: 'thread-1',
+        senderId: 'person-1',
+        senderName: 'Person',
+        content: 'Look at this.',
+        timestamp: 1,
+        attachments: [attachment],
+      },
+      llmClient: fromAny({}),
+      runtimeMode: 'gateway',
+      logger: { warn: vi.fn(), debug: vi.fn() },
+      visionReviewer: fromAny({ analyze: async () => ({ summary: REVIEW }) }),
+      visionIntakeScreener: createAgentPictureScreening(
+        { screenImageIntake },
+        createAgentObservations(mode),
+      ),
+      visionIntakeEnforcing: mode !== 'shadow',
+      imageRetentionScope: 'turn-1',
+    })).content)
+  );
+
+  describe.each([
+    ['its address', byAddress, REVIEW],
+    ['its bytes', withBytes, PICTURE],
+  ])('given as %s', (_given, attachment, shown) => {
+    it.each([['never answers', never], ['fails', failing]])(
+      'keeps nothing back in shadow when it %s',
+      async (_what, answer) => {
+        const check = vi.fn<Check>(answer);
+
+        expect(await receive('shadow', attachment, check)).toContain(shown);
+
+        await vi.waitFor(() => { expect(check).toHaveBeenCalledOnce(); });
+        expect(check.mock.calls[0]).toMatchObject([{
+          ...(attachment.dataBase64 ? { imageBase64: PICTURE } : { imageUrl: attachment.url }),
+          requestScope: 'turn-1',
+        }]);
+      },
+    );
+
+    it('is waited for in strict, and a picture without it is kept back', async () => {
+      const check = vi.fn<Check>(never);
+
+      expect(await waitsFor(check, receive('strict', attachment, check))).toBe(true);
+      expect(await receive('strict', attachment, failing)).not.toContain(shown);
     });
   });
 });

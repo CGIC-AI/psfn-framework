@@ -149,6 +149,7 @@ import {
   createAgentArtifactAdmission,
   createAgentIntakeScreening,
   createAgentObservations,
+  createAgentPictureScreening,
 } from './startup/cogsec-observation-wiring.js';
 import { createSelfStatusTool } from '../../core/tools/self-status.js';
 import { createSelfStatusMemoryStatsProvider } from './self-status-memory-stats.js';
@@ -1011,11 +1012,10 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   agentLoop.imageVisionReviewer = imageVisionReviewer;
   agentLoop.generatedImageAssetPreparer = createGeneratedImageAssetPreparer(config);
   // htm9.8: vision intake screening — every inbound image attachment is
-  // screened via the gateway (`intake.screen_image`) before it can become a
-  // vision block; the gateway answers 'skipped' when the firewall is off.
-  agentLoop.visionIntakeScreener = {
-    screenImageIntake: (input) => gateway.screenImageIntake(input),
-  };
+  // screened via the gateway (`intake.screen_image`), where the policy enforces
+  // before it can become a vision block; the gateway answers 'skipped' when the
+  // firewall is off.
+  agentLoop.visionIntakeScreener = createAgentPictureScreening(gateway, cogSecObservations);
   agentLoop.sight = new CompanionSight({
     reviewer: imageVisionReviewer,
     screening: () => sessionManager.intakeScreening,

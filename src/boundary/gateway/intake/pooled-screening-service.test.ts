@@ -200,7 +200,7 @@ describe('createPooledIntakeScreeningService', () => {
     await pool.dispose();
   });
 
-  it('enforces a private-direct override when the pool fails under global shadow', async () => {
+  it('withholds nothing when the pool fails under global shadow, whatever the surface says', async () => {
     const policy = { ...seedPolicy(), mode: 'shadow' as const };
     const pool = createScreeningPool({ concurrency: 1, maxQueueDepth: 4 });
     const underlying = fakeUnderlying('shadow');
@@ -216,10 +216,10 @@ describe('createPooledIntakeScreeningService', () => {
       surface: { channelClass: 'private_direct' },
     }));
 
-    expect(result.mode).toBe('enforce');
-    expect(result.snapshot.enforcementPosture).toBe('enforce');
-    expect(result.withheld).toBe(true);
-    expect(result.effectiveText).toBe(renderIntakeWithheldContentPlaceholder());
+    expect(result.mode).toBe('shadow');
+    expect(result.snapshot.enforcementPosture).toBe('shadow');
+    expect(result.withheld).toBe(false);
+    expect(result.effectiveText).toBe('private message');
     await pool.dispose();
   });
 

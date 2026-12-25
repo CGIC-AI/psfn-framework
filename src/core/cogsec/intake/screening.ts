@@ -175,6 +175,8 @@ export interface IntakeEscalationRequest {
   canonicalContactId?: string;
   /** Carrying channel id for the L3 CogSecEvent, when the surface knows one. */
   sourceChannelId?: string;
+  /** Envelope id the caller already works with; an L3 envelope keeps it. */
+  envelopeId?: string;
   /**
    * The L1/L1.5/prior-signal screening fields, so an executed L3 outcome can
    * fold the full layered history onto the ONE envelope it delivers.
@@ -479,7 +481,7 @@ function ruleMatchesForDecision(
 
 // ── Service ──
 
-function buildContentRef(text: string, store: string): {
+export function buildIntakeTextContentRef(text: string, store: string): {
   store: string;
   ref: string;
   sha256: string;
@@ -507,12 +509,12 @@ interface ScorerOutcome {
 }
 
 /**
- * A zero-finding L1 report for the clean-bubble path, where NO semantic
- * scanner runs. It carries the original (capped) text as sanitizedText so a
- * downstream sanitize decision — impossible on this path, the posture never
- * enforces — would be a no-op, and records zero elapsed scanner time.
+ * A zero-finding L1 report for a result no scanner contributed to: the
+ * clean-bubble path, an item released before its check, a check that did not
+ * finish. It carries the original text as sanitizedText so a downstream
+ * sanitize decision would be a no-op, and records zero elapsed scanner time.
  */
-function emptyL1ScanReport(text: string, scope: IntakeScanScope): IntakeL1ScanReport {
+export function emptyL1ScanReport(text: string, scope: IntakeScanScope): IntakeL1ScanReport {
   return {
     scope,
     truncated: false,
@@ -525,6 +527,38 @@ function emptyL1ScanReport(text: string, scope: IntakeScanScope): IntakeL1ScanRe
     scannerErrors: [],
     elapsedMs: 0,
   };
+}
+
+/** Resolves the declared CogSec vector for an item from its structural provenance. */
+export function resolveIntakeCogSecVector(input: IntakeScreeningInput): CogSecVector {
+  const provenance = resolveCogSecProvenanceClass({
+    sourceClass: input.sourceClass,
+    ...(input.structuralProvenance !== undefined
+      ? { structuralProvenance: input.structuralProvenance }
+      : {}),
+  });
+  return cogSecVectorForProvenance(provenance, input.sourceClass);
+}
+
+/**
+ * htm9.13: scrutiny scales with SOURCE risk. The operator-curated source
+ * lists adjust the policy tier — a trusted-site/person hit lowers it ONE
+ * step (never below 'trusted'; L1 always runs unconditionally), a denied
+ * hit raises it to 'hostile'. The ADJUSTED tier is what the envelope
+ * carries and what every escalation threshold and mandatory-tier rule reads.
+ */
+export function resolveIntakeSourceRiskTier(
+  policy: IntakePolicyConfig,
+  input: IntakeScreeningInput,
+): AdjustedSourceRiskTier {
+  const listMatch = matchIntakeSourceLists({
+    lists: policy.sourceLists,
+    originRef: input.origin.ref,
+    ...(input.canonicalContactId !== undefined
+      ? { canonicalContactId: input.canonicalContactId }
+      : {}),
+  });
+  return adjustSourceRiskTierForSourceLists(policy.sourceRiskTiers[input.sourceClass], listMatch);
 }
 
 /** Escalation results folded into `finalize` (never alters the L1 report). */
@@ -601,17 +635,6 @@ export function createIntakeScreeningService(
     return event;
   }
 
-  /** Resolves the declared CogSec vector for an item from its structural provenance. */
-  function resolveCogSecVector(input: IntakeScreeningInput): CogSecVector {
-    const provenance = resolveCogSecProvenanceClass({
-      sourceClass: input.sourceClass,
-      ...(input.structuralProvenance !== undefined
-        ? { structuralProvenance: input.structuralProvenance }
-        : {}),
-    });
-    return cogSecVectorForProvenance(provenance, input.sourceClass);
-  }
-
   /** Content-free telemetry for a centralized enforce/monitor decision. */
   function emitDecisionTelemetry(event: {
     vector: CogSecVector;
@@ -647,12 +670,13 @@ export function createIntakeScreeningService(
     const atMs = input.atMs ?? now();
     const report = emptyL1ScanReport(text, input.scope);
     let envelope = createIntakeEnvelope({
+      ...(input.envelopeId !== undefined ? { id: input.envelopeId } : {}),
       sourceClass: input.sourceClass,
       sourceRiskTier: adjusted.tier,
       // Clean-bubble items are never held. Advertising the quarantine store
       // here made a governed self-tool result look operator-held even though
       // no corresponding quarantine record could or should exist.
-      contentRef: buildContentRef(text, 'unpersisted'),
+      contentRef: buildIntakeTextContentRef(text, 'unpersisted'),
       origin: input.origin,
       atMs,
     });
@@ -724,7 +748,7 @@ export function createIntakeScreeningService(
     screens: boolean;
     deepScreening: 'inline' | 'post_pass';
   } {
-    const vector = resolveCogSecVector(input);
+    const vector = resolveIntakeCogSecVector(input);
     if (input.surface) {
       const resolved = resolveCogSecSurfacePosture(policy.surfacePostures, input.surface);
       return {
@@ -798,22 +822,8 @@ export function createIntakeScreeningService(
     emitTiming(input, 'l3', 'not_run');
   }
 
-  // htm9.13: scrutiny scales with SOURCE risk. The operator-curated source
-  // lists adjust the policy tier — a trusted-site/person hit lowers it ONE
-  // step (never below 'trusted'; L1 always runs unconditionally), a denied
-  // hit raises it to 'hostile'. The ADJUSTED tier is what the envelope
-  // carries and what every escalation threshold and mandatory-tier rule reads.
-  function resolveTier(input: IntakeScreeningInput): AdjustedSourceRiskTier {
-    const baseTier = policy.sourceRiskTiers[input.sourceClass];
-    const listMatch = matchIntakeSourceLists({
-      lists: policy.sourceLists,
-      originRef: input.origin.ref,
-      ...(input.canonicalContactId !== undefined
-        ? { canonicalContactId: input.canonicalContactId }
-        : {}),
-    });
-    return adjustSourceRiskTierForSourceLists(baseTier, listMatch);
-  }
+  const resolveTier = (input: IntakeScreeningInput): AdjustedSourceRiskTier =>
+    resolveIntakeSourceRiskTier(policy, input);
 
   /** Folds L1 report + L1.5 scorer + prior signals + tier adjustment into envelope fields. */
   function collectSignalContribution(
@@ -930,9 +940,10 @@ export function createIntakeScreeningService(
     const itemEnforces = itemPosture === 'enforce';
 
     let envelope = createIntakeEnvelope({
+      ...(input.envelopeId !== undefined ? { id: input.envelopeId } : {}),
       sourceClass: input.sourceClass,
       sourceRiskTier,
-      contentRef: buildContentRef(
+      contentRef: buildIntakeTextContentRef(
         text,
         quarantine && itemEnforces ? 'intake-quarantine' : 'unpersisted',
       ),
@@ -1260,6 +1271,7 @@ export function createIntakeScreeningService(
       ...(input.subject ? { subject: input.subject } : {}),
       ...(input.canonicalContactId ? { canonicalContactId: input.canonicalContactId } : {}),
       sourceChannelId,
+      ...(input.envelopeId !== undefined ? { envelopeId: input.envelopeId } : {}),
       priorContribution: prior,
       ...(input.artifactPaths ? { artifactPaths: input.artifactPaths } : {}),
       emitTiming: (stage, status, durationMs) => emitTiming(timedInput, stage, status, durationMs),
@@ -1405,6 +1417,7 @@ export function createIntakeScreeningService(
         ...(input.sourceChannelId !== undefined
           ? { sourceChannelId: input.sourceChannelId }
           : {}),
+        ...(input.envelopeId !== undefined ? { envelopeId: input.envelopeId } : {}),
         // hrmrq.54: the escalation port owns the quarantine hold on the L3
         // 'final' path, so the artifact paths must travel with the request —
         // omitting them here left L2/L3-only quarantines with unregistered,

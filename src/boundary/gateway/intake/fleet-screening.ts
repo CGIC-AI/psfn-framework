@@ -6,16 +6,24 @@ import type { CompanionId } from '../../../shared/routing/companion-id.js';
 import type { IntakeScreeningService } from '../../../core/cogsec/intake/screening.js';
 import type { CogSecMode, IntakeEnforcementPosture } from '../../../shared/contracts/cogsec-mode.js';
 import type { IntakeQuarantineStore } from '../../../core/cogsec/intake/quarantine-store.js';
+import { createObservationQueue } from '../../../core/cogsec/observation-queue.js';
+import type { IntakeSourceClass } from '../../../shared/contracts/intake-envelope.js';
 import { loadIntakePolicyConfig } from '../../../system/config/intake-policy-config.js';
 import {
   createQuarantinedArtifactAccessGuard,
   createUnionQuarantinedArtifactAccessGuard,
   type QuarantinedArtifactAccessGuard,
 } from '../../../core/cogsec/intake/quarantined-artifact-guard.js';
+import { GATEWAY_RPC_MAX_FRAME_BYTES } from '../transport-framing.js';
 import {
   composeGatewayIntakeScreening,
   type GatewayIntakeScreeningComposition,
 } from './compose-screening.js';
+import {
+  createObservingIntakeScreeningService,
+  createObservingVisionIntakeScreener,
+  type IntakeObservationQueue,
+} from './observing-screening.js';
 import {
   createPooledIntakeScreeningService,
 } from './pooled-screening-service.js';
@@ -24,6 +32,14 @@ import {
   type ScreeningPool,
   type ScreeningPoolTelemetryEvent,
 } from './screening-pool.js';
+
+/**
+ * Texts and pictures one companion's waiting checks may keep in memory: as much
+ * as the largest single request the gateway takes from it.
+ */
+const MAX_OBSERVED_BYTES = GATEWAY_RPC_MAX_FRAME_BYTES;
+/** How long a stopping gateway waits for checks that only watch. */
+const OBSERVATION_SHUTDOWN_GRACE_MS = 1_000;
 
 type BaseCompositionInput = Parameters<typeof composeGatewayIntakeScreening>[0];
 type QuarantineExpiredEvent = Parameters<
@@ -150,8 +166,9 @@ export interface GatewayIntakeScreeningRuntime {
    */
   resolve(companionId?: string): GatewayIntakeScreeningComposition;
   /**
-   * Pooled screening service for `companionId` (or the single composition). Each
-   * screen() flows through the fleet-wide bounded pool keyed by companion id;
+   * Screening service for `companionId` (or the single composition). Every
+   * check flows through the fleet-wide bounded pool keyed by companion id; in
+   * global shadow it runs there beside the caller instead of in front of it.
    * screenSync() is the unpooled synchronous L1-only path.
    */
   screeningFor(companionId?: string): IntakeScreeningService | null;
@@ -367,39 +384,53 @@ export async function composeGatewayIntakeScreeningRuntime(
         }
       : {}),
   });
-  const pooledByCompanionId = new Map<CompanionId, IntakeScreeningService>();
-  let pooledSingle: IntakeScreeningService | null = null;
-  {
-    const policy = screeningPolicy;
-    const wrap = (
-      underlying: IntakeScreeningService,
-      streamKey: string,
-      companionId?: CompanionId,
-    ): IntakeScreeningService => createPooledIntakeScreeningService({
-      underlying,
-      pool,
-      streamKey,
-      policy,
-      ...(onFailClosedScreening
-        ? { onFailClosed: event => onFailClosedScreening(companionId, event) }
-        : {}),
-    });
-    if (!multiCompanion) {
-      pooledSingle = singleComposition?.screening
-        ? wrap(singleComposition.screening, SINGLE_STREAM_KEY)
-        : null;
-    } else {
-      for (const companion of companions ?? []) {
-        const composition = byCompanionId.get(companion.companionId);
-        if (composition?.screening) {
-          pooledByCompanionId.set(
-            companion.companionId,
-            wrap(composition.screening, companion.companionId, companion.companionId),
-          );
-        }
-      }
+  const observationQueues: IntakeObservationQueue[] = [];
+  const serve = (
+    composition: GatewayIntakeScreeningComposition,
+    streamKey: string,
+    companionId?: CompanionId,
+  ): IntakeScreeningService | null => {
+    const underlying = composition.screening;
+    if (!underlying) return null;
+    const onFailClosed = (event: FailClosedScreeningEvent): void => {
+      onFailClosedScreening?.(companionId, event);
+    };
+    if (globalMode !== 'shadow') {
+      return createPooledIntakeScreeningService({
+        underlying,
+        pool,
+        streamKey,
+        policy: screeningPolicy,
+        onFailClosed,
+      });
     }
+    const observations = createObservationQueue<IntakeSourceClass>({
+      maxItems: screeningPolicy.screeningPool.maxQueueDepth,
+      maxBytes: MAX_OBSERVED_BYTES,
+      execute: observe => pool.run(streamKey, observe),
+      onLost: (sourceClass, error) => {
+        onFailClosed({ stage: 'escalation', sourceClass, error, timestamp: Date.now() });
+      },
+    });
+    observationQueues.push(observations);
+    if (composition.visionIntake) {
+      composition.visionIntake = createObservingVisionIntakeScreener(
+        composition.visionIntake,
+        observations,
+      );
+    }
+    return createObservingIntakeScreeningService({
+      underlying,
+      observations,
+      policy: screeningPolicy,
+    });
+  };
+  const servedByCompanionId = new Map<CompanionId, IntakeScreeningService>();
+  for (const [companionId, composition] of byCompanionId) {
+    const served = serve(composition, companionId, companionId);
+    if (served) servedByCompanionId.set(companionId, served);
   }
+  const servedSingle = singleComposition ? serve(singleComposition, SINGLE_STREAM_KEY) : null;
 
   const resolve = (companionId?: string): GatewayIntakeScreeningComposition => {
     if (!multiCompanion) return singleComposition!;
@@ -416,18 +447,23 @@ export async function composeGatewayIntakeScreeningRuntime(
   };
 
   const screeningFor = (companionId?: string): IntakeScreeningService | null => {
-    if (!multiCompanion) return pooledSingle;
+    if (!multiCompanion) return servedSingle;
     if (!companionId) {
       throw new Error('Fleet intake screening requires an owning companionId');
     }
-    return pooledByCompanionId.get(companionId as CompanionId) ?? null;
+    return servedByCompanionId.get(companionId as CompanionId) ?? null;
   };
 
   const disposeCompositionsAndPool = async (): Promise<void> => {
+    await Promise.all(
+      observationQueues.map(queue => queue.close(OBSERVATION_SHUTDOWN_GRACE_MS)),
+    );
     // Drain the pool first so in-flight screening settles (no orphaned
     // quarantine holds) before the underlying services/stores are torn down.
+    // In global shadow it carries only observations, which hold nothing.
+    const drained = pool.dispose();
     try {
-      await pool.dispose();
+      if (globalMode !== 'shadow') await drained;
     } catch {
       // dispose() never throws, but never let pool cleanup block composition
       // teardown if an observer misbehaved.

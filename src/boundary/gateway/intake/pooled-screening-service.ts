@@ -19,14 +19,15 @@
 // those the adapter synthesizes a fail-closed `IntakeScreeningResult`:
 //   - enforce mode: content is withheld (the fixed placeholder) and the
 //     decision is 'quarantine' — the item is never delivered unscreened.
-//   - shadow mode: the original content still passes (shadow is observe-only),
-//     but the envelope records the screening-undecided quarantine decision so
-//     the operator sees the miss in audit.
+//   - shadow posture: the original content still passes (shadow is
+//     observe-only), but the envelope records the screening-undecided
+//     quarantine decision so the operator sees the miss in audit.
+// Global shadow does not come through here at all: nobody waits for a check
+// there (observing-screening.ts).
 // The synthesized result writes NO durable quarantine hold: screening did not
 // complete, so there is nothing for the Garden review queue to release. The
 // miss is surfaced through the same `onFailClosed` channel the service uses.
 
-import { createHash } from 'node:crypto';
 import type { IntakePolicyConfig } from '../../../system/config/intake-policy-config.js';
 import {
   createIntakeEnvelope,
@@ -41,17 +42,17 @@ import {
   type IntakeSourceRiskTier,
 } from '../../../shared/contracts/intake-envelope.js';
 import {
+  buildIntakeTextContentRef,
+  emptyL1ScanReport,
   renderIntakeWithheldContentPlaceholder,
+  resolveIntakeCogSecVector,
   type IntakeScreeningInput,
   type IntakeScreeningResult,
   type IntakeScreeningService,
   type IntakeScreeningServiceOptions,
 } from '../../../core/cogsec/intake/screening.js';
-import type { IntakeL1ScanReport } from '../../../core/cogsec/intake/scanners/index.js';
 import { COGSEC_DECISION_REASON_MAX_CHARS } from '../../../core/cogsec/intake/screening-envelope-policy.js';
 import {
-  cogSecVectorForProvenance,
-  resolveCogSecProvenanceClass,
   resolveCogSecSurfacePosture,
   type CogSecMode,
   type IntakeEnforcementPosture,
@@ -77,23 +78,6 @@ export interface PooledIntakeScreeningServiceOptions {
   readonly now?: () => number;
   /** Mirrors the underlying service's fail-closed observer. */
   readonly onFailClosed?: IntakeScreeningServiceOptions['onFailClosed'];
-}
-
-function buildUnpersistedContentRef(text: string): {
-  store: string;
-  ref: string;
-  sha256: string;
-  sizeBytes: number;
-  mediaType: string;
-} {
-  const sha256 = createHash('sha256').update(text, 'utf8').digest('hex');
-  return {
-    store: 'unpersisted',
-    ref: `sha256:${sha256}`,
-    sha256,
-    sizeBytes: Buffer.byteLength(text, 'utf8'),
-    mediaType: 'text/plain',
-  };
 }
 
 /**
@@ -129,7 +113,7 @@ export function synthesizeFailClosedScreeningResult(
   let envelope: IntakeEnvelope = createIntakeEnvelope({
     sourceClass,
     sourceRiskTier,
-    contentRef: buildUnpersistedContentRef(text),
+    contentRef: buildIntakeTextContentRef(text, 'unpersisted'),
     origin: input.origin,
     atMs,
   });
@@ -158,27 +142,6 @@ export function synthesizeFailClosedScreeningResult(
   const subject: IntakeEnvelopeSubject = input.subject ?? { kind: 'body' };
   const snapshot: IntakeEnvelopeSnapshot = snapshotIntakeEnvelope(envelope, subject, mode);
   const effectiveText = withheld ? renderIntakeWithheldContentPlaceholder() : text;
-  const provenance = resolveCogSecProvenanceClass({
-    sourceClass,
-    ...(input.structuralProvenance !== undefined
-      ? { structuralProvenance: input.structuralProvenance }
-      : {}),
-  });
-
-  // A coherent empty L1 report so callers that read `report` (marking /
-  // sanitization paths) get a clean no-findings scan rather than a null.
-  const report: IntakeL1ScanReport = {
-    scope: input.scope,
-    truncated: false,
-    riskLabels: [],
-    scores: {},
-    results: [],
-    sanitizedText: text,
-    sanitizedDiffers: false,
-    extractedFields: {},
-    scannerErrors: [],
-    elapsedMs: 0,
- };
 
   return {
     // Screening never completed, so there is nothing to certify. Naming the
@@ -186,11 +149,13 @@ export function synthesizeFailClosedScreeningResult(
     receiptAbsence: 'screening_incomplete',
     envelope,
     snapshot,
-    report,
+    // A coherent empty L1 report so callers that read `report` (marking /
+    // sanitization paths) get a clean no-findings scan rather than a null.
+    report: emptyL1ScanReport(text, input.scope),
     action: 'quarantine',
     mode,
     globalMode,
-    cogsecVector: cogSecVectorForProvenance(provenance, sourceClass),
+    cogsecVector: resolveIntakeCogSecVector(input),
     observability: {
       envelopeId: envelope.id,
       sourceClass,
@@ -260,7 +225,9 @@ export function createPooledIntakeScreeningService(
             policy.surfacePostures,
             input.surface,
           );
-          failureMode = surfacePosture.enforces ? 'enforce' : 'shadow';
+          failureMode = underlying.globalMode !== 'shadow' && surfacePosture.enforces
+            ? 'enforce'
+            : 'shadow';
         }
         options.onFailClosed?.({
           stage: 'escalation',

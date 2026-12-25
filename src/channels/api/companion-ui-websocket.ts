@@ -78,6 +78,8 @@ const RUNTIME_LIMITS = Object.freeze({
   /** A reverse proxy cuts a connection that has carried nothing for a while, often after a minute. */
   keepaliveMs: 25_000,
   maxPendingAudioFrames: 32,
+  /** A page keeps its microphone for a minute without a connection, and may notice later than the gateway that it has none. */
+  audioRemainsMs: 120_000,
 });
 /** What `session.ready` names as the device. */
 const OPERATOR_KEY_DEVICE = Object.freeze({ id: 'operator-key', label: 'Operator key' });
@@ -338,6 +340,11 @@ export class CompanionUiWebSocketAdapter {
   private readonly webSocketServer: WebSocketServer;
   private readonly activeSockets = new Map<WebSocket, BoundedWebSocketOutput>();
   private readonly pendingSockets = new Set<Duplex>();
+  /**
+   * Every page that may listen, and the conversation it belongs to. One person may have several of them open. One
+   * that has listened stays for a time after its connection: the page may come back for what was not answered.
+   */
+  private readonly listeners = new Map<CompanionUiAudioSocketSession, string>();
   private pendingUpgrades = 0;
   private stopped = false;
 
@@ -564,6 +571,8 @@ export class CompanionUiWebSocketAdapter {
 
   private attachDirectSocket(socket: WebSocket, session: DirectSession): void {
     const { attachment, companionId, physicalCeiling, principalId } = session;
+    // As in the store: a person has a thread of their own, and all operator keys share one.
+    const conversation = `${companionId} ${attachment?.channel.id ?? 'operator'}`;
     let closed = false;
     /** The last frame that configured the session. */
     let configured: CompanionUiSessionConfigureFrame | undefined;
@@ -599,7 +608,11 @@ export class CompanionUiWebSocketAdapter {
       clearInterval(keepalive);
       unsubscribeEvents?.();
       unsubscribeEvents = null;
-      audioSocket?.close(reason);
+      const listener = audioSocket;
+      listener?.close(reason);
+      if (listener?.hasListened) {
+        setTimeout(() => { this.listeners.delete(listener); }, RUNTIME_LIMITS.audioRemainsMs).unref();
+      } else if (listener) this.listeners.delete(listener);
       audioSocket = null;
       speech?.close();
       for (const { answered } of waitingForPong.splice(0)) answered();
@@ -699,8 +712,12 @@ export class CompanionUiWebSocketAdapter {
           reportFailure(error, { requestId: '', dispatching: true });
           return true;
         },
+        others: () => [...this.listeners]
+          .filter(([page, talksIn]) => page !== audioSocket && talksIn === conversation)
+          .map(([page]) => page),
         terminateSocket: reason => close(CLOSE.denied, reason),
       });
+      this.listeners.set(audioSocket, conversation);
     }
     // A store that has not answered by the next beat no longer vouches for this person.
     let unanswered = false;
@@ -835,7 +852,9 @@ export class CompanionUiWebSocketAdapter {
         const isTurn = companionUiPromptContent(frame) !== undefined;
         // A shard answers in writing only, and is shown nothing.
         const inPerson = isTurn && frame.resource !== 'shards.interact';
-        if (inPerson) audioSocket?.writesInstead();
+        if (inPerson) {
+          for (const [page, talksIn] of this.listeners) if (talksIn === conversation) page.writesInstead();
+        }
         const aloud = inPerson ? speech?.beginTurn(() => { interactions.interrupt(frame.requestId); }) : undefined;
         failure.aloud = aloud;
         const deltas = CompanionUiReplyDeltaStream.forFrame({

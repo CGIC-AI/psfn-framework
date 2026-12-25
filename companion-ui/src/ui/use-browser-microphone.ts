@@ -17,7 +17,6 @@ export type BrowserMicrophoneState = Readonly<{
 interface CaptureLike {
   startFromUserGesture(): Promise<void>;
   hold(): boolean;
-  pause(): Promise<boolean>;
   resume(): Promise<boolean>;
   stop(): Promise<void>;
 }
@@ -99,12 +98,6 @@ export function useBrowserMicrophone(
       setState(failedState('The connection was gone for a minute, so the microphone is off. Switch it on to go on talking.'));
     }, HOLD_MS);
   }, [stop]);
-
-  /**
-   * Has what was said so far written down, before the page gives up its connection. The microphone stays on.
-   * True when it now waits for `resume`.
-   */
-  const pause = useCallback(async () => await captureRef.current?.pause() ?? false, []);
 
   /** Lets a held microphone listen on the connection that is there now. */
   const resume = useCallback(async () => {
@@ -191,5 +184,5 @@ export function useBrowserMicrophone(
     wakeLockRef.current = null;
   }, []);
 
-  return { state, startFromUserGesture, hold, pause, resume, stop, supported } as const;
+  return { state, startFromUserGesture, hold, resume, stop, supported } as const;
 }

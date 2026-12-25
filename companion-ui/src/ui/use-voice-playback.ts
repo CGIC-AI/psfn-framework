@@ -12,6 +12,8 @@ export interface VoicePlaybackPresentation {
    * and the gap between two clips count, so that she can be stopped there.
    */
   readonly active: boolean;
+  /** A clip plays at this moment. */
+  readonly playing: boolean;
   /** Hears everything she says, for a mouth that follows the sound itself. Null until she may speak. */
   readonly analyser: AnalyserNode | null;
   /** False once it is known that this browser has no audio device for her. */
@@ -76,5 +78,5 @@ export function useVoicePlayback(
 
   const moreToCome = audible
     && (voicePlayback.bracketOpen || voicePlayback.queue.length > 0);
-  return { mouthOpen, active: playing || moreToCome, analyser, audible, prepare };
+  return { mouthOpen, active: playing || moreToCome, playing, analyser, audible, prepare };
 }

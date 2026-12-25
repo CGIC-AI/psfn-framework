@@ -111,11 +111,12 @@ describe('useVoicePlayback interruption bridge', () => {
     });
     const { result, rerender } = renderHook(({ state }) => useVoicePlayback(state.voicePlayback, store as never), { initialProps: { state: initial } });
     await waitFor(() => expect(sources).toHaveLength(1));
+    expect(result.current).toMatchObject({ active: true, playing: true });
     const between = next({ ...initial, voicePlayback: { ...initial.voicePlayback, queue: [] } }, 'audio-init');
     rerender({ state: between });
     act(() => sources[0]!.onended?.());
     await act(async () => undefined);
-    expect(result.current.active).toBe(true);
+    expect(result.current).toMatchObject({ active: true, playing: false });
     rerender({ state: next(between, 'audio-end') });
     expect(result.current.active).toBe(false);
   });

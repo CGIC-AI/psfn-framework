@@ -9,6 +9,14 @@ import {
 
 type SignedInStatus = Extract<FleetSessionStatus, { state: 'signed_in' }>;
 
+/** The gateway has answered: this person may talk to nobody. */
+export class NoCompanionError extends Error {
+  constructor() {
+    super('Cluster session has no authorized companions');
+    this.name = 'NoCompanionError';
+  }
+}
+
 export function useFleetRouting(input: {
   accessState: string;
   connect: (path: string, expectedAuthorityEpoch?: number) => Promise<boolean>;
@@ -79,7 +87,7 @@ export function useFleetRouting(input: {
     ) ?? nextRoster.companions.find(
       companion => companion.websocketPath === status.websocketPath,
     ) ?? nextRoster.companions[0];
-    if (!selected) throw new Error('Cluster session has no authorized companions');
+    if (!selected) throw new NoCompanionError();
     // From here on this load decides who is shown, and no longer a choice that is still connecting.
     selectionEpochRef.current += 1;
     setRoster(nextRoster.companions);

@@ -4,7 +4,7 @@ import { PcmAudioNotUnderstoodError, type PcmAudioStreamPort } from '../lib/api/
 import { useBrowserMicrophone } from './use-browser-microphone.js';
 
 const relay: PcmAudioStreamPort = {
-  start: async () => undefined,
+  start: async () => ({ id: 'mic' }),
   write: async () => undefined,
   stop: async () => undefined,
 };
@@ -13,7 +13,6 @@ function captureFixture() {
   return {
     startFromUserGesture: vi.fn(async () => undefined),
     hold: vi.fn(() => true),
-    pause: vi.fn(async () => true),
     resume: vi.fn(async () => true),
     stop: vi.fn(async () => undefined),
   };

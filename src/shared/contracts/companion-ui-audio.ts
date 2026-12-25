@@ -7,6 +7,23 @@ const MAX_SEQUENCE = 0xffff_ffff;
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
 
+const FOLLOWS = ':after:';
+
+/**
+ * The `requestId` of a stream that goes on where the stream `former` of a lost
+ * connection ended. It stands in the identifier because an older gateway closes
+ * the socket over a field that it does not know: to that one it is a name like any other.
+ */
+export function companionUiAudioStreamAfter(requestId: string, former: string): string {
+  return `${requestId}${FOLLOWS}${companionUiAudioStreamName(former).name}`;
+}
+
+/** The own name of a stream, and that of the one before it. */
+export function companionUiAudioStreamName(requestId: string): Readonly<{ name: string; former?: string }> {
+  const [name = requestId, former] = requestId.split(FOLLOWS, 2);
+  return former ? { name, former } : { name };
+}
+
 export type CompanionUiAudioControlFrame = Readonly<{
   schemaVersion: 1;
   type: 'audio.start' | 'audio.interrupt' | 'audio.stop';
@@ -20,7 +37,16 @@ export type CompanionUiAudioControlFrame = Readonly<{
  */
 export type CompanionUiAudioServerFrame = Readonly<{
   schemaVersion: 1;
-  type: 'audio.ready' | 'audio.turn.started' | 'audio.turn.ended' | 'audio.stopped' | 'audio.failed';
+  type: 'audio.ready';
+  requestId: string;
+  /**
+   * Only for a stream that follows another one: so many chunks of that one, counted from its first, hold
+   * nothing that may be said again. Absent where the gateway does not know.
+   */
+  taken?: number;
+}> | Readonly<{
+  schemaVersion: 1;
+  type: 'audio.turn.started' | 'audio.turn.ended' | 'audio.stopped' | 'audio.failed';
   requestId: string;
 }> | Readonly<{
   schemaVersion: 1;
@@ -113,12 +139,18 @@ export function parseCompanionUiAudioServerFrame(
   if (!isRecord(value) || value.schemaVersion !== 1 || !validRequestId(value.requestId)) {
     return undefined;
   }
+  if (value.type === 'audio.ready' && hasExactKeys(value, ['schemaVersion', 'type', 'requestId', 'taken'])
+    && Number.isSafeInteger(value.taken) && Number(value.taken) >= 0) {
+    return Object.freeze({
+      schemaVersion: 1, type: 'audio.ready', requestId: value.requestId, taken: Number(value.taken),
+    });
+  }
   if (['audio.ready', 'audio.turn.started', 'audio.turn.ended', 'audio.stopped', 'audio.failed']
     .includes(String(value.type))
     && hasExactKeys(value, ['schemaVersion', 'type', 'requestId'])) {
     return Object.freeze({
       schemaVersion: 1,
-      type: value.type as Extract<CompanionUiAudioServerFrame, { sequence?: never }>['type'],
+      type: value.type as Exclude<CompanionUiAudioServerFrame['type'], 'audio.ack'>,
       requestId: value.requestId,
     });
   }

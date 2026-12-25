@@ -588,7 +588,21 @@ Speech that cannot be transcribed ends listening and not the connection.
 `audio.failed` with the stream's `requestId` comes instead of `audio.ready` or
 `audio.stopped`, or at any time between them. What was understood before is still
 answered, sound that is on its way is ignored, and the page may start another
-stream. A refused or failed screening, lost authority, broken framing and more
+stream.
+
+A stream that goes on after a lost connection names the one before it in its
+`requestId`: `<own id>:after:<id of that stream>`. The gateway may still hold that
+connection open, because a network can vanish without a word. When it is ready for the
+new stream it stops the old one, lets it begin no other turn, takes over the complete
+utterances that wait there for one, and answers with a `taken` field in `audio.ready`:
+that many chunks of the old stream, counted from its first, came before its last utterance was
+complete. The page sends only what came after them. The gateway finds the old stream
+only in the same conversation, for as long as its socket lives and two minutes
+longer; without it there is no `taken`, and the page repeats nothing. An older gateway
+takes the identifier for a name like any other and sends no `taken` either; an older
+page names no stream and gets the `audio.ready` that it knows.
+
+A refused or failed screening, lost authority, broken framing and more
 utterances than may wait close the socket. Closing the socket ends the listening, not a reply that is already
 being written.
 
@@ -707,7 +721,8 @@ first, and each device remembers it for the person who switched it on.
 Each `audio-init` comes as soon as its sentence is written, before the sound of it
 is made: an open bracket means that she speaks or is about to. She can speak before
 the `result` frame of the turn. A WebSocket ping follows each `audio-end`, and the next
-sentence comes only when it is answered. A browser does that by itself.
+sentence comes only when it is answered. A browser does that by itself. The next sentence
+is made in the meantime, so that a line that is faster than her voice hears no pause.
 Web addresses, code and emoji are not read, and neither is what she does between
 asterisks: `*smiles softly*`, `*tilts her head*`, or a whole line of it. Other words
 between asterisks are stressed ones and are read with their sentence, and so are the
@@ -717,7 +732,8 @@ is read up to the last whole sentence that fits.
 **What stops her.** The next typed message or touch, the Stop button of the app
 (`conversation.interrupt` or `audio.interrupt`), words that are recognised while she can
 be heard, a `session.configure` without `speech.v1`, lost authority and the end of the
-socket. The request at the provider is cancelled, and a page that was told of her voice
+socket. The person's access is checked before the provider is asked for a sentence and
+again before the sentence is sent. The request at the provider is cancelled, and a page that was told of her voice
 gets `{"type":"action","data":"pause-audio"}` once. `audio.stop` does not stop her, and
 neither does noise without words. The gateway decides which words do, because it knows
 what the page has of her voice: the app sends nothing for them.
@@ -731,13 +747,14 @@ for the turn before it, and does not end the new one.
 **When somebody speaks before she does.** What the recogniser shows while somebody
 talks is a guess. It may grow and still be taken back, as after a cough, so it makes her
 wait and nothing more: while there is one she does not begin to speak, for 10 seconds
-after the last one at most. What becomes of the answer she is working on depends on when
-somebody began to talk:
+after the last one at most. The page does not say "Speaking" meanwhile, but she can be
+stopped already. What becomes of the answer she is working on depends on when somebody
+began to talk:
 
 - Within 2.5 seconds of a spoken turn, that turn may not have been over. The gateway
   keeps the end of what the model writes from the agent, tool calls included, for 30 to
-  40 seconds at most, and no longer than until something is written or touched on the
-  same page. When the new words are complete, she lets go of the answer, also where
+  40 seconds at most, and no longer than until something is written or touched on this
+  page or another one of the same conversation. When the new words are complete, she lets go of the answer, also where
   the page shows its beginning, and gives one to everything that was said. Where they
   come to nothing, the answer goes on as if nobody had spoken. An answer that was already
   complete is still read, and so is what she has to say to an earlier message.
@@ -748,6 +765,13 @@ The same holds in the middle of a reply where she is silent, as while a tool wor
 does not go on while somebody talks, and answers what they said after the reply. In the
 short pause before her next sentence she waits for them as well, and complete words stop
 her there.
+
+**When a spoken turn fails**, as when the model cannot be reached, the page gets a `result`
+frame with `internal_error`, says so, and goes on listening. The words stay in the chat as
+not answered. So it does for a sign-in linked to no contact, with `contact_unlinked` and an
+empty request id, where the page knows that code. The connection ends only where the person
+may no longer talk to her, where their words could not be checked, or where more was said
+than can wait.
 
 **When she is answering somebody else.** She has one conversation at a time, whether on
 a page or on another channel. What is said or written here in the meantime waits until
@@ -903,14 +927,16 @@ seconds ends the connection.
 
 A microphone that is on outlives the connection for up to a minute. It stays
 open, nobody hears it, and the page says so. On the next connection of the same
-person with the same companion it goes on, with the last two seconds it heard. After a
-minute it is off, and the page says that too. Another person, another companion
-and a signed-out page find it off. A shared screen or camera waits in the same way.
+person with the same companion it goes on, and first sends again what the gateway had not
+understood yet (`taken`, above), with what it heard in the meantime. So a sentence that was
+cut by a renewal, on this page or on another one, or by a short loss of the network is
+heard as a whole. The page keeps the last twelve seconds for that, in memory only, and sends
+nothing a third time. After a minute the microphone is off, and the page says that too. Another
+person, another companion, a person without a companion and a signed-out page find it off,
+and what it had heard is gone. A shared screen or camera waits in the same way.
 A page that listens renews its session in a pause: no words are being recognised,
-no reply is being written and she is not speaking. It first sends `audio.stop`, so
-that words nobody knew of yet are written down. If there were any, it goes on
-listening on the same connection and renews after the answer. A conversation without
-any pause is cut when three quarters of the session's idle time are over.
+no reply is being written and she is not speaking. A conversation without any pause is cut
+when three quarters of the session's idle time are over.
 
 The thread then comes from `conversation.history`
 (`lib/stream/thread-history.ts`). A `pending` message says that its reply is

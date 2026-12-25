@@ -24,10 +24,12 @@ interface Connection {
   /** The last `session.configure` asked for her voice. */
   hears: boolean;
   chunks: number;
+  /** So many of them are in messages already. */
+  taken: number;
+  /** The sound itself, in the order it came. */
+  readonly pcm: string[];
   /** The stream has failed; sound that was on its way is not answered. */
   deaf: boolean;
-  /** What was being said when the microphone goes off. */
-  lastWords: string;
   emit(event: unknown): void;
   send(frame: Record<string, unknown>): void;
 }
@@ -35,10 +37,16 @@ interface Connection {
 /** A gateway with ears and a voice, as far as the page can tell. */
 async function openPage(page: Page, idleMs = 3_600_000, sees = false) {
   const connections: Connection[] = [];
-  const state = { person: 'a'.repeat(64) };
+  const state = { person: 'a'.repeat(64), renews: true, refused: 0, answersAfterMs: 0 };
   await page.route('**/v1/fleet-auth/**', async route => {
     const name = new URL(route.request().url()).pathname.replace('/v1/fleet-auth/', '');
     const csrfToken = 'c'.repeat(43);
+    if (name === 'session/status') await new Promise(resolve => { setTimeout(resolve, state.answersAfterMs); });
+    if (name === 'session/refresh' && !state.renews) {
+      state.refused += 1;
+      await route.fulfill({ status: 503 });
+      return;
+    }
     const answers: Record<string, () => unknown> = {
       'session/status': () => ({
         schemaVersion: 1, state: 'signed_in', displayStateBinding: state.person, guestMode: 'disabled', websocketPath: PATH,
@@ -57,13 +65,14 @@ async function openPage(page: Page, idleMs = 3_600_000, sees = false) {
   await page.routeWebSocket('**/companion-ui/companions/*/ws', socket => {
     const send = (frame: Record<string, unknown>) => { socket.send(JSON.stringify({ schemaVersion: 1, ...frame })); };
     const connection: Connection = {
-      socket, controls: [], said: [], hears: false, chunks: 0, deaf: false, lastWords: '', send, emit: event => { send({ type: 'event', event }); },
+      socket, controls: [], said: [], hears: false, chunks: 0, taken: 0, pcm: [], deaf: false, send, emit: event => { send({ type: 'event', event }); },
     };
     connections.push(connection);
     socket.onMessage(raw => {
       if (typeof raw !== 'string') {
         if (connection.deaf) return;
         connection.chunks += 1;
+        connection.pcm.push(raw.subarray(9).toString('base64'));
         send({ type: 'audio.ack', requestId: connection.controls.at(-1)!.requestId, sequence: raw.readUInt32BE(5) });
         return;
       }
@@ -81,10 +90,8 @@ async function openPage(page: Page, idleMs = 3_600_000, sees = false) {
         connection.controls.push(frame);
         connection.deaf = false;
         const answer = { 'audio.start': 'audio.ready', 'audio.stop': 'audio.stopped' }[frame.type as string];
-        if (frame.type === 'audio.stop' && connection.lastWords) {
-          connection.emit({ type: 'message', data: { role: 'user', content: connection.lastWords, live: true } });
-        }
-        if (answer) send({ type: answer, requestId: frame.requestId });
+        const former = connections.find(({ controls }) => controls[0] && frame.requestId.endsWith(`:after:${controls[0].requestId.split(':')[0]}`));
+        if (answer) send({ type: answer, requestId: frame.requestId, ...(former ? { taken: former.taken } : {}) });
       } else {
         if (frame.resource === 'conversation.interact') connection.said.push(frame);
         const results: Record<string, unknown> = {
@@ -284,15 +291,43 @@ test('lets her go on when there was a sound while she is still writing', async (
   await expect.poll(() => connection.controls.map(control => control.type)).toEqual(['audio.start', 'audio.interrupt']);
 });
 
-test('renews the session in a pause of the conversation and goes on listening', async ({ page }) => {
+/** A microphone in the rain: no two moments of it sound the same. */
+async function hearRain(page: Page) {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const context = new AudioContext();
+      const rain = context.createBuffer(1, context.sampleRate * 60, context.sampleRate);
+      const samples = rain.getChannelData(0);
+      for (let index = 0; index < samples.length; index += 1) samples[index] = Math.random() - 0.5;
+      const source = new AudioBufferSourceNode(context, { buffer: rain, loop: true });
+      const line = context.createMediaStreamDestination();
+      source.connect(line);
+      source.start();
+      return line.stream;
+    };
+  });
+}
+
+/** What the second connection hears first is the end of what the first one heard. */
+function goesOnWith(first: Connection, second: Connection): number {
+  const from = first.pcm.indexOf(second.pcm[0]!);
+  expect(from).toBeGreaterThanOrEqual(0);
+  const again = first.pcm.length - from;
+  expect(second.pcm.slice(0, again)).toEqual(first.pcm.slice(from));
+  return again;
+}
+
+test('renews the session in a pause of the conversation, and what was said just then is heard again', async ({ page }) => {
+  await hearRain(page);
   const { connections } = await openPage(page, 8_000);
   await handsFree(page);
   await expect.poll(() => connections[0]!.chunks).toBeGreaterThan(20);
   // Due after four seconds. A page that thought a microphone too busy for it would wait for ten.
   await expect.poll(() => connections.length, { timeout: 8_000 }).toBe(2);
-  // What was said so far had been written down first.
-  expect(connections[0]!.controls.map(control => control.type)).toEqual(['audio.start', 'audio.stop']);
-  await expect.poll(() => connections[1]!.chunks).toBeGreaterThan(50);
+  await expect.poll(() => connections[1]!.chunks).toBeGreaterThan(300);
+  // Nobody had to end the stream for it.
+  expect(connections[0]!.controls.map(control => control.type)).toEqual(['audio.start']);
+  expect(goesOnWith(connections[0]!, connections[1]!)).toBeGreaterThan(100);
   expect(connections[1]!.controls.map(control => control.type)).toEqual(['audio.start']);
   expect(connections[1]!.hears).toBe(true);
   await expect(microphone(page)).toHaveAttribute('aria-pressed', 'true');
@@ -306,25 +341,56 @@ test('renews the session in a pause of the conversation and goes on listening', 
   expect(connections[2]!.controls).toEqual([]);
 });
 
-test('answers words that were being said when the session was due, and renews after that', async ({ page }) => {
-  const { connections } = await openPage(page, 8_000);
+test('waits with the renewal for words that are being said, and hears them again where it cannot wait', async ({ page }) => {
+  await hearRain(page);
+  const { connections } = await openPage(page, 16_000);
   const connection = connections[0]!;
   await handsFree(page);
-  connection.lastWords = 'What day is it';
-  const types = () => connection.controls.map(control => control.type);
-  await expect.poll(types, { timeout: 8_000 }).toEqual(['audio.start', 'audio.stop', 'audio.start']);
-  expect(connections).toHaveLength(1);
-  const heard = connection.chunks;
   const { requestId } = connection.controls[0]!;
   connection.send({ type: 'audio.turn.started', requestId });
-  connection.emit({ type: 'message', data: { role: 'user', content: 'What day is it', final: true } });
-  connection.emit({ type: 'message', data: { role: 'assistant', content: 'It is Friday.', final: true } });
+  connection.emit({ type: 'message', data: { role: 'user', content: 'Good morning', final: true } });
+  connection.emit({ type: 'message', data: { role: 'assistant', content: 'Good morning to you.', final: true } });
   connection.send({ type: 'audio.turn.ended', requestId });
-  connection.lastWords = '';
-  // It goes on listening on the same connection meanwhile.
-  await expect.poll(() => connection.chunks).toBeGreaterThan(heard + 20);
-  await expect.poll(() => connections.length, { timeout: 8_000 }).toBe(2);
-  await expect.poll(() => connections[1]!.chunks).toBeGreaterThan(20);
+  await expect(page.locator('.presence-subtitles')).toContainText('Good morning to you.');
+  const understood = connection.chunks;
+  connection.taken = understood;
+  connection.emit({ type: 'message', data: { role: 'user', content: 'What day', live: true } });
+  // Due after eight seconds, and after twelve it is time.
+  await page.waitForTimeout(8_500);
+  expect(connections).toHaveLength(1);
+  await expect.poll(() => connections.length, { timeout: 12_000 }).toBe(2);
+  expect(connection.controls.map(control => control.type)).toEqual(['audio.start']);
+  await expect.poll(() => connections[1]!.chunks).toBeGreaterThan(600);
+  const again = goesOnWith(connection, connections[1]!);
+  // Twelve seconds, with what was heard between the two connections.
+  expect(again).toBeGreaterThan(550);
+  expect(again).toBeLessThanOrEqual(600);
+  // What she has answered is not said to her again.
+  expect(connection.chunks - again).toBeGreaterThanOrEqual(understood);
+});
+
+test('says words again that another page has cut off with its renewal, also after some seconds without a connection', async ({ page }) => {
+  await hearRain(page);
+  const { connections, state } = await openPage(page);
+  await handsFree(page);
+  await expect.poll(() => connections[0]!.chunks).toBeGreaterThan(50);
+  connections[0]!.emit({ type: 'message', data: { role: 'user', content: 'What day', live: true } });
+  // The page asks three times on its way back.
+  state.answersAfterMs = 1_000;
+  await connections[0]!.socket.close({ code: 4401, reason: 'authority changed' });
+  await expect.poll(() => connections[1]?.chunks ?? 0, { timeout: 20_000 }).toBeGreaterThan(400);
+  expect(connections).toHaveLength(2);
+  // From the first moment on, and with what was said while nobody was there to hear it.
+  expect(goesOnWith(connections[0]!, connections[1]!)).toBe(connections[0]!.chunks);
+});
+
+test('leaves the microphone alone while the renewal keeps failing', async ({ page }) => {
+  const { connections, state } = await openPage(page, 8_000);
+  state.renews = false;
+  await handsFree(page);
+  await expect.poll(() => state.refused, { timeout: 25_000 }).toBeGreaterThan(2);
+  expect(connections).toHaveLength(1);
+  expect(connections[0]!.controls.map(control => control.type)).toEqual(['audio.start']);
   await expect(microphone(page)).toHaveAttribute('aria-pressed', 'true');
 });
 

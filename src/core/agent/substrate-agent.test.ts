@@ -2871,6 +2871,42 @@ describe('SubstrateAgent.handleMessage', () => {
     expect(device?.content).not.toContain('slow-dance');
   });
 
+  it('shows her a shared picture while the turn runs, and keeps nothing of it', async () => {
+    const sessionManager = fromAny<any, unknown>(makeMockSessionManager());
+    const eventBus = new EventBus();
+    const live: unknown[] = [];
+    eventBus.on('agent.turn.snapshot', (payload) => { live.push(structuredClone(payload)); });
+    const agent = new SubstrateAgent(eventBus, makeMockLLMProvider(), sessionManager, 'test', makeConfig());
+    agent.sight = fromPartial({
+      isShown: (messageId: string) => messageId.startsWith('msg-shown'),
+      contextBlock: async () => '<runtime_sight>\nTheir screen: a letter to Anna.\n</runtime_sight>',
+    });
+    const prompts: string[] = [];
+    const promptOf = (sent: Agent): void => { prompts.push(sent.state.systemPrompt); };
+
+    promptSpy.mockImplementationOnce(async function (this: Agent) {
+      promptOf(this);
+      this.state.messages.push(fromAny({
+        role: 'assistant', content: [{ type: 'text', text: 'A letter, then.' }], stopReason: 'stop', timestamp: 1,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } },
+      }));
+    });
+    await agent.handleMessage(makeMessage({ id: 'msg-shown' }));
+    promptSpy.mockImplementationOnce(async function (this: Agent) {
+      promptOf(this);
+      throw new Error('Request was aborted');
+    });
+    await expect(agent.handleMessage(makeMessage({ id: 'msg-shown-and-stopped' }))).rejects.toThrow('Request was aborted');
+
+    expect(prompts).toHaveLength(2);
+    for (const prompt of prompts) expect(prompt).toContain('a letter to Anna');
+    expect(sessionManager.recordTurn).toHaveBeenCalledTimes(2);
+    expect(live.length).toBeGreaterThan(0);
+    expect(JSON.stringify([
+      sessionManager.recordTurn.mock.calls, live, agent.getCurrentAuthoritativeSystemPrompt(),
+    ])).not.toContain('Anna');
+  });
+
   it('uses canonical contact key for continuity indexing and context lookup', async () => {
     const config = makeConfig();
     const sessionManager = makeMockSessionManager();
@@ -7638,6 +7674,177 @@ describe('SubstrateAgent internal state persistence', () => {
     await expect(agent.handleMessage(makeMessage({ id: 'persist-failure' })))
       .rejects.toBe(saveError);
     expect(save).toHaveBeenCalledOnce();
+  });
+});
+
+interface ScriptedMessage {
+  words?: string;
+  calls?: string;
+  /** The model writes the words and no more until its request is aborted. */
+  hangs?: boolean;
+}
+
+/** A model behind the real stream and the real agent loop, one entry per message it writes. */
+function makeScriptedModel(script: ScriptedMessage[]): LLMProviderPort {
+  const stream = vi.fn(async (_context: LLMContext, callbacks?: { onText?: (text: string) => void }, options?: { signal?: AbortSignal }) => {
+    const { words = '', calls, hangs } = script[stream.mock.calls.length - 1]!;
+    if (words) callbacks?.onText?.(words);
+    if (hangs) {
+      await new Promise((_resolve, reject) => {
+        options!.signal!.addEventListener('abort', () => { reject(new Error('This operation was aborted')); }, { once: true });
+      });
+    }
+    return {
+      content: words,
+      toolCalls: calls ? [{ id: `call-${calls}`, name: calls, input: {} }] : [],
+      model: 'deepseek/deepseek-v3.2', inputTokens: 1, outputTokens: 1,
+      stopReason: calls ? 'toolUse' : 'stop',
+    };
+  });
+  return { ...makeMockLLMProvider(), stream: fromAny(stream) };
+}
+
+function runRealPrompt(): void {
+  promptSpy.mockImplementationOnce(function (this: Agent, input, images) {
+    return realAgentPrompt.call(this, input, images);
+  });
+}
+
+const ON_A_PAGE = { source: 'companion-ui', companionUiPage: { heard: true, seen: true } } as const;
+
+describe('a turn that somebody calls off', () => {
+  function makeTurn(script: ScriptedMessage[]) {
+    const sessionManager = fromAny<any, unknown>(makeMockSessionManager());
+    const eventBus = new EventBus();
+    const agent = new SubstrateAgent(eventBus, makeScriptedModel(script), sessionManager, 'test', makeConfig());
+    agent.registerTool(makeExtendedProbeTool('garden_ledger'), 'core');
+    const written: string[] = [];
+    eventBus.on('agent.stream.delta', ({ text }) => { written.push(text); });
+    const called = new AbortController();
+    return { agent, eventBus, sessionManager, written, called };
+  }
+
+  it('asks no model once it is withdrawn, however far its preparation is', async () => {
+    const { agent, sessionManager, called } = makeTurn([{ words: 'Nobody hears this.' }]);
+    const prompts = promptSpy.mock.calls.length;
+    const buildContext = sessionManager.buildContext.getMockImplementation();
+    sessionManager.buildContext.mockImplementationOnce(async (...args: unknown[]) => {
+      called.abort('withdrawn');
+      return await buildContext(...args);
+    });
+
+    await expect(agent.handleMessage(makeMessage({ routing: ON_A_PAGE }), undefined, { signal: called.signal }))
+      .rejects.toThrow('Request was aborted');
+
+    expect(promptSpy.mock.calls.length).toBe(prompts);
+    expect(sessionManager.recordUserMessage).toHaveBeenCalledOnce();
+    expect(sessionManager.recordAssistantMessage).not.toHaveBeenCalled();
+    expect(sessionManager.recordTurn.mock.calls[0][0].status).toBe('failed');
+
+    // It was this turn only.
+    await expect(agent.handleMessage(makeMessage({ id: 'msg-2' }))).resolves.toMatchObject({ content: TEST_ASSISTANT_RESPONSE });
+  });
+
+  it('leaves the next turn what she had said and done when somebody stops her', async () => {
+    const { agent, sessionManager, written, called } = makeTurn([
+      { words: 'I write it down.', calls: 'garden_ledger' },
+      { words: 'And tomorrow we', hangs: true },
+    ]);
+    runRealPrompt();
+    const turn = agent.handleMessage(makeMessage({ routing: ON_A_PAGE }), undefined, { signal: called.signal });
+    await vi.waitFor(() => { expect(written.join('')).toBe('I write it down.\n\nAnd tomorrow we'); });
+    called.abort('client_disconnected');
+    // The gateway names the request as well, for the model run that is under way.
+    agent.abort('msg-1');
+
+    await expect(turn).rejects.toThrow('abort');
+    expect(sessionManager.recordToolObservation).toHaveBeenCalledOnce();
+    expect(sessionManager.recordToolObservation.mock.calls[0][1]).toMatchObject({ toolName: 'garden_ledger', content: 'ok' });
+    expect(sessionManager.recordAssistantMessage).toHaveBeenCalledOnce();
+    expect(sessionManager.recordAssistantMessage.mock.calls[0][1]).toBe('I write it down.\n\nAnd tomorrow we —');
+    expect(sessionManager.recordTurn.mock.calls[0][0]).toMatchObject({ status: 'failed' });
+  });
+
+  it('leaves only what she did when nobody had heard a word of it', async () => {
+    const { agent, sessionManager, written, called } = makeTurn([
+      { words: 'I write it down.', calls: 'garden_ledger' },
+      { words: 'And tomorrow we', hangs: true },
+    ]);
+    runRealPrompt();
+    const turn = agent.handleMessage(makeMessage({ routing: ON_A_PAGE }), undefined, { signal: called.signal });
+    await vi.waitFor(() => { expect(written.join('')).toContain('And tomorrow we'); });
+    called.abort('withdrawn');
+    agent.abort('msg-1');
+
+    await expect(turn).rejects.toThrow('abort');
+    expect(sessionManager.recordToolObservation).toHaveBeenCalledOnce();
+    expect(sessionManager.recordAssistantMessage).not.toHaveBeenCalled();
+  });
+
+  it('keeps no answer that was ready just when it was withdrawn', async () => {
+    const { agent, eventBus, sessionManager, called } = makeTurn([]);
+    mockAssistantResponse('Too late.');
+    eventBus.on('agent.turn.snapshot', ({ snapshot }) => {
+      if (snapshot.promptContext?.response) called.abort('withdrawn');
+    });
+
+    await expect(agent.handleMessage(makeMessage({ routing: ON_A_PAGE }), undefined, { signal: called.signal }))
+      .rejects.toThrow('Request was aborted');
+    expect(sessionManager.recordAssistantMessage).not.toHaveBeenCalled();
+  });
+
+  it('does not answer a picture with a notice that it cannot be seen', async () => {
+    const { agent, sessionManager, written, called } = makeTurn([{ words: 'That is a', hangs: true }]);
+    runRealPrompt();
+    const turn = agent.handleMessage(makeMessage({
+      routing: ON_A_PAGE,
+      attachments: [fromAny({ type: 'image', url: 'data:image/png;base64,aGVsbG8=', name: 'letter.png', contentType: 'image/png' })],
+    }), undefined, { signal: called.signal });
+    await vi.waitFor(() => { expect(written.join('')).toBe('That is a'); });
+    called.abort('client_disconnected');
+    agent.abort('msg-1');
+
+    await expect(turn).rejects.toThrow('abort');
+    expect(sessionManager.recordAssistantMessage.mock.calls.map((call: unknown[]) => call[1])).toEqual(['That is a —']);
+  });
+
+  it('honours a cancellation by its own id during the preparation as well', async () => {
+    const { agent, sessionManager } = makeTurn([]);
+    const prompts = promptSpy.mock.calls.length;
+    const buildContext = sessionManager.buildContext.getMockImplementation();
+    sessionManager.buildContext.mockImplementationOnce(async (...args: unknown[]) => {
+      expect(agent.cancelTurn('barge-in')).toEqual({ status: 'not_active' });
+      return await buildContext(...args);
+    });
+
+    await expect(agent.handleMessage(makeMessage(), undefined, { cancellationId: 'barge-in' }))
+      .rejects.toThrow('Request was aborted');
+    expect(promptSpy.mock.calls.length).toBe(prompts);
+    expect(sessionManager.recordAssistantMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('the reply to a page', () => {
+  async function replyTo(routing: SubstrateMessage['routing']) {
+    const sessionManager = fromAny<any, unknown>(makeMockSessionManager());
+    const agent = new SubstrateAgent(new EventBus(), makeScriptedModel([
+      { words: 'Watch me.', calls: 'garden_ledger' },
+      { calls: 'garden_ledger' },
+      { words: 'There, all done.' },
+    ]), sessionManager, 'test', makeConfig());
+    agent.registerTool(makeExtendedProbeTool('garden_ledger'), 'core');
+    runRealPrompt();
+    const response = await agent.handleMessage(makeMessage({ ...(routing ? { routing } : {}) }));
+    return { reply: response.content, kept: sessionManager.recordAssistantMessage.mock.calls[0][1] };
+  }
+
+  it('is everything she wrote, because the page shows and says it while she writes', async () => {
+    const whole = 'Watch me.\n\nThere, all done.';
+    await expect(replyTo(ON_A_PAGE)).resolves.toEqual({ reply: whole, kept: whole });
+  });
+
+  it('is her last message everywhere else', async () => {
+    await expect(replyTo(undefined)).resolves.toEqual({ reply: 'There, all done.', kept: 'There, all done.' });
   });
 });
 

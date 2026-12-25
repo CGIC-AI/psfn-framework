@@ -21,6 +21,7 @@ import type {
   AdaptiveToolDecisionTelemetry,
   AdaptiveToolSnapshotTelemetry,
 } from '../core/agent/adaptive-tools-telemetry.js';
+import type { TurnCallOffReason } from './contracts/channel-prompt-port.js';
 import type { CompletionHandoffRecord } from './contracts/completion-handoff.js';
 import type { HumanAttentionPressureEvent } from '../core/agent/fatigue/human-attention-pressure.js';
 import type { ReasoningEffortChange } from '../core/agent/reasoning-effort/runtime.js';
@@ -699,7 +700,7 @@ export interface EventMap {
   'agent.stream.thinking': { channelId: string; text: string } & EventCorrelationFields;
   'api.turn.abort': {
     channelId: string;
-    reason: 'timeout' | 'client_disconnected';
+    reason: TurnCallOffReason;
   } & EventCorrelationFields;
   'agent.toolcall.start': {
     channelId: string;

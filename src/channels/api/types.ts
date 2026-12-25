@@ -305,6 +305,8 @@ export type ApiCompanionUiShardActionRpcResult =
 
 export interface ApiChatCompletionCancelRpcParams {
   requestId: string;
+  /** Nobody has heard or read any of the reply, and a later turn answers this one as well. */
+  withdrawn?: boolean;
 }
 
 export interface ApiChatCompletionCancelRpcResult {

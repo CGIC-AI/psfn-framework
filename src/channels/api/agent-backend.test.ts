@@ -106,7 +106,7 @@ describe('AgentApiBackend testing-harness provenance', () => {
           manifestId: 'manifest-tool-matrix',
         },
       }),
-    }), undefined, undefined);
+    }), undefined, { signal: expect.any(AbortSignal) });
     const seedOptions = sessionManager.recordAssistantMessage.mock.calls[0]?.[5];
     expect(JSON.parse(seedOptions.metadata).testingHarness).toEqual({
       schemaVersion: 1,
@@ -195,7 +195,7 @@ describe('AgentApiBackend testing-harness provenance', () => {
           manifestId: 'shakedown:coverage:47023c9c-2a7e-4dad-b950-a8fe74608eee',
         },
       }),
-    }), undefined, undefined);
+    }), undefined, { signal: expect.any(AbortSignal) });
   });
 
   it('marks a world speaker the door classified as AI as machine intelligence on the split path (ugstg, mech8)', async () => {

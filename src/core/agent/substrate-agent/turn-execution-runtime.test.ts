@@ -763,6 +763,7 @@ function createRuntime(params: {
   );
   sessionManager.createCapturedSessionReads = vi.fn(createMockCapturedSessionReads);
   const runtime = {
+    calledOff: new AbortController().signal,
     eventBus: params.eventBus,
     costTelemetry: createEventBusCostTelemetryPort(params.eventBus),
     durableChargeRecorder: params.durableChargeRecorder ?? vi.fn(async () => undefined),

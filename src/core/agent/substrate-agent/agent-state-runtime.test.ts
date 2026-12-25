@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getLatestAssistantMessage, resolveContextWindow } from './agent-state-runtime.js';
+import { extractWholeReplyText, getLatestAssistantMessage, resolveContextWindow } from './agent-state-runtime.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 
 function makeConfig(overrides: Partial<SubstrateConfig> = {}): SubstrateConfig {
@@ -76,5 +76,47 @@ describe('getLatestAssistantMessage', () => {
       .toEqual([{ type: 'text', text: 'internal continuation' }]);
     expect(getLatestAssistantMessage(messages, 99)?.content)
       .toEqual([{ type: 'text', text: 'internal continuation' }]);
+  });
+});
+
+describe('extractWholeReplyText', () => {
+  const user = { role: 'user', content: 'dance for me' };
+  const result = { role: 'toolResult', content: [{ type: 'text', text: 'ok' }] };
+  const wrote = (text: string, calls = 0) => ({
+    role: 'assistant',
+    content: [
+      ...(text ? [{ type: 'text', text }] : []),
+      ...Array.from({ length: calls }, () => ({ type: 'toolCall', name: 'embody' })),
+    ],
+  });
+  const replyIn = (messages: unknown[], upperBoundExclusive?: number) => extractWholeReplyText({
+    messages, ...(upperBoundExclusive === undefined ? {} : { upperBoundExclusive }), logger: { warn: () => undefined },
+  });
+
+  it('joins what she wrote before and after her tools, in this turn only', () => {
+    expect(replyIn([
+      user, wrote('An older reply.', 1), result, wrote('With its end.'),
+      user, wrote('Watch me.', 2), result, result, wrote('', 1), result, wrote('There.'),
+    ])).toBe('Watch me.\n\nThere.');
+  });
+
+  it('is what she said before her last gesture when she adds nothing', () => {
+    expect(replyIn([user, wrote('Of course.', 1), result, wrote('')])).toBe('Of course.');
+  });
+
+  it('leaves out a message that a note corrected or a notice replaced', () => {
+    const note = { role: 'custom', type: 'systemNote', content: 'You wrote a tool call as text.' };
+    expect(replyIn([user, wrote('embody(wave)'), note, wrote('', 1), result, wrote('There.')])).toBe('There.');
+    expect(replyIn([user, wrote('embody(wave)'), wrote('That did not work.')])).toBe('That did not work.');
+  });
+
+  it('ends where she turns to internal notes', () => {
+    const whisper = { role: 'custom', type: 'internalWhisper', content: 'a reminder' };
+    expect(replyIn([user, wrote('Watch me.', 1), result, wrote('There.'), whisper, wrote('Noted.')], 4))
+      .toBe('Watch me.\n\nThere.');
+  });
+
+  it('is empty without a message of hers', () => {
+    expect(replyIn([user])).toBe('');
   });
 });

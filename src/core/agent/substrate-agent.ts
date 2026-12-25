@@ -206,6 +206,7 @@ import {
 import {
   deriveCharacterName as deriveCharacterNameForRuntime,
   extractResponseText as extractResponseTextForRuntime,
+  extractWholeReplyText as extractWholeReplyTextForRuntime,
   getLatestAssistantMessage as getLatestAssistantMessageForRuntime,
   resolveContextWindow as resolveContextWindowForRuntime,
 } from './substrate-agent/agent-state-runtime.js';
@@ -538,7 +539,13 @@ export class SubstrateAgent {
    * a no-op — it must never abort a newer turn (critical for rapid voice segment
    * turns, mmo9.8).
    */
-  private activeTurnCancellationId: string | null = null;
+  private activeTurnCancellation: { readonly id: string; readonly callOff: AbortController } | null = null;
+  /**
+   * What calls off each turn under way, by message id. A model runs for only a
+   * part of a turn: one that is called off before or between its runs has no
+   * run to abort, and must not begin the next one.
+   */
+  private readonly turnCallOffs = new Map<string, AbortController>();
   activeConcernProvider: ActiveConcernContextProvider | null = null;
   pendingFollowUpProvider: PendingFollowUpContextProvider | null = null;
   behavioralPatternProvider: BehavioralPatternContextProvider | null = null;
@@ -938,6 +945,10 @@ export class SubstrateAgent {
     }, undefined, {
       // z4vhu: a preempted background turn never takes the run slot afterwards.
       isCurrentTurnPreempted: () => this.backgroundTurnPreemption.isCurrentTurnPreempted(),
+      isCurrentTurnCalledOff: () => {
+        const turn = this.turnRunReservation.getCurrentOwnerAttribution()?.sourceId;
+        return turn !== undefined && this.turnCallOffs.get(turn)?.signal.aborted === true;
+      },
     });
 
     this.installRuntimeHooks();
@@ -1784,12 +1795,13 @@ export class SubstrateAgent {
     if (!cancellationId) {
       return { status: 'owner_mismatch' };
     }
-    if (this.activeTurnCancellationId === null) {
+    if (this.activeTurnCancellation === null) {
       return { status: 'not_active' };
     }
-    if (this.activeTurnCancellationId !== cancellationId) {
+    if (this.activeTurnCancellation.id !== cancellationId) {
       return { status: 'owner_mismatch' };
     }
+    this.activeTurnCancellation.callOff.abort();
     return this.abort();
   }
 
@@ -1858,16 +1870,17 @@ export class SubstrateAgent {
     // identity only when it carries one AND none is currently registered, and it
     // CLEARS only the identity it itself registered — leaving the genuinely
     // active run the sole owner of the cancellation identity.
-    const claimsCancellationIdentity =
-      cancellationId !== null && this.activeTurnCancellationId === null;
-    if (claimsCancellationIdentity) {
-      this.activeTurnCancellationId = cancellationId;
+    const callOff = new AbortController();
+    this.turnCallOffs.set(message.id, callOff);
+    if (cancellationId !== null) {
+      this.activeTurnCancellation ??= { id: cancellationId, callOff };
     }
     let detachCancelSignal: (() => void) | null = null;
-    if (turnControl?.signal && cancellationId !== null) {
+    if (turnControl?.signal) {
       const signal = turnControl.signal;
       const onAbort = (): void => {
-        this.cancelTurn(cancellationId);
+        callOff.abort(signal.reason);
+        if (cancellationId !== null) this.cancelTurn(cancellationId);
       };
       if (signal.aborted) {
         onAbort();
@@ -1879,6 +1892,7 @@ export class SubstrateAgent {
     try {
       return await this.handleMessageUnderReservationInner(
         message,
+        callOff.signal,
         deliveryLifecycle,
         turnControl?.conversationScope,
         turnControl?.precomputedNoReplyDisposition,
@@ -1889,14 +1903,14 @@ export class SubstrateAgent {
       detachCancelSignal?.();
       // Clear only the identity THIS turn registered. A concurrent throw-away
       // turn that never claimed the field must not clear the active turn's id.
-      if (claimsCancellationIdentity && this.activeTurnCancellationId === cancellationId) {
-        this.activeTurnCancellationId = null;
-      }
+      if (this.activeTurnCancellation?.callOff === callOff) this.activeTurnCancellation = null;
+      if (this.turnCallOffs.get(message.id) === callOff) this.turnCallOffs.delete(message.id);
     }
   }
 
   private async handleMessageUnderReservationInner(
     message: SubstrateMessage,
+    calledOff: AbortSignal,
     deliveryLifecycle?: TurnDeliveryLifecycle,
     conversationScope?: import('../session/conversation-scope.js').ConversationScope,
     precomputedNoReplyDisposition?: import('../../shared/contracts/participation-types.js').PrecomputedNoReplyDisposition,
@@ -1904,6 +1918,7 @@ export class SubstrateAgent {
     captureCompletedTurnEgressCustody?: CompletedTurnEgressCustodyCapture,
   ): Promise<AgentResponse> {
     const run = async (): Promise<AgentResponse> => handleMessageForTurn(createTurnExecutionRuntimeAdapter({
+      calledOff,
       eventBus: this.eventBus,
       costTelemetry: createEventBusCostTelemetryPort(this.eventBus),
       durableChargeRecorder: this.durableChargeRecorder,
@@ -2117,13 +2132,16 @@ export class SubstrateAgent {
           this.config,
           this.agent.state.model as { contextWindow?: unknown } | undefined,
         ),
-        extractResponseText: () => extractResponseTextForRuntime({
-          assistantMessage: getLatestAssistantMessageForRuntime(
-            this.agent.state.messages,
-            this.promptContextBuilder.getUserFacingBoundaryIndex(),
-          ),
-          logger: log,
-        }),
+        extractResponseText: () => {
+          const messages = this.agent.state.messages;
+          const upperBoundExclusive = this.promptContextBuilder.getUserFacingBoundaryIndex();
+          return message.routing?.companionUiPage
+            ? extractWholeReplyTextForRuntime({ messages, upperBoundExclusive, logger: log })
+            : extractResponseTextForRuntime({
+              assistantMessage: getLatestAssistantMessageForRuntime(messages, upperBoundExclusive),
+              logger: log,
+            });
+        },
         getLatestAssistantMessage: () => getLatestAssistantMessageForRuntime(
           this.agent.state.messages,
           this.promptContextBuilder.getUserFacingBoundaryIndex(),

@@ -1,6 +1,6 @@
 import { resolveProvenSpeakerContactId } from '../../session/speaker-attribution.js';
 import type { AgentMessage } from '../../../boundary/pi-agent/index.js';
-import { abortActiveAgentRun } from '../../../boundary/pi-agent/agent-loop-patch.js';
+import { AgentTurnCalledOffError, abortActiveAgentRun } from '../../../boundary/pi-agent/agent-loop-patch.js';
 import { classifyBroadcastDraft } from '../../../system/trust/broadcast-safety.js';
 import {
   emitTurnPerformance,
@@ -89,6 +89,8 @@ import {
   UNFULFILLED_IMAGE_EDIT_REQUEST_CORRECTION,
 } from '../../../primitives/images/attachment-claim-guard.js';
 import { stripBareGeneratedImageFileNameLines } from '../../../primitives/images/delivery-selection.js';
+import type { TurnCallOffReason } from '../../../shared/contracts/channel-prompt-port.js';
+import { markBrokenOff } from '../../../shared/utils/broken-off.js';
 import { stripLeadingHistoryStamps } from '../../../shared/utils/history-stamp-hygiene.js';
 import {
   detectsUnfinishedToolExecutionNarration,
@@ -1252,6 +1254,7 @@ export async function handleMessageForTurn(
       getLineage: runtime.getCurrentTurnDisclosureLineage,
     }, invokeWithCanary);
     assertForegroundWorkOwned(foregroundLease);
+    if (runtime.calledOff.aborted) throw new AgentTurnCalledOffError();
     const invocationResult = recoveredInvocationResult
       ?? preAuthoredInvocationResult
       ?? await invokeWithCompanionSocialCharge({
@@ -1267,6 +1270,8 @@ export async function handleMessageForTurn(
     assertForegroundWorkOwned(foregroundLease);
     pendingPaidDeliverables = scopedPendingPaidDeliverables;
     turnMessages = invocationResult.turnMessages;
+    // Nobody will ever get this answer: a later turn answers everything that was said.
+    if (runtime.calledOff.reason === ('withdrawn' satisfies TurnCallOffReason)) throw new AgentTurnCalledOffError();
     responseModel = invocationResult.responseModel;
     persistedUserMessageContent = invocationResult.persistedUserMessageContent;
     if (deferSessionEntryPersistence && userSessionEntryId == null) {
@@ -2138,6 +2143,31 @@ export async function handleMessageForTurn(
     // would destroy the source uniqueness gate and make recovery impossible.
     const completedSourceRecordExists = completedTurnRecordState.persisted
       || recoveredSourceRecord !== null;
+    if (runtime.calledOff.aborted && !completedSourceRecordExists && userSessionEntryId !== null) {
+      // The next turn has to know what this one did, and what she had said before somebody stopped her.
+      try {
+        if (toolResultCustody.size === 0) {
+          toolResultCustody = new Map(runtime.recordToolObservations(
+            message, turnSessionIdentity, turnId, requestId, observedFailureTurnMessages, trustLevel,
+          ).map(record => [record.ref, record]));
+        }
+        const wasRead = runtime.calledOff.reason === ('client_disconnected' satisfies TurnCallOffReason)
+          && !message.routing?.bufferedTextDelivery;
+        if (wasRead && assistantMessageContent && assistantSessionEntryId === null) {
+          assistantSessionEntryId = runtime.recordAssistantMessage(
+            message, turnSessionIdentity, turnId, requestId,
+            markBrokenOff(stripLeadingHistoryStamps(assistantMessageContent)), trustLevel, continuitySubjectKey,
+          );
+        }
+      } catch (recordError) {
+        log.warn('What a stopped turn did and said could not be recorded', {
+          channelId: message.channelId,
+          turnId,
+          requestId,
+          error: toErrorMessage(recordError),
+        });
+      }
+    }
     if (!completedSourceRecordExists) {
       await runtime.sessionManager.recordTurn(runtime.buildTurnRecord({
         message,

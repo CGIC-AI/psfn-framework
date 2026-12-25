@@ -22,6 +22,7 @@ describe('QueuedApiTurnCancellation', () => {
     expect(cancellation.cancel('timeout')).toEqual({ status: 'already_aborted' });
     expect(cancellation.claimTimeout()).toBe(false);
     expect(cancellation.cancellationReason).toBe('client_disconnected');
+    expect(cancellation.signal.reason).toBe('client_disconnected');
     expect(abortActiveTurn).not.toHaveBeenCalled();
   });
 });

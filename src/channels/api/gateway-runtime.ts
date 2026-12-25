@@ -13,6 +13,7 @@ import type {
   ApiServerRuntime,
   ApiTelemetryIngestRpcResult,
 } from './types.js';
+import type { TurnCallOffReason } from '../../shared/contracts/channel-prompt-port.js';
 import { monotonicEpochNowMs } from '../../shared/telemetry/turn-performance.js';
 import type { SatelliteRegistryProvider } from '../../shared/contracts/satellite-registry.js';
 import { resolveSharedSatelliteObservationDeliveries } from '../../shared/telemetry/sensor-ingest-port.js';
@@ -212,7 +213,10 @@ export class GatewayApiRuntime implements ApiServerRuntime {
       try {
         return await requestAgent<ApiChatCompletionCancelRpcResult>(
           'api.chat.cancel',
-          { requestId },
+          {
+            requestId,
+            ...(input.signal?.reason === ('withdrawn' satisfies TurnCallOffReason) ? { withdrawn: true } : {}),
+          },
         );
       } catch {
         return undefined;

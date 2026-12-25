@@ -106,6 +106,8 @@ export type TurnAdmissionSessionManager = TurnSessionManager & Pick<
 >;
 
 export interface TurnExecutionRuntime {
+  /** Aborts when somebody stops or withdraws this turn; its reason is a TurnCallOffReason where the caller gave one. */
+  calledOff: AbortSignal;
   eventBus: EventBus;
   costTelemetry: CostTelemetryPort;
   durableChargeRecorder?: DurableRunChargeRecorder | null;

@@ -107,7 +107,9 @@ export const agentMethodParamDecoders = {
       receivedMonotonicAtMs: Type.Number(), receivedTimestampMs: Type.Number(),
     })),
   })),
-  'api.chat.cancel': agentDecoder('api.chat.cancel', strictObject({ requestId: nonEmptyCanonicalString })),
+  'api.chat.cancel': agentDecoder('api.chat.cancel', strictObject({
+    requestId: nonEmptyCanonicalString, withdrawn: optionalBoolean,
+  })),
   'api.companion-ui.shard.action': agentDecoder('api.companion-ui.shard.action', strictObject({
     requestId: nonEmptyCanonicalString, principal: apiPrincipal, headers: stringRecord,
     browserAttachment: unknownRecord, companionUiCapability: unknownRecord,

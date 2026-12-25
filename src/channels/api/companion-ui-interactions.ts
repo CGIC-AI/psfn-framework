@@ -1,3 +1,4 @@
+import type { TurnCallOffReason } from '../../shared/contracts/channel-prompt-port.js';
 /**
  * The prompt turns one Companion UI socket is running, by request id. Each
  * socket holds its own instance, so a turn is keyed by its owning socket as
@@ -19,9 +20,9 @@ export class CompanionUiInteractions {
   }
 
   /** False when this socket is not running that turn, whoever else may be. */
-  interrupt(interactionId: string): boolean {
+  interrupt(interactionId: string, reason: TurnCallOffReason = 'client_disconnected'): boolean {
     const controller = this.active.get(interactionId);
-    controller?.abort('Companion UI interaction interrupted');
+    controller?.abort(reason);
     return controller !== undefined;
   }
 }

@@ -98,6 +98,7 @@ import {
   monotonicEpochNowMs,
 } from '../../shared/telemetry/turn-performance.js';
 import { createComponentLogger } from '../../shared/logger.js';
+import type { TurnCallOffReason } from '../../shared/contracts/channel-prompt-port.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import type { RequestCapabilityVerifier } from '../../boundary/fleet-auth/request-capability.js';
 import {
@@ -118,7 +119,6 @@ import { dispatchCompanionUiShardFrame } from './companion-ui-shard-dispatch.js'
 import { readCompanionUiThreadHistory, type UnsettledThreadMessage } from './companion-ui-thread-history.js';
 import {
   type ActiveApiTurnRequest,
-  type ApiTurnCancellationReason,
   QueuedApiTurnCancellation,
 } from './turn-cancellation.js';
 
@@ -356,7 +356,7 @@ export class AgentApiBackend {
     const cancelled = await this.cancelActiveRequest(
       params.requestId,
       active,
-      'client_disconnected',
+      params.withdrawn ? 'withdrawn' : 'client_disconnected',
     );
     return { cancelled };
   }
@@ -364,7 +364,7 @@ export class AgentApiBackend {
   private async cancelActiveRequest(
     requestId: string,
     active: ActiveApiTurnRequest,
-    reason: ApiTurnCancellationReason,
+    reason: TurnCallOffReason,
   ): Promise<boolean> {
     let abortResult: SubstrateAgentAbortResult | null = null;
     try {
@@ -696,9 +696,13 @@ export class AgentApiBackend {
       const turnPromise = this.agentLoop.handleMessage(
         turnMessage,
         undefined,
-        pendingTurn.value.conversationScope
-          ? { conversationScope: pendingTurn.value.conversationScope }
-          : undefined,
+        {
+          // Reaches the turn while it is still being prepared, when there is no model run to abort.
+          signal: activeRequest.signal,
+          ...(pendingTurn.value.conversationScope
+            ? { conversationScope: pendingTurn.value.conversationScope }
+            : {}),
+        },
       );
       turn = turnPromise;
       turnCompletion.attachFallback(turnPromise);

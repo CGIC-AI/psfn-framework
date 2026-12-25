@@ -1,17 +1,16 @@
 import type { SubstrateAgentAbortResult } from '../../core/agent/substrate-agent.js';
-
-export type ApiTurnCancellationReason = 'timeout' | 'client_disconnected';
+import type { TurnCallOffReason } from '../../shared/contracts/channel-prompt-port.js';
 
 export interface ActiveApiTurnRequest {
   readonly channelId: string;
-  cancel(reason: ApiTurnCancellationReason): SubstrateAgentAbortResult;
+  cancel(reason: TurnCallOffReason): SubstrateAgentAbortResult;
 }
 
 /** Owns first-wins cancellation state while an API turn moves from queue to agent. */
 export class QueuedApiTurnCancellation implements ActiveApiTurnRequest {
   private readonly controller = new AbortController();
   private phase: 'queued' | 'active' = 'queued';
-  private reason: ApiTurnCancellationReason | null = null;
+  private reason: TurnCallOffReason | null = null;
 
   constructor(
     private resolvedChannelId: string,
@@ -26,7 +25,7 @@ export class QueuedApiTurnCancellation implements ActiveApiTurnRequest {
     return this.controller.signal;
   }
 
-  get cancellationReason(): ApiTurnCancellationReason | null {
+  get cancellationReason(): TurnCallOffReason | null {
     return this.reason;
   }
 
@@ -44,10 +43,10 @@ export class QueuedApiTurnCancellation implements ActiveApiTurnRequest {
     return true;
   }
 
-  cancel(reason: ApiTurnCancellationReason): SubstrateAgentAbortResult {
+  cancel(reason: TurnCallOffReason): SubstrateAgentAbortResult {
     if (this.controller.signal.aborted) return { status: 'already_aborted' };
     this.reason ??= reason;
-    this.controller.abort();
+    this.controller.abort(this.reason);
     if (this.phase === 'queued') return { status: 'signaled' };
     return this.abortActiveTurn(this.resolvedChannelId);
   }

@@ -137,14 +137,24 @@ export class AgentRunPreemptedError extends Error {
   }
 }
 
+/** The turn was called off while no model ran for it; it ends like an aborted run. */
+export class AgentTurnCalledOffError extends Error {
+  constructor() {
+    super('Request was aborted');
+    this.name = 'AgentTurnCalledOffError';
+  }
+}
+
 /**
- * Run-slot preemption hooks injected by the owning runtime (z4vhu). The
- * boundary only knows lane-class strings from the request context; the runtime
- * owns the priority policy and which turns are preempted.
+ * Run-slot hooks injected by the owning runtime (z4vhu). The boundary only
+ * knows lane-class strings from the request context; the runtime owns the
+ * priority policy and which turns are preempted or called off.
  */
 export interface AgentRunPreemptionHooks {
   /** True when the turn calling prompt() was preempted before it started its run. */
   isCurrentTurnPreempted(): boolean;
+  /** True when somebody stopped or withdrew the turn calling prompt() before it started its run. */
+  isCurrentTurnCalledOff(): boolean;
 }
 
 /**
@@ -358,6 +368,14 @@ export function installAgentToolSchedulerPatch(
               : new Error(String(event.error));
             terminalStreamError = normalizedError;
             sawTerminalStreamError = true;
+            // The provider stream of an aborted run ends in an error, not in a
+            // message. What was written by then may have been read or heard.
+            const written = partial?.role === 'assistant'
+              ? partial.content.filter(block => block.type === 'text' && block.text.trim().length > 0)
+              : [];
+            if (abortController.signal.aborted && partial?.role === 'assistant' && written.length > 0) {
+              this._state.messages = [...this._state.messages, { ...partial, content: written, stopReason: 'aborted' }];
+            }
             partial = null;
             this._state.errorMessage = normalizedError.message;
             break;
@@ -402,7 +420,7 @@ export function installAgentToolSchedulerPatch(
         if (!onlyEmpty) {
           this._state.messages = [...this._state.messages, partial];
         } else if (abortController.signal.aborted) {
-          throw new Error('Request was aborted');
+          throw new AgentTurnCalledOffError();
         }
       }
     } catch (error) {
@@ -440,6 +458,9 @@ export function installAgentToolSchedulerPatch(
     agent.prompt = (async (...args: Parameters<Agent['prompt']>): Promise<void> => {
       if (runPreemption.isCurrentTurnPreempted()) {
         throw new AgentRunPreemptedError();
+      }
+      if (runPreemption.isCurrentTurnCalledOff()) {
+        throw new AgentTurnCalledOffError();
       }
       await stockPrompt(...args);
     }) as Agent['prompt'];

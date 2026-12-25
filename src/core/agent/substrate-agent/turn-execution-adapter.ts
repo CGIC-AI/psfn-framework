@@ -167,6 +167,7 @@ interface TurnExecutionAdapterCallbacks {
 }
 
 export interface TurnExecutionAdapterOptions {
+  calledOff: AbortSignal;
   eventBus: EventBus;
   costTelemetry: CostTelemetryPort;
   durableChargeRecorder?: DurableRunChargeRecorder | null;
@@ -224,6 +225,7 @@ export function createTurnExecutionRuntimeAdapter(
   options: TurnExecutionAdapterOptions,
 ): TurnAdmissionRuntime {
   return {
+    calledOff: options.calledOff,
     eventBus: options.eventBus,
     costTelemetry: options.costTelemetry,
     durableChargeRecorder: options.durableChargeRecorder ?? null,

@@ -67,6 +67,10 @@ export function createEventBridge(agent: Agent, eventBus: EventBus): EventBridge
   // left by an aborted block is discarded, never flushed into a later block's
   // stream.
   let activeTextStripper: StreamingHistoryStampStripper | null = null;
+  // Whoever reads the stream reads one text, whatever she did between two parts
+  // of it: a later message of the same turn begins a new paragraph.
+  let turnWithText: string | undefined;
+  let messageBegins = false;
   const contextStack: Array<{
     token: number;
     channelId: string;
@@ -109,8 +113,12 @@ export function createEventBridge(agent: Agent, eventBus: EventBus): EventBridge
         : (originType ?? callType ?? 'tool'),
       originStage: originStage ?? purpose ?? eventPurpose,
     });
-    const emitTextDelta = (text: string): void => {
-      if (text.length === 0) return;
+    const emitTextDelta = (delta: string): void => {
+      // What she writes in answer to internal notes is not part of the reply (psfn-framework-ay73).
+      if (delta.length === 0 || hasLeftUserFacingPart(agent)) return;
+      const text = messageBegins && turnId !== undefined && turnWithText === turnId ? `\n\n${delta}` : delta;
+      messageBegins = false;
+      turnWithText = turnId;
       void eventBus.emit('agent.stream.delta', {
         channelId,
         text,
@@ -137,6 +145,7 @@ export function createEventBridge(agent: Agent, eventBus: EventBus): EventBridge
         // What a message that broke off still held back stays with it.
         pseudoToolCallGuard.flush();
         activeTextStripper = null;
+        messageBegins = true;
         break;
       case 'message_end':
         // The provider stream adapter sends no text_end, so this is where a
@@ -281,6 +290,11 @@ export function createEventBridge(agent: Agent, eventBus: EventBus): EventBridge
       unsub();
     },
   };
+}
+
+function hasLeftUserFacingPart(agent: Agent): boolean {
+  const state = agent.state as { userFacingBoundaryIndex?: number | null };
+  return typeof state.userFacingBoundaryIndex === 'number';
 }
 
 function resolveShardId(channelId: string): string | undefined {

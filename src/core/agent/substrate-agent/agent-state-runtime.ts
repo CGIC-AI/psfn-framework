@@ -89,3 +89,31 @@ export function extractResponseText(input: {
   input.logger.warn('No assistant message found in agent state after prompt');
   return '';
 }
+
+/**
+ * Everything she wrote in this reply: the latest message and, before it, each
+ * one whose tool results it goes on from. A page shows and speaks her words
+ * while she writes them, so what she says before a gesture is part of what she
+ * said. A message that was corrected is not: its correction comes from a note,
+ * and a notice of the runtime follows it directly.
+ */
+export function extractWholeReplyText(input: {
+  messages: readonly unknown[];
+  upperBoundExclusive?: number;
+  logger: AgentStateRuntimeLogger;
+}): string {
+  const messages = input.messages as readonly { role: string }[];
+  const latest = getLatestAssistantMessage(messages, input.upperBoundExclusive);
+  const parts = [extractResponseText({ assistantMessage: latest, logger: input.logger })];
+  let index = latest ? messages.lastIndexOf(latest) - 1 : -1;
+  while (messages[index]?.role === 'toolResult') {
+    while (messages[index]?.role === 'toolResult') index -= 1;
+    const earlier = messages[index];
+    if (earlier?.role !== 'assistant') break;
+    parts.unshift((earlier as AssistantMessage).content
+      .flatMap(block => block.type === 'text' ? [block.text] : [])
+      .join(''));
+    index -= 1;
+  }
+  return parts.filter(part => part.trim().length > 0).join('\n\n');
+}

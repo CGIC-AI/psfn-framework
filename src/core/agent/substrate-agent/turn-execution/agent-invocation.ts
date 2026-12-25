@@ -794,7 +794,7 @@ export async function invokeAgentForTurn(input: {
       ),
     });
   } catch (error) {
-    if (!isVisionTurn) {
+    if (!isVisionTurn || runtime.calledOff.aborted) {
       throw error;
     }
     const errorMessage = sanitizeDiagnosticText(toErrorMessage(error));
@@ -1221,6 +1221,7 @@ export async function invokeAgentForTurn(input: {
         });
       }
     } catch (error) {
+      if (runtime.calledOff.aborted) throw error;
       const sanitizedRecoveryError = sanitizeDiagnosticText(toErrorMessage(error));
       recoveryErrorMessage = VISION_RECOVERY_FAILURE_DIAGNOSTIC;
       log.warn('Vision recovery replay failed; applying runtime fallback reply', {

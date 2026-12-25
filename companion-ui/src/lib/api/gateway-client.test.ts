@@ -600,6 +600,7 @@ describe('a turn without words', () => {
     socket.message(said('user', 'hello'));
     socket.message(said('assistant', 'Hello.'));
     socket.message(audioFrame('audio.turn.ended', 'mic-1'));
+    await flushAsyncMessage();
     // Nobody waits for words after a touch.
     client.sendTouchInteraction(pat);
     socket.message(reply('touch-1', ''));
@@ -609,28 +610,33 @@ describe('a turn without words', () => {
     ]);
   });
 
-  it('leaves the page waiting for what she has yet to answer', async () => {
+  it.each([['a nod', ''], ['words', 'Yes.']])('leaves the page waiting for what she has yet to answer after %s', async (_, answer) => {
     const socket = new FakeSocket();
-    const client = await connectClient(socket, ['mic-1', 'touch-1', 'turn-1', 'turn-2']);
+    const client = await connectClient(socket, ['mic-1', 'touch-1', 'turn-1', 'turn-2', 'turn-3', 'turn-4']);
     const store = new HubStreamStore(client);
     await microphoneOn(client, socket, 'mic-1');
-    const phaseAfter = async (frame: Record<string, unknown>) => {
-      socket.message(frame);
+    const phaseAfter = async (...frames: ReadonlyArray<Record<string, unknown>>) => {
+      for (const frame of frames) socket.message(frame);
       await flushAsyncMessage();
       return store.snapshot().phase;
     };
     client.sendTouchInteraction(pat);
     client.sendUserText('and a question');
-    expect(await phaseAfter(reply('touch-1', ''))).toBe('responding');
+    expect(await phaseAfter(reply('touch-1', answer))).toBe('responding');
     expect(await phaseAfter(audioFrame('audio.turn.started', 'mic-1'))).toBe('responding');
-    expect(await phaseAfter(reply('turn-1', ''))).toBe('responding');
+    expect(await phaseAfter(reply('turn-1', answer))).toBe('responding');
     client.sendUserText('and another');
-    expect(await phaseAfter(audioFrame('audio.turn.ended', 'mic-1'))).toBe('responding');
-    expect(await phaseAfter(reply('turn-2', ''))).toBe('listening');
+    expect(await phaseAfter(...answer ? [said('assistant', answer)] : [], audioFrame('audio.turn.ended', 'mic-1'))).toBe('responding');
+    expect(await phaseAfter(reply('turn-2', answer))).toBe('listening');
+    client.sendUserText('one that is stopped');
+    client.sendUserText('and one behind it');
+    client.interrupt();
+    expect(await phaseAfter({ schemaVersion: 1, type: 'result', requestId: 'turn-3', ok: false, error: { code: 'cancelled' } })).toBe('responding');
+    expect(await phaseAfter(reply('turn-4', answer))).toBe('listening');
     store.destroy();
   });
 
-  it('ends the waiting for a shard, and not in a thread that was left meanwhile', async () => {
+  it.each([['before', true], ['after', false]])('ends the waiting for a shard, and not in a thread that was left and is answered %s it', async (_, before) => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, ['turn-1', 'list-1', 'history-1', 'shard-1']);
     const store = new HubStreamStore(client);
@@ -644,7 +650,7 @@ describe('a turn without words', () => {
     client.selectShard('a');
     await result('history-1', []);
     client.sendUserText('question for the shard');
-    socket.message(reply('turn-1', ''));
+    if (before) socket.message(reply('turn-1', ''));
     await flushAsyncMessage();
     expect(store.snapshot().phase).toBe('responding');
     await result('shard-1', {

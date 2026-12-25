@@ -758,7 +758,7 @@ function applyInboundMessage(
     case 'assistant.interrupted':
       return {
         ...base,
-        phase: 'interrupted',
+        phase: message.more ? 'responding' : 'interrupted',
         // What somebody has read stays where it is, and she remembers it like this.
         messages: base.liveAssistant ? [...base.messages, {
           ...base.liveAssistant, content: markBrokenOff(base.liveAssistant.content), live: false, final: true,
@@ -1027,9 +1027,9 @@ function applyConversationMessage(
     };
   }
 
-  // She has finished without words: what was streamed goes, and nobody waits for an answer any more.
+  // She has finished without words: what was streamed goes, and nobody waits for this answer any more.
   if (message.data.role === 'assistant' && !streamMessage.content) {
-    return { ...state, phase: 'listening', liveAssistant: null };
+    return { ...state, phase: message.data.more ? 'responding' : 'listening', liveAssistant: null };
   }
 
   if (message.data.role === 'user' && streamMessage.live && !streamMessage.final) {
@@ -1049,7 +1049,7 @@ function applyConversationMessage(
   const messages = [...state.messages, { ...streamMessage, live: false, final: true }];
   return {
     ...state,
-    phase: message.data.role === 'assistant' ? 'listening' : 'responding',
+    phase: message.data.role === 'assistant' && !message.data.more ? 'listening' : 'responding',
     liveUser: message.data.role === 'user' ? null : state.liveUser,
     liveAssistant: message.data.role === 'assistant' ? null : state.liveAssistant,
     messages,

@@ -724,6 +724,8 @@ export class CompanionGatewayClient {
       // Only a spoken turn answers in events.
       if (event.type === 'message' && event.data.role === 'assistant') {
         this.spokenWords = event.data.live === true && event.data.final !== true;
+        // Its own turn ends only after these words.
+        if (event.data.final) Object.assign(event.data, this.stillOpen(null));
       }
       this.emitInbound(event);
       return false;
@@ -782,7 +784,7 @@ export class CompanionGatewayClient {
     this.pending.delete(requestId);
     this.stoppedReplies.delete(requestId);
     this.replyStreams.delete(requestId);
-    this.emitInbound({ type: 'assistant.interrupted', sessionId: this.session.sessionId ?? '' });
+    this.emitInbound({ type: 'assistant.interrupted', sessionId: this.session.sessionId ?? '', ...this.stillOpen() });
     return false;
   }
 
@@ -1015,7 +1017,7 @@ export class CompanionGatewayClient {
 
   /** Shows what she answered in the end. */
   private finish(content: string, streamed = false): void {
-    if (content) this.emitInbound({ type: 'message', data: { role: 'assistant', content, final: true } });
+    if (content) this.emitInbound({ type: 'message', data: { role: 'assistant', content, final: true, ...this.stillOpen() } });
     else this.finishWithoutWords(streamed);
   }
 
@@ -1024,12 +1026,20 @@ export class CompanionGatewayClient {
    * goes, and nobody waits for her any more, unless she has something else to answer.
    */
   private finishWithoutWords(streamed = false): void {
-    const waiting = this.awaitingWords && !this.spokenTurn && !this.runningInteraction();
-    if (streamed || waiting) this.emitInbound({ type: 'message', data: { role: 'assistant', content: '', final: true } });
+    const open = this.stillOpen();
+    const waiting = this.awaitingWords && !open.more;
+    if (streamed || waiting) this.emitInbound({ type: 'message', data: { role: 'assistant', content: '', final: true, ...open } });
+  }
+
+  /** Whether she has something else to answer here, after what has just ended. */
+  private stillOpen(spokenTurn = this.spokenTurn): { more?: true } {
+    const running = this.runningInteraction();
+    return spokenTurn || (running && running.shardId === this.session.activeShardId) ? { more: true } : {};
   }
 
   private emitInbound(message: HubToClientMessage): void {
-    if (message.type === 'message' && message.data.final) this.awaitingWords = message.data.role === 'user';
+    if (message.type === 'message' && message.data.final) this.awaitingWords = message.data.role === 'user' || message.data.more === true;
+    if (message.type === 'assistant.interrupted' && message.more) this.awaitingWords = true;
     this.emit('inbound', { message });
   }
 

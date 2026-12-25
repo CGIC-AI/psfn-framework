@@ -128,6 +128,8 @@ export interface MessageEvent {
     content: string;
     live?: boolean;
     final?: boolean;
+    /** She has something else to answer after this. The gateway does not send it; the client knows. */
+    more?: boolean;
   };
 }
 
@@ -175,6 +177,8 @@ export interface RelayRequestErrorMessage {
 export interface AssistantInterruptedCompatMessage {
   type: 'assistant.interrupted';
   sessionId: string;
+  /** As in {@link MessageEvent}. */
+  more?: boolean;
 }
 
 export interface PongMessage {

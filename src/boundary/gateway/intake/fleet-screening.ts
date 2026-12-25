@@ -407,9 +407,16 @@ export async function composeGatewayIntakeScreeningRuntime(
     const observations = createObservationQueue<IntakeSourceClass>({
       maxItems: screeningPolicy.screeningPool.maxQueueDepth,
       maxBytes: MAX_OBSERVED_BYTES,
-      execute: observe => pool.run(streamKey, observe),
-      onLost: (sourceClass, error) => {
-        onFailClosed({ stage: 'escalation', sourceClass, error, timestamp: Date.now() });
+      // A check that hangs counts as lost at the deadline, but it keeps its
+      // worker until it really ends.
+      execute: observe => pool.run(streamKey, observe, {
+        deadlineMs: screeningPolicy.screeningPool.itemDeadlineMs,
+      }),
+      ...(companionId ? { companionId } : {}),
+      onLost: (sourceClass, how, error) => {
+        // Logged, as before: a picture that could not be checked never alerted.
+        if (sourceClass === 'image_ocr') return;
+        onFailClosed({ stage: `observation_${how}`, sourceClass, error, timestamp: Date.now() });
       },
     });
     observationQueues.push(observations);

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { logger } from '../../shared/logger.js';
 import { createObservationQueue } from './observation-queue.js';
 
 const UNBOUNDED = { maxItems: 100, maxBytes: 1_000_000 };
@@ -22,7 +23,8 @@ describe('createObservationQueue', () => {
 
     const observation = queue.run('message', async () => { order.push('observed'); });
     order.push('caller');
-    await Promise.resolve();
+    // A caller takes several steps before it has handed its answer on.
+    for (let step = 0; step < 50; step += 1) await Promise.resolve();
     order.push('caller continued');
     await observation;
 
@@ -82,15 +84,48 @@ describe('createObservationQueue', () => {
     await expect(queue.run('image', async () => 'second', 200)).resolves.toBe('second');
   });
 
-  it('leaves the order to the executor it is given', async () => {
-    const executed: string[] = [];
+  it('names what it loses and says whether that was dropped or failed', async () => {
+    const written = vi.spyOn(logger, 'write');
+    const onLost = vi.fn();
     const queue = createObservationQueue({
-      ...UNBOUNDED,
-      execute: async observe => { executed.push('pool'); return await observe(); },
+      maxItems: 1, maxBytes: 1_000, companionId: 'companion-a', onLost,
     });
 
-    await expect(queue.run('message', async () => 'checked')).resolves.toBe('checked');
-    expect(executed).toEqual(['pool']);
+    const failed = queue.run('message', async () => { throw new Error('store is away'); }, 10, 'envelope-1');
+    await queue.run('message', async () => 'never', 10, 'envelope-2');
+    await failed;
+
+    const lines = written.mock.calls.map(([info]) => info as Record<string, unknown>);
+    written.mockRestore();
+    const lost = { purpose: 'message', companionId: 'companion-a' };
+    expect(lines).toEqual([
+      expect.objectContaining({
+        ...lost, message: 'CogSec observation dropped', envelopeId: 'envelope-2', reason: 'queue_full',
+      }),
+      expect.objectContaining({
+        ...lost, message: 'CogSec observation failed', envelopeId: 'envelope-1', error: new Error('store is away'),
+      }),
+    ]);
+    expect(onLost.mock.calls).toEqual([
+      ['message', 'dropped', 'queue_full'],
+      ['message', 'failed', 'store is away'],
+    ]);
+  });
+
+  it('gives a shared pool one observation at a time', async () => {
+    const first = controlled('first');
+    const execute = vi.fn(<T>(observe: () => Promise<T>) => observe());
+    const queue = createObservationQueue({ ...UNBOUNDED, execute });
+
+    const firstResult = queue.run('message', first.observe);
+    const secondResult = queue.run('message', async () => 'second');
+    await vi.waitFor(() => { expect(first.started()).toBe(true); });
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    first.finish();
+    await expect(firstResult).resolves.toBe('first');
+    await expect(secondResult).resolves.toBe('second');
+    expect(execute).toHaveBeenCalledTimes(2);
   });
 
   it('settles once nothing is open, including what was added meanwhile', async () => {
@@ -117,5 +152,56 @@ describe('createObservationQueue', () => {
     await expect(queue.run('message', late)).resolves.toBeNull();
 
     expect(late).not.toHaveBeenCalled();
+  });
+
+  it('names a check that fails while a shutdown still waits for it', async () => {
+    const written = vi.spyOn(logger, 'write');
+    const onLost = vi.fn();
+    const queue = createObservationQueue({ ...UNBOUNDED, onLost });
+    const store = controlled('answered');
+    const failing = queue.run('message', async () => {
+      await store.observe();
+      throw new Error('store is away');
+    });
+    await vi.waitFor(() => { expect(store.started()).toBe(true); });
+
+    const closed = queue.close(60_000);
+    store.finish();
+    await failing;
+    await closed;
+
+    const lines = written.mock.calls.map(([info]) => info as Record<string, unknown>);
+    written.mockRestore();
+    expect(lines).toEqual([expect.objectContaining({ message: 'CogSec observation failed' })]);
+    expect(onLost).not.toHaveBeenCalled();
+  });
+
+  it('starts nothing more once a shutdown has stopped waiting', async () => {
+    const queue = createObservationQueue(UNBOUNDED);
+    const running = controlled('running');
+    const waiting = vi.fn(async () => 'against a closed store');
+    void queue.run('message', running.observe);
+    const left = queue.run('message', waiting);
+    await vi.waitFor(() => { expect(running.started()).toBe(true); });
+
+    await queue.close(1);
+    running.finish();
+
+    await expect(left).resolves.toBeNull();
+    expect(waiting).not.toHaveBeenCalled();
+  });
+
+  it('closes once, however often it is told to', async () => {
+    const written = vi.spyOn(logger, 'write');
+    const queue = createObservationQueue(UNBOUNDED);
+    void queue.run('image', () => new Promise<string>(() => undefined));
+
+    const closed = queue.close(1);
+    expect(queue.close(1)).toBe(closed);
+    await closed;
+
+    const lines = written.mock.calls.map(([info]) => info as Record<string, unknown>);
+    written.mockRestore();
+    expect(lines).toEqual([expect.objectContaining({ openItems: 1 })]);
   });
 });

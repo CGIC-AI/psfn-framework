@@ -200,29 +200,6 @@ describe('createPooledIntakeScreeningService', () => {
     await pool.dispose();
   });
 
-  it('withholds nothing when the pool fails under global shadow, whatever the surface says', async () => {
-    const policy = { ...seedPolicy(), mode: 'shadow' as const };
-    const pool = createScreeningPool({ concurrency: 1, maxQueueDepth: 4 });
-    const underlying = fakeUnderlying('shadow');
-    underlying.throws = true;
-    const pooled = createPooledIntakeScreeningService({
-      underlying: underlying.service,
-      pool,
-      streamKey: 'companion-a',
-      policy,
-    });
-
-    const result = await pooled.screen('private message', baseInput({
-      surface: { channelClass: 'private_direct' },
-    }));
-
-    expect(result.mode).toBe('shadow');
-    expect(result.snapshot.enforcementPosture).toBe('shadow');
-    expect(result.withheld).toBe(false);
-    expect(result.effectiveText).toBe('private message');
-    await pool.dispose();
-  });
-
   it('observes an operator-direct override when the pool fails under global strict', async () => {
     const policy = { ...seedPolicy(), mode: 'strict' as const };
     const pool = createScreeningPool({ concurrency: 1, maxQueueDepth: 4 });

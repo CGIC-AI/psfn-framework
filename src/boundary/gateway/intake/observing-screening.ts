@@ -60,6 +60,7 @@ export function createObservingIntakeScreeningService(options: {
           input.sourceClass,
           () => underlying.screen(text, { ...input, envelopeId, atMs }),
           contentRef.sizeBytes,
+          envelopeId,
         ),
       };
     },
@@ -78,6 +79,7 @@ export function createObservingVisionIntakeScreener(
         'image_ocr',
         () => underlying.screenImage({ ...request, envelopeId }),
         request.image.dataBase64?.length ?? 0,
+        envelopeId,
       );
       return {
         kind: 'screened',

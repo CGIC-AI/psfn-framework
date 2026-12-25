@@ -38,6 +38,35 @@ function input(overrides: Partial<IntakeScreeningInput> = {}): IntakeScreeningIn
   };
 }
 
+/** A message of the owner in private, which the check marks but never stops. */
+function ownerMessage(resolvedAtMs: number): IntakeScreeningInput {
+  return input({
+    sourceClass: 'primary_user',
+    surface: { channelClass: 'operator_direct' },
+    origin: { ref: 'companion-ui:dm-1:message-1' },
+    sourceChannelId: 'dm-1',
+    channelPrivacy: 'private',
+    canonicalContactId: 'contact-1',
+    chatBodyContext: {
+      channelClass: 'companion_ui',
+      conversationScope: {
+        kind: 'dm',
+        contact: { contactId: 'contact-1' },
+        channelId: 'dm-1',
+        envelope: {
+          channelPrivacy: 'private',
+          audienceScope: 'one',
+          audienceKnowledge: 'all_known',
+          broadcast: false,
+        },
+      },
+      contactTrust: {
+        contactId: 'contact-1', trustLevel: 'primary', resolvedAtMs, archived: false,
+      },
+    },
+  });
+}
+
 /** The complete service in shadow mode; `classify` stands for its slow layers. */
 function completeService(classify?: () => Promise<never>): IntakeScreeningService {
   return maybeCreateIntakeScreeningService({
@@ -103,6 +132,46 @@ describe('createObservingIntakeScreeningService', () => {
     expect(released.receiptAbsence).toBe('deep_screening_pending');
   });
 
+  it('names the tier a listed site has, not the one of its source class', async () => {
+    const listed = validateIntakePolicy({
+      ...seed,
+      mode: 'shadow',
+      sourceLists: {
+        ...(seed.sourceLists as Record<string, unknown>),
+        deniedSites: [{ pattern: 'example.org', addedBy: 'test', addedAt: 1_000 }],
+      },
+    }, 'observing-screening.test');
+    const screening = createObservingIntakeScreeningService({
+      underlying: completeService(), observations: queue(), policy: listed,
+    });
+
+    const released = await screening.screen('A page about trams.', input());
+
+    expect(released.envelope.sourceRiskTier).toBe('hostile');
+  });
+
+  it('judges a message by the time it arrived, however late its check starts', async () => {
+    let nowMs = 1_000;
+    const now = () => nowMs;
+    const screening = createObservingIntakeScreeningService({
+      underlying: maybeCreateIntakeScreeningService({
+        policy, actor: 'gateway:intake-screening', now,
+      })!,
+      observations: queue(),
+      policy,
+      now,
+    });
+
+    const released = await screening.screen(HOSTILE_TEXT, ownerMessage(nowMs));
+    nowMs += policy.chatBodyHandling.highestTrustPrivateDirect.trustResolutionMaxAgeMs + 1;
+    const checked = await released.observation;
+
+    expect(checked?.envelope).toMatchObject({
+      createdAtMs: 1_000,
+      decision: { action: 'pass', reason: expect.stringMatching(/^chat-body-mark-only:/u) },
+    });
+  });
+
   it('still refuses a surface nobody declared', async () => {
     await expect(observing(completeService()).screen('text', input({
       surface: { channelClass: 'unheard_of' as 'group_chat' },
@@ -117,6 +186,25 @@ describe('createObservingIntakeScreeningService', () => {
 
     expect(kept.observation).toBeInstanceOf(Promise);
     expect(dropped).toMatchObject({ effectiveText: 'second', withheld: false });
+    await expect(dropped.observation).resolves.toBeNull();
+  });
+
+  it('releases an item whose check fails', async () => {
+    const underlying = completeService();
+    vi.spyOn(underlying, 'screen').mockRejectedValue(new Error('case file is away'));
+
+    const released = await observing(underlying).screen('A page about trams.', input());
+
+    expect(released).toMatchObject({ effectiveText: 'A page about trams.', withheld: false });
+    await expect(released.observation).resolves.toBeNull();
+  });
+
+  it('counts a waiting text in bytes', async () => {
+    const nineBytes = createObservationQueue<IntakeSourceClass>({ maxItems: 100, maxBytes: 9 });
+
+    // Seven characters, ten bytes.
+    const dropped = await observing(completeService(), nineBytes).screen('äöü 123', input());
+
     await expect(dropped.observation).resolves.toBeNull();
   });
 });
@@ -137,5 +225,17 @@ describe('createObservingVisionIntakeScreener', () => {
     await vi.waitFor(() => {
       expect(screenImage).toHaveBeenCalledWith({ ...picture, envelopeId: result.envelopeId });
     });
+  });
+
+  it('counts what a waiting picture keeps in memory', async () => {
+    const screenImage = vi.fn<GatewayVisionIntakeScreener['screenImage']>(() => NEVER);
+    const tooSmall = createObservationQueue<IntakeSourceClass>({
+      maxItems: 100, maxBytes: picture.image.dataBase64.length - 1,
+    });
+
+    await createObservingVisionIntakeScreener({ screenImage }, tooSmall).screenImage(picture);
+    await tooSmall.settled();
+
+    expect(screenImage).not.toHaveBeenCalled();
   });
 });

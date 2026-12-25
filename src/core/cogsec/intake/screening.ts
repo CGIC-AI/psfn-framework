@@ -305,7 +305,7 @@ export interface IntakeScreeningServiceOptions {
   now?: () => number;
   /** Structural alert telemetry; never carries screened content. */
   onFailClosed?: (event: {
-    stage: 'escalation' | 'l3' | 'quarantine_hold';
+    stage: 'escalation' | 'l3' | 'quarantine_hold' | 'observation_dropped' | 'observation_failed';
     sourceClass: IntakeSourceClass;
     error: string;
     timestamp: number;

@@ -3,6 +3,10 @@
 // In the global 'shadow' mode CogSec holds nothing back, so nothing may wait
 // for it either. Where a composition runs in shadow mode it hands its checks
 // and their records to a queue like this one instead of awaiting them.
+//
+// A queue carries them out one after the other: its records never take more than
+// one of the few database connections from a turn, and its waiting checks take
+// no place in a pool that others share.
 
 import { setImmediate as nextMacrotask, setTimeout as delay } from 'node:timers/promises';
 import { createComponentLogger } from '../../shared/logger.js';
@@ -15,92 +19,99 @@ export interface ObservationQueueOptions<Purpose extends string = string> {
   maxItems: number;
   /** Bytes those observations may keep alive together. */
   maxBytes: number;
-  /**
-   * Carries out one observation. Default: one after the other, so that records
-   * never take more than one of the few database connections from a turn.
-   */
+  /** Runs the observation whose turn it is, in a shared pool for example. */
   execute?: <T>(observe: () => Promise<T>) => Promise<T>;
-  /** Told about every observation that was dropped or failed, except at shutdown. */
-  onLost?: (purpose: Purpose, reason: string) => void;
+  /** The companion whose observations these are, for the log. */
+  companionId?: string;
+  /**
+   * Told about every observation that was lost, except at shutdown: dropped
+   * for want of room, or failed.
+   */
+  onLost?: (purpose: Purpose, how: 'dropped' | 'failed', error: string) => void;
 }
 
 export interface ObservationQueue<Purpose extends string = string> {
   /**
    * Starts `observe` once the caller has moved on. Never rejects: null means
-   * the observation was dropped or failed, and the log says which.
+   * the observation was dropped or failed. The log says which, and names the
+   * envelope it belongs to.
    */
-  run<T>(purpose: Purpose, observe: () => Promise<T>, bytes?: number): Promise<T | null>;
+  run<T>(
+    purpose: Purpose,
+    observe: () => Promise<T>,
+    bytes?: number,
+    envelopeId?: string,
+  ): Promise<T | null>;
   /** Resolves once no observation is waiting or running. */
   settled(): Promise<void>;
-  /** For shutdown: takes nothing new and waits at most `graceMs` for the rest. */
+  /**
+   * For shutdown: takes nothing new and waits at most `graceMs` for the rest.
+   * What has not started by then never does.
+   */
   close(graceMs: number): Promise<void>;
-}
-
-function oneAfterTheOther(): NonNullable<ObservationQueueOptions['execute']> {
-  let last: Promise<unknown> = Promise.resolve();
-  return observe => {
-    const current = last.then(observe);
-    last = current.catch(() => undefined);
-    return current;
-  };
 }
 
 export function createObservationQueue<Purpose extends string = string>(
   options: ObservationQueueOptions<Purpose>,
 ): ObservationQueue<Purpose> {
-  const execute = options.execute ?? oneAfterTheOther();
+  const execute: NonNullable<ObservationQueueOptions['execute']> = options.execute
+    ?? (observe => observe());
+  const owner = options.companionId ? { companionId: options.companionId } : {};
   const open = new Set<Promise<unknown>>();
+  let last: Promise<unknown> = Promise.resolve();
   let openBytes = 0;
   let dropped = 0;
-  let closed = false;
+  let closing: Promise<void> | undefined;
+  let leftBehind = false;
 
   const settled = async (): Promise<void> => {
     while (open.size > 0) await Promise.all(open);
   };
 
   return {
-    run(purpose, observe, bytes = 0) {
-      if (closed || open.size >= options.maxItems || openBytes + bytes > options.maxBytes) {
+    run(purpose, observe, bytes = 0, envelopeId) {
+      const subject = { purpose, ...owner, ...(envelopeId ? { envelopeId } : {}) };
+      if (closing || open.size >= options.maxItems || openBytes + bytes > options.maxBytes) {
         dropped += 1;
-        const reason = closed ? 'shutting_down' : 'queue_full';
+        const reason = closing ? 'shutting_down' : 'queue_full';
         log.warn('CogSec observation dropped', {
-          purpose,
+          ...subject,
           reason,
           openItems: open.size,
           openBytes,
           droppedTotal: dropped,
         });
-        if (!closed) options.onLost?.(purpose, reason);
+        if (!closing) options.onLost?.(purpose, 'dropped', reason);
         return Promise.resolve(null);
       }
       openBytes += bytes;
       // The macrotask lets the caller use its answer before a scan takes the
       // event loop.
-      const item = nextMacrotask()
-        .then(() => execute(observe))
+      const item = last
+        .then(() => nextMacrotask())
+        .then(() => (leftBehind ? null : execute(observe)))
         .catch((error: unknown) => {
-          // close() has already named what a shutdown leaves behind.
-          if (!closed) {
-            const reason = toErrorMessage(error);
-            log.error('CogSec observation failed', { purpose, error: reason });
-            options.onLost?.(purpose, reason);
-          }
+          log.error('CogSec observation failed', { ...subject, error });
+          if (!closing) options.onLost?.(purpose, 'failed', toErrorMessage(error));
           return null;
         })
         .finally(() => {
           openBytes -= bytes;
           open.delete(item);
         });
+      last = item;
       open.add(item);
       return item;
     },
     settled,
-    async close(graceMs) {
-      closed = true;
-      await Promise.race([settled(), delay(graceMs, undefined, { ref: false })]);
-      if (open.size > 0) {
-        log.warn('CogSec observations left behind at shutdown', { openItems: open.size });
-      }
+    close(graceMs) {
+      closing ??= Promise.race([settled(), delay(graceMs, undefined, { ref: false })]).then(() => {
+        leftBehind = true;
+        if (open.size > 0) {
+          log.warn('CogSec observations left behind at shutdown', { ...owner, openItems: open.size });
+        }
+      });
+      return closing;
     },
   };
 }

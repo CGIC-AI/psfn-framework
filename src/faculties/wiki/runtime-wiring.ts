@@ -124,7 +124,8 @@ export interface WikiRuntimeWiring {
 
 /**
  * One document at a time, so that a large wiki leaves room for the other
- * observations. Ends with their queue.
+ * observations. After a check that was lost the next document waits until
+ * nothing else is open. Ends with their queue.
  */
 async function observeDocuments(
   documents: readonly WikiDocument[],
@@ -132,7 +133,7 @@ async function observeDocuments(
 ): Promise<void> {
   for (const document of documents) {
     const { observation } = await gate.admit(document);
-    if (await observation === null) return;
+    if (await observation === null && !await gate.settled?.()) return;
   }
 }
 

@@ -43,8 +43,8 @@ export interface ObservationQueue<Purpose extends string = string> {
     envelopeId?: string,
     turnId?: string,
   ): Promise<T | null>;
-  /** Resolves once no observation is waiting or running. */
-  settled(): Promise<void>;
+  /** Resolves once no observation is waiting or running: false after `close`. */
+  settled(): Promise<boolean>;
   /**
    * For shutdown: takes nothing new and waits at most `graceMs` for the rest.
    * What has not started by then never does.
@@ -65,8 +65,9 @@ export function createObservationQueue<Purpose extends string = string>(
   let closing: Promise<void> | undefined;
   let leftBehind = false;
 
-  const settled = async (): Promise<void> => {
+  const settled = async (): Promise<boolean> => {
     while (open.size > 0) await Promise.all(open);
+    return !closing;
   };
 
   return {

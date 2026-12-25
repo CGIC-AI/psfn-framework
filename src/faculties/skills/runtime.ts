@@ -726,8 +726,9 @@ export class SkillsRuntime {
 
   /**
    * One skill at a time, so that a large collection leaves room for the other
-   * observations. Ends with their queue, or when a newer index has replaced
-   * this one.
+   * observations. After a check that was lost the next skill waits until
+   * nothing else is open. Ends with their queue, or when a newer index has
+   * replaced this one.
    */
   private async observeSkillEntries(
     admission: CogSecArtifactAdmissionPort,
@@ -738,7 +739,9 @@ export class SkillsRuntime {
       if (this.observedEntries !== entries) return;
       try {
         const outcome = await presentSkillDocument(admission, entry);
-        if (outcome.admitted && await outcome.observation === null) return;
+        if (outcome.admitted && await outcome.observation === null && !await admission.settled?.()) {
+          return;
+        }
       } catch (error) {
         log.warn('CogSec admission could not read a skill; it is offered unchecked', {
           relativePath: entry.relativePath,

@@ -81,10 +81,11 @@ afterEach(() => {
   rmSync(workspace, { recursive: true, force: true });
 });
 
-async function start(mode: 'shadow' | 'strict', check: Check) {
+/** Room for one page: more than one at a time would be dropped. */
+const roomForOne = () => createObservationQueue({ maxItems: 1, maxBytes: 1_000_000 });
+
+async function start(mode: 'shadow' | 'strict', check: Check, observations = roomForOne()) {
   const admit = vi.fn(check);
-  // Room for one page: more than one at a time would be dropped.
-  const observations = createObservationQueue({ maxItems: 1, maxBytes: 1_000_000 });
   const tools = new Map<string, AgentTool>();
   const wiki = await wireWikiRuntime({
     registerTool: (tool) => { tools.set(tool.name, tool); },
@@ -167,6 +168,30 @@ describe('wiki pages in global shadow', () => {
     }
     expect(new Set(admit.mock.calls.map(([request]) => request.artifactRef)))
       .toEqual(new Set([TRAM.id, FERRY.id, FUNICULAR.id]));
+  });
+
+  it('are checked on when there was no room for one of them', async () => {
+    const observations = roomForOne();
+    const other = Promise.withResolvers<void>();
+    void observations.run('other', () => other.promise);
+    const given = vi.spyOn(observations, 'run');
+    const { admit } = await start('shadow', passes, observations);
+    await vi.waitFor(() => { expect(given).toHaveBeenCalledOnce(); });
+
+    other.resolve();
+
+    await vi.waitFor(() => { expect(admit).toHaveBeenCalledTimes(2); });
+    expect(given).toHaveBeenCalledTimes(3);
+  });
+
+  it('are given to the check no longer once the agent stops', async () => {
+    const observations = roomForOne();
+    const given = vi.spyOn(observations, 'run');
+    await observations.close(0);
+    await start('shadow', passes, observations);
+    await new Promise(resolve => { setImmediate(resolve); });
+
+    expect(given).toHaveBeenCalledOnce();
   });
 
   it('are served at once after a write, and also when the gate was not told of it', async () => {

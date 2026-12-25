@@ -343,6 +343,36 @@ describe('skills in global shadow', () => {
       .toContain('injection/override_attempt');
   });
 
+  it('are checked on when there was no room for one of them', async () => {
+    const workspace = makeWorkspace();
+    for (const name of ['ferry', 'funicular', 'tram']) writeSkill(workspace.root, name, CLEAN_BODY);
+    const { runtime, events, observations } = gatedRuntime(workspace, memoryReceiptStore(), 'shadow');
+    const other = Promise.withResolvers<void>();
+    void observations.run('other', () => other.promise);
+    const given = vi.spyOn(observations, 'run');
+    await names(runtime);
+    await vi.waitFor(() => { expect(given).toHaveBeenCalledOnce(); });
+
+    other.resolve();
+
+    await vi.waitFor(() => { expect(events).toHaveLength(2); });
+    expect(given).toHaveBeenCalledTimes(3);
+  });
+
+  it('are given to the check no longer once the agent stops', async () => {
+    const workspace = makeWorkspace();
+    for (const name of ['ferry', 'funicular', 'tram']) writeSkill(workspace.root, name, CLEAN_BODY);
+    const { runtime, observations } = gatedRuntime(workspace, memoryReceiptStore(), 'shadow');
+    const given = vi.spyOn(observations, 'run');
+    await observations.close(0);
+    await names(runtime);
+    // By the end of these reads, each given to the check as well, a pass that
+    // went on would have come to the other two.
+    for (const name of ['funicular', 'tram', 'funicular', 'tram']) await body(runtime, name);
+
+    expect(given).toHaveBeenCalledTimes(1 + 4);
+  });
+
   it('leave the check of an index that has been replaced', async () => {
     const workspace = makeWorkspace();
     writeSkill(workspace.root, 'ferry', CLEAN_BODY);

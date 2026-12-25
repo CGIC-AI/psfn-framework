@@ -141,6 +141,8 @@ export interface CogSecArtifactAdmissionPort {
    * What the consumer reads only for the check may then hide nothing either.
    */
   readonly observesOnly?: true;
+  /** Global shadow: {@link ObservationQueue.settled} of the queue that checks. */
+  readonly settled?: ObservationQueue['settled'];
   admit(request: CogSecAdmissionRequest): Promise<CogSecArtifactAdmission>;
 }
 
@@ -317,6 +319,7 @@ export function createObservingArtifactAdmission(
 ): CogSecArtifactAdmissionPort {
   return {
     observesOnly: true,
+    settled: () => observations.settled(),
     async admit(request) {
       return {
         admitted: true,

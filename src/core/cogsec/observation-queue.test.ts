@@ -152,6 +152,16 @@ describe('createObservationQueue', () => {
     expect(seen).toEqual(['first', 'second']);
   });
 
+  it('tells whoever waits for room whether there will be any', async () => {
+    const queue = createObservationQueue(UNBOUNDED);
+    await expect(queue.settled()).resolves.toBe(true);
+
+    const closed = queue.close(60_000);
+
+    await expect(queue.settled()).resolves.toBe(false);
+    await closed;
+  });
+
   it('does not hold up a shutdown and takes nothing new afterwards', async () => {
     const queue = createObservationQueue(UNBOUNDED);
     const hanging = vi.fn(() => new Promise<string>(() => undefined));

@@ -85,8 +85,9 @@ export interface WikiDocumentAdmission {
 }
 
 export interface WikiAdmissionGate {
-  /** Set in global shadow: see {@link CogSecArtifactAdmissionPort.observesOnly}. */
+  /** Set in global shadow: see {@link CogSecArtifactAdmissionPort}. */
   readonly observesOnly?: true;
+  readonly settled?: CogSecArtifactAdmissionPort['settled'];
   /**
    * Screen or receipt-verify one document's canonical bytes and record the
    * verdict. Idempotent for unchanged bytes: the second call is a
@@ -128,7 +129,7 @@ export function createWikiAdmissionGate(
   }
 
   return {
-    ...(admission.observesOnly ? { observesOnly: true } : {}),
+    ...(admission.observesOnly ? { observesOnly: true, settled: admission.settled } : {}),
     async admit(document) {
       const content = wikiAdmissionContent(document);
       const contentSha256 = cogSecContentSha256(content);

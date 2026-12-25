@@ -170,6 +170,8 @@ export function createJevDecisionBudgetGate(options: {
         spend = await options.budgetQuery.getModelBudgetSpend(nowMs, {
           ...(key ? { companionId: key } : {}),
           attribution: JEV_DECISION_USAGE_ATTRIBUTION,
+          // The ceiling is a daily one: without a start the whole month is read.
+          accountingStartMs: new Date(nowMs).setUTCHours(0, 0, 0, 0),
         });
       } catch (error) {
         log.warn('Jev decision budget accounting failed; the caller answers locally', {

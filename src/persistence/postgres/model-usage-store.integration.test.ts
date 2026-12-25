@@ -3054,6 +3054,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
         WHERE schemaname = current_schema()
           AND tablename = 'model_usage_events'
           AND indexname IN (
+            'idx_model_usage_events_budget_spend',
             'idx_model_usage_events_companion_time',
             'idx_model_usage_events_session_time',
             'idx_model_usage_events_channel_time',
@@ -3069,6 +3070,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
         ORDER BY indexname
       `);
       expect(indexes.rows.map(row => row.indexname)).toEqual([
+        'idx_model_usage_events_budget_spend',
         'idx_model_usage_events_channel_time',
         'idx_model_usage_events_charge_attribution_time',
         'idx_model_usage_events_charge_event',

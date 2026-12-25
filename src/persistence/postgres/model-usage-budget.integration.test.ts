@@ -262,6 +262,77 @@ describe('Postgres model-usage budget projection', () => {
     }
   }, INTEGRATION_TIMEOUT_MS);
 
+  it('answers from one index, also for calls no vacuum has seen yet', async () => {
+    if (!harness) throw new Error('Postgres test harness is unavailable');
+    const { databaseUrl } = await harness.createDatabase();
+    const pool = createPostgresPool(databaseUrl, {
+      applicationName: 'model-usage-budget-index',
+      allowExitOnIdle: true,
+      max: 1,
+    });
+    try {
+      const store = new PostgresModelUsageStore(pool, { companionId: 'companion-a' });
+      const monthStartMs = Date.UTC(2031, 5, 1);
+      await store.recordUsageEvent({
+        logicalCallId: 'call-0',
+        recordedAtMs: monthStartMs,
+        status: 'success',
+        callKind: 'chat',
+        attribution: { callType: 'chat', purpose: 'chat' },
+        provider: 'provider-a',
+        model: 'model-a',
+        inputTokens: 10,
+        outputTokens: 5,
+        providerCost: { total: 0.25 },
+      });
+      // One call every ten minutes, counted from the start of the month.
+      const addCalls = async (first: number, last: number): Promise<void> => {
+        await pool.query(`
+          INSERT INTO model_usage_events
+          SELECT copy.*
+          FROM model_usage_events AS call,
+            generate_series($1::integer, $2::integer) AS n,
+            jsonb_populate_record(call, jsonb_build_object(
+              'id', 'call-' || n || ':0', 'logical_call_id', 'call-' || n,
+              'recorded_at_ms', call.recorded_at_ms + n * 600000::bigint
+            )) AS copy
+          WHERE call.logical_call_id = 'call-0'
+        `, [first, last]);
+      };
+      const calls = { perDay: 144, now: 19.5 * 144 };
+      await addCalls(-3_000, -1);
+      await addCalls(1, calls.now - 200);
+      // The harness commits asynchronously, and a vacuum passes over rows whose commit is not on disk yet.
+      await pool.query('CHECKPOINT');
+      await pool.query('VACUUM (ANALYZE) model_usage_events');
+      await addCalls(calls.now - 199, calls.now);
+
+      const query = vi.spyOn(pool, 'query');
+      const spend = await store.getModelBudgetSpend(monthStartMs + calls.now * 600_000);
+      const [sql, values] = query.mock.calls.at(-1) as unknown as [string, unknown[]];
+      query.mockRestore();
+      const plan = JSON.stringify((await pool.query(`EXPLAIN (FORMAT JSON) ${sql}`, values)).rows);
+      const { rows: [table] } = await pool.query<{ reloptions: string[] }>(
+        "SELECT reloptions FROM pg_class WHERE oid = 'model_usage_events'::regclass",
+      );
+
+      expect(spend).toMatchObject({
+        dailyEstimatedCostUsd: (calls.perDay / 2 + 1) * 0.25,
+        monthlyEstimatedCostUsd: (calls.now + 1) * 0.25,
+        dailyUnknownCostAttempts: 0,
+      });
+      expect(plan).toContain('"Node Type":"Index Only Scan"');
+      expect(plan).toContain('"Index Name":"idx_model_usage_events_budget_spend"');
+      // An append-only table is vacuumed by its inserts alone; the defaults wait for a fifth of it.
+      expect(table?.reloptions).toEqual([
+        'autovacuum_vacuum_insert_scale_factor=0',
+        'autovacuum_vacuum_insert_threshold=1000',
+      ]);
+    } finally {
+      await pool.end();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
   it('charges an aborted Jev decision the request it sent and keeps later chat admitted', async () => {
     if (!harness) throw new Error('Postgres test harness is unavailable');
     const { databaseUrl } = await harness.createDatabase();

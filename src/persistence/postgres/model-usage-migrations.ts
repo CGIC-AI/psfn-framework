@@ -684,4 +684,22 @@ export const POSTGRES_MODEL_USAGE_MIGRATIONS = [
   END;
   $$;
   `,
+  // Every model call first asks what its companion has spent this month. The index has every column of that question.
+  `
+  CREATE INDEX IF NOT EXISTS idx_model_usage_events_budget_spend
+    ON model_usage_events (companion_id, recorded_at_ms)
+    INCLUDE (
+      service, process, status, provider_cost_usd, estimated_cost_usd, slot_key, provider, model,
+      input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+    )
+    WHERE call_kind IN ('chat', 'completion');
+  `,
+  // An index answers alone only for pages a vacuum has seen. By default a table that only grows waits for a fifth of
+  // its size, which is weeks here; the budget question is about the newest rows.
+  `
+  ALTER TABLE model_usage_events SET (
+    autovacuum_vacuum_insert_scale_factor = 0,
+    autovacuum_vacuum_insert_threshold = 1000
+  );
+  `,
 ];

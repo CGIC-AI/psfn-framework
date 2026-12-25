@@ -920,6 +920,7 @@ export async function computePreTurnState(input: {
     trustLevel,
     channelMeta,
     conversationScope,
+    ...(ownConversation ? { ownConversation } : {}),
     turnBudgetCharacteristics,
     ...(retrievalQueryEmbedding && companionId
       ? { turnId, requestId, companionId, retrievalQueryEmbedding }
@@ -1187,6 +1188,7 @@ export async function computePreTurnState(input: {
       ...(message.routing?.addressing
         ? { messageAddressing: message.routing.addressing }
         : {}),
+      ...(ownConversation ? { ownConversation } : {}),
     })
     : {
       promptSection: '',
@@ -1310,6 +1312,7 @@ export async function computePreTurnState(input: {
   const scratchpadBlock = runtime.buildScratchpadContextBlock({
     channelId: companionChatAudience ?? message.channelId,
     trustLevel,
+    ...(ownConversation ? { ownConversation } : {}),
   });
   observability.emitObservedTurnStage('memory', {
     durationMs: Date.now() - memoryStageStart,

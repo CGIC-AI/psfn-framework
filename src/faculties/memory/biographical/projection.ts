@@ -25,6 +25,7 @@ import type {
   DisclosureSourceContribution,
 } from '../../../core/cogsec/disclosure/contracts.js';
 import type { MessageAddressingMetadata } from '../../../shared/contracts/message-addressing.js';
+import { isOwnSession, type OwnConversation } from '../../../shared/contracts/own-conversation.js';
 import { evaluateMemoryPolicy, isWithheldFromCompanionDm } from '../../../system/trust/policy.js';
 import {
   sensitivityOrd,
@@ -185,6 +186,8 @@ export interface TurnBiographicalContext {
    */
   readonly presentContactIds?: readonly string[];
   readonly conversationScope: ConversationScope;
+  /** The private channels that are one conversation with this turn; together they are its room. */
+  readonly ownConversation?: OwnConversation;
   readonly tokenBudget?: number;
   readonly estimateTokens?: (text: string) => number;
   readonly now?: Date;
@@ -616,7 +619,8 @@ export async function projectBiographicalContext(
     const allSourcesInOriginRoom = currentSources.length > 0
       && currentSources.every(source => (
         source.sourceChannelId !== undefined
-        && source.sourceChannelId === destinationChannelId
+        && (source.sourceChannelId === destinationChannelId
+          || isOwnSession(turn.ownConversation, source.sourceChannelId))
       ));
     if (claim.portabilityScope === 'origin_only' && !allSourcesInOriginRoom) {
       withheld.push({

@@ -194,6 +194,7 @@ import type {
   RetrievalTelemetry,
   ScoredMemory,
 } from './retrieval/types.js';
+import type { OwnConversation } from '../../shared/contracts/own-conversation.js';
 import type { RolledOutSessionBoundary } from '../../core/session/rolled-out-session-boundary.js';
 const log = createComponentLogger('Retrieval');
 
@@ -754,6 +755,7 @@ export class MemoryRetriever implements MemoryProvider {
         request.channelId,
         request.canonicalContactId,
         request.conversationScope,
+        request.ownConversation,
       );
       const channelDisclosure = classifyChannelDisclosure(request.channelId, request.channelMeta);
       const visibilityScope = resolveBroadcastVisibilityScope(request.channelId, request.channelMeta)
@@ -779,6 +781,7 @@ export class MemoryRetriever implements MemoryProvider {
             .map(roomId => roomId.trim())
             .filter(Boolean)
             .sort(),
+          ...(roomVisibility.ownConversation ? { ownConversation: roomVisibility.ownConversation } : {}),
         },
         conversationScope: conversationScope
           ? {
@@ -899,12 +902,14 @@ export class MemoryRetriever implements MemoryProvider {
     channelId: string,
     canonicalContactId: string | undefined,
     conversationScope: ConversationScope | undefined,
+    ownConversation?: OwnConversation,
   ): Promise<RetrievalRoomVisibilityContext> {
     return resolveRoomVisibilityContextWithDeps({
       contactStore: this.contactStore,
       channelId,
       canonicalContactId,
       conversationScope,
+      ...(ownConversation ? { ownConversation } : {}),
     });
   }
 
@@ -1072,6 +1077,7 @@ export class MemoryRetriever implements MemoryProvider {
         channelId,
         canonicalContactId,
         conversationScope,
+        activeContextTarget?.request.ownConversation,
       );
     const coSubjectContactIds = await this.resolveGroupCoSubjectContactIds(
       roomVisibility,
@@ -1160,6 +1166,7 @@ export class MemoryRetriever implements MemoryProvider {
           contextText,
           channelId,
           audienceChannelId: access.audienceChannelId,
+          ownConversation: roomVisibility.ownConversation,
           trustLevel: effectiveTrust,
           channelDisclosure,
           canonicalContactId,

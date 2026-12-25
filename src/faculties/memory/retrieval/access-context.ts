@@ -1,6 +1,7 @@
 import type { ContactStorePort } from '../../../core/contacts/contact-store-port.js';
 import type { Contact } from '../../../core/contacts/types.js';
 import type { ConversationScope } from '../../../core/session/conversation-scope.js';
+import type { OwnConversation } from '../../../shared/contracts/own-conversation.js';
 import { cloneRecentContactShapeArtifact } from '../../../core/turns/snapshot.js';
 import { isCompanionDmChannel } from '../../../shared/contracts/companion-channels.js';
 import type { RecentContactShapeArtifact, MemoryStorePort } from '../memory-store-port.js';
@@ -48,6 +49,7 @@ export async function resolveRoomVisibilityContext(input: {
   channelId: string;
   canonicalContactId: string | undefined;
   conversationScope: ConversationScope | undefined;
+  ownConversation?: OwnConversation;
 }): Promise<RetrievalRoomVisibilityContext> {
   const scope = input.conversationScope;
   if (!scope) {
@@ -71,6 +73,7 @@ export async function resolveRoomVisibilityContext(input: {
     currentChannelId: scopeRoomId,
     ...(roomIds.size > 0 ? { canonicalContactRoomIds: roomIds } : {}),
     conversationScope: scope,
+    ...(input.ownConversation ? { ownConversation: input.ownConversation } : {}),
   };
 }
 

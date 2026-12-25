@@ -172,6 +172,7 @@ export function createRuntimeBiographicalProjection(input: {
           ? { messageAddressing: request.messageAddressing }
           : {}),
         ...(presentContactIds.length > 0 ? { presentContactIds } : {}),
+        ...(request.ownConversation ? { ownConversation: request.ownConversation } : {}),
       });
       return {
         promptSection: projected.promptSection,

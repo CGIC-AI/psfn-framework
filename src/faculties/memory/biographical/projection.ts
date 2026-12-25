@@ -517,16 +517,26 @@ export async function projectBiographicalContext(
   const withheld: BiographicalWithheldEntry[] = explicitSelection.withheld.map(entry => ({
     ...entry,
   }));
+  // One claim may be selected through both current-author and explicit
+  // addressing. Its first, more direct eligibility path owns the projection.
   const consideredClaimIds = new Set<string>();
-
-  for (const candidate of candidates) {
-    const { claim } = candidate;
-    // One claim may be selected through both current-author and explicit
-    // addressing. Its first, more direct eligibility path owns the projection.
-    if (consideredClaimIds.has(claim.id)) continue;
+  const considered = candidates.filter(({ claim }) => {
+    if (consideredClaimIds.has(claim.id)) return false;
     consideredClaimIds.add(claim.id);
-    // Read-time source revalidation. Missing source data fails closed.
-    const revalidation = await deps.revalidator.revalidate(claim.sources, now);
+    return true;
+  });
+  // Read-time source revalidation. Missing source data fails closed.
+  const revalidations = await deps.revalidator.revalidate(
+    considered.map(({ claim }) => claim.sources),
+    now,
+  );
+
+  for (const [index, candidate] of considered.entries()) {
+    const { claim } = candidate;
+    const revalidation = revalidations[index];
+    if (revalidation === undefined) {
+      throw new Error('biographical source revalidation left a claim unanswered');
+    }
     if (revalidation.status === 'invalid') {
       const rebuild = await queueClaimRebuild({
         deps,

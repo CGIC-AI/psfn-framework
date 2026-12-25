@@ -51,17 +51,17 @@ function memory(id: string, subjectContactId = 'contact-1'): PurrMemory {
 
 function store(rows: Map<string, PurrMemory>): MemoryStorePort {
   return fromPartial<MemoryStorePort>({
-    getById: async (id: string) => rows.get(id),
-    getMemorySubjectClassification: async (id: string) => {
+    getByIds: async (ids: readonly string[]) => ids.flatMap(id => rows.get(id) ?? []),
+    getMemorySubjectClassifications: async (ids: readonly string[]) => new Map(ids.flatMap(id => {
       const row = rows.get(id);
       return row
-        ? classifyMemorySubject(row, {
+        ? [[id, classifyMemorySubject(row, {
             memoryRevision: 1,
             now: NOW.getTime(),
             validSubjectContactIds: new Set(['contact-1', 'contact-2']),
-          })
-        : undefined;
-    },
+          })]]
+        : [];
+    })),
   });
 }
 

@@ -178,10 +178,11 @@ export type BiographicalRebuildSynthesis = (input: {
 }) => Promise<void>;
 
 export interface BiographicalLifecycleSourceRevalidator {
+  /** One outcome per source set, in the order given. */
   revalidate(
-    sources: readonly BiographicalClaimSource[],
+    sourceSets: readonly (readonly BiographicalClaimSource[])[],
     now: Date,
-  ): Promise<SourceRevalidationOutcome>;
+  ): Promise<SourceRevalidationOutcome[]>;
 }
 
 /**
@@ -203,8 +204,8 @@ export async function executeBiographicalRebuild(input: {
     await input.store.completeRebuild(input.request.id, 'invalidated', input.now);
     return 'invalidated';
   }
-  const revalidation = await input.revalidator.revalidate(claim.sources, input.now);
-  if (revalidation.status === 'invalid') return 'deferred';
+  const [revalidation] = await input.revalidator.revalidate([claim.sources], input.now);
+  if (revalidation?.status !== 'valid') return 'deferred';
   const currentSourceSetDigest = computeSourceSetDigest(revalidation.currentSources);
   if (
     input.request.targetSubject === undefined

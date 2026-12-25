@@ -48,6 +48,20 @@ function memory(
   };
 }
 
+/** The two memory reads that turn stored rows into biographical evidence. */
+function liveEvidenceReads(rows: readonly PurrMemory[]) {
+  const requested = (ids: readonly string[]) => rows.filter(row => ids.includes(row.id));
+  return {
+    getByIds: vi.fn(async (ids: readonly string[]) => requested(ids)),
+    getMemorySubjectClassifications: vi.fn(async (ids: readonly string[]) => new Map(
+      requested(ids).map(row => [row.id, classifyMemorySubject(row, {
+        memoryRevision: 1,
+        validSubjectContactIds: new Set(['contact-briar']),
+      })]),
+    )),
+  };
+}
+
 function options(
   overrides: Partial<RefreshRecentContactShapeOptions> = {},
 ): RefreshRecentContactShapeOptions {
@@ -222,7 +236,6 @@ describe('refreshRecentContactShape', () => {
       memory('mem-briar-1', 'Briar explicitly prefers concise launch notes.'),
       memory('mem-briar-2', 'Briar likes checklist summaries.'),
     ];
-    const byId = new Map(sourceRows.map(row => [row.id, row]));
     const llmClient = {
       complete: vi.fn().mockResolvedValue({
         content: `<recent_contact_shape><summary>Briar has recently preferred concise launch planning.</summary></recent_contact_shape>
@@ -244,16 +257,7 @@ describe('refreshRecentContactShape', () => {
     const memoryStore = {
       getRecentContactShape: vi.fn().mockResolvedValue(undefined),
       getMemoriesByContact: vi.fn().mockResolvedValue(sourceRows),
-      getById: vi.fn(async (id: string) => byId.get(id)),
-      getMemorySubjectClassification: vi.fn(async (id: string) => {
-        const row = byId.get(id);
-        return row
-          ? classifyMemorySubject(row, {
-              memoryRevision: 1,
-              validSubjectContactIds: new Set(['contact-briar']),
-            })
-          : undefined;
-      }),
+      ...liveEvidenceReads(sourceRows),
       upsertRecentContactShape: vi.fn().mockResolvedValue(undefined),
     };
     const profileStore = new InMemoryBiographicalProfileStore();
@@ -289,7 +293,6 @@ describe('refreshRecentContactShape', () => {
       memory('mem-briar-1', 'Briar explicitly prefers concise launch notes.'),
       memory('mem-briar-2', 'Briar likes checklist summaries.'),
     ];
-    const byId = new Map(sourceRows.map(row => [row.id, row]));
     const unchangedSummary = 'Briar prefers concise launch notes.';
     const llmClient = {
       complete: vi.fn().mockResolvedValue({
@@ -321,16 +324,7 @@ describe('refreshRecentContactShape', () => {
         freshUntil: Date.now() - baseConfig.refreshIntervalMs,
       }),
       getMemoriesByContact: vi.fn().mockResolvedValue(sourceRows),
-      getById: vi.fn(async (id: string) => byId.get(id)),
-      getMemorySubjectClassification: vi.fn(async (id: string) => {
-        const row = byId.get(id);
-        return row
-          ? classifyMemorySubject(row, {
-              memoryRevision: 1,
-              validSubjectContactIds: new Set(['contact-briar']),
-            })
-          : undefined;
-      }),
+      ...liveEvidenceReads(sourceRows),
       upsertRecentContactShape: vi.fn().mockResolvedValue(undefined),
     };
     const profileStore = new InMemoryBiographicalProfileStore();

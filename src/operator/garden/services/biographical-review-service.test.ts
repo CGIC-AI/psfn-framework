@@ -377,7 +377,7 @@ describe('AdminBiographicalReviewService', () => {
       choice: { claimId: claim.id, reason: 'initial exact choice', now: NOW },
     });
     const revalidator: BiographicalSourceRevalidator = {
-      revalidate: async () => ({ status: 'valid', currentSources: [currentSource] }),
+      revalidate: async () => [{ status: 'valid', currentSources: [currentSource] }],
     };
     const scope = createGroupConversationScope({
       channelId: 'group:public',

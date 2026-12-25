@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 
+import type { MemorySubjectClassification } from '../../../shared/contracts/memory-subject.js';
 import type { MemoryStorePort } from '../memory-store-port.js';
 import { createMemorySubjectEvidenceDigest } from '../subject-classification.js';
+import type { PurrMemory } from '../types.js';
 import type { SourceRevalidationOutcome } from './lifecycle.js';
 import type { BiographicalClaimSource } from './types.js';
 
@@ -24,25 +26,17 @@ function memoryIdFromRef(ref: string): string | undefined {
   return id || undefined;
 }
 
+interface LiveBiographicalMemory {
+  readonly memory: PurrMemory;
+  readonly classification: MemorySubjectClassification;
+  readonly source: BiographicalClaimSource;
+}
+
 /** Build one exact source snapshot from the current canonical memory row. */
-export async function resolveLiveBiographicalMemorySource(input: {
-  memoryStore: MemoryStorePort;
-  memoryId: string;
-}): Promise<BiographicalClaimSource | undefined> {
-  const [memory, classification] = await Promise.all([
-    input.memoryStore.getById(input.memoryId),
-    input.memoryStore.getMemorySubjectClassification(input.memoryId),
-  ]);
-  if (
-    !memory
-    || memory.deletedAt !== undefined
-    || memory.supersededBy !== undefined
-    || memory.consentFlags?.allowRecall === false
-    || !classification
-    || classification.status !== 'current'
-  ) {
-    return undefined;
-  }
+function sourceSnapshot(
+  memory: PurrMemory,
+  classification: MemorySubjectClassification,
+): BiographicalClaimSource {
   return {
     ref: `memory:${memory.id}`,
     revision: String(classification.memoryRevision),
@@ -54,14 +48,45 @@ export async function resolveLiveBiographicalMemorySource(input: {
     // snapshot. Neither field participates in the source-set digest, so adding
     // them keeps stored claims and the read-time revalidator digest-identical.
     sourceType: memory.type,
-    // Every non-active lifecycle is already an early return above: a deleted,
-    // superseded, recall-revoked, or non-current-classification memory never
-    // reaches here, so a resolved snapshot is by construction `active`.
+    // `readLiveBiographicalMemories` leaves out every non-active lifecycle: a
+    // deleted, superseded, recall-revoked, or non-current-classification memory
+    // never reaches here, so a resolved snapshot is by construction `active`.
     lifecycleStateAtProjection: 'active',
     ...(memory.provenance?.channelId
       ? { sourceChannelId: memory.provenance.channelId }
       : {}),
   };
+}
+
+/**
+ * Those of these memories that may back a claim right now, by id, each with the
+ * source snapshot of its current row. Any other id is absent.
+ */
+export async function readLiveBiographicalMemories(
+  memoryStore: MemoryStorePort,
+  memoryIds: readonly string[],
+): Promise<Map<string, LiveBiographicalMemory>> {
+  // This read waits for pending memory writes, so the rows read after it are at
+  // least as new as the classifications they are held against.
+  const classifications = await memoryStore.getMemorySubjectClassifications(memoryIds);
+  const live = new Map<string, LiveBiographicalMemory>();
+  for (const memory of await memoryStore.getByIds([...classifications.keys()])) {
+    const classification = classifications.get(memory.id);
+    if (
+      memory.deletedAt !== undefined
+      || memory.supersededBy !== undefined
+      || memory.consentFlags?.allowRecall === false
+      || classification?.status !== 'current'
+    ) {
+      continue;
+    }
+    live.set(memory.id, {
+      memory,
+      classification,
+      source: sourceSnapshot(memory, classification),
+    });
+  }
+  return live;
 }
 
 /**
@@ -73,20 +98,22 @@ export class MemoryBackedBiographicalSourceRevalidator {
   constructor(private readonly memoryStore: MemoryStorePort) {}
 
   async revalidate(
-    sources: readonly BiographicalClaimSource[],
+    sourceSets: readonly (readonly BiographicalClaimSource[])[],
     _now: Date,
-  ): Promise<SourceRevalidationOutcome> {
-    const currentSources: BiographicalClaimSource[] = [];
-    for (const stored of sources) {
-      const memoryId = memoryIdFromRef(stored.ref);
-      if (!memoryId) return { status: 'invalid', reason: 'missing', sourceRef: stored.ref };
-      const current = await resolveLiveBiographicalMemorySource({
-        memoryStore: this.memoryStore,
-        memoryId,
-      });
-      if (!current) return { status: 'invalid', reason: 'missing', sourceRef: stored.ref };
-      currentSources.push(current);
-    }
-    return { status: 'valid', currentSources };
+  ): Promise<SourceRevalidationOutcome[]> {
+    const live = await readLiveBiographicalMemories(
+      this.memoryStore,
+      sourceSets.flat().flatMap(stored => memoryIdFromRef(stored.ref) ?? []),
+    );
+    return sourceSets.map((sources): SourceRevalidationOutcome => {
+      const currentSources: BiographicalClaimSource[] = [];
+      for (const stored of sources) {
+        const memoryId = memoryIdFromRef(stored.ref);
+        const current = memoryId === undefined ? undefined : live.get(memoryId);
+        if (!current) return { status: 'invalid', reason: 'missing', sourceRef: stored.ref };
+        currentSources.push(current.source);
+      }
+      return { status: 'valid', currentSources };
+    });
   }
 }

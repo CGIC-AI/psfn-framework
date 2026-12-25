@@ -69,7 +69,7 @@ describe('durable biographical rebuild lifecycle', () => {
     await expect(executeBiographicalRebuild({
       store,
       request,
-      revalidator: { revalidate: async () => ({ status: 'valid', currentSources: tea.sources }) },
+      revalidator: { revalidate: async () => [{ status: 'valid', currentSources: tea.sources }] },
       synthesize,
       now: NOW,
     })).resolves.toBe('no-change');
@@ -163,7 +163,7 @@ describe('durable biographical rebuild lifecycle', () => {
     await expect(executeBiographicalRebuild({
       store,
       request,
-      revalidator: { revalidate: async () => ({ status: 'valid', currentSources: claim.sources }) },
+      revalidator: { revalidate: async () => [{ status: 'valid', currentSources: claim.sources }] },
       synthesize,
       now: NOW,
     })).resolves.toBe('invalidated');

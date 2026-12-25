@@ -151,8 +151,12 @@ class LiveSources implements BiographicalSourceRevalidator {
   }
 
   async revalidate(
-    sources: readonly BiographicalClaimSource[],
-  ): Promise<SourceRevalidationOutcome> {
+    sourceSets: readonly (readonly BiographicalClaimSource[])[],
+  ): Promise<SourceRevalidationOutcome[]> {
+    return sourceSets.map(sources => this.outcome(sources));
+  }
+
+  private outcome(sources: readonly BiographicalClaimSource[]): SourceRevalidationOutcome {
     const currentSources: BiographicalClaimSource[] = [];
     for (const item of sources) {
       const current = this.live.get(item.ref);

@@ -742,6 +742,8 @@ class PostgresMemoryStore implements PostgresMemoryStorePort {
     if (this.transactionContext.getStore()) {
       throw new Error('Memory subject classification reads are unavailable inside a memory-store transaction');
     }
+    // Nothing asked, nothing to wait for.
+    if (memoryIds.length === 0) return new Map();
     await this.persistChain;
     return await loadMemorySubjectClassifications(this.pool, memoryIds);
   }

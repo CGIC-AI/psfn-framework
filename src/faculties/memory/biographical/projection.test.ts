@@ -79,7 +79,13 @@ class MemoryRevalidator implements BiographicalSourceRevalidator {
   invalidate(ref: string, reason: BiographicalSourceLifecycleReason): void {
     this.invalid.set(ref, reason);
   }
-  async revalidate(sources: readonly BiographicalClaimSource[]): Promise<SourceRevalidationOutcome> {
+  async revalidate(
+    sourceSets: readonly (readonly BiographicalClaimSource[])[],
+  ): Promise<SourceRevalidationOutcome[]> {
+    return sourceSets.map(sources => this.outcome(sources));
+  }
+
+  private outcome(sources: readonly BiographicalClaimSource[]): SourceRevalidationOutcome {
     const out: BiographicalClaimSource[] = [];
     for (const s of sources) {
       const reason = this.invalid.get(s.ref);

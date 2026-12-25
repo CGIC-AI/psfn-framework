@@ -3,6 +3,7 @@ import type {
   MemoryStorePort,
   MemorySubjectAdminQuery,
   MemorySubjectAdminResult,
+  MemorySubjectAuthorizedAccess,
   MemorySubjectAuthorizedMutation,
   MemorySubjectAuthorizedQuery,
 } from './memory-store-port.js';
@@ -113,6 +114,38 @@ describe('subject-authorized memory store', () => {
     expect(queries.every(query => query.authorization.viewerContactIds[0] === 'contact-a')).toBe(true);
     expect(mutations.map(mutation => mutation.authorization.action)).toEqual(['update', 'bulk_mutation']);
     expect(rawRead).not.toHaveBeenCalled();
+  });
+
+  it('counts a recalled access under the current subject and never through the raw counter', async () => {
+    const accesses: MemorySubjectAuthorizedAccess[] = [];
+    const recordMemoryAccess = vi.fn(() => {
+      throw new Error('raw access write must not run');
+    });
+    const store = {
+      recordMemoryAccess,
+      recordAuthorizedMemoryAccess: vi.fn(async (input: MemorySubjectAuthorizedAccess) => {
+        accesses.push(input);
+        return 1;
+      }),
+    } as unknown as MemoryStorePort;
+    let viewerContactId: string | undefined = 'contact-a';
+    const authorized = createSubjectAuthorizedMemoryStore(store, () => ({ viewerContactId }));
+    const access = { memoryIds: ['visible', 'foreign'], accessedAt: 1_700_000_000_000 };
+
+    await expect(authorized.recordMemoryAccess(access)).resolves.toBe(1);
+    // An authorization the caller brings along is not believed.
+    await expect(authorized.recordAuthorizedMemoryAccess({
+      ...access,
+      authorization: { ...accesses[0]!.authorization, viewerContactIds: ['contact-b'] },
+    })).resolves.toBe(1);
+    viewerContactId = undefined;
+    await expect(authorized.recordMemoryAccess(access)).rejects.toThrow('trusted memory subject');
+
+    expect(accesses).toEqual([
+      { ...access, authorization: expect.objectContaining({ action: 'update', viewerContactIds: ['contact-a'] }) },
+      { ...access, authorization: expect.objectContaining({ action: 'update', viewerContactIds: ['contact-a'] }) },
+    ]);
+    expect(recordMemoryAccess).not.toHaveBeenCalled();
   });
 
   it('routes admin summaries/filters through the SQL aggregate primitive, never full-corpus hydration', async () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { EmbeddingProviderPort } from '../../shared/contracts/embedding-provider.js';
 import {
   type RecentContactShapeArtifact,
+  type MemoryAccess,
   type MemoryAdminListOptions,
   type MemoryAdminListResult,
   type MemoryAdminPrivacySummary,
@@ -107,6 +108,14 @@ class InMemoryMemoryStorePort implements MemoryStorePort {
       ...current,
       ...updates,
     });
+  }
+
+  recordMemoryAccess({ memoryIds, accessedAt }: MemoryAccess): number {
+    const accessed = this.getByIds(memoryIds);
+    for (const { id, accessCount } of accessed) {
+      this.updateMemory(id, { accessCount: accessCount + 1, lastAccessed: accessedAt });
+    }
+    return accessed.length;
   }
 
   recordPatchEvent(event: MemoryPatchEvent): void {
@@ -563,5 +572,10 @@ describe('MemoryStorePort', () => {
     await expect(port.getEvolutionLinksForSourceMemory('memory-2')).resolves.toEqual([evolutionLink]);
     await expect(port.getEvolutionLinksForTargetMemory('memory-1', 'updates')).resolves.toEqual([evolutionLink]);
     await expect(port.listMemories()).resolves.toEqual([]);
+
+    backend.insertMemory(makePortMemory('accessed-memory'));
+    await expect(port.recordMemoryAccess({ memoryIds: ['accessed-memory', 'missing'], accessedAt: 789 }))
+      .resolves.toBe(1);
+    expect(backend.getById('accessed-memory')).toMatchObject({ accessCount: 1, lastAccessed: 789 });
   });
 });

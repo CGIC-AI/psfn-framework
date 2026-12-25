@@ -313,6 +313,16 @@ export interface MemorySubjectAuthorizedWrite extends MemoryWriteCommit {
   authorization: MemorySubjectQueryAuthorization;
 }
 
+/** The memories one search recalled, and when. */
+export interface MemoryAccess {
+  memoryIds: string[];
+  accessedAt: number;
+}
+
+export interface MemorySubjectAuthorizedAccess extends MemoryAccess {
+  authorization: MemorySubjectQueryAuthorization;
+}
+
 export interface MemorySubjectAuthorizedDelete {
   authorization: MemorySubjectQueryAuthorization;
   memoryId: string;
@@ -560,6 +570,11 @@ interface MemoryStorePortBackend extends ScratchpadProvider {
     updates: MemoryStoreUpdatePatch,
     options?: MemoryStoreUpdateOptions,
   ): Awaitable<void>;
+  /**
+   * Raises the access count of every active memory named by one, so accesses
+   * recorded at the same time add up. Returns how many memories were counted.
+   */
+  recordMemoryAccess(access: MemoryAccess): Awaitable<number>;
   recordPatchEvent(event: MemoryPatchEvent): Awaitable<void>;
   getAllActiveMemories(limit?: number): Awaitable<PurrMemory[]>;
   listMemories(options?: MemoryListOptions): Awaitable<PurrMemory[]>;
@@ -652,6 +667,12 @@ interface MemoryStorePortBackend extends ScratchpadProvider {
   queryAuthorizedMemorySubjects(input: MemorySubjectAuthorizedQuery): Awaitable<MemorySubjectAuthorizedQueryResult>;
   aggregateAuthorizedMemorySubjects(input: MemorySubjectAdminQuery): Awaitable<MemorySubjectAdminResult>;
   mutateAuthorizedMemorySubjects(input: MemorySubjectAuthorizedMutation): Awaitable<number>;
+  /**
+   * {@link recordMemoryAccess} for the memories this subject may update. The
+   * others are left uncounted; unlike a mutation, one of them does not deny the
+   * rest.
+   */
+  recordAuthorizedMemoryAccess(input: MemorySubjectAuthorizedAccess): Awaitable<number>;
   persistAuthorizedMemoryWrite(input: MemorySubjectAuthorizedWrite): Awaitable<void>;
   softDeleteAuthorizedMemorySubject(input: MemorySubjectAuthorizedDelete): Awaitable<MemoryDeleteVersion | null>;
   undoAuthorizedMemorySubjectDelete(input: MemorySubjectAuthorizedRestore): Awaitable<MemoryDeleteVersion | null>;
@@ -686,6 +707,8 @@ export interface MemoryStorePort extends ScratchpadProvider {
     updates: MemoryStoreUpdatePatch,
     options?: MemoryStoreUpdateOptions,
   ): Promise<void>;
+  /** See MemoryStorePortBackend.recordMemoryAccess. */
+  recordMemoryAccess(access: MemoryAccess): Promise<number>;
   recordPatchEvent(event: MemoryPatchEvent): Promise<void>;
   getAllActiveMemories(limit?: number): Promise<PurrMemory[]>;
   listMemories(options?: MemoryListOptions): Promise<PurrMemory[]>;
@@ -757,6 +780,8 @@ export interface MemoryStorePort extends ScratchpadProvider {
   queryAuthorizedMemorySubjects(input: MemorySubjectAuthorizedQuery): Promise<MemorySubjectAuthorizedQueryResult>;
   aggregateAuthorizedMemorySubjects(input: MemorySubjectAdminQuery): Promise<MemorySubjectAdminResult>;
   mutateAuthorizedMemorySubjects(input: MemorySubjectAuthorizedMutation): Promise<number>;
+  /** See MemoryStorePortBackend.recordAuthorizedMemoryAccess. */
+  recordAuthorizedMemoryAccess(input: MemorySubjectAuthorizedAccess): Promise<number>;
   persistAuthorizedMemoryWrite(input: MemorySubjectAuthorizedWrite): Promise<void>;
   softDeleteAuthorizedMemorySubject(input: MemorySubjectAuthorizedDelete): Promise<MemoryDeleteVersion | null>;
   undoAuthorizedMemorySubjectDelete(input: MemorySubjectAuthorizedRestore): Promise<MemoryDeleteVersion | null>;
@@ -808,6 +833,7 @@ export function createMemoryStorePort(store: MemoryStorePortBackend): MemoryStor
     updateMemory: async (id, updates, options) => {
       await store.updateMemory(id, updates, options);
     },
+    recordMemoryAccess: async (access) => await store.recordMemoryAccess(access),
     recordPatchEvent: async (event) => {
       await store.recordPatchEvent(event);
     },
@@ -900,6 +926,7 @@ export function createMemoryStorePort(store: MemoryStorePortBackend): MemoryStor
     queryAuthorizedMemorySubjects: async input => await store.queryAuthorizedMemorySubjects(input),
     aggregateAuthorizedMemorySubjects: async input => await store.aggregateAuthorizedMemorySubjects(input),
     mutateAuthorizedMemorySubjects: async input => await store.mutateAuthorizedMemorySubjects(input),
+    recordAuthorizedMemoryAccess: async input => await store.recordAuthorizedMemoryAccess(input),
     persistAuthorizedMemoryWrite: async input => await store.persistAuthorizedMemoryWrite(input),
     softDeleteAuthorizedMemorySubject: async input => await store.softDeleteAuthorizedMemorySubject(input),
     undoAuthorizedMemorySubjectDelete: async input => await store.undoAuthorizedMemorySubjectDelete(input),

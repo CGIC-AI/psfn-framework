@@ -462,6 +462,21 @@ class FakeMemoryPool {
       return { rows: [], rowCount: 1, command: 'UPDATE', oid: 0, fields: [] } as QueryResult;
     }
 
+    if (normalized.startsWith('with accessed as (')) {
+      const rows = (values[0] as string[]).flatMap((id) => {
+        const row = this.memories.get(id);
+        return row && row.superseded_by === null && row.deleted_at === null ? [row] : [];
+      });
+      for (const row of rows) row.access_count += 1;
+      return {
+        rows: rows.map(({ id }) => ({ id })),
+        rowCount: rows.length,
+        command: 'UPDATE',
+        oid: 0,
+        fields: [],
+      } as QueryResult;
+    }
+
     if (normalized.includes('from l2_memories')
       && normalized.includes('authorization_revision')
       && normalized.includes('for update')) {
@@ -1366,6 +1381,27 @@ describe('postgres memory store unit coverage', () => {
       allowExitOnIdle: true,
     });
     expect(postgresMocks.ensurePostgresSchema).toHaveBeenCalled();
+  });
+
+  it('counts accesses without a transaction and without outdating recalled memories', async () => {
+    const pool = new FakeMemoryPool();
+    const memory = makeMemory('counted-memory', 'Morgan prefers oolong tea', { accessCount: 0 });
+    pool.memories.set(memory.id, makeMemoryRow(memory));
+    postgresMocks.activePool = pool;
+    const store = await createPostgresMemoryStore('postgres://unused', 4);
+    const corpusVersion = await store.getRetrievalCorpusVersion!();
+    const salienceRevision = store.getSalienceMaintenanceRevision!();
+    pool.clients.splice(0);
+
+    const access = { memoryIds: ['counted-memory', 'gone-memory'], accessedAt: 1_800_000_000_000 };
+    await expect(store.recordMemoryAccess(access)).resolves.toBe(1);
+
+    expect(pool.clients).toHaveLength(0);
+    // A new version would make an unchanged turn search, and count, once more.
+    expect(await store.getRetrievalCorpusVersion!()).toBe(corpusVersion);
+    expect(store.getSalienceMaintenanceRevision!()).toBe(salienceRevision + 1);
+    await expect(store.recordMemoryAccess({ ...access, memoryIds: ['gone-memory'] })).resolves.toBe(0);
+    expect(store.getSalienceMaintenanceRevision!()).toBe(salienceRevision + 1);
   });
 
   it('wraps transactional writes in BEGIN/COMMIT on one checked-out client', async () => {

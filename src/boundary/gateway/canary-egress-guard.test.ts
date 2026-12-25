@@ -42,14 +42,14 @@ function makeLog(): { warn: ReturnType<typeof vi.fn>; lines: unknown[] } {
 
 const nextTurnOfTheEventLoop = (): Promise<void> => new Promise(resolve => { setImmediate(resolve); });
 
-async function aSecondLater(): Promise<void> {
-  await nextTurnOfTheEventLoop();
-  await vi.advanceTimersByTimeAsync(1_000);
-}
-
 /** What takes a few turns of the event loop: a row for the database, a message for the network. */
 async function onItsWay(): Promise<void> {
   for (let turn = 0; turn < 5; turn += 1) await nextTurnOfTheEventLoop();
+}
+
+async function aSecondLater(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(1_000);
+  await onItsWay();
 }
 
 function auditTrail(canaryEgressGuard: CanaryEgressGuard): GatewayAuditTrail {
@@ -503,6 +503,16 @@ describe('canary events in shadow mode', () => {
     free.resolve();
     await nextTurnOfTheEventLoop();
     expect(store.inputs).toHaveLength(1);
+  });
+
+  it('do not wait for one another', async () => {
+    const store = makeFakeEventStore();
+    const guard = createCanaryEgressGuard({ mode: 'shadow', cogSecEvents: store });
+
+    for (let hit = 0; hit < 3; hit += 1) guard.inspect('discord.send', message);
+    await aSecondLater();
+
+    expect(store.inputs).toHaveLength(3);
   });
 
   it('are written at the latest when the gateway stops', async () => {

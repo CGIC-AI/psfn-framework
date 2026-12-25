@@ -161,12 +161,11 @@ export function createCanaryEgressGuard(deps: CanaryEgressGuardDeps): CanaryEgre
   const lateEvents = createObservationQueue<'canary_event'>({
     maxItems: MAX_TRACKED_STREAM_STATES,
     maxBytes: Infinity,
-    // Every event has its own second to wait, not that of the ones before it.
-    execute: observe => observe(),
   });
   const writeEventLater = (method: string, event: CogSecCreateEventInput): void => {
+    const messageIsOut = sleep(EVENT_FOLLOWS_AFTER_MS);
     void lateEvents.run('canary_event', async () => {
-      await settledOrAborted(sleep(EVENT_FOLLOWS_AFTER_MS), stopping.signal);
+      await settledOrAborted(messageIsOut, stopping.signal);
       await deps.cogSecEvents?.untilWritable();
       writeEvent(method, event);
     });

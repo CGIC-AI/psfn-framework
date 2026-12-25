@@ -912,6 +912,15 @@ assembly itself stable:
   escalation failures, artifact-guard audit writes, and pool deadlines all fail
   closed.
 
+**Before you leave `shadow`, do not take the records of the sink gates for a
+trial of the label rules.** In global `shadow` the gateway releases an item
+before it has been checked, so its envelope carries the true source tier but no
+risk labels. The gates (§7) still record `deny` for what a `maxSourceRiskTier`
+rules out. For an item that `boundary` or `strict` would stop only because of its
+labels (`denyRiskLabels`) they record `allow`. What the check found stands in the
+log line `Intake screening observability` under the same envelope id, labels
+included; CogSec events and alerts follow as in the other modes.
+
 ## 17. Related pages
 
 - `/openwiki/chat-turn-lifecycle.md` — where the firewall sits in one turn end

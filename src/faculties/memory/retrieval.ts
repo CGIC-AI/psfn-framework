@@ -83,8 +83,7 @@ import {
   type RetrievalRoomVisibilityContext,
 } from './retrieval/access.js';
 import {
-  type RecentContactShapeAccessResult,
-  resolveRecentContactShapeAccess as resolveRecentContactShapeAccessWithDeps,
+  resolveRecentContactShapeAccess,
   resolveRoomVisibilityContext as resolveRoomVisibilityContextWithDeps,
 } from './retrieval/access-context.js';
 import { resolveAuthorizedRetrievalAccessScope } from './retrieval/access-scope.js';
@@ -163,6 +162,7 @@ import {
   filterQuarantinedEpisodicChains,
   filterQuarantinedMemories,
   isMemoryQuarantined,
+  snapshotSessionQuarantineFilter,
   type MemoryQuarantineCandidate,
   type MemorySessionQuarantineFilter,
 } from './retrieval/session-quarantine.js';
@@ -439,10 +439,11 @@ export class MemoryRetriever implements MemoryProvider {
   }
 
   private filterIneligibleMemories<T extends CurrentMemoryCandidate>(
+    quarantineFilter: MemorySessionQuarantineFilter | null,
     memories: readonly T[],
   ): { memories: T[]; summary?: MemoryWithheldSummary; withheldIds: string[] } {
     const lifecycle = partitionMemoriesByLifecycle(memories);
-    const quarantine = filterQuarantinedMemories(this.sessionQuarantineFilter, lifecycle.current);
+    const quarantine = filterQuarantinedMemories(quarantineFilter, lifecycle.current);
     const owned: T[] = [];
     const withheldIds = new Set(quarantine.withheldIds);
     for (const memory of quarantine.memories) {
@@ -463,9 +464,12 @@ export class MemoryRetriever implements MemoryProvider {
     };
   }
 
-  private isMemoryUnavailable(memory: CurrentMemoryCandidate): boolean {
+  private isMemoryUnavailable(
+    quarantineFilter: MemorySessionQuarantineFilter | null,
+    memory: CurrentMemoryCandidate,
+  ): boolean {
     return !isCurrentMemory(memory)
-      || isMemoryQuarantined(this.sessionQuarantineFilter, memory)
+      || isMemoryQuarantined(quarantineFilter, memory)
       || !isMemoryOwnedByCompanion(
         memory,
         this.runtimeConfig?.companionId,
@@ -911,19 +915,6 @@ export class MemoryRetriever implements MemoryProvider {
     });
   }
 
-  private async resolveRecentContactShapeAccess(
-    recentContactShape: RecentContactShapeArtifact | undefined,
-    options: RetrievalAccessOptions,
-    memoryStore: MemoryStorePort = this.memoryStore,
-  ): Promise<RecentContactShapeAccessResult> {
-    return resolveRecentContactShapeAccessWithDeps({
-      memoryStore,
-      sessionQuarantineFilter: this.sessionQuarantineFilter,
-      recentContactShape,
-      options,
-    });
-  }
-
   async captureTurnMemorySnapshot(
     contextText: string,
     channelId: string,
@@ -948,6 +939,7 @@ export class MemoryRetriever implements MemoryProvider {
       canonicalContactId,
     );
     const productMemoryStore = this.productMemoryStore(canonicalContactId, coSubjectContactIds);
+    const quarantineFilter = snapshotSessionQuarantineFilter(this.sessionQuarantineFilter);
     return captureTurnMemorySnapshotWithDeps(
       {
         contextText,
@@ -981,19 +973,20 @@ export class MemoryRetriever implements MemoryProvider {
         resolveRoomVisibilityContext: (roomChannelId, roomCanonicalContactId) => (
           this.resolveRoomVisibilityContext(roomChannelId, roomCanonicalContactId, undefined)
         ),
-        resolveRecentContactShapeAccess: (shape, options) => (
-          this.resolveRecentContactShapeAccess(shape, options, productMemoryStore)
-        ),
+        resolveRecentContactShapeAccess: (recentContactShape, options) => resolveRecentContactShapeAccess({
+          memoryStore: productMemoryStore,
+          sessionQuarantineFilter: quarantineFilter,
+          recentContactShape,
+          options,
+        }),
         resolveEmotionalSnapshot: contactId => resolveEmotionalSnapshot(this.contactStore, contactId),
         collectContactEmotionalMemories: contactId => collectContactEmotionalMemories(productMemoryStore, contactId),
         collectProactiveRecallCandidates: (proactiveChannelId, proactiveContactId) => (
           collectProactiveRecallCandidates(productMemoryStore, proactiveChannelId, proactiveContactId)
         ),
-        resolveEpisodicChains: episodicInput => this.resolveEpisodicChains(episodicInput),
-        filterQuarantinedMemories: memories => this.filterIneligibleMemories(memories),
-        filterQuarantinedEpisodicChains: chains => (
-          filterQuarantinedEpisodicChains(this.sessionQuarantineFilter, chains)
-        ),
+        resolveEpisodicChains: episodicInput => this.resolveEpisodicChains(quarantineFilter, episodicInput),
+        filterQuarantinedMemories: memories => this.filterIneligibleMemories(quarantineFilter, memories),
+        filterQuarantinedEpisodicChains: chains => filterQuarantinedEpisodicChains(quarantineFilter, chains),
       },
     );
   }
@@ -1011,20 +1004,31 @@ export class MemoryRetriever implements MemoryProvider {
     episodicChains?: EpisodicRetrievalChain[];
     telemetry: RetrievalTelemetry;
   }): string {
+    // The last look, after everything a search waits for: what was withdrawn since it was chosen is left out.
+    const quarantineFilter = snapshotSessionQuarantineFilter(this.sessionQuarantineFilter);
+    const isWithdrawn = (memory: PurrMemory): boolean => isMemoryQuarantined(quarantineFilter, memory);
+    const selectedForPrompt = input.selectedForPrompt ?? [];
+    const admitted = filterQuarantinedMemories(quarantineFilter, selectedForPrompt.map(item => item.memory));
+    const admittedMemories = new Set(admitted.memories);
+    const shapeSources = input.recentContactShapeSourceMemories ?? [];
     return finalizeRetrievalPromptBlockWithActiveContext({
       ...input,
+      ...(shapeSources.some(isWithdrawn)
+        ? { recentContactShape: undefined, recentContactShapeSourceMemories: [] }
+        : {}),
+      selectedForPrompt: selectedForPrompt.filter(item => admittedMemories.has(item.memory)),
+      emotionalContinuityMemories: (input.emotionalContinuityMemories ?? []).filter(memory => !isWithdrawn(memory)),
+      withheldSummary: mergeMemoryWithheldSummaries(input.withheldSummary, admitted.summary),
+      episodicChains: filterQuarantinedEpisodicChains(quarantineFilter, input.episodicChains ?? []),
       manifestSeed: buildManifestSeedFromTelemetry(input.telemetry),
     }, {
       activeMemoryContexts: this.activeMemoryContexts,
       memoryRetrievalPolicy: this.resolveMemoryRetrievalPolicy(),
       memoryPresentationProfile: this.resolveMemoryPresentationProfile(),
       eventBus: this.eventBus,
-      isMemoryQuarantined: memory => this.isMemoryUnavailable(memory),
-      filterQuarantinedMemories: memories => this.filterIneligibleMemories(memories).memories,
-      filterQuarantinedEpisodicChains: chains => filterQuarantinedEpisodicChains(
-        this.sessionQuarantineFilter,
-        chains,
-      ),
+      isMemoryQuarantined: memory => this.isMemoryUnavailable(quarantineFilter, memory),
+      filterQuarantinedMemories: memories => this.filterIneligibleMemories(quarantineFilter, memories).memories,
+      filterQuarantinedEpisodicChains: chains => filterQuarantinedEpisodicChains(quarantineFilter, chains),
       toErrorMessage,
     });
   }
@@ -1132,11 +1136,13 @@ export class MemoryRetriever implements MemoryProvider {
       : canonicalContactId
         ? await productMemoryStore.getRecentContactShape(canonicalContactId)
         : undefined;
-    const shapeAccess = await this.resolveRecentContactShapeAccess(
-      rawRecentContactShape,
-      access,
-      productMemoryStore,
-    );
+    const quarantineFilter = snapshotSessionQuarantineFilter(this.sessionQuarantineFilter);
+    const shapeAccess = await resolveRecentContactShapeAccess({
+      memoryStore: productMemoryStore,
+      sessionQuarantineFilter: quarantineFilter,
+      recentContactShape: rawRecentContactShape,
+      options: access,
+    });
     const recentContactShape = shapeAccess.recentContactShape;
     const recentContactShapeSourceMemories = shapeAccess.authorizedSourceMemories;
     telemetry.recentContactShapeIncluded = !!recentContactShape;
@@ -1148,18 +1154,20 @@ export class MemoryRetriever implements MemoryProvider {
         : undefined;
       telemetry.emotionalSnapshotIncluded = !!emotionalSnapshot;
       const contactQuarantine = this.filterIneligibleMemories(
+        quarantineFilter,
         turnSnapshot?.contactEmotionalMemories.map(cloneMemory)
         ?? (canonicalContactId ? await collectContactEmotionalMemories(productMemoryStore, canonicalContactId) : []),
       );
       const contactEmotionalSource = contactQuarantine.memories;
       const proactiveQuarantine = this.filterIneligibleMemories(
+        quarantineFilter,
         turnSnapshot?.proactiveCandidates.map(cloneMemory) ?? [],
       );
       const proactiveSource = proactiveQuarantine.memories;
       const episodicQuarantine = createEpisodicQuarantineWithheldCollector();
       const rawEpisodicChains = Array.isArray(turnSnapshot?.episodicChains)
         ? turnSnapshot.episodicChains.map(cloneEpisodicRetrievalChain)
-        : await this.resolveEpisodicChains({
+        : await this.resolveEpisodicChains(quarantineFilter, {
           contextText,
           channelId,
           audienceChannelId: access.audienceChannelId,
@@ -1169,7 +1177,7 @@ export class MemoryRetriever implements MemoryProvider {
           scopeQuery: normalizedScopeQuery,
           onQuarantineWithheld: withheld => episodicQuarantine.record(withheld),
         });
-      const episodicChains = filterQuarantinedEpisodicChains(this.sessionQuarantineFilter, rawEpisodicChains);
+      const episodicChains = filterQuarantinedEpisodicChains(quarantineFilter, rawEpisodicChains);
     const episodicEpisodeCount = countEpisodicChainEpisodes(episodicChains);
     telemetry.episodicChainCount = episodicChains.length;
     telemetry.episodicEpisodeCount = episodicEpisodeCount;
@@ -1190,7 +1198,7 @@ export class MemoryRetriever implements MemoryProvider {
         access,
         emptySelectedIds,
         contactEmotionalSource,
-        memories => this.filterIneligibleMemories(memories).memories,
+        memories => this.filterIneligibleMemories(quarantineFilter, memories).memories,
       )
       : [];
     telemetry.emotionalContinuityCount = fallbackEmotionalContinuity.length;
@@ -1283,11 +1291,11 @@ export class MemoryRetriever implements MemoryProvider {
           .map(memory => ({ ...memory, retrievalChannel: 'fts' as const }));
       }
 
-      const embeddingQuarantine = this.filterIneligibleMemories(embeddingMemories);
+      const embeddingQuarantine = this.filterIneligibleMemories(quarantineFilter, embeddingMemories);
       embeddingMemories = embeddingQuarantine.memories;
       withheldSummary = mergeMemoryWithheldSummaries(withheldSummary, embeddingQuarantine.summary);
 
-      const ftsQuarantine = this.filterIneligibleMemories(ftsMemories);
+      const ftsQuarantine = this.filterIneligibleMemories(quarantineFilter, ftsMemories);
       ftsMemories = ftsQuarantine.memories;
       withheldSummary = mergeMemoryWithheldSummaries(withheldSummary, ftsQuarantine.summary);
 
@@ -1306,7 +1314,7 @@ export class MemoryRetriever implements MemoryProvider {
         });
         addRetrievalStageTiming(telemetry, 'lexical_search', recentLexicalStartedAt);
       }
-      const augmentQuarantine = this.filterIneligibleMemories(lexicalAugmentMemories);
+      const augmentQuarantine = this.filterIneligibleMemories(quarantineFilter, lexicalAugmentMemories);
       lexicalAugmentMemories = augmentQuarantine.memories;
       withheldSummary = mergeMemoryWithheldSummaries(withheldSummary, augmentQuarantine.summary);
 
@@ -1750,7 +1758,7 @@ export class MemoryRetriever implements MemoryProvider {
           access,
           selectedIds,
           turnSnapshot?.contactEmotionalMemories,
-          memories => this.filterIneligibleMemories(memories).memories,
+          memories => this.filterIneligibleMemories(quarantineFilter, memories).memories,
         )
         : [];
       telemetry.emotionalContinuityCount = emotionalContinuityMemories.length;
@@ -1767,7 +1775,7 @@ export class MemoryRetriever implements MemoryProvider {
         selected,
         contextText,
         access,
-        memory => this.isMemoryUnavailable(memory),
+        memory => this.isMemoryUnavailable(quarantineFilter, memory),
       );
       const selectedContactContextById = await buildSelectedContactContext(
         this.contactStore,
@@ -1822,11 +1830,12 @@ export class MemoryRetriever implements MemoryProvider {
   }
 
   private async resolveEpisodicChains(
+    quarantineFilter: MemorySessionQuarantineFilter | null,
     input: Omit<EpisodicRetrievalInput, 'sessionQuarantineFilter'>,
   ): Promise<EpisodicRetrievalChain[]> {
     return resolveEpisodicChainsWithDeps({
       episodicStore: this.episodicStore,
-      sessionQuarantineFilter: this.sessionQuarantineFilter,
+      sessionQuarantineFilter: quarantineFilter,
       request: { ...input, memoryRetrievalPolicy: this.resolveMemoryRetrievalPolicy() },
       wrapError: error => new RetrievalIntegrityError(
         'Episodic landmark retrieval failed',

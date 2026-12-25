@@ -113,7 +113,7 @@ export function createBatchSttConnector(config: BatchSttConnectorConfig): Stream
           for (;;) {
             if (overflow) throw overflow;
             if (stopped.aborted) return;
-            if (opening) {
+            if (opening && given >= opening.piece) {
               const { piece, text } = opening;
               opening = null;
               if (given > piece) continue;

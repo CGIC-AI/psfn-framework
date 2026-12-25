@@ -6,11 +6,12 @@ import { CompanionUiAudioSocketSession } from './companion-ui-audio-socket.js';
 import { CompanionUiInteractions } from './companion-ui-interactions.js';
 
 // What a whole gateway does with spoken turns is in app/gateway/companion-ui-browser-audio.test.ts.
-describe('A guess of the speech provider that nothing follows', () => {
+describe('What the speech provider hears last', () => {
   const sent: unknown[] = [];
   const speech = { sounding: false, hold: vi.fn(), release: vi.fn(), stop: vi.fn(), queueTurn: vi.fn() };
   let heard: CompanionUiAudioIngressCallbacks;
   let session: CompanionUiAudioSocketSession;
+  const dispatchAction = vi.fn(async (_body: Uint8Array, _signal: AbortSignal): Promise<unknown> => ({ content: '' }));
 
   beforeEach(async () => {
     vi.useFakeTimers();
@@ -29,7 +30,7 @@ describe('A guess of the speech provider that nothing follows', () => {
       refreshAuthority: async () => undefined,
       attachment: () => undefined,
       reserveRequestId: () => undefined,
-      dispatchAction: async () => ({ content: '' }),
+      dispatchAction,
       screenTranscript: async ({ transcript }) => transcript,
       interactions: new CompanionUiInteractions(),
       speech: fromAny(speech),
@@ -46,7 +47,7 @@ describe('A guess of the speech provider that nothing follows', () => {
     schemaVersion: 1, type: 'event', event: { type: 'message', data: { role: 'user', content, live: true } },
   });
 
-  it('holds her for ten seconds at most, and then goes from the page', () => {
+  it('is a guess: it holds her for ten seconds at most, and then goes from the page', () => {
     heard.onPartial('Hm');
     vi.advanceTimersByTime(9_000);
     expect(speech.hold).toHaveBeenCalled();
@@ -72,5 +73,16 @@ describe('A guess of the speech provider that nothing follows', () => {
     expect(sent.filter(frame => JSON.stringify(frame) === JSON.stringify(line('')))).toHaveLength(clearedHere);
     vi.advanceTimersByTime(60_000);
     expect(speech.release).toHaveBeenCalledOnce();
+  });
+
+  it('does not call off the answer that goes on after the page is gone', async () => {
+    dispatchAction.mockImplementationOnce(async () => await new Promise(() => undefined));
+    void heard.onUtterance('Will it rain?');
+    await vi.advanceTimersByTimeAsync(1_000);
+    session.close('closed');
+    void heard.onUtterance('And tomorrow?');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(dispatchAction).toHaveBeenCalledOnce();
+    expect(dispatchAction.mock.calls[0]![1].aborted).toBe(false);
   });
 });

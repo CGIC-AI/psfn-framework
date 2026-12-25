@@ -687,9 +687,11 @@ first, and each device remembers it for the person who switched it on.
 Each `audio-init` comes as soon as its sentence is written, before the sound of it
 is made: an open bracket means that she speaks or is about to. She can speak before
 the `result` frame of the turn.
-Links, code, emoji and actions between asterisks are not read. A single word between
-asterisks is a stressed one and is read, unless it can only be an action (`*giggles*`).
-A very long reply is read up to the last whole sentence that fits.
+Web addresses, code and emoji are not read, and neither is what she does between
+asterisks: `*smiles softly*`, `*tilts her head*`, or a whole line of it. Other words
+between asterisks are stressed ones and are read with their sentence. Where it is not
+clear which they are, they are read. A very long reply is read up to the last whole
+sentence that fits.
 
 **What stops her.** The next typed message or touch, `conversation.interrupt`,
 `audio.interrupt`, words that somebody finishes while she speaks, a `session.configure`
@@ -699,17 +701,23 @@ provider is cancelled, and a page that was told of her voice gets
 app itself falls silent and sends `audio.interrupt` as soon as words are
 recognised while she speaks. Noise without words does not stop her. An
 `audio.interrupt` within the first second of a new spoken turn that she has not begun
-to answer was meant for the turn before it, and does nothing.
+to answer was meant for the turn before it. It ends what she still says of that one, and
+nothing else.
 
-**When somebody speaks before she does.** The first words the recogniser shows are a
-guess and may have been a cough. They only keep her from beginning, for 10 seconds at
-most. The rest depends on when they come:
+**When somebody speaks before she does.** What the recogniser shows while somebody
+talks is a guess. It may grow and still be taken back, as after a cough. It only keeps
+her from beginning, for 10 seconds after the last guess at most. When the words are
+complete, it depends on when somebody began to say them:
 
-- Within 2.5 seconds of a spoken turn, more words mean that it was not over. She lets
-  go of the answer, also where the page shows its first words, and answers once, after
-  the rest.
+- Within 2.5 seconds of a spoken turn, they mean that it was not over. She lets go of
+  the answer, also where the page shows its first words, and answers once, after the
+  rest. An answer that was already complete is still read, and so is what she has to say
+  to an earlier message.
 - Later somebody has waited for the answer. She gives it to its end, and answers the
   new words after it.
+
+The same holds in the middle of a reply where she is silent, as while a tool works. She
+does not go on while somebody talks, and answers what they said after the reply.
 
 **What stays of a turn that was cut short.** Everything that was said, also when the
 page is loaded again, and what she had written when she was stopped, with a dash where

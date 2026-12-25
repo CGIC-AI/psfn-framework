@@ -1,6 +1,108 @@
 import { describe, expect, it } from 'vitest';
 import { createSpokenTextStream, spokenText, unsaidText } from './spoken-text.js';
 
+/** What she does while she talks, wherever it stands. */
+const ACTIONS: Array<[written: string, spoken: string]> = [
+  ['*smiles softly* Good morning.', 'Good morning.'],
+  ['Good morning. *waves*', 'Good morning.'],
+  ['*smiles* *leans closer* Hello there.', 'Hello there.'],
+  ['Good.\n\n*She looks out of the window\nand hums.*\n\nWhere were we?', 'Good.\n\nWhere were we?'],
+  [`*She ${'walks on and on '.repeat(40)}home.* There you are.`, 'There you are.'],
+  ['*笑う* こんにちは。元気？はい', 'こんにちは。\n元気？\nはい'],
+  // Before a sentence that goes on in small letters.
+  ['*coughs* sorry.', 'sorry.'],
+  ['*claps* yes!', 'yes!'],
+  ['*blushing* you did not.', 'you did not.'],
+  ['*hug* come here.', 'come here.'],
+  ['*rolls her eyes* sure.', 'sure.'],
+  ['*Tilts her head* hm, what is that?', 'hm, what is that?'],
+  ['*Tilting her head* hm, what is that?', 'hm, what is that?'],
+  ['*Smiles softly* you know that is not true.', 'you know that is not true.'],
+  ['*Laughs and shakes her head.* You are silly.', 'You are silly.'],
+  ['I see. *leans back, pleased with herself* so we go at nine.', 'I see. so we go at nine.'],
+  // In the middle of what she says.
+  ['Oh *giggles* you did not.', 'Oh you did not.'],
+  ['Oh *grin* you did not.', 'Oh you did not.'],
+  ['Hey! *Giggles!* that tickles.', 'Hey! that tickles.'],
+  ['Hello *smiles*, how are you?', 'Hello, how are you?'],
+  ['Fine, *huffs* have it your way.', 'Fine, have it your way.'],
+  ['Wait... *thinks* ... yes.', 'Wait...... yes.'],
+  ['It was — *laughs* — a long day.', 'It was — — a long day.'],
+  ['I missed you *purrs*, so much.', 'I missed you, so much.'],
+  ['I missed you *hugs you tightly* so much.', 'I missed you so much.'],
+  ['So I made tea *holds up the cup* and thought of you.', 'So I made tea and thought of you.'],
+  ['Yes, *smiles* of course.', 'Yes, of course.'],
+  ['that is so funny *laughs* i love it', 'that is so funny i love it'],
+  // At the end, in place of a full stop.
+  ['That is so sweet of you *blushes*', 'That is so sweet of you'],
+  ['I am so tired *rubs her eyes*\nGood night.', 'I am so tired\nGood night.'],
+  // The words do not tell, but they stand for themselves.
+  ['There you are. *ears up, tail going* did you eat?', 'There you are. did you eat?'],
+  ['Good night. *a small, sleepy sound* Until tomorrow.', 'Good night. Until tomorrow.'],
+  ['Mmm... *a sleepy little laugh, half a yawn* ...stay.', 'Mmm......stay.'],
+  ['*Rain. A lamp is on. Nobody speaks.*\n\nThere you are.', 'There you are.'],
+  ['I am here.\n\n*breathing.*\n\nStay.', 'I am here.\n\nStay.'],
+];
+
+/** What belongs to the sentence. Without it she would say something else, or the opposite. */
+const STRESSED: Array<[written: string, spoken: string]> = [
+  ['Do *not* touch it.', 'Do not touch it.'],
+  ['*Never* do that again.', 'Never do that again.'],
+  ['I said *no*.', 'I said no.'],
+  ['Have you read *The Quiet Garden* yet?', 'Have you read The Quiet Garden yet?'],
+  ['He *laughs* at it, and your *smiles* are mine.', 'He laughs at it, and your smiles are mine.'],
+  ['Un*believ*able, and one * alone.', 'Unbelievable, and one * alone.'],
+  // Several words.
+  ['Please *do not* mix those two.', 'Please do not mix those two.'],
+  ['You *must not* open it.', 'You must not open it.'],
+  ['I *do not* want that.', 'I do not want that.'],
+  ['That is *not true*.', 'That is not true.'],
+  ['You are *not alone*.', 'You are not alone.'],
+  ['I love you *so much*.', 'I love you so much.'],
+  ['I would *never ever* leave you.', 'I would never ever leave you.'],
+  ['Take one, *not two*, before you sleep.', 'Take one, not two, before you sleep.'],
+  ['Take one — *not two* — before you sleep.', 'Take one — not two — before you sleep.'],
+  ['Take one. *not two* Then sleep.', 'Take one. not two Then sleep.'],
+  ['Remember: *never on an empty stomach*', 'Remember: never on an empty stomach'],
+  ['I read *the quiet garden* yesterday.', 'I read the quiet garden yesterday.'],
+  ['Das ist *ganz und gar nicht* deine Schuld.', 'Das ist ganz und gar nicht deine Schuld.'],
+  ['We wanted to *keep the old one.* And then it broke.', 'We wanted to keep the old one. And then it broke.'],
+  ['So he asks. *How are you today?* Every time.', 'So he asks. How are you today? Every time.'],
+  ['Yes. *Never* I promise.', 'Yes. Never I promise.'],
+  ['*yes* I do.', 'yes I do.'],
+  ['Is it over? *done.* Sleep now.', 'Is it over? done. Sleep now.'],
+  ['*That is all true*. And there is more.', 'That is all true. And there is more.'],
+  ['You ask where I am.\n\n*here.*', 'You ask where I am.\n\nhere.'],
+  ['*Always.*', 'Always.'],
+  ['It was... *perfect*', 'It was... perfect'],
+  ['行こう。 *行かない* はい。', '行こう。 行かない はい。'],
+  // Words that are an action elsewhere.
+  ['She never *cries*.', 'She never cries.'],
+  ['She always *smiles* at you.', 'She always smiles at you.'],
+  ['She always *smiles softly* at you.', 'She always smiles softly at you.'],
+  ['Sending you *hugs* and *kisses*.', 'Sending you hugs and kisses.'],
+  ['*Hugs* and *kisses* to you both.', 'Hugs and kisses to you both.'],
+  ['Big *hugs* for you tonight.', 'Big hugs for you tonight.'],
+  ['I brought three things: *hugs*, *kisses* and a letter.', 'I brought three things: hugs, kisses and a letter.'],
+  ['Grief comes in *waves*.', 'Grief comes in waves.'],
+  ['*Waves* of it, day after day.', 'Waves of it, day after day.'],
+  ['Nobody *laughs* at you here.', 'Nobody laughs at you here.'],
+  ['None of you *cries* alone.', 'None of you cries alone.'],
+  ['None of you *smiles softly* at him.', 'None of you smiles softly at him.'],
+  ['Emma *smiles* when you call.', 'Emma smiles when you call.'],
+  ['She listens, *thinks* and talks.', 'She listens, thinks and talks.'],
+  ['Everybody *blushes*', 'Everybody blushes'],
+  ['Your dog *whimpers* because he misses you.', 'Your dog whimpers because he misses you.'],
+  ['Your dog *tilts his head* when he hears you.', 'Your dog tilts his head when he hears you.'],
+  ['Tu *cries* trop fort.', 'Tu cries trop fort.'],
+  ['You had me *laughing* so hard.', 'You had me laughing so hard.'],
+  ['*Crying* is allowed.', 'Crying is allowed.'],
+  ['*Breathe.* You are safe.', 'Breathe. You are safe.'],
+  ['*Looks like rain.* Take a coat.', 'Looks like rain. Take a coat.'],
+  ['My favourite film? *Amélie*', 'My favourite film? Amélie'],
+  ['I read two:\n- *Emma*\n- *Dune*', 'I read two:\nEmma\nDune'],
+];
+
 describe('spokenText', () => {
   it.each([
     ['plain words stay as they are', 'It costs 3.50, I think. Really?', 'It costs 3.50, I think. Really?'],
@@ -34,29 +136,11 @@ describe('spokenText', () => {
     expect(spokenText(written)).toBe(spoken);
   });
 
-  it.each([
-    ['*smiles softly* Good morning.', 'Good morning.'],
-    ['Good morning. *waves*', 'Good morning.'],
-    ['*smiles* *leans closer* Hello there.', 'Hello there.'],
-    ['I missed you *hugs you tightly* so much.', 'I missed you so much.'],
-    ['Good.\n\n*She looks out of the window\nand hums.*\n\nWhere were we?', 'Good.\n\nWhere were we?'],
-    [`*She ${'walks on and on '.repeat(40)}home.* There you are.`, 'There you are.'],
-    ['*笑う* こんにちは。元気？はい', 'こんにちは。\n元気？\nはい'],
-    ['Oh *giggles* you did not.', 'Oh you did not.'],
-    ['Hey! *Giggles!* that tickles.', 'Hey! that tickles.'],
-    ['I missed you *purrs*, so much.', 'I missed you, so much.'],
-  ])('leaves out what she does: %s', (written, spoken) => {
+  it.each(ACTIONS)('leaves out what she does: %s', (written, spoken) => {
     expect(spokenText(written)).toBe(spoken);
   });
 
-  it.each([
-    ['Do *not* touch it.', 'Do not touch it.'],
-    ['*Never* do that again.', 'Never do that again.'],
-    ['I said *no*.', 'I said no.'],
-    ['Have you read *The Quiet Garden* yet?', 'Have you read The Quiet Garden yet?'],
-    ['He *laughs* at it, and your *smiles* are mine.', 'He laughs at it, and your smiles are mine.'],
-    ['Un*believ*able, and one * alone.', 'Unbelievable, and one * alone.'],
-  ])('keeps a stressed word, which can turn a sentence around: %s', (written, spoken) => {
+  it.each(STRESSED)('reads a stressed word, which can turn a sentence around: %s', (written, spoken) => {
     expect(spokenText(written)).toBe(spoken);
   });
 
@@ -71,7 +155,7 @@ describe('spokenText', () => {
   });
 
   it.each([
-    ...['*', '* a', '[', '](', '`', '<a ', '_a', '| ', '~~', '\\', '![', '**a ', 'a*b '],
+    ...['*', '* a', '*a* ', '[', '](', '`', '<a ', '_a', '| ', '~~', '\\', '![', '**a ', 'a*b '],
     ...['.', ',', ':', '!?', 'a.', ' ,', '```\n'],
   ])('is done at once with a long row of %j', piece => {
     const text = `So ${piece.repeat(20_000 / piece.length)}`;
@@ -98,6 +182,16 @@ describe('a reply that is still being written', () => {
     ['what never ends', ['Hello. ', '*and then she '], ['Hello. ', '', 'and then she ']],
   ])('holds back %s', (_name, written, spoken) => {
     expect(say(...written)).toEqual(spoken);
+  });
+
+  it.each([...ACTIONS, ...STRESSED])('comes out the same wherever it is cut: %s', written => {
+    const words = (...pieces: string[]): string[] => say(...pieces).join('').match(/[\p{L}\p{N}]+/gu) ?? [];
+    const pieces = written.split(/(?<=\s)(?=\S)/u);
+    const whole = words(written);
+    expect(words(...pieces)).toEqual(whole);
+    for (let at = 1; at < pieces.length; at += 1) {
+      expect(words(pieces.slice(0, at).join(''), pieces.slice(at).join('')), `cut before ${pieces[at]}`).toEqual(whole);
+    }
   });
 
   it.each<[string, string, string[], string | null]>([

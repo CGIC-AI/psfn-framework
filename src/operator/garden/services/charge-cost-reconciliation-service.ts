@@ -4,8 +4,8 @@ import type {
 } from '../../../shared/telemetry/charge-ledger.js';
 import {
   reconcileChargeCosts,
-  type ChargeCostReconciliationData,
   type ChargeCostReconciliationQuery,
+  type ChargeCostReconciliationSummary,
 } from '../../../shared/telemetry/charge-cost-reconciliation.js';
 import type {
   ModelUsageReconciliationQuery,
@@ -31,7 +31,7 @@ export class AdminChargeCostReconciliationDataService implements AdminChargeCost
 
   async getChargeCostReconciliation(
     query: ChargeCostReconciliationQuery = {},
-  ): Promise<ChargeCostReconciliationData> {
+  ): Promise<ChargeCostReconciliationSummary> {
     if (query.companionId && query.companionId !== this.tenantCompanionId) {
       throw new Error(`Charge-cost query companion ${JSON.stringify(query.companionId)} is outside the reconciliation tenant`);
     }
@@ -50,12 +50,14 @@ export class AdminChargeCostReconciliationDataService implements AdminChargeCost
       ...(query.rootRunId ? { chargeRootRunId: query.rootRunId } : {}),
     };
     const chargeEntries = await this.chargeLedger.listReconciliationEntries(chargeQuery);
-    const usageEvents = await this.modelUsage.getUsageEventsForReconciliation(usageQuery);
-    return reconcileChargeCosts({
+    const usage = await this.modelUsage.getUsageForReconciliation(usageQuery);
+    const { groups: _groups, ...summary } = reconcileChargeCosts({
       tenantCompanionId: this.tenantCompanionId,
       chargeEntries,
-      usageEvents,
+      usageEvents: usage.chargeable,
+      otherUsage: usage.others,
       query: { ...query, companionId: this.tenantCompanionId },
     });
+    return summary;
   }
 }

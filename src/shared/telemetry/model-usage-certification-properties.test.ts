@@ -1,3 +1,4 @@
+import { fromPartial } from '@total-typescript/shoehorn';
 import { describe, expect, it } from 'vitest';
 
 import type { RunChargeLedgerEntry } from './charge-ledger.js';
@@ -11,7 +12,7 @@ import {
   type ModelUsageCostRates,
 } from './model-usage-accounting.js';
 import { normalizeModelUsageAttribution } from './model-usage-attribution.js';
-import type { ModelUsageEvent } from './model-usage.js';
+import type { ModelUsageEvent, ModelUsageTotals } from './model-usage.js';
 
 const MR_STRENGTH = [
   { id: 'token-additivity', category: 'additive', sensitivity: 5, independence: 5, cost: 1 },
@@ -19,6 +20,7 @@ const MR_STRENGTH = [
   { id: 'split-merge-equivalence', category: 'invertive', sensitivity: 4, independence: 3, cost: 1 },
   { id: 'charge-permutation', category: 'permutative', sensitivity: 4, independence: 5, cost: 2 },
   { id: 'unmatched-usage-inclusion', category: 'inclusive', sensitivity: 5, independence: 4, cost: 2 },
+  { id: 'unmatched-usage-added-up', category: 'additive', sensitivity: 5, independence: 4, cost: 2 },
 ] as const;
 
 interface GeneratedUsage {
@@ -141,11 +143,34 @@ function makeChargeEntry(index: number, amount: number): RunChargeLedgerEntry {
 function reconcileGenerated(
   charges: readonly RunChargeLedgerEntry[],
   usageEvents: readonly ModelUsageEvent[],
+  otherUsage?: ModelUsageTotals,
 ): ChargeCostReconciliationData {
   return reconcileChargeCosts({
     tenantCompanionId: 'companion-property',
     chargeEntries: charges,
     usageEvents,
+    ...(otherUsage ? { otherUsage } : {}),
+  });
+}
+
+/** Adds up calls as the ledger's own totals do. */
+function totalsOf(events: readonly ModelUsageEvent[]): ModelUsageTotals {
+  const sum = (value: (event: ModelUsageEvent) => number): number => (
+    events.reduce((total, event) => total + value(event), 0)
+  );
+  const costUsd = roundModelUsageUsd(sum(event => event.effectiveCostUsd ?? 0));
+  return fromPartial({
+    calls: events.length,
+    successfulCalls: events.length,
+    failedCalls: 0,
+    inputTokens: sum(event => event.inputTokens),
+    outputTokens: sum(event => event.outputTokens),
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    totalTokens: sum(event => event.totalTokens),
+    providerCostUsd: costUsd,
+    estimatedCostUsd: 0,
+    totalCostUsd: costUsd,
   });
 }
 
@@ -250,6 +275,35 @@ describe('accounting certification conservation properties', () => {
       expect(included.sourceTotals.totalTokens).toBe(baseline.sourceTotals.totalTokens + unmatched.totalTokens);
       expect(included.buckets.usageWithoutCharge.calls).toBe(1);
       assertLedgerConservation(included);
+    }
+  });
+
+  it('gives the same answer when calls no charge can match arrive added up', () => {
+    const random = seededRandom(0x5ca1e);
+    for (let iteration = 0; iteration < 100; iteration += 1) {
+      const size = 1 + integer(random, 9);
+      const charges: RunChargeLedgerEntry[] = [];
+      const chargeable: ModelUsageEvent[] = [];
+      for (let index = 0; index < size; index += 1) {
+        const event = makeUsageEvent(index, roundModelUsageUsd(random()));
+        // Every third charge has no call of its own; every other call only names its lineage.
+        if (index % 3 === 0) charges.push(makeChargeEntry(index + 100, 1 + integer(random, 9)));
+        charges.push(makeChargeEntry(index, 1 + integer(random, 9)));
+        if (index % 2 === 0) event.attribution.chargeEventId = 'unknown';
+        chargeable.push(event);
+      }
+      const others = Array.from({ length: integer(random, 40) }, (_, index) => {
+        const event = makeUsageEvent(index + 1_000, roundModelUsageUsd(random()));
+        event.attribution = normalizeModelUsageAttribution({
+          companionId: 'companion-property', callType: 'chat', purpose: 'property-test',
+        });
+        return event;
+      });
+
+      const { groups: _allGroups, ...complete } = reconcileGenerated(charges, [...chargeable, ...others]);
+      const { groups: _someGroups, ...split } = reconcileGenerated(charges, chargeable, totalsOf(others));
+      expect(complete.buckets.usageWithoutCharge.calls).toBe(others.length);
+      expect(split).toEqual(complete);
     }
   });
 

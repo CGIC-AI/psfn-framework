@@ -469,9 +469,14 @@ export interface ModelUsageExportPort {
 
 export type ModelUsageReconciliationQuery = Omit<ModelUsageQuery, 'limit' | 'groupBy'>;
 
-/** Internal complete event read for reconciling the immutable usage and charge ledgers. */
+/** The usage side of a charge reconciliation: every call a charge can match, and the sum of all others. */
+export interface ModelUsageForReconciliation {
+  chargeable: ModelUsageEvent[];
+  others: ModelUsageTotals;
+}
+
 export interface ModelUsageReconciliationQueryPort {
-  getUsageEventsForReconciliation(query?: ModelUsageReconciliationQuery): Promise<ModelUsageEvent[]>;
+  getUsageForReconciliation(query: ModelUsageReconciliationQuery): Promise<ModelUsageForReconciliation>;
 }
 
 export interface ModelUsageBudgetSpendSnapshot {

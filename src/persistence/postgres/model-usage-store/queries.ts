@@ -12,6 +12,7 @@ import type {
   ModelUsageDimensionTimeBucket,
   ModelUsageExportData,
   ModelUsageEvent,
+  ModelUsageForReconciliation,
   ModelUsageGroup,
   ModelUsagePart,
   ModelUsageParts,
@@ -63,6 +64,7 @@ import {
   normalizeModelUsageBudgetPricing,
   normalizeQuery,
   normalizeQueryText,
+  splitByChargeability,
 } from './query-input.js';
 import {
   MODEL_USAGE_AGGREGATE_SQL,
@@ -127,12 +129,16 @@ export class PostgresModelUsageQueries {
     return { query: normalizedQuery, ...Object.fromEntries(answers) } as ModelUsageData<P>;
   }
 
-  async getUsageEventsForReconciliation(
-    query: ModelUsageReconciliationQuery = {},
-  ): Promise<ModelUsageEvent[]> {
+  async getUsageForReconciliation(
+    query: ModelUsageReconciliationQuery,
+  ): Promise<ModelUsageForReconciliation> {
     await this.waitUntilReady();
-    const normalizedQuery = normalizeQuery(query, this.companionId);
-    return await this.queryAllEvents(buildWhere(normalizedQuery));
+    const where = splitByChargeability(buildWhere(normalizeQuery(query, this.companionId)));
+    const [chargeable, others] = await Promise.all([
+      this.queryAllEvents(where.chargeable),
+      this.queryTotals(where.others),
+    ]);
+    return { chargeable, others };
   }
 
   async exportUsageEvents(query: ModelUsageQuery = {}): Promise<ModelUsageExportData> {

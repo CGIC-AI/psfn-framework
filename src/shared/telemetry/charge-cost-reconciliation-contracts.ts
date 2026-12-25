@@ -3,8 +3,9 @@ import type {
   ChargePolicySurface,
 } from '../contracts/charge-policy.js';
 import type { RunChargeLedgerEntry } from './charge-ledger.js';
-import type { ModelUsageEvent } from './model-usage.js';
+import type { ModelUsageEvent, ModelUsageTotals } from './model-usage.js';
 
+/** Only a call with one of these surfaces, or with the id of a charge, can match a charge. */
 export const MODEL_BEARING_CHARGE_SURFACES = [
   'localImageGeneration',
   'paidImageGeneration',
@@ -45,7 +46,6 @@ export interface ChargeCostMetrics {
   providerCostUsd: number;
   estimatedCostUsd: number;
   effectiveCostUsd: number;
-  unknownCostCalls: number;
   dollarsPerChargeUnit: number | null;
 }
 
@@ -131,19 +131,18 @@ export interface ChargeCostReconciliationData {
   breakdowns: {
     byLane: ChargeCostBreakdown[];
     bySurface: ChargeCostBreakdown[];
-    byRun: ChargeCostBreakdown[];
-    byRootRun: ChargeCostBreakdown[];
-    byCompanion: ChargeCostBreakdown[];
-    byModel: ChargeCostBreakdown[];
-    byChannel: ChargeCostBreakdown[];
-    byDay: ChargeCostBreakdown[];
   };
   groups: ChargeCostGroup[];
 }
+
+/** What the accounting page shows. The groups name every single call and stay in the process. */
+export type ChargeCostReconciliationSummary = Omit<ChargeCostReconciliationData, 'groups'>;
 
 export interface ReconcileChargeCostsInput {
   tenantCompanionId: string;
   chargeEntries: readonly RunChargeLedgerEntry[];
   usageEvents: readonly ModelUsageEvent[];
+  /** Calls no charge can match, already added up. */
+  otherUsage?: ModelUsageTotals;
   query?: ChargeCostReconciliationQuery;
 }

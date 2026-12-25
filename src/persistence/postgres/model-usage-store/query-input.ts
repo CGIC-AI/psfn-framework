@@ -21,7 +21,9 @@ import {
   MODEL_USAGE_GROUP_DIMENSIONS,
   MODEL_USAGE_ORIGIN_TYPES,
   MODEL_USAGE_RUNTIME_LANE_CLASSES,
+  MODEL_USAGE_UNKNOWN_DIMENSION,
 } from '../../../shared/telemetry/model-usage-attribution.js';
+import { MODEL_BEARING_CHARGE_SURFACES } from '../../../shared/telemetry/charge-cost-reconciliation-contracts.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import { inputNonNegativeCost } from './common.js';
 import type { SqlWhere } from './rows.js';
@@ -300,4 +302,19 @@ export function appendCompanionAllowlist(
     clause: where.clause ? `${where.clause} AND ${clause}` : `WHERE ${clause}`,
     values,
   };
+}
+
+/**
+ * A charge finds its calls by its own id or by their lineage, which includes the
+ * surface. A call without either cannot match, whatever the charges are.
+ */
+export function splitByChargeability(where: SqlWhere): { chargeable: SqlWhere; others: SqlWhere } {
+  const values = [...where.values, MODEL_BEARING_CHARGE_SURFACES];
+  const canMatch = `(charge_event_id <> '${MODEL_USAGE_UNKNOWN_DIMENSION}'`
+    + ` OR charge_surface = ANY($${values.length}::text[]))`;
+  const and = (condition: string): SqlWhere => ({
+    clause: where.clause ? `${where.clause} AND ${condition}` : `WHERE ${condition}`,
+    values,
+  });
+  return { chargeable: and(canMatch), others: and(`NOT ${canMatch}`) };
 }

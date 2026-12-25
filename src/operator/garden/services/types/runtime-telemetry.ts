@@ -1,5 +1,5 @@
 import type {
-  ChargeCostReconciliationData,
+  ChargeCostReconciliationSummary,
   ChargeCostReconciliationQuery,
 } from '../../../../shared/telemetry/charge-cost-reconciliation.js';
 import type {
@@ -47,5 +47,5 @@ export interface AdminModelUsageService {
 export interface AdminChargeCostReconciliationService {
   getChargeCostReconciliation(
     query?: ChargeCostReconciliationQuery,
-  ): Promise<ChargeCostReconciliationData>;
+  ): Promise<ChargeCostReconciliationSummary>;
 }

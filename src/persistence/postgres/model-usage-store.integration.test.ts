@@ -1,4 +1,5 @@
-import type { Pool } from 'pg';
+import type { Pool, QueryResult } from 'pg';
+import { fromPartial } from '@total-typescript/shoehorn';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -36,10 +37,10 @@ import {
   getRunChargeSnapshot,
   runWithChargeContext,
 } from '../../shared/telemetry/run-charge.js';
-import type { ChargePolicyConfig } from '../../shared/contracts/charge-policy.js';
+import type { ChargePolicyConfig, ChargePolicySurface } from '../../shared/contracts/charge-policy.js';
 import { makeTestFatiguePolicyConfig } from '../../test-support/charge-policy.js';
 import type { AdminModelUsageService } from '../../operator/garden/services/types.js';
-import { RunChargeLedger } from '../../shared/telemetry/charge-ledger.js';
+import { RunChargeLedger, type RunChargeLedgerEntry } from '../../shared/telemetry/charge-ledger.js';
 import { RUNTIME_LANE_CLASSES } from '../../shared/contracts/runtime-lanes.js';
 import { MODEL_USAGE_RUNTIME_LANE_CLASSES } from '../../shared/telemetry/model-usage-attribution.js';
 import { createModelBudgetThresholdAlertHandler } from '../../app/startup/support/operator-alerts.js';
@@ -1352,8 +1353,8 @@ describe('PostgresModelUsageStore reconciliation', () => {
         calls: 1,
         effectiveCostUsd: 0.3,
       });
-      expect(data.breakdowns.byModel).toEqual([
-        expect.objectContaining({ key: 'provider-a:model-a', chargeUnits: 3, calls: 1 }),
+      expect(data.breakdowns.bySurface).toEqual([
+        expect.objectContaining({ key: 'externalModelConsult', chargeUnits: 3, calls: 1 }),
       ]);
       restartedLedger.close();
     } finally {
@@ -1362,6 +1363,93 @@ describe('PostgresModelUsageStore reconciliation', () => {
       await operatorPool.end();
       rmSync(dataDir, { recursive: true, force: true });
     }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('loads only calls a charge can match and lets the ledger add up all others', async () => {
+    await withStore(async (store, pool) => {
+      const atMs = Date.UTC(2026, 6, 14, 12);
+      const call = async (
+        logicalCallId: string,
+        attribution: Omit<ModelUsageEventInput['attribution'], 'callType' | 'purpose'> = {},
+      ): Promise<void> => await store.recordUsageEvent({
+        logicalCallId,
+        recordedAtMs: atMs,
+        status: 'success',
+        callKind: 'chat',
+        attribution: { companionId: 'companion-a', callType: 'chat', purpose: 'chat', ...attribution },
+        provider: 'provider-a',
+        model: 'model-a',
+        inputTokens: 10,
+        outputTokens: 5,
+        providerCost: { total: 0.25 },
+      });
+      await call('exact', {
+        chargeEventId: 'charge-exact', chargeSurface: 'externalModelConsult', chargeLane: 'interactive',
+        chargeRunId: 'run-exact', chargeRootRunId: 'run-exact',
+      });
+      await call('lineage', {
+        chargeSurface: 'paidImageGeneration', chargeLane: 'interactive',
+        chargeRunId: 'run-image', chargeRootRunId: 'run-image',
+      });
+      await call('charge-gone', { chargeEventId: 'charge-gone' });
+      await call('plain-1');
+      const charge = (eventId: string, surface: ChargePolicySurface, amount: number, runId: string) => (
+        fromPartial<RunChargeLedgerEntry>({
+          eventId,
+          event: {
+            eventId, timestampMs: atMs, lane: 'interactive', surface, amount,
+            companionId: 'companion-a', lineage: { runId, rootRunId: runId },
+          },
+        })
+      );
+      const service = new AdminChargeCostReconciliationDataService({
+        listReconciliationEntries: async () => [
+          charge('charge-exact', 'externalModelConsult', 3, 'run-exact'),
+          charge('charge-lineage', 'paidImageGeneration', 5, 'run-image'),
+          charge('charge-unused', 'externalModelConsult', 2, 'run-unused'),
+          charge('charge-non-model', 'subagentLaunch', 1, 'run-launch'),
+        ],
+      }, store, 'companion-a');
+
+      let plainCalls = 1;
+      for (const count of [30, 3_000]) {
+        await pool.query(`
+          INSERT INTO model_usage_events
+          SELECT copy.*
+          FROM model_usage_events AS plain,
+            generate_series($1::integer, $2::integer) AS n,
+            jsonb_populate_record(plain, jsonb_build_object(
+              'id', 'plain-' || n || ':0', 'logical_call_id', 'plain-' || n
+            )) AS copy
+          WHERE plain.logical_call_id = 'plain-1'
+        `, [plainCalls + 1, count]);
+        plainCalls = count;
+        const query = vi.spyOn(pool, 'query');
+        const data = await service.getChargeCostReconciliation({ sinceMs: atMs, untilMs: atMs + 1 });
+        const results = await Promise.all(query.mock.results.map(result => result.value as Promise<QueryResult>));
+        query.mockRestore();
+
+        // Three calls a charge can match, and one row with the sum of all others.
+        expect(results.map(result => result.rowCount).sort()).toEqual([1, 3]);
+        expect(data.sourceTotals).toMatchObject({
+          chargeUnits: 11, chargeEvents: 4, calls: count + 3, totalTokens: 15 * (count + 3),
+          effectiveCostUsd: 0.25 * (count + 3),
+        });
+        expect(data.buckets.attributable).toMatchObject({ chargeUnits: 8, calls: 2, effectiveCostUsd: 0.5 });
+        expect(data.buckets.usageWithoutCharge).toMatchObject({
+          chargeUnits: 0, calls: count + 1, effectiveCostUsd: 0.25 * (count + 1),
+        });
+        expect(data.buckets.chargedWithoutUsage).toMatchObject({ chargeUnits: 2, calls: 0 });
+        expect(data.buckets.nonModelCharges).toMatchObject({ chargeUnits: 1, calls: 0 });
+        expect(data.coverage.usage).toEqual({
+          totalCalls: count + 3,
+          attributableCalls: 2,
+          coveragePercent: Math.round(20_000 / (count + 3)) / 100,
+        });
+        expect(data.ledgerReconciliation.usage.reconciled).toBe(true);
+        expect(data).not.toHaveProperty('groups');
+      }
+    });
   }, INTEGRATION_TIMEOUT_MS);
 
   it('reconciles the dashboard selected range with canonical usage across process and operator restarts', async () => {
@@ -1916,10 +2004,10 @@ describe('PostgresModelUsageStore reconciliation', () => {
         && event.attribution.chargeSurface === 'externalModelConsult'
         && providerChargeEventIds.includes(event.attribution.chargeEventId)
       ))).toBe(true);
-      const exactChargeUsage = await store.getUsageEventsForReconciliation({
+      const exactChargeUsage = await store.getUsageData({
         chargeEventId: providerChargeEventIds[0],
-      });
-      expect(exactChargeUsage).toHaveLength(1);
+      }, ['totals']);
+      expect(exactChargeUsage.totals.calls).toBe(1);
     } finally {
       await pool.end();
       rmSync(dataDir, { recursive: true, force: true });

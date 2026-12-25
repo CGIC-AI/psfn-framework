@@ -249,16 +249,7 @@ describe('golden accounting certification against real PostgreSQL', () => {
         sinceMs: fixture.query.sinceMs,
         untilMs: fixture.query.untilMs,
       });
-      certificationLog('charge-groups', {
-        groups: reconciliation.groups.map(group => ({
-          disposition: group.disposition,
-          chargeEventIds: group.chargeEventIds,
-          usageEventIds: group.usageEventIds,
-          chargeUnits: group.metrics.chargeUnits,
-          calls: group.metrics.calls,
-          effectiveCostUsd: group.metrics.effectiveCostUsd,
-        })),
-      });
+      certificationLog('charge-buckets', { buckets: reconciliation.buckets });
       expect(reconciliation.sourceTotals).toMatchObject({
         chargeUnits: fixture.expected.charge.chargeUnits,
         chargeEvents: fixture.expected.charge.chargeEvents,

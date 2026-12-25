@@ -22,10 +22,10 @@ import type {
   ModelUsageBudgetScope,
   ModelUsageBudgetSpendSnapshot,
   ModelUsageData,
-  ModelUsageEvent,
   ModelUsageEventInput,
   ModelUsageExportData,
   ModelUsageExportPort,
+  ModelUsageForReconciliation,
   ModelUsagePart,
   ModelUsageQuery,
   ModelUsageQueryPort,
@@ -179,10 +179,10 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
     return await this.queries.getUsageData(query, parts);
   }
 
-  async getUsageEventsForReconciliation(
-    query: ModelUsageReconciliationQuery = {},
-  ): Promise<ModelUsageEvent[]> {
-    return await this.queries.getUsageEventsForReconciliation(query);
+  async getUsageForReconciliation(
+    query: ModelUsageReconciliationQuery,
+  ): Promise<ModelUsageForReconciliation> {
+    return await this.queries.getUsageForReconciliation(query);
   }
 
   async exportUsageEvents(query: ModelUsageQuery = {}): Promise<ModelUsageExportData> {

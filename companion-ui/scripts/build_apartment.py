@@ -314,7 +314,8 @@ class Room:
         colors[:, :3] = tint
         colors[:, 3] = look.glow if glow is None else np.asarray(glow).reshape(-1)
         detail = np.broadcast_to(np.asarray(detail, float) * self.detail, 2)
-        self.groups[self.current].append(Piece(points, np.asarray(faces, int).reshape(-1, 3), chart - chart.min(0), surface.reshape(-1, 2), colors, detail, look.stuff, body or self.body()))
+        faces, surface = np.asarray(faces, int).reshape(-1, 3), surface.reshape(-1, 2)
+        self.groups[self.current].append(Piece(points, faces, chart - chart.min(0), surface, colors, detail, look.stuff, body or self.body()))
 
     def grid(self, points, look, **more):
         """Points in rows and columns; seen from its front, columns go right and rows go up."""
@@ -363,14 +364,16 @@ class Room:
             np.repeat(profile[:, None, 1], around + 1, 1),
             profile[:, None, 0] * np.cos(angle) * squash[1],
         ], -1)
-        self.grid(placed(points, at, turn), look, detail=detail, glow=None if glow is None else np.repeat(np.asarray(glow, float)[:, None], around + 1, 1), surface=surface)
+        if glow is not None:
+            glow = np.repeat(np.asarray(glow, float)[:, None], around + 1, 1)
+        self.grid(placed(points, at, turn), look, detail=detail, glow=glow, surface=surface)
 
-    def disc(self, radius, at, look, around=24, turn=(0, 0, 0), detail=1.0, facing=1, glow=None):
+    def disc(self, radius, at, look, around=24, turn=(0, 0, 0), detail=1.0, facing=1):
         angle = np.linspace(0, 2 * math.pi, around, endpoint=False)
         rim = np.stack([radius * np.cos(angle), np.zeros(around), -radius * np.sin(angle) * facing], -1)
         points = np.concatenate([[[0, 0, 0]], rim])
         faces = [(0, 1 + i, 1 + (i + 1) % around) for i in range(around)]
-        self.add(placed(points, at, turn), faces, points[:, [0, 2]] * (1, facing), look, detail=detail, glow=None if glow is None else np.full(len(points), glow))
+        self.add(placed(points, at, turn), faces, points[:, [0, 2]] * (1, facing), look, detail=detail)
 
     def tube(self, path, radius, look, around=6, detail=1.0):
         """A bar along a path; `radius` may differ from point to point."""
@@ -453,6 +456,15 @@ def cells(xs, ys):
     return corners.reshape(-1, 2), np.concatenate([first + (0, 1, 2), first + (0, 2, 3)]), corners.mean(1)
 
 
+def smooth(path, steps):
+    """A curve through all points of `path`, in `steps` pieces from each to the next."""
+    path = np.asarray(path, float)
+    slope, a, b = np.gradient(path, axis=0), path[:-1], path[1:]
+    t = np.arange(steps)[:, None, None] / steps
+    curve = (1 - t) ** 2 * (a * (1 + 2 * t) + slope[:-1] * t) + t ** 2 * (b * (3 - 2 * t) - slope[1:] * (1 - t))
+    return np.concatenate([curve.swapaxes(0, 1).reshape(-1, path.shape[1]), path[-1:]])
+
+
 def placed(points, at, turn=(0, 0, 0)):
     """Turns points around x, then z, then y (degrees) and moves them to `at`."""
     x, y, z = np.radians(turn)
@@ -533,14 +545,16 @@ def floor(room):
                         along = (zz - z) / BOARD_LENGTH
                         across = (xx - x0) / (x1 - x0)
                         across = 1 - across if mirrored else across
-                        surface.append(((kind.x + 0.5 + along * (kind.width - 1)) / SURFACE_WIDTH, (kind.y + 0.5 + across * (kind.height - 1)) / SURFACE_HEIGHT))
+                        surface.append(kind.at(along, across))
                         tints.append(tone)
                     faces += [(first, first + 1, first + 2), (first, first + 2, first + 3)]
                 z += length
         room.add(points, faces, chart, Look(stuff='shell'), surface=np.array(surface), tint=np.array(tints))
         # Boards share no points, so a pixel of nothing could show between two of them. There is wood underneath.
-        under = [(x, BOARDS - 0.002, z) for x, z in ((left - 0.1, front + 0.1), (right + 0.1, front + 0.1), (right + 0.1, back - 0.1), (left - 0.1, back - 0.1))]
-        room.add(under, [(0, 1, 2), (0, 2, 3)], np.array(under)[:, [0, 2]], Look(OAK_BOARDS[0], '#dccaae', stuff='shell'), surface=np.tile(OAK_BOARDS[0].at(0.5, 0.5), (4, 1)), detail=0.001)
+        corners = ((left - 0.1, front + 0.1), (right + 0.1, front + 0.1), (right + 0.1, back - 0.1), (left - 0.1, back - 0.1))
+        under = np.array([(x, BOARDS - 0.002, z) for x, z in corners])
+        wood, middle = OAK_BOARDS[0], np.tile(OAK_BOARDS[0].at(0.5, 0.5), (4, 1))
+        room.add(under, [(0, 1, 2), (0, 2, 3)], under[:, [0, 2]], Look(wood, '#dccaae', stuff='shell'), surface=middle, detail=0.001)
 
 
 def wall_piece(room, across, up, holes, at, look, detail):
@@ -710,7 +724,8 @@ def shade_lamp(room, at, wide, narrow, tall):
     glow = (0.5 + 0.5 * np.exp(-((steps - 0.42) / 0.33) ** 2)) * np.where(np.abs(steps - 0.5) > 0.453, 0.66, 1)
     room.lathe(profile, at, Look(LINEN, '#f3e8d6', stuff='shade'), around=32, glow=glow, surface=wrapped(LINEN, len(profile), 32, 4))
     room.lathe(profile[::-1] - (0.003, 0), at, Look(color='#fbf4e8'), around=32, glow=np.minimum(1, glow[::-1] * 1.2), detail=0.5)
-    room.lathe([(0.0, -0.045), (0.03, -0.03), (0.042, 0.0), (0.03, 0.03), (0.0, 0.045)], (x, y + tall * 0.42, z), Look(color='#ffffff', stuff='bulb', glow=1.0), around=10, detail=0.5)
+    bulb = [(0.0, -0.045), (0.03, -0.03), (0.042, 0.0), (0.03, 0.03), (0.0, 0.045)]
+    room.lathe(bulb, (x, y + tall * 0.42, z), Look(color='#ffffff', stuff='bulb', glow=1.0), around=10, detail=0.5)
 
 
 def wrapped(paint, rows, around, laps):
@@ -728,12 +743,13 @@ def sofa(room):
     with room.group('sofa'):
         for sx in (-1, 1):
             for sz in (-1, 1):
-                foot = (cx + sx * (wide / 2 - 0.12), BOARDS, cz + sz * (deep / 2 - 0.1))
+                foot = (cx + sx * (wide / 2 - 0.1), BOARDS, cz + sz * (deep / 2 - 0.1))
                 room.lathe([(0.014, 0.0), (0.02, 0.13)], foot, Look(OAK, '#cfae84'), around=10, detail=0.6)
-        room.box((wide - 0.04, 0.17, deep - 0.05), (cx, 0.195, cz), cloth, r=0.05, steps=2, sides='+z+x-x-y+y', detail=0.8)
+        # The arms go down to the feet and the base ends inside of them: where two sides nearly meet, a thin black line would show.
+        room.box((wide - 0.2, 0.16, deep - 0.07), (cx, 0.2, cz), cloth, r=0.02, sides='+z-y+y', detail=0.8)
         room.box((wide - 0.1, 0.5, 0.2), (cx, 0.46, z0 + 0.12), cloth, r=0.09, steps=2, cuts=(2, 1, 1), sides='+z+y+x-x', detail=0.8)
         for side in (-1, 1):
-            room.box((0.2, 0.44, deep), (cx + side * (wide / 2 - 0.1), 0.345, cz), cloth, r=0.085, steps=2, cuts=(1, 1, 2))
+            room.box((0.2, 0.46, deep), (cx + side * (wide / 2 - 0.1), 0.335, cz), cloth, r=0.085, steps=3, cuts=(1, 1, 2))
         seat = (wide - 0.4) / 2
 
         def puff(crown, rear):
@@ -745,8 +761,12 @@ def sofa(room):
             return bend
 
         for side in (-1, 1):
-            room.box((seat - 0.006, 0.17, 0.72), (cx + side * seat / 2, 0.35, cz + 0.085), cloth, r=0.06, steps=2, cuts=(4, 1, 4), sides='+y+z+x-x', shape=puff(0.022, 0.012))
-            room.box((seat - 0.012, 0.4, 0.2), (cx + side * seat / 2, 0.6, z0 + 0.29), cloth, r=0.085, steps=2, cuts=(4, 3, 1), sides='+y+z+x-x', turn=(-13, 0, 0), shape=puff(0.012, 0.045))
+            x = cx + side * seat / 2
+            # The seat hangs over the edge of the base. If two round edges met there, the groove between them would be a dark stroke.
+            room.box((seat - 0.006, 0.19, 0.72), (x, 0.34, cz + 0.085), cloth, r=0.06, steps=2, cuts=(4, 1, 4), sides='+y+z+x-x',
+                     shape=puff(0.022, 0.012))
+            room.box((seat - 0.012, 0.4, 0.2), (x, 0.6, z0 + 0.29), cloth, r=0.085, steps=2, cuts=(4, 3, 1), sides='+y+z+x-x',
+                     turn=(-13, 0, 0), shape=puff(0.012, 0.045))
         room.pillow(0.44, 0.44, 0.17, (x0 + 0.43, 0.655, cz + 0.1), Look(CLOTH, '#adbaa0'), turn=(-20, 24, 4))
         room.pillow(0.36, 0.36, 0.15, (x0 + 0.72, 0.6, cz + 0.2), Look(LINEN, '#e2b5a3'), turn=(-26, 8, -7))
         room.pillow(0.44, 0.44, 0.17, (x1 - 0.42, 0.655, cz + 0.08), Look(CLOTH, '#dccbb1'), turn=(-20, -20, -3))
@@ -763,9 +783,10 @@ def bench(room):
         room.box((wide, 0.035, deep), (cx, 0.34, cz), wood, r=0.008, cuts=(2, 1, 1))
         for x in (x0 + 0.16, x1 - 0.16):
             room.box((0.03, 0.335, deep - 0.06), (x, 0.155, cz), Look(OAK, '#d3b58c', turned=True), r=0.006, sides='+x-x+z-z', detail=0.8)
-        room.box((wide - 0.04, 0.065, deep - 0.03), (cx, 0.39, cz), Look(CLOTH, '#efeae1'), r=0.03, steps=2, cuts=(6, 1, 2), sides='+x-x+y+z-z')
-        room.pillow(0.42, 0.42, 0.16, (x0 + 0.27, 0.615, cz - 0.03), Look(LINEN, '#efe6d8'), turn=(-16, 38, 3))
-        nest(room, (x1 - 0.36, 0.42, cz))
+        # The pad reaches into the wood. If it only touched it, there would be a black line all along its round edge.
+        room.box((wide - 0.04, 0.065, deep - 0.03), (cx, 0.38, cz), Look(CLOTH, '#efeae1'), r=0.03, steps=2, cuts=(6, 1, 2), sides='+x-x+y+z-z')
+        room.pillow(0.42, 0.42, 0.16, (x0 + 0.27, 0.605, cz - 0.03), Look(LINEN, '#efe6d8'), turn=(-16, 38, 3))
+        nest(room, (x1 - 0.36, 0.41, cz))
 
 
 def nest(room, at):
@@ -786,7 +807,7 @@ def throw(room, sofa_left, cz):
            (x + 0.18, 0.558), (x + 0.21, 0.515), (x + 0.225, 0.47), (x + 0.27, 0.456), (x + 0.36, 0.459), (x + 0.45, 0.462)]
     random = dice('throw')
     across = np.linspace(-0.5, 0.5, 11)
-    way = np.array(way)
+    way = smooth(way, 2)
     ahead = np.gradient(way, axis=0)
     away = np.stack([-ahead[:, 1], ahead[:, 0]], -1) / np.linalg.norm(ahead, axis=1, keepdims=True)
     points = np.empty((len(way), len(across), 3))
@@ -799,10 +820,11 @@ def throw(room, sofa_left, cz):
         points[row] = np.stack([px + nx * lift, py + ny * lift, cz + 0.13 - 0.07 * t + across * wide], -1)
     wool = Look(KNIT, '#d9a78c')
     room.grid(points, wool)
-    # Fringes at the end that hangs down.
+    # Fringes at the end that hangs down and at the one on the seat.
     for step in np.linspace(-0.46, 0.46, 17):
-        z = cz + 0.13 - step * 0.44
-        room.box((0.004, 0.05, 0.011), (x - 0.015, 0.178, z), Look(color='#d9a78c'), sides='-x+z-z', turn=(0, 0, random.uniform(-5, 5)), detail=0.4)
+        z, turn = 0.13 - step * 0.44, random.uniform(-5, 5)
+        room.box((0.004, 0.05, 0.011), (x - 0.015, 0.178, cz + z), Look(color='#d9a78c'), sides='-x+z-z', turn=(0, 0, turn), detail=0.4)
+        room.box((0.045, 0.004, 0.011), (x + 0.47, 0.468, cz + z - 0.07), Look(color='#d9a78c'), sides='+y+z', turn=(0, 2 * turn, 0), detail=0.4)
 
 
 def ledge(room):
@@ -814,14 +836,16 @@ def ledge(room):
         room.box((x1 - x0, 0.034, 0.011), ((x0 + x1) / 2, y - 0.004, BACK + 0.1), wood, r=0.003, sides='+z+y-z+x-x', cuts=(2, 1, 1))
         framed(room, (1.80, y, BACK + 0.036), 0.43, 0.57, PRINT_CAT, '#d8bb93', lean=3.4)
         framed(room, (2.21, y, BACK + 0.05), 0.27, 0.35, PRINT_ARCH, '#f4f1ea', lean=6)
-        vase = Look(color='#ece3d6')
-        room.lathe([(0.0, 0.0), (0.026, 0.0), (0.038, 0.02), (0.044, 0.05), (0.036, 0.085), (0.018, 0.112), (0.015, 0.128), (0.019, 0.138), (0.013, 0.134), (0.011, 0.11)], (2.52, y, BACK + 0.055), vase, around=18)
+        vase = [(0.026, 0.0), (0.038, 0.02), (0.044, 0.05), (0.036, 0.085), (0.018, 0.112), (0.015, 0.128), (0.019, 0.138),
+                (0.013, 0.134), (0.011, 0.11)]
+        room.lathe(vase, (2.52, y, BACK + 0.055), Look(color='#ece3d6'), around=18)
         random = dice('twigs')
         for index in range(7):
             twig(room, (2.52, y + 0.12, BACK + 0.055), random.uniform(0, 6.28), 0.16 + 0.06 * index / 7, 0.22 + 0.16 * random.random(), random)
         for thick, long_, color, turn in ((0.024, 0.155, '#c9d0c0', 3), (0.02, 0.14, '#e2b7a2', -6), (0.028, 0.125, '#f0e8da', 2)):
-            top = 0.0 if color == '#c9d0c0' else (0.024 if color == '#e2b7a2' else 0.044)
-            room.box((long_, thick, 0.085), (2.70, y + top + thick / 2, BACK + 0.054), Look(color=color), r=0.002, turn=(0, turn, 0), sides='+x-x+y+z', detail=0.8)
+            at = (2.70, y + thick / 2, BACK + 0.054)
+            room.box((long_, thick, 0.085), at, Look(color=color), r=0.002, turn=(0, turn, 0), sides='+x-x+y+z', detail=0.8)
+            y += thick
 
 
 def framed(room, foot, width, height, print_, color, lean=0, side=0):
@@ -853,13 +877,15 @@ def twig(room, base, heading, lean, length, random):
         spot = np.array([np.interp(share, t, path[:, i]) for i in range(3)])
         spot += random.uniform(-0.012, 0.012, 3)
         size = random.uniform(0.007, 0.011)
-        room.lathe([(0, -size), (size * 0.8, -size * 0.3), (size * 0.8, size * 0.4), (0, size)], spot, Look(color='#d9b08f' if random.random() < 0.6 else '#e8cfae'), around=5, detail=0.5)
+        pod = [(0, -size), (size * 0.8, -size * 0.3), (size * 0.8, size * 0.4), (0, size)]
+        room.lathe(pod, spot, Look(color='#d9b08f' if random.random() < 0.6 else '#e8cfae'), around=5, detail=0.5)
 
 
 def pot(room, at, radius, height, look):
     """A round pot with a soft lip, filled with earth."""
     x, y, z = at
-    room.lathe([(radius * 0.7, 0), (radius * 0.8, height * 0.12), (radius * 0.97, height * 0.6), (radius, height * 0.94), (radius * 0.985, height), (radius * 0.9, height * 0.985), (radius * 0.87, height * 0.86)], at, look, around=24)
+    profile = ((0.7, 0), (0.8, 0.12), (0.97, 0.6), (1, 0.94), (0.985, 1), (0.9, 0.985), (0.87, 0.86))
+    room.lathe([(radius * out, height * up) for out, up in profile], at, look, around=24)
     room.disc(radius * 0.88, (x, y + height * 0.86, z), Look(color='#6d5a49'), around=14, detail=0.4)
 
 
@@ -874,8 +900,8 @@ def small_plant(room):
         room.disc(0.15, (x, 0.408, z), Look(OAK, '#dcc09a'), around=28)
         for index in range(3):
             angle = math.radians(120 * index + 30)
-            foot, head = 0.135, 0.095
-            room.tube([(x + foot * math.sin(angle), BOARDS, z + foot * math.cos(angle)), (x + head * math.sin(angle), 0.384, z + head * math.cos(angle))], (0.0105, 0.0135), Look(OAK, '#d3b58c'), around=8, detail=0.7)
+            leg = [(x + out * math.sin(angle), up, z + out * math.cos(angle)) for out, up in ((0.135, BOARDS), (0.095, 0.384))]
+            room.tube(leg, (0.0105, 0.0135), Look(OAK, '#d3b58c'), around=8, detail=0.7)
         pot(room, (x, 0.408, z), 0.088, 0.15, Look(color='#e9d8cb'))
         random = dice('small plant')
         for index in range(16):
@@ -885,15 +911,18 @@ def small_plant(room):
             base = np.array([x, 0.535, z])
             tip = base + (reach * math.sin(heading), rise, reach * math.cos(heading))
             middle = (base + tip) / 2 + (0, 0.03, 0)
-            room.tube([base, middle, tip], (0.003, 0.0026, 0.002), Look(color='#93a273'), around=3, detail=0.3)
-            room.leaf(tip, heading, 0.75 - 0.75 * (1 - share), 0.15 + 0.035 * random.random(), 0.105 + 0.02 * random.random(), Look(LEAF, GREENS[index % 5], stuff='leaf', spread=0.1), droop=0.95, fold=0.16, cuts=8, tip=0.66, twist=random.uniform(-0.25, 0.25))
+            room.tube(smooth([base, middle, tip], 2), np.linspace(0.003, 0.002, 5), Look(color='#93a273'), around=3, detail=0.3)
+            length, width, twist = 0.15 + 0.035 * random.random(), 0.105 + 0.02 * random.random(), random.uniform(-0.25, 0.25)
+            green = Look(LEAF, GREENS[index % 5], stuff='leaf', spread=0.1)
+            room.leaf(tip, heading, 0.75 * share, length, width, green, droop=0.95, fold=0.16, cuts=8, tip=0.66, twist=twist)
 
 
 def tall_plant(room):
     """Large leaves on long stems, in a basket in the corner between the two windows."""
     x, z = -3.1, -1.5
     with room.group('tall plant', detail=0.75):
-        room.lathe([(0.15, 0), (0.185, 0.05), (0.205, 0.16), (0.195, 0.27), (0.18, 0.32), (0.168, 0.32), (0.165, 0.27)], (x, BOARDS, z), Look(WEAVE, '#d8bd97'), around=26)
+        basket = [(0.15, 0), (0.185, 0.05), (0.205, 0.16), (0.195, 0.27), (0.18, 0.32), (0.168, 0.32), (0.165, 0.27)]
+        room.lathe(basket, (x, BOARDS, z), Look(WEAVE, '#d8bd97'), around=26)
         room.disc(0.17, (x, 0.26, z), Look(color='#6d5a49'), around=14, detail=0.4)
         random = dice('tall plant')
         for index in range(14):
@@ -905,20 +934,25 @@ def tall_plant(room):
             out *= 1 - 0.55 * wall
             base = np.array([x, 0.25, z]) + np.array([math.sin(heading), 0, math.cos(heading)]) * 0.04
             tip = base + (out * math.sin(heading), high, out * math.cos(heading)) + lean * high
-            room.tube([base, base * 0.55 + tip * 0.45 + (0, 0.1, 0), tip], (0.009, 0.0075, 0.005), Look(color='#8fa372'), around=5, detail=0.4)
-            room.leaf(tip, heading, 1.0 - 0.45 * (1 - share), (0.46 + 0.12 * random.random()) * (1 - 0.35 * wall), 0.22 + 0.05 * random.random(), Look(LEAF, GREENS[(index * 2) % 5], stuff='leaf', spread=0.08), droop=1.35, fold=0.22, cuts=9, tip=0.72, twist=random.uniform(-0.2, 0.2))
+            stem = smooth([base, base * 0.55 + tip * 0.45 + (0, 0.1, 0), tip], 3)
+            room.tube(stem, np.linspace(0.009, 0.005, 7), Look(color='#8fa372'), around=5, detail=0.4)
+            length, width = (0.46 + 0.12 * random.random()) * (1 - 0.35 * wall), 0.22 + 0.05 * random.random()
+            twist, green = random.uniform(-0.2, 0.2), Look(LEAF, GREENS[(index * 2) % 5], stuff='leaf', spread=0.08)
+            room.leaf(tip, heading, 0.55 + 0.45 * share, length, width, green, droop=1.35, fold=0.22, cuts=9, tip=0.72, twist=twist)
 
 
 BOOKS = ('#e8dfd0', '#c5cdb9', '#dfb7a3', '#f1ebdf', '#b9c4cc', '#d6c2a2', '#a8b39b', '#c98f78', '#efe2cf', '#8f9a9c')
 
 
 def books(room, x, y, z0, z1, random, deep=0.17):
-    """A row of books on a shelf of the right wall; their spines look into the room."""
+    """A row of books on a shelf of the right wall; their spines look into the room.
+    They stand a hair apart, no more: a gap that is thinner than a pixel breaks up into dots."""
     z = z0
     while z < z1 - 0.02:
         thick, tall = random.uniform(0.017, 0.042), random.uniform(0.16, 0.25)
         depth = deep * random.uniform(0.8, 1)
-        room.box((depth, tall, thick - 0.0015), (x + depth / 2 + random.uniform(0, 0.012), y + tall / 2, z + thick / 2), Look(color=BOOKS[random.integers(len(BOOKS))]), sides='-x+y+z-z', detail=0.6)
+        at = (x + depth / 2 + random.uniform(0, 0.012), y + tall / 2, z + thick / 2)
+        room.box((depth, tall, thick - 0.0003), at, Look(color=BOOKS[random.integers(len(BOOKS))]), sides='-x+y+z-z', detail=0.6)
         z += thick
 
 
@@ -934,6 +968,9 @@ def shelves(room):
         for y in levels:
             for a, b in ((z0 + 0.012, middle - 0.012), (middle + 0.012, z1 - 0.012)):
                 room.box((deep, 0.022, b - a), (x, y, (a + b) / 2), Look(OAK, '#dcc09a', turned=True), sides='-x+y-y')
+                if y == levels[0]:
+                    # A plinth, or a strip of dark wall would show above the floor.
+                    room.box((0.02, y - BOARDS, b - a), (x - deep / 2 + 0.05, (y + BOARDS) / 2, (a + b) / 2), wood, sides='-x')
         random = dice('shelves')
         front, up = RIGHT - 0.29, [level + 0.011 for level in levels]
         books(room, front, up[3], z0 + 0.03, z0 + 0.52, random)
@@ -949,28 +986,51 @@ def shelves(room):
         # Two prints on the wall next to it.
         for z, print_ in ((1.35, PRINT_ARCH), (1.98, PRINT_TWIG)):
             framed(room, (RIGHT - 0.002, 1.0, z), 0.5, 0.68, print_, '#d8bb93', side=-90)
-        # A trailing plant on top.
-        pot(room, (RIGHT - 0.17, up[4], z0 + 0.3), 0.075, 0.12, Look(color='#f3eee6'))
-        for index in range(20):
-            heading = -math.pi / 2 + random.uniform(-1.9, 1.9)
-            out, fall = random.uniform(0.05, 0.13), random.uniform(-0.28, 0.1)
-            tip = np.array([RIGHT - 0.17, up[4] + 0.12, z0 + 0.3]) + (out * math.sin(heading), fall if out > 0.09 else abs(fall) * 0.6, out * math.cos(heading) * 1.4)
-            room.leaf(tip, heading, 0.3, 0.075, 0.055, Look(LEAF, GREENS[index % 5], stuff='leaf', spread=0.1), droop=1.3, cuts=3, tip=0.6)
+        trailing_plant(room, (RIGHT - 0.17, up[4], z0 + 0.3), RIGHT - 0.3)
+
+
+def trailing_plant(room, at, edge):
+    """A pot on top of the shelf. Its shoots run over the rim and hang down in front of the board, which ends at `edge`."""
+    x, y, z = at
+    pot(room, at, 0.075, 0.12, Look(color='#f3eee6'))
+    random = dice('trailing plant')
+
+    def leaf(spot, heading, rise, length):
+        green = Look(LEAF, GREENS[random.integers(len(GREENS))], stuff='leaf', spread=0.1)
+        room.leaf(spot, heading, rise, length, length * 0.78, green, droop=1.15, fold=0.18, cuts=4, tip=0.62, twist=random.uniform(-0.3, 0.3))
+
+    for index in range(9):
+        heading, out = index * 2.39996, 0.055 - 0.005 * index
+        leaf((x + out * math.sin(heading), y + 0.11 + 0.005 * index, z + out * math.cos(heading)), heading, 0.5 + 0.07 * index, 0.08)
+    for side, fall in ((-1.0, 0.17), (-0.45, 0.43), (0.1, 0.24), (0.5, 0.36), (1.05, 0.13)):
+        path = [(x, y + 0.1, z + 0.03 * side), (x - 0.068, y + 0.135, z + 0.05 * side), (x - 0.105, y + 0.085, z + 0.1 * side),
+                (edge - 0.012, y + 0.006, z + 0.13 * side)]
+        for down in np.arange(random.uniform(0.05, 0.11), fall, 0.08):
+            path.append((edge - 0.012 - random.uniform(0, 0.012), y - down, z + 0.13 * side + random.uniform(-0.018, 0.018)))
+        shoot = smooth(path, 2)
+        room.tube(shoot, 0.0022, Look(color='#93a273'), around=3, detail=0.3)
+        for index, spot in enumerate(shoot[3:]):
+            turn = (0.8 if index % 2 else -0.8) + random.uniform(-0.45, 0.45)
+            leaf(spot, -math.pi / 2 + turn, random.uniform(-0.4, 0.3), random.uniform(0.066, 0.082) - 0.002 * index)
 
 
 def lying(room, x, y, z, random):
     """Two or three books that lie on each other."""
     for _ in range(3):
         thick = random.uniform(0.02, 0.034)
-        room.box((0.16, thick, 0.22 * random.uniform(0.85, 1)), (x + 0.09, y + thick / 2, z), Look(color=BOOKS[random.integers(len(BOOKS))]), turn=(0, random.uniform(-7, 7), 0), sides='-x+y+z-z')
+        size, cover = (0.16, thick, 0.22 * random.uniform(0.85, 1)), Look(color=BOOKS[random.integers(len(BOOKS))])
+        room.box(size, (x + 0.09, y + thick / 2, z), cover, turn=(0, random.uniform(-7, 7), 0), sides='-x+y+z-z')
         y += thick
 
 
 def vases(room, x, up, middle, z0, z1):
     clay, cream, sage = Look(color='#d9a58c'), Look(color='#f2ece1'), Look(color='#b9c4ad')
-    room.lathe([(0.0, 0), (0.05, 0), (0.075, 0.05), (0.07, 0.12), (0.035, 0.18), (0.03, 0.21), (0.036, 0.22), (0.026, 0.21)], (x + 0.13, up[3], middle + 0.2), clay, around=18)
-    room.lathe([(0.0, 0), (0.06, 0), (0.085, 0.06), (0.06, 0.13), (0.045, 0.14), (0.04, 0.12)], (x + 0.13, up[3], middle + 0.42), cream, around=18)
-    room.lathe([(0.0, 0), (0.045, 0), (0.05, 0.09), (0.05, 0.1), (0.043, 0.1), (0.042, 0.03)], (x + 0.12, up[2], z0 + 0.25), sage, around=16)
+    slim = [(0.05, 0), (0.075, 0.05), (0.07, 0.12), (0.035, 0.18), (0.03, 0.21), (0.036, 0.22), (0.026, 0.21)]
+    wide = [(0.06, 0), (0.085, 0.06), (0.06, 0.13), (0.045, 0.14), (0.04, 0.12)]
+    beaker = [(0.045, 0), (0.05, 0.09), (0.05, 0.1), (0.043, 0.1), (0.042, 0.03)]
+    room.lathe(smooth(slim, 2), (x + 0.13, up[3], middle + 0.2), clay, around=18)
+    room.lathe(smooth(wide, 2), (x + 0.13, up[3], middle + 0.42), cream, around=18)
+    room.lathe(beaker, (x + 0.12, up[2], z0 + 0.25), sage, around=16)
     framed(room, (x + 0.09, up[2], z0 + 0.62), 0.27, 0.33, PRINT_TWIG, '#f4f1ea', lean=8, side=-90)
     sitting_cat(room, (x + 0.12, up[3], z1 - 0.24))
 
@@ -979,11 +1039,12 @@ def sitting_cat(room, at):
     """A small white china cat, as a quiet greeting."""
     china = Look(color='#fbf8f2')
     x, y, z = at
-    room.lathe([(0.0, 0.0), (0.043, 0.0), (0.05, 0.018), (0.045, 0.05), (0.031, 0.085), (0.022, 0.1)], at, china, around=16, squash=(1.0, 0.9))
+    room.lathe([(0.043, 0.0), (0.05, 0.018), (0.045, 0.05), (0.031, 0.085), (0.022, 0.1)], at, china, around=16, squash=(1.0, 0.9))
     room.lathe([(0.0, -0.031), (0.022, -0.024), (0.034, -0.004), (0.031, 0.016), (0.017, 0.028), (0.0, 0.031)], (x - 0.004, y + 0.122, z), china, around=16)
     for side in (-1, 1):
         room.lathe([(0.013, 0.0), (0.0, 0.03)], (x - 0.004, y + 0.142, z + side * 0.018), china, around=6, turn=(side * 16, 0, 0))
-    room.tube([(x + 0.03, y + 0.012, z + 0.03), (x + 0.0, y + 0.011, z + 0.058), (x - 0.04, y + 0.01, z + 0.045), (x - 0.055, y + 0.01, z + 0.015)], (0.011, 0.011, 0.01, 0.006), china, around=6)
+    tail = [(0.03, 0.012, 0.03), (0.0, 0.011, 0.058), (-0.04, 0.01, 0.045), (-0.055, 0.01, 0.015)]
+    room.tube(np.array(tail) + at, (0.011, 0.011, 0.01, 0.006), china, around=6)
 
 
 KITCHEN = (-2.3, 1.0)
@@ -1020,7 +1081,11 @@ def kitchen(room):
             else:
                 for y in (0.44, 0.637, 0.835):
                     room.box((0.14, 0.009, 0.012), (cx, y, face - 0.016), brass, sides='-z+x-x+y-y')
-        room.box((0.02, 0.88, 0.6), (x0 - 0.01, 0.43, face + 0.3), white, sides='-x-z')
+        # What stands next to the doors stands a hair in front of them and over their edge. If the edges only met, the dark behind them would
+        # show through in dots.
+        over, ahead = 0.003, face - 0.001
+        deep, center = FRONT - ahead, (FRONT + ahead) / 2
+        room.box((0.02 + over, 0.88, deep), (x0 - 0.01 + over / 2, 0.43, center), white, sides='-x-z')
         room.box((x1 - x0 + 0.03, 0.038, 0.62), ((x0 + x1 - 0.03) / 2, 0.889, face + 0.29), wood, r=0.005, sides='-z+y-y-x', cuts=(3, 1, 1))
         tile(room, x0, x1)
         room.box((2.3, 0.03, 0.22), (x0 + 1.25, 1.46, FRONT - 0.11), wood, r=0.004, sides='-z+y-y+x-x', cuts=(2, 1, 1))
@@ -1029,11 +1094,14 @@ def kitchen(room):
         # Sink and tap.
         room.box((0.5, 0.008, 0.38), (-0.65, 0.911, face + 0.31), Look(color='#e2dfd9'), r=0.003, sides='+y-z+x-x')
         room.box((0.44, 0.004, 0.32), (-0.65, 0.917, face + 0.31), Look(color='#bdb9b2'), sides='+y')
-        room.tube([(-0.65, 0.9, FRONT - 0.09), (-0.65, 1.15, FRONT - 0.09), (-0.65, 1.21, FRONT - 0.13), (-0.65, 1.215, FRONT - 0.19), (-0.65, 1.17, FRONT - 0.23)], 0.011, brass, around=7)
-        # The tall cupboard.
-        end, high = x1 + 0.68, 2.2
-        front(room, (x1, end, 0.09, high), [(x1, end, 1.34 - gap, 1.34 + gap)], face, white)
-        room.box((end - x1, high - BOARDS, 0.6), ((x1 + end) / 2, (high + BOARDS) / 2, face + 0.3), white, sides='+x-x+y')
+        tap = ((0.9, 0.09), (1.15, 0.09), (1.21, 0.13), (1.215, 0.19), (1.17, 0.23))
+        room.tube([(-0.65, up, FRONT - out) for up, out in tap], 0.011, brass, around=7)
+        # The tall cupboard. Its left side begins at the counter, further down the other doors are in front of it.
+        start, end, high = x1 - over, x1 + 0.68, 2.2
+        joints = [(start, end, 1.34 - gap, 1.34 + gap), (start, start + 2 * gap, 0.09, 0.87)]
+        front(room, (start, end, 0.09, high), joints, ahead, white)
+        for low, sides in ((BOARDS, '+x+y'), (0.87, '-x')):
+            room.box((end - start, high - low, deep), ((start + end) / 2, (high + low) / 2, center), white, sides=sides)
         for y in (1.2, 1.49):
             room.box((0.009, 0.16, 0.012), (x1 + 0.05, y, face - 0.016), brass, sides='-z+x-x+y-y')
     with room.group('door', 'front', detail=0.5):
@@ -1047,25 +1115,30 @@ def tile(room, x0, x1):
 
 
 def crockery(room, x0):
-    """Cups, bowls, jars and a kettle: a kitchen somebody uses."""
+    """Cups, bowls, jars and a kettle: a kitchen somebody uses.
+    None of them has an underside: nobody sees it, and it would lend its black to the light on their walls."""
     cream, sage, blush, sand = (Look(color=c) for c in ('#f6f1e8', '#bcc8b0', '#e4bda9', '#dcc9ab'))
     y, z = 1.476, FRONT - 0.11
-    cup = [(0.0, 0), (0.028, 0), (0.038, 0.02), (0.04, 0.08), (0.036, 0.08), (0.034, 0.02)]
-    bowl = [(0.0, 0), (0.035, 0), (0.07, 0.03), (0.085, 0.062), (0.08, 0.062), (0.062, 0.03)]
-    jar = [(0.0, 0), (0.05, 0), (0.053, 0.01), (0.053, 0.13), (0.045, 0.142), (0.04, 0.142), (0.04, 0.165), (0.0, 0.168)]
+    cup = [(0.028, 0), (0.038, 0.02), (0.04, 0.08), (0.036, 0.08), (0.034, 0.02)]
+    bowl = [(0.035, 0), (0.07, 0.03), (0.085, 0.062), (0.08, 0.062), (0.062, 0.03)]
+    jar = [(0.05, 0), (0.053, 0.01), (0.053, 0.13), (0.045, 0.142), (0.04, 0.142), (0.04, 0.165), (0.0, 0.168)]
     for at, profile, look in (
-        (0.18, cup, blush), (0.3, cup, cream), (0.42, cup, sage), (0.68, bowl, cream), (0.68, bowl, sage), (1.02, jar, sand), (1.16, jar, cream), (1.3, jar, sand), (1.72, bowl, blush), (1.98, cup, cream), (2.1, cup, blush),
+        (0.18, cup, blush), (0.3, cup, cream), (0.42, cup, sage), (0.68, bowl, cream), (0.68, bowl, sage), (1.02, jar, sand),
+        (1.16, jar, cream), (1.3, jar, sand), (1.72, bowl, blush), (1.98, cup, cream), (2.1, cup, blush),
     ):
         lift = 0.03 if (profile is bowl and look is sage) else 0
         room.lathe(profile, (x0 + at, y + lift, z), look, around=12)
-    room.lathe([(0.0, 0), (0.085, 0), (0.09, 0.03), (0.075, 0.13), (0.05, 0.165), (0.012, 0.175), (0.014, 0.19), (0.0, 0.195)], (x0 + 0.42, 0.908, FRONT - 0.3), Look(color='#d5dccb'), around=18)
+    kettle = [(0.084, 0), (0.09, 0.012), (0.09, 0.04), (0.083, 0.095), (0.07, 0.138), (0.048, 0.163), (0.014, 0.173), (0.012, 0.181),
+              (0.017, 0.19), (0.0, 0.197)]
+    room.lathe(kettle, (x0 + 0.42, 0.908, FRONT - 0.3), Look(color='#d5dccb'), around=18)
     room.box((0.3, 0.02, 0.2), (0.35, 0.918, FRONT - 0.24), Look(OAK, '#cda97c'), sides='+y-z+x-x')
     pot(room, (0.76, 0.908, FRONT - 0.2), 0.065, 0.11, cream)
     random = dice('herbs')
     for index in range(16):
         heading = index * 2.4
         tip = np.array([0.76, 1.02, FRONT - 0.2]) + (0.05 * math.sin(heading), 0.02 + 0.007 * index, 0.05 * math.cos(heading))
-        room.leaf(tip, heading, 0.8, 0.07, 0.045, Look(LEAF, GREENS[index % 5], stuff='leaf', spread=0.1), droop=1.1, cuts=3, tip=0.6, twist=random.uniform(-0.3, 0.3))
+        green = Look(LEAF, GREENS[index % 5], stuff='leaf', spread=0.1)
+        room.leaf(tip, heading, 0.8, 0.07, 0.045, green, droop=1.1, cuts=3, tip=0.6, twist=random.uniform(-0.3, 0.3))
 
 
 def door(room, x):
@@ -1082,7 +1155,8 @@ def door(room, x):
     room.box((wide + 2 * frame, tall + frame - BOARDS, deep), (x, (tall + frame + BOARDS) / 2, FRONT - deep / 2), trim, sides='+x-x+y')
     grip = x1 - 0.065
     room.lathe([(0.024, 0.0), (0.024, 0.008), (0.0, 0.009)], (grip, 1.0, FRONT - deep), brass, around=14, turn=(-90, 0, 0))
-    room.tube([(grip, 1.0, FRONT - 0.022), (grip, 1.0, FRONT - 0.065), (grip - 0.02, 1.0, FRONT - 0.07), (grip - 0.115, 1.0, FRONT - 0.07)], 0.008, brass, around=7)
+    lever = ((0, 0.022), (0, 0.065), (0.02, 0.07), (0.115, 0.07))
+    room.tube([(grip - along, 1.0, FRONT - out) for along, out in lever], 0.008, brass, around=7)
 
 
 TABLE = (2.42, 3.5)
@@ -1097,16 +1171,21 @@ def dining(room):
         room.lathe([(0.44, 0.705), (0.475, 0.712), (0.48, 0.722), (0.475, 0.735)], (x, 0, z), Look(OAK, '#dfc49f'), around=36)
         room.disc(0.475, (x, 0.735, z), Look(OAK, '#dfc49f'), around=36)
         room.disc(0.44, (x, 0.705, z), Look(OAK, '#dfc49f'), around=36, facing=-1, detail=0.4)
-        room.lathe([(0.24, 0.0), (0.235, 0.012), (0.06, 0.03), (0.04, 0.08), (0.035, 0.4), (0.05, 0.66), (0.12, 0.706)], (x, BOARDS, z), Look(color='#f4f1eb'), around=20)
-        room.lathe([(0.0, 0.0), (0.05, 0.0), (0.1, 0.035), (0.125, 0.07), (0.12, 0.072), (0.09, 0.035), (0.0, 0.015)], (x - 0.05, 0.735, z + 0.05), Look(color='#ecd9c8'), around=20)
+        foot = [(0.24, 0.0), (0.235, 0.012), (0.06, 0.03), (0.04, 0.08), (0.035, 0.4), (0.05, 0.66), (0.12, 0.706)]
+        bowl = [(0.0, 0.0), (0.05, 0.0), (0.1, 0.035), (0.125, 0.07), (0.12, 0.072), (0.09, 0.035), (0.0, 0.015)]
+        fruit = [(0, -0.034), (0.026, -0.022), (0.036, 0.002), (0.024, 0.026), (0, 0.032)]
+        room.lathe(foot, (x, BOARDS, z), Look(color='#f4f1eb'), around=20)
+        room.lathe(bowl, (x - 0.05, 0.735, z + 0.05), Look(color='#ecd9c8'), around=20)
         for angle, tone in ((0.3, '#e0a37d'), (2.3, '#e8b98a'), (4.4, '#c9cf9f')):
-            room.lathe([(0, -0.034), (0.026, -0.022), (0.036, 0.002), (0.024, 0.026), (0, 0.032)], (x - 0.05 + 0.04 * math.sin(angle), 0.795, z + 0.05 + 0.04 * math.cos(angle)), Look(color=tone), around=10)
+            at = (x - 0.05 + 0.04 * math.sin(angle), 0.795, z + 0.05 + 0.04 * math.cos(angle))
+            room.lathe(fruit, at, Look(color=tone), around=10)
         chair(room, (x - 0.42, z - 0.5), 40)
         chair(room, (x + 0.52, z + 0.42), 232)
     with room.group('paper lamp', 'high', detail=0.5):
         y, radius = PAPER
-        t = np.linspace(-0.5, 0.5, 11) * math.pi * 0.94
-        room.lathe([(radius * math.cos(a), y + radius * 0.86 * math.sin(a)) for a in t], (x, 0, z), Look(LINEN, '#f7efe2', stuff='paper', glow=1.0), around=28, surface=wrapped(LINEN, len(t), 28, 4))
+        ball = [(radius * math.cos(a), y + radius * 0.86 * math.sin(a)) for a in np.linspace(-0.5, 0.5, 11) * math.pi * 0.94]
+        paper = Look(LINEN, '#f7efe2', stuff='paper', glow=1.0)
+        room.lathe(ball, (x, 0, z), paper, around=28, surface=wrapped(LINEN, len(ball), 28, 4))
         room.tube([(x, y + radius * 0.84, z), (x, (y + HIGH) / 2, z), (x, HIGH, z)], 0.0025, Look(color='#efeae2'), around=4)
         room.lathe([(0.045, 0.0), (0.045, 0.02), (0.0, 0.021)][::-1], (x, HIGH - 0.021, z), Look(color='#f4f1eb'), around=14)
 
@@ -1169,7 +1248,6 @@ def pack(room):
         piece.light = (place + (x, y)) / LIGHT_SIZE
         piece.bake = piece.light + hair / LIGHT_SIZE
     print(f'light sheet: {len(pieces)} patterns, {scale:.0f} texels for a metre')
-    return scale
 
 
 def lay_out(sizes, side):
@@ -1202,7 +1280,7 @@ def lay_out(sizes, side):
         free = np.unique(np.concatenate(pieces), axis=0)
         # Drop rectangles that lie inside another one.
         a, b = free[:, None], free[None]
-        inside = (a[..., 0] >= b[..., 0]) & (a[..., 1] >= b[..., 1]) & (a[..., 0] + a[..., 2] <= b[..., 0] + b[..., 2]) & (a[..., 1] + a[..., 3] <= b[..., 1] + b[..., 3])
+        inside = ((a[..., :2] >= b[..., :2]) & (a[..., :2] + a[..., 2:] <= b[..., :2] + b[..., 2:])).all(-1)
         np.fill_diagonal(inside, False)
         free = free[~inside.any(1)]
     return spots
@@ -1217,10 +1295,14 @@ LOW_SUN = (0.70, -0.085, -0.711)
 PARTS = {'sky': 0.75, 'high-sun': 1.05, 'low-sun': 1.0, 'lamp': 1.6, 'pendant': 0.8}
 #: How strong the soft fill is that comes with the light of the sky, and how much colour light picks up where it bounces.
 FILL, BOUNCE = 0.28, 0.72
+#: How much of the light around it reaches a place that is shut, like the gap between two cushions.
+SHUT = 0.5
+#: How often the light is baked, with a part of the rays each time: once for each way to mirror the sheet, see Denoiser.clean.
+LOOKS = 4
 #: The pictures hold the colour of light this much stronger than it is. The page takes it back, and with it most of the error of the coding.
 VIVID = 3
 #: What shines by itself: the part it belongs to, and how strongly.
-SHINING = {'shade': ('lamp', 9.0), 'paper': ('pendant', 11.0)}
+SHINING = {'shade': ('lamp', 9.0), 'paper': ('pendant', 11.3)}
 
 
 def to_blender(points):
@@ -1248,11 +1330,11 @@ class Studio:
         self.lights = self.add_lights()
         self.use_card()
         self.pieces = room.every()
-        self.shut = self.find_shut()
+        self.wide, self.free = self.find_open()
 
     def use_card(self):
         cycles = bpy.context.preferences.addons['cycles'].preferences
-        for kind in ('OPTIX', 'CUDA', 'NONE'):
+        for kind in ('OPTIX', 'CUDA', 'HIP', 'METAL', 'ONEAPI'):
             try:
                 cycles.compute_device_type = kind
             except TypeError:
@@ -1315,11 +1397,20 @@ class Studio:
         if stuff in ('bulb', 'strip'):
             # A bulb must not stand in the way of its own light.
             shader = mixed(0.001, new('ShaderNodeBsdfTransparent'), shader)
-        if stuff in SHINING:
-            # Light that the cloth lets through is given by the cloth itself. That is far less noisy than letting it seep.
+        if stuff in SHINING or stuff == 'solid':
+            # Light that the cloth lets through is given by the cloth itself. That is far less noisy than letting it seep. Only its outside
+            # shines: a paper lamp that is bright within, too, sends specks to wherever a ray happens to find its small opening.
+            # And what is solid can shine on its inside, to show which texels lie in there.
             shine, both, strength = new('ShaderNodeEmission'), new('ShaderNodeAddShader'), new('ShaderNodeMath')
-            strength.operation = 'MULTIPLY'
-            link(tint.outputs['Alpha'], strength.inputs[0])
+            strength.operation, strength.inputs[1].default_value = 'MULTIPLY', 0
+            inside = new('ShaderNodeNewGeometry').outputs['Backfacing']
+            if stuff in SHINING:
+                outside = new('ShaderNodeMath')
+                outside.operation, outside.use_clamp = 'SUBTRACT', True
+                link(tint.outputs['Alpha'], outside.inputs[0])
+                link(inside, outside.inputs[1])
+            link(outside.outputs[0] if stuff in SHINING else inside, strength.inputs[0])
+            material.cycles.emission_sampling = 'FRONT' if stuff in SHINING else 'NONE'
             link(strength.outputs[0], shine.inputs[1])
             link(shader.outputs[0], both.inputs[0])
             link(shine.outputs[0], both.inputs[1])
@@ -1432,7 +1523,8 @@ class Studio:
         new('high sun', 'SUN', 'high-sun', towards=HIGH_SUN, energy=math.pi, angle=math.radians(2.2))
         new('low sun', 'SUN', 'low-sun', towards=LOW_SUN, energy=math.pi, angle=math.radians(2.6))
         new('bulb', 'POINT', 'lamp', at=(LAMP[0], SHADE[0] + SHADE[1] * 0.42, LAMP[1]), energy=30, shadow_soft_size=0.035)
-        new('strip', 'AREA', 'pendant', at=(KITCHEN[0] + 1.25, 1.43, FRONT - 0.06), towards=(0, -1, -0.25), energy=5, shape='RECTANGLE', size=2.1, size_y=0.02)
+        new('strip', 'AREA', 'pendant', at=(KITCHEN[0] + 1.25, 1.43, FRONT - 0.06), towards=(0, -1, -0.25),
+            energy=5, shape='RECTANGLE', size=2.1, size_y=0.02)
         # Portals show Cycles where the sky comes in.
         for name, span, at, towards in (
             ('portal back', BACK_WINDOW, lambda a, y: (a, y, BACK - REVEAL + 0.005), (0, 0, 1)),
@@ -1445,7 +1537,8 @@ class Studio:
         tree.nodes.clear()
         new_node, link = tree.nodes.new, tree.links.new
         # A pale sky that is brightest near the horizon, over a city that sends some of its light back.
-        out, back, ramp, place, split = (new_node(kind) for kind in ('ShaderNodeOutputWorld', 'ShaderNodeBackground', 'ShaderNodeValToRGB', 'ShaderNodeTexCoord', 'ShaderNodeSeparateXYZ'))
+        kinds = ('OutputWorld', 'Background', 'ValToRGB', 'TexCoord', 'SeparateXYZ')
+        out, back, ramp, place, split = (new_node(f'ShaderNode{kind}') for kind in kinds)
         half = new_node('ShaderNodeMath')
         half.operation, half.inputs[1].default_value, half.inputs[2].default_value = 'MULTIPLY_ADD', 0.5, 0.5
         link(place.outputs['Generated'], split.inputs[0])
@@ -1458,7 +1551,7 @@ class Studio:
             stops.new(position).color = (value, value, value, 1)
         link(ramp.outputs[0], back.inputs[0])
         # The fill: soft light from everywhere, a little more of it from the camera's side and from above.
-        fill, towards, amount, choice = (new_node(kind) for kind in ('ShaderNodeBackground', 'ShaderNodeVectorMath', 'ShaderNodeMath', 'ShaderNodeMixShader'))
+        fill, towards, amount, choice = (new_node(f'ShaderNode{kind}') for kind in ('Background', 'VectorMath', 'Math', 'MixShader'))
         towards.operation, towards.inputs[1].default_value = 'DOT_PRODUCT', to_blender((0, 0.15, 0.3))
         amount.inputs[1].default_value = 0.54
         link(place.outputs['Generated'], towards.inputs[0])
@@ -1470,8 +1563,9 @@ class Studio:
         self.sky, self.filled = back.inputs[1], choice.inputs[0]
         return lights
 
-    def bake(self, part, samples):
+    def bake(self, part, samples, seed):
         """The light of one part on every texel, still with its noise, and which texels were measured."""
+        self.scene.cycles.seed = seed
         light, known = self.shoot(part, samples)
         if part == 'sky':
             # What a photographer would add, so that the walls with the windows are not gloomy.
@@ -1482,27 +1576,34 @@ class Studio:
             if piece.stuff in ('bulb', 'strip'):
                 # It lets nearly everything through, or its light could not leave it, and only noise stays on it. So it borrows light.
                 light[spot] = light[area(before)].mean((0, 1))
-            elif before is None or piece.body != before.body:
+                continue
+            if before is None or piece.body != before.body:
                 before = piece
-            shut = self.shut[spot]
-            if shut.any():
-                light[spot] = fill_gaps(light[spot], known[spot] & ~shut)
+                spots = [area(other) for other in self.pieces if other.body == piece.body]
+                lit = np.concatenate([light[spot][self.free[spot]] for spot in spots])
+            # Where something touches something else a texel is black, and in a room this bright that looks like a line drawn with a pen.
+            # So the more a texel is shut, the more it takes from the light around it. If a whole side is shut it lies deep in a gap,
+            # and takes a little less from the other sides.
+            own, free = self.wide[spot][..., None], self.free[spot]
+            if free.mean() > 0.05:
+                light[spot] = own * light[spot] + (1 - own) * SHUT * fill_gaps(light[spot], free)
+            elif len(lit):
+                light[spot] = own * light[spot] + (1 - own) * SHUT * 0.7 * lit.mean(0)
         return light, known
 
-    def find_shut(self):
-        """Texels that lie inside of something or right behind it, like the shelf under a vase. They are black, and that would show around the vase."""
-        self.open.default_value = 0.0
+    def find_open(self):
+        """How open the room is above every texel, from 0 inside of something or right behind it, like the shelf under a vase, to 1.
+        And which texels are so free that others may take their light from them."""
+        cycles, inside = self.scene.cycles, self.shining['solid']
         self.scene.world.light_settings.distance = 0.05
-        self.scene.cycles.samples = 128
-        open_ = self.measure(type='AO')[..., 0]
-        shut = (open_ >= 0) & (open_ < 0.1)
-        result = np.zeros_like(shut)
-        for piece in self.pieces:
-            spot = area(piece)
-            # A surface that is shut nearly everywhere stays dark: it is the gap between two cushions or two books.
-            if 0 < shut[spot].sum() < 0.5 * (open_[spot] >= 0).sum():
-                result[spot] = shut[spot]
-        return result
+        cycles.samples, cycles.max_bounces, inside.default_value = 512, 1, 1.0
+        for item in sum(self.lights.values(), []):
+            item.hide_render = True
+        self.sky.default_value = self.open.default_value = self.filled.default_value = 0.0
+        near = self.measure(type='AO') * np.clip(1.5 - 3 * self.measure(type='DIFFUSE', pass_filter={'DIRECT', 'INDIRECT'}), 0, 1)
+        inside.default_value = 0.0
+        share = np.clip((near[..., 0] - 0.1) / 0.25, 0, 1)
+        return share * share * (3 - 2 * share), near[..., 0] > 0.6
 
     def measure(self, **how):
         """Bakes onto the light sheet, first row at the top. Below zero means: nothing was measured here."""
@@ -1528,7 +1629,9 @@ class Studio:
         cycles.samples = samples
         cycles.max_bounces = cycles.diffuse_bounces = 10
         cycles.transmission_bounces = cycles.transparent_max_bounces = 12
-        cycles.sample_clamp_indirect = 6
+        # Right next to a light it is so bright that the few rays that end there would leave specks. Only the inside of the lamp shade
+        # sends so much light into the room that more of it has to count.
+        cycles.sample_clamp_indirect = 6 if part == 'lamp' else 2
         cycles.caustics_reflective = cycles.caustics_refractive = False
         light = self.measure(type='DIFFUSE', pass_filter={'DIRECT', 'INDIRECT'})
         return np.maximum(light, 0), light[..., 0] >= 0
@@ -1545,8 +1648,9 @@ class Denoiser:
 
     def __init__(self, pieces):
         folder = Path(bpy.app.binary_path).parent
-        found = sorted(folder.glob('**/*OpenImageDenoise.so*')) + sorted(folder.glob('**/OpenImageDenoise*.dll')) + sorted(folder.parent.glob('**/libOpenImageDenoise*.dylib'))
-        self.library = ctypes.CDLL(str(found[0]))
+        found = [*folder.glob('**/*OpenImageDenoise.so*'), *folder.glob('**/OpenImageDenoise*.dll'),
+                 *folder.parent.glob('**/libOpenImageDenoise*.dylib')]
+        self.library = ctypes.CDLL(str(min(found)))
         pointer, text, size = ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t
         for name, result, takes in (
             ('oidnNewDevice', pointer, [ctypes.c_int]), ('oidnCommitDevice', None, [pointer]), ('oidnNewFilter', pointer, [pointer, text]),
@@ -1558,19 +1662,39 @@ class Denoiser:
             function.restype, function.argtypes = result, takes
         self.device = self.library.oidnNewDevice(0)
         self.library.oidnCommitDevice(self.device)
-        self.guide = np.zeros((LIGHT_SIZE, LIGHT_SIZE, 3), np.float32)
+        self.guide, self.number = np.zeros((LIGHT_SIZE, LIGHT_SIZE, 3)), np.zeros((LIGHT_SIZE, LIGHT_SIZE), int)
         random = dice('guide')
-        for piece in pieces:
-            self.guide[area(piece)] = random.uniform(0.1, 0.9, 3)
+        for number, piece in enumerate(pieces, 1):
+            self.guide[area(piece)], self.number[area(piece)] = random.uniform(0.1, 0.9, 3), number
 
-    def clean(self, light):
-        color, result = np.ascontiguousarray(light, np.float32), np.zeros(light.shape, np.float32)
+    def clean(self, looks):
+        """The mean of several short looks at the same light, each without its noise. Weak noise the denoiser takes for a pattern and keeps, and
+        on a white cupboard that shows as specks. So it gets short looks with much noise, each mirrored in another way, and what it leaves
+        in one is not in the next."""
+        ways = np.s_[:, :], np.s_[::-1, :], np.s_[:, ::-1], np.s_[::-1, ::-1]
+        return self.even(np.maximum(np.mean([self.look(light[way], self.guide[way])[way] for light, way in zip(looks, ways)], 0), 0))
+
+    def even(self, light, share=0.04, reach=3):
+        """Evens out what differs from its neighbours by only a few hundredths. The edge of a shadow differs by far more, so it stays."""
+        level = np.log(np.maximum(light.mean(2), 1e-5))
+        total, weights = np.zeros(light.shape), np.zeros(level.shape)
+        for y, x in np.argwhere(np.ones((2 * reach + 1, 2 * reach + 1))) - reach:
+            away = (y * y + x * x) / (reach * reach)
+            if away > 1.2:
+                continue
+            near = lambda values: np.roll(values, (y, x), (0, 1))
+            weight = np.exp(-((near(level) - level) / share) ** 2 / 2 - away) * (near(self.number) == self.number)
+            total += near(light) * weight[..., None]
+            weights += weight
+        return total / weights[..., None]
+
+    def look(self, light, guide):
+        color, guide, result = np.ascontiguousarray(light, np.float32), np.ascontiguousarray(guide, np.float32), np.zeros(light.shape, np.float32)
         library = self.library
         task = library.oidnNewFilter(self.device, b'RT')
-        for name, image in ((b'color', color), (b'albedo', self.guide), (b'output', result)):
+        for name, image in ((b'color', color), (b'albedo', guide), (b'output', result)):
             library.oidnSetSharedFilterImage(task, name, image.ctypes.data, 3, LIGHT_SIZE, LIGHT_SIZE, 0, 0, 0)
         library.oidnSetFilterBool(task, b'hdr', True)
-        library.oidnSetFilterBool(task, b'cleanAux', True)
         library.oidnCommitFilter(task)
         library.oidnExecuteFilter(task)
         message = ctypes.c_char_p()
@@ -1600,6 +1724,9 @@ def fill_gaps(image, mask):
     filled = levels[-1][0] / np.maximum(levels[-1][1], 1e-9)[..., None]
     for color, weight in reversed(levels[:-1]):
         up = filled.repeat(2, 0).repeat(2, 1)
+        for axis in (0, 1):
+            here = np.arange(len(up))
+            up = up / 2 + (up.take(np.maximum(here - 1, 0), axis) + up.take(np.minimum(here + 1, here[-1]), axis)) / 4
         known = np.minimum(weight, 1)[..., None]
         filled = color / np.maximum(weight, 1e-9)[..., None] * known + up * (1 - known)
     return filled[:height, :width]
@@ -1673,7 +1800,8 @@ def write_glb(path, room):
             'TEXCOORD_1': of(12, 5123, 'VEC2', normalized=True),
             'COLOR_0': of(16, 5121, 'VEC4', normalized=True),
         }
-        index = accessor(bufferView=view(corners.tobytes(), target=34963), componentType=5123 if corners.dtype == np.uint16 else 5125, count=corners.size, type='SCALAR')
+        whole = 5123 if corners.dtype == np.uint16 else 5125
+        index = accessor(bufferView=view(corners.tobytes(), target=34963), componentType=whole, count=corners.size, type='SCALAR')
         meshes.append({'name': name, 'primitives': [{'attributes': attributes, 'indices': index}]})
         nodes.append({'name': name, 'mesh': len(meshes) - 1, 'scale': [1 / grid] * 3, **({'extras': {'wall': wall}} if wall else {})})
         print(f'  {name:16} {corners.size // 3:6} triangles {count:6} points')
@@ -1700,7 +1828,8 @@ def write_glb(path, room):
         'nodes': nodes, 'meshes': meshes, 'accessors': accessors, 'bufferViews': views, 'buffers': [{'byteLength': len(blob)}],
     }, separators=(',', ':')).encode()
     text += b' ' * (-len(text) % 4)
-    path.write_bytes(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(text) + 8 + len(blob)) + struct.pack('<II', len(text), 0x4E4F534A) + text + struct.pack('<II', len(blob), 0x004E4942) + bytes(blob))
+    head = struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(text) + 8 + len(blob))
+    path.write_bytes(head + struct.pack('<II', len(text), 0x4E4F534A) + text + struct.pack('<II', len(blob), 0x004E4942) + blob)
     print(f'shapes: {total[0]} triangles, {total[1]} points, {len(nodes)} meshes, {path.stat().st_size / 1024:.0f} KB')
 
 
@@ -1722,8 +1851,9 @@ def main():
         denoiser = Denoiser(room.every())
         for part in OPTIONS.parts.split(',') if OPTIONS.parts else PARTS:
             start = time.time()
-            light, mask = studio.bake(part, 96 if OPTIONS.quick else OPTIONS.samples)
-            light = np.maximum(denoiser.clean(fill_gaps(light, mask)), 0)
+            looks = [studio.bake(part, (96 if OPTIONS.quick else OPTIONS.samples) // LOOKS, seed) for seed in range(LOOKS)]
+            mask = looks[0][1]
+            light = denoiser.clean([fill_gaps(light, mask) for light, _ in looks])
             if OPTIONS.keep:
                 np.savez(OPTIONS.keep / f'{part}.npz', light=light.astype(np.float32), mask=mask)
             most = float(np.quantile(light[mask].max(1), 0.9985))
@@ -1731,7 +1861,8 @@ def main():
             path = out / f'light-{part}.webp'
             back = vivid(write_picture(path, fill_gaps(vivid(stored, VIVID), mask), 95), 1 / VIVID)
             wrong = np.abs(back - stored)[mask]
-            print(f'light {part}: brightest {most:.3f} of {PARTS[part]}, mean {light[mask].mean():.4f}, {path.stat().st_size / 1024:.0f} KB, off by {wrong.mean() * 255:.2f} on average and {np.quantile(wrong, 0.999) * 255:.1f} at most, {time.time() - start:.0f} s')
+            print(f'light {part}: brightest {most:.3f} of {PARTS[part]}, mean {light[mask].mean():.4f}, {path.stat().st_size / 1024:.0f} KB, '
+                  f'off by {wrong.mean() * 255:.2f} on average and {np.quantile(wrong, 0.999) * 255:.1f} at most, {time.time() - start:.0f} s')
     print(f'done in {time.time() - began:.0f} s')
 
 

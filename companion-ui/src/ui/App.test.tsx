@@ -148,7 +148,7 @@ const online = async (value: boolean) => {
   vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(value);
   await act(async () => { window.dispatchEvent(new Event(value ? 'online' : 'offline')); });
 };
-const connected = async () => { await waitFor(() => { expect(screen.getByLabelText('Connection ready')).toBeTruthy(); }); };
+const connected = async () => { await waitFor(() => { expect(screen.getByLabelText('Connection ready').textContent).toBe('ready'); }); };
 
 async function openPage(): Promise<GatewaySocket> {
   render(<App />);
@@ -200,7 +200,8 @@ describe('speaking with her', () => {
 describe('what the person lets her see', () => {
   async function sharing(): Promise<void> {
     await openPage();
-    await press('Open attachment menu');
+    await press('Avatar');
+    await press('Show her something');
     await press('Use the camera');
     expect(screen.getByRole('button', { name: 'Turn the camera off' })).toBeTruthy();
   }

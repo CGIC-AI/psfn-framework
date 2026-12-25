@@ -6,6 +6,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
 import { createPostgresPool } from '../../../persistence/postgres.js';
+import { MEMORY_SUBJECT_CLASSIFIER_VERSION } from '../../../shared/contracts/memory-subject.js';
 import {
   startPostgresTestHarness,
   type PostgresTestHarness,
@@ -17,6 +18,7 @@ import { collectProactiveRecallCandidates } from '../retrieval/social-context.js
 import { isInternalMemoryArtifact } from '../internal-artifacts.js';
 import type { MemoryStorePort } from '../memory-store-port.js';
 import type { PurrMemory } from '../types.js';
+import { ANN_MIN_CANDIDATES, l2EmbeddingAnnIndexName } from './embedding-index.js';
 
 const INTEGRATION_TIMEOUT_MS = 120_000;
 const EMBEDDING = new Float32Array([0.9, 0.1, 0.1, 0.1]);
@@ -33,13 +35,13 @@ afterAll(async () => {
   if (harness) await harness.stop();
 }, INTEGRATION_TIMEOUT_MS);
 
-async function withPool<T>(handler: (pool: Pool) => Promise<T>): Promise<T> {
+async function withPool<T>(handler: (pool: Pool) => Promise<T>, max: number = 4): Promise<T> {
   if (!harness) throw new Error('Postgres integration harness is not available');
   const database = await harness.createDatabase();
   const pool = createPostgresPool(database.databaseUrl, {
     applicationName: 'psfn-memory-whole-corpus-integration',
     allowExitOnIdle: true,
-    max: 4,
+    max,
   });
   try {
     return await handler(pool);
@@ -161,6 +163,106 @@ describe('whole-corpus L2 callers read bounded pages (dnaqt)', () => {
         .sort((left, right) => right.lastAccessed - left.lastAccessed)
         .slice(0, RECALL_SLICE);
       expect(ids(await raw.getRecentlyAccessedMemories(RECALL_SLICE))).toEqual(ids(formerRaw));
+    });
+  }, INTEGRATION_TIMEOUT_MS);
+});
+
+describe('a vector search reads its candidates, not the whole index', () => {
+  const CORPUS = 5 * ANN_MIN_CANDIDATES;
+  const OTHER = 'contact-b';
+  /** Evenly spread: memory 1 is nearest to the first axis, the last one opposite. */
+  const HALF_CIRCLE = `ARRAY[cos(pi() * g / ${CORPUS}), sin(pi() * g / ${CORPUS}), 0, 0]`;
+
+  /** Every tenth memory belongs to the other person. One connection, because a backend reports only its own reads. */
+  async function withMemories(
+    dims: number,
+    direction: string,
+    handler: (store: MemoryStorePort, pool: Pool) => Promise<void>,
+  ): Promise<void> {
+    await withPool(async (pool) => {
+      await createPostgresMemoryStoreFromPool(pool, dims, { subjectBackfill: false, awaitAnnIndexBuild: true });
+      await pool.query(`
+        INSERT INTO l2_memories (
+          id, text, type, importance, confidence, emotional_valence, salience, source_ref, source_type,
+          provenance_json, extracted_at, last_accessed, access_count, sensitivity, embedding
+        )
+        SELECT 'memory-' || g, 'seeded memory ' || g, 'semantic', 0.5, 0.5, 0, 0.5, 'seed:vectors', 'unknown',
+          jsonb_build_object('subjectContactId', CASE WHEN g % 10 = 0 THEN $3::text ELSE $2::text END),
+          1700000000000 + g, 1700000000000, 0, 'personal', ${direction}::vector
+        FROM generate_series(1, $1::integer) g
+      `, [CORPUS, VIEWER, OTHER]);
+      const store = await createPostgresMemoryStoreFromPool(pool, dims, { awaitAnnIndexBuild: true });
+      // The index also hands out the row versions that the subject backfill has just replaced.
+      await pool.query('VACUUM ANALYZE l2_memories');
+      // So small a table would simply be sorted; without that the vector index is the only way to the nearest.
+      await pool.query('SET enable_sort = off');
+      await handler(store, pool);
+    }, 1);
+  }
+
+  /** The vector along one axis. */
+  function along(axis: number, dims: number): Float32Array {
+    return Float32Array.from({ length: dims }, (_, index) => (index === axis ? 1 : 0));
+  }
+
+  async function searchAs(
+    store: MemoryStorePort,
+    viewerContactId: string,
+    embedding: Float32Array,
+    threshold: number,
+  ): Promise<{ nearest: string[]; total: number }> {
+    const { memories, total } = await store.queryAuthorizedMemorySubjects({
+      authorization: {
+        action: 'embedding',
+        viewerContactIds: [viewerContactId],
+        allowedSubjectClasses: ['single_contact'],
+        allowedViewerRelations: ['self'],
+        classifierVersion: MEMORY_SUBJECT_CLASSIFIER_VERSION,
+        grantBindings: [],
+      },
+      selector: { kind: 'embedding_search', embedding, threshold, limit: 3 },
+    });
+    return { nearest: ids(memories), total };
+  }
+
+  /** Entries the vector index hands out for one search. */
+  async function entriesRead(pool: Pool, search: () => Promise<unknown>): Promise<number> {
+    const reported = async (): Promise<number> => {
+      await pool.query('SELECT pg_stat_force_next_flush()');
+      const rows = await pool.query<{ entries: string }>(
+        'SELECT idx_tup_read AS entries FROM pg_stat_user_indexes WHERE indexrelname = $1',
+        [l2EmbeddingAnnIndexName(4)],
+      );
+      return Number(rows.rows[0]?.entries);
+    };
+    const before = await reported();
+    await search();
+    return await reported() - before;
+  }
+
+  it('stops at the candidate pool when fewer memories than that are similar enough', async () => {
+    await withMemories(4, HALF_CIRCLE, async (store, pool) => {
+      const authorized = createSubjectAuthorizedMemoryStore(store, { viewerContactId: VIEWER });
+      for (const memories of [store, authorized]) {
+        const search = async (): Promise<string[]> => ids(
+          await memories.searchByEmbedding(along(0, 4), 0.9, 3, undefined, { authorization: 'bypass-system-internal' }),
+        );
+        expect(await search()).toEqual(['memory-1', 'memory-2', 'memory-3']);
+        const entries = await entriesRead(pool, search);
+        expect(entries).toBeGreaterThan(0);
+        expect(entries).toBeLessThan(CORPUS / 4);
+      }
+    });
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('finds and counts what is similar enough among the memories of a person who has few', async () => {
+    await withMemories(4, HALF_CIRCLE, async (store) => {
+      const nearestOfOther = ['memory-10', 'memory-20', 'memory-30'];
+      expect(await searchAs(store, OTHER, along(0, 4), 0.1)).toEqual({ nearest: nearestOfOther, total: 46 });
+      expect(await searchAs(store, OTHER, along(0, 4), 0.9999)).toEqual({ nearest: [], total: 0 });
+      // Almost half of the viewer's nine hundred are similar enough: the pool ends before they do.
+      expect(await searchAs(store, VIEWER, along(0, 4), 0.1))
+        .toEqual({ nearest: ['memory-1', 'memory-2', 'memory-3'], total: ANN_MIN_CANDIDATES });
     });
   }, INTEGRATION_TIMEOUT_MS);
 });

@@ -490,7 +490,7 @@ class FakeMemoryPool {
       return { rows, rowCount: rows.length, command: 'SELECT', oid: 0, fields: [] } as QueryResult;
     }
 
-    if (normalized.includes('1 - (embedding <=> $1::vector) as similarity')) {
+    if (normalized.includes('1 - (memory.embedding <=> $1::vector) as similarity')) {
       const queryEmbedding = decodeEmbeddingLiteral(typeof values[0] === 'string' ? values[0] : null);
       const threshold = Number(values[1] ?? 0);
       // The raw path appends its bounded LIMIT after optional scope parameters.
@@ -1047,7 +1047,7 @@ describe('postgres memory store unit coverage', () => {
 
     expect(results.map(memory => memory.id)).toEqual(['scope-hit']);
     const searchSql = pool.clients.flatMap(client => client.statements)
-      .find(sql => sql.includes('1 - (embedding <=> $1::vector) as similarity'));
+      .find(sql => sql.includes('1 - (memory.embedding <=> $1::vector) as similarity'));
     expect(searchSql).toMatch(/scope_ref_kind = \$3.*scope_ref_id = \$4.*order by.*limit \$5/);
   });
 

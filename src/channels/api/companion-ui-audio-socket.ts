@@ -458,7 +458,6 @@ export class CompanionUiAudioSocketSession {
         data: { message: 'Companion audio relay failed' },
       },
     });
-    this.stopTurn('client_disconnected');
     this.close('audio relay failed');
     this.options.terminateSocket('audio relay failed');
   }

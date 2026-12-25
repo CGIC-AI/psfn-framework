@@ -700,15 +700,28 @@ describe('A signed-in browser with a microphone', () => {
     await socket.next(frame => frame.type === 'audio.ready' && frame.requestId === 'second');
   });
 
-  it('still closes when more is said than can wait for an answer', async () => {
-    surface.agent(COMPANION_ONE).respond = async ({ signal }) => {
-      await new Promise<void>(resolve => { signal.addEventListener('abort', () => resolve(), { once: true }); });
-      return '';
+  it('still closes when more is said than can wait for an answer, and she finishes the one she is writing', async () => {
+    let finish = (): void => undefined;
+    surface.agent(COMPANION_ONE).respond = async ({ message, signal }) => {
+      await new Promise<void>(resolve => {
+        finish = resolve;
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      return `Reply to: ${message.content}`;
     };
-    const { socket, microphone } = await openMicrophone(PERSON_ONE);
+    const { socket, microphone, token } = await openMicrophone(PERSON_ONE);
+    microphone.hear('tell me a story');
+    await eventually(() => expect(surface.agent(COMPANION_ONE).turns).toHaveLength(1));
+    later(3_000);
     for (let utterance = 0; utterance < 200; utterance += 1) microphone.hear(`and another thing, number ${utterance}`);
     await expect(socket.closed).resolves.toMatchObject({ code: 4403 });
     expect(JSON.stringify(socket.frames)).not.toContain('audio.failed');
+    finish();
+    const page = await surface.openBrowser(COMPANION_ONE, token);
+    await page.configure('thread.history.v1');
+    await eventually(async () => {
+      await expect(history(page)).resolves.toEqual(['tell me a story', 'Reply to: tell me a story']);
+    });
   });
 
   it('still closes for sound that breaks the protocol', async () => {

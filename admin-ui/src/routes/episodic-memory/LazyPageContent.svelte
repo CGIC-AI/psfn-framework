@@ -14,7 +14,7 @@
     AdminEpisodicEpisodeListData,
     AdminEpisodicRelatedArcView,
     AdminEpisodicThreadDetailData,
-    AdminEpisodicThreadSummary,
+    AdminEpisodicThreadListData,
     EpisodeArtifactRef,
     EpisodeProvenanceRef,
     EpisodeSpanRef,
@@ -25,7 +25,7 @@
   let { embedded = false }: { embedded?: boolean } = $props();
 
   let episodeData = $state<AdminEpisodicEpisodeListData | null>(null);
-  let threadData = $state<AdminEpisodicThreadSummary[]>([]);
+  let threadData = $state<AdminEpisodicThreadListData['threads']>([]);
   let selectedEpisode = $state<AdminEpisodicEpisodeDetailData | null>(null);
   let selectedThread = $state<AdminEpisodicThreadDetailData | null>(null);
   let loadingEpisodes = $state(true);

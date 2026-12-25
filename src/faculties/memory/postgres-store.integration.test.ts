@@ -1768,7 +1768,7 @@ describe('postgres memory store integration', () => {
       await expect(before.countActiveMemories()).resolves.toBe(0);
       await expect(createSubjectAuthorizedEpisodicStore(episodicStore, {
         viewerContactId: 'contact-current',
-      }).listEpisodes()).resolves.toEqual([]);
+      }).listEpisodePage()).resolves.toMatchObject({ episodes: [], total: 0 });
 
       const dryRun = await reattributePostgresMemorySubjects(pool, {
         mappings: [{ fromContactId: 'contact-before-cutover', toContactId: 'contact-current' }],
@@ -1820,12 +1820,13 @@ describe('postgres memory store integration', () => {
       }).countActiveMemories()).resolves.toBe(1);
       await expect(createSubjectAuthorizedEpisodicStore(episodicStore, {
         viewerContactId: 'contact-current',
-      }).listEpisodes()).resolves.toEqual([
-        expect.objectContaining({
+      }).listEpisodePage()).resolves.toMatchObject({
+        episodes: [{
           id: 'late-cutover-episode',
           participantContactIds: ['contact-current'],
-        }),
-      ]);
+        }],
+        total: 1,
+      });
     });
   }, INTEGRATION_TIMEOUT_MS);
 

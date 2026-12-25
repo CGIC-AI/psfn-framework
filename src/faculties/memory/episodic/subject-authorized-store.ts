@@ -12,9 +12,9 @@ export type SubjectScopedEpisodicReadStore = Pick<
   | 'getEpisodesByIds'
   | 'listEpisodeArcsForEpisode'
   | 'listEpisodeArcsForEpisodes'
-  | 'listEpisodes'
+  | 'listEpisodePage'
+  | 'listEpisodeThreads'
   | 'searchByThread'
-  | 'searchByTime'
 >;
 
 export interface EpisodicSubjectAccessContext {
@@ -35,7 +35,7 @@ export interface EpisodicSubjectAccessContext {
 }
 
 export function isEpisodeVisibleToSubject(
-  episode: Episode,
+  episode: Pick<Episode, 'participantContactIds'>,
   context: EpisodicSubjectAccessContext,
 ): boolean {
   const viewerContactId = context.viewerContactId.trim();
@@ -82,8 +82,9 @@ function episodeSubjectFilterForContext(
  * klvoz: the predicate is pushed to the store as `subjectFilter` so it applies
  * BEFORE pagination (pages count only authorized rows and unauthorized rows
  * are never materialized by a filtering store). The in-process predicate is
- * still applied to every result so a store that ignores the filter can never
- * widen visibility.
+ * still applied to every episode shown, a thread's title included, so a store
+ * that ignores the filter can never widen visibility; only the counts rest on
+ * the store alone.
  */
 export function createSubjectAuthorizedEpisodicStore(
   store: SubjectScopedEpisodicReadStore,
@@ -94,7 +95,7 @@ export function createSubjectAuthorizedEpisodicStore(
     throw new Error('Episodic memory access requires a trusted viewer contact');
   }
 
-  const isVisible = (episode: Episode): boolean => (
+  const isVisible = (episode: Pick<Episode, 'participantContactIds'>): boolean => (
     isEpisodeVisibleToSubject(episode, {
       ...context,
       viewerContactId,
@@ -123,8 +124,12 @@ export function createSubjectAuthorizedEpisodicStore(
       return episode && isVisible(episode) ? episode : undefined;
     },
     getEpisodesByIds: async ids => filterEpisodes(await store.getEpisodesByIds(ids, scoped)),
-    listEpisodes: async options => filterEpisodes(await store.listEpisodes({ ...options, ...scoped })),
-    searchByTime: async options => filterEpisodes(await store.searchByTime({ ...options, ...scoped })),
+    listEpisodePage: async (options) => {
+      const page = await store.listEpisodePage({ ...options, ...scoped });
+      return { ...page, episodes: filterEpisodes(page.episodes) };
+    },
+    listEpisodeThreads: async options => (await store.listEpisodeThreads({ ...options, ...scoped }))
+      .filter(thread => isVisible({ participantContactIds: thread.latestEpisodeParticipantContactIds })),
     searchByThread: async (threadId, options) => (
       filterEpisodes(await store.searchByThread(threadId, { ...options, ...scoped }))
     ),

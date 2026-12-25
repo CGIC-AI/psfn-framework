@@ -60,7 +60,10 @@ export interface AdminEpisodicThreadSummary {
 }
 
 export interface AdminEpisodicThreadListData {
-  threads: AdminEpisodicThreadSummary[];
+  threads: Array<Pick<
+    AdminEpisodicThreadSummary,
+    'threadId' | 'episodeCount' | 'startedAt' | 'endedAt' | 'latestEpisodeTitle'
+  >>;
 }
 
 export interface AdminEpisodicThreadDetailData {

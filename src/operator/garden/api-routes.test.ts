@@ -2277,11 +2277,11 @@ describe('AdminServer JSON API routes', () => {
     const threadsRes = await request(port, 'GET', '/api/admin/episodic-memory/threads', undefined, authHeaders);
     expect(threadsRes.status).toBe(200);
     const threadsPayload = JSON.parse(threadsRes.body) as {
-      threads: Array<{ threadId: string; episodeCount: number; arcCount: number }>;
+      threads: Array<{ threadId: string; episodeCount: number }>;
     };
     expect(threadsPayload.threads).toEqual(expect.arrayContaining([
-      expect.objectContaining({ threadId: 'thread-alpha', episodeCount: 2, arcCount: 1 }),
-      expect.objectContaining({ threadId: 'thread-beta', episodeCount: 1, arcCount: 0 }),
+      expect.objectContaining({ threadId: 'thread-alpha', episodeCount: 2 }),
+      expect.objectContaining({ threadId: 'thread-beta', episodeCount: 1 }),
     ]));
 
     const threadDetailRes = await request(

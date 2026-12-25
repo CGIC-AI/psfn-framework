@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  clearDiagnosticLogRingBufferForTests,
+  getRecentDiagnosticLogRecords,
+} from '../../shared/logger.js';
 import {
   createPostgresGatewayAuditStoreFromPool,
   type PostgresGatewayAuditStoreOptions,
@@ -147,6 +151,24 @@ function toQueryRow(row: AuditRow): Record<string, unknown> {
   };
 }
 
+/** A store whose clean-up statements answer as the test says; `cleanUps` counts the runs. */
+function storeWithCleanUp(answer: () => Promise<unknown>) {
+  const pool = new FakeAuditPool();
+  const cleanUps = vi.fn(answer);
+  const query = pool.query.bind(pool);
+  vi.spyOn(pool, 'query').mockImplementation(async (text, values) => (
+    text.includes('WHERE timestamp < $1')
+      ? await cleanUps() as never
+      : await query(text, values)
+  ));
+  let now = 1_000_000;
+  return {
+    store: createPostgresGatewayAuditStoreFromPool(pool as never, undefined, () => now),
+    cleanUps,
+    passTime: (ms: number) => { now += ms; },
+  };
+}
+
 describe('postgres gateway audit adapter', () => {
   it('accepts the tenant scope required by a restricted gateway connection', () => {
     const options = {
@@ -187,6 +209,7 @@ describe('postgres gateway audit adapter', () => {
     expect(third).toBeGreaterThan(second);
 
     await store.complete(second, 150, 'approval denied');
+    await store.enforceRotation();
 
     expect(await store.count()).toBe(2);
     const entries = await store.getRecent(10);
@@ -195,6 +218,56 @@ describe('postgres gateway audit adapter', () => {
       durationMs: 150,
       error: 'approval denied',
     });
+  });
+
+  it('answers a call although the clean-up behind it never ends', async () => {
+    const { store, cleanUps } = storeWithCleanUp(() => new Promise(() => undefined));
+
+    await expect(store.append({ method: 'fs.read', decision: 'ALLOW' })).resolves.toBe(1);
+    await expect(store.recordSummary({ method: 'web.fetch', decision: 'ALLOW' })).resolves.toBe(2);
+
+    expect(cleanUps).toHaveBeenCalledOnce();
+  });
+
+  it('cleans up at most once a minute and never twice at the same time', async () => {
+    let end = (): void => undefined;
+    const { store, cleanUps, passTime } = storeWithCleanUp(
+      () => new Promise(resolve => { end = () => resolve({ rows: [], rowCount: 0 }); }),
+    );
+
+    await store.append({ method: 'fs.read', decision: 'ALLOW' });
+    passTime(60_000);
+    await store.append({ method: 'fs.read', decision: 'ALLOW' });
+    expect(cleanUps).toHaveBeenCalledOnce();
+
+    end();
+    await vi.waitFor(async () => {
+      await store.append({ method: 'fs.read', decision: 'ALLOW' });
+      expect(cleanUps).toHaveBeenCalledTimes(2);
+    });
+    end();
+    passTime(59_999);
+    await new Promise(resolve => setImmediate(resolve));
+    await store.append({ method: 'fs.read', decision: 'ALLOW' });
+    expect(cleanUps).toHaveBeenCalledTimes(2);
+  });
+
+  it('answers a call although the clean-up fails, says so in the log, and tries again later', async () => {
+    clearDiagnosticLogRingBufferForTests();
+    const { store, cleanUps, passTime } = storeWithCleanUp(
+      () => Promise.reject(new Error('the database is busy')),
+    );
+
+    await expect(store.append({ method: 'fs.read', decision: 'ALLOW' })).resolves.toBe(1);
+    await new Promise(resolve => setImmediate(resolve));
+    passTime(60_000);
+    await expect(store.append({ method: 'fs.read', decision: 'ALLOW' })).resolves.toBe(2);
+
+    expect(cleanUps).toHaveBeenCalledTimes(2);
+    expect(getRecentDiagnosticLogRecords()).toContainEqual(expect.objectContaining({
+      level: 'error',
+      message: 'Gateway audit clean-up failed',
+    }));
   });
 
   it('exposes explicit rotation enforcement for maintenance paths', async () => {

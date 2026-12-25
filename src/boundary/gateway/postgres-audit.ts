@@ -1,3 +1,5 @@
+import { createComponentLogger } from '../../shared/logger.js';
+import { toErrorMessage } from '../../shared/utils/errors.js';
 import { isRecord } from '../../shared/utils/types.js';
 import type { Pool } from 'pg';
 import { createPostgresPool, ensurePostgresSchema, executeQuery, queryOne, queryRows } from '../../persistence/postgres.js';
@@ -12,6 +14,8 @@ import type {
 } from './audit-port.js';
 import type { GatewayPolicyDecision } from './protocol.js';
 
+const log = createComponentLogger('GatewayAudit');
+
 const DEFAULT_ROTATION_CONFIG: AuditRotationConfig = {
   maxSizeBytes: 10 * 1024 * 1024,
   maxAgeMs: 30 * 24 * 60 * 60 * 1000,
@@ -19,6 +23,9 @@ const DEFAULT_ROTATION_CONFIG: AuditRotationConfig = {
 };
 
 const SIZE_PRUNE_BATCH = 100;
+
+/** How long rows past the rotation bounds may stay before calls start a clean-up. */
+const CLEAN_UP_EVERY_MS = 60_000;
 
 export interface PostgresGatewayAuditStoreOptions {
   pool?: Pool;
@@ -152,6 +159,8 @@ function mapAuditRow(row: AuditRow): AuditEntry {
 
 class PostgresGatewayAuditStore implements GatewayAuditStorePort {
   private readonly rotation: AuditRotationConfig;
+  private cleanUpRunning = false;
+  private cleanUpStartedAtMs = Number.NEGATIVE_INFINITY;
 
   constructor(
     private readonly pool: Pool,
@@ -176,8 +185,20 @@ class PostgresGatewayAuditStore implements GatewayAuditStorePort {
     if (!row) {
       throw new Error('Failed to insert audit entry');
     }
-    await this.enforceRotation(timestamp);
+    this.cleanUpBesideCalls(timestamp);
     return Number(row.id);
+  }
+
+  /** The clean-up reads the whole table: it runs beside the calls, and seldom. */
+  private cleanUpBesideCalls(nowMs: number): void {
+    if (this.cleanUpRunning || nowMs - this.cleanUpStartedAtMs < CLEAN_UP_EVERY_MS) return;
+    this.cleanUpRunning = true;
+    this.cleanUpStartedAtMs = nowMs;
+    void this.enforceRotation(nowMs)
+      .catch((error: unknown) => {
+        log.error('Gateway audit clean-up failed', { error: toErrorMessage(error) });
+      })
+      .finally(() => { this.cleanUpRunning = false; });
   }
 
   async complete(id: number, durationMs: number, error?: string): Promise<void> {

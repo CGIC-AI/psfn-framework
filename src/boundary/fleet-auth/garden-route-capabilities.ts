@@ -233,7 +233,6 @@ const noBodyMutationPatterns = new Set([
   'POST /api/admin/contact-approvals/:id/deny',
   'POST /api/admin/contact-approvals/:id/reset',
   'POST /api/admin/graph-proposals/:id/reject',
-  'POST /api/admin/group-memory/:channelId/backfill',
   'POST /api/admin/image-references/:id/default',
   'POST /api/admin/letters/:letterId/place',
   'POST /api/admin/letters/:letterId/read',

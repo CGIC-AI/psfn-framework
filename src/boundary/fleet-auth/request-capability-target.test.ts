@@ -203,6 +203,19 @@ describe('Garden fleet request capability target', () => {
     })).toThrow(/body exceeds/u);
   });
 
+  it('lets the backfill of a room carry its mode and its range', () => {
+    const request = {
+      method: 'POST',
+      rawTarget: '/api/admin/group-memory/1528423788226805851/backfill',
+      companionId,
+      headers: { 'content-type': 'application/json' },
+    };
+    const body = Buffer.from('{"mode":"live","startMessageId":208}');
+    expect(compileGatewayGardenRequestTarget({ ...request, body }).body).toBe(body);
+    // Without one it plans a run and changes nothing.
+    expect(compileGatewayGardenRequestTarget({ ...request, body: Buffer.alloc(0) }).bodyLength).toBe(0);
+  });
+
   it('retains canonical encoded Personal Workspace identifiers', () => {
     expect(parseCanonicalGardenRequestPath('/api/admin/memory/scopes/contact%3Aalice/detail'))
       .toEqual({

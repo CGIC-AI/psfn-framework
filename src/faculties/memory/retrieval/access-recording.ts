@@ -20,7 +20,12 @@ export class MemoryAccessRecorder {
   ): void {
     // The store lets every read wait for the writes it already has. Handing it
     // the next one only when the last is done keeps that wait to a single write.
-    this.lastWrite = this.lastWrite.then(() => writeAccess(store, channelId, access));
+    this.lastWrite = this.lastWrite
+      .then(() => writeAccess(store, channelId, access))
+      // Only a log line that could not be written rejects here, and the logger
+      // has reported that on stderr. Left in the chain, it would end the
+      // counting for good.
+      .catch(() => undefined);
   }
 
   /** Waits for everything recorded so far; false when `timeoutMs` ran out first. */

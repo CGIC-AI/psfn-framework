@@ -76,6 +76,20 @@ function captureAccessLog(): () => Array<Record<string, unknown>> {
     .filter(info => String(info.message).includes('access to recalled memories'));
 }
 
+/** Runs `work` and returns the rejections nobody handled. */
+async function unhandledRejectionsDuring(work: () => Promise<void>): Promise<unknown[]> {
+  const unhandled: unknown[] = [];
+  const note = (reason: unknown): void => { unhandled.push(reason); };
+  process.on('unhandledRejection', note);
+  try {
+    await work();
+    await new Promise(resolve => setImmediate(resolve));
+  } finally {
+    process.off('unhandledRejection', note);
+  }
+  return unhandled;
+}
+
 describe('access recording after a memory search', () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -97,20 +111,15 @@ describe('access recording after a memory search', () => {
     const count = vi.spyOn(store, 'recordAuthorizedMemoryAccess')
       .mockRejectedValueOnce(new Error('simulated failure while counting "Tea note oolong"'));
     const accessLog = captureAccessLog();
-    const unhandled = vi.fn();
-    process.on('unhandledRejection', unhandled);
     const retriever = retrieverFor(store);
 
-    try {
+    const unhandled = await unhandledRejectionsDuring(async () => {
       expect(await search(retriever)).toContain('Tea note oolong');
       expect(await search(retriever)).toContain('Tea note oolong');
       await retriever.drainAccessRecording({ timeoutMs: 1_000 });
-      await new Promise(resolve => setImmediate(resolve));
-    } finally {
-      process.off('unhandledRejection', unhandled);
-    }
+    });
 
-    expect(unhandled).not.toHaveBeenCalled();
+    expect(unhandled).toEqual([]);
     expect(count).toHaveBeenCalledTimes(2);
     expect(accessLog()).toEqual([
       expect.objectContaining({ level: 'error', selected: 2, durationMs: expect.any(Number) }),
@@ -118,6 +127,31 @@ describe('access recording after a memory search', () => {
     ]);
     expect(JSON.stringify(accessLog())).not.toMatch(/Tea note|oolong|sencha/u);
     expect((await store.getById('oolong'))?.accessCount).toBe(1);
+  });
+
+  it('goes on counting when the log refuses its lines', async () => {
+    const store = storeWith(memory('oolong', 'contact-a'));
+    vi.spyOn(store, 'recordAuthorizedMemoryAccess').mockRejectedValueOnce(new Error('simulated failure'));
+    const write = logger.write.bind(logger);
+    const refused: string[] = [];
+    // Like a full log volume, right after the search has written its own line.
+    vi.spyOn(logger, 'write').mockImplementation(((info: { level: string; message: string }) => {
+      if (refused.length < 2 && info.message.includes('access to recalled memories')) {
+        refused.push(info.level);
+        throw new Error('simulated full log volume');
+      }
+      return write(info);
+    }) as typeof logger.write);
+    const retriever = retrieverFor(store);
+
+    const unhandled = await unhandledRejectionsDuring(async () => {
+      for (let searches = 0; searches < 3; searches += 1) await search(retriever);
+      expect(await retriever.drainAccessRecording({ timeoutMs: 1_000 })).toBe(true);
+    });
+
+    expect(unhandled).toEqual([]);
+    expect(refused).toEqual(['error', 'info']);
+    expect((await store.getById('oolong'))?.accessCount).toBe(2);
   });
 
   it('has written the counters once it was waited for, and adds up searches at the same time', async () => {
@@ -183,18 +217,18 @@ describe('access recording after a memory search', () => {
     ]);
   });
 
-  it('gives up waiting for a write that hangs', async () => {
+  it('leaves no timer behind after waiting, and gives up on a write that hangs', async () => {
     const store = storeWith(memory('oolong', 'contact-a'));
     replaceCounterWrites(store, () => new Promise<never>(() => undefined));
     const retriever = retrieverFor(store);
-    expect(await retriever.drainAccessRecording({ timeoutMs: 1_000 })).toBe(true);
-    await search(retriever);
     vi.useFakeTimers();
+    expect(await retriever.drainAccessRecording({ timeoutMs: 1_000 })).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    await search(retriever);
 
     const drained = retriever.drainAccessRecording({ timeoutMs: 1_000 });
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(await drained).toBe(false);
-    expect(vi.getTimerCount()).toBe(0);
   });
 });

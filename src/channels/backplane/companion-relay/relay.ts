@@ -57,10 +57,16 @@ export interface CompanionEventSubscriber {
    * for `COMPANION_WIDE_KINDS`.
    */
   channelId?: string;
-  /** False while the device gives no sign of life. It gets the events all the same. */
+  /**
+   * False while the device gives no sign of life. Then it does not count towards `MAX_SUBSCRIBERS`, and gets no movements
+   * of her body, which would be over by the time it sees them: `tellBody` makes up for that. All other events still go to
+   * it, because nobody tells those again.
+   */
   answers?(): boolean;
   onEvent(envelope: CompanionEventEnvelope): void;
 }
+
+const isThere = ({ answers }: CompanionEventSubscriber): boolean => answers?.() ?? true;
 
 export interface CompanionArtifactPreviewEntry {
   artifactId: string;
@@ -217,29 +223,33 @@ export class CompanionEventRelay {
   }
 
   subscribe(subscriber: CompanionEventSubscriber): () => void {
-    if (this.subscribers.size >= MAX_SUBSCRIBERS) {
+    if ([...this.subscribers].filter(isThere).length >= MAX_SUBSCRIBERS) {
       throw new Error('Companion event relay subscriber limit reached');
     }
     this.subscribers.add(subscriber);
-    if (subscriber.allowedKinds.includes('embodiment.action')) {
-      // The caller answers its client before the events.
-      queueMicrotask(() => {
-        try {
-          for (const action of this.bodies.get(subscriber.companionId)?.recall() ?? []) {
-            if (!this.subscribers.has(subscriber)) return;
-            this.deliver(subscriber, embodimentEnvelope(subscriber.companionId, action));
-          }
-        } catch (error) {
-          // Nobody else catches it here, and an uncaught error ends the gateway for everybody.
-          log.error('Could not tell a screen how the companion looks now', {
-            companionId: subscriber.companionId, error: toErrorMessage(error),
-          });
-        }
-      });
-    }
+    this.tellBody(subscriber);
     return () => {
       this.subscribers.delete(subscriber);
     };
+  }
+
+  /** Tells a screen how she looks now: one that has just connected, or one that gives a sign of life again. */
+  tellBody(subscriber: CompanionEventSubscriber): void {
+    if (!subscriber.allowedKinds.includes('embodiment.action')) return;
+    // The caller answers its client before the events.
+    queueMicrotask(() => {
+      try {
+        for (const action of this.bodies.get(subscriber.companionId)?.recall() ?? []) {
+          if (!this.subscribers.has(subscriber)) return;
+          this.deliver(subscriber, embodimentEnvelope(subscriber.companionId, action));
+        }
+      } catch (error) {
+        // Nobody else catches it here, and an uncaught error ends the gateway for everybody.
+        log.error('Could not tell a screen how the companion looks now', {
+          companionId: subscriber.companionId, error: toErrorMessage(error),
+        });
+      }
+    });
   }
 
   subscriberCount(): number {
@@ -252,10 +262,9 @@ export class CompanionEventRelay {
    */
   embodimentScreens(companionId?: string): number {
     const owner = companionId ?? this.defaultCompanionId;
-    return [...this.subscribers]
-      .filter(({ companionId: shown, allowedKinds, answers }) => (
-        shown === owner && allowedKinds.includes('embodiment.action') && (answers?.() ?? true)
-      )).length;
+    return [...this.subscribers].filter(subscriber => (
+      subscriber.companionId === owner && subscriber.allowedKinds.includes('embodiment.action') && isThere(subscriber)
+    )).length;
   }
 
   getPreviewSource(
@@ -285,6 +294,7 @@ export class CompanionEventRelay {
     for (const subscriber of [...this.subscribers]) {
       if (subscriber.companionId !== companionId) continue;
       if (!subscriber.allowedKinds.includes(envelope.kind)) continue;
+      if (envelope.kind === 'embodiment.action' && !isThere(subscriber)) continue;
       if (subscriber.channelId !== undefined
         && !COMPANION_WIDE_KINDS.has(envelope.kind)
         && envelope.channelId !== subscriber.channelId) continue;

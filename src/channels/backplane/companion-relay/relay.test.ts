@@ -228,6 +228,17 @@ describe('CompanionEventRelay', () => {
     });
   });
 
+  it('keeps its places for those who answer, however many have vanished without a word', () => {
+    let there = true;
+    const open = () => relay.subscribe({
+      companionId: 'test-companion', allowedKinds: ['tool.activity'], answers: () => there, onEvent: () => undefined,
+    });
+    for (let count = 0; count < 32; count += 1) open();
+    expect(open).toThrow('subscriber limit reached');
+    there = false;
+    expect(open).not.toThrow();
+  });
+
   it('keeps a failure to tell one screen about her body away from the process, and goes on with the next movement', async () => {
     const replays: (() => void)[] = [];
     vi.stubGlobal('queueMicrotask', (replay: () => void) => { replays.push(replay); });

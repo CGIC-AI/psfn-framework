@@ -40,7 +40,7 @@ import {
   type CompanionEventKind,
 } from '../../shared/contracts/companion-relay.js';
 import type { CompanionView } from '../../shared/contracts/companion-sight.js';
-import type { CompanionEventRelay } from '../backplane/companion-relay/relay.js';
+import type { CompanionEventRelay, CompanionEventSubscriber } from '../backplane/companion-relay/relay.js';
 import {
   getBearerToken,
   hasCookieValue,
@@ -551,6 +551,7 @@ export class CompanionUiWebSocketAdapter {
       if (views.length > 0) shownTimer = setTimeout(() => { shown = []; }, RUNTIME_LIMITS.viewsMaxAgeMs).unref();
     };
     let audioSocket: CompanionUiAudioSocketSession | null = null;
+    let subscriber: CompanionEventSubscriber | undefined;
     let unsubscribeEvents: (() => void) | null = null;
     let eventDelivery = Promise.resolve();
     const seenRequestIds = new Set<string>();
@@ -664,7 +665,14 @@ export class CompanionUiWebSocketAdapter {
     // A device that loses its network says no goodbye, and would count for minutes as a screen that shows her.
     // Its connection stays all the same: on a slow line a ping waits behind the sound of her voice.
     let unansweredPings = 0;
-    socket.on('pong', () => { unansweredPings = 0; });
+    const answers = (): boolean => unansweredPings < 2;
+    /** Any frame of the page is one, also while its answer to a ping is still on the way. */
+    const signOfLife = (): void => {
+      const isBack = !answers();
+      unansweredPings = 0;
+      if (isBack && subscriber) this.config.eventRelay.tellBody(subscriber);
+    };
+    socket.on('pong', signOfLife);
     const keepalive = setInterval(() => {
       unansweredPings += 1;
       output.ping();
@@ -694,13 +702,13 @@ export class CompanionUiWebSocketAdapter {
       }
       const allowedKinds = companionEventKindsForScopes(physicalCeiling.telemetryScopes, wanted);
       unsubscribeEvents?.();
-      unsubscribeEvents = this.config.eventRelay.subscribe({
+      subscriber = {
         companionId,
         allowedKinds,
         // The operator follows everything the companion does; a person only
         // what it does with them.
         ...(attachment ? { channelId: attachment.channel.id } : {}),
-        answers: () => unansweredPings < 2,
+        answers,
         onEvent: (envelope) => {
           eventDelivery = eventDelivery.then(async () => {
             try {
@@ -713,7 +721,8 @@ export class CompanionUiWebSocketAdapter {
             close(CLOSE.denied, 'event projection failed');
           });
         },
-      });
+      };
+      unsubscribeEvents = this.config.eventRelay.subscribe(subscriber);
       readyCapabilities = readyEventCapabilities({
         approvals: eventCapabilities.length > 0,
         replyDeltas: wanted.replyDeltas,
@@ -725,6 +734,7 @@ export class CompanionUiWebSocketAdapter {
       speech?.setWanted(readyCapabilities.includes(COMPANION_UI_SPEECH_CAPABILITY));
     };
     socket.on('message', (raw, isBinary) => {
+      signOfLife();
       if (isBinary) {
         if (!configured || !audioSocket) {
           close(CLOSE.denied, 'audio stream not ready');

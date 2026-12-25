@@ -73,10 +73,8 @@ behave: who owns configuration, where persistence lives, and which contracts
 fail closed. It is the wiki companion to the hand-maintained
 [`docs/specifications.md`](../docs/specifications.md) source-of-truth list and
 to [`architecture.md`](architecture.md) (runtime shape and composition),
-<!-- openwiki: broken internal link [memory-persistence-authority.md] file "memory-persistence-authority.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-[`memory-persistence-authority.md`](memory-persistence-authority.md) (who may
-<!-- openwiki: broken internal link [cognitive-security.md] file "cognitive-security.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-write canonical storage), [`cognitive-security.md`](cognitive-security.md)
+[`memory/persistence-authority.md`](memory/persistence-authority.md) (who may
+write canonical storage), [`security/cognitive-security.md`](security/cognitive-security.md)
 (trust, intake, and disclosure policy), [`setup.md`](setup.md) and
 [`operations.md`](operations.md) (install and lifecycle surfaces).
 
@@ -240,6 +238,12 @@ canonical (Garden tab) order:
 | cogsec | `trust-policy.json`, `intake-policy.json` | global | boot_critical / runtime | live |
 | economy | `charge-policy.json` | perCompanion | required_when_enabled / feature | live |
 | capabilities | `capability-tier.json`, `skills.json`, `subagent-roles.json` | perCompanion | boot_critical / runtime | component_restart |
+
+`Apply` describes a domain as a whole. Whether a saved `settings.json` key
+reaches the running companion or waits for a restart is decided per key in
+`LIVE_SETTINGS_FIELDS` and `RESTART_REQUIRED_SETTINGS_FIELDS`
+(`src/system/config/settings-contract.ts`); the guard below fails on a key
+without a decision.
 
 Every descriptor records its canonical target file, the real owner files that
 feed it today, named schema validators, inheritance mode (`global_only` /

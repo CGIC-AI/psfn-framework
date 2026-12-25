@@ -86,9 +86,9 @@ generated: { by: "openwiki/0.4.3", at: "2026-08-28T13:30:04.287Z" }
 > is **Garden**, and this page documents its **operator plane** — the process,
 > surfaces, and machinery a human operator uses to inspect and steer companions.
 > The charter is operator-owned law: [docs/PSFN_PROJECT_CHARTER.md](/docs/PSFN_PROJECT_CHARTER.md).
-> Authority-model prose lives in [operator/fleet-auth.md](/openwiki/operator/fleet-auth.md),
-> the human-approval flow Garden drives in [security/approval-envelope.md](/openwiki/security/approval-envelope.md),
-> and deployment lifecycles in [operations.md](/openwiki/operations.md).
+> Authority-model prose lives in [../operator/fleet-auth.md](../operator/fleet-auth.md),
+> the human-approval flow Garden drives in [../security/approval-envelope.md](../security/approval-envelope.md),
+> and deployment lifecycles in [../operations.md](../operations.md).
 
 Garden is the operator plane, not a companion surface. In the split runtime
 (gateway, isolated agent, operator) the operator process is the only process
@@ -151,8 +151,8 @@ hydrates the runtime config, and — when fleet auth is enabled (it only adds
 SSO; `ADMIN_TOKEN` remains valid on the Garden route either way) — requires
 the complete `companionFleet` roster and builds the `FleetGardenTargetRegistry`,
 `FleetGardenControlPlane` (with the `AtomicRequestCapabilityReplayPort`),
-`FleetGardenAdminTransportProxy`, `FleetGardenDirectDatabase`, and
-`FleetModelUsageService` before constructing the surface. In standalone mode
+`FleetGardenAdminTransportProxy`, and `FleetModelUsageService` before
+constructing the surface. In standalone mode
 it resolves the fixed admin transport endpoint from
 `ADMIN_TRANSPORT_MODE`/`ADMIN_TRANSPORT_SOCKET`/`ADMIN_TRANSPORT_TLS_*`. It
 seals Postgres store readiness before marking the surface ready, and wires the
@@ -247,10 +247,7 @@ gateway's `POST /internal/fleet-auth/confirmations/resolve` (the parent is
 consumed once there, SSO principals are reauthorized, and only the signed body
 is resolved against the parent's companion with the principal recorded as
 resolver); a gateway `not_found` or unreadable body falls through to the
-agent, a denial does not; `FleetGardenDirectDatabase` handles the
-invariant-11 routes served from companion-bound Garden DB services
-(`/api/admin/model-usage*` and the observer-eval-sidecar read routes); intake
-quarantine reads are served from companion-bound mounted snapshots; the
+agent, a denial does not; intake quarantine reads are served from companion-bound mounted snapshots; the
 fleet-wide `/api/admin/fleet-model-usage` fan-out is handled from the
 gateway-signed roster (the admitted actor's `fleetCompanionIds` must include
 the selected companion); and every remaining agent-owned route is proxied to
@@ -405,7 +402,10 @@ static adapter), served by `AdminServerTransport` from the built bundle:
 path-traversal-safe static serving with SPA fallback to `index.html`, weak
 ETags, brotli/gzip negotiation (precompressed build siblings preferred,
 on-the-fly compression memoized and capped), and cache controls that mark
-`/_app/immutable/*` as one-year immutable.
+`/_app/immutable/*` as one-year immutable. Every page document is sent with
+`no-store` and its own content-security and permissions policy
+(`src/operator/garden/browser-headers.ts`), on a single companion's server and
+behind the gateway alike. Only [Presence](#presence) gets a wider one.
 
 The public URL contract keeps the server-authorized companion target in the
 URL: `/companions/<companionId>/garden/...` and `/fleet`. The SvelteKit
@@ -431,6 +431,45 @@ offers cluster views (health, usage, costs, global firewall) plus the operator
 nav groups for live operations, memory and identity, runtime and tools, review
 and safety, cognitive security, and configuration.
 
+### Presence
+
+`/companions/<companionId>/garden/presence` (Live, then Presence) shows the
+selected companion on a large 3D stage. The owner talks to her by microphone or
+text and hears her answer; the current reply stands under her as a subtitle.
+**Full conversation** opens the [Companion UI](../channels/companion-ui.md), which has to be
+deployed on the same origin.
+
+It is the browser channel, not an operator tool. The page opens the same socket
+as the Companion UI with the signed-in person's session, so it is the same
+thread with the same permissions, and nothing is ever written as the operator.
+A person who may not talk to her is told so. Words the gateway refused, for
+example because the session was renewed in another tab at that moment, come back
+to the text field. She also acts out
+[what her body does](../channels/embodiment.md) here, but only while the page is
+visible and she stands on it. A companion without an avatar can still be talked
+to.
+
+- **Shared code.** `admin-ui` imports the stage, the socket client, the
+  microphone and the playback from `companion-ui/src/lib` as `$companion`.
+  `admin-ui/src/lib/presence/shared-code.test.ts` fails when that code needs a
+  file or a package the Garden's build does not have, or when the two apps use
+  different versions of three.js.
+- **Headers.** Only this page may compile WebAssembly, use `blob:` addresses and
+  ask for the microphone. A browser takes these rights from the document it
+  loaded, so entering and leaving Presence are full page loads. Should the page
+  run without them, it reloads once and then says what is wrong.
+- **Where it works.** Behind the gateway only, which serves the Garden, the
+  socket and the avatar files from one origin. The server of a single companion
+  and the Vite dev server have no browser socket; the entry is hidden there.
+  Except for the **Full conversation** link it does not need the Companion UI:
+  who may be here comes from `/v1/fleet-auth/companions`, the list of companions
+  the session may open.
+- **Her voice.** The button asks the gateway for `speech.v1`. If the gateway
+  does not grant it, the page says that she has no voice here, and replies
+  appear as text.
+- **Leaving.** Going to another page, switching companion, signing out or
+  closing the tab ends the microphone, the sound, the socket and the 3D view.
+
 ## Health and observability
 
 `GET /health` is always public. The standalone surface returns the admin
@@ -447,8 +486,7 @@ count.
 
 ## Invariants and failure semantics
 
-The design doc (`docs/garden-control-plane.md`) fixes eleven invariants; the
-code enforces them at the seams above. Representative failure behavior:
+The design fixes eleven invariants; the code enforces them at the seams above. Representative failure behavior:
 
 | Condition | Result |
 |---|---|

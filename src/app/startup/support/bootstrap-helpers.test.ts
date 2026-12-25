@@ -12,7 +12,6 @@ import {
   createDefaultObserverEvalSidecarLeverSettings,
   createDefaultObserverEvalSidecarSettings,
   type SubstrateConfig,
-  sanitizeCoreSubstrateConfig,
 } from '../../../system/config/runtime-config-contracts.js';
 import {
   createEligibilityGate,
@@ -36,6 +35,7 @@ import {
   createRuntimeVoiceSttConnector,
   createRuntimeVoiceTtsConnector,
   hydrateCanonicalStartupConfig,
+  createCompanionCoreConfig,
   installPromotedToolsPersistenceHook,
   resolveRuntimeVoiceProviderGate,
   resolveRuntimeVoiceSttProvider,
@@ -352,6 +352,7 @@ describe('resolveRuntimeVoiceProviderGate', () => {
       credentialVault: createEnvCredentialVault({
         DEEPGRAM_API_KEY: 'deepgram-key',
         ELEVENLABS_API_KEY: 'elevenlabs-key',
+        SPEECH_SERVER_API_KEY: 'speech-server-key',
       }),
       sttProvider: 'deepgram',
       ttsProvider: 'elevenlabs',
@@ -367,6 +368,7 @@ describe('resolveRuntimeVoiceProviderGate', () => {
 
     expect(config.deepgramApiKey).toBe('deepgram-key');
     expect(config.elevenLabsApiKey).toBe('elevenlabs-key');
+    expect(config.speechServerApiKey).toBe('speech-server-key');
     expect(resolveRuntimeVoiceProviderGate(config)).toEqual({
       sttProvider: 'deepgram',
       ttsProvider: 'elevenlabs',
@@ -963,6 +965,61 @@ describe('resolveRuntimeVoiceTtsProviderOrder', () => {
   });
 });
 
+describe('the speech server as voice provider', () => {
+  const selected = {
+    sttProvider: 'speech_server',
+    ttsProvider: 'speech_server',
+    speechServerUrl: 'http://speech.example.test:9100',
+    speechServerSttModel: 'parakeet-test',
+    speechServerTtsModel: 'omnivoice',
+    speechServerVoice: 'companion-default',
+  };
+
+  it('needs only its address, and still says behind the eligibility gate that it makes PCM', () => {
+    const { gate: eligibilityGate } = createMutableEligibilityGate(['external.web']);
+
+    expect(resolveRuntimeVoiceProviderGate(fromPartial(selected))).toMatchObject({
+      sttEnabled: true, ttsEnabled: true,
+    });
+    expect(createRuntimeVoiceSttConnector(fromPartial(selected), { eligibilityGate })?.connector.id)
+      .toBe('speech_server');
+    expect(createRuntimeVoiceTtsConnector(fromPartial(selected), { eligibilityGate })?.connector)
+      .toMatchObject({ id: 'speech_server', pcmSampleRateHz: 24_000 });
+  });
+
+  it('stays off without an address, also where Echo may fall back to its defaults', () => {
+    const options = { allowEchoDefaults: true, requireElevenLabsVoiceId: true };
+    const config = fromPartial<SubstrateConfig>({
+      ...selected, speechServerUrl: ' ', speechServerApiKey: 'invented-key',
+    });
+
+    expect(resolveRuntimeVoiceProviderGate(config, options)).toMatchObject({
+      sttEnabled: false, ttsEnabled: false,
+    });
+    const message = 'Speech server selected but speechServerUrl is not configured in settings.json';
+    expect(() => createRuntimeVoiceSttConnector(config, options)).toThrow(message);
+    expect(() => createRuntimeVoiceTtsConnector(config, options)).toThrow(message);
+  });
+});
+
+describe('ElevenLabs Scribe as voice provider', () => {
+  it('hears with the ElevenLabs key alone; a voice is only needed to speak', () => {
+    const { gate: eligibilityGate } = createMutableEligibilityGate(['external.web']);
+    const config = fromPartial<SubstrateConfig>({
+      sttProvider: 'elevenlabs',
+      ttsProvider: 'elevenlabs',
+      elevenLabsApiKey: 'invented-key',
+      elevenLabsSttModelId: 'scribe-test',
+      elevenLabsEndpointBase: 'https://elevenlabs.example.test/v1',
+    });
+
+    expect(resolveRuntimeVoiceProviderGate(config, { requireElevenLabsVoiceId: true })).toMatchObject({
+      sttEnabled: true, ttsEnabled: false,
+    });
+    expect(createRuntimeVoiceSttConnector(config, { eligibilityGate })?.connector.id).toBe('elevenlabs');
+  });
+});
+
 describe('installPromotedToolsPersistenceHook', () => {
   const tempDirs: string[] = [];
 
@@ -1065,8 +1122,8 @@ describe('installPromotedToolsPersistenceHook', () => {
     const config = fromPartial<SubstrateConfig>({ dataDir: '/runtime/system-data' });
     // Startup hydration installs the file-backed hook first ...
     installPromotedToolsPersistenceHook(config, { configStore });
-    // ... then the agent runtime is built from a sanitized shallow copy ...
-    const coreConfig = sanitizeCoreSubstrateConfig(config);
+    // ... then the agent runtime is built from a sanitized copy ...
+    const coreConfig = createCompanionCoreConfig(config);
     // ... and only afterwards is the gateway writer installed.
     const writeSystemData = vi.fn(async () => ({ ok: true as const }));
     installPromotedToolsPersistenceHook(config, { configStore, systemDataWriter: { writeSystemData } });
@@ -1830,7 +1887,7 @@ describe('hydrateCanonicalStartupConfig', () => {
         uiThemeId: 'dusk',
         imageProvider: 'comfyui',
         imageSelfieEditModel: 'xai/grok-imagine-image/quality/edit',
-        modelPurposeSelection: { chat: 'kimi-k2.5' },
+        modelPurposeSelection: { chat: 'kimi-k2.6' },
         observerEvalSidecar: { adapter: { sessionLabel: 'psfn-companion' } },
       }),
       'utf-8',
@@ -1856,7 +1913,7 @@ describe('hydrateCanonicalStartupConfig', () => {
     // untouched background selection deep-merges through from settings.json,
     // and both validated against the seeded models.json registry.
     expect(config.modelPurposeSelection).toEqual({
-      chat: 'kimi-k2.5',
+      chat: 'kimi-k2.6',
       background: 'extraction',
     });
     // Nested deep-merge: only sessionLabel changes; global sidecar fields survive.

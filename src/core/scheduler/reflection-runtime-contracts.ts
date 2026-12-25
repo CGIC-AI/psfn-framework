@@ -1,13 +1,8 @@
 import type { ReasoningEffortRuntime } from '../agent/reasoning-effort/runtime.js';
-import type {
-  PostTurnActionCandidate,
-  SubstrateMessage,
-} from '../../shared/contracts/runtime.js';
+import type { SubstrateMessage } from '../../shared/contracts/runtime.js';
 import type { DecisionRuntime } from '../../primitives/llm/decision/decide.js';
 import type { RetryConfig } from '../../primitives/llm/retry.js';
 import type { ConcernCandidateReviewPort, PendingConcernCandidate } from '../intention/concern-candidate-prompt.js';
-import type { CapabilityTier } from '../../system/capabilities/tier-types.js';
-import type { CompositionalPolicyConfig } from '../../system/config/runtime-config-contracts.js';
 import type {
   EpisodeSynthesisLaneConfig,
   EpisodicProcessingRestWindowConfig,
@@ -133,16 +128,22 @@ export interface ReflectionRuntimeOptions {
   llmRetry?: RetryConfig;
   /** Typed decisions for opt-in post-turn pre-gates (epic 4lf3r). */
   decisionRuntime?: Pick<DecisionRuntime, 'decide' | 'siteSettings'>;
-  capabilityTier?: CapabilityTier;
-  compositionalPolicy?: CompositionalPolicyConfig;
   characterPromptVariablesProvider?: () => Record<string, string>;
   memoryWriter?: Pick<MemoryWriter, 'write'>;
   promptRegistry?: PromptRegistryStatePort | null;
   reflectionStore?: ReflectionMetacognitionJournalStore;
-  sessionManager?: Pick<SessionManager, 'resolveSessionChannelId' | 'getRecentMessages' | 'getRecentMessagesAtOrBefore' | 'getJournalSessionGroup'> & Partial<Pick<
+  sessionManager?: Pick<
     SessionManager,
-    'getConversationEvidenceWindow' | 'recordSystemMessage' | 'recordAssistantMessage'
-  >>;
+    | 'resolveSessionChannelId'
+    | 'resolveSessionOfSourceChannel'
+    | 'getSessionRoute'
+    | 'getRecentSourceMessages'
+    | 'getConversationEvidenceWindow'
+    | 'getRecentMessages'
+    | 'getRecentMessagesAtOrBefore'
+    | 'getJournalSessionGroup'
+    | 'getSessionStoredPrivacy'
+  > & Partial<Pick<SessionManager, 'listRecentlyActiveChannels' | 'recordSystemMessage' | 'recordAssistantMessage'>>;
   conversationalActivityWorkset?: RecoverableConversationalActivityWorksetPort;
   emotionState?: { getState(): EmotionStateSnapshot };
   contactStore?: Pick<ContactStorePort, 'getById' | 'getEmotionalSnapshot' | 'getEmotionalTimeSeries'>
@@ -192,6 +193,8 @@ export interface ReflectionRuntimeOptions {
   resolveIntentionFollowUpDestination?: IntentionFollowUpDestinationResolver;
   getPendingFollowUpsForResurfacing?: (input: {
     channelId: string;
+    /** Last session reset of that channel; earlier follow-ups stay retired. */
+    channelResetAt?: string;
     canonicalContactKey?: string;
     sourceMessageId: string;
     isBackgroundTurn: boolean;
@@ -405,6 +408,4 @@ export interface ReflectionRunTemplateResult {
    */
   internalStateUnavailableSkipped?: boolean;
   queued?: boolean;
-  queuedVia?: 'scheduler' | 'post_turn';
-  deferredAction?: PostTurnActionCandidate;
 }

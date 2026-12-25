@@ -14,7 +14,6 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { PSFN_SATELLITE_MOBILE_CHAT_APP_NAME } from '../lib/api/auth.js';
 import { CompanionGatewayClient } from '../lib/api/gateway-client.js';
 import {
   hasPendingApprovalExpiry,
@@ -23,6 +22,7 @@ import {
 } from '../lib/fleet-approval-routing.js';
 import { deriveArtifactShelfState, readArtifactPreview } from '../lib/artifacts.js';
 import { FleetSessionClient } from '../lib/fleet-session.js';
+import { markConversation } from '../lib/fleet-session-renewal.js';
 import {
   getServiceWorkerUpdateReady,
   subscribeToServiceWorkerUpdates,
@@ -70,11 +70,14 @@ import { WishlistDrawer } from './wishlist-drawer.js';
 import { useCompanionTouch } from './use-companion-touch.js';
 import { useCompanionDisplay } from './use-companion-display.js';
 import { CompanionThreadMemory } from '../lib/stream/companion-thread-memory.js';
-import { VrmAvatarPlayer } from './vrm-avatar-player.js';
-import { useSpriteInputs } from './use-sprite-inputs.js';
+import { useCompanionAvatar } from './use-companion-avatar.js';
+import { PresencePanel, presenceOf, turnOf } from './presence-panel.js';
 import { getConnectionTone, presentAccess, websocketPath, type AccessState } from './companion-access.js';
 
-export function App() {
+export function App({ onAccessSettled }: {
+  /** Called once the page knows whether it has a session, and has renewed the one it has. */
+  onAccessSettled?: () => void;
+}) {
   const [runtime, setRuntime] = useState<CompanionUiRuntimeConfig | null>(null);
   const [access, setAccess] = useState<AccessState>({ state: 'loading' });
   const [configError, setConfigError] = useState<string | null>(null);
@@ -99,8 +102,11 @@ export function App() {
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef(0);
   const authorityEpochRef = useRef(0);
+  const authorityChecksRef = useRef(0);
   const displayStateBindingRef = useRef<string | null>(null);
   const manualDisconnectRef = useRef(false);
+  /** Who switched the microphone on, and to talk to whom. */
+  const microphoneForRef = useRef<{ person: string | null; companionId: string | null } | null>(null);
   const interruptedLiveUserRef = useRef<string | null>(null);
   const browserAudioRelay = useMemo(() => ({
     async start(): Promise<void> {
@@ -122,28 +128,38 @@ export function App() {
   }), []);
   const browserMic = useBrowserMicrophone(browserAudioRelay);
   const captureAuthorized = browserMic.supported
-    && (access.state === 'signed_in' || access.state === 'guest')
+    && access.state === 'signed_in'
     && streamState.connection === 'ready'
     && Boolean(streamState.session?.capabilities?.input?.includes('microphone_pcm'))
     && Boolean(streamState.session?.capabilities?.input?.includes('final_transcript'));
   const fleet = useFleetRouting({
     accessState: access.state,
     connect,
+    reconnect,
+    renewSession,
     reportError: setConfigError,
     verifyAccount,
   });
-  const composer = useComposerController(`${fleet.activeCompanionId ?? 'guest'}:${streamState.session?.activeShardId ?? 'companion'}`);
-  const display = useCompanionDisplay(fleet.activeCompanionId ?? (access.state === 'guest' ? access.websocketPath : null));
-  const { base: avatarEmotion } = useSpriteInputs(streamState.emotion, null, activeView === 'avatar' && display.mode === 'model');
+  const composer = useComposerController(`${fleet.activeCompanionId ?? 'none'}:${streamState.session?.activeShardId ?? 'companion'}`);
+  const ownAvatar = useCompanionAvatar(
+    access.state === 'signed_in' ? fleet.activeCompanionId : null,
+    streamState.connection === 'ready',
+  );
+  const display = useCompanionDisplay(
+    fleet.activeCompanionId,
+    ownAvatar.state === 'ready',
+    access.state === 'signed_in' ? access.displayStateBinding : access.state === 'signed_out' ? null : undefined,
+  );
   const spriteEnabled = display.mode === 'sprite';
   const spriteManifest = useSpriteManifest(spriteEnabled && !display.spritePack);
   const selectedSpriteManifest = display.spritePack?.manifest
     ?? (spriteManifest.state === 'ready' ? spriteManifest.manifest : null);
-  const canSend = (access.state === 'signed_in' || access.state === 'guest')
+  const canSend = access.state === 'signed_in'
     && streamState.connection === 'ready' && !connecting;
   useEffect(() => {
     threadMemoryRef.current.retain(fleet.roster.map(companion => companion.companionId));
   }, [fleet.roster]);
+  useEffect(() => { composer.resetInteraction(); }, [fleet.activeCompanionId]);
   const touch = useCompanionTouch(storeRef.current, canSend);
   const z02AudioRelay = useMemo(() => ({
     async start(): Promise<void> {
@@ -164,16 +180,31 @@ export function App() {
     },
   }), []);
   const z02Link = useZ02Link(undefined, { audioRelay: z02AudioRelay });
-  const voicePlayback = useVoicePlayback(streamState.voicePlayback, storeRef.current);
+  const voicePlayback = useVoicePlayback(streamState.voicePlayback, storeRef.current, display.readAloud);
   const mouthOpen = voicePlayback.mouthOpen;
-
+  const speaks = access.state === 'signed_in' && streamState.voicePlayback.supported;
+  const presence = presenceOf({
+    access: access.state,
+    connecting,
+    hearing: browserMic.state.phase === 'active',
+    speaking: voicePlayback.active,
+    stream: streamState,
+  });
+  const [bodyShown, setBodyShown] = useState(false);
+  // While she can be seen here, her movements come to this page, and she knows that somebody sees them.
+  useEffect(() => { storeRef.current?.setBodyShown(bodyShown); }, [bodyShown, streamState.connection]);
+  const readAloud = display.readAloud && voicePlayback.audible;
   useEffect(() => {
-    const { phase, detail } = browserMic.state;
-    composer.syncMicCapture(
-      phase === 'active',
-      phase === 'active' || phase === 'requesting' || phase === 'error' ? detail : null,
-    );
-  }, [browserMic.state.detail, browserMic.state.phase, composer.syncMicCapture]);
+    storeRef.current?.setSpeechWanted(!voicePlayback.audible ? 'never' : readAloud ? 'always' : 'conversation');
+  }, [readAloud, voicePlayback.audible, streamState.connection]);
+  const body = {
+    avatar: display.file ?? ownAvatar.avatar,
+    quality: display.quality,
+    turn: turnOf(presence),
+    movements: streamState.movements,
+    voice: voicePlayback.analyser,
+    onShown: setBodyShown,
+  };
 
   useEffect(() => {
     if (activeView === 'avatar' || !browserMic.state.handsFree) return;
@@ -203,11 +234,10 @@ export function App() {
     } catch (error) {
       setConfigError(error instanceof Error ? error.message : 'Companion UI configuration is invalid');
       setAccess({ state: 'offline' });
+      onAccessSettled?.();
     }
     const onOffline = () => {
-      clearHumanScopedState();
-      setAccess({ state: 'offline' });
-      setConfigError('Offline shell: authentication and device authority are unavailable');
+      goOffline('Offline shell: authentication and device authority are unavailable');
     };
     const onOnline = () => { void refreshAuthority(true); };
     window.addEventListener('offline', onOffline);
@@ -233,10 +263,14 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [overlay]);
 
+  // An unanswered status request leaves a new `offline` value, and so another try.
+  const reconnectFrom = access.state === 'offline' ? access : access.state;
   useEffect(() => {
-    if (manualDisconnectRef.current || !navigator.onLine
-      || (access.state !== 'signed_in' && access.state !== 'guest')
-      || (streamState.connection !== 'disconnected' && streamState.connection !== 'failed')
+    const lost = access.state === 'offline'
+      ? fleetSessionRef.current !== null
+      : access.state === 'signed_in'
+        && (streamState.connection === 'disconnected' || streamState.connection === 'failed');
+    if (manualDisconnectRef.current || !navigator.onLine || !lost
       || reconnectTimerRef.current !== null) return undefined;
     const delay = Math.min(30_000, 500 * (2 ** reconnectAttemptRef.current));
     reconnectTimerRef.current = window.setTimeout(() => {
@@ -250,11 +284,11 @@ export function App() {
         reconnectTimerRef.current = null;
       }
     };
-  }, [access.state, streamState.connection]);
+  }, [reconnectFrom, streamState.connection]);
 
   const identityLabel = useMemo(
     () => fleet.roster.find(entry => entry.companionId === fleet.activeCompanionId)?.displayName
-      ?? streamState.session?.identity?.companion?.name ?? PSFN_SATELLITE_MOBILE_CHAT_APP_NAME,
+      ?? streamState.session?.identity?.companion?.name ?? 'PSFN Companion UI',
     [fleet.activeCompanionId, fleet.roster, streamState.session?.identity?.companion?.name],
   );
   const accessPresentation = useMemo(() => presentAccess(access), [access]);
@@ -288,7 +322,8 @@ export function App() {
   );
   const artifacts = useMemo(() => deriveArtifactShelfState(streamState), [streamState]);
   const connectionTone = getConnectionTone(streamState.connection, connecting);
-  const spriteState = deriveSpriteState(streamState, traces, composer.micActive, connecting);
+  const spriteState = deriveSpriteState(streamState, traces, browserMic.state.phase === 'active', connecting);
+  const microphoneNotice = ['requesting', 'active', 'error'].includes(browserMic.state.phase) ? browserMic.state.detail : null;
   const latestToolActivity = streamState.toolActivity.at(-1) ?? null;
   const latestTrace = traces.at(-1);
   const companionTalking = voicePlayback.active
@@ -320,10 +355,10 @@ export function App() {
     authorityEpochRef.current = authorityEpoch;
     const fleetSession = fleetSessionRef.current;
     if (!fleetSession || !navigator.onLine) {
-      clearHumanScopedState();
-      setAccess({ state: 'offline' });
+      goOffline();
       return;
     }
+    authorityChecksRef.current += 1;
     try {
       const status = await fleetSession.readStatus();
       if (authorityEpoch !== authorityEpochRef.current) return;
@@ -334,6 +369,7 @@ export function App() {
           authorityEpoch = authorityEpochRef.current;
         }
         displayStateBindingRef.current = status.displayStateBinding;
+        if (microphoneForRef.current?.person !== status.displayStateBinding) void browserMic.stop();
       }
       setAccess(status);
       setConfigError(null);
@@ -349,10 +385,25 @@ export function App() {
       }
     } catch (error) {
       if (authorityEpoch !== authorityEpochRef.current) return;
-      clearHumanScopedState();
-      setAccess({ state: 'offline' });
-      setConfigError(error instanceof Error ? error.message : 'Cluster session status failed');
+      const message = error instanceof Error ? error.message : 'Cluster session status failed';
+      // Trying again from offline must not close what the person has opened since.
+      if (access.state !== 'offline' || displayStateBindingRef.current !== null) goOffline(message);
+      else {
+        setAccess({ state: 'offline' });
+        setConfigError(message);
+      }
+    } finally {
+      // A check that a newer one has overtaken ends early, and the newer one may still renew.
+      authorityChecksRef.current -= 1;
+      if (authorityChecksRef.current === 0) onAccessSettled?.();
     }
+  }
+
+  /** Nobody can say who may see this page. A microphone that is on waits, unheard, for the person who left it on. */
+  function goOffline(message?: string) {
+    clearHumanScopedState(true);
+    setAccess({ state: 'offline' });
+    if (message) setConfigError(message);
   }
 
   async function verifyAccount(): Promise<boolean> {
@@ -367,9 +418,7 @@ export function App() {
       await refreshAuthority(true);
     } catch (error) {
       if (epoch !== authorityEpochRef.current) return false;
-      clearHumanScopedState();
-      setAccess({ state: 'offline' });
-      setConfigError(error instanceof Error ? error.message : 'Account continuity could not be checked');
+      goOffline(error instanceof Error ? error.message : 'Account continuity could not be checked');
     }
     return false;
   }
@@ -383,10 +432,10 @@ export function App() {
     if (expectedAuthorityEpoch === undefined) authorityEpochRef.current = authorityEpoch;
     if (authorityEpoch !== authorityEpochRef.current) return false;
     manualDisconnectRef.current = false;
-    touch.reset();
-    void browserMic.stop();
-    z02Link.disconnect();
-    if (path !== websocketPathForSelectedCompanion()) composer.resetInteraction();
+    const companionId = path.split('/')[3]!;
+    const microphoneFor = microphoneForRef.current;
+    releaseInputs(microphoneFor?.companionId === companionId
+      && microphoneFor.person !== null && microphoneFor.person === displayStateBindingRef.current);
     setConnecting(true);
     setStreamState(createInitialHubStreamState());
     const oldStore = storeRef.current;
@@ -397,12 +446,14 @@ export function App() {
       url: resolveCompanionUiWebSocketUrl(path),
       onAuthorityLost: () => {
         if (storeRef.current !== store) return;
-        clearHumanScopedState();
-        // The existing reconnect effect backs off and rechecks fleet authority.
+        // The reconnect effect asks again who is signed in. Until then the same
+        // person keeps thread and draft, and refreshAuthority clears them for
+        // anybody else. Without a known person nothing is kept.
+        if (displayStateBindingRef.current === null) clearHumanScopedState();
+        else releaseInputs(true);
         setStreamState(current => ({ ...current, connection: 'disconnected' }));
       },
     });
-    const companionId = path.split('/')[3]!;
     const store = new HubStreamStore(client, threadMemoryRef.current.restore(companionId));
     storeRef.current = store;
     store.subscribe((state) => {
@@ -420,6 +471,7 @@ export function App() {
       }
       if (displayStateBindingRef.current !== null && !await verifyAccount()) return false;
       reconnectAttemptRef.current = 0;
+      void browserMic.resume();
       // The gateway grants the durable thread read only to a human session.
       store.readThreadHistory();
       if (store.snapshot().session?.canListShards) {
@@ -438,7 +490,7 @@ export function App() {
         connection: 'failed',
         phase: 'failed',
         failure: {
-          message: error instanceof Error ? error.message : 'Failed to connect to Satellite Hub',
+          message: error instanceof Error ? error.message : 'Failed to connect to the companion',
           recoverable: false,
           at: new Date().toISOString(),
           cause: error,
@@ -450,11 +502,48 @@ export function App() {
     }
   }
 
-  function clearHumanScopedState() {
+  /** The gateway is about to close the socket of the session that was just replaced. */
+  async function reconnect(): Promise<void> {
+    if (streamState.connection === 'ready') await connect(websocketPathForSelectedCompanion());
+  }
+
+  function conversing({ phase, liveUser, voicePlayback: { bracketOpen } }: HubStreamState): boolean {
+    return phase === 'responding' || liveUser !== null || bracketOpen
+      || browserMic.state.phase === 'requesting' || voicePlayback.active || z02Link.state.phase === 'linked';
+  }
+  // No other page may replace the session meanwhile.
+  const conversationHere = conversing(streamState);
+  useEffect(() => { markConversation(conversationHere); }, [conversationHere]);
+
+  async function renewSession(): Promise<boolean> {
+    const session = fleetSessionRef.current;
+    const store = storeRef.current;
+    if (!session || !await session.renewalDue(conversing(streamState))) return false;
+    // Somebody may have begun to speak, and no word of it is known yet. Listening ends first, and shows whether there was one.
+    const paused = await browserMic.pause();
+    let renewed = false;
+    try {
+      renewed = await session.renewIfDue(conversing(store?.snapshot() ?? streamState));
+    } finally {
+      // After a renewal the next connection goes on listening, and after a loss too.
+      if (paused && !renewed && storeRef.current === store && store?.snapshot().connection === 'ready') void browserMic.resume();
+    }
+    return renewed;
+  }
+
+  /** Badge and touch belong to one connection. A microphone may wait for the next one of the same person. */
+  function releaseInputs(keepMicrophone = false) {
+    if (keepMicrophone) browserMic.hold();
+    else void browserMic.stop();
+    z02Link.disconnect();
+    touch.reset();
+  }
+
+  function clearHumanScopedState(unanswered = false) {
     authorityEpochRef.current += 1;
     displayStateBindingRef.current = null;
     threadMemoryRef.current.clear();
-    void browserMic.stop();
+    releaseInputs(unanswered);
     const store = storeRef.current;
     storeRef.current = null;
     store?.destroy();
@@ -463,18 +552,14 @@ export function App() {
     setStreamState(createInitialHubStreamState());
     fleet.clear();
     composer.clearHumanScopedState();
-    touch.reset();
     display.clear();
-    z02Link.disconnect();
-    setActiveView('thread');
+    if (!unanswered) setActiveView('thread');
     setOverlay(null);
   }
 
   function disconnect() {
     manualDisconnectRef.current = true;
-    void browserMic.stop();
-    touch.reset();
-    z02Link.disconnect();
+    releaseInputs();
     storeRef.current?.disconnect();
   }
 
@@ -483,16 +568,8 @@ export function App() {
   }
 
   async function logout() {
-    const wasGuest = access.state === 'guest';
-    const guestPath = (access.state === 'guest'
-      || (access.state === 'signed_in' && access.guestMode === 'explicit'))
-      ? access.websocketPath
-      : undefined;
     clearHumanScopedState();
-    setAccess(guestPath
-      ? { schemaVersion: 1, state: 'signed_out', guestMode: 'explicit', websocketPath: guestPath }
-      : { schemaVersion: 1, state: 'signed_out', guestMode: 'disabled' });
-    if (wasGuest) return;
+    setAccess({ schemaVersion: 1, state: 'signed_out' });
     try {
       await fleetSessionRef.current?.logout();
       await refreshAuthority(false);
@@ -511,18 +588,23 @@ export function App() {
     }
   }
 
-  function continueAsGuest() {
-    if (access.state !== 'signed_out' || access.guestMode !== 'explicit' || !access.websocketPath) return;
-    clearHumanScopedState();
-    const guest: AccessState = {
-      state: 'guest', guestMode: 'explicit', websocketPath: access.websocketPath,
-    };
-    setAccess(guest);
-    void connect(guest.websocketPath);
-  }
-
   function sendUserText(text: string) {
     if (canSend) storeRef.current?.sendUserText(text, { interrupt: true });
+  }
+
+  function stopReply() {
+    storeRef.current?.interrupt();
+  }
+
+  function toggleReadAloud() {
+    if (prepareVoice()) display.setReadAloud(!readAloud);
+  }
+
+  /** Inside a touch. What nobody can hear is not asked for either, so the person is told. */
+  function prepareVoice(): boolean {
+    const audible = voicePlayback.prepare();
+    composer.setVoiceNotice(audible ? null : 'This browser cannot play her voice. Her replies appear as text.');
+    return audible;
   }
 
   async function toggleBrowserMic(handsFree: boolean) {
@@ -531,11 +613,13 @@ export function App() {
       return;
     }
     if (!captureAuthorized) {
-      composer.syncMicCapture(false, browserMic.supported
+      composer.setVoiceNotice(browserMic.supported
         ? 'Microphone audio is not authorized for this attached device. Continue in the text composer.'
         : browserMic.state.detail);
       return;
     }
+    prepareVoice();
+    microphoneForRef.current = { person: displayStateBindingRef.current, companionId: fleet.activeCompanionIdRef.current };
     await browserMic.startFromUserGesture({ handsFree });
   }
 
@@ -571,7 +655,7 @@ export function App() {
   }
 
   return (
-    <main className="app-shell">
+    <main className={`app-shell ${activeView === 'avatar' && display.mode === 'model' && body.avatar ? 'in-studio' : ''}`}>
       <div className="ornament ornament-left" aria-hidden />
       <div className="ornament ornament-right" aria-hidden />
       <button className="floating-button activity-button" type="button" onClick={() => setOverlay('activity')} aria-label="Open activity and events">
@@ -616,6 +700,7 @@ export function App() {
             <ThreadView
               active={activeView === 'thread'}
               companionLabel={identityLabel}
+              signInPath={access.state === 'signed_out' ? runtime?.loginPath : undefined}
               streamState={streamState}
               targetLabel={streamState.session?.activeShardId
                 ? streamState.session.shards?.find(
@@ -640,14 +725,14 @@ export function App() {
             <Composer
               canSend={canSend}
               controller={composer}
+              micActive={browserMic.state.phase === 'active'}
               generationStopActive={generationStopActive}
               onSendText={sendUserText}
-              onStopGeneration={() => storeRef.current?.interrupt()}
-              onStopVoicePlayback={() => {
-                voicePlayback.stop();
-                storeRef.current?.interrupt();
-              }}
+              onStopGeneration={stopReply}
+              onStopVoicePlayback={stopReply}
               onToggleMic={() => { void toggleBrowserMic(false); }}
+              readAloud={readAloud}
+              onToggleReadAloud={speaks ? toggleReadAloud : undefined}
               voiceStopActive={voiceStopActive}
               targetLabel={streamState.session?.activeShardId
                 ? streamState.session.shards?.find(
@@ -664,23 +749,33 @@ export function App() {
             animated={spriteAnimations}
             active={activeView === 'avatar'}
             displayMode={display.mode}
-            model={display.mode === 'model' && display.file ? (
-              <VrmAvatarPlayer file={display.file} active={activeView === 'avatar'}
-                animated={spriteAnimations} mouthOpen={mouthOpen} emotionalBase={avatarEmotion} label={identityLabel} />
-            ) : undefined}
+            body={body}
             mouthOpen={mouthOpen}
             toolActivity={latestToolActivity}
+            looking={access.state === 'signed_in' && ownAvatar.state === 'unknown'}
             onChooseAppearance={() => setOverlay('settings')}
+            onRetry={ownAvatar.state === 'failed' ? ownAvatar.retry : undefined}
             label={identityLabel}
             manifest={selectedSpriteManifest}
             emotion={streamState.emotion}
-            handsFreeActive={browserMic.state.phase === 'active' && browserMic.state.handsFree}
-            handsFreeAvailable={captureAuthorized}
-            handsFreeDetail={browserMic.state.handsFree || browserMic.state.phase === 'error'
-              ? browserMic.state.detail
-              : undefined}
             onInteraction={touch.interact}
-            onToggleHandsFree={() => { void toggleBrowserMic(true); }}
+            panel={activeView === 'avatar' && (
+              <PresencePanel
+                label={identityLabel}
+                presence={presence}
+                stream={streamState}
+                speaking={voicePlayback.active}
+                microphone={browserMic.state}
+                voiceAvailable={captureAuthorized}
+                onToggleVoice={() => { void toggleBrowserMic(true); }}
+                readAloud={readAloud}
+                onToggleReadAloud={speaks ? toggleReadAloud : undefined}
+                composer={composer}
+                onSend={sendUserText}
+                onSignIn={login}
+                onStop={voiceStopActive || generationStopActive ? stopReply : undefined}
+              />
+            )}
           />
         )}
       />
@@ -692,14 +787,13 @@ export function App() {
         onApprovalDecision={(id, decision) => { void decideApproval(id, decision); }}
         onArtifactPreview={previewArtifact}
         updateReady={updateReady}
-        voiceNotice={composer.voiceNotice}
+        voiceNotice={composer.voiceNotice ?? (activeView === 'avatar' ? null : microphoneNotice)}
       />
       {overlay && (
         <OverlayFrame onClose={() => setOverlay(null)} side={overlay === 'activity' ? 'left' : 'right'}>
           {overlay === 'settings' ? (
             <SettingsDrawer
               access={accessPresentation}
-              activeStream={storeRef.current}
               activeCompanionId={fleet.activeCompanionId}
               companions={fleet.roster}
               connecting={connecting}
@@ -714,10 +808,6 @@ export function App() {
               onLocationEnabledChange={setLocationEnabled}
               onConnect={() => void refreshAuthority(true)}
               onDisconnect={disconnect}
-              onGuest={() => {
-                setOverlay(null);
-                continueAsGuest();
-              }}
               onLogin={login}
               onLogout={() => {
                 setOverlay(null);

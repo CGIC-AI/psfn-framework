@@ -13,8 +13,6 @@
 // `anonymous` presence stays generic and NEVER fabricates an identity.
 //
 // Fail-closed / no-noise posture:
-//   - a presence event with no session channel scope delivers NOTHING (there is
-//     no place session to post into);
 //   - a `cleared` event with no prior `detected`/arrival for that channel
 //     delivers NOTHING (never announces a departure that never had an arrival);
 //   - a repeated `detected` while a channel is already occupied is de-duped so a
@@ -35,12 +33,18 @@ const PRESENCE_TAG = '[Presence]';
 const LOCATION_TAG = '[Location]';
 
 /**
- * Narrow structural sink for delivery. `SessionManager.appendContextSystemNote`
- * satisfies this (its `source` parameter has a default, which is assignable to a
- * required parameter here), so this module never imports SessionManager.
+ * Narrow structural sink for delivery. `SessionManager` satisfies this (the
+ * parameters it leaves optional are assignable to the required ones here), so
+ * this module never imports it.
  */
 export interface PerceptionNoteSink {
-  appendContextSystemNote(channelId: string, note: string, source: string): void;
+  resolveSessionForIngress(channelId: string): string;
+  appendContextSystemNote(
+    sessionId: string,
+    note: string,
+    source: string,
+    sourceChannelId: string,
+  ): void;
 }
 
 // Cogsec (S10 finding C2): `displayName` originates at an external identity
@@ -105,31 +109,34 @@ export function createPerceptionNoteDeliverer(sink: PerceptionNoteSink): Percept
   // are added on arrival and removed on the matching clear.
   const occupied = new Set<string>();
 
+  // An observation comes in from outside, so its note goes to the session a
+  // message on that channel would reach right now.
+  function deliver(channelId: string, note: string): void {
+    sink.appendContextSystemNote(
+      sink.resolveSessionForIngress(channelId),
+      note,
+      PERCEPTION_PRESENCE_NOTE_SOURCE,
+      channelId,
+    );
+  }
+
   function handleResolvedPresence(presence: ResolvedPresence): void {
     const { channelId, placeDisplayName } = presence.event;
-    // No session scope to post into — fail closed, deliver nothing.
-    if (!channelId) return;
-
     const note = presence.kind === 'known'
       ? composeKnownArrivalNote(presence.displayName, placeDisplayName)
       : composeAnonymousPresenceNote(placeDisplayName);
     // An identity observation implies the place is now occupied, so a later
     // `cleared` can legitimately announce the departure.
     occupied.add(channelId);
-    sink.appendContextSystemNote(channelId, note, PERCEPTION_PRESENCE_NOTE_SOURCE);
+    deliver(channelId, note);
   }
 
   function handlePerceptionEvent(event: PerceptionEvent): void {
     // Identity claims are handled through handleResolvedPresence (the .13 seam).
     if (event.kind === 'identity_claim') return;
     const { channelId, placeDisplayName } = event;
-    if (!channelId) return;
     if (event.kind === 'location') {
-      sink.appendContextSystemNote(
-        channelId,
-        composeLocationObservationNote(placeDisplayName),
-        PERCEPTION_PRESENCE_NOTE_SOURCE,
-      );
+      deliver(channelId, composeLocationObservationNote(placeDisplayName));
       return;
     }
 
@@ -137,22 +144,14 @@ export function createPerceptionNoteDeliverer(sink: PerceptionNoteSink): Percept
       // De-dup a flapping sensor: only the transition into occupancy speaks.
       if (occupied.has(channelId)) return;
       occupied.add(channelId);
-      sink.appendContextSystemNote(
-        channelId,
-        composeAnonymousPresenceNote(placeDisplayName),
-        PERCEPTION_PRESENCE_NOTE_SOURCE,
-      );
+      deliver(channelId, composeAnonymousPresenceNote(placeDisplayName));
       return;
     }
 
     // action === 'cleared': a clear with no prior arrival announces nothing.
     if (!occupied.has(channelId)) return;
     occupied.delete(channelId);
-    sink.appendContextSystemNote(
-      channelId,
-      composeDepartureNote(placeDisplayName),
-      PERCEPTION_PRESENCE_NOTE_SOURCE,
-    );
+    deliver(channelId, composeDepartureNote(placeDisplayName));
   }
 
   return { handleResolvedPresence, handlePerceptionEvent };

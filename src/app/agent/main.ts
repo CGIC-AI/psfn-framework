@@ -145,6 +145,7 @@ import {
   createSignalShutdownHandler,
   installSignalHandlers,
   registerProcessErrorHandlers,
+  FATAL_ERROR_MESSAGE,
 } from '../startup/support/signal-shutdown.js';
 import { buildAgentControlPlane } from './control-plane.js';
 import type { AgentControlPlaneShutdownTargets } from './control-plane.js';
@@ -215,6 +216,7 @@ async function main(): Promise<void> {
     coreConfig,
     lifecycleRuntimeContract,
     runtimeStatusMeta,
+    startupHydration,
     pathSnapshot,
     schedulerConfig,
     channelsConfig,
@@ -1251,7 +1253,7 @@ async function main(): Promise<void> {
       },
     },
   });
-  const sleepConsolidator = new SleepCycleEpisodeConsolidator(firstPersonPreservingEpisodicStore, sessionManager.storedSessionTranscriptReader, llmProvider, {
+  const sleepConsolidator = new SleepCycleEpisodeConsolidator(firstPersonPreservingEpisodicStore, sessionManager, llmProvider, {
     reviewWindowMs: schedulerConfig.sleepConsolidation.reviewWindowDays * DAY_MS,
     refinementWindowMs: schedulerConfig.sleepConsolidation.refinementWindowHours * HOUR_MS,
     adjacencyGapMs: schedulerConfig.sleepConsolidation.adjacencyGapMinutes * MINUTE_MS,
@@ -1303,8 +1305,8 @@ async function main(): Promise<void> {
     ),
   }, agentLoop, {
     // Ground each meaning in the actual attributed turns, not the auto-summarized
-    // title/landmark (bead dtym). Same stored-session reader sleep consolidation uses.
-    transcriptReader: sessionManager.storedSessionTranscriptReader,
+    // title/landmark (bead dtym). Same session reader sleep consolidation uses.
+    transcriptReader: sessionManager,
     // Prioritized nightly budget (h4fp.6): rank participants by contact trust
     // so high-trust episodes land inside the capped pass first. Unknown
     // participant ids simply rank 0.
@@ -1507,7 +1509,7 @@ async function main(): Promise<void> {
   });
 
   // Journal tools — durable markdown notes in the personal workspace.
-  registerMarkdownJournalTools(agentLoop, pathSnapshot.workspaceRoot);
+  registerMarkdownJournalTools(agentLoop, pathSnapshot.workspaceRoot, sessionManager);
 
   // Validate tool wiring — catch misconfigured tools before they crash at invocation
   agentLoop.validateToolWiring('gateway', gateway, DEFAULT_GATEWAY_TOOL_METADATA_COVERAGE);
@@ -1527,6 +1529,8 @@ async function main(): Promise<void> {
     sender: {
       send: (channelId: string, content: string) => gateway.discordSend(channelId, content),
     },
+    // Asked when a follow-up fires: the scheduler starts after the channel view below exists.
+    isApprovedPrimaryChannel: channelId => channelId === discordChannelView.heartbeatChannel?.channelId,
   });
   agentLoop.validateToolWiring('gateway', gateway, DEFAULT_GATEWAY_TOOL_METADATA_COVERAGE);
 
@@ -1562,6 +1566,7 @@ async function main(): Promise<void> {
     capabilityRuntime,
     backgroundWorkStore,
     fatigueLedger: coreRuntime.fatigueLedger,
+    observationRefusal: coreRuntime.observationRefusal,
     intakeScreening,
     icpRuntimeEnablement,
     runtimeStatusMeta,
@@ -1593,6 +1598,7 @@ async function main(): Promise<void> {
     automataReindexPort: automataBusReindexPort,
     scheduler,
     schedulerConfig,
+    startupRuntimeSettings: startupHydration.effectiveRuntimeSettings,
     scheduledPromptStore: persistenceRuntime.scheduledPromptStore,
     icpInitiationCandidateStore: persistenceRuntime.icpInitiationCandidateStore,
     icpFeltImpulseFunnelStore: persistenceRuntime.icpFeltImpulseFunnelStore,
@@ -1608,9 +1614,9 @@ async function main(): Promise<void> {
     outreachOutbox,
     episodicStore,
     custodyChainReader: persistenceRuntime.custodyChainReader,
-    // 33xah: the Garden reviewer section reads the SAME lazily-opened window
-    // the lane writes, through the lane's read-only accessor. Absent when the
-    // reviewer is disabled or unwired, which the projection reports as a status.
+    // 33xah: the Garden reviewer section reads the SAME window the lane writes,
+    // through the lane's read-only accessor. Absent when the reviewer is
+    // disabled or unwired, which the projection reports as a status.
     ...(blindReviewLane ? { blindReviewReader: blindReviewLane.reader } : {}),
     // Read-only seam onto this process's persisted health stream: the Garden
     // incident timeline renders the same incidents the alert path paged on,
@@ -1874,8 +1880,6 @@ async function main(): Promise<void> {
       ...(coreRuntime.automataClassLifecycle
         ? { automataClassLifecycle: coreRuntime.automataClassLifecycle }
         : {}),
-      capabilityTier: config.capabilityTier,
-      compositionalPolicy: config.compositionalPolicy,
       characterPromptVariablesProvider: buildCharacterPromptVariablesProvider(cardVersionStore),
       memoryWriter,
       promptRegistry: promptState.registry,
@@ -2074,7 +2078,7 @@ async function main(): Promise<void> {
 }
 
 runWithPostgresPoolOwner(postgresPoolOwner, main).catch(async (err) => {
-  log.error('Fatal error', { error: String(err) });
+  log.error(FATAL_ERROR_MESSAGE, { error: err });
   await postgresPoolOwner.close().catch(() => undefined);
   process.exit(1);
 });

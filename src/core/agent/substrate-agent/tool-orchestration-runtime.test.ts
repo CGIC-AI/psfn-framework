@@ -186,7 +186,7 @@ describe('selectHybridCodeModeWireTools (b3h5p.4)', () => {
     ]);
 
     expect(selectHybridCodeModeWireTools(active, {
-      explicitlyRequestedToolNames: ['memory', 'file_editor'],
+      directToolNames: ['memory', 'file_editor'],
     }).map(t => t.name)).toEqual([
       'memory',
       'file_editor',

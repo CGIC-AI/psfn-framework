@@ -33,6 +33,7 @@ import {
 import { classifyChannelEnvelope } from '../../system/trust/policy.js';
 import { getRuntimeTrustPolicy } from '../../system/trust/runtime-policy.js';
 import type { ChannelMeta } from '../../system/trust/policy.js';
+import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
 
 /** Canonical contact binding for a DM scope. */
 export interface ConversationScopeContact {
@@ -54,6 +55,13 @@ export type ConversationScopeKey = `dm:${string}` | `room:${string}`;
 
 interface ConversationScopeBase {
   readonly channelId: string;
+  /**
+   * The conversation that receives what the turn produces, when that is not
+   * `channelId`: the one that spawned a delegated worker
+   * (capConversationScopeToCeiling), or the companion chat an internal turn
+   * writes for (`routing.audienceChannelId`).
+   */
+  readonly audienceChannelId?: string;
   /**
    * The Context Envelope for this conversation (ContextEnvelopeCarrier seam,
    * executed in E3.3): deterministic pre-prompt disclosure state derived once
@@ -91,6 +99,13 @@ export interface GroupConversationScope extends ConversationScopeBase {
 }
 
 export type ConversationScope = DmConversationScope | GroupConversationScope;
+
+/** The companion chat that receives what the turn produces, when it runs on another channel. */
+export function resolveCompanionChatAudience(
+  scope: Pick<ConversationScope, 'audienceChannelId'>,
+): string | undefined {
+  return isCompanionDmChannel(scope.audienceChannelId) ? scope.audienceChannelId : undefined;
+}
 
 export class ConversationScopeError extends Error {
   constructor(message: string) {

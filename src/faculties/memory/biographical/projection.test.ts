@@ -149,6 +149,30 @@ describe('reviewed companion self roles and preferences', () => {
     }));
   });
 
+  it('gives a companion DM only claims whose sources all lie outside human DMs, or that were published (2dkv1)', async () => {
+    const COMPANION_DM = 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const h = harness();
+    const claimFrom = (target: string, sourceChannelIds: readonly (string | undefined)[]) => selfClaim(h, {
+      value: { kind: 'stable-preference', schemaVersion: 1, domain: 'food', target, polarity: 'likes' },
+      sources: sourceChannelIds.map((sourceChannelId, index) => source(`memory:${target}-${index}`, { sourceChannelId })),
+    });
+    await claimFrom('tea', ['discord:dm:owner']);
+    await claimFrom('soup', [undefined]);
+    await claimFrom('bread', [COMPANION_DM, 'discord:dm:owner']);
+    const own = await claimFrom('plums', [COMPANION_DM]);
+    const published = await claimFrom('figs', ['discord:dm:owner']);
+    await publish(h, published.id);
+
+    const result = await project(h, dmWithV(COMPANION_DM));
+    expect([...result.admittedClaimIds].sort()).toEqual([own.id, published.id].sort());
+    expect(result.promptSection).not.toMatch(/tea|soup|bread/u);
+    expect((await project(h, dmWithV('discord:dm:other'))).admittedClaimIds).toHaveLength(5);
+    // A worker the chat spawned answers into it from a channel of its own.
+    const worker = await project(h, { ...inviteOnlyGroup('shard:worker'), audienceChannelId: COMPANION_DM });
+    expect([...worker.admittedClaimIds].sort()).toEqual([own.id, published.id].sort());
+    expect((await project(h, inviteOnlyGroup('shard:worker'))).admittedClaimIds).toHaveLength(5);
+  });
+
   it.each(['origin-cross-room', 'future', 'expired', 'drift', 'intimate', 'foreign'] as const)(
     'keeps %s self evidence closed', async reason => {
       const h = harness();

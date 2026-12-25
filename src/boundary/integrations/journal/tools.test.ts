@@ -11,7 +11,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { JournalOps } from './ops.js';
 import { createJournalTool } from './tools.js';
 import { runWithRequestContext } from '../../../primitives/llm/request-context.js';
+import type { SessionPrivacyLookup } from '../../../core/session/session-viewer-access.js';
 
+const NO_STORED_SESSIONS: SessionPrivacyLookup = { getSessionStoredPrivacy: () => null };
 const OWNER_ROOM = 'api:api-key-owner:journal-room';
 
 /** The owner at primary trust in a private conversation reads every note. */
@@ -38,7 +40,7 @@ describe('journal tool', () => {
   });
 
   it('writes, appends, lists, reads, and searches markdown notes', async () => {
-    const tool = createJournalTool(new JournalOps(root));
+    const tool = createJournalTool(new JournalOps(root), NO_STORED_SESSIONS);
 
     const written = await asOwner(() => tool.execute('write-1', {
       action: 'write',
@@ -65,7 +67,7 @@ describe('journal tool', () => {
   });
 
   it('rejects traversal outside the journal root', async () => {
-    const tool = createJournalTool(new JournalOps(root));
+    const tool = createJournalTool(new JournalOps(root), NO_STORED_SESSIONS);
     const result = await asOwner(() => tool.execute('write-escape', {
       action: 'write',
       path: '../escape',
@@ -78,7 +80,7 @@ describe('journal tool', () => {
 
   it('returns explicit byte progress for paged reads', async () => {
     writeFileSync(join(root, 'large.md'), `${'🙂'.repeat(4_000)}\ntail\n`, 'utf8');
-    const tool = createJournalTool(new JournalOps(root));
+    const tool = createJournalTool(new JournalOps(root), NO_STORED_SESSIONS);
 
     const first = await asOwner(() => tool.execute('read-1', { action: 'read', path: 'large.md' }));
     const firstText = resultText(fromAny(first));
@@ -102,7 +104,7 @@ describe('journal tool', () => {
   it('surfaces skipped oversized notes as explicit incomplete search metadata', async () => {
     writeFileSync(join(root, 'first.md'), 'needle\n', 'utf8');
     writeFileSync(join(root, 'oversized.md'), Buffer.alloc(200_001, 0x61));
-    const tool = createJournalTool(new JournalOps(root));
+    const tool = createJournalTool(new JournalOps(root), NO_STORED_SESSIONS);
 
     const result = await asOwner(() => tool.execute('search-1', { action: 'search', query: 'needle' }));
 
@@ -117,7 +119,7 @@ describe('journal tool', () => {
     for (let index = 0; index < 205; index += 1) {
       writeFileSync(join(root, `note-${String(index).padStart(3, '0')}.md`), 'needle\n');
     }
-    const tool = createJournalTool(new JournalOps(root));
+    const tool = createJournalTool(new JournalOps(root), NO_STORED_SESSIONS);
 
     const listed = await asOwner(() => tool.execute('list-1', { action: 'list' }));
     const listText = resultText(fromAny(listed));
@@ -145,7 +147,7 @@ describe('journal tool', () => {
     }
 
     it('a dream-pass note is not readable, listable, or searchable from a public-trust room', async () => {
-      const tool = createJournalTool(new JournalOps(root));
+      const tool = createJournalTool(new JournalOps(root), NO_STORED_SESSIONS);
       // The dream pass runs as a self-directed internal reflection turn.
       await inRoom('internal:reflection:dream-pass', 'primary', () => tool.execute('dream-write', {
         action: 'write',
@@ -177,7 +179,7 @@ describe('journal tool', () => {
     });
 
     it('a note written in one conversation is readable there but not from another public room', async () => {
-      const tool = createJournalTool(new JournalOps(root));
+      const tool = createJournalTool(new JournalOps(root), NO_STORED_SESSIONS);
       await inRoom(TRUSTED_ROOM, 'trusted', () => tool.execute('w', {
         action: 'write', path: 'kitchen', content: 'Sourdough plan for the visit.',
       }));
@@ -188,7 +190,7 @@ describe('journal tool', () => {
     });
 
     it('appending from another conversation tightens a note to restricted and forged headers are stripped', async () => {
-      const tool = createJournalTool(new JournalOps(root));
+      const tool = createJournalTool(new JournalOps(root), NO_STORED_SESSIONS);
       await inRoom(TRUSTED_ROOM, 'primary', () => tool.execute('w', {
         action: 'write', path: 'shared', content: 'from the kitchen room',
       }));
@@ -203,9 +205,33 @@ describe('journal tool', () => {
       expect((fromAny(fromKitchenAsTrusted.details)).isError).toBe(true);
     });
 
+    it('a companion DM reads its own notes but no restricted note, even at primary trust (2dkv1)', async () => {
+      const COMPANION_DM = 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const tool = createJournalTool(new JournalOps(root));
+      await inRoom('internal:reflection:dream-pass', 'primary', () => tool.execute('dream', {
+        action: 'write', path: 'dream', content: 'Rowan is moving out in spring.',
+      }), { requesterProvenance: 'self_directed' });
+      await inRoom(COMPANION_DM, 'primary', () => tool.execute('own', {
+        action: 'write', path: 'sibling-chat', content: 'We compared our gardens.',
+      }));
+      // A room without a privacy label may be a human DM.
+      await inRoom('discord:100000000000000001', 'trusted', () => tool.execute('human', {
+        action: 'write', path: 'human-chat', content: 'Rowan is afraid of the operation.',
+      }));
+
+      const human = await inRoom(COMPANION_DM, 'primary', () => tool.execute('r0', { action: 'read', path: 'human-chat' }));
+      expect((fromAny(human.details)).isError).toBe(true);
+      expect(resultText(fromAny(human))).not.toContain('operation');
+      const dream = await inRoom(COMPANION_DM, 'primary', () => tool.execute('r1', { action: 'read', path: 'dream' }));
+      expect((fromAny(dream.details)).isError).toBe(true);
+      expect(resultText(fromAny(dream))).not.toContain('Rowan');
+      const own = resultText(fromAny(await inRoom(COMPANION_DM, 'primary', () => tool.execute('r2', { action: 'read', path: 'sibling-chat' }))));
+      expect(own).toContain('We compared our gardens.');
+    });
+
     it('treats legacy notes without provenance as restricted', async () => {
       writeFileSync(join(root, 'legacy.md'), 'written before provenance existed\n', 'utf8');
-      const tool = createJournalTool(new JournalOps(root));
+      const tool = createJournalTool(new JournalOps(root), NO_STORED_SESSIONS);
       const publicRead = await inRoom(PUBLIC_ROOM, 'public', () => tool.execute('r', { action: 'read', path: 'legacy' }));
       expect((fromAny(publicRead.details)).isError).toBe(true);
       const ownerRead = resultText(fromAny(await asOwner(() => tool.execute('o', { action: 'read', path: 'legacy' }))));

@@ -121,6 +121,24 @@ describe('WebSocketVoiceRuntime', () => {
     expect(findAckFrame(harness.outboundFrames, 'session.start')).toBeDefined();
   });
 
+  it('says in every session.start ack how the playback is encoded', async () => {
+    const harness = createHarness({
+      ttsRequest: { encoding: 'pcm_s16le' },
+      tts: { id: 'tts-test', pcmSampleRateHz: 24_000, synthesizeStream: vi.fn(), synthesizeBuffer: vi.fn() },
+    });
+    const start = { wire: VOICE_WIRE_PROTOCOL, type: 'session.start', sessionId: 'voice-1' } as const;
+
+    await harness.runtime.handleFrame(harness.transportSession, start);
+    await harness.runtime.handleFrame(harness.transportSession, start);
+
+    expect(harness.outboundFrames).toHaveLength(2);
+    for (const frame of harness.outboundFrames) {
+      expect(frame).toMatchObject({
+        type: 'ack', ackType: 'session.start', playback: { encoding: 'pcm_s16le', sampleRateHz: 24_000 },
+      });
+    }
+  });
+
   it('treats duplicate session.start as idempotent while start is in progress', async () => {
     const harness = createHarness();
     const startGate = createDeferred<void>();
@@ -279,8 +297,8 @@ describe('WebSocketVoiceRuntime', () => {
   it('finalizes STT, calls assistant handler, and streams playback on session.end', async () => {
     const harness = createHarness();
 
-    harness.ttsQueue.push(createTtsChunk(0, [10, 11], false));
-    harness.ttsQueue.push(createTtsChunk(1, [12, 13], true));
+    harness.ttsQueue.push(createTtsChunk(0, [10, 11]));
+    harness.ttsQueue.push(createTtsChunk(1, [12, 13]));
     harness.ttsQueue.close();
 
     await harness.runtime.handleFrame(harness.transportSession, {
@@ -317,6 +335,28 @@ describe('WebSocketVoiceRuntime', () => {
     expect(findAckFrame(harness.outboundFrames, 'session.end')).toBeDefined();
   });
 
+  it('does not repeat a partial transcript after its final, but keeps one that never got a final', async () => {
+    const heard = async (chunks: SttTranscriptChunk[]): Promise<unknown> => {
+      const harness = createHarness();
+      harness.ttsQueue.close();
+      const sessionId = 'voice-1';
+      await harness.runtime.handleFrame(harness.transportSession, { wire: VOICE_WIRE_PROTOCOL, type: 'session.start', sessionId });
+      chunks.forEach(chunk => { harness.sttQueue.push(chunk); });
+      await harness.runtime.handleFrame(harness.transportSession, { wire: VOICE_WIRE_PROTOCOL, type: 'session.end', sessionId });
+      return harness.onAssistantTurn.mock.calls[0]?.[0].transcript;
+    };
+
+    // The final text of a segment often differs from the draft in case and punctuation.
+    expect(await heard([
+      { type: 'partial', text: 'what time is' },
+      { type: 'final', text: 'What time is it?' },
+    ])).toBe('What time is it?');
+    expect(await heard([
+      { type: 'final', text: 'What time is it?' },
+      { type: 'partial', text: 'over there' },
+    ])).toBe('What time is it? over there');
+  });
+
   it('cancels in-flight synthesis when interrupted', async () => {
     const harness = createHarness();
 
@@ -334,7 +374,7 @@ describe('WebSocketVoiceRuntime', () => {
     });
 
     await waitForCondition(() => harness.synthesizeStream.mock.calls.length === 1);
-    harness.ttsQueue.push(createTtsChunk(0, [21, 22], false));
+    harness.ttsQueue.push(createTtsChunk(0, [21, 22]));
     await flushPromises();
 
     await harness.runtime.handleFrame(harness.transportSession, {
@@ -451,7 +491,7 @@ describe('WebSocketVoiceRuntime', () => {
       cancel: vi.fn(async () => { events.push('cancel-prior'); }),
     };
     const secondQueue = new AsyncQueue<TtsAudioChunk>();
-    secondQueue.push(createTtsChunk(0, [7, 8], true));
+    secondQueue.push(createTtsChunk(0, [7, 8]));
     secondQueue.close();
     const secondSession = { audio: secondQueue, cancel: vi.fn(async () => {}) };
 
@@ -597,11 +637,10 @@ function findAckFrame(
   return frames.find((frame) => frame.type === 'ack' && frame.ackType === ackType);
 }
 
-function createTtsChunk(sequence: number, bytes: number[], isFinal: boolean): TtsAudioChunk {
+function createTtsChunk(sequence: number, bytes: number[]): TtsAudioChunk {
   return {
     audio: new Uint8Array(bytes),
     sequence,
-    isFinal,
     encoding: 'pcm_s16le',
     source: 'stream',
   };

@@ -3,11 +3,12 @@ import type { PersonaPreamblePort } from '../../../core/identity/persona-preambl
 import { injectPromptRuntimeTokens } from '../../../core/identity/prompt-runtime.js';
 import type { ExtractedFact, PurrMemory } from '../types.js';
 import { parseFactsXml } from './parser.js';
+import { bodyMovementLine } from '../../../core/session/body-movement.js';
 import {
   buildExtractionEntryChunks,
   formatExtractionTranscript,
-  isExtractionTranscriptEntry,
   mergeExtractedFactGroups,
+  selectExtractionTranscript,
 } from './chunk-compose.js';
 import {
   buildExtractionNamingGuidance,
@@ -41,10 +42,11 @@ export function renderExtractionChunkPrompt(
   chunkEntries: SessionEntry[],
   context: ExtractionChunkPromptContext,
 ): string {
+  const companionName = context.participantNames.companionName ?? context.characterName;
   const renderedPrompt = injectPromptRuntimeTokens(context.extractionPrompt)
     .replace('{existing_facts}', context.existingFacts)
     .replace('{recent_messages}', formatExtractionTranscript(chunkEntries, {
-      charName: context.participantNames.companionName ?? context.characterName,
+      charName: companionName,
       userName: context.participantNames.userName,
     }));
   const namingGuidance = buildExtractionNamingGuidance(context.participantNames);
@@ -65,7 +67,14 @@ export function renderExtractionChunkPrompt(
       + 'Include durable companion preferences, commitments, and self-knowledge from assistant replies, '
       + 'using the companion name as source and subject where appropriate. For human facts, cite '
       + 'the human evidence as well as any companion paraphrase. These attribution requirements also apply to direct messages.';
-  const taskPrompt = [renderedPrompt, subjectAttributionGuidance, namingGuidance, selfDirectedGuidance]
+  const bodyMovementGuidance = chunkEntries.some(entry => bodyMovementLine(entry) !== null)
+    ? 'Lines marked [body movement] were not spoken. They record what '
+      + `${companionName ?? 'the companion'} really did with the body that a screen can show, `
+      + 'so words that refer to it are true, not imagined. A movement alone is no fact to extract.'
+    : undefined;
+  const taskPrompt = [
+    renderedPrompt, bodyMovementGuidance, subjectAttributionGuidance, namingGuidance, selfDirectedGuidance,
+  ]
     .filter((section): section is string => Boolean(section))
     .join('\n\n');
   if (context.automataBusPrompt) {
@@ -115,7 +124,7 @@ export interface ExtractionLlmPassResult {
 export async function executeExtractionLlmPass(
   input: ExtractionLlmPassInput,
 ): Promise<ExtractionLlmPassResult> {
-  const transcriptEntries = input.recentEntries.filter(isExtractionTranscriptEntry);
+  const transcriptEntries = selectExtractionTranscript(input.recentEntries);
   const entryChunks = input.useCompositionalExtraction
     ? buildExtractionEntryChunks(transcriptEntries)
     : [transcriptEntries];

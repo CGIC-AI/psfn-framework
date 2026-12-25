@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, type Mock } from 'vitest';
 import type { LLMProviderPort } from '../agent/contracts.js';
 import type { CompletionPurpose, LLMContext, LLMResponse } from '../../shared/contracts/runtime.js';
 import { EmotionAppraisal } from './appraisal.js';
@@ -25,7 +25,7 @@ function makeSnapshot(
   };
 }
 
-function makeMockProvider(responses: string[]): { provider: LLMProviderPort; complete: ReturnType<typeof vi.fn> } {
+function makeMockProvider(responses: string[]): { provider: LLMProviderPort; complete: Mock<LLMProviderPort['complete']> } {
   let index = 0;
   const complete = vi.fn(async (
     _context: LLMContext,
@@ -241,6 +241,106 @@ describe('EmotionAppraisal', () => {
     await expect(run()).resolves.toMatchObject({ appraised: true, trigger: 'vad_shift' });
     await expect(run()).resolves.toMatchObject({ appraised: false });
     expect(workerProvider.complete).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs a queued decision after a restart until a newer mood is appraised (qph02)', async () => {
+    const { provider, complete } = makeMockProvider(['Queued shift', 'Newer shift']);
+    const restarted = new EmotionAppraisal({ llmProvider: provider, vadDeltaThreshold: 0.2 });
+    const moodAt = (valence: number) => {
+      const state = projectEmotionAppraisalState(makeInternalState());
+      state.emotional.vad = { valence, arousal: 0, dominance: 0 };
+      return state;
+    };
+    const queuedDecision = parseNarrativeAppraisalDriftDecision({
+      schemaVersion: 1,
+      mode: 'drift_only',
+      baselineVad: { valence: 0, arousal: 0, dominance: 0 },
+      targetVad: { valence: -0.5, arousal: 0, dominance: 0 },
+      vadDelta: 0.5,
+      threshold: 0.2,
+    });
+    const runQueued = () => restarted.maybeAppraise({
+      sessionId: 'session-restart-queued',
+      appraisalState: moodAt(-0.5),
+      driftDecision: queuedDecision,
+      recentMessages: [{ role: 'user' as const, content: 'bounded source turn' }],
+      now: TEST_NOW_MS + 1,
+    });
+
+    // The first turn after the restart only seeds a reference.
+    expect(restarted.reserveNarrativeAppraisal({
+      sessionId: 'session-restart-queued',
+      appraisalState: moodAt(0.1),
+      now: TEST_NOW_MS,
+    })).toBeNull();
+    await expect(runQueued()).resolves.toMatchObject({ appraised: true });
+
+    const newer = restarted.reserveNarrativeAppraisal({
+      sessionId: 'session-restart-queued',
+      appraisalState: moodAt(0.4),
+      now: TEST_NOW_MS + 2,
+    });
+    // Measured from the appraised mood, not from the seeded one.
+    expect(newer).toMatchObject({ baselineVad: queuedDecision.targetVad, vadDelta: 0.9 });
+    await expect(restarted.maybeAppraise({
+      sessionId: 'session-restart-queued',
+      appraisalState: moodAt(0.4),
+      driftDecision: newer!,
+      recentMessages: [{ role: 'user' as const, content: 'newer source turn' }],
+      now: TEST_NOW_MS + 3,
+    })).resolves.toMatchObject({ appraised: true });
+    await expect(runQueued()).resolves.toMatchObject({ appraised: false });
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets a newer shift replace a decision whose model call was refused (qph02)', async () => {
+    const { provider, complete } = makeMockProvider(['Newer shift']);
+    const appraisal = new EmotionAppraisal({ llmProvider: provider, vadDeltaThreshold: 0.2 });
+    const moodAt = (valence: number) => {
+      const state = projectEmotionAppraisalState(makeInternalState());
+      state.emotional.vad = { valence, arousal: 0, dominance: 0 };
+      return state;
+    };
+    const reserve = (valence: number) => appraisal.reserveNarrativeAppraisal({
+      sessionId: 'session-refused',
+      appraisalState: moodAt(valence),
+      now: TEST_NOW_MS,
+    });
+    const run = (decision: NonNullable<ReturnType<typeof reserve>>, turnCompletedAtMs: number) => (
+      appraisal.maybeAppraise({
+        sessionId: 'session-refused',
+        appraisalState: moodAt(decision.targetVad.valence),
+        driftDecision: decision,
+        recentMessages: [{ role: 'user' as const, content: 'bounded source turn' }],
+        turnCompletedAtMs,
+        now: TEST_NOW_MS + 90_000,
+      })
+    );
+
+    reserve(0);
+    const refused = reserve(-0.5)!;
+    // Its job has not run yet, so it keeps its place.
+    expect(reserve(0.5)).toBeNull();
+    complete.mockRejectedValueOnce(new Error('model budget exhausted'));
+    await expect(run(refused, TEST_NOW_MS)).rejects.toThrow('model budget exhausted');
+    complete.mockImplementationOnce(async () => {
+      expect(reserve(0.5)).toBeNull();
+      throw new Error('model budget still exhausted');
+    });
+    await expect(run(refused, TEST_NOW_MS)).rejects.toThrow('model budget still exhausted');
+
+    // The same mood again is no newer shift, and neither is a return to the old one.
+    expect(reserve(-0.4)).toBeNull();
+    expect(reserve(0.1)).toBeNull();
+    const newer = reserve(0.5);
+    expect(newer).toMatchObject({ targetVad: { valence: 0.5 }, vadDelta: 0.5 });
+
+    await expect(run(refused, TEST_NOW_MS)).resolves.toMatchObject({ appraised: false });
+    await expect(run(newer!, TEST_NOW_MS + 1_000)).resolves.toMatchObject({ appraised: true });
+    // The entry says when she felt it, not when the budget let her write it down.
+    expect(appraisal.getChain('session-refused')).toEqual([
+      expect.objectContaining({ summary: 'Newer shift', timestamp: TEST_NOW_MS + 1_000 }),
+    ]);
   });
 
   it('releases only the matching terminally failed narrative reservation', () => {

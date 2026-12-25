@@ -18,6 +18,18 @@
     "skipLibCheck": true,
     "sourceMap": true,
     "strict": true,
-    "moduleResolution": "bundler"
+    "moduleResolution": "bundler",
+    // The same aliases as shared-code.ts. Files of the PWA find three.js and the
+    // VRM libraries in the Garden's own packages.
+    "paths": {
+      "$lib": ["./src/lib"],
+      "$lib/*": ["./src/lib/*"],
+      "$companion": ["../companion-ui/src/lib"],
+      "$companion/*": ["../companion-ui/src/lib/*"],
+      "three": ["./node_modules/@types/three"],
+      "three/addons/*": ["./node_modules/@types/three/examples/jsm/*"],
+      "@pixiv/three-vrm": ["./node_modules/@pixiv/three-vrm"],
+      "@pixiv/three-vrm-animation": ["./node_modules/@pixiv/three-vrm-animation"]
+    }
   }
 }

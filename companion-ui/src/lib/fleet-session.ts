@@ -1,4 +1,5 @@
 import { isObjectRecord as isRecord } from '../../../src/shared/utils/types.js';
+import { rememberRenewal, renewalDue } from './fleet-session-renewal.js';
 import { hasExactKeys } from './protocol/validation.js';
 
 const STATUS_PATH = '/v1/fleet-auth/session/status';
@@ -18,14 +19,11 @@ const DISPLAY_STATE_BINDING_PATTERN = /^[0-9a-f]{64}$/u;
 export type FleetSessionStatus = Readonly<{
   schemaVersion: 1;
   state: 'signed_out';
-  guestMode: 'disabled' | 'explicit';
-  websocketPath?: string;
 }> | Readonly<{
   schemaVersion: 1;
   state: 'signed_in';
   /** Opaque local display ownership comparison; never sent as action authority. */
   displayStateBinding: string;
-  guestMode: 'disabled' | 'explicit';
   websocketPath: string;
   human: Readonly<{
     /** `admin_token`: the deployment ADMIN_TOKEN key, no SSO (key-or-SSO ruling). */
@@ -55,27 +53,15 @@ export function validWebsocketPath(value: unknown): value is string {
 }
 
 export function parseFleetSessionStatus(value: unknown): FleetSessionStatus {
-  if (!isRecord(value) || value.schemaVersion !== 1
-    || (value.guestMode !== 'disabled' && value.guestMode !== 'explicit')) {
-    throw new FleetSessionProtocolError();
-  }
+  if (!isRecord(value) || value.schemaVersion !== 1) throw new FleetSessionProtocolError();
+  // The gateway says that there are no guests, for pages that still ask. This page does not need it.
+  const unasked = value.guestMode === 'disabled' ? ['guestMode'] : [];
   if (value.state === 'signed_out') {
-    const explicit = value.guestMode === 'explicit';
-    if (!hasExactKeys(value, explicit
-      ? ['schemaVersion', 'state', 'guestMode', 'websocketPath']
-      : ['schemaVersion', 'state', 'guestMode'])
-      || (explicit && !validWebsocketPath(value.websocketPath))) {
-      throw new FleetSessionProtocolError();
-    }
-    return Object.freeze({
-      schemaVersion: 1,
-      state: 'signed_out',
-      guestMode: value.guestMode,
-      ...(explicit ? { websocketPath: String(value.websocketPath) } : {}),
-    });
+    if (!hasExactKeys(value, ['schemaVersion', 'state', ...unasked])) throw new FleetSessionProtocolError();
+    return Object.freeze({ schemaVersion: 1, state: 'signed_out' });
   }
   if (value.state !== 'signed_in'
-    || !hasExactKeys(value, ['schemaVersion', 'state', 'guestMode', 'websocketPath', 'human', 'displayStateBinding'])
+    || !hasExactKeys(value, ['schemaVersion', 'state', 'websocketPath', 'human', 'displayStateBinding', ...unasked])
     || typeof value.displayStateBinding !== 'string'
     || !DISPLAY_STATE_BINDING_PATTERN.test(value.displayStateBinding)
     || !validWebsocketPath(value.websocketPath)
@@ -92,7 +78,6 @@ export function parseFleetSessionStatus(value: unknown): FleetSessionStatus {
     schemaVersion: 1,
     state: 'signed_in',
     displayStateBinding: value.displayStateBinding,
-    guestMode: value.guestMode,
     websocketPath: value.websocketPath,
     human: Object.freeze({
       provider: value.human.provider,
@@ -140,8 +125,28 @@ export async function withFleetSessionTransitionLock<T>(
   return await withFleetSessionLock('exclusive', operation);
 }
 
+/**
+ * Opens a private file. Only the beginning of the answer needs the session, so a long download does
+ * not hold up its renewal; `signal` ends the download as well.
+ */
+export async function openWithFleetSession(url: string, signal: AbortSignal): Promise<Response> {
+  return await withFleetSessionRequestLock(async requestSignal => {
+    const unanswered = new AbortController();
+    const giveUp = () => { unanswered.abort(requestSignal.reason); };
+    requestSignal.addEventListener('abort', giveUp);
+    try {
+      return await fetch(url, {
+        credentials: 'include',
+        redirect: 'error',
+        signal: AbortSignal.any([signal, unanswered.signal]),
+      });
+    } finally {
+      requestSignal.removeEventListener('abort', giveUp);
+    }
+  });
+}
+
 export class FleetSessionClient {
-  private renewalDueAtMs = 0;
   /** Set from the last status: an ADMIN_TOKEN key session has nothing to renew. */
   private keyMode = false;
 
@@ -195,11 +200,19 @@ export class FleetSessionClient {
     });
   }
 
-  async renewIfDue(): Promise<void> {
-    if (this.keyMode || Date.now() < this.renewalDueAtMs) return;
-    await withFleetSessionTransitionLock(async transitionSignal => {
+  async renewalDue(busy = false): Promise<boolean> {
+    return !this.keyMode && await renewalDue(busy);
+  }
+
+  /**
+   * True when it renewed. That replaces the session, and the gateway closes
+   * the sockets the old one opened, so a `busy` page waits for a quiet moment.
+   */
+  async renewIfDue(busy = false): Promise<boolean> {
+    if (!await this.renewalDue(busy)) return false;
+    return await withFleetSessionTransitionLock(async transitionSignal => {
+      if (!await this.renewalDue(busy)) return false;
       const now = Date.now();
-      if (now < this.renewalDueAtMs) return;
       const csrf = await this.readCsrf(transitionSignal);
       const response = await this.fetchImpl(REFRESH_PATH, {
         method: 'POST',
@@ -235,7 +248,8 @@ export class FleetSessionClient {
         || idleExpiresAtMs > absoluteExpiresAtMs) {
         throw new FleetSessionProtocolError('Fleet session renewal was malformed');
       }
-      this.renewalDueAtMs = now + Math.floor((idleExpiresAtMs - now) / 2);
+      rememberRenewal({ renewedAtMs: now, idleExpiresAtMs });
+      return true;
     });
   }
 

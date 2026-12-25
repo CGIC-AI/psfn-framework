@@ -13,7 +13,7 @@ import { Agent, type AgentTool } from '../../boundary/pi-agent/index.js';
 import { resolveInstalledAgentTurnTools } from '../../boundary/pi-agent/agent-loop-patch.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { SessionStore } from '../../persistence/sessions/store.js';
-import type { LLMProviderPort as LLMProvider } from '../../core/agent/contracts.js';
+import type { LLMProviderPort as LLMProvider, MemoryProvider } from '../../core/agent/contracts.js';
 import { SUBAGENT_WORKER_LANE } from '../../core/agent/worker-lanes.js';
 import type {
   CanonicalModelRegistry,
@@ -255,14 +255,14 @@ describe('SubagentFaculty', () => {
   });
 
   describe('viewer ceiling (psfn-framework-mzytp)', () => {
-    function makeWikiFaculty() {
+    function makeWikiFaculty(memoryProvider: MemoryProvider | null = null) {
       const wiki = makeCatalogTool('wiki', 'identity.read');
       const faculty = new SubagentFaculty({
         eventBus,
         llmProvider: mockLLM(),
         sessionStore,
         embeddingService: null,
-        memoryProvider: null,
+        memoryProvider,
         config: TEST_CONFIG,
         parentSystemPrompt: 'test prompt',
         toolCatalogProvider: () => ({ core: [wiki.tool], extended: [] }),
@@ -271,10 +271,11 @@ describe('SubagentFaculty', () => {
     }
 
     async function spawnAndReadWiki(viewer: {
+      channelId?: string;
       viewerTrustLevel: 'primary' | 'public';
       viewerChannelPrivacy: 'private' | 'public';
-    }) {
-      const { faculty, wiki } = makeWikiFaculty();
+    }, memoryProvider?: MemoryProvider) {
+      const { faculty, wiki } = makeWikiFaculty(memoryProvider);
       const seen: { trust?: unknown; privacy?: unknown; text?: string } = {};
       mockPromptHook = async (tools) => {
         seen.trust = getRequestContext()?.viewerTrustLevel;
@@ -309,10 +310,25 @@ describe('SubagentFaculty', () => {
       expect(wiki.execute).toHaveBeenCalledTimes(1);
     });
 
+    it('a companion-DM spawn reads only what that chat may receive, whatever the sibling trust (2dkv1)', async () => {
+      const companionDm = 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const refreshActiveMemoryContext = vi.fn(async () => null);
+      const { seen, wiki } = await spawnAndReadWiki(
+        { channelId: companionDm, viewerTrustLevel: 'primary', viewerChannelPrivacy: 'private' },
+        { retrieve: async () => '', getActiveMemoryContext: () => null, refreshActiveMemoryContext },
+      );
+      expect(seen.text).toContain('withheld by visibility gating');
+      expect(wiki.execute).not.toHaveBeenCalled();
+      // The memories recalled into the worker's own prompt are held to the same chat.
+      expect(refreshActiveMemoryContext).toHaveBeenCalledWith(expect.objectContaining({
+        conversationScope: expect.objectContaining({ audienceChannelId: companionDm }),
+      }));
+    });
+
     it('lets a public room wait on and inspect its own subagent, not another room\'s (3o6zu)', async () => {
       mockSubagentContent = 'worker finished';
       const { faculty } = makeWikiFaculty();
-      const tool = withViewerReadGate(createSubagentTool(faculty));
+      const tool = withViewerReadGate(createSubagentTool(faculty, sessionStore));
       const asRoom = <T,>(channelId: string, fn: () => Promise<T>) => runWithRequestContext({
         callType: 'tool', purpose: 'agent.turn', channelId, viewerTrustLevel: 'public', viewerChannelPrivacy: 'public',
       }, fn);
@@ -902,6 +918,9 @@ describe('SubagentFaculty', () => {
     // never sees it — a stronger guarantee than the capability-denial the other
     // tools below rely on. Its absence is asserted explicitly after injection.
     const notify = makeUnannotatedCatalogTool('notify');
+    // embody needs no capability at all, so only the name block keeps a bounded
+    // child from moving her body.
+    const embody = makeUnannotatedCatalogTool('embody');
     const definitions = [
       {
         name: 'system',
@@ -947,7 +966,7 @@ describe('SubagentFaculty', () => {
       config: { ...TEST_CONFIG, capabilityTier: 'autonomous' },
       parentSystemPrompt: 'test prompt',
       toolCatalogProvider: () => ({
-        core: [notify.tool, ...definitions.map(definition => definition.tool)],
+        core: [notify.tool, embody.tool, ...definitions.map(definition => definition.tool)],
         extended: [],
       }),
     });
@@ -963,6 +982,7 @@ describe('SubagentFaculty', () => {
     // dispatched regardless of provenance (psfn-framework-69yo4).
     expect(installedByName.has('notify')).toBe(false);
     expect(notify.execute).not.toHaveBeenCalled();
+    expect(installedByName.has('embody')).toBe(false);
     for (const definition of definitions) {
       const result = await installedByName.get(definition.name)!.execute(
         `call-${definition.name}`,
@@ -2958,7 +2978,7 @@ describe('SubagentFaculty core-authoritative tool governance (p0le)', () => {
         config,
         parentSystemPrompt: 'You are Companion, warm and precise.',
       });
-      const tool = createSubagentTool(faculty);
+      const tool = createSubagentTool(faculty, sessionStore);
       const spawnResult = await tool.execute('call-e2e', {
         action: 'spawn',
         name: 'r',

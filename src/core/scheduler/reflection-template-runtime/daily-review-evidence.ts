@@ -29,9 +29,14 @@ export const DAILY_REVIEW_EVIDENCE_DEGRADATION = Object.freeze({
   ]),
 });
 
+/**
+ * `channelId` is the physical channel the review is about and `sessionId` the
+ * session that holds it. The two differ after a reset or `session new|resume`,
+ * and then the session may hold other people's conversation as well.
+ */
 export type DailyReviewEvidenceScope =
-  | { kind: 'contact'; sessionId: string; canonicalContactId: string }
-  | { kind: 'group'; sessionId: string }
+  | { kind: 'contact'; channelId: string; sessionId: string; canonicalContactId: string }
+  | { kind: 'group'; channelId: string; sessionId: string }
   | { kind: 'companion' };
 
 interface DailyReviewEvidenceLogger {
@@ -51,9 +56,8 @@ export interface CollectDailyReviewEvidenceInput {
   windowMs: number;
   scope: DailyReviewEvidenceScope;
   sessionManager?: {
-    getRecentMessages(channelId: string, limit?: number): SessionEntry[];
-    getConversationEvidenceWindow?(
-      channelId: string,
+    getConversationEvidenceWindow(
+      sourceChannelId: string,
       options: { fromMs: number; toMs: number; limit: number },
     ): {
       entries: SessionEntry[];
@@ -156,9 +160,10 @@ function memoryMatchesScope(memory: PurrMemory, scope: DailyReviewEvidenceScope)
     return isSameConversationScope(sourceChannelId, scope.sessionId)
       || isSameConversationScope(conversationScopeId, scope.sessionId);
   }
+  // A shared session's id would claim the memories of everyone in it.
   return memory.contactId === scope.canonicalContactId
-    || isSameConversationScope(sourceChannelId, scope.sessionId)
-    || isSameConversationScope(conversationScopeId, scope.sessionId);
+    || isSameConversationScope(sourceChannelId, scope.channelId)
+    || isSameConversationScope(conversationScopeId, scope.channelId);
 }
 
 function formatEpisodeLine(value: Episode): string {
@@ -171,7 +176,8 @@ function formatMemoryLine(value: PurrMemory): string {
 
 function episodeMatchesScope(value: Episode, scope: DailyReviewEvidenceScope): boolean {
   return scope.kind === 'companion'
-    || value.spanRefs.some(span => span.sessionId === scope.sessionId);
+    || (value.spanRefs.some(span => span.sessionId === scope.sessionId)
+      && (scope.kind !== 'contact' || value.participantContactIds.includes(scope.canonicalContactId)));
 }
 
 function episodeMatchesWindow(value: Episode, windowStartMs: number, nowMs: number): boolean {
@@ -224,32 +230,23 @@ export async function collectDailyReviewEvidence(
     degradationReasons.push('session_source_unavailable');
   } else {
     try {
-      if (input.sessionManager.getConversationEvidenceWindow) {
-        const window = input.sessionManager.getConversationEvidenceWindow(
-          input.scope.sessionId,
-          {
-            fromMs: windowStartMs,
-            toMs: input.nowMs,
-            limit: REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT,
-          },
-        );
-        scannedSessionEntries = window.entries.slice(0, REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT);
-        reportedWithheldSessionEntryIds = window.promptAssemblyGate?.withheldEntryIds ?? [];
-        conversationCountIsLowerBound = window.saturated
-          || window.entries.length > REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT;
-        if (window.entries.length > REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT) {
-          addDegradationReason(degradationReasons, 'session_source_contract_violation');
-        }
-        if (conversationCountIsLowerBound) {
-          addDegradationReason(degradationReasons, 'session_scan_saturated');
-        }
-      } else {
-        scannedSessionEntries = input.sessionManager.getRecentMessages(
-          input.scope.sessionId,
-          REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT,
-        );
-        conversationCountIsLowerBound = true;
-        addDegradationReason(degradationReasons, 'session_coverage_unverified');
+      const window = input.sessionManager.getConversationEvidenceWindow(
+        input.scope.channelId,
+        {
+          fromMs: windowStartMs,
+          toMs: input.nowMs,
+          limit: REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT,
+        },
+      );
+      scannedSessionEntries = window.entries.slice(0, REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT);
+      reportedWithheldSessionEntryIds = window.promptAssemblyGate?.withheldEntryIds ?? [];
+      conversationCountIsLowerBound = window.saturated
+        || window.entries.length > REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT;
+      if (window.entries.length > REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT) {
+        addDegradationReason(degradationReasons, 'session_source_contract_violation');
+      }
+      if (conversationCountIsLowerBound) {
+        addDegradationReason(degradationReasons, 'session_scan_saturated');
       }
     } catch (error) {
       degradationReasons.push('session_read_failed');
@@ -297,6 +294,9 @@ export async function collectDailyReviewEvidence(
         ...(input.scope.kind === 'companion'
           ? {}
           : { spanSessionId: input.scope.sessionId }),
+        ...(input.scope.kind === 'contact'
+          ? { subjectFilter: { viewerContactId: input.scope.canonicalContactId, includeUnattributed: false } }
+          : {}),
       });
       const episodeQueryLimit = DAILY_REVIEW_EVIDENCE_SHAPE.episodeSamples + 1;
       scannedEpisodes = returnedEpisodes.slice(0, episodeQueryLimit);
@@ -345,7 +345,7 @@ export async function collectDailyReviewEvidence(
               : {
                 kind: 'contact',
                 contactId: input.scope.canonicalContactId,
-                conversationId: input.scope.sessionId,
+                conversationId: input.scope.channelId,
               },
         });
         activeMemories = window.memories.slice(0, REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT);

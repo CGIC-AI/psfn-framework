@@ -53,6 +53,7 @@ export interface SessionCursorOperationsContext {
 const MAX_RECENT_ENTRY_CACHE_LIMITS = 8;
 export interface LatestSessionSummary {
   sessionId: string;
+  channelId: string;
   timestamp: number;
   channelType?: string;
   lastRole: SessionEntry['role'];
@@ -599,6 +600,7 @@ export class SessionCursorOperations {
     if (!latest) return null;
     return {
       sessionId: latest.sessionId,
+      channelId: latest.channelId,
       timestamp: latest.lastActivityAt,
       channelType: latest.channelType,
       lastRole: latest.lastRole,

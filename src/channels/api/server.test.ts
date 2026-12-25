@@ -468,6 +468,7 @@ function createMockAgentLoop(
 function createMockSessionManager(): SessionManager {
   return {
     getMessageCount: vi.fn(() => 0),
+    resolveSessionForIngress: vi.fn((channelId: string) => channelId),
     recordUserMessage: vi.fn(),
     recordAssistantMessage: vi.fn(),
   } as unknown as SessionManager;
@@ -1669,6 +1670,7 @@ describe('ApiServer', () => {
       });
       const mockSessionManager = {
         getMessageCount: vi.fn(() => sessionMessageCount),
+        resolveSessionForIngress: vi.fn((channelId: string) => channelId),
         recordUserMessage,
         recordAssistantMessage,
       } as unknown as SessionManager;

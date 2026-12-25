@@ -1,7 +1,6 @@
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
-import { buildSatelliteHello, MOBILE_CHAT_APP_CAPABILITIES } from '../companion-ui/src/lib/api/auth.js';
 import {
   authenticateHubDevice,
   createHubDeviceRegistryAuthority,
@@ -18,6 +17,7 @@ import {
   openEmotionRelaySession,
   probeUnauthenticatedHello,
   relayEventsUrl,
+  UNAUTHENTICATED_HELLO,
 } from './compose-hub-verification.js';
 import {
   buildSmokeHubDeviceRegistry,
@@ -204,11 +204,11 @@ describe('Compose smoke Hub device enrollment', () => {
     expect(authenticateHubDevice(registry, undefined)).toBeNull();
   });
 
-  it('grants exactly companion-ui\'s hello capabilities, emotion included', () => {
+  it('grants exactly what the hello asks for, emotion included', () => {
     const device = authenticateHubDevice(smokeDeviceRegistry(), TEST_DEVICE.credential)!;
-    expect(device.maxCapabilities).toEqual(MOBILE_CHAT_APP_CAPABILITIES);
-    const granted = intersectCapabilities(buildSatelliteHello().capabilities, device.maxCapabilities);
-    expect(granted.output).toContain('emotion');
+    const asked = UNAUTHENTICATED_HELLO.capabilities;
+    expect(intersectCapabilities(asked, device.maxCapabilities)).toEqual(asked);
+    expect(asked.output).toContain('emotion');
   });
 
   it('refuses a short credential and a missing companion', () => {
@@ -261,7 +261,7 @@ describe('Compose smoke emotion relay probe', () => {
     await withRegistryHub(EMOTION_GRANT, async (url, received) => {
       const session = await openEmotionRelaySession(url, 2_000, TEST_DEVICE);
       session.close();
-      expect(received).toEqual([{ ...buildSatelliteHello(), ...TEST_DEVICE }]);
+      expect(received).toEqual([{ ...UNAUTHENTICATED_HELLO, ...TEST_DEVICE }]);
       expect(JSON.parse(buildEnrolledDeviceHello(TEST_DEVICE)).capabilities.output).toContain('emotion');
     });
   });
@@ -285,7 +285,7 @@ describe('Compose smoke emotion relay probe', () => {
     await withRegistryHub(EMOTION_GRANT, async (url, received) => {
       const probe = await probeUnauthenticatedHello(url, 2_000);
       expect(probe.refused).toBe(true);
-      expect(received).toEqual([buildSatelliteHello()]);
+      expect(received).toEqual([UNAUTHENTICATED_HELLO]);
     });
   });
 

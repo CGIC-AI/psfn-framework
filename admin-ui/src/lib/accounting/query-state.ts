@@ -17,6 +17,7 @@ import {
   CHARGE_POLICY_RUNTIME_LANE_VALUES,
   CHARGE_POLICY_SURFACE_VALUES,
 } from '../../../../src/shared/contracts/charge-policy.js';
+import { serializeQuery } from '../api/query.js';
 import type { ChargeCostReconciliationQuery } from '../../../../src/shared/telemetry/charge-cost-reconciliation-contracts.js';
 
 export const ACCOUNTING_RANGE_OPTIONS = MODEL_USAGE_RANGES.map(value => ({
@@ -199,6 +200,11 @@ export function accountingStateToSearchParams(state: AccountingQueryState): URLS
     if (value) params.set(`filter.${dimension}`, value);
   }
   return params;
+}
+
+/** The page's own address for this state. A space must be written as %20: the gateway refuses a plus sign. */
+export function accountingPageSearch(state: AccountingQueryState): string {
+  return `?${serializeQuery(accountingStateToSearchParams(state))}`;
 }
 
 export function accountingSearchParamsForTab(

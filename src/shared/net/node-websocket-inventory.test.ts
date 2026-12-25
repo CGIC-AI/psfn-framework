@@ -20,7 +20,6 @@ type InventoryDisposition =
 const NODE_WS_INVENTORY: Readonly<Record<string, InventoryDisposition>> = Object.freeze({
   'apps/satellite-hub/scripts/psfn-thin-shell.mjs': 'finite-one-shot-cli',
   'apps/satellite-hub/scripts/smoke-ts-hub.mjs': 'non-production-smoke',
-  'apps/satellite-hub/src/ts/hub/companion-browser-bridge.ts': 'preexisting-hub-owner',
   'apps/satellite-hub/src/ts/hub/deepgram-live.ts': 'preexisting-hub-owner',
   'apps/satellite-hub/src/ts/hub/eidoverse-mcpl-client.ts': 'preexisting-hub-owner',
   'apps/satellite-hub/src/ts/hub/elevenlabs-stream.ts': 'preexisting-hub-owner',

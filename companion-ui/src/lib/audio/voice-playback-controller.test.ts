@@ -92,10 +92,10 @@ describe('VoicePlaybackController', () => {
 
     h.finishCurrent();
     await vi.waitFor(() => expect(h.mouth.at(-1)?.open).toBe(false));
-    expect(h.playback).toEqual([true, false]);
+    await vi.waitFor(() => expect(h.playback).toEqual([true, false]));
   });
 
-  it('plays queued utterances sequentially', async () => {
+  it('plays queued utterances sequentially, as one uninterrupted speech', async () => {
     const h = harness();
     h.controller.enqueue(utterance('utterance-1'));
     h.controller.enqueue(utterance('utterance-2'));
@@ -103,6 +103,9 @@ describe('VoicePlaybackController', () => {
     await vi.waitFor(() => expect(h.play).toHaveBeenCalledTimes(1));
     h.finishCurrent();
     await vi.waitFor(() => expect(h.play).toHaveBeenCalledTimes(2));
+    expect(h.playback).toEqual([true]);
+    h.finishCurrent();
+    await vi.waitFor(() => expect(h.playback).toEqual([true, false]));
   });
 
   it('stops the current clip and closes the mouth on barge-in', async () => {
@@ -126,5 +129,6 @@ describe('VoicePlaybackController', () => {
     expect(h.errors[0]).toMatch(/Voice decode failed: bad mp3/);
     expect(h.play).not.toHaveBeenCalled();
     expect(h.mouth.every((entry) => entry.open === false)).toBe(true);
+    await vi.waitFor(() => expect(h.playback).toEqual([true, false]));
   });
 });

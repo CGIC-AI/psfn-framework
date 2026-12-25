@@ -54,6 +54,74 @@ export function detectPseudoToolCalls(
   return detected;
 }
 
+// ── The same text while the reply is still being streamed (psfn-framework-kdn5s) ──
+//
+// What a reader has seen or a caller has heard cannot be taken back, so the
+// stream has to recognize a call while it is being written. Only text that can
+// still become one waits; everything else goes out as it arrives.
+
+// Tags that follow one another directly belong to one call (Kimi's section tag).
+const LEADING_TAGS = new RegExp(`^(?:${TOOL_CALL_TAG.source}\\s*)+`, 'iu');
+// What a tag that has only begun may still be missing: `<to` lacks `ol_call>`.
+const TAG_ENDINGS = Array.from('tool_call>', (_letter, index) => 'tool_call>'.slice(index));
+
+/** Whether the text after a tag names a registered tool, or breaks off where it still may. */
+function mayNameTool(afterTag: string, registeredToolNames: readonly string[]): boolean {
+  const called = firstCalledName(afterTag);
+  if (called !== undefined && registeredToolNames.includes(called)) return true;
+  // JSON may be spaced between its tokens, but not inside a name.
+  const written = afterTag.startsWith('{') ? afterTag.replace(/(?<=[{:]|"name")\s+/gu, '') : afterTag;
+  return registeredToolNames.some(name => (
+    [name, `functions.${name}`, `{"name":"${name}"`].some(call => call.startsWith(written))
+  ));
+}
+
+/** How much of `text`, which starts with `<`, cannot be a pseudo call any more; 0 while it is or may become one. */
+function ruledOutLength(text: string, registeredToolNames: readonly string[]): number {
+  const tags = LEADING_TAGS.exec(text);
+  const rest = text.slice(tags?.[0].length ?? 0);
+  const open = rest.startsWith('<')
+    ? TAG_ENDINGS.some(ending => LEADING_TAGS.test(rest + ending))
+    : !isClosingTagSuffix(tags?.[1] ?? '') && mayNameTool(rest, registeredToolNames);
+  return open ? 0 : tags?.[0].length ?? 1;
+}
+
+export interface PseudoToolCallStreamGuard {
+  /** Take the next piece of a reply; returns the text that can be shown now. */
+  push(text: string): string;
+  /** End the reply: returns what was still held back, unless it is a pseudo call. */
+  flush(): string;
+}
+
+/**
+ * Lets through what {@link detectPseudoToolCalls} accepts, unchanged. A reply
+ * it rejects ends at the call: the turn answers with a correction instead.
+ */
+export function createPseudoToolCallStreamGuard(
+  registeredToolNames: readonly string[],
+): PseudoToolCallStreamGuard {
+  let held = '';
+  return {
+    push(text) {
+      held += text;
+      let start = held.indexOf('<');
+      while (start !== -1) {
+        const ruledOut = ruledOutLength(held.slice(start), registeredToolNames);
+        if (ruledOut === 0) break;
+        start = held.indexOf('<', start + ruledOut);
+      }
+      const shown = start === -1 ? held : held.slice(0, start);
+      held = held.slice(shown.length);
+      return shown;
+    },
+    flush() {
+      const rest = held;
+      held = '';
+      return detectPseudoToolCalls(rest, registeredToolNames).length > 0 ? '' : rest;
+    },
+  };
+}
+
 /**
  * The one corrective note fed back to the model after a pseudo call. It
  * continues the same turn, so tool calls that already ran are not replayed.

@@ -5,9 +5,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../..');
-const nodeVersion = '24.22.1';
+const nodeVersion = '24.24.0';
 const nodeTypesVersion = '24.13.3';
-const nodeImage = `node:${nodeVersion}-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205`;
+const nodeImage = `node:${nodeVersion}-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202`;
 
 function read(relativePath) {
   return readFileSync(join(repoRoot, relativePath), 'utf8');
@@ -16,6 +16,7 @@ function read(relativePath) {
 test('framework, UI builders, and CI share the exact Node 24 LTS standard', () => {
   const rootPackage = JSON.parse(read('package.json'));
   const companionPackage = JSON.parse(read('companion-ui/package.json'));
+  const corePackage = JSON.parse(read('packages/core/package.json'));
   const satellitePackage = JSON.parse(read('apps/satellite-hub/package.json'));
   const evalPackage = JSON.parse(read('tools/evals/package.json'));
 
@@ -28,6 +29,7 @@ test('framework, UI builders, and CI share the exact Node 24 LTS standard', () =
   assert.match(read('.npmrc'), /^engine-strict=true$/mu);
   assert.equal(rootPackage.packageManager, 'npm@11.17.0');
   assert.equal(rootPackage.engines.node, `>=${nodeVersion} <25`);
+  assert.equal(corePackage.engines.node, rootPackage.engines.node);
   assert.equal(rootPackage.devDependencies['@types/node'], nodeTypesVersion);
   assert.equal(companionPackage.devDependencies['@types/node'], nodeTypesVersion);
   for (const importedPackage of [satellitePackage, evalPackage]) {
@@ -37,7 +39,7 @@ test('framework, UI builders, and CI share the exact Node 24 LTS standard', () =
   }
   assert.equal(read('apps/satellite-hub/.node-version').trim(), nodeVersion);
   assert.equal(read('tools/evals/.node-version').trim(), nodeVersion);
-  assert.match(read('mise.toml'), /node = "24\.22\.1"/u);
+  assert.match(read('mise.toml'), /node = "24\.24\.0"/u);
   assert.match(read('mise.toml'), /npm = "11\.17\.0"/u);
   assert.match(read('tsconfig.json'), /"target": "ES2024"/u);
   assert.match(read('tsup.config.ts'), /target: 'node24'/u);
@@ -52,8 +54,10 @@ test('framework, UI builders, and CI share the exact Node 24 LTS standard', () =
 
   for (const workflow of [
     '.github/workflows/ci.yml',
+    '.github/workflows/openwiki-docs.yml',
     '.github/workflows/pr-labels.yml',
     '.github/workflows/osv-scan.yml',
+    '.github/workflows/release-core.yml',
     '.github/workflows/trivy-image.yml',
     '.github/workflows/zizmor-audit.yml',
   ]) {

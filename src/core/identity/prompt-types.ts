@@ -51,6 +51,9 @@ export interface PromptLayer {
 }
 
 export interface ComposeContext {
+  channelId?: string;
+  /** The conversation that receives the reply, when it is not `channelId`. */
+  audienceChannelId?: string;
   channelType?: string;
   taskKind?: string;
 }

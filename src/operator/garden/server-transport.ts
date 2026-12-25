@@ -4,7 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 import { sendText } from '../../channels/backplane/http/primitives.js';
-import { gardenBrowserCsp } from './browser-headers.js';
+import { gardenDocumentHeaders, type GardenBrowserOrigin } from './browser-headers.js';
 
 const GARDEN_MIME_TYPES: Record<string, string> = {
   '.html': 'text/html',
@@ -18,7 +18,6 @@ const GARDEN_MIME_TYPES: Record<string, string> = {
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
 };
-const GARDEN_HTML_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
 const GARDEN_ASSET_CACHE_CONTROL = 'public, max-age=86400';
 // Content-hashed /_app/immutable/* assets never change under a fixed URL, so
 // they are safe to cache for a year without revalidation.
@@ -84,7 +83,10 @@ export class AdminServerTransport {
   // given file version is compressed at most once per encoding.
   private readonly compressionCache = new Map<string, CompressedEntry>();
 
-  constructor(private readonly log: AdminServerTransportLogger) {}
+  constructor(
+    private readonly log: AdminServerTransportLogger,
+    private readonly origin: GardenBrowserOrigin = {},
+  ) {}
 
   initialize(): void {
     this.initializeGardenUi();
@@ -127,9 +129,7 @@ export class AdminServerTransport {
       return;
     }
 
-    const isImmutable = path.startsWith(GARDEN_IMMUTABLE_PREFIX);
-
-    this.respondWithFile(resolvedPath, req, res, { cacheControlOverride: undefined, isImmutable })
+    this.respondWithFile(resolvedPath, path, req, res)
       .catch((fileErr) => {
         if (!options.spaFallback) {
           sendText(res, 404, `Not found: ${path}`);
@@ -141,10 +141,7 @@ export class AdminServerTransport {
           this.log.debug('Garden asset read error', { path, error: String(fileErr) });
         }
         const indexPath = join(this.gardenBuildDir!, 'index.html');
-        this.respondWithFile(indexPath, req, res, {
-          cacheControlOverride: GARDEN_HTML_CACHE_CONTROL,
-          isImmutable: false,
-        }).catch((indexErr) => {
+        this.respondWithFile(indexPath, path, req, res).catch((indexErr) => {
           this.log.debug('Garden SPA fallback failed', { error: String(indexErr) });
           sendText(res, 404, `Not found: ${path}`);
         });
@@ -158,30 +155,15 @@ export class AdminServerTransport {
    */
   private async respondWithFile(
     resolvedPath: string,
+    path: string,
     req: IncomingMessage,
     res: ServerResponse,
-    context: { cacheControlOverride: string | undefined; isImmutable: boolean },
   ): Promise<void> {
     const fileStat = await stat(resolvedPath);
 
     const ext = extname(resolvedPath).toLowerCase();
     const mimeType = GARDEN_MIME_TYPES[ext];
-    const isHtml = ext === '.html';
-    if (isHtml && res.hasHeader('Content-Security-Policy')) {
-      const htmlPolicy = gardenBrowserCsp(await readFile(resolvedPath, 'utf8'));
-      const scriptSources = /script-src [^;]+/.exec(htmlPolicy)![0];
-      const policy = String(res.getHeader('Content-Security-Policy'));
-      res.setHeader('Content-Security-Policy', policy.replace(/script-src [^;]+/, scriptSources));
-    }
     const compressible = GARDEN_COMPRESSIBLE_EXTENSIONS.has(ext);
-
-    const cacheControl = (isHtml && res.getHeader('Cache-Control') === 'no-store' ? 'no-store' : undefined)
-      ?? context.cacheControlOverride
-      ?? (isHtml
-        ? GARDEN_HTML_CACHE_CONTROL
-        : context.isImmutable
-          ? GARDEN_IMMUTABLE_CACHE_CONTROL
-          : GARDEN_ASSET_CACHE_CONTROL);
 
     // Negotiate an on-the-wire encoding: prefer a precompressed sibling emitted
     // by the build, otherwise compress text payloads on the fly (and memoize).
@@ -207,15 +189,19 @@ export class AdminServerTransport {
     const baseTag = `${fileStat.size.toString(16)}-${fileStat.mtimeMs.toString(16)}`;
     const etag = `W/"${baseTag}${encoding ? `-${encoding}` : ''}"`;
 
-    const headers: Record<string, string> = {
-      'Cache-Control': cacheControl,
-      ETag: etag,
-    };
+    const headers: Record<string, string> = ext === '.html'
+      ? gardenDocumentHeaders(path, await readFile(resolvedPath, 'utf8'), this.origin)
+      : {
+          'Cache-Control': path.startsWith(GARDEN_IMMUTABLE_PREFIX)
+            ? GARDEN_IMMUTABLE_CACHE_CONTROL
+            : GARDEN_ASSET_CACHE_CONTROL,
+          ETag: etag,
+        };
     if (mimeType) headers['Content-Type'] = mimeType;
     if (compressible) headers.Vary = 'Accept-Encoding';
 
     const ifNoneMatch = req.headers['if-none-match'];
-    if (ifNoneMatch && this.ifNoneMatchSatisfied(ifNoneMatch, etag)) {
+    if (headers.ETag && ifNoneMatch && this.ifNoneMatchSatisfied(ifNoneMatch, etag)) {
       res.writeHead(304, headers);
       res.end();
       return;

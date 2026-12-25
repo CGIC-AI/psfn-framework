@@ -89,8 +89,10 @@ import {
 } from './fleet-model-usage-http-routes.js';
 import type { FleetModelUsageProjectionPort } from './fleet-model-usage-projection.js';
 import {
+  FLEET_SIGN_INS,
   GatewayFleetLoginLanding,
   type FleetBreakGlassLoginRegistration,
+  type FleetSignIn,
 } from './fleet-login-landing.js';
 import {
   TestingHarnessGardenDoor,
@@ -111,7 +113,6 @@ const SESSION_COOKIE_NAME = '__Host-psfn_session';
 const MAX_PROXY_BODY_BYTES = 1_048_576;
 const MAX_CAPABILITY_HEADER_BYTES = 65_536;
 const FLEET_PATH = '/fleet';
-const FLEET_LOGIN_PATH = '/fleet/login';
 const FLEET_LOGOUT_PATH = '/fleet/logout';
 const FLEET_AUTH_LOGIN_PATH = '/v1/fleet-auth/login';
 const GARDEN_OPERATOR_DOOR_COOKIE = 'garden_operator_door';
@@ -154,6 +155,7 @@ const RESPONSE_HEADER_ALLOWLIST = new Set([
   'expires',
   'last-modified',
   'location',
+  'permissions-policy',
   'referrer-policy',
   'vary',
   'x-content-type-options',
@@ -368,6 +370,10 @@ function isHtmlNavigation(request: IncomingMessage): boolean {
   return accept?.split(',').some(value => value.trim().split(';', 1)[0] === 'text/html') ?? false;
 }
 
+function signInAt(path: string): FleetSignIn | undefined {
+  return Object.values(FLEET_SIGN_INS).find(signIn => signIn.loginPath === path);
+}
+
 function sendFleetLoginRedirect(
   response: ServerResponse,
   returnPath: string,
@@ -376,7 +382,7 @@ function sendFleetLoginRedirect(
   response.writeHead(302, {
     'Cache-Control': 'no-store',
     Location: localLoginLanding
-      ? FLEET_LOGIN_PATH
+      ? FLEET_SIGN_INS.portal.loginPath
       : `${FLEET_AUTH_LOGIN_PATH}?return_to=${encodeURIComponent(returnPath)}`,
     'Referrer-Policy': 'no-referrer',
   });
@@ -459,7 +465,7 @@ export function resolveFleetSsoBrowserOrigin(
   return canonical.origin;
 }
 
-function readOpaqueSessionCookie(request: IncomingMessage): string | undefined {
+export function readOpaqueSessionCookie(request: IncomingMessage): string | undefined {
   const raw = singleHeader(request.headers.cookie);
   if (!raw) return undefined;
   const values: string[] = [];
@@ -732,7 +738,7 @@ export class GatewayFleetSsoRouter {
       return rawPath === '/' || rawPath === FLEET_PATH || rawPath === `${FLEET_PATH}/`
         || rawPath.startsWith(`${FLEET_PATH}/_app/`)
         || rawPath.startsWith('/_app/')
-        || rawPath === FLEET_LOGIN_PATH || rawPath === FLEET_LOGOUT_PATH
+        || signInAt(rawPath) !== undefined || rawPath === FLEET_LOGOUT_PATH
         || rawPath.startsWith(FLEET_PORTAL_API_PATH)
         || rawPath === FLEET_MODEL_USAGE_API_PATH
         || rawPath.startsWith(COMPANION_PREFIX)
@@ -774,10 +780,11 @@ export class GatewayFleetSsoRouter {
         response.end();
         return;
       }
-      if (rawPath === FLEET_LOGIN_PATH) {
+      const signIn = signInAt(rawPath);
+      if (signIn) {
         if (rawQuery) throw new FleetSsoRequestError(404, 'Resource not found');
         if (request.method === 'GET') {
-          this.loginLanding.send(response);
+          this.loginLanding.send(response, signIn);
           return;
         }
         if (request.method !== 'POST' || !this.options.adminToken) {
@@ -790,12 +797,12 @@ export class GatewayFleetSsoRouter {
         const body = await readBoundedBody(request);
         const candidate = new URLSearchParams(body.toString('utf8')).get('token') ?? '';
         if (!timingSafeStringEqual(candidate, this.options.adminToken)) {
-          this.loginLanding.send(response, 'Invalid administrator token.');
+          this.loginLanding.send(response, signIn, 'Invalid administrator token.');
           return;
         }
         response.writeHead(302, {
           'Cache-Control': 'no-store',
-          Location: FLEET_PATH,
+          Location: signIn.homePath,
           'Referrer-Policy': 'no-referrer',
           'Set-Cookie': [
             `psfn_token=${encodeURIComponent(candidate)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=86400`,
@@ -910,6 +917,12 @@ export class GatewayFleetSsoRouter {
         });
         return;
       }
+      if (adminTokenMatched && request.method === 'GET' && companionUiRequest && this.options.companionUi) {
+        // The browser Companion UI works with the ADMIN_TOKEN key alone. As at
+        // its socket, the key wins over a session cookie, which may have ended.
+        await this.serveCompanionUi(request, response, rawPath, rawQuery);
+        return;
+      }
       const sessionToken = readOpaqueSessionCookie(request);
       if (!sessionToken) {
         if (adminTokenMatched && (
@@ -957,12 +970,7 @@ export class GatewayFleetSsoRouter {
           return;
         }
         if (request.method === 'GET' && companionUiRequest) {
-          if (adminTokenMatched && this.options.companionUi) {
-            // The browser Companion UI works with the ADMIN_TOKEN key alone.
-            await this.serveCompanionUi(request, response, rawPath, rawQuery);
-            return;
-          }
-          this.loginLanding.send(response);
+          this.loginLanding.send(response, FLEET_SIGN_INS.companionUi);
           return;
         }
         if (rawPath.startsWith(FLEET_PORTAL_API_PATH)) {
@@ -997,7 +1005,7 @@ export class GatewayFleetSsoRouter {
               action: 'companion.read',
               response,
             });
-            this.loginLanding.send(response);
+            this.loginLanding.send(response, FLEET_SIGN_INS.companionUi);
             return;
           }
           throw error;

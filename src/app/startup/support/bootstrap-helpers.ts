@@ -1,4 +1,8 @@
-import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
+import {
+  sanitizeCoreSubstrateConfig,
+  type CoreSubstrateConfig,
+  type SubstrateConfig,
+} from '../../../system/config/runtime-config-contracts.js';
 import {
   applySettings,
   type EditableSettings,
@@ -35,7 +39,6 @@ import {
 } from '../../../system/config/observer-eval-sidecar-config.js';
 import {
   loadCompanionSettingsOverlay,
-  resolveEffectiveRuntimeSettings,
 } from '../../../system/config/settings-overlay.js';
 import { assertModelPurposeSelectionResolvable } from '../../../system/config/model-selection-config.js';
 import type { GatewaySystemDataWriterPort } from '../../../boundary/gateway/system-data-writer.js';
@@ -59,6 +62,8 @@ export interface StartupConfigHydrationResult {
   runtimePathLayout: RuntimePathSnapshot['runtimePathLayout'];
   pathSnapshot: RuntimePathSnapshot;
   settingsDomains: SettingsDomainSplit;
+  /** settings.json with this companion's overlay, as this process loaded it. */
+  effectiveRuntimeSettings: EditableSettings;
   modelsLoadResult: ModelsLoadResult;
   providersLoadResult: ProvidersLoadResult;
   trustPolicyConfig: TrustPolicyConfig;
@@ -129,6 +134,49 @@ function createDefaultConfigStore(options: {
   });
 }
 
+/**
+ * The companion runs on a credential-free copy of the process config, and the
+ * Garden on another copy. A model change (a Garden save, or a models.json edit
+ * its watcher picks up) or a saved setting lands on the Garden's copy, and the
+ * hooks on the process config carry it on: the new registry and the live settings
+ * go to the copy the companion reads, and the refresh to the agent running on it.
+ * Without this a change is reported as applied and does nothing until the agent
+ * restarts. Some of its tools ask the process config, so that takes them too.
+ */
+export function createCompanionCoreConfig(config: SubstrateConfig): CoreSubstrateConfig {
+  const hooks = (config.runtimeHooks ??= {});
+  const coreConfig = sanitizeCoreSubstrateConfig(config);
+  // The agent extends the hooks of its own copy. The writer is looked up per
+  // call because the gateway one is installed later (psfn-framework-97epu).
+  coreConfig.runtimeHooks = {
+    persistPromotedExtendedTools: toolNames => hooks.persistPromotedExtendedTools?.(toolNames),
+  };
+  hooks.refreshModels = (registry) => {
+    if (registry) {
+      // Startup refuses a selection the registry cannot serve, and so does the gateway
+      // on every call. Refused before anything changes, the change is reported as
+      // diverged, with the slot to fix, and not as applied.
+      assertModelPurposeSelectionResolvable({ modelPurposeSelection: coreConfig.modelPurposeSelection, modelRegistry: registry });
+      applySettings(config, { modelRegistry: registry });
+      applySettings(coreConfig, { modelRegistry: registry });
+    }
+    coreConfig.runtimeHooks?.refreshModels?.(registry);
+  };
+  hooks.applyLiveSettings = (settings) => {
+    applySettings(config, settings as EditableSettings);
+    applySettings(coreConfig, settings as EditableSettings);
+  };
+  hooks.refreshCapabilities = () => {
+    coreConfig.runtimeHooks?.refreshCapabilities?.();
+    // The agent re-reads the owner file into its own copy; shards and subagents
+    // take their tier from the process config.
+    config.capabilityTier = coreConfig.capabilityTier;
+    config.disabledTools = coreConfig.disabledTools;
+  };
+  hooks.invalidatePromptPrefixCache = reason => coreConfig.runtimeHooks?.invalidatePromptPrefixCache?.(reason);
+  return coreConfig;
+}
+
 export function installPromotedToolsPersistenceHook(
   config: SubstrateConfig,
   options: {
@@ -138,10 +186,10 @@ export function installPromotedToolsPersistenceHook(
   } = {},
 ): void {
   // Mutate the shared hooks object in place (psfn-framework-97epu): the agent
-  // runtime runs on a sanitized shallow copy of this config taken before the
-  // gateway writer is installed, so replacing config.runtimeHooks left that
-  // copy on the direct file writer, which fails on the read-only system-data
-  // mount. Every copy that shares the hooks object sees the gateway writer.
+  // runtime runs on a copy of this config taken before the gateway writer is
+  // installed (createCompanionCoreConfig), so replacing config.runtimeHooks left
+  // that copy on the direct file writer, which fails on the read-only
+  // system-data mount.
   config.runtimeHooks ??= {};
   const hooks = config.runtimeHooks;
   const env = options.env ?? process.env;
@@ -232,15 +280,11 @@ export function hydrateCanonicalStartupConfig(
     env,
   });
   assertPersistenceCutoverReady(buildPersistenceCutoverOptionsFromConfig(config, env));
-  const startupRuntimeSettings = configStore.loadStartupRuntimeSettings();
-  const { settingsDomains } = startupRuntimeSettings;
+  const { settingsDomains } = configStore.loadStartupRuntimeSettings();
   // Per-companion overlay (dnll.1): deep-merge companion-data/settings.overlay.json
   // over the global runtime settings for the whitelisted keys. Absent overlay =
   // byte-identical to the global settings.
-  const effectiveRuntimeSettings = resolveEffectiveRuntimeSettings(
-    settingsDomains.runtime,
-    companionDataDir,
-  );
+  const effectiveRuntimeSettings = configStore.loadEffectiveRuntimeSettings();
   applySettings(config, effectiveRuntimeSettings);
   bindCompanionObserverEvalSidecar(config);
   validateObserverEvalSidecarStartupConfig(config, pathSnapshot);
@@ -431,6 +475,7 @@ export function hydrateCanonicalStartupConfig(
     runtimePathLayout,
     pathSnapshot,
     settingsDomains,
+    effectiveRuntimeSettings,
     modelsLoadResult,
     providersLoadResult,
     trustPolicyConfig,

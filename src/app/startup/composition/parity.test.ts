@@ -10,6 +10,7 @@ import type { LLMProviderPort } from '../../../core/agent/contracts.js';
 import type { ToolRegistrarTarget } from '../../../core/agent/tool-registrar.js';
 import { readLastActiveSession } from '../../../system/lifecycle/notifications.js';
 import { buildInternalStateSnapshotRef, InternalStateComputer } from '../../../core/self-model/state.js';
+import { runWithRequestContext } from '../../../primitives/llm/request-context.js';
 import { SessionManager } from '../../../core/session/manager.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import {
@@ -63,6 +64,12 @@ function createInternalStateNarrativeFixture() {
     ],
   };
 }
+
+/** Only the owner in private reads a template's name and what its run wrote. */
+const OWNER_IN_PRIVATE = {
+  callType: 'tool', purpose: 'agent.turn', channelId: 'api:owner-console',
+  viewerTrustLevel: 'primary', viewerChannelPrivacy: 'private',
+} as const;
 
 describe('wireSessionToolsRuntime', () => {
   let tempDir: string;
@@ -742,11 +749,11 @@ describe('wireReflectionRuntime', () => {
     const runTemplateTool = registeredTools.find((tool: { name?: string }) => tool.name === 'schedule');
     expect(runTemplateTool).toBeDefined();
 
-    const runResult = await runTemplateTool.execute(
+    const runResult = await runWithRequestContext(OWNER_IN_PRIVATE, async () => await runTemplateTool.execute(
       'manual-daily-review',
-      { action: 'run_template', template_id: 'daily-review', defer_if_busy: false },
+      { action: 'run_template', template_id: 'daily-review' },
       new AbortController().signal,
-    );
+    ));
     const runText = runResult.content.map((part: { text: string }) => part.text).join('');
     expect(runText).toContain('Triggered reflection template "Daily Reflection" (daily-review).');
 
@@ -765,68 +772,7 @@ describe('wireReflectionRuntime', () => {
     expect(experientialCall?.[0]?.content).not.toContain('[Active Concerns]');
   });
 
-  it('defers manual template runs when the agent is busy and executes them after idle', async () => {
-    const eventBus = new EventBus();
-    const scheduler = new Scheduler(eventBus, {
-      tickIntervalMs: 100,
-      heartbeatIntervalMs: 1_000,
-    });
-    const target = {
-      registerTool: vi.fn(),
-    };
-    const narrative = createInternalStateNarrativeFixture();
-    const agentLoop = {
-      handleMessage: vi
-        .fn()
-        .mockRejectedValueOnce(new Error('Agent is already processing another prompt'))
-        .mockResolvedValue({ content: 'Deferred reflection output' }),
-      waitForIdle: vi.fn().mockResolvedValue(undefined),
-      getCurrentInternalState: vi.fn(() => narrative.internalState),
-      getCurrentInternalStateSnapshotRef: vi.fn(() => narrative.snapshotRef),
-      getCurrentMetacognitiveFlags: vi.fn(() => narrative.metacognitiveFlags),
-    };
-    const sender = {
-      send: vi.fn().mockResolvedValue(undefined),
-    };
-
-    const nowSpy = vi.spyOn(Date, 'now');
-    try {
-      nowSpy.mockReturnValue(1_700_000_000_000);
-      void wireReflectionRuntime(
-        target,
-        scheduler,
-        agentLoop,
-        sender,
-        tempDir,
-      );
-
-      const registeredTools = target.registerTool.mock.calls.map(call => call[0]);
-      const runTemplateTool = registeredTools.find((tool: { name?: string }) => tool.name === 'schedule');
-      expect(runTemplateTool).toBeDefined();
-
-      const runResult = await runTemplateTool.execute(
-        'manual-1',
-        { action: 'run_template', template_id: 'daily-review' },
-        new AbortController().signal,
-      );
-      const runText = runResult.content.map((part: { text: string }) => part.text).join('');
-      expect(runText).toContain('Queued manual reflection run "Daily Reflection" (daily-review) for post-turn execution.');
-
-      const deferredTask = scheduler.listTasks().find(task => task.id.startsWith('reflection-run:deferred:'));
-      expect(deferredTask).toBeDefined();
-
-      nowSpy.mockReturnValue((deferredTask?.runAt ?? 0) + 1);
-      await scheduler.tick();
-
-      expect(agentLoop.waitForIdle).toHaveBeenCalledOnce();
-      expect(agentLoop.handleMessage).toHaveBeenCalledTimes(2);
-      expect(agentLoop.handleMessage.mock.calls[1]?.[0]?.channelId).toBe('internal:reflection:daily-review');
-    } finally {
-      nowSpy.mockRestore();
-    }
-  });
-
-  it('wires post-turn inference/handler runtime when manual run is busy', async () => {
+  it('queues a manual run that finds the companion busy, and its handler runs it', async () => {
     const eventBus = new EventBus();
     const scheduler = new Scheduler(eventBus, {
       tickIntervalMs: 100,
@@ -852,8 +798,10 @@ describe('wireReflectionRuntime', () => {
       send: vi.fn().mockResolvedValue(undefined),
     };
     const postTurnActions = {
+      enqueue: vi.fn().mockReturnValue('queued'),
       registerHandler: vi.fn().mockReturnValue(() => {}),
       listQueued: vi.fn().mockReturnValue([]),
+      getActionStatus: vi.fn(),
       getStatus: vi.fn(),
     };
 
@@ -876,54 +824,24 @@ describe('wireReflectionRuntime', () => {
     );
     expect(reflectionRegisterCall).toBeDefined();
     expect(registerPostTurnActionInferer).toHaveBeenCalledTimes(1);
-    const inferer = registerPostTurnActionInferer.mock.calls[0]?.[0] as (
-      context: {
-        message: { id: string; channelId: string };
-        response: { content: string };
-        turnMessages: unknown[];
-      },
-    ) => Promise<Array<{ kind: string; dedupeKey?: string; payload?: Record<string, unknown> }>>;
-    const inferredActions = await inferer({
-      message: { id: 'msg-1', channelId: 'test-channel' },
-      response: { content: 'ok' },
-      turnMessages: [{
-        role: 'toolResult',
-        toolName: 'schedule',
-        result: {
-          details: {
-            deferredAction: {
-              kind: 'heartbeat.run_template',
-              payload: { templateId: 'daily-review' },
-              dedupeKey: 'heartbeat.run_template:daily-review',
-              maxRetries: 2,
-            },
-          },
-        },
-      }],
-    });
-    expect(inferredActions).toEqual([{
-      kind: 'heartbeat.run_template',
-      payload: { templateId: 'daily-review' },
-      dedupeKey: 'heartbeat.run_template:daily-review',
-      maxRetries: 2,
-    }]);
 
     const registeredTools = target.registerTool.mock.calls.map(call => call[0]);
     const runTemplateTool = registeredTools.find((tool: { name?: string }) => tool.name === 'schedule');
     expect(runTemplateTool).toBeDefined();
 
-    const runResult = await runTemplateTool.execute(
+    const runResult = await runWithRequestContext(OWNER_IN_PRIVATE, async () => await runTemplateTool.execute(
       'manual-2',
       { action: 'run_template', template_id: 'daily-review' },
       new AbortController().signal,
-    );
+    ));
     const runText = runResult.content.map((part: { text: string }) => part.text).join('');
     expect(runText).toContain('Queued manual reflection run "Daily Reflection" (daily-review) for post-turn execution.');
-    expect((runResult.details as { deferredAction?: { kind?: string } }).deferredAction?.kind)
-      .toBe('heartbeat.run_template');
-
-    const deferredTask = scheduler.listTasks().find(task => task.id.startsWith('reflection-run:deferred:'));
-    expect(deferredTask).toBeUndefined();
+    expect(postTurnActions.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      kind: 'heartbeat.run_template',
+      payload: { templateId: 'daily-review', requestedSource: 'manual', toolTurnSpent: false },
+      dedupeKey: 'heartbeat.run_template:daily-review',
+      maxRetries: 2,
+    }));
 
     const deferredHandler = reflectionRegisterCall?.[1] as (
       action: {
@@ -950,112 +868,6 @@ describe('wireReflectionRuntime', () => {
     expect(agentLoop.handleMessage.mock.calls[1]?.[0]?.channelId).toBe('internal:reflection:daily-review');
   });
 
-  it('gates composed post-turn appraisal by compositional policy', async () => {
-    const eventBus = new EventBus();
-    const scheduler = new Scheduler(eventBus, {
-      tickIntervalMs: 100,
-      heartbeatIntervalMs: 1_000,
-    });
-    const duplicateTurnMessages = [{
-      role: 'toolResult',
-      toolName: 'schedule',
-      result: {
-        details: {
-          deferredAction: {
-            kind: 'heartbeat.run_template',
-            payload: { templateId: 'daily-review' },
-            dedupeKey: 'heartbeat.run_template:daily-review',
-            maxRetries: 2,
-          },
-        },
-      },
-    }, {
-      role: 'toolResult',
-      toolName: 'schedule',
-      result: {
-        details: {
-          deferredAction: {
-            kind: 'heartbeat.run_template',
-            payload: { templateId: 'daily-review' },
-            dedupeKey: 'heartbeat.run_template:daily-review',
-            maxRetries: 2,
-          },
-        },
-      },
-    }];
-    const message = {
-      id: 'msg-dup-1',
-      channelId: 'api:test',
-      channelType: 'terminal' as const,
-      authorId: 'user-1',
-      authorName: 'Test User',
-      content: 'hello',
-      timestamp: new Date(),
-    };
-    const buildInferer = (allowedPurposes: string[]) => {
-      const target = { registerTool: vi.fn() };
-      const registerPostTurnActionInferer = vi.fn().mockReturnValue(() => {});
-      const agentLoop = {
-        handleMessage: vi.fn().mockResolvedValue({ content: 'ok' }),
-        waitForIdle: vi.fn().mockResolvedValue(undefined),
-        registerPostTurnActionInferer,
-      };
-      const sender = {
-        send: vi.fn().mockResolvedValue(undefined),
-      };
-      const postTurnActions = {
-        registerHandler: vi.fn().mockReturnValue(() => {}),
-        listQueued: vi.fn().mockReturnValue([]),
-        getStatus: vi.fn(),
-      };
-
-      void wireReflectionRuntime(
-        target,
-        scheduler,
-        agentLoop,
-        sender,
-        tempDir,
-        undefined,
-        {
-          eventBus,
-          postTurnActions,
-          capabilityTier: 'autonomous',
-          compositionalPolicy: {
-            enabled: true,
-            allowedTiers: ['autonomous'],
-            allowedChannelTypes: ['api'],
-            allowedPurposes,
-          },
-        },
-      );
-
-      return registerPostTurnActionInferer.mock.calls[0]?.[0] as (
-        context: {
-          message: typeof message;
-          response: { content: string };
-          turnMessages: unknown[];
-        },
-      ) => Promise<Array<any>>;
-    };
-
-    const composedInferer = buildInferer(['appraisal']);
-    const legacyInferer = buildInferer(['retrieval']);
-
-    const composedActions = await composedInferer({
-      message,
-      response: { content: 'ok' },
-      turnMessages: duplicateTurnMessages,
-    });
-    const legacyActions = await legacyInferer({
-      message,
-      response: { content: 'ok' },
-      turnMessages: duplicateTurnMessages,
-    });
-
-    expect(composedActions).toHaveLength(1);
-    expect(legacyActions).toHaveLength(2);
-  });
-
   it('suppresses rapid-fire deferred reflection template execution loops', async () => {
     const eventBus = new EventBus();
     const scheduler = new Scheduler(eventBus, {
@@ -1080,6 +892,7 @@ describe('wireReflectionRuntime', () => {
     const postTurnActions = {
       registerHandler: vi.fn().mockReturnValue(() => {}),
       listQueued: vi.fn().mockReturnValue([]),
+      getActionStatus: vi.fn(),
       getStatus: vi.fn(),
     };
 
@@ -1138,62 +951,6 @@ describe('wireReflectionRuntime', () => {
         'internal:reflection:daily-review',
         'internal:reflection:daily-review',
       ]);
-    } finally {
-      nowSpy.mockRestore();
-    }
-  });
-
-
-  it('defers scheduled template runs when the agent is busy and executes after idle', async () => {
-    const eventBus = new EventBus();
-    const scheduler = new Scheduler(eventBus, {
-      tickIntervalMs: 100,
-      heartbeatIntervalMs: 1_000,
-    });
-    const target = {
-      registerTool: vi.fn(),
-    };
-    const narrative = createInternalStateNarrativeFixture();
-    const agentLoop = {
-      handleMessage: vi
-        .fn()
-        .mockRejectedValueOnce(new Error('Agent is already processing another prompt'))
-        .mockResolvedValue({ content: 'Deferred scheduled output' }),
-      waitForIdle: vi.fn().mockResolvedValue(undefined),
-      getCurrentInternalState: vi.fn(() => narrative.internalState),
-      getCurrentInternalStateSnapshotRef: vi.fn(() => narrative.snapshotRef),
-      getCurrentMetacognitiveFlags: vi.fn(() => narrative.metacognitiveFlags),
-    };
-    const sender = {
-      send: vi.fn().mockResolvedValue(undefined),
-    };
-
-    const nowSpy = vi.spyOn(Date, 'now');
-    try {
-      nowSpy.mockReturnValue(1_700_000_000_000);
-      void wireReflectionRuntime(
-        target,
-        scheduler,
-        agentLoop,
-        sender,
-        tempDir,
-      );
-
-      const dailyTask = scheduler.getTask('reflection:daily-review');
-      expect(dailyTask).toBeDefined();
-
-      nowSpy.mockReturnValue(1_700_000_000_000 + (dailyTask?.intervalMs ?? 0) + 1);
-      await scheduler.tick();
-
-      const deferredTask = scheduler.listTasks().find(task => task.id.startsWith('reflection-run:deferred:scheduled:daily-review'));
-      expect(deferredTask).toBeDefined();
-
-      nowSpy.mockReturnValue((deferredTask?.runAt ?? 0) + 1);
-      await scheduler.tick();
-
-      expect(agentLoop.waitForIdle).toHaveBeenCalledOnce();
-      expect(agentLoop.handleMessage).toHaveBeenCalledTimes(2);
-      expect(agentLoop.handleMessage.mock.calls[1]?.[0]?.channelId).toBe('internal:reflection:daily-review');
     } finally {
       nowSpy.mockRestore();
     }

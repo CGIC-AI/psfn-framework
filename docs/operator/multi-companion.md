@@ -70,20 +70,16 @@ generated: { by: "openwiki/0.4.3", at: "2026-08-28T13:30:04.287Z" }
 
 # Multi-Companion Operation
 
-This page is the operator-facing companion to the fleet topology page:
-<!-- openwiki: broken internal link [/openwiki/multi-companion.md] file "/openwiki/multi-companion.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-[multi-companion.md](/openwiki/multi-companion.md) documents the topology and
-isolation model in depth; this page documents what an operator must configure,
-provision, launch, and verify to run **one deployment hosting several peer
-companion cores**, and the surfaces that validate the running system. The
-canonical operations walkthrough lives in
-[`docs/multi-companion.md`](../../docs/multi-companion.md); process roles and
-the split-runtime shape are in [architecture.md](/openwiki/architecture.md);
+This page documents what an operator must configure, provision, launch, and
+verify to run **one deployment hosting several peer companion cores**, how the
+companions are isolated from each other, and the surfaces that validate the
+running system. Process roles and the split-runtime shape are in
+[../architecture.md](../architecture.md);
 the operator plane that administers the cluster is in
-[apps/garden.md](/openwiki/apps/garden.md); the Partner authority model that
+[../apps/garden.md](../apps/garden.md); the Partner authority model that
 signs per-companion Garden requests is in
-[operator/fleet-auth.md](/openwiki/operator/fleet-auth.md); deployment
-lifecycles are in [operations.md](/openwiki/operations.md).
+[fleet-auth.md](fleet-auth.md); deployment
+lifecycles are in [../operations.md](../operations.md).
 
 > **Terminology:** Per charter §8.12 (2026-07-20) the multi-companion system is
 > a **companion cluster**. "Fleet" persists only in code identifiers
@@ -236,6 +232,9 @@ one companion can never inherit another companion's policy owner file.
 - `verifyStartupFleetOwnerFiles` validates global owners once, then **every
   exact root from the resolved fleet** — the guard an operator runs against a
   cluster before rollout.
+- When every file is valid on its own, both also resolve each companion's
+  settings overlay and refuse a `modelPurposeSelection` slot that `models.json`
+  does not offer, as startup does.
 - `seedCompanionStartupOwnerFiles` seeds one new companion root from the
   canonical per-companion registry: existing destinations fail closed, and if a
   copy or validation fails only files created by that invocation are removed.
@@ -578,16 +577,11 @@ auth before any launch plan).
 
 ## Related pages
 
-<!-- openwiki: broken internal link [/openwiki/multi-companion.md] file "/openwiki/multi-companion.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [multi-companion.md](/openwiki/multi-companion.md) — fleet topology and the
-  full per-companion isolation surface catalogue
-- [apps/garden.md](/openwiki/apps/garden.md) — the operator plane, admission,
+- [../apps/garden.md](../apps/garden.md) — the operator plane, admission,
   and the fleet target registry
-- [operator/fleet-auth.md](/openwiki/operator/fleet-auth.md) — per-companion
+- [fleet-auth.md](fleet-auth.md) — per-companion
   human authorization and signed request capabilities
-- [architecture.md](/openwiki/architecture.md) — split runtime process roles
+- [../architecture.md](../architecture.md) — split runtime process roles
   and the gateway↔agent RPC contract
-- [operations.md](/openwiki/operations.md) — deployment lifecycles and what
+- [../operations.md](../operations.md) — deployment lifecycles and what
   survives every lifecycle operation
-- [`docs/multi-companion.md`](../../docs/multi-companion.md) — canonical
-  operations walkthrough for the cluster

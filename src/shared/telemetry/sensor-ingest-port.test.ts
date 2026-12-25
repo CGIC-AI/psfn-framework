@@ -67,42 +67,42 @@ function event(overrides: Partial<ExternalTelemetryEvent> = {}): ExternalTelemet
   };
 }
 
+function deliveriesFor(observation: ExternalTelemetryEvent) {
+  const resolution = resolveSharedSatelliteObservationDeliveries({ event: observation, registry });
+  if (!resolution?.ok) throw new Error('Expected the observation to be delivered');
+  return resolution.deliveries;
+}
+
 describe('resolveSharedSatelliteObservationDeliveries', () => {
   it('fans out a normalized presence observation only to exact recipients', () => {
-    const deliveries = resolveSharedSatelliteObservationDeliveries({
-      event: event(),
-      registry,
-    });
-    expect(deliveries?.map(delivery => delivery.companionId)).toEqual([
+    const deliveries = deliveriesFor(event());
+    expect(deliveries.map(delivery => delivery.companionId)).toEqual([
       PRIMARY,
       PRODUCTIVITY,
     ]);
-    expect(deliveries?.[0]?.event.payload).toEqual({
+    expect(deliveries[0]?.event.payload).toEqual({
       satelliteId: 'sat-kitchen',
       placeId: 'place.kitchen',
       present: true,
       confidence: 0.9,
     });
-    expect(deliveries?.[0]?.event.channelId).toBe(
+    expect(deliveries[0]?.event.channelId).toBe(
       'satellite-observation:sat-kitchen',
     );
   });
 
   it('strips caller-controlled session authority and normalizes location minimally', () => {
-    const deliveries = resolveSharedSatelliteObservationDeliveries({
-      event: event({
-        channelId: 'discord:private-session',
-        scope: 'location',
-        payload: {
-          satelliteId: 'sat-kitchen',
-          placeId: 'spoofed-place',
-          rawTrail: ['bedroom', 'office'],
-        },
-      }),
-      registry,
-    });
+    const deliveries = deliveriesFor(event({
+      channelId: 'discord:private-session',
+      scope: 'location',
+      payload: {
+        satelliteId: 'sat-kitchen',
+        placeId: 'spoofed-place',
+        rawTrail: ['bedroom', 'office'],
+      },
+    }));
     expect(deliveries).toHaveLength(1);
-    expect(deliveries?.[0]).toMatchObject({
+    expect(deliveries[0]).toMatchObject({
       companionId: PRODUCTIVITY,
       scope: 'location',
       event: {
@@ -116,7 +116,7 @@ describe('resolveSharedSatelliteObservationDeliveries', () => {
     });
   });
 
-  it('fails closed when authenticated origin does not match the satellite', () => {
+  it('refuses an authenticated origin that does not match the satellite', () => {
     expect(resolveSharedSatelliteObservationDeliveries({
       event: event({
         auth: {
@@ -126,17 +126,34 @@ describe('resolveSharedSatelliteObservationDeliveries', () => {
         },
       }),
       registry,
-    })).toEqual([]);
+    })).toMatchObject({ ok: false, type: 'satellite_principal_not_allowed' });
   });
 
-  it('fails closed instead of generically routing an unknown physical origin', () => {
+  it('refuses an unknown physical origin instead of routing it generically', () => {
     expect(resolveSharedSatelliteObservationDeliveries({
       event: event({
         source: 'sat-unknown',
         payload: { satelliteId: 'sat-unknown', present: true },
       }),
       registry,
-    })).toEqual([]);
+    })).toMatchObject({ ok: false, type: 'satellite_claim_not_registered' });
+  });
+
+  it('refuses an observation the shared-device policy lets nobody receive', () => {
+    const [satellite] = registry.satellites;
+    expect(resolveSharedSatelliteObservationDeliveries({
+      event: event({ scope: 'location' }),
+      registry: {
+        ...registry,
+        satellites: [{
+          ...satellite,
+          sharedDevice: {
+            ...satellite.sharedDevice!,
+            observationRecipients: [{ companionId: PRIMARY, scopes: ['presence'] }],
+          },
+        }],
+      },
+    })).toMatchObject({ ok: false, type: 'satellite_observation_no_recipient' });
   });
 
   it('falls through when the registry is disabled or the satellite is not shared', () => {
@@ -160,7 +177,7 @@ describe('resolveSharedSatelliteObservationDeliveries', () => {
     })).toBeNull();
   });
 
-  it('still fails closed for unauthenticated or non-admitted non-shared observations', () => {
+  it('also refuses unauthenticated or non-admitted observations of a non-shared satellite', () => {
     const nonSharedRegistry: SatelliteRegistryConfig = {
       ...registry,
       satellites: [{ ...registry.satellites[0], sharedDevice: undefined }],
@@ -168,7 +185,7 @@ describe('resolveSharedSatelliteObservationDeliveries', () => {
     expect(resolveSharedSatelliteObservationDeliveries({
       event: event({ auth: undefined }),
       registry: nonSharedRegistry,
-    })).toEqual([]);
+    })).toMatchObject({ ok: false, type: 'satellite_principal_not_allowed' });
     expect(resolveSharedSatelliteObservationDeliveries({
       event: event(),
       registry: {
@@ -181,7 +198,7 @@ describe('resolveSharedSatelliteObservationDeliveries', () => {
           }],
         }],
       },
-    })).toEqual([]);
+    })).toMatchObject({ ok: false, type: 'satellite_capability_not_allowed' });
   });
 
   it('requires the same authenticated endpoint to grant the normalized scope', () => {
@@ -207,7 +224,7 @@ describe('resolveSharedSatelliteObservationDeliveries', () => {
     expect(resolveSharedSatelliteObservationDeliveries({
       event: event(),
       registry: splitAuthorityRegistry,
-    })).toEqual([]);
+    })).toMatchObject({ ok: false, type: 'satellite_capability_not_allowed' });
     expect(resolveSharedSatelliteObservationDeliveries({
       event: event({
         scope: 'face',
@@ -217,7 +234,7 @@ describe('resolveSharedSatelliteObservationDeliveries', () => {
         },
       }),
       registry: splitAuthorityRegistry,
-    })).toEqual([]);
+    })).toMatchObject({ ok: false, type: 'satellite_capability_not_allowed' });
   });
 
   it('does not treat an observation recipient as an Emanation Member', () => {

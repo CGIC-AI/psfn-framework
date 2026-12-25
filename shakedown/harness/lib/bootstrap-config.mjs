@@ -4,6 +4,7 @@ import {
   statSync,
 } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { assertSocketPathFits } from '../../../src/test-support/unix-socket-path.ts';
 import { resolvePostgresTargetContract } from './bootstrap-postgres.mjs';
 
 const REQUIRED_ENV = [
@@ -54,6 +55,7 @@ const EXTERNAL_CHANNEL_ENV = [
   'CONFIRMATION_NTFY_TOPIC',
   'DEEPGRAM_API_KEY',
   'ELEVENLABS_API_KEY',
+  'SPEECH_SERVER_API_KEY',
   'FAL_API_KEY',
 ];
 
@@ -327,6 +329,16 @@ export function resolveBootstrapConfig(env = process.env) {
         );
       }
     }
+  }
+
+  // Same names and defaults as restart-split-runtime.sh. Left to the runtime, a
+  // path too long to listen on would surface only after the whole build.
+  for (const socketPath of [
+    env.ADMIN_TRANSPORT_SOCKET
+      || join(values.PSFN_TEMP_DIR, `garden-admin-${values.COMPANION_ID}.sock`),
+    env.GATEWAY_SOCKET || join(values.PSFN_TEMP_DIR, 'gateway.sock'),
+  ]) {
+    assertSocketPathFits(socketPath);
   }
 
   return {

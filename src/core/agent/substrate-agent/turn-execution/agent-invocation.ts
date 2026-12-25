@@ -1,4 +1,4 @@
-import type { AgentMessage } from '../../../../boundary/pi-agent/index.js';
+import { replaceAgentTranscript, type AgentMessage } from '../../../../boundary/pi-agent/index.js';
 import { isAgentRunActive } from '../../../../boundary/pi-agent/agent-loop-patch.js';
 import type { AssistantMessage, UserMessage } from '@earendil-works/pi-ai';
 import { enforceUntrustedCompactionGuard } from '../../../identity/prompt-composer.js';
@@ -348,10 +348,17 @@ function buildRuntimeFallbackProvenance(
   };
 }
 
+/**
+ * End the turn with a reply the runtime wrote itself. Whoever reads or hears the
+ * reply live follows the deltas and never gets the final message, so it is
+ * streamed too.
+ */
 function appendRuntimeFallbackAssistantMessage(
   runtime: TurnExecutionRuntime,
+  channelId: string,
+  correlation: CorrelationMetadata,
   content: string,
-): AssistantMessage {
+): void {
   const message: AssistantMessage = {
     role: 'assistant',
     content: [{ type: 'text', text: content }],
@@ -376,7 +383,11 @@ function appendRuntimeFallbackAssistantMessage(
     timestamp: Date.now(),
   };
   runtime.agent.state.messages = [...runtime.agent.state.messages, message];
-  return message;
+  void runtime.eventBus.emit('agent.stream.delta', {
+    ...runtime.withCorrelationPurpose(correlation, 'agent.turn.runtime_fallback'),
+    channelId,
+    text: content,
+  });
 }
 
 export async function invokeAgentForTurn(input: {
@@ -584,6 +595,10 @@ export async function invokeAgentForTurn(input: {
   const activeTools = readActiveTurnToolSchemas({
     state: { tools: runtime.getActiveTurnTools() },
   });
+  const registeredToolNames = [...new Set([
+    ...activeTools.map(tool => tool.name),
+    ...CANONICAL_FIRST_PARTY_TOOL_SURFACES.map(tool => tool.name),
+  ])];
   if (turnSnapshot.plan) {
     // Bind resolved tool definitions to the assembled context plan before the
     // snapshot is (re-)emitted and persisted. The current message is supplied
@@ -603,55 +618,6 @@ export async function invokeAgentForTurn(input: {
 
   const agentMessages: AgentMessage[] = piMessages;
 
-  let providerFirstOutputAt: number | null = null;
-  const unsubscribeFirstToken = runtime.eventBus.on('agent.provider.first_output', (event) => {
-    if (event.requestId !== requestId
-      || (event.channelId !== undefined && event.channelId !== message.channelId)
-      || providerFirstOutputAt != null) return;
-    providerFirstOutputAt = event.timestampMs;
-    markProviderFirstToken(event);
-    observability.emitObservedTurnStage('first-token', {
-      ttftMs: Math.max(0, event.timestampMs - startTime),
-      source: 'stream',
-    });
-  });
-
-  // The true provider wire body captured as-sent (bead hgw3-80f6). Keep the
-  // FIRST provider call of this turn — it carries the full initial context
-  // (system + history + current message + tools) that the recorded wire view
-  // represents; later tool-loop calls and the runtime-contradiction retry
-  // (a distinct requestId) are ignored.
-  let capturedWirePayload: LLMCapturedProviderWirePayload | undefined;
-  const unsubscribePayloadCaptured = runtime.eventBus.on('agent.provider.payload_captured', (event) => {
-    if (event.requestId !== requestId
-      || (event.channelId !== undefined && event.channelId !== message.channelId)
-      || capturedWirePayload !== undefined) return;
-    capturedWirePayload = event.payload;
-  });
-
-  const bridgeToken = runtime.bridge.setChannel(message.channelId, {
-    turnId,
-    requestId,
-    callType: turnCallType,
-    originType: turnCallType,
-    originStage: 'agent.turn.prompt',
-    purpose: 'agent.turn.prompt',
-  });
-  runtime.setActiveTurnContext(
-    turnCorrelationBase,
-    taskKind ?? null,
-    toolTurnOutcome.intent,
-    turnSessionIdentity,
-  );
-  let initialBridgeActive = true;
-  const clearInitialPromptContext = (): void => {
-    if (!initialBridgeActive) return;
-    initialBridgeActive = false;
-    unsubscribeFirstToken();
-    unsubscribePayloadCaptured();
-    runtime.bridge.clearChannel(bridgeToken);
-    runtime.clearActiveTurnContext();
-  };
   let promptVisionDeadlineAt = visionTurnDeadlineAt;
   let runtimeFallbackModel: string | null = null;
   let turnUserContentBuildResult: Awaited<ReturnType<typeof buildTurnUserContent>>;
@@ -677,10 +643,7 @@ export async function invokeAgentForTurn(input: {
       });
     }
   } catch (error) {
-    if (!isVisionTurn) {
-      clearInitialPromptContext();
-      throw error;
-    }
+    if (!isVisionTurn) throw error;
     const errorMessage = sanitizeDiagnosticText(toErrorMessage(error));
     log.warn('Vision content build failed; falling back to a text-only unavailable-image prompt', {
       channelId: message.channelId,
@@ -730,12 +693,17 @@ export async function invokeAgentForTurn(input: {
   // replaces the running turn's system prompt and transcript; replacing them
   // emptied the running turn's recorded tool calls, so the success-claim guard
   // rejected true completions (psfn-framework-97epu). No await separates this
-  // check from agent.prompt(), which claims the run synchronously.
+  // check from agent.prompt(), which claims the run synchronously. The stream
+  // bridge and the active turn context belong to the run as well: a refused
+  // turn that had entered them received the rest of the running turn's reply.
   if (isAgentRunActive(runtime.agent)) {
     throw new Error('Agent is already processing.');
   }
-  runtime.agent.state.systemPrompt = enforceUntrustedCompactionGuard(providerSystemPrompt);
-  runtime.agent.state.messages = historyMessages;
+  replaceAgentTranscript(
+    runtime.agent,
+    historyMessages,
+    enforceUntrustedCompactionGuard(providerSystemPrompt),
+  );
   mutableState.turnStartMessageIndex = runtime.agent.state.messages.length;
   if (turnSnapshot.promptContext?.providerObservability?.providerWireMessages) {
     // Live captures always carry the wire messages (prompt-assembly seeds them
@@ -767,6 +735,46 @@ export async function invokeAgentForTurn(input: {
     turnSnapshot.capturedAt = Date.now();
     observability.emitTurnSnapshotInBackground(turnSnapshot);
   }
+  let providerFirstOutputAt: number | null = null;
+  const unsubscribeFirstToken = runtime.eventBus.on('agent.provider.first_output', (event) => {
+    if (event.requestId !== requestId
+      || (event.channelId !== undefined && event.channelId !== message.channelId)
+      || providerFirstOutputAt != null) return;
+    providerFirstOutputAt = event.timestampMs;
+    markProviderFirstToken(event);
+    observability.emitObservedTurnStage('first-token', {
+      ttftMs: Math.max(0, event.timestampMs - startTime),
+      source: 'stream',
+    });
+  });
+
+  // The true provider wire body captured as-sent (bead hgw3-80f6). Keep the
+  // FIRST provider call of this turn — it carries the full initial context
+  // (system + history + current message + tools) that the recorded wire view
+  // represents; later tool-loop calls and the runtime-contradiction retry
+  // (a distinct requestId) are ignored.
+  let capturedWirePayload: LLMCapturedProviderWirePayload | undefined;
+  const unsubscribePayloadCaptured = runtime.eventBus.on('agent.provider.payload_captured', (event) => {
+    if (event.requestId !== requestId
+      || (event.channelId !== undefined && event.channelId !== message.channelId)
+      || capturedWirePayload !== undefined) return;
+    capturedWirePayload = event.payload;
+  });
+
+  const bridgeToken = runtime.bridge.setChannel(message.channelId, {
+    turnId,
+    requestId,
+    callType: turnCallType,
+    originType: turnCallType,
+    originStage: 'agent.turn.prompt',
+    purpose: 'agent.turn.prompt',
+  }, registeredToolNames);
+  runtime.setActiveTurnContext(
+    turnCorrelationBase,
+    taskKind ?? null,
+    toolTurnOutcome.intent,
+    turnSessionIdentity,
+  );
   try {
     markProviderRequest();
     await runWithVisionTurnTimeout({
@@ -795,7 +803,9 @@ export async function invokeAgentForTurn(input: {
       channelType: message.channelType,
       error: errorMessage,
     });
-    appendRuntimeFallbackAssistantMessage(runtime, buildVisionUnavailableAssistantReply(message));
+    appendRuntimeFallbackAssistantMessage(
+      runtime, message.channelId, turnCorrelationBase, buildVisionUnavailableAssistantReply(message),
+    );
     runtimeFallbackModel = RUNTIME_FALLBACK_MODEL;
     runtimeFallbackProvenance = buildRuntimeFallbackProvenance('runtime_nonfabricating_notice');
     fallbackDiagnostics = {
@@ -809,7 +819,10 @@ export async function invokeAgentForTurn(input: {
       },
     };
   } finally {
-    clearInitialPromptContext();
+    unsubscribeFirstToken();
+    unsubscribePayloadCaptured();
+    runtime.bridge.clearChannel(bridgeToken);
+    runtime.clearActiveTurnContext();
   }
   mutableState.turnMessages = runtime.agent.state.messages.slice(mutableState.turnStartMessageIndex);
   turnUsage = runtime.accumulateTurnUsage(mutableState.turnMessages);
@@ -853,8 +866,11 @@ export async function invokeAgentForTurn(input: {
 
     const preRetryTurnUsage = turnUsage;
     const strengthenedSystemPrompt = buildRuntimeDatetimeAnchorRetryPrompt(providerSystemPrompt);
-    runtime.agent.state.messages = historyMessages;
-    runtime.agent.state.systemPrompt = enforceUntrustedCompactionGuard(strengthenedSystemPrompt);
+    replaceAgentTranscript(
+      runtime.agent,
+      historyMessages,
+      enforceUntrustedCompactionGuard(strengthenedSystemPrompt),
+    );
 
     await runCorrectivePromptLifecycle({
       bridge: runtime.bridge,
@@ -863,6 +879,7 @@ export async function invokeAgentForTurn(input: {
       requestId: `${requestId}:runtime-contradiction-retry`,
       callType: turnCallType,
       originStage: 'agent.turn.runtime_contradiction_retry',
+      registeredToolNames,
       timeoutStage: 'agent_turn_runtime_contradiction_retry',
       deadlineAt: visionTurnDeadlineAt,
       onTimeout: () => runtime.agent.abort(),
@@ -954,10 +971,6 @@ export async function invokeAgentForTurn(input: {
   // gets one corrective prompt in the SAME turn (history is not reset, so
   // calls that already ran are never replayed). Text is never executed; a
   // second pseudo call is replaced by a non-fabricating runtime notice.
-  const registeredToolNames = [...new Set([
-    ...activeTools.map(tool => tool.name),
-    ...CANONICAL_FIRST_PARTY_TOOL_SURFACES.map(tool => tool.name),
-  ])];
   const pseudoToolCalls = runtimeFallbackModel === null
     ? detectPseudoToolCalls(responseText, registeredToolNames)
     : [];
@@ -976,6 +989,7 @@ export async function invokeAgentForTurn(input: {
       requestId: `${requestId}:pseudo-tool-call-correction`,
       callType: turnCallType,
       originStage: PSEUDO_TOOL_CALL_CORRECTION_STAGE,
+      registeredToolNames,
       timeoutStage: PSEUDO_TOOL_CALL_CORRECTION_STAGE,
       deadlineAt: visionTurnDeadlineAt,
       onTimeout: () => runtime.agent.abort(),
@@ -998,7 +1012,9 @@ export async function invokeAgentForTurn(input: {
     responseText = runtime.extractResponseText();
     const retryCleared = detectPseudoToolCalls(responseText, registeredToolNames).length === 0;
     if (!retryCleared) {
-      appendRuntimeFallbackAssistantMessage(runtime, PSEUDO_TOOL_CALL_CORRECTION);
+      appendRuntimeFallbackAssistantMessage(
+        runtime, message.channelId, turnCorrelationBase, PSEUDO_TOOL_CALL_CORRECTION,
+      );
       runtimeFallbackModel = RUNTIME_FALLBACK_MODEL;
       runtimeFallbackProvenance = buildRuntimeFallbackProvenance('runtime_nonfabricating_notice');
       responseModel = RUNTIME_FALLBACK_MODEL;
@@ -1075,6 +1091,7 @@ export async function invokeAgentForTurn(input: {
       requestId: `${requestId}:image-tool-correction`,
       callType: turnCallType,
       originStage: IMAGE_TOOL_CORRECTION_STAGE,
+      registeredToolNames,
       timeoutStage: IMAGE_TOOL_CORRECTION_STAGE,
       deadlineAt: visionTurnDeadlineAt,
       onTimeout: () => runtime.agent.abort(),
@@ -1137,7 +1154,7 @@ export async function invokeAgentForTurn(input: {
         error: toErrorMessage(error),
       });
     }
-    runtime.agent.state.messages = historyMessages;
+    replaceAgentTranscript(runtime.agent, historyMessages);
     mutableState.turnStartMessageIndex = runtime.agent.state.messages.length;
 
     const replayTransportContent = message.content.trim();
@@ -1155,6 +1172,7 @@ export async function invokeAgentForTurn(input: {
         requestId: `${requestId}:${requestSuffix}`,
         callType: turnCallType,
         originStage,
+        registeredToolNames,
         timeoutStage: originStage,
         deadlineAt: Date.now() + VISION_TURN_TIMEOUT_MS,
         onTimeout: () => runtime.agent.abort(),
@@ -1217,7 +1235,9 @@ export async function invokeAgentForTurn(input: {
         channelId: message.channelId,
         model: runtime.agent.state.model.id,
       });
-      appendRuntimeFallbackAssistantMessage(runtime, buildVisionUnavailableAssistantReply(message));
+      appendRuntimeFallbackAssistantMessage(
+        runtime, message.channelId, turnCorrelationBase, buildVisionUnavailableAssistantReply(message),
+      );
       runtimeFallbackApplied = true;
       runtimeFallbackModel = RUNTIME_FALLBACK_MODEL;
       runtimeFallbackProvenance = buildRuntimeFallbackProvenance('runtime_nonfabricating_notice');

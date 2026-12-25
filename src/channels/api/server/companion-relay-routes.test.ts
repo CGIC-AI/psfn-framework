@@ -12,7 +12,6 @@ import type { SubstrateMessage } from '../../../shared/contracts/runtime.js';
 import { deriveApiKeyPrincipalId } from '../../backplane/http/auth.js';
 import { parseSatelliteRegistryConfig } from '../../backplane/satellite-registry.js';
 import { CompanionEventRelay } from '../../backplane/companion-relay/relay.js';
-import { CompanionUiAudioOutputRelay } from '../../backplane/companion-ui-audio-output-relay.js';
 import {
   redactApprovalRequested,
   redactApprovalResolved,
@@ -21,7 +20,6 @@ import { ConfirmationQueue } from '../../../system/capabilities/confirmation-que
 import type { CompanionRelayAuditEntry } from './companion-relay-routes.js';
 import { CompanionStimulusIngress } from './companion-stimuli.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
-import type { CompanionUiAudioOutputFrame } from '../../../shared/contracts/companion-ui-audio-output.js';
 
 const API_KEY = 'companion-relay-test-key-b812ca4097ed536f';
 const OPERATOR_API_KEY = 'companion-relay-operator-key-517ab3fc902e6d84';
@@ -32,15 +30,6 @@ const EMOTION_QUERY = 'satelliteId=emotion-node&endpointId=emotion-endpoint&clai
 const EMOTION_SECONDARY_QUERY = 'satelliteId=emotion-node&endpointId=emotion-secondary&claimType=satellite-hub';
 const WAIT_TIMEOUT_MS = 2_000;
 const DEFAULT_COMPANION_ID = '11111111-1111-4111-8111-111111111111';
-const AUDIO_OUTPUT_HEADERS = {
-  ...AUTH,
-  'X-PSFN-Satellite-Claim-Type': 'satellite-hub',
-  'X-PSFN-Satellite-ID': 'hub-node',
-  'X-PSFN-Satellite-Endpoint-ID': 'hub-endpoint',
-  'X-PSFN-Satellite-Session-ID': 'browser-session-1',
-  'X-PSFN-Satellite-Capabilities': 'audio_output',
-};
-
 function endpointFixture(overrides: Record<string, unknown>): Record<string, unknown> {
   return {
     displayName: 'Test Endpoint',
@@ -70,7 +59,7 @@ const TEST_REGISTRY = parseSatelliteRegistryConfig({
       endpoints: [
         endpointFixture({
           endpointId: 'hub-endpoint',
-          maxCapabilities: ['text', 'touch', 'location', 'audio_output'],
+          maxCapabilities: ['text', 'touch', 'location'],
           telemetryScopes: ['approvals', 'artifacts', 'tool_activity'],
         }),
         endpointFixture({
@@ -250,7 +239,6 @@ describe('companion relay routes', () => {
   let server: ApiServer;
   let eventBus: EventBus;
   let relay: CompanionEventRelay;
-  let audioOutputRelay: CompanionUiAudioOutputRelay;
   let queue: ConfirmationQueue;
   let tempDir: string;
   let auditEntries: CompanionRelayAuditEntry[];
@@ -299,7 +287,6 @@ describe('companion relay routes', () => {
       previewRoots: [tempDir],
       maxPreviewBytes: 1_000,
     });
-    audioOutputRelay = new CompanionUiAudioOutputRelay(128 * 1024);
 
     server = new ApiServer({
       companionId: DEFAULT_COMPANION_ID,
@@ -320,7 +307,6 @@ describe('companion relay routes', () => {
       satelliteRegistry: TEST_REGISTRY,
       companionRelay: {
         relay,
-        audioOutput: audioOutputRelay,
         approvals: {
           resolve: (params) => queue.resolve(params),
           findHistory: (id) => queue.listHistory().find((entry) => entry.id === id) ?? null,
@@ -404,70 +390,6 @@ describe('companion relay routes', () => {
       );
       expect(res.status).toBe(403);
       expect(res.body).toContain('companion_relay_not_registered');
-    });
-  });
-
-  describe('Companion UI audio output', () => {
-    it('publishes strict Hub brackets to the exact authenticated session binding', async () => {
-      const frames: CompanionUiAudioOutputFrame[] = [];
-      const unsubscribe = audioOutputRelay.subscribe({
-        binding: {
-          companionId: DEFAULT_COMPANION_ID,
-          principalId: HUB_PRINCIPAL_ID,
-          satelliteId: 'hub-node',
-          endpointId: 'hub-endpoint',
-          claimType: 'satellite-hub',
-          sessionId: 'browser-session-1',
-        },
-        onFrame: frame => frames.push(frame),
-      });
-
-      for (const frame of [
-        { type: 'text', data: 'audio-init' },
-        { type: 'audio', data: 'AQID' },
-        { type: 'text', data: 'audio-end' },
-      ] as const) {
-        const response = await request(
-          port,
-          'POST',
-          '/v1/companion/audio-output',
-          frame,
-          AUDIO_OUTPUT_HEADERS,
-        );
-        expect(response.status).toBe(202);
-        expect(JSON.parse(response.body)).toEqual({ accepted: true });
-      }
-
-      expect(frames).toEqual([
-        { type: 'text', data: 'audio-init' },
-        { type: 'audio', data: 'AQID' },
-        { type: 'text', data: 'audio-end' },
-      ]);
-      unsubscribe();
-    });
-
-    it('rejects malformed frames and claims without the audio_output ceiling', async () => {
-      const malformed = await request(
-        port,
-        'POST',
-        '/v1/companion/audio-output',
-        { type: 'audio', data: 'not base64' },
-        AUDIO_OUTPUT_HEADERS,
-      );
-      expect(malformed.status).toBe(400);
-
-      const denied = await request(
-        port,
-        'POST',
-        '/v1/companion/audio-output',
-        { type: 'text', data: 'audio-init' },
-        {
-          ...AUDIO_OUTPUT_HEADERS,
-          'X-PSFN-Satellite-Capabilities': 'text',
-        },
-      );
-      expect(denied.status).toBe(403);
-      expect(denied.body).toContain('companion_audio_output_not_allowed');
     });
   });
 
@@ -656,6 +578,39 @@ describe('companion relay routes', () => {
 
       emotionStream.close();
       hubStream.close();
+    });
+
+    it('streams embodiment.action only to an emotion-scoped endpoint that advertised embodiment.v1', async () => {
+      const shows = await openSseStream(port, `/v1/companion/events?${EMOTION_QUERY}&caps=embodiment.v1`, AUTH);
+      const deployed = await openSseStream(port, `/v1/companion/events?${EMOTION_SECONDARY_QUERY}&caps=approvals.v2`, AUTH);
+      const withoutScope = await openSseStream(port, `/v1/companion/events?${HUB_QUERY}&caps=embodiment.v1`, AUTH);
+      const payload = {
+        id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
+        provenance: 'automatic' as const,
+        expression: 'joy' as const,
+        intensity: 0.8,
+        pose: 'mood' as const,
+        holdMs: 12_000,
+        timestamp: new Date(nowMs).toISOString(),
+      };
+      await eventBus.emit('companion.embodiment.action', { payload, timestamp: Date.now() });
+      // Later frames prove that the other two streams were live meanwhile.
+      await eventBus.emit('companion.emotion.snapshot', { payload: snapshotFixture(), timestamp: Date.now() });
+      await eventBus.emit('companion.tool.activity', {
+        payload: { id: 'call-e', tool: 'shell', phase: 'started', timestamp: new Date(nowMs).toISOString() },
+        timestamp: Date.now(),
+      });
+      await waitFor(() => shows.frames.length >= 2, 'embodiment stream frames');
+      await waitFor(() => deployed.frames.length >= 1, 'deployed stream frame');
+      await waitFor(() => withoutScope.frames.length >= 1, 'unscoped stream frame');
+
+      const kindsOf = (stream: { frames: Array<{ data: string }> }) => stream.frames
+        .map(frame => (JSON.parse(frame.data) as { kind: string }).kind);
+      expect(kindsOf(shows)).toEqual(['embodiment.action', 'emotion.snapshot']);
+      expect((JSON.parse(shows.frames[0]!.data) as { payload: unknown }).payload).toEqual(payload);
+      expect(kindsOf(deployed)).toEqual(['emotion.snapshot']);
+      expect(kindsOf(withoutScope)).toEqual(['tool.activity']);
+      for (const stream of [shows, deployed, withoutScope]) stream.close();
     });
 
     it('isolates a disconnected emotion consumer without disturbing another emotion consumer', async () => {

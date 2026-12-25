@@ -531,7 +531,15 @@ export interface SubstrateConfig {
   elevenLabsApiKey?: string;
   elevenLabsVoiceId?: string;
   elevenLabsModelId?: string;
+  /** Scribe realtime model; elevenLabsModelId is the text-to-speech model. */
+  elevenLabsSttModelId?: string;
   elevenLabsEndpointBase?: string;
+  /** Base URL of the operator's own speech server (Parakeet STT, OmniVoice TTS). */
+  speechServerUrl?: string;
+  speechServerApiKey?: string;
+  speechServerSttModel?: string;
+  speechServerTtsModel?: string;
+  speechServerVoice?: string;
   falApiKey?: string;
   comfyUiBaseUrl?: string;
   imageProvider?: ImageProvider;
@@ -659,6 +667,7 @@ export const CORE_SECRET_BEARING_CONFIG_KEYS = [
   'openRouterApiKeyRef',
   'deepgramApiKey',
   'elevenLabsApiKey',
+  'speechServerApiKey',
   'falApiKey',
 ] as const;
 
@@ -675,6 +684,7 @@ export interface CoreSubstrateConfig extends SubstrateConfig {
   openRouterApiKeyRef?: never;
   deepgramApiKey?: never;
   elevenLabsApiKey?: never;
+  speechServerApiKey?: never;
   falApiKey?: never;
 }
 
@@ -690,6 +700,7 @@ export function sanitizeCoreSubstrateConfig(config: SubstrateConfig): CoreSubstr
     openRouterApiKeyRef: _openRouterApiKeyRef,
     deepgramApiKey: _deepgramApiKey,
     elevenLabsApiKey: _elevenLabsApiKey,
+    speechServerApiKey: _speechServerApiKey,
     falApiKey: _falApiKey,
     ...coreConfig
   } = config;

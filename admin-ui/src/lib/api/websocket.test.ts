@@ -158,6 +158,35 @@ describe('ReconnectingWebSocket failures', () => {
     socket.close();
   });
 
+  it('renews a permission that ran out at once, and waits when it was refused from the start', async () => {
+    vi.useFakeTimers();
+    const socket = new ReconnectingWebSocket('/api/admin/events', 5_000);
+    const latest = (): FakeWebSocket => FakeWebSocket.instances.at(-1)!;
+    const serve = (): void => {
+      latest().readyState = FakeWebSocket.OPEN;
+      latest().onopen?.();
+    };
+
+    socket.connect();
+    serve();
+    await vi.advanceTimersByTimeAsync(30_000);
+    // The gateway's words. The Garden's own timer says it differently, and either of the two may be first.
+    latest().emitClose(1008, 'fleet_capability_expired');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(socket.connectionError).toBeNull();
+
+    // A clock that disagrees must not become a storm of connections.
+    serve();
+    latest().emitClose(1008, 'Fleet capability expired');
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(socket.connectionError).toMatchObject({ code: 1008 });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    socket.close();
+  });
+
   it('tears down a pending connection without opening or scheduling a retry', async () => {
     vi.useFakeTimers();
     let rejectPreparation: ((error: Error) => void) | undefined;

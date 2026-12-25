@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { loadAgentConfig } from '../../../system/config/load-config.js';
 import { hydrateJsonBackedRuntimeConfig } from '../../../system/config/runtime-config.js';
@@ -169,6 +170,39 @@ describe('ICP certification production-shape fixture', () => {
       }).backgroundWorkWelfare).toEqual(DEFAULT_BACKGROUND_WORK_WELFARE_CONFIG);
     }
     expect(existsSync(fixture.artifactsPath)).toBe(false);
+  });
+
+  it('refuses a temp directory too deep for its sockets and leaves nothing in it', () => {
+    const base = mkdtempSync(join(tmpdir(), 'icp-deep-'));
+    const deep = join(base, 'd'.repeat(80));
+    mkdirSync(deep);
+    vi.stubEnv('TMPDIR', deep);
+    try {
+      expect(() => {
+        fixture = createIcpCertificationFixture({
+          databaseUrl: 'postgres://certification:8af35109b4dc6e27c90281e5ad7463bf@127.0.0.1:5432/certification',
+        });
+      }).toThrow(/^Unix socket path is \d+ bytes, the limit is 107: .*garden-admin-/);
+      expect(readdirSync(deep)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a 30-byte temp directory room for its sockets', () => {
+    fixture = createIcpCertificationFixture({
+      databaseUrl: 'postgres://certification:8af35109b4dc6e27c90281e5ad7463bf@127.0.0.1:5432/certification',
+    });
+
+    const socketPaths = [
+      fixture.gatewaySocketPath,
+      ...fixture.companions.map(companion => companion.env.ADMIN_TRANSPORT_SOCKET!),
+    ];
+    for (const socketPath of socketPaths) {
+      const belowTempDir = Buffer.byteLength(socketPath) - Buffer.byteLength(tmpdir());
+      expect(belowTempDir + 30, socketPath).toBeLessThanOrEqual(107);
+    }
   });
 
   it('can boot the canonical owner surface with autonomous initiation disabled', () => {

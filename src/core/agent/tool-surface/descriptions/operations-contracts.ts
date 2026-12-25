@@ -88,7 +88,7 @@ export const OPERATIONS_TOOL_CONTRACTS = {
         id: 'update_template', requiredAnyOf: [['template_id'], ['id', 'name', 'prompt', 'interval_ms']],
         rule: 'template_id updates an existing template; the id branch creates a new template',
       }),
-      action('run_template', ['template_id'], ['defer_if_busy']),
+      action('run_template', ['template_id']),
       action('schedule_prompt', ['name', 'prompt'], [], { id: 'schedule_prompt', requiredAnyOf: [['delay_minutes'], ['run_at']], rule: 'supply exactly one timing field' }),
     ],
     output: 'It returns durable identifiers or run state and does not replace untimed active commitments managed through concerns.',

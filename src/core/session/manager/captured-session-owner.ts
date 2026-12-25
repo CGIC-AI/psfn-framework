@@ -12,6 +12,7 @@ import type { ConversationScope, ConversationScopeSpeaker } from '../conversatio
 import type {
   AutoCompactionBetweenTurnsParams,
   AutoCompactionRecentEntriesCaptureParams,
+  BoundedSnapshotOptions,
   SessionManagerTypeSurface,
 } from './session-manager-type-surface.js';
 
@@ -91,6 +92,7 @@ export interface CapturedSessionReadOperations {
   getRecentMessagesAtOrBefore: (
     maxEntryId: number,
     limit: number,
+    options?: BoundedSnapshotOptions,
   ) => SessionEntry[];
   getRoleEnvelopeRefsForEntries: (
     sessionEntryIds: readonly number[],
@@ -295,9 +297,13 @@ export class CapturedSessionReads {
     return this.operations.getRecentMessages(limit);
   }
 
-  getRecentMessagesAtOrBefore(maxEntryId: number, limit: number): SessionEntry[] {
+  getRecentMessagesAtOrBefore(
+    maxEntryId: number,
+    limit: number,
+    options?: BoundedSnapshotOptions,
+  ): SessionEntry[] {
     this.assertScope('CapturedSessionReads.getRecentMessagesAtOrBefore');
-    return this.operations.getRecentMessagesAtOrBefore(maxEntryId, limit);
+    return this.operations.getRecentMessagesAtOrBefore(maxEntryId, limit, options);
   }
 
   getRoleEnvelopeRefsForEntries(sessionEntryIds: readonly number[]): string[] {

@@ -23,12 +23,14 @@ describe('durable operational metadata', () => {
     const logsDir = root();
     configureOperationalLogPersistence({ logsDir, process: 'gateway', retentionDays: 30 });
     try {
-      logger.info('LLM request completed', { providerResponseId: 'gen-example', servingProvider: 'Example Provider', totalTokens: 100, body: 'private reply', requestId: 'request-example' });
+      logger.info('LLM request completed', { providerResponseId: 'gen-example', servingProvider: 'Example Provider', totalTokens: 100, body: 'private reply', requestId: 'review:555000111#2026_9_13_1:1', channelId: 'telegram:555000111' });
       logger.debug('Debug event is disabled');
       const history = readOperationalLogHistory(getOperationalLogDirectory()!, { sinceMs: 0, untilMs: Date.now(), limit: 10 });
       expect(history.records).toHaveLength(1);
-      expect(history.records[0]?.context).toEqual({ providerResponseId: 'gen-example', servingProvider: 'Example Provider', totalTokens: 100, requestId: 'request-example' });
-      expect(JSON.stringify(history)).not.toContain('private reply');
+      expect(history.records[0]?.context).toEqual({ providerResponseId: 'gen-example', servingProvider: 'Example Provider', totalTokens: 100, requestId: 'sha256:044a106d5d2f4347' });
+      const persisted = readFileSync(join(getOperationalLogDirectory()!, readdirSync(getOperationalLogDirectory()!)[0]!), 'utf8');
+      expect(JSON.parse(persisted).metadata).toMatchObject({ requestId: history.records[0]?.context?.requestId, channelId: 'sha256:76afc7a692bfcdf0' });
+      expect(persisted).not.toMatch(/private reply|555000111/);
       const diagnostics = buildRuntimeDiagnosticsSnapshot({ logsDir, includeFileLogs: true });
       expect(diagnostics.fileLogs).toMatchObject({ status: 'available', directory: getOperationalLogDirectory(), records: history.records });
     } finally {
@@ -55,15 +57,15 @@ describe('durable operational metadata', () => {
     const store = new OperationalLogStore({ logsDir: root(), process: 'agent', companionId: 'companion-a', retentionDays: 30, now: () => NOW });
     store.record({ observedAt: NOW, level: 'error', message: 'Background action failed', source: 'in_process' }, {
       eligibility: { thoughtCount: 3, blockedBy: ['foreground_active'], available: false },
-      error: new AggregateError([new Error('lease renewal rejected')], 'background finalization failed'),
+      error: new AggregateError([new RangeError('lease renewal rejected')], 'background finalization failed'),
       raw: { prompt: 'private prompt', response: { content: 'private response' }, authorization: 'Bearer private-credential' },
     });
     store.close();
     const body = readFileSync(join(store.directory, readdirSync(store.directory)[0]!), 'utf8');
     const record = JSON.parse(body);
     expect(record.metadata.eligibility).toEqual({ thoughtCount: 3, blockedBy: ['foreground_active'], available: false });
-    expect(record.metadata.error.errors[0]).toEqual({ name: 'Error', summary: '[REDACTED_ERROR_DETAIL]' });
-    expect(body).not.toMatch(/private prompt|private response|private-credential/);
+    expect(record.metadata.error).toBe('AggregateError RangeError [REDACTED_ERROR_DETAIL]');
+    expect(body).not.toMatch(/private prompt|private response|private-credential|lease renewal|finalization/);
   });
 
   it('persists numeric extraction telemetry under message-shaped keys without unmasking text (d5e0p.18)', () => {

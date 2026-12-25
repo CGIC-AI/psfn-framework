@@ -701,6 +701,20 @@ describe('WikiRetrievalService cached snapshot (mmo9.7.4 — off the foreground 
     expect(snapshot).toMatchObject({ refreshStatus: 'ready', block: '', contextClass: null });
   });
 
+  it('never runs for a companion DM: a page does not say which conversation it came from (2dkv1)', async () => {
+    const projection = countingProjection([makeMatch({ chunkText: 'Rowan told me about the move.' })]);
+    const embedding = { ...fakeEmbedding, embed: vi.fn(fakeEmbedding.embed) };
+    const service = new WikiRetrievalService({ projection, embedding, getSettings: () => makeSettings() });
+    const siblingRequest = {
+      ...request,
+      channelId: 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    };
+    expect(await service.refreshWikiContextBlock(siblingRequest)).toBeNull();
+    expect(service.getWikiContextBlock(siblingRequest)).toMatchObject({ refreshStatus: 'ready', block: '' });
+    expect(embedding.embed).not.toHaveBeenCalled();
+    expect((fromAny(projection.search))).not.toHaveBeenCalled();
+  });
+
   it('refresh populates the cache; a warm read returns the byte-identical block (AC d)', async () => {
     const match = makeMatch({ chunkText: 'Gateways are separate from Garden.' });
     const service = new WikiRetrievalService({

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SatelliteHubWebSocketLike } from './client.js';
 import { HubStreamStore } from '../stream/hub-stream.js';
+import { deriveOperationalTraces } from '../traces.js';
 import { CompanionGatewayClient } from './gateway-client.js';
 import { parseCompanionUiAudioChunk } from '../../../../src/shared/contracts/companion-ui-audio.js';
 
@@ -16,6 +17,8 @@ class FakeSocket implements SatelliteHubWebSocketLike {
   }
 
   close(code?: number, reason?: string): void {
+    // As a browser does. Thrown out of a timer or a message, it is seen by nobody.
+    if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) throw new DOMException(`${code} may not be sent`, 'InvalidAccessError');
     this.closeCalls.push([code, reason]);
     this.readyState = 3;
     this.dispatch('close');
@@ -58,6 +61,24 @@ const READY = Object.freeze({
   telemetryScopes: ['status', 'approvals', 'artifacts', 'tool_activity'],
   eventCapabilities: ['approvals.v2'],
 });
+
+function framesOf(socket: FakeSocket): Array<Record<string, unknown>> {
+  return socket.sent.filter(frame => typeof frame === 'string').map(frame => JSON.parse(frame) as Record<string, unknown>);
+}
+
+/** Whether the page asks for her voice, each time it says what it wants. */
+function speechAsked(socket: FakeSocket): boolean[] {
+  return framesOf(socket).filter(frame => frame.type === 'session.configure')
+    .map(frame => (frame.eventCapabilities as string[]).includes('speech.v1'));
+}
+
+const audioFrame = (type: string, requestId: string) => ({ schemaVersion: 1, type, requestId });
+
+async function microphoneOn(client: CompanionGatewayClient, socket: FakeSocket, requestId: string): Promise<void> {
+  const starting = client.pcmAudio.start();
+  socket.message(audioFrame('audio.ready', requestId));
+  await starting;
+}
 
 async function connectClient(
   socket: FakeSocket,
@@ -127,7 +148,7 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     client.sendUserText('hello');
     for (const frame of frames) socket.message(frame);
     await flushAsyncMessage();
-    expect(socket.closeCalls.at(-1)?.[0]).toBe(1002);
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(4002);
   });
 
   it('fails closed on a delta after the terminal result', async () => {
@@ -137,7 +158,7 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     socket.message(reply('turn-1', 'done'));
     socket.message(delta('turn-1', 0, 'stale'));
     await flushAsyncMessage();
-    expect(socket.closeCalls.at(-1)?.[0]).toBe(1002);
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(4002);
   });
 
   it('stops rendering an interrupted reply, accepts its cancelled terminal and serves the next request', async () => {
@@ -171,6 +192,67 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     store.destroy();
   });
 
+  // psfn-framework-glipp: a session without audio output has typed replies to
+  // stop, but no speech to talk over and no right to stop a shard.
+  const TEXT_READY = Object.freeze({ ...STREAMING_READY, capabilities: ['text', 'touch'] });
+
+  it('stops the reply that is running, in the order the companion answers', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['touch-1', 'turn-1', 'stop-1', 'stop-2'], TEXT_READY);
+    const store = new HubStreamStore(client);
+    expect(client.snapshot().session.capabilities?.control).toEqual(['interrupt', 'approvals', 'touch']);
+    client.sendTouchInteraction({ kind: 'headpat', region: 'head', count: 1, durationMs: 20 });
+    client.sendUserText('and a question', { interrupt: true });
+    socket.message(delta('touch-1', 0, 'Purr'));
+    await flushAsyncMessage();
+
+    client.interrupt();
+    client.interrupt();
+    client.interrupt();
+    expect(socket.sent.slice(2).map(frame => JSON.parse(String(frame)))).toMatchObject([
+      { requestId: 'stop-1', resource: 'conversation.interrupt', body: { interactionId: 'touch-1' } },
+      { requestId: 'stop-2', resource: 'conversation.interrupt', body: { interactionId: 'turn-1' } },
+    ]);
+    expect(socket.sent).toHaveLength(4);
+    // Text still in flight for either stopped reply is dropped.
+    socket.message(delta('touch-1', 1, ' purr'));
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'touch-1', ok: false, error: { code: 'cancelled' } });
+    socket.message(delta('turn-1', 0, 'Well'));
+    await flushAsyncMessage();
+    expect(store.snapshot().liveAssistant).toBeNull();
+    expect(socket.closeCalls).toEqual([]);
+    store.destroy();
+  });
+
+  it('has nothing to stop once a text-only reply is complete, and leaves shard replies alone', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['turn-1', 'list-1', 'history-1', 'shard-turn-1'], TEXT_READY);
+    client.sendUserText('hello');
+    socket.message(reply('turn-1', 'Hello there'));
+    await flushAsyncMessage();
+    client.interrupt();
+    expect(socket.sent).toHaveLength(1);
+
+    client.refreshShards();
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'list-1', ok: true, result: [
+      { shardId: 'a', label: 'Shard', purpose: 'Bounded task', availability: 'available', startedAt: 1 },
+    ] });
+    await flushAsyncMessage();
+    client.selectShard('a');
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'history-1', ok: true, result: [] });
+    await flushAsyncMessage();
+    client.sendUserText('question for the shard');
+    client.interrupt();
+    expect(socket.sent.map(frame => (JSON.parse(String(frame)) as { resource: string }).resource)).toEqual([
+      'conversation.interact', 'shards.list', 'shards.history', 'shards.interact',
+    ]);
+  });
+
+  it('offers no stop control to a session that cannot send text', async () => {
+    const client = await connectClient(new FakeSocket(), [], { ...STREAMING_READY, capabilities: ['touch'] });
+    expect(client.snapshot().session.capabilities?.control).toEqual(['approvals', 'touch']);
+  });
+
   it('reads the granted thread history and hydrates the main thread once', async () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, ['history-1'], STREAMING_READY);
@@ -191,6 +273,33 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     store.destroy();
   });
 
+  it('accepts a pending mark on a message to the companion and nowhere else', async () => {
+    const read = async (message: Record<string, unknown>) => {
+      const socket = new FakeSocket();
+      const client = await connectClient(socket, ['history-1'], STREAMING_READY);
+      const histories: unknown[] = [];
+      client.on('history', event => histories.push(event.messages));
+      client.readThreadHistory();
+      socket.message({ schemaVersion: 1, type: 'result', requestId: 'history-1', ok: true, result: [message] });
+      await flushAsyncMessage();
+      return { histories, closes: socket.closeCalls };
+    };
+    const question = { role: 'user', content: 'still asking', createdAt: 1, pending: true };
+    await expect(read(question)).resolves.toEqual({ histories: [[question]], closes: [] });
+    for (const message of [{ ...question, pending: false }, { ...question, role: 'assistant' }]) {
+      const { histories, closes } = await read(message);
+      expect(histories).toEqual([]);
+      expect(closes.at(-1)?.[0]).toBe(4002);
+    }
+  });
+
+  it('does not ask for the history over a socket that is closing', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['history-1'], STREAMING_READY);
+    socket.readyState = 2;
+    expect(client.canReadThreadHistory()).toBe(false);
+  });
+
   it('does not request history unless the gateway granted it, and rejects malformed history', async () => {
     const plain = new FakeSocket();
     const plainClient = await connectClient(plain, ['history-1']);
@@ -206,106 +315,389 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
       { role: 'system', content: 'not a thread message', createdAt: 1 },
     ] });
     await flushAsyncMessage();
-    expect(socket.closeCalls.at(-1)?.[0]).toBe(1002);
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(4002);
+  });
+});
+
+describe('hearing her replies', () => {
+  it('asks for them only while the page wants them, beside her movements', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket);
+    const asked = () => socket.sent.map(frame => JSON.parse(String(frame)).eventCapabilities.slice(3));
+    client.setSpeechWanted('always');
+    client.setSpeechWanted('always');
+    client.setBodyShown(true);
+    client.setSpeechWanted('conversation');
+    expect(asked()).toEqual([['speech.v1'], ['embodiment.v1', 'speech.v1'], ['embodiment.v1']]);
+    const granted = { ...READY, eventCapabilities: ['approvals.v2', 'speech.v1'] };
+    socket.message(granted);
+    await flushAsyncMessage();
+    expect(client.snapshot().session.eventCapabilities).toEqual(granted.eventCapabilities);
+    expect(socket.closeCalls).toEqual([]);
+  });
+
+  it('asks from microphone-on until a message is written, and keeps asking while the last words are answered', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1', 'touch-1', 'touch-2', 'typed-1']);
+    await microphoneOn(client, socket, 'mic-1');
+    expect(framesOf(socket).map(frame => frame.type)).toEqual(['session.configure', 'audio.start']);
+    const stopping = client.pcmAudio.stop();
+    // Pats her while the last words are still being written down, and while she thinks about them.
+    const pat = { kind: 'headpat', region: 'head', count: 1, durationMs: 20 } as const;
+    client.sendTouchInteraction(pat);
+    socket.message(audioFrame('audio.stopped', 'mic-1'));
+    await stopping;
+    socket.message(audioFrame('audio.turn.started', 'mic-1'));
+    await flushAsyncMessage();
+    client.sendTouchInteraction(pat);
+    socket.message(audioFrame('audio.turn.ended', 'mic-1'));
+    await flushAsyncMessage();
+    expect(speechAsked(socket)).toEqual([true]);
+    client.sendUserText('and now in writing');
+    expect(speechAsked(socket)).toEqual([true, false]);
+    // Before the message, so that the gateway knows how its reply will be read.
+    expect(framesOf(socket).at(-1)).toMatchObject({ requestId: 'typed-1' });
+    expect(socket.closeCalls).toEqual([]);
+  });
+
+  it('goes on asking after the microphone while replies are read aloud anyway', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1', 'typed-1']);
+    client.setSpeechWanted('always');
+    await microphoneOn(client, socket, 'mic-1');
+    const stopping = client.pcmAudio.stop();
+    socket.message(audioFrame('audio.stopped', 'mic-1'));
+    await stopping;
+    client.sendUserText('and now in writing');
+    expect(speechAsked(socket)).toEqual([true]);
+  });
+
+  it('never asks for a voice that the page cannot play, or that somebody has muted', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1', 'mic-2']);
+    client.setSpeechWanted('never');
+    await microphoneOn(client, socket, 'mic-1');
+    expect(speechAsked(socket)).toEqual([]);
+    client.setSpeechWanted('conversation');
+    client.setSpeechWanted('never');
+    expect(speechAsked(socket)).toEqual([true, false]);
+  });
+
+  it('stops the spoken turn and her voice after the microphone went off', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1']);
+    await microphoneOn(client, socket, 'mic-1');
+    const stopping = client.pcmAudio.stop();
+    socket.message(audioFrame('audio.stopped', 'mic-1'));
+    await stopping;
+    socket.message(audioFrame('audio.turn.started', 'mic-1'));
+    await flushAsyncMessage();
+    socket.sent.length = 0;
+    client.interrupt();
+    expect(framesOf(socket)[0]).toEqual(audioFrame('audio.interrupt', 'mic-1'));
+    expect(speechAsked(socket)).toEqual([false]);
+    socket.message(audioFrame('audio.turn.ended', 'mic-1'));
+    await flushAsyncMessage();
+    expect(socket.closeCalls).toEqual([]);
+  });
+
+  it('stops the voice of a touch', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['touch-1', 'stop-1']);
+    client.sendTouchInteraction({ kind: 'headpat', region: 'head', count: 1, durationMs: 20 });
+    socket.message(reply('touch-1', 'Purr.'));
+    await flushAsyncMessage();
+    client.interrupt();
+    expect(framesOf(socket).at(-1)).toMatchObject({ resource: 'conversation.interrupt', body: { interactionId: 'touch-1' } });
+  });
+
+  it('loses the microphone, not the connection, when speech cannot be transcribed', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1', 'mic-2', 'mic-3', 'mic-4', 'typed-1']);
+    const inbound = vi.fn();
+    client.on('inbound', ({ message }) => inbound(message));
+    const failed = (requestId: string) => { socket.message(audioFrame('audio.failed', requestId)); };
+    const lost = { name: 'PcmAudioNotUnderstoodError' };
+
+    // It could not even begin.
+    const starting = client.pcmAudio.start();
+    failed('mic-1');
+    await expect(starting).rejects.toMatchObject(lost);
+
+    // While it listens: every chunk on its way, the next one, and the page that switches it off.
+    await microphoneOn(client, socket, 'mic-2');
+    const chunk = client.pcmAudio.write(new Uint8Array(640));
+    failed('mic-2');
+    await expect(chunk).rejects.toMatchObject(lost);
+    await expect(client.pcmAudio.write(new Uint8Array(640))).rejects.toMatchObject(lost);
+    await expect(client.pcmAudio.stop()).rejects.toMatchObject(lost);
+    expect(inbound).toHaveBeenLastCalledWith({ type: 'message', data: { role: 'user', content: '', live: true } });
+
+    // After it went off, with the next one waiting for it.
+    await microphoneOn(client, socket, 'mic-3');
+    const last = client.pcmAudio.write(new Uint8Array(640));
+    const stopping = client.pcmAudio.stop();
+    const again = client.pcmAudio.start();
+    socket.message({ ...audioFrame('audio.ack', 'mic-3'), sequence: 0 });
+    await last;
+    failed('mic-3');
+    await expect(stopping).rejects.toMatchObject(lost);
+    await flushAsyncMessage();
+    socket.message(audioFrame('audio.ready', 'mic-4'));
+    await again;
+
+    client.sendUserText('and in writing');
+    expect(framesOf(socket).at(-1)).toMatchObject({ requestId: 'typed-1' });
+    expect(socket.closeCalls).toEqual([]);
+  });
+
+  it('takes live words back when the gateway says that they were none, and no other empty message', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket);
+    const store = new HubStreamStore(client);
+    const message = (data: Record<string, unknown>) => {
+      socket.message({ schemaVersion: 1, type: 'event', event: { type: 'message', data } });
+    };
+    message({ role: 'user', content: 'mm', live: true });
+    await flushAsyncMessage();
+    expect(store.snapshot().liveUser?.content).toBe('mm');
+    message({ role: 'user', content: '', live: true });
+    await flushAsyncMessage();
+    expect(store.snapshot().liveUser).toBeNull();
+    expect(socket.closeCalls).toEqual([]);
+
+    message({ role: 'user', content: '', final: true });
+    await flushAsyncMessage();
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(4002);
+    store.destroy();
+  });
+
+  it('waits for the last words before it listens again', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1', 'mic-2']);
+    await microphoneOn(client, socket, 'mic-1');
+    const stopping = client.pcmAudio.stop();
+    const again = client.pcmAudio.start();
+    expect(framesOf(socket).filter(frame => frame.type === 'audio.start')).toHaveLength(1);
+    socket.message(audioFrame('audio.stopped', 'mic-1'));
+    await stopping;
+    await flushAsyncMessage();
+    socket.message(audioFrame('audio.ready', 'mic-2'));
+    await again;
+    // The answer to what was said into the first microphone comes while the second one listens.
+    socket.message(audioFrame('audio.turn.started', 'mic-1'));
+    socket.message(audioFrame('audio.turn.ended', 'mic-1'));
+    await flushAsyncMessage();
+    expect(socket.closeCalls).toEqual([]);
+  });
+
+  it.each([
+    ['a turn of a stream it never opened', [audioFrame('audio.turn.started', 'mic-other')]],
+    ['two turns at once', [audioFrame('audio.turn.started', 'mic-1'), audioFrame('audio.turn.started', 'mic-1')]],
+    ['the end of a turn that is not running', [audioFrame('audio.turn.ended', 'mic-1')]],
+  ])('fails closed on %s', async (_label, frames) => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1']);
+    await microphoneOn(client, socket, 'mic-1');
+    for (const frame of frames) socket.message(frame);
+    await flushAsyncMessage();
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(4002);
+  });
+});
+
+describe('a turn without words', () => {
+  const pat = { kind: 'headpat', region: 'head', count: 1, durationMs: 20 } as const;
+  const said = (role: 'user' | 'assistant', content: string) => (
+    { schemaVersion: 1, type: 'event', event: { type: 'message', data: { role, content, final: true } } });
+  const words = (store: HubStreamStore) => store.snapshot().messages.map(message => message.content);
+
+  it.each([
+    ['at once', []],
+    ['after letters that were streamed', [delta('turn-1', 0, 'Hm')]],
+  ])('ends the waiting for a written message, %s', async (_label, streamed) => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['turn-1'], STREAMING_READY);
+    const store = new HubStreamStore(client);
+    client.sendUserText('just nod');
+    for (const frame of streamed) socket.message(frame);
+    await flushAsyncMessage();
+    expect(store.snapshot().phase).toBe('responding');
+    socket.message(reply('turn-1', ''));
+    await flushAsyncMessage();
+    expect(store.snapshot()).toMatchObject({ phase: 'listening', liveAssistant: null });
+    expect(words(store)).toEqual(['just nod']);
+    expect(deriveOperationalTraces(store.snapshot()).at(-1)?.summary).toBe('Companion finished without words');
+    store.destroy();
+  });
+
+  it('ends it for spoken words, also when she was stopped before her first one', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1']);
+    const store = new HubStreamStore(client);
+    await microphoneOn(client, socket, 'mic-1');
+    for (const stopped of [false, true]) {
+      socket.message(audioFrame('audio.turn.started', 'mic-1'));
+      socket.message(said('user', 'just nod'));
+      await flushAsyncMessage();
+      expect(store.snapshot().phase).toBe('responding');
+      if (stopped) client.interrupt();
+      socket.message(audioFrame('audio.turn.ended', 'mic-1'));
+      await flushAsyncMessage();
+      expect(store.snapshot().phase).toBe('listening');
+    }
+    expect(words(store)).toEqual(['just nod', 'just nod']);
+    expect(socket.closeCalls).toEqual([]);
+    store.destroy();
+  });
+
+  it('is only one that had none', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1', 'touch-1']);
+    const inbound = vi.fn();
+    client.on('inbound', ({ message }) => inbound(message));
+    await microphoneOn(client, socket, 'mic-1');
+    socket.message(audioFrame('audio.turn.started', 'mic-1'));
+    socket.message(said('user', 'hello'));
+    socket.message(said('assistant', 'Hello.'));
+    socket.message(audioFrame('audio.turn.ended', 'mic-1'));
+    // Nobody waits for words after a touch.
+    client.sendTouchInteraction(pat);
+    socket.message(reply('touch-1', ''));
+    await flushAsyncMessage();
+    expect(inbound.mock.calls.map(([message]) => message)).toEqual([
+      said('user', 'hello').event, said('assistant', 'Hello.').event,
+    ]);
+  });
+
+  it('leaves the page waiting for what she has yet to answer', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1', 'touch-1', 'turn-1', 'turn-2']);
+    const store = new HubStreamStore(client);
+    await microphoneOn(client, socket, 'mic-1');
+    const phaseAfter = async (frame: Record<string, unknown>) => {
+      socket.message(frame);
+      await flushAsyncMessage();
+      return store.snapshot().phase;
+    };
+    client.sendTouchInteraction(pat);
+    client.sendUserText('and a question');
+    expect(await phaseAfter(reply('touch-1', ''))).toBe('responding');
+    expect(await phaseAfter(audioFrame('audio.turn.started', 'mic-1'))).toBe('responding');
+    expect(await phaseAfter(reply('turn-1', ''))).toBe('responding');
+    client.sendUserText('and another');
+    expect(await phaseAfter(audioFrame('audio.turn.ended', 'mic-1'))).toBe('responding');
+    expect(await phaseAfter(reply('turn-2', ''))).toBe('listening');
+    store.destroy();
+  });
+
+  it('ends the waiting for a shard, and not in a thread that was left meanwhile', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['turn-1', 'list-1', 'history-1', 'shard-1']);
+    const store = new HubStreamStore(client);
+    const result = async (requestId: string, value: unknown) => {
+      socket.message({ schemaVersion: 1, type: 'result', requestId, ok: true, result: value });
+      await flushAsyncMessage();
+    };
+    client.sendUserText('just nod');
+    client.refreshShards();
+    await result('list-1', [{ shardId: 'a', label: 'Shard', purpose: 'Bounded task', availability: 'available', startedAt: 1 }]);
+    client.selectShard('a');
+    await result('history-1', []);
+    client.sendUserText('question for the shard');
+    socket.message(reply('turn-1', ''));
+    await flushAsyncMessage();
+    expect(store.snapshot().phase).toBe('responding');
+    await result('shard-1', {
+      content: '', channelId: 'shard:a', inputTokens: 1, outputTokens: 1,
+      attribution: { parentCompanionId: '11111111-1111-4111-8111-111111111111', shardId: 'a' },
+    });
+    expect(store.snapshot().phase).toBe('listening');
+    expect(words(store)).toEqual(['question for the shard']);
+    store.destroy();
+  });
+});
+
+describe('showing her body', () => {
+  const configured = (socket: FakeSocket) => socket.sent.map(frame => JSON.parse(String(frame)).eventCapabilities.includes('embodiment.v1'));
+  const ANSWER = { ...READY, eventCapabilities: ['approvals.v2', 'embodiment.v1'] };
+
+  it('asks for her movements while the page shows her, on the same connection', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket);
+    client.setBodyShown(true);
+    client.setBodyShown(true);
+    client.setBodyShown(false);
+    expect(configured(socket)).toEqual([true, false]);
+    socket.message(ANSWER);
+    await flushAsyncMessage();
+    expect(client.snapshot().session.eventCapabilities).toEqual(ANSWER.eventCapabilities);
+    socket.message(READY);
+    await flushAsyncMessage();
+    expect(client.snapshot().session.eventCapabilities).toEqual(READY.eventCapabilities);
+    expect(socket.closeCalls).toEqual([]);
+    socket.message(READY);
+    await flushAsyncMessage();
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(4002);
+  });
+
+  it('says so from the start when the page already shows her', async () => {
+    const socket = new FakeSocket();
+    const client = new CompanionGatewayClient({ url: 'wss://fleet.example.test/ws', webSocketFactory: () => socket });
+    const connecting = client.connect();
+    client.setBodyShown(true);
+    socket.open();
+    expect(configured(socket)).toEqual([true]);
+    client.setBodyShown(false);
+    expect(configured(socket)).toEqual([true, false]);
+    socket.message(ANSWER);
+    socket.message(READY);
+    await connecting;
+    await flushAsyncMessage();
+    expect(client.snapshot()).toMatchObject({ ready: true, session: { eventCapabilities: READY.eventCapabilities } });
   });
 });
 
 describe('CompanionGatewayClient', () => {
-  it('reads redacted embodiment status and sends only an explicit generation-checked handoff', async () => {
-    const socket = new FakeSocket();
-    const client = await connectClient(socket, ['status-1', 'handoff-1']);
-    const store = new HubStreamStore(client);
-    expect(socket.sent).toEqual([]);
-    const reading = store.primaryEmbodiment!.read();
-    expect(JSON.parse(String(socket.sent[0]))).toEqual({
-      schemaVersion: 1, requestId: 'status-1', action: 'companion.read', resource: 'embodiment.status', body: {},
-    });
-    const status = { generation: 8, version: 9, primaryPresent: true, currentDeviceIsPrimary: false, lastDecision: null };
-    socket.message({ schemaVersion: 1, type: 'result', requestId: 'status-1', ok: true, result: status });
-    await expect(reading).resolves.toEqual(status);
-    expect(socket.sent).toHaveLength(1);
-
-    const switching = store.primaryEmbodiment!.handoff(status.generation);
-    expect(JSON.parse(String(socket.sent[1]))).toEqual({
-      schemaVersion: 1, requestId: 'handoff-1', action: 'embodiment.handoff', resource: 'embodiment.handoff',
-      body: { expectedGeneration: 8, decisionId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u), reason: 'user_requested' },
-    });
-    socket.message({ schemaVersion: 1, type: 'result', requestId: 'handoff-1', ok: true, result: { ...status, generation: 9, version: 10, currentDeviceIsPrimary: true } });
-    await expect(switching).resolves.toMatchObject({ generation: 9, currentDeviceIsPrimary: true });
-    store.destroy();
-  });
-
-  it('rejects denied embodiment operations and permits a fresh read without retrying handoff', async () => {
-    const socket = new FakeSocket();
-    const client = await connectClient(socket, ['handoff-1', 'status-1']);
-    const denied = expect(client.primaryEmbodiment!.handoff(4)).rejects.toThrow(/denied/);
-    socket.message({ schemaVersion: 1, type: 'result', requestId: '', ok: false, error: { code: 'denied' } });
-    await denied;
-    const reading = client.primaryEmbodiment!.read();
-    socket.message({ schemaVersion: 1, type: 'result', requestId: 'status-1', ok: true, result: {
-      generation: 5, version: 6, primaryPresent: true, currentDeviceIsPrimary: false, lastDecision: null,
-    } });
-    await expect(reading).resolves.toMatchObject({ generation: 5 });
-    expect(socket.sent).toHaveLength(2);
-    expect(JSON.parse(String(socket.sent[1])).resource).toBe('embodiment.status');
-  });
-
   it('distinguishes a server fault from a denial (psfn-framework-u42t5)', async () => {
     const socket = new FakeSocket();
-    const client = await connectClient(socket, ['handoff-1']);
-    const failed = expect(client.primaryEmbodiment!.handoff(4)).rejects.toThrow(/failed on the server/);
-    socket.message({
-      schemaVersion: 1, type: 'result', requestId: 'handoff-1', ok: false, error: { code: 'internal_error' },
-    });
-    await failed;
+    const client = await connectClient(socket);
+    const errors: string[] = [];
+    client.on('error', event => { errors.push(event.message); });
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'one', ok: false, error: { code: 'internal_error' } });
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'two', ok: false, error: { code: 'denied' } });
+    await flushAsyncMessage();
+    expect(errors).toEqual(['Companion action failed on the server', 'Companion action was denied']);
+    expect(client.snapshot().state).toBe('ready');
   });
 
-  it('rejects malformed embodiment responses and clears the attachment', async () => {
-    const socket = new FakeSocket();
-    const client = await connectClient(socket, ['status-1']);
-    const reading = expect(client.primaryEmbodiment!.read()).rejects.toThrow(/invalid/);
-    socket.message({ schemaVersion: 1, type: 'result', requestId: 'status-1', ok: true, result: {
-      generation: 0, version: 0, primaryPresent: false, currentDeviceIsPrimary: true, lastDecision: null,
-    } });
-    await reading;
-    expect(socket.closeCalls.at(-1)?.[0]).toBe(1002);
-    expect(client.primaryEmbodiment).toBeUndefined();
-  });
-
-  it('binds embodiment operations to one attachment and ignores old socket replies and close events', async () => {
+  it('ignores what an earlier socket still says after a new connection', async () => {
     const firstSocket = new FakeSocket();
     const nextSocket = new FakeSocket();
     const sockets = [firstSocket, nextSocket];
-    let requestId = 0;
     const client = new CompanionGatewayClient({
       url: 'wss://fleet.example.test/companion-ui/ws',
       webSocketFactory: () => sockets.shift()!,
-      requestIdFactory: () => `request-${++requestId}`,
+      requestIdFactory: () => 'request-1',
     });
-    const firstConnect = client.connect();
-    firstSocket.open();
-    firstSocket.message(READY);
-    await firstConnect;
-    const firstPort = client.primaryEmbodiment!;
-    const cancelled = expect(firstPort.read()).rejects.toThrow(/disconnected/);
-    client.disconnect();
-    await cancelled;
-    expect(client.primaryEmbodiment).toBeUndefined();
-    const nextConnect = client.connect();
-    nextSocket.open();
-    nextSocket.message(READY);
-    await nextConnect;
-    const nextPort = client.primaryEmbodiment!;
-    expect(nextPort).not.toBe(firstPort);
-    await expect(firstPort.handoff(1)).rejects.toThrow(/no longer current/);
-    const reading = nextPort.read();
-    const status = { generation: 1, version: 1, primaryPresent: false, currentDeviceIsPrimary: false, lastDecision: null };
-    firstSocket.message({ schemaVersion: 1, type: 'result', requestId: 'request-2', ok: true, result: { ...status, generation: 99 } });
+    const messages: unknown[] = [];
+    client.on('inbound', event => { messages.push(event); });
+    for (const socket of [firstSocket, nextSocket]) {
+      const connecting = client.connect();
+      socket.open();
+      socket.message(READY);
+      await connecting;
+      if (socket === firstSocket) client.disconnect();
+    }
+    client.sendUserText('Hello');
+    messages.length = 0;
+    firstSocket.message(reply('request-1', 'From the old socket'));
     firstSocket.serverClose(1000);
-    nextSocket.message({ schemaVersion: 1, type: 'result', requestId: 'request-2', ok: true, result: status });
-    await expect(reading).resolves.toEqual(status);
+    await flushAsyncMessage();
+    expect(messages).toEqual([]);
     expect(client.snapshot().state).toBe('ready');
-    expect(nextSocket.sent).toHaveLength(2);
+    nextSocket.message(reply('request-1', 'From this one'));
+    await flushAsyncMessage();
+    expect(messages).toHaveLength(1);
   });
 
   it('starts one authenticated PCM stream and sends sequenced binary chunks', async () => {
@@ -313,11 +705,7 @@ describe('CompanionGatewayClient', () => {
     const client = await connectClient(socket, ['audio-request-1']);
 
     const starting = client.pcmAudio.start();
-    expect(socket.sent).toEqual([JSON.stringify({
-      schemaVersion: 1,
-      type: 'audio.start',
-      requestId: 'audio-request-1',
-    })]);
+    expect(framesOf(socket).at(-1)).toEqual(audioFrame('audio.start', 'audio-request-1'));
     socket.message({ schemaVersion: 1, type: 'audio.ready', requestId: 'audio-request-1' });
     await starting;
     socket.sent.length = 0;
@@ -435,24 +823,30 @@ describe('CompanionGatewayClient', () => {
     expect(client.snapshot().state).toBe('ready');
   });
 
-  it('interrupts the previous spoken reply before sending replacement text', async () => {
+  it('talks over the previous spoken reply with replacement text, which the gateway takes as its end', async () => {
     const socket = new FakeSocket();
-    const client = await connectClient(socket, ['first', 'stop-first', 'second']);
+    const client = await connectClient(socket, ['first', 'second']);
     const store = new HubStreamStore(client);
     client.sendUserText('First question');
-    socket.message({ schemaVersion: 1, type: 'result', requestId: 'first', ok: true,
-      result: { content: 'First reply.', channelId: 'attached-channel', inputTokens: 1, outputTokens: 1 } });
+    socket.message(reply('first', 'First reply.'));
     socket.message({ schemaVersion: 1, type: 'event', event: { type: 'text', data: 'audio-init' } });
     socket.message({ schemaVersion: 1, type: 'event', event: { type: 'audio', data: 'AQID' } });
     await flushAsyncMessage();
     store.sendUserText('Second question', { interrupt: true });
-    expect(socket.sent.slice(1).map(frame => JSON.parse(String(frame)))).toMatchObject([
-      { requestId: 'stop-first', resource: 'conversation.interrupt', body: { interactionId: 'first' } },
+    expect(framesOf(socket).slice(1)).toMatchObject([
       { requestId: 'second', resource: 'conversation.interact', body: { content: 'Second question' } },
     ]);
     expect(store.snapshot().voicePlayback.bracketOpen).toBe(false);
     expect(store.snapshot().voicePlayback.pending).toEqual([]);
     store.destroy();
+  });
+
+  it('leaves a typed reply in progress to finish, also where her voice can be heard', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['first', 'second']);
+    client.sendUserText('First question', { interrupt: true });
+    client.sendUserText('Second question', { interrupt: true });
+    expect(framesOf(socket).map(frame => frame.resource)).toEqual(['conversation.interact', 'conversation.interact']);
   });
 
   it('can send a second text-only message without claiming interruption capability', async () => {
@@ -484,7 +878,7 @@ describe('CompanionGatewayClient', () => {
     await starting;
     client.sendUserText('Tell me a story.');
     client.interrupt();
-    expect(JSON.parse(String(socket.sent[2]))).toMatchObject({
+    expect(framesOf(socket).at(-1)).toMatchObject({
       requestId: 'stop-1', resource: 'conversation.interrupt', body: { interactionId: 'text-1' },
     });
   });
@@ -838,6 +1232,28 @@ describe('CompanionGatewayClient', () => {
     });
   });
 
+  it('accepts the cancelled terminal of a stopped shard reply', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['list-1', 'history-1', 'shard-turn-1', 'stop-1']);
+    client.refreshShards();
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'list-1', ok: true, result: [
+      { shardId: 'a', label: 'Shard', purpose: 'Bounded task', availability: 'available', startedAt: 1 },
+    ] });
+    await flushAsyncMessage();
+    client.selectShard('a');
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'history-1', ok: true, result: [] });
+    await flushAsyncMessage();
+    client.sendUserText('question for the shard');
+    client.interrupt();
+    expect(JSON.parse(String(socket.sent.at(-1)))).toMatchObject({
+      resource: 'shards.interrupt', body: { shardId: 'a', interactionId: 'shard-turn-1' },
+    });
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'shard-turn-1', ok: false, error: { code: 'cancelled' } });
+    await flushAsyncMessage();
+    expect(socket.closeCalls).toEqual([]);
+    expect(client.snapshot().state).toBe('ready');
+  });
+
   it('clears the session and authority-bound approval state immediately on an authority close', async () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket);
@@ -911,7 +1327,21 @@ describe('CompanionGatewayClient', () => {
     socket.message(malformed);
 
     await expect(connecting).rejects.toThrow(/closed before attachment was ready/u);
-    expect(socket.closeCalls).toContainEqual([1002, 'Protocol error']);
+    expect(socket.closeCalls).toContainEqual([4002, 'Protocol error']);
+  });
+
+  it('gives up on a gateway that never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      const socket = new FakeSocket();
+      const client = new CompanionGatewayClient({ url: 'wss://fleet.example.test/ws', webSocketFactory: () => socket });
+      const connecting = expect(client.connect()).rejects.toThrow('Companion attachment handshake timed out');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await connecting;
+      expect(socket.closeCalls).toEqual([[4002, 'Handshake timeout']]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('fails closed on replayed, uncorrelated, or structurally incomplete results', async () => {
@@ -921,7 +1351,7 @@ describe('CompanionGatewayClient', () => {
     socket.message({ schemaVersion: 1, type: 'result', requestId: 'request-replayed', ok: true });
     await flushAsyncMessage();
 
-    expect(socket.closeCalls).toContainEqual([1002, 'Protocol error']);
+    expect(socket.closeCalls).toContainEqual([4002, 'Protocol error']);
   });
 
   it('uses exact confirmation, artifact, interrupt, and touch action families', async () => {

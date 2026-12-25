@@ -98,8 +98,10 @@ export function validateTranscriptText(text: string, limits = DEFAULT_VOICE_SECU
   return assertBoundedText('voice.transcript', text, limits.maxTranscriptChars);
 }
 
+/** Empty when nothing can be pronounced: a provider makes no sound of marks and pictures, or fails. */
 export function validateTtsInputText(text: string, limits = DEFAULT_VOICE_SECURITY_LIMITS): string {
-  return assertBoundedText('voice.tts.text', text, limits.maxTtsChars);
+  const bounded = assertBoundedText('voice.tts.text', text, limits.maxTtsChars);
+  return /[\p{L}\p{N}]/u.test(bounded) ? bounded : '';
 }
 
 export function validateTtsAudioChunk(

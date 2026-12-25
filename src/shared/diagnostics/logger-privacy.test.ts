@@ -16,7 +16,7 @@ it('redacts private sentinels before real console and file transports while pres
         process.stdout.write(JSON.stringify({stack:info.stack,cause:info.cause,splat:info[Symbol.for('splat')]})+'\\n');return info;
       })()}));
       logger.info('provider request completed', {
-        requestId: 'request-public', durationMs: 17, status: 'success',
+        requestId: '00000000-0000-4000-8000-000000000001', durationMs: 17, status: 'success',
         userText: 'USER_PRIVATE_SENTINEL', assistantResponse: 'ASSISTANT_PRIVATE_SENTINEL',
         transcript: 'TRANSCRIPT_PRIVATE_SENTINEL', attachmentName: 'ATTACHMENT_PRIVATE_SENTINEL.png',
         sessionToken: 'SESSION_PRIVATE_SENTINEL', authorization: 'Bearer CREDENTIAL_PRIVATE_SENTINEL',
@@ -34,7 +34,7 @@ it('redacts private sentinels before real console and file transports while pres
     for (const output of [result.stdout + result.stderr, readFileSync(filename, 'utf8')]) {
       expect(output).not.toMatch(/PRIVATE_SENTINEL|\u001b|\r/);
       expect(output).not.toContain('\nINJECTED_');
-      expect(output).toContain('request-public');
+      expect(output).toContain('00000000-0000-4000-8000-000000000001');
       expect(output).toContain('17');
       expect(output).toContain('provider request completed');
     }

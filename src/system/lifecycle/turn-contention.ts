@@ -56,6 +56,15 @@ export function isBusyTurnError(error: unknown): boolean {
     || text.includes('channel_busy');
 }
 
+/**
+ * True when a turn or model call had already started and lost its slot to a foreground turn: it has cost
+ * something and its tools may have acted. A turn that was refused because the agent is busy is not one.
+ */
+export function isPreemptedTurnError(error: unknown): boolean {
+  return isModelCallPreemptedLikeError(error)
+    || String(error ?? '').toLowerCase().includes('run preempted by a foreground turn');
+}
+
 function isAgentProcessingPromptMessage(message: string): boolean {
   const normalized = message.trim().toLowerCase();
   return normalized === 'agent is already processing'

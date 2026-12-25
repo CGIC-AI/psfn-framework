@@ -155,7 +155,7 @@ Key mechanics inside the loop (`loop.ts`):
 | workspace_write | `write_file` (only with `allowWorkspaceWrite`) |
 | shell_exec | `shell_exec` (only for autonomous/custom tier **and** a broker shell-exec port) |
 
-Memory helpers run against a **subject-authorized** store derived from the request correlation, and memory/retrieval helpers fail closed without a trusted subject context; `memory_search` requires an embedding service and filters quarantined memories. File helpers route through the governed `SandboxFileRead` paging seam (one bounded page with `content`/`offsetBytes`/`nextOffsetBytes`/`eof`/`truncated`), and web helpers route through the gateway `webFetch` default lane with SSRF defenses. All helper classes consume the shared `SandboxBudgetRef` (`subQueries` / `toolCalls` counters); once exhausted they return fixed `[Budget exceeded: max sub-queries reached]` / `[Budget exceeded: max tool calls reached]` strings instead of executing.
+Memory helpers run against a **subject-authorized** store derived from the request correlation, and memory/retrieval helpers fail closed without a trusted subject context; `memory_search` requires an embedding service and filters quarantined memories. In a companion DM the memory helpers drop every memory that may come from a human DM, `schedule_list` is empty, and `read_file` and `list_files` refuse, as the direct tools do (see [Authorization and security](../memory/overview.md#authorization-and-security)). File helpers route through the governed `SandboxFileRead` paging seam (one bounded page with `content`/`offsetBytes`/`nextOffsetBytes`/`eof`/`truncated`), and web helpers route through the gateway `webFetch` default lane with SSRF defenses. All helper classes consume the shared `SandboxBudgetRef` (`subQueries` / `toolCalls` counters); once exhausted they return fixed `[Budget exceeded: max sub-queries reached]` / `[Budget exceeded: max tool calls reached]` strings instead of executing.
 
 The pure text helpers (`search`, `grep`, `grep_v`, `between`, `head`, `tail`, `word_frequency`, `diff`, `text_similarity`, `dedupe`, `group_by`, `partition`) live in `helpers.ts` and are duplicated verbatim into the child so text analysis works without host IPC.
 
@@ -184,9 +184,7 @@ On completion the tool writes a **redacted** trace through `costTelemetry.record
 
 ## Related pages
 
-- [Shards](/openwiki/faculties/shards.md) — shard workers invoke the workbench as bounded workers that keep the full tier wall budget
-<!-- openwiki: broken internal link [/openwiki/tool-surface.md] file "/openwiki/tool-surface.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Tool surface](/openwiki/tool-surface.md) — canonical tool registry, capability requirements, and safeguard classification
-<!-- openwiki: broken internal link [/openwiki/cognitive-security.md] file "/openwiki/cognitive-security.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Cognitive security](/openwiki/cognitive-security.md) — policy framing around tool escalation surfaces
-- [Sandbox](/openwiki/runtime/sandbox.md) — shared sandbox contracts and the gateway shell boundary
+- [Shards](../faculties/shards.md) — shard workers invoke the workbench as bounded workers that keep the full tier wall budget
+- [Tool surface](tool-surface.md) — canonical tool registry, capability requirements, and safeguard classification
+- [Cognitive security](../security/cognitive-security.md) — policy framing around tool escalation surfaces
+- [Sandbox](sandbox.md) — shared sandbox contracts and the gateway shell boundary

@@ -82,6 +82,7 @@ const gatewayLLMContentBlock = Type.Union([
     id: Type.String(),
     name: Type.String(),
     arguments: unknownRecord,
+    argumentsError: optionalString,
     thoughtSignature: optionalString,
   }),
   strictObject({
@@ -145,6 +146,8 @@ const llmCommon = {
   provider: optionalString,
   pin: optionalBoolean,
   slotKey: optionalString,
+  slotRequired: optionalBoolean,
+  zdrOnly: optionalBoolean,
   messages: Type.Array(gatewayMessage),
   systemPrompt: Type.String(),
   promptCacheBoundaries: Type.Optional(unknownRecord),

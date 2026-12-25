@@ -29,6 +29,7 @@ import {
 import { DEMOTION_EPOCH_NOTICE_VERSION } from '../../system/trust/context-envelope.js';
 import { destinationEpochEligible } from '../../core/cogsec/disclosure/decision.js';
 import { createTestPostgresIntentionPorts } from '../../test-support/postgres-intention-ports.js';
+import { embodyEntry } from '../../test-support/embody-entry.js';
 import type { DisclosureDestinationConstraint } from '../../core/cogsec/disclosure/contracts.js';
 import type {
   ClaimedConversationalActivityWorkItem,
@@ -942,6 +943,50 @@ describe('SleeptimeMemoryAgent', () => {
     expect(workset.checkpoint).not.toHaveBeenCalled();
   });
 
+  it('shows her what she did with her body in the review, and counts only what was said', async () => {
+    const channelId = 'terminal:test';
+    const timestamp = Date.now();
+    const reviewAgent = makeReviewAgent(JSON.stringify({
+      orient: { persona: '', human: '', goals: '' },
+      memory_writes: [
+        // The words of the review itself, and words that only the line of the movement has.
+        { text: 'Morgan asked me to wave and I waved.', type: 'episodic', importance: 0.6, confidence: 0.9, emotionalValence: 0.3, tags: [], sensitivity: 'personal' },
+        { text: 'Screens connected during gestures.', type: 'semantic', importance: 0.6, confidence: 0.9, emotionalValence: 0, tags: [], sensitivity: 'personal' },
+      ],
+    }));
+    const memoryWriter = { write: vi.fn().mockResolvedValue({ action: 'created', memory: { id: 'memory-1' } }) };
+    const agent = new SleeptimeMemoryAgent(makeAgentOptions({
+      agent: reviewAgent,
+      memoryWriter,
+      sessionManager: {
+        getJournalSessionGroup: singleJournalSession,
+        getRecentMessagesAtOrBefore: vi.fn().mockReturnValue([
+          { id: 1, channelId, role: 'user', content: 'Morgan asked: can you wave?', timestamp },
+          embodyEntry(
+            { id: 2, channelId, timestamp },
+            'You show joy at 0.7, gesture wave, for 4 seconds. Screens were connected during these gestures.',
+          ),
+          { id: 3, channelId, role: 'assistant', content: 'I waved at you.', timestamp },
+        ]),
+      },
+    }));
+
+    await agent.execute(makeSleeptimeAction());
+
+    const reviewMessage = reviewAgent.handleMessage.mock.calls[0]?.[0] as SubstrateMessage;
+    expect(reviewMessage.content).toContain([
+      'THEM: Morgan asked: can you wave?',
+      'ME: [body movement] joy at 0.7, gesture wave, for 4 seconds. Screens were connected during these gestures.',
+      'ME: I waved at you.',
+    ].join('\n'));
+    expect(memoryWriter.write).toHaveBeenCalledOnce();
+    const written = JSON.stringify(memoryWriter.write.mock.calls[0]?.[0]);
+    expect(written).toContain('Morgan asked me to wave and I waved.');
+    expect(memoryWriter.write.mock.calls[0]?.[0]).toMatchObject({
+      provenance: { sourceMessageIds: [1, 3] },
+    });
+  });
+
   it('keeps previous orient content when a rewritten block is ungrounded (1gpol)', async () => {
     const coreMemoryStore = makeCoreMemoryStore();
     coreMemoryStore.getSnapshot.mockReturnValue({
@@ -1531,7 +1576,8 @@ describe('SleeptimeMemoryAgent', () => {
       outcome: 'complete', completedSessions: 1,
     });
 
-    expect(sessionManager.getRecentMessagesAtOrBefore).toHaveBeenCalledWith(sessionId, claimedRevision, 3);
+    expect(sessionManager.getRecentMessagesAtOrBefore)
+      .toHaveBeenCalledWith(sessionId, claimedRevision, 3, { withBodyMovements: true });
     expect(sessionManager.getRecentMessages).not.toHaveBeenCalled();
     expect(reviewAgent.handleMessage).toHaveBeenCalledOnce();
     const reviewMessage = reviewAgent.handleMessage.mock.calls[0]?.[0] as SubstrateMessage;
@@ -1638,6 +1684,116 @@ describe('SleeptimeMemoryAgent', () => {
     expect(options.dreamMeaningPass.run).not.toHaveBeenCalled();
     expect(options.sleeptimeWikiPass.run).not.toHaveBeenCalled();
     expect(workset.checkpoint).toHaveBeenCalledWith(claim);
+  });
+
+  it('reviews a companion chat without the threads of other conversations (2dkv1)', async () => {
+    const saidAt = Date.parse('2026-03-20T01:00:00.000Z');
+    const review = async (sessionId: string) => {
+      const { ports } = createTestPostgresIntentionPorts({ now: () => new Date(saidAt) });
+      const resolved = await ports.concernStore.create({ text: 'Morgan wants to propose at the canal observatory.' });
+      await ports.concernStore.resolveConcern(resolved.id, {
+        resolvedAt: new Date(saidAt + 60_000).toISOString(),
+        outcome: 'The engagement stays secret until spring.',
+      });
+      const reviewAgent = makeReviewAgent(JSON.stringify({
+        orient: { persona: '', human: '', goals: 'Protect the engagement.' },
+        memory_writes: [],
+      }));
+      const coreMemoryStore = makeCoreMemoryStore();
+      await new SleeptimeMemoryAgent(makeAgentOptions({
+        agent: reviewAgent,
+        now: () => saidAt + 2 * 60 * 60_000,
+        coreMemoryStore,
+        resolvedConcernStore: ports.concernStore,
+        conversationalActivityWorkset: makeConversationalWorkset(sessionId, saidAt),
+        sessionManager: {
+          getJournalSessionGroup: singleJournalSession,
+          getRecentMessagesAtOrBefore: vi.fn().mockReturnValue([
+            { id: 1, channelId: sessionId, role: 'user', content: 'Shall we visit the canal observatory?', timestamp: saidAt },
+          ]),
+        },
+        concernCandidates: {
+          list: async () => [
+            { id: 'concern-a', text: 'Ask Morgan about the test results', priority: 'medium', createdAt: '2026-03-19T10:00:00.000Z' },
+          ],
+          decide: vi.fn(),
+        },
+      })).execute(makeSleeptimeAction());
+      const turn = reviewAgent.handleMessage.mock.calls[0]?.[0] as SubstrateMessage;
+      return {
+        prompt: turn.content,
+        audience: turn.routing?.audienceChannelId,
+        goals: (coreMemoryStore.rethink.mock.calls[0]?.[0] as { goals: string }).goals,
+      };
+    };
+
+    const humanDm = await review('discord:dm-owner-fixture');
+    expect(humanDm.prompt).toContain('Morgan wants to propose');
+    expect(humanDm.prompt).toContain('Ask Morgan about the test results');
+    expect(humanDm.goals).toBe('Protect the engagement.');
+
+    const companionDm = await review(
+      'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb#2026-03-20',
+    );
+    expect(companionDm.prompt).toContain('Shall we visit the canal observatory?');
+    expect(companionDm.prompt).not.toContain('Morgan');
+    // The turn's own prompt is held to what the chat may show.
+    expect(companionDm.audience).toMatch(/^companion-dm:/);
+    // What was never shown to her grounds nothing either.
+    expect(companionDm.goals).toBe('');
+  });
+
+  // The dream pass wrote the meaning with a human's private talk in view (2dkv1).
+  it('reviews a companion DM without her meaning of its episodes', async () => {
+    const saidAt = Date.parse('2026-03-20T01:00:00.000Z');
+    const review = async (sessionId: string): Promise<{ prompt: string; goals: string }> => {
+      const reviewAgent = makeReviewAgent(JSON.stringify({
+        orient: { persona: '', human: '', goals: 'Keep quiet about the divorce papers.' },
+        memory_writes: [],
+      }));
+      const coreMemoryStore = makeCoreMemoryStore();
+      await new SleeptimeMemoryAgent(makeAgentOptions({
+        agent: reviewAgent,
+        now: () => saidAt + 2 * 60 * 60_000,
+        coreMemoryStore,
+        conversationalActivityWorkset: makeConversationalWorkset(sessionId, saidAt),
+        episodicStore: makeEpisodeReader([{
+          id: 'ep-observatory',
+          title: 'Planning the observatory visit',
+          landmark: 'We agreed to visit the canal observatory',
+          startedAt: '2026-03-20T00:30:00.000Z',
+          endedAt: '2026-03-20T01:00:00.000Z',
+          themes: ['observatory'],
+          meaning: {
+            text: 'I said nothing of the divorce papers Morgan showed me.',
+            recordedAt: '2026-03-20T02:00:00.000Z',
+            source: 'companion_dream_pass',
+          },
+        }]),
+        sessionManager: {
+          getJournalSessionGroup: singleJournalSession,
+          getRecentMessagesAtOrBefore: vi.fn().mockReturnValue([
+            { id: 1, channelId: sessionId, role: 'user', content: 'Shall we visit the canal observatory?', timestamp: saidAt },
+          ]),
+        },
+      })).execute(makeSleeptimeAction());
+      return {
+        prompt: (reviewAgent.handleMessage.mock.calls[0]?.[0] as SubstrateMessage).content,
+        goals: (coreMemoryStore.rethink.mock.calls[0]?.[0] as { goals: string }).goals,
+      };
+    };
+
+    const humanDm = await review('discord:dm-owner-fixture');
+    expect(humanDm.prompt).toContain('what it meant to me: I said nothing of the divorce papers');
+    expect(humanDm.goals).toBe('Keep quiet about the divorce papers.');
+
+    const companionDm = await review(
+      'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb#2026-03-20',
+    );
+    expect(companionDm.prompt).toContain('Planning the observatory visit');
+    expect(companionDm.prompt).not.toContain('Morgan');
+    expect(companionDm.prompt).not.toContain('unreviewed');
+    expect(companionDm.goals).toBe('');
   });
 
   it('does not review or checkpoint historical work when current resolutions cannot be read', async () => {

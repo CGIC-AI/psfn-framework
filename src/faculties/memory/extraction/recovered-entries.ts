@@ -1,4 +1,5 @@
 import type { SessionEntry } from '../../../core/session/types.js';
+import { newestWithBodyMovements } from '../../../core/session/body-movement.js';
 import { isNonConversationalSessionEntry } from '../../../core/session/manager-primitives.js';
 import { RECOVERY_CONTEXT_MESSAGE_LIMIT } from './types.js';
 
@@ -24,5 +25,5 @@ export function selectExtractionRecentEntries(
     .filter(entry => !isNonConversationalSessionEntry(entry));
   return input.groupRecoveredRange
     ? recoveredEntries
-    : recoveredEntries.slice(-RECOVERY_CONTEXT_MESSAGE_LIMIT);
+    : newestWithBodyMovements(recoveredEntries, RECOVERY_CONTEXT_MESSAGE_LIMIT);
 }

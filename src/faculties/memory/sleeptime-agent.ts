@@ -22,9 +22,11 @@ import type { PromptRegistryStatePort } from '../../core/identity/prompt-state-p
 import { coreMemoryChannelScope } from '../core-memory/store.js';
 import { evaluateRestWindowEligibility } from '../../core/scheduler/rest-window.js';
 import type { InferredPostTurnAction, PostTurnActionCandidate, SubstrateMessage } from '../../shared/contracts/runtime.js';
+import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import type { SessionEntry } from '../../core/session/types.js';
 import { isRuntimeAuthoredFallbackSessionEntry } from '../../core/session/runtime-fallback-provenance.js';
+import { bodyMovementLine } from '../../core/session/body-movement.js';
 import type { SessionManager } from '../../core/session/manager.js';
 import type {
   ConversationalActivityWorkItem,
@@ -52,6 +54,7 @@ import type {
   MemoryStorePort,
 } from './memory-store-port.js';
 import type { MemoryWriteOptions, MemoryWriter, WriteResult } from './writer.js';
+import { episodeForAudience, isEpisodeUnreviewed } from './retrieval/episodic-cloning.js';
 import type { SleepCycleEpisodeConsolidator } from './episodic/sleep-consolidation.js';
 import type { EpisodeArcWeaver } from './episodic/arc-formation.js';
 import type { DreamMeaningPass } from './episodic/dream-meaning-pass.js';
@@ -549,13 +552,18 @@ function evaluateSleeptimeOrientCandidacy(
   return null;
 }
 
+function isSpokenEntry(entry: SessionEntry): boolean {
+  return entry.role === 'user' || entry.role === 'assistant';
+}
+
 function summarizeSessionEntry(entry: SessionEntry): string {
-  const rolePrefix = entry.role === 'assistant'
+  const movement = bodyMovementLine(entry);
+  const rolePrefix = entry.role === 'assistant' || movement !== null
     ? 'ME'
     : entry.role === 'user'
       ? 'THEM'
       : entry.role.toUpperCase();
-  const collapsed = entry.content.replace(/\s+/g, ' ').trim();
+  const collapsed = (movement ?? entry.content).replace(/\s+/g, ' ').trim();
   const clipped = collapsed.length > MAX_TRANSCRIPT_ENTRY_CHARS
     ? `${collapsed.slice(0, MAX_TRANSCRIPT_ENTRY_CHARS)}...`
     : collapsed;
@@ -653,7 +661,9 @@ function formatEpisodeReviewBlock(episodes: readonly Episode[]): string {
     // writes, so an unmarked machine draft would read as settled ground truth.
     const meaning = episode.meaning
       ? `\n  what it meant to me: ${episode.meaning.text}`
-      : '\n  (unreviewed: machine-drafted summary — you have not yet given this episode its meaning)';
+      : isEpisodeUnreviewed(episode)
+        ? '\n  (unreviewed: machine-drafted summary — you have not yet given this episode its meaning)'
+        : '';
     return `- (${episode.startedAt} - ${episode.endedAt}) ${episode.title}: ${episode.landmark}${themes}${meaning}`;
   });
   return ['Consolidated episodes from the source window:', ...lines].join('\n');
@@ -1005,10 +1015,15 @@ export class SleeptimeMemoryAgent {
     let recentEntries = entriesBySession.get(sessionId);
     if (!recentEntries) {
       recentEntries = this.sessionManager
-        .getRecentMessagesAtOrBefore(sessionId, input.revision, this.transcriptMessageLimit)
+        .getRecentMessagesAtOrBefore(
+          sessionId,
+          input.revision,
+          this.transcriptMessageLimit,
+          { withBodyMovements: true },
+        )
         .filter(entry => (
           entry.id <= input.revision
-          && (entry.role === 'user' || entry.role === 'assistant')
+          && (entry.role === 'user' || entry.role === 'assistant' || bodyMovementLine(entry) !== null)
           // f54sx (via ccgdz.8): a runtime-authored fallback notice is not her
           // speech. It must be excluded HERE, at the only point the entries
           // still carry their metadata: everything downstream collapses them
@@ -1018,7 +1033,7 @@ export class SleeptimeMemoryAgent {
           // letting text the runtime wrote support a memory write about her.
           && !isRuntimeAuthoredFallbackSessionEntry(entry)
         ));
-      if (recentEntries.length === 0) {
+      if (!recentEntries.some(isSpokenEntry)) {
         // Per-session: the workset runner records this as that session's
         // failure and moves on (`sleeptime-workset.ts`), so a session whose
         // only change was a runtime notice never blocks the others. Naming the
@@ -1066,11 +1081,12 @@ export class SleeptimeMemoryAgent {
   private async runOrientationReview(
     sessionId: string,
     action: Pick<InferredPostTurnAction, 'id' | 'sourceMessageId'>,
-    recentEntries: readonly SessionEntry[],
+    reviewedEntries: readonly SessionEntry[],
     throughOccurredAtMs: number,
     activityKind?: ProcessableConversationKind,
   ): Promise<void> {
-
+    // Her movements explain the words around them. Evidence, counts and lineage stay with what was said.
+    const recentEntries = reviewedEntries.filter(isSpokenEntry);
     const coreMemoryScope = coreMemoryChannelScope({ channelId: sessionId });
     const currentSnapshot = this.coreMemoryStore.getSnapshot({ scope: coreMemoryScope });
 
@@ -1091,7 +1107,7 @@ export class SleeptimeMemoryAgent {
     }
     this.emitGateEvent({ sessionId, outcome: 'ran', reason: gate.reason, inputs: gate.inputs });
 
-    const transcript = recentEntries.map(summarizeSessionEntry).join('\n');
+    const transcript = reviewedEntries.map(summarizeSessionEntry).join('\n');
     // Fail closed: episode loading errors abort the pass — she must not review
     // her day against a silently degraded context.
     const dayEpisodes = await this.loadDayEpisodes(sessionId, throughOccurredAtMs);
@@ -1104,7 +1120,11 @@ export class SleeptimeMemoryAgent {
       entries: recentEntries,
       reviewedAtMs: this.now(),
       concernStore: this.resolvedConcernStore,
-      supportsConcernText: text => countSupportingTranscriptEntries(text, orientationCorpus) > 0,
+      // The orientation is part of every later turn of its conversation. A
+      // resolved thread may come from a human's DM, so the review of a
+      // companion DM neither reads one nor counts it as evidence (2dkv1).
+      supportsConcernText: text => !isCompanionDmChannel(sessionId)
+        && countSupportingTranscriptEntries(text, orientationCorpus) > 0,
     });
     const reviewOutcome = await this.runReviewConversation({
       sessionId,
@@ -1350,7 +1370,10 @@ export class SleeptimeMemoryAgent {
       to: toIsoInstant(throughOccurredAtMs),
       limit: EPISODE_REVIEW_LIMIT,
     });
-    return [...episodes].sort((left, right) => left.startedAt.localeCompare(right.startedAt));
+    // What she writes from this review becomes part of the conversation it is for.
+    return episodes
+      .map(episode => episodeForAudience(episode, sessionId))
+      .sort((left, right) => left.startedAt.localeCompare(right.startedAt));
   }
 
   /**
@@ -1368,7 +1391,10 @@ export class SleeptimeMemoryAgent {
     temporalGrounding: string;
     throughOccurredAtMs: number;
   }): Promise<{ plan: NormalizedSleeptimePlan } | { plan: null; lastError: string }> {
-    const pendingConcerns = this.concernCandidates ? await this.concernCandidates.list() : [];
+    // Candidates come from every conversation; a companion DM is offered none (2dkv1).
+    const pendingConcerns = this.concernCandidates && !isCompanionDmChannel(input.sessionId)
+      ? await this.concernCandidates.list()
+      : [];
     const offeredConcernIds = new Set(pendingConcerns.map(candidate => candidate.id));
     const pendingConcernSection = renderPendingConcernCandidatesSection(pendingConcerns, 'sleeptime_plan');
     let prompt = [
@@ -1402,6 +1428,8 @@ export class SleeptimeMemoryAgent {
         content: prompt,
         timestamp: new Date(this.now()),
         routing: {
+          // What she writes here lands in this conversation's memories and blocks.
+          audienceChannelId: input.sessionId,
           workerExecution: createWorkerExecutionPolicy(WHISPER_WORKER_LANE),
         },
       });

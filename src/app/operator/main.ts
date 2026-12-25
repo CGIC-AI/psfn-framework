@@ -10,6 +10,7 @@ import {
   createSignalShutdownHandler,
   installSignalHandlers,
   registerProcessErrorHandlers,
+  FATAL_ERROR_MESSAGE,
 } from '../startup/support/signal-shutdown.js';
 import { runShutdownSequence } from '../startup/support/shutdown-helpers.js';
 import { isExplicitTrue } from '../startup/support/env-parsing.js';
@@ -165,6 +166,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => {
-  log.error('Fatal error', { error: String(error) });
+  log.error(FATAL_ERROR_MESSAGE, { error: error });
   process.exit(1);
 });

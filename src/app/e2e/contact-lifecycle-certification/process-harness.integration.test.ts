@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ContactLifecycleCertificationHarness } from './process-harness.js';
 import {
   CERTIFICATION_COMPANION_A,
@@ -43,3 +46,18 @@ describe.each(['unix', 'wss'] as const)(
     }, TIMEOUT_MS);
   },
 );
+
+it('refuses a temp directory too deep for the gateway socket', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'contact-deep-'));
+  const deep = join(base, 'd'.repeat(80));
+  mkdirSync(deep);
+  vi.stubEnv('TMPDIR', deep);
+  try {
+    await expect(startContactLifecycleCertificationHarness('unix')).rejects.toThrow(
+      /^Unix socket path is \d+ bytes, the limit is 107: .*gateway\.sock/,
+    );
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(base, { recursive: true, force: true });
+  }
+}, TIMEOUT_MS);

@@ -8,6 +8,7 @@ import {
   channelsShareContinuity,
   getVisibilityDisclosureCeiling,
   getAllowedSensitivities,
+  isWithheldFromCompanionDm,
 } from './policy.js';
 import type { PolicyContext } from './policy.js';
 import {
@@ -436,6 +437,53 @@ describe('classifyChannelDisclosure', () => {
   });
 });
 
+describe('isWithheldFromCompanionDm', () => {
+  const COMPANION_DM = 'companion-dm:lyra:vesper';
+
+  beforeEach(() => {
+    setRuntimeChannelEnvelopeLabels({
+      'discord:labelled-private': { privacy: 'private' },
+      'discord:labelled-group': { privacy: 'invite_only' },
+      'discord:awaiting-review': { privacy: 'invite_only', needsReview: true },
+      'companion-dm:lyra:sable': { privacy: 'private' },
+    });
+  });
+
+  it.each([
+    ['an unknown source', undefined, undefined],
+    ['a private console', 'api:session-1', undefined],
+    ['the companion\'s own private channel', 'internal:reflection:evening', undefined],
+    ['a channel labelled private', 'discord:labelled-private', undefined],
+    ['a channel labelled private, whatever its entry says', 'discord:labelled-private', 'invite_only'],
+    ['an unlabelled channel, which a human DM is too', 'discord:1234567890', undefined],
+    ['an entry stamped private', 'discord:1234567890', 'private'],
+    ['an entry stamped private in a labelled group', 'discord:labelled-group', 'private'],
+    ['a label that still awaits review', 'discord:awaiting-review', 'invite_only'],
+    ['another companion DM the operator made private', 'companion-dm:lyra:sable', undefined],
+  ] as const)('withholds %s', (_name, channelId, storedPrivacy) => {
+    expect(isWithheldFromCompanionDm(COMPANION_DM, { channelId, storedPrivacy })).toBe(true);
+  });
+
+  it.each([
+    ['its own conversation', COMPANION_DM, 'private'],
+    ['another companion DM, although every DM entry is stamped private', 'companion-dm:lyra:onyx', 'private'],
+    ['a companion room', 'companion-room:atrium', undefined],
+    ['a labelled group', 'discord:labelled-group', undefined],
+    ['an entry stamped invite-only', 'discord:1234567890', 'invite_only'],
+    ['a public broadcast', 'twitter:timeline', undefined],
+  ] as const)('admits %s', (_name, channelId, storedPrivacy) => {
+    expect(isWithheldFromCompanionDm(COMPANION_DM, { channelId, storedPrivacy })).toBe(false);
+  });
+
+  it.each([undefined, 'discord:1234567890', 'companion-room:atrium'])(
+    'leaves the audience %s to its own gates',
+    (audienceChannelId) => {
+      expect(isWithheldFromCompanionDm(audienceChannelId, { channelId: undefined })).toBe(false);
+      expect(isWithheldFromCompanionDm(audienceChannelId, { channelId: 'api:session-1' })).toBe(false);
+    },
+  );
+});
+
 describe('prompt-facing trust/style state', () => {
   it('emits one-hot trust state variables for prompt templates', () => {
     // {{runtime_trust_level}} was removed as an exact duplicate of the
@@ -461,6 +509,7 @@ describe('prompt-facing trust/style state', () => {
       runtime_response_style_is_concise: 'true',
       runtime_response_style_is_concise_voice: 'true',
     });
+    expect(buildResponseStylePromptState('expressive', true).runtime_response_style_is_concise_voice).toBe('true');
   });
 });
 

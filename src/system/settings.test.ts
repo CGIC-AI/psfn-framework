@@ -258,13 +258,13 @@ describe('settings', () => {
       expect(loadSettings(tempDir).extractionInterval).toBe(6);
 
       expect(getCachedJsonValueDiagnostics(path)).toEqual({
-        hits: 2,
-        misses: 0,
+        hits: 1,
+        misses: 1,
         hasCachedValue: true,
       });
     });
 
-    it('refreshes the cache on save so subsequent reads use the new value without re-reading disk', () => {
+    it('reads the new value after a save, and the file only once for it', () => {
       const path = join(tempDir, 'settings.json');
       saveSettings(tempDir, { extractionInterval: 4 });
       expect(loadSettings(tempDir).extractionInterval).toBe(4);
@@ -276,8 +276,8 @@ describe('settings', () => {
       expect(loadSettings(tempDir).extractionInterval).toBe(9);
 
       expect(getCachedJsonValueDiagnostics(path)).toEqual({
-        hits: before.hits + 2,
-        misses: before.misses,
+        hits: before.hits + 1,
+        misses: before.misses + 1,
         hasCachedValue: true,
       });
     });
@@ -285,6 +285,7 @@ describe('settings', () => {
     it('invalidates the cache when settings.json changes on disk outside the runtime', () => {
       const path = join(tempDir, 'settings.json');
       saveSettings(tempDir, { extractionInterval: 7 });
+      loadSettings(tempDir);
       const before = getCachedJsonValueDiagnostics(path);
 
       writeFileSync(path, JSON.stringify({ extractionInterval: 11 }), 'utf-8');
@@ -1609,6 +1610,27 @@ describe('settings', () => {
       expect(config.deepgramModel).toBeUndefined();
     });
 
+    it('save → load → apply carries the speech server settings to the runtime config', () => {
+      const speechServer = {
+        elevenLabsSttModelId: 'scribe_v3_live',
+        speechServerUrl: 'http://speech.example.test:9100',
+        speechServerSttModel: 'parakeet-tdt-0.6b-v3',
+        speechServerTtsModel: 'omnivoice',
+        speechServerVoice: 'lyra',
+      };
+      saveSettings(tempDir, speechServer);
+
+      const loaded = loadSettings(tempDir);
+      expect(loaded).toMatchObject(speechServer);
+
+      const config = makeConfig();
+      applySettings(config, loaded);
+      expect(config).toMatchObject(speechServer);
+
+      applySettings(config, { speechServerUrl: '' });
+      expect(config.speechServerUrl).toBeUndefined();
+    });
+
     it('save → load → apply preserves plugin STT provider ids', () => {
       saveSettings(tempDir, {
         sttProvider: 'plugin-test',
@@ -1754,6 +1776,23 @@ describe('settings', () => {
       expect(errors[0]).toContain('Legacy model settings');
       expect(settings.primaryModel).toBeUndefined();
       expect(settings.primaryMaxTokens).toBe(4096);
+    });
+
+    it('accepts a private http address for the speech server and rejects other schemes', () => {
+      const [settings, errors] = parseSettingsForm(new URLSearchParams({
+        speechServerUrl: ' http://192.0.2.10:9100 ',
+        speechServerVoice: ' lyra ',
+      }));
+      expect(errors).toEqual([]);
+      expect(settings).toMatchObject({
+        speechServerUrl: 'http://192.0.2.10:9100',
+        speechServerVoice: 'lyra',
+      });
+
+      const [, schemeErrors] = parseSettingsForm(new URLSearchParams({
+        speechServerUrl: 'file:///srv/speech',
+      }));
+      expect(schemeErrors).toEqual(['speechServerUrl must use http or https']);
     });
 
     it('rejects removed context control form fields', () => {

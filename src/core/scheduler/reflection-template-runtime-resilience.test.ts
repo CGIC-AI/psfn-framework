@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fromAny } from '@total-typescript/shoehorn';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LLMProviderPort } from '../agent/contracts.js';
 import { ParentTurnContinuationBudgetExceededError } from '../agent/turn-limits.js';
@@ -12,6 +13,8 @@ import {
 } from '../../persistence/layout.js';
 import { ReflectionMetacognitionJournalStore } from '../../persistence/journals/reflection-metacognition-journal.js';
 import { ReflectionDailyJournalStore } from '../../persistence/journals/reflection-substrate.js';
+import { SessionStore } from '../../persistence/sessions/store.js';
+import { SessionManager } from '../session/manager.js';
 import { ReflectionPolicyStore } from './reflection-policy.js';
 import type { ReflectionAgent } from './reflection-runtime-contracts.js';
 import { Scheduler } from './scheduler.js';
@@ -72,7 +75,7 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
       runtimeOptions: { llmProvider },
     });
 
-    const result = await runtime.runTemplateNow('daily-review', { deferIfBusy: false });
+    const result = await runtime.runTemplateNow('daily-review');
 
     expect(result.reflection).toBe('A bounded reflection still completed from the starter evidence.');
     expect(handleMessage).toHaveBeenCalledOnce();
@@ -155,7 +158,7 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
         runtimeOptions: { llmProvider },
       });
 
-      const result = await runtime.runTemplateNow(templateId, { deferIfBusy: false });
+      const result = await runtime.runTemplateNow(templateId);
 
       expect(result.reflection).toBe('Reflection completed.');
       const metacognitionEntries = new ReflectionMetacognitionJournalStore(
@@ -203,7 +206,7 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
       runtimeOptions: { llmProvider: createSuccessfulDeliberationProvider(), eventBus },
     });
 
-    await runtime.runTemplateNow('daily-review', { deferIfBusy: false });
+    await runtime.runTemplateNow('daily-review');
 
     expect(degraded).toHaveLength(1);
     expect(degraded[0]).toMatchObject({
@@ -240,7 +243,7 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
       runtimeOptions: { llmProvider },
     });
 
-    await runtime.runTemplateNow('daily-review', { deferIfBusy: false });
+    await runtime.runTemplateNow('daily-review');
 
     const dailyEntries = new ReflectionDailyJournalStore(
       resolveReflectionDailyJournalsDir(tempDir),
@@ -268,7 +271,7 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
       runtimeOptions: { llmProvider },
     });
 
-    await expect(runtime.runTemplateNow('daily-review', { deferIfBusy: false }))
+    await expect(runtime.runTemplateNow('daily-review'))
       .resolves.toMatchObject({ reflection: 'Reflection completed.' });
   });
 
@@ -287,7 +290,7 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
       runtimeOptions: { llmProvider },
     });
 
-    await expect(runtime.runTemplateNow('daily-review', { deferIfBusy: false }))
+    await expect(runtime.runTemplateNow('daily-review'))
       .rejects.toThrow('reflection policy contract is malformed');
     expect(llmProvider.complete).not.toHaveBeenCalled();
   });
@@ -342,6 +345,8 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
       runtimeOptions: {
         postTurnActions: {
           enqueue,
+          cancel: vi.fn(() => false),
+          listQueued: vi.fn(() => []),
           registerHandler: vi.fn(() => () => undefined),
         } as never,
       },
@@ -352,48 +357,51 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
 
     expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'heartbeat.run_template',
-      dedupeKey: 'heartbeat.run_template:daily-review',
-      payload: { templateId: 'daily-review' },
+      dedupeKey: 'heartbeat.run_template:scheduled:daily-review',
+      // No event bus here, so nobody saw whether the tool turn started a tool.
+      payload: { templateId: 'daily-review', requestedSource: 'scheduled', toolTurnSpent: true },
     }));
-    expect(scheduler.listTasks().some(task => task.id.startsWith('reflection-run:deferred:'))).toBe(false);
     expect(scheduler.getTask('reflection:daily-review')).toMatchObject({ lastOutcome: 'succeeded' });
   });
 
-  it('leaves a failed deferred scheduled reflection on its one-shot task for Garden polling', async () => {
-    tempDir = createDailyReflectionDataDir(
-      'reflection-template-runtime-deferred-failure-',
-      'standard',
+  it('refuses a run asked for within a turn when no queue can take it', async () => {
+    tempDir = createDailyReflectionDataDir('reflection-template-runtime-in-turn-', 'standard');
+    const sessionManager = new SessionManager(
+      new SessionStore(join(tempDir, 'sessions')), fromAny({ dataDir: tempDir, channels: {} }),
     );
+    const handleMessage = vi.fn<ReflectionAgent['handleMessage']>();
+    const runtime = createReflectionTemplateRuntime({
+      scheduler: createScheduler(), agentLoop: { handleMessage }, dataDir: tempDir, runtimeOptions: { sessionManager },
+    });
+    const turn = sessionManager.createCapturedSessionReads({ logicalSessionId: 'api:p:1', sourceChannelId: 'api:p:1' });
+
+    await expect(turn.run(() => runtime.runTemplateNow('daily-review')))
+      .rejects.toThrow('cannot start before the running turn has ended');
+    expect(handleMessage).not.toHaveBeenCalled();
+  });
+
+  it('leaves a busy scheduled reflection on the scheduler task when no queue can take it', async () => {
+    tempDir = createDailyReflectionDataDir('reflection-template-runtime-no-queue-', 'standard');
     const nowSpy = vi.spyOn(Date, 'now');
     nowSpy.mockReturnValue(1_700_000_000_000);
     const scheduler = createScheduler();
-    const handleMessage = vi.fn<ReflectionAgent['handleMessage']>()
-      .mockRejectedValueOnce(new Error('Agent is already processing another prompt'))
-      .mockRejectedValueOnce(new Error('deferred upstream reflection generation timed out'));
     createReflectionTemplateRuntime({
       scheduler,
       agentLoop: {
-        handleMessage,
-        waitForIdle: vi.fn(async () => undefined),
+        handleMessage: vi.fn(async () => {
+          throw new Error('Agent is already processing another prompt');
+        }),
       },
       dataDir: tempDir,
     });
 
     nowSpy.mockReturnValue(1_700_000_000_000 + (2 * 24 * 60 * 60_000));
     await scheduler.tick();
-    const deferredTask = scheduler.listTasks().find(
-      task => task.id.startsWith('reflection-run:deferred:scheduled:daily-review:'),
-    );
-    expect(deferredTask).toBeDefined();
 
-    nowSpy.mockReturnValue((deferredTask?.runAt ?? 0) + 1);
-    await scheduler.tick();
-
-    expect(scheduler.getTask(deferredTask?.id ?? '')).toMatchObject({
-      state: 'complete',
+    expect(scheduler.getTask('reflection:daily-review')).toMatchObject({
+      state: 'idle',
       lastOutcome: 'failed',
-      lastError: 'Error: deferred upstream reflection generation timed out',
-      lastErrorAt: (deferredTask?.runAt ?? 0) + 1,
+      lastError: 'Error: Agent is already processing another prompt',
     });
   });
 });

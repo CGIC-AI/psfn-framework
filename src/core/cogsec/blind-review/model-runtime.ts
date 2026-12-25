@@ -110,7 +110,7 @@ export function createLLMBlindReviewer(llmProvider: LLMProviderPort): BlindRevie
         },
         exactKeys: ['concernLevel', 'confidence', 'safeSummary'],
         deadlineMs: request.deadlineMs,
-        modelHint: { maxTokens: request.maxOutputTokens, temperature: 0 },
+        modelHint: { temperature: 0 },
       });
       if (!isBlindReviewConcernLevel(parsed.concernLevel)) {
         throw new Error('blind reviewer concernLevel is invalid');

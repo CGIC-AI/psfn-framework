@@ -309,8 +309,8 @@ export class DiscordVoiceRuntime {
       recordStreamError(userId) {
         runtime.recordStreamError(userId);
       },
-      async transcribeOpusStream(opusStream, turn) {
-        return await runtime.transcribeOpusStream(opusStream, turn);
+      async transcribeOpusStream(opusStream, turn, onSound) {
+        return await runtime.transcribeOpusStream(opusStream, turn, onSound);
       },
       async speakText(text, turn) {
         await runtime.speakText(text, turn);
@@ -318,8 +318,8 @@ export class DiscordVoiceRuntime {
       async playWithTtsConnector(connector, text, turn) {
         await runtime.playWithTtsConnector(connector, text, turn);
       },
-      async playReadableAudio(audio, turn) {
-        await runtime.playReadableAudio(audio, turn);
+      async playReadableAudio(audio, turn, pcmSampleRateHz) {
+        await runtime.playReadableAudio(audio, turn, pcmSampleRateHz);
       },
       decodeOpusToPcmStream(opusStream, signal) {
         return runtime.decodeOpusToPcmStream(opusStream, signal);
@@ -501,7 +501,13 @@ export class DiscordVoiceRuntime {
       return;
     }
 
-    const player = createAudioPlayer();
+    const player = createAudioPlayer({
+      behaviors: {
+        // In 20 ms frames: the next sentence of a reply gets as long as the first.
+        // By default 100 ms without audio end the reply.
+        maxMissedFrames: this.reliabilityBudgets.tts_first_byte.timeoutMs / 20,
+      },
+    });
     connection.subscribe(player);
 
     this.player = player;
@@ -697,8 +703,9 @@ export class DiscordVoiceRuntime {
   private async transcribeOpusStream(
     opusStream: NodeJS.ReadableStream,
     turn: ActiveVoiceTurn,
+    onSound?: () => void,
   ): Promise<VoiceStreamTranscription> {
-    return await transcribeVoiceOpusStream(this.runtimeContext, opusStream, turn);
+    return await transcribeVoiceOpusStream(this.runtimeContext, opusStream, turn, onSound);
   }
 
   private async speakText(text: string, turn?: ActiveVoiceTurn): Promise<void> {
@@ -713,8 +720,8 @@ export class DiscordVoiceRuntime {
     await playVoiceWithTtsConnector(this.runtimeContext, connector, text, turn);
   }
 
-  private async playReadableAudio(audio: Readable, turn?: ActiveVoiceTurn): Promise<void> {
-    await playVoiceReadableAudio(this.runtimeContext, audio, turn);
+  private async playReadableAudio(audio: Readable, turn?: ActiveVoiceTurn, pcmSampleRateHz?: number): Promise<void> {
+    await playVoiceReadableAudio(this.runtimeContext, audio, turn, pcmSampleRateHz);
   }
 
   private decodeOpusToPcmStream(opusStream: NodeJS.ReadableStream, signal?: AbortSignal): NodeJS.ReadableStream {

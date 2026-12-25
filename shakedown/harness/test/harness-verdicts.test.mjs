@@ -9,6 +9,7 @@ import {
   evaluateSideEffectVerdict,
   evaluateToolNameVerdict,
   isDispatchAbortedTurn,
+  listTurnToolCalls,
   parseArchiveToolArguments,
   scopeArchiveToolMessagesToTurns,
 } from '../lib/harness-verdicts.mjs';
@@ -69,6 +70,29 @@ describe('turn-scoped tool verdict evidence', () => {
       missingExpectedTools: [],
       seenForbiddenToolNames: [],
     });
+  });
+});
+
+describe('tool calls of one turn record', () => {
+  it('includes the calls a Code Mode script made inside execute', () => {
+    expect(listTurnToolCalls([
+      { toolName: 'tool_search', isError: false },
+      {
+        toolName: 'execute',
+        isError: false,
+        details: { innerCalls: [{ tool: 'contact', ok: true }, { tool: 'session', ok: false }] },
+      },
+      { toolName: 'orient', arguments: { action: 'values_list' }, isError: true },
+      { toolName: 'orient', arguments: { action: 'values_list' } },
+    ])).toEqual([
+      { toolName: 'tool_search', action: null, failed: false },
+      { toolName: 'execute', action: null, failed: false },
+      { toolName: 'contact', action: null, failed: false },
+      { toolName: 'session', action: null, failed: true },
+      { toolName: 'orient', action: 'values_list', failed: true },
+      { toolName: 'orient', action: 'values_list', failed: true },
+    ]);
+    expect(listTurnToolCalls(undefined)).toEqual([]);
   });
 });
 
@@ -455,6 +479,29 @@ describe('dispatch grading', () => {
       },
       semanticFailureMatches: [{ pattern: 'image_create worked must be true' }],
     })).toBe('semantic_failure');
+  });
+
+  it('does not pass a completed turn that never called an expected tool', () => {
+    const completed = {
+      response: { ok: true },
+      turnSummary: { status: 'completed', assistant: 'done' },
+    };
+    expect(classifyCaseStatus({ ...completed, missingExpectedTools: [] })).toBe('ok');
+    expect(classifyCaseStatus({ ...completed, missingExpectedTools: ['contact'] }))
+      .toBe('missing_expected_tools');
+    // A turn recovered from its record is judged the same way.
+    for (const response of [{ ok: false, fetchError: 'timed out' }, { ok: false, status: 502 }]) {
+      const recovered = { ...completed, response, resolvedFromTurnRecord: true };
+      expect(classifyCaseStatus({ ...recovered, missingExpectedTools: [] })).toBe('ok');
+      expect(classifyCaseStatus({ ...recovered, missingExpectedTools: ['contact'] }))
+        .toBe('missing_expected_tools');
+    }
+    // A restart ends the turn that asked for it; the observed restart is the proof.
+    expect(classifyCaseStatus({
+      ...completed,
+      missingExpectedTools: ['system'],
+      sideChecks: { apiRestart: { recovered: true }, adminReachable: { reachable: true } },
+    })).toBe('ok');
   });
 
   it('grades a partially executed failed transport as dispatch_aborted', () => {

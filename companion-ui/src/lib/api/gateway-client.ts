@@ -1,12 +1,12 @@
 import type { TouchInteraction } from '../touch-interactions.js';
 import type { DeviceLocationSample } from '../geolocation.js';
-import type { PcmAudioStreamPort } from './pcm-audio.js';
-import { BrowserEmbodimentRequests, type BrowserEmbodimentPort } from './primary-embodiment.js';
+import { PcmAudioNotUnderstoodError, type PcmAudioStreamPort } from './pcm-audio.js';
 import type { HubToClientMessage } from '../protocol/events.js';
-import { buildSatelliteHello } from './auth.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
+  COMPANION_EMBODIMENT_CAPABILITY,
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
+  COMPANION_UI_SPEECH_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
 } from '../../../../src/shared/contracts/companion-relay.js';
 import {
@@ -23,6 +23,7 @@ import type {
   SatelliteHubUnsubscribe,
   SatelliteHubWebSocketFactory,
   SatelliteHubWebSocketLike,
+  SpeechWanted,
 } from './client.js';
 import {
   cloneGatewaySession,
@@ -46,6 +47,8 @@ import {
   type CompanionUiResource,
 } from './gateway-protocol.js';
 
+/** A browser lets a page close with 1000 or 3000 to 4999 only, and throws for the 1002 of the protocol. */
+const PROTOCOL_ERROR = 4002;
 const SOCKET_OPEN = 1;
 const SOCKET_CLOSING = 2;
 const SOCKET_CLOSED = 3;
@@ -61,13 +64,13 @@ interface Deferred {
 interface ActiveAudioStream {
   readonly requestId: string;
   readonly started: Deferred;
-  phase: 'starting' | 'ready' | 'stopping';
+  phase: 'starting' | 'ready' | 'stopping' | 'failed';
   nextSequence: number;
   nextAckSequence: number;
   readonly pendingAcks: Map<number, Deferred>;
-  turnActive: boolean;
   stopped?: Deferred;
 }
+
 interface PendingAction {
   readonly resource: CompanionUiResource;
   readonly artifactId?: string;
@@ -82,7 +85,7 @@ interface SendActionOptions {
   readonly interactionId?: string;
 }
 
-interface ActiveInteraction {
+interface PromptInteraction {
   readonly requestId: string;
   readonly shardId?: string;
 }
@@ -119,8 +122,6 @@ type Listener = (event: SatelliteHubClientEventMap[keyof SatelliteHubClientEvent
  * browser frame.
  */
 export class CompanionGatewayClient {
-  private readonly embodimentRequests: BrowserEmbodimentRequests;
-  private embodimentPort: BrowserEmbodimentPort | undefined;
   readonly pcmAudio: PcmAudioStreamPort = Object.freeze({
     start: () => this.startPcmAudioStream(),
     write: (pcm: Uint8Array) => this.sendPcmAudio(pcm),
@@ -136,28 +137,32 @@ export class CompanionGatewayClient {
   private socket: SatelliteHubWebSocketLike | null = null;
   private state: SatelliteHubConnectionState = 'idle';
   private ready = false;
-  private activeInteraction: ActiveInteraction | null = null;
-  // Speech can outlive the text result; keep its selector only for an explicit Stop.
-  private lastCompletedInteraction: ActiveInteraction | null = null;
+  /** This page draws her body, and has a use for what it does. */
+  private bodyShown = false;
+  private speechWanted: SpeechWanted = 'conversation';
+  /** Somebody speaks to her, or waits for the answer to it. */
+  private conversingAloud = false;
+  /** Every `session.configure` is answered by one `session.ready`. */
+  private unansweredConfigures = 0;
+  // Her voice can outlive the text result; keep its selector only for an explicit Stop.
+  private lastAnswered: PromptInteraction | null = null;
   private activeAudio: ActiveAudioStream | null = null;
+  /** Every stream this socket has opened: the last words of one are answered after it has stopped. */
+  private readonly audioStreams = new Set<string>();
+  /** The stream whose words she is answering now. */
+  private spokenTurn: string | null = null;
+  /** The person has said something, and she has not answered in words. */
+  private awaitingWords = false;
   private authorizedShardId: string | null = null;
   private session: SatelliteHubSession = {};
   private readonly replyStreams = new Map<string, ReplyStream>();
-  // Deltas still in flight for an interrupted reply are dropped until its terminal.
-  private interruptedReplyId: string | null = null;
+  // Replies already asked to stop: their deltas in flight are dropped until the terminal.
+  private readonly stoppedReplies = new Set<string>();
 
   constructor(private readonly options: CompanionGatewayClientOptions) {
     this.clock = options.clock ?? (() => new Date());
     this.requestIdFactory = options.requestIdFactory ?? (() => globalThis.crypto.randomUUID());
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000;
-    this.embodimentRequests = new BrowserEmbodimentRequests({
-      requestId: this.requestIdFactory,
-      timeoutMs: this.handshakeTimeoutMs,
-      send: (requestId, resource, body) => {
-        this.sendAction(resource, resource === 'embodiment.status' ? 'companion.read' : 'embodiment.handoff', body, { requestId });
-      },
-      abandon: requestId => { this.pending.delete(requestId); },
-    });
     this.maxBufferedAudioBytes = options.maxBufferedAudioBytes
       ?? DEFAULT_MAX_BUFFERED_AUDIO_BYTES;
     this.maxPendingAudioFrames = options.maxPendingAudioFrames
@@ -184,16 +189,11 @@ export class CompanionGatewayClient {
     return () => listeners?.delete(wrapped);
   }
 
-  get primaryEmbodiment(): BrowserEmbodimentPort | undefined {
-    return this.ready ? this.embodimentPort : undefined;
-  }
-
   snapshot(): SatelliteHubSnapshot {
     return {
       state: this.state,
       ready: this.ready,
       url: this.options.url,
-      hello: buildSatelliteHello(),
       session: cloneGatewaySession(this.session),
     };
   }
@@ -218,23 +218,16 @@ export class CompanionGatewayClient {
           return;
         }
         const error = this.emitLocalError('Companion attachment handshake timed out', false);
-        socket.close(1002, 'Handshake timeout');
         settle(error);
+        socket.close(PROTOCOL_ERROR, 'Handshake timeout');
       }, this.handshakeTimeoutMs);
       const socket = this.createSocket(this.options.url);
       this.socket = socket;
       this.attachSocketListener(socket, 'open', () => {
         if (this.socket !== socket) return;
         this.setState('connected');
-        socket.send(JSON.stringify({
-          schemaVersion: 1,
-          type: 'session.configure',
-          eventCapabilities: [
-            COMPANION_APPROVALS_V2_CAPABILITY,
-            COMPANION_UI_REPLY_DELTAS_CAPABILITY,
-            COMPANION_UI_THREAD_HISTORY_CAPABILITY,
-          ],
-        }));
+        this.unansweredConfigures = 0;
+        this.configure(socket);
       });
       this.attachSocketListener(socket, 'message', (raw) => {
         void this.handleRawSocketMessage(raw, socket).then((becameReady) => {
@@ -251,17 +244,8 @@ export class CompanionGatewayClient {
           settle(new Error('Companion gateway closed before attachment was ready'));
           return;
         }
-        this.embodimentRequests.reset(new Error('The companion disconnected. Reconnect to read its embodiment status.'));
-        this.clearAudio(new Error('Companion gateway closed during audio startup'));
         this.socket = null;
-        this.ready = false;
-        this.pending.clear();
-        this.replyStreams.clear();
-        this.interruptedReplyId = null;
-        this.activeInteraction = null;
-        this.lastCompletedInteraction = null;
-        this.authorizedShardId = null;
-        this.session = {};
+        this.forgetSession(new Error('Companion gateway closed during audio startup'));
         this.setState('closed');
         if (!settled) settle(new Error('Companion gateway closed before attachment was ready'));
         this.options.onAuthorityLost?.();
@@ -269,19 +253,78 @@ export class CompanionGatewayClient {
     });
   }
 
-  disconnect(): void {
-    this.embodimentRequests.reset(new Error('The companion disconnected. Reconnect to read its embodiment status.'));
-    const socket = this.socket;
-    this.socket = null;
+  private configure(socket: SatelliteHubWebSocketLike): void {
+    this.unansweredConfigures += 1;
+    socket.send(JSON.stringify({
+      schemaVersion: 1,
+      type: 'session.configure',
+      eventCapabilities: [
+        COMPANION_APPROVALS_V2_CAPABILITY,
+        COMPANION_UI_REPLY_DELTAS_CAPABILITY,
+        COMPANION_UI_THREAD_HISTORY_CAPABILITY,
+        ...(this.bodyShown ? [COMPANION_EMBODIMENT_CAPABILITY] : []),
+        ...(this.asksForSpeech() ? [COMPANION_UI_SPEECH_CAPABILITY] : []),
+      ],
+    }));
+  }
+
+  /**
+   * Says whether this page draws her body. While it does, her movements arrive as
+   * `embodiment.action`, beginning with how she looks now, and she knows that somebody can see them.
+   */
+  setBodyShown(shown: boolean): void {
+    if (this.bodyShown === shown) return;
+    this.bodyShown = shown;
+    this.configureAgain();
+  }
+
+  private asksForSpeech(): boolean {
+    return this.speechWanted === 'always' || (this.speechWanted === 'conversation' && this.conversingAloud);
+  }
+
+  /** Says which replies to this page should be read aloud. The session answers with `speech.v1` where the gateway can speak. */
+  setSpeechWanted(wanted: SpeechWanted): void {
+    const asked = this.asksForSpeech();
+    this.speechWanted = wanted;
+    if (this.asksForSpeech() !== asked) this.configureAgain();
+  }
+
+  private converseAloud(aloud: boolean): void {
+    const asked = this.asksForSpeech();
+    this.conversingAloud = aloud;
+    if (this.asksForSpeech() !== asked) this.configureAgain();
+  }
+
+  /** What is written, or a touch, ends a spoken conversation, unless the last words are still to be answered. */
+  private endSpokenConversation(): void {
+    if (!this.activeAudio && !this.spokenTurn) this.converseAloud(false);
+  }
+
+  private configureAgain(): void {
+    const { socket } = this;
+    // Before that the first configure will say it.
+    if (socket?.readyState === SOCKET_OPEN && (this.ready || this.unansweredConfigures > 0)) this.configure(socket);
+  }
+
+  private forgetSession(reason: Error): void {
+    this.clearAudio(reason);
     this.ready = false;
     this.pending.clear();
     this.replyStreams.clear();
-    this.interruptedReplyId = null;
-    this.activeInteraction = null;
-    this.lastCompletedInteraction = null;
+    this.stoppedReplies.clear();
+    this.lastAnswered = null;
+    this.audioStreams.clear();
+    this.spokenTurn = null;
+    this.awaitingWords = false;
+    this.conversingAloud = false;
     this.authorizedShardId = null;
-    this.clearAudio(new Error('Companion gateway disconnected during audio streaming'));
     this.session = {};
+  }
+
+  disconnect(): void {
+    const socket = this.socket;
+    this.socket = null;
+    this.forgetSession(new Error('Companion gateway disconnected during audio streaming'));
     if (socket && socket.readyState !== SOCKET_CLOSED && socket.readyState !== SOCKET_CLOSING) {
       socket.close(1000, 'Companion UI disconnect');
     }
@@ -295,27 +338,12 @@ export class CompanionGatewayClient {
     if (shardId && shardId !== this.authorizedShardId) {
       throw this.emitLocalError('Selected shard has not been reauthorized', true);
     }
-    if (options?.interrupt) {
-      if (this.session.capabilities?.control?.includes('interrupt')) this.interrupt();
-      this.emitInbound({ type: 'action', data: 'pause-audio' });
-    }
-    const requestId = shardId
-      ? this.sendAction(
-          'shards.interact',
-          'companion.interact',
-          { shardId, content },
-          { shardId },
-        )
-      : this.sendAction(
-          'conversation.interact',
-          'companion.interact',
-          { content },
-        );
-    this.activeInteraction = {
-      requestId,
-      ...(shardId ? { shardId } : {}),
-    };
-    this.lastCompletedInteraction = null;
+    // A new message talks over speech, and the gateway ends hers with it; a typed reply in progress is left to finish.
+    if (options?.interrupt) this.emitInbound({ type: 'action', data: 'pause-audio' });
+    this.endSpokenConversation();
+    if (shardId) this.sendAction('shards.interact', 'companion.interact', { shardId, content }, { shardId });
+    else this.sendAction('conversation.interact', 'companion.interact', { content });
+    this.lastAnswered = null;
     this.emitInbound({ type: 'message', data: { role: 'user', content, final: true } });
   }
 
@@ -327,7 +355,10 @@ export class CompanionGatewayClient {
     if (!this.session.capabilities?.input?.includes('microphone_pcm')) {
       throw this.emitLocalError('Companion gateway did not authorize microphone audio', true);
     }
-    if (this.activeAudio) {
+    if (this.activeAudio && this.activeAudio.phase !== 'failed') {
+      // Off and on again: the last words of the first stream are still being written down.
+      const { stopped } = this.activeAudio;
+      if (stopped) return stopped.promise.catch(() => undefined).then(() => this.startPcmAudioStream());
       throw this.emitLocalError('Companion audio stream is already active', true);
     }
     const requestId = this.requestIdFactory();
@@ -342,9 +373,9 @@ export class CompanionGatewayClient {
       nextSequence: 0,
       nextAckSequence: 0,
       pendingAcks: new Map(),
-      turnActive: false,
     };
     this.activeAudio = audio;
+    if (this.speaks()) this.converseAloud(true);
     try {
       socket.send(JSON.stringify({ schemaVersion: 1, type: 'audio.start', requestId }));
     } catch (error) {
@@ -359,6 +390,7 @@ export class CompanionGatewayClient {
   private sendPcmAudio(pcm: Uint8Array): Promise<void> {
     const socket = this.socket;
     const audio = this.activeAudio;
+    if (audio?.phase === 'failed') return Promise.reject(new PcmAudioNotUnderstoodError());
     if (!this.ready || !socket || socket.readyState !== SOCKET_OPEN
       || !audio || audio.phase !== 'ready') {
       throw this.emitLocalError('Companion audio stream is not ready', true);
@@ -390,6 +422,10 @@ export class CompanionGatewayClient {
       return audio.started.promise.then(() => this.stopPcmAudioStream());
     }
     if (audio.phase === 'stopping') return audio.stopped?.promise ?? Promise.resolve();
+    if (audio.phase === 'failed') {
+      this.activeAudio = null;
+      return Promise.reject(new PcmAudioNotUnderstoodError());
+    }
     const socket = this.socket;
     if (!socket || socket.readyState !== SOCKET_OPEN) {
       this.clearAudio(new Error('Companion gateway closed before audio could stop'));
@@ -412,26 +448,48 @@ export class CompanionGatewayClient {
     return stopped.promise;
   }
 
+  private speaks(): boolean {
+    return Boolean(this.session.capabilities?.output?.includes('streamed_audio'));
+  }
+
+  /** The oldest reply still being generated: the companion answers a thread in order. */
+  private runningInteraction(): PromptInteraction | null {
+    for (const [requestId, { resource, shardId }] of this.pending) {
+      if (this.stoppedReplies.has(requestId)) continue;
+      if (STREAMED_REPLY_RESOURCES.has(resource)) return { requestId };
+      // The gateway lets only a session that can hear speech stop a shard.
+      if (resource === 'shards.interact' && this.speaks()) return { requestId, ...(shardId ? { shardId } : {}) };
+    }
+    return null;
+  }
+
+  /** Ends the reply that is being written, or her voice. She falls silent here without waiting for the gateway. */
   interrupt(): void {
-    const audio = this.activeAudio;
+    this.emitInbound({ type: 'action', data: 'pause-audio' });
+    this.sendInterrupt();
+    if (!this.activeAudio) this.converseAloud(false);
+  }
+
+  private sendInterrupt(): void {
+    const running = this.runningInteraction();
+    const stream = this.spokenTurn ?? (running ? undefined : [...this.audioStreams].at(-1));
     const socket = this.socket;
-    if (audio?.phase === 'ready' && (audio.turnActive || !this.activeInteraction)
-      && socket?.readyState === SOCKET_OPEN) {
+    if (stream && socket?.readyState === SOCKET_OPEN) {
       try {
         socket.send(JSON.stringify({
           schemaVersion: 1,
           type: 'audio.interrupt',
-          requestId: audio.requestId,
+          requestId: stream,
         }));
       } catch (error) {
         throw this.emitLocalError('Companion audio turn could not be interrupted', true, error);
       }
       return;
     }
-    const interaction = this.activeInteraction ?? this.lastCompletedInteraction;
+    const interaction = running ?? this.lastAnswered;
     if (!interaction) return;
     const { requestId: interactionId, shardId } = interaction;
-    if (this.replyStreams.has(interactionId)) this.interruptedReplyId = interactionId;
+    if (running) this.stoppedReplies.add(interactionId);
     this.sendAction(
       shardId ? 'shards.interrupt' : 'conversation.interrupt',
       'companion.interact',
@@ -450,6 +508,7 @@ export class CompanionGatewayClient {
   /** True when the gateway granted this session its main-thread history read. */
   canReadThreadHistory(): boolean {
     return this.ready
+      && this.socket?.readyState === SOCKET_OPEN
       && Boolean(this.session.eventCapabilities?.includes(COMPANION_UI_THREAD_HISTORY_CAPABILITY));
   }
 
@@ -501,6 +560,7 @@ export class CompanionGatewayClient {
   }
 
   sendTouchInteraction(interaction: TouchInteraction): void {
+    this.endSpokenConversation();
     this.sendAction('conversation.touch', 'companion.interact', {
       kind: interaction.kind,
       region: interaction.region,
@@ -530,7 +590,7 @@ export class CompanionGatewayClient {
 
   private sendAction(
     resource: CompanionUiResource,
-    action: 'companion.read' | 'companion.interact' | 'confirmations.resolve' | 'artifacts.read' | 'embodiment.handoff',
+    action: 'companion.read' | 'companion.interact' | 'confirmations.resolve' | 'artifacts.read',
     body: Record<string, unknown>,
     options: SendActionOptions = {},
   ): string {
@@ -576,9 +636,12 @@ export class CompanionGatewayClient {
     }
     const ready = parseAttachmentReady(value);
     if (ready) {
-      if (this.ready) return this.failProtocol('Duplicate attachment-ready frame');
-      this.applyReady(ready);
-      return true;
+      if (this.unansweredConfigures === 0) return this.failProtocol('Duplicate attachment-ready frame');
+      this.unansweredConfigures -= 1;
+      if (!this.ready) { this.applyReady(ready); return true; }
+      this.session = { ...this.session, eventCapabilities: [...ready.eventCapabilities] };
+      this.emit('session', cloneGatewaySession(this.session));
+      return false;
     }
     const audioFrame = parseCompanionUiAudioServerFrame(value);
     if (audioFrame) return this.consumeAudioFrame(audioFrame);
@@ -598,10 +661,8 @@ export class CompanionGatewayClient {
     if (!result.ok && result.failure === 'cancelled') return this.consumeCancelled(result.requestId);
     if (!result.ok) {
       if (result.failure === 'internal_error') {
-        this.embodimentRequests.reset(new Error('The embodiment request failed on the server. Refresh its status before trying again.'));
         this.emitLocalError('Companion action failed on the server', true);
       } else {
-        this.embodimentRequests.reset(new Error('The embodiment request was denied. Refresh its status before trying again.'));
         this.emitLocalError('Companion action was denied', true);
       }
       return false;
@@ -609,6 +670,7 @@ export class CompanionGatewayClient {
     const pending = this.pending.get(result.requestId);
     if (!pending) return this.failProtocol('Companion result did not match a pending request');
     this.pending.delete(result.requestId);
+    this.stoppedReplies.delete(result.requestId);
     this.consumeResult(result.requestId, pending, result.result);
     return false;
   }
@@ -628,7 +690,7 @@ export class CompanionGatewayClient {
       return this.failProtocol('Companion reply delta arrived out of sequence');
     }
     stream.nextSequence += 1;
-    if (this.interruptedReplyId === requestId || this.session.activeShardId) return false;
+    if (this.stoppedReplies.has(requestId) || this.session.activeShardId) return false;
     stream.rendered = true;
     this.emitInbound({
       type: 'message',
@@ -640,15 +702,13 @@ export class CompanionGatewayClient {
   /** An interrupted turn's terminal: stop rendering it and keep the socket. */
   private consumeCancelled(requestId: string): false {
     const pending = this.pending.get(requestId);
-    if (!pending || !STREAMED_REPLY_RESOURCES.has(pending.resource)) {
+    if (!pending || (pending.resource !== 'shards.interact' && !STREAMED_REPLY_RESOURCES.has(pending.resource))) {
       return this.failProtocol('Companion cancellation did not match a pending reply');
     }
     this.pending.delete(requestId);
+    this.stoppedReplies.delete(requestId);
     this.replyStreams.delete(requestId);
-    if (this.interruptedReplyId === requestId) this.interruptedReplyId = null;
-    if (this.activeInteraction?.requestId === requestId) this.activeInteraction = null;
-    if (this.lastCompletedInteraction?.requestId === requestId) this.lastCompletedInteraction = null;
-    this.emitAssistantInterrupted();
+    this.emitInbound({ type: 'assistant.interrupted', sessionId: this.session.sessionId ?? '' });
     return false;
   }
 
@@ -656,12 +716,10 @@ export class CompanionGatewayClient {
   private finishReplyStream(requestId: string): boolean {
     const stream = this.replyStreams.get(requestId);
     this.replyStreams.delete(requestId);
-    if (this.interruptedReplyId === requestId) this.interruptedReplyId = null;
     return stream?.rendered === true;
   }
 
   private applyReady(ready: AttachmentReady): void {
-    this.lastCompletedInteraction = null;
     const capabilities = mapCapabilities(ready.capabilities, ready.telemetryScopes);
     this.session = {
       deviceId: ready.device.id,
@@ -671,21 +729,28 @@ export class CompanionGatewayClient {
       eventCapabilities: [...ready.eventCapabilities],
       canListShards: ready.telemetryScopes.includes('status'),
     };
-    const port: BrowserEmbodimentPort = Object.freeze({
-      read: () => this.primaryEmbodiment === port
-        ? this.embodimentRequests.read()
-        : Promise.reject(new Error('This companion attachment is no longer current.')),
-      handoff: (expectedGeneration: number) => this.primaryEmbodiment === port
-        ? this.embodimentRequests.handoff(expectedGeneration)
-        : Promise.reject(new Error('This companion attachment is no longer current.')),
-    });
-    this.embodimentPort = port;
     this.ready = true;
     this.setState('ready');
     this.emit('session', cloneGatewaySession(this.session));
   }
 
   private consumeAudioFrame(frame: CompanionUiAudioServerFrame): false {
+    if (frame.type === 'audio.turn.started') {
+      if (!this.audioStreams.has(frame.requestId) || this.spokenTurn) {
+        return this.failProtocol('Companion audio turn started out of order');
+      }
+      this.spokenTurn = frame.requestId;
+      return false;
+    }
+    if (frame.type === 'audio.turn.ended') {
+      // The text is complete; her voice may still be on its way.
+      if (this.spokenTurn !== frame.requestId) {
+        return this.failProtocol('Companion audio turn ended out of order');
+      }
+      this.spokenTurn = null;
+      this.finishWithoutWords();
+      return false;
+    }
     const audio = this.activeAudio;
     if (!audio || audio.requestId !== frame.requestId) {
       return this.failProtocol('Companion audio frame did not match the active stream');
@@ -695,11 +760,24 @@ export class CompanionGatewayClient {
         return this.failProtocol('Companion audio stream became ready out of order');
       }
       audio.phase = 'ready';
+      this.audioStreams.add(audio.requestId);
       audio.started.resolve();
       return false;
     }
+    if (frame.type === 'audio.failed') {
+      if (audio.phase === 'failed') return this.failProtocol('Companion audio stream failed twice');
+      const running = audio.phase === 'ready';
+      this.clearAudio(new PcmAudioNotUnderstoodError());
+      if (running) {
+        // Whoever holds the microphone learns it with the next chunk, or when it is switched off.
+        audio.phase = 'failed';
+        this.activeAudio = audio;
+      }
+      this.emitInbound({ type: 'message', data: { role: 'user', content: '', live: true } });
+      return false;
+    }
     if (frame.type === 'audio.ack') {
-      if (audio.phase !== 'ready' || frame.sequence !== audio.nextAckSequence
+      if ((audio.phase !== 'ready' && audio.phase !== 'stopping') || frame.sequence !== audio.nextAckSequence
         || frame.sequence >= audio.nextSequence) {
         return this.failProtocol('Companion audio acknowledgement was out of order');
       }
@@ -712,24 +790,7 @@ export class CompanionGatewayClient {
       acknowledged.resolve();
       return false;
     }
-    if (frame.type === 'audio.turn.started') {
-      if ((audio.phase !== 'ready' && audio.phase !== 'stopping') || audio.turnActive) {
-        return this.failProtocol('Companion audio turn started out of order');
-      }
-      audio.turnActive = true;
-      return false;
-    }
-    if (frame.type === 'audio.turn.ended') {
-      if ((audio.phase !== 'ready' && audio.phase !== 'stopping') || !audio.turnActive) {
-        return this.failProtocol('Companion audio turn ended out of order');
-      }
-      audio.turnActive = false;
-      // Generation has ended; Hub synthesis/playback may still be in flight.
-      // Only an explicit interruption or authority loss cancels spoken output.
-      return false;
-    }
-    if (audio.phase !== 'stopping' || !audio.stopped || audio.turnActive
-      || audio.pendingAcks.size > 0) {
+    if (audio.phase !== 'stopping' || !audio.stopped || audio.pendingAcks.size > 0) {
       return this.failProtocol('Companion audio stream stopped out of order');
     }
     this.activeAudio = null;
@@ -749,12 +810,6 @@ export class CompanionGatewayClient {
 
   private consumeResult(requestId: string, pending: PendingAction, result: unknown): void {
     switch (pending.resource) {
-      case 'embodiment.status':
-      case 'embodiment.handoff':
-        if (!this.embodimentRequests.consume(requestId, result)) {
-          this.failProtocol('Primary embodiment result was malformed');
-        }
-        return;
       case 'conversation.history': {
         const messages = parseThreadHistory(result);
         if (!messages) {
@@ -773,19 +828,9 @@ export class CompanionGatewayClient {
           this.failProtocol('Companion response was malformed');
           return;
         }
-        if (pending.resource === 'conversation.interact'
-          && this.activeInteraction?.requestId === requestId
-          && this.activeInteraction.shardId === undefined) {
-          this.lastCompletedInteraction = this.activeInteraction;
-          this.activeInteraction = null;
-        }
-        if (response.content
-          && (pending.resource !== 'conversation.interact' || !this.session.activeShardId)) {
-          this.emitInbound({ type: 'message', data: { role: 'assistant', content: response.content, final: true } });
-        } else if (liveRendered) {
-          // No final text (intentional no-reply): clear the streamed partial.
-          this.emitAssistantInterrupted();
-        }
+        if (this.speaks()) this.lastAnswered = { requestId };
+        if (pending.resource === 'conversation.interact' && this.session.activeShardId) return;
+        this.finish(response.content, liveRendered);
         return;
       }
       case 'shards.list': {
@@ -837,18 +882,7 @@ export class CompanionGatewayClient {
           this.failProtocol('Shard response was malformed');
           return;
         }
-        if (this.activeInteraction?.requestId === requestId
-          && this.activeInteraction.shardId === shardId) {
-          this.lastCompletedInteraction = this.activeInteraction;
-          this.activeInteraction = null;
-        }
-        if (response.content && this.session.activeShardId === shardId
-          && this.authorizedShardId === shardId) {
-          this.emitInbound({
-            type: 'message',
-            data: { role: 'assistant', content: response.content, final: true },
-          });
-        }
+        if (this.session.activeShardId === shardId && this.authorizedShardId === shardId) this.finish(response.content);
         return;
       }
       case 'conversation.interrupt':
@@ -856,12 +890,7 @@ export class CompanionGatewayClient {
           this.failProtocol('Interrupt result was malformed');
           return;
         }
-        if (this.activeInteraction?.requestId === pending.interactionId) {
-          this.activeInteraction = null;
-        }
-        if (this.lastCompletedInteraction?.requestId === pending.interactionId) {
-          this.lastCompletedInteraction = null;
-        }
+        if (this.lastAnswered?.requestId === pending.interactionId) this.lastAnswered = null;
         return;
       case 'shards.interrupt': {
         const shardId = pending.shardId;
@@ -869,17 +898,6 @@ export class CompanionGatewayClient {
           || !parseShardInterruptResult(result, shardId, pending.interactionId ?? null)) {
           this.failProtocol('Shard interrupt result was malformed');
           return;
-        }
-        const activeInteraction = this.activeInteraction;
-        if (activeInteraction
-          && activeInteraction.requestId === pending.interactionId
-          && activeInteraction.shardId === shardId) {
-          this.activeInteraction = null;
-        }
-        const completedInteraction = this.lastCompletedInteraction;
-        if (completedInteraction && completedInteraction.requestId === pending.interactionId
-          && completedInteraction.shardId === shardId) {
-          this.lastCompletedInteraction = null;
         }
         return;
       }
@@ -916,18 +934,29 @@ export class CompanionGatewayClient {
     }
   }
 
-  /** Clears the live assistant partial through the store's existing reducer. */
-  private emitAssistantInterrupted(): void {
-    this.emitInbound({ type: 'assistant.interrupted', sessionId: this.session.sessionId ?? '' });
+  /** Shows what she answered in the end. */
+  private finish(content: string, streamed = false): void {
+    if (content) this.emitInbound({ type: 'message', data: { role: 'assistant', content, final: true } });
+    else this.finishWithoutWords(streamed);
+  }
+
+  /**
+   * She has nodded, or was stopped before her first word. An empty message says so: what was streamed
+   * goes, and nobody waits for her any more, unless she has something else to answer.
+   */
+  private finishWithoutWords(streamed = false): void {
+    const waiting = this.awaitingWords && !this.spokenTurn && !this.runningInteraction();
+    if (streamed || waiting) this.emitInbound({ type: 'message', data: { role: 'assistant', content: '', final: true } });
   }
 
   private emitInbound(message: HubToClientMessage): void {
+    if (message.type === 'message' && message.data.final) this.awaitingWords = message.data.role === 'user';
     this.emit('inbound', { message });
   }
 
   private failProtocol(message: string, cause?: unknown): false {
     this.emitLocalError(message, false, cause);
-    this.socket?.close(1002, 'Protocol error');
+    this.socket?.close(PROTOCOL_ERROR, 'Protocol error');
     return false;
   }
 
@@ -963,7 +992,6 @@ export class CompanionGatewayClient {
   private emitLocalError(message: string, recoverable: boolean, cause?: unknown): Error {
     const error = cause instanceof Error ? cause : new Error(message);
     if (!recoverable) {
-      this.embodimentRequests.reset(new Error('The companion connection failed. Reconnect to read its embodiment status.'));
       this.ready = false;
       this.setState('error');
     }

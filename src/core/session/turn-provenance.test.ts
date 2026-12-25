@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { backfillLegacyTurnId } from '../turns/id.js';
 import {
+  buildSessionMetadataWithoutTurnRecord,
   buildSessionMetadataWithTurn,
   resolveSessionEntryActorKind,
   resolveSessionEntryTurnContext,
@@ -92,5 +93,36 @@ describe('session turn actor provenance', () => {
       .toMatchObject({ turnRecordExpectation: 'not_expected' });
     expect(resolveSessionEntryTurnContext(entryWithMetadata(unrelatedMetadata)))
       .toMatchObject({ turnRecordExpectation: 'required' });
+  });
+
+  it('states that a message will never have a TurnRecord without inventing a turn for it', () => {
+    const plain = {
+      ...entryWithMetadata(JSON.stringify({ type: 'proactive_outbound_message' })),
+      role: 'assistant' as const,
+    };
+    const metadata = buildSessionMetadataWithoutTurnRecord(plain.metadata);
+
+    expect(JSON.parse(metadata)).toMatchObject({ type: 'proactive_outbound_message' });
+    // Everything but the expectation reads as it does without the statement.
+    expect(resolveSessionEntryTurnContext({ ...plain, metadata })).toEqual({
+      ...resolveSessionEntryTurnContext(plain),
+      turnRecordExpectation: 'none',
+    });
+  });
+
+  it('takes that statement only for the companion\'s own message, and only while it has no turn', () => {
+    const metadata = buildSessionMetadataWithoutTurnRecord(undefined);
+    for (const role of ['user', 'system', 'tool'] as const) {
+      expect(resolveSessionEntryTurnContext({ ...entryWithMetadata(metadata), role }))
+        .toMatchObject({ turnIdSource: 'backfilled', turnRecordExpectation: 'required' });
+    }
+
+    const turnId = backfillLegacyTurnId('later-turn');
+    const withTurn = buildSessionMetadataWithTurn(metadata, {
+      turnId, requestId: 'later-turn', role: 'assistant',
+    });
+    expect(resolveSessionEntryTurnContext({ ...entryWithMetadata(withTurn), role: 'assistant' }))
+      .toMatchObject({ turnId, turnIdSource: 'persisted', turnRecordExpectation: 'required' });
+    expect(() => buildSessionMetadataWithoutTurnRecord(withTurn)).toThrow('already names a turn');
   });
 });

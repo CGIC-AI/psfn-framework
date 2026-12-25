@@ -78,6 +78,7 @@ import {
   createSignalShutdownHandler,
   installSignalHandlers,
   registerProcessErrorHandlers,
+  FATAL_ERROR_MESSAGE,
 } from '../startup/support/signal-shutdown.js';
 import { resolveGatewayApiSurfaceBindings, startOptionalGatewayApiServer } from './api-surface.js';
 import { listExternalChannelAdapters } from '../../channels/external/plugin.js';
@@ -1171,6 +1172,9 @@ async function main(): Promise<void> {
         message: `Garden: /confirmations, confirmation ${entry.id}`,
       }),
     },
+    // Late-bound: the relay is composed as soon as the gateway listens, before
+    // any agent can ask.
+    hasEmbodimentScreen: companionId => companionRelay.hasEmbodimentScreen(companionId),
   });
   requestCompanionAuthorityAgent = async (companionId, method, params) => (
     await gateway.requestCompanionAgent(companionId, method, params)
@@ -1415,7 +1419,6 @@ async function main(): Promise<void> {
           fleetAuthGardenDoorAuthorizationAudit:
             fleetAuthPersistence.gardenDoorAuthorizationAudit,
           fleetPortalAuthorization: fleetAuthPersistence.portalAuthorization,
-          primaryEmbodiments: fleetAuthPersistence.primaryEmbodiments,
         }
       : {}),
     // The Hub device assertion verifier is independent of fleet auth: with
@@ -1509,7 +1512,7 @@ function serializeMessage(msg: SubstrateMessage): Record<string, unknown> {
 }
 
 runWithPostgresPoolOwner(postgresPoolOwner, main).catch(async (err) => {
-  log.error('Fatal error', { error: String(err) });
+  log.error(FATAL_ERROR_MESSAGE, { error: err });
   await postgresPoolOwner.close().catch(() => undefined);
   process.exit(1);
 });

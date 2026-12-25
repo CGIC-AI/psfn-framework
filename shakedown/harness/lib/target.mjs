@@ -16,16 +16,20 @@
 // /api/admin/settings {capabilityTier} is rejected (HTTP 400 wrong_owner) by
 // validateSettingsPayload before any mutation — that endpoint can NEVER change
 // the tier. The canonical editor is the sub-config route:
-//   read : GET  /api/admin/settings/capabilities -> {"tier","customTokens":[…]}
+//   read : GET  /api/admin/settings/capabilities
+//          -> {"tier","customTokens":[…],"disabledTools":[…]}
 //          (the raw capability-tier.json the runtime hot-reloads on mtime change)
 //   write: POST /api/admin/settings/capabilities, Content-Type
 //          application/x-www-form-urlencoded, body configJson=<full owner JSON>;
 //          success is HTTP 200 text "capability-tier.json saved". The write
-//          replaces the whole file, so the flip GETs the current owner object,
-//          swaps only .tier, PRESERVES customTokens, and POSTs the whole thing.
-// The hot-reload is confirmed by re-reading .tier before the tier's cases run.
+//          replaces the whole file, so a named flip GETs the current owner
+//          object, swaps only .tier, and POSTs the whole thing back.
+// The hot-reload is confirmed by re-reading the owner before the tier's cases run.
 // The tier sweep script (run-live-shakedown-matrix.sh) drives these through the
 // CLI at the bottom of this file so its signal-safe revert can call them.
+
+import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 
 import {
   InvalidEnvError,
@@ -61,8 +65,7 @@ export function resolveTargetName(env = process.env) {
 /**
  * Resolve the full transport contract for the active target. Every required
  * value is read fail-closed — a missing one throws a MissingEnvError naming it,
- * so an unset variable exits non-zero at the entrypoint that resolves it. The
- * kube hints spell out the port-forward the operator must stand up.
+ * so an unset variable exits non-zero at the entrypoint that resolves it.
  */
 export function resolveTarget(env = process.env) {
   const target = resolveTargetName(env);
@@ -137,10 +140,10 @@ function capabilitiesEditorUrl(adminBaseUrl) {
 /**
  * Read the live capability-tier owner object from the canonical editor route,
  * GET /api/admin/settings/capabilities. The body is the raw capability-tier.json
- * ({"tier","customTokens":[…]}) — the exact file the runtime hot-reloads on
- * mtime change. Returns the full parsed object so a flip can preserve
- * customTokens when it writes the whole file back. Throws loudly on any
- * transport/shape failure so an unconfirmable read never drives a flip.
+ * — the exact file the runtime hot-reloads on mtime change. Returns the full
+ * parsed object so a flip can preserve every other field when it writes the whole
+ * file back. Throws loudly on any transport/shape failure so an unconfirmable
+ * read never drives a flip.
  */
 export async function fetchCapabilityConfig({ adminBaseUrl, adminToken }, timeoutMs = 15000) {
   const url = capabilitiesEditorUrl(adminBaseUrl);
@@ -219,38 +222,26 @@ export async function fetchCurrentTierWithRetry(
 }
 
 /**
- * Flip the capability tier through the canonical owner-file editor and confirm
- * the persisted hot-reload took effect.
+ * Replace the whole capability-tier owner object through the canonical editor and
+ * confirm the persisted hot-reload took effect.
  *
  * `capabilityTier` is an owner-mapped field, so the PATCH /api/admin/settings
- * route rejects it (HTTP 400 wrong_owner) before mutating anything. The tier is
+ * route rejects it (HTTP 400 wrong_owner) before mutating anything. The owner is
  * only mutable through POST /api/admin/settings/capabilities, which rewrites the
- * whole capability-tier.json. This GETs the current owner object, swaps only
- * .tier while PRESERVING customTokens, POSTs the full object back as a
- * form-urlencoded configJson field, then polls the read-back until it reports
- * the requested tier. A POST that returns non-2xx, or a flip the read-back never
- * confirms within the timeout, is a hard error — the sweep must never run a
- * tier's cases against an unconfirmed flip.
+ * whole capability-tier.json. A POST that returns non-2xx, or a write whose
+ * read-back never equals the requested object within the timeout, is a hard
+ * error: the sweep must never run a tier's cases against an unconfirmed flip, nor
+ * call a restore done while part of the operator's owner object is missing.
  */
-export async function setTierAndConfirm({
+export async function setOwnerAndConfirm({
   adminBaseUrl,
   adminToken,
-  tier,
+  owner,
   confirmTimeoutMs = 30000,
   pollMs = 1500,
 }) {
-  const requested = typeof tier === 'string' ? tier.trim() : '';
-  if (requested.length === 0) {
-    throw new Error('setTierAndConfirm requires a non-empty tier');
-  }
-
-  // Read the current owner object first so the whole-file write preserves
-  // customTokens (POST replaces capability-tier.json in its entirety).
-  const current = await fetchCapabilityConfig({ adminBaseUrl, adminToken });
-  const nextConfig = { ...current, tier: requested };
-
   const url = capabilitiesEditorUrl(adminBaseUrl);
-  const body = new URLSearchParams({ configJson: JSON.stringify(nextConfig) }).toString();
+  const body = new URLSearchParams({ configJson: JSON.stringify(owner) }).toString();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20000);
   let response;
@@ -264,34 +255,59 @@ export async function setTierAndConfirm({
     });
     rawText = await response.text();
   } catch (error) {
-    throw new Error(`POST ${url} configJson{tier:${requested}} failed: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`POST ${url} configJson{tier:${owner.tier}} failed: ${error instanceof Error ? error.message : String(error)}`);
   } finally {
     clearTimeout(timer);
   }
   if (!response.ok) {
-    throw new Error(`POST ${url} configJson{tier:${requested}} returned HTTP ${response.status}: ${rawText.slice(0, 400)}`);
+    throw new Error(`POST ${url} configJson{tier:${owner.tier}} returned HTTP ${response.status}: ${rawText.slice(0, 400)}`);
   }
 
   const deadline = Date.now() + confirmTimeoutMs;
   let observed = null;
   for (;;) {
-    observed = await fetchCurrentTier({ adminBaseUrl, adminToken });
-    if (observed === requested) return requested;
+    observed = await fetchCapabilityConfig({ adminBaseUrl, adminToken });
+    if (isDeepStrictEqual(observed, owner)) return;
     if (Date.now() >= deadline) break;
     await sleep(pollMs);
   }
   throw new Error(
-    `capability tier flip to '${requested}' not confirmed within ${confirmTimeoutMs}ms; `
-    + `settings API still reports '${observed}'`,
+    `capability tier flip to '${owner.tier}' not confirmed within ${confirmTimeoutMs}ms; `
+    + `settings API reports ${JSON.stringify(observed)}, expected ${JSON.stringify(owner)}`,
   );
+}
+
+/**
+ * Flip to a named tier: swap only `.tier` of the live owner object and keep the
+ * rest, because the write replaces capability-tier.json in its entirety.
+ */
+export async function setTierAndConfirm({ tier, ...editor }) {
+  const requested = typeof tier === 'string' ? tier.trim() : '';
+  if (requested.length === 0) {
+    throw new Error('setTierAndConfirm requires a non-empty tier');
+  }
+  const current = await fetchCapabilityConfig(editor);
+  await setOwnerAndConfirm({ ...editor, owner: { ...current, tier: requested } });
+  return requested;
 }
 
 // ---------------------------------------------------------------------------
 // CLI: the tier sweep script drives the kube tier-flip and its signal-safe
 // revert through these subcommands. Each is fail-closed and single-purpose so
-// the shell trap can call `set-tier <original>` on EXIT/INT/TERM and treat a
-// non-zero exit as a hard failed-revert error.
+// the shell trap can call `set-owner <pre-sweep record>` on EXIT/INT/TERM and
+// treat a non-zero exit as a hard failed-revert error.
 // ---------------------------------------------------------------------------
+
+/** What both write verbs take from the resolved target. */
+function resolveEditor() {
+  const contract = resolveTarget();
+  return {
+    adminBaseUrl: contract.adminBaseUrl,
+    adminToken: contract.adminToken,
+    confirmTimeoutMs: contract.tierFlipConfirmTimeoutMs,
+    pollMs: contract.tierFlipPollMs,
+  };
+}
 
 async function cliMain(argv) {
   const [command, ...rest] = argv;
@@ -322,15 +338,24 @@ async function cliMain(argv) {
         process.stderr.write('set-tier requires a tier argument (e.g. set-tier nursery)\n');
         process.exit(2);
       }
-      const contract = resolveTarget();
-      const confirmed = await setTierAndConfirm({
-        adminBaseUrl: contract.adminBaseUrl,
-        adminToken: contract.adminToken,
-        tier,
-        confirmTimeoutMs: contract.tierFlipConfirmTimeoutMs,
-        pollMs: contract.tierFlipPollMs,
-      });
+      const confirmed = await setTierAndConfirm({ ...resolveEditor(), tier });
       process.stdout.write(`${confirmed}\n`);
+      return;
+    }
+    case 'get-owner': {
+      const owner = await fetchCapabilityConfig(resolveTarget());
+      process.stdout.write(`${JSON.stringify(owner)}\n`);
+      return;
+    }
+    case 'set-owner': {
+      const file = rest[0];
+      if (!file) {
+        process.stderr.write('set-owner requires a file holding the whole capability-tier owner object\n');
+        process.exit(2);
+      }
+      const owner = JSON.parse(readFileSync(file, 'utf8'));
+      await setOwnerAndConfirm({ ...resolveEditor(), owner });
+      process.stdout.write(`${owner.tier}\n`);
       return;
     }
     case 'check-gateway': {
@@ -339,7 +364,7 @@ async function cliMain(argv) {
       if (!result.ok) {
         throw new Error(
           `gateway not reachable at ${contract.chatBaseUrl} (${result.detail ?? `HTTP ${result.status}`}); `
-          + 'is the :10053 port-forward up?',
+          + 'check PSFN_API_BASE, on kube the fleet HTTPS origin',
         );
       }
       process.stdout.write('ok\n');
@@ -358,14 +383,14 @@ async function cliMain(argv) {
     }
     default:
       process.stderr.write(
-        'usage: target.mjs <resolve|get-tier|set-tier <tier>|check-gateway|check-postgres>\n',
+        'usage: target.mjs <resolve|get-tier|set-tier <tier>|get-owner|set-owner <file>|check-gateway|check-postgres>\n',
       );
       process.exit(2);
   }
 }
 
 // Only run the CLI when executed directly, never when imported as a library.
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   cliMain(process.argv.slice(2)).catch((error) => {
     if (error instanceof MissingEnvError || error instanceof InvalidEnvError) {
       failClosedOnEnv(error);

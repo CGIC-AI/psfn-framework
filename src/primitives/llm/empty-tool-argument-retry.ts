@@ -128,6 +128,7 @@ export function logEmptyToolArgumentProvenance(
   attempt: number,
 ): void {
   for (const toolCall of toolCalls) {
+    if (toolCall.argumentsError !== undefined) continue;
     const provenance = classifyToolArgumentProvenance({
       args: toolCall.input,
       argumentFragmentBytes,

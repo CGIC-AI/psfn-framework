@@ -3,7 +3,6 @@ import type {
   SatelliteHubClientEventMap,
   SatelliteHubSnapshot,
 } from '../api/client.js';
-import { buildSatelliteHello } from '../api/auth.js';
 import type { HubToClientMessage } from '../protocol/events.js';
 import { parseHubToClientMessage } from '../protocol/framing.js';
 import {
@@ -11,6 +10,7 @@ import {
   HubStreamStore,
   reduceHubStreamState,
   type HubStreamClientLike,
+  type HubStreamReducerEvent,
   type HubStreamState,
 } from './hub-stream.js';
 
@@ -392,6 +392,18 @@ describe('hub stream reducer', () => {
     })]);
   });
 
+  it('forgets live words that turned out to be none, and nothing else', () => {
+    const heard = (state: HubStreamState, content: string) => reduceHubStreamState(state, {
+      type: 'hub.inbound',
+      at: '2026-06-17T00:00:01.000Z',
+      event: { message: { type: 'message', data: { role: 'user', content, live: true } } },
+    });
+    const before = createInitialHubStreamState('2026-06-17T00:00:00.000Z');
+
+    expect(heard(before, 'mm').liveUser?.content).toBe('mm');
+    expect(heard(heard(before, 'mm'), '')).toMatchObject({ liveUser: null, messages: [] });
+  });
+
   it('surfaces disconnects and failures honestly', () => {
     let state: HubStreamState = {
       ...createInitialHubStreamState('2026-06-17T00:00:00.000Z'),
@@ -524,6 +536,26 @@ describe('hub stream reducer', () => {
       event: { previous: 'ready', current: 'closed' },
     });
     expect(state.deviceLocation).toBeNull();
+  });
+
+  it('keeps her last movement of each kind while the page receives them', () => {
+    const movement = (id: string, provenance: 'automatic' | 'chosen'): HubStreamReducerEvent => ({
+      type: 'hub.inbound', at: '2026-06-17T00:00:01.000Z', event: { message: { type: 'embodiment.action', data: {
+        id, provenance, expression: 'joy', intensity: 1, holdMs: 1_000, timestamp: '2026-06-17T00:00:01.000Z',
+      } } },
+    });
+    const session = (...eventCapabilities: string[]): HubStreamReducerEvent =>
+      ({ type: 'client.session', session: { eventCapabilities }, at: '2026-06-17T00:00:00.000Z' });
+    const ids = (events: HubStreamReducerEvent[]) =>
+      events.reduce(reduceHubStreamState, createInitialHubStreamState('2026-06-17T00:00:00.000Z')).movements.map(({ id }) => id);
+
+    const watched = [
+      session('approvals.v2', 'embodiment.v1'),
+      movement('feels', 'automatic'), movement('waves', 'chosen'), movement('feels again', 'automatic'),
+    ];
+    expect(ids(watched)).toEqual(['waves', 'feels again']);
+    expect(ids([...watched, session('approvals.v2'), movement('late', 'chosen')])).toEqual([]);
+    expect(ids([...watched, { type: 'client.state', at: '2026-06-17T00:00:02.000Z', event: { previous: 'ready', current: 'closed' } }])).toEqual([]);
   });
 
   it('clears emotion affect when connection authority is lost', () => {
@@ -715,6 +747,51 @@ describe('hub stream store control + artifact wiring', () => {
     expect(store.snapshot().artifactPreviews['art-1']).toMatchObject({ status: 'ready' });
     store.destroy();
   });
+
+  it('reads the history again until no reply is pending', () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeHistoryClient();
+      const store = new HubStreamStore(client);
+      const question = { role: 'user' as const, content: 'still asking', createdAt: 1 };
+      const pending = { ...question, pending: true as const };
+      expect(store.readThreadHistory()).toBe(true);
+      expect(client.reads).toBe(1);
+
+      client.emit('history', { messages: [pending] });
+      vi.advanceTimersByTime(60_000);
+      expect(client.reads).toBe(2);
+      client.emit('history', { messages: [pending] });
+      vi.advanceTimersByTime(60_000);
+      expect(client.reads).toBe(3);
+      client.emit('history', {
+        messages: [question, { role: 'assistant', content: 'the answer', createdAt: 2 }],
+      });
+      vi.advanceTimersByTime(60_000);
+      expect(client.reads).toBe(3);
+      expect(store.snapshot().messages.map(({ content, reply }) => [content, reply]))
+        .toEqual([['still asking', undefined], ['the answer', undefined]]);
+
+      const closed = new HubStreamStore(client);
+      client.emit('history', { messages: [pending] });
+      store.destroy();
+      closed.destroy();
+      vi.advanceTimersByTime(60_000);
+      expect(client.reads).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the main thread again when a shard is left', () => {
+    const client = new FakeHistoryClient();
+    const store = new HubStreamStore(client);
+    store.selectShard('shard-1');
+    expect(client.reads).toBe(0);
+    store.selectShard(null);
+    expect(client.reads).toBe(1);
+    store.destroy();
+  });
 });
 
 class FakeHubClient implements HubStreamClientLike {
@@ -724,7 +801,6 @@ class FakeHubClient implements HubStreamClientLike {
     stop: () => Promise.resolve(),
   };
   private readonly listeners = new Map<keyof SatelliteHubClientEventMap, Set<(event: never) => void>>();
-  private readonly hello = buildSatelliteHello();
 
   on<K extends keyof SatelliteHubClientEventMap>(
     type: K,
@@ -782,7 +858,6 @@ class FakeHubClient implements HubStreamClientLike {
       state: 'idle',
       ready: false,
       url: 'ws://hub.local:8787/',
-      hello: this.hello,
       session: {},
     };
   }
@@ -794,6 +869,23 @@ class FakeHubClient implements HubStreamClientLike {
     for (const listener of this.listeners.get(type) ?? []) {
       listener(event as never);
     }
+  }
+}
+
+/** A transport whose server granted the history read. */
+class FakeHistoryClient extends FakeHubClient {
+  reads = 0;
+
+  canReadThreadHistory(): boolean {
+    return true;
+  }
+
+  readThreadHistory(): void {
+    this.reads += 1;
+  }
+
+  selectShard(): void {
+    return;
   }
 }
 
@@ -824,6 +916,19 @@ describe('hub stream voice playback wiring', () => {
     state = inbound(state, { type: 'text', data: 'audio-end' }, '2026-07-22T00:00:03.000Z');
     expect(state.voicePlayback.queue).toHaveLength(1);
     expect(state.voicePlayback.queue[0]?.chunksBase64).toEqual([AUDIO_CHUNK]);
+    // An hour of her voice must not stay in the memory of the page.
+    expect(state.events.map(({ message }) => message)).toEqual([
+      { type: 'text', data: 'audio-init' }, { type: 'text', data: 'audio-end' },
+    ]);
+  });
+
+  it('goes on thinking about the message that talked over her', () => {
+    let state = withStreamedAudio('2026-07-22T00:00:00.000Z');
+    state = inbound(state, { type: 'text', data: 'audio-init' }, '2026-07-22T00:00:01.000Z');
+    state = inbound(state, { type: 'message', data: { role: 'user', content: 'Wait', final: true } }, '2026-07-22T00:00:02.000Z');
+    state = inbound(state, { type: 'action', data: 'pause-audio' }, '2026-07-22T00:00:03.000Z');
+    expect(state.phase).toBe('responding');
+    expect(state.voicePlayback.bracketOpen).toBe(false);
   });
 
   it('drops audio and does not buffer without the streamed_audio ceiling', () => {
@@ -919,7 +1024,7 @@ describe('hub stream voice playback wiring', () => {
     state = inbound(state, parseHubToClientMessage('{"type":"error-event","data":{"message":"Session failed"}}'), at);
     expect(state.connection).toBe('failed');
     expect(state.phase).toBe('failed');
-    expect(state.failure?.message).toBe('Satellite Hub reported an error');
+    expect(state.failure?.message).toBe('The gateway reported an error');
     const failure = state.failure;
     state = inbound(state, { type: 'error-event', data: { message: 'Late speech failure', scope: 'speech' } }, at);
     expect(state.connection).toBe('failed');

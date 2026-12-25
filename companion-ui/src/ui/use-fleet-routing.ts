@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FleetSessionClient, type FleetSessionStatus } from '../lib/fleet-session.js';
+import type { FleetSessionStatus } from '../lib/fleet-session.js';
 import { mergeFleetApprovalHistory } from '../lib/fleet-approval-routing.js';
 import {
   FleetRosterClient,
@@ -12,15 +12,20 @@ type SignedInStatus = Extract<FleetSessionStatus, { state: 'signed_in' }>;
 export function useFleetRouting(input: {
   accessState: string;
   connect: (path: string, expectedAuthorityEpoch?: number) => Promise<boolean>;
+  reconnect: () => Promise<void>;
+  /** True when it replaced the session the open socket was admitted with. */
+  renewSession: () => Promise<boolean>;
   reportError: (message: string) => void;
   verifyAccount: () => Promise<boolean>;
 }) {
   const clientRef = useRef<FleetRosterClient | null>(null);
   clientRef.current ??= new FleetRosterClient();
-  const sessionClientRef = useRef<FleetSessionClient | null>(null);
-  sessionClientRef.current ??= new FleetSessionClient();
   const connectRef = useRef(input.connect);
   connectRef.current = input.connect;
+  const reconnectRef = useRef(input.reconnect);
+  reconnectRef.current = input.reconnect;
+  const renewSessionRef = useRef(input.renewSession);
+  renewSessionRef.current = input.renewSession;
   const reportErrorRef = useRef(input.reportError);
   reportErrorRef.current = input.reportError;
   const verifyAccountRef = useRef(input.verifyAccount);
@@ -31,6 +36,8 @@ export function useFleetRouting(input: {
   const selectionEpochRef = useRef(0);
   const pollingEpochRef = useRef<number | null>(null);
   const activeCompanionIdRef = useRef<string | null>(null);
+  /** The last one whose connection stood. */
+  const reachedRef = useRef<FleetRosterCompanion | null>(null);
   const [roster, setRoster] = useState<readonly FleetRosterCompanion[]>([]);
   const [activeCompanionId, setActiveCompanionId] = useState<string | null>(null);
   const [approvals, setApprovals] = useState<readonly FleetApprovalEntry[]>([]);
@@ -53,10 +60,9 @@ export function useFleetRouting(input: {
     const routingEpoch = routingEpochRef.current;
     const current = () => routingEpoch === routingEpochRef.current && isCurrent();
     const client = clientRef.current;
-    const sessionClient = sessionClientRef.current;
-    if (!client || !sessionClient) throw new Error('Cluster roster client is unavailable');
+    if (!client) throw new Error('Cluster roster client is unavailable');
     try {
-      await sessionClient.renewIfDue();
+      await renewSessionRef.current();
     } catch (error) {
       // Status already proved that the browser has a signed-in session. A
       // transient renewal failure must not discard that authority or strand
@@ -74,23 +80,26 @@ export function useFleetRouting(input: {
       companion => companion.websocketPath === status.websocketPath,
     ) ?? nextRoster.companions[0];
     if (!selected) throw new Error('Cluster session has no authorized companions');
-    activeCompanionIdRef.current = selected.companionId;
+    // From here on this load decides who is shown, and no longer a choice that is still connecting.
+    selectionEpochRef.current += 1;
     setRoster(nextRoster.companions);
-    setActiveCompanionId(selected.companionId);
+    show(selected.companionId);
     rememberApprovals(nextApprovals.approvals);
-    if (connectWhenAllowed) await connectRef.current(selected.websocketPath, authorityEpoch);
+    if (connectWhenAllowed && await connectRef.current(selected.websocketPath, authorityEpoch) && current()) {
+      reachedRef.current = selected;
+    }
   }
 
   async function refreshApprovals(): Promise<void> {
     const client = clientRef.current;
-    const sessionClient = sessionClientRef.current;
     const epoch = routingEpochRef.current;
     const current = () => epoch === routingEpochRef.current && accessStateRef.current === 'signed_in';
-    if (!client || !sessionClient || !current() || pollingEpochRef.current === epoch) return;
+    if (!client || !current() || pollingEpochRef.current === epoch) return;
     pollingEpochRef.current = epoch;
     try {
-      await sessionClient.renewIfDue();
+      const renewed = await renewSessionRef.current();
       if (!current() || !await verifyAccountRef.current() || !current()) return;
+      if (renewed) await reconnectRef.current();
       const next = await client.readApprovals();
       if (current() && await verifyAccountRef.current() && current()) rememberApprovals(next.approvals);
     } catch (error) {
@@ -105,38 +114,50 @@ export function useFleetRouting(input: {
     setApprovalHistory(current => mergeFleetApprovalHistory(current, next));
   }
 
+  function show(companionId: string | null): void {
+    activeCompanionIdRef.current = companionId;
+    setActiveCompanionId(companionId);
+  }
+
   async function select(companionId: string): Promise<boolean> {
     if (accessStateRef.current !== 'signed_in') return false;
     const selectionEpoch = ++selectionEpochRef.current;
+    const current = () => selectionEpoch === selectionEpochRef.current && accessStateRef.current === 'signed_in';
     const companion = roster.find(entry => entry.companionId === companionId);
     if (!companion) {
       reportErrorRef.current('Selected companion is no longer authorized');
       return false;
     }
+    const former = reachedRef.current ?? roster.find(entry => entry.companionId === activeCompanionIdRef.current);
     try {
-      if (!await verifyAccountRef.current() || selectionEpoch !== selectionEpochRef.current
-        || !await connectRef.current(companion.websocketPath)
-        || selectionEpoch !== selectionEpochRef.current || accessStateRef.current !== 'signed_in') return false;
-      activeCompanionIdRef.current = companion.companionId;
-      setActiveCompanionId(companion.companionId);
-      return true;
-    } catch (error) {
-      if (selectionEpoch === selectionEpochRef.current && accessStateRef.current === 'signed_in') {
-        reportErrorRef.current(error instanceof Error ? error.message : 'Companion switch failed');
+      if (!await verifyAccountRef.current() || !current()) return false;
+      // Connecting drops the former conversation at once. Name, body and words change together.
+      show(companion.companionId);
+      if (await connectRef.current(companion.websocketPath).catch(() => false)) {
+        if (!current()) return false;
+        reachedRef.current = companion;
+        return true;
       }
-      return false;
+      if (!current() || !former) return false;
+      show(former.companionId);
+      await connectRef.current(former.websocketPath);
+      // Said last: a connection that stands takes back what was wrong before it.
+      if (current()) reportErrorRef.current(`${companion.displayName} could not be reached`);
+    } catch (error) {
+      if (current()) reportErrorRef.current(error instanceof Error ? error.message : 'Companion switch failed');
     }
+    return false;
   }
 
   function clear(): void {
     routingEpochRef.current += 1;
     selectionEpochRef.current += 1;
     pollingEpochRef.current = null;
+    reachedRef.current = null;
     setRoster([]);
     setApprovals([]);
     setApprovalHistory([]);
-    setActiveCompanionId(null);
-    activeCompanionIdRef.current = null;
+    show(null);
   }
 
   return {

@@ -1,20 +1,13 @@
 import { resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { startDevServer } from './fixtures/dev-server.js';
 
-let server: ViteDevServer;
+let server: Awaited<ReturnType<typeof startDevServer>>;
 let origin: string;
 
 test.beforeAll(async () => {
-  server = await createServer({
-    root: resolve(import.meta.dirname, '..'),
-    logLevel: 'error',
-    server: { host: '127.0.0.1', port: 0 },
-  });
-  await server.listen();
-  const address = server.httpServer?.address();
-  if (!address || typeof address === 'string') throw new Error('Reading fixture did not bind');
-  origin = `http://127.0.0.1:${address.port}`;
+  server = await startDevServer();
+  origin = server.origin;
 });
 
 test.afterAll(async () => { await server?.close(); });

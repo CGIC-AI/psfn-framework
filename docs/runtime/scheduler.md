@@ -170,28 +170,50 @@ disabled by default so a blind cadence cannot manufacture a divergence.
 template as an `every` scheduler task (id `reflection:<templateId>`, availability
 `do_not_disturb`). `syncReflectionTasks()` unregisters stale `reflection:` tasks and
 recovers each template's last-run anchor from the metacognition journal's
-`reflection_run` entries, so a restart after a missed wall-clock slot fires the missed
-slot exactly once (`lastRunAt`) or falls back to `skipFirstRun`. Execution guards:
+`reflection_run` entries and from the scheduled starts in the reflection process log, so a
+restart after a missed wall-clock slot fires the missed slot exactly once (`lastRunAt`) or
+falls back to `skipFirstRun`. A slot counts as used once its run has started. After a
+restart, a run whose process was killed goes on through the durable queue; a run that failed,
+or that the operator cancelled while it waited there, is over until the next slot. Execution
+guards:
 
 - **Rapid-fire loop guard**: non-manual runs are limited to 4 executions per 60 s window;
   exceeding it throws `ReflectionTemplateLoopGuardError` and suppresses the template for a
   10-minute cooldown. Manual `run_template` always bypasses.
-- **Busy deferral**: a scheduled run that hits a busy-turn error is queued as a
-  `one-shot` deferred task (250 ms out, `waitForIdle` before execution) or, when the
-  post-turn runtime is wired, as a `DEFERRED_REFLECTION_ACTION_KIND` post-turn action
-  (`heartbeat.run_template` — a deliberately legacy spelling for durable queue rows).
+- **Busy deferral**: a run that hits a busy-turn error goes on as a
+  `DEFERRED_REFLECTION_ACTION_KIND` post-turn action (`heartbeat.run_template` — a
+  deliberately legacy spelling for durable queue rows). So does every run the companion asks
+  for with `run_template`: she asks from within a turn, and that one has to end first.
+  Scheduled and manual runs of one template have separate queue entries. A second manual
+  request joins the entry that still waits, and its tool turn is not repeated. Without the
+  durable queue the run fails.
+- **Quiet window**: a deferred scheduled run, or a manual run that was cut off once, waits
+  until nobody has written for the owner's episodic `inactivityThresholdMinutes`; starting
+  earlier would only get it cut off again. A deferred run has three attempts, and waiting
+  does not use one up. When all three are cut off, or the next slot comes while a scheduled
+  run still waits, it ends as failed with an error log and a terminal
+  `reflection:preempted:<id>` health event, and the next slot starts a new run.
+- **One tool turn per run**: each run has one turn with tools, and those tools can act. The
+  turn is repeated only when it was cut off before its first tool. A finished turn is kept
+  in memory for the next attempt. A turn cut off after a tool started, or lost in a
+  restart, is not repeated: a deliberation goes on from its starter evidence and is marked
+  degraded, an agent-mode run fails.
 - **Novelty gate**: only cadence-fired runs pass the reflection novelty watermark gate;
   explicit manual runs are their own justification and bypass it.
 
 Each template runs on the internal `internal:reflection:<templateId>` channel in one of
 two modes:
 
-- **Agent mode** — one `agentLoop.handleMessage` turn through the ordinary pipeline with a
-  bounded read-only introspection policy (companion-self memory scope, no overlay tools).
-- **Deliberation mode** — a read-only tool-grounding turn first, then `runDeliberation`
+- **Agent mode** — one `agentLoop.handleMessage` turn through the ordinary pipeline with
+  the companion's full configured toolset and companion-self memory scope.
+- **Deliberation mode** — a tool-grounding turn first, with the same toolset, then `runDeliberation`
   with the template's `deliberation` caps (rounds, total tokens, wall time, voices,
   USD-per-token). Recoverable evidence-grounding exhaustion degrades the run with
-  metacognitive flags instead of failing it.
+  metacognitive flags instead of failing it. Every call of a deliberation starts with the
+  same bytes: the authoritative system prompt, then the reflection context, then what earlier
+  calls wrote. The instruction of the stage, voice or aggregator comes last, as a message with
+  the role `user`. This saves money on providers that cache prefixes on their own. Claude
+  caches only up to a marked block; the system prompt is one, the reflection context is not.
 
 Outputs persist durably: reflection journal, daily journal, metacognition journal
 (`reflection_run` rows that double as cadence anchors), discrepancy journal (verbatim,
@@ -202,8 +224,8 @@ room instead of a single canonical contact.
 ## Post-turn runtime and scheduler-owned lanes
 
 `wirePostTurnRuntime` (`post-turn-runtime.ts`) registers the post-turn action inferer on
-the agent loop. After each turn it infers deferred reflection actions, near-turn memory
-actions, and episode-synthesis threshold actions, and fires the **intention post-turn
+the agent loop. After each turn it infers near-turn memory
+actions and episode-synthesis threshold actions, and fires the **intention post-turn
 appraisal**: an `IntentionAppraisal` over the turn's internal-state snapshot, recent
 messages, active/recently-resolved concerns, contact emotional snapshot, and a motivation
 bridge assessment. Decisions normalize into `PostTurnActionCandidates` for concern,
@@ -336,7 +358,12 @@ frame forward on two complementary paths:
   outward content rides the existing proactive-outbound dispatcher and quiet-hours gate.
   Fan-out enumerates recently-active live channels (group/DM/satellite), each gated by
   its own eligibility and anti-loop state; the single outward target is the most
-  recently active channel, so idle scheduler ticks never fan rows out.
+  recently active channel, so idle scheduler ticks never fan rows out. A channel whose
+  history spans several journal chains, or whose session the operator reset, is one
+  candidate: it is woken once and addressed by its channel id, never by a session id.
+  Where an outward message ended (sent, blocked, held by quiet hours, failed) is
+  recorded in the outreach outbox, which the Garden shows as the proactive outbound
+  ledger on the action pipe page.
 - **Idle refresher + active-turn frame** — after a configured idle gap, the session
   context derives one fresh ephemeral temporal frame when the channel next invokes the
   model (`configureActiveTemporalFrame`); idle frames are prompt-only context, never
@@ -434,12 +461,24 @@ past-due rehydrated prompts fire on the next tick with a late-delivery note prep
 Busy-turn errors retry after `waitForIdle`, and `markCompleted` must succeed or the task
 throws (fail-closed so a fired prompt is never left pending).
 
+The record alone decides where the reply goes, so a restart cannot redirect it. A
+`schedule_prompt` record carries its own `deliveryChannelId`. A long-horizon follow-up
+belongs to the conversation it was formed in: its reply is sent only when that
+conversation is the approved primary private channel (`discord.heartbeatChannelId` in
+`channels.json`), and is otherwise recorded there and not sent.
+
 `createScheduleTool` (`schedule-tool.ts`) exposes the companion-facing `schedule` tool
 with actions `list`, `create_follow_up`, `activate_follow_up`, `create_reminder`,
 `trigger_reminder`, `list_templates`, `update_template`, `run_template`, and
 `schedule_prompt`. Long-horizon follow-ups beyond the active intention horizon route to
 scheduled prompts; template edits are validated by `ReflectionPolicyStore` and trigger
 `syncReflectionTasks` so the scheduler re-registers the cadence.
+
+`list` returns only what the asking conversation may read and counts the rest
+(`schedule-visibility.ts`). Follow-ups and reminders go by the conversation they belong
+to. The companion names a planned prompt, and no record says in which conversation, so
+planned prompts are listed for the owner in private only. The workbench's
+`schedule_list` applies the same rule, also to the tasks a workbench run named.
 
 ## Configuration and composition
 

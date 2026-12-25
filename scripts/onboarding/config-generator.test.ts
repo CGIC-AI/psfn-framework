@@ -12,6 +12,7 @@ import {
   projectCanonicalModelRegistry,
 } from '../../src/system/settings/schema-model-registry.js';
 import type { OnboardingPlan } from './types.js';
+import { defaultModelSlugs } from './discovery.js';
 import {
   buildChannelsOwnerFile,
   buildModelsRegistry,
@@ -27,7 +28,7 @@ function makePlan(overrides: Partial<OnboardingPlan> = {}): OnboardingPlan {
   const plan = makeBasePlan(overrides);
   return {
     ...plan,
-    fallbackChat: overrides.fallbackChat ?? { provider: plan.provider, modelSlug: 'moonshotai/kimi-k2.5' },
+    fallbackChat: overrides.fallbackChat ?? { provider: plan.provider, modelSlug: 'moonshotai/kimi-k2.6' },
   };
 }
 
@@ -47,8 +48,8 @@ function makeBasePlan(overrides: Partial<OnboardingPlan>): Omit<OnboardingPlan, 
       apiKeyValue: 'sk-or-secret-value',
     },
     models: {
-      primaryModelSlug: 'z-ai/glm-5',
-      extractionModelSlug: 'deepseek/deepseek-v3.2',
+      primaryModelSlug: 'z-ai/glm-5.4',
+      extractionModelSlug: 'deepseek/deepseek-v4.1-flash-1214',
       visionModelSlug: 'google/gemini-3.1-flash',
     },
     voice: { enabled: false, secrets: [] },
@@ -165,7 +166,7 @@ describe('config generation passes the real settings-contract guard', () => {
       'claude-vision',
       'claude-x',
       'claude-y',
-      'moonshotai/kimi-k2.5',
+      'moonshotai/kimi-k2.6',
     ]);
     const vision = registry.models.find((m) => m.identity.model === 'claude-vision');
     expect(vision?.purposes).toContainEqual({
@@ -173,6 +174,41 @@ describe('config generation passes the real settings-contract guard', () => {
       primary: true,
     });
     expect(vision?.capabilities?.supportsVision).toBe(true);
+  });
+
+  it('asks another model for the thinking level of its slot, but does not price it as the seed\'s own', () => {
+    const { fallbackChat: _fallbackChat, ...slugs } = defaultModelSlugs(SEED_DIR);
+    const kept = { primaryModelSlug: slugs.primary, extractionModelSlug: slugs.extraction, visionModelSlug: slugs.vision };
+    const slots = (plan: OnboardingPlan) => normalizeCanonicalModelRegistry(buildModelsRegistry(plan)).models
+      .filter(entry => entry.id !== 'chat-fallback')
+      .map(entry => ({ thinking: entry.tuning?.thinkingEffort, priceFrom: entry.pricing?.upstreamProvider }));
+
+    const seeded = slots(makePlan({ models: kept }));
+    expect(seeded).toEqual([
+      { thinking: 'low', priceFrom: undefined },
+      { thinking: 'none', priceFrom: undefined },
+      { thinking: undefined, priceFrom: 'google-ai-studio' },
+    ]);
+    const unpriced = seeded.map(({ thinking }) => ({ thinking, priceFrom: undefined }));
+    expect(slots(makePlan({
+      models: { primaryModelSlug: 'example/chat', extractionModelSlug: 'example/background', visionModelSlug: 'example/vision' },
+    }))).toEqual(unpriced);
+    expect(slots(makePlan({
+      models: kept,
+      provider: {
+        id: 'local-endpoint',
+        type: 'generic_openai',
+        label: 'Local endpoint',
+        apiBaseUrl: 'https://models.example.test/v1',
+        apiKeyEnvName: 'PSFN_PROVIDER_API_KEY',
+        apiKeyValue: 'test-key',
+      },
+    }))).toEqual(unpriced);
+  });
+
+  it('keeps the price refresh, without which a generated install prices nothing', () => {
+    const seed = JSON.parse(readFileSync(join(SEED_DIR, 'models.seed.json'), 'utf-8')) as { pricing: unknown };
+    expect(normalizeCanonicalModelRegistry(buildModelsRegistry(makePlan())).pricing).toEqual(seed.pricing);
   });
 
   it('feeds generated OpenRouter roles through the startup screener resolver', () => {
@@ -191,8 +227,8 @@ describe('config generation passes the real settings-contract guard', () => {
         ? `${models.vision.provider}:${models.vision.model}`
         : undefined,
     }).toEqual({
-      l2: 'openrouter:deepseek/deepseek-v3.2',
-      l3: ['openrouter:z-ai/glm-5', 'openrouter:deepseek/deepseek-v3.2'],
+      l2: 'openrouter:deepseek/deepseek-v4.1-flash-1214',
+      l3: ['openrouter:z-ai/glm-5.4', 'openrouter:deepseek/deepseek-v4.1-flash-1214'],
       vision: 'openrouter:google/gemini-3.1-flash',
     });
   });
@@ -258,7 +294,7 @@ describe('declared chat fallback (asd4w)', () => {
     const registry = buildModelsRegistry(makePlan());
     const candidates = chatCandidates(registry);
     expect(new Set(candidates).size).toBeGreaterThanOrEqual(2);
-    expect(candidates).toContain('openrouter:moonshotai/kimi-k2.5');
+    expect(candidates).toContain('openrouter:moonshotai/kimi-k2.6');
   });
 
   it('refuses a fallback identical to the primary chat model', () => {

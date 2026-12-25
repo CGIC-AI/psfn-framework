@@ -1,18 +1,19 @@
 #!/usr/bin/env node
 // Stub of live-system-shakedown.mjs for the shell-level tests. It records that a
-// phase actually RAN (with the tier that was live when it ran) and writes a
-// valid, completed run JSON, then optionally sleeps so a test can signal the
+// phase actually RAN (with the owner object that was live when it ran) and writes
+// a valid, completed run JSON, then optionally sleeps so a test can signal the
 // sweep mid-phase.
 //
-// The presence of a phase line in STUB_HARNESS_RANLOG is the decisive signal for
-// the flip-abort test: if a forward flip failed but cases still ran, this file
+// The presence of a line in STUB_HARNESS_RANLOG is the decisive signal for the
+// flip-abort test: if a forward flip failed but cases still ran, this file
 // records it.
 //
 // Env:
 //   PSFN_SHAKEDOWN_OUTPUT (required) — where to write the run JSON
 //   PSFN_SHAKEDOWN_PHASE  (optional) — phase label, recorded
-//   STUB_HARNESS_RANLOG   (required) — append-only "ran" log
-//   STUB_STATE_FILE       (optional) — current tier, recorded alongside the phase
+//   PSFN_CASE_IDS         (optional) — selected cases, recorded
+//   STUB_HARNESS_RANLOG   (required) — append-only log, one JSON object per phase
+//   STUB_STATE_FILE       (required) — the live owner object, recorded
 //   STUB_HARNESS_SLEEP_MS (optional) — sleep this long before exiting (0 = none)
 //   STUB_HARNESS_READY     (optional) — touch this file just before sleeping
 //   STUB_HARNESS_CASE_STATUS (optional) — emitted case status (default: ok)
@@ -40,12 +41,8 @@ if (!ranLog) {
 const phase = env('PSFN_SHAKEDOWN_PHASE') ?? 'unknown';
 const caseStatus = env('STUB_HARNESS_CASE_STATUS') ?? 'ok';
 const failureReason = env('STUB_HARNESS_FAILURE_REASON');
-const stateFile = env('STUB_STATE_FILE');
-let liveTier = 'unknown';
-if (stateFile) {
-  try { liveTier = readFileSync(stateFile, 'utf8').trim(); } catch { liveTier = 'unreadable'; }
-}
-appendFileSync(ranLog, `ran phase=${phase} tier=${liveTier}\n`);
+const owner = JSON.parse(readFileSync(env('STUB_STATE_FILE'), 'utf8'));
+appendFileSync(ranLog, `${JSON.stringify({ phase, caseIds: env('PSFN_CASE_IDS'), owner })}\n`);
 
 mkdirSync(dirname(output), { recursive: true });
 const payload = {

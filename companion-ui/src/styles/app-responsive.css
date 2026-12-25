@@ -50,7 +50,7 @@
 
   .composer-shell {
     width: calc(100vw - 0.9rem);
-    grid-template-columns: 42px minmax(0, 1fr) 48px 46px;
+    grid-template-columns: 42px minmax(0, 1fr) auto 46px;
     gap: 0.42rem;
     padding: 0.5rem;
     border-radius: 28px;
@@ -76,7 +76,7 @@
   }
 
   .mic-control {
-    min-width: 48px;
+    min-width: 42px;
   }
 
   .mic-mode {
@@ -186,7 +186,7 @@
 
   .composer-shell {
     width: calc(100vw - 0.45rem);
-    grid-template-columns: 40px minmax(0, 1fr) 42px 44px;
+    grid-template-columns: 40px minmax(0, 1fr) auto 44px;
     border-radius: 24px;
   }
 

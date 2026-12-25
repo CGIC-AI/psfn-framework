@@ -377,6 +377,31 @@ describe('intention runtime port hooks', () => {
     })).rejects.toThrow('Concern decision must include title or summary');
   });
 
+  it('shows the appraisal of a companion DM only the threads of that exchange (2dkv1)', async () => {
+    const withSibling = makeConcern({
+      id: 'with-sibling',
+      contactId: 'contact-sibling',
+      originIcpRootInitiationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    });
+    const fromHumanDm = makeConcern({ id: 'from-human-dm', text: 'Said by a human in confidence' });
+    const hooks = createIntentionAppraisalHooks(makeConcernStore({
+      getActiveConcerns: vi.fn(async () => [withSibling, fromHumanDm]),
+      listRecentlyResolvedConcerns: vi.fn(async () => [
+        { ...fromHumanDm, status: 'resolved' as const, resolutionOutcome: 'Settled in that DM' },
+      ]),
+    }));
+    const companionDm = {
+      channelId: 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      canonicalContactKey: 'contact-sibling',
+    };
+    const humanDm = { channelId: 'discord:1', canonicalContactKey: 'contact-a' };
+
+    expect((await hooks.getActiveConcerns(companionDm)).map(concern => concern.id)).toEqual(['with-sibling']);
+    expect(await hooks.getRecentResolvedConcerns(companionDm)).toEqual([]);
+    expect((await hooks.getActiveConcerns(humanDm)).map(concern => concern.id)).toEqual(['with-sibling', 'from-human-dm']);
+    expect((await hooks.getRecentResolvedConcerns(humanDm)).map(concern => concern.id)).toEqual(['from-human-dm']);
+  });
+
   it('announces an appraisal-created concern so lifecycle consumers can pick it up', async () => {
     const emit = vi.fn(async () => undefined);
     const hooks = createIntentionAppraisalHooks(makeConcernStore(), undefined, {

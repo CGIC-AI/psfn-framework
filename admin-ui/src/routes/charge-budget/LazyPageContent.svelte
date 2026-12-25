@@ -5,6 +5,7 @@
   import AccountingCockpit from '$lib/components/accounting/AccountingCockpit.svelte';
   import HumanAttentionPressurePanel from './HumanAttentionPressurePanel.svelte';
   import { accountingSearchParamsForTab } from '$lib/accounting/query-state';
+  import { serializeQuery } from '$lib/api/query';
   import { snapshotReactiveState } from '$lib/state/reactive-snapshot.svelte';
   import {
     getCharges,
@@ -369,7 +370,7 @@
     if (forcedSubTab) return;
     selectedSubTab = tab;
     const url = new URL(window.location.href);
-    url.search = accountingSearchParamsForTab(url.searchParams, tab).toString();
+    url.search = serializeQuery(accountingSearchParamsForTab(url.searchParams, tab));
     window.history.replaceState(window.history.state, '', url);
   }
 

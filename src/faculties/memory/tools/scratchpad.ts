@@ -33,6 +33,7 @@ function currentScratchpadViewer(): ScratchpadViewer {
   const viewer = resolveViewerContextFromRequest();
   return {
     ...(viewer.channelId ? { channelId: viewer.channelId } : {}),
+    ...(viewer.audienceChannelId ? { audienceChannelId: viewer.audienceChannelId } : {}),
     ...(viewer.trustLevel ? { trustLevel: viewer.trustLevel } : {}),
   };
 }

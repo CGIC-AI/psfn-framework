@@ -271,6 +271,34 @@ try {
   await new Promise(resolve => containmentServer.close(resolve));
 }
 
+// Whoever looks a caller up before answering leaves the socket waiting. The
+// caller may be a stranger, and may reset the connection in the meantime.
+const waitingPort = await allocatePort();
+const waiting = Promise.withResolvers();
+const waitingServer = createApiHttpServer({
+  handleRequest(_request, response) { response.end('alive'); },
+  handleUpgrade(_request, socket) { waiting.resolve(socket); },
+});
+waitingServer.listen(waitingPort, '127.0.0.1');
+await once(waitingServer, 'listening');
+try {
+  const caller = net.connect(waitingPort, '127.0.0.1');
+  caller.write('GET /waiting HTTP/1.1\r\nHost: 127.0.0.1:' + String(waitingPort)
+    + '\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+  const socket = await waiting.promise;
+  // Not events.once: it would listen for the very error nobody else hears.
+  const closed = new Promise(resolve => socket.once('close', resolve));
+  caller.resetAndDestroy();
+  await closed;
+  assert.match(
+    await sendRawHttp(waitingPort, '/alive', ['127.0.0.1:' + String(waitingPort)]),
+    /^HTTP\/1\.1 200 /u,
+  );
+  assert.deepEqual(failures, []);
+} finally {
+  await new Promise(resolve => waitingServer.close(resolve));
+}
+
 console.log('PSFN_REQUEST_TARGET_RESULT:' + JSON.stringify({
   runtimeAttaches,
   runtimeDetaches,

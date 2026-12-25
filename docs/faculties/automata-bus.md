@@ -511,7 +511,7 @@ the bus Postgres store/schema/query/reindex/runtime/worker-access suites under
 
 ## Configuration and operations
 
-- Policy file: `config/automata-policy.json` (seed: `config/automata-policy.seed.json`),
+- Policy file: `automata-policy.json` in the system-data root (seed: `config/automata-policy.seed.json`),
   loaded/validated by `loadAutomataPolicyConfig` / `loadAutomataPolicySeedDefaults`.
 - Postgres relations (bus): `automata_bus_events`, `automata_bus_current_findings`,
   `automata_bus_finding_vectors`, `automata_bus_vector_state`,
@@ -529,6 +529,6 @@ the bus Postgres store/schema/query/reindex/runtime/worker-access suites under
 
 ## Related pages
 
-- [/openwiki/faculties/automata.md](/openwiki/faculties/automata.md) — the automata faculty this bus serves
-- [/openwiki/faculties/shards.md](/openwiki/faculties/shards.md) — long-horizon shards and their fold/retention interplay
-- [/openwiki/memory/persistence-authority.md](/openwiki/memory/persistence-authority.md) — the durable-memory authority the bus must not be promoted into
+- [automata.md](automata.md) — the automata faculty this bus serves
+- [shards.md](shards.md) — long-horizon shards and their fold/retention interplay
+- [../memory/persistence-authority.md](../memory/persistence-authority.md) — the durable-memory authority the bus must not be promoted into

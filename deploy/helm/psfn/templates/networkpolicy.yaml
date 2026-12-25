@@ -562,6 +562,7 @@ spec:
     - Ingress
     - Egress
   ingress:
+    {{- if and .Values.ingress.enabled .Values.ingress.satelliteHub.enabled }}
     - from:
         - namespaceSelector:
             matchLabels:
@@ -572,6 +573,7 @@ spec:
       ports:
         - port: {{ .Values.ports.satelliteHub }}
           protocol: TCP
+    {{- end }}
     {{- if include "psfn.satelliteHubControlEnabled" . }}
     - from:
         - podSelector:

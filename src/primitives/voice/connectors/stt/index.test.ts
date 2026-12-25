@@ -96,6 +96,45 @@ describe('createStreamingSttConnector', () => {
     });
   });
 
+  it('resolves the speech server from its settings, with or without a key', () => {
+    const settings = {
+      speechServerUrl: ' http://speech.example.test:9100 ',
+      speechServerSttModel: 'parakeet-test',
+    };
+    expect(resolveStreamingSttRuntimeConfig('speech_server', settings)).toEqual({
+      url: 'http://speech.example.test:9100',
+      model: 'parakeet-test',
+    });
+    expect(resolveStreamingSttRuntimeConfig('speech_server', {
+      ...settings, speechServerApiKey: 'gateway-resolved-key',
+    })).toMatchObject({ apiKey: 'gateway-resolved-key' });
+    expect(() => resolveStreamingSttRuntimeConfig('speech_server', { ...settings, speechServerSttModel: '' }))
+      .toThrow('Speech server selected but speechServerSttModel is not configured in settings.json');
+  });
+
+  it('resolves Scribe from the ElevenLabs key and names what is missing', () => {
+    const settings = {
+      elevenLabsApiKey: 'gateway-resolved-key',
+      elevenLabsSttModelId: 'scribe-test',
+      elevenLabsEndpointBase: 'https://elevenlabs.example.test/v1',
+    };
+    expect(getStreamingSttProviderMetadata('elevenlabs')?.isConfigured(settings)).toBe(true);
+    expect(getStreamingSttProviderEligibility('elevenlabs')).toEqual({ requiredTokens: ['external.web'] });
+    expect(createStreamingSttConnector('elevenlabs', resolveStreamingSttRuntimeConfig('elevenlabs', settings)).id)
+      .toBe('elevenlabs');
+
+    expect(getStreamingSttProviderMetadata('elevenlabs')?.isConfigured({ ...settings, elevenLabsApiKey: ' ' }))
+      .toBe(false);
+    for (const [setting, named] of [
+      ['elevenLabsApiKey', 'ELEVENLABS_API_KEY'],
+      ['elevenLabsSttModelId', 'elevenLabsSttModelId'],
+      ['elevenLabsEndpointBase', 'elevenLabsEndpointBase'],
+    ] as const) {
+      expect(() => resolveStreamingSttRuntimeConfig('elevenlabs', { ...settings, [setting]: ' ' }))
+        .toThrow(`ElevenLabs STT provider selected but ${named} is not configured`);
+    }
+  });
+
   it('consumes the gateway-resolved credential and never reaches for a vault (mp1pf)', () => {
     // hydrateSecretBearingConfig resolves DEEPGRAM_API_KEY (inline, vault, or
     // env) on the gateway side and writes the plain value onto the substrate

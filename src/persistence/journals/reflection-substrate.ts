@@ -38,7 +38,7 @@ export type ReflectionExecutionSource =
 
 // Persisted journal discriminator. Renaming it would orphan existing rows.
 export type ReflectionDailyJournalSource = 'heartbeat_template';
-export type ReflectionProcessType = 'reflection_deliberation';
+export type ReflectionProcessType = 'reflection_deliberation' | 'reflection_turn';
 export type ReflectionProcessStage = 'started' | 'completed' | 'failed';
 
 interface ReflectionSubstrateStoreOptions {
@@ -688,7 +688,7 @@ function normalizeProcessLogEntry(raw: unknown): ReflectionProcessLogEntry | nul
     || entry.processId.trim().length === 0
     || typeof entry.processLabel !== 'string'
     || entry.processLabel.trim().length === 0
-    || entry.processType !== 'reflection_deliberation'
+    || (entry.processType !== 'reflection_deliberation' && entry.processType !== 'reflection_turn')
     || (entry.stage !== 'started' && entry.stage !== 'completed' && entry.stage !== 'failed')
     || (entry.executionSource !== 'manual'
       && entry.executionSource !== 'scheduled'
@@ -714,7 +714,7 @@ function normalizeProcessLogEntry(raw: unknown): ReflectionProcessLogEntry | nul
       kind: 'process_log_entry',
       processId: normalizeRequiredString(entry.processId, 'processId'),
       processLabel: normalizeRequiredString(entry.processLabel, 'processLabel'),
-      processType: 'reflection_deliberation',
+      processType: entry.processType,
       stage: entry.stage,
       executionSource: entry.executionSource,
       createdAt: normalizeCreatedAt(entry.createdAt, Date.now),

@@ -21,7 +21,12 @@
     toggleSection,
     ttsProvider = $bindable('disabled'),
     sttProvider = $bindable('disabled'),
+    speechServerUrl = $bindable(''),
+    speechServerVoice = $bindable(''),
+    speechServerSttModel = $bindable(''),
+    speechServerTtsModel = $bindable(''),
     voiceId = $bindable(''),
+    elevenLabsSttModelId = $bindable(''),
     deepgramModel = $bindable(''),
     echoTtsUrl = $bindable(''),
     echoTtsVoice = $bindable(''),
@@ -43,7 +48,12 @@
     toggleSection: (id: string) => void;
     ttsProvider: string;
     sttProvider: string;
+    speechServerUrl: string;
+    speechServerVoice: string;
+    speechServerSttModel: string;
+    speechServerTtsModel: string;
     voiceId: string;
+    elevenLabsSttModelId: string;
     deepgramModel: string;
     echoTtsUrl: string;
     echoTtsVoice: string;
@@ -87,9 +97,32 @@
         <p class="text-sm text-shadow-500 mt-1">Registered provider ids from the backend registry are suggested, and plugin ids are preserved instead of being coerced to disabled.</p>
       </div>
       <div>
+        <SettingFieldLabel label="Speech Server URL" keys="speechServerUrl" forId={settingControlId('speechServerUrl')} class={labelClass} />
+        <input id={settingControlId('speechServerUrl')} type="text" bind:value={speechServerUrl} class={inputClass} placeholder="http://speech.example.test:19200" />
+        <p class="text-sm text-shadow-500 mt-1">Address of your own speech server without /v1, for the speech_server TTS and STT provider.</p>
+      </div>
+      <div>
+        <SettingFieldLabel label="Speech Server Voice" keys="speechServerVoice" forId={settingControlId('speechServerVoice')} class={labelClass} />
+        <input id={settingControlId('speechServerVoice')} type="text" bind:value={speechServerVoice} class={inputClass} placeholder="companion-default" />
+        <p class="text-sm text-shadow-500 mt-1">A voice installed on that server.</p>
+      </div>
+      <div>
+        <SettingFieldLabel label="Speech Server STT Model" keys="speechServerSttModel" forId={settingControlId('speechServerSttModel')} class={labelClass} />
+        <input id={settingControlId('speechServerSttModel')} type="text" bind:value={speechServerSttModel} class={inputClass} placeholder="Speech server STT model id" />
+      </div>
+      <div>
+        <SettingFieldLabel label="Speech Server TTS Model" keys="speechServerTtsModel" forId={settingControlId('speechServerTtsModel')} class={labelClass} />
+        <input id={settingControlId('speechServerTtsModel')} type="text" bind:value={speechServerTtsModel} class={inputClass} placeholder="Speech server TTS model id" />
+      </div>
+      <div>
         <SettingFieldLabel label="ElevenLabs Voice ID" keys="voiceId" forId={settingControlId('voiceId')} class={labelClass} />
         <input id={settingControlId('voiceId')} type="text" bind:value={voiceId} class={inputClass} placeholder="your-voice-id" />
         <p class="text-sm text-shadow-500 mt-1">Leave blank to clear persisted voice override.</p>
+      </div>
+      <div>
+        <SettingFieldLabel label="ElevenLabs STT Model" keys="elevenLabsSttModelId" forId={settingControlId('elevenLabsSttModelId')} class={labelClass} />
+        <input id={settingControlId('elevenLabsSttModelId')} type="text" bind:value={elevenLabsSttModelId} class={inputClass} placeholder="Realtime Scribe model id" />
+        <p class="text-sm text-shadow-500 mt-1">Realtime Scribe model for the elevenlabs STT provider.</p>
       </div>
       <div>
         <SettingFieldLabel label="Deepgram Model" keys="deepgramModel" forId={settingControlId('deepgramModel')} class={labelClass} />
@@ -104,14 +137,14 @@
         <SettingFieldLabel label="Echo TTS Voice" keys="echoTtsVoice" forId={settingControlId('echoTtsVoice')} class={labelClass} />
         <input id={settingControlId('echoTtsVoice')} type="text" bind:value={echoTtsVoice} class={inputClass} placeholder="11labs-Allison" />
       </div>
-      <div class="md:col-span-2">
+      <div>
         <SettingFieldLabel label="Echo TTS Preset" keys="echoTtsPreset" forId={settingControlId('echoTtsPreset')} class={labelClass} />
         <input id={settingControlId('echoTtsPreset')} type="text" bind:value={echoTtsPreset} class={inputClass} placeholder="Independent-High-Speaker-CFG" />
       </div>
     </div>
     <div class="mt-4 bg-bark-100 rounded-lg p-4 border border-bark-200">
       <p class="text-sm text-shadow-700">
-        Secrets and API credentials stay server-side in environment variables. Provider changes are applied at runtime wiring points and may require restart for active voice sessions.
+        Secrets and API credentials stay server-side in environment variables. Voice settings are read at startup; after a save this page says what to restart.
       </p>
       <div class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
         <div class="text-sm">
@@ -121,6 +154,10 @@
         <div class="text-sm">
           <span class="font-medium text-shadow-800">Deepgram credentials:</span>
           <span class="text-shadow-600 ml-1 font-mono">DEEPGRAM_API_KEY</span>
+        </div>
+        <div class="text-sm">
+          <span class="font-medium text-shadow-800">Speech server credentials (optional):</span>
+          <span class="text-shadow-600 ml-1 font-mono">SPEECH_SERVER_API_KEY</span>
         </div>
       </div>
     </div>
@@ -239,7 +276,7 @@
     <div class="bg-bark-100 rounded-lg p-4 border border-bark-200">
       <p class="text-sm text-shadow-700">
         Channel bindings (ports, tokens, host addresses) are security-sensitive settings configured at the server level.
-        Trigger behavior is saved here, while host/token bindings are set at startup and may require restart to change.
+        Trigger behavior is saved here. Both are read at startup; after a save this page says what to restart.
       </p>
       <div class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
         <div class="text-sm">

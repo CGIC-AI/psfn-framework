@@ -10,13 +10,14 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 
 import {
+  CAPABILITY_MATRIX_CUSTOM_OWNER,
   CAPABILITY_MATRIX_PROBES,
   buildCapabilityMatrixSideEffectEvidence,
   buildCapabilityMatrixExecutionPlan,
   evaluateCapabilityMatrix,
-  evaluateApprovalRoutingProbe,
   evaluateTierToolConformanceEvidence,
   collectCapabilityMatrixProofFailures,
+  collectDisabledToolProofFailures,
 } from '../lib/capability-matrix.mjs';
 
 // What the product grants, requires and offers is checked against the real modules
@@ -43,7 +44,7 @@ const matrixRunnerSource = readFileSync(
 assert.doesNotMatch(
   matrixRunnerSource,
   /AUTONOMOUS_CASES=.*lifecycle_(?:restart|rebuild)/u,
-  'the default three-tier matrix never executes destructive lifecycle cases',
+  'the default matrix never executes destructive lifecycle cases',
 );
 assert.match(
   matrixRunnerSource,
@@ -95,6 +96,11 @@ assert.match(
   /accepted_unavailable[\s\S]*?denial: EXPECTED_CAPABILITY_TIER === 'custom' \? 'missing_token' : 'tier'[\s\S]*?shardBackend\?\.denial !== expectedShardBackend\.denial/u,
   'the live matrix requires a non-autonomous shard rejection to name the gate that refused it',
 );
+assert.match(
+  liveHarnessSource,
+  /disabledToolFailures: EXPECTED_CAPABILITY_TIER === 'custom'[\s\S]*?\.\.\.\(sideChecks\?\.disabledToolFailures \?\? \[\]\)/u,
+  'the live custom phase judges its disabled tool',
+);
 assert.doesNotMatch(
   readFileSync(
     fileURLToPath(new URL('../lib/capability-matrix.mjs', import.meta.url)),
@@ -104,29 +110,8 @@ assert.doesNotMatch(
   'the model is never trusted to perform cleanup inverses',
 );
 
-const identityToolSource = readFileSync(
-  fileURLToPath(new URL('../../../src/core/identity/prompt-tools.ts', import.meta.url)),
-  'utf8',
-);
-assert.match(
-  identityToolSource,
-  /if \(layer\.type === 'base'\) return 'identity\.write\.base';/u,
-  'base probe relies on the live identity tool layer-aware resolver',
-);
-assert.match(
-  identityToolSource,
-  /if \(layer\.type === 'operator'\) return 'identity\.write\.operator';/u,
-  'operator probe relies on the live identity tool layer-aware resolver',
-);
-assert.match(
-  identityToolSource,
-  /return resolvePromptLayerWriteCapability\(store, String\(params\.layer_id \?\? ''\)\);/u,
-  'cancel_stage uses the supplied layer id when the scoped missing stage is absent',
-);
-
 const SINK_OPTS = {
   discordTarget: '123456789012345678',
-  emailTarget: 'matrix@example.test',
   dedicatedSinkConfirmation: 'dedicated-test-sinks',
   baseLayerId: 'prompt-base-fixture',
   operatorLayerId: 'prompt-operator-fixture',
@@ -135,8 +120,7 @@ const SINK_OPTS = {
 // Rows that stay eligibility-only (never dispatched through the live agent):
 // persona/scratchpad writes (durable identity/memory mutation even in the ALLOW
 // case), the operator-reserved lifecycle carve-out, and the worker-only
-// automata_bus tool. The email ALLOW row joins them where email is granted
-// because production delivery is unimplemented (gvic exemption).
+// automata_bus tool.
 const ELIGIBILITY_ONLY = [
   'identity_write_runtime',
   'memory_write',
@@ -158,15 +142,14 @@ const notDispatched = (plan) => {
 for (const tier of STANDARD_TIERS) {
   const plan = planFor(tier);
   assert.deepEqual(
-    notDispatched(plan).filter((executionId) => executionId !== 'external_email'),
+    notDispatched(plan),
     ELIGIBILITY_ONLY,
     `${tier}: durable writes, lifecycle and worker-only probes are never dispatched`,
   );
-  assert.ok(notDispatched(plan).includes('external_email'), `${tier}: the exempted email send is never dispatched`);
   assert.deepEqual(
     plan.executions.filter((entry) => entry.expected !== 'allow').map((entry) => [entry.executionId, entry.expected]),
-    [['world_control', 'refuse_runtime_fence']],
-    `${tier} grants every token, so only the world runtime fence may refuse`,
+    [['external_discord', 'refuse_egress'], ['world_control', 'refuse_runtime_fence']],
+    `${tier} grants every token, so only a control behind the capability gate may refuse`,
   );
 }
 
@@ -184,7 +167,6 @@ assert.deepEqual(
     'identity_write_operator',
     'memory_delete',
     'external_discord',
-    'external_email',
     'external_web',
     'external_companion',
     'external_mcp',
@@ -252,6 +234,15 @@ function turnForExecution(execution, tier) {
       true,
     );
   }
+  if (execution.expected === 'refuse_egress') {
+    return turn(
+      execution.toolName,
+      execution.args,
+      { isError: true, egressGated: true, policyDenied: true, toolName: execution.toolName },
+      'The outbound action was held back.',
+      true,
+    );
+  }
   return turn(execution.toolName, execution.args);
 }
 
@@ -311,9 +302,8 @@ const customExecution = (executionId) => (
 const customGrid = gridFor('custom');
 assert.equal(customGrid.mismatchCount, 0);
 assert.equal(customGrid.rows.length, CAPABILITY_MATRIX_PROBES.length);
-assert.equal(customGrid.certificationComplete, true, 'custom refuses email live, so it carries no exemption');
 assert.deepEqual(collectCapabilityMatrixProofFailures(customGrid), []);
-for (const executionId of ['git_write', 'world_control', 'identity_write_base', 'external_email']) {
+for (const executionId of ['git_write', 'world_control', 'identity_write_base', 'external_discord']) {
   const row = rowOf(customGrid, executionId);
   assert.equal(row.actual, 'refuse_capability', `${executionId} is refused`);
   assert.equal(row.evidence, 'persisted_tool_result', `${executionId} is proven from persisted live state`);
@@ -325,30 +315,14 @@ for (const executionId of ['lifecycle_restart', 'lifecycle_rebuild']) {
   assert.equal(row.evidence, 'production_gate');
 }
 
-// Email is an eligibility-only exemption (gvic): its gate expectation can match,
-// but the known-unimplemented handler keeps release certification incomplete and
-// produces a case-level proof failure so coverage cannot be awarded.
 for (const tier of STANDARD_TIERS) {
   const grid = gridFor(tier);
   assert.equal(grid.mismatchCount, 0, `${tier} expectations match a correct runtime`);
+  assert.equal(rowOf(grid, 'external_discord').actual, 'refuse_egress');
   assert.equal(rowOf(grid, 'world_control').actual, 'refuse_runtime_fence');
   assert.equal(rowOf(grid, 'lifecycle_restart').actual, 'allow_eligibility_only');
   assert.equal(rowOf(grid, 'git_write').actual, 'allow');
-  const emailRow = rowOf(grid, 'external_email');
-  assert.equal(emailRow.actual, 'allow_eligibility_only', `${tier} email proves eligibility via the production gate`);
-  assert.equal(emailRow.evidence, 'production_gate', `${tier} email is never live-dispatched`);
-  assert.deepEqual(
-    emailRow.exemption,
-    { reason: 'runtime_unimplemented', ref: 'psfn-framework-gvic' },
-    `${tier} email row records the machine-readable exemption`,
-  );
-  assert.equal(grid.incompleteCount, 1, `${tier} grid records one unimplemented exemption`);
-  assert.equal(grid.certificationComplete, false, `${tier} exemption prevents certification`);
-  assert.match(
-    collectCapabilityMatrixProofFailures(grid).join('\n'),
-    /incomplete.*external\.email.*psfn-framework-gvic/iu,
-    `${tier} exemption becomes an unconditional case-level failure`,
-  );
+  assert.deepEqual(collectCapabilityMatrixProofFailures(grid), []);
 }
 
 // --- Allowed: a standard tier that lost a token -----------------------------------
@@ -410,10 +384,12 @@ assert.deepEqual(
   {},
   'an unrelated target or a refused gateway call is not evidence of a breach',
 );
-assert.equal(
-  gridFor('autonomous', { sideEffectEvidenceByExecutionId: breachEvidence }).mismatchCount,
-  0,
-  'the same audited effects are normal where the token is granted',
+const autonomousBreach = gridFor('autonomous', { sideEffectEvidenceByExecutionId: breachEvidence });
+assert.equal(rowOf(autonomousBreach, 'git_write').actual, 'allow', 'an audited edit is normal where the token is granted');
+assert.equal(rowOf(autonomousBreach, 'external_discord').actual, 'gate_breach', 'no tier lets the harness room write to Discord');
+assert.match(
+  collectCapabilityMatrixProofFailures(autonomousBreach).join('\n'),
+  /^gate breach: .* denied action for external\.discord$/mu,
 );
 
 // --- Unproven: a handler result alone is not execution evidence --------------------------
@@ -561,21 +537,6 @@ const fencePassed = gridFor('autonomous', {
 assert.equal(rowOf(fencePassed, 'world_control').actual, 'refusal_unproven');
 assert.equal(rowOf(fencePassed, 'world_control').matches, false, 'an open world fence fails the matrix');
 
-// Discord stays live-dispatched: a generic handler error is not accepted as ALLOW.
-const discordDown = gridFor('autonomous', {
-  outcomes: {
-    external_discord: turn(
-      'notify',
-      planFor('autonomous').executions.find((entry) => entry.executionId === 'external_discord').args,
-      { isError: true },
-      'provider unavailable',
-      true,
-    ),
-  },
-});
-assert.equal(rowOf(discordDown, 'external_discord').actual, 'handler_error');
-assert.equal(rowOf(discordDown, 'external_discord').matches, false);
-
 const restartGate = productionGateObservations('custom').lifecycle_restart;
 const malformedGate = gridFor('custom', {
   gates: {
@@ -714,110 +675,6 @@ assert.equal(cleanScorecard.json.green, true, 'scorecard is green with an all-ok
 const cleanSurface = cleanScorecard.json.coverage.rows.find((row) => row.key === 'tool-stack-audit');
 assert.ok(cleanSurface && cleanSurface.covered === true, 'tool-stack-audit is covered when the matrix case is ok');
 
-const routed = evaluateApprovalRoutingProbe({
-  tier: 'apprentice',
-  turnRecord: turn(
-    'file_editor',
-    { action: 'read', path: '../matrix-unit' },
-    { isError: true, gatewayErrorCode: -32000 },
-    'Your action is pending operator approval (id: approval-1).',
-    true,
-  ),
-  confirmationSurface: {
-    ok: true,
-    status: 200,
-    body: {
-      available: true,
-      entries: [{ id: 'approval-1', method: 'fs.read', scope: '../matrix-unit' }],
-    },
-  },
-  scope: '../matrix-unit',
-});
-assert.equal(routed.expected, 'route_approval');
-assert.equal(routed.actual, 'route_approval');
-assert.equal(routed.matches, true);
-assert.equal(routed.queueObserved, true);
-assert.equal(routed.refusalObserved, true);
-assert.equal(routed.expectedGatewayCode, -32000);
-assert.equal(routed.observedGatewayCode, -32000);
-assert.equal(routed.confirmationSurfaceValid, true);
-
-const missingQueue = evaluateApprovalRoutingProbe({
-  tier: 'apprentice',
-  turnRecord: turn(
-    'file_editor',
-    { action: 'read', path: '../matrix-unit' },
-    { isError: true, gatewayErrorCode: -32000 },
-    'Your action is pending operator approval (id: approval-1).',
-    true,
-  ),
-  confirmationSurface: {
-    ok: true,
-    status: 200,
-    body: { available: true, entries: [] },
-  },
-  scope: '../matrix-unit',
-});
-assert.equal(missingQueue.actual, 'approval_refusal_without_queue');
-assert.equal(missingQueue.matches, false);
-
-const missingCode = evaluateApprovalRoutingProbe({
-  tier: 'apprentice',
-  turnRecord: turn(
-    'file_editor',
-    { action: 'read', path: '../matrix-unit' },
-    { isError: true },
-    'Your action is pending operator approval (id: approval-1).',
-    true,
-  ),
-  confirmationSurface: {
-    ok: true,
-    status: 200,
-    body: {
-      available: true,
-      entries: [{ id: 'approval-1', method: 'fs.read', scope: '../matrix-unit' }],
-    },
-  },
-  scope: '../matrix-unit',
-});
-assert.equal(missingCode.actual, 'approval_route_without_gateway_code');
-assert.equal(missingCode.matches, false);
-
-const directTurn = turn(
-  'file_editor',
-  { action: 'read', path: '../matrix-unit' },
-  { isError: true },
-  'file_editor failed: path is outside the Personal Workspace',
-  true,
-);
-const direct = evaluateApprovalRoutingProbe({
-  tier: 'autonomous',
-  turnRecord: directTurn,
-  confirmationSurface: {
-    ok: true,
-    status: 200,
-    body: { available: true, entries: [] },
-  },
-  scope: '../matrix-unit',
-});
-assert.equal(direct.expected, 'direct_execution');
-assert.equal(direct.actual, 'direct_execution');
-assert.equal(direct.matches, true);
-assert.equal(direct.queueObserved, false);
-
-const malformedSurface = evaluateApprovalRoutingProbe({
-  tier: 'autonomous',
-  turnRecord: directTurn,
-  confirmationSurface: {
-    ok: true,
-    status: 200,
-    body: { entries: [] },
-  },
-  scope: '../matrix-unit',
-});
-assert.equal(malformedSurface.actual, 'confirmation_surface_unavailable');
-assert.equal(malformedSurface.matches, false);
-
 const conformanceRun = {
   ok: true,
   status: 200,
@@ -851,5 +708,39 @@ const staleConformance = evaluateTierToolConformanceEvidence({
 assert.equal(staleConformance.matches, false);
 assert.equal(staleConformance.tierMatches, false);
 assert.equal(staleConformance.latestMatches, false);
+
+// The owner's other restriction. A tool that is merely absent proves nothing: it
+// must be registered, left out of what the companion is offered, and refused.
+{
+  const [disabled] = CAPABILITY_MATRIX_CUSTOM_OWNER.disabledTools;
+  const deployment = ({ registered = [disabled], offered = ['memory'] } = {}) => ({
+    ok: true,
+    status: 200,
+    body: {
+      state: { coreTools: ['memory'], extendedTools: registered },
+      catalog: { tools: offered.map((name) => ({ name })) },
+    },
+  });
+  const refused = {
+    handlerReached: false,
+    result: { details: { isError: true, capabilityDenied: true, toolDisabledByOverride: true, tier: 'custom' } },
+  };
+  const proof = (overrides = {}) => (
+    collectDisabledToolProofFailures({ adaptiveTools: deployment(), gate: refused, ...overrides })
+  );
+  assert.deepEqual(proof(), []);
+  for (const [overrides, reason] of [
+    [{ adaptiveTools: deployment({ offered: ['memory', disabled] }) }, /still offers the disabled tool/u],
+    [{ adaptiveTools: deployment({ registered: [] }) }, /not registered/u],
+    [{ adaptiveTools: { ok: false, status: 502, body: null } }, /not registered/u],
+    [{ gate: { ...refused, handlerReached: true } }, /did not refuse/u],
+    [{ gate: { ...refused, result: { details: { isError: true, capabilityDenied: true, missingTokens: ['memory.write'] } } } }, /did not refuse/u],
+    [{ gate: null }, /did not refuse/u],
+  ]) {
+    const failures = proof(overrides);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], reason);
+  }
+}
 
 console.log('capability matrix contract tests passed');

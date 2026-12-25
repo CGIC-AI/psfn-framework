@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import {
@@ -774,6 +774,11 @@
     memoriesLoadStarted = true;
     void loadMemories();
     void loadManagedScopes();
+  });
+
+  $effect(() => {
+    const linkedMemoryId = page.url.searchParams.get('id');
+    if (linkedMemoryId) untrack(() => { void openDetailModal(linkedMemoryId); });
   });
 
   onDestroy(() => {

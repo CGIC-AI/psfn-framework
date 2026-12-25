@@ -901,12 +901,6 @@
       "pattern": "identity-legacy-slug"
     },
     {
-      "path": "src/app/e2e/icp-certification/fixture.ts",
-      "contains": "psfn-icp-certification-",
-      "reason": "The isolated ICP certification fixture uses a project-scoped temporary-directory prefix.",
-      "pattern": "identity-legacy-slug"
-    },
-    {
       "path": "src/app/e2e/icp-certification/process-harness.ts",
       "contains": "psfn-icp-certification-model-usage",
       "reason": "The ICP certification harness uses a project-scoped PostgreSQL application_name for connection attribution.",
@@ -1561,6 +1555,12 @@
       "pattern": "identity-legacy-slug"
     },
     {
+      "path": "src/shared/contracts/avatar-manifest.ts",
+      "contains": "const SCHEMA = 'psfn.avatar/1'",
+      "reason": "The avatar manifest names its versioned file format in the framework's namespace, not a companion identity.",
+      "pattern": "identity-legacy-slug"
+    },
+    {
       "path": "src/shared/contracts/channel-types.ts",
       "contains": "'psfn-amica'",
       "reason": "The channel type registry preserves the stable psfn-amica external channel identifier.",
@@ -1912,12 +1912,6 @@
       "path": "src/persistence/postgres/health-event-store.ts",
       "contains": "applicationName: 'psfn-runtime-health-stream'",
       "reason": "Runtime health-event persistence uses a project-scoped PostgreSQL application_name for operational connection attribution.",
-      "pattern": "identity-legacy-slug"
-    },
-    {
-      "path": "src/channels/api/companion-ui-hub-proxy.ts",
-      "contains": "psfn",
-      "reason": "The Hub proxy rejects browser-supplied x-psfn-* authority headers and checks the __Host-psfn_session cookie name; these are the framework's wire protocol identifiers, not a companion identity.",
       "pattern": "identity-legacy-slug"
     },
     {

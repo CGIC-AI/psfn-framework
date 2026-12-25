@@ -144,6 +144,24 @@ describe('createStreamingTtsConnector', () => {
     });
   });
 
+  it('resolves the speech server from its settings, with or without a key', () => {
+    const settings = {
+      speechServerUrl: 'http://speech.example.test:9100',
+      speechServerTtsModel: 'omnivoice',
+      speechServerVoice: 'companion-default',
+    };
+    expect(resolveStreamingTtsRuntimeConfig('speech_server', settings)).toEqual({
+      url: 'http://speech.example.test:9100',
+      model: 'omnivoice',
+      voice: 'companion-default',
+    });
+    expect(resolveStreamingTtsRuntimeConfig('speech_server', {
+      ...settings, speechServerApiKey: 'gateway-resolved-key',
+    })).toMatchObject({ apiKey: 'gateway-resolved-key' });
+    expect(() => resolveStreamingTtsRuntimeConfig('speech_server', { ...settings, speechServerVoice: ' ' }))
+      .toThrow('Speech server selected but speechServerVoice is not configured in settings.json');
+  });
+
   it('consumes the gateway-resolved credential and never reaches for a vault (mp1pf)', () => {
     // hydrateSecretBearingConfig resolves ELEVENLABS_API_KEY (inline, vault, or
     // env) on the gateway side and writes the plain value onto the substrate

@@ -34,6 +34,7 @@ function makeHarness(overrides: Partial<CorrectivePromptLifecycleParams> = {}): 
     requestId: 'req-1:corrective',
     callType: 'chat' as ObservabilityCallType,
     originStage: 'agent.turn.vision_recovery',
+    registeredToolNames: ['identity'],
     timeoutStage: 'agent.turn.vision_recovery',
     deadlineAt: null,
     onTimeout: vi.fn(),
@@ -67,7 +68,7 @@ describe('runCorrectivePromptLifecycle (fvl9)', () => {
       originType: 'chat',
       originStage: 'agent.turn.vision_recovery',
       purpose: 'agent.turn.vision_recovery',
-    });
+    }, ['identity']);
     expect(enterActiveTurn).toHaveBeenCalledTimes(1);
     expect(invokePrompt).toHaveBeenCalledTimes(1);
     expect(seenVision).toEqual(VISION_CONTEXT);

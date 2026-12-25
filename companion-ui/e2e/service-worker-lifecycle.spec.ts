@@ -24,12 +24,54 @@ interface BuiltFixture {
   revision: string;
 }
 
+/** What the gateway answers for every file of the app while nobody is signed in. */
+const SIGN_IN_PAGE = '<!doctype html><title>PSFN</title><p>Sign in to go on</p>';
+
 class MutableBuildServer {
   private activeFixture: BuiltFixture;
   private server: Server | null = null;
 
-  constructor(initialFixture: BuiltFixture) {
+  /** With a `sessionCookie` the app is handed out as the gateway does it: to that session only. */
+  constructor(initialFixture: BuiltFixture, private sessionCookie?: string, private readonly renews = false) {
     this.activeFixture = initialFixture;
+  }
+
+  /** Lets go of whatever waits for the worker to fetch the app. */
+  private precaching: () => void = () => undefined;
+  private readonly precached = new Promise<void>((resolvePrecached) => { this.precaching = resolvePrecached; });
+
+  /** A worker that installs by now has asked for the app as the session that a renewal ends. */
+  private async workerInstalling(): Promise<void> {
+    await Promise.race([this.precached, new Promise((waited) => { setTimeout(waited, 1_000); })]);
+  }
+
+  private statusReads = 0;
+
+  /** Who is signed in, and a renewal that ends the session it replaces, as in the gateway. */
+  private async answerSession(path: string): Promise<{ body: unknown; cookie?: string } | null> {
+    const csrfToken = 'c'.repeat(43);
+    if (path === '/v1/fleet-auth/session/csrf') return { body: { csrfToken } };
+    if (path === '/v1/fleet-auth/session/status') {
+      // The check that overtakes the first one is the one that renews.
+      this.statusReads += 1;
+      if (this.statusReads === 2) await this.workerInstalling();
+      return { body: {
+        schemaVersion: 1, state: 'signed_in', displayStateBinding: 'a'.repeat(64),
+        websocketPath: '/companion-ui/companions/11111111-1111-4111-8111-111111111111/ws',
+        human: { provider: 'discord', label: 'Partner', role: 'owner' },
+      } };
+    }
+    if (path !== '/v1/fleet-auth/session/refresh') return null;
+    await this.workerInstalling();
+    this.sessionCookie = 'session=renewed';
+    return {
+      cookie: `${this.sessionCookie}; Path=/; HttpOnly; SameSite=Strict`,
+      body: {
+        csrfToken, principalStatus: 'active',
+        idleExpiresAt: new Date(Date.now() + 1_800_000).toISOString(),
+        absoluteExpiresAt: new Date(Date.now() + 7_200_000).toISOString(),
+      },
+    };
   }
 
   use(fixture: BuiltFixture): void {
@@ -59,7 +101,29 @@ class MutableBuildServer {
           }).end(outsideScopeBody);
           return;
         }
+        const session = this.renews ? await this.answerSession(requestedPath) : null;
+        if (session) {
+          response.writeHead(200, {
+            'Cache-Control': 'no-store',
+            'Content-Type': 'application/json',
+            ...(session.cookie ? { 'Set-Cookie': session.cookie } : {}),
+          }).end(JSON.stringify(session.body));
+          return;
+        }
         const canonicalRequest = requestedPath.startsWith('/companion-ui/');
+        // The worker asks for the manifest past every cache, and the page never does.
+        if (requestedPath.endsWith('.webmanifest') && request.headers['cache-control'] === 'no-cache') {
+          this.precaching();
+          await new Promise((waited) => { setTimeout(waited, 300); });
+        }
+        if (canonicalRequest && this.sessionCookie && request.headers.cookie !== this.sessionCookie) {
+          response.writeHead(200, {
+            'Cache-Control': 'no-store',
+            'Content-Type': 'text/html; charset=utf-8',
+            Vary: 'Cookie',
+          }).end(SIGN_IN_PAGE);
+          return;
+        }
         const legacyRootRequest = this.activeFixture.legacyWorker && !canonicalRequest;
         if (!canonicalRequest && !legacyRootRequest) {
           response.writeHead(404, { 'Cache-Control': 'no-store' }).end('not found');
@@ -260,6 +324,10 @@ test('legacy root control is retired when the client migrates to the subpath', a
       if (!(error instanceof Error) || !error.message.includes('ERR_ABORTED')) throw error;
     });
     await expect(page.locator('html')).toHaveAttribute('data-test-build', current.marker);
+    // The worker that takes over from a legacy one opens the page once more, and no question survives that.
+    await expect(async () => {
+      expect(await navigationHistory(page)).toEqual([legacy.marker, current.marker, current.marker]);
+    }).toPass({ timeout: 5_000 });
     await waitForWorkerRevision(page, current.revision, 'psfn-satellite-mobile-chat-app-v1');
     await expect.poll(async () => page.evaluate(async () => (
       (await navigator.serviceWorker.getRegistrations()).map(({ scope }) => scope)
@@ -357,5 +425,81 @@ test('generated A to B ignores a legacy cache, keeps active state, and remains a
     await Promise.all([buildA, buildB].map((fixture) => (
       rm(fixture.directory, { force: true, recursive: true })
     )));
+  }
+});
+
+test('installs behind the sign-in, and still opens after the session has ended', async ({
+  browser,
+  context,
+  page,
+}) => {
+  const fixture = await buildFixture('signed-in', 'signed-in');
+  const server = new MutableBuildServer(fixture, 'session=signed-in');
+  const origin = await server.start();
+  const appUrl = `${origin}/companion-ui/`;
+  const session = {
+    name: 'session', value: 'signed-in', url: origin, httpOnly: true, sameSite: 'Strict',
+  } as const;
+  // A first visit: no worker is there yet to answer for the manifest.
+  const firstVisit = await browser.newContext({ serviceWorkers: 'block' });
+  try {
+    await firstVisit.addCookies([session]);
+    const firstPage = await firstVisit.newPage();
+    await firstPage.goto(appUrl);
+    const manifest = await (await firstVisit.newCDPSession(firstPage)).send('Page.getAppManifest');
+    expect(manifest.errors).toEqual([]);
+    expect(JSON.parse(manifest.data ?? '{}')).toMatchObject({ scope: '/companion-ui/', start_url: '/companion-ui/' });
+
+    await page.goto(appUrl);
+    await expect(page.getByText('Sign in to go on')).toBeVisible();
+
+    await context.addCookies([session]);
+    await page.goto(appUrl);
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller), undefined, { timeout: 10_000 });
+    const { entries } = await cacheSnapshot(page);
+    expect(entries.map(({ url }) => url)).toContain(appUrl);
+    expect(entries.filter(({ body }) => body.includes('Sign in to go on'))).toEqual([]);
+
+    await context.clearCookies();
+    const updateAnswer = await page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.getRegistration('/companion-ui/');
+      return await registration?.update().then(() => 'updated', () => 'refused');
+    });
+    expect(updateAnswer).toBe('refused');
+    await context.setOffline(true);
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-test-build', fixture.marker);
+  } finally {
+    await firstVisit.close();
+    await context.setOffline(false);
+    await server.stop();
+    await rm(fixture.directory, { force: true, recursive: true });
+  }
+});
+
+test('installs although opening the page renews the session', async ({ context, page }) => {
+  const fixture = await buildFixture('renewed', 'renewed');
+  const server = new MutableBuildServer(fixture, 'session=signed-in', true);
+  const origin = await server.start();
+  const refused: string[] = [];
+  page.on('console', (message) => { if (/service worker/u.test(message.text())) refused.push(message.text()); });
+  try {
+    await context.addCookies([{ name: 'session', value: 'signed-in', url: origin, httpOnly: true, sameSite: 'Strict' }]);
+    await page.addInitScript(() => {
+      // The network comes back while the page asks who is signed in, and so it asks once more.
+      const realFetch = window.fetch.bind(window);
+      window.fetch = (...request) => {
+        window.fetch = realFetch;
+        window.dispatchEvent(new Event('online'));
+        return realFetch(...request);
+      };
+    });
+    await page.goto(`${origin}/companion-ui/`);
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller), undefined, { timeout: 10_000 });
+    expect((await context.cookies()).map(({ value }) => value)).toEqual(['renewed']);
+    expect(refused).toEqual([]);
+  } finally {
+    await server.stop();
+    await rm(fixture.directory, { force: true, recursive: true });
   }
 });

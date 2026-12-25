@@ -42,7 +42,8 @@ export class VoiceStageTimeoutError extends Error {
 
 export interface VoiceStageExecutionOptions<T> {
   stage: VoiceRuntimeStage;
-  task: (signal: AbortSignal) => Promise<T>;
+  /** `restartBudget` gives the task its whole time again, for one that waits on a person first. */
+  task: (signal: AbortSignal, restartBudget: () => void) => Promise<T>;
   budgets?: VoiceReliabilityBudgets;
   signal?: AbortSignal;
   retryOptions?: Pick<RetryOptions, 'isRetryable' | 'onRetry' | 'sleep'>;
@@ -107,7 +108,7 @@ function mirrorAbortSignal(signal: AbortSignal | undefined, controller: AbortCon
 async function withStageTimeout<T>(
   stage: VoiceRuntimeStage,
   timeoutMs: number,
-  task: (signal: AbortSignal) => Promise<T>,
+  task: VoiceStageExecutionOptions<T>['task'],
   signal?: AbortSignal,
   _waitForCancellationAckOnTimeout = false,
 ): Promise<T> {
@@ -121,7 +122,7 @@ async function withStageTimeout<T>(
   let timeoutError: VoiceStageTimeoutError | null = null;
   let timer: NodeJS.Timeout | undefined;
 
-  const taskPromise = Promise.resolve().then(() => task(attemptAbortController.signal));
+  const taskPromise = Promise.resolve().then(() => task(attemptAbortController.signal, () => { timer?.refresh(); }));
   const timeoutPromise = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       if (attemptAbortController.signal.aborted) {

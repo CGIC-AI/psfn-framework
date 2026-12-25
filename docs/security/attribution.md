@@ -83,10 +83,9 @@ each with a single owner module:
 | Garden audit timeline | What action was taken, with what decision, by whom? | `src/operator/garden/audit-timeline.ts`, `src/operator/garden/services/audit-event-collector.ts`, `src/operator/garden/services/audit-history-service.ts` |
 | Gateway policy audit store | Which gateway policy decision was made for which request? | `src/boundary/gateway/audit-port.ts`, `src/boundary/gateway/postgres-audit.ts` |
 
-Memory provenance (where a memory came from and who owns it) and the sanctioned
-repair paths are documented on [Attribution and
-Provenance](/openwiki/attribution.md); the session layer that owns entry
-recording is [Session Runtime](/openwiki/runtime/session.md). Source and tests are
+Memory provenance (where a memory came from and who owns it) is documented on
+[L2 Typed Memory](../memory/l2-typed.md); the session layer that owns
+entry recording is [Session Runtime](../runtime/session.md). Source and tests are
 authority: where prose and code disagree, the code wins.
 
 The governing discipline is **fail-closed and append-only**: malformed provenance
@@ -492,9 +491,7 @@ parameters.
   (400), service absence (503), opaque-id detail (200 with raw), and sanitized
   not-found (404).
 
-Related: [Session Runtime](/openwiki/runtime/session.md), [Identity
-<!-- openwiki: broken internal link [/openwiki/context-envelope.md] file "/openwiki/context-envelope.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-Runtime](/openwiki/runtime/identity.md), [Context Envelope](/openwiki/context-envelope.md),
-<!-- openwiki: broken internal link [/openwiki/attribution.md] file "/openwiki/attribution.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-[Attribution and Provenance](/openwiki/attribution.md), [Memory: L2 Typed
-Memory](/openwiki/memory/l2-typed.md), [Approval Envelope](/openwiki/security/approval-envelope.md).
+Related: [Session Runtime](../runtime/session.md), [Identity
+Runtime](../runtime/identity.md), [Context Envelope](context-envelope.md),
+[Memory: L2 Typed
+Memory](../memory/l2-typed.md), [Approval Envelope](approval-envelope.md).

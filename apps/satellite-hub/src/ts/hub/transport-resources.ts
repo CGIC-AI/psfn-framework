@@ -218,6 +218,7 @@ export class HubSocketFlow {
   private idle: NodeJS.Timeout;
   private closeTimer: NodeJS.Timeout | undefined;
   private authenticationTimer: NodeJS.Timeout | undefined;
+  private keepAliveTimer: NodeJS.Timeout | undefined;
   constructor(private readonly socket: WebSocket, private readonly limits: HubResourceLimits,
     authenticated: boolean, private readonly cleanup: (rejected: boolean) => void = () => undefined,
     terminal: () => void = () => undefined) {
@@ -226,6 +227,7 @@ export class HubSocketFlow {
       get bufferedAmount() { return socket.bufferedAmount; },
       send: (data, callback) => socket.send(data, callback),
       pong: (data, mask, callback) => socket.pong(data, mask, callback),
+      ping: (data, mask, callback) => socket.ping(data, mask, callback),
       close,
       terminate: () => socket.terminate(),
     }, { ...limits, providerTimeoutMs: limits.authenticationTimeoutMs }, () => {
@@ -257,6 +259,24 @@ export class HubSocketFlow {
   }
   authenticate(): void { clearTimeout(this.authenticationTimer); }
   touch(): void { if (!this.stopped) this.idle.refresh(); }
+  /**
+   * Keep a device that only listens connected while it answers pings. `check`
+   * runs on an answer, in order with the device's messages. Only one ever waits,
+   * so it takes no place in the bounded queue.
+   */
+  keepAlive(check: () => Promise<void>): void {
+    let waiting = false;
+    this.socket.on("pong", () => {
+      this.touch();
+      if (waiting) return;
+      waiting = true;
+      this.runInOrder(async () => { waiting = false; await check(); });
+    });
+    this.keepAliveTimer = setInterval(() => {
+      try { this.output.ping(); }
+      catch { /* Output failure already fenced and terminated the transport. */ }
+    }, this.limits.idleTimeoutMs / 2);
+  }
   enqueue(raw: RawData, handler: () => Promise<void>): void {
     if (this.stopped) return;
     const bytes = rawBytes(raw);
@@ -264,9 +284,12 @@ export class HubSocketFlow {
       this.fail(1008, "Hub message queue exceeded"); return;
     }
     this.idle.refresh(); this.queued += 1; this.bytes += bytes;
+    this.runInOrder(handler);
+    this.chain = this.chain.finally(() => { this.queued -= 1; this.bytes -= bytes; });
+  }
+  private runInOrder(handler: () => Promise<void>): void {
     this.chain = this.chain.then(async () => { if (!this.stopped) await handler(); })
-      .catch(() => this.fail(1008, "Invalid Hub frame"))
-      .finally(() => { this.queued -= 1; this.bytes -= bytes; });
+      .catch(() => this.fail(1008, "Invalid Hub frame"));
   }
   async send(data: string | Buffer): Promise<void> {
     if (this.stopped || this.socket.readyState !== WebSocket.OPEN) throw new Error("Hub output is closed");
@@ -290,7 +313,8 @@ export class HubSocketFlow {
   }
   private stop(): void {
     if (this.stopped) return;
-    this.stopped = true; clearTimeout(this.idle); clearTimeout(this.authenticationTimer); this.cleanup(this.rejected);
+    this.stopped = true; clearTimeout(this.idle); clearTimeout(this.authenticationTimer); clearInterval(this.keepAliveTimer);
+    this.cleanup(this.rejected);
   }
 }
 

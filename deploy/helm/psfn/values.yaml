@@ -466,6 +466,7 @@ secrets:
     discordBotId: ""
     deepgramApiKey: ""
     elevenLabsApiKey: ""
+    speechServerApiKey: ""
     falApiKey: ""
     ntfyToken: ""
   keys:
@@ -491,6 +492,7 @@ secrets:
     discordBotId: DISCORD_BOT_ID
     deepgramApiKey: DEEPGRAM_API_KEY
     elevenLabsApiKey: ELEVENLABS_API_KEY
+    speechServerApiKey: SPEECH_SERVER_API_KEY
     falApiKey: FAL_API_KEY
     ntfyToken: NTFY_TOKEN
 
@@ -676,9 +678,10 @@ fleetAuth:
   # credentials.*Ref); the gateway fails closed at startup when a referenced
   # env var is unset. List every env-kind reference here so the chart owns
   # the wiring (never kubectl set env). Each entry supplies an uppercase env
-  # name plus exactly one of a Secret reference (secretRef.name +
-  # secretRef.key) or a plain non-secret value. The authority-floor root is
-  # reserved to authorityFloor above and must not be repeated here.
+  # name plus a Secret reference (secretRef.name + secretRef.key). Only
+  # API_CORS_ALLOWLIST and NODE_EXTRA_CA_CERTS, which are not secret, may set
+  # value instead. The authority-floor root is reserved to authorityFloor
+  # above and must not be repeated here.
   # References resolved from the credential vault instead of env need no
   # entry.
   credentialEnv: []
@@ -1015,16 +1018,12 @@ satelliteHub:
 
 companionUiTest:
   # Optional in-cluster static web surface that serves the companion-ui PWA so
-  # the operator can reach it from a browser and chat through the Satellite Hub.
-  # It serves pre-built static files only (no server logic) and makes no
-  # outbound calls. The browser uses only canonical same-origin fleet and Hub
-  # routes; the Hub authenticates its backchannel and mints fresh device
-  # assertions server-side. This is a stopgap test surface, to be replaced by
-  # a packaged app.
+  # the operator can reach it from a browser and talk to the companion through
+  # the gateway. It serves pre-built static files only (no server logic) and
+  # makes no outbound calls. The browser uses only same-origin gateway routes,
+  # its socket included. This is a stopgap test surface, to be replaced by a
+  # packaged app.
   enabled: false
-  # Guest use is disabled unless the operator explicitly exposes the enrolled
-  # room/device without a fleet human attachment.
-  guestMode: disabled
   # This service is always internal. With fleet authentication enabled, the
   # gateway exposes the signed-out shell at /companion-ui/ on the canonical
   # HTTPS origin; session status, login, and realtime authority remain

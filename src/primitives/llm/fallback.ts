@@ -233,7 +233,7 @@ export class FallbackRunner {
         model: candidate.model,
         provider: candidate.provider,
         attempt,
-        reason: err.name,
+        errorName: err.name,
         ...correlationFields,
       });
       throw err;

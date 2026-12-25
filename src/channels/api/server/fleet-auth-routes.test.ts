@@ -133,7 +133,7 @@ function routes(
       canonicalOrigin: 'https://fleet.example.test',
       callbackPath: '/auth/discord/callback',
       ...(options.trustProxy ? { trustProxy: true } : {}),
-      companionUi: { companionId: COMPANION_ID, guestMode: 'disabled' },
+      companionUi: { companionId: COMPANION_ID },
     }),
   };
 }
@@ -203,7 +203,7 @@ describe('gateway-only fleet auth HTTP routes', () => {
       broker: broker as unknown as GatewayFleetAuthBroker,
       canonicalOrigin: 'https://fleet.example.test',
       callbackPath: '/auth/discord/callback',
-      companionUi: { companionId: COMPANION_ID, guestMode: 'explicit' },
+      companionUi: { companionId: COMPANION_ID },
     });
     const res = response();
     await handler.handle(
@@ -215,8 +215,7 @@ describe('gateway-only fleet auth HTTP routes', () => {
     expect(JSON.parse(res.body)).toEqual({
       schemaVersion: 1,
       state: 'signed_out',
-      guestMode: 'explicit',
-      websocketPath: `/companion-ui/companions/${COMPANION_ID}/ws`,
+      guestMode: 'disabled',
     });
     expect(res.headers.get('set-cookie')).toBeUndefined();
   });
@@ -244,7 +243,7 @@ describe('gateway-only fleet auth HTTP routes', () => {
       broker: broker as unknown as GatewayFleetAuthBroker,
       canonicalOrigin: 'https://fleet.example.test',
       callbackPath: '/auth/discord/callback',
-      companionUi: { companionId: COMPANION_ID, guestMode: 'disabled' },
+      companionUi: { companionId: COMPANION_ID },
     });
     const res = response();
     await handler.handle(
@@ -615,7 +614,7 @@ describe('gateway-only fleet auth HTTP routes', () => {
       broker: {} as unknown as GatewayFleetAuthBroker,
       canonicalOrigin: 'https://fleet.example.test',
       callbackPath: '/auth/discord/callback',
-      companionUi: { companionId: COMPANION_ID, guestMode: 'disabled' },
+      companionUi: { companionId: COMPANION_ID },
       ...(input.rosterSource ? { rosterSource: input.rosterSource } : {}),
       ...(input.approvalsSource ? { approvalsSource: input.approvalsSource } : {}),
     });
@@ -1134,7 +1133,7 @@ describe('Companion UI and roster with the ADMIN_TOKEN key alone (key-or-SSO rul
       broker: { displayStateBinding: vi.fn(() => 'c'.repeat(64)) } as unknown as GatewayFleetAuthBroker,
       canonicalOrigin: 'https://fleet.example.test',
       callbackPath: '/auth/discord/callback',
-      companionUi: { companionId: COMPANION_ID, guestMode: 'disabled' },
+      companionUi: { companionId: COMPANION_ID },
       rosterSource: { resolveRoster, resolveAdminTokenRoster },
       approvalsSource: { listPending: () => [], ownerOfConfirmation: () => undefined } as never,
       adminToken: ADMIN_TOKEN,

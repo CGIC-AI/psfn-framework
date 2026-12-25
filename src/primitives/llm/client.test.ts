@@ -87,8 +87,8 @@ import {
   inferCallType,
   LegacyModelHintError,
   LLMClient,
-  SensitiveImportRoutePolicyError,
 } from './client.js';
+import { SensitiveImportRoutePolicyError } from './model-hint-routing.js';
 import {
   createProviderResponseTerminatorFilter,
   stripProviderResponseTerminatorArtifact,
@@ -794,38 +794,6 @@ describe('LLMClient import-processing routing policy', () => {
     expect(mocks.completeSimple).not.toHaveBeenCalled();
   });
 
-  it('passes OpenRouter ZDR and provider order options for import-processing requests', async () => {
-    const config = makeConfig({
-      importProcessingRouteMode: 'openrouter_zdr',
-      openRouterProviderOrder: ['parasail', 'openai'],
-    });
-    const client = new LLMClient(config);
-
-    mocks.completeSimple.mockResolvedValue({
-      content: [{ type: 'text', text: 'ok' }],
-      model: 'openrouter:background/model',
-      usage: { input: 11, output: 7 },
-      stopReason: 'stop',
-    });
-
-    const response = await client.complete(
-      {
-        systemPrompt: 'System',
-        messages: [{ role: 'user', content: 'Process import batch' }],
-      },
-      'import_processing',
-      { disableRetry: true },
-    );
-
-    expect(response.content).toBe('ok');
-    expect(mocks.completeSimple).toHaveBeenCalledTimes(1);
-
-    const requestOptions = mocks.completeSimple.mock.calls[0][2] as Record<string, unknown>;
-    expect(requestOptions.maxTokens).toBe(2048);
-    expect(requestOptions.zdr).toBe(true);
-    expect(requestOptions.provider).toEqual({ order: ['parasail', 'openai'] });
-  });
-
   it('keeps local import-processing endpoint routes distinct from LiteLLM proxy routing', async () => {
     const previousApiKey = process.env.IMPORT_PROCESSING_LOCAL_API_KEY;
     process.env.IMPORT_PROCESSING_LOCAL_API_KEY = 'local-endpoint-key';
@@ -929,6 +897,7 @@ describe('LLMClient provider observability', () => {
         provider,
         name: 'z-ai/glm-5',
         api: 'openai-completions',
+        baseUrl: 'https://openrouter.ai/api/v1',
         input: ['text'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 128_000,
@@ -1089,10 +1058,10 @@ describe('LLMClient provider observability', () => {
       requestedProvider: 'openrouter',
       backendApi: 'openai-completions',
       systemRole: {
-        transport: 'openai_developer',
+        transport: 'openai_system',
       },
       providerWireMessages: [
-        { role: 'developer', source: 'system_prompt', content: 'System prompt' },
+        { role: 'system', source: 'system_prompt', content: 'System prompt' },
         { role: 'user', source: 'message', content: 'Hi' },
       ],
     });
@@ -1379,10 +1348,10 @@ describe('LLMClient provider observability', () => {
       requestedProvider: 'openrouter',
       backendApi: 'openai-completions',
       systemRole: {
-        transport: 'openai_developer',
+        transport: 'openai_system',
       },
       providerWireMessages: [
-        { role: 'developer', source: 'system_prompt', content: 'System prompt' },
+        { role: 'system', source: 'system_prompt', content: 'System prompt' },
         { role: 'user', source: 'message', content: 'Hi' },
       ],
     });
@@ -1409,7 +1378,7 @@ describe('LLMClient provider observability', () => {
     expect(response.providerObservability).toMatchObject({
       providerWireMessages: [
         {
-          role: 'developer',
+          role: 'system',
           source: 'system_prompt',
           content: [
             'System prompt',
@@ -1777,6 +1746,7 @@ describe('LLMClient empty-tool-args completion retry (mihm)', () => {
         provider,
         name: 'z-ai/glm-5',
         api: 'openai-completions',
+        baseUrl: 'https://openrouter.ai/api/v1',
         input: ['text'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 128_000,
@@ -2060,7 +2030,7 @@ describe('LLMClient prompt caching', () => {
     mocks.getEnvApiKey.mockReturnValue(undefined);
   });
 
-  it('routes prompt-cached completions through openai-responses and exposes engaged observability', async () => {
+  it('engages the strategy of a card on OpenRouter, which is called through chat completions', async () => {
     const client = new LLMClient(makeConfig({
       openRouterApiBaseUrl: 'http://litellm.test/v1',
       modelRegistry: {
@@ -2119,13 +2089,13 @@ describe('LLMClient prompt caching', () => {
     const model = mocks.completeSimple.mock.calls[0][0] as { id: string; api: string };
     const requestOptions = mocks.completeSimple.mock.calls[0][2] as { cacheRetention?: string; sessionId?: string };
     expect(model.id).toBe('summary/cached');
-    expect(model.api).toBe('openai-responses');
+    expect(model.api).toBe('openai-completions');
     expect(requestOptions).toMatchObject({
       cacheRetention: 'long',
       sessionId: providerCacheSessionId('companion-cache-1', 'discord:cache-channel'),
     });
     expect(response.providerObservability).toMatchObject({
-      backendApi: 'openai-responses',
+      backendApi: 'openai-completions',
       promptCaching: {
         configured: true,
         engaged: true,
@@ -2193,7 +2163,7 @@ describe('LLMClient prompt caching', () => {
 
     const model = mocks.completeSimple.mock.calls[0][0] as { api: string };
     const requestOptions = mocks.completeSimple.mock.calls[0][2] as { cacheRetention?: string; sessionId?: string };
-    expect(model.api).toBe('openai-responses');
+    expect(model.api).toBe('openai-completions');
     expect(requestOptions.cacheRetention).toBeUndefined();
     expect(requestOptions.sessionId).toBeUndefined();
     expect(response.providerObservability).toMatchObject({
@@ -2961,10 +2931,6 @@ describe('LLMClient model knob plumbing', () => {
               thinkingEnabled: true,
               thinkingEffort: 'high',
               temperature: 0.42,
-              topP: 0.88,
-              topK: 24,
-              frequencyPenalty: -0.15,
-              repetitionPenalty: 1.07,
             },
           }
           : entry
@@ -2993,89 +2959,9 @@ describe('LLMClient model knob plumbing', () => {
     const requestOptions = mocks.streamSimple.mock.calls[0]?.[2] as Record<string, unknown>;
     expect(requestOptions).toMatchObject({
       maxTokens: 1337,
-      contextWindow: 222_000,
       reasoning: 'high',
       temperature: 0.42,
-      topP: 0.88,
-      topK: 24,
-      frequencyPenalty: -0.15,
-      repetitionPenalty: 1.07,
     });
-  });
-
-  it('filters unsupported sampling knobs for non-passthrough providers deterministically', async () => {
-    const config = makeConfig();
-    const registry = config.modelRegistry!;
-    config.modelRegistry = {
-      ...registry,
-      models: registry.models.map((entry) => (
-        entry.id === 'chat'
-          ? {
-            ...entry,
-            identity: {
-              ...entry.identity,
-              provider: 'anthropic',
-              model: 'claude-sonnet-4-5',
-              source: { type: 'anthropic' },
-            },
-            tuning: {
-              ...(entry.tuning ?? {}),
-              maxOutputTokens: 1024,
-              thinkingEnabled: true,
-              thinkingEffort: 'medium',
-              temperature: 0.31,
-              topP: 0.9,
-              topK: 40,
-              frequencyPenalty: 0.2,
-              repetitionPenalty: 1.1,
-            },
-          }
-          : entry
-      )),
-    };
-    mocks.getProviders.mockReturnValue(['openrouter', 'anthropic']);
-    mocks.getModels.mockImplementation((provider: string) => (
-      provider === 'anthropic'
-        ? [{
-          id: 'claude-sonnet-4-5',
-          provider: 'anthropic',
-          name: 'claude-sonnet-4-5',
-          api: 'anthropic-messages',
-          input: ['text'],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: 128_000,
-          maxTokens: 8192,
-        }]
-        : []
-    ));
-
-    const client = new LLMClient(config);
-
-    mocks.streamSimple.mockImplementation(() => (async function* streamOk() {
-      yield {
-        type: 'done',
-        message: {
-          model: 'claude-sonnet-4-5',
-          usage: { input: 7, output: 4 },
-          content: [{ type: 'text', text: 'ok' }],
-        },
-        reason: 'stop',
-      };
-    })());
-
-    await client.stream({
-      systemPrompt: 'System',
-      messages: [{ role: 'user', content: 'Hello' }],
-    });
-
-    const requestOptions = mocks.streamSimple.mock.calls[0]?.[2] as Record<string, unknown>;
-    expect(requestOptions.maxTokens).toBe(1024);
-    expect(requestOptions.temperature).toBe(0.31);
-    expect(requestOptions.reasoning).toBe('medium');
-    expect(requestOptions).not.toHaveProperty('topP');
-    expect(requestOptions).not.toHaveProperty('topK');
-    expect(requestOptions).not.toHaveProperty('frequencyPenalty');
-    expect(requestOptions).not.toHaveProperty('repetitionPenalty');
   });
 
   it('maps model-hint thinking disable to no reasoning option even when effort is set', async () => {

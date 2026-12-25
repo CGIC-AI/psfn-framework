@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSpriteManifest } from '../lib/sprites/manifest.js';
 import { useCompanionDisplay } from './use-companion-display.js';
 
@@ -39,6 +39,19 @@ describe('companion appearance ownership', () => {
     act(() => result.current.selectFile(new File(['model'], 'one.glb')));
     act(() => result.current.removeFile());
     expect(result.current.file).toBeNull();
+    expect(result.current.mode).toBe('none');
+  });
+
+  it('shows her own avatar without a choice, and again when a local model is taken away', () => {
+    const { result, rerender } = renderHook(({ own }) => useCompanionDisplay('companion-one', own), { initialProps: { own: false } });
+    expect(result.current.mode).toBe('none');
+    rerender({ own: true });
+    expect(result.current.mode).toBe('model');
+    act(() => result.current.selectFile(new File(['model'], 'other.vrm')));
+    act(() => result.current.removeFile());
+    expect(result.current.mode).toBe('model');
+    expect(result.current.file).toBeNull();
+    act(() => result.current.choose('none'));
     expect(result.current.mode).toBe('none');
   });
 
@@ -82,5 +95,50 @@ describe('companion appearance ownership', () => {
     act(() => result.current.selectSpritePack(pack));
     expect(pack.dispose).toHaveBeenCalledTimes(2);
     expect(result.current.spritePack).toBeNull();
+  });
+});
+
+describe('reading replies aloud', () => {
+  beforeEach(() => { localStorage.clear(); });
+  const device = (person: string | null | undefined) => renderHook(
+    ({ who }: { who: string | null | undefined }) => useCompanionDisplay('companion-one', false, who),
+    { initialProps: { who: person } },
+  );
+
+  it('is off until somebody wants it, and then remembered on this device', () => {
+    const first = device('person-one');
+    expect(first.result.current.readAloud).toBe(false);
+    act(() => first.result.current.setReadAloud(true));
+    expect(first.result.current.readAloud).toBe(true);
+    first.unmount();
+    const { result, rerender } = device(undefined);
+    expect(result.current.readAloud).toBe(false);
+    rerender({ who: 'person-one' });
+    expect(result.current.readAloud).toBe(true);
+    act(() => result.current.setReadAloud(false));
+    expect(device('person-one').result.current.readAloud).toBe(false);
+  });
+
+  it('works until the page is closed in a browser that keeps nothing', () => {
+    vi.stubGlobal('localStorage', new Proxy({}, { get: () => { throw new DOMException('denied', 'SecurityError'); } }));
+    try {
+      const { result } = device('person-one');
+      expect(result.current.readAloud).toBe(false);
+      act(() => result.current.setReadAloud(true));
+      expect(result.current.readAloud).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('is nothing the next person inherits', () => {
+    const { result, rerender } = device('person-one');
+    act(() => result.current.setReadAloud(true));
+    // Another login in the same browser, without this page having seen the first one end.
+    expect(device('person-two').result.current.readAloud).toBe(false);
+    rerender({ who: null });
+    rerender({ who: 'person-one' });
+    expect(result.current.readAloud).toBe(false);
+    expect(localStorage).toHaveLength(0);
   });
 });

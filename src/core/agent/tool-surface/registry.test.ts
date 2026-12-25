@@ -220,7 +220,7 @@ describe('first-party tool surface registry', () => {
         totalFiles: 0,
         skippedOversizedFiles: [],
       }),
-    });
+    }, { getSessionStoredPrivacy: () => null });
 
     expect(getCanonicalToolSurface('journal')?.actions?.slice().sort()).toEqual(
       extractActionLiterals(journalTool.parameters),

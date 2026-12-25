@@ -1,5 +1,10 @@
 import { realpathSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
+import {
+  EMBODIMENT_HOLD_MS,
+  parseEmbodimentAction,
+  type EmbodimentActionPayload,
+} from '../../../shared/contracts/embodiment-action.js';
 import type { EventBus } from '../../../shared/event-bus.js';
 import type {
   CompanionArtifactCreatedPayload,
@@ -36,11 +41,22 @@ export const DEFAULT_MAX_ARTIFACT_PREVIEW_BYTES = 5 * 1024 * 1024;
 const MAX_PREVIEW_REGISTRY_ENTRIES = 500;
 const MAX_SUBSCRIBERS = 32;
 
+/** What belongs to the companion, not to one conversation: her approvals and her one body. */
+const COMPANION_WIDE_KINDS: ReadonlySet<CompanionEventKind> = new Set([
+  'approval.requested', 'approval.resolved', 'embodiment.action',
+]);
+
 export interface CompanionEventSubscriber {
   /** Authenticated companion whose events this subscriber may receive. */
   companionId: string;
   /** Event kinds this subscriber is scoped to receive. Deny by default. */
   allowedKinds: readonly CompanionEventKind[];
+  /**
+   * Set for a subscriber who may follow one conversation only: what the
+   * companion does in another one, or in none it names, is withheld, except
+   * for `COMPANION_WIDE_KINDS`.
+   */
+  channelId?: string;
   onEvent(envelope: CompanionEventEnvelope): void;
 }
 
@@ -48,6 +64,8 @@ export interface CompanionArtifactPreviewEntry {
   artifactId: string;
   /** Authenticated producing companion; required for fleet-scoped reads. */
   companionId?: string;
+  /** Conversation the artifact was made in; required for conversation-scoped reads. */
+  channelId?: string;
   mediaType: string;
   sizeBytes: number;
   previewable: boolean;
@@ -75,6 +93,18 @@ export interface CompanionEventRelayOptions {
   maxPreviewBytes?: number;
 }
 
+function embodimentEnvelope(
+  companionId: string | undefined,
+  payload: EmbodimentActionPayload,
+): CompanionEventEnvelope {
+  return {
+    kind: 'embodiment.action',
+    payload,
+    ...(companionId ? { companionId } : {}),
+    emittedAt: new Date().toISOString(),
+  };
+}
+
 /**
  * Gateway-side fan-out hub for redacted companion events (w9hj.1).
  *
@@ -87,6 +117,8 @@ export interface CompanionEventRelayOptions {
 export class CompanionEventRelay {
   private readonly subscribers = new Set<CompanionEventSubscriber>();
   private readonly previews = new Map<string, CompanionArtifactPreviewEntry>();
+  /** How each companion looks between her movements: her last automatic expression. */
+  private readonly restingExpressions = new Map<string, EmbodimentActionPayload>();
   private readonly previewRoots: readonly string[];
   private readonly previewRootByCompanionId: Readonly<Record<string, string>> | null;
   private readonly maxPreviewBytes: number;
@@ -131,7 +163,7 @@ export class CompanionEventRelay {
       }),
       options.eventBus.on('companion.artifact.created', ({ payload, preview, channelId, companionId }) => {
         const owner = companionId ?? this.defaultCompanionId;
-        this.registerPreview(payload, preview, owner);
+        this.registerPreview(payload, preview, owner, channelId);
         this.publish(owner, {
           kind: 'artifact.created',
           payload,
@@ -161,6 +193,11 @@ export class CompanionEventRelay {
           emittedAt: new Date().toISOString(),
         });
       }),
+      options.eventBus.on('companion.embodiment.action', ({ payload, companionId }) => {
+        const owner = companionId ?? this.defaultCompanionId;
+        if (owner && payload.provenance === 'automatic') this.restingExpressions.set(owner, payload);
+        this.publish(owner, embodimentEnvelope(owner, payload));
+      }),
     );
   }
 
@@ -170,6 +207,7 @@ export class CompanionEventRelay {
     }
     this.subscribers.clear();
     this.previews.clear();
+    this.restingExpressions.clear();
   }
 
   subscribe(subscriber: CompanionEventSubscriber): () => void {
@@ -177,6 +215,18 @@ export class CompanionEventRelay {
       throw new Error('Companion event relay subscriber limit reached');
     }
     this.subscribers.add(subscriber);
+    const resting = this.restingExpressions.get(subscriber.companionId);
+    if (resting && subscriber.allowedKinds.includes('embodiment.action')) {
+      // A screen that connects now learns how she looks, not what she did: the
+      // posture has passed. The caller answers its client before the event.
+      const { pose: _pose, ...expression } = resting;
+      queueMicrotask(() => {
+        if (!this.subscribers.has(subscriber)) return;
+        this.deliver(subscriber, embodimentEnvelope(subscriber.companionId, {
+          ...expression, holdMs: EMBODIMENT_HOLD_MS.shortest,
+        }));
+      });
+    }
     return () => {
       this.subscribers.delete(subscriber);
     };
@@ -186,9 +236,22 @@ export class CompanionEventRelay {
     return this.subscribers.size;
   }
 
-  getPreviewSource(artifactId: string, companionId?: string): CompanionArtifactPreviewEntry | null {
+  /** Whether a connected screen receives this companion's embodiment actions. */
+  hasEmbodimentScreen(companionId?: string): boolean {
+    const owner = companionId ?? this.defaultCompanionId;
+    return [...this.subscribers].some(subscriber => subscriber.companionId === owner
+      && subscriber.allowedKinds.includes('embodiment.action'));
+  }
+
+  getPreviewSource(
+    artifactId: string,
+    companionId?: string,
+    channelId?: string,
+  ): CompanionArtifactPreviewEntry | null {
     const preview = this.previews.get(artifactId);
-    if (!preview || (companionId !== undefined && preview.companionId !== companionId)) return null;
+    if (!preview
+      || (companionId !== undefined && preview.companionId !== companionId)
+      || (channelId !== undefined && preview.channelId !== channelId)) return null;
     return preview;
   }
 
@@ -207,15 +270,22 @@ export class CompanionEventRelay {
     for (const subscriber of [...this.subscribers]) {
       if (subscriber.companionId !== companionId) continue;
       if (!subscriber.allowedKinds.includes(envelope.kind)) continue;
-      try {
-        subscriber.onEvent(envelope);
-      } catch (error) {
-        log.error('Companion event subscriber failed; dropping subscriber', {
-          kind: envelope.kind,
-          error: toErrorMessage(error),
-        });
-        this.subscribers.delete(subscriber);
-      }
+      if (subscriber.channelId !== undefined
+        && !COMPANION_WIDE_KINDS.has(envelope.kind)
+        && envelope.channelId !== subscriber.channelId) continue;
+      this.deliver(subscriber, envelope);
+    }
+  }
+
+  private deliver(subscriber: CompanionEventSubscriber, envelope: CompanionEventEnvelope): void {
+    try {
+      subscriber.onEvent(envelope);
+    } catch (error) {
+      log.error('Companion event subscriber failed; dropping subscriber', {
+        kind: envelope.kind,
+        error: toErrorMessage(error),
+      });
+      this.subscribers.delete(subscriber);
     }
   }
 
@@ -247,6 +317,7 @@ export class CompanionEventRelay {
     payload: CompanionArtifactCreatedPayload,
     preview: CompanionArtifactPreviewSource | undefined,
     companionId: string | undefined,
+    channelId: string | undefined,
   ): void {
     if (!preview) return;
     if (preview.artifactId !== payload.id) {
@@ -310,6 +381,7 @@ export class CompanionEventRelay {
     this.previews.set(payload.id, {
       artifactId: payload.id,
       ...(companionId ? { companionId } : {}),
+      ...(channelId ? { channelId } : {}),
       mediaType: preview.mediaType,
       sizeBytes: materialized.sizeBytes,
       previewable: materialized.bytes !== null,
@@ -340,6 +412,10 @@ export type CompanionRelayPublishParams =
     kind: 'emotion.snapshot';
     payload: CompanionEmotionSnapshotPayload;
     channelId?: string;
+  }
+  | {
+    kind: 'embodiment.action';
+    payload: EmbodimentActionPayload;
   };
 
 function requireString(record: Record<string, unknown>, field: string, maxLength: number): string {
@@ -452,9 +528,11 @@ export function parseCompanionRelayPublishParams(params: unknown): CompanionRela
     throw new Error('companion.event.publish: params must be an object');
   }
   const kind = params.kind;
+  if (kind === 'embodiment.action') return { kind, payload: parseEmbodimentAction(params.payload) };
   if (kind !== 'artifact.created' && kind !== 'tool.activity' && kind !== 'emotion.snapshot') {
     throw new Error(
-      'companion.event.publish: kind must be artifact.created, tool.activity, or emotion.snapshot',
+      'companion.event.publish: kind must be artifact.created, tool.activity, emotion.snapshot, '
+      + 'or embodiment.action',
     );
   }
   if (!isRecord(params.payload)) {

@@ -1,4 +1,4 @@
-import { parseEpisode, type Episode } from '../../../shared/contracts/episodic-memory.js';
+import type { Episode } from '../../../shared/contracts/episodic-memory.js';
 import {
   cloneRolledOutSessionBoundary,
   type RolledOutSessionBoundary,
@@ -14,6 +14,7 @@ export async function retrieveRolledOutBreadcrumbs(input: {
   maxChains: number;
   scanLimit: number;
   isVisible(episode: Episode): boolean;
+  readEpisode(stored: Episode): Episode;
 }): Promise<EpisodicRetrievalChain[]> {
   if (!input.boundary) return [];
   const boundary = cloneRolledOutSessionBoundary(input.boundary);
@@ -27,7 +28,7 @@ export async function retrieveRolledOutBreadcrumbs(input: {
   });
 
   return episodes
-    .map(episode => parseEpisode(structuredClone(episode)))
+    .map(input.readEpisode)
     .filter(input.isVisible)
     .slice(0, input.maxChains)
     .map(episode => ({

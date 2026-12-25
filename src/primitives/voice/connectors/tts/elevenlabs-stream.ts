@@ -20,15 +20,17 @@ export interface ElevenLabsStreamingTtsConfig {
   fetchImpl?: typeof fetch;
 }
 
-function resolveOutputFormat(request: TtsSynthesisRequest): string {
-  const encoding = request.encoding ?? 'mp3';
-  const sampleRateHz = request.sampleRateHz ?? 44_100;
-
-  if (encoding === 'pcm_s16le') {
-    return `pcm_${sampleRateHz}`;
+/** `output_format` is a query parameter; the API ignores it in the body. */
+function outputFormatQuery(request: TtsSynthesisRequest): string {
+  switch (resolveEncoding(request)) {
+    case 'pcm_s16le':
+      // 24 kHz: 44.1 kHz PCM needs a higher subscription tier.
+      return `?output_format=pcm_${request.sampleRateHz ?? 24_000}`;
+    case 'opus':
+      return '?output_format=opus_48000_64';
+    case 'mp3':
+      return '?output_format=mp3_44100_128';
   }
-
-  return 'mp3_44100_128';
 }
 
 function resolveEncoding(request: TtsSynthesisRequest): TtsAudioEncoding {
@@ -69,7 +71,7 @@ export class ElevenLabsStreamingTtsConnector implements StreamingTtsConnector {
     const voiceId = request.voiceId ?? this.voiceId;
 
     try {
-      const response = await this.fetchImpl(`${this.endpointBase}/text-to-speech/${voiceId}/stream`, {
+      const response = await this.fetchImpl(`${this.endpointBase}/text-to-speech/${voiceId}/stream${outputFormatQuery(request)}`, {
         method: 'POST',
         headers: {
           'xi-api-key': this.apiKey,
@@ -79,7 +81,6 @@ export class ElevenLabsStreamingTtsConnector implements StreamingTtsConnector {
         body: JSON.stringify({
           model_id: this.modelId,
           text: request.text,
-          output_format: resolveOutputFormat(request),
         }),
         signal: combinedSignal,
       });
@@ -119,7 +120,7 @@ export class ElevenLabsStreamingTtsConnector implements StreamingTtsConnector {
 
   async synthesizeBuffer(request: TtsSynthesisRequest, signal?: AbortSignal): Promise<Buffer> {
     const voiceId = request.voiceId ?? this.voiceId;
-    const response = await this.fetchImpl(`${this.endpointBase}/text-to-speech/${voiceId}`, {
+    const response = await this.fetchImpl(`${this.endpointBase}/text-to-speech/${voiceId}${outputFormatQuery(request)}`, {
       method: 'POST',
       headers: {
         'xi-api-key': this.apiKey,
@@ -129,7 +130,6 @@ export class ElevenLabsStreamingTtsConnector implements StreamingTtsConnector {
       body: JSON.stringify({
         model_id: this.modelId,
         text: request.text,
-        output_format: resolveOutputFormat(request),
       }),
       signal,
     });

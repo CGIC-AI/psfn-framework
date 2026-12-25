@@ -262,6 +262,21 @@ describe('createCodeModeExecuteTool (Hybrid Code Mode REPL)', () => {
     }));
   });
 
+  it('refuses an inner tool value it would have to make up', async () => {
+    const spy = vi.fn(async () => ({ ok: true }));
+    const memory = makeJsonTool('memory', spy, Type.Object({ limit: Type.Integer() }));
+    const executeTool = createCodeModeExecuteTool({
+      getCallableTools: () => [memory],
+    });
+
+    const result = await executeTool.execute('exec-lossy', {
+      code: `return await sdk.memory({ limit: '' });`,
+    });
+
+    expect(spy).not.toHaveBeenCalled();
+    expect(result.details?.isError).toBe(true);
+  });
+
   it('validates inner tool arguments against their JSON schema before invoking the handler', async () => {
     const spy = vi.fn(async () => ({ ok: true }));
     const memory = makeJsonTool('memory', spy, Type.Object({

@@ -65,16 +65,17 @@ export class BoundedWebSocketOutput {
     compress?: boolean;
     fin?: boolean;
     mask?: boolean;
-  }): boolean {
+  }, settled?: () => void): boolean {
     const payloadBytes = dataBytes(data);
     const messageBytes = this.fragmentedBytes + payloadBytes;
     if (messageBytes > this.limits.maxFrameBytes) {
       this.fail('websocket output pressure exceeded');
+      settled?.();
       return false;
     }
     const accepted = this.write(payloadBytes + WEBSOCKET_WIRE_OVERHEAD_BYTES, done => {
       this.socket.send(data, options ?? {}, done);
-    });
+    }, settled);
     if (accepted) this.fragmentedBytes = options?.fin === false ? messageBytes : 0;
     return accepted;
   }
@@ -136,13 +137,19 @@ export class BoundedWebSocketOutput {
     this.clearTimers();
   }
 
-  private write(bytes: number, operation: (done: (error?: Error) => void) => void): boolean {
+  /** `onSettled` runs once: when the frame has left, or when it never will. */
+  private write(
+    bytes: number,
+    operation: (done: (error?: Error) => void) => void,
+    onSettled?: () => void,
+  ): boolean {
     const payloadBytes = bytes - WEBSOCKET_WIRE_OVERHEAD_BYTES;
     if (this.terminal || this.socket.readyState !== WebSocket.OPEN
       || payloadBytes > this.limits.maxFrameBytes
       || this.pendingFrames >= this.limits.maxPendingFrames
       || bytes > this.limits.maxPendingBytes - Math.max(this.pendingBytes, this.socket.bufferedAmount)) {
       this.fail('websocket output pressure exceeded');
+      onSettled?.();
       return false;
     }
     this.pendingFrames += 1;
@@ -153,6 +160,7 @@ export class BoundedWebSocketOutput {
       settled = true;
       this.timers.delete(timer);
       this.fail('websocket output deadline exceeded');
+      onSettled?.();
     }, this.limits.writeTimeoutMs);
     timer.unref();
     this.timers.add(timer);
@@ -164,6 +172,7 @@ export class BoundedWebSocketOutput {
       this.pendingFrames -= 1;
       this.pendingBytes -= bytes;
       if (error) this.fail('websocket output write failed');
+      onSettled?.();
     };
     try {
       operation(done);

@@ -93,7 +93,7 @@ export function discoverProviderTypes(): ProviderTypeInfo[] {
   });
 }
 
-export interface ModelSuggestion {
+interface ModelSuggestion {
   id: string;
   slug: string;
   provider: string;
@@ -104,7 +104,7 @@ export interface ModelSuggestion {
  * Read model slug suggestions from the canonical models seed. Used only to
  * pre-fill defaults; the operator may type any slug their provider serves.
  */
-export function discoverModelSuggestions(seedDir: string): ModelSuggestion[] {
+function discoverModelSuggestions(seedDir: string): ModelSuggestion[] {
   const seed = readSeedJson(join(seedDir, 'models.seed.json'));
   const models = isRecord(seed) && Array.isArray(seed.models) ? seed.models : [];
   const suggestions: ModelSuggestion[] = [];
@@ -131,17 +131,23 @@ export function discoverModelSuggestions(seedDir: string): ModelSuggestion[] {
   return suggestions;
 }
 
-/** Default role slugs from the seed, falling back to known-good values. */
+/** Default role slugs from the seed. Generating models.json needs all four roles, so a seed without one is refused. */
 export function defaultModelSlugs(
   seedDir: string,
 ): { primary: string; extraction: string; vision: string; fallbackChat: string } {
   const suggestions = discoverModelSuggestions(seedDir);
-  const primary = suggestions.find((s) => s.role === 'primary')?.slug ?? 'z-ai/glm-5';
-  const extraction = suggestions.find((s) => s.role === 'extraction')?.slug ?? 'deepseek/deepseek-v3.2';
-  const vision = suggestions.find((s) => s.role === 'vision')?.slug ?? 'google/gemini-3.1-flash-lite';
-  const fallbackChat = suggestions.find((s) => s.role === 'catalog' && s.slug !== primary)?.slug
-    ?? 'moonshotai/kimi-k2.5';
-  return { primary, extraction, vision, fallbackChat };
+  const slugFor = (role: ModelSuggestion['role'], unlike?: string): string => {
+    const suggestion = suggestions.find(entry => entry.role === role && entry.slug !== unlike);
+    if (!suggestion) throw new Error(`Invalid models seed in ${seedDir}: no ${role} model`);
+    return suggestion.slug;
+  };
+  const primary = slugFor('primary');
+  return {
+    primary,
+    extraction: slugFor('extraction'),
+    vision: slugFor('vision'),
+    fallbackChat: slugFor('catalog', primary),
+  };
 }
 
 export interface VoiceProviderSurface {
@@ -162,6 +168,7 @@ export function voiceProviderEnvName(kind: 'stt' | 'tts', providerId: string): s
   const normalized = providerId.trim().toLowerCase();
   if (normalized === 'deepgram') return 'DEEPGRAM_API_KEY';
   if (normalized === 'elevenlabs') return 'ELEVENLABS_API_KEY';
+  if (normalized === 'speech_server') return 'SPEECH_SERVER_API_KEY';
   // echo and any keyless provider need no secret.
   void kind;
   return undefined;

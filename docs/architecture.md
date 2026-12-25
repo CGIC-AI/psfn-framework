@@ -82,8 +82,7 @@ each other. The component graph lives in the hand-maintained
 [`docs/architecture-diagram.mmd`](../docs/architecture-diagram.mmd); the
 end-to-end anatomy of one chat turn (inbound queueing, in-turn continuations,
 reply disposition, post-turn lanes) lives in
-<!-- openwiki: broken internal link [chat-turn-lifecycle.md] file "chat-turn-lifecycle.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-[`chat-turn-lifecycle.md`](chat-turn-lifecycle.md). Current feature status and
+[`runtime/chat-turn-lifecycle.md`](runtime/chat-turn-lifecycle.md). Current feature status and
 active work are in [`development-status.md`](development-status.md).
 
 The architectural authority for Companion Core identity-and-continuity is the
@@ -196,6 +195,7 @@ then constructs the privileged core via `buildGatewayPrivilegedCore`
 - hosts the native external MCP client broker, credential custody, TLS transport, and system-trust policy;
 - starts Discord, Telegram, and installable channel plugins when enabled, each isolated by `ChannelSurfaceSupervisor` (`src/channels/backplane/channel-isolation.ts`): a surface whose load, init, start, or stop fails is degraded (bounded background retry for retryable network/5xx errors under the env-owned `CHANNEL_SURFACE_START_RETRY_BASE_DELAY_MS` / `_MAX_DELAY_MS` / `_MAX_ATTEMPTS` policy, `src/boundary/gateway/channel-start-retry.ts`; the retired `DISCORD_START_RETRY_*` names are refused at startup) or disabled on its own, reported as `channel_surface_failed` / `channel_surface_disabled` health events, and never stops the gateway or another channel, plus the voice module host (`GatewayVoiceModuleHost` with the Discord reverse-RPC voice module). Gateway-hosted Wyoming is retired: `createGatewayVoiceSurfaces` throws at startup if `WYOMING_ENABLED` is set, and Wyoming/OpenHome endpoints now run through the Satellite Hub — see [`channels/voice.md`](channels/voice.md) and [`apps/satellite-hub.md`](apps/satellite-hub.md);
 - hosts operator-facing support surfaces: ntfy notifications, confirmation queue, beads/vault tools, shell execution, git-backed mutations;
+- fans operator alerts out to every configured sink (ntfy, Telegram, Discord); an alert that a sink fails to deliver becomes an `operator_alert_delivery_failed` incident on the Garden's `/subsystem-health` timeline;
 - serves the public OpenAI-compatible API edge and the fleet portal bundle through `startOptionalGatewayApiServer`.
 
 All agent-facing privileged operations are exposed as audited JSON-RPC methods
@@ -321,8 +321,8 @@ token-authenticated loopback issuance API plus a background renewal loop
 insecure mode). The CA key never leaves the state directory (mode 0600) and is
 never served; issued private keys are returned exactly once. The listener binds
 loopback by default and requires an explicit `listen.allowNonLoopback` opt-in
-otherwise. The full bootstrap walkthrough is in
-[`docs/certificates.md`](../docs/certificates.md).
+otherwise. The full walkthrough is in
+[`operator/certificates.md`](operator/certificates.md).
 
 ## Gateway↔agent RPC
 
@@ -472,8 +472,7 @@ the existing fatigue budgets — active only when the manifest has more than one
 entry. Operability uses one authenticated Garden frontend for the cluster
 overview and authorized companion administration at
 `/companions/<companion-uuid>/garden/...`. See
-<!-- openwiki: broken internal link [multi-companion.md] file "multi-companion.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-[`multi-companion.md`](multi-companion.md).
+[`operator/multi-companion.md`](operator/multi-companion.md).
 
 ## Core subsystems
 
@@ -484,16 +483,14 @@ overview and authorized companion administration at
   configured session-history budget; it summarizes older context into
   untrusted carry-forward notes and leaves canonical L0 history intact.
   Session integrity can be HMAC-backed through the gateway-provided integrity
-<!-- openwiki: broken internal link [chat-turn-lifecycle.md] file "chat-turn-lifecycle.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-  provider. See [`chat-turn-lifecycle.md`](chat-turn-lifecycle.md).
+  provider. See [`runtime/chat-turn-lifecycle.md`](runtime/chat-turn-lifecycle.md).
 - **Memory** — `EpisodicStore` owns the L0.1 `l01_episodes` and
   `l01_episode_arcs` tables; `EpisodicSynthesizer` runs from the gated
   episode-synthesis lane; nightly rest-window sleeptime consolidates episodes.
   `MemoryRetriever` combines L0.1 landmark-chain retrieval, semantic retrieval,
   lexical fallback, trust filtering, emotional continuity, and optional
   reranking; `MemoryExtractor` runs post-turn, crash-recovery, and compaction
-<!-- openwiki: broken internal link [memory.md] file "memory.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-  extraction. See [`memory.md`](memory.md).
+  extraction. See [`memory/overview.md`](memory/overview.md).
 - **Identity and prompts** — character card loading and prompt composition
   live under `src/core/identity/`; prompt layers, registry entries, north-star
   state, and core memory are persisted in companion-owned files; admin
@@ -515,8 +512,7 @@ overview and authorized companion administration at
   the Garden Cognitive Security queue with a server-side double-confirm
   release. Rollout mode is owned by `intake-policy.json`
   (`off`/`shadow`/`enforce`; the seed ships `shadow`). See
-<!-- openwiki: broken internal link [cognitive-security.md] file "cognitive-security.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-  [`cognitive-security.md`](cognitive-security.md).
+  [`security/cognitive-security.md`](security/cognitive-security.md).
 - **External MCP client** — the gateway owns one protocol client per
   (companion, server) session over the official SDK's Streamable HTTP
   transport; credential custody, DNS/IP policy, TLS verification, capability
@@ -563,18 +559,13 @@ The main existing extension points:
 
 ## Related pages
 
-<!-- openwiki: broken internal link [chat-turn-lifecycle.md] file "chat-turn-lifecycle.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`chat-turn-lifecycle.md`](chat-turn-lifecycle.md) — one turn end to end
+- [`runtime/chat-turn-lifecycle.md`](runtime/chat-turn-lifecycle.md) — one turn end to end
 - [`specifications.md`](specifications.md) — config, persistence, fail-closed contracts
 - [`setup.md`](setup.md) — supported install paths and lifecycle
-<!-- openwiki: broken internal link [multi-companion.md] file "multi-companion.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`multi-companion.md`](multi-companion.md) — fleet topology and isolation
-<!-- openwiki: broken internal link [garden-control-plane.md] file "garden-control-plane.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`garden-control-plane.md`](garden-control-plane.md) — operator plane
-<!-- openwiki: broken internal link [cognitive-security.md] file "cognitive-security.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`cognitive-security.md`](cognitive-security.md) — intake firewall, sink gates, quarantine
-<!-- openwiki: broken internal link [memory.md] file "memory.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`memory.md`](memory.md) — memory contract
+- [`operator/multi-companion.md`](operator/multi-companion.md) — fleet topology and isolation
+- [`apps/garden.md`](apps/garden.md) — operator plane
+- [`security/cognitive-security.md`](security/cognitive-security.md) — intake firewall, sink gates, quarantine
+- [`memory/overview.md`](memory/overview.md) — memory contract
 - [`channels/voice.md`](channels/voice.md) — voice surfaces, connectors, and the retired gateway-hosted Wyoming path
 - [`apps/satellite-hub.md`](apps/satellite-hub.md) — the Hub that owns Wyoming/OpenHome endpoints and satellite traffic
 - [`development-status.md`](development-status.md) — current feature status

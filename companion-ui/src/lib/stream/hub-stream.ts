@@ -7,9 +7,9 @@ import type {
   SatelliteHubSnapshot,
   SatelliteHubStateEvent,
   SatelliteHubThreadHistoryEvent,
+  SpeechWanted,
 } from '../api/client.js';
 import type { PcmAudioStreamPort } from '../api/pcm-audio.js';
-import type { BrowserEmbodimentPort } from '../api/primary-embodiment.js';
 import type {
   ApprovalAttribution,
   ApprovalGrantMode,
@@ -35,6 +35,8 @@ import {
 } from '../audio/frame-reassembly.js';
 import type { DeviceLocationSample } from '../geolocation.js';
 import { hydrateThreadHistory } from './thread-history.js';
+import { COMPANION_EMBODIMENT_CAPABILITY } from '../../../../src/shared/contracts/companion-relay.js';
+import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
 
 export type { VoicePlaybackState, CompletedUtterance } from '../audio/frame-reassembly.js';
 
@@ -58,15 +60,20 @@ export interface HubStreamMessage {
   receivedAt: string;
   sessionId?: string;
   channelId?: string;
+  /** A message whose reply this connection will not carry: still being written, or none is coming. */
+  reply?: 'pending' | 'missing';
 }
+
+/** Her voice is not kept: it is some 200 MB an hour, and what plays it has its own state. */
+type LoggedMessage = Exclude<HubToClientMessage, { type: 'audio' }>;
 
 export interface HubStreamEventLogEntry {
   sequence: number;
   receivedAt: string;
-  type: HubToClientMessage['type'];
+  type: LoggedMessage['type'];
   sessionId?: string;
   channelId?: string;
-  message: HubToClientMessage;
+  message: LoggedMessage;
 }
 
 export interface HubStreamFailure {
@@ -180,6 +187,8 @@ export interface HubStreamState {
   toolActivity: ToolActivityStreamEntry[];
   /** Latest redacted emotion snapshot, or null when none received / authority cleared. */
   emotion: EmotionSnapshotStreamEntry | null;
+  /** Her last automatic expression and the last thing she chose to do, in the order they came. */
+  movements: readonly EmbodimentActionPayload[];
   /** Latest coordinate-free location resolution result from the Hub. */
   deviceLocation: DeviceLocationStreamStatus | null;
   voicePlayback: VoicePlaybackState;
@@ -207,13 +216,16 @@ export interface HubStreamClientLike {
   sendUserText(text: string, options?: { interrupt?: boolean }): void;
   interrupt(): void;
   readonly pcmAudio?: PcmAudioStreamPort;
-  readonly primaryEmbodiment?: BrowserEmbodimentPort;
   sendApprovalDecision(id: string, decision: 'approve' | 'deny'): void;
   sendArtifactPreviewRequest(requestId: string, artifactId: string): void;
   sendTouchInteraction(interaction: TouchInteraction): void;
   sendDeviceLocation(sample: DeviceLocationSample): void;
   /** Whether this transport can terminate raw coordinates at a hub. */
   supportsDeviceLocation?(): boolean;
+  /** Gateway transport only: this page shows her body, and wants its movements. */
+  setBodyShown?(shown: boolean): void;
+  /** Gateway transport only: which of her replies to this page should be read aloud. */
+  setSpeechWanted?(wanted: SpeechWanted): void;
   refreshShards?(): void;
   selectShard?(shardId: string | null): void;
   /** Gateway transport only: whether the server granted the history read. */
@@ -231,6 +243,7 @@ export interface HubStreamStoreOptions {
 }
 
 const DEFAULT_PREVIEW_TIMEOUT_MS = 15_000;
+const PENDING_REPLY_REREAD_MS = 3_000;
 
 export function createInitialHubStreamState(at = new Date().toISOString()): HubStreamState {
   return {
@@ -249,6 +262,7 @@ export function createInitialHubStreamState(at = new Date().toISOString()): HubS
     artifactPreviews: {},
     toolActivity: [],
     emotion: null,
+    movements: [],
     deviceLocation: null,
     voicePlayback: createVoicePlaybackState(false),
     sequence: 0,
@@ -259,6 +273,10 @@ export function createInitialHubStreamState(at = new Date().toISOString()): HubS
 /** True when a session's advertised output ceiling includes streamed audio. */
 function sessionSupportsStreamedAudio(session: SatelliteHubSession | null | undefined): boolean {
   return Boolean(session?.capabilities?.output?.includes('streamed_audio'));
+}
+
+function receivesMovements(session: SatelliteHubSession | null): boolean {
+  return Boolean(session?.eventCapabilities?.includes(COMPANION_EMBODIMENT_CAPABILITY));
 }
 
 /** Re-derive the playback support flag for a session, resetting on any change. */
@@ -294,6 +312,7 @@ export function reduceHubStreamState(
       return {
         ...state,
         session: cloneSession(event.session) ?? null,
+        movements: receivesMovements(event.session) ? state.movements : [],
         deviceLocation: authorityChanged ? null : state.deviceLocation,
         voicePlayback,
         ...(shardSelectionChanged ? {
@@ -367,6 +386,7 @@ export class HubStreamStore {
   private readonly cancelTimeout: (handle: unknown) => void;
   private readonly previewTimeoutMs: number;
   private readonly previewTimers = new Map<string, unknown>();
+  private historyTimer: unknown;
 
   constructor(
     private readonly client: HubStreamClientLike,
@@ -390,7 +410,10 @@ export class HubStreamStore {
       client.on('state', (event) => this.dispatch({ type: 'client.state', event, at: this.now() })),
       client.on('session', (session) => this.dispatch({ type: 'client.session', session, at: this.now() })),
       client.on('error', (event) => this.dispatch({ type: 'client.error', event, at: this.now() })),
-      client.on('history', (event) => this.dispatch({ type: 'client.history', event, at: this.now() })),
+      client.on('history', (event) => {
+        this.dispatch({ type: 'client.history', event, at: this.now() });
+        this.awaitPendingReplies();
+      }),
       client.on('inbound', (event) => this.handleInbound(event.message)),
     ];
   }
@@ -434,10 +457,6 @@ export class HubStreamStore {
 
   connect(): Promise<void> {
     return this.client.connect();
-  }
-
-  get primaryEmbodiment(): BrowserEmbodimentPort | undefined {
-    return this.client.primaryEmbodiment;
   }
 
   disconnect(): void {
@@ -496,6 +515,14 @@ export class HubStreamStore {
     this.client.sendDeviceLocation(sample);
   }
 
+  setBodyShown(shown: boolean): void {
+    this.client.setBodyShown?.(shown);
+  }
+
+  setSpeechWanted(wanted: SpeechWanted): void {
+    this.client.setSpeechWanted?.(wanted);
+  }
+
   refreshShards(): void {
     this.client.refreshShards?.();
   }
@@ -507,11 +534,20 @@ export class HubStreamStore {
     return true;
   }
 
+  /** The reply to a pending message was meant for another connection; the history has it once it is complete. */
+  private awaitPendingReplies(): void {
+    this.cancelTimeout(this.historyTimer);
+    if (!this.state.messages.some(message => message.reply === 'pending')) return;
+    this.historyTimer = this.scheduleTimeout(() => { this.readThreadHistory(); }, PENDING_REPLY_REREAD_MS);
+  }
+
   selectShard(shardId: string | null): void {
     if (!this.client.selectShard) {
       throw new Error('Shard selection is unavailable on this transport');
     }
     this.client.selectShard(shardId);
+    // Changing the thread emptied it; the companion's own thread comes from the history.
+    if (shardId === null) this.readThreadHistory();
   }
 
   /**
@@ -546,6 +582,7 @@ export class HubStreamStore {
     for (const artifactId of [...this.previewTimers.keys()]) {
       this.clearPreviewTimer(artifactId);
     }
+    this.cancelTimeout(this.historyTimer);
     this.listeners.clear();
   }
 
@@ -604,6 +641,7 @@ function applyConnectionState(
           // Drop stale companion affect on lost authority so the sprite falls
           // back to a neutral default rather than freezing a past expression.
           emotion: null,
+          movements: [],
           deviceLocation: null,
           voicePlayback: createVoicePlaybackState(
             false,
@@ -621,18 +659,17 @@ function applyInboundMessage(
   at: string,
 ): HubStreamState {
   const sequence = state.sequence + 1;
-  const eventLog: HubStreamEventLogEntry = {
-    sequence,
-    receivedAt: at,
-    type: message.type,
-    sessionId: state.session?.sessionId,
-    channelId: state.session?.channelId,
-    message,
-  };
   const base: HubStreamState = {
     ...state,
     sequence,
-    events: [...state.events, eventLog],
+    events: message.type === 'audio' ? state.events : [...state.events, {
+      sequence,
+      receivedAt: at,
+      type: message.type,
+      sessionId: state.session?.sessionId,
+      channelId: state.session?.channelId,
+      message,
+    }],
     updatedAt: at,
   };
 
@@ -715,7 +752,7 @@ function applyInboundMessage(
         connection: 'failed',
         phase: 'failed',
         failure: {
-          message: 'Satellite Hub reported an error',
+          message: 'The gateway reported an error',
           recoverable: true,
           at,
         },
@@ -841,6 +878,12 @@ function applyInboundMessage(
       };
       return { ...base, emotion: entry };
     }
+    case 'embodiment.action': {
+      // Whatever was still on its way when the page stopped showing her is over by the time it does again.
+      if (!receivesMovements(base.session)) return base;
+      const { data } = message;
+      return { ...base, movements: [...base.movements.filter(({ provenance }) => provenance !== data.provenance), data] };
+    }
     case 'device.location.status':
       return {
         ...base,
@@ -859,11 +902,12 @@ function applyInboundMessage(
       return { ...base, voicePlayback: reduceVoicePlayback(base.voicePlayback, signal, at) };
     }
     case 'action':
-      // A server-driven interrupt or pause stops in-flight speech (barge-in).
+      // Either stops in-flight speech. A pause says nothing about the turn: she may be thinking already
+      // about the message that talked over her.
       if (message.data === 'interrupt' || message.data === 'pause-audio') {
         return {
           ...base,
-          phase: message.data === 'interrupt' ? 'interrupted' : 'listening',
+          phase: message.data === 'interrupt' ? 'interrupted' : base.phase,
           voicePlayback: resetVoicePlayback(base.voicePlayback),
         };
       }
@@ -941,7 +985,14 @@ function applyConversationMessage(
     };
   }
 
+  // She has finished without words: what was streamed goes, and nobody waits for an answer any more.
+  if (message.data.role === 'assistant' && !streamMessage.content) {
+    return { ...state, phase: 'listening', liveAssistant: null };
+  }
+
   if (message.data.role === 'user' && streamMessage.live && !streamMessage.final) {
+    // What was being heard turned out not to be words.
+    if (!streamMessage.content) return { ...state, liveUser: null };
     return {
       ...state,
       phase: 'listening',

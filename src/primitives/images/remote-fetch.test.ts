@@ -38,15 +38,25 @@ describe('fetchRemoteImageBinary', () => {
     { address: '127.0.0.2', family: 4 },
     { address: '::1', family: 6 },
   ])('connects to the authorized address when system DNS flips to $address', async flipped => {
-    const approved = await listen((req, response) => {
+    const listenOnApproved = () => listen((req, response) => {
       expect(req.headers.host).toBe(`image.rebind.test:${new URL(approved.url).port}`);
       response.writeHead(200, { 'content-type': 'image/png' }).end('approved image');
     });
+    let approved = await listenOnApproved();
     servers.push(approved.server);
-    const forbidden = await listen((_request, response) => {
-      response.writeHead(200, { 'content-type': 'image/png' }).end('rebound service');
-    }, flipped.address, Number(new URL(approved.url).port));
-    servers.push(forbidden.server);
+    // Both need one port number, and a number that is free on the first address may be taken on the other.
+    for (let forbidden: Server | undefined; !forbidden;) {
+      try {
+        ({ server: forbidden } = await listen((_request, response) => {
+          response.writeHead(200, { 'content-type': 'image/png' }).end('rebound service');
+        }, flipped.address, Number(new URL(approved.url).port)));
+        servers.push(forbidden);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+        approved = await listenOnApproved();
+        servers.push(approved.server);
+      }
+    }
 
     const systemLookup = dns.lookup;
     vi.spyOn(dns, 'lookup').mockImplementation(((hostname, options, callback) => {

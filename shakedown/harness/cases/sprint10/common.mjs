@@ -95,6 +95,43 @@ export function requireSatelliteDispatchAuth(env, prefix, caseId) {
   };
 }
 
+/**
+ * Report one observation as the satellite itself. The gateway refuses an
+ * observation sent with any other credential, so the harness bearer cannot. The
+ * agent refuses one that names no conversation of that satellite, so it names
+ * the one the satellite's chat turns use.
+ */
+export async function postPresenceTelemetry(
+  services,
+  env,
+  prefix,
+  apiKey,
+  scope,
+  payload,
+  nonce,
+  signal,
+) {
+  const names = satelliteEnvNames(prefix);
+  const satelliteId = envText(env, names.satelliteId);
+  return services.fetchJson(`${services.apiBase}/v1/telemetry/ingest`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      source: satelliteId,
+      eventType: 'external.telemetry.status',
+      timestamp: new Date().toISOString(),
+      nonce,
+      scope,
+      channelId: `satellite:${envText(env, names.claimType)}:${envText(env, names.sessionId)}`,
+      payload: { satelliteId, ...payload },
+    }),
+    signal,
+  });
+}
+
 export function sha256(value) {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
@@ -128,6 +165,15 @@ export function normalizeCustomOutcome({
     turnRecord,
     sideChecks,
   };
+}
+
+/** The room the companion was last known to be in; null when none is stored. */
+export async function readLastKnownPlaceId(services) {
+  const [row] = await services.pgAll(
+    `select state #>> '{situated,location,placeId}' as place_id
+     from internal_state_snapshots where id = 'current';`,
+  );
+  return row?.place_id ?? null;
 }
 
 export function artifactContainsEvent(entries, eventId) {

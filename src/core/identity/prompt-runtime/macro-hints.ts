@@ -189,7 +189,7 @@ export const GLOBAL_PROMPT_RUNTIME_MACRO_HINTS: PromptRuntimeMacroHint[] = [
   createPromptRuntimeMacroHint('global_aliases', '{{channel_visibility}}', 'session_stable', SESSION_BASE_PRODUCER, 'Resolved channelPrivacy classification for the session channel (private | invite_only | public; broadcast is {{runtime_broadcast}}).', 'private'),
   createPromptRuntimeMacroHint('global_aliases', '{{trust_level}}', 'session_stable', SESSION_BASE_PRODUCER, 'Current trust tier for the author/context.', 'primary'),
   createPromptRuntimeMacroHint('global_aliases', '{{canonical_contact_id}}', 'session_stable', SESSION_BASE_PRODUCER, 'Canonical contact identity key for the current author when resolved.', 'contact-1234'),
-  createPromptRuntimeMacroHint('global_aliases', '{{model}}', 'session_stable', SESSION_BASE_PRODUCER, 'Current active model identifier.', 'moonshotai/kimi-k2.5'),
+  createPromptRuntimeMacroHint('global_aliases', '{{model}}', 'session_stable', SESSION_BASE_PRODUCER, 'Current active model identifier.', 'moonshotai/kimi-k2.6'),
   createPromptRuntimeMacroHint('global_aliases', '{{active_timezone}}', 'static', SESSION_BASE_PRODUCER, 'Active runtime timezone identifier.', 'America/New_York'),
 ];
 
@@ -258,7 +258,7 @@ export const RESPONSE_STYLE_PROMPT_RUNTIME_MACRO_HINTS: PromptRuntimeMacroHint[]
   responseStyleTurnHint('{{runtime_response_style_name}}', 'Human-readable response style name for the current turn.', 'Expressive'),
   responseStyleTurnHint('{{runtime_response_style_is_concise}}', 'Whether the current turn should use the concise delivery profile.', 'false'),
   responseStyleTurnHint('{{runtime_response_style_is_expressive}}', 'Whether the current turn should use the expressive delivery profile.', 'true'),
-  responseStyleTurnHint('{{runtime_response_style_is_concise_voice}}', 'Whether the current turn uses the concise voice-delivery profile.', 'false'),
+  responseStyleTurnHint('{{runtime_response_style_is_concise_voice}}', 'Whether the reply will be heard: a voice channel, or a Companion UI page that reads it aloud. True in either style.', 'false'),
 ];
 
 export const AFFECT_PROMPT_RUNTIME_MACRO_HINTS: PromptRuntimeMacroHint[] = [
@@ -347,6 +347,7 @@ export const TOOLING_PROMPT_RUNTIME_MACRO_HINTS: PromptRuntimeMacroHint[] = [
   toolingTurnHint('{{runtime_tooling_registered_extended_count}}', 'Count of extended tools registered for the turn before policy filters.', '3'),
   toolingTurnHint('{{runtime_appearance_context_body}}', 'Appearance-context body that tool prompts can splice into self-image requests.', 'Tall black dress, soft gold jewelry, moonlit conservatory backdrop.'),
   toolingTurnHint('{{runtime_self_image_tool_active}}', 'Whether a self-image generation tool is currently active.', 'false'),
+  toolingTurnHint('{{runtime_body_seen}}', 'Whether the Participant sees the companion\'s body on their screen this turn and her embody tool is active.', 'false'),
   toolingTurnHint('{{runtime_extended_tools_total}}', 'Total number of extended tools registered for the current turn.', '3'),
   toolingTurnHint('{{runtime_extended_tools_callable_count}}', 'Count of extended tools callable under the current capability tier.', '2'),
   toolingTurnHint('{{runtime_extended_tools_blocked_count}}', 'Count of extended tools blocked by the current capability tier.', '1'),

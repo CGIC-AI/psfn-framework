@@ -32,7 +32,7 @@ const phases: readonly CertificationPhase[] = [
   },
   {
     name: 'discord-device-and-companion-ui',
-    proves: 'Discord hard veto, authoritative device identity, Companion UI attachment, enabled legacy rejection, and feature-off parity',
+    proves: 'Discord hard veto, authoritative device identity, Companion UI attachment, and admission of a signed-in browser',
     files: [
       'src/boundary/fleet-auth/companion-ui-action.test.ts',
       'src/boundary/fleet-auth/discord-evidence-lifecycle.test.ts',
@@ -41,11 +41,12 @@ const phases: readonly CertificationPhase[] = [
       'src/boundary/fleet-auth/hub-device-assertion.test.ts',
       'src/boundary/fleet-auth/hub-device-ingress.test.ts',
       'src/boundary/gateway/companion-ui-action-broker.test.ts',
-      'src/boundary/gateway/companion-ui-primary-embodiment.test.ts',
       'src/channels/api/companion-ui-websocket.test.ts',
+      'src/channels/api/agent-backend-browser-session.test.ts',
+      'src/app/gateway/companion-ui-browser-admission.test.ts',
+      'src/app/gateway/companion-ui-browser-conversation.test.ts',
       'src/channels/api/server/fleet-auth-recovery-routes.e2e.test.ts',
       'src/app/e2e/fleet-garden-cutover-certification.integration.test.ts',
-      'src/system/config/fleet-auth-legacy-surface-guard.test.ts',
     ],
   },
   {

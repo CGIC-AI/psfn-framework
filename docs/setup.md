@@ -85,8 +85,8 @@ verified. When prose and code disagree, the code wins — lifecycle scripts,
 
 All three paths share a base set of prerequisites:
 
-- **Node.js 24.22.1 or newer in the Node 24 LTS line** (`.node-version` pins
-  24.22.1) and npm. The repository declares `npm@11.17.0` as its package
+- **Node.js 24.24.0 or newer in the Node 24 LTS line** (`.node-version` pins
+  24.24.0) and npm. The repository declares `npm@11.17.0` as its package
   manager and expects a `npm ci`-produced `node_modules`.
 - A supported **LLM provider credential** and outbound HTTPS to that provider.
   A first install also downloads pinned local embedding, text-emotion, and
@@ -236,6 +236,52 @@ Chat then sends `low`, an own-time medium sends `high`, and `xhigh` sends
 `completion_tokens`, so the ledger prices them at the output rate; a reported
 `completion_tokens_details.reasoning_tokens` breakdown is recorded as
 `metadata_json.reasoningTokens` with the sent `reasoningEffort`.
+
+**Switching thinking off.** A slot with `tuning.thinkingEnabled: false` sends
+the model's off control when the model can stop thinking: on OpenRouter,
+`deepseek/deepseek-v4.1-flash-1214` gets `reasoning: {"effort": "none"}`. A
+model that always thinks refuses that control, so the call carries none and the
+provider's default applies. For `z-ai/glm-5.4` that default is `max`, the
+longest and most expensive one; `thinkingEffort: "low"` is the least it takes,
+and what the seeded chat slot asks for.
+A slot that should stay quiet unless a lane asks for an effort, such as the
+seeded background slot, sets `tuning.thinkingEffort: "none"` instead. For a
+model the provider catalogue does not list, either setting also needs
+`capabilities.supportsReasoning: true`, or on a plain `generic_openai` endpoint
+a `thinkingLevelMap` with the provider's own off value, such as `"off": "none"`.
+
+**Short internal calls.** Reviews and other background calls ask for a short
+answer, for example 200 or 1,200 tokens. Thinking counts against the same limit,
+so that small number is sent only when the model is known not to think on the
+call: the off control goes out with it, the model catalogue lists the model
+without reasoning, or its card says `capabilities.supportsReasoning: false`.
+Otherwise the slot's own `maxOutputTokens` applies. Calls to `openai`,
+`anthropic`, `google` and `mistral` providers are built from the catalogue, so
+there a card's `false` counts only if the catalogue agrees.
+
+No catalogue describes a `generic_openai` model, so declare
+`supportsReasoning: false` for one that cannot think. For one that can, a plain
+chat completions endpoint gets an off control only when the card names its value,
+for example `"off": "none"` in `thinkingLevelMap`; z.ai and DeepSeek have a
+control of their own.
+
+**Zero retention, provider order and sampling.** A slot with
+`routing.zdrOnly: true` is only called on OpenRouter's zero-data-retention
+endpoints (`provider.zdr`); on any other provider the call is refused before
+anything is sent, and the lane's next slot answers on its own terms.
+`routing.providerOrder`, or the install's `openRouterProviderOrder` for slots
+without one and for images and web tools, names the providers OpenRouter tries
+first before it falls back to others. `routing` takes no other key, and a slot
+with either of the two beside `routing` is refused too.
+`tuning.topP`, `topK`, `frequencyPenalty` and `repetitionPenalty` are sent as
+set, to `generic_openai` endpoints too.
+`importProcessingRouteMode: "openrouter_zdr"` makes the zero-retention demand
+for every call on the `import_processing` lane, and
+`importProcessingStrictPolicy` refuses any call there without it, but no import
+job runs on that lane yet, so set `zdrOnly` on the slots that read imported
+material. OpenRouter counts "Safety Retention" endpoints as zero retention
+unless the account's privacy settings say "ZDR only", and embeddings, image
+models and web tools have no zero-retention setting here (psfn-framework-0z8tv).
 
 Guarantees:
 
@@ -582,8 +628,7 @@ while retaining runtime data. See [`operations.md`](operations.md) for the
 full lifecycle matrix, upgrade/recovery rules, backups, and the operator
 self-update job, and [`architecture.md`](architecture.md) for what the
 installed processes do. Certificates for the Kubernetes mTLS transport are
-<!-- openwiki: broken internal link [certificates.md] file "certificates.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-documented in [`certificates.md`](certificates.md); current feature status and
+documented in [`operator/certificates.md`](operator/certificates.md); current feature status and
 alpha caveats live in [`development-status.md`](development-status.md).
 
 ## Common failures

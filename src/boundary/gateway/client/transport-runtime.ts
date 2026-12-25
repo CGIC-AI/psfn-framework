@@ -11,6 +11,7 @@ import type { FleetCompanionPostureSummary } from '../../../shared/telemetry/fle
 import { abortError } from '../../../shared/utils/errors.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import { SearchAbortedError } from '../../integrations/filesystem/regex-search.js';
+import { createRpcFailureListeners } from '../rpc-failure-log.js';
 import type {
   GatewayRpcConnection,
   GatewayRpcSerializedTransportStats,
@@ -46,11 +47,13 @@ export class GatewayClientTransportRuntime {
     private readonly connection: GatewayRpcConnection,
     options: GatewayClientTransportRuntimeOptions,
   ) {
+    const failures = createRpcFailureListeners(log);
     this.target = new JSONRPCServerAndClient(
-      new JSONRPCServer(),
+      new JSONRPCServer(failures.method),
       new JSONRPCClient((request) => {
         this.connection.send(attachCanaryToEgressRequest(request));
       }),
+      failures.message,
     );
 
     this.connection.onMessage((message: unknown) => {
@@ -73,7 +76,7 @@ export class GatewayClientTransportRuntime {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       void this.target.receiveAndSend(msg as any).catch((error: unknown) => {
         const normalized = error instanceof Error ? error : new Error(String(error));
-        log.error('Gateway RPC dispatch failed', { error: normalized.message });
+        log.error('Gateway RPC dispatch failed', { error: normalized });
         options.onClose({ source: 'error', error: normalized });
       });
     });

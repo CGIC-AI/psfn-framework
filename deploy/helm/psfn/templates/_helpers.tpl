@@ -670,7 +670,8 @@ Fleet Auth credential env for the gateway process. fleet-auth.json references
 every credential as { kind: env, envName: FLEET_AUTH_* }; the runtime fails
 closed at startup when a referenced env var is unset, so the chart must be
 able to supply each one. Entries are validated in validations.yaml: an
-uppercase env name plus exactly one of a Secret reference or a plain value.
+uppercase env name plus a Secret reference, or a plain value for the two
+settings that are not secret.
 */}}
 {{- define "psfn.fleetAuthCredentialEnv" -}}
 {{- range .Values.fleetAuth.credentialEnv }}
@@ -799,6 +800,12 @@ uppercase env name plus exactly one of a Secret reference or a plain value.
     secretKeyRef:
       name: {{ include "psfn.appSecretName" . }}
       key: {{ .Values.secrets.keys.elevenLabsApiKey }}
+      optional: true
+- name: SPEECH_SERVER_API_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "psfn.appSecretName" . }}
+      key: {{ .Values.secrets.keys.speechServerApiKey }}
       optional: true
 - name: FAL_API_KEY
   valueFrom:

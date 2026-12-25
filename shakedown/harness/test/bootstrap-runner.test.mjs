@@ -68,7 +68,8 @@ function makeEnv(fixtureRoot, repoRoot, roundRoot) {
   };
 }
 
-const fixtureRoot = mkdtempSync(join(tmpdir(), 'psfn-bootstrap-runner-'));
+// Short, because the round below it has to leave room for the runtime sockets.
+const fixtureRoot = mkdtempSync(join(tmpdir(), 'br-'));
 
 try {
   const repoRoot = join(fixtureRoot, 'repo');

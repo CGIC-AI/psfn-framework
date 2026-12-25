@@ -1,26 +1,8 @@
 /**
- * Canonical Companion UI event messages shared by the Hub and gateway-owned
- * transports. Action submission uses the gateway protocol; both transports
- * project inbound events into this one view-store contract.
- *
- * PROVENANCE: This file is a faithful client-side mirror of the hub's
- * authoritative wire types at:
- *   apps/satellite-hub/src/ts/shared/protocol.ts
- *
- * The hub is the source of truth for this retained mirror. Legacy clients
- * speak THESE message types — they do not invent shapes (charter §6.10:
- * the cockpit is an emanation node, not a mind; §8.3/Law 17: operational
- * state only).
- *
- * Transport reality (confirmed in hub/src/ts/hub/server.ts and
- * hub/src/ts/pi-client/client.ts): plain WebSocket, one JSON-serialized
- * message per text frame. Both directions call
- *   JSON.stringify(message) / JSON.parse(raw) as <Direction>Message
- * No envelope, no SSE, on the TS realtime path.
- *
- ///////////////////////////////////////////////////////////////////////////////////////////////////
- *
- * If this file and the hub's protocol.ts drift, the HUB WINS. Re-mirror.
+ * What the page is told while it is connected. The gateway relays these events
+ * inside its own frames, in the shapes the Satellite Hub uses for its devices:
+ * apps/satellite-hub/src/ts/shared/protocol.ts. Where the two differ, that file
+ * is right and this one has to follow.
  */
 import type {
   ApprovalAttribution,
@@ -31,7 +13,9 @@ import {
   COMPANION_APPROVALS_V2_CAPABILITY,
   type CompanionToolActivityPhase,
 } from '../../../../src/shared/contracts/companion-relay.js';
+import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
 import type { AcacAxis } from '../../../../src/shared/contracts/emotion-contracts.js';
+import type { ToolCallOutcome } from '../../../../src/shared/contracts/tool-call-outcome.js';
 
 export type { AcacAxis } from '../../../../src/shared/contracts/emotion-contracts.js';
 
@@ -40,132 +24,6 @@ export type {
   ApprovalGrantMode,
   ApprovalSourceSystem,
 } from '../../../../src/shared/contracts/approval-envelope.js';
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Client -> Hub
-// ─────────────────────────────────────────────────────────────────────────────
-
-export type ClientToHubMessage =
-  | HelloMessage
-  | AudioMessage
-  | UserTextMessage
-  | TextSignalMessage
-  | PingMessage
-  | InterruptMessage
-  | RelaySttRequestMessage
-  | RelayTtsRequestMessage
-  | TurnStartMessage
-  | TurnEndMessage
-  | ApprovalDecisionMessage
-  | ArtifactPreviewRequestMessage
-  | TouchInteractionMessage
-  | DeviceLocationMessage;
-
-export interface HelloMessage {
-  type: 'hello';
-  capabilities: SatelliteCapabilities;
-  eventCapabilities: CompanionEventCapability[];
-}
-
-export type CompanionEventCapability = typeof COMPANION_APPROVALS_V2_CAPABILITY;
-
-export interface AudioMessage {
-  type: 'audio';
-  audio: string;
-}
-
-export interface UserTextMessage {
-  type: 'user.text';
-  text: string;
-  interrupt?: boolean;
-}
-
-export interface TextSignalMessage {
-  type: 'text';
-  data: string;
-}
-
-export interface PingMessage {
-  type: 'ping';
-  sentAt: number;
-}
-
-export interface InterruptMessage {
-  type: 'interrupt';
-}
-
-export interface RelaySttRequestMessage {
-  type: 'relay.stt';
-  requestId: string;
-  audio: string;
-  mimeType?: string;
-  prompt?: string;
-  language?: string;
-}
-
-export interface RelayTtsRequestMessage {
-  type: 'relay.tts';
-  requestId: string;
-  text: string;
-  voice?: string;
-  model?: string;
-}
-
-export interface TurnStartMessage {
-  type: 'turn.start';
-  interrupt?: boolean;
-}
-
-export interface TurnEndMessage {
-  type: 'turn.end';
-  reason: string;
-}
-
-/**
- * Approval decision (approve/deny) for a hub-issued approval request.
- * Mirrors the hub control-plane message. The hub only relays approval
- * families to satellites that advertise the `approvals` control capability.
- */
-export interface ApprovalDecisionMessage {
-  type: 'approval.decision';
-  id: string;
-  decision: 'approve' | 'deny';
-}
-
-/**
- * Request to read a scoped artifact preview. Correlated back to the client
- * by `requestId` via `artifact.preview.result` / `artifact.preview.error`.
- */
-export interface ArtifactPreviewRequestMessage {
-  type: 'artifact.preview';
-  requestId: string;
-  artifactId: string;
-}
-
-export interface TouchInteractionMessage {
-  type: 'touch.interaction';
-  kind: 'headpat' | 'petting' | 'hug' | 'kiss';
-  region: 'head' | 'cheek' | 'body';
-  count: number;
-  durationMs: number;
-}
-
-/**
- * Reduced GPS sample from a foregrounded phone satellite.
- *
- * RAW COORDINATES TERMINATE AT THE HUB. This is the only message in the union
- * that carries lat/lon, and it is only ever sent to a satellite hub that
- * geofences it into a place label. The hub NEVER forwards lat/lon toward PSFN
- * (privacy invariant, bead psfn-framework-7ang.8); transports that reach PSFN
- * directly (the gateway) fail closed rather than send this message.
- */
-export interface DeviceLocationMessage {
-  type: 'device.location';
-  lat: number;
-  lon: number;
-  accuracyM: number;
-  timestamp: number;
-}
 
 export type DeviceLocationRejectionReason =
   | 'unsupported_transport'
@@ -212,6 +70,7 @@ export type HubToClientMessage =
   | ArtifactPreviewErrorMessage
   | ToolActivityMessage
   | EmotionSnapshotMessage
+  | EmbodimentActionMessage
   | DeviceLocationStatusMessage;
 
 export interface SessionReadyMessage {
@@ -242,7 +101,7 @@ export interface HelloAckMessage {
   satelliteId: string;
   satelliteName: string;
   capabilities: SatelliteCapabilities;
-  eventCapabilities?: CompanionEventCapability[];
+  eventCapabilities?: typeof COMPANION_APPROVALS_V2_CAPABILITY[];
   place?: RuntimePlaceIdentity;
   identity?: RuntimeIdentity;
 }
@@ -411,6 +270,8 @@ export interface ToolActivityMessage {
     id: string;
     tool: string;
     phase: ToolActivityPhase;
+    /** The gateway adds it once the call has ended. The Hub's own events leave it out. */
+    outcome?: ToolCallOutcome;
     detail?: string;
     timestamp: string;
   };
@@ -466,6 +327,12 @@ export interface EmotionSnapshotMessage {
     /** ISO timestamp of the snapshot sample. */
     timestamp: string;
   };
+}
+
+/** What her body does. Only a page that said it draws her receives it (`embodiment.v1`). */
+export interface EmbodimentActionMessage {
+  type: 'embodiment.action';
+  data: EmbodimentActionPayload;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

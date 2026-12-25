@@ -1,5 +1,6 @@
 import type { Episode, EpisodeArc } from '../../../shared/contracts/episodic-memory.js';
-import type { EpisodicRetrievalChain } from './episodic-types.js';
+import { isCompanionDmChannel } from '../../../shared/contracts/companion-channels.js';
+import type { EpisodicRetrievalChain, RecalledEpisode } from './episodic-types.js';
 
 export function cloneEpisode(episode: Episode): Episode {
   return {
@@ -21,6 +22,26 @@ export function cloneEpisode(episode: Episode): Episode {
     artifactRefs: episode.artifactRefs.map(ref => ({ ...ref })),
     provenanceRefs: episode.provenanceRefs.map(ref => ({ ...ref })),
   };
+}
+
+/**
+ * An episode as the audience's conversation may read it. The dream pass writes
+ * her meaning with the whole day in view, private human talks included, so a
+ * companion DM reads none, not even for its own episodes (psfn-framework-2dkv1).
+ * Apply this before scoring: a word of the meaning must not match or rank.
+ */
+export function episodeForAudience(
+  episode: Episode,
+  audienceChannelId: string | undefined,
+): RecalledEpisode {
+  if (!episode.meaning || !isCompanionDmChannel(audienceChannelId)) return episode;
+  const { meaning: _withheld, ...rest } = episode;
+  return { ...rest, meaningWithheld: true };
+}
+
+/** Whether she has yet to review the episode, as opposed to her meaning being withheld. */
+export function isEpisodeUnreviewed(episode: RecalledEpisode): boolean {
+  return !episode.meaning && !episode.meaningWithheld;
 }
 
 export function cloneEpisodeArc(arc: EpisodeArc): EpisodeArc {

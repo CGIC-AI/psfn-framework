@@ -533,10 +533,19 @@ function normalizeModelRegistryEntry(value: unknown, fieldPath: string): ModelRe
     ? normalizeModelRegistryPricingReference(value.pricing, `${fieldPath}.pricing`)
     : undefined;
   const metadata = isRecord(value.metadata) ? { ...value.metadata } : undefined;
+  const misplacedKey = ['providerOrder', 'zdrOnly'].find(key => value[key] !== undefined);
+  if (misplacedKey) {
+    throw new Error(`Invalid model registry at ${fieldPath}.${misplacedKey}: belongs under routing`);
+  }
   let routing: ModelRegistryRoutingMetadata | undefined;
   if (value.routing !== undefined) {
     if (!isRecord(value.routing)) {
       throw new Error(`Invalid model registry at ${fieldPath}.routing: expected object`);
+    }
+    // A mistyped key would silently lose a privacy demand.
+    const unknownKey = Object.keys(value.routing).find(key => key !== 'providerOrder' && key !== 'zdrOnly');
+    if (unknownKey) {
+      throw new Error(`Invalid model registry at ${fieldPath}.routing.${unknownKey}: unsupported key`);
     }
     const providerOrder = value.routing.providerOrder === undefined
       ? undefined

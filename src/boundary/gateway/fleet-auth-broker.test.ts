@@ -346,7 +346,7 @@ describe('gateway fleet auth broker', () => {
     expect(store.session).toBeNull();
   });
 
-  it('classifies a login callback before consuming it and preserves routine session creation', async () => {
+  it.each(['/fleet', '/companion-ui/'])('classifies a login callback before consuming it and creates a routine session that returns to %s', async returnPath => {
     const { broker, store } = makeBroker(new FakeStore(), vi.fn<typeof fetch>()
       .mockResolvedValueOnce(response(200, {
         access_token: 'provider-access-secret',
@@ -355,7 +355,7 @@ describe('gateway fleet auth broker', () => {
         scope: 'identify',
       }))
       .mockResolvedValueOnce(response(200, { id: '123456789012345679' })));
-    const started = await broker.beginLogin({ returnPath: '/fleet' });
+    const started = await broker.beginLogin({ returnPath });
 
     const completed = await broker.completeOAuthCallback({
       state: new URL(started.authorizationUrl).searchParams.get('state')!,
@@ -366,7 +366,7 @@ describe('gateway fleet auth broker', () => {
 
     expect(completed).toMatchObject({
       kind: 'login',
-      returnPath: '/fleet',
+      returnPath,
       session: { principalStatus: 'pending' },
     });
     expect(store.consumed).toBe(true);
@@ -400,6 +400,30 @@ describe('gateway fleet auth broker', () => {
       .rejects.toMatchObject({ code: 'invalid_return_path' });
     await expect(broker.beginLogin({ returnPath: '/%2f%2fevil.example' }))
       .rejects.toMatchObject({ code: 'invalid_return_path' });
+  });
+
+  it('returns to a page that keeps a time zone or a model name in its address', async () => {
+    const page = '/companions/11111111-1111-4111-8111-111111111111/garden/models'
+      + '?tab=token-usage&timezone=America%2FNew_York&filter.model=vendor%2Fmodel%5C1';
+    const { broker, store } = makeBroker();
+
+    await broker.beginLogin({ returnPath: page });
+
+    expect(store.transaction?.returnPath).toBe(page);
+  });
+
+  it.each([
+    '/fleet%2F..%2Fadmin?timezone=UTC',
+    '/%5Cevil.example?timezone=UTC',
+    '/fleet?next=\\evil.example',
+    '/fleet?timezone=UTC#/%2F%2Fevil.example',
+    'https://evil.example/?next=/fleet',
+    '?next=%2Ffleet',
+  ])('still refuses to return to %s', async (returnPath) => {
+    const { broker, store } = makeBroker();
+
+    await expect(broker.beginLogin({ returnPath })).rejects.toMatchObject({ code: 'invalid_return_path' });
+    expect(store.transaction).toBeNull();
   });
 
   it('exchanges a code server-side, resolves only the stable subject, and creates a pending no-role session', async () => {

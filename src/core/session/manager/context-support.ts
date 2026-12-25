@@ -3,6 +3,7 @@ import {
   buildAuthenticityProvenance,
   DERIVED_DETAIL_LOSS_NOTE,
 } from '../../../shared/authenticity-provenance.js';
+import { RESPONSE_CONTROL_TOOL_NAME } from '../../../shared/agent-response-disposition.js';
 import type { ChannelMeta } from '../../../system/trust/policy.js';
 import type { ChannelPrivacy } from '../../../system/trust/context-envelope.js';
 import type { UserContinuityStore } from '../continuity.js';
@@ -18,6 +19,8 @@ import {
   parseToolObservationMetadata,
   type ToolObservationMetadata,
 } from '../tool-observation.js';
+import { BODY_MOVEMENT_LEAD, bodyMovementLine, readBodyMovement } from '../body-movement.js';
+import { resolveSessionEntryTurnContext } from '../turn-provenance.js';
 import {
   isUntrustedVisibility,
   parseChannelVisibility,
@@ -67,6 +70,48 @@ function renderImageToolHistoryProvenance(
     : 'call generate_image again for a new image';
   return `[Prior image tool success] ${metadata.toolName} produced a pending image attachment in that turn. `
     + `Assistant text alone never creates an attachment; ${nextRequest}.`;
+}
+
+/** Without a trace of it she takes a wave back one turn later. The stored summary outlives masking. */
+function renderBodyMovementHistory(metadata: ToolObservationMetadata): string | null {
+  const movement = readBodyMovement(metadata);
+  return movement ? `[Your body in that turn] ${BODY_MOVEMENT_LEAD}${movement}` : null;
+}
+
+/**
+ * Stands behind a message that she answered with a movement alone. That answer has no message of hers, so without the
+ * note the next question joins this one, and she concludes that she cannot answer without words.
+ */
+const ANSWERED_BY_MOVEMENT = '[You answered this with a movement, without words.]';
+
+/** One damaged row must not end the conversation, so it belongs to no turn. */
+function turnIdOf(entry: SessionEntry): string | null {
+  try {
+    return resolveSessionEntryTurnContext(entry).turnId;
+  } catch {
+    return null;
+  }
+}
+
+/** The turns in which she moved and wrote nothing, on purpose. Words of hers in the same turn were an answer. */
+function turnsAnsweredByMovement(entries: readonly SessionEntry[]): ReadonlySet<string | null> {
+  const moved = new Set<string | null>();
+  const silent = new Set<string | null>();
+  for (const entry of entries) {
+    if (entry.role === 'assistant') {
+      if (silent.size > 0) silent.delete(turnIdOf(entry));
+    } else if (bodyMovementLine(entry) !== null) {
+      moved.add(turnIdOf(entry));
+    } else if (
+      entry.role === 'tool'
+      && entry.authorName === RESPONSE_CONTROL_TOOL_NAME
+      && parseToolObservationMetadata(entry.metadata)?.isError === false
+    ) {
+      silent.add(turnIdOf(entry));
+    }
+  }
+  silent.delete(null);
+  return new Set([...silent].filter(turnId => moved.has(turnId)));
 }
 
 // Minute-resolution provenance stamp for rendered history. Returns undefined on
@@ -355,6 +400,7 @@ export function entriesToMessages(
   const renderEntries = interleaveMirrorEntriesChronologically(
     filterSupersededTemporalWakeupRefreshers(entries),
   );
+  const answeredByMovement = turnsAnsweredByMovement(renderEntries);
   for (const entry of renderEntries) {
     const isCapabilityTierChangeNotice = isCanonicalCapabilityTierChangeNotice(entry);
     if (isNonConversationalSessionEntry(entry)) {
@@ -366,7 +412,8 @@ export function entriesToMessages(
     if (entry.role === 'tool') {
       const toolObservation = parseToolObservationMetadata(entry.metadata);
       if (toolObservation) {
-        const content = renderImageToolHistoryProvenance(entry, toolObservation);
+        const content = renderImageToolHistoryProvenance(entry, toolObservation)
+          ?? renderBodyMovementHistory(toolObservation);
         if (!content) continue;
         const stampLabel = entryStampLabel(entry.timestamp);
         messages.push({
@@ -428,6 +475,9 @@ export function entriesToMessages(
     if (isUntrustedVisibility(visibility)) {
       content = wrapUntrustedContext(content);
     }
+    if (role === 'user' && answeredByMovement.size > 0 && answeredByMovement.has(turnIdOf(entry))) {
+      content += `\n${ANSWERED_BY_MOVEMENT}`;
+    }
     const provenance = provenanceForEntry(
       entry,
       attribution.role,
@@ -441,8 +491,9 @@ export function entriesToMessages(
     // user/system stamps alone carry the timeline.
     const stampLabel = role === 'assistant' ? undefined : entryStampLabel(entry.timestamp);
 
-    // Merge consecutive same-role messages
-    const last = messages.at(-1);
+    // Merge consecutive same-role messages. The line of a tool in between is none of them: it moves to the system
+    // prompt, and some models refuse a history whose roles do not alternate.
+    const last = messages.findLast(message => message.sourceRole !== 'tool');
     const canMerge = attribution.role !== 'tool'
       && !isCapabilityTierChangeNotice
       && last?.provenance?.notes?.includes(CAPABILITY_TIER_CHANGE_NOTICE_PROVENANCE_NOTE) !== true;
@@ -469,8 +520,9 @@ export function entriesToMessages(
   }
 
   // Drop any leading assistant response without preceding user/system context.
-  if (!preserveLeadingAssistant && messages.length > 0 && messages[0]?.role === 'assistant') {
-    messages.shift();
+  const first = messages.findIndex(message => message.sourceRole !== 'tool');
+  if (!preserveLeadingAssistant && messages[first]?.role === 'assistant') {
+    messages.splice(first, 1);
   }
 
   return messages.map(({ role, content, provenance }) => ({

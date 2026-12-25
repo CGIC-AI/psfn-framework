@@ -36,9 +36,9 @@ export interface ProactiveOutboundDispatcherOptions {
   eventBus?: EventBus | null;
 }
 
-/** Exact-match allowlist for the configured primary-contact private channel. */
+/** Exact-match allowlist for the configured primary-contact private channel; none configured approves none. */
 export function createApprovedPrimaryChannelPolicy(
-  approvedPrimaryChannelId: string,
+  approvedPrimaryChannelId: string | undefined,
 ): ProactiveOutboundDispatcherOptions['isApprovedPrimaryChannel'] {
   return channelId => channelId === approvedPrimaryChannelId;
 }

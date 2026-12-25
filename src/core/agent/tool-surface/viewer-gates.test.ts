@@ -123,6 +123,7 @@ const PROMPT_TOKEN_GATE_DECISIONS: readonly PromptTokenDecision[] = [
       '{{runtime_tooling_extended_count}}',
       '{{runtime_tooling_registered_extended_count}}',
       '{{runtime_self_image_tool_active}}',
+      '{{runtime_body_seen}}',
       '{{runtime_extended_tools_total}}',
       '{{runtime_extended_tools_callable_count}}',
       '{{runtime_extended_tools_blocked_count}}',
@@ -313,6 +314,35 @@ describe('central viewer read gate (o5wf5)', () => {
     expect((await asViewer('trusted', () => tool.execute('w3', { action: 'read' }))).content[0]?.text)
       .toBe('contact records');
     expect(calls).toHaveLength(1);
+  });
+
+  it('withholds every record without a source conversation from a sibling, even at primary trust (2dkv1)', async () => {
+    const inPrimaryDm = <T,>(channelId: string, fn: () => Promise<T>) => runWithRequestContext({
+      callType: 'tool', purpose: 'agent.turn', channelId,
+      viewerTrustLevel: 'primary', viewerChannelPrivacy: 'private', viewerIsDirectMessage: true,
+    }, fn);
+    const gatedActions = Object.entries(TOOL_VIEWER_GATE_DECISIONS).flatMap(([toolName, decisions]) => (
+      Object.entries(decisions).flatMap(([action, decision]) => (
+        decision.kind === 'sensitivity' ? [{ toolName, action }] : []
+      ))
+    ));
+    expect(gatedActions.length).toBeGreaterThan(0);
+
+    const shownToSibling: string[] = [];
+    const withheldFromOwner: string[] = [];
+    for (const { toolName, action } of gatedActions) {
+      const { tool } = fakeTool(toolName);
+      const params = action === TOOL_WITHOUT_ACTIONS ? {} : { action };
+      const sibling = await inPrimaryDm(
+        'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        () => tool.execute('sibling', params),
+      );
+      const owner = await inPrimaryDm('discord:dm:owner', () => tool.execute('owner', params));
+      if (sibling.content[0]?.text === 'contact records') shownToSibling.push(`${toolName}.${action}`);
+      if (owner.content[0]?.text !== 'contact records') withheldFromOwner.push(`${toolName}.${action}`);
+    }
+    expect(shownToSibling).toEqual([]);
+    expect(withheldFromOwner).toEqual([]);
   });
 
   it('does not gate writes', async () => {

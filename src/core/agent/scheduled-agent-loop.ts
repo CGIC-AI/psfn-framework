@@ -1,5 +1,5 @@
 import { EventStream, type AssistantMessage, type ToolCall, type ToolResultMessage } from '@earendil-works/pi-ai';
-import type { AgentContext, AgentLoopConfig, AgentMessage, AgentTool, StreamFn } from '../../boundary/pi-agent/index.js';
+import type { AgentContext, AgentLoopConfig, AgentMessage, AgentTool, SubstrateStreamFn } from '../../boundary/pi-agent/index.js';
 import type { AgentLoopErrorEvent, ScheduledAgentEvent } from './agent-loop-events.js';
 import type { LLMSystemPromptCacheBoundaries } from '../../shared/contracts/runtime.js';
 import { MESSAGE_CLASSES } from './message-classes.js';
@@ -17,6 +17,7 @@ import { RESPONSE_CONTROL_TOOL_NAME } from '../../shared/agent-response-disposit
 import { isRecord } from '../../shared/utils/types.js';
 
 type LiveToolAgentContext = AgentContext & {
+  systemPrompt: string;
   getTools?: () => AgentTool<any>[] | undefined;
   /** Compact provider wire schemas (Hybrid Code Mode); defaults to getTools/tools. */
   getProviderWireTools?: () => AgentTool<any>[] | undefined;
@@ -40,10 +41,10 @@ export type ScheduledAgentLoopConfig = AgentLoopConfig & {
 
 export function agentLoopWithScheduler(
   prompts: AgentMessage[],
-  context: AgentContext,
+  context: LiveToolAgentContext,
   config: AgentLoopConfig,
   signal: AbortSignal,
-  streamFn: StreamFn | undefined,
+  streamFn: SubstrateStreamFn | undefined,
   schedulerOptions: ToolCallSchedulerOptions,
   continuationFuse = new ParentTurnContinuationFuse(),
 ) {
@@ -84,10 +85,10 @@ export function agentLoopWithScheduler(
 }
 
 export function agentLoopContinueWithScheduler(
-  context: AgentContext,
+  context: LiveToolAgentContext,
   config: AgentLoopConfig,
   signal: AbortSignal,
-  streamFn: StreamFn | undefined,
+  streamFn: SubstrateStreamFn | undefined,
   schedulerOptions: ToolCallSchedulerOptions,
   continuationFuse = new ParentTurnContinuationFuse(),
 ) {
@@ -156,7 +157,7 @@ async function runLoop(
   config: ScheduledAgentLoopConfig,
   signal: AbortSignal,
   stream: ReturnType<typeof createAgentStream>,
-  streamFn: StreamFn | undefined,
+  streamFn: SubstrateStreamFn | undefined,
   schedulerOptions: ToolCallSchedulerOptions,
   continuationFuse: ParentTurnContinuationFuse,
   drainQueuedFollowUpsAtStart: boolean,
@@ -340,7 +341,7 @@ async function streamAssistantResponse(
   config: AgentLoopConfig,
   signal: AbortSignal,
   stream: ReturnType<typeof createAgentStream>,
-  streamFn: StreamFn | undefined,
+  streamFn: SubstrateStreamFn | undefined,
 ): Promise<AssistantMessage> {
   if (!streamFn) {
     throw new Error('Scheduled agent loop requires an explicit streamFn; direct provider fallback is disabled.');

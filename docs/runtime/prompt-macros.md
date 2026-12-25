@@ -59,16 +59,12 @@ bytes. Source and tests are authority; where prose and code disagree, write the
 code. Fail-closed contracts stay fail-closed — there are no compatibility shims
 or silent fallbacks for removed or unregistered macros.
 
-Related pages: [Identity Runtime](/openwiki/runtime/identity.md) (the owning
-<!-- openwiki: broken internal link [/openwiki/prompt-macros.md] file "/openwiki/prompt-macros.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-subsystem), [Prompt Macros, Prompt Layers, and the Purity Rule](/openwiki/prompt-macros.md)
-(the layer-composition and purity-rule companion), [Chat Turn Lifecycle](/openwiki/runtime/chat-turn-lifecycle.md)
-<!-- openwiki: broken internal link [/openwiki/context-envelope.md] file "/openwiki/context-envelope.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-(turn assembly), [Context Envelope](/openwiki/context-envelope.md) (per-turn
-<!-- openwiki: broken internal link [/openwiki/tool-surface.md] file "/openwiki/tool-surface.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-privacy inputs), and [Tool Surface](/openwiki/tool-surface.md) (model-facing
-surface). The operator-facing macro inventory, regenerated from the manifest, is
-`docs/prompt-macros.md`.
+Related pages: [Identity Runtime](identity.md) (the owning
+subsystem), [Chat Turn Lifecycle](chat-turn-lifecycle.md)
+(turn assembly), [Context Envelope](../security/context-envelope.md) (per-turn
+privacy inputs), and [Tool Surface](tool-surface.md) (model-facing
+surface). The operator-facing macro inventory is generated from the manifest
+with `npm run docs:prompt-macros` and is not committed.
 
 ## 1. Macro definition: one manifest, derived authority
 
@@ -105,7 +101,12 @@ The manifest classifies every macro into one of three volatility classes
   `trust_level`, `model`, the Garden-editable `runtime_*_extra` overlays).
   Excluded from the settings hash; changes ride the per-scope prefix cache key.
 - **`turn`** — recomputed every turn (the canonical clock macros and all
-  `runtime_*` state/affect/tooling/attention macros).
+  `runtime_*` state/affect/tooling/attention macros). Two of them follow what
+  the gateway granted the Companion UI page behind the turn, never a field of
+  its frame: `runtime_response_style_is_concise_voice` is true where the reply
+  will be heard, on a voice channel or a page that reads it aloud, and
+  `runtime_body_seen` where the page shows her body and her `embody` tool is
+  active.
 
 The producer string is not documentation: the namespace refuses a variable whose
 registered producer did not write it only indirectly — every write to a key the
@@ -409,8 +410,8 @@ the **manifest** (`PROMPT_RUNTIME_MACRO_HINTS`) or the **live character card**
 - The foundation prompt and its macros re-sync from the card through
   `syncCharacterFoundationPromptFromCard`, which refuses unresolved macros
   outside the allowed runtime set (`prompt-sync.ts#L33-L79`).
-- The operator-facing inventory doc `docs/prompt-macros.md` is **generated**
-  from the live manifest by `scripts/generate-prompt-macros-doc.ts`
+- The operator-facing inventory doc is **generated**, not committed: it is
+  written from the live manifest by `scripts/generate-prompt-macros-doc.ts`
   (`npm run docs:prompt-macros`); the inventory tables are derived from
   `PROMPT_RUNTIME_MACRO_HINTS` and `PROMPT_MACRO_PREFIX_RULES` so the doc can
   never drift from the registered macro surface — edit the generator, not the

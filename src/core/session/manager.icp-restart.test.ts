@@ -553,7 +553,6 @@ describe('ICP L0 restart continuity', () => {
       const captured = sender.captureAutoCompactionRecentEntries({
         channelId: CHANNEL,
         maxSessionEntryId: successfulOutputId!,
-        now: new Date(),
       });
 
       expect(captured.map(entry => entry.content)).toEqual([
@@ -664,7 +663,6 @@ describe('ICP L0 restart continuity', () => {
     const captured = sender.captureAutoCompactionRecentEntries({
       channelId: CHANNEL,
       maxSessionEntryId: lastSuccessfulId!,
-      now: new Date(),
     });
 
     expect(captured.map(entry => entry.content)).toEqual([

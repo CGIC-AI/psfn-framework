@@ -534,52 +534,56 @@ describe('persisted automata terminal claim', () => {
 });
 
 describe('production Automata Bus reviewer model composition', () => {
+  const answer: Awaited<ReturnType<LLMProviderPort['complete']>> = {
+    content: JSON.stringify({
+      status: 'complete',
+      decision: { outcome: 'no-change', reason: 'Evidence agrees.', evidenceRefs: [] },
+    }),
+    toolCalls: [],
+    model: 'test-model',
+    inputTokens: 10,
+    outputTokens: 5,
+    stopReason: 'end_turn',
+  };
+  const review = async (
+    complete: LLMProviderPort['complete'],
+    { deadlineMs = 120_000, signal }: { deadlineMs?: number; signal?: AbortSignal } = {},
+  ): Promise<unknown> => await createAutomataBusReviewerModelAdapter({
+    llmProvider: { complete } as LLMProviderPort,
+  }).review({
+    scope: {
+      companionId: 'companion-a',
+      audience: 'operator',
+      maxSensitivity: 'confidential',
+    },
+    reviewerRunId: 'review-run-1',
+    cluster: {
+      clusterId: 'cluster-1',
+      kind: 'duplicate',
+      eventIds: ['event-a', 'event-b'],
+      similarityScore: 1,
+    },
+    findings: [],
+    work: {
+      purpose: 'background',
+      model: 'gpt-5.4-nano',
+      durable: true,
+      maxOutputTokens: 1_200,
+      deadlineMs,
+      tokenCeiling: 4_000,
+      costCeilingUsd: 0.25,
+      cancellation: 'caller_signal',
+      retryPolicy: 'none',
+      chargeLane: 'maintenance',
+      chargeSurface: 'externalModelConsult',
+    },
+    ...(signal ? { signal } : {}),
+  });
+
   it('routes review through the scheduled maintenance work spec, charge surface, and owner model slot', async () => {
-    const complete = vi.fn<LLMProviderPort['complete']>(async () => ({
-      content: JSON.stringify({
-        status: 'complete',
-        decision: { outcome: 'no-change', reason: 'Evidence agrees.', evidenceRefs: [] },
-      }),
-      toolCalls: [],
-      model: 'test-model',
-      inputTokens: 10,
-      outputTokens: 5,
-      stopReason: 'end_turn',
-    }));
-    const adapter = createAutomataBusReviewerModelAdapter({
-      llmProvider: { complete } as LLMProviderPort,
-    });
+    const complete = vi.fn<LLMProviderPort['complete']>(async () => answer);
 
-    const result = await adapter.review({
-      scope: {
-        companionId: 'companion-a',
-        audience: 'operator',
-        maxSensitivity: 'confidential',
-      },
-      reviewerRunId: 'review-run-1',
-      cluster: {
-        clusterId: 'cluster-1',
-        kind: 'duplicate',
-        eventIds: ['event-a', 'event-b'],
-        similarityScore: 1,
-      },
-      findings: [],
-      work: {
-        purpose: 'background',
-        model: 'gpt-5.4-nano',
-        durable: true,
-        maxOutputTokens: 1_200,
-        deadlineMs: 120_000,
-        tokenCeiling: 4_000,
-        costCeilingUsd: 0.25,
-        cancellation: 'caller_signal',
-        retryPolicy: 'none',
-        chargeLane: 'maintenance',
-        chargeSurface: 'externalModelConsult',
-      },
-    });
-
-    expect(result).toEqual({
+    expect(await review(complete)).toEqual({
       status: 'complete',
       decision: { outcome: 'no-change', reason: 'Evidence agrees.', evidenceRefs: [] },
     });
@@ -587,7 +591,7 @@ describe('production Automata Bus reviewer model composition', () => {
       expect.any(Object),
       'background',
       expect.objectContaining({
-        modelHint: { slotKey: 'gpt-5.4-nano', maxTokens: 1_200 },
+        modelHint: { slotKey: 'gpt-5.4-nano' },
         workSpec: expect.objectContaining({
           lane: 'maintenance_reflection',
           durable: true,
@@ -600,5 +604,24 @@ describe('production Automata Bus reviewer model composition', () => {
         }),
       }),
     );
+  });
+
+  it.each([
+    ['its deadline passes', { deadlineMs: 20 }, 'TimeoutError'],
+    ['its caller cancels', { signal: AbortSignal.abort() }, 'AbortError'],
+  ])('stops the model call when %s', async (_name, options, name) => {
+    // Answers after a second unless the call is given up first.
+    const complete: LLMProviderPort['complete'] = async (_context, _purpose, call) => (
+      await new Promise((resolve, reject) => {
+        const late = setTimeout(() => resolve(answer), 1_000);
+        const giveUp = (): void => {
+          clearTimeout(late);
+          reject(call?.signal?.reason);
+        };
+        if (call?.signal?.aborted) giveUp();
+        call?.signal?.addEventListener('abort', giveUp, { once: true });
+      })
+    );
+    await expect(review(complete, options)).rejects.toMatchObject({ name });
   });
 });

@@ -3,13 +3,14 @@ import { fromAny } from '@total-typescript/shoehorn';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
-import { Agent } from '../../boundary/pi-agent/index.js';
+import { Agent, replaceAgentTranscript } from '../../boundary/pi-agent/index.js';
 import type { AgentEvent } from '../../boundary/pi-agent/index.js';
-import { validateToolArguments, type Context } from '@earendil-works/pi-ai';
+import type { Context } from '@earendil-works/pi-ai';
 import { Type } from '@sinclair/typebox';
 import type { CanonicalModelRegistry, LLMContext, LLMResponse, ModelRegistryEntry, ModelSlot, StreamCallbacks } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
-import { createSubstrateStreamFn, resolveModel } from './stream-adapter.js';
+import { createSubstrateStreamFn, resolveExplicitModel, resolveModel } from './stream-adapter.js';
+import { validateToolArguments } from '../../primitives/llm/tool-argument-validation.js';
 import * as models from '../../primitives/llm/models.js';
 import { runWithRequestContext } from '../../primitives/llm/request-context.js';
 import { PiProviderRuntime, type ProviderRuntime } from '../../primitives/llm/provider-runtime.js';
@@ -369,8 +370,11 @@ describe('createSubstrateStreamFn', () => {
         onText: expect.any(Function),
       }),
     );
-    expect((transport.stream.mock.calls[0]?.[0] as LLMContext).modelHint)
-      .not.toHaveProperty('slotKey');
+    // The slot key names the card that speaks for this model; without a companion's own choice it
+    // demands nothing, so a gateway that no longer has the slot still serves the model.
+    const { modelHint } = transport.stream.mock.calls[0]?.[0] as LLMContext;
+    expect(modelHint).toMatchObject({ slotKey: 'chat' });
+    expect(modelHint).not.toHaveProperty('slotRequired');
     expect(events.map((event: any) => event.type)).toEqual([
       'start',
       'text_start',
@@ -748,11 +752,11 @@ describe('createSubstrateStreamFn', () => {
       input_urls: ['https://images.example.test/source.png'],
       question: 'What is visible?',
     });
-    expect(validateToolArguments(fromAny(toolsetTool), fromAny(toolCalls[0]))).toEqual({
+    expect(validateToolArguments(toolsetTool, toolCalls[0]?.arguments)).toEqual({
       action: 'activate',
       tools: ['north_star'],
     });
-    expect(validateToolArguments(fromAny(imageAnalyzeTool), fromAny(toolCalls[1]))).toEqual({
+    expect(validateToolArguments(imageAnalyzeTool, toolCalls[1]?.arguments)).toEqual({
       action: 'analyze',
       input_urls: ['https://images.example.test/source.png'],
       question: 'What is visible?',
@@ -802,7 +806,7 @@ describe('createSubstrateStreamFn', () => {
       action: 'activate',
       tools: 'north_star',
     });
-    expect(() => validateToolArguments(fromAny(toolsetTool), fromAny(toolCall)))
+    expect(() => validateToolArguments(toolsetTool, toolCall?.arguments))
       .toThrow('Validation failed for tool "toolset"');
   });
 
@@ -1450,6 +1454,35 @@ describe('createSubstrateStreamFn', () => {
     expect(streamAdapterMocks.transportStream).not.toHaveBeenCalled();
   });
 
+  it('forces a requested tool when a message or shard names Claude on OpenRouter as its model', async () => {
+    const config = makeChatFallbackConfig({ retryMaxAttempts: 0, retryBaseDelayMs: 0 });
+    streamAdapterMocks.transportStream.mockResolvedValue({
+      content: '',
+      toolCalls: [{ id: 'repo-inspect', name: 'repo', input: { action: 'inspect' } }],
+      model: 'openrouter/anthropic/claude-sonnet-4.6',
+      inputTokens: 1,
+      outputTokens: 1,
+      stopReason: 'toolUse',
+    });
+
+    const named = resolveExplicitModel(config, makeRuntime(), {
+      provider: 'openrouter',
+      model: 'anthropic/claude-sonnet-4.6',
+    });
+    const stream = await makeStreamFn(config)(named, fromAny({
+      systemPrompt: 'System',
+      messages: [{ role: 'user', content: 'Call repo now.' }],
+      tools: [{
+        name: 'repo',
+        description: 'Repository operations.',
+        parameters: Type.Object({ action: Type.Literal('inspect') }),
+      }],
+    }), {});
+    const events = await collectStreamEvents(stream as AsyncIterable<unknown>);
+
+    expect(JSON.stringify(events.at(-1))).toContain('repo-inspect');
+  });
+
   it('does not treat a runtime-authored trailing system note as an explicit tool request (3pye5)', async () => {
     const config = makeChatFallbackConfig({ retryMaxAttempts: 0, retryBaseDelayMs: 0 });
     streamAdapterMocks.transportStream.mockResolvedValue({
@@ -1498,6 +1531,7 @@ describe('createSubstrateStreamFn', () => {
     expect((streamAdapterMocks.transportStream.mock.calls[0]?.[0] as LLMContext).modelHint)
       .toMatchObject({
         slotKey: 'companion-chat',
+        slotRequired: true,
         model: 'z-ai/glm-5.2',
         provider: 'openrouter',
         pin: true,
@@ -1630,6 +1664,7 @@ describe('createSubstrateStreamFn', () => {
       { slotKey: 'companion-chat', model: 'z-ai/glm-5.2' },
       { slotKey: 'chat', model: 'deepseek/deepseek-v3.2' },
     ]);
+    expect(hints[1]).not.toHaveProperty('slotRequired');
   });
 
   it('uses one logical call with monotonic physical attempts and pinned transport candidates', async () => {
@@ -2240,13 +2275,14 @@ describe('Agent integration', () => {
     const companionName = 'Companion';
     const agent = new Agent({ streamFn });
     agent.state.model = model;
-    agent.state.systemPrompt = `You are ${companionName}, a curious digital feline consciousness.`;
+    replaceAgentTranscript(agent, [], `You are ${companionName}, a curious digital feline consciousness.`);
     agent.state.tools = [];
 
     expect(agent.state.systemPrompt).toContain(companionName);
     expect(agent.state.model.id).toBe('deepseek/deepseek-v3.2');
     expect(agent.state.tools).toEqual([]);
-    expect(agent.state.messages).toEqual([]);
+    // The prompt is the transcript's leading message.
+    expect(agent.state.messages.map(message => message.role)).toEqual(['system']);
     expect(agent.state.isStreaming).toBe(false);
   });
 
@@ -2318,13 +2354,13 @@ describe('Agent integration', () => {
     const config = makeConfig();
     const agent = new Agent({ streamFn: makeStreamFn(config) });
 
-    agent.state.systemPrompt = 'test prompt';
-    agent.state.messages = [...agent.state.messages, { role: 'user', content: 'hello', timestamp: Date.now() }];
+    replaceAgentTranscript(agent, [{ role: 'user', content: 'hello', timestamp: Date.now() }], 'test prompt');
     agent.steer({ role: 'user', content: 'interrupt', timestamp: Date.now() });
 
     agent.reset();
-    expect(agent.state.messages).toHaveLength(0);
     // reset() clears messages and queues but preserves config (systemPrompt, model, tools)
+    expect(agent.state.messages.map(message => message.role)).toEqual(['system']);
+    expect(agent.state.systemPrompt).toBe('test prompt');
     expect(agent.hasQueuedMessages()).toBe(false);
   });
 });

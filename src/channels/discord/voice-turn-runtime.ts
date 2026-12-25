@@ -3,6 +3,7 @@ import {
   createAudioResource,
   EndBehaviorType,
   entersState,
+  StreamType,
   VoiceConnectionStatus,
   type AudioPlayer,
   type VoiceConnection,
@@ -22,8 +23,10 @@ import {
   validateTtsAudioChunk,
   validateTtsInputText,
 } from '../../primitives/voice/policy/security.js';
+import { createPcm16leMonoConverter } from '../../primitives/voice/audio.js';
 import { classifyVoiceControlIntent } from '../../primitives/voice/control-intent.js';
 import type { SttStreamSession } from '../../primitives/voice/connectors/stt/index.js';
+import type { StreamingTtsConnector } from '../../primitives/voice/connectors/tts/index.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import {
@@ -231,7 +234,9 @@ export async function handleVoiceUtterance(
       stage: 'stt',
       budgets: runtime.reliabilityBudgets,
       signal: turn.abortController.signal,
-      task: () => runtime.transcribeOpusStream(opusStream, turn),
+      task: (_signal, restartBudget) => runtime.transcribeOpusStream(opusStream, turn, restartBudget),
+      // The call has moved on: a second attempt would miss everything said before it.
+      retryOptions: { isRetryable: () => false },
     });
     assertActiveVoiceTurn(runtime, turn);
     emitVoicePerformance(runtime, turn, 'speech_end');
@@ -454,11 +459,15 @@ export async function handleVoiceUtterance(
  * live. A sub-threshold capture never opens a session (no STT, nothing reaches
  * the handler). The security byte-cap is enforced incrementally on the running
  * total via `validatePcmAudioChunk`, failing closed the instant it is exceeded.
+ *
+ * `onSound` runs for every frame, so that the time somebody speaks does not
+ * count as time spent transcribing.
  */
 export async function transcribeOpusStream(
   runtime: VoiceTurnRuntimeContext,
   opusStream: NodeJS.ReadableStream,
   turn: ActiveVoiceTurn,
+  onSound?: () => void,
 ): Promise<VoiceStreamTranscription> {
   const connector = runtime.sttConnector;
   if (!connector) return { transcript: '', pcmBytes: 0 };
@@ -498,6 +507,7 @@ export async function transcribeOpusStream(
     try {
       for await (const frame of pcmStream as AsyncIterable<Buffer | Uint8Array | string>) {
         throwIfAborted();
+        onSound?.();
         const chunk = Buffer.isBuffer(frame) ? frame : Buffer.from(frame as Uint8Array);
         // Fail-closed byte cap bounding the TOTAL streamed PCM.
         pcmBytes = validatePcmAudioChunk(chunk, pcmBytes, runtime.securityLimits);
@@ -516,7 +526,6 @@ export async function transcribeOpusStream(
           sampleRateHz: 48_000,
           channels: 2,
           encoding: 'pcm_s16le',
-          model: runtime.config.deepgramModel,
           interimResults: true,
         }, signal);
         sessionRef.current = started;
@@ -546,7 +555,8 @@ export async function transcribeOpusStream(
     }
   })();
 
-  let finalTranscript = '';
+  // A provider may close several segments in one turn; together they are what was said.
+  const finalSegments: string[] = [];
   let latestPartial = '';
   let streamError: unknown;
 
@@ -580,9 +590,7 @@ export async function transcribeOpusStream(
           continue;
         }
 
-        if (transcriptText.length >= finalTranscript.length) {
-          finalTranscript = transcriptText;
-        }
+        finalSegments.push(transcriptText);
       }
     } catch (error) {
       streamError = error;
@@ -608,7 +616,7 @@ export async function transcribeOpusStream(
     });
   }
 
-  return { transcript: finalTranscript || latestPartial, pcmBytes };
+  return { transcript: finalSegments.join(' ') || latestPartial, pcmBytes };
 }
 
 type TtsStreamSession = { audio: AsyncIterable<{ audio: Uint8Array }>; cancel(reason: string): Promise<void> };
@@ -660,6 +668,9 @@ export async function speakVoiceText(
   await runtime.playWithTtsConnector(selected.value, safeText, turn);
 }
 
+const playableEncoding = (connector: StreamingTtsConnector): 'pcm_s16le' | 'mp3' =>
+  connector.pcmSampleRateHz ? 'pcm_s16le' : 'mp3';
+
 /**
  * Read the streaming session up to and including its first audible chunk under
  * the short, retry-safe `tts_first_byte` budget. On a first-byte retry the prior
@@ -695,7 +706,7 @@ export async function acquireTtsFirstByte(
 
       const session = await connector.synthesizeStream({
         text,
-        encoding: 'mp3',
+        encoding: playableEncoding(connector),
         allowBufferFallback: false,
       }, signal);
       if (turn) {
@@ -745,7 +756,7 @@ export async function playWithTtsConnector(
       assertActiveVoiceTurn(runtime, turn);
     }
     const acquired = await acquireTtsFirstByte(runtime, connector, text, turn);
-    await playAcquiredTtsAudio(runtime, acquired, turn);
+    await playAcquiredTtsAudio(runtime, acquired, turn, connector.pcmSampleRateHz);
   } catch (error) {
     if (turn?.abortController.signal.aborted || classifyVoiceTurnStatus(error) === 'cancelled') {
       throw error;
@@ -764,7 +775,7 @@ export async function playWithTtsConnector(
         stage: 'tts_first_byte',
         budgets: runtime.reliabilityBudgets,
         signal: turn?.abortController.signal,
-        task: async (signal) => connector.synthesizeBuffer({ text, encoding: 'mp3' }, signal),
+        task: async (signal) => connector.synthesizeBuffer({ text, encoding: playableEncoding(connector) }, signal),
       });
       validateTtsAudioChunk(audio, 0, runtime.securityLimits);
       if (turn?.turnId) {
@@ -776,7 +787,7 @@ export async function playWithTtsConnector(
         });
         emitVoicePerformance(runtime, turn, 'tts_first_byte');
       }
-      await runtime.playReadableAudio(Readable.from(audio), turn);
+      await runtime.playReadableAudio(Readable.from(audio), turn, connector.pcmSampleRateHz);
     } catch (fallbackError) {
       throw createStructuredVoiceError({
         error: fallbackError,
@@ -796,6 +807,7 @@ export async function playAcquiredTtsAudio(
   runtime: VoiceTurnRuntimeContext,
   acquired: AcquiredTtsAudio,
   turn?: ActiveVoiceTurn,
+  pcmSampleRateHz?: number,
 ): Promise<void> {
   const { session } = acquired;
   try {
@@ -807,6 +819,7 @@ export async function playAcquiredTtsAudio(
     await runtime.playReadableAudio(
       Readable.from(resumeTtsPlayback(runtime, acquired, turn)),
       turn,
+      pcmSampleRateHz,
     );
   } finally {
     const reason = turn?.abortController.signal.aborted ? 'playback-aborted' : 'playback-finished';
@@ -844,10 +857,31 @@ export async function* resumeTtsPlayback(
   }
 }
 
+/**
+ * Discord takes 48 kHz stereo; provider PCM is mono at its own rate. It goes on
+ * in tenths of a second, so encoding a long reply never holds up the process.
+ */
+async function* toDiscordPcm(audio: Readable, sampleRateHz: number): AsyncGenerator<Buffer> {
+  const convert = createPcm16leMonoConverter({ sampleRateHz, channels: 1 }, 48_000);
+  const pieceBytes = Math.ceil(sampleRateHz / 10) * 2;
+  for await (const chunk of audio as AsyncIterable<Buffer>) {
+    for (let start = 0; start < chunk.length; start += pieceBytes) {
+      const mono = convert(chunk.subarray(start, start + pieceBytes));
+      const stereo = Buffer.alloc(mono.length * 2);
+      for (let at = 0; at < mono.length; at += 2) {
+        mono.copy(stereo, at * 2, at, at + 2);
+        mono.copy(stereo, at * 2 + 2, at, at + 2);
+      }
+      yield stereo;
+    }
+  }
+}
+
 export async function playReadableAudio(
   runtime: VoiceTurnRuntimeContext,
   audio: Readable,
   turn?: ActiveVoiceTurn,
+  pcmSampleRateHz?: number,
 ): Promise<void> {
   const player = turn?.player ?? runtime.player;
   if (!player) return;
@@ -855,7 +889,10 @@ export async function playReadableAudio(
     assertActiveVoiceTurn(runtime, turn);
   }
 
-  player.play(createAudioResource(audio));
+  // PCM needs no decoder. Everything else goes through ffmpeg.
+  player.play(pcmSampleRateHz
+    ? createAudioResource(Readable.from(toDiscordPcm(audio, pcmSampleRateHz)), { inputType: StreamType.Raw })
+    : createAudioResource(audio));
 
   try {
     await runWithVoiceStageBudget({

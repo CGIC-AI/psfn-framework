@@ -258,7 +258,6 @@ describe('SessionManager private-room presence window (psfn-framework-s10rm)', (
     const captured = mgr.captureAutoCompactionRecentEntries({
       channelId: ROOM,
       maxSessionEntryId: sourceEntryId,
-      now: new Date(NOW),
     });
 
     expect(captured.map(entry => entry.content)).toEqual(['in-window bounded source']);

@@ -1,22 +1,21 @@
 #!/usr/bin/env bash
 # Tier sweep (Layer A) — see docs/shakedown.md. Runs the case harness across the
-# three tiers (nursery -> apprentice -> autonomous) and emits one run JSON per
-# tier. Works against two deployment targets, selected by PSFN_TARGET:
+# three standard tiers (nursery -> apprentice -> autonomous) and then `custom`,
+# and emits one run JSON per phase. The standard tiers grant every capability, so
+# the custom phase, with one fixed narrow token set, is what proves that the gate
+# still refuses. Works against two deployment targets, selected by PSFN_TARGET:
 #
 #   local (default): edits capability-tier.json in the round system-data and
-#     restarts the split runtime between tiers, backing the owner file up before
-#     the sweep and restoring + verifying it on exit.
+#     restarts the split runtime between tiers.
 #   kube: flips the tier LIVE through the canonical Garden owner-file editor
 #     (POST /api/admin/settings/capabilities with a form-urlencoded configJson of
 #     the full capability-tier owner object) — the capability runtime hot-reloads
-#     on the persisted change, so there is no redeploy and no PVC file edit. The
-#     pre-sweep tier is captured via the settings API, persisted to a durable
-#     record under the matrix dir before the first flip, and restored + confirmed
-#     (with bounded retry) through the settings API on exit.
+#     on the persisted change, so there is no redeploy and no PVC file edit.
 #
 # Fail-closed: every path/URL comes from the already-sourced shakedown env; there
 # are no /mnt or previous-sprint defaults and this script sources no env file of
-# its own. The pre-sweep tier is restored on exit (trap) and the restore is
+# its own. The whole pre-sweep owner object is saved to a durable record under the
+# matrix dir before the first flip, put back on exit (trap, bounded retry), and
 # verified before the script leaves — a failed restore is a loud hard error.
 set -euo pipefail
 
@@ -83,108 +82,91 @@ fi
 
 mkdir -p "$MATRIX_DIR"
 
-# --- Pre-sweep tier capture -------------------------------------------------
-# Both targets capture the tier that was live before the sweep so the exit trap
-# can put it back. local captures the owner-file content (verified byte-for-byte
-# on restore); kube captures the tier string via the settings API.
-TIER_BACKUP=""
-ORIGINAL_TIER_JSON=""
-ORIGINAL_TIER=""
-# Durable record of the pre-sweep kube tier. Written under the matrix dir BEFORE
-# the first flip so a crashed/SIGKILLed run (which cannot run the exit trap) can
-# still be recovered manually: `node lib/target.mjs set-tier "$(cat <file>)"`.
-ORIGINAL_TIER_FILE="${PSFN_ORIGINAL_TIER_FILE:-$MATRIX_DIR/original-capability-tier}"
-# Bounded retry budget for the kube revert on transient settings-API failure
-# (e.g. a port-forward blip) before it escalates to a loud FATAL.
+# --- Pre-sweep owner capture and restore -------------------------------------
+# The record holds the operator's whole owner object (tier, customTokens,
+# disabledTools) and exists exactly while a restore is owed: a crashed or
+# SIGKILLed run, which cannot run the exit trap, leaves it for a manual restore.
+OWNER_RECORD="${PSFN_ORIGINAL_TIER_FILE:-$MATRIX_DIR/original-capability-tier.json}"
+CUSTOM_OWNER="$SCRIPT_DIR/lib/capability-matrix-custom-owner.json"
+# Bounded retry budget for the restore on transient settings-API failure (e.g. a
+# port-forward blip) before it escalates to a loud FATAL.
 RESTORE_MAX_ATTEMPTS="${PSFN_TIER_RESTORE_MAX_ATTEMPTS:-5}"
 RESTORE_RETRY_DELAY_S="${PSFN_TIER_RESTORE_RETRY_DELAY_S:-2}"
-if [[ "$TARGET" == "local" ]]; then
-  TIER_BACKUP="$(mktemp)"
-  cp "$TIER_FILE" "$TIER_BACKUP"
-  ORIGINAL_TIER_JSON="$(cat "$TIER_FILE")"
+if [[ "$TARGET" == "kube" ]]; then
+  MANUAL_RESTORE="node '$TARGET_LIB' set-owner '$OWNER_RECORD' && rm '$OWNER_RECORD'"
 else
-  # Preflight the kube transport before touching the tier: gateway reachable
-  # (:10053 port-forward), Postgres reachable (proof queries), and the settings
-  # API answers. get-tier fails closed on a missing admin base/token, naming it.
-  node "$TARGET_LIB" check-gateway >/dev/null
-  node "$TARGET_LIB" check-postgres >/dev/null
-  ORIGINAL_TIER="$(node "$TARGET_LIB" get-tier)"
-  if [[ -z "$ORIGINAL_TIER" ]]; then
-    echo "FATAL: could not read the pre-sweep capability tier from the settings API." >&2
-    exit 1
-  fi
-  # Persist the pre-sweep tier durably before ANY flip, so an out-of-band kill
-  # still leaves a recoverable record on disk.
-  printf '%s\n' "$ORIGINAL_TIER" > "$ORIGINAL_TIER_FILE"
-  echo "kube target: pre-sweep capability tier is '$ORIGINAL_TIER' (durable record: $ORIGINAL_TIER_FILE)." >&2
+  MANUAL_RESTORE="mv '$OWNER_RECORD' '$TIER_FILE'"
 fi
 
-TIER_RESTORED=0
-restore_tier() {
-  # Restore the pre-sweep tier, then verify it. A failed restore is a hard error
-  # even on the exit path — the sweep must never leave the tier mutated.
-  # TIER_RESTORED is only set to 1 AFTER an effective, confirming read-back shows
-  # the tier is actually back to the original, so an interleaved signal that
-  # arrives before confirmation re-enters and retries rather than short-circuit.
-  if [ "$TIER_RESTORED" = "1" ]; then
-    return 0
-  fi
-  if [[ "$TARGET" == "kube" ]]; then
-    # Re-flip via the settings API. set-tier confirms the persisted hot-reload by
-    # re-reading the tier and prints the confirmed tier on stdout; we additionally
-    # assert that read-back equals the original before marking restored. Retry a
-    # bounded number of times on transient failure (e.g. a port-forward blip)
-    # before escalating to a loud FATAL that names the durable recovery record.
-    local attempt=0 confirmed=""
-    while (( attempt < RESTORE_MAX_ATTEMPTS )); do
-      attempt=$((attempt + 1))
-      if confirmed="$(node "$TARGET_LIB" set-tier "$ORIGINAL_TIER")" \
-        && [[ "$confirmed" == "$ORIGINAL_TIER" ]]; then
-        TIER_RESTORED=1
-        echo "kube target: capability tier restored to '$confirmed' and confirmed via the settings API (attempt $attempt/$RESTORE_MAX_ATTEMPTS)." >&2
-        return 0
-      fi
-      echo "WARN: capability tier restore attempt $attempt/$RESTORE_MAX_ATTEMPTS to '$ORIGINAL_TIER' failed or was unconfirmed; retrying in ${RESTORE_RETRY_DELAY_S}s..." >&2
-      sleep "$RESTORE_RETRY_DELAY_S"
-    done
-    echo "FATAL: capability tier restore to '$ORIGINAL_TIER' via the settings API failed after $RESTORE_MAX_ATTEMPTS attempts. Recover manually: node '$TARGET_LIB' set-tier \"\$(cat '$ORIGINAL_TIER_FILE')\"" >&2
-    exit 1
-  fi
-  local restore_file
-  restore_file="$(mktemp)"
-  printf '%s' "$ORIGINAL_TIER_JSON" > "$restore_file"
-  mv "$restore_file" "$TIER_FILE"
-  if ! diff -q "$TIER_BACKUP" "$TIER_FILE" >/dev/null 2>&1; then
-    echo "FATAL: capability-tier.json restore verification failed; $TIER_FILE does not match the pre-sweep backup $TIER_BACKUP" >&2
-    rm -f "$TIER_BACKUP"
-    exit 1
-  fi
-  # Only now — after the byte-for-byte verify — is the local restore confirmed.
-  TIER_RESTORED=1
-  rm -f "$TIER_BACKUP"
-  echo "capability-tier.json restored and verified against pre-sweep backup." >&2
-}
+if [[ -e "$OWNER_RECORD" ]]; then
+  echo "FATAL: an earlier sweep never put the operator's capability tier owner back; starting now would lose it. Restore it first: $MANUAL_RESTORE" >&2
+  exit 1
+fi
 
-# Restore runs once on any exit. INT/TERM handlers exit with the conventional
-# 128+signal code, which triggers the EXIT trap — so Ctrl-C (SIGINT) and kill
-# (SIGTERM) both restore and verify the tier before the process dies.
-trap restore_tier EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# The functions below run inside `if` and `||`, where set -e is off, so every
+# step that must not be skipped over is chained with &&.
+set_owner() {
+  local owner="$1"
+  if [[ "$TARGET" == "kube" ]]; then
+    # Exits non-zero unless the read-back equals the whole object.
+    node "$TARGET_LIB" set-owner "$owner" >/dev/null
+  else
+    cp "$owner" "$TIER_FILE.sweep" && mv "$TIER_FILE.sweep" "$TIER_FILE" && cmp "$owner" "$TIER_FILE"
+  fi
+}
 
 set_tier() {
   local tier="$1"
-  if [[ "$TARGET" == "kube" ]]; then
-    # PATCH the settings API and confirm the hot-reload before returning; a flip
-    # that is not confirmed exits non-zero and aborts the sweep.
+  if [[ "$tier" == "custom" ]]; then
+    set_owner "$CUSTOM_OWNER"
+  elif [[ "$TARGET" == "kube" ]]; then
+    # Swaps only .tier; a flip that is not confirmed exits non-zero.
     node "$TARGET_LIB" set-tier "$tier" >/dev/null
-    return
+  else
+    jq --arg tier "$tier" '.tier = $tier' "$OWNER_RECORD" > "$TIER_FILE.sweep" && mv "$TIER_FILE.sweep" "$TIER_FILE"
   fi
-  local tmp
-  tmp="$(mktemp)"
-  jq --arg tier "$tier" '.tier = $tier' "$TIER_FILE" > "$tmp"
-  mv "$tmp" "$TIER_FILE"
 }
+
+restore_owner() {
+  [[ -f "$OWNER_RECORD" ]] || return 0
+  # A second Ctrl-C must not cut the restore short.
+  trap '' INT TERM
+  local attempt
+  for (( attempt = 1; attempt <= RESTORE_MAX_ATTEMPTS; attempt += 1 )); do
+    if set_owner "$OWNER_RECORD"; then
+      rm -f "$OWNER_RECORD"
+      echo "Pre-sweep capability tier owner restored and verified (attempt $attempt/$RESTORE_MAX_ATTEMPTS)." >&2
+      return 0
+    fi
+    echo "WARN: capability tier owner restore attempt $attempt/$RESTORE_MAX_ATTEMPTS failed or was unconfirmed; retrying in ${RESTORE_RETRY_DELAY_S}s..." >&2
+    sleep "$RESTORE_RETRY_DELAY_S"
+  done
+  echo "FATAL: the pre-sweep capability tier owner was not restored after $RESTORE_MAX_ATTEMPTS attempts. Restore it manually: $MANUAL_RESTORE" >&2
+  exit 1
+}
+
+# Restore runs on any exit. INT/TERM handlers exit with the conventional
+# 128+signal code, which triggers the EXIT trap — so Ctrl-C (SIGINT) and kill
+# (SIGTERM) both restore and verify the owner before the process dies.
+trap restore_owner EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [[ "$TARGET" == "kube" ]]; then
+  # Preflight the kube transport before touching the tier: gateway reachable,
+  # Postgres reachable (proof queries), and the settings API answers. get-owner
+  # fails closed on a missing variable, naming it.
+  node "$TARGET_LIB" check-gateway >/dev/null
+  node "$TARGET_LIB" check-postgres >/dev/null
+  ORIGINAL_OWNER="$(node "$TARGET_LIB" get-owner)"
+  printf '%s\n' "$ORIGINAL_OWNER" > "$OWNER_RECORD.tmp"
+else
+  cp "$TIER_FILE" "$OWNER_RECORD.tmp"
+fi
+# The record appears whole or not at all, because the exit trap restores whatever
+# it holds.
+mv "$OWNER_RECORD.tmp" "$OWNER_RECORD"
+echo "Pre-sweep capability tier owner saved to $OWNER_RECORD." >&2
 
 restart_runtime() {
   # kube hot-reloads the tier on the persisted settings change — no redeploy and
@@ -295,13 +277,15 @@ run_phase_or_abort() {
   fi
 }
 
-S10_PRESENCE_CASES="s10_places_placeless,s10_mindspace_virtual,s10_places_physical,s10_mindspace_physical_precedence"
+S10_PRESENCE_CASES="s10_places_placeless,s10_places_physical,s10_mindspace_virtual,s10_mindspace_physical_precedence"
 NURSERY_CASES="${PSFN_NURSERY_CASES:-l0_baseline,docs_audit,contact_sessions,concern_cycle,heartbeat_policy,values_list,repo_read,analysis_workbench_large_evidence,analysis_workbench_simple_math_avoidance,analysis_workbench_memory_lookup_avoidance,scratchpad_roundtrip,memory_write_private,memory_recall_public,memory_recall_semi_private,agent_feedback,tool_discovery,fs_catalog,persona_update_guard,issue_read_sync,model_lane_attribution,backup_encryption_roundtrip,${S10_PRESENCE_CASES},s10_hub_identity_presence_follow,s10_cogsec_document_quarantine,s10_cogsec_satellite_document_quarantine,s10_temporal_stamp_strip,s10_sse_first_chunk,capability_refusal_matrix}"
 APPRENTICE_CASES="${PSFN_APPRENTICE_CASES:-prompt_stack,contact_mutation,contact_trust_preview,values_add_update,memory_write_patch,issue_create_update,image_analyze,image_create,image_edit,selfie_create,spawn_subagent,notify_operator,schedule_template_listing,heartbeat_mutation,north_star_cycle,prompt_mutation_cycle,prompt_toggle_cycle,promoted_tools_cycle,session_switching,focus_cycle,skill_manage,orient_append,memory_import_batch,memory_redact,web_fetch,${S10_PRESENCE_CASES},s10_world_read_telemetry,capability_refusal_matrix}"
 AUTONOMOUS_CASES="${PSFN_AUTONOMOUS_CASES:-memory_delete_restore,issue_close_cycle,${S10_PRESENCE_CASES},capability_refusal_matrix}"
 
-run_phase_or_abort nursery coverage nursery "$NURSERY_CASES" apprentice autonomous
-run_phase_or_abort apprentice coverage apprentice "$APPRENTICE_CASES" autonomous
-run_phase_or_abort autonomous autonomous autonomous "$AUTONOMOUS_CASES"
+run_phase_or_abort nursery coverage nursery "$NURSERY_CASES" apprentice autonomous custom
+run_phase_or_abort apprentice coverage apprentice "$APPRENTICE_CASES" autonomous custom
+run_phase_or_abort autonomous autonomous autonomous "$AUTONOMOUS_CASES" custom
+# Last, because it replaces the whole owner object instead of only its tier.
+run_phase_or_abort custom custom custom capability_refusal_matrix
 
 printf '%s\n' "$MATRIX_DIR"

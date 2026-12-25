@@ -116,7 +116,6 @@ import {
   handleCompanionApprovalDecision,
   handleCompanionArtifactPreview,
   handleCompanionEventsStream,
-  handleCompanionUiAudioOutput,
   matchCompanionRelayRoute,
   type CompanionRelayHttpDeps,
 } from './server/companion-relay-routes.js';
@@ -150,6 +149,7 @@ import type {
   FleetGardenChatAdmission,
   GatewayFleetSsoRouter,
 } from '../../boundary/gateway/fleet-sso-router.js';
+import type { CompanionAvatarRoute } from '../../boundary/gateway/companion-avatar-route.js';
 
 const log = createComponentLogger('ApiServer');
 const API_DYNAMIC_JSON_HEADERS = { 'Cache-Control': 'no-store' } as const;
@@ -502,6 +502,8 @@ export interface ApiServerConfig {
   fleetAuthConfirmations?: GatewayFleetConfirmationResolution;
   /** Unified browser origin; the only fleet-mode route to Garden processes. */
   fleetSsoRouter?: GatewayFleetSsoRouter;
+  /** Private avatar files for a browser that may use the companion. */
+  companionAvatars?: CompanionAvatarRoute;
   /**
    * Multi-companion gateways: the ADMIN_TOKEN confirmation-operator route must
    * name the owning companion so the approval is resolved owner-scoped. Single
@@ -520,7 +522,7 @@ export interface ApiServerConfig {
   hubDeviceCompanionId?: string;
   /** Pinned target plus optional per-request Bearer selector entitlement. */
   bearerCompanionRouting?: BearerCompanionRoutingConfig;
-  /** Fleet-SSO exact same-origin Companion UI WebSocket broker (an SSO-only surface). */
+  /** Same-origin Companion UI WebSocket for a signed-in browser or an operator key. */
   companionUiWebSocket?: CompanionUiWebSocketAdapter;
 }
 
@@ -575,6 +577,7 @@ export class ApiServer implements ChannelAdapterPort {
   private fleetAuthChildAssertionRoute?: FleetAuthChildAssertionHttpRoute;
   private fleetAuthConfirmationRoute?: FleetAuthConfirmationResolutionHttpRoute;
   private fleetSsoRouter?: GatewayFleetSsoRouter;
+  private companionAvatars?: CompanionAvatarRoute;
   private confirmationOperatorRequiresCompanionId: boolean;
   private hubDeviceIngress?: GatewayHubDeviceIngressService;
   private hubDeviceCompanionId?: string;
@@ -629,6 +632,7 @@ export class ApiServer implements ChannelAdapterPort {
       ? new FleetAuthConfirmationResolutionHttpRoute(config.fleetAuthConfirmations)
       : undefined;
     this.fleetSsoRouter = config.fleetSsoRouter;
+    this.companionAvatars = config.companionAvatars;
     this.confirmationOperatorRequiresCompanionId = config.confirmationOperatorRequiresCompanionId === true;
     this.hubDeviceIngress = config.hubDeviceIngress;
     this.hubDeviceCompanionId = config.hubDeviceCompanionId;
@@ -790,6 +794,10 @@ export class ApiServer implements ChannelAdapterPort {
     }
     if (this.fleetSsoRouter?.matches(req.url ?? '/')) {
       void this.fleetSsoRouter.handle(req, res);
+      return;
+    }
+    if (this.companionAvatars?.matches(req.url ?? '/')) {
+      void this.companionAvatars.handle(req, res);
       return;
     }
     const requestTargetPath = (req.url ?? '/').split('?', 1)[0] ?? '/';
@@ -1306,15 +1314,6 @@ export class ApiServer implements ChannelAdapterPort {
         log.error('Companion touch stimulus handler failed', { error: toErrorMessage(error) });
         if (canWriteResponse(res)) {
           sendApiError(res, 500, 'internal_error', 'Touch stimulus delivery failed');
-        }
-      });
-      return;
-    }
-    if (route.route === 'audio_output') {
-      void handleCompanionUiAudioOutput(ctx).catch((error) => {
-        log.error('Companion UI audio output handler failed', { error: toErrorMessage(error) });
-        if (canWriteResponse(res)) {
-          sendApiError(res, 500, 'internal_error', 'Companion UI audio output delivery failed');
         }
       });
       return;

@@ -142,6 +142,7 @@ and infrastructure inventory remain external to this public repository.
 - [`docs/runtime/chat-turn-lifecycle.md`](./docs/runtime/chat-turn-lifecycle.md) — anatomy of a turn
 - [`docs/runtime/tool-surface.md`](./docs/runtime/tool-surface.md) — canonical model-facing tools
 - [`docs/security/filesystem-search.md`](./docs/security/filesystem-search.md) — filesystem search compatibility, limits, and cancellation
+- [`docs/channels/embodiment.md`](./docs/channels/embodiment.md) — a companion's body on a screen: the event, her tool, and her private avatar files
 - [`docs/operator/multi-companion.md`](./docs/operator/multi-companion.md) — fleet topology
 - [`docs/apps/satellite-hub.md`](./docs/apps/satellite-hub.md) — Satellite Hub (ESPHome + realtime; not gateway Wyoming)
 - [`docs/tools/evals.md`](./docs/tools/evals.md) — offline eval toolkit
@@ -218,8 +219,8 @@ mise run evals:check
 | Component | Technology |
 |-----------|-----------|
 | Language | TypeScript (strict) |
-| Runtime | Node.js 24 LTS (24.22.1 or newer 24.x) |
-| LLM | `@earendil-works/pi-ai@0.84.4` + `@earendil-works/pi-agent-core@0.84.4` |
+| Runtime | Node.js 24 LTS (24.24.0 or newer 24.x) |
+| LLM | `@earendil-works/pi-ai@1.11.0` + `@earendil-works/pi-agent-core@1.11.0` |
 | Database | PostgreSQL 17 + pgvector (no SQLite) |
 | Garden UI | Svelte 5 |
 | Companion PWA | React + Vite |

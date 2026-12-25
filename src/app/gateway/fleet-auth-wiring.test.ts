@@ -96,7 +96,6 @@ describe('gateway fleet authorization context wiring', () => {
     expect(mainSource).toContain('...(hubDeviceAssertionVerifier ? { hubDeviceAssertionVerifier } : {}),');
     expect(mainSource).toContain('...(fleetAuthPersistence ? { fleetAuthVerifier: fleetAuthPersistence } : {}),');
     expect(mainSource).toContain('...(standaloneHubDeviceAssertions ? { standalone: standaloneHubDeviceAssertions } : {}),');
-    expect(mainSource).toContain('primaryEmbodiments: fleetAuthPersistence.primaryEmbodiments,');
     expect(mainSource).toContain(
       'fleetAuthEscalation: fleetAuthPersistence.escalation,',
     );
@@ -130,7 +129,6 @@ describe('gateway fleet authorization context wiring', () => {
       'options.fleetAuthRequestCapabilityVerifier !== undefined',
       'options.fleetAuthRequestCapabilityReplay !== undefined',
       'options.fleetPortalAuthorization !== undefined',
-      'options.primaryEmbodiments !== undefined',
     ]) {
       expect(apiSurfaceSource).toContain(conjunct);
     }

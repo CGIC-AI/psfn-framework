@@ -82,7 +82,7 @@ Two boundaries keep this page precise:
 - **Shards are not automata** (charter §6.12 / §6.28). A shard is a scoped
   continuation that folds through review; it gets its own page.
 - **The Automata Bus is a separate mechanism** — the findings ledger and its
-  lifecycle machinery, documented on [automata-bus](/openwiki/faculties/automata-bus.md).
+  lifecycle machinery, documented on [automata-bus](automata-bus.md).
   It does not replace the automata page, and it never delegates to or replaces
   the workers described here.
 
@@ -409,7 +409,7 @@ closes; the coordinator then purges them only after proving the promoted
 evidence is durable. The full machinery (proof source, custody, exact-session
 purge saga over journals, journal rolls, channel index, transcript projection,
 turn records, and Redis tail pointers, the Postgres exclusive fence, and the
-audit schema) is documented on the [Automata Bus](/openwiki/faculties/automata-bus.md)
+audit schema) is documented on the [Automata Bus](automata-bus.md)
 page; the automata page records the ownership contract that feeds it:
 
 - `evaluateAutomataRetentionEligibility` requires the proof to match the
@@ -483,7 +483,7 @@ subagent memory candidates ride the **same** shard fold-review queue core uses
 
 ## Configuration and operations
 
-- `config/automata-policy.json` (seed `config/automata-policy.seed.json`) is
+- `automata-policy.json` in the system-data root (seed `config/automata-policy.seed.json`) is
   the owner policy: Bus eligibility, query/reindex/reviewer policy, raw session
   retention, per-class retention, recent-run and operator-mutation limits.
   Loaded/validated by `loadAutomataPolicyConfig` /
@@ -516,9 +516,9 @@ subagent memory candidates ride the **same** shard fold-review queue core uses
 
 ## Related pages
 
-- [/openwiki/faculties/automata-bus.md](/openwiki/faculties/automata-bus.md) — the findings bus this faculty serves
-- [/openwiki/faculties/shards.md](/openwiki/faculties/shards.md) — long-horizon shards (not automata) and their fold review
-- [/openwiki/faculties/icp-intentions.md](/openwiki/faculties/icp-intentions.md) — intention/concern automata
-- [/openwiki/memory/overview.md](/openwiki/memory/overview.md) — the memory layers automata read and propose into
-- [/openwiki/runtime/scheduler.md](/openwiki/runtime/scheduler.md) — scheduler lanes that launch automata
+- [automata-bus.md](automata-bus.md) — the findings bus this faculty serves
+- [shards.md](shards.md) — long-horizon shards (not automata) and their fold review
+- [icp-intentions.md](icp-intentions.md) — intention/concern automata
+- [../memory/overview.md](../memory/overview.md) — the memory layers automata read and propose into
+- [../runtime/scheduler.md](../runtime/scheduler.md) — scheduler lanes that launch automata
 - [/docs/PSFN_PROJECT_CHARTER.md](/docs/PSFN_PROJECT_CHARTER.md) — operator-owned law: §6.11 (subagent), §6.12 (shard), §6.28 (automata)

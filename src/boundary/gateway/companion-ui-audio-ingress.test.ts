@@ -23,6 +23,7 @@ describe('GatewayCompanionUiAudioIngress', () => {
       companionId: '11111111-1111-4111-8111-111111111111',
       onPartial: partial,
       onUtterance: utterance,
+      onProviderError: vi.fn(),
       onError: vi.fn(),
     });
     await session.writePcm(Uint8Array.of(0x01, 0x00, 0xff, 0xff));
@@ -36,11 +37,36 @@ describe('GatewayCompanionUiAudioIngress', () => {
       channels: 1,
       encoding: 'pcm_s16le',
       interimResults: true,
+      earlyWords: true,
     });
     expect(harness.writes).toEqual([Uint8Array.of(0x01, 0x00, 0xff, 0xff)]);
     expect(partial).toHaveBeenCalledWith('hello world');
     await session.stop('badge disconnected');
     expect(harness.endInput).toHaveBeenCalledOnce();
+  });
+
+  it('passes on that what was heard were not words', async () => {
+    const harness = createSttHarness();
+    const partial = vi.fn();
+    const ingress = new GatewayCompanionUiAudioIngress({
+      createConnector: () => harness.connector,
+      maxFrameBytes: 32,
+      maxPendingUtterances: 1,
+      maxTranscriptBytes: 128,
+    });
+    const session = await ingress.start({
+      companionId: '11111111-1111-4111-8111-111111111111',
+      onPartial: partial,
+      onUtterance: vi.fn(async () => undefined),
+      onProviderError: vi.fn(),
+      onError: vi.fn(),
+    });
+
+    harness.emit({ type: 'partial', text: 'mm' });
+    harness.emit({ type: 'partial', text: '' });
+
+    await vi.waitFor(() => expect(partial.mock.calls).toEqual([['mm'], ['']]));
+    await session.cancel('test complete');
   });
 
   it('rejects malformed or oversized PCM before it reaches STT', async () => {
@@ -55,6 +81,7 @@ describe('GatewayCompanionUiAudioIngress', () => {
       companionId: '11111111-1111-4111-8111-111111111111',
       onPartial: vi.fn(),
       onUtterance: vi.fn(async () => undefined),
+      onProviderError: vi.fn(),
       onError: vi.fn(),
     });
 
@@ -82,6 +109,7 @@ describe('GatewayCompanionUiAudioIngress', () => {
       companionId: '11111111-1111-4111-8111-111111111111',
       onPartial: vi.fn(),
       onUtterance,
+      onProviderError: vi.fn(),
       onError,
     });
 

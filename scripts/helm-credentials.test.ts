@@ -35,7 +35,8 @@ const bootstrapKeyMappings: Record<string, string> = parse(readFileSync(join(cha
 const roles = ['apiKey', 'adminToken', 'gatewaySessionHmacKey', 'gatewaySessionIntegrityAuthToken',
   'gatewayCompanionAuthToken', 'backupEncryptionKey', 'satelliteHubApiKey', 'satelliteHubControlToken',
   'homeAssistantToken', 'voxtaAuthToken', 'eidoverseJoinToken', 'providerApiKey', 'openRouterApiKey', 'openAiApiKey',
-  'embeddingApiKey', 'hfToken', 'discordToken', 'deepgramApiKey', 'elevenLabsApiKey', 'falApiKey', 'ntfyToken'];
+  'embeddingApiKey', 'hfToken', 'discordToken', 'deepgramApiKey', 'elevenLabsApiKey', 'speechServerApiKey',
+  'falApiKey', 'ntfyToken'];
 
 function render(values: unknown, command = 'template') {
   const directory = mkdtempSync(join(tmpdir(), 'helm-credentials-'));
@@ -311,6 +312,39 @@ describe('Helm credential installation boundary', () => {
     ]) });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('managed environment');
+  });
+
+  // A plain value is readable in the pod spec and in Helm's release history, so
+  // even a strong one is refused, whatever name fleet-auth.json gives it.
+  it('refuses a Fleet Auth credential as a plain value, whatever its name or strength', () => {
+    const values = validValues();
+    const databaseUrl = new URL('postgresql://fleet_auth_migration@database.example.test/psfn');
+    databaseUrl.password = 'CHANGE_ME';
+    for (const [name, value] of [
+      ['FLEET_AUTH_SESSION_PEPPER', randomBytes(32).toString('hex')],
+      ['FLEET_AUTH_SESSION_PEPPER', 'CHANGE_ME_0123456789-published-value'],
+      ['FLEET_AUTH_SESSION_PEPPER', values.secrets.values.adminToken],
+      ['FLEET_AUTH_TOKEN_ENCRYPTION_KEY', 'a'.repeat(40)],
+      ['FLEET_AUTH_RECOVERY_CREDENTIAL', '$(ADMIN_TOKEN)'],
+      ['FLEET_AUTH_MIGRATION_DATABASE_URL', databaseUrl.href],
+      ['SSO_SALT', randomBytes(32).toString('hex')],
+    ] as const) {
+      const result = render({ ...values, ...fleetAuthValues([{ name, value }]) });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(`(${name}) must use secretRef`);
+      expect(result.stdout + result.stderr).not.toContain(value);
+    }
+  });
+
+  it('accepts the two settings that are not secret as plain values', () => {
+    const settings = [
+      { name: 'API_CORS_ALLOWLIST', value: 'https://companion.example.test' },
+      { name: 'NODE_EXTRA_CA_CERTS', value: '/etc/psfn/ca/ca.crt' },
+    ];
+    const result = render({ ...validValues(), ...fleetAuthValues(settings) });
+    expect(result.status).toBe(0);
+    const env = extractContainerEnv(result.stdout, 'credential-test-psfn-gateway', 'gateway');
+    expect(settings.map(({ name }) => env.get(name)?.value)).toEqual(settings.map(({ value }) => value));
   });
 
   it('preserves distinct Fleet Auth environment references and rejects collisions with a custom provider', () => {

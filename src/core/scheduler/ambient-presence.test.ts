@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../../shared/event-bus.js';
 import { createEligibilityGate } from '../../system/capabilities/eligibility.js';
+import {
+  resetRuntimeChannelEnvelopeLabels,
+  setRuntimeChannelEnvelopeLabels,
+} from '../../system/trust/runtime-channel-labels.js';
 import type { EligibilityGate } from '../../system/capabilities/eligibility.js';
 import { BackgroundMaintenanceRegistry } from './background-maintenance.js';
 import { Scheduler } from './scheduler.js';
@@ -57,7 +61,7 @@ describe('evaluateAmbientPresenceEligibility', () => {
     const nowMs = Date.parse('2026-06-11T06:00:00.000Z');
 
     const decision = evaluateAmbientPresenceEligibility({
-      session: { sessionId: 'api:main', channelType: 'api', timestamp: lastAt },
+      session: { sessionId: 'api:main', channelId: 'api:main', channelType: 'api', timestamp: lastAt },
       recentEntries: [
         entry({ role: 'user', timestamp: lastAt - 60_000 }),
         entry({ role: 'assistant', timestamp: lastAt }),
@@ -83,7 +87,7 @@ describe('evaluateAmbientPresenceEligibility', () => {
   it('blocks notes outside the configured rest window', () => {
     const lastAt = Date.parse('2026-06-10T23:00:00.000Z');
     const decision = evaluateAmbientPresenceEligibility({
-      session: { sessionId: 'api:main', channelType: 'api', timestamp: lastAt },
+      session: { sessionId: 'api:main', channelId: 'api:main', channelType: 'api', timestamp: lastAt },
       recentEntries: [
         entry({ role: 'user', timestamp: lastAt }),
       ],
@@ -102,7 +106,7 @@ describe('evaluateAmbientPresenceEligibility', () => {
     const nowMs = Date.parse('2026-06-11T06:00:00.000Z');
 
     expect(evaluateAmbientPresenceEligibility({
-      session: { sessionId: 'api:main', channelType: 'api', timestamp: lastAt },
+      session: { sessionId: 'api:main', channelId: 'api:main', channelType: 'api', timestamp: lastAt },
       recentEntries: [
         entry({ role: 'user', timestamp: lastAt }),
       ],
@@ -117,13 +121,34 @@ describe('evaluateAmbientPresenceEligibility', () => {
 
   it('blocks public or broadcast session surfaces at the privacy boundary', () => {
     expect(evaluateAmbientPresenceEligibility({
-      session: { sessionId: 'twitter:timeline', channelType: 'api', timestamp: 1 },
+      session: { sessionId: 'twitter:timeline', channelId: 'twitter:timeline', channelType: 'api', timestamp: 1 },
       recentEntries: [entry({ channelId: 'twitter:timeline', role: 'user', timestamp: 1 })],
       nowMs: 10 * 60 * 60_000,
     })).toMatchObject({
       allowed: false,
       reason: 'privacy_boundary',
     });
+  });
+
+  it('knows an operator-labelled public channel from any journal chain of it (ik47b.8)', () => {
+    setRuntimeChannelEnvelopeLabels({ '123456789012345678': { privacy: 'public' } });
+    try {
+      expect(evaluateAmbientPresenceEligibility({
+        session: {
+          sessionId: '123456789012345678#20260610_room_example_222222',
+          channelId: '123456789012345678',
+          channelType: 'discord',
+          timestamp: 1,
+        },
+        recentEntries: [entry({ role: 'user', timestamp: 1 })],
+        nowMs: 10 * 60 * 60_000,
+      })).toMatchObject({
+        allowed: false,
+        reason: 'privacy_boundary',
+      });
+    } finally {
+      resetRuntimeChannelEnvelopeLabels();
+    }
   });
 });
 
@@ -142,6 +167,7 @@ describe('registerAmbientPresenceOperation', () => {
         sessionManager: {
           resolveStartupSessionMetadata: () => ({
             sessionId: 'api:main',
+            channelId: 'api:main',
             channelType: 'api',
             timestamp: nowMs - 30 * 60_000,
             lastRole: 'assistant',
@@ -181,6 +207,7 @@ describe('registerAmbientPresenceOperation', () => {
         sessionManager: {
           resolveStartupSessionMetadata: () => ({
             sessionId: 'api:main',
+            channelId: 'api:main',
             channelType: 'api',
             timestamp: nowMs - 30 * 60_000,
             lastRole: 'system',
@@ -227,6 +254,7 @@ describe('registerAmbientPresenceOperation', () => {
             const latest = persisted.at(-1);
             return {
               sessionId: 'api:main',
+              channelId: 'api:main',
               channelType: 'api',
               timestamp: latest?.timestamp ?? lastAt,
               lastRole: latest?.role ?? 'assistant',
@@ -295,7 +323,7 @@ describe('registerAmbientPresenceOperation', () => {
       registerAmbientOperation({
         scheduler,
         sessionManager: {
-          resolveStartupSessionMetadata: () => ({ sessionId: 'api:main', channelType: 'api', timestamp: lastAt }),
+          resolveStartupSessionMetadata: () => ({ sessionId: 'api:main', channelId: 'api:main', channelType: 'api', timestamp: lastAt }),
           getRecentMessages: () => [
             entry({ role: 'user', timestamp: lastAt }),
           ],

@@ -88,7 +88,7 @@ schema-bound automata prompts, and the system-language template source. Operator
 law is `docs/PSFN_PROJECT_CHARTER.md`; this page documents only the code.
 Source and tests are authority; when prose and code disagree, write the code.
 
-Related pages: [Core Memory](/openwiki/faculties/core-memory.md), [North Star & Values](/openwiki/faculties/north-star-and-values.md), [Prompt Macros](/openwiki/runtime/prompt-macros.md), [Session](/openwiki/runtime/session.md), [Attribution](/openwiki/security/attribution.md).
+Related pages: [Core Memory](../faculties/core-memory.md), [North Star & Values](../faculties/north-star-and-values.md), [Prompt Macros](prompt-macros.md), [Session](session.md), [Attribution](../security/attribution.md).
 
 ## 1. Responsibilities at a glance
 

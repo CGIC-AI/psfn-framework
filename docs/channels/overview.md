@@ -72,13 +72,10 @@ loaded from a manifest into an in-process registry by the **channel backplane**,
 which also owns eligibility gating, voice-provider selection, the
 `satellites.json` claim registry, and the `places.json` world registry. The
 backplane's job is to make every channel surface obey the same lifecycle,
-<!-- openwiki: broken internal link [../channel-plugins.md] file "../channel-plugins.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-identity, and fail-closed rules. See [channel-plugins.md](../channel-plugins.md)
+identity, and fail-closed rules. See [plugins.md](plugins.md)
 for the plugin-declared channel contract, [companion-ui.md](./companion-ui.md) for the PWA surface,
-<!-- openwiki: broken internal link [../chat-turn-lifecycle.md] file "../chat-turn-lifecycle.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-[chat-turn-lifecycle.md](../chat-turn-lifecycle.md) for what happens to a
+[../runtime/chat-turn-lifecycle.md](../runtime/chat-turn-lifecycle.md) for what happens to a
 synthesized message after an adapter accepts it, and
-<!-- openwiki: broken internal link [../eidoverse-hub-integration.md] file "../eidoverse-hub-integration.md" does not exist. Fix the href or restore the target, then delete this comment. -->
 [eidoverse-hub-integration.md](../eidoverse-hub-integration.md) for the
 satellite-hub transport that rides the satellite claim surface.
 
@@ -407,10 +404,11 @@ config, validated fail-closed at load **and** on save
   the testing-harness principal; satellite keys stay pinned), `testingHarness`
   (`principalId` + `tokenRef`, `gardenAdmin`)
 - `plugins` — fail-closed plugin sections (see
-<!-- openwiki: broken internal link [../channel-plugins.md] file "../channel-plugins.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-  [channel-plugins.md](../channel-plugins.md))
+  [plugins.md](plugins.md))
 - `psfnAmica` — `enabled` + optional `defaultIdentity`
-- `companionUi` — `channelPrivacy` (default `private`)
+- `companionUi` — `channelPrivacy` (default `private`) of turns that come
+  from a Satellite Hub's devices; the thread of a signed-in person's own browser is
+  always private
 - `contextEnvelope` — per-channel Context Envelope labels and operator-signed
   classification epochs; a label claiming `classificationSource:
   'operator_confirmed'` is rejected unless a matching invite-only → public

@@ -159,6 +159,7 @@ services:
       PSFN_PROVIDER_API_KEY: ${PSFN_PROVIDER_API_KEY:?run npm run onboard first}
       DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
       ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      SPEECH_SERVER_API_KEY: ${SPEECH_SERVER_API_KEY:-}
       NTFY_BASE_URL: ${NTFY_BASE_URL:-http://operator-alert-sink:3000}
       NTFY_TOPIC: ${NTFY_TOPIC:-local-operator-alerts}
     ports:

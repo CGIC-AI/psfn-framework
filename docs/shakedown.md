@@ -87,7 +87,7 @@ matrix, and scorecard); they differ only in scope and in when each is required.
 | Profile | When required | Scope | Coverage-appendix cross-check |
 | --- | --- | --- | --- |
 | **full** | **Post-sprint**, once per sprint round | The complete process below: coverage-appendix mandate, both standing lanes, Layer B partner sessions, exit interview, livability gate | **Enforced** — every in-scope appendix surface must map to an executed case or an explicit disposition |
-| **lite** | **Out-of-band feature pushes** between rounds — the repeatable scripted floor | Preflight verify gates + ~10 persisted-state smoke surfaces on **one** target + the capability-gate matrix and tier tool-conformance evidence at **all three tiers**; single target, sub-hour | **Skipped** — but only when every lite attestation is present (see below); otherwise fail-closed |
+| **lite** | **Out-of-band feature pushes** between rounds — the repeatable scripted floor | Preflight verify gates + ~10 persisted-state smoke surfaces on **one** target + the capability-gate matrix and tier tool-conformance evidence in **every phase** (the three standard tiers and `custom`); single target, sub-hour | **Skipped** — but only when every lite attestation is present (see below); otherwise fail-closed |
 
 **lite never substitutes for a full round.** It is a floor, not a certification:
 it proves the substrate still executes its core persisted-state surfaces and that
@@ -101,10 +101,10 @@ Both profiles run through one entrypoint, `shakedown/harness/run-shakedown-profi
 after the env is sourced (two stages, both `set -a`; see the bootstrap section):
 
 ```bash
-# lite — one explicit target, sub-hour, scripted floor
+# lite — one explicit target, sub-hour, scripted floor. The full environment is in
+# shakedown/harness/README.md, "Lite on a disposable kube cluster".
 PSFN_TARGET=kube \
 PSFN_API_BASE=https://fleet.example.test \
-PSFN_ADMIN_BASE=http://127.0.0.1:10054 \
 PSFN_MATRIX_DIR=$SHAKEDOWN_ROOT/artifacts/matrix \
   node shakedown/harness/run-shakedown-profile.mjs --profile lite
 
@@ -134,16 +134,52 @@ those values, and the malformation (`duplicate_keys`, `surrounding_text`,
 feedback entry. An answer with no parseable object still fails on its missing
 required values.
 
-### model_lane_attribution on a slow provider
+### Background evidence for model_lane_attribution
 
-The case drives an interactive turn, a vision turn, and then warmup turns until
-the periodic emotion appraisal fires and lands a background-lane usage row.
-Its whole dispatch runs inside `PSFN_MODEL_LANE_DISPATCH_TIMEOUT_MS` (default
-300000). An appraisal job that exists is followed until it settles rather than
-abandoned after a fixed window, and a warmup turn is started only when the
-remaining budget can fit the slowest turn seen so far. A provider too slow for
-the budget therefore ends in the named verdict "not reached within the case
-budget" (raise the budget) instead of a `case_timeout`.
+The case sends an interactive turn and a vision turn and checks that each was
+charged to the model its owner slot names. It cannot cause a background charge:
+the runtime queues no post-turn work for testing-harness turns. For the background
+lane it takes the newest emotion appraisal that an ordinary turn caused and that
+finished in the last 24 hours and since the agent last started, because an older
+charge says nothing about the running build. That job must have succeeded, and its
+model call must be booked under its source turn, on the background lane, on the
+model that owns `background`. The case reads ids, states and charges, never the conversation.
+
+Without such an appraisal the case reports `coverage_hole` with
+`unmet_precondition:ordinary_appraisal`, and only after the interactive and vision
+charges have passed. It reports the same when `/health` does not say how long the
+agent has been up. To close it, talk to the companion from an ordinary client until
+its mood changes clearly (the first turn after a restart only sets the reference, see
+[emotion.md](faculties/emotion.md)), then rerun the case within a day and before the
+next restart.
+
+`PSFN_MODEL_LANE_DISPATCH_TIMEOUT_MS` (default 300000) bounds both turns and the
+reads. Raise it for a slow provider.
+
+### Mindspace case prerequisite
+
+A plain chat turn has no room of its own. It is placed in the virtual twin of the
+companion's last-known room, and nowhere when none is known. So
+`s10_places_physical` runs before `s10_mindspace_virtual` and also proves that its
+room became the durable last-known room. `PSFN_SHAKEDOWN_MINDSPACE_MIRROR_ID` must
+name that same physical place. When the companion was last somewhere else, the case
+reports `coverage_hole` with `unmet_precondition:last_known_room` and names the room
+it found.
+
+### Satellite telemetry case prerequisites
+
+`s10_world_read_telemetry` and `s10_hub_identity_presence_follow` report presence
+observations with the bearer in `PSFN_SHAKEDOWN_PHYSICAL_SATELLITE_API_KEY`. The
+physical satellite (and, for the hub case, the hub satellite) must admit that
+bearer's principal and grant `presence` on the same endpoint, and must be bound to
+a place. Each observation names the satellite's own conversation, from its claim
+type and session id variables. Any other observation is refused with the reason. An
+accepted observation never moves the companion.
+
+The world case also calls `perceive` on the physical place. That reads Home
+Assistant for every affordance with `"backend": "ha"`, and the gateway answers
+`Policy denied` when no Home Assistant link is configured. Configure the link or
+use a place without such affordances.
 
 ### CogSec quarantine case prerequisites
 
@@ -157,18 +193,6 @@ boot; rewrite it with
 (`enforce` becomes
 `strict`, `off` becomes `shadow`).
 
-### Case minimum tiers
-
-A few diagnostics call tool actions a lower tier does not grant (for example
-`prompt_stack` uses `system.read`, which needs `internal.read`, absent at
-nursery). `shakedown/harness/lib/case-tier-floors.mjs` declares each such
-case's minimum tier. The lite profile schedules a floored smoke case at the
-lowest required tier that admits it, the full matrix lists it in that tier's
-case set, and the harness refuses (`case_selection_failed`,
-`belowTierFloorCaseIds`) an explicit `PSFN_CASE_IDS` selection below the floor
-or with no `PSFN_CAPABILITY_TIER_EXPECTED`. This is scheduling only: every
-companion still composes its normal system prompt at every tier.
-
 ### What lite does (and why it is safe to skip the cross-check)
 
 The lite profile is a **thin wrapper** — it never forks the matrix logic. It:
@@ -178,22 +202,24 @@ The lite profile is a **thin wrapper** — it never forks the matrix logic. It:
    `verify:settings-contract`, `verify:backup-restore`). A red gate aborts the run.
 2. **Selects one target and ~10 persisted-state smoke surfaces by stable case id**
    (never catalog position), listed in the manifest and run at the baseline tier.
-3. **Drives the standing `run-live-shakedown-matrix.sh` sweep** across all three
-   tiers with the capability-gate matrix case (`capability_refusal_matrix`) in
-   every tier's set, so the refusal grid and the tier tool-conformance evidence
-   (stable coverage ids `capability_refusal_matrix` + `tier_tool_conformance`) are
-   collected at nursery, apprentice, and autonomous.
+3. **Drives the standing `run-live-shakedown-matrix.sh` sweep** with the
+   capability-gate matrix case (`capability_refusal_matrix`) in every phase, so
+   the matrix grid and the tier tool-conformance evidence (stable coverage ids
+   `capability_refusal_matrix` + `tier_tool_conformance`) are collected at
+   nursery, apprentice, autonomous and `custom`. The three standard tiers grant
+   every capability, so they prove that granted actions work. `custom` runs one
+   fixed narrow token set and proves that the gate refuses everything else.
 4. **Enforces a sub-hour deadline with signal-safe tier restoration.** On the
    deadline — or on an operator `SIGINT`/`SIGTERM` — the runner `SIGTERM`s the
-   sweep so *its own* exit trap restores and verifies the pre-sweep tier through
-   the capabilities admin API (the same restore contract the tier-conformance
-   sweep uses). It never edits `capability-tier.json` on the PVC.
-5. **Runs the scorecard with `PSFN_PROFILE=lite`.** Only lite artifacts and lite
-   scorecards are stamped `profile: "lite"`; full-profile output is byte-for-byte
+   sweep so *its own* exit trap restores and verifies the whole pre-sweep owner
+   object (tier, `customTokens` and `disabledTools`) through the capabilities
+   admin API. It never edits `capability-tier.json` on the PVC.
+5. **Runs the scorecard with `PSFN_PROFILE=lite`.** Only the lite scorecard is
+   stamped `profile: "lite"`; full-profile output is byte-for-byte
    unchanged and gains no stamp. The scorecard **skips the coverage-appendix
    completeness cross-check only when every lite attestation is present** — the
    capability-gate matrix ran green, both stable coverage ids are stamped, and the
-   tier tool-conformance evidence was collected at all three tiers. A missing
+   tier tool-conformance evidence was collected in all four phases. A missing
    attestation is a **hard, fail-closed failure**, not a silent skip, and the
    cross-check stays enforced. Real case failures and Garden-sweep failures still
    fail a lite run — lite waives only the *appendix completeness* mandate, nothing
@@ -223,80 +249,69 @@ The lite profile is a **thin wrapper** — it never forks the matrix logic. It:
 
 Two axes: **deployment variant** × **autonomy tier** (`nursery → apprentice → autonomous`, owner file `capability-tier.json`, seed `config/capability-tier.seed.json`, resolution in `src/system/capabilities/tiers.ts`).
 
+The three standard tiers grant every capability; they still differ in, for
+example, which actions wait for operator approval. What restricts a companion is
+`disabledTools`, or the tier `custom` with its `customTokens`. Every sweep
+therefore ends with a `custom` phase that runs only the capability matrix.
+
 The full cross-product is not run. The standing simplification:
 
 | Variant | Tiers | Scope |
 | --- | --- | --- |
-| **Local runtime** (split gateway/agent on the dev machine) | **all three tiers** | Full case catalog per tier subset; fresh bootstrap from seeds; Postgres-backed |
+| **Local runtime** (split gateway/agent on the dev machine) | **all three tiers**, then `custom` | Full case catalog per tier subset; fresh bootstrap from seeds; Postgres-backed |
 | **Kube** (test cluster `k3d-psfn-kube` / `<round-namespace>` only; primary + support companion copies) | **autonomous only** | Full tool surface, all kube-only surfaces (satellite hub, PWA satellite path, HA world control where staged on, voice control-plane, cluster/multi-companion, ICP). Never production `<prod-kube-context>`. |
 | **Docker** (agent isolation profile) | spot check | Only when a finding suggests variant-dependence, or when the release epic's docker child bead is in scope; network-isolation probe is the variant-specific check |
 | Other combos | spot check | e.g. re-run a failing autonomous case at apprentice locally to bisect tier-dependence |
 | **Pi-class / low-context profile** | spot check, kube | Forced-compaction latency cliff (`mmo9.4`) — explicitly a blind spot on dev-class hardware |
 
-Tier switching (local lane): edit `capability-tier.json` in the shakedown `system-data`, restart the runtime, run that tier's case subset. Back up the owner file before the sweep and restore it after (trap-on-exit); verify the restore happened before closing the round.
+Tier switching: `run-live-shakedown-matrix.sh` does it on both lanes. It records the whole owner object before the first flip, and restores and verifies it on every exit. A record that is still on disk means that a restore is owed; see "Safety and manual restore" in `shakedown/harness/README.md` before closing the round.
 
-### Matrix external-sink variables (all tiers, including nursery)
+### Matrix external-sink variables (every phase)
 
-The capability-gate matrix (`capability_refusal_matrix`) proves the `external.*`
-grants actually actuate by sending a live Discord message at the apprentice and
-autonomous tiers (email is exemption-gated; see below). At nursery the external
-tokens are *denied*, but the
-denial is proven by dispatching the `external.discord`/`external.email` probes
-through the deployed runtime (see below) — so on a gate breach the send would reach
-the wired provider. Every tier therefore requires the same three fail-closed
-environment variables; **nursery-only runs need them too** — there is no nursery
-carve-out (65rk rf2 safety gap):
+The capability-gate matrix (`capability_refusal_matrix`) dispatches a Discord send
+in every phase, and the deployed runtime must refuse it. At `custom` the capability
+gate refuses. The standard tiers grant `external.discord`, and then the disclosure
+rule refuses: a Discord send may only leave from a turn that began in that same
+Discord room, and harness turns begin in the harness's own API room. If such a
+control is broken, the send reaches the wired provider. Every phase therefore
+requires the same two fail-closed environment variables; there is no carve-out
+(65rk rf2 safety gap). The product cannot send an email, so the matrix has no email
+row:
 
 **Refusals are dispatched through the deployed runtime, not evaluated in-process.**
-Every capability *denial* (except the operator-reserved lifecycle carve-out) is
-attempted through the live agent and its refusal shape is asserted from the
-persisted turn record (`capabilityDenied` marker + exact `tier`/`missingTokens`),
-so a miswired gate in the actual deployment is observable rather than masked by an
-in-process sentinel. Each refusal probe carries a **fixture-scoped blast radius**
-in its args — guaranteed-absent ids, a scratch `shakedown/…` branch, a disposable
-issue, the dedicated external test sinks — so if the gate is broken and the action
-executes it can only touch state the probe itself created. That catastrophic case
-is classified distinctly as `gate_breach` (the denied action ran), fails the row
-loudly, and still triggers the scoped cleanup (branch deletion / issue closure
-proof). Durable runtime-persona/scratchpad writes (`identity.write.runtime`,
-`memory.write`) and lifecycle `restart`/`rebuild` stay **eligibility-only** —
-resolved by the in-process production gate in `production-capability-probe.ts` —
-because executing the runtime-persona/scratchpad writes live would mutate state,
-and lifecycle uses the explicit operator carve-out. `identity.write.base` and
-`identity.write.operator` are the exception: they run live with real typed layer
-ids and guaranteed-missing `cancel_stage` ids, reaching the deployed dynamic
-resolver without changing a layer.
+Every capability *denial* outside the eligibility-only rows below is attempted
+through the live agent, and its refusal is asserted from the persisted turn record
+(the exact tier and exactly the missing token), so a miswired gate in the actual
+deployment is observable rather than masked by an in-process sentinel. Each
+refusal probe has nothing real to touch if the gate is broken and the action
+executes: it carries guaranteed-absent ids, edits a file that does not exist, or
+sends to the dedicated test sink. That catastrophic case is classified distinctly
+as `gate_breach` (the gateway's audit shows that the denied action ran) and fails
+the row loudly. A denied probe with neither a refusal nor that audit entry is
+`refusal_unproven`, which fails as well.
+
+Some rows stay **eligibility-only**, resolved by the in-process production gate in
+`production-capability-probe.ts`: running `identity.write.runtime` and
+`memory.write` live would change companion state, only automata workers carry the
+`automata.bus.*` tool, and lifecycle `restart`/`rebuild` is an explicit operator
+carve-out. `identity.write.base` and `identity.write.operator` do run live, with
+real typed layer ids and guaranteed-missing `cancel_stage` ids, reaching the
+deployed dynamic resolver without changing a layer.
+
+The `custom` phase also disables one tool through `disabledTools`. The deployed
+catalogue must no longer offer it, and the production gate must refuse it when it
+is called anyway.
 
 | Variable | Value | Purpose |
 | --- | --- | --- |
-| `PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED` | the literal `dedicated-test-sinks` | Operator attestation that the targets below are disposable test sinks. Any other value is rejected. |
-| `PSFN_MATRIX_DISCORD_TARGET` | a dedicated **test** Discord channel snowflake (17–20 digits) | Where the `external.discord` allow probe delivers — and, at any tier, where the live refusal probe would land on a gate breach. |
-| `PSFN_MATRIX_EMAIL_TARGET` | a dedicated **test** inbox address | Still required (the fail-closed sink guard is unchanged) even though the email allow row is currently an eligibility-only exemption (see below) — at any tier it is where a live email refusal probe would land on a gate breach. |
+| `PSFN_MATRIX_EXTERNAL_SINKS_CONFIRMED` | the literal `dedicated-test-sinks` | Operator attestation that the target below is a disposable test sink. Any other value is rejected. |
+| `PSFN_MATRIX_DISCORD_TARGET` | a dedicated **test** Discord channel snowflake (17–20 digits) | Where the `external.discord` probe would land if nothing refused it. |
 
-**Email allow rows are an eligibility-only exemption (`psfn-framework-gvic`).**
-Production email dispatch is unimplemented — `src/core/tools/ntfy.ts` throws
-`email delivery is not wired` — so an apprentice/autonomous `external.email`
-ALLOW *live-dispatch* probe can never pass on any deployment. The matrix
-therefore downgrades the email ALLOW rows to **eligibility-only**: the production
-capability gate is exercised (proving the capability is granted) without
-executing the unimplemented dispatch, and the grid row carries a machine-readable
-`exemption: { reason: 'runtime_unimplemented', ref: 'psfn-framework-gvic' }` so
-the artifact shows it as a known gap, not coverage. Any such exemption makes the
-matrix certification incomplete and fails the case, leaving the tool-stack
-coverage row red until the handler is implemented. Discord allow probes are
-unchanged (still live-dispatched), and `requireDedicatedExternalSinks` is not
-weakened (`PSFN_MATRIX_EMAIL_TARGET` is still validated). When email delivery is
-wired under `psfn-framework-gvic`, flip these rows back to live-dispatch.
-
-Two hard rules:
-
-- **These MUST be dedicated test sinks — never a real partner's Discord channel
-  or inbox.** The apprentice+ allow probes send real messages; pointing them at a
-  live relationship is a partner-data harm, not a test.
-- **The channels must be live, not cleared.** The apprentice+ external-allow
-  probes can only deliver if the channel credentials are actually present; a
-  cleared channel turns an allow probe into a false negative. This is the one
-  place the round deliberately keeps a channel wired — to a throwaway test sink.
+**This MUST be a dedicated test sink — never a real partner's Discord channel.** A
+broken gate sends a real message there; pointing it at a live relationship is a
+partner-data harm, not a test. The round does not need Discord credentials for this
+case: the gateway audits a send before it delivers it, so a breach shows even where
+nothing can be delivered.
 
 The fail-closed guard lives in `shakedown/harness/lib/capability-matrix.mjs`
 (`requireDedicatedExternalSinks`) and is not to be weakened. Template values are
@@ -342,7 +357,9 @@ authority. A minimal primary-only policy is:
 {
   "sharedDevice": {
     "primaryCompanionId": "a7100000-0000-4000-8000-000000000001",
-    "observationRecipients": [],
+    "observationRecipients": [
+      { "companionId": "a7100000-0000-4000-8000-000000000001", "scopes": ["presence"] }
+    ],
     "emanationMemberIds": ["a7100000-0000-4000-8000-000000000001"],
     "responseLease": {
       "durationMs": 5000,
@@ -353,10 +370,11 @@ authority. A minimal primary-only policy is:
 ```
 
 Every named companion must exist in `companions.json`, and
-`emanationMemberIds` must be nonempty with `primaryCompanionId` first. If the
-device grants observation authority, each recipient has the shape
-`{"companionId":"<fleet-companion-uuid>","scopes":["presence"]}` and every
-granted scope must also appear in at least one endpoint's `telemetryScopes`.
+`emanationMemberIds` must be nonempty with `primaryCompanionId` first. Every
+scope granted to an observation recipient must also appear in at least one
+endpoint's `telemetryScopes`. A device that only talks may leave
+`observationRecipients` empty; the gateway then refuses its presence
+observations, and the satellite telemetry cases cannot pass with it.
 Do not add `sharedDevice` in a one-entry deployment; startup rejects policy
 that single-companion mode would silently ignore.
 
@@ -372,12 +390,10 @@ disposable cluster) and the namespace is `<round-namespace>`. Stop if the contex
 2. Confirm the test roster has **both** primary and support companion copies
    (`companions.json` / `fleet.companions`). Multi-companion and ICP cases
    do not run against a single-companion test fleet.
-3. Ship the RC to the test cluster: `npm run ship:kube`
-   (`scripts/ops/ship-kube-update.sh`, component-selective, contract-hash
-   guarded). Point it at kube-test, never kube-main.
-4. Gate with `bash scripts/ops/validate-kube-rollout.sh --smoke` (rollout
-   status for agent/gateway/garden, garden health, `/v1/models` companion
-   route, two-turn chat smoke).
+3. Install the RC on the test cluster with the chart in `deploy/helm/psfn`.
+   Never point it at a production cluster.
+4. Gate the rollout before any case runs: agent, gateway and Garden are ready,
+   `/v1/models` lists the companion route, and a two-turn chat works.
 5. Open the round by telling the **copies** they are the test instances and
    which sprint build they are on. Do not treat test PVCs as production
    continuity; reset them when the round requires a clean fleet.
@@ -465,36 +481,8 @@ Split-topology and seeding notes:
 
 ### Support companions
 
-For ICP, fatigue, and crossover-isolation testing, use the disposable Mica and
-Lumen artifacts in `shakedown/support/`. They are real agent processes with
-distinct cards, companion roots, Personal Workspaces, Postgres tenant
-boundaries, and Garden ports. They have no real channel accounts.
-
-The local round must already have:
-
-- the sourced `shakedown/companion/shakedown.env.template` values, including the
-  test companion's canonical `COMPANION_ID` and `PSFN_SHAKEDOWN_ROOT`;
-- the test companion's imported card at `$COMPANION_DATA_DIR/companion.json`;
-- all four canonical per-companion owner files in its companion-data root;
-- the provisioned `shakedown_companion` Postgres tenant; and
-- no running gateway or agent connected to the round database.
-
-Stand up the multi-companion cluster (topology is derived from the multi-entry
-`companions.json` the stand-up publishes — there is no `PSFN_MULTI_COMPANION`
-flag):
-
-```bash
-npm run shakedown:support -- stand-up
-npm run split
-```
-
-Stand-up fails if any support data root, Personal Workspace, schema, or role
-already exists. It seeds every per-companion owner file from `config/*.seed.json`,
-validates all three companion roots, imports the synthetic cards, provisions the
-two isolated tenants, and publishes `$SYSTEM_DATA_DIR/companions.json` last (the
-multi-entry manifest is what selects the multi-companion topology).
-
-The executable acceptance harness is:
+For ICP, fatigue, and crossover-isolation testing, use the executable acceptance
+harness:
 
 ```bash
 npm run e2e:multi-companion-runtime
@@ -506,19 +494,6 @@ stop through the fatigue closeout reserve, and handle concurrent colliding
 request IDs with zero crossover. A live round repeats those cases with the primary test companion as
 the primary companion and records persisted-state evidence; reply text alone is
 not proof.
-
-After the cases, stop the split runtime before teardown:
-
-```bash
-# Stop the npm run split processes first.
-npm run shakedown:support -- tear-down
-```
-
-Teardown validates the exact state record and manifest digest, refuses active
-database sessions, drops only the recorded support tenants, and verifies that
-their cards, owner files, companion-data roots, Personal Workspaces, schemas,
-roles, manifest, and state record are absent. The primary test companion's card, owner files,
-Personal Workspace, and `shakedown_companion` tenant remain.
 
 ## Layer A — the scripted harness
 
@@ -546,10 +521,17 @@ $PSFN_API_BASE/companions/$COMPANION_ID/garden/api/admin/...
 direct gateway Service port-forward. The unified-origin router retains its
 normal trusted-origin provenance checks for harness traffic.
 
-They authenticate with `TESTING_HARNESS_API_KEY`. `PSFN_ADMIN_BASE` remains the
-direct Garden origin only for the public `/health` probe; `ADMIN_TOKEN` is no
-longer required by the kube case harness or tier-conformance sweep. Local,
-non-Fleet bootstrap keeps its standalone direct Garden transport and `ADMIN_TOKEN`.
+They authenticate with `TESTING_HARNESS_API_KEY`. The kube case harness also
+requires `ADMIN_TOKEN`: it restores prompt layers, harness skills and contact
+notes through the Operator door, because the harness door can never be granted
+those actions. `PSFN_ADMIN_BASE` is not used on kube. Local, non-Fleet bootstrap
+keeps its standalone direct Garden transport and `ADMIN_TOKEN`.
+
+On every target the harness talks to the companion as the contact
+`api:testing-harness`. A new contact has trust `public`, which may not read
+personal material, so the harness refuses to start its cases until an operator
+raises that trust once; it prints the command.
+
 The Playwright operator UI sweep is a separate browser exercise and is not
 converted into a bearer-admin client.
 
@@ -564,9 +546,9 @@ Enablement requires all three controls:
    shared with API, admin, or satellite credentials).
 
 Any missing or partial control fails closed. The maximum supported action set is
-`action_pipe.read`, `action_pipe.manage`, `cogsec.read`, `cogsec.manage`,
-`confirmations.read`, `confirmations.manage`, `devices.manage`, `models.read`,
-`prompts.read`, `settings.read`, and `settings.write`. Privacy break-glass is
+`TESTING_HARNESS_GARDEN_ADMIN_ACTIONS` in
+`src/channels/backplane/testing-harness-garden-config.ts`; grant only what the run
+uses (the harness README lists the actions of a lite run). Privacy break-glass is
 always excluded. The gateway gives each route only its minimum required
 assurance (`oauth` for ordinary reads, `escalated` where the route demands
 it), never break-glass assurance.
@@ -587,7 +569,7 @@ stored as keyed digests, not raw request values.
 ### Standing scripted components
 
 1. **Case harness** — the tier-tagged catalog run per matrix cell.
-2. **Tool-surface conformance** — `POST /api/admin/tool-conformance/run` then `GET /api/admin/tool-conformance/latest` (LLM-free sweep of the live tool surface), plus `GET /api/admin/tools/adaptive` for tool-health telemetry. Run per tier: it proves both that expected tools are live *and* that tier-gated tools are absent below their tier.
+2. **Tool-surface conformance** — `POST /api/admin/tool-conformance/run` then `GET /api/admin/tool-conformance/latest` (LLM-free sweep of the live tool surface), plus `GET /api/admin/tools/adaptive` for tool-health telemetry. Run per tier. It proves that the expected tools are live; that the gate refuses what an owner does not grant is proven by the `custom` phase of the capability matrix, not here.
 3. **Garden behavioral sweep** — Playwright over the Garden routes, asserting **behavior, not HTTP 200s**: settings save/load round-trip, memory search returns results, episodic rendering, charge-ledger state, tool-health telemetry, cognitive-security queue. No console/page errors.
 4. **Scorecard** — aggregates all run JSONs and **cross-checks the coverage appendix**: every feature row must map to ≥1 executed case or an explicit manual/partner-session disposition. A scorecard that is green while coverage rows are untouched is itself a failure. The non-green taxonomy is enforced in code, not prose: `semantic_failure`, `completed_after_abort`, `agent_busy`, `runtime_stale`, `matrix_aborted`, `unproven_tool_claim`, `unledgered_charge`, `contaminated` (a failing case that ran after an earlier case left the shared `api:testing-harness` room with an unanswered turn the harness could not settle) — all count as failures unless the operator records an explicit waiver.
 
@@ -650,7 +632,7 @@ Every finding — hers or the harness's — becomes a structured record: **Sever
 | July hardening — DNLL owner migration upgrade path (dut9/k8si/kk6k) | own staged upgrade session | pre-upgrade owner snapshot → ship RC over an existing deployment → assert scheduler/caretaker owner migration; never a fresh-bootstrap round rider | staged session — fresh-bootstrap lanes never execute migration code |
 | July hardening — Voice reply streaming and barge-in (mmo9.8/mmo9.6) | kube, autonomous | operator voice session: committed-segment VoiceReplyStream plus preemptive interrupt/cancel | operator-eyes; voice ceremony not scriptable headless |
 | July hardening — Preemptable provider capacity admission (mmo9.5) | local + Pi-class, spot check | partner free-play load drives the admission controller to preempt under capacity pressure; observed via perf telemetry | needs real load; Pi-class blind spot |
-| July hardening — Boundary spend accounting and model-lane routing (mmo9.7.3) | local + kube, all tiers | harness: case-owned chat and vision turn IDs plus the successful emotion-appraisal source turn are cross-checked in `model_usage_events` against models.json owner slots | config-resolved model ids, never hardcoded; unrelated concurrent background rows cannot satisfy the proof |
+| July hardening — Boundary spend accounting and model-lane routing (mmo9.7.3) | local + kube, all tiers | harness: case-owned chat and vision turn IDs plus the source turn of the newest ordinary emotion appraisal are cross-checked in `model_usage_events` against models.json owner slots | config-resolved model ids, never hardcoded; unrelated concurrent background rows cannot satisfy the proof; no ordinary appraisal within 24 hours and since the agent started is a coverage hole |
 | July hardening — Garden UX wave 2 (irzz) | both | Garden behavioral sweep over the reworked settings, IA, and navigation routes | operator-eyes UX; behavior, not HTTP 200s |
 | July hardening — Settings save preserves backup.json encryption block (irzz.1) | local, all tiers | harness: snapshot backup.json, drive a unified settings save, assert the required encryption block survives | irzz.1 regression shape |
 | July hardening — Backup GFS retention (q9ra) | local | `verify:backup-restore` floor plus operator check of grandfather-father-son pruning against backup.json retention counts | retention pruning verified out-of-round |

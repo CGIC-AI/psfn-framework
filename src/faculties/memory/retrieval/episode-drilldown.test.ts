@@ -152,6 +152,7 @@ describe('retrieveEpisodeDrilldown', () => {
     expect(listMemberships).toHaveBeenCalledWith('root', {
       direction: 'both',
       limit: 10,
+      offset: 0,
     });
 
     const formatted = formatEpisodeDrilldown(result!);

@@ -17,10 +17,13 @@ import type {
 } from '../../faculties/values/store.js';
 import type {
   ObservabilityCallType,
-  PostTurnActionCandidate,
   ReflectionScopeHint,
+  SubstrateMessage,
 } from '../../shared/contracts/runtime.js';
+import type { PostTurnActionHandlerResult } from '../agent/post-turn-action-runtime.js';
 import type { ConversationScope } from '../session/conversation-scope.js';
+import { getCapturedSessionOwnerIdentity } from '../session/manager/captured-session-owner.js';
+import { hasRecentFreeTimePartnerActivity } from './free-time-activity.js';
 import {
   DEFERRED_REFLECTION_ACTION_KIND,
   type ReflectionAgent,
@@ -49,9 +52,10 @@ import {
   ReflectionDailyJournalStore,
   ReflectionProcessLogStore,
   type ReflectionDailyJournalEntry,
+  type ReflectionProcessLogEntry,
   type ReflectionSubstrateContext,
 } from '../../persistence/journals/reflection-substrate.js';
-import { isBusyTurnError } from '../../system/lifecycle/turn-contention.js';
+import { isBusyTurnError, isPreemptedTurnError } from '../../system/lifecycle/turn-contention.js';
 import { stripBenignZeroWidthFormatting } from '../cogsec/memory-candidacy.js';
 import {
   emitHealthEvent,
@@ -126,6 +130,7 @@ import {
 import {
   isRecoverableEvidenceGroundingExhaustion,
   REFLECTION_EVIDENCE_GROUNDING_DEGRADATION,
+  ReflectionToolTurnSpentError,
   resolveCompletedGroundingDegradation,
   type ReflectionEvidenceDegradation,
 } from './reflection-template-runtime/evidence-grounding-recovery.js';
@@ -137,7 +142,6 @@ import {
 
 const log = createComponentLogger('ReflectionTemplates');
 
-const DEFERRED_REFLECTION_RUN_TASK_PREFIX = 'reflection-run:deferred:';
 const LEGACY_DEFERRED_REFLECTION_TASK_PREFIX = 'reflection:deferred:';
 const MIN_SCHEDULED_TEMPLATE_GAP_MS = 60_000;
 const TEMPLATE_EXECUTION_BURST_WINDOW_MS = 60_000;
@@ -150,6 +154,25 @@ const TEMPLATE_EXECUTION_BURST_LIMIT = 4;
 const TEMPLATE_EXECUTION_COOLDOWN_MS = 10 * 60_000;
 
 type ReflectionRequestSource = 'manual' | 'scheduled';
+
+/** What a deferred run has done so far. In memory only; `toolTurnSpent` is also in the queued action. */
+interface ReflectionRunProgress {
+  /** The tool turn has started a tool. It may have acted, so it is not repeated. */
+  toolTurnSpent: boolean;
+  /** The finished tool turn, used again when a later step was cut off. */
+  toolTurn?: Awaited<ReturnType<ReflectionAgent['handleMessage']>>;
+  interruptedAt?: number;
+  /** Where the current attempt stands in the process log, once it has started. */
+  startedEntry?: ReflectionProcessLogEntry;
+}
+
+interface DeferredReflectionRunOptions {
+  /** The run's entry in the durable queue, which counts its attempts. */
+  dedupeKey?: string;
+  requestedSource?: ReflectionRequestSource;
+  toolTurnSpent?: boolean;
+}
+
 type ReflectionDeliberationExecutionResult = {
   reflection: string;
   metadata: ValuesDeliberationMetadata;
@@ -162,15 +185,14 @@ export interface ReflectionTemplateRuntime {
   initialPolicy: ReflectionPolicy;
   runTemplateNow(
     templateId: string,
-    options?: {
-      deferIfBusy?: boolean;
-      conversationScope?: ConversationScope;
-    },
+    options?: { conversationScope?: ConversationScope },
   ): Promise<ReflectionRunTemplateResult>;
-  runDeferredTemplate(
+  runDeferredTemplate(templateId: string, options?: DeferredReflectionRunOptions): Promise<void>;
+  /** When a deferred run should not start yet: why, and when to look again. */
+  resolveDeferredRunWait(
     templateId: string,
-    options?: { actionId?: string; requestedSource?: ReflectionRequestSource },
-  ): Promise<void>;
+    options?: DeferredReflectionRunOptions,
+  ): PostTurnActionHandlerResult | null;
   syncReflectionTasks(): void;
 }
 
@@ -202,7 +224,8 @@ export function createReflectionTemplateRuntime(
   const reflectionDailyJournal = new ReflectionDailyJournalStore(resolveReflectionDailyJournalsDir(dataDir));
   const reflectionProcessLog = new ReflectionProcessLogStore(resolveReflectionProcessLogsDir(dataDir));
   const initialPolicy = store.load();
-  const pendingDeferredTemplates = new Set<string>();
+  /** By dedupe key: a deferred run is its entry in the durable queue. */
+  const deferredRunProgress = new Map<string, ReflectionRunProgress>();
   const lastScheduledRunAt = new Map<string, number>();
   const templateExecutionHistory = new Map<string, number[]>();
   const templateExecutionCooldownUntil = new Map<string, number>();
@@ -549,12 +572,6 @@ export function createReflectionTemplateRuntime(
   ): { initiatorSurface: string; initiatedBy: string; reason: string } => {
     if (requestedSource === 'manual') {
       switch (source) {
-        case 'deferred_scheduler':
-          return {
-            initiatorSurface: 'tool:schedule',
-            initiatedBy: 'companion',
-            reason: 'Manual reflection run deferred to the scheduler while the runtime was busy',
-          };
         case 'deferred_post_turn':
           return {
             initiatorSurface: 'tool:schedule',
@@ -572,12 +589,6 @@ export function createReflectionTemplateRuntime(
     }
 
     switch (source) {
-      case 'deferred_scheduler':
-        return {
-          initiatorSurface: 'scheduler:reflection_template',
-          initiatedBy: 'scheduler',
-          reason: 'Scheduled reflection resumed after busy runtime deferral',
-        };
       case 'deferred_post_turn':
         return {
           initiatorSurface: 'scheduler:reflection_template',
@@ -593,8 +604,6 @@ export function createReflectionTemplateRuntime(
         };
     }
   };
-
-  const preemptionCounts = new Map<string, number>();
 
   const emitReflectionHealthDegradation = async (
     subject: string,
@@ -838,10 +847,50 @@ export function createReflectionTemplateRuntime(
     };
   };
 
-  const executeTemplate = async (
+  /**
+   * The one turn of a run that has tools. From its first tool on it may have acted, so it runs to that
+   * point at most once, and a finished turn is kept for the next attempt (psfn-framework-62lqz).
+   */
+  const runToolTurn = async (
+    message: SubstrateMessage,
+    progress: ReflectionRunProgress,
+  ): Promise<NonNullable<ReflectionRunProgress['toolTurn']>> => {
+    if (progress.toolTurn) return progress.toolTurn;
+    if (progress.toolTurnSpent) throw new ReflectionToolTurnSpentError();
+    // Without a bus nobody sees the tools start, so the turn counts as spent right away.
+    progress.toolTurnSpent = runtimeOptions.eventBus === undefined;
+    const stopWatching = runtimeOptions.eventBus?.on('agent.tool.start', ({ channelId }) => {
+      if (channelId === message.channelId) progress.toolTurnSpent = true;
+    });
+    try {
+      progress.toolTurn = await agentLoop.handleMessage(message);
+      return progress.toolTurn;
+    } finally {
+      stopWatching?.();
+    }
+  };
+
+  /** A restart goes on with a run that has started and has no end in the process log. */
+  const recordFailedRun = (startedEntry: ReflectionProcessLogEntry, error: unknown): void => {
+    try {
+      reflectionProcessLog.append({
+        ...startedEntry,
+        stage: 'failed',
+        createdAt: new Date(Date.now()).toISOString(),
+        error: String(error),
+      });
+    } catch (processLogError) {
+      log.warn(`Reflection "${startedEntry.templateId ?? ''}" process-failure log persistence skipped`, {
+        error: String(processLogError),
+      });
+    }
+  };
+
+  const executeAttempt = async (
     template: ReflectionTemplate,
     options: {
       requestedSource?: ReflectionRequestSource;
+      progress: ReflectionRunProgress;
       /**
        * E1.7: explicit ConversationScope the reflection reflects over. A group
        * scope makes the reflection reflect on the ROOM (room-scoped context and
@@ -849,9 +898,10 @@ export function createReflectionTemplateRuntime(
        * keeps the pre-E1.7 canonical-contact reflection behavior byte-identical.
        */
       conversationScope?: ConversationScope;
-    } = {},
-    source: ReflectionExecutionSource = 'scheduled',
-  ): Promise<Omit<ReflectionRunTemplateResult, 'queued' | 'queuedVia' | 'deferredAction'>> => {
+    },
+    source: ReflectionExecutionSource,
+  ): Promise<Omit<ReflectionRunTemplateResult, 'queued'>> => {
+    delete options.progress.startedEntry;
     assertTemplateExecutionAllowed(template.id, source);
 
     const requestedSource = options.requestedSource ?? (source === 'manual' ? 'manual' : 'scheduled');
@@ -985,14 +1035,16 @@ export function createReflectionTemplateRuntime(
     const reflectionCreatedAt = new Date(Date.now()).toISOString();
     let dailyReviewEvidenceScope: DailyReviewEvidenceScope = { kind: 'companion' };
     if (reflectionGroupScope) {
-      dailyReviewEvidenceScope = { kind: 'group', sessionId: reflectionGroupScope.channelId };
-    } else if (
-      reflectionGroundingContactId
-      && reflectionContactResolution.diagnostics.primarySessionId
-    ) {
+      const { channelId } = reflectionGroupScope;
+      dailyReviewEvidenceScope = {
+        kind: 'group',
+        channelId,
+        sessionId: runtimeOptions.sessionManager?.resolveSessionOfSourceChannel(channelId) ?? channelId,
+      };
+    } else if (reflectionGroundingContactId && reflectionContactResolution.contactSession) {
       dailyReviewEvidenceScope = {
         kind: 'contact',
-        sessionId: reflectionContactResolution.diagnostics.primarySessionId,
+        ...reflectionContactResolution.contactSession,
         canonicalContactId: reflectionGroundingContactId,
       };
     }
@@ -1072,9 +1124,32 @@ export function createReflectionTemplateRuntime(
       workerExecution: createWorkerExecutionPolicy(WHISPER_WORKER_LANE),
     };
 
+    // Recorded before the tool turn: a restart must know that this run has started and may have acted.
+    const processId = buildReflectionProcessId(`${template.id}-${source}`);
+    try {
+      options.progress.startedEntry = reflectionProcessLog.append({
+        processId,
+        processLabel: `${template.name} ${plannedReflectionMode}`,
+        processType: plannedReflectionMode === 'deliberation' ? 'reflection_deliberation' : 'reflection_turn',
+        stage: 'started',
+        executionSource: source,
+        createdAt: reflectionCreatedAt,
+        templateId: template.id,
+        templateName: template.name,
+        channelId: reflectionChannelId,
+        prompt: reflectionPrompt,
+        tags: [template.id, 'reflection', plannedReflectionMode],
+      });
+    } catch (error) {
+      log.warn(`Reflection "${template.id}" process-start log persistence skipped`, {
+        error: String(error),
+      });
+    }
+
     if (shouldUseDeliberation(template)) {
+      reflectionProcessId = processId;
       try {
-        const groundingResponse = await agentLoop.handleMessage({
+        const groundingResponse = await runToolTurn({
           id: `reflection-grounding-${template.id}-${Date.now()}`,
           channelId: reflectionChannelId,
           channelType: 'terminal',
@@ -1101,7 +1176,7 @@ export function createReflectionTemplateRuntime(
               mode: 'deliberation',
             },
           },
-        });
+        }, options.progress);
         const toolGrounding = groundingResponse.content.trim();
         if (toolGrounding) {
           reflectionPrompt = joinReflectionPromptSections(
@@ -1163,104 +1238,58 @@ export function createReflectionTemplateRuntime(
         });
       }
 
-      const processId = buildReflectionProcessId(`${template.id}-${source}`);
-      reflectionProcessId = processId;
+      const deliberationResult = await runTemplateDeliberation(
+        template,
+        reflectionPrompt,
+        source,
+        reflectionChannelId,
+        processId,
+      );
+      reflectionText = normalizeTemplateReflectionOutput(deliberationResult.reflection);
+      deliberationMetadata = deliberationResult.metadata;
+      reflectionMode = 'deliberation';
+      persistenceContext = mergeInternalStateContextMetacognitiveFlags(
+        persistenceContext,
+        deliberationResult.metacognitiveFlags,
+      );
+
       try {
         reflectionProcessLog.append({
           processId,
           processLabel: `${template.name} deliberation`,
           processType: 'reflection_deliberation',
-          stage: 'started',
+          stage: 'completed',
           executionSource: source,
-          createdAt: reflectionCreatedAt,
+          createdAt: new Date(Date.now()).toISOString(),
           templateId: template.id,
           templateName: template.name,
           channelId: reflectionChannelId,
           prompt: reflectionPrompt,
+          ...(reflectionText ? { reflection: reflectionText } : {}),
+          deliberation: deliberationMetadata,
           tags: [template.id, 'reflection', 'deliberation'],
         });
       } catch (error) {
-        log.warn(`Reflection "${template.id}" process-start log persistence skipped`, {
+        log.warn(`Reflection "${template.id}" process log persistence skipped`, {
           error: String(error),
         });
       }
 
       try {
-        const deliberationResult = await runTemplateDeliberation(
-          template,
-          reflectionPrompt,
-          source,
-          reflectionChannelId,
-          processId,
-        );
-        reflectionText = normalizeTemplateReflectionOutput(deliberationResult.reflection);
-        deliberationMetadata = deliberationResult.metadata;
-        reflectionMode = 'deliberation';
-        persistenceContext = mergeInternalStateContextMetacognitiveFlags(
-          persistenceContext,
-          deliberationResult.metacognitiveFlags,
-        );
-
-        try {
-          reflectionProcessLog.append({
-            processId,
-            processLabel: `${template.name} deliberation`,
-            processType: 'reflection_deliberation',
-            stage: 'completed',
-            executionSource: source,
-            createdAt: new Date(Date.now()).toISOString(),
-            templateId: template.id,
-            templateName: template.name,
-            channelId: reflectionChannelId,
-            prompt: reflectionPrompt,
-            ...(reflectionText ? { reflection: reflectionText } : {}),
-            deliberation: deliberationMetadata,
-            tags: [template.id, 'reflection', 'deliberation'],
-          });
-        } catch (error) {
-          log.warn(`Reflection "${template.id}" process log persistence skipped`, {
-            error: String(error),
-          });
-        }
-
-        try {
-          await persistDeliberationMemory(template, reflectionText, deliberationMetadata);
-        } catch (error) {
-          const decision = isRecord(error) && isRecord(error.decision) ? error.decision : null;
-          const reasonCodes = Array.isArray(decision?.reasonCodes)
-            ? decision.reasonCodes.filter((code): code is string => typeof code === 'string')
-            : [];
-          log.error(`Reflection "${template.id}" memory persistence skipped`, {
-            templateId: template.id,
-            ...(reasonCodes.length > 0 ? { reasonCodes } : {}),
-            error: String(error),
-          });
-          await emitReflectionHealthDegradation(`reflection:memory_persist:${template.id}`, {
-            failureCount: 1,
-          });
-        }
+        await persistDeliberationMemory(template, reflectionText, deliberationMetadata);
       } catch (error) {
-        try {
-          reflectionProcessLog.append({
-            processId,
-            processLabel: `${template.name} deliberation`,
-            processType: 'reflection_deliberation',
-            stage: 'failed',
-            executionSource: source,
-            createdAt: new Date(Date.now()).toISOString(),
-            templateId: template.id,
-            templateName: template.name,
-            channelId: reflectionChannelId,
-            prompt: reflectionPrompt,
-            error: String(error),
-            tags: [template.id, 'reflection', 'deliberation'],
-          });
-        } catch (processLogError) {
-          log.warn(`Reflection "${template.id}" process-failure log persistence skipped`, {
-            error: String(processLogError),
-          });
-        }
-        throw error;
+        const decision = isRecord(error) && isRecord(error.decision) ? error.decision : null;
+        const reasonCodes = Array.isArray(decision?.reasonCodes)
+          ? decision.reasonCodes.filter((code): code is string => typeof code === 'string')
+          : [];
+        log.error(`Reflection "${template.id}" memory persistence skipped`, {
+          templateId: template.id,
+          ...(reasonCodes.length > 0 ? { reasonCodes } : {}),
+          error: String(error),
+        });
+        await emitReflectionHealthDegradation(`reflection:memory_persist:${template.id}`, {
+          failureCount: 1,
+        });
       }
     } else {
       // E1.7: reflection turns enter the same turn pipeline as chat
@@ -1269,7 +1298,7 @@ export function createReflectionTemplateRuntime(
       // canonical-contact binding byte-identical; an explicit group scope makes
       // the reflection reflect on the ROOM (room-scoped context/memories, no
       // single canonical contact) via the reflectionScope routing hint.
-      const response = await agentLoop.handleMessage({
+      const response = await runToolTurn({
         id: `reflection-${template.id}-${Date.now()}`,
         channelId: reflectionChannelId,
         channelType: 'terminal',
@@ -1286,7 +1315,7 @@ export function createReflectionTemplateRuntime(
             mode: 'agent',
           },
         },
-      });
+      }, options.progress);
       reflectionText = normalizeTemplateReflectionOutput(response.content);
       const responseContext = captureResponseInternalStateContext(response);
       if (responseContext) {
@@ -1562,8 +1591,6 @@ export function createReflectionTemplateRuntime(
       }
     }
 
-    preemptionCounts.delete(template.id);
-
     await advanceReflectionNoveltyWatermark({
       template,
       canonicalContactId: reflectionCanonicalContactId,
@@ -1577,6 +1604,15 @@ export function createReflectionTemplateRuntime(
       templateName: template.name,
       reflection: reflectionText,
     };
+  };
+
+  const executeTemplate: typeof executeAttempt = async (template, options, source) => {
+    try {
+      return await executeAttempt(template, options, source);
+    } catch (error) {
+      if (options.progress.startedEntry) recordFailedRun(options.progress.startedEntry, error);
+      throw error;
+    }
   };
 
   const executeScheduledTemplate = async (
@@ -1594,8 +1630,10 @@ export function createReflectionTemplateRuntime(
       return;
     }
     lastScheduledRunAt.set(template.id, now);
+    await dropWaitingScheduledRun(template.id);
+    const progress: ReflectionRunProgress = { toolTurnSpent: false };
     try {
-      await executeTemplate(template, {}, 'scheduled');
+      await executeTemplate(template, { progress }, 'scheduled');
     } catch (error) {
       if (isReflectionTemplateLoopGuardError(error)) {
         log.warn('Scheduled reflection suppressed by rapid-fire loop guard', {
@@ -1605,232 +1643,191 @@ export function createReflectionTemplateRuntime(
         });
         return;
       }
-      if (!isBusyTurnError(error)) {
+      if (!isBusyTurnError(error) || !runtimeOptions.postTurnActions) {
         throw error;
       }
-      // Clear the rapid re-fire marker so the rescheduled attempt is not blocked
-      // when foreground contention clears (psfn-framework-ik47b.7).
-      lastScheduledRunAt.delete(template.id);
-      const nextPreemptions = (preemptionCounts.get(template.id) ?? 0) + 1;
-      preemptionCounts.set(template.id, nextPreemptions);
-      const candidate = buildDeferredReflectionAction(template);
-      const escalationThreshold = candidate.maxRetries ?? 2;
-      if (nextPreemptions >= escalationThreshold) {
-        log.warn(`Scheduled reflection "${template.id}" repeatedly preempted by foreground turns; escalating health signal`, {
-          templateId: template.id,
-          preemptionCount: nextPreemptions,
-          escalationThreshold,
-        });
-        await emitReflectionHealthDegradation(`reflection:preempted:${template.id}`, {
-          attemptCount: nextPreemptions,
-        });
-      }
-      // tpkqi: a preempted or busy scheduled reflection is deferred through
-      // the durable action queue when one is wired, so a restart does not
-      // lose it; the in-process one-shot remains only for rigs without it.
-      if (runtimeOptions.postTurnActions) {
-        const dedupeKey = candidate.dedupeKey ?? `${candidate.kind}:${template.id}`;
-        const inferredAt = Date.now();
-        const result = runtimeOptions.postTurnActions.enqueue({
-          id: `${dedupeKey}:${String(inferredAt)}`,
-          kind: candidate.kind,
-          payload: candidate.payload ?? {},
-          dedupeKey,
-          channelId: 'internal:scheduler',
-          sourceMessageId: `reflection:${template.id}:${String(inferredAt)}`,
-          inferredAt,
-          ...(candidate.maxRetries !== undefined ? { maxRetries: candidate.maxRetries } : {}),
-        });
-        if (result === 'dropped_budget') {
-          throw new Error(`Deferred reflection "${template.id}" could not be queued durably`, { cause: error });
-        }
-        log.info('Deferred scheduled reflection template execution through the durable queue', {
-          templateId: template.id,
-          enqueue: result,
-          preemptionCount: nextPreemptions,
-        });
-        return;
-      }
-      const deferred = queueDeferredTemplateRun(template.id, { requestedSource: 'scheduled' });
-      log.info('Deferred scheduled reflection template execution', {
-        templateId: template.id,
-        queuedNow: deferred.queuedNow,
-        preemptionCount: nextPreemptions,
-      });
+      deferRun(template.id, 'scheduled', progress, error);
+      enqueueRun(template.id, 'scheduled', progress.toolTurnSpent);
     }
   };
 
-  const buildDeferredReflectionAction = (
-    template: ReflectionTemplate,
-  ): PostTurnActionCandidate => ({
-    kind: DEFERRED_REFLECTION_ACTION_KIND,
-    payload: { templateId: template.id },
-    dedupeKey: `${DEFERRED_REFLECTION_ACTION_KIND}:${template.id}`,
-    maxRetries: 2,
-  });
+  /** A manual request has its own queue entry: it must not wait behind a scheduled run. */
+  const deferredRunKey = (templateId: string, requestedSource: ReflectionRequestSource): string => (
+    requestedSource === 'scheduled'
+      ? `${DEFERRED_REFLECTION_ACTION_KIND}:scheduled:${templateId}`
+      : `${DEFERRED_REFLECTION_ACTION_KIND}:${templateId}`
+  );
 
-  const queueDeferredTemplateRun = (
+  /**
+   * Keep what a run has done until its next attempt. A second request joins the entry that still waits in
+   * the queue, and that entry goes on with what it has done itself, unless only the second has used its tools.
+   */
+  const deferRun = (
     templateId: string,
-    options: { requestedSource?: ReflectionRequestSource; attempt?: number } = {},
-  ): { templateName: string; queuedNow: boolean; requestedSource: ReflectionRequestSource } => {
-    const requestedSource = options.requestedSource ?? 'scheduled';
-    const attempt = options.attempt ?? 1;
-    const current = store.load();
-    const template = findReflectionTemplateById(current, templateId);
-    if (!template) {
-      throw new Error(`Template "${templateId}" not found`);
-    }
-    if (pendingDeferredTemplates.has(template.id)) {
-      return { templateName: template.name, queuedNow: false, requestedSource };
-    }
+    requestedSource: ReflectionRequestSource,
+    progress: ReflectionRunProgress,
+    error?: unknown,
+  ): void => {
+    if (isPreemptedTurnError(error)) progress.interruptedAt = Date.now();
+    const dedupeKey = deferredRunKey(templateId, requestedSource);
+    const isWaiting = runtimeOptions.postTurnActions?.listQueued().some(entry => entry.dedupeKey === dedupeKey);
+    if (isWaiting && (!progress.toolTurnSpent || deferredRunProgress.get(dedupeKey)?.toolTurnSpent)) return;
+    deferredRunProgress.set(dedupeKey, progress);
+  };
 
-    pendingDeferredTemplates.add(template.id);
-    const taskId = `${DEFERRED_REFLECTION_RUN_TASK_PREFIX}${requestedSource}:${template.id}:${Date.now()}`;
-    try {
-      scheduler.register({
-        id: taskId,
-        name: `Deferred ${requestedSource} reflection run: ${template.name}`,
-        type: 'one-shot',
-        intervalMs: 0,
-        runAt: Date.now() + 250 * attempt,
-        availability: 'do_not_disturb',
-        handler: async ({ signal }) => {
-          let requeueAfterBusy = false;
-          try {
-            await agentLoop.waitForIdle?.();
-            // Waiting for idle can outlast the task budget; an aborted
-            // attempt must not start the reflection turn afterwards.
-            signal.throwIfAborted();
-            const latestPolicy = store.load();
-            const latestTemplate = latestPolicy.templates.find(candidate => candidate.id === template.id);
-            if (!latestTemplate) {
-              log.warn('Skipped deferred reflection; template removed before execution', {
-                templateId: template.id,
-                taskId,
-              });
-              return;
-            }
-            await executeTemplate(latestTemplate, { ...options, requestedSource }, 'deferred_scheduler');
-          } catch (error) {
-            if (isReflectionTemplateLoopGuardError(error)) {
-              log.warn(`Deferred reflection "${template.id}" suppressed by rapid-fire loop guard`, {
-                templateId: template.id,
-                source: error.source,
-                cooldownUntil: new Date(error.cooldownUntil).toISOString(),
-              });
-              return;
-            }
-            const maxAttempts = (buildDeferredReflectionAction(template).maxRetries ?? 2) + 1;
-            if (isBusyTurnError(error)) {
-              const nextPreemptions = (preemptionCounts.get(template.id) ?? 0) + 1;
-              preemptionCounts.set(template.id, nextPreemptions);
-              if (attempt < maxAttempts) {
-                requeueAfterBusy = true;
-                log.info(`Deferred reflection "${template.id}" preempted again; rescheduling backoff retry`, {
-                  templateId: template.id,
-                  attempt,
-                  maxAttempts,
-                });
-                return;
-              }
-              await emitReflectionHealthDegradation(`reflection:preempted:${template.id}`, {
-                attemptCount: nextPreemptions,
-                terminal: true,
-              });
-            }
-            log.error(`Deferred reflection "${template.id}" failed`, { error: String(error) });
-            throw error;
-          } finally {
-            pendingDeferredTemplates.delete(template.id);
-            if (requeueAfterBusy) {
-              queueDeferredTemplateRun(template.id, { requestedSource, attempt: attempt + 1 });
-            }
-          }
-        },
-        state: 'idle',
-      });
-      return { templateName: template.name, queuedNow: true, requestedSource };
-    } catch (error) {
-      pendingDeferredTemplates.delete(template.id);
-      throw error;
+  /** The durable queue takes the run over, so a restart does not lose it (tpkqi). */
+  const enqueueRun = (
+    templateId: string,
+    requestedSource: ReflectionRequestSource,
+    toolTurnSpent: boolean,
+  ): void => {
+    const dedupeKey = deferredRunKey(templateId, requestedSource);
+    const inferredAt = Date.now();
+    const result = runtimeOptions.postTurnActions?.enqueue({
+      kind: DEFERRED_REFLECTION_ACTION_KIND,
+      payload: { templateId, requestedSource, toolTurnSpent },
+      dedupeKey,
+      maxRetries: 2,
+      id: `${dedupeKey}:${String(inferredAt)}`,
+      channelId: 'internal:scheduler',
+      sourceMessageId: `reflection:${templateId}:${String(inferredAt)}`,
+      inferredAt,
+    });
+    if (result === 'dropped_budget') {
+      throw new Error(`Deferred reflection "${templateId}" could not be queued durably`);
     }
+    log.info('Deferred reflection template execution through the durable queue', {
+      templateId,
+      requestedSource,
+      enqueue: result,
+      toolTurnSpent,
+    });
+  };
+
+  /** The next slot has come: a run that still waits ends here and does not hold the new one up. */
+  const dropWaitingScheduledRun = async (templateId: string): Promise<void> => {
+    const dedupeKey = deferredRunKey(templateId, 'scheduled');
+    const reason = `Scheduled reflection "${templateId}" gave way to other turns and did not finish before its next slot`;
+    if (!runtimeOptions.postTurnActions?.cancel(dedupeKey, reason)) return;
+    deferredRunProgress.delete(dedupeKey);
+    log.error(reason, { templateId });
+    await emitReflectionHealthDegradation(`reflection:preempted:${templateId}`, { terminal: true });
   };
 
   const runTemplateNow = async (
     templateId: string,
-    options: {
-      deferIfBusy?: boolean;
-      conversationScope?: ConversationScope;
-    } = {},
+    options: { conversationScope?: ConversationScope } = {},
   ): Promise<ReflectionRunTemplateResult> => {
     const current = store.load();
     const template = findReflectionTemplateById(current, templateId);
     if (!template) {
       throw new Error(`Template "${templateId}" not found`);
     }
-    try {
-      return await executeTemplate(template, { ...options, requestedSource: 'manual' }, 'manual');
-    } catch (error) {
-      if (options.deferIfBusy === false || !isBusyTurnError(error)) {
-        throw error;
-      }
-      if (runtimeOptions.postTurnActions) {
-        const deferredAction = buildDeferredReflectionAction(template);
-        log.info('Inferred deferred reflection action from busy template execution', {
-          templateId: template.id,
-          dedupeKey: deferredAction.dedupeKey,
-        });
-        return {
-          templateId: template.id,
-          templateName: template.name,
-          reflection: '',
-          queued: true,
-          queuedVia: 'post_turn',
-          deferredAction,
-        };
-      }
-
-      const deferred = queueDeferredTemplateRun(template.id, {
-        requestedSource: 'manual',
-      });
-      log.info('Deferred manual reflection template execution', {
-        templateId: template.id,
-        queuedNow: deferred.queuedNow,
-      });
-      return {
-        templateId: template.id,
-        templateName: deferred.templateName,
-        reflection: '',
-        queued: true,
-        queuedVia: 'scheduler',
-        deferredAction: buildDeferredReflectionAction(template),
-      };
+    const progress: ReflectionRunProgress = { toolTurnSpent: false };
+    const { sessionManager, postTurnActions } = runtimeOptions;
+    const queueRun = (error?: unknown): ReflectionRunTemplateResult => {
+      deferRun(template.id, 'manual', progress, error);
+      enqueueRun(template.id, 'manual', progress.toolTurnSpent);
+      return { templateId: template.id, templateName: template.name, reflection: '', queued: true };
+    };
+    // The companion asks for it from within a turn, and that one has to end first.
+    if (sessionManager && getCapturedSessionOwnerIdentity(sessionManager)) {
+      if (!postTurnActions) throw new Error(`Reflection "${template.id}" cannot start before the running turn has ended`);
+      return queueRun();
     }
+    try {
+      return await executeTemplate(template, { ...options, requestedSource: 'manual', progress }, 'manual');
+    } catch (error) {
+      if (!postTurnActions || !isBusyTurnError(error)) throw error;
+      return queueRun(error);
+    }
+  };
+
+  const resolveDeferredRun = (templateId: string, options: DeferredReflectionRunOptions) => {
+    const dedupeKey = options.dedupeKey ?? deferredRunKey(templateId, options.requestedSource ?? 'manual');
+    const status = runtimeOptions.postTurnActions?.getActionStatus(dedupeKey);
+    const attempt = status?.attempt ?? 1;
+    // After a restart only the queue knows the run: an attempt it has counted may have used its tools.
+    const progress = deferredRunProgress.get(dedupeKey)
+      ?? { toolTurnSpent: options.toolTurnSpent === true || attempt > 1 };
+    deferredRunProgress.set(dedupeKey, progress);
+    return { dedupeKey, progress, attempt, maxAttempts: status?.maxAttempts ?? attempt };
+  };
+
+  /**
+   * A run that starts while the partner is writing is only cut off again, so it waits until nobody has
+   * written for the owner's inactivity threshold (psfn-framework-62lqz). Only the first attempt of a run
+   * that somebody asked for starts right away.
+   */
+  const resolveDeferredRunWait: ReflectionTemplateRuntime['resolveDeferredRunWait'] = (templateId, options = {}) => {
+    const quietMinutes = runtimeOptions.episodicProcessingRestWindow?.inactivityThresholdMinutes ?? 0;
+    if (quietMinutes <= 0) return null;
+    const quietMs = quietMinutes * 60_000;
+    const nowMs = Date.now();
+    const waitFor = (reason: string): PostTurnActionHandlerResult => ({
+      rescheduleAt: nowMs + quietMs,
+      detail: `Reflection "${templateId}" waits ${reason}`,
+    });
+    const { progress } = resolveDeferredRun(templateId, options);
+    if (options.requestedSource === 'scheduled' || progress.interruptedAt !== undefined) {
+      const sessions = runtimeOptions.sessionManager;
+      const isQuiet = nowMs - (progress.interruptedAt ?? 0) >= quietMs && !hasRecentFreeTimePartnerActivity(
+        { listRecentlyActiveChannels: input => sessions?.listRecentlyActiveChannels?.(input) ?? [] },
+        { lookbackMs: quietMs, nowMs },
+      );
+      if (!isQuiet) return waitFor(`until nobody has written for ${quietMinutes} minutes`);
+    }
+    // After a restart the tool turn that is not repeated has not assembled the system prompt either.
+    if (progress.toolTurnSpent && !agentLoop.getCurrentAuthoritativeSystemPrompt?.()?.trim()) {
+      return waitFor('for a turn that assembles the system prompt');
+    }
+    return null;
   };
 
   const runDeferredTemplate = async (
     templateId: string,
-    options: { actionId?: string; requestedSource?: ReflectionRequestSource } = {},
+    options: DeferredReflectionRunOptions = {},
   ): Promise<void> => {
     const current = store.load();
     const template = findReflectionTemplateById(current, templateId);
     if (!template) {
       throw new Error(`Template "${templateId}" not found`);
     }
+    const requestedSource = options.requestedSource ?? 'manual';
+    const { dedupeKey, progress, attempt, maxAttempts } = resolveDeferredRun(templateId, options);
+    if (requestedSource === 'scheduled' && !template.enabled) {
+      log.info('Skipped deferred scheduled reflection; its template was disabled while it waited', { templateId });
+      deferredRunProgress.delete(dedupeKey);
+      return;
+    }
     try {
-      await executeTemplate(template, {
-        requestedSource: options.requestedSource ?? 'manual',
-      }, 'deferred_post_turn');
+      await executeTemplate(template, { requestedSource, progress }, 'deferred_post_turn');
+      deferredRunProgress.delete(dedupeKey);
     } catch (error) {
       if (isReflectionTemplateLoopGuardError(error)) {
-        log.warn(`Deferred reflection action "${options.actionId ?? templateId}" suppressed by rapid-fire loop guard`, {
+        log.warn(`Deferred reflection action "${dedupeKey}" suppressed by rapid-fire loop guard`, {
           templateId,
           source: error.source,
           cooldownUntil: new Date(error.cooldownUntil).toISOString(),
         });
+        deferredRunProgress.delete(dedupeKey);
         return;
       }
-      throw error;
+      const wasPreempted = isPreemptedTurnError(error);
+      // A refused turn has not started: the queue repeats it without counting the attempt.
+      if (!wasPreempted && isBusyTurnError(error)) throw error;
+      const isLastAttempt = attempt >= maxAttempts;
+      if (isLastAttempt) deferredRunProgress.delete(dedupeKey);
+      if (!wasPreempted) throw error;
+      progress.interruptedAt = Date.now();
+      await emitReflectionHealthDegradation(`reflection:preempted:${templateId}`, {
+        attemptCount: attempt,
+        ...(isLastAttempt ? { terminal: true } : {}),
+      });
+      // Not passed on as contention: the queue would not count the attempt and would repeat it without end.
+      throw new Error(
+        `Reflection "${templateId}" was cut off by a foreground turn on attempt ${attempt} of ${maxAttempts}: ${String(error)}`,
+      );
     }
   };
 
@@ -1863,6 +1860,32 @@ export function createReflectionTemplateRuntime(
     return lastRunByTemplate;
   };
 
+  /**
+   * The runs earlier processes started on schedule: their slots are used, so a restart does not fire them
+   * again. One whose process was killed goes on through the queue, without a tool turn that may have
+   * acted. One that has failed is over, also when the queue took it on and the operator cancelled it there.
+   */
+  const recoverStartedRuns = (): void => {
+    try {
+      const completedAt = resolvePersistedLastRunByTemplate();
+      const entries = reflectionProcessLog.listRecent({ stages: ['started', 'failed'] });
+      const failed = new Set(entries.filter(entry => entry.stage === 'failed').map(entry => entry.processId));
+      for (const template of initialPolicy.templates) {
+        const scheduledRun = entries.find(entry => (
+          entry.stage === 'started' && entry.executionSource === 'scheduled' && entry.templateId === template.id
+        ));
+        if (!scheduledRun) continue;
+        const startedAt = Date.parse(scheduledRun.createdAt);
+        lastScheduledRunAt.set(template.id, startedAt);
+        if (failed.has(scheduledRun.processId) || startedAt <= (completedAt.get(template.id) ?? 0)) continue;
+        if (template.enabled && runtimeOptions.postTurnActions) enqueueRun(template.id, 'scheduled', true);
+        recordFailedRun(scheduledRun, 'The process ended before this run did');
+      }
+    } catch (error) {
+      log.error('Failed to recover the scheduled reflections of earlier processes', { error: String(error) });
+    }
+  };
+
   const syncReflectionTasks = (): void => {
     for (const task of scheduler.listTasks()) {
       if (task.id.startsWith('reflection:') && !task.id.startsWith(LEGACY_DEFERRED_REFLECTION_TASK_PREFIX)) {
@@ -1874,7 +1897,11 @@ export function createReflectionTemplateRuntime(
     const lastRunByTemplate = resolvePersistedLastRunByTemplate();
     for (const template of current.templates) {
       if (!template.enabled) continue;
-      const persistedLastRun = lastRunByTemplate.get(template.id);
+      // A slot is used once its run has started, also while that run waits in the queue.
+      const lastRunAt = Math.max(
+        lastRunByTemplate.get(template.id) ?? 0,
+        lastScheduledRunAt.get(template.id) ?? 0,
+      );
       scheduler.register(
         {
           id: `reflection:${template.id}`,
@@ -1891,11 +1918,11 @@ export function createReflectionTemplateRuntime(
           handler: ({ signal }) => executeScheduledTemplate(template, signal),
           state: 'idle',
         },
-        // lastRunAt and skipFirstRun are mutually exclusive: a persisted anchor
-        // recovers a missed wall-clock slot exactly once; its absence preserves
-        // the prior just-satisfied behavior so a fresh template never fires on
+        // lastRunAt and skipFirstRun are mutually exclusive: an anchor recovers
+        // a missed wall-clock slot exactly once; its absence preserves the prior
+        // just-satisfied behavior so a fresh template never fires on
         // registration.
-        persistedLastRun !== undefined ? { lastRunAt: persistedLastRun } : { skipFirstRun: true },
+        lastRunAt > 0 ? { lastRunAt } : { skipFirstRun: true },
       );
     }
 
@@ -1903,6 +1930,7 @@ export function createReflectionTemplateRuntime(
     log.info(`Synced ${activeCount} reflection tasks`);
   };
 
+  recoverStartedRuns();
   syncReflectionTasks();
 
   return {
@@ -1911,6 +1939,7 @@ export function createReflectionTemplateRuntime(
     initialPolicy,
     runTemplateNow,
     runDeferredTemplate,
+    resolveDeferredRunWait,
     syncReflectionTasks,
   };
 }

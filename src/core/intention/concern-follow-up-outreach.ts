@@ -10,9 +10,11 @@
 // Concerns never create or raise social desire (carved in social-desire.ts):
 // this path runs alongside desire, sharing only the turn, routing, and gates.
 
+import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
 import type { PostTurnActionCandidate } from '../../shared/contracts/runtime.js';
 import { INTENTION_OUTBOUND_MESSAGE_ACTION_KIND, type IntentionOutboundMessageActionPayload } from './appraisal/types.js';
 import type { ConcernStorePort } from './concern-store-port.js';
+import { isCompanionExchangeThread } from './concern-visibility.js';
 import { isConcernAttentionStatus, type ActiveConcern } from './concerns.js';
 import { MAX_LIST_LIMIT } from './list-limit.js';
 import { normalizeProactiveOutboundContent } from './proactive-outbound.js';
@@ -138,6 +140,13 @@ export async function runConcernFollowUpOutreachOnce(
       // concern stops asking (it stays a live concern for conversation).
       await reschedule(deps, concern, null);
       result.blocked.push({ concernId: concern.id, reason: 'no_delivery_channel' });
+      continue;
+    }
+    if (isCompanionDmChannel(channel.channelId) && !isCompanionExchangeThread(concern, contactId)) {
+      // Formed in another conversation, possibly a human's private one: it is
+      // never raised with the companion, and stays a live concern elsewhere.
+      await reschedule(deps, concern, null);
+      result.blocked.push({ concernId: concern.id, reason: 'formed_outside_companion_chat' });
       continue;
     }
     result.asked += 1;

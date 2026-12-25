@@ -4,6 +4,7 @@ import type {
 } from '../../connectors/stt/types.js';
 import type {
   StreamingTtsConnector,
+  TtsAudioEncoding,
   TtsSynthesisRequest,
 } from '../../connectors/tts/types.js';
 import type { VoiceRuntimeStage } from '../../policy/reliability.js';
@@ -44,6 +45,8 @@ export interface VoicePingFrame extends VoiceWireFrameBase {
 export interface VoiceAckFrame extends VoiceWireFrameBase {
   type: 'ack';
   ackType: VoiceWireInboundFrame['type'];
+  /** With `session.start`: the format of every `playback.chunk`. A sample rate means mono PCM. */
+  playback?: { encoding: TtsAudioEncoding; sampleRateHz?: number };
 }
 
 export interface VoiceTranscriptFrame extends VoiceWireFrameBase {

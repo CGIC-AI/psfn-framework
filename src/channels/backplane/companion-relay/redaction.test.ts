@@ -404,7 +404,7 @@ describe('redactEmotionSnapshot', () => {
 
   it('clamps out-of-range axis and score values', () => {
     const payload = redactEmotionSnapshot({
-      trigger: 'vad_shift',
+      trigger: 'post_turn',
       vad: { valence: 5, arousal: -5, dominance: 0 },
       mood: { valence: 0, arousal: 0, dominance: 0 },
       discrete: { joy: 9 },

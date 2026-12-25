@@ -10,7 +10,7 @@
       "rank": 100,
       "identity": {
         "provider": "openrouter",
-        "model": "z-ai/glm-5",
+        "model": "z-ai/glm-5.4",
         "source": {
           "type": "openrouter"
         }
@@ -42,7 +42,8 @@
         "contextWindow": 128000
       },
       "tuning": {
-        "maxOutputTokens": 32768
+        "maxOutputTokens": 32768,
+        "thinkingEffort": "low"
       }
     },
     {
@@ -50,7 +51,7 @@
       "rank": 80,
       "identity": {
         "provider": "openrouter",
-        "model": "deepseek/deepseek-v3.2",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
         "source": {
           "type": "openrouter"
         }
@@ -74,35 +75,24 @@
         }
       ],
       "capabilities": {
-        "maxOutputTokens": 147456,
+        "maxOutputTokens": 393216,
         "contextWindow": 128000
       },
       "tuning": {
-        "maxOutputTokens": 32768
+        "maxOutputTokens": 32768,
+        "thinkingEffort": "none"
       }
     },
     {
-      "id": "kimi-k2.5",
+      "id": "kimi-k2.6",
       "rank": 100,
       "identity": {
         "provider": "openrouter",
-        "model": "moonshotai/kimi-k2.5",
+        "model": "moonshotai/kimi-k2.6",
         "source": { "type": "openrouter" }
       },
       "purposes": [{ "purpose": "chat", "primary": false }],
-      "capabilities": { "maxOutputTokens": 131072, "contextWindow": 256000 },
-      "tuning": { "maxOutputTokens": 32768 }
-    },
-    {
-      "id": "glm-5.1",
-      "rank": 99,
-      "identity": {
-        "provider": "openrouter",
-        "model": "z-ai/glm-5.1",
-        "source": { "type": "openrouter" }
-      },
-      "purposes": [{ "purpose": "chat", "primary": false }],
-      "capabilities": { "maxOutputTokens": 131072, "contextWindow": 128000 },
+      "capabilities": { "maxOutputTokens": 235929, "contextWindow": 262144 },
       "tuning": { "maxOutputTokens": 32768 }
     },
     {
@@ -126,16 +116,16 @@
       "tuning": { "maxOutputTokens": 8192 }
     },
     {
-      "id": "deepseek-v3.2",
+      "id": "deepseek-v4.1-flash",
       "rank": 97,
       "identity": {
         "provider": "openrouter",
-        "model": "deepseek/deepseek-v3.2",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
         "source": { "type": "openrouter" }
       },
       "purposes": [{ "purpose": "chat", "primary": false }],
-      "capabilities": { "maxOutputTokens": 147456, "contextWindow": 128000 },
-      "tuning": { "maxOutputTokens": 32768 }
+      "capabilities": { "maxOutputTokens": 393216, "contextWindow": 128000 },
+      "tuning": { "maxOutputTokens": 32768, "thinkingEffort": "none" }
     },
     {
       "id": "minimax-m2.7",
@@ -145,6 +135,7 @@
         "model": "minimax/minimax-m2.7",
         "source": { "type": "openrouter" }
       },
+      "pricing": { "upstreamProvider": "groq" },
       "purposes": [{ "purpose": "chat", "primary": false }],
       "capabilities": { "maxOutputTokens": 131072, "contextWindow": 100000 },
       "tuning": { "maxOutputTokens": 32768 }
@@ -182,6 +173,7 @@
         "model": "google/gemma-4-31b-it",
         "source": { "type": "openrouter" }
       },
+      "pricing": { "upstreamProvider": "amazon-bedrock" },
       "purposes": [{ "purpose": "chat", "primary": false }],
       "capabilities": { "maxOutputTokens": 16384, "contextWindow": 128000 },
       "tuning": { "maxOutputTokens": 16384 }
@@ -233,7 +225,6 @@
         "supportsReasoning": true
       },
       "tuning": { "maxOutputTokens": 8192 },
-      "routing": { "providerOrder": ["provider-a", "provider-b"] },
       "cost": { "inputPer1MUsd": 1, "outputPer1MUsd": 2 }
     },
     {
@@ -259,7 +250,7 @@
     {
       "id": "openrouter-image",
       "provider": "openrouter",
-      "model": "google/gemini-2.5-flash-image",
+      "model": "google/gemini-3.1-flash-lite-image",
       "modes": ["create", "edit"],
       "primary": true,
       "cost": { "perImageUsd": 0.04, "currency": "USD" }

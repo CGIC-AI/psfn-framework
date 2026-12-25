@@ -29,7 +29,6 @@ import type {
 import type {
   PurrMemory,
   MemoryScopeQuery,
-  RetrievalAccessScope,
   RetrievalCallerContext,
   RetrievalModeInput,
 } from './types.js';
@@ -45,7 +44,6 @@ import {
 } from '../../system/config/memory-presentation-profile.js';
 import type { EventBus } from '../../shared/event-bus.js';
 import type { TrustLevel } from '../../system/trust/types.js';
-import type { ChannelPrivacy } from '../../system/trust/context-envelope.js';
 import type {
   ContextBudgetConfigLike,
   ContextBudgetTurnCharacteristics,
@@ -81,6 +79,7 @@ import {
   evaluateRetrievalAccessDecision,
   mergeMemoryWithheldSummaries,
   summarizeWithheldMemories,
+  type RetrievalAccessOptions,
   type RetrievalRoomVisibilityContext,
 } from './retrieval/access.js';
 import {
@@ -127,6 +126,7 @@ import {
   collectEpisodicChainProvenanceRefs,
   countEpisodicChainEpisodes,
   type EpisodicRetrievalChain,
+  type EpisodicRetrievalInput,
   type EpisodicRetrievalStore,
 } from './retrieval/episodic.js';
 import {
@@ -144,7 +144,6 @@ import {
 import {
   computeSharedBackground,
   SHARED_BACKGROUND_DEFAULT_LIMIT,
-  type SharedBackgroundAccessOptions,
   type SharedBackgroundResult,
 } from './retrieval/shared-background.js';
 import {
@@ -166,7 +165,6 @@ import {
   type MemoryQuarantineCandidate,
   type MemorySessionQuarantineFilter,
 } from './retrieval/session-quarantine.js';
-import type { EpisodicQuarantineWithheld } from './retrieval/episodic-types.js';
 import {
   isMemoryOwnedByCompanion,
   type CompanionRoomMembershipAuthority,
@@ -481,7 +479,7 @@ export class MemoryRetriever implements MemoryProvider {
   async sharedBackground(input: {
     contactAId: string;
     contactBId: string;
-    access: SharedBackgroundAccessOptions;
+    access: RetrievalAccessOptions;
     limit?: number;
   }): Promise<SharedBackgroundResult> {
     if (!this.contactStore) {
@@ -912,16 +910,7 @@ export class MemoryRetriever implements MemoryProvider {
 
   private async resolveRecentContactShapeAccess(
     recentContactShape: RecentContactShapeArtifact | undefined,
-    options: {
-      accessScope?: RetrievalAccessScope;
-      trustLevel: TrustLevel;
-      channelPrivacy: ChannelPrivacy;
-      broadcast: boolean;
-      channelMeta?: ChannelMeta;
-      canonicalContactId?: string;
-      operatorApproval?: boolean;
-      roomVisibility?: RetrievalRoomVisibilityContext;
-    },
+    options: RetrievalAccessOptions,
     memoryStore: MemoryStorePort = this.memoryStore,
   ): Promise<RecentContactShapeAccessResult> {
     return resolveRecentContactShapeAccessWithDeps({
@@ -1089,8 +1078,19 @@ export class MemoryRetriever implements MemoryProvider {
       canonicalContactId,
     );
     const productMemoryStore = this.productMemoryStore(canonicalContactId, coSubjectContactIds);
+    const access: RetrievalAccessOptions = {
+      audienceChannelId: roomVisibility.conversationScope?.audienceChannelId ?? channelId,
+      accessScope: effectiveAccessScope,
+      trustLevel: effectiveTrust,
+      channelPrivacy,
+      broadcast,
+      channelMeta,
+      canonicalContactId,
+      operatorApproval,
+      roomVisibility,
+    };
     const socialContext = canonicalContactId
-      ? await resolveRetrievalSocialContext(this.contactStore, canonicalContactId, effectiveTrust, channelPrivacy)
+      ? await resolveRetrievalSocialContext(this.contactStore, canonicalContactId, access)
       : undefined;
     const telemetry: RetrievalTelemetry = {
       channelId,
@@ -1129,16 +1129,11 @@ export class MemoryRetriever implements MemoryProvider {
       : canonicalContactId
         ? await productMemoryStore.getRecentContactShape(canonicalContactId)
         : undefined;
-    const shapeAccess = await this.resolveRecentContactShapeAccess(rawRecentContactShape, {
-      accessScope: effectiveAccessScope,
-      trustLevel: effectiveTrust,
-      channelPrivacy,
-      broadcast,
-      channelMeta,
-      canonicalContactId,
-      operatorApproval,
-      roomVisibility,
-    }, productMemoryStore);
+    const shapeAccess = await this.resolveRecentContactShapeAccess(
+      rawRecentContactShape,
+      access,
+      productMemoryStore,
+    );
     const recentContactShape = shapeAccess.recentContactShape;
     const recentContactShapeSourceMemories = shapeAccess.authorizedSourceMemories;
     telemetry.recentContactShapeIncluded = !!recentContactShape;
@@ -1164,6 +1159,7 @@ export class MemoryRetriever implements MemoryProvider {
         : await this.resolveEpisodicChains({
           contextText,
           channelId,
+          audienceChannelId: access.audienceChannelId,
           trustLevel: effectiveTrust,
           channelDisclosure,
           canonicalContactId,
@@ -1188,15 +1184,10 @@ export class MemoryRetriever implements MemoryProvider {
       ? await collectEmotionalContinuityMemories(
         productMemoryStore,
         canonicalContactId,
-        effectiveTrust,
-        channelDisclosure,
+        access,
         emptySelectedIds,
-        operatorApproval,
-        channelMeta,
         contactEmotionalSource,
-        roomVisibility,
         memories => this.filterIneligibleMemories(memories).memories,
-        effectiveAccessScope,
       )
       : [];
     telemetry.emotionalContinuityCount = fallbackEmotionalContinuity.length;
@@ -1206,19 +1197,7 @@ export class MemoryRetriever implements MemoryProvider {
       if (!snapshotWithheldSummary) {
         withheldSummary = mergeMemoryWithheldSummaries(
           withheldSummary,
-          summarizeWithheldMemories(
-            contactEmotionalSource,
-            {
-              accessScope: effectiveAccessScope,
-              trustLevel: effectiveTrust,
-            channelPrivacy,
-            broadcast,
-            channelMeta,
-            canonicalContactId,
-            operatorApproval,
-            roomVisibility,
-            },
-          ).summary,
+          summarizeWithheldMemories(contactEmotionalSource, access).summary,
         );
       }
       telemetry.reason = 'empty_input';
@@ -1343,19 +1322,7 @@ export class MemoryRetriever implements MemoryProvider {
         if (!snapshotWithheldSummary) {
           withheldSummary = mergeMemoryWithheldSummaries(
             withheldSummary,
-            summarizeWithheldMemories(
-              [...contactEmotionalSource, ...proactiveSource],
-              {
-                accessScope: effectiveAccessScope,
-                trustLevel: effectiveTrust,
-                channelPrivacy,
-                broadcast,
-                channelMeta,
-                canonicalContactId,
-                operatorApproval,
-                roomVisibility,
-              },
-            ).summary,
+            summarizeWithheldMemories([...contactEmotionalSource, ...proactiveSource], access).summary,
           );
         }
         telemetry.reason = 'no_candidates';
@@ -1420,16 +1387,7 @@ export class MemoryRetriever implements MemoryProvider {
           withheldSummary,
           summarizeWithheldMemories(
             [...memories, ...contactEmotionalSource, ...proactiveSource],
-            {
-              accessScope: effectiveAccessScope,
-              trustLevel: effectiveTrust,
-              channelPrivacy,
-              broadcast,
-              channelMeta,
-              canonicalContactId,
-              operatorApproval,
-              roomVisibility,
-            },
+            access,
           ).summary,
         );
       }
@@ -1464,16 +1422,7 @@ export class MemoryRetriever implements MemoryProvider {
         if (normalizedScopeQuery?.mode === 'only' && !memoryMatchesScopeQuery(memory, normalizedScopeQuery)) {
           continue;
         }
-        const accessDecision = evaluateRetrievalAccessDecision(memory, {
-          accessScope: effectiveAccessScope,
-          trustLevel: effectiveTrust,
-          channelPrivacy,
-          broadcast,
-          channelMeta,
-          canonicalContactId,
-          operatorApproval,
-          roomVisibility,
-        });
+        const accessDecision = evaluateRetrievalAccessDecision(memory, access);
         if (!accessDecision.allowed) {
           if (accessDecision.rejectionKind === 'room_visibility') {
             diagnostics.rejectedByRoomVisibility++;
@@ -1794,15 +1743,10 @@ export class MemoryRetriever implements MemoryProvider {
         ? await collectEmotionalContinuityMemories(
           productMemoryStore,
           canonicalContactId,
-          effectiveTrust,
-          channelDisclosure,
+          access,
           selectedIds,
-          operatorApproval,
-          channelMeta,
           turnSnapshot?.contactEmotionalMemories,
-          roomVisibility,
           memories => this.filterIneligibleMemories(memories).memories,
-          effectiveAccessScope,
         )
         : [];
       telemetry.emotionalContinuityCount = emotionalContinuityMemories.length;
@@ -1817,22 +1761,14 @@ export class MemoryRetriever implements MemoryProvider {
       const selectedForPrompt = await attachEvolutionChains(
         productMemoryStore,
         selected,
-        {
-          contextText,
-          accessScope: effectiveAccessScope,
-          trustLevel: effectiveTrust,
-          channelPrivacy,
-          broadcast,
-          channelMeta,
-          canonicalContactId,
-          operatorApproval,
-          roomVisibility,
-        },
+        contextText,
+        access,
         memory => this.isMemoryUnavailable(memory),
       );
       const selectedContactContextById = await buildSelectedContactContext(
         this.contactStore,
         selectedForPrompt,
+        access.audienceChannelId,
         socialContext,
       );
       addRetrievalStageTiming(telemetry, 'enrichment', enrichmentStartedAt);
@@ -1917,16 +1853,9 @@ export class MemoryRetriever implements MemoryProvider {
     }
   }
 
-  private async resolveEpisodicChains(input: {
-    contextText: string;
-    channelId: string;
-    rolledOutSessionBoundary?: RolledOutSessionBoundary;
-    trustLevel: TrustLevel;
-    channelDisclosure: ReturnType<typeof classifyChannelDisclosure>;
-    canonicalContactId?: string;
-    scopeQuery?: MemoryScopeQuery;
-    onQuarantineWithheld?: (withheld: EpisodicQuarantineWithheld) => void;
-  }): Promise<EpisodicRetrievalChain[]> {
+  private async resolveEpisodicChains(
+    input: Omit<EpisodicRetrievalInput, 'sessionQuarantineFilter'>,
+  ): Promise<EpisodicRetrievalChain[]> {
     return resolveEpisodicChainsWithDeps({
       episodicStore: this.episodicStore,
       sessionQuarantineFilter: this.sessionQuarantineFilter,

@@ -37,6 +37,8 @@ let sessionRefreshController: AbortController | null = null;
 let sessionRefreshGeneration = 0;
 let sessionRefreshDueAtMs: number | null = null;
 let sessionIdleExpiresAtMs: number | null = null;
+/** How soon to look again after a conversation, on this page or another, has put a renewal off. */
+const SESSION_BUSY_RECHECK_MS = 5_000;
 let authenticated = $derived(!!token || serverSessionAuthenticated);
 
 function isFleetSessionPath(): boolean {
@@ -78,12 +80,16 @@ function scheduleSessionRefreshTimer(): void {
     || sessionRefreshDueAtMs === null) {
     return;
   }
-  const now = Date.now();
-  const delayMs = Math.max(0, sessionRefreshDueAtMs - now);
+  const delayMs = Math.max(0, sessionRefreshDueAtMs - Date.now());
   sessionRefreshTimer = setTimeout(() => {
     sessionRefreshTimer = null;
     void requestServerSessionRefresh();
   }, delayMs);
+}
+
+/** Resolves when no renewal is under way. */
+export async function serverSessionSettled(): Promise<void> {
+  await sessionRefreshPromise;
 }
 
 async function runServerSessionRefresh(
@@ -96,21 +102,37 @@ async function runServerSessionRefresh(
       FLEET_SESSION_TRANSITION_TIMEOUT_MS,
       readFleetSessionState,
       refreshFleetSession,
+      renewalDue,
+      renewalTimes,
+      withFleetSessionTransitionLock,
     } = await import('$lib/api/fleet-session');
     transitionRetryDelayMs = FLEET_SESSION_TRANSITION_TIMEOUT_MS;
-    let refreshed: Awaited<ReturnType<typeof refreshFleetSession>>;
+    // Asked again with the lock in hand: this page may have waited for the renewal of another.
+    const renew = async () => await renewalDue() ? await withFleetSessionTransitionLock(
+      async transitionSignal => await renewalDue() ? await refreshFleetSession(transitionSignal) : null,
+      controller.signal,
+    ) : null;
+    let refreshed: Awaited<ReturnType<typeof renew>>;
     try {
-      refreshed = await refreshFleetSession(controller.signal);
+      refreshed = await renew();
     } catch (error) {
       if (!(error instanceof ApiError) || error.status !== 401) throw error;
       const state = await readFleetSessionState(controller.signal);
       if (state === 'signed_out') throw error;
-      refreshed = await refreshFleetSession(controller.signal);
+      refreshed = await renew();
     }
     if (generation !== sessionRefreshGeneration
       || !sessionRefreshRunning
       || !serverSessionAuthenticated
       || token.length > 0) return;
+    if (!refreshed) {
+      // Another page has renewed, or somebody is talking.
+      const times = renewalTimes();
+      sessionIdleExpiresAtMs = times?.idleExpiresAtMs ?? null;
+      sessionRefreshDueAtMs = Math.max(times?.dueAtMs ?? 0, Date.now() + SESSION_BUSY_RECHECK_MS);
+      scheduleSessionRefreshTimer();
+      return;
+    }
     const now = Date.now();
     sessionIdleExpiresAtMs = refreshed.idleExpiresAtMs;
     if (now >= refreshed.absoluteExpiresAtMs || now >= refreshed.idleExpiresAtMs) {

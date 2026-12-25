@@ -48,6 +48,7 @@ const STRING_KEYS = [
   'workloadType',
   'workloadId',
   'purpose',
+  'audienceChannelId',
   'viewerMemorySubjectContactId',
   'viewerAuthorId',
 ] as const;

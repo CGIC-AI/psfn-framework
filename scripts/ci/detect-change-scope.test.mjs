@@ -172,6 +172,11 @@ test('selects imported packages and their explicit root dependency manifests', (
   assert.equal(hub.root_runtime, false);
   assert.equal(hub.evals, false);
 
+  for (const path of ['companion-ui/src/lib/embodiment/stage.ts', 'companion-ui/package.json']) {
+    assert.equal(detectChangeScope([path]).admin_ui, true, path);
+  }
+  assert.equal(detectChangeScope(['companion-ui/src/ui/App.tsx']).admin_ui, false);
+
   const protocol = detectChangeScope(['companion-ui/src/lib/protocol/events.ts']);
   assert.equal(protocol.companion_ui, true);
   assert.equal(protocol.satellite_hub, true);

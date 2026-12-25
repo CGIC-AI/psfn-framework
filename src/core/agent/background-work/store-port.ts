@@ -216,7 +216,12 @@ export interface BackgroundWorkStorePort {
     jobId: string;
     leaseOwner: string;
     expectedRevision: number;
-    reasonCode: 'source_not_ready' | 'source_missing' | 'source_mismatch' | 'effect_outcome_unknown';
+    reasonCode:
+      | 'source_not_ready'
+      | 'model_budget_refused'
+      | 'source_missing'
+      | 'source_mismatch'
+      | 'effect_outcome_unknown';
     nowMs: number;
   }): Promise<StoredBackgroundWorkJob>;
   markClaimStale(input: {

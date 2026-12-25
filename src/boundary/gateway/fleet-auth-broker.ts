@@ -210,8 +210,10 @@ function parseJsonRecord(value: unknown): Record<string, unknown> {
 }
 
 function parseReturnPath(value: string, canonicalOrigin: string): string {
-  if (!value.startsWith('/') || value.startsWith('//') || value.includes('\\')
-    || /%2f|%5c/iu.test(value) || value.includes('#')) {
+  // Behind the question mark an encoded slash is part of a value: a time zone, a model name.
+  const [path = ''] = value.split('?', 1);
+  if (!path.startsWith('/') || path.startsWith('//') || /%2f|%5c/iu.test(path)
+    || value.includes('\\') || value.includes('#')) {
     throw new FleetAuthBrokerError('invalid_return_path', 400, 'Return path is not allowlisted');
   }
   let parsed: URL;

@@ -104,10 +104,11 @@ function runScorecard(dir, { profile, artifacts }) {
   };
 }
 
-const allThree = () => ({
+const allTiers = () => ({
   nursery: tierArtifact('nursery'),
   apprentice: tierArtifact('apprentice'),
   autonomous: tierArtifact('autonomous'),
+  custom: tierArtifact('custom'),
 });
 
 function normalizeJson(obj) {
@@ -124,7 +125,7 @@ function normalizeMd(md) {
 {
   const dir = mkdtempSync(join(tmpdir(), 'sc-lite-ok-'));
   try {
-    const { code, json, md } = runScorecard(dir, { profile: 'lite', artifacts: allThree() });
+    const { code, json, md } = runScorecard(dir, { profile: 'lite', artifacts: allTiers() });
     assert.equal(code, 0, 'lite with all attestations present exits 0 (green)');
     assert.equal(json.profile, 'lite', 'lite scorecard is stamped profile:lite');
     assert.equal(json.green, true, 'lite scorecard is green');
@@ -143,7 +144,7 @@ function normalizeMd(md) {
 {
   const dir = mkdtempSync(join(tmpdir(), 'sc-lite-bad-'));
   try {
-    const artifacts = allThree();
+    const artifacts = allTiers();
     artifacts.autonomous = tierArtifact('autonomous', { conformance: false }); // drop conformance evidence
     const { code, json } = runScorecard(dir, { profile: 'lite', artifacts });
     assert.notEqual(code, 0, 'lite with a missing attestation fails closed (non-zero)');
@@ -160,11 +161,27 @@ function normalizeMd(md) {
   }
 }
 
+// --- B1: the refusal half cannot go missing -> red ----------------------------
+// The standard tiers grant everything, so three green tiers say nothing about
+// whether the gate still refuses.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'sc-lite-norefusal-'));
+  try {
+    const { custom: _custom, ...standardOnly } = allTiers();
+    const { code, json } = runScorecard(dir, { profile: 'lite', artifacts: standardOnly });
+    assert.notEqual(code, 0, 'lite without the custom run fails closed');
+    assert.equal(json.liteAttestation.complete, false, 'attestation incomplete without the custom run');
+    assert.deepEqual(json.liteAttestation.missing, ["custom: no executed run artifact found for tier 'custom'"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // --- B2: lite with capability matrix not green -> red -------------------------
 {
   const dir = mkdtempSync(join(tmpdir(), 'sc-lite-matrix-'));
   try {
-    const artifacts = allThree();
+    const artifacts = allTiers();
     artifacts.apprentice = tierArtifact('apprentice', { matrixOk: false });
     const { code, json } = runScorecard(dir, { profile: 'lite', artifacts });
     assert.notEqual(code, 0, 'lite with a non-green capability matrix fails closed');
@@ -179,7 +196,7 @@ function normalizeMd(md) {
 {
   const dir = mkdtempSync(join(tmpdir(), 'sc-lite-nomatch-'));
   try {
-    const artifacts = allThree();
+    const artifacts = allTiers();
     // Conformance evidence is present and valid, but the grid did NOT match the
     // expected tier grant — a real tier drift that must fail the attestation.
     artifacts.autonomous = tierArtifact('autonomous', { matches: false });
@@ -201,7 +218,7 @@ function normalizeMd(md) {
 {
   const dir = mkdtempSync(join(tmpdir(), 'sc-lite-incomplete-'));
   try {
-    const artifacts = allThree();
+    const artifacts = allTiers();
     artifacts.apprentice = tierArtifact('apprentice', { completed: false });
     const { code, json } = runScorecard(dir, { profile: 'lite', artifacts });
     assert.notEqual(code, 0, 'lite with a completed:false input fails closed');
@@ -219,7 +236,7 @@ function normalizeMd(md) {
 {
   const dir = mkdtempSync(join(tmpdir(), 'sc-full-toolfail-'));
   try {
-    const artifacts = allThree();
+    const artifacts = allTiers();
     artifacts.autonomous = tierArtifact('autonomous', { harnessStatus: 'tool_conformance_failed' });
     const { code, json } = runScorecard(dir, { profile: undefined, artifacts });
     assert.notEqual(code, 0, 'a directly-invoked full scorecard cannot go green on a tool_conformance_failed artifact');
@@ -237,7 +254,7 @@ function normalizeMd(md) {
 {
   const dir = mkdtempSync(join(tmpdir(), 'sc-full-'));
   try {
-    const { code, json, md } = runScorecard(dir, { profile: undefined, artifacts: allThree() });
+    const { code, json, md } = runScorecard(dir, { profile: undefined, artifacts: allTiers() });
     assert.notEqual(code, 0, 'full run is RED on uncovered appendix surfaces (unchanged behavior)');
     assert.ok(!('profile' in json), 'full scorecard JSON has NO profile key');
     assert.ok(!('liteAttestation' in json), 'full scorecard JSON has NO liteAttestation key');
@@ -254,8 +271,8 @@ function normalizeMd(md) {
 {
   const dir = mkdtempSync(join(tmpdir(), 'sc-eq-'));
   try {
-    const unset = runScorecard(dir, { profile: undefined, artifacts: allThree() });
-    const full = runScorecard(dir, { profile: 'full', artifacts: allThree() });
+    const unset = runScorecard(dir, { profile: undefined, artifacts: allTiers() });
+    const full = runScorecard(dir, { profile: 'full', artifacts: allTiers() });
     assert.deepEqual(
       normalizeJson(full.json),
       normalizeJson(unset.json),
@@ -278,7 +295,7 @@ function normalizeMd(md) {
   try {
     let threw = false;
     try {
-      runScorecard(dir, { profile: 'turbo', artifacts: allThree() });
+      runScorecard(dir, { profile: 'turbo', artifacts: allTiers() });
     } catch {
       threw = true; // outputs never written -> readFileSync throws
     }

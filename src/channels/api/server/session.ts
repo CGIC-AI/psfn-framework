@@ -306,7 +306,7 @@ export function seedSession(params: {
     : undefined;
 
   // Only seed if this session has no prior messages.
-  const count = sessionManager.getMessageCount(channelId);
+  const count = sessionManager.getMessageCount(sessionManager.resolveSessionForIngress(channelId));
   if (count > 0) return;
 
   // Seed all messages except the last user message, which handleMessage records.

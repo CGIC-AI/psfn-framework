@@ -1,0 +1,273 @@
+/* What lies over her: her words and a few round buttons. Paper by default, glass in the dark studio. */
+.presence-panel {
+  --presence-ink: var(--color-ink);
+  --presence-quiet: var(--color-muted);
+  --presence-glass: rgba(255, 253, 248, 0.92);
+  --presence-line: rgba(201, 163, 90, 0.36);
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 7;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* What does not fit leaves at the top, never the controls. */
+  justify-content: flex-end;
+  gap: 0.7rem;
+  /* Her face is in the upper half. The padding above the words is only a gradient. */
+  max-height: calc(50dvh + 4.5rem);
+  padding: 4.5rem max(1rem, env(safe-area-inset-right)) calc(1.1rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  color: var(--presence-ink);
+  /* She can be touched wherever there is no control. */
+  pointer-events: none;
+}
+
+.presence-panel > * {
+  flex: none;
+  margin: 0;
+  pointer-events: auto;
+}
+
+.presence-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--presence-quiet);
+  font-size: 0.8rem;
+  letter-spacing: 0.02em;
+}
+
+.presence-state::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.presence-panel[data-presence="listening"] .presence-state::before,
+.presence-panel[data-presence="speaking"] .presence-state::before {
+  background: var(--color-gold);
+}
+
+.presence-panel[data-presence="thinking"] .presence-state::before,
+.presence-panel[data-presence="connecting"] .presence-state::before {
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.presence-heard,
+.presence-detail {
+  max-width: 34rem;
+  color: var(--presence-quiet);
+  font-size: 0.92rem;
+  line-height: 1.45;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.presence-heard {
+  font-style: italic;
+}
+
+/* A reversed column stays at her newest words until somebody scrolls back. */
+.presence-subtitles {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column-reverse;
+  max-width: min(100%, 42rem);
+  max-height: min(30dvh, 17rem);
+  padding: 0.6rem 1rem;
+  border: 1px solid var(--presence-line);
+  border-radius: 18px;
+  background: var(--presence-glass);
+  font-size: clamp(1.05rem, 0.95rem + 0.4vw, 1.3rem);
+  line-height: 1.5;
+  text-align: center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.presence-subtitles .message-content p {
+  margin: 0;
+  text-wrap: pretty;
+}
+
+.presence-subtitles .message-content > * + * {
+  margin-top: 0.6rem;
+}
+
+.presence-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 46px;
+  align-items: end;
+  gap: 0.5rem;
+  width: min(100%, 38rem);
+  padding: 0.4rem 0.4rem 0.4rem 1rem;
+  border: 1px solid var(--presence-line);
+  border-radius: 28px;
+  background: var(--presence-glass);
+  backdrop-filter: blur(18px);
+}
+
+.presence-composer textarea {
+  min-height: 46px;
+  max-height: 30dvh;
+  padding: 0.68rem 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  field-sizing: content;
+}
+
+.presence-composer:focus-within {
+  border-color: var(--color-gold);
+}
+
+/* The whole field shows the focus. */
+.presence-composer textarea:focus {
+  outline: none;
+}
+
+.presence-composer textarea::placeholder {
+  color: var(--presence-quiet);
+}
+
+/* The voice stays in the middle, whether or not there is something to stop. */
+.presence-controls {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 1.2rem;
+}
+
+.presence-panel button {
+  border-color: var(--presence-line);
+  background: var(--presence-glass);
+  color: inherit;
+  backdrop-filter: blur(18px);
+}
+
+.presence-controls button,
+.presence-composer button {
+  width: 52px;
+  height: 52px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 50%;
+}
+
+.presence-composer button {
+  width: 46px;
+  height: 46px;
+  border-color: transparent;
+  background: var(--color-gold);
+  color: #2a2110;
+}
+
+.presence-panel button svg {
+  width: 1.35rem;
+  height: 1.35rem;
+}
+
+.presence-write {
+  justify-self: end;
+}
+
+.presence-hearing {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.presence-controls .read-aloud.active {
+  border-color: var(--color-gold);
+  color: var(--color-gold);
+}
+
+.presence-controls .presence-voice {
+  grid-column: 2;
+  width: 74px;
+  height: 74px;
+  border: 1.5px solid var(--color-gold);
+}
+
+.presence-controls .presence-voice svg {
+  width: 1.8rem;
+  height: 1.8rem;
+}
+
+.presence-controls .presence-voice.active {
+  background: linear-gradient(145deg, #ecd9ab, var(--color-gold));
+  box-shadow: 0 0 0 7px rgba(201, 163, 90, 0.22);
+  color: #2a2110;
+}
+
+.presence-sign-in {
+  min-height: 48px;
+  padding-inline: 1.5rem;
+  border-radius: 999px;
+  font-weight: 700;
+}
+
+.in-studio .presence-panel {
+  --presence-ink: #f6f1e7;
+  --presence-quiet: rgba(246, 241, 231, 0.76);
+  --presence-glass: rgba(26, 28, 35, 0.52);
+  --presence-line: rgba(255, 255, 255, 0.2);
+  background: linear-gradient(transparent, rgba(20, 22, 28, 0.2) 18%, rgba(20, 22, 28, 0.64) 48%, rgba(20, 22, 28, 0.84));
+}
+
+.avatar-view:has(.presence-subtitles) .avatar-gesture-hint {
+  visibility: hidden;
+}
+
+/* Like subtitles of a film: words on the dimmed picture, no box. Older lines fade out at the top. */
+.in-studio .presence-subtitles {
+  padding-block: 1.2rem 0;
+  border: 0;
+  background: none;
+  mask-image: linear-gradient(transparent, #000 1.6rem);
+  text-shadow: 0 1px 3px rgba(10, 11, 14, 0.8);
+}
+
+.in-studio .presence-panel a {
+  color: var(--color-gold-soft);
+}
+
+/* A phone on its side: everything moves next to her. */
+@media (orientation: landscape) and (max-height: 520px) {
+  .presence-panel {
+    inset: 0 0 0 auto;
+    width: 38%;
+    max-height: none;
+    padding-top: 4.2rem;
+    padding-left: 0;
+  }
+
+  .in-studio .presence-panel {
+    background: linear-gradient(90deg, transparent, rgba(20, 22, 28, 0.24) 24%, rgba(20, 22, 28, 0.5));
+  }
+
+  .presence-subtitles {
+    max-height: 40dvh;
+    font-size: 1rem;
+  }
+
+  .presence-controls {
+    gap: 0.5rem;
+  }
+
+  .presence-controls button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .presence-controls .presence-voice {
+    width: 62px;
+    height: 62px;
+  }
+}
+
+@media (max-width: 400px) {
+  .presence-controls {
+    gap: 0.6rem;
+  }
+}

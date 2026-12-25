@@ -139,7 +139,7 @@ async function runReflection(h: ReturnType<typeof harness>): Promise<void> {
     dataDir: h.config.dataDir,
     runtimeOptions: { llmProvider: h.client, reasoningEffort: h.reasoningEffort },
   });
-  await runtime.runTemplateNow(TEMPLATE_ID, { deferIfBusy: false });
+  await runtime.runTemplateNow(TEMPLATE_ID);
 }
 
 interface JournaledDeliberation {

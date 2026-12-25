@@ -19,6 +19,11 @@ import type { SessionEntry } from '../types.js';
 import type { PromptAssemblyGateSummary } from '../intake-sink-gating.js';
 import type { LatestCompactionSourceRange } from '../compaction-source-range.js';
 
+export interface BoundedSnapshotOptions {
+  /** Also what she did with her body between the messages. The limit goes on counting messages only. */
+  withBodyMovements?: boolean;
+}
+
 export interface AutoCompactionBetweenTurnsParams {
   channelId: string;
   systemPrompt?: string;
@@ -44,7 +49,6 @@ export type AutoCompactionRecentEntriesCaptureParams = Pick<
   'channelId' | 'adaptiveProfile' | 'turnBudgetCharacteristics'
 > & {
   maxSessionEntryId?: number;
-  now?: Date;
 };
 
 export interface TurnSessionContextCaptureParams {
@@ -84,7 +88,7 @@ export interface SessionManagerTypeSurface {
   getRecentMessages(channelId: string, limit?: number): SessionEntry[];
 
   getConversationEvidenceWindow(
-    channelId: string,
+    sourceChannelId: string,
     options: { fromMs: number; toMs: number; limit: number },
   ): {
     entries: SessionEntry[];
@@ -96,6 +100,7 @@ export interface SessionManagerTypeSurface {
     channelId: string,
     maxEntryId: number,
     limit: number,
+    options?: BoundedSnapshotOptions,
   ): SessionEntry[];
 
   getRoleEnvelopeRefsForEntries(

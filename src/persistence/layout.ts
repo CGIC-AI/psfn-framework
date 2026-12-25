@@ -99,6 +99,7 @@ const COMPANION_WORKSPACE_DIRNAME = 'workspace';
 const COMPANION_IMAGES_DIRNAME = 'images';
 const COMPANION_VAULT_DIRNAME = 'vault';
 const COMPANION_SKILLS_DIRNAME = 'skills';
+const COMPANION_AVATAR_DIRNAME = 'avatar';
 
 export function isStrictSubpath(path: string, root: string): boolean {
   const relativePath = relative(resolve(root), resolve(path));
@@ -488,6 +489,11 @@ export function resolveCompanionVaultDir(companionDataDir: string): string {
 
 export function resolveCompanionSkillsDir(companionDataDir: string): string {
   return join(companionDataDir, COMPANION_SKILLS_DIRNAME);
+}
+
+/** Put there by the operator. The runtime only reads it (docs/channels/embodiment.md). */
+export function resolveCompanionAvatarDir(companionDataDir: string): string {
+  return join(companionDataDir, COMPANION_AVATAR_DIRNAME);
 }
 
 function isInternalReflectionChannel(channelId: string | undefined): boolean {

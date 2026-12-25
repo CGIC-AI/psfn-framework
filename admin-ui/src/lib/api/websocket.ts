@@ -162,9 +162,11 @@ export class ReconnectingWebSocket {
     if (this.generation !== generation || !this.reconnectEnabled) return;
     const socket = new WebSocket(url);
     this.ws = socket;
+    let openedAt: number | null = null;
 
     socket.onopen = () => {
       if (this.ws !== socket) return;
+      openedAt = Date.now();
       this.setConnectionError(null);
       this.setConnected(true);
     };
@@ -180,7 +182,10 @@ export class ReconnectingWebSocket {
       if (this.ws !== socket) return;
       this.ws = null;
       this.setConnected(false);
-      if (this.reconnectEnabled) {
+      // Behind the gateway every permission lasts half a minute, and 1008 is how it ends. One that was used until then
+      // is renewed at once; when it cannot be, the refusal comes without an open connection and waits as before.
+      const ranOut = event.code === 1008 && openedAt !== null && Date.now() - openedAt >= this.reconnectMs;
+      if (this.reconnectEnabled && !ranOut) {
         this.setConnectionError({
           kind: 'close',
           code: event.code,
@@ -192,7 +197,7 @@ export class ReconnectingWebSocket {
       } else {
         this.setConnectionError(null);
       }
-      this.scheduleReconnect();
+      this.scheduleReconnect(ranOut ? 0 : undefined);
     };
 
     socket.onerror = () => {
@@ -217,12 +222,12 @@ export class ReconnectingWebSocket {
     });
   }
 
-  private scheduleReconnect(): void {
+  private scheduleReconnect(afterMs = this.reconnectMs): void {
     if (!this.reconnectEnabled || this.timer || typeof window === 'undefined') return;
     this.timer = setTimeout(() => {
       this.timer = null;
       this.connect();
-    }, this.reconnectMs);
+    }, afterMs);
   }
 
   private setConnected(connected: boolean): void {

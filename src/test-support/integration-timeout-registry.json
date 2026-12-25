@@ -98,6 +98,20 @@
       "note": "rzuq quiet-runtime certification with a 65s startup-statistics warm-up and the default 60s measured idle window. Baseline 137.83s file wall (rebased real gateway/agent plus transaction-coupled DML/DDL audit and disposable pgvector Postgres, this host, 2026-08-11); 300000/137830 = 2.18x headroom for cold-start and shared-heavy harness variance."
     },
     {
+      "file": "src/app/e2e/post-turn-work.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 7200,
+      "baselineSource": "measured",
+      "note": "psfn-framework-qph02: two ordinary turns through the production agent process against a real gateway server and pgvector PostgreSQL. Focused file wall time measured 6.4-7.2s over 7 runs on 2026-12-24 with a warm harness slot; 120s matches the repo integration cap and leaves headroom for a cold image start and shared harness-slot contention."
+    },
+    {
+      "file": "src/app/e2e/situated-presence.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 9300,
+      "baselineSource": "measured",
+      "note": "psfn-framework-ok7rb/s2vkl: the production agent process against a real gateway server and pgvector PostgreSQL; the longer of the two tests starts it three times. Focused test wall time measured 8.5-9.3s over 9 runs on 2026-12-24 with a warm harness slot; 120s matches the repo integration cap and leaves headroom for a cold image start and shared harness-slot contention."
+    },
+    {
       "file": "src/boundary/gateway/welfare-grant-verifier.integration.test.ts",
       "timeoutMs": 120000,
       "measuredBaselineMs": null,
@@ -278,6 +292,20 @@
       "measuredBaselineMs": null,
       "baselineSource": "inherited",
       "note": "Background-work store suite; beforeAll 90s (harness+schema), per-test 30s. Inherited pending measurement."
+    },
+    {
+      "file": "src/persistence/postgres/background-work-live-compaction.integration.test.ts",
+      "timeoutMs": 30000,
+      "measuredBaselineMs": 1000,
+      "baselineSource": "measured",
+      "note": "psfn-framework-hwars.15: afterAll harness stop, matching the sibling eligibility-fence suite. The whole file took 2.1s of test time on this host (2026-12-24)."
+    },
+    {
+      "file": "src/persistence/postgres/background-work-live-compaction.integration.test.ts",
+      "timeoutMs": 90000,
+      "measuredBaselineMs": 30000,
+      "baselineSource": "measured",
+      "note": "psfn-framework-hwars.15: beforeAll harness start (container reuse or cold initdb plus semaphore wait), matching the sibling eligibility-fence suite's 90s hook cap."
     },
     {
       "file": "src/persistence/postgres/turn-record-eligibility-fence.integration.test.ts",
@@ -838,6 +866,13 @@
       "measuredBaselineMs": 32000,
       "baselineSource": "measured",
       "note": "beforeAll Postgres harness startup; a cold image start measured 32s on 2026-11-28, matching the established 90s harness hook budget of the background-work store suites."
+    },
+    {
+      "file": "src/core/agent/background-work/post-turn-runtime.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 5100,
+      "baselineSource": "measured",
+      "note": "psfn-framework-qph02: production post-turn scheduling, supervisor and executor over the real pgvector PostgreSQL harness, with each model call crossing the agent/gateway RPC into the real LLMClient, budget and usage ledger. Focused full-file wall time measured 4.4-5.1s over 16 runs on 2026-12-24 with a warm harness slot; 120s matches the repo integration cap and leaves headroom for a cold image start and shared harness-slot contention."
     }
   ]
 }

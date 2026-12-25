@@ -73,9 +73,9 @@ describe('full callable catalog schema token cost', () => {
       parameterSchemaHash: sha256(parameterSchemas),
     }).toEqual({
       fixture: 'agent-state-tools-provider-v2',
-      coreTools: 27,
+      coreTools: 28,
       extendedTools: 4,
-      totalTools: 31,
+      totalTools: 32,
       includesLibrary: false,
       // n66dn.3 (Eidoverse plane: world move/perceive/act) +1440 bytes / +383 tokens pre, +2096 / +545 post.
       // psfn-framework-lpxg3.3 added the optional skill `base_version` binding:
@@ -129,13 +129,18 @@ describe('full callable catalog schema token cost', () => {
       // reasoning_clear and their level / scope fields:
       // +680 bytes / +154 tokens before, +933 bytes / +211 tokens after.
       // Both together (shakedown candidate): the sum of the two deltas.
-      beforeTokens: 18_265,
-      afterTokens: 22_383,
-      deltaTokens: 4_118,
-      beforeBytes: 85_731,
-      afterBytes: 101_968,
-      providerSchemaHash: 'be7d0982337fea6021f1bf769015008c26a6b7b00ae491167f04dde861dcf765',
-      parameterSchemaHash: 'f5af75020f79afb8d9606aeecca784a11402cfc581d8480cbbfb1553bee18ba1',
+      // psfn-framework-h4fp.19 added embody, most of it the vocabulary of her
+      // body: +1876 bytes / +452 tokens on both payloads. It is not on the
+      // upfront Hybrid Code Mode wire (measured below).
+      // The schedule option defer_if_busy is gone, a review asked for in a turn
+      // always queues: -123 bytes / -23 tokens before, -140 bytes / -29 tokens after.
+      beforeTokens: 18_694,
+      afterTokens: 22_806,
+      deltaTokens: 4_112,
+      beforeBytes: 87_484,
+      afterBytes: 103_704,
+      providerSchemaHash: '18b129af27bd6c15e9ed91fe7e71cc0bbcf562211f0703e38b26450a0aeb711e',
+      parameterSchemaHash: 'ff0ea671a6c21ce040c334627281d058e1b52ede426c1c16237acac5815b4029',
     });
 
     // The additional description tokens affect an uncached request. A stable

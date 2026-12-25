@@ -1092,7 +1092,7 @@ export class MemoryExtractor {
   }
 
   private resolveExtractionLogicalSessionId(channelId: string): string {
-    const resolver = this.sessionManager.resolveSessionChannelId;
+    const resolver = this.sessionManager.resolveStoredSessionId;
     if (typeof resolver !== 'function') return channelId;
     return resolver.call(this.sessionManager, channelId);
   }

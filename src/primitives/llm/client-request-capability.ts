@@ -1,4 +1,5 @@
 import type {
+  Api,
   Context as PiContext,
   Model,
   SimpleStreamOptions,
@@ -14,11 +15,15 @@ import type {
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import type { ResolvedCorrelationMetadata } from './correlation.js';
 import { resolveCandidateRequestTemperature, type RoutingCandidate } from './routing.js';
+import { buildCandidateModelHint } from './model-hint-routing.js';
 import {
   createOpenAICompatibleEndpointModel,
   requiresThinkingDisabledForRequiredTools,
   resolveRegisteredModel,
+  resolveRegisteredReasoningMetadata,
   resolveSystemRoleCapabilityMetadata,
+  switchesReasoningOff,
+  usesDirectZaiEndpoint,
   type OpenAICompatibleApi,
 } from './models.js';
 import type { ProviderRuntime } from './provider-runtime.js';
@@ -39,7 +44,7 @@ import { createComponentLogger } from '../../shared/logger.js';
 import { resolveExplicitToolContract } from './explicit-tool-request.js';
 import type { ExplicitToolContract } from './explicit-tool-request.js';
 import { buildExactToolArgumentsModelSchema } from './explicit-tool-arguments.js';
-import { resolveCandidateReasoningSupport } from './reasoning-support.js';
+import { resolveCandidateReasoningSupport, resolveRoutedReasoning } from './reasoning-support.js';
 import { reasoningCannotBeDisabled } from './declared-reasoning.js';
 import { isRecord } from '../../shared/utils/types.js';
 
@@ -51,17 +56,47 @@ const FULL_KNOB_PASSTHROUGH_PROVIDERS = new Set([
 ]);
 
 export interface LLMRequestOptions extends SimpleStreamOptions {
-  zdr?: boolean;
-  provider?: { order?: string[]; require_parameters?: boolean };
-  contextWindow?: number;
-  topP?: number;
-  topK?: number;
-  frequencyPenalty?: number;
-  repetitionPenalty?: number;
   /** Runtime postcondition, deliberately separate from provider wire formatting. */
   explicitToolContract?: ExplicitToolContract;
   /** Exact tool contract paired with a provider-generic `required` choice. */
   requiredToolName?: string;
+}
+
+/** A call that may only use zero-retention endpoints was routed to a provider that cannot be told so. */
+export class ZeroRetentionUnsupportedError extends Error {
+  readonly code = 'zero_retention_unsupported';
+
+  constructor(candidate: Pick<RoutingCandidate, 'provider' | 'model' | 'slotKey'>) {
+    super(
+      `zero_retention_unsupported: "${candidate.provider}/${candidate.model}"`
+      + `${candidate.slotKey ? ` (slot "${candidate.slotKey}")` : ''} may only be called on zero-retention `
+      + 'endpoints, and only an OpenRouter request can ask for them; nothing was sent. The demand comes from '
+      + 'routing.zdrOnly in models.json or importProcessingRouteMode=openrouter_zdr.',
+    );
+    this.name = 'ZeroRetentionUnsupportedError';
+  }
+}
+
+/**
+ * Puts the slot's OpenRouter routing on the model, which pi sends as the body's `provider`. Only its chat
+ * completions carry it, so a zero-retention demand on any other route is refused here, where every request
+ * gets its model (psfn-framework-s9z49).
+ */
+function withOpenRouterRouting(model: Model<any>, candidate: RoutingCandidate): Model<any> {
+  const zdr = candidate.openRouterZdrOnly === true;
+  if (candidate.provider !== 'openrouter' || model.api !== 'openai-completions') {
+    if (zdr) throw new ZeroRetentionUnsupportedError(candidate);
+    return model;
+  }
+  const order = candidate.openRouterProviderOrder ?? [];
+  if (!zdr && order.length === 0) return model;
+  return {
+    ...model,
+    compat: {
+      ...model.compat,
+      openRouterRouting: { ...(zdr ? { zdr } : {}), ...(order.length > 0 ? { order: [...order] } : {}) },
+    },
+  };
 }
 
 /** Owns provider model resolution, request construction, and as-sent capture. */
@@ -75,70 +110,56 @@ export class LLMRequestCapability {
     model: Model<any>;
     apiKey: string | undefined;
   } {
-    const modelId = candidate.model;
-    // A requested effort reaches the provider only on a reasoning model; an
-    // undeclared routed slot takes the catalogue's answer for the same model
-    // (psfn-framework-xzt46). Without a requested effort the routed model keeps
-    // the declared flag, except on a card whose reasoning cannot be switched
-    // off (`thinkingLevelMap.off: null`): pi-ai would then send its off control
-    // (z.ai: `thinking: {type: "disabled"}`, which glm-5.3 does not accept), so
-    // the call carries no reasoning control and keeps the provider default
-    // (psfn-framework-rb7v1).
-    const reasoningSupport = this.resolveReasoningLevel(candidate)
-      ? resolveCandidateReasoningSupport(this.runtime, candidate)
-      : undefined;
-    const declaredReasoning = candidate.supportsReasoning ?? candidate.thinkingEnabled ?? false;
-    const reasoning = reasoningSupport
-      ? reasoningSupport.reasoning
-      : declaredReasoning && !reasoningCannotBeDisabled(candidate.thinkingLevelMap);
-    const thinkingLevelMap = reasoning
-      ? reasoningSupport?.thinkingLevelMap ?? candidate.thinkingLevelMap
-      : undefined;
-    const routedModelOptions = {
-      reasoning,
-      supportsVision: candidate.supportsVision ?? false,
-    };
-
-    if (candidate.requestBaseUrl) {
-      const apiKey = candidate.requestApiKeyEnv
+    const described = this.resolveModel(candidate);
+    if (!described) {
+      throw new Error(
+        `Unknown model "${candidate.model}" for provider "${candidate.provider}". `
+        + 'Configure the provider in providers.json or update the canonical model config in models.json.',
+      );
+    }
+    const model = withOpenRouterRouting(described, candidate);
+    if (!candidate.requestBaseUrl) {
+      return { model, apiKey: this.runtime.resolveProviderApiKey(candidate.provider) };
+    }
+    return {
+      model,
+      apiKey: candidate.requestApiKeyEnv
         ? resolveOptionalCredentialReference(
           this.config.credentialVault,
           envCredential(candidate.requestApiKeyEnv),
         )
-        : undefined;
-      return {
-        model: createOpenAICompatibleEndpointModel({
-          baseUrl: candidate.requestBaseUrl,
-          modelId,
-          provider: candidate.provider,
-          routeLabel: candidate.provider.replace(/_/g, ' '),
-          maxTokens: candidate.maxTokens,
-          contextWindow: candidate.contextWindow,
-          reasoning: routedModelOptions.reasoning,
-          ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-          ...(reasoning && candidate.thinkingLevelMap ? { supportsReasoningEffort: true } : {}),
-          supportsVision: routedModelOptions.supportsVision,
-          api: this.resolveOpenAICompatibleApi(candidate),
-        }),
-        apiKey,
-      };
+        : undefined,
+    };
+  }
+
+  /** The model as this call describes it to pi-ai, or undefined when the catalogue does not list it. */
+  private resolveModel(candidate: RoutingCandidate): Model<Api> | undefined {
+    const effortRequested = this.resolveReasoningLevel(candidate) !== undefined;
+
+    if (candidate.requestBaseUrl) {
+      return createOpenAICompatibleEndpointModel({
+        baseUrl: candidate.requestBaseUrl,
+        modelId: candidate.model,
+        provider: candidate.provider,
+        routeLabel: candidate.provider.replace(/_/g, ' '),
+        maxTokens: candidate.maxTokens,
+        contextWindow: candidate.contextWindow,
+        ...resolveRoutedReasoning(this.runtime, candidate, effortRequested),
+        supportsVision: candidate.supportsVision ?? false,
+        api: this.resolveOpenAICompatibleApi(candidate),
+      });
     }
 
-    const model = resolveRegisteredModel(this.runtime, candidate.provider, modelId);
-    if (!model) {
-      throw new Error(
-        `Unknown model "${modelId}" for provider "${candidate.provider}". `
-        + 'Configure the provider in providers.json or update the canonical model config in models.json.',
-      );
-    }
+    const model = resolveRegisteredModel(this.runtime, candidate.provider, candidate.model);
+    if (!model) return undefined;
     // The registered model of a card whose reasoning cannot be switched off
     // reasons; without an effort it must not send pi-ai's off control either.
-    const keepProviderDefault = !reasoningSupport && model.reasoning
-      && reasoningCannotBeDisabled(candidate.thinkingLevelMap);
-    return {
-      model: keepProviderDefault ? { ...model, reasoning: false } : model,
-      apiKey: this.runtime.resolveProviderApiKey(candidate.provider),
-    };
+    // pi-ai heeds its own catalogue there, except in the z.ai format, which
+    // always sends `thinking: {type: "disabled"}` (psfn-framework-rb7v1).
+    const keepProviderDefault = !effortRequested && model.reasoning && reasoningCannotBeDisabled(
+      candidate.thinkingLevelMap ?? (usesDirectZaiEndpoint(model.baseUrl) ? model.thinkingLevelMap : undefined),
+    );
+    return keepProviderDefault ? { ...model, reasoning: false } : model;
   }
 
   buildRequestOptions(
@@ -149,12 +170,13 @@ export class LLMRequestCapability {
     const requestOptions: LLMRequestOptions = {
       apiKey,
       maxTokens: candidate.maxTokens,
+      // Every request carries its whole conversation. pi would otherwise let Anthropic keep a cached
+      // one on its side and send only what is new: state at the provider nobody asked for, and a
+      // recorded request body that is not the one that was sent.
+      disableContinuation: true,
       ...(extra.signal ? { signal: extra.signal } : {}),
     };
 
-    if (candidate.contextWindow !== undefined) {
-      requestOptions.contextWindow = candidate.contextWindow;
-    }
     const temperature = resolveCandidateRequestTemperature(candidate);
     if (temperature !== undefined) {
       requestOptions.temperature = temperature;
@@ -164,14 +186,13 @@ export class LLMRequestCapability {
       requestOptions.reasoning = reasoning;
     }
     if (this.supportsFullKnobPassthrough(candidate)) {
-      if (candidate.topP !== undefined) requestOptions.topP = candidate.topP;
-      if (candidate.topK !== undefined) requestOptions.topK = candidate.topK;
-      if (candidate.frequencyPenalty !== undefined) {
-        requestOptions.frequencyPenalty = candidate.frequencyPenalty;
-      }
-      if (candidate.repetitionPenalty !== undefined) {
-        requestOptions.repetitionPenalty = candidate.repetitionPenalty;
-      }
+      // pi merges these into the body as they are named here.
+      requestOptions.samplingParams = {
+        ...(candidate.topP !== undefined ? { top_p: candidate.topP } : {}),
+        ...(candidate.topK !== undefined ? { top_k: candidate.topK } : {}),
+        ...(candidate.frequencyPenalty !== undefined ? { frequency_penalty: candidate.frequencyPenalty } : {}),
+        ...(candidate.repetitionPenalty !== undefined ? { repetition_penalty: candidate.repetitionPenalty } : {}),
+      };
     }
 
     const promptCaching = buildPromptCacheObservability({
@@ -184,15 +205,6 @@ export class LLMRequestCapability {
       requestOptions.cacheRetention = promptCaching.retention;
       requestOptions.sessionId = promptCaching.sessionId;
     }
-
-    if (candidate.provider === 'openrouter') {
-      if (candidate.openRouterZdrOnly) {
-        requestOptions.zdr = true;
-      }
-      if (candidate.openRouterProviderOrder && candidate.openRouterProviderOrder.length > 0) {
-        requestOptions.provider = { order: [...candidate.openRouterProviderOrder] };
-      }
-    }
     return requestOptions;
   }
 
@@ -202,7 +214,6 @@ export class LLMRequestCapability {
     correlation: ResolvedCorrelationMetadata | undefined,
     accounting?: LLMCallAccountingContext,
   ): LLMContext {
-    const temperature = resolveCandidateRequestTemperature(candidate);
     return {
       systemPrompt: context.systemPrompt,
       messages: context.messages,
@@ -210,28 +221,7 @@ export class LLMRequestCapability {
       ...(context.promptCacheBoundaries
         ? { promptCacheBoundaries: context.promptCacheBoundaries }
         : {}),
-      modelHint: {
-        model: candidate.model,
-        provider: candidate.provider,
-        pin: true,
-        maxTokens: candidate.maxTokens,
-        ...(candidate.contextWindow !== undefined
-          ? { contextWindow: candidate.contextWindow }
-          : {}),
-        ...(candidate.thinkingEnabled !== undefined
-          ? { thinkingEnabled: candidate.thinkingEnabled }
-          : {}),
-        ...(candidate.thinkingEffort ? { thinkingEffort: candidate.thinkingEffort } : {}),
-        ...(temperature !== undefined ? { temperature } : {}),
-        ...(candidate.topP !== undefined ? { topP: candidate.topP } : {}),
-        ...(candidate.topK !== undefined ? { topK: candidate.topK } : {}),
-        ...(candidate.frequencyPenalty !== undefined
-          ? { frequencyPenalty: candidate.frequencyPenalty }
-          : {}),
-        ...(candidate.repetitionPenalty !== undefined
-          ? { repetitionPenalty: candidate.repetitionPenalty }
-          : {}),
-      },
+      modelHint: buildCandidateModelHint(candidate),
       ...(correlation ? { correlation } : {}),
       ...(accounting ? { accounting } : {}),
     };
@@ -361,11 +351,28 @@ export class LLMRequestCapability {
   }
 
   /**
-   * True when this call sends a reasoning effort to a model that reasons, so
-   * reasoning tokens will share the call's max_tokens with the answer.
+   * False only when we know that the model does not reason on this call: it cannot, or the request
+   * switches it off. Otherwise its reasoning tokens share the call's max_tokens with the answer.
    */
-  sendsReasoning(candidate: RoutingCandidate): boolean {
-    return this.sentReasoningEffort(candidate) !== undefined;
+  mayReasonOnCall(candidate: RoutingCandidate): boolean {
+    // Judged by the model pi-ai is handed: it decides what goes out. A registered one is the catalogue's,
+    // whatever the card says.
+    const model = this.resolveModel(candidate);
+    if (!model?.reasoning) return !this.isKnownNotToReason(candidate);
+    return this.resolveReasoningLevel(candidate) !== undefined || !switchesReasoningOff(model);
+  }
+
+  /** The card says so or, if it is silent, the catalogue does. */
+  private isKnownNotToReason(candidate: RoutingCandidate): boolean {
+    // `thinkingEnabled: true` also says that the model can; `false` says nothing about it.
+    const declared = candidate.supportsReasoning ?? (candidate.thinkingEnabled || undefined);
+    if (declared !== undefined) return !declared;
+    // A generic provider's catalogue entry is made from this same card, so it knows no more.
+    const isGeneric = this.config.providerRegistry?.providers.some(
+      ({ id, type }) => id === candidate.provider && type === 'generic_openai',
+    );
+    return !isGeneric
+      && resolveRegisteredReasoningMetadata(this.runtime, candidate.provider, candidate.model)?.reasoning === false;
   }
 
   /** The effort this call sends to a reasoning model, before pi-ai's level clamp; undefined when none reaches it. */
@@ -387,10 +394,9 @@ export class LLMRequestCapability {
       || !!candidate.requestBaseUrl;
   }
 
+  /** A routed endpoint's API. OpenRouter gets chat completions: pi has no other OpenAI API for it. */
   private resolveOpenAICompatibleApi(candidate: RoutingCandidate): OpenAICompatibleApi {
-    return candidate.apiKind ?? (candidate.promptCacheStrategy === 'openai_responses'
-      ? 'openai-responses'
-      : 'openai-completions');
+    return candidate.provider === 'openrouter' ? 'openai-completions' : candidate.apiKind ?? 'openai-completions';
   }
 
   private toProviderWireMessages(

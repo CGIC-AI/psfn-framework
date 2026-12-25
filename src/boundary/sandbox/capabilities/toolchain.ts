@@ -1,5 +1,7 @@
 import type { FsListView, GatewayREPLCapabilities, SandboxBudgetRef } from './contracts.js';
 import { isJournalPath, JOURNAL_PATH_REFUSAL } from '../../integrations/journal/path-guard.js';
+import { resolveAudienceChannelId } from '../../../primitives/llm/request-context.js';
+import { isCompanionDmChannel } from '../../../shared/contracts/companion-channels.js';
 import {
   FILESYSTEM_READ_PAGE_CONTRACT,
   validateFilesystemReadMaxBytes,
@@ -37,6 +39,16 @@ interface CreateToolchainCapabilitiesOptions {
   fileRead?: SandboxFileRead;
   fsReadMaxBytes?: number;
   budgetRef?: SandboxBudgetRef;
+}
+
+/**
+ * Workspace files hold material from many conversations and name none, so code
+ * run in a companion DM neither reads nor lists them (psfn-framework-2dkv1).
+ */
+function companionDmRefusal(): { error: string } | undefined {
+  return isCompanionDmChannel(resolveAudienceChannelId())
+    ? { error: 'workspace files are not readable from a companion DM' }
+    : undefined;
 }
 
 function normalizePath(input: unknown): string {
@@ -111,6 +123,8 @@ export function createToolchainCapabilities(
     if (!consumeToolCallBudget(options.budgetRef)) {
       return { error: TOOL_CALL_BUDGET_EXCEEDED_MESSAGE };
     }
+    const refusal = companionDmRefusal();
+    if (refusal) return refusal;
     if (typeof options.fileRead !== 'function') {
       return { error: 'read_file unavailable: requires governed gateway fs.read paging and audit path' };
     }
@@ -188,6 +202,8 @@ export function createToolchainCapabilities(
     if (!consumeToolCallBudget(options.budgetRef)) {
       return { error: TOOL_CALL_BUDGET_EXCEEDED_MESSAGE };
     }
+    const refusal = companionDmRefusal();
+    if (refusal) return refusal;
     if (typeof options.gatewayCaps.fsList !== 'function') {
       return { error: 'list_files unavailable: requires gateway fs.list policy and audit path' };
     }

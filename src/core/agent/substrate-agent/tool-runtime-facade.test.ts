@@ -1665,6 +1665,7 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
     facade.registerTool(makeTool('journal'), 'core');
     facade.registerTool(makeTool('wiki'), 'core');
     facade.registerTool(makeTool('response_control'), 'core');
+    facade.registerTool(makeTool('embody'), 'core');
     facade.registerTool(facade.createToolSearchTool(), 'core');
     facade.registerTool(facade.createCodeModeExecuteTool(), 'core');
     facade.registerTool(makeTool('notify'), 'extended');
@@ -1711,5 +1712,17 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
       const wireNames = facade.resolveOwnedTurnProviderWireTools()?.map(t => t.name) ?? [];
       expect(wireNames.sort()).toEqual(['execute', 'mcp', 'memory', 'notify', 'response_control', 'tool_search']);
     });
+
+    // Somebody looks at her: she can move without searching for the tool first.
+    for (const [seen, expected] of [[true, ['embody']], [false, []]] as const) {
+      const message = {
+        ...(ordinaryMessage as object), id: `msg-hcm-seen-${seen}`, routing: { companionUiPage: { heard: true, seen } },
+      } as never;
+      await facade.runWithTurnToolContext(message, async () => {
+        facade.applyActiveToolsToAgentForTurn(message, undefined, 'chat', correlation, { intent: null });
+        const wireNames = facade.resolveOwnedTurnProviderWireTools()?.map(t => t.name) ?? [];
+        expect(wireNames.sort()).toEqual([...expected, 'execute', 'mcp', 'notify', 'response_control', 'tool_search']);
+      });
+    }
   });
 });

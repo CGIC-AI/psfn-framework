@@ -1685,6 +1685,39 @@ describe('runtime subject identity', () => {
     expect(rendered).toContain('character appearance section');
   });
 
+  it.each([
+    ['a page that shows her', { heard: false, seen: true }, ['embody'], true, false],
+    ['a page that reads her replies aloud', { heard: true, seen: false }, ['embody'], false, true],
+    ['a page that does both', { heard: true, seen: true }, ['embody'], true, true],
+    ['a page that does neither', { heard: false, seen: false }, ['embody'], false, false],
+    ['a message from anywhere else', undefined, ['embody'], false, false],
+    ['a page that shows her while she cannot move', { heard: false, seen: true }, ['selfie_create'], false, false],
+  ] as const)('tells her whether she is seen and heard on %s', (_label, companionUiPage, tools, seen, heard) => {
+    const rendered = (responseStyle: 'concise' | 'expressive') => renderPromptOwnedRuntimeLayers({
+      message: makeMessage({
+        channelId: 'companion-ui:thread', channelType: 'api',
+        routing: { source: 'companion-ui', ...(companionUiPage ? { companionUiPage } : {}) },
+      }),
+      resolvedUserName: 'Alex',
+      trustLevel: 'trusted',
+      channelType: 'api',
+      responseStyle,
+      modelId: 'test-model',
+      contextWindow: 4096,
+      capabilityTier: 'nursery',
+      activeToolCounts: { core: 1, extended: 0, total: 1 },
+      extendedTools: [],
+      coreToolNames: new Set<string>(tools),
+      config: {},
+    });
+    for (const style of ['concise', 'expressive'] as const) {
+      const prompt = rendered(style);
+      expect(prompt.includes('<body_on_screen>The Participant sees your body on their screen right now.')).toBe(seen);
+      expect(prompt.includes('the movement can be your whole answer: call response_control with no_reply')).toBe(seen);
+      expect(prompt.includes('<voice_delivery>')).toBe(heard);
+    }
+  });
+
   it('surfaces attention counts for pending whispers and active concerns through prompt-owned layers', () => {
     const { rendered, variables } = buildRuntimePromptOutputs({
       message: makeMessage({
@@ -1969,6 +2002,18 @@ describe('runtime subject identity', () => {
     const primaryView = render('primary');
     expect(primaryView).toContain('LEGACY note without provenance');
     expect(primaryView).not.toContain('PRIVATE note from another room');
+
+    // A note that does not say where it was written never reaches a sibling (2dkv1).
+    const siblingView = buildScratchpadContextBlock({
+      scratchpadProvider: { listScratchpadEntries: () => entries },
+      viewer: {
+        channelId: 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        trustLevel: 'primary',
+      },
+      logger: TEST_RUNTIME_CONTEXT_LOGGER,
+    });
+    expect(siblingView).toContain('note for every room');
+    expect(siblingView).not.toContain('LEGACY note without provenance');
   });
 
   it('warns when scratchpad context injection degrades after a provider failure', () => {
@@ -2350,6 +2395,19 @@ describe('runtime subject identity', () => {
       trustLevel: 'primary',
     }));
     expect(partner.runtime_situated_location_label).toBe('the living room');
+
+    const sibling = buildDynamicPromptTemplateVariables(withConversationScope({
+      ...baseInput,
+      message: makeMessage({
+        channelId: 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        channelType: 'companion',
+        isDirectMessage: true,
+        content: 'where are you?',
+      }),
+      trustLevel: 'primary',
+    }));
+    expect(sibling.runtime_situated_location_present).toBe('false');
+    expect(Object.values(sibling).join('\n')).not.toContain('the living room');
   });
 
   it('substitutes atomic internal-state macros using the existing describe helper labels', () => {

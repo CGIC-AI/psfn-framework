@@ -480,10 +480,10 @@ describe('ShardManager', () => {
       version: 2,
       guideline: 'Preserve task lineage and the active thread explicitly.',
     });
-    expect(complete).toHaveBeenCalledTimes(2);
+    // Every cut is summarised, however many the shard's thread needs; the review happens once.
     expect(complete.mock.calls.filter(
       ([, , options]) => options?.correlation?.purpose === 'session.compaction.summary',
-    )).toHaveLength(1);
+    )).not.toHaveLength(0);
     expect(complete.mock.calls.filter(
       ([, , options]) => options?.correlation?.purpose === 'session.compression_guideline.update',
     )).toHaveLength(1);
@@ -1371,31 +1371,12 @@ describe('ShardManager', () => {
     await expect(manager.shardParentIcp.sendShardParentIcp('foreign-shard', 'do not route'))
       .rejects.toThrow(/unavailable or foreign/u);
 
-    const attachment = fromAny({
-      attachmentId: '11111111-1111-4111-8111-111111111111',
-      disposition: 'created' as const,
-      deviceActor: {
-        kind: 'hub_device' as const,
-        principal: { companionId: parentCompanionId },
-        connectionId: 'connection-1',
-      },
-      actor: {
-        kind: 'human' as const,
-        principalId: 'human-1',
-        companionId: parentCompanionId,
-        providerSubject: { provider: 'discord' as const, subjectId: '123456789012345678' },
-        contact: { bindingId: 'binding-1', contactId: 'contact-1', bindingVersion: 1 },
-        operator: { grantId: 'grant-1', role: 'member' as const, grantVersion: 1 },
-        session: { recordId: 'session-1', authorityGeneration: 1, globalAuthEpoch: 1 },
-      },
-      channel: { source: 'server' as const, id: 'hub-device:test', companionId: parentCompanionId },
-    });
     const response = await manager.shardDirectory.sendShardChat({
       parentCompanionId,
       shardId,
       requestId: 'direct-1',
       content: 'Report your bounded finding',
-      author: { kind: 'hub_attachment', attachment },
+      author: { kind: 'operator_key', principalId: 'operator-key', connectionId: 'connection-1' },
     });
     expect(response).toMatchObject({
       content: 'bounded shard reply',
@@ -2098,6 +2079,31 @@ describe('ShardManager', () => {
     expect(injected).not.toContain('contact');
     expect(injected).not.toContain('identity');
     expect(injected).not.toContain('north_star');
+  });
+
+  it('leaves her body to her, even for an autonomous shard whose toolset names it', async () => {
+    const memory = makeTestTool('memory');
+    const embody = makeTestTool('embody');
+
+    const manager = createTestShardManager({
+      eventBus,
+      llmProvider: mockLLM(),
+      sessionStore,
+      embeddingService: null,
+      memoryProvider: null,
+      config: {
+        ...TEST_CONFIG,
+        capabilityTier: 'autonomous',
+        shardToolsets: { autonomous: ['embody', 'memory'] },
+      },
+      parentSystemPrompt: 'test',
+      toolCatalogProvider: () => ({ core: [memory.tool, embody.tool], extended: [] }),
+    });
+
+    await manager.spawn({ name: 'toolset-embody-blocked', task: 'test' });
+
+    expect(lastSetToolNames()).toContain('memory');
+    expect(lastSetToolNames()).not.toContain('embody');
   });
 
   it('blocks canonical contact even when a shard toolset override names it (psfn-framework-gjkh)', async () => {

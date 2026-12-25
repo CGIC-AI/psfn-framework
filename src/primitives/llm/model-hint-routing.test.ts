@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import type { CanonicalModelPurpose, CanonicalModelRegistry, ModelRegistryEntry } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import {
+  mergeModelHints,
   normalizeModelHint,
   resolveCandidates,
   resolveModelSelectionSlotForPurpose,
   UnknownModelSelectionSlotError,
 } from './model-hint-routing.js';
 import { ModelBudgetController, resolveModelUsageCostRatesForIdentity } from './model-budget.js';
+import { resolveRoutingCandidateForRegistryEntry } from './routing.js';
 
 interface RegistryModelInput {
   id: string;
@@ -135,6 +137,18 @@ describe('normalizeModelHint slotKey', () => {
   });
 });
 
+describe('model hint zdrOnly', () => {
+  it('means something only when true', () => {
+    expect(normalizeModelHint({ zdrOnly: true })).toEqual({ zdrOnly: true });
+    expect(normalizeModelHint({ zdrOnly: false })).toBeNull();
+  });
+
+  it('cannot be lifted by a later hint', () => {
+    expect(mergeModelHints({ zdrOnly: true }, { model: 'chat/model', zdrOnly: false }))
+      .toEqual({ model: 'chat/model', zdrOnly: true });
+  });
+});
+
 describe('resolveModelSelectionSlotForPurpose', () => {
   it('returns direct purpose selections', () => {
     expect(resolveModelSelectionSlotForPurpose({ chat: 'a', vision: 'b' }, 'vision')).toBe('b');
@@ -217,6 +231,22 @@ describe('resolveCandidates per-companion model selection (23pp)', () => {
       .toThrow(UnknownModelSelectionSlotError);
     expect(() => resolveCandidates(config, 'chat', { slotKey: 'no-such-slot' }))
       .toThrow(/no-such-slot.*chat-primary, vision-primary, vision-flash, background-primary/s);
+  });
+
+  it('ignores an unknown slot key that only describes the model a hint names, unless the slot is required', () => {
+    const described = { slotKey: 'no-such-slot', provider: 'openrouter', model: 'background/model', pin: true };
+    expect(resolveCandidates(makeConfig(), 'chat', described)).toEqual([
+      expect.objectContaining({ slotKey: 'background-primary', model: 'background/model' }),
+    ]);
+    for (const hint of [{ ...described, slotRequired: true }, { slotKey: 'no-such-slot', model: 'background/model' }]) {
+      expect(() => resolveCandidates(makeConfig(), 'chat', hint)).toThrow(UnknownModelSelectionSlotError);
+    }
+  });
+
+  it('keeps the model a hint names when its slot key belongs to another one', () => {
+    expect(resolveCandidates(makeConfig(), 'chat', {
+      slotKey: 'background-primary', provider: 'openrouter', model: 'vision/flash', pin: true,
+    })).toEqual([expect.objectContaining({ slotKey: 'vision-flash', model: 'vision/flash' })]);
   });
 
   it('rejects config-level selections that reference disabled entries', () => {
@@ -396,6 +426,132 @@ describe('resolveCandidates per-companion model selection (23pp)', () => {
   });
 });
 
+describe('resolveCandidates hinted reasoning', () => {
+  const CARDS: Record<string, Pick<ModelRegistryEntry, 'capabilities' | 'tuning'>> = {
+    silent: {},
+    low: { tuning: { thinkingEffort: 'low' } },
+    none: { tuning: { thinkingEffort: 'none' } },
+    'switched-on': { tuning: { thinkingEnabled: true } },
+    'switched-off': { tuning: { thinkingEnabled: false } },
+    reasons: { capabilities: { supportsReasoning: true } },
+    'reasons-at-none': { capabilities: { supportsReasoning: true }, tuning: { thinkingEffort: 'none' } },
+    'cannot-reason': { capabilities: { supportsReasoning: false } },
+    'names-levels': { capabilities: { thinkingLevelMap: { off: null, high: 'high' } } },
+  };
+
+  /** A chat lane whose primary says what the given card says, with every card registered beside it. */
+  function makeReasoningConfig(primary: string): SubstrateConfig {
+    const entry = (id: string, card: string, purposes: ModelRegistryEntry['purposes']): ModelRegistryEntry => ({
+      id,
+      rank: 10,
+      identity: { provider: 'openrouter', model: `vendor/${id}`, source: { type: 'openrouter' } },
+      purposes,
+      capabilities: { maxOutputTokens: 4096, contextWindow: 64_000, ...CARDS[card]!.capabilities },
+      tuning: { maxOutputTokens: 4096, ...CARDS[card]!.tuning },
+    });
+    return makeConfig({
+      modelRegistry: {
+        schemaVersion: 1,
+        models: [
+          entry('lane-primary', primary, [{ purpose: 'chat', primary: true }]),
+          ...Object.keys(CARDS).map(id => entry(id, id, [{ purpose: 'background', primary: false }])),
+        ],
+      },
+    });
+  }
+
+  it.each(Object.keys(CARDS))('routes a named model by its own card, whatever a "%s" lane primary says', (primary) => {
+    const config = makeReasoningConfig(primary);
+    for (const entry of config.modelRegistry!.models) {
+      const { provider, model } = entry.identity;
+      expect(resolveCandidates(config, 'chat', { provider, model, pin: true }))
+        .toEqual([resolveRoutingCandidateForRegistryEntry(config, entry)]);
+    }
+  });
+
+  it.each([
+    ['low', { thinkingEffort: 'low' }],
+    ['none', { thinkingOffByDefault: true }],
+    ['switched-off', { thinkingEnabled: false }],
+    ['reasons', {}],
+    ['cannot-reason', {}],
+    ['names-levels', {}],
+  ])('gives a named model without a card the tuning of a "%s" lane, not its capabilities', (primary, tuning) => {
+    const [hinted] = resolveCandidates(makeReasoningConfig(primary), 'chat', {
+      provider: 'openrouter',
+      model: 'vendor/unregistered',
+      pin: true,
+    });
+    const { supportsReasoning, thinkingLevelMap, thinkingEnabled, thinkingEffort, thinkingOffByDefault } = hinted!;
+    expect({ supportsReasoning, thinkingLevelMap, thinkingEnabled, thinkingEffort, thinkingOffByDefault })
+      .toEqual(tuning);
+  });
+
+  it.each(Object.keys(CARDS))('keeps what a "%s" lane primary says for a hint that names no model', (primary) => {
+    const config = makeReasoningConfig(primary);
+    const [lane] = resolveCandidates(config, 'chat', undefined);
+    expect(resolveCandidates(config, 'chat', { maxTokens: 512, pin: true })).toEqual([{ ...lane, maxTokens: 512 }]);
+  });
+});
+
+describe('resolveCandidates zero-retention demand (s9z49)', () => {
+  /** The base registry with a demand on the named slots, plus a disabled slot that makes one. */
+  function makeZdrConfig(zdrSlots: string[], overrides: Partial<SubstrateConfig> = {}): SubstrateConfig {
+    const registry = makeBaseRegistry();
+    const models = [...registry.models, {
+      ...registry.models[0]!, id: 'retired', enabled: false, identity: { ...registry.models[0]!.identity, model: 'retired/model' },
+    }];
+    return makeConfig({
+      modelRegistry: {
+        ...registry,
+        models: models.map(entry => (zdrSlots.includes(entry.id) ? { ...entry, routing: { zdrOnly: true } } : entry)),
+      },
+      ...overrides,
+    });
+  }
+  const demands = (...args: Parameters<typeof resolveCandidates>) => resolveCandidates(...args)
+    .map(candidate => [candidate.model, candidate.openRouterZdrOnly === true]);
+
+  it('leaves each registered slot its own terms, hinted or not', () => {
+    const config = makeZdrConfig(['vision-primary']);
+    expect(demands(config, 'vision', undefined)).toEqual([['vision/primary', true], ['vision/flash', false]]);
+    expect(demands(config, 'vision', { provider: 'openrouter', model: 'vision/flash' }))
+      .toEqual([['vision/flash', false], ['vision/primary', true]]);
+    expect(demands(config, 'vision', { slotKey: 'vision-flash' }))
+      .toEqual([['vision/flash', false], ['vision/primary', true]]);
+  });
+
+  it('keeps a slot\'s demand whatever the hint says about it', () => {
+    const config = makeZdrConfig(['background-primary', 'retired']);
+    const hinted = (model: string) => demands(config, 'chat', { provider: 'openrouter', model, pin: true, zdrOnly: false });
+    expect(hinted('background/model')).toEqual([['background/model', true]]);
+    expect(hinted('retired/model')).toEqual([['retired/model', true]]);
+  });
+
+  it('holds a model that is no slot to the demand of its lane', () => {
+    const config = makeZdrConfig(['chat-primary']);
+    for (const provider of ['openrouter', 'another-provider']) {
+      expect(demands(config, 'chat', { provider, model: 'not/registered', pin: true })).toEqual([['not/registered', true]]);
+      expect(demands(config, 'background', { provider, model: 'not/registered', pin: true }))
+        .toEqual([['not/registered', false]]);
+    }
+  });
+
+  it('puts a demand on the whole call on the hinted model and on every fallback', () => {
+    const everySlot = [['vision/flash', true], ['vision/primary', true]];
+    expect(demands(makeZdrConfig([]), 'vision', { slotKey: 'vision-flash', zdrOnly: true })).toEqual(everySlot);
+    expect(demands(makeZdrConfig([]), 'vision', { zdrOnly: true })).toEqual([...everySlot].reverse());
+  });
+
+  it('puts the import route mode on every import candidate, and on nothing else', () => {
+    const config = makeZdrConfig([], { importProcessingRouteMode: 'openrouter_zdr' });
+    expect(demands(config, 'import_processing', { provider: 'another-provider', model: 'chat/model' }))
+      .toEqual([['chat/model', true], ['background/model', true]]);
+    expect(demands(config, 'import_processing', { slotKey: 'background-primary' })).toEqual([['background/model', true]]);
+    expect(demands(config, 'background', undefined)[0]).toEqual(['background/model', false]);
+  });
+});
+
 describe('resolveCandidates hinted slot attribution (iu5dw)', () => {
   function makeFailoverConfig(): SubstrateConfig {
     const registry = makeRegistry([
@@ -492,6 +648,16 @@ describe('resolveCandidates hinted slot attribution (iu5dw)', () => {
       pin: true,
     });
     expect(backgroundHint?.slotKey).toBe('background-twin');
+  });
+
+  it('tells two slots apart whose model ids differ only in case', () => {
+    const base = makeFailoverConfig();
+    const [plan, failover] = base.modelRegistry!.models;
+    const cased = { ...failover!, id: 'other-case', identity: { ...failover!.identity, model: 'Failover-Model' } };
+    const config = makeConfig({ ...base, modelRegistry: { ...base.modelRegistry!, models: [plan!, cased, failover!] } });
+    for (const { id, identity: { provider, model } } of [failover!, cased]) {
+      expect(resolveCandidates(config, 'chat', { provider, model })[0]).toMatchObject({ slotKey: id, model });
+    }
   });
 
   it('leaves an ambiguous identity off the purpose chain unattributed', () => {

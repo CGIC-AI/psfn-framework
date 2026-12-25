@@ -1,5 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { fromAny } from '@total-typescript/shoehorn';
+import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -39,7 +39,23 @@ import { Scheduler } from './scheduler.js';
 import { createReflectionTemplateRuntime } from './reflection-template-runtime.js';
 import { createGroupConversationScope } from '../session/conversation-scope.js';
 import { getRequestContext } from '../../primitives/llm/request-context.js';
-import type { ReflectionAgent } from './reflection-runtime-contracts.js';
+import type { ReflectionAgent, ReflectionRuntimeOptions } from './reflection-runtime-contracts.js';
+import type { SessionEntry } from '../session/types.js';
+
+/** The sessions of channels that were never reset or switched: each channel is its own session. */
+function makeSessionReader(
+  entriesOf: (channelId: string) => SessionEntry[],
+): NonNullable<ReflectionRuntimeOptions['sessionManager']> {
+  return fromPartial({
+    resolveSessionOfSourceChannel: channelId => channelId,
+    getRecentSourceMessages: (channelId, limit) => entriesOf(channelId).slice(-limit),
+    getConversationEvidenceWindow: (channelId, { fromMs, toMs }) => ({
+      entries: entriesOf(channelId).filter(entry => entry.timestamp >= fromMs && entry.timestamp <= toMs),
+      saturated: false,
+      promptAssemblyGate: { withheldEntryIds: [], deniedEntryIds: [], markedEntryIds: [] },
+    }),
+  });
+}
 
 describe('createReflectionTemplateRuntime reflection metacognition journal', () => {
   let tempDir: string;
@@ -125,7 +141,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
     });
 
-    await expect(runtime.runTemplateNow('daily-review', { deferIfBusy: false }))
+    await expect(runtime.runTemplateNow('daily-review'))
       .resolves.toMatchObject({
         templateId: 'daily-review',
         reflection: '',
@@ -198,7 +214,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
     });
 
-    await expect(runtime.runTemplateNow('daily-review', { deferIfBusy: false }))
+    await expect(runtime.runTemplateNow('daily-review'))
       .resolves.toMatchObject({ reflection: 'Reflection used restored state.' });
     expect(handleMessage).toHaveBeenCalledOnce();
   });
@@ -275,9 +291,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     expect(handleMessage).toHaveBeenCalledWith(expect.objectContaining({
       routing: expect.objectContaining({
@@ -385,9 +399,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     const prompt = capturedPrompts[0] ?? '';
     expectCuratedReflectionStarter(prompt, 'Day');
@@ -478,9 +490,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
         },
       });
 
-      await runtime.runTemplateNow('weekly-review', {
-        deferIfBusy: false,
-      });
+      await runtime.runTemplateNow('weekly-review');
 
       const raw = readFileSync(resolveReflectionMetacognitionJournalPath(tempDir), 'utf-8').trim();
       const entry = JSON.parse(raw.split('\n').at(-1) ?? '{}') as {
@@ -748,21 +758,18 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
           description: 'DESCRIPTION_SENTINEL',
           scenario: 'SCENARIO_SENTINEL',
         }),
-        sessionManager: {
-          resolveSessionChannelId: (channelId: string) => channelId,
-          getRecentMessages: (channelId: string, limit?: number) => (
-            channelId === 'discord:primary-session'
-              ? [{
-                id: 1,
-                channelId,
-                role: 'user' as const,
-                content: 'We should revisit the recovery plan tomorrow.',
-                timestamp: 1_700_000_000_000,
-                authorName: 'Ari',
-              }].slice(0, limit ?? 1)
-              : []
-          ),
-        },
+        sessionManager: makeSessionReader(channelId => (
+          channelId === 'discord:primary-session'
+            ? [{
+              id: 1,
+              channelId,
+              role: 'user' as const,
+              content: 'We should revisit the recovery plan tomorrow.',
+              timestamp: 1_700_000_000_000,
+              authorName: 'Ari',
+            }]
+            : []
+        )),
         contactStore: {
           getById: async (id: string) => (id === 'contact-1' ? currentContact : undefined),
           getEmotionalSnapshot: async () => ({
@@ -791,9 +798,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       },
     });
 
-    const result = await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    const result = await runtime.runTemplateNow('daily-review');
     // vcq8v.5: pending concern candidates are put to her in the review.
     expect(capturedPrompts[0]).toContain('[Possible Concerns Waiting For You]');
     expect(capturedPrompts[0]).toContain('- candidate-7 (medium): Ask Ari how the move went');
@@ -847,17 +852,10 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
     expect(capturedPrompts[0]).not.toContain('SCENARIO_SENTINEL');
     expect(capturedPrompts[1]).toContain('Stage: synthesis');
     expect(capturedPrompts[2]).toContain('Stage: contradiction');
-    expect(capturedSystemPrompts).toHaveLength(3);
-    for (const systemPrompt of capturedSystemPrompts) {
-      expect(systemPrompt.startsWith(authoritativeDeliberationSystemPrompt)).toBe(true);
-      expect(systemPrompt).toContain('IMMUTABLE_POLICY_SENTINEL');
-      expect(systemPrompt).toContain('CHARACTER_IDENTITY_SENTINEL');
-      expect(systemPrompt).toContain('PERSONALITY_SENTINEL');
-      expect(systemPrompt).toContain('CURRENT_AFFECT_SENTINEL');
-    }
-    expect(capturedSystemPrompts[0]).toContain('evidence pass');
-    expect(capturedSystemPrompts[1]).toContain('synthesis pass');
-    expect(capturedSystemPrompts[2]).toContain('contradiction pass');
+    expect(capturedSystemPrompts).toEqual(Array(3).fill(authoritativeDeliberationSystemPrompt));
+    expect(capturedPrompts[0]).toContain('evidence pass');
+    expect(capturedPrompts[1]).toContain('synthesis pass');
+    expect(capturedPrompts[2]).toContain('contradiction pass');
     for (const userPrompt of capturedPrompts) {
       expect(userPrompt).not.toContain('PERSONALITY_SENTINEL');
       expect(userPrompt).not.toContain('DESCRIPTION_SENTINEL');
@@ -1003,24 +1001,18 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       runtimeOptions: { llmProvider },
     });
 
-    await runtime.runTemplateNow('custom-deliberation', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('custom-deliberation');
 
     expect(providerContexts).toHaveLength(2);
     for (const context of providerContexts) {
-      expect(context.systemPrompt.startsWith(authoritativeDeliberationSystemPrompt)).toBe(true);
-      expect(context.systemPrompt).toContain('IMMUTABLE_POLICY_SENTINEL');
-      expect(context.systemPrompt).toContain('CHARACTER_IDENTITY_SENTINEL');
-      expect(context.systemPrompt).toContain('PERSONALITY_SENTINEL');
-      expect(context.systemPrompt).toContain('CURRENT_AFFECT_SENTINEL');
+      expect(context.systemPrompt).toBe(authoritativeDeliberationSystemPrompt);
       const userPrompt = context.messages.map(message => message.content).join('\n\n');
       expect(userPrompt).not.toContain('CHARACTER_IDENTITY_SENTINEL');
       expect(userPrompt).not.toContain('PERSONALITY_SENTINEL');
       expect(userPrompt).not.toContain('CURRENT_AFFECT_SENTINEL');
     }
-    expect(providerContexts[0]?.systemPrompt).toContain('analytical inner voice');
-    expect(providerContexts[1]?.systemPrompt).toContain('inner synthesis layer');
+    expect(providerContexts[0]?.messages.at(-1)?.content).toContain('analytical inner voice');
+    expect(providerContexts[1]?.messages.at(-1)?.content).toContain('inner synthesis layer');
   });
 
   it('does not inject appearance context into deliberation reflection prompts', async () => {
@@ -1110,9 +1102,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
         },
       });
 
-      await runtime.runTemplateNow('weekly-review', {
-        deferIfBusy: false,
-      });
+      await runtime.runTemplateNow('weekly-review');
 
       expect(capturedPrompts.length).toBeGreaterThan(0);
       for (const prompt of capturedPrompts) {
@@ -1239,14 +1229,11 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
         dataDir: tempDir,
         runtimeOptions: {
           eventBus,
-          sessionManager: {
-            resolveSessionChannelId: (channelId: string) => channelId,
-            getRecentMessages: (channelId: string, limit?: number) => (
-              channelId === 'discord:primary-session'
-                ? recentSessionMessages.slice(0, limit ?? recentSessionMessages.length)
-                : []
-            ),
-          },
+          sessionManager: makeSessionReader(channelId => (
+            channelId === 'discord:primary-session'
+              ? recentSessionMessages
+              : []
+          )),
           contactStore: {
             getById: async (id: string) => (id === 'contact-1' ? currentContact : undefined),
             getEmotionalSnapshot: async (id: string) => (
@@ -1299,9 +1286,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
         },
       });
 
-      await runtime.runTemplateNow(templateId, {
-        deferIfBusy: false,
-      });
+      await runtime.runTemplateNow(templateId);
 
       expect(handleMessage).toHaveBeenCalledWith(expect.objectContaining({
         channelId: `internal:reflection:${templateId}`,
@@ -1495,14 +1480,11 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
       runtimeOptions: fromAny({
         eventBus,
-        sessionManager: {
-          resolveSessionChannelId: (channelId: string) => channelId,
-          getRecentMessages: (channelId: string, limit?: number) => (
-            channelId === 'discord:primary-session'
-              ? recentSessionMessages.slice(0, limit ?? recentSessionMessages.length)
-              : []
-          ),
-        },
+        sessionManager: makeSessionReader(channelId => (
+          channelId === 'discord:primary-session'
+            ? recentSessionMessages
+            : []
+        )),
         contactStore: {
           getById: async (id: string) => (id === 'contact-1' ? currentContact : undefined),
           getEmotionalSnapshot: async () => undefined,
@@ -1512,7 +1494,6 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
     });
 
     await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
       conversationScope: createGroupConversationScope({
         channelId: 'discord:room-42',
         roomName: 'launch-room',
@@ -1589,9 +1570,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     const metacognitionRaw = readFileSync(resolveReflectionMetacognitionJournalPath(tempDir), 'utf-8').trim();
     const metacognitionEntry = JSON.parse(metacognitionRaw.split('\n').at(-1) ?? '{}') as {
@@ -1646,9 +1625,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     const journalRaw = readFileSync(resolveReflectionJournalPath(tempDir), 'utf-8').trim();
     const journalEntry = JSON.parse(journalRaw.split('\n').at(-1) ?? '{}') as {
@@ -1720,9 +1697,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       runtimeOptions: { eventBus },
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     expect(telemetryEvents).toHaveLength(1);
     expect(telemetryEvents[0]).toMatchObject({
@@ -1814,10 +1789,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
       runtimeOptions: {
         eventBus,
-        sessionManager: {
-          resolveSessionChannelId: (channelId: string) => channelId,
-          getRecentMessages: () => [],
-        },
+        sessionManager: makeSessionReader(() => []),
         contactStore: {
           getById: async () => ({
             id: 'contact-1',
@@ -1838,9 +1810,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       },
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     expect(telemetryEvents).toHaveLength(1);
     expect(telemetryEvents[0]).toMatchObject({
@@ -1913,31 +1883,28 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       dataDir: tempDir,
       runtimeOptions: {
         eventBus,
-        sessionManager: {
-          resolveSessionChannelId: (channelId: string) => channelId,
-          getRecentMessages: (channelId: string) => (
-            channelId === 'discord:primary-session'
-              ? [
-                {
-                  id: 1,
-                  channelId,
-                  role: 'user' as const,
-                  content: 'I just sent the update.',
-                  timestamp: now - 120_000,
-                  authorName: 'Ari',
-                },
-                {
-                  id: 2,
-                  channelId,
-                  role: 'assistant' as const,
-                  content: 'I saw it and I am here.',
-                  timestamp: now - 60_000,
-                  authorName: 'Companion',
-                },
-              ]
-              : []
-          ),
-        },
+        sessionManager: makeSessionReader(channelId => (
+          channelId === 'discord:primary-session'
+            ? [
+              {
+                id: 1,
+                channelId,
+                role: 'user' as const,
+                content: 'I just sent the update.',
+                timestamp: now - 120_000,
+                authorName: 'Ari',
+              },
+              {
+                id: 2,
+                channelId,
+                role: 'assistant' as const,
+                content: 'I saw it and I am here.',
+                timestamp: now - 60_000,
+                authorName: 'Companion',
+              },
+            ]
+            : []
+        )),
         contactStore: {
           getById: async () => ({
             id: 'contact-1',
@@ -1958,9 +1925,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       },
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     expect(telemetryEvents).toHaveLength(1);
     expect(telemetryEvents[0]).toMatchObject({
@@ -2121,14 +2086,11 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
           description: 'DESCRIPTION_SENTINEL',
           scenario: 'SCENARIO_SENTINEL',
         }),
-        sessionManager: {
-          resolveSessionChannelId: (channelId: string) => channelId,
-          getRecentMessages: (channelId: string, limit?: number) => (
-            channelId === 'discord:primary-session'
-              ? recentSessionMessages.slice(0, limit ?? recentSessionMessages.length)
-              : []
-          ),
-        },
+        sessionManager: makeSessionReader(channelId => (
+          channelId === 'discord:primary-session'
+            ? recentSessionMessages
+            : []
+        )),
         contactStore: {
           getById: async (id: string) => (id === 'contact-1' ? currentContact : undefined),
           getEmotionalSnapshot: async (id: string) => (
@@ -2154,9 +2116,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       },
     });
 
-    await runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    await runtime.runTemplateNow('daily-review');
 
     expect(capturedPrompts).toHaveLength(1);
     const prompt = capturedPrompts[0];
@@ -2337,14 +2297,11 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
         runtimeOptions: {
           eventBus,
           llmProvider: fromAny(llmProvider),
-          sessionManager: {
-            resolveSessionChannelId: (channelId: string) => channelId,
-            getRecentMessages: (channelId: string, limit?: number) => (
-              channelId === 'discord:primary-session'
-                ? recentSessionMessages.slice(0, limit ?? recentSessionMessages.length)
-                : []
-            ),
-          },
+          sessionManager: makeSessionReader(channelId => (
+            channelId === 'discord:primary-session'
+              ? recentSessionMessages
+              : []
+          )),
           contactStore: {
             getById: async (id: string) => (id === 'contact-1' ? currentContact : undefined),
             getEmotionalSnapshot: async (id: string) => (
@@ -2370,9 +2327,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
         },
       });
 
-      const reflectionRun = runtime.runTemplateNow('weekly-review', {
-        deferIfBusy: false,
-      });
+      const reflectionRun = runtime.runTemplateNow('weekly-review');
 
       await Promise.resolve();
       expect(memoryRetrieve).not.toHaveBeenCalled();
@@ -2544,31 +2499,28 @@ describe('createReflectionTemplateRuntime reflection novelty gate', () => {
         llmProvider: fromAny(llmProvider),
         reflectionNoveltyGate: { minNewEntries: 1 },
         episodicWatermarkStore: fromAny(watermarkStore),
-        sessionManager: {
-          resolveSessionChannelId: (channelId: string) => channelId,
-          getRecentMessages: (channelId: string, limit?: number) => (
-            channelId === 'discord:primary-session'
-              ? [
-                {
-                  id: 1,
-                  channelId,
-                  role: 'user' as const,
-                  content: 'We should revisit the recovery plan tomorrow.',
-                  timestamp: 1_700_000_000_000,
-                  authorName: 'Ari',
-                },
-                {
-                  id: 2,
-                  channelId,
-                  role: 'assistant' as const,
-                  content: 'I will keep the thread active.',
-                  timestamp: 1_700_000_000_100,
-                  authorName: 'Companion',
-                },
-              ].slice(0, limit ?? 2)
-              : []
-          ),
-        },
+        sessionManager: makeSessionReader(channelId => (
+          channelId === 'discord:primary-session'
+            ? [
+              {
+                id: 1,
+                channelId,
+                role: 'user' as const,
+                content: 'We should revisit the recovery plan tomorrow.',
+                timestamp: 1_700_000_000_000,
+                authorName: 'Ari',
+              },
+              {
+                id: 2,
+                channelId,
+                role: 'assistant' as const,
+                content: 'I will keep the thread active.',
+                timestamp: 1_700_000_000_100,
+                authorName: 'Companion',
+              },
+            ]
+            : []
+        )),
         contactStore: {
           getById: async (id: string) => (id === 'contact-1' ? currentContact : undefined),
           getEmotionalSnapshot: async () => null,
@@ -2664,9 +2616,7 @@ describe('createReflectionTemplateRuntime reflection novelty gate', () => {
       watermarkAt: new Date(1_700_000_100_000).toISOString(),
     });
 
-    const result = await harness.runtime.runTemplateNow('daily-review', {
-      deferIfBusy: false,
-    });
+    const result = await harness.runtime.runTemplateNow('daily-review');
 
     expect(result.reflection).not.toBe('');
     expect(harness.complete).toHaveBeenCalledTimes(3);
@@ -2949,7 +2899,7 @@ describe('createReflectionTemplateRuntime concern-resolution projection (Outcome
       },
     });
 
-    await runtime.runTemplateNow('daily-review', { deferIfBusy: false });
+    await runtime.runTemplateNow('daily-review');
 
     const prompt = capturedPrompts[0] ?? '';
     // The unresolved concern still renders as a present-tense open thread.
@@ -3005,7 +2955,7 @@ describe('createReflectionTemplateRuntime concern-resolution projection (Outcome
       // No runtimeOptions.getActiveConcerns: reconciliation is unavailable.
     });
 
-    await runtime.runTemplateNow('daily-review', { deferIfBusy: false });
+    await runtime.runTemplateNow('daily-review');
 
     const prompt = capturedPrompts[0] ?? '';
     // The concern remains present-tense because its resolution cannot be confirmed.
@@ -3013,7 +2963,8 @@ describe('createReflectionTemplateRuntime concern-resolution projection (Outcome
   });
 });
 
-describe('createReflectionTemplateRuntime reliability and health surfacing (ik47b.7, ik47b.16, d5e0p.11)', () => {
+// Preempted runs (ik47b.7) are tested over the real queue in app/startup/composition/reflection-preemption.test.ts.
+describe('createReflectionTemplateRuntime reliability and health surfacing (ik47b.16, d5e0p.11)', () => {
   let tempDir: string;
 
   afterEach(() => {
@@ -3046,105 +2997,6 @@ describe('createReflectionTemplateRuntime reliability and health surfacing (ik47
       snapshotRef: buildInternalStateSnapshotRef(internalState),
     };
   }
-
-  function makeModelCallPreemptedError(): Error {
-    const error = new Error('Model call on background preempted (foreground turn arrived)');
-    error.name = 'ModelCallPreemptedError';
-    return error;
-  }
-
-  it('defers and retries a reflection preempted by ModelCallPreemptedError without silent starvation', async () => {
-    tempDir = mkdtempSync(join(tmpdir(), 'reflection-preemption-retry-'));
-    const eventBus = new EventBus();
-    const scheduler = new Scheduler(eventBus, { tickIntervalMs: 50, heartbeatIntervalMs: 1_000 });
-    const { internalState, snapshotRef } = makeInternalStateFixture();
-    let callCount = 0;
-
-    const handleMessage = vi.fn<ReflectionAgent['handleMessage']>(async () => {
-      callCount += 1;
-      if (callCount === 1) {
-        throw makeModelCallPreemptedError();
-      }
-      return { content: 'Completed after preemption retry.' };
-    });
-
-    const runtime = createReflectionTemplateRuntime({
-      scheduler,
-      agentLoop: {
-        handleMessage,
-        waitForIdle: async () => undefined,
-        getCurrentInternalState: () => internalState,
-        getCurrentInternalStateSnapshotRef: () => snapshotRef,
-        getCurrentMetacognitiveFlags: () => [],
-      },
-      dataDir: tempDir,
-      runtimeOptions: {
-        eventBus,
-      },
-    });
-
-    await expect(runtime.runTemplateNow('daily-review', { deferIfBusy: true })).resolves.toMatchObject({
-      queued: true,
-      queuedVia: 'scheduler',
-    });
-    expect(handleMessage).toHaveBeenCalledTimes(1);
-
-    // Trigger the scheduled deferred one-shot task once its backoff window elapses.
-    const deferredTasks = scheduler.listTasks().filter(task => task.type === 'one-shot');
-    expect(deferredTasks).toHaveLength(1);
-    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue((deferredTasks[0]?.runAt ?? Date.now()) + 1_000);
-    try {
-      await scheduler.tick();
-    } finally {
-      nowSpy.mockRestore();
-    }
-
-    expect(handleMessage).toHaveBeenCalledTimes(2);
-    const journalEntries = new ReflectionJournalStore(resolveReflectionJournalPath(tempDir)).listRecent();
-    expect(journalEntries[0]?.reflection).toContain('Completed after preemption retry.');
-  });
-
-  it('escalates repeated scheduled reflection preemptions via runtime.health.event', async () => {
-    tempDir = mkdtempSync(join(tmpdir(), 'reflection-preemption-health-'));
-    const eventBus = new EventBus();
-    const healthEvents: Array<EventMap['runtime.health.event']> = [];
-    eventBus.on('runtime.health.event', (payload) => {
-      healthEvents.push(payload);
-    });
-
-    const scheduler = new Scheduler(eventBus, { tickIntervalMs: 50, heartbeatIntervalMs: 1_000 });
-    const { internalState, snapshotRef } = makeInternalStateFixture();
-    const handleMessage = vi.fn<ReflectionAgent['handleMessage']>(async () => {
-      throw makeModelCallPreemptedError();
-    });
-
-    const runtime = createReflectionTemplateRuntime({
-      scheduler,
-      agentLoop: {
-        handleMessage,
-        waitForIdle: async () => undefined,
-        getCurrentInternalState: () => internalState,
-        getCurrentInternalStateSnapshotRef: () => snapshotRef,
-        getCurrentMetacognitiveFlags: () => [],
-      },
-      dataDir: tempDir,
-      runtimeOptions: {
-        eventBus,
-      },
-    });
-
-    runtime.syncReflectionTasks();
-    const scheduledTask = scheduler.listTasks().find(task => task.id === 'reflection:daily-review');
-    expect(scheduledTask).toBeDefined();
-
-    // First scheduled attempt preempts and clears lastScheduledRunAt so retry isn't blocked.
-    await scheduledTask!.handler({ signal: new AbortController().signal });
-    expect(healthEvents).toHaveLength(0);
-
-    // Second scheduled attempt hits escalationThreshold and emits scheduler_task_failed health event.
-    await scheduledTask!.handler({ signal: new AbortController().signal });
-    expect(healthEvents.some(payload => payload.event.code === 'scheduler_task_failed')).toBe(true);
-  });
 
   it('emits reflection.journal_publish.failed and runtime.health.event when journal auto-publish fails', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'reflection-publish-failure-'));
@@ -3179,7 +3031,7 @@ describe('createReflectionTemplateRuntime reliability and health surfacing (ik47
       },
     });
 
-    await runtime.runTemplateNow('daily-review', { deferIfBusy: false });
+    await runtime.runTemplateNow('daily-review');
 
     expect(publishFailures).toHaveLength(1);
     expect(publishFailures[0]).toMatchObject({
@@ -3258,7 +3110,7 @@ describe('createReflectionTemplateRuntime reliability and health surfacing (ik47
       },
     });
 
-    await runtime.runTemplateNow('daily-review', { deferIfBusy: false });
+    await runtime.runTemplateNow('daily-review');
 
     expect(publishedTexts).toEqual(['Good progress today 👩‍💻.']);
     expect(writtenMemories).toHaveLength(1);

@@ -4,7 +4,7 @@ export interface CompanionUiRuntimeConfig {
   readonly origin: string;
   readonly sessionStatusPath: '/v1/fleet-auth/session/status';
   /** The fleet sign-in landing offers every configured door: key, and SSO when enabled. */
-  readonly loginPath: '/fleet/login';
+  readonly loginPath: '/fleet/login/companion-ui';
 }
 
 export function readCompanionUiRuntimeConfig(
@@ -20,7 +20,7 @@ export function readCompanionUiRuntimeConfig(
   return Object.freeze({
     origin: location.origin,
     sessionStatusPath: '/v1/fleet-auth/session/status',
-    loginPath: '/fleet/login',
+    loginPath: '/fleet/login/companion-ui',
   });
 }
 

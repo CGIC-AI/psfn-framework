@@ -212,9 +212,9 @@ function findMalformedUsageCostFields(value: unknown): string[] {
 /**
  * Token counts of a pi-ai assistant message. pi-ai fills `usage.cost` itself
  * with calculateCost() over the routed model's `cost` (the bundled catalogue
- * snapshot or the owner rates, zeros when unpriced); it never carries what the
- * provider billed, so it is dropped here and provider cost comes only from the
- * gateway's wire capture (lomm1).
+ * snapshot or the owner rates, zeros when unpriced) and only on OpenRouter
+ * replaces the total with the billed one, so it is dropped here and provider
+ * cost comes only from the gateway's wire capture (lomm1).
  */
 export function normalizePiUsageDetails(
   value: unknown,
@@ -453,6 +453,7 @@ export function resolveEmptyToolArgumentUsageMetadata(
   argumentFragmentBytes: number,
 ): Record<string, unknown> {
   const emptyProvenances = toolCalls
+    .filter(toolCall => toolCall.argumentsError === undefined)
     .map(toolCall => classifyToolArgumentProvenance({
       args: toolCall.input,
       argumentFragmentBytes,
@@ -478,7 +479,8 @@ export function resolveEmptyToolArgumentUsageMetadata(
  * Such a call can never satisfy validation, so it is retried (see
  * LLMClient.retryCompletionOnCorruptEmptyToolArgs) rather than dispatched. Tool
  * calls whose schema accepts {} are intentionally NOT flagged — an empty payload
- * is valid for them and must dispatch normally.
+ * is valid for them and must dispatch normally. A call with an `argumentsError` is
+ * not empty: the model hears what is wrong with its text instead of a blind retry.
  */
 export function toolInputIsEmpty(input: Record<string, unknown> | null | undefined): boolean {
   return !input || Object.keys(input).length === 0;
@@ -549,7 +551,7 @@ export function findCorruptEmptyToolCalls(
   if (!tools || tools.length === 0) return [];
   const schemaByName = new Map(tools.map((tool) => [tool.name, tool.inputSchema]));
   return toolCalls.filter((call) => {
-    if (!toolInputIsEmpty(call.input)) return false;
+    if (call.argumentsError !== undefined || !toolInputIsEmpty(call.input)) return false;
     // Unknown tool → we cannot prove it requires arguments, so do not flag it;
     // any downstream failure surfaces normally (no behavior change vs. today).
     return toolSchemaRejectsEmptyObject(schemaByName.get(call.name));
@@ -583,6 +585,11 @@ export function extractCompletionToolCalls(raw: unknown): ToolCall[] {
   );
 }
 
+/** pi appends the whole text the model sent. The reason in front of it is enough to correct the call. */
+function withoutReceivedText(argumentsError: string): string {
+  return argumentsError.split('\n\nReceived arguments:\n', 1)[0] ?? '';
+}
+
 export function extractToolCallsFromContentBlocks(blocks?: unknown[]): ToolCall[] {
   if (!Array.isArray(blocks) || blocks.length === 0) return [];
   return blocks.flatMap((block) => {
@@ -592,6 +599,7 @@ export function extractToolCallsFromContentBlocks(blocks?: unknown[]): ToolCall[
       id?: unknown;
       name?: unknown;
       arguments?: unknown;
+      argumentsError?: unknown;
     };
     if (candidate.type !== 'toolCall') return [];
     if (typeof candidate.id !== 'string' || typeof candidate.name !== 'string') return [];
@@ -601,6 +609,9 @@ export function extractToolCallsFromContentBlocks(blocks?: unknown[]): ToolCall[
       input: candidate.arguments && typeof candidate.arguments === 'object'
         ? candidate.arguments as Record<string, unknown>
         : {},
+      ...(typeof candidate.argumentsError === 'string'
+        ? { argumentsError: withoutReceivedText(candidate.argumentsError) }
+        : {}),
     }];
   });
 }

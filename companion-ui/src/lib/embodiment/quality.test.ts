@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest';
+import { chooseDeviceClass, PictureGovernor, type DeviceClass, type DeviceFacts } from './quality.js';
+
+const LAPTOP: DeviceFacts = { touch: false, saveData: false, memory: 8, maxTextureSize: 16_384 };
+
+describe('chooseDeviceClass', () => {
+  it('gives the full model to a laptop', () => {
+    expect(chooseDeviceClass('auto', LAPTOP)).toBe('desktop');
+    expect(chooseDeviceClass('auto', { ...LAPTOP, memory: undefined })).toBe('desktop');
+  });
+
+  it.each([
+    ['a phone', { touch: true }], ['a metered connection', { saveData: true }],
+    ['little memory', { memory: 4 }], ['small textures', { maxTextureSize: 4096 }],
+  ])('gives the light model to %s', (_, facts) => {
+    expect(chooseDeviceClass('auto', { ...LAPTOP, ...facts })).toBe('phone');
+  });
+
+  it('lets the person decide otherwise', () => {
+    expect(chooseDeviceClass('light', LAPTOP)).toBe('phone');
+    expect(chooseDeviceClass('high', { ...LAPTOP, touch: true, saveData: true })).toBe('desktop');
+  });
+});
+
+describe('PictureGovernor', () => {
+  /** Draws for a while on a card that needs `cost` seconds for the full picture; returns every step on the way. */
+  function draw(governor: PictureGovernor, seconds: number, cost: number, shortest = 1 / 60): number[] {
+    const steps = [governor.step.pixels as number];
+    for (let time = 0; time < seconds;) {
+      const { pixels, shadow } = governor.step;
+      const needed = cost * (0.8 * pixels ** 2 + 0.2 * shadow / 2048);
+      const frame = Math.max(shortest, Math.ceil(needed * 60 - 1e-6) / 60);
+      time += frame;
+      if (governor.frame(frame)) steps.push(governor.step.pixels);
+    }
+    return steps;
+  }
+  const governorFor = (deviceClass: DeviceClass = 'desktop'): PictureGovernor => new PictureGovernor(deviceClass);
+
+  it('leaves a fast card alone', () => {
+    expect(draw(governorFor(), 120, 0.008)).toEqual([1]);
+  });
+
+  it('gives up detail until the motion is fluid again', () => {
+    const governor = governorFor();
+    draw(governor, 6, 0.03);
+    expect(governor.step.pixels).toBeLessThan(0.8);
+  });
+
+  it('returns to more detail later, step by step, when there is room', () => {
+    const governor = governorFor();
+    draw(governor, 6, 0.045);
+    expect(draw(governor, 90, 0.004).at(-1)).toBe(1);
+    expect(draw(governorFor('phone'), 30, 0.004)).toEqual([0.85, 1]);
+  });
+
+  it('tries a step that proved too much less and less often', () => {
+    const governor = governorFor();
+    draw(governor, 6, 0.021);
+    const changes = draw(governor, 300, 0.021).length - 1;
+    expect(changes).toBeGreaterThan(0);
+    expect(changes).toBeLessThanOrEqual(8);
+  });
+
+  it('keeps the detail when the screen itself is slow', () => {
+    const governor = governorFor();
+    const steps = draw(governor, 60, 0.004, 1 / 30);
+    expect(steps.at(-1)).toBe(1);
+    // All the way down, back up, and once more a good while later.
+    expect(steps.length).toBeLessThanOrEqual(9);
+  });
+
+  it('does not mistake a pause for a slow card', () => {
+    const governor = governorFor();
+    for (let count = 0; count < 50; count += 1) expect(governor.frame(2)).toBe(false);
+    expect(governor.step.pixels).toBe(1);
+  });
+
+  it('accepts a phone at 40 frames a second and helps one at 25', () => {
+    const fine = governorFor('phone');
+    for (let count = 0; count < 200; count += 1) expect(fine.frame(1 / 40)).toBe(false);
+    const slow = governorFor('phone');
+    for (let count = 0; count < 40; count += 1) slow.frame(1 / 25);
+    expect(slow.step.pixels).toBeLessThan(0.85);
+  });
+});

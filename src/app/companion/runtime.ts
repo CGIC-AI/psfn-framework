@@ -1237,7 +1237,7 @@ async function composeCompanionRuntime(
       },
     },
   });
-  const sleepConsolidator = new SleepCycleEpisodeConsolidator(firstPersonPreservingEpisodicStore, sessionManager.storedSessionTranscriptReader, llmProvider, {
+  const sleepConsolidator = new SleepCycleEpisodeConsolidator(firstPersonPreservingEpisodicStore, sessionManager, llmProvider, {
     reviewWindowMs: schedulerConfig.sleepConsolidation.reviewWindowDays * MS_PER_DAY,
     refinementWindowMs: schedulerConfig.sleepConsolidation.refinementWindowHours * MS_PER_HOUR,
     adjacencyGapMs: schedulerConfig.sleepConsolidation.adjacencyGapMinutes * MS_PER_MINUTE,
@@ -1287,7 +1287,7 @@ async function composeCompanionRuntime(
       companionAuthoredEpisodicStore.updateCompanionAuthoredEpisode(input)
     ),
   }, agentLoop, {
-    transcriptReader: sessionManager.storedSessionTranscriptReader,
+    transcriptReader: sessionManager,
     contactTrust: {
       resolveTrustRanks: async (contactIds) => {
         const entries = await Promise.all(contactIds.map(async (contactId) => {
@@ -1350,7 +1350,7 @@ async function composeCompanionRuntime(
       options.memoryDeletionApprovalPort,
     );
   }
-  registerMarkdownJournalTools(agentLoop, pathSnapshot.workspaceRoot);
+  registerMarkdownJournalTools(agentLoop, pathSnapshot.workspaceRoot, sessionManager);
 
   const outboundSender: MessageSender = options.outboundSender ?? {
     send: async (channelId: string) => {
@@ -1362,6 +1362,7 @@ async function composeCompanionRuntime(
     scheduler,
     agentLoop,
     sender: outboundSender,
+    isApprovedPrimaryChannel: createApprovedPrimaryChannelPolicy(options.heartbeatChannel?.channelId),
   });
 
   const outreachOutbox = await openFileOutreachOutboxStore(
@@ -1399,6 +1400,7 @@ async function composeCompanionRuntime(
     llmProvider,
     promptRegistry: promptState.registry,
     proactiveOutbound,
+    outreachOutbox,
     companionName: card.data.name,
     postTurnActions,
   });
@@ -1489,8 +1491,6 @@ async function composeCompanionRuntime(
       llmRetry: llmRetryConfig(config),
       decisionRuntime,
       automataClassLifecycle,
-      capabilityTier: config.capabilityTier,
-      compositionalPolicy: config.compositionalPolicy,
       characterPromptVariablesProvider: buildCharacterPromptVariablesProvider(cardVersionStore),
       memoryWriter,
       promptRegistry: promptState.registry,

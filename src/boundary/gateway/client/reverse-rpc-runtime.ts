@@ -138,9 +138,9 @@ interface ReverseRpcRuntimeOptions {
 }
 
 /** Owns reverse-RPC registration, handler readiness, ICP holds, and voice streams. */
-/** Agent-side Companion UI shard routes: Hub-attached device and operator key (m1is8). */
+/** Agent-side Companion UI shard routes: a signed-in person's own browser, and the operator key (m1is8). */
 export interface CompanionUiShardActionHandlers {
-  hubAttachment(params: ApiCompanionUiShardActionRpcParams): Promise<ApiCompanionUiShardActionRpcResult>;
+  fleetHuman(params: ApiCompanionUiShardActionRpcParams): Promise<ApiCompanionUiShardActionRpcResult>;
   operatorKey(params: ApiCompanionUiKeyShardActionRpcParams): Promise<ApiCompanionUiShardActionRpcResult>;
 }
 
@@ -178,7 +178,7 @@ export class GatewayClientReverseRpcRuntime {
   onApiChatCompletion(handler: (params: ApiChatCompletionRpcParams) => Promise<ApiChatCompletionRpcResult>): void { this.apiChatCompletionHandler = handler; this.register(); }
   onApiChatCancel(handler: (params: ApiChatCompletionCancelRpcParams) => Promise<ApiChatCompletionCancelRpcResult>): void { this.apiChatCancelHandler = handler; this.register(); }
   onCompanionUiShardActions(handlers: CompanionUiShardActionHandlers): void {
-    this.companionUiShardActionHandler = handlers.hubAttachment;
+    this.companionUiShardActionHandler = handlers.fleetHuman;
     this.companionUiKeyShardActionHandler = handlers.operatorKey;
     this.register();
   }

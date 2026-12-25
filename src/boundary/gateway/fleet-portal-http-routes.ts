@@ -11,6 +11,9 @@ export const FLEET_PORTAL_ASSET_PREFIX = '/fleet/_app/';
 export const FLEET_SHARED_ASSET_PREFIX = '/_app/';
 export const FLEET_PORTAL_API_PATH = '/v1/fleet/portal';
 
+/** What the fleet page keeps in its own address: the view, and the period of its cost table. */
+const PORTAL_PAGE_QUERY: ReadonlySet<string> = new Set(['view', 'range', 'timezone', 'bucket', 'since', 'until']);
+
 const PORTAL_HTTP_POLICY = Object.freeze({
   jsonCsp: "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   reauthenticationDenials: new Set<string>([
@@ -111,7 +114,8 @@ export class GatewayFleetPortalHttpRoutes {
     const isAsset = input.rawPath.startsWith(FLEET_PORTAL_ASSET_PREFIX)
       || input.rawPath.startsWith(FLEET_SHARED_ASSET_PREFIX);
     if ((input.request.method !== 'GET' && input.request.method !== 'HEAD')
-      || input.rawQuery
+      || (input.rawQuery !== ''
+        && !(isPage && [...new URLSearchParams(input.rawQuery).keys()].every(name => PORTAL_PAGE_QUERY.has(name))))
       || (!isPage && !isApi && !isAsset)
       || ((isApi || isPage) && input.request.method !== 'GET')) {
       sendNotFound(input.response);

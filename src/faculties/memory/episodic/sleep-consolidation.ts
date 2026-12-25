@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { SessionEntry } from '../../../core/session/types.js';
 import type { JournalSessionGroup } from '../../../persistence/sessions/store/session-index-keys.js';
 import { isRuntimeAuthoredFallbackSessionEntry } from '../../../core/session/runtime-fallback-provenance.js';
+import { bodyMovementLine } from '../../../core/session/body-movement.js';
 import type { LLMProviderPort } from '../../../core/agent/contracts.js';
 import { isNonSubstantiveTheme } from './theme-classification.js';
 import type { PersonaPreamblePort } from '../../../core/identity/persona-preamble.js';
@@ -671,7 +672,7 @@ function transcriptExcerptForSpan(
   const startMs = parseInstant(startedAt);
   const endMs = parseInstant(endedAt);
   const inSpan = entries.filter(entry => (
-    (entry.role === 'user' || entry.role === 'assistant')
+    (entry.role === 'user' || entry.role === 'assistant' || bodyMovementLine(entry) !== null)
     && entry.timestamp >= startMs
     && entry.timestamp <= endMs
     // f54sx (via ccgdz.8): a runtime-authored fallback notice is delivered on
@@ -682,8 +683,14 @@ function transcriptExcerptForSpan(
     // consolidation only inherits refs, it never derives them.
     && !isRuntimeAuthoredFallbackSessionEntry(entry)
   ));
-  if (inSpan.length === 0) return '';
-  const lines = inSpan.map(entry => `${entry.authorName || entry.role}: ${entry.content}`);
+  if (inSpan.every(entry => entry.role === 'tool')) return '';
+  const companionName = inSpan.find(entry => entry.role === 'assistant')?.authorName || 'assistant';
+  const lines = inSpan.map((entry) => {
+    const movement = bodyMovementLine(entry);
+    return movement === null
+      ? `${entry.authorName || entry.role}: ${entry.content}`
+      : `${companionName}: ${movement}`;
+  });
   let excerpt = lines.join('\n');
   if (excerpt.length > maxChars) {
     // Keep the head and tail of the span; the middle is least likely to

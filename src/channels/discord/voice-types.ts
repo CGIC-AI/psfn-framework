@@ -122,6 +122,7 @@ export interface VoiceTurnRuntimeContext extends VoiceTurnStateContext {
   transcribeOpusStream(
     opusStream: NodeJS.ReadableStream,
     turn: ActiveVoiceTurn,
+    onSound?: () => void,
   ): Promise<VoiceStreamTranscription>;
   speakText(text: string, turn?: ActiveVoiceTurn): Promise<void>;
   playWithTtsConnector(
@@ -129,7 +130,8 @@ export interface VoiceTurnRuntimeContext extends VoiceTurnStateContext {
     text: string,
     turn?: ActiveVoiceTurn,
   ): Promise<void>;
-  playReadableAudio(audio: Readable, turn?: ActiveVoiceTurn): Promise<void>;
+  /** `pcmSampleRateHz` is set when the audio is headerless mono PCM16; without it the format is detected. */
+  playReadableAudio(audio: Readable, turn?: ActiveVoiceTurn, pcmSampleRateHz?: number): Promise<void>;
   decodeOpusToPcmStream(
     opusStream: NodeJS.ReadableStream,
     signal?: AbortSignal,

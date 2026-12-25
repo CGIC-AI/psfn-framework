@@ -84,10 +84,10 @@ interface BackgroundWorkClaimCandidateRow extends QueryResultRow {
 /**
  * The single kind the foreground turn lease excludes (hrmrq.119). Background
  * automata are designed to run concurrently with chat turns; `auto_compaction`
- * is the one exception because it rewrites the live session context a
- * concurrent foreground turn is reading/appending. The same property makes it
- * welfare-ineligible (mmo9.7.4): a welfare slot must never admit it past the
- * turn exclusion. The other three kinds write to separate stores (memories,
+ * is the one exception because it would hide the message of a live turn that
+ * its summary was not given (background-work-live-compaction tests). That makes
+ * it welfare-ineligible too (mmo9.7.4): a welfare slot must never admit it past
+ * the turn exclusion. The other three kinds write to separate stores (memories,
  * emotion/internal state, behavioral patterns) off a claim-time snapshot, so
  * they claim and run regardless of foreground activity.
  */
@@ -1420,7 +1420,9 @@ export class PostgresBackgroundWorkStore implements BackgroundWorkStorePort, Bac
     availableAtMs: number;
     nowMs: number;
   }): Promise<StoredBackgroundWorkJob> {
-    if (input.reasonCode !== 'foreground_active' && input.reasonCode !== 'source_not_ready') {
+    if (input.reasonCode !== 'foreground_active'
+      && input.reasonCode !== 'source_not_ready'
+      && input.reasonCode !== 'model_budget_refused') {
       throw new Error(`Invalid background deferral reason: ${input.reasonCode}`);
     }
     const row = await queryOne<BackgroundWorkRow>(this.pool, `
@@ -1434,9 +1436,17 @@ export class PostgresBackgroundWorkStore implements BackgroundWorkStorePort, Bac
           lease_owner = NULL,
           lease_expires_at_ms = NULL,
           welfare_claimed = false,
-          defer_count = defer_count + CASE WHEN $5 = 'foreground_active' THEN 1 ELSE 0 END,
-          first_deferred_at_ms = CASE
-            WHEN $5 = 'foreground_active' THEN COALESCE(first_deferred_at_ms, $4::bigint)
+          -- Welfare admission skips the backoff of a job foreground work keeps
+          -- displacing. That would hammer a closed budget, so a refusal ends the
+          -- streak instead of carrying it.
+          defer_count = CASE $5
+            WHEN 'foreground_active' THEN defer_count + 1
+            WHEN 'model_budget_refused' THEN 0
+            ELSE defer_count
+          END,
+          first_deferred_at_ms = CASE $5
+            WHEN 'foreground_active' THEN COALESCE(first_deferred_at_ms, $4::bigint)
+            WHEN 'model_budget_refused' THEN NULL
             ELSE first_deferred_at_ms
           END,
           revision = revision + 1
@@ -1558,7 +1568,12 @@ export class PostgresBackgroundWorkStore implements BackgroundWorkStorePort, Bac
     jobId: string;
     leaseOwner: string;
     expectedRevision: number;
-    reasonCode: 'source_not_ready' | 'source_missing' | 'source_mismatch' | 'effect_outcome_unknown';
+    reasonCode:
+      | 'source_not_ready'
+      | 'model_budget_refused'
+      | 'source_missing'
+      | 'source_mismatch'
+      | 'effect_outcome_unknown';
     nowMs: number;
   }): Promise<StoredBackgroundWorkJob> {
     return this.markClaimTerminal(input, 'failed');

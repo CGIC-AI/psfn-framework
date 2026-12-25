@@ -21,6 +21,7 @@ export type IcpCertificationChatDisposition = 'normal' | 'intentional_no_reply';
 
 export interface IcpCertificationModelRequest {
   model: string;
+  prompt: string;
 }
 
 export interface IcpCertificationModelServer {
@@ -270,10 +271,9 @@ export async function startIcpCertificationModelServer(): Promise<IcpCertificati
       }
       const body = await readJsonRequest(request);
       const model = typeof body.model === 'string' ? body.model : 'unknown';
-      const prompt = (body.messages ?? []).map(message => normalizeText(message.content))
-        .join('\n')
-        .toLowerCase();
-      requests.push({ model });
+      const sentPrompt = (body.messages ?? []).map(message => normalizeText(message.content)).join('\n');
+      const prompt = sentPrompt.toLowerCase();
+      requests.push({ model, prompt: sentPrompt });
       const extraction = model.includes('deepseek') && !prompt.includes('private consent moment');
       const consentDecision = prompt.includes('private consent moment')
         ? (consentDecisions.shift() ?? 'send')

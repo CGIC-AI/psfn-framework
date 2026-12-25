@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ChannelOutboundDock } from '../../channels/backplane/types.js';
+import {
+  stableHealthConditionCorrelationId,
+  type HealthEvent,
+  type HealthEventPublisher,
+} from '../../shared/contracts/health-event.js';
 import { resolveOperatorAlertSinkConfiguration } from '../../shared/contracts/operator-alerting.js';
 import type { NotifyNtfyParams } from './protocol.js';
 import { GatewayOperatorAlertDispatcher } from './operator-alert-dispatcher.js';
@@ -30,6 +35,19 @@ function outboundDock(id: string, sendText = vi.fn(async () => {})): {
   };
 }
 
+/** Collects what the dispatcher puts on the health plane. */
+function healthPlane(): { healthEvents: HealthEventPublisher; recorded: HealthEvent[] } {
+  const recorded: HealthEvent[] = [];
+  return {
+    recorded,
+    healthEvents: {
+      emit: async (_name, data) => {
+        recorded.push(data.event);
+      },
+    },
+  };
+}
+
 const telegramDock = (sendText = vi.fn(async () => {})) => outboundDock('telegram', sendText);
 const discordDock = (sendText = vi.fn(async () => {})) => outboundDock('discord', sendText);
 
@@ -38,6 +56,7 @@ describe('GatewayOperatorAlertDispatcher', () => {
     const ntfySend = vi.fn(async () => ({ status: 'sent' as const, topic: 'ops' }));
     const telegram = telegramDock();
     const dispatcher = new GatewayOperatorAlertDispatcher({
+      healthEvents: healthPlane().healthEvents,
       ntfy: {
         isConfigured: () => true,
         send: ntfySend,
@@ -63,6 +82,7 @@ describe('GatewayOperatorAlertDispatcher', () => {
     const telegram = telegramDock();
     const logger = { error: vi.fn() };
     const dispatcher = new GatewayOperatorAlertDispatcher({
+      healthEvents: healthPlane().healthEvents,
       ntfy: {
         isConfigured: () => true,
         send: vi.fn(async () => {
@@ -94,6 +114,7 @@ describe('GatewayOperatorAlertDispatcher', () => {
     });
     const telegram = telegramDock();
     const dispatcher = new GatewayOperatorAlertDispatcher({
+      healthEvents: healthPlane().healthEvents,
       ntfy: {
         isConfigured: () => true,
         send: vi.fn(() => ntfyPending),
@@ -123,6 +144,7 @@ describe('GatewayOperatorAlertDispatcher', () => {
       throw new Error('telegram unavailable');
     }));
     const dispatcher = new GatewayOperatorAlertDispatcher({
+      healthEvents: healthPlane().healthEvents,
       ntfy: { isConfigured: () => true, send: ntfySend },
       telegramDock: telegram.dock,
       telegramChatId: '42',
@@ -138,6 +160,7 @@ describe('GatewayOperatorAlertDispatcher', () => {
 
   it('returns a typed unconfigured outcome when no operator alert sink is configured', async () => {
     const dispatcher = new GatewayOperatorAlertDispatcher({
+      healthEvents: healthPlane().healthEvents,
       ntfy: {
         isConfigured: () => false,
         send: vi.fn(),
@@ -154,6 +177,7 @@ describe('GatewayOperatorAlertDispatcher', () => {
   it('delivers through an explicitly designated Discord-only sink', async () => {
     const discord = discordDock();
     const dispatcher = new GatewayOperatorAlertDispatcher({
+      healthEvents: healthPlane().healthEvents,
       ntfy: { isConfigured: () => false, send: vi.fn() },
       discordDock: discord.dock,
       discordChannelId: '987654321098765432',
@@ -180,6 +204,7 @@ describe('GatewayOperatorAlertDispatcher', () => {
     const telegram = telegramDock();
     const discord = discordDock();
     const dispatcher = new GatewayOperatorAlertDispatcher({
+      healthEvents: healthPlane().healthEvents,
       ntfy: { isConfigured: () => true, send: vi.fn(() => ntfyPending) },
       telegramDock: telegram.dock,
       telegramChatId: '42',
@@ -207,6 +232,7 @@ describe('GatewayOperatorAlertDispatcher', () => {
   it('delivers keyed budget alerts to a configured Telegram-only sink', async () => {
     const telegram = telegramDock();
     const dispatcher = new GatewayOperatorAlertDispatcher({
+      healthEvents: healthPlane().healthEvents,
       ntfy: {
         isConfigured: () => false,
         send: vi.fn(),
@@ -228,8 +254,107 @@ describe('GatewayOperatorAlertDispatcher', () => {
     );
   });
 
+  describe('a failed alert stays visible to the operator (ik47b.6)', () => {
+    const timedOut = async (): Promise<never> => {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    };
+
+    it('records an alert that timed out on every sink as a critical incident', async () => {
+      const plane = healthPlane();
+      const dispatcher = new GatewayOperatorAlertDispatcher({
+        ntfy: { isConfigured: () => true, send: timedOut },
+        healthEvents: plane.healthEvents,
+        logger: { error: vi.fn() },
+      });
+
+      await expect(dispatcher.dispatch(ALERT)).rejects.toThrow('every configured sink');
+
+      expect(plane.recorded).toHaveLength(1);
+      expect(plane.recorded[0]).toMatchObject({
+        code: 'operator_alert_delivery_failed',
+        severity: 'critical',
+        owner: { kind: 'system' },
+        // One standing condition, so a dead sink is one incident, not one per alert.
+        correlationId: stableHealthConditionCorrelationId(
+          'operator_alert_delivery_failed',
+          { kind: 'system' },
+        ),
+        provenance: { process: 'gateway', component: 'operator_alerting' },
+        evidence: { configuredSinkCount: 1, failureCount: 1 },
+      });
+      // The stream is content-free: neither the alert nor the error may enter it.
+      expect(JSON.stringify(plane.recorded)).not.toMatch(/backup|pg_dump|timeout/i);
+    });
+
+    it('records a sink that failed while another one delivered', async () => {
+      const plane = healthPlane();
+      const dispatcher = new GatewayOperatorAlertDispatcher({
+        ntfy: { isConfigured: () => true, send: timedOut },
+        telegramDock: telegramDock().dock,
+        telegramChatId: '42',
+        healthEvents: plane.healthEvents,
+        logger: { error: vi.fn() },
+      });
+
+      await dispatcher.dispatch(ALERT);
+
+      expect(plane.recorded).toHaveLength(1);
+      expect(plane.recorded[0]).toMatchObject({
+        code: 'operator_alert_delivery_failed',
+        severity: 'degraded',
+        evidence: { configuredSinkCount: 2, failureCount: 1 },
+      });
+    });
+
+    it('records nothing for a delivered alert', async () => {
+      const plane = healthPlane();
+      const dispatcher = new GatewayOperatorAlertDispatcher({
+        ntfy: { isConfigured: () => true, send: async () => ({ status: 'sent', topic: 'ops' }) },
+        healthEvents: plane.healthEvents,
+      });
+
+      await dispatcher.dispatch(ALERT);
+
+      expect(plane.recorded).toEqual([]);
+    });
+
+    it('does not hold up the delivery until the record is written', async () => {
+      const dispatcher = new GatewayOperatorAlertDispatcher({
+        ntfy: { isConfigured: () => true, send: timedOut },
+        telegramDock: telegramDock().dock,
+        telegramChatId: '42',
+        healthEvents: { emit: () => new Promise(() => undefined) },
+        logger: { error: vi.fn() },
+      });
+
+      await expect(dispatcher.dispatch(ALERT)).resolves.toMatchObject({
+        deliveries: [{ status: 'failed' }, { status: 'sent' }],
+      });
+    });
+
+    it('does not fail the delivery when the record cannot be written', async () => {
+      const logger = { error: vi.fn() };
+      const dispatcher = new GatewayOperatorAlertDispatcher({
+        ntfy: { isConfigured: () => true, send: timedOut },
+        telegramDock: telegramDock().dock,
+        telegramChatId: '42',
+        healthEvents: { emit: async () => { throw new Error('health stream is down'); } },
+        logger,
+      });
+
+      await expect(dispatcher.dispatch(ALERT)).resolves.toMatchObject({
+        deliveries: [{ sink: 'ntfy', status: 'failed' }, { sink: 'telegram', status: 'sent' }],
+      });
+      await vi.waitFor(() => expect(logger.error).toHaveBeenCalledWith(
+        'Failed operator alert could not be recorded on the health plane',
+        { error: 'health stream is down' },
+      ));
+    });
+  });
+
   it('rejects companion-authored traffic on the system-only alert route', async () => {
     const dispatcher = new GatewayOperatorAlertDispatcher({
+      healthEvents: healthPlane().healthEvents,
       ntfy: {
         isConfigured: () => true,
         send: vi.fn(),

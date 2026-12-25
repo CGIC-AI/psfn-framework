@@ -1,9 +1,5 @@
 # PSFN Satellite Hub
 
-The same-origin Companion PWA browser bridge is described in
-[Companion browser transport](docs/companion-browser.md), including explicit
-gateway/Hub wiring, enrollment, renewed assertions, PCM input, and spoken replies.
-
 Voice and embodiment hub for PSFN.
 
 This application is the middleware layer between endpoint hardware, embodiment clients,
@@ -159,7 +155,7 @@ sudo apt-get update && sudo apt-get install -y ffmpeg
 
 Install TypeScript dependencies for the realtime hub/client path:
 
-The TypeScript hub standard is Node.js 24 LTS (24.22.1 or newer 24.x) with npm
+The TypeScript hub standard is Node.js 24 LTS (24.24.0 or newer 24.x) with npm
 11.17.0, also recorded in `.node-version` and `package.json`.
 
 ```bash
@@ -446,8 +442,7 @@ short-lived, and bound to the credential that negotiated them. A native raw
 Set `HUB_ALLOWED_ORIGINS` to exact comma-separated browser origins, such as
 `https://client.example.test`. Wildcards and `null` are rejected. Native
 clients may omit Origin; all supplied Origins must match, even in developer
-mode. Companion UI bridge deployments must include their canonical browser
-origin. CORS preflight grants no session or turn authority.
+mode. CORS preflight grants no session or turn authority.
 
 For local development, explicitly set `HUB_DEVELOPER_MODE=true` and bind to
 `127.0.0.1` or `::1`. Startup rejects wildcard, hostname, and remote binds and
@@ -489,6 +484,9 @@ authenticated and 8 awaiting-authentication sockets, 8 active HTTP requests,
 and 32 additional TCP connections; the total TCP population is capped at the
 sum. Authentication expires after 5 seconds, idle sockets after 30 seconds,
 and unused negotiations after 30 seconds, with at most 128 pending negotiations.
+The TypeScript Hub pings realtime sockets at half the idle timeout, and an answer
+counts as activity, so a device that only listens stays connected. The Python Hub
+closes such a device when the idle timeout ends.
 Incoming queues allow 32 messages and 1 MiB including the active message;
 outgoing buffering and retained reply text allow 1 MiB. Session/history caches
 retain at most 128 entries and evict the least recently used entry. Provider
@@ -510,7 +508,6 @@ that work. Shutdown stops admission and bounds every subsystem wait by
 | Realtime microphone STT and relay STT | `HubResources.runProvider` around prerecorded transcription |
 | Voxta microphone STT | `HubResources.runProvider` around the outer STT adapter |
 | Realtime spoken replies and relay TTS | `HubResources.runProviderStream` around the raw TTS iterator |
-| Browser spoken replies | The same Hub resources passed through the browser bridge into speech synthesis |
 | Voxta WAV synthesis | `HubResources.runProvider` around the complete outer synthesis, including raw TTS consumption and audio conversion |
 | Eidoverse look, tool/clip lists, body actions, travel, snapshots and say | `HubResources.runProvider` around each external port operation |
 | Eidoverse pending-ping polling | The same Hub resources passed to the production wake lifecycle |
@@ -524,7 +521,7 @@ delivered text deltas remain visible. Voxta model and speech run sequentially,
 so a single slot supports a successful complete turn.
 
 Local formatting, session/artifact writes and audio encoding are not separate
-provider operations. Identity metadata, companion control/SSE/audio relay,
+provider operations. Identity metadata, companion control/SSE relay,
 device tooling and world connection handshakes/notifications are bounded
 transport/control traffic rather than model or media provider invocations.
 Device Studio image generation runs outside the Hub server lifecycle.
@@ -572,7 +569,6 @@ pong control frames use the same admission and callbacks.
 | Deepgram realtime (reusable adapter; currently no production caller) | PCM audio, keepalive, pong |
 | MCPL (created by the Hub entrypoint) | Initialize, initialized notification, feature grant, requests, results/errors, pong |
 | Home Assistant (created by the Hub entrypoint) | Authentication, state/subscription initialization, service commands, pong |
-| Companion browser relay (attached by the Hub server) | Gateway and browser JSON/binary writes, assertion renewal, pong; uses its configured frame/byte caps, 32 pending frames and its handshake deadline |
 
 HTTP-only providers retain the HTTP limits above. Device Studio and Pi client
 sockets are endpoint clients.

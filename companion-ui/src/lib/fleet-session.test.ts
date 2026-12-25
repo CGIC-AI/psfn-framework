@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { markConversation } from './fleet-session-renewal.js';
 import {
   FleetSessionClient,
   FleetSessionProtocolError,
+  openWithFleetSession,
   parseFleetSessionStatus,
 } from './fleet-session.js';
 
@@ -12,7 +13,6 @@ const SIGNED_IN = {
   schemaVersion: 1,
   state: 'signed_in',
   displayStateBinding: 'a'.repeat(64),
-  guestMode: 'disabled',
   websocketPath: WS_PATH,
   human: { provider: 'discord', label: 'Discord user', role: 'member' },
 };
@@ -24,9 +24,15 @@ function json(value: unknown, status = 200): Response {
   });
 }
 
+/** Another page of this browser is in the middle of a conversation. */
+let talkingElsewhere = false;
+
 beforeEach(() => {
+  localStorage.clear();
+  talkingElsewhere = false;
   vi.stubGlobal('navigator', {
     locks: {
+      query: async () => ({ held: talkingElsewhere ? [{ name: 'fleet-session-conversation', mode: 'shared' }] : [] }),
       request: async <T>(
         _name: string,
         _options: LockOptions,
@@ -45,20 +51,23 @@ afterEach(() => {
 describe('fleet session protocol', () => {
   it('accepts only exact sanitized status variants', () => {
     expect(parseFleetSessionStatus(SIGNED_IN)).toEqual(SIGNED_IN);
-    expect(parseFleetSessionStatus({
-      schemaVersion: 1,
-      state: 'signed_out',
-      guestMode: 'explicit',
-      websocketPath: WS_PATH,
-    })).toEqual(expect.objectContaining({ state: 'signed_out', guestMode: 'explicit' }));
+    expect(parseFleetSessionStatus({ schemaVersion: 1, state: 'signed_out' })).toEqual({ schemaVersion: 1, state: 'signed_out' });
+  });
+
+  it('reads the same from a gateway that still says there are no guests, and accepts no guest', () => {
+    const signedOut = { schemaVersion: 1, state: 'signed_out' };
+    expect(parseFleetSessionStatus({ ...SIGNED_IN, guestMode: 'disabled' })).toEqual(SIGNED_IN);
+    expect(parseFleetSessionStatus({ ...signedOut, guestMode: 'disabled' })).toEqual(signedOut);
+    expect(() => parseFleetSessionStatus({ ...SIGNED_IN, guestMode: 'explicit' })).toThrow(FleetSessionProtocolError);
+    expect(() => parseFleetSessionStatus({ ...signedOut, guestMode: 'explicit', websocketPath: WS_PATH })).toThrow(FleetSessionProtocolError);
   });
 
   it.each([
     { ...SIGNED_IN, websocketPath: `${WS_PATH}?token=x` },
     { ...SIGNED_IN, human: { ...SIGNED_IN.human, subjectId: 'secret' } },
-    { schemaVersion: 1, state: 'signed_out', guestMode: 'disabled', websocketPath: WS_PATH },
+    { schemaVersion: 1, state: 'signed_out', websocketPath: WS_PATH },
     { schemaVersion: 1, state: 'signed_out', guestMode: 'surprise' },
-    { schemaVersion: 1, state: 'signed_out', guestMode: 'disabled', displayStateBinding: 'a'.repeat(64) },
+    { schemaVersion: 1, state: 'signed_out', displayStateBinding: 'a'.repeat(64) },
   ])('rejects malformed or authority-bearing status %#', (value) => {
     expect(() => parseFleetSessionStatus(value)).toThrow(FleetSessionProtocolError);
   });
@@ -83,11 +92,10 @@ describe('fleet session protocol', () => {
     const fetchImpl = vi.fn(async () => json({
       schemaVersion: 1,
       state: 'signed_out',
-      guestMode: 'disabled',
     }));
     const client = new FleetSessionClient(fetchImpl as typeof fetch);
     await expect(client.readStatus()).resolves.toEqual({
-      schemaVersion: 1, state: 'signed_out', guestMode: 'disabled',
+      schemaVersion: 1, state: 'signed_out',
     });
     expect(fetchImpl).toHaveBeenCalledWith('/v1/fleet-auth/session/status', expect.objectContaining({
       credentials: 'include', cache: 'no-store', redirect: 'error',
@@ -127,12 +135,12 @@ describe('fleet session protocol', () => {
       }));
     const client = new FleetSessionClient(fetchImpl as typeof fetch);
 
-    await client.renewIfDue();
-    await client.renewIfDue();
+    await expect(client.renewIfDue()).resolves.toBe(true);
+    await expect(client.renewIfDue()).resolves.toBe(false);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
 
     now = Date.parse('2026-08-05T12:20:00.000Z');
-    await client.renewIfDue();
+    await expect(client.renewIfDue()).resolves.toBe(true);
     expect(fetchImpl).toHaveBeenCalledTimes(4);
     expect(fetchImpl).toHaveBeenNthCalledWith(4, '/v1/fleet-auth/session/refresh', expect.objectContaining({
       method: 'POST',
@@ -141,9 +149,73 @@ describe('fleet session protocol', () => {
     }));
   });
 
-  it('wires renewal into initial routing load and the active approvals cadence', () => {
-    const source = readFileSync('src/ui/use-fleet-routing.ts', 'utf8');
-    expect(source.match(/sessionClient\.renewIfDue\(\)/gu)).toHaveLength(2);
+  it('waits for a quiet moment to renew, but not until the session expires', async () => {
+    let now = Date.parse('2026-08-05T12:00:00.000Z');
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const fetchImpl = vi.fn(async (path: string) => json(path.endsWith('/csrf') ? { csrfToken: 'c'.repeat(43) } : {
+      csrfToken: 'd'.repeat(43),
+      principalStatus: 'active',
+      idleExpiresAt: new Date(now + 40 * 60_000).toISOString(),
+      absoluteExpiresAt: '2026-08-05T20:00:00.000Z',
+    }));
+    const client = new FleetSessionClient(fetchImpl as unknown as typeof fetch);
+    await client.renewIfDue();
+
+    now += 20 * 60_000;
+    await expect(client.renewIfDue(true)).resolves.toBe(false);
+    now += 9 * 60_000;
+    await expect(client.renewIfDue(true)).resolves.toBe(false);
+    now += 60_000;
+    await expect(client.renewIfDue(true)).resolves.toBe(true);
+    now += 20 * 60_000;
+    await expect(client.renewIfDue(false)).resolves.toBe(true);
+  });
+
+  describe('with other pages open', () => {
+    let now: number;
+    const fetchImpl = vi.fn(async (path: string) => json(path.endsWith('/csrf') ? { csrfToken: 'c'.repeat(43) } : {
+      csrfToken: 'd'.repeat(43),
+      principalStatus: 'active',
+      idleExpiresAt: new Date(now + 40 * 60_000).toISOString(),
+      absoluteExpiresAt: '2026-08-05T20:00:00.000Z',
+    }));
+    const openPage = () => new FleetSessionClient(fetchImpl as unknown as typeof fetch);
+    beforeEach(() => {
+      now = Date.parse('2026-08-05T12:00:00.000Z');
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+    });
+
+    it('does not renew again because a page is opened', async () => {
+      await expect(openPage().renewIfDue()).resolves.toBe(true);
+      now += 19 * 60_000;
+      await expect(openPage().renewIfDue()).resolves.toBe(false);
+      now += 60_000;
+      await expect(openPage().renewIfDue()).resolves.toBe(true);
+    });
+
+    it('waits for a conversation on another page as for its own', async () => {
+      talkingElsewhere = true;
+      // Whoever talks there renews in time. This page cannot know how much is left.
+      await expect(openPage().renewIfDue()).resolves.toBe(false);
+      talkingElsewhere = false;
+      const page = openPage();
+      await expect(page.renewIfDue()).resolves.toBe(true);
+      talkingElsewhere = true;
+      now += 29 * 60_000;
+      await expect(page.renewIfDue()).resolves.toBe(false);
+      now += 60_000;
+      await expect(page.renewIfDue()).resolves.toBe(true);
+    });
+
+    it('renews into its own conversation while no page knows how much time is left', async () => {
+      talkingElsewhere = true;
+      markConversation(true);
+      try {
+        await expect(openPage().renewIfDue()).resolves.toBe(true);
+      } finally {
+        markConversation(false);
+      }
+    });
   });
 
   it('fails closed when a browser cannot coordinate origin-wide session transitions', async () => {
@@ -182,7 +254,7 @@ describe('fleet session protocol', () => {
       try {
         const path = String(input);
         if (path === '/v1/fleet-auth/session/status') {
-          return json({ schemaVersion: 1, state: 'signed_out', guestMode: 'disabled' });
+          return json({ schemaVersion: 1, state: 'signed_out' });
         }
         if (path === '/v1/fleet-auth/session/csrf') return json({ csrfToken: 'c'.repeat(43) });
         if (path === '/v1/fleet-auth/logout') return new Response(null, { status: 204 });
@@ -231,5 +303,39 @@ describe('ADMIN_TOKEN key mode (key-or-SSO ruling)', () => {
       ...SIGNED_IN,
       human: { provider: 'github', label: 'x', role: 'owner' },
     })).toThrow(FleetSessionProtocolError);
+  });
+});
+
+describe('private downloads', () => {
+  it('carry the session, bypass every cache and hold the session only until the answer begins', async () => {
+    let holding = false;
+    vi.stubGlobal('navigator', { locks: { request: async <T>(_name: string, _options: LockOptions, callback: () => Promise<T>): Promise<T> => {
+      holding = true;
+      try { return await callback(); } finally { holding = false; }
+    } } });
+    let finish: () => void = () => undefined;
+    const fetchImpl = vi.fn(async (_url: string, _init: RequestInit) => {
+      expect(holding).toBe(true);
+      return new Response(new ReadableStream({ start(controller) { finish = () => { controller.close(); }; } }));
+    });
+    vi.stubGlobal('fetch', fetchImpl);
+    const response = await openWithFleetSession('/private/file', new AbortController().signal);
+    expect(holding).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledWith('/private/file', expect.objectContaining({ credentials: 'include', redirect: 'error' }));
+    finish();
+    await expect(response.text()).resolves.toBe('');
+  });
+
+  it('end with their owner, not with the time limit for an answer', async () => {
+    const limit = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal);
+    let used: AbortSignal | null | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => { used = init.signal; return new Response('body'); }));
+    const owner = new AbortController();
+    await openWithFleetSession('/private/file', owner.signal);
+    limit.abort();
+    expect(used?.aborted).toBe(false);
+    owner.abort();
+    expect(used?.aborted).toBe(true);
   });
 });

@@ -365,6 +365,12 @@ export class GatewayConnectionRpcMethods {
       await this.dispatchCompanionEventPublish(conn, params);
       return null;
     });
+    // Answers for the calling companion only; the request names nobody.
+    target.addMethod('companion.embodiment.screen', () => ({
+      connected: this.ports.options.hasEmbodimentScreen?.(
+        this.ports.connectionStatuses.get(conn)?.companionId,
+      ) ?? false,
+    }));
     target.addMethod('shared.workspace.list', this.ports.auditTrail.audited(
       'shared.workspace.list',
       (params: unknown) => this.ports.connectionScope.listSharedWorkspaceArtifacts(conn, params),
@@ -387,10 +393,10 @@ export class GatewayConnectionRpcMethods {
 
   /**
    * Agent-forwarded redacted companion events (tool activity, artifacts,
-   * emotion snapshots). The params are re-validated and payloads reconstructed
-   * field-by-field at this process boundary; malformed frames are rejected,
-   * never partially published. Approval events cannot arrive here — they
-   * originate inside the gateway approval boundary.
+   * emotion snapshots, embodiment actions). The params are re-validated and
+   * payloads reconstructed field-by-field at this process boundary; malformed
+   * frames are rejected, never partially published. Approval events cannot
+   * arrive here — they originate inside the gateway approval boundary.
    */
   private async dispatchCompanionEventPublish(
     conn: GatewayRpcConnection,
@@ -414,6 +420,14 @@ export class GatewayConnectionRpcMethods {
       await this.ports.options.eventBus.emit('companion.emotion.snapshot', {
         payload: parsed.payload,
         ...(parsed.channelId ? { channelId: parsed.channelId } : {}),
+        ...(companionId ? { companionId } : {}),
+        timestamp: Date.now(),
+      });
+      return;
+    }
+    if (parsed.kind === 'embodiment.action') {
+      await this.ports.options.eventBus.emit('companion.embodiment.action', {
+        payload: parsed.payload,
         ...(companionId ? { companionId } : {}),
         timestamp: Date.now(),
       });

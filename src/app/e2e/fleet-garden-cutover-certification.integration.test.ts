@@ -28,7 +28,6 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import {
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -41,7 +40,6 @@ import {
   type Server,
 } from 'node:http';
 import net from 'node:net';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { WebSocket } from 'ws';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -68,6 +66,7 @@ import { resolveCompanionAdminTransportSocketPath } from '../../operator/garden/
 import { buildGardenCapabilityHeaders } from '../../operator/garden/garden-admission.js';
 import { createPromptStatePort } from '../../core/identity/prompt-state-port.js';
 import { InMemoryMemoryStore } from '../../test-support/in-memory-memory-store.js';
+import { mkdtempForSockets } from '../../test-support/unix-socket-path.js';
 import { SessionStore } from '../../persistence/sessions/store.js';
 import { SessionManager } from '../../core/session/manager.js';
 import { Scheduler } from '../../core/scheduler/scheduler.js';
@@ -794,7 +793,10 @@ async function writeScheduler(
 }
 
 beforeAll(async () => {
-  const root = mkdtempSync(join(tmpdir(), 'psfn-fleet-cert-'));
+  const root = mkdtempForSockets('fleet-cert-', resolveCompanionAdminTransportSocketPath(
+    COMPANION_A,
+    { ADMIN_TRANSPORT_SOCKET: 'run/garden-admin.sock' },
+  ));
   const systemDataDir = join(root, 'system-data');
   const companionDataDir = join(root, 'companion-data');
   const runDir = join(root, 'run');

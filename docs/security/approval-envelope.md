@@ -70,9 +70,8 @@ The envelope is a **projection, never a view onto raw state**: it carries no
 tool params, prompts, task text, chain-of-thought, filesystem paths,
 credentials, or grant secrets. Identity, scope, and the grant offer are
 resolved **server-side from authenticated lineage** and are never trusted from
-client-supplied fields. The design direction is `docs/approval-envelope.md` and
-`companion-ui/SHARD_APPROVALS.md`; the latter is the target contract for the
-not-yet-shipped shard surfaces (TTL grants, shard directory, direct shard chat)
+client-supplied fields. `companion-ui/SHARD_APPROVALS.md` is the target
+contract for the not-yet-shipped shard surfaces (TTL grants, shard directory, direct shard chat)
 and a description of the shipped seams.
 
 This page covers the shipped execution path: the gateway approval boundary
@@ -80,9 +79,9 @@ This page covers the shipped execution path: the gateway approval boundary
 (`src/boundary/gateway/confirmation-actions.ts`), the confirmation queue
 (`src/system/capabilities/confirmation-queue.ts`), shard approval grants
 (`src/system/capabilities/shard-approval-grants.ts`), and the fail-closed
-delivery surfaces. Related: [Tool Surface](/openwiki/runtime/tool-surface.md),
-[Shards](/openwiki/faculties/shards.md), [Garden](/openwiki/apps/garden.md),
-and [Cognitive Security](/openwiki/security/cognitive-security.md).
+delivery surfaces. Related: [Tool Surface](../runtime/tool-surface.md),
+[Shards](../faculties/shards.md), [Garden](../apps/garden.md),
+and [Cognitive Security](cognitive-security.md).
 
 ## Envelope contract
 

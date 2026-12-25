@@ -24,11 +24,11 @@
 //      name, so that block is a sanctioned coupling site — it is not an
 //      import and the lint rule does not apply to it — but it breaks if
 //      upstream renames/removes the `CustomAgentMessages` hook.
+//   5. `./agent-transcript.ts` — where pi keeps the system prompt.
 //
 // Consumed surface (types unless noted):
 //   Agent (runtime class), AgentContext, AgentEvent, AgentLoopConfig,
-//   AgentMessage, AgentTool, AgentToolResult, AgentToolUpdateCallback,
-//   StreamFn.
+//   AgentMessage, AgentTool, AgentToolResult, AgentToolUpdateCallback.
 // If new code needs an additional pi-agent-core symbol, re-export it here —
 // do not import the package directly elsewhere.
 
@@ -41,7 +41,9 @@ export type {
   AgentTool,
   AgentToolResult,
   AgentToolUpdateCallback,
-  StreamFn,
 } from '@earendil-works/pi-agent-core';
 // Repo-owned tool contract (validated-params variant of AgentTool).
 export type { SubstrateAgentTool } from './substrate-agent-tool.js';
+// Repo-owned stream contract (prompt, messages and tools kept apart).
+export type { SubstrateStreamContext, SubstrateStreamFn } from './substrate-stream-fn.js';
+export { replaceAgentTranscript } from './agent-transcript.js';

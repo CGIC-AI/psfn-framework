@@ -789,7 +789,7 @@ export class Scheduler {
     entry.lastError = errorText;
     entry.lastErrorAt = failedAt;
     delete entry.lastDeniedReason;
-    log.error(`Task "${entry.name}" error`, { error: errorText });
+    log.error('Task failed', { taskId: id, error: errorText });
     await this.eventBus.emit('schedule.task.failed', {
       taskId: id,
       taskName: entry.name,

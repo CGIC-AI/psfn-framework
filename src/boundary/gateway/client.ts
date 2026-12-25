@@ -81,6 +81,11 @@ import { isGardenQueueName, type GardenQueueName } from '../../shared/event-bus.
 import { isRecord } from '../../shared/utils/types.js';
 import { parseMemoryDeletionApprovalResult } from './client/memory-deletion-approval.js';
 import { credentialRejectedErrorFromRpc } from './client/credential-rejected-rpc.js';
+import {
+  icpConversationCostBreakerErrorFromRpc,
+  modelBudgetExceededErrorFromRpc,
+  modelCallPreemptedErrorFromRpc,
+} from './client/model-refusal-rpc.js';
 import { requestGatewayDecision, type GatewayDecisionParams } from './client/decision-rpc.js';
 import type {
   MemoryDeletionApprovalPort,
@@ -224,15 +229,6 @@ import {
   toStreamRoutingPurpose,
   type RoutingPurpose,
 } from '../../primitives/llm/routing.js';
-import { parseModelBudgetBlockedEvent } from '../../shared/contracts/model-budget.js';
-import { ModelBudgetExceededError } from '../../primitives/llm/model-budget.js';
-import { markErrorAsNonRetryable } from '../../primitives/llm/retry.js';
-import { parseIcpConversationCostBreakerEvent } from '../../shared/contracts/icp-conversation-cost.js';
-import { IcpConversationCostBreakerError } from '../../primitives/llm/icp-conversation-cost-breaker.js';
-import {
-  ModelCallPreemptedError,
-  modelCallPreemptedErrorFromData,
-} from '../../primitives/llm/model-call-gate.js';
 import { resolveCorrelationMetadata } from '../../primitives/llm/correlation.js';
 import { getRequestContext } from '../../primitives/llm/request-context.js';
 import { getRunChargeSnapshot } from '../../shared/telemetry/run-charge.js';
@@ -277,66 +273,6 @@ export interface GatewayClientOptions extends OptionalCompanionRoutingBinding {
    * the gateway re-validates it fail-closed against its own registry.
    */
   modelPurposeSelection?: ModelPurposeSelection;
-}
-
-/**
- * zwwo0: rebuild the gateway's pre-dispatch budget refusal as the typed error
- * the gateway raised (non-retryable there too), so agent-side lanes can tell a
- * refused call from a failed one. An event that fails the strict parse stays
- * the raw RPC error and fires no budget telemetry.
- */
-function modelBudgetExceededErrorFromRpc(error: unknown): ModelBudgetExceededError | undefined {
-  if (!(error instanceof JSONRPCErrorException) || error.code !== GatewayErrors.MODEL_BUDGET_BLOCKED) {
-    return undefined;
-  }
-  let event: ModelBudgetBlockedEvent;
-  try {
-    event = parseModelBudgetBlockedEvent(error.data);
-  } catch {
-    return undefined;
-  }
-  const refusal = new ModelBudgetExceededError(event, error);
-  markErrorAsNonRetryable(refusal);
-  return refusal;
-}
-
-/**
- * mmo9.5.1: reconstruct the typed preemption error the gateway's model-call
- * gate raised, so a preempted background call defers (no attempt consumed)
- * instead of being misread as a generic provider failure. Without this the
- * gateway error arrives as a flattened -32603 and the agent's name-match
- * (`error.name === 'ModelCallPreemptedError'`) fails, exhausting retries and
- * losing the background cognition job.
- */
-function modelCallPreemptedErrorFromRpc(
-  error: unknown,
-): ModelCallPreemptedError | undefined {
-  if (
-    !(error instanceof JSONRPCErrorException)
-    || error.code !== GatewayErrors.MODEL_CALL_PREEMPTED
-  ) {
-    return undefined;
-  }
-  return modelCallPreemptedErrorFromData(error.data);
-}
-
-function icpConversationCostBreakerErrorFromRpc(
-  error: unknown,
-): IcpConversationCostBreakerError | undefined {
-  if (
-    !(error instanceof JSONRPCErrorException)
-    || error.code !== GatewayErrors.ICP_CONVERSATION_COST_BLOCKED
-  ) {
-    return undefined;
-  }
-  try {
-    const event = parseIcpConversationCostBreakerEvent(error.data);
-    return event.outcome === 'blocked'
-      ? new IcpConversationCostBreakerError({ ...event, outcome: 'blocked' })
-      : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function buildOutboundUsageCorrelation(
@@ -705,6 +641,7 @@ export class GatewayClient implements
       );
       const mcpDisclosureLineage = getMcpTurnDisclosureContext()?.getLineage();
       const requestParams = {
+        ...modelHint,
         model,  // gateway resolves roster defaults when hint fields are unset
         provider,
         ...usageCorrelation,
@@ -713,20 +650,10 @@ export class GatewayClient implements
         // identifiers have been collapsed.
         requestId: streamRequestId,
         ...(selectionSlotKey !== undefined ? { slotKey: selectionSlotKey } : {}),
-        ...(modelHint?.pin !== undefined ? { pin: modelHint.pin } : {}),
         messages: referencedMessages.messages,
         systemPrompt: context.systemPrompt,
         ...(context.promptCacheBoundaries ? { promptCacheBoundaries: context.promptCacheBoundaries } : {}),
         stream: Boolean(callbacks?.onText || callbacks?.onFirstOutput),
-        ...(modelHint?.maxTokens !== undefined ? { maxTokens: modelHint.maxTokens } : {}),
-        ...(modelHint?.contextWindow !== undefined ? { contextWindow: modelHint.contextWindow } : {}),
-        ...(modelHint?.thinkingEnabled !== undefined ? { thinkingEnabled: modelHint.thinkingEnabled } : {}),
-        ...(modelHint?.thinkingEffort !== undefined ? { thinkingEffort: modelHint.thinkingEffort } : {}),
-        ...(modelHint?.temperature !== undefined ? { temperature: modelHint.temperature } : {}),
-        ...(modelHint?.topP !== undefined ? { topP: modelHint.topP } : {}),
-        ...(modelHint?.topK !== undefined ? { topK: modelHint.topK } : {}),
-        ...(modelHint?.frequencyPenalty !== undefined ? { frequencyPenalty: modelHint.frequencyPenalty } : {}),
-        ...(modelHint?.repetitionPenalty !== undefined ? { repetitionPenalty: modelHint.repetitionPenalty } : {}),
         ...(context.tools?.length ? { tools: context.tools } : {}),
         ...(mcpDisclosureLineage
           ? { mcpOutboundSensitivity: mcpDisclosureLineage.effectiveSensitivity }
@@ -778,11 +705,7 @@ export class GatewayClient implements
         content: result.content,
         ...(result.reasoning ? { reasoning: result.reasoning } : {}),
         ...(result.providerObservability ? { providerObservability: result.providerObservability } : {}),
-        toolCalls: resultToolCalls.map((toolCall) => ({
-          id: toolCall.id,
-          name: toolCall.name,
-          input: toolCall.input,
-        })),
+        toolCalls: resultToolCalls.map(({ gatewayMcpPermit: _permit, ...toolCall }) => toolCall),
         model: result.model,
         inputTokens: result.inputTokens,
         outputTokens: result.outputTokens,
@@ -847,24 +770,15 @@ export class GatewayClient implements
       correlation.turnId,
     );
     const requestParams = {
+      ...modelHint,
       model,
       provider,
       ...usageCorrelation,
       ...(selectionSlotKey !== undefined ? { slotKey: selectionSlotKey } : {}),
-      ...(modelHint?.pin !== undefined ? { pin: modelHint.pin } : {}),
       messages: referencedMessages.messages,
       systemPrompt: context.systemPrompt,
       ...(context.promptCacheBoundaries ? { promptCacheBoundaries: context.promptCacheBoundaries } : {}),
       purpose,
-      ...(modelHint?.maxTokens !== undefined ? { maxTokens: modelHint.maxTokens } : {}),
-      ...(modelHint?.contextWindow !== undefined ? { contextWindow: modelHint.contextWindow } : {}),
-      ...(modelHint?.thinkingEnabled !== undefined ? { thinkingEnabled: modelHint.thinkingEnabled } : {}),
-      ...(modelHint?.thinkingEffort !== undefined ? { thinkingEffort: modelHint.thinkingEffort } : {}),
-      ...(modelHint?.temperature !== undefined ? { temperature: modelHint.temperature } : {}),
-      ...(modelHint?.topP !== undefined ? { topP: modelHint.topP } : {}),
-      ...(modelHint?.topK !== undefined ? { topK: modelHint.topK } : {}),
-      ...(modelHint?.frequencyPenalty !== undefined ? { frequencyPenalty: modelHint.frequencyPenalty } : {}),
-      ...(modelHint?.repetitionPenalty !== undefined ? { repetitionPenalty: modelHint.repetitionPenalty } : {}),
       ...(context.accounting ? { accounting: context.accounting } : {}),
       // d8vq.2: carry the declared work spec (minus its
       // correlation, which rides the flat correlation params) so the
@@ -1895,6 +1809,15 @@ export class GatewayClient implements
 
   publishCompanionEvent(params: CompanionRelayPublishParams): void {
     this.reverseRpcRuntime.publishCompanionEvent(params);
+  }
+
+  /** Whether a screen that can show this companion's body is connected right now. */
+  async hasEmbodimentScreen(): Promise<boolean> {
+    const screen = await this.transportRuntime
+      .request<import('./protocol.js').GatewayMethods['companion.embodiment.screen'][1]>(
+        'companion.embodiment.screen', {},
+      );
+    return screen.connected;
   }
 
   private handleChunkNotification(params: unknown): void {

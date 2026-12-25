@@ -1,3 +1,4 @@
+import { parseEmbodimentAction } from '../../../shared/contracts/embodiment-action.js';
 import type { EventBus } from '../../../shared/event-bus.js';
 import { createComponentLogger } from '../../../shared/logger.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
@@ -113,6 +114,11 @@ export function attachCompanionEventForwarder(options: {
         });
       },
     ),
+    // The contract function is the whitelist here: anything else an emitter put
+    // on the event stays in this process.
+    options.eventBus.on('agent.embodiment.action', (action) => {
+      publish({ kind: 'embodiment.action', payload: parseEmbodimentAction(action) });
+    }),
   ];
 
   return () => {

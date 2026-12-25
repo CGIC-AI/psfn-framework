@@ -119,7 +119,12 @@ export const CURATED_RENDERED_FIELD_KEYS: ReadonlySet<string> = new Set<string>(
   // SettingsIntegrationsPanels.svelte
   'ttsProvider',
   'sttProvider',
+  'speechServerUrl',
+  'speechServerVoice',
+  'speechServerSttModel',
+  'speechServerTtsModel',
   'voiceId',
+  'elevenLabsSttModelId',
   'deepgramModel',
   'echoTtsUrl',
   'echoTtsVoice',

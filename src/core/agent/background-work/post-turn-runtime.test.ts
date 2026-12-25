@@ -12,6 +12,7 @@ import {
   type CapturedSessionReadOperations,
 } from '../../session/manager/captured-session-owner.js';
 import type { TurnRecord } from '../../../shared/contracts/runtime.js';
+import { buildTurnRecordInternalStateSnapshotRef } from '../../../shared/contracts/turn-record-internal-state-ref.js';
 import {
   SessionStore,
   type SourceTurnRecordEligibility,
@@ -25,13 +26,17 @@ import {
   correlation as icpCorrelation,
   recoveryResponse as icpRecoveryResponse,
 } from '../../session/icp-recovery.test-fixtures.js';
-import { buildSessionMetadataWithTurn } from '../../session/turn-provenance.js';
+import {
+  buildSessionMetadataWithoutTurnRecord,
+  buildSessionMetadataWithTurn,
+} from '../../session/turn-provenance.js';
 import { createTurnId } from '../../turns/id.js';
 import {
   __test as extractionTestUtils,
   MemoryExtractor as RealMemoryExtractor,
 } from '../../../faculties/memory/extraction.js';
 import { createDefaultGroupMemorySettings } from '../../../system/config/group-memory-config.js';
+import { ModelBudgetExceededError } from '../../../primitives/llm/model-budget.js';
 import { ModelCallPreemptedError } from '../../../primitives/llm/model-call-gate.js';
 import { getRequestContext } from '../../../primitives/llm/request-context.js';
 import {
@@ -42,6 +47,7 @@ import type { BackgroundWorkPostTurnTuning } from './config.js';
 import {
   BackgroundWorkDeferredError,
   BackgroundWorkPermanentError,
+  BackgroundWorkStaleError,
 } from './supervisor.js';
 import {
   fingerprintBackgroundWorkPayload,
@@ -296,8 +302,8 @@ function makeDependencies(input: {
         throw new Error('Unexpected captureTurnSessionContext call');
       },
       getRecentMessages: () => getRecentMessages(),
-    getRecentMessagesAtOrBefore: (maxEntryId: number, limit: number) => (
-      getRecentMessagesAtOrBefore(owner.logicalSessionId, maxEntryId, limit)
+    getRecentMessagesAtOrBefore: (maxEntryId: number, limit: number, ...options) => (
+      getRecentMessagesAtOrBefore(owner.logicalSessionId, maxEntryId, limit, ...options)
     ),
       getRoleEnvelopeRefsForEntries: () => [],
     captureAutoCompactionRecentEntries: (
@@ -519,6 +525,7 @@ describe('executePostTurnBackgroundWork', () => {
       record.sessionId,
       2,
       10,
+      { withBodyMovements: true },
     );
     expect(fixture.withStableRecordedTurnEligibilitySnapshot).toHaveBeenCalledWith(
       record.sessionId,
@@ -706,6 +713,11 @@ describe('executePostTurnBackgroundWork', () => {
       await expect(drain).resolves.toBeUndefined();
 
       expect(complete).toHaveBeenCalledTimes(1);
+      expect(complete.mock.calls[0]?.[2]?.correlation).toMatchObject({
+        turnId: record.turnId,
+        callType: 'summary',
+        originStage: 'session.compaction.summary',
+      });
       expect(store.getCompactionSummaries(capturedOwner)).toHaveLength(1);
       expect(store.getCompactionSummaries(futureOwner)).toHaveLength(0);
     } finally {
@@ -741,6 +753,7 @@ describe('executePostTurnBackgroundWork', () => {
       record.sessionId,
       2,
       25,
+      { withBodyMovements: true },
     );
     expect(fixture.getRecentMessagesAtOrBefore).not.toHaveBeenCalledWith(
       record.sessionId,
@@ -1381,6 +1394,11 @@ describe('executePostTurnBackgroundWork', () => {
     );
     expect(fixture.triggerEmotionAppraisal.mock.calls[0]?.[0]).not.toHaveProperty('internalState');
 
+    // A decision the runtime no longer accepts must not end as a completed appraisal.
+    fixture.triggerEmotionAppraisal.mockResolvedValueOnce({ appraised: false, turnsSinceLast: 1, delta: 0.5 });
+    await expect(executePostTurnBackgroundWork(execution, fixture.dependencies))
+      .rejects.toEqual(new BackgroundWorkStaleError('superseded'));
+
     const mismatchedPayload = {
       ...payload,
       internalStateSnapshotRef: 'internal-state-v1:wrong',
@@ -1499,6 +1517,49 @@ describe('executePostTurnBackgroundWork', () => {
         channelId: record.sessionId,
         capturedRecentEntries: recentEntries,
       }),
+    );
+  });
+
+  it('gives a message that never had a turn to the compaction only', async () => {
+    const selfSnapshotRef = 'internal-state-v1:test-snapshot';
+    const record = makeTurnRecord({
+      internalStateSnapshotRef: buildTurnRecordInternalStateSnapshotRef({
+        trust: 'regular', self: selfSnapshotRef,
+      }),
+    });
+    const ofTurn: SessionEntry = {
+      id: 2,
+      channelId: record.sessionId!,
+      role: 'assistant',
+      content: record.assistantMessage!.content,
+      timestamp: record.completedAt,
+      metadata: buildSessionMetadataWithTurn(undefined, {
+        turnId: record.turnId,
+        requestId: record.requestId,
+        role: 'assistant',
+        actorKind: 'machine_intelligence',
+      }),
+    };
+    const withoutTurn: SessionEntry = {
+      id: 1,
+      channelId: record.sessionId!,
+      role: 'assistant',
+      content: 'sent on her own',
+      timestamp: 10,
+      metadata: buildSessionMetadataWithoutTurnRecord(undefined),
+    };
+    const fixture = makeDependencies({ record, recentEntries: [withoutTurn, ofTurn] });
+
+    await executePostTurnBackgroundWork(makeExecution(record), fixture.dependencies);
+    await executePostTurnBackgroundWork(makeEmotionExecution(record, selfSnapshotRef), fixture.dependencies);
+    await executePostTurnBackgroundWork(makeAutoCompactionExecution(record), fixture.dependencies);
+
+    expect(fixture.maybeExtract.mock.calls[0]?.at(-3)).toEqual([ofTurn]);
+    expect(fixture.triggerEmotionAppraisal).toHaveBeenCalledWith(
+      expect.objectContaining({ recentEntries: [ofTurn] }),
+    );
+    expect(fixture.scheduleAutoCompactionBetweenTurns).toHaveBeenCalledWith(
+      expect.objectContaining({ capturedRecentEntries: [withoutTurn, ofTurn] }),
     );
   });
 
@@ -1958,7 +2019,26 @@ describe('executePostTurnBackgroundWork', () => {
     }
   });
 
-  it('finds a model-call preemption in a wrapped error cause chain', async () => {
+  it.each([
+    {
+      name: 'a model-call preemption',
+      cause: new ModelCallPreemptedError(
+        'registered_model::local_endpoint',
+        'background_continuation',
+        'foreground_chat',
+      ),
+      deferral: { reasonCode: 'foreground_active', delayMs: 2_345 },
+    },
+    {
+      name: 'a model-budget refusal',
+      cause: new ModelBudgetExceededError(fromPartial({
+        reason: 'daily_budget_exceeded',
+        provider: 'test-provider',
+        model: 'test-model',
+      })),
+      deferral: { reasonCode: 'model_budget_refused', delayMs: undefined },
+    },
+  ])('finds $name in a wrapped error cause chain', async ({ cause, deferral }) => {
     const record = makeTurnRecord();
     const execution = makeExecution(record);
     const recentEntries: SessionEntry[] = [
@@ -1976,13 +2056,8 @@ describe('executePostTurnBackgroundWork', () => {
         }),
       },
     ];
-    const preempted = new ModelCallPreemptedError(
-      'registered_model::local_endpoint',
-      'background_continuation',
-      'foreground_chat',
-    );
     const maybeExtract = vi.fn(async () => {
-      throw new Error('Extraction orchestration failed', { cause: preempted });
+      throw new Error('Extraction orchestration failed', { cause });
     });
     const { dependencies } = makeDependencies({
       record,
@@ -1999,10 +2074,7 @@ describe('executePostTurnBackgroundWork', () => {
       .catch((thrown: unknown) => thrown);
 
     expect(error).toBeInstanceOf(BackgroundWorkDeferredError);
-    expect(error).toMatchObject({
-      reasonCode: 'foreground_active',
-      delayMs: 2_345,
-    });
+    expect(error).toMatchObject(deferral);
   });
 
   it('requeues and completes a real extraction after its model call is preempted', async () => {
@@ -2404,6 +2476,76 @@ describe('executePostTurnBackgroundWork', () => {
         ...fixture.dependencies,
         sessionManager,
       });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // Every observed line is a turn of its own, and a snapshot may fence only 512 of them.
+  it.each([
+    { contextWindow: 200_000, linesPerReply: 300, words: 25 },
+    { contextWindow: 1_000_000, linesPerReply: 700, words: 150 },
+  ])('keeps compacting a room with $linesPerReply observed lines per reply at $contextWindow tokens', async ({
+    contextWindow, linesPerReply, words,
+  }) => {
+    const root = mkdtempSync(join(tmpdir(), 'bgw-busy-room-'));
+    try {
+      const channelId = 'api:busy-room';
+      const store = new SessionStore(join(root, 'sessions'), {
+        turnRecordEligibilityFence: {
+          withTurnRecordEligibilityFence: async (_key, operation) => operation(),
+          withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
+        },
+      });
+      const sessionManager = new SessionManager(store, fromPartial({
+        dataDir: root,
+        companionDataDir: root,
+        defaultContextWindow: contextWindow,
+        sessionHistoryBudgetPct: 6,
+        compactionThresholdPct: 70,
+        modelRoster: {
+          chat: { provider: 'test', model: 'test', contextWindow, maxTokens: 4_096 },
+        },
+      }));
+      const llmProvider = fromPartial<LLMProviderPort>({
+        complete: async () => ({ content: 'Summary' }),
+      });
+
+      for (let reply = 1; reply <= 3; reply += 1) {
+        for (let line = 0; line < linesPerReply; line += 1) {
+          const requestId = `observed-${reply}-${line}`;
+          sessionManager.recordUserMessage(
+            channelId, 'garden '.repeat(words), 'guest', 'Guest', false, undefined,
+            {
+              turnId: createTurnId(),
+              requestId,
+              metadata: JSON.stringify({ type: 'observed_message', responseMode: 'observe' }),
+            },
+          );
+        }
+        const record = makeTurnRecord({
+          turnId: createTurnId(), requestId: `request-${reply}`, channelId, sessionId: channelId,
+        });
+        const turn = { turnId: record.turnId, requestId: record.requestId };
+        const userSessionEntryId = sessionManager.recordUserMessage(
+          channelId, record.userMessage.content, 'user-a', 'UserA', false, undefined, turn,
+        )!;
+        const assistantSessionEntryId = sessionManager.recordAssistantMessage(
+          channelId, record.assistantMessage!.content, undefined, false, undefined, turn,
+        )!;
+        await sessionManager.recordTurn(record);
+
+        const execution = makeAutoCompactionExecution(record);
+        await executePostTurnBackgroundWork({
+          ...execution,
+          payload: {
+            ...execution.payload,
+            source: { ...execution.payload.source, userSessionEntryId, assistantSessionEntryId },
+          },
+        }, { ...makeDependencies({ record }).dependencies, sessionManager, llmProvider });
+      }
+
+      expect(store.getCompactionSummaries(channelId).length).toBeGreaterThanOrEqual(2);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

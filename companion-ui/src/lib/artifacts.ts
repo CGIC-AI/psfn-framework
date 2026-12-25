@@ -39,21 +39,18 @@ export interface ArtifactShelfState {
   blockedReason: string | null;
 }
 
-/** Transport able to request a scoped artifact preview from the hub. */
+/** Asks the gateway for the preview of one artifact. */
 export interface ArtifactPreviewTransport {
   requestArtifactPreview(artifactId: string): void;
 }
 
 export const ARTIFACTS_UNSUPPORTED_REASON =
-  'Satellite Hub session has not acknowledged the artifact output capability';
+  'This connection has not granted artifacts';
 
 export const ARTIFACT_PREVIEW_NOT_PREVIEWABLE_REASON =
-  'Artifact is not previewable over the scoped hub read path';
+  'This artifact has no preview here';
 
-/**
- * Artifacts are only shown once the hub has acked our `artifact` output
- * capability on this session; otherwise the shelf stays fail-closed.
- */
+/** Until the gateway has granted artifacts to this connection, the shelf stays closed. */
 function artifactCapabilityAcked(stream: HubStreamState): boolean {
   return stream.session?.capabilities?.output?.includes('artifact') ?? false;
 }

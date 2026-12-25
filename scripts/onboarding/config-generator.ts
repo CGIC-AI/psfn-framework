@@ -248,10 +248,13 @@ export function buildModelsRegistry(plan: OnboardingPlan): unknown {
     },
     { entry: extraction, slug: plan.models.extractionModelSlug, provider: primaryProvider },
     { entry: vision, slug: plan.models.visionModelSlug, provider: primaryProvider },
-  ].map(({ entry, slug, provider }) => {
+  ].map(({ entry: { pricing, ...entry }, slug, provider }) => {
       const identity = isRecord(entry.identity) ? entry.identity : {};
+      // The seed names whose endpoint prices its own model. Its slugs are OpenRouter's.
+      const isSeedModel = provider.type === 'openrouter' && slug === identity.model;
       return {
         ...entry,
+        ...(isSeedModel && pricing !== undefined ? { pricing } : {}),
         ...(provider.type === 'generic_openai' ? { apiKind: 'openai-completions' } : {}),
         identity: {
           ...identity,
@@ -263,6 +266,7 @@ export function buildModelsRegistry(plan: OnboardingPlan): unknown {
     });
   return {
     schemaVersion: 1,
+    ...(isRecord(seed.pricing) ? { pricing: seed.pricing } : {}),
     promptCaching: isRecord(seed.promptCaching) ? seed.promptCaching : { enabled: true },
     models,
   };

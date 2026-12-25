@@ -56,6 +56,8 @@ describe('fleet Garden bundle assets', () => {
     expect(page.headers['Content-Security-Policy']).toMatch(
       /script-src 'self' 'sha256-[A-Za-z0-9+/=]+'/u,
     );
+    expect(page.headers['Content-Security-Policy']).not.toContain('wasm-unsafe-eval');
+    expect(page.headers['Permissions-Policy']).toContain('microphone=()');
     expect(Buffer.concat(page.chunks).toString('utf8'))
       .toContain('/fleet/_app/immutable/start.js');
     expect(Buffer.concat(page.chunks).toString('utf8'))

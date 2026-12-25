@@ -78,7 +78,7 @@ test('the harness never reads gateway-owned tables through the tenant pool', asy
   for (const match of auditReads) {
     assert.match(match[1], /^gatewayPg/u, `gateway_audit read via ${match[1]}`);
   }
-  for (const constant of ['MODEL_USAGE_QUERY', 'UNKNOWN_EMBEDDING_ATTRIBUTION_QUERY', 'BACKGROUND_APPRAISAL_ORIGIN_QUERY']) {
+  for (const constant of ['MODEL_USAGE_QUERY', 'UNKNOWN_EMBEDDING_ATTRIBUTION_QUERY']) {
     const calls = [...hardening.matchAll(new RegExp(`services\\.(\\w+)\\(\\s*${constant}`, 'gu'))];
     assert.ok(calls.length > 0, `${constant} is read`);
     for (const call of calls) {

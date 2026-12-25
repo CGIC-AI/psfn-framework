@@ -1,5 +1,6 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import type { SatelliteCapability } from '../../shared/contracts/satellite-registry.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import {
   CompanionUiProtocolError,
@@ -67,13 +68,7 @@ describe('Companion UI action target', () => {
     ['confirmations.resolve', 'confirmations.resolve', { id: 'confirmation-1', decision: 'deny' }],
     ['artifact.preview', 'artifacts.read', { id: 'artifact-1' }],
     ['tool_activity.subscribe', 'tool_activity.read', { subscribe: true }],
-    ['embodiment.status', 'companion.read', {}],
-    ['embodiment.handoff', 'embodiment.handoff', {
-      expectedGeneration: 0,
-      decisionId: '22222222-2222-4222-8222-222222222222',
-      reason: 'user_requested',
-    }],
-  ])('compiles the exact %s action/resource/body under the Hub ceiling', (resource, action, body) => {
+  ])('compiles the exact %s action/resource/body under the session ceiling', (resource, action, body) => {
     const bytes = raw(resource, action, body);
     const compiled = compileCompanionUiAction(bytes, companionId, ceiling);
     expect(compiled.frame).toMatchObject({ action, resource, body });
@@ -100,16 +95,9 @@ describe('Companion UI action target', () => {
         body,
       ))).toThrowError(expect.objectContaining({ code: 'authority_forbidden' }));
     }
-    expect(() => parseCompanionUiActionFrame(raw(
-      'embodiment.handoff',
-      'embodiment.handoff',
-      {
-        expectedGeneration: 0,
-        decisionId: '22222222-2222-4222-8222-222222222222',
-        reason: 'user_requested',
-        deviceId: 'browser-selected',
-      },
-    ))).toThrowError(expect.objectContaining({ code: 'authority_forbidden' }));
+    // An action name the operator's file may grant is not a frame by itself.
+    expect(() => parseCompanionUiActionFrame(raw('embodiment.handoff', 'embodiment.handoff', {})))
+      .toThrow(CompanionUiProtocolError);
   });
 
   it.each([
@@ -134,6 +122,26 @@ describe('Companion UI action target', () => {
       'companion.interact',
       { region: 'head', count: 1, durationMs: 250 },
     ))).toThrow(CompanionUiProtocolError);
+  });
+
+  // psfn-framework-glipp
+  it('lets a text session stop its typed reply and widens no other stop or spoken capability', () => {
+    const text = { capabilities: ['text'] as const, telemetryScopes: [] };
+    const compile = (resource: string, body: unknown, capabilities: readonly SatelliteCapability[]) => (
+      compileCompanionUiAction(raw(resource, 'companion.interact', body), companionId, {
+        ...text, capabilities,
+      }).frame.resource
+    );
+    expect(compile('conversation.interrupt', { interactionId: 'turn-1' }, ['text'])).toBe('conversation.interrupt');
+    for (const [resource, body, capabilities] of [
+      ['conversation.interrupt', { interactionId: 'turn-1' }, ['touch', 'audio_input', 'speech_to_text']],
+      ['shards.interrupt', { shardId: 'shard-live-1', interactionId: 'turn-1' }, ['text']],
+      ['conversation.audio', { transcript: 'hello' }, ['text']],
+      ['conversation.touch', { kind: 'headpat', region: 'head', count: 1, durationMs: 1 }, ['text']],
+    ] as const) {
+      expect(() => compile(resource, body, capabilities), resource)
+        .toThrowError(expect.objectContaining({ code: 'physical_capability_denied' }));
+    }
   });
 
   it('intersects human action with the physical capability ceiling', () => {

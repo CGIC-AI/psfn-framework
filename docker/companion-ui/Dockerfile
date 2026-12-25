@@ -3,12 +3,12 @@
 # Multi-stage build: compile the companion-ui Vite PWA from repo source, then
 # serve the static dist/ tree with a pinned nginx-unprivileged base. This image
 # holds NO server logic; it only serves pre-built static files. Fleet session
-# and Hub attachment paths are derived from the canonical browser origin. It is a
+# and socket paths are derived from the canonical browser origin. It is a
 # stopgap test surface, to be replaced by a packaged app.
 #
 # Build context is the repo root (mirrors docker/Dockerfile.agent), so the
 # builder can read companion-ui/ source and this directory's nginx.conf.
-FROM node:24.22.1-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS build
+FROM node:24.24.0-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS build
 
 WORKDIR /build/companion-ui
 
@@ -35,8 +35,10 @@ COPY src/core/agent/tool-surface/descriptions/agency-contracts.ts \
      src/core/agent/tool-surface/descriptions/operations-contracts.ts \
      /build/src/core/agent/tool-surface/descriptions/
 COPY src/shared/contracts/approval-envelope.ts \
+     src/shared/contracts/avatar-manifest.ts \
      src/shared/contracts/companion-relay.ts \
      src/shared/contracts/companion-ui-audio.ts \
+     src/shared/contracts/embodiment-action.ts \
      src/shared/contracts/emotion-contracts.ts \
      src/shared/contracts/filesystem.ts \
      src/shared/contracts/hub-device-assertion-verifier.ts \

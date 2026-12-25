@@ -7,6 +7,7 @@ import {
 import type {
   AdminSettingsData,
   CanonicalProviderRegistry,
+  ConfigUpdateResult,
 } from '$lib/types';
 import { SETTINGS_ADVANCED_SECTIONS } from './settings-section-definitions';
 import { resolveVoiceProviderSelection } from './voice-provider-selection';
@@ -498,6 +499,11 @@ export interface SettingsSimpleFormState {
   echoTtsPreset: string;
   sttProvider: string;
   deepgramModel: string;
+  elevenLabsSttModelId: string;
+  speechServerUrl: string;
+  speechServerVoice: string;
+  speechServerSttModel: string;
+  speechServerTtsModel: string;
   obsidianVaultName: string;
   obsidianCliPath: string;
   obsidianTimeoutMs: number;
@@ -621,6 +627,11 @@ export function populateSimpleSettingsForm(settingsData: AdminSettingsData): Set
     echoTtsPreset: String(config.echoTtsPreset ?? ''),
     sttProvider: providerSelection.sttProvider,
     deepgramModel: String(config.deepgramModel ?? ''),
+    elevenLabsSttModelId: String(config.elevenLabsSttModelId ?? ''),
+    speechServerUrl: String(config.speechServerUrl ?? ''),
+    speechServerVoice: String(config.speechServerVoice ?? ''),
+    speechServerSttModel: String(config.speechServerSttModel ?? ''),
+    speechServerTtsModel: String(config.speechServerTtsModel ?? ''),
     obsidianVaultName: String(config.obsidianVaultName ?? ''),
     obsidianCliPath: String(config.obsidianCliPath ?? 'obsidian'),
     obsidianTimeoutMs: Number(config.obsidianTimeoutMs ?? 10000),
@@ -699,6 +710,11 @@ export function syncCuratedSettingsField(
     case 'echoTtsPreset': return { echoTtsPreset: stringFromConfigValue(value) };
     case 'sttProvider': return { sttProvider: stringFromConfigValue(value) };
     case 'deepgramModel': return { deepgramModel: stringFromConfigValue(value) };
+    case 'elevenLabsSttModelId': return { elevenLabsSttModelId: stringFromConfigValue(value) };
+    case 'speechServerUrl': return { speechServerUrl: stringFromConfigValue(value) };
+    case 'speechServerVoice': return { speechServerVoice: stringFromConfigValue(value) };
+    case 'speechServerSttModel': return { speechServerSttModel: stringFromConfigValue(value) };
+    case 'speechServerTtsModel': return { speechServerTtsModel: stringFromConfigValue(value) };
     case 'obsidianVaultName': return { obsidianVaultName: stringFromConfigValue(value) };
     case 'obsidianCliPath': return { obsidianCliPath: stringFromConfigValue(value) };
     case 'obsidianTimeoutMs': return { obsidianTimeoutMs: numberFromConfigValue(value, current.obsidianTimeoutMs) };
@@ -765,6 +781,11 @@ export function collectSimpleSettingsPayload(
     echoTtsPreset: state.echoTtsPreset,
     sttProvider: state.sttProvider,
     deepgramModel: state.deepgramModel,
+    elevenLabsSttModelId: state.elevenLabsSttModelId,
+    speechServerUrl: state.speechServerUrl,
+    speechServerVoice: state.speechServerVoice,
+    speechServerSttModel: state.speechServerSttModel,
+    speechServerTtsModel: state.speechServerTtsModel,
     obsidianVaultName: state.obsidianVaultName || undefined,
     obsidianCliPath: state.obsidianCliPath || 'obsidian',
     obsidianTimeoutMs: state.obsidianTimeoutMs,
@@ -774,6 +795,19 @@ export function collectSimpleSettingsPayload(
     telegramEnabled: state.telegramEnabled,
     telegramAuthorizedUsers: state.telegramAuthorizedUsers,
   };
+}
+
+/**
+ * What a save sends: the settings the operator changed since the page loaded. A save takes effect
+ * at once, and the rest of an open page can be older than the settings in use. It also shows what
+ * this companion has pinned for itself, which does not belong in the file all companions share.
+ */
+export function pickChangedSettings(
+  settings: Record<string, unknown>,
+  loaded: Record<string, unknown>,
+): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(settings)
+    .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(loaded[key])));
 }
 
 export function parseBackupSettings(json: string): Pick<
@@ -864,9 +898,9 @@ export function buildSettingsSnapshot(input: {
 // Save confirmations and failures share the same banner in SettingsPageChrome,
 // but they must not share the same lifetime: a validation failure vanishing on
 // a 4s timer while the dirty form remains is the bug. Success messages may
-// auto-dismiss; errors — and successes that skipped owner files (they carry an
-// actionable "save/discard your staged raw edits" note) — persist until the
-// operator dismisses them or starts the next save.
+// auto-dismiss; errors — and successes that leave something to do: owner files
+// skipped for staged raw edits, settings that wait for a restart (7e2ms) —
+// persist until the operator dismisses them or starts the next save.
 export const SAVE_SUCCESS_AUTO_DISMISS_MS = 4000;
 export const RAW_SAVE_SUCCESS_AUTO_DISMISS_MS = 4000;
 
@@ -881,9 +915,13 @@ export function resolveSaveFeedback(input: {
   ok: boolean;
   message: string;
   hasSkippedOwnerFiles?: boolean;
+  status?: ConfigUpdateResult['status'];
 }): SaveFeedbackState {
   if (!input.ok) {
     return { tone: 'error', message: input.message, autoDismissMs: null };
+  }
+  if (input.status?.status === 'degraded') {
+    return { tone: 'success', message: `${input.message} ${input.status.detail}`, autoDismissMs: null };
   }
   if (input.hasSkippedOwnerFiles) {
     return { tone: 'success', message: input.message, autoDismissMs: null };
@@ -950,7 +988,12 @@ export const CURATED_SETTINGS_FIELD_KEYS: ReadonlySet<string> = new Set<string>(
   // Integrations panel
   'ttsProvider',
   'sttProvider',
+  'speechServerUrl',
+  'speechServerVoice',
+  'speechServerSttModel',
+  'speechServerTtsModel',
   'voiceId',
+  'elevenLabsSttModelId',
   'deepgramModel',
   'echoTtsUrl',
   'echoTtsVoice',

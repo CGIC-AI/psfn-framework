@@ -175,6 +175,8 @@ const BLOCKED_SUBAGENT_TOOL_NAMES = new Set([
   // The ordinary catalog must never supply an unbound Bus surface. Eligible
   // workers receive a fresh tool bound to their authoritative run scope below.
   'automata_bus',
+  // She has one body, and only she moves it.
+  'embody',
 ]);
 const SUBAGENT_TASK_AUTHOR_ID = 'system:subagent-task';
 const SUBAGENT_TASK_AUTHOR_NAME = 'SubagentTask';

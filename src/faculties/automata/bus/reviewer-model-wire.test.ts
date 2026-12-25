@@ -124,7 +124,7 @@ describe('fresh-install Automata Bus reviewer wire request', () => {
     expect(request!.body).not.toHaveProperty('tool_choice');
     expect(request!.body).not.toHaveProperty('temperature');
     expect(request!.body.messages).toEqual([
-      expect.objectContaining({ role: 'developer' }),
+      expect.objectContaining({ role: 'system' }),
       expect.objectContaining({ role: 'user' }),
     ]);
   });

@@ -10,7 +10,6 @@ import { EpisodicSynthesizer } from './synthesis.js';
 import { findRelatedSource } from './synthesis/consolidation.js';
 import {
   classifyEpisodeThemes,
-  isBroadTaxonomyTheme,
   isNonSubstantiveTheme,
   type EpisodicThemeDecisionPort,
 } from './theme-classification.js';
@@ -117,8 +116,6 @@ describe('Phase 2.1 episodic theme classification & bounded consolidation (psfn-
       'romance_and_affection',
       'future_and_goals',
     ]);
-    expect(isBroadTaxonomyTheme('planning_and_events')).toBe(true);
-    expect(isBroadTaxonomyTheme('paris-autumn-trip-planning')).toBe(false);
   });
 
   it('never promotes conversational filler words as fallback themes', async () => {
@@ -234,6 +231,22 @@ describe('Phase 2.1 episodic theme classification & bounded consolidation (psfn-
     });
 
     expect(findRelatedSource(target, [priorDifferentChannel, priorSameChannelBroadOnly])).toBeNull();
+  });
+
+  it('takes the topic label, not shared words, as evidence for one topic when decisions fail (kwt13)', () => {
+    const target = makeEpisode({
+      id: 'ep-target',
+      startedAt: '2026-06-12T10:00:00.000Z',
+      endedAt: '2026-06-12T10:15:00.000Z',
+      themes: ['tax-paperwork', 'paperwork', 'update', 'changed'],
+    });
+    const sharedWords = makeEpisode({ id: 'ep-words', themes: ['car-tire-replacement', 'paperwork', 'update', 'changed'] });
+    const sameLabel = makeEpisode({ id: 'ep-label', themes: ['tax-paperwork', 'receipts'] });
+
+    expect(findRelatedSource(target, [sharedWords], 'Tax paperwork'))
+      .toMatchObject({ episode: { id: 'ep-words' }, concreteEvidence: false });
+    expect(findRelatedSource(target, [sharedWords, sameLabel], 'Tax paperwork'))
+      .toMatchObject({ episode: { id: 'ep-label' }, concreteEvidence: true });
   });
 
   it('bounds buildMergeChains by episode count, total duration, and topic continuity', () => {

@@ -1519,8 +1519,8 @@ describe('wirePostTurnActionRuntime', () => {
       const exhaustedLog = logs.find(r => r.message === 'Deferred action exhausted retries');
       // Log transports record the retry and exhaustion without free-text error
       // detail (zbbxj.5); telemetry and recentFailures above keep inner causes.
-      expect(retryLog?.context).toEqual(expect.objectContaining({ attempt: 1, error: '[REDACTED_CONTENT]' }));
-      expect(exhaustedLog?.context).toEqual(expect.objectContaining({ error: '[REDACTED_CONTENT]' }));
+      expect(retryLog?.context).toEqual(expect.objectContaining({ attempt: 1, error: 'AggregateError [REDACTED_ERROR_DETAIL]' }));
+      expect(exhaustedLog?.context).toEqual(expect.objectContaining({ error: 'AggregateError [REDACTED_ERROR_DETAIL]' }));
       expect(JSON.stringify([retryLog, exhaustedLog])).not.toContain('missing orient block');
       expect(JSON.stringify([retryLog, exhaustedLog])).not.toContain('database deadlock');
     } finally {

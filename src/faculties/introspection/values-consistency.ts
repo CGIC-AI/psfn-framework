@@ -196,10 +196,9 @@ export function createLLMValuesConsistencyEvaluator(options: {
       }, buildLLMWorkSpec({
         purpose: 'background',
         durable: false,
+        maxOutputTokens: options.maxTokens,
         correlation: COMPANION_PRIVATE_BACKGROUND_TELEMETRY,
-      }), {
-        modelHint: { maxTokens: options.maxTokens },
-      });
+      }));
       let parsed: unknown;
       try {
         parsed = JSON.parse(response.content);

@@ -100,21 +100,29 @@ export function normalizeFleetCostRange(
   return range === 'all' ? 'year' : range;
 }
 
+function costPeriod(state: FleetCompanionCostPathState): [string, string][] {
+  return [
+    ['range', state.range],
+    ['timezone', state.timezone],
+    ['bucket', state.bucket],
+    ...(state.range === 'custom'
+      ? [['since', state.customSinceDate], ['until', state.customUntilDate]] as [string, string][]
+      : []),
+  ];
+}
+
+/** The address of the page a fleet cost table stands on: its own view or tab stays, the period is the chosen one. */
+export function fleetCostPageSearch(state: FleetCompanionCostPathState, current: string): string {
+  const place = [...new URLSearchParams(current)].filter(([name]) => name === 'view' || name === 'tab');
+  return `?${serializeModelUsageQuery(new URLSearchParams([...place, ...costPeriod(state)]))}`;
+}
+
 export function buildFleetCompanionCostPath(
   companionId: string,
   state: FleetCompanionCostPathState,
   deployment: 'single' | 'fleet',
 ): string {
-  const params = new URLSearchParams({
-    tab: 'token-usage',
-    range: state.range,
-    timezone: state.timezone,
-    bucket: state.bucket,
-  });
-  if (state.range === 'custom') {
-    params.set('since', state.customSinceDate);
-    params.set('until', state.customUntilDate);
-  }
+  const params = new URLSearchParams([['tab', 'token-usage'], ...costPeriod(state)]);
   const gardenRoot = deployment === 'fleet' ? companionGardenRoot(companionId) : '';
   return `${gardenRoot}/charge-budget?${serializeModelUsageQuery(params)}`;
 }

@@ -1,18 +1,25 @@
-import { getRequestContext } from '../../primitives/llm/request-context.js';
+import { getRequestContext, resolveAudienceChannelId } from '../../primitives/llm/request-context.js';
+import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
 import {
   morePrivateChannelPrivacy,
   normalizeChannelPrivacy,
   type ChannelPrivacy,
 } from '../../system/trust/context-envelope.js';
-import type { TrustLevel } from '../../system/trust/types.js';
-import { classifyChannelDisclosure, getAllowedSensitivities } from '../../system/trust/policy.js';
-import type { SensitivityLevel } from '../../system/trust/types.js';
 import {
-  canViewerAccessSessionHit,
-  resolveSessionSearchViewerTrustLevel,
-  resolveSessionSearchViewerVisibility,
-  type SessionSearchViewerContext,
-} from './search-runtime.js';
+  classifyChannelDisclosure,
+  getAllowedSensitivities,
+  isWithheldFromCompanionDm,
+} from '../../system/trust/policy.js';
+import { decodeStoredChannelVisibility, type SensitivityLevel, type TrustLevel } from '../../system/trust/types.js';
+
+export interface SessionSearchViewerContext {
+  channelId?: string;
+  /** The conversation that receives the result, when it is not `channelId` (a delegated worker). */
+  audienceChannelId?: string;
+  isDirectMessage?: boolean;
+  trustLevel?: TrustLevel;
+  channelVisibility?: ChannelPrivacy;
+}
 
 /**
  * Viewer-side read gate for channel-derived content that a model turn can see
@@ -48,12 +55,93 @@ export function resolveViewerContextFromRequest(): SessionSearchViewerContext {
   const channelVisibility = normalizeChannelPrivacy(requestContext?.viewerChannelPrivacy);
   return {
     ...(channelId ? { channelId } : {}),
+    ...(requestContext?.audienceChannelId ? { audienceChannelId: requestContext.audienceChannelId } : {}),
     ...(trustLevel ? { trustLevel } : {}),
     ...(channelVisibility ? { channelVisibility } : {}),
     ...(typeof requestContext?.viewerIsDirectMessage === 'boolean'
       ? { isDirectMessage: requestContext.viewerIsDirectMessage }
       : {}),
   };
+}
+
+function resolveSessionSearchViewerTrustLevel(input?: TrustLevel): TrustLevel {
+  switch (input) {
+    case 'primary':
+    case 'trusted':
+    case 'regular':
+    case 'public':
+      return input;
+    default:
+      return 'regular';
+  }
+}
+
+export function resolveSessionSearchHitVisibility(
+  input: string | undefined,
+  channelId: string,
+): ChannelPrivacy {
+  // A companion DM (ICP) has one privacy, its channel classification (label,
+  // trust-policy override, else the default), whatever an individual entry
+  // was stamped with: list, resume and search then agree on every ICP entry
+  // (psfn-framework-pnktt).
+  if (isCompanionDmChannel(channelId)) {
+    return classifyChannelDisclosure(channelId).channelPrivacy;
+  }
+  // Search hits come from persisted projections that may predate the E3.1
+  // rename / E3.3 broadcast split; the shared decoder maps the retired
+  // vocabulary onto ChannelPrivacy.
+  return decodeStoredChannelVisibility(input) ?? classifyChannelDisclosure(channelId).channelPrivacy;
+}
+
+function visibilityToSensitivity(visibility: ChannelPrivacy): SensitivityLevel {
+  switch (visibility) {
+    case 'private':
+      return 'confidential';
+    case 'invite_only':
+      return 'personal';
+    case 'public':
+      return 'public';
+  }
+}
+
+function resolveSessionSearchViewerVisibility(
+  viewer: SessionSearchViewerContext | undefined,
+): ChannelPrivacy {
+  if (viewer?.channelVisibility) {
+    return viewer.channelVisibility;
+  }
+  if (viewer?.channelId) {
+    return classifyChannelDisclosure(viewer.channelId, {
+      isDirectMessage: viewer.isDirectMessage,
+    }).channelPrivacy;
+  }
+  return 'public';
+}
+
+function canViewerAccessSessionHit(
+  viewer: SessionSearchViewerContext | undefined,
+  hit: {
+    channelId: string;
+    channelVisibility?: string;
+  },
+): boolean {
+  const trustLevel = resolveSessionSearchViewerTrustLevel(viewer?.trustLevel);
+  const viewerVisibility = resolveSessionSearchViewerVisibility(viewer);
+  const allowedSensitivities = new Set(
+    getAllowedSensitivities(trustLevel, { channelPrivacy: viewerVisibility, broadcast: false }),
+  );
+  // Private content of another conversation (human DMs, owner consoles) never
+  // flows into a companion DM, whatever trust the sibling holds, and a channel
+  // of unknown privacy counts as such a conversation (psfn-framework-pnktt,
+  // psfn-framework-2dkv1).
+  if (isWithheldFromCompanionDm(viewer && resolveAudienceChannelId(viewer), {
+    channelId: hit.channelId,
+    storedPrivacy: decodeStoredChannelVisibility(hit.channelVisibility),
+  })) {
+    return false;
+  }
+  const hitVisibility = resolveSessionSearchHitVisibility(hit.channelVisibility, hit.channelId);
+  return allowedSensitivities.has(visibilityToSensitivity(hitVisibility));
 }
 
 /**
@@ -85,20 +173,56 @@ export interface SessionPrivacyLookup {
 }
 
 /**
+ * The lookup for one listing. Its items mostly share a few conversations and
+ * every answer reads the session index anew, so each is asked for once.
+ */
+export function createListingPrivacyLookup(sessions: SessionPrivacyLookup): SessionPrivacyLookup {
+  const answers = new Map<string, ReturnType<SessionPrivacyLookup['getSessionStoredPrivacy']>>();
+  return {
+    getSessionStoredPrivacy: (channelId) => {
+      const known = answers.get(channelId);
+      if (known !== undefined) return known;
+      const answer = sessions.getSessionStoredPrivacy(channelId);
+      answers.set(channelId, answer);
+      return answer;
+    },
+  };
+}
+
+/**
  * Gate for a surface that reads one persisted session by channel or session
- * id (raw recent messages, focus transcripts, wake_return writes). The lookup
- * routes the id exactly as the read does and returns the reached session's
- * logical channel and stored privacy; an id with no persisted session is
- * gated on its channel classification.
+ * id (raw recent messages, focus transcripts, wake_return writes), or a record
+ * that belongs to one (scheduled items, automata tasks, journal notes). The
+ * lookup returns the channel of the conversation the id belongs to and the
+ * stored privacy of all of it; an id with no persisted session is gated on its
+ * channel classification. Without a lookup nothing says that a conversation is
+ * not a private one, so every other conversation counts as private.
  */
 export function canViewerReadStoredSession(
   viewer: SessionSearchViewerContext,
-  sessions: SessionPrivacyLookup,
+  sessions: SessionPrivacyLookup | undefined,
   channelId: string,
 ): boolean {
   if (viewer.channelId !== undefined && viewer.channelId === channelId) return true;
+  if (!sessions) return canViewerReadSessionChannel(viewer, channelId, 'private');
   const stored = sessions.getSessionStoredPrivacy(channelId);
   return canViewerReadSessionChannel(viewer, stored?.channelId ?? channelId, stored?.storedChannelPrivacy ?? undefined);
+}
+
+/**
+ * Whether the viewer may read one entry that transcript search or grep found.
+ * A stamp says who the entry was written for, but an entry can lack it (the
+ * search index then stores a guess) or carry the wrong one, so a companion DM
+ * asks what is stored about the whole session (psfn-framework-2dkv1).
+ */
+export function canViewerReadTranscriptEntry(
+  viewer: SessionSearchViewerContext | undefined,
+  sessions: SessionPrivacyLookup | undefined,
+  entry: { channelId: string; channelVisibility?: string },
+): boolean {
+  return viewer && isCompanionDmChannel(resolveAudienceChannelId(viewer))
+    ? canViewerReadStoredSession(viewer, sessions, entry.channelId)
+    : canViewerAccessSessionHit(viewer, entry);
 }
 
 /**
@@ -120,12 +244,15 @@ export function gateSessionSummariesForViewer<T extends { channelId: string; sto
  * Whether the viewer's trust and room admit material of this sensitivity
  * (the getAllowedSensitivities policy memory retrieval uses). Used for
  * companion-wide records that carry no source conversation: they are
- * readable only where their sensitivity class is (psfn-framework-o5wf5).
+ * readable only where their sensitivity class is (psfn-framework-o5wf5), and
+ * never in a companion DM, because any of them may come from a human's private
+ * DM (isWithheldFromCompanionDm; psfn-framework-2dkv1).
  */
 export function viewerAdmitsSensitivity(
   level: SensitivityLevel,
   viewer: SessionSearchViewerContext = resolveViewerContextFromRequest(),
 ): boolean {
+  if (isCompanionDmChannel(resolveAudienceChannelId(viewer))) return false;
   return getAllowedSensitivities(
     resolveSessionSearchViewerTrustLevel(viewer.trustLevel),
     { channelPrivacy: resolveSessionSearchViewerVisibility(viewer), broadcast: false },

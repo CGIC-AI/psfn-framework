@@ -1,5 +1,8 @@
+import { rememberRenewal } from '$companion/fleet-session-renewal.js';
 import { throwIfAborted } from './abort';
 import { ApiError } from './errors';
+
+export { renewalDue, renewalTimes } from '$companion/fleet-session-renewal.js';
 
 const FLEET_SESSION_AUTHORITY_PATH = '/v1/fleet/portal';
 const FLEET_CSRF_PATH = '/v1/fleet-auth/session/csrf';
@@ -121,6 +124,7 @@ async function rotateFleetSession(signal?: AbortSignal): Promise<FleetSessionRef
     || idleExpiresAtMs > absoluteExpiresAtMs) {
     throw new Error('Fleet session refresh response is malformed');
   }
+  rememberRenewal({ renewedAtMs: Date.now(), idleExpiresAtMs });
   return {
     principalStatus: result.principalStatus,
     idleExpiresAtMs,
@@ -129,6 +133,7 @@ async function rotateFleetSession(signal?: AbortSignal): Promise<FleetSessionRef
 }
 
 export async function refreshFleetSession(signal?: AbortSignal): Promise<FleetSessionRefreshResult> {
+  if (signal && isFleetSessionTransitionSignal(signal)) return await rotateFleetSession(signal);
   return await withFleetSessionTransitionLock(
     async transitionSignal => await rotateFleetSession(transitionSignal),
     signal,

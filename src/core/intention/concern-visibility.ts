@@ -1,5 +1,6 @@
+import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
 import { getAllowedSensitivities } from '../../system/trust/policy.js';
-import { getRequestContext } from '../../primitives/llm/request-context.js';
+import { getRequestContext, resolveAudienceChannelId } from '../../primitives/llm/request-context.js';
 import { normalizeChannelPrivacy } from '../../system/trust/context-envelope.js';
 import type { ChannelDisclosureContext } from '../../system/trust/policy.js';
 import type { SensitivityLevel, TrustLevel } from '../../system/trust/types.js';
@@ -16,9 +17,13 @@ import type { ActiveConcern } from '../../shared/contracts/intention-contracts.j
  * getAllowedSensitivities policy memory retrieval uses) and, below primary
  * trust, only when it is companion-wide or belongs to the current contact.
  * Redacted threads never render.
+ *
+ * In a companion DM only the threads of that exchange render, at every trust.
  */
 
 export interface ConcernViewer {
+  /** The conversation the threads would be shown in. */
+  channelId: string | undefined;
   trustLevel: TrustLevel;
   channelDisclosure: ChannelDisclosureContext;
   /** Canonical contact of the current conversation, when resolved. */
@@ -27,6 +32,21 @@ export interface ConcernViewer {
 
 function isSensitivityLevel(value: string): value is SensitivityLevel {
   return value === 'public' || value === 'personal' || value === 'intimate' || value === 'confidential';
+}
+
+/**
+ * Whether a thread belongs to the companion DM with `contactKey`
+ * (psfn-framework-2dkv1). A thread names the contact it was formed with, not
+ * the conversation, and the concerns tool files and closes a thread under any
+ * contact from a human's DM. Only the appraisal of a companion exchange stamps
+ * the ICP root.
+ */
+export function isCompanionExchangeThread(concern: ActiveConcern, contactKey: string | undefined): boolean {
+  return contactKey !== undefined
+    && concern.contactId === contactKey
+    && concern.source === 'appraisal'
+    && concern.originIcpRootInitiationId !== undefined
+    && concern.resolutionOutcome === undefined;
 }
 
 export function filterConcernsForViewer(
@@ -40,6 +60,9 @@ export function filterConcernsForViewer(
   return concerns.filter((concern) => {
     if (!isSensitivityLevel(concern.sensitivity) || !allowed.has(concern.sensitivity)) return false;
     if (!concern.evidenceRefs.every(ref => ref.redacted !== true && admits(ref.sensitivity))) return false;
+    if (isCompanionDmChannel(viewer.channelId)) {
+      return isCompanionExchangeThread(concern, viewer.canonicalContactKey);
+    }
     if (concern.contactId === undefined || viewer.trustLevel === 'primary') return true;
     return concern.contactId === viewer.canonicalContactKey;
   });
@@ -58,6 +81,7 @@ export function resolveConcernViewerFromRequest(): ConcernViewer {
     ? context.viewerMemorySubjectContactId
     : undefined;
   return {
+    channelId: resolveAudienceChannelId(context),
     trustLevel,
     channelDisclosure: { channelPrivacy, broadcast: false },
     ...(contactId ? { canonicalContactKey: contactId } : {}),

@@ -408,8 +408,7 @@ notify-companion handoff/candidate and lifecycle tools
 
 The **post-turn appraisal lanes** are wired by `wirePostTurnRuntime`
 (`src/core/scheduler/post-turn-runtime.ts`): it registers the intention
-post-turn appraisal as a post-turn action inferer (optionally gated by the
-compositional capability policy, with a motivation bridge and a
+post-turn appraisal as a post-turn action inferer (with a motivation bridge and a
 per-channel intention-follow-up activation budget), owns the scheduler-created
 post-turn lanes (near-turn memory, episode synthesis, drift and sleeptime
 lanes), and builds the outbound provenance/activation gates for intention
@@ -498,8 +497,9 @@ concrete sender used when the lease is granted. It is fail-closed by design:
   content-level `OutboundReplyDeduper` (5-minute window), and the egress sender's
   per-event fence.
 - **Fail-closed participation**: appraiser and egress phases never throw into the
-  observe path; a failure can only suppress participation, never invent it;
-  autonomous send is off by default.
+  observe path; a failure can only suppress participation, never invent it.
+  Autonomous send is on by default; an explicit `off` or `shadow` mode, or a
+  missing prerequisite, withholds it (section 9).
 - **Firewall integrity**: intake envelopes persist only when screening is wired;
   tool results are screened at the scheduler seam before they enter the turn, and
   quarantined content never reaches context assembly, memory extraction, or
@@ -522,8 +522,7 @@ concrete sender used when the lease is granted. It is fail-closed by design:
   `postTurnActions.registerHandler(kind, handler, { executionMode, runtimeClass })`;
   lane budgets, retry defaults, and the persistence path are composition options.
 - **Post-turn appraisal lanes**: `wirePostTurnRuntime` composition options select
-  the compositional appraisal policy, capability tier, intention-appraisal
-  enablement, and outbound gates; scheduler-owned lanes register their own
+  the intention-appraisal enablement and outbound gates; scheduler-owned lanes register their own
   action kinds and maintenance operations.
 - **Speaking arbiter**: `passiveNameCandidateBuilder`, `participationAppraiser`,
   `reservationPhase`, and `egressLeasePhase` are optional deps of

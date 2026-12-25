@@ -195,7 +195,8 @@ export function createVirtualRoomFollower(options: VirtualRoomFollowerOptions): 
     // follow event. No silent movement, ever.
     const contactId = author.canonicalContactKey ?? message.authorId;
     logger.info('Virtual presence auto-followed partner room activity', {
-      contactId,
+      // Not the event's fallback: a platform author id never reaches a log line.
+      contactId: author.canonicalContactKey,
       channelId: message.channelId,
       fromPlaceId,
       toPlaceId: place.placeId,
@@ -213,7 +214,7 @@ export function createVirtualRoomFollower(options: VirtualRoomFollowerOptions): 
       timestamp: nowMs,
     }).catch((error: unknown) => {
       logger.error('Failed to emit virtual follow event', {
-        contactId,
+        contactId: author.canonicalContactKey,
         toPlaceId: place.placeId,
         error: toErrorMessage(error),
       });

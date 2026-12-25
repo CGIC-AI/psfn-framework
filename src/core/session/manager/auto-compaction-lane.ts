@@ -19,9 +19,10 @@ import {
   resolveSessionHistoryBudget,
 } from '../../../shared/context-budget.js';
 import { shouldPersistSessionChannel } from './compaction-boundary-store.js';
-import { collectRecentEntriesWithinTokenBudget } from '../manager-primitives.js';
+import { collectRecentEntriesWithinTokenBudget, isNonConversationalSessionEntry } from '../manager-primitives.js';
 import { applyObservationMasking, DEFAULT_OBSERVATION_MASKING_WINDOW } from './context-builder.js';
 import { runAutoCompaction } from './compaction-service.js';
+import { resolveSessionEntryTurnContext } from '../turn-provenance.js';
 import { applyFocusCompactionRanges, type FocusCompactionRange } from '../focus-knowledge.js';
 import { roomContentWindowFloorMs, type RoomContentWindow } from '../room-content-window.js';
 import type {
@@ -30,13 +31,13 @@ import type {
 } from './session-manager-type-surface.js';
 import type { SessionEntry } from '../types.js';
 import type { SessionStore } from '../../../persistence/sessions/store.js';
+import { MAX_TURN_RECORD_ELIGIBILITY_SNAPSHOT_FENCES } from '../../../persistence/sessions/store/turn-record-operations.js';
 import type { ConversationScope } from '../conversation-scope.js';
 import type { PreCompactionExtractionHandler } from './contracts.js';
 import type { CoreMemoryFormatContext } from '../../../faculties/core-memory/store.js';
 import type { createComponentLogger } from '../../../shared/logger.js';
 
 type Log = ReturnType<typeof createComponentLogger>;
-
 
 export interface AutoCompactionLaneDeps {
   config: SubstrateConfig;
@@ -55,7 +56,7 @@ export interface AutoCompactionLaneDeps {
   };
   getCoreMemoryProvider: () => { formatForContext(context: CoreMemoryFormatContext): string } | null;
   assertMutableSessionReadAllowed: (callSite: string) => void;
-  resolveSessionChannelId: (channelId: string) => string;
+  resolveStoredSessionId: (sessionId: string) => string;
   resolveCompactionPromptText: (basePrompt: string) => string;
   buildCoreMemoryFormatContext: (scope: ConversationScope) => CoreMemoryFormatContext;
   resolveConversationScopeForResolvedChannel: (
@@ -90,7 +91,7 @@ export class AutoCompactionLane {
     );
     const { channelId, ...capturedParams } = params;
     return this.scheduleForResolvedChannel(
-      this.deps.resolveSessionChannelId(channelId),
+      this.deps.resolveStoredSessionId(channelId),
       capturedParams,
     );
   }
@@ -200,7 +201,7 @@ export class AutoCompactionLane {
     );
     const { channelId, ...capturedParams } = params;
     return this.captureForResolvedChannel(
-      this.deps.resolveSessionChannelId(channelId),
+      this.deps.resolveStoredSessionId(channelId),
       capturedParams,
     );
   }
@@ -233,15 +234,19 @@ export class AutoCompactionLane {
             )
           ),
         };
+    // Not narrowed to the time this turn asks about, as a prompt is: the cut hides
+    // every message before it, whatever the turn was about.
     const collected = collectRecentEntriesWithinTokenBudget({
       store: boundedStore,
       channelId: resolvedChannelId,
       estimatedCount: historyBudget.estimatedCount,
       tokenBudget: historyBudget.tokenBudget,
-      turnBudgetCharacteristics: params.turnBudgetCharacteristics,
-      ...(params.now ? { now: params.now } : {}),
     });
-    let recent = collected.sourceEntries ?? collected.entries;
+    const window = collected.sourceEntries ?? collected.entries;
+    let recent = [
+      ...this.captureBehindWindow(resolvedChannelId, window, historyBudget.tokenBudget),
+      ...window,
+    ];
     // A compaction summary is a served surface: never let it reintroduce room
     // content from before the current presence window.
     const roomWindow = this.deps.resolveRoomContentWindow(resolvedChannelId);
@@ -253,9 +258,56 @@ export class AutoCompactionLane {
       recent,
       this.deps.getFocusCompactionRanges(resolvedChannelId),
     ).entries;
-    return applyObservationMasking(
+    recent = applyObservationMasking(
       recent,
       this.deps.config.observationMaskingWindow ?? DEFAULT_OBSERVATION_MASKING_WINDOW,
     ).entries;
+    // The background job locks every turn in here plus its source turn, and fails
+    // for good above the limit. In a room each observed line is a turn of its own.
+    const turnIds = new Set<string>();
+    const lastLeftOut = recent.findLastIndex(entry => (
+      turnIds.add(resolveSessionEntryTurnContext(entry).turnId).size
+        >= MAX_TURN_RECORD_ELIGIBILITY_SNAPSHOT_FENCES
+    ));
+    if (lastLeftOut >= 0) {
+      this.deps.log.warn('Compaction is given only the newest turns; older messages stay out of its summary', {
+        channelId: resolvedChannelId,
+        atLeast: lastLeftOut + 1,
+      });
+    }
+    return recent.slice(lastLeftOut + 1);
+  }
+
+  /**
+   * What stands between the last cut and the window: one long turn can fill the
+   * window before it reaches back that far. These messages were in the prompt until
+   * now, so they fit one more budget. What does not fit is a backlog from a time
+   * without compactions; it left the prompt long ago and stays out.
+   */
+  private captureBehindWindow(
+    channelId: string,
+    window: readonly SessionEntry[],
+    tokenBudget: number,
+  ): SessionEntry[] {
+    const [first] = window;
+    if (first === undefined) return [];
+    const behind = applyObservationMasking(
+      this.deps.compactionBoundaryStore
+        .getEntriesBefore(channelId, first.id, MAX_TURN_RECORD_ELIGIBILITY_SNAPSHOT_FENCES)
+        .filter(entry => !isNonConversationalSessionEntry(entry)),
+      0,
+    ).entries;
+    let room = tokenBudget;
+    const lastLeftOut = behind.findLastIndex((entry) => {
+      room -= countTokens(entry.content);
+      return room < 0;
+    });
+    if (lastLeftOut >= 0) {
+      this.deps.log.warn('Compaction leaves an old backlog out of its summary', {
+        channelId,
+        atLeast: lastLeftOut + 1,
+      });
+    }
+    return behind.slice(lastLeftOut + 1);
   }
 }

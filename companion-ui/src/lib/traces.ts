@@ -69,7 +69,7 @@ function eventToTrace(
         ...common,
         operationClass: 'hub_status',
         status: 'info',
-        summary: 'Hub status update',
+        summary: 'Status update',
         metadata: { detailChars: message.data.length },
       };
     case 'message':
@@ -77,7 +77,7 @@ function eventToTrace(
         ...common,
         operationClass: `${message.data.role}_message`,
         status: message.data.final ? 'done' : 'active',
-        summary: `${roleDisplayName(message.data.role, labels)} message`,
+        summary: `${roleDisplayName(message.data.role, labels)} ${message.data.content || message.data.role === 'user' ? 'message' : 'finished without words'}`,
         metadata: {
           role: message.data.role,
           live: message.data.live ?? false,
@@ -93,16 +93,6 @@ function eventToTrace(
         summary: 'Text signal',
         metadata: { contentChars: message.data.length },
       };
-    case 'audio':
-      return {
-        ...common,
-        operationClass: 'audio_output',
-        status: 'active',
-        summary: 'Audio chunk',
-        metadata: {
-          encodedChars: message.data.length,
-        },
-      };
     case 'action':
       return {
         ...common,
@@ -116,7 +106,7 @@ function eventToTrace(
         ...common,
         operationClass: 'hub_error',
         status: 'failed',
-        summary: 'Hub reported an error',
+        summary: 'The gateway reported an error',
         metadata: {},
       };
     case 'device.location.status':
@@ -264,6 +254,18 @@ function eventToTrace(
         },
       };
     }
+    case 'embodiment.action':
+      return {
+        ...common,
+        operationClass: 'embodiment_action',
+        status: 'info',
+        summary: `Body: ${message.data.expression}`,
+        metadata: {
+          provenance: message.data.provenance,
+          intensity: message.data.intensity,
+          ...(message.data.gesture ? { gesture: message.data.gesture } : {}),
+        },
+      };
   }
 }
 

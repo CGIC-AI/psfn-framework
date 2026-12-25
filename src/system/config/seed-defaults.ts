@@ -50,7 +50,12 @@ export interface RuntimeSettingsSeedDefaults {
   deepgramSttEndpoint: string;
   deepgramListenEndpoint: string;
   elevenLabsModelId: string;
+  elevenLabsSttModelId: string;
   elevenLabsEndpointBase: string;
+  speechServerUrl: string;
+  speechServerSttModel: string;
+  speechServerTtsModel: string;
+  speechServerVoice: string;
   openRouterModelsApiUrl: string;
   embeddingProvider: EmbeddingProviderSeedValue;
   embeddingModel: string;
@@ -288,7 +293,12 @@ function parseRuntimeSettingsDefaults(seedDir: string): RuntimeSettingsSeedDefau
     deepgramSttEndpoint: asNonEmptyString(root.deepgramSttEndpoint, `${settingsSeedPath}.deepgramSttEndpoint`),
     deepgramListenEndpoint: asNonEmptyString(root.deepgramListenEndpoint, `${settingsSeedPath}.deepgramListenEndpoint`),
     elevenLabsModelId: asNonEmptyString(root.elevenLabsModelId, `${settingsSeedPath}.elevenLabsModelId`),
+    elevenLabsSttModelId: asNonEmptyString(root.elevenLabsSttModelId, `${settingsSeedPath}.elevenLabsSttModelId`),
     elevenLabsEndpointBase: asNonEmptyString(root.elevenLabsEndpointBase, `${settingsSeedPath}.elevenLabsEndpointBase`),
+    speechServerUrl: asString(root.speechServerUrl, `${settingsSeedPath}.speechServerUrl`),
+    speechServerSttModel: asNonEmptyString(root.speechServerSttModel, `${settingsSeedPath}.speechServerSttModel`),
+    speechServerTtsModel: asNonEmptyString(root.speechServerTtsModel, `${settingsSeedPath}.speechServerTtsModel`),
+    speechServerVoice: asNonEmptyString(root.speechServerVoice, `${settingsSeedPath}.speechServerVoice`),
     openRouterModelsApiUrl: asNonEmptyString(root.openRouterModelsApiUrl, `${settingsSeedPath}.openRouterModelsApiUrl`),
     embeddingProvider: asEmbeddingProvider(root.embeddingProvider, `${settingsSeedPath}.embeddingProvider`),
     embeddingModel: asNonEmptyString(root.embeddingModel, `${settingsSeedPath}.embeddingModel`),

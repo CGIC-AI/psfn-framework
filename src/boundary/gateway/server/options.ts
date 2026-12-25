@@ -216,6 +216,11 @@ export interface GatewayServerOptions extends OptionalCompanionRoutingBinding {
    * `companion.event.publish` (w9hj.1).
    */
   eventBus: EventBus;
+  /**
+   * Whether a connected screen receives this companion's `embodiment.action`
+   * events. Without a relay there is no such screen.
+   */
+  hasEmbodimentScreen?: (companionId: string | undefined) => boolean;
   /** JSON-owner quiet-hours gate evaluated before any shared-device model call. */
   sharedSatelliteQuietHoursAllows?: (nowMs: number, companionId: string) => boolean;
 }

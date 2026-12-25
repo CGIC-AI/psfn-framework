@@ -8,8 +8,8 @@ import type { SensitivityLevel } from '../../../system/trust/types.js';
  *
  * - `sensitivity`: the records carry no source conversation, so the action is
  *   available only where the viewer's trust and room admit material of this
- *   sensitivity (viewerAdmitsSensitivity). Enforced centrally by the tool
- *   runtime facade before the tool runs.
+ *   sensitivity, and never in a companion DM (viewerAdmitsSensitivity).
+ *   Enforced centrally by the tool runtime facade before the tool runs.
  * - `in_tool`: the tool filters by per-record provenance itself (the reason
  *   names the gate).
  * - `not_applicable`: the action returns no companion-wide conversation
@@ -35,6 +35,8 @@ const na = (reason: string): ToolViewerGateDecision => ({ kind: 'not_applicable'
 const inTool = (reason: string): ToolViewerGateDecision => ({ kind: 'in_tool', reason });
 
 const CATALOG = na('tool catalog and pin state; no conversation content');
+const VISIBLE_WORKERS = inTool('the spawning conversation always sees its own workers; other conversations\' workers only where canViewerReadStoredSession admits that conversation (task-visibility)');
+const VISIBLE_NOTES = inTool('journal note provenance; a note of another conversation only where canViewerReadStoredSession admits that conversation');
 
 export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record<string, ToolViewerGateDecision>>>> = {
   tool_search: { [TOOL_WITHOUT_ACTIONS]: CATALOG },
@@ -66,7 +68,7 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     act: write('world plane'),
   },
   analysis_workbench: {
-    [TOOL_WITHOUT_ACTIONS]: inTool('sandbox session helpers use the request-context viewer gate (k0sr0); read_file refuses the journal; memory helpers use memory visibility'),
+    [TOOL_WITHOUT_ACTIONS]: inTool('sandbox session helpers use the request-context viewer gate (k0sr0); read_file refuses the journal; memory helpers use memory visibility; workspace files and human-DM memories stay out of companion DMs (2dkv1); schedule_list leaves out the tasks schedule list withholds (schedule-visibility)'),
   },
   orient: {
     append: write('core memory block of this conversation'),
@@ -145,9 +147,9 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
   session: {
     list: inTool('gateSessionSummariesForViewer'),
     new: na('starts a new session'),
-    resume: inTool('canViewerReadSessionChannel'),
-    search: inTool('canViewerAccessSessionHit with gatedOutCount'),
-    grep: inTool('canViewerAccessSessionHit with gatedOutCount'),
+    resume: inTool('canViewerReadSessionChannel; only a session that follows the active context'),
+    search: inTool('canViewerReadTranscriptEntry with gatedOutCount'),
+    grep: inTool('canViewerReadTranscriptEntry with gatedOutCount'),
     wake_return: inTool('canViewerReadStoredSession before writing'),
     start_focus: inTool('canViewerReadStoredSession for an explicit channel'),
     complete_focus: inTool('canViewerReadStoredSession for an explicit channel'),
@@ -206,12 +208,12 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
     wardrobe_revise: write('wardrobe'),
   },
   schedule: {
-    list: inTool('follow-ups and reminders gated by their conversation (schedule-visibility)'),
+    list: inTool('follow-ups and reminders only where canViewerReadStoredSession admits their conversation; planned prompts and reflection templates, whose names the companion chose, as items of an internal channel (schedule-visibility)'),
     create_follow_up: inTool('refuses a target conversation the viewer cannot read'),
     activate_follow_up: inTool('only follow-ups visible to this conversation'),
     create_reminder: inTool('refuses a target conversation the viewer cannot read'),
     trigger_reminder: inTool('only reminders visible to this conversation'),
-    list_templates: na('reflection template configuration'),
+    list_templates: inTool('templates as items of an internal channel, like schedule list (schedule-visibility)'),
     update_template: write('reflection template'),
     run_template: write('reflection run'),
     schedule_prompt: write('scheduled prompt'),
@@ -239,26 +241,27 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
   },
   generate_image: { generate: write('image'), edit: write('image'), analyze: na('analyzes a provided image') },
   selfie_create: { [TOOL_WITHOUT_ACTIONS]: write('image') },
+  embody: { [TOOL_WITHOUT_ACTIONS]: write('her own body') },
   publication: {
     submit: write('publication'),
     revise: write('publication'),
     status: na('publication status of this companion'),
   },
   subagent: {
-    spawn: inTool('the worker runs at no more than the spawning viewer (viewer-ceiling)'),
-    message: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
-    wait: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
-    cancel: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
-    status: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
-    discover: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
-    inspect: inTool('the spawning conversation always sees its own workers; other conversations\' workers only where their transcript is readable (task-visibility)'),
+    spawn: inTool('the worker runs at no more than the spawning viewer and answers to its conversation (viewer-ceiling)'),
+    message: VISIBLE_WORKERS,
+    wait: VISIBLE_WORKERS,
+    cancel: VISIBLE_WORKERS,
+    status: VISIBLE_WORKERS,
+    discover: VISIBLE_WORKERS,
+    inspect: VISIBLE_WORKERS,
   },
   journal: {
-    list: inTool('journal note provenance'),
-    read: inTool('journal note provenance'),
+    list: VISIBLE_NOTES,
+    read: VISIBLE_NOTES,
     write: inTool('stamps provenance; refuses notes the viewer cannot read'),
     append: inTool('stamps provenance; refuses notes the viewer cannot read'),
-    search: inTool('journal note provenance'),
+    search: VISIBLE_NOTES,
   },
 };
 

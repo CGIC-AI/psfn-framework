@@ -14,6 +14,7 @@ import {
 import {
   BackgroundWorkDeferredError,
   BackgroundWorkPermanentError,
+  BackgroundWorkStaleError,
   type BackgroundWorkExecutionInput,
 } from './supervisor.js';
 import {
@@ -23,6 +24,7 @@ import {
   type BackgroundWorkSourceRef,
 } from './types.js';
 import { assertMemorySourceIsNotTestingHarness } from '../../session/testing-harness-provenance.js';
+import { isSessionEntryWithoutTurnRecord } from '../../session/turn-provenance.js';
 import type { BackgroundWorkPostTurnTuning } from './config.js';
 import { intentionPostTurnHooksRunId } from './automata-run-redelivery.js';
 import { buildSubsystemOutputRef } from '../../../shared/contracts/subsystem-output-refs.js';
@@ -81,7 +83,7 @@ type AdmittedPostTurnBackgroundRuntimeDependencies = Omit<
 function runWithPostTurnUsageAttribution<T>(
   record: TurnRecord,
   source: BackgroundWorkSourceRef,
-  originStage: 'extraction' | 'emotion.appraisal',
+  originStage: 'extraction' | 'emotion.appraisal' | 'session.compaction.summary',
   operation: () => Promise<T>,
 ): Promise<T> {
   return runWithRequestContext({
@@ -222,7 +224,11 @@ async function withStableConsumedSnapshot<T>(
       input.payload.source.logicalSessionId,
       [input.payload.source.turnId],
       readSnapshot,
-      async entries => operation([...entries]),
+      // A compaction hides what it covers, so it has to be given a message that
+      // never had a turn. The other consumers work on turns and never saw one.
+      async entries => operation(entries.filter(entry => (
+        input.payload.kind === 'auto_compaction' || !isSessionEntryWithoutTurnRecord(entry)
+      ))),
       // Lease loss and graceful shutdown abort this signal; without it a fence
       // wait outlives the claim it was protecting (bead psfn-framework-52epa).
       input.signal,
@@ -279,7 +285,9 @@ function errorCauseChainHasName(error: unknown, expectedName: string): boolean {
  * map the preemption to a supervisor defer('foreground_active') — no attempt
  * consumed, later resumes — rather than a fail/retry. A gate preemption surfaces
  * as a typed ModelCallPreemptedError (matched by name to avoid a
- * core -> primitives import); any other error keeps its existing disposition.
+ * core -> primitives import). The model budget refuses the same calls before
+ * dispatch, so its typed refusal is a free deferral as well, under its own
+ * reason. Any other error keeps its existing disposition.
  */
 export async function executePostTurnBackgroundWork(
   input: BackgroundWorkExecutionInput,
@@ -300,6 +308,9 @@ export async function executePostTurnBackgroundWork(
         'foreground_active',
         dependencies.tuning.foregroundPreemptionDeferDelayMs,
       );
+    }
+    if (errorCauseChainHasName(error, 'ModelBudgetExceededError')) {
+      throw new BackgroundWorkDeferredError('model_budget_refused');
     }
     // A fence that could not be entered inside its bound crossed no effect
     // boundary. Route it through the ordinary attempt ceiling as a retryable
@@ -337,6 +348,7 @@ async function runPostTurnBackgroundWork(
       () => sessionReads.getRecentMessagesAtOrBefore(
         maxSessionEntryId,
         snapshotLimit,
+        { withBodyMovements: true },
       ),
       async (recentEntries) => {
         await input.effects.assertOwned();
@@ -428,15 +440,17 @@ async function runPostTurnBackgroundWork(
         ) {
           throw new BackgroundWorkPermanentError('source_mismatch');
         }
+        const decision = { superseded: false };
         await runWithPostTurnUsageAttribution(
           record,
           payload.source,
           'emotion.appraisal',
           () => input.effects.run('emotion-appraisal', async (assertOwned) => {
             const canonicalTemplateVariables = dependencies.getEmotionTemplateVariables();
-            await dependencies.emotionRuntime.triggerEmotionAppraisal({
+            const appraisal = await dependencies.emotionRuntime.triggerEmotionAppraisal({
               sessionChannelId: payload.emotionSessionId,
               turnId: record.turnId,
+              turnCompletedAtMs: record.completedAt,
               appraisalState: payload.appraisalState,
               templateVariables: canonicalTemplateVariables,
               assertEffectAllowed: assertOwned,
@@ -448,20 +462,22 @@ async function runPostTurnBackgroundWork(
               ...(job.welfareClaimed ? { welfareGrantJobId: job.jobId } : {}),
               ...(payload.icpCorrelation ? { icpCorrelation: payload.icpCorrelation } : {}),
             });
+            decision.superseded = appraisal?.appraised === false;
           }),
         );
+        // The queued decision no longer holds, so nothing was appraised and
+        // `completed` would claim that something was (qph02).
+        if (decision.superseded) throw new BackgroundWorkStaleError('superseded');
       },
     );
     return;
   }
   if (payload.kind === 'auto_compaction') {
     const maxSessionEntryId = requireMaxSessionEntryId(payload.source);
-    const snapshotAt = new Date();
     const captureParams = {
       adaptiveProfile: payload.adaptiveProfile,
       turnBudgetCharacteristics: payload.turnBudgetCharacteristics,
       maxSessionEntryId,
-      now: snapshotAt,
     } as const;
     await withStableConsumedSnapshot(
       input,
@@ -469,23 +485,28 @@ async function runPostTurnBackgroundWork(
       () => sessionReads.captureAutoCompactionRecentEntries(captureParams),
       async (recentEntries) => {
         await input.effects.assertOwned();
-        await requireCanonicalTurnRecord(payload.source, dependencies);
+        const record = await requireCanonicalTurnRecord(payload.source, dependencies);
         requireSourceSessionEntry(recentEntries, maxSessionEntryId);
-        await input.effects.run('auto-compaction', async (assertOwned) => {
-          await sessionReads.scheduleAutoCompactionBetweenTurns({
-            systemPromptTokenCount: payload.systemPromptTokenCount,
-            memoriesTokenCount: payload.memoriesTokenCount,
-            adaptiveProfile: payload.adaptiveProfile,
-            turnBudgetCharacteristics: payload.turnBudgetCharacteristics,
-            llmProvider: dependencies.llmProvider,
-            throwOnFailure: true,
-            assertEffectAllowed: assertOwned,
-            capturedRecentEntries: recentEntries,
-            ...(payload.channelMeta ? { channelMeta: payload.channelMeta } : {}),
-            ...(payload.userId ? { userId: payload.userId } : {}),
-            ...(payload.icpCorrelation ? { icpCorrelation: payload.icpCorrelation } : {}),
-          });
-        });
+        await runWithPostTurnUsageAttribution(
+          record,
+          payload.source,
+          'session.compaction.summary',
+          () => input.effects.run('auto-compaction', async (assertOwned) => {
+            await sessionReads.scheduleAutoCompactionBetweenTurns({
+              systemPromptTokenCount: payload.systemPromptTokenCount,
+              memoriesTokenCount: payload.memoriesTokenCount,
+              adaptiveProfile: payload.adaptiveProfile,
+              turnBudgetCharacteristics: payload.turnBudgetCharacteristics,
+              llmProvider: dependencies.llmProvider,
+              throwOnFailure: true,
+              assertEffectAllowed: assertOwned,
+              capturedRecentEntries: recentEntries,
+              ...(payload.channelMeta ? { channelMeta: payload.channelMeta } : {}),
+              ...(payload.userId ? { userId: payload.userId } : {}),
+              ...(payload.icpCorrelation ? { icpCorrelation: payload.icpCorrelation } : {}),
+            });
+          }),
+        );
       },
     );
     return;

@@ -1,10 +1,11 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CANONICAL_PROVIDER_TYPES } from '../../src/shared/contracts/runtime-base.js';
 import {
   defaultModelSlugs,
-  discoverModelSuggestions,
   discoverProviderTypes,
   discoverVoiceProviders,
   voiceProviderEnvName,
@@ -26,13 +27,29 @@ describe('provider surface discovery', () => {
 });
 
 describe('model suggestion discovery from the seed', () => {
-  it('reads primary/extraction defaults from models.seed.json (not hardcoded)', () => {
-    const suggestions = discoverModelSuggestions(SEED_DIR);
-    expect(suggestions.some((s) => s.role === 'primary')).toBe(true);
-    expect(suggestions.some((s) => s.role === 'extraction')).toBe(true);
-    const defaults = defaultModelSlugs(SEED_DIR);
-    expect(defaults.primary.length).toBeGreaterThan(0);
-    expect(defaults.extraction.length).toBeGreaterThan(0);
+  it('reads the default slugs from models.seed.json', () => {
+    const seed = JSON.parse(readFileSync(join(SEED_DIR, 'models.seed.json'), 'utf-8')) as {
+      models: { id: string; identity: { model: string } }[];
+    };
+    const slug = (id: string) => seed.models.find(entry => entry.id === id)?.identity.model;
+    expect(defaultModelSlugs(SEED_DIR)).toEqual({
+      primary: slug('primary'),
+      extraction: slug('extraction'),
+      vision: slug('gemini-3.1-flash-lite'),
+      fallbackChat: slug('kimi-k2.6'),
+    });
+  });
+
+  it('refuses a seed that lacks a role instead of suggesting a model of its own', () => {
+    const seedDir = mkdtempSync(join(tmpdir(), 'onboard-seed-'));
+    try {
+      writeFileSync(join(seedDir, 'models.seed.json'), JSON.stringify({
+        models: [{ id: 'primary', identity: { provider: 'openrouter', model: 'example/chat' } }],
+      }));
+      expect(() => defaultModelSlugs(seedDir)).toThrow(/no extraction model/);
+    } finally {
+      rmSync(seedDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -46,6 +63,7 @@ describe('voice provider discovery', () => {
   it('maps known voice providers to their secret env names', () => {
     expect(voiceProviderEnvName('stt', 'deepgram')).toBe('DEEPGRAM_API_KEY');
     expect(voiceProviderEnvName('tts', 'elevenlabs')).toBe('ELEVENLABS_API_KEY');
+    expect(voiceProviderEnvName('stt', 'speech_server')).toBe('SPEECH_SERVER_API_KEY');
     expect(voiceProviderEnvName('tts', 'echo')).toBeUndefined();
   });
 });

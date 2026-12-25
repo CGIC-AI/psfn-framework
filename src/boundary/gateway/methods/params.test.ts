@@ -172,6 +172,35 @@ describe('gateway RPC parameter decoder catalog', () => {
     });
   });
 
+  it('takes a fleet human\'s Companion UI frame from their browser only, never from a Hub device', () => {
+    const decode = agentMethodParamDecoders['api.companion-ui.shard.action'];
+    const call = {
+      requestId: 'request-1',
+      principal: { id: 'principal-1', mode: 'api_key' },
+      headers: {},
+      companionUiCapability: {},
+    };
+    const hub = { hubDevicePrincipal: {}, hubDeviceAttachment: {} };
+    const browser = { ...call, browserAttachment: {} };
+    expect(decode(browser)).toBe(browser);
+    for (const params of [
+      call, { ...call, ...hub }, { ...browser, ...hub }, { ...browser, clientCert: {} },
+      { ...browser, hubDeviceAttachment: {} },
+    ]) {
+      expectInvalid(decode, params);
+    }
+  });
+
+  it('takes an operator key\'s Companion UI frame only from a named socket', () => {
+    const decode = agentMethodParamDecoders['api.companion-ui.key-shard.action'];
+    const call = { requestId: 'request-1', principal: { id: 'principal-1', mode: 'api_key' }, rawBodyBase64Url: 'e30' };
+    const named = { ...call, connectionId: 'key-socket' };
+    expect(decode(named)).toBe(named);
+    for (const params of [call, { ...call, connectionId: '' }, { ...named, browserAttachment: {} }]) {
+      expectInvalid(decode, params);
+    }
+  });
+
   it('returns valid params by identity', () => {
     const fsParams = { path: 'notes/today.md', maxBytes: 1024 };
     const llmParams = {

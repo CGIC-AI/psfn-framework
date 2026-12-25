@@ -24,6 +24,7 @@
 
 .appearance-options button:disabled { opacity: 0.55; cursor: default; }
 .avatar-model-picker { margin-top: 1rem; }
+.avatar-model-picker .appearance-options { margin: 0.75rem 0 1rem; }
 .avatar-file-label { display: block; margin-bottom: 0.5rem; font-weight: 600; }
 .avatar-model-picker input { max-width: 100%; font: inherit; }
 .avatar-model-selection { display: flex; align-items: center; gap: 0.75rem; margin-top: 0.75rem; }

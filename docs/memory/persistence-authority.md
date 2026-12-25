@@ -76,15 +76,12 @@ understood together:
 | Runtime (Postgres) authority | `src/persistence/postgres.ts`, `src/persistence/runtime-factory.ts` | The only supported persistence backend, tenant/schema boundaries, the runtime DDL fence, migrations, and store readiness |
 
 The governing invariant, grounded in the operator-owned project charter
-([`docs/PSFN_PROJECT_CHARTER.md`](../../docs/PSFN_PROJECT_CHARTER.md)) and the
-binding decision record [`docs/memory-persistence-authority.md`](../../docs/memory-persistence-authority.md),
-is that **canonical history is append-only and is never rewritten**: L0 session
+([`docs/PSFN_PROJECT_CHARTER.md`](../PSFN_PROJECT_CHARTER.md)), is that **canonical history is append-only and is never rewritten**: L0 session
 archives live on the filesystem as append-only JSONL bounded by the split data
 roots, derived layers (L2 memories, L0.1 episodes) restore from encrypted
 database backups, projections rebuild from canon, and repair is supersede-based
 re-derivation — never deletion or mutation of originals.
 
-<!-- openwiki: broken internal link [l0-archive.md] file "l0-archive.md" does not exist. Fix the href or restore the target, then delete this comment. -->
 Related pages: [memory overview](overview.md), [L0 archives](l0-archive.md),
 [operations](../operations.md), [runtime session](../runtime/session.md),
 [specifications](../specifications.md).
@@ -508,8 +505,7 @@ option.
 - `verifyPostgresDumpArchive` validates a dump by listing its table of
   contents with `pg_restore --list` and failing on an empty TOC.
 
-This implements the persistence-class taxonomy ratified in
-[`docs/memory-persistence-authority.md`](../../docs/memory-persistence-authority.md):
+This implements the ratified persistence-class taxonomy:
 L0 session archives and companion filesystem state are sources of truth
 (restored from companion-tree backups), projections rebuild byte-faithfully
 from canon, derived layers (L2 memories, L0.1 episodes) restore from encrypted

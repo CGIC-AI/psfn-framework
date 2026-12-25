@@ -4,13 +4,16 @@
 
 import type { Api, Model, ThinkingLevelMap } from '@earendil-works/pi-ai';
 import type {
-  LLMSystemPromptTransport,
   LLMSystemRoleCapabilityMetadata,
   ModelApiKind,
   ModelRegistryCostMetadata,
 } from '../../shared/contracts/runtime.js';
 
 export interface ModelLookupRuntime {
+  /**
+   * A provider's chat models. The catalogue lists some ids a second time for another operation
+   * (image, classifier); those entries cannot answer a chat call and must not be returned here.
+   */
   getModels(provider: string): readonly Model<Api>[];
 }
 
@@ -37,8 +40,6 @@ export interface OpenAICompatibleEndpointModelConfig {
   api?: OpenAICompatibleApi;
   /** Reviewed per-million-token catalog cost used for estimates. */
   cost?: ModelRegistryCostMetadata;
-  /** Format for reasoning parameter — required when reasoning: true */
-  thinkingFormat?: 'openai' | 'zai' | 'qwen';
   /** Provider level names for reasoning efforts, from the card or the catalogue entry. */
   thinkingLevelMap?: ThinkingLevelMap;
   /**
@@ -48,19 +49,25 @@ export interface OpenAICompatibleEndpointModelConfig {
    * reach z.ai as `thinking: enabled` with no level. psfn-framework-rb7v1.
    */
   supportsReasoningEffort?: boolean;
+  /** Earlier assistant messages must carry `reasoning_content`, empty if need be (DeepSeek V4). */
+  requiresReasoningContent?: boolean;
 }
 
+/**
+ * How an endpoint is told to reason or not, where that is not a plain `reasoning_effort`. pi-ai works
+ * most of these out from the host; stated on the model, `switchesReasoningOff` reads the same answer.
+ */
 function resolveRoutedThinkingFormat(
-  modelId: string,
-  configured: OpenAICompatibleEndpointModelConfig['thinkingFormat'],
-): OpenAICompatibleEndpointModelConfig['thinkingFormat'] | 'openrouter' {
-  if (configured) return configured;
+  { provider, modelId, baseUrl }: OpenAICompatibleEndpointModelConfig,
+): 'openrouter' | 'zai' | 'deepseek' | undefined {
   // Routed endpoint model ids use the first path segment as the upstream
   // protocol owner. Preserve that explicit OpenRouter namespace so pi-ai emits
   // `reasoning: { effort: "none" }` when thinking is not enabled. Treating the
   // same id as generic OpenAI omits the off control, and GLM-4.5V defaults to
   // thinking until it can exhaust the response budget without answer text.
-  return modelId.startsWith('openrouter/') ? 'openrouter' : undefined;
+  if (provider === 'openrouter' || modelId.startsWith('openrouter/')) return 'openrouter';
+  if (usesDirectZaiEndpoint(baseUrl)) return 'zai';
+  return /^https?:\/\/api\.deepseek\.com(?=[:/]|$)/iu.test(baseUrl.trim()) ? 'deepseek' : undefined;
 }
 
 export function usesDirectZaiEndpoint(baseUrl: string): boolean {
@@ -75,33 +82,15 @@ export function requiresThinkingDisabledForRequiredTools(
   return /^https:\/\/api\.kimi\.com\/coding(?:\/|$)/iu.test(baseUrl.trim());
 }
 
-function supportsOpenAIDeveloperRoleAtEndpoint(provider: string, baseUrl: string): boolean {
-  const normalizedProvider = provider.trim().toLowerCase();
-  const normalizedBaseUrl = baseUrl.trim().toLowerCase();
-  const isZai = normalizedProvider === 'zai' || normalizedBaseUrl.includes('api.z.ai');
-  const isMoonshot = normalizedProvider === 'moonshotai'
-    || normalizedProvider === 'moonshotai-cn'
-    || normalizedBaseUrl.includes('api.moonshot.')
-    || normalizedBaseUrl.includes('api.kimi.com');
-  const isCloudflareWorkersAI = normalizedProvider === 'cloudflare-workers-ai'
-    || normalizedBaseUrl.includes('api.cloudflare.com');
-  const isCloudflareAiGateway = normalizedProvider === 'cloudflare-ai-gateway'
-    || normalizedBaseUrl.includes('gateway.ai.cloudflare.com');
-  const isNonStandard = normalizedProvider === 'cerebras'
-    || normalizedBaseUrl.includes('cerebras.ai')
-    || normalizedProvider === 'xai'
-    || normalizedBaseUrl.includes('api.x.ai')
-    || normalizedBaseUrl.includes('chutes.ai')
-    || normalizedBaseUrl.includes('deepseek.com')
-    || isZai
-    || isMoonshot
-    || normalizedProvider === 'opencode'
-    || normalizedBaseUrl.includes('opencode.ai')
-    || isCloudflareWorkersAI
-    || isCloudflareAiGateway;
-  return !isNonStandard;
+/** OpenAI's own API takes the developer role; other hosts often refuse it, and all of them take `system`. */
+function isOpenAIEndpoint(provider: string, baseUrl: string): boolean {
+  return provider.trim().toLowerCase() === 'openai' || baseUrl.toLowerCase().includes('api.openai.com');
 }
 
+/**
+ * The catalogue's entry for a provider/model. It lists Claude on OpenRouter for Anthropic's format, but
+ * every other call to OpenRouter uses chat completions, and only there can a requested tool be forced.
+ */
 export function resolveRegisteredModel(
   runtime: ModelLookupRuntime,
   provider: string,
@@ -109,23 +98,33 @@ export function resolveRegisteredModel(
 ): Model<Api> | null {
   const models = runtime.getModels(provider);
   if (!Array.isArray(models)) return null;
-  return models.find((model) => model.id === modelId) ?? null;
+  const model = models.find((model) => model.id === modelId) ?? null;
+  if (provider !== 'openrouter' || model?.api !== 'anthropic-messages') return model;
+  return {
+    ...model,
+    api: 'openai-completions',
+    baseUrl: `${model.baseUrl}/v1`,
+    compat: { cacheControlFormat: 'anthropic', thinkingFormat: 'openrouter' },
+  };
 }
 
 /**
  * The catalogue's reasoning metadata for a provider/model, without handing out
- * a transport-capable Model: whether it reasons and its provider level names.
+ * a transport-capable Model: whether it reasons, its provider level names, and
+ * whether earlier assistant messages must carry `reasoning_content`.
  */
 export function resolveRegisteredReasoningMetadata(
   runtime: ModelLookupRuntime,
   provider: string,
   modelId: string,
-): { reasoning: boolean; thinkingLevelMap?: ThinkingLevelMap } | null {
+): { reasoning: boolean; thinkingLevelMap?: ThinkingLevelMap; requiresReasoningContent?: boolean } | null {
   const model = resolveRegisteredModel(runtime, provider, modelId);
   if (!model) return null;
+  const compat = model.compat as Model<'openai-completions'>['compat'];
   return {
     reasoning: model.reasoning === true,
     ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
+    ...(compat?.requiresReasoningContentOnAssistantMessages ? { requiresReasoningContent: true } : {}),
   };
 }
 
@@ -136,7 +135,7 @@ export function createOpenAICompatibleEndpointModel(
   config: OpenAICompatibleEndpointModelConfig,
  ): Model<OpenAICompatibleApi> {
   const routeLabel = config.routeLabel?.trim() || 'routed endpoint';
-  const thinkingFormat = resolveRoutedThinkingFormat(config.modelId, config.thinkingFormat);
+  const thinkingFormat = resolveRoutedThinkingFormat(config);
   return {
     id: config.modelId,
     name: `${config.modelId} (via ${routeLabel})`,
@@ -157,9 +156,7 @@ export function createOpenAICompatibleEndpointModel(
     compat: {
       supportsStore: false,
       maxTokensField: 'max_tokens',
-      ...(!supportsOpenAIDeveloperRoleAtEndpoint(config.provider, config.baseUrl)
-        ? { supportsDeveloperRole: false }
-        : {}),
+      ...(isOpenAIEndpoint(config.provider, config.baseUrl) ? {} : { supportsDeveloperRole: false }),
       ...(usesDirectZaiEndpoint(config.baseUrl) ? { zaiToolStream: true } : {}),
       ...(config.reasoning && thinkingFormat
         ? { thinkingFormat }
@@ -167,40 +164,59 @@ export function createOpenAICompatibleEndpointModel(
       ...(config.reasoning && config.supportsReasoningEffort
         ? { supportsReasoningEffort: true }
         : {}),
+      ...(config.requiresReasoningContent ? { requiresReasoningContentOnAssistantMessages: true } : {}),
     },
   };
 }
 
-function supportsOpenAIDeveloperRole(model: Model<any>): boolean {
-  const compat = model.compat as { supportsDeveloperRole?: boolean } | undefined;
-  return compat?.supportsDeveloperRole ?? supportsOpenAIDeveloperRoleAtEndpoint(
-    model.provider,
-    typeof model.baseUrl === 'string' ? model.baseUrl : '',
-  );
+/**
+ * Whether pi-ai switches a reasoning model off when the call names no effort. That is up to the API and,
+ * for chat completions, to the format of the control. False where we do not know it.
+ */
+export function switchesReasoningOff(model: Model<Api>): boolean {
+  const off = model.thinkingLevelMap?.off;
+  if (off === null) return false;
+  const format = (model.compat as Model<'openai-completions'>['compat'])?.thinkingFormat ?? 'openai';
+  switch (model.api === 'openai-completions' ? format : model.api) {
+    case 'openai':
+    case 'mistral-conversations':
+      return off !== undefined;
+    case 'openrouter':
+    case 'zai':
+    case 'deepseek':
+    case 'qwen':
+    case 'together':
+    case 'anthropic-messages':
+    case 'google-generative-ai':
+      return true;
+    case 'openai-responses':
+      return model.provider !== 'github-copilot';
+    default:
+      return false;
+  }
 }
 
-function resolveOpenAITransport(model: Model<any>): LLMSystemPromptTransport {
-  if (model.api === 'openai-responses') {
-    return model.reasoning ? 'openai_developer' : 'openai_system';
-  }
-  return model.reasoning && supportsOpenAIDeveloperRole(model) ? 'openai_developer' : 'openai_system';
+/** What pi-ai sends: a model's own flag, else developer on every Responses endpoint and on OpenAI's. */
+function supportsOpenAIDeveloperRole(model: Model<any>): boolean {
+  const compat = model.compat as { supportsDeveloperRole?: boolean } | undefined;
+  const baseUrl = typeof model.baseUrl === 'string' ? model.baseUrl : '';
+  return compat?.supportsDeveloperRole
+    ?? (model.api === 'openai-responses' || isOpenAIEndpoint(model.provider, baseUrl));
 }
 
 export function resolveSystemRoleCapabilityMetadata(model: Model<any>): LLMSystemRoleCapabilityMetadata {
   switch (model.api) {
     case 'openai-completions':
     case 'openai-responses': {
-      const supportsDeveloperRole = model.api === 'openai-responses'
-        ? true
-        : supportsOpenAIDeveloperRole(model);
+      const supportsDeveloperRole = supportsOpenAIDeveloperRole(model);
       return {
-        transport: resolveOpenAITransport(model),
+        transport: model.reasoning && supportsDeveloperRole ? 'openai_developer' : 'openai_system',
         supportsSystemRole: true,
         supportsDeveloperRole,
         usesOutOfBandSystemPrompt: false,
       };
     }
-    case 'anthropic':
+    case 'anthropic-messages':
       return {
         transport: 'anthropic_system',
         supportsSystemRole: true,

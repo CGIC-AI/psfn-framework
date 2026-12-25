@@ -141,16 +141,17 @@ export function buildUnknownToolCorrection(
 
 /**
  * Build the corrective result for a tool call whose arguments are not a JSON
- * object (see isMalformedToolArguments). Echoes the observed shape so the model
- * knows what it emitted and can re-issue a valid parameters object.
+ * object (see isMalformedToolArguments). Echoes the parse error or the observed
+ * shape so the model knows what it emitted and can re-issue a valid parameters object.
  */
 export function buildMalformedArgumentsCorrection(
   toolName: string,
   args: unknown,
+  parseError?: string,
 ): ToolCallCorrection {
   return {
     defectClass: 'malformed_arguments',
-    text: `Tool "${toolName}" received malformed arguments (${describeArgumentShape(args)}); tool arguments must be a single well-formed JSON object of the tool's parameters. Re-issue the call with a valid JSON object.`,
+    text: `Tool "${toolName}" received malformed arguments (${parseError ?? describeArgumentShape(args)}); tool arguments must be a single well-formed JSON object of the tool's parameters. Re-issue the call with a valid JSON object.`,
   };
 }
 

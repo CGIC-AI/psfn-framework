@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventBus } from '../../shared/event-bus.js';
@@ -18,7 +18,9 @@ import {
   resolveReflectionMetacognitionJournalPath,
 } from '../../persistence/layout.js';
 import type { CharacterCardV2 } from '../../core/identity/types.js';
+import { createOwnerFileConfigStore } from '../../system/config/config-store.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
+import { PER_COMPANION_OWNER_FILES } from '../../system/config/settings-contract.js';
 import type { LLMProviderPort } from '../../core/agent/contracts.js';
 import { readLastActiveSession } from '../../system/lifecycle/notifications.js';
 import { createSessionActivityTracker } from '../../app/agent/session-activity.js';
@@ -64,6 +66,7 @@ describe('createInProcessGardenAdminContract per-companion dataDir rooting (dnll
     sessionsDir = join(companionDataDir, 'sessions');
     mkdirSync(systemDataDir, { recursive: true });
     mkdirSync(sessionsDir, { recursive: true });
+    writeFileSync(join(systemDataDir, 'settings.json'), '{}\n', 'utf-8');
     // The contract eagerly resolves the companion name from the character card.
     writeFileSync(
       join(companionDataDir, 'character.json'),
@@ -81,7 +84,7 @@ describe('createInProcessGardenAdminContract per-companion dataDir rooting (dnll
     rmSync(rootDir, { recursive: true, force: true });
   });
 
-  function buildContract(configureEventBus?: (eventBus: EventBus) => void) {
+  function buildContract(configureEventBus?: (eventBus: EventBus) => void, runtimeHooks?: SubstrateConfig['runtimeHooks']) {
     // Distinct roots: dataDir is the shared system-data root; companionDataDir
     // is this companion's private root — exactly the single-release fleet shape.
     const config: SubstrateConfig = {
@@ -111,6 +114,7 @@ describe('createInProcessGardenAdminContract per-companion dataDir rooting (dnll
       modelRoster: {
         chat: { model: 'test-model', provider: 'test', maxTokens: 16384, contextWindow: 128_000 },
       },
+      ...(runtimeHooks ? { runtimeHooks } : {}),
     };
 
     const eventBus = new EventBus();
@@ -148,6 +152,8 @@ describe('createInProcessGardenAdminContract per-companion dataDir rooting (dnll
       config,
       embeddingService: null,
       promptState: createPromptStatePort({}),
+      startupRuntimeSettings: createOwnerFileConfigStore({ dataDir: systemDataDir, companionDataDir })
+        .loadEffectiveRuntimeSettings(),
     });
   }
 
@@ -245,6 +251,40 @@ describe('createInProcessGardenAdminContract per-companion dataDir rooting (dnll
     expect(durableAudit).toContain('Verify the remediation after a policy incident');
     expect(durableAudit).not.toContain('protected-concern-id-must-not-persist');
     expect(durableAudit).not.toContain('provider-subject-must-not-persist');
+  });
+
+  it('shows a models.json edit the companion did not take over, until a good one follows', async () => {
+    const seedDir = join(process.cwd(), 'config');
+    for (const seed of readdirSync(seedDir).filter(name => name.endsWith('.seed.json'))) {
+      const ownerFile = seed.replace('.seed.json', '.json');
+      copyFileSync(join(seedDir, seed), join(PER_COMPANION_OWNER_FILES.has(ownerFile) ? companionDataDir : systemDataDir, ownerFile));
+    }
+    let refusal: Error | null = new Error('slot "vision" is gone');
+    const services = buildContract(undefined, { refreshModels: () => { if (refusal) throw refusal; } });
+    const modelsPath = join(systemDataDir, 'models.json');
+    const models = readFileSync(modelsPath, 'utf8');
+    let editedAtSeconds = Date.now() / 1_000;
+    const statusAfterEdit = async (text: string) => {
+      writeFileSync(modelsPath, text, 'utf8');
+      editedAtSeconds += 1;
+      utimesSync(modelsPath, editedAtSeconds, editedAtSeconds);
+      services.ownerFileReloadWatcher?.poll();
+      return (await services.settings.getSettingsData()).status;
+    };
+
+    try {
+      expect(await statusAfterEdit(models)).toMatchObject({
+        status: 'degraded',
+        divergences: [{ key: 'models', state: 'diverged', detail: expect.stringContaining('slot "vision" is gone') }],
+      });
+      refusal = null;
+      expect(await statusAfterEdit(models)).toMatchObject({ status: 'healthy' });
+      // A file nobody can read is no status: the settings themselves fail with the reason.
+      await expect(statusAfterEdit('{')).rejects.toThrow('Invalid JSON owner file');
+      expect(await statusAfterEdit(models)).toMatchObject({ status: 'healthy' });
+    } finally {
+      services.ownerFileReloadWatcher?.close();
+    }
   });
 
   it('uses nightly cadence rather than the wiki review window for watermark staleness', () => {

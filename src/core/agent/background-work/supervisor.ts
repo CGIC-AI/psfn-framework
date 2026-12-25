@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 
 import type { EventBus } from '../../../shared/event-bus.js';
@@ -174,8 +175,13 @@ class BackgroundWorkShutdownRequeueError extends Error {
 
 export class BackgroundWorkDeferredError extends Error {
   constructor(
-    readonly reasonCode: 'foreground_active' | 'source_not_ready' | 'handler_failed',
-    readonly delayMs: number,
+    readonly reasonCode:
+      | 'foreground_active'
+      | 'source_not_ready'
+      | 'model_budget_refused'
+      | 'handler_failed',
+    /** Left out, the job waits the longest retry delay. */
+    readonly delayMs?: number,
     readonly terminalReasonCode?:
       | 'source_not_ready'
       | 'source_missing'
@@ -186,7 +192,7 @@ export class BackgroundWorkDeferredError extends Error {
   }
 }
 
-class BackgroundWorkStaleError extends Error {
+export class BackgroundWorkStaleError extends Error {
   constructor(readonly reasonCode: 'superseded') {
     super(`Background work stale: ${reasonCode}`);
     this.name = 'BackgroundWorkStaleError';
@@ -212,6 +218,15 @@ function requireNonNegativeInteger(value: number, field: string): number {
     throw new Error(`${field} must be a non-negative safe integer`);
   }
   return value;
+}
+
+/**
+ * Model budget windows are UTC days and calendar months. A job still refused
+ * after the whole month that follows its own is not waiting for one to open.
+ */
+function modelBudgetWaitEndsAtMs(createdAtMs: number): number {
+  const createdAt = new Date(createdAtMs);
+  return Date.UTC(createdAt.getUTCFullYear(), createdAt.getUTCMonth() + 2);
 }
 
 function isBackgroundWorkKind(value: string): value is BackgroundWorkKind {
@@ -258,6 +273,13 @@ export class BackgroundWorkSupervisor {
     fence: { lost: boolean };
     controller: AbortController;
   }>();
+  /**
+   * A claim pass serves every session, but is requested from inside whichever
+   * turn just queued work. Claimed jobs must not run in that turn's async
+   * scopes: its session owner refuses their reads, and its run charge would
+   * book their model calls as interactive.
+   */
+  private readonly runOutsideTurn = AsyncLocalStorage.snapshot();
   private tickPromise: Promise<void> | null = null;
   private chainedTickPromise: Promise<void> | null = null;
   private stopPromise: Promise<void> | null = null;
@@ -460,7 +482,8 @@ export class BackgroundWorkSupervisor {
   async tick(): Promise<void> {
     if (this.stopping) return;
     if (!this.tickPromise) {
-      this.tickPromise = this.runTick().finally(() => { this.tickPromise = null; });
+      this.tickPromise = this.runOutsideTurn(() => this.runTick())
+        .finally(() => { this.tickPromise = null; });
       return this.tickPromise;
     }
     this.chainedTickPromise ??= this.tickPromise
@@ -595,7 +618,7 @@ export class BackgroundWorkSupervisor {
   ): Promise<void> {
     // Background automata run concurrently with chat turns (hrmrq.119); only
     // the foreground-exclusive auto_compaction kind yields to an active turn,
-    // because it rewrites the live session context the turn is reading. This
+    // because it would hide the message of a turn that is not recorded yet. This
     // covers the race where a turn began between claimNext's exclusion check
     // and this execution; the durable effect fences enforce the same rule.
     if (job.kind === 'auto_compaction' && this.foregroundCounts.has(job.logicalSessionId)) {
@@ -667,23 +690,28 @@ export class BackgroundWorkSupervisor {
         return;
       }
       if (error instanceof BackgroundWorkDeferredError) {
-        let requeueDelayMs = error.delayMs;
+        let requeueDelayMs = error.delayMs ?? this.retryMaxDelayMs;
         if (error.reasonCode === 'foreground_active') {
-          const yielded = await this.yieldToForeground(job, payload, error.delayMs);
+          const yielded = await this.yieldToForeground(job, payload, requeueDelayMs);
           if (yielded.deferred) return;
           // Past the preemption bound: the yield consumes an attempt below.
           requeueDelayMs = yielded.backoffMs;
         }
 
-        if (error.reasonCode === 'source_not_ready') {
+        // Neither reason says anything about the work itself, so the wait costs
+        // no attempt and is bounded by the job's age instead.
+        if (error.reasonCode === 'source_not_ready' || error.reasonCode === 'model_budget_refused') {
           const nowMs = this.now();
-          if (nowMs - job.createdAtMs < SOURCE_RECORD_GRACE_MS) {
-            await this.transitionClaimToDeferred(job, error.reasonCode, error.delayMs);
+          const waitEndsAtMs = error.reasonCode === 'model_budget_refused'
+            ? modelBudgetWaitEndsAtMs(job.createdAtMs)
+            : job.createdAtMs + SOURCE_RECORD_GRACE_MS;
+          if (nowMs < waitEndsAtMs) {
+            await this.transitionClaimToDeferred(job, error.reasonCode, requeueDelayMs);
             return;
           }
           const terminalReasonCode = error.terminalReasonCode === 'source_missing'
             ? 'source_missing'
-            : 'source_not_ready';
+            : error.reasonCode;
           const failed = await this.store.markClaimFailed({
             jobId: job.jobId,
             leaseOwner: this.leaseOwner,
@@ -772,7 +800,7 @@ export class BackgroundWorkSupervisor {
 
   private async transitionClaimToDeferred(
     job: ClaimedBackgroundWorkJob,
-    reasonCode: 'foreground_active' | 'source_not_ready',
+    reasonCode: 'foreground_active' | 'source_not_ready' | 'model_budget_refused',
     delayMs: number,
   ): Promise<void> {
     const nowMs = this.now();

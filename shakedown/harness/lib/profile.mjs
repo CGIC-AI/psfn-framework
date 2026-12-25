@@ -9,7 +9,8 @@
 //      case id into the per-tier PSFN_*_CASES sets the matrix script consumes,
 //      selecting by STABLE case id (never catalog position).
 //   3. computeLiteAttestation — over the executed per-tier run JSONs, prove the
-//      lite attestations are present at ALL required tiers: the capability-gate
+//      lite attestations are present at EVERY tier, `custom` included (the only
+//      one that can show the gate still refusing): the capability-gate
 //      matrix case ran green, the stable coverage ids are stamped, and the tier
 //      tool-conformance evidence was collected. Only when every attestation is
 //      present may the scorecard skip the coverage-appendix completeness
@@ -22,12 +23,11 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
 import { optionalEnv, InvalidEnvError } from './env.mjs';
-import { caseAdmissibleAtTier, caseMinimumTier, lowestAdmissibleTier } from './case-tier-floors.mjs';
+import { CAPABILITY_MATRIX_TIERS } from './capability-matrix.mjs';
 
 const HARNESS_DIR = fileURLToPath(new URL('..', import.meta.url));
 export const LITE_MANIFEST_DEFAULT = join(HARNESS_DIR, 'profiles', 'lite.manifest.json');
 
-const VALID_TIERS = ['nursery', 'apprentice', 'autonomous'];
 const HARD_DEADLINE_CEILING_MS = 3_600_000; // sub-hour acceptance floor for lite.
 
 export class ProfileManifestError extends Error {
@@ -86,13 +86,13 @@ export function loadProfileManifest(manifestPath) {
 
   const requiredTiers = requireStringArray(raw.requiredTiers, 'requiredTiers');
   for (const tier of requiredTiers) {
-    if (!VALID_TIERS.includes(tier)) {
-      throw new ProfileManifestError(`requiredTiers has unknown tier ${JSON.stringify(tier)} (expected one of ${VALID_TIERS.join(', ')})`);
+    if (!CAPABILITY_MATRIX_TIERS.includes(tier)) {
+      throw new ProfileManifestError(`requiredTiers has unknown tier ${JSON.stringify(tier)} (expected one of ${CAPABILITY_MATRIX_TIERS.join(', ')})`);
     }
   }
-  for (const tier of VALID_TIERS) {
+  for (const tier of CAPABILITY_MATRIX_TIERS) {
     if (!requiredTiers.includes(tier)) {
-      throw new ProfileManifestError(`requiredTiers must cover all three tiers; missing ${JSON.stringify(tier)}`);
+      throw new ProfileManifestError(`requiredTiers must cover every tier; missing ${JSON.stringify(tier)}`);
     }
   }
 
@@ -115,8 +115,9 @@ export function loadProfileManifest(manifestPath) {
   if (!smoke || typeof smoke !== 'object' || Array.isArray(smoke)) {
     throw new ProfileManifestError('smoke must be an object');
   }
-  if (typeof smoke.tier !== 'string' || !requiredTiers.includes(smoke.tier)) {
-    throw new ProfileManifestError(`smoke.tier must be one of the required tiers, got ${JSON.stringify(smoke.tier)}`);
+  // The custom phase runs with a narrow owner and only the capability matrix.
+  if (smoke.tier === 'custom' || !requiredTiers.includes(smoke.tier)) {
+    throw new ProfileManifestError(`smoke.tier must be a standard tier, got ${JSON.stringify(smoke.tier)}`);
   }
   const smokeCaseIds = requireStringArray(smoke.caseIds, 'smoke.caseIds');
   if (smokeCaseIds.includes(capabilityMatrixCaseId.trim())) {
@@ -176,30 +177,16 @@ function validatePreflightGates(gates) {
 }
 
 /**
- * Compose the per-tier case-id sets from the manifest. The smoke subset runs at
- * the baseline tier (manifest.smoke.tier), except a case with a declared
- * minimum tier above it, which runs at the lowest required tier admitting it; the capability-gate matrix case runs at
- * EVERY required tier so its refusal grid + tier tool-conformance evidence are
- * collected at all three. Selection is by stable id only.
+ * Compose the per-tier case-id sets from the manifest. The smoke subset runs once,
+ * at the baseline tier (manifest.smoke.tier); the capability-gate matrix case runs
+ * at EVERY required tier so its grid + tier tool-conformance evidence are
+ * collected at each. Selection is by stable id only.
  */
 export function composeTierCaseSets(manifest) {
-  const sets = {};
-  for (const tier of manifest.requiredTiers) sets[tier] = [];
-  // A smoke case whose declared minimum tier is above the baseline smoke tier
-  // (mfr7t) runs at the lowest required tier that admits it instead.
-  for (const caseId of manifest.smoke.caseIds) {
-    const tier = caseAdmissibleAtTier(caseId, manifest.smoke.tier)
-      ? manifest.smoke.tier
-      : lowestAdmissibleTier(caseId, manifest.requiredTiers);
-    if (!tier) {
-      throw new ProfileManifestError(
-        `smoke case ${JSON.stringify(caseId)} requires tier ${caseMinimumTier(caseId)}, which no required tier admits`,
-      );
-    }
-    sets[tier].push(caseId);
-  }
-  for (const tier of manifest.requiredTiers) sets[tier].push(manifest.capabilityMatrixCaseId);
-  return sets;
+  return Object.fromEntries(manifest.requiredTiers.map((tier) => [
+    tier,
+    [...(tier === manifest.smoke.tier ? manifest.smoke.caseIds : []), manifest.capabilityMatrixCaseId],
+  ]));
 }
 
 function deriveCaseStatus(result) {

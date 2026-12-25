@@ -1,3 +1,4 @@
+import { withQuery } from '$lib/api/query';
 import { parseCompanionGardenScope } from '$lib/fleet/companion-scope';
 
 export const INBOX_TABS = [
@@ -62,6 +63,11 @@ export function resolveMemoryTab(searchParams: URLSearchParams): MemoryTabId {
 
 export function canonicalMemoryPath(tab: MemoryTabId): string {
   return tab === 'memories' ? '/memory' : `/memory?tab=${tab}`;
+}
+
+/** The memory page with this memory open. */
+export function memoryDetailPath(id: string): string {
+  return `/memory?id=${encodeURIComponent(id)}`;
 }
 
 export const IDENTITY_TABS = [
@@ -323,7 +329,7 @@ export function canonicalGardenDestination(
     const requestedTab = params.get('tab');
     const targetTab: ModelsTabId = requestedTab === 'token-usage' ? 'token-usage' : 'charges';
     params.set('tab', targetTab);
-    return scopedDestination(pathname, `/models?${params.toString()}`);
+    return scopedDestination(pathname, withQuery('/models', params));
   }
   if (innerPath === '/fleet-costs') {
     return scopedDestination(pathname, canonicalModelsPath('fleet-costs'));

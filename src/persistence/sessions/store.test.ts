@@ -3630,6 +3630,7 @@ describe('SessionStore', () => {
 
     expect(store.getLatestSessionByTimestamp()).toEqual({
       sessionId: 'api:newer',
+      channelId: 'api:newer',
       timestamp: 3_000,
       channelType: 'api',
       lastRole: 'assistant',

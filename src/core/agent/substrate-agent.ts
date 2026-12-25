@@ -15,7 +15,7 @@ import {
   resolveProvenSpeakerContactId,
 } from '../session/speaker-attribution.js';
 import { Agent } from '../../boundary/pi-agent/index.js';
-import type { AgentTool, StreamFn } from '../../boundary/pi-agent/index.js';
+import type { AgentTool, SubstrateStreamFn } from '../../boundary/pi-agent/index.js';
 import type { UserMessage } from '@earendil-works/pi-ai';
 import type { EventBus } from '../../shared/event-bus.js';
 import { createEventBusCostTelemetryPort } from '../../shared/telemetry/cost-telemetry-port.js';
@@ -271,7 +271,7 @@ export interface SelfModelRuntimeWiring {
 }
 
 export interface SubstrateAgentOptions {
-  streamFn?: StreamFn;
+  streamFn?: SubstrateStreamFn;
   streamRuntimeOptions?: Omit<SubstrateStreamRuntimeOptions, 'transport'>;
   runtime?: ProviderRuntime;
   characterName?: string;
@@ -727,23 +727,6 @@ export class SubstrateAgent {
           });
         });
       },
-      // 7ang.1: forward a vad-shift emotion snapshot onto the companion relay
-      // source bus. Fire-and-forget; a relay failure never blocks appraisal.
-      onEmotionSnapshot: (snapshot) => {
-        this.eventBus.emit('agent.emotion.snapshot', {
-          trigger: snapshot.trigger,
-          vad: snapshot.vad,
-          mood: snapshot.mood,
-          discrete: snapshot.discrete,
-          confidence: snapshot.confidence,
-          channelId: snapshot.channelId,
-          timestamp: Date.now(),
-        }).catch((error) => {
-          log.warn('Failed to emit companion emotion snapshot', {
-            error: toErrorMessage(error),
-          });
-        });
-      },
     });
     this.emotionSelfModelRuntime.assertEmotionRuntimeConfigured();
 
@@ -803,20 +786,23 @@ export class SubstrateAgent {
     const configuredProviderFirstOutput = options.streamRuntimeOptions?.onProviderFirstOutput;
     const configuredProviderPayloadCaptured = options.streamRuntimeOptions?.onProviderPayloadCaptured;
 
+    const streamFn = options.streamFn ?? createSubstrateStreamFn(config, {
+      ...(options.streamRuntimeOptions ?? {}),
+      onProviderFirstOutput: async (event) => {
+        await this.eventBus.emit('agent.provider.first_output', event);
+        await configuredProviderFirstOutput?.(event);
+      },
+      onProviderPayloadCaptured: async (event) => {
+        await this.eventBus.emit('agent.provider.payload_captured', event);
+        await configuredProviderPayloadCaptured?.(event);
+      },
+      reasoningEffort: this.reasoningEffortRuntime,
+      transport: defaultStreamTransport,
+    });
     this.agent = new Agent({
-      streamFn: options.streamFn ?? createSubstrateStreamFn(config, {
-        ...(options.streamRuntimeOptions ?? {}),
-        onProviderFirstOutput: async (event) => {
-          await this.eventBus.emit('agent.provider.first_output', event);
-          await configuredProviderFirstOutput?.(event);
-        },
-        onProviderPayloadCaptured: async (event) => {
-          await this.eventBus.emit('agent.provider.payload_captured', event);
-          await configuredProviderPayloadCaptured?.(event);
-        },
-        reasoningEffort: this.reasoningEffortRuntime,
-        transport: defaultStreamTransport,
-      }),
+      // Only the scheduled loop calls this function. pi's stock loop, which would
+      // pass a folded transcript instead, is replaced by installAgentToolSchedulerPatch.
+      streamFn: streamFn as unknown as ConstructorParameters<typeof Agent>[0]['streamFn'],
       convertToLlm,
     });
     this.turnQueueIngress = new TurnQueueIngressCoordinator({

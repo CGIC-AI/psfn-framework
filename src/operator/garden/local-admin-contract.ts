@@ -165,7 +165,7 @@ import { createAdminToolConformanceService } from './services/tool-conformance-s
 import type { ToolConformanceRunner } from '../../core/agent/tool-conformance/runner.js';
 import type { GatewaySystemDataWriterPort } from '../../boundary/gateway/system-data-writer.js';
 import { AdminSessionDataService } from './services/session-service.js';
-import { AdminSettingsDataService, reloadOwnerModelsFromDisk } from './services/settings-service.js';
+import { AdminSettingsDataService } from './services/settings-service.js';
 import {
   enqueuePendingCapabilityTierChangeNotice,
   formatCapabilityTierChangeNotice,
@@ -371,6 +371,7 @@ export interface InProcessGardenAdminContractOptions {
   /** Runtime log directory for bounded diagnostics reads. Defaults to /app/logs when absent. */
   logsDir?: string;
   effectiveSchedulerConfig?: import('../../system/config/scheduler-config.js').SchedulerRuntimeConfig;
+  startupRuntimeSettings?: import('../../system/settings.js').EditableSettings;
   icpInitiationCandidateStore?: IcpInitiationCandidateStorePort | null;
   icpFeltImpulseFunnelStore?: IcpFeltImpulseFunnelStorePort | null;
   icpAdminProjectionStore?: IcpAdminProjectionStore | null;
@@ -607,6 +608,9 @@ export function createInProcessGardenAdminContract(
     ...(options.effectiveSchedulerConfig
       ? { effectiveSchedulerConfig: options.effectiveSchedulerConfig }
       : {}),
+    ...(options.startupRuntimeSettings
+      ? { startupRuntimeSettings: options.startupRuntimeSettings }
+      : {}),
   });
   // bead nudf: hot-reload models.json when it is edited directly on disk (no
   // Garden save) by re-reading it and driving the same in-place applySettings +
@@ -617,12 +621,7 @@ export function createInProcessGardenAdminContract(
     files: [{
       ownerFile: 'models.json',
       path: join(options.config.dataDir, 'models.json'),
-      reload: () => {
-        const result = reloadOwnerModelsFromDisk({ config: options.config, configStore });
-        if (!result.ok) {
-          throw new Error(`models.json disk reload failed: ${result.message}`);
-        }
-      },
+      reload: () => settingsService.reloadModelsFromDisk(),
     }],
   });
   ownerFileReloadWatcher.start();

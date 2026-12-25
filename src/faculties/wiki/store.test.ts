@@ -44,7 +44,7 @@ describe('WikiStore', () => {
         context: expect.objectContaining({
           digest: created.bodySha256,
           // Free-text error strings never reach log transports (zbbxj.5).
-          error: '[REDACTED_CONTENT]',
+          error: '[REDACTED_ERROR_DETAIL]',
           phase: 'search_projection_hook',
           status: 'failed',
         }),

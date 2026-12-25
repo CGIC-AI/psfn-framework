@@ -4,7 +4,9 @@ import { validateWorldReadProof } from '../../lib/persisted-proofs.mjs';
 import {
   artifactContainsEvent,
   envText,
+  postPresenceTelemetry,
   proof,
+  requireSatelliteDispatchAuth,
   requireSatelliteEnv,
   sleep,
 } from './common.mjs';
@@ -32,29 +34,22 @@ export function buildWorldCases(ctx, services, env) {
     ),
     before: async ({ signal }) => {
       requireSatelliteEnv(env, physicalPrefix, 's10_world_read_telemetry');
-      const nonce = `s10-world-${ctx.runToken}`;
-      const telemetry = await services.fetchJson(`${services.apiBase}/v1/telemetry/ingest`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          source: 's10-shakedown-synthetic',
-          eventType: 'external.telemetry.status',
-          timestamp: new Date().toISOString(),
-          nonce,
-          scope: 'presence',
-          payload: {
-            satelliteId: envText(env, `${physicalPrefix}_ID`, 's10-synthetic'),
-            present: true,
-            confidence: 1,
-            occupancyCount: 1,
-          },
-        }),
+      const { apiKey } = requireSatelliteDispatchAuth(env, physicalPrefix, 's10_world_read_telemetry');
+      const telemetry = await postPresenceTelemetry(
+        services,
+        env,
+        physicalPrefix,
+        apiKey,
+        'presence',
+        { present: true, confidence: 1, occupancyCount: 1 },
+        `s10-world-${ctx.runToken}`,
         signal,
-      });
+      );
       return {
         telemetry: {
           status: telemetry.status,
           eventId: telemetry.body?.id ?? null,
+          refusal: telemetry.body?.error?.type ?? null,
         },
       };
     },

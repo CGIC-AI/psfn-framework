@@ -635,6 +635,10 @@ never back a ClusterIssuer. */ -}}
 {{- end -}}
 {{- else if not $entry.value -}}
 {{- fail (printf "fleetAuth.credentialEnv[%d] (%s) value must not be empty" $index $name) -}}
+{{- else if not (has $name (list "API_CORS_ALLOWLIST" "NODE_EXTRA_CA_CERTS")) -}}
+{{- /* The operator chooses the credential names in fleet-auth.json, so no name pattern
+can tell a credential from a setting. */ -}}
+{{- fail (printf "fleetAuth.credentialEnv[%d] (%s) must use secretRef; only API_CORS_ALLOWLIST and NODE_EXTRA_CA_CERTS may be plain values" $index $name) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -646,12 +650,6 @@ never back a ClusterIssuer. */ -}}
 {{- if .Values.companionUiTest.enabled -}}
 {{- if not .Values.fleetAuth.enabled -}}
 {{- fail "companionUiTest.enabled=true requires fleetAuth.enabled=true for the canonical login/session origin" -}}
-{{- end -}}
-{{- if not .Values.satelliteHub.enabled -}}
-{{- fail "companionUiTest.enabled=true requires satelliteHub.enabled=true for server-owned device authority" -}}
-{{- end -}}
-{{- if not (has .Values.companionUiTest.guestMode (list "disabled" "explicit")) -}}
-{{- fail "companionUiTest.guestMode must be disabled or explicit" -}}
 {{- end -}}
 {{- if ne .Values.companionUiTest.service.type "ClusterIP" -}}
 {{- fail "companionUiTest.service.type must be ClusterIP; browser access is gateway-mediated" -}}

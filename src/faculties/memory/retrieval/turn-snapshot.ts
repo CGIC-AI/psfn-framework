@@ -20,7 +20,6 @@ import type { RecentContactShapeArtifact, EmbeddingSearchAuthorization, MemorySt
 import type {
   MemoryScopeQuery,
   PurrMemory,
-  RetrievalAccessScope,
   RetrievalCallerContext,
   RetrievalModeInput,
 } from '../types.js';
@@ -43,17 +42,18 @@ import {
 import {
   cloneEpisodicRetrievalChain,
   type EpisodicRetrievalChain,
+  type EpisodicRetrievalInput,
 } from './episodic.js';
 import {
   mergeMemoryWithheldSummaries,
   summarizeWithheldMemories,
+  type RetrievalAccessOptions,
   type RetrievalRoomVisibilityContext,
 } from './access.js';
 import {
   createEpisodicQuarantineWithheldCollector,
   type MemoryQuarantineCandidate,
 } from './session-quarantine.js';
-import type { EpisodicQuarantineWithheld } from './episodic-types.js';
 import type {
   RetrievalQueryEmbeddingProvenance,
   TurnRetrievalQueryEmbedding,
@@ -101,16 +101,7 @@ export interface CaptureTurnMemorySnapshotDeps {
   ): Promise<RetrievalRoomVisibilityContext>;
   resolveRecentContactShapeAccess(
     recentContactShape: RecentContactShapeArtifact | undefined,
-    options: {
-      accessScope?: RetrievalAccessScope;
-      trustLevel: TrustLevel;
-      channelPrivacy: ReturnType<typeof classifyChannelDisclosure>['channelPrivacy'];
-      broadcast: boolean;
-      channelMeta?: ChannelMeta;
-      canonicalContactId?: string;
-      operatorApproval?: boolean;
-      roomVisibility?: RetrievalRoomVisibilityContext;
-    },
+    options: RetrievalAccessOptions,
   ): Promise<{
     recentContactShape?: RecentContactShapeArtifact;
     withheldSummary?: MemoryWithheldSummary;
@@ -119,16 +110,9 @@ export interface CaptureTurnMemorySnapshotDeps {
   resolveEmotionalSnapshot(contactId: string): Promise<TurnMemorySnapshot['emotionalSnapshot']>;
   collectContactEmotionalMemories(canonicalContactId: string): Promise<PurrMemory[]>;
   collectProactiveRecallCandidates(channelId: string, canonicalContactId?: string): Promise<PurrMemory[]>;
-  resolveEpisodicChains(input: {
-    contextText: string;
-    channelId: string;
-    rolledOutSessionBoundary?: RolledOutSessionBoundary;
-    trustLevel: TrustLevel;
-    channelDisclosure: ReturnType<typeof classifyChannelDisclosure>;
-    canonicalContactId?: string;
-    scopeQuery?: MemoryScopeQuery;
-    onQuarantineWithheld?: (withheld: EpisodicQuarantineWithheld) => void;
-  }): Promise<EpisodicRetrievalChain[]>;
+  resolveEpisodicChains(
+    input: Omit<EpisodicRetrievalInput, 'sessionQuarantineFilter'>,
+  ): Promise<EpisodicRetrievalChain[]>;
   filterQuarantinedMemories<T extends MemoryQuarantineCandidate>(
     memories: readonly T[],
   ): { memories: T[]; summary?: MemoryWithheldSummary; withheldIds: string[] };
@@ -173,7 +157,8 @@ export async function captureTurnMemorySnapshot(
   const rawRecentContactShape = canonicalContactId
     ? await deps.memoryStore.getRecentContactShape(canonicalContactId)
     : undefined;
-  const shapeAccess = await deps.resolveRecentContactShapeAccess(rawRecentContactShape, {
+  const access: RetrievalAccessOptions = {
+    audienceChannelId: roomVisibility.conversationScope?.audienceChannelId ?? channelId,
     accessScope: effectiveAccessScope,
     trustLevel: effectiveTrust,
     channelPrivacy,
@@ -182,7 +167,8 @@ export async function captureTurnMemorySnapshot(
     canonicalContactId,
     operatorApproval,
     roomVisibility,
-  });
+  };
+  const shapeAccess = await deps.resolveRecentContactShapeAccess(rawRecentContactShape, access);
   const recentContactShape = shapeAccess.recentContactShape;
   const emotionalSnapshot = canonicalContactId
     ? await deps.resolveEmotionalSnapshot(canonicalContactId)
@@ -290,6 +276,7 @@ export async function captureTurnMemorySnapshot(
   const episodicChains = deps.filterQuarantinedEpisodicChains(await deps.resolveEpisodicChains({
     contextText,
     channelId,
+    audienceChannelId: access.audienceChannelId,
     ...(rolledOutSessionBoundary ? { rolledOutSessionBoundary } : {}),
     trustLevel: effectiveTrust,
     channelDisclosure,
@@ -309,16 +296,7 @@ export async function captureTurnMemorySnapshot(
     withheldIds: withheldCandidateIds,
   } = summarizeWithheldMemories(
     [...retrievalCandidates, ...contactEmotionalMemories, ...proactiveCandidates],
-    {
-      accessScope: effectiveAccessScope,
-      trustLevel: effectiveTrust,
-      channelPrivacy,
-      broadcast,
-      channelMeta,
-      canonicalContactId,
-      operatorApproval,
-      roomVisibility,
-    },
+    access,
   );
   const withheldSummary = mergeMemoryWithheldSummaries(
     quarantineWithheldSummary,

@@ -104,13 +104,13 @@ SQLite-centered prototype shape: SQLite implementations and packages are removed
 | --- | --- | --- |
 | Runtime split | Gateway owns secrets, provider credentials, and external network; the agent runs isolated and talks over gateway RPC; the operator hosts Garden. Split runtime is the only supported shape. | `src/app/gateway/main.ts`, `src/app/agent/main.ts`, `src/app/operator/main.ts` |
 | Legacy entrypoint | `src/app/startup/index.ts` is disabled and exits fail-closed with an error directing operators to the split entrypoints. | `src/app/startup/index.ts` |
-| Package identity | `psfn-framework` 0.1.0, AGPL-3.0-only, ESM, npm 11.17.0, Node `>=24.22.1 <25`. | `package.json` |
+| Package identity | `psfn-framework` 0.1.0, AGPL-3.0-only, ESM, npm 11.17.0, Node `>=24.24.0 <25`. | `package.json` |
 | Persistence | PostgreSQL + pgvector is required for runtime memory, episodes, contacts, intentions, concerns, internal state, scheduled prompts, background work, automata state, and searchable projections; L0 session archives remain JSONL. | `src/persistence/runtime-factory.ts`, `src/app/startup/composition/composition.ts`, `src/faculties/memory/postgres-store.ts` |
 | Config authority | Mutable runtime settings live in JSON owner files with startup verification; `.env` is limited to secrets and process/bootstrap wiring. | `src/system/config/startup-owner-files.ts`, `docs/specifications.md` |
-| Memory | L0 JSONL archive, L0.1 episodic landmarks/arcs, L2 typed memories, group-memory extraction, scratchpad, wiki, and journal surfaces are distinct. | `src/faculties/memory/`, `docs/memory.md` |
+| Memory | L0 JSONL archive, L0.1 episodic landmarks/arcs, L2 typed memories, group-memory extraction, scratchpad, wiki, and journal surfaces are distinct. | `src/faculties/memory/`, `docs/memory/overview.md` |
 | Garden | Integrated Svelte 5 SPA served from the admin root when built, with nav groups for live operations, memory/identity, runtime tools, review/safety, cognitive security, and configuration (memory, episodes, sessions, contacts, scheduler, settings, prompts, model discovery, charge budget, chat, telemetry, and more). | `admin-ui/src/lib/nav.ts`, `src/operator/garden/` |
 | Backups | Scheduled backups stage PostgreSQL dumps, session files, companion/system/workspace trees, then verify restore fidelity before retaining encrypted packages. | `src/persistence/backups/`, `docs/operations.md` |
-| Tool surface | Canonical first-party surfaces are consolidated around semantic tools plus `tool_search`/`toolset`; `self_status`, `journal`, `session`, `identity`, `system`, `orient`, `subagent`, and the analysis workbench are current core surfaces. | `src/core/agent/tool-surface/registry.ts`, `docs/tool-surface.md` |
+| Tool surface | Canonical first-party surfaces are consolidated around semantic tools plus `tool_search`/`toolset`; `self_status`, `journal`, `session`, `identity`, `system`, `orient`, `subagent`, and the analysis workbench are current core surfaces. | `src/core/agent/tool-surface/registry.ts`, `docs/runtime/tool-surface.md` |
 
 ## Startup composition
 
@@ -356,7 +356,6 @@ setup file installs the fleet-auth persistence boundary; tests time out at 10 s.
 ## Validation baseline
 
 The smallest validation set that proves a touched area (see also
-<!-- openwiki: broken internal link [shakedown.md] file "shakedown.md" does not exist. Fix the href or restore the target, then delete this comment. -->
 [`shakedown.md`](shakedown.md) for the cumulative recertification contract):
 
 ```bash
@@ -379,10 +378,7 @@ certification surfaces run through `npm run e2e`, `npm run e2e:voice`,
 ## Related pages
 
 - [`architecture.md`](architecture.md) — process roles, composition, and subsystem map
-<!-- openwiki: broken internal link [internal-review-workflow.md] file "internal-review-workflow.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`internal-review-workflow.md`](internal-review-workflow.md) — review contract for changes
-- [`quickstart.md`](quickstart.md) — first install
-<!-- openwiki: broken internal link [self-eval-prompt-audit.md] file "self-eval-prompt-audit.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`self-eval-prompt-audit.md`](self-eval-prompt-audit.md) — scheduled self-eval prompt rules
-<!-- openwiki: broken internal link [shakedown.md] file "shakedown.md" does not exist. Fix the href or restore the target, then delete this comment. -->
+- [`process/adversarial-review.md`](process/adversarial-review.md) — review contract for changes
+- [`setup.md`](setup.md) — first install
+- [`process/self-eval-prompt-audit.md`](process/self-eval-prompt-audit.md) — scheduled self-eval prompt rules
 - [`shakedown.md`](shakedown.md) — cumulative release recertification

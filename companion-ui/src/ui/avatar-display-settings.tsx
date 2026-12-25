@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import type { QualityChoice } from '../lib/embodiment/quality.js';
 import type { CompanionDisplayController, CompanionDisplayMode } from './use-companion-display.js';
 import { SpritePackPicker } from './sprite-pack-picker.js';
 import '../styles/avatar-display-settings.css';
@@ -8,6 +9,7 @@ export function AvatarDisplaySettings({ display, label }: {
   label: string;
 }) {
   const pickerId = useId();
+  const qualityId = useId();
   return (
     <section className="settings-section avatar-display-settings" aria-label="Companion appearance">
       <h2>Appearance</h2>
@@ -33,6 +35,15 @@ export function AvatarDisplaySettings({ display, label }: {
       </>}
       {display.mode === 'model' && (
         <div className="avatar-model-picker">
+          {display.hasOwnAvatar && <p>{label} has an avatar of their own. A file from this device can take its place.</p>}
+          <p className="avatar-file-label" id={qualityId}>Picture quality</p>
+          <div className="appearance-options" role="group" aria-labelledby={qualityId}>
+            {(['auto', 'high', 'light'] as const).map((choice: QualityChoice) => (
+              <button type="button" key={choice} aria-pressed={display.quality === choice} onClick={() => display.setQuality(choice)}>
+                {{ auto: 'Auto', high: 'High', light: 'Light' }[choice]}
+              </button>
+            ))}
+          </div>
           <label className="avatar-file-label" htmlFor={pickerId}>Choose a VRM or GLB model</label>
           <input
             id={pickerId}

@@ -1221,6 +1221,65 @@ describe('SessionManager', () => {
     expect(rendered).not.toContain('do-not-leak');
   });
 
+  it('keeps what she did with her body in the history, for as long as the turn is there', async () => {
+    const mgr = new SessionManager(store, makeConfig());
+    const say = (question: string, movement: string | null, answer: string, isError = false): void => {
+      const turn = { turnId: createTurnId(), requestId: `req-${question}`, sourceMessageId: `msg-${question}` };
+      mgr.recordUserMessage('ch1', question, 'u1', 'User', undefined, undefined, turn);
+      if (movement) {
+        mgr.recordToolObservation('ch1', { toolName: 'embody', toolCallId: `call-${question}`, isError, content: movement }, undefined, turn);
+      }
+      mgr.recordAssistantMessage('ch1', answer, undefined, undefined, undefined, turn);
+    };
+    const history = async (): Promise<string> => (await mgr.buildContext('ch1', 'System prompt', ''))
+      .messages.map(message => message.content).join('\n');
+
+    say('Can you wave?', 'You show joy at 0.7, gesture wave, for 4 seconds.', 'I just waved at you.');
+    say('And bow?', 'You have moved a lot just now. You can move again in 3 seconds.', 'In a moment.', true);
+    const oneTurnLater = await history();
+    expect(oneTurnLater).toContain('[Your body in that turn] You show joy at 0.7, gesture wave, for 4 seconds.');
+    expect(oneTurnLater).not.toContain('You have moved a lot');
+
+    say('What is the capital of France?', null, 'Paris.');
+    say('Thank you.', null, 'You are welcome.');
+    expect(await history()).toContain('[Your body in that turn] You show joy at 0.7, gesture wave, for 4 seconds.');
+  });
+
+  it.each([
+    ['moved and wrote nothing', { silence: 'accepted' }, true],
+    ['wrote words after all', { silence: 'accepted', words: '*nods*' }, false],
+    ['was refused the silence and the turn broke off', { silence: 'refused' }, false],
+    ['kept silent and did not move', { silence: 'accepted', still: true }, false],
+    ['simply answered', { words: 'Yes.' }, false],
+  ] as const)('tells her later whether a movement was her whole answer: she %s', async (_label, turn: {
+    silence?: 'accepted' | 'refused'; still?: boolean; words?: string;
+  }, wordless) => {
+    const mgr = new SessionManager(store, makeConfig());
+    const nod = 'You show neutral at 0.7, gesture nod, for 4 seconds.';
+    const nodding = { turnId: createTurnId(), requestId: 'req-nod', sourceMessageId: 'msg-nod' };
+    mgr.recordUserMessage('ch1', 'Just nod, no words please.', 'u1', 'User', undefined, undefined, nodding);
+    if (!turn.still) {
+      mgr.recordToolObservation('ch1', { toolName: 'embody', toolCallId: 'nod', isError: false, content: nod }, undefined, nodding);
+    }
+    if (turn.silence) {
+      mgr.recordToolObservation('ch1', {
+        toolName: 'response_control', toolCallId: 'silence', isError: turn.silence === 'refused', content: '{}',
+      }, undefined, nodding);
+    }
+    if (turn.words) mgr.recordAssistantMessage('ch1', turn.words, undefined, undefined, undefined, nodding);
+    const next = { turnId: createTurnId(), requestId: 'req-next', sourceMessageId: 'msg-next' };
+    mgr.recordUserMessage('ch1', 'What is the capital of France?', 'u1', 'User', undefined, undefined, next);
+    mgr.recordAssistantMessage('ch1', 'Paris.', undefined, undefined, undefined, next);
+
+    const history = (await mgr.buildContext('ch1', 'System prompt', '')).messages.map(message => message.content).join('\n');
+    expect(history.includes(`[Your body in that turn] ${nod}`)).toBe(!turn.still);
+    expect(history.split('[You answered this with a movement, without words.]')).toHaveLength(wordless ? 2 : 1);
+    if (wordless) {
+      // Between the two questions, which stand in one message: the second one must not look like the end of the first.
+      expect(history).toMatch(/no words please\.\n\[You answered this[^\n]+\]\n(?:\[[^\n\]]+\] )?What is the capital/u);
+    }
+  });
+
   it('stores role-envelope previews without leaking hidden body text into history or search', async () => {
     const config = makeConfig();
     const searchableStore = new SessionStore(dir, { transcriptProjection: createInMemoryTranscriptProjection() });
@@ -1706,6 +1765,7 @@ describe('SessionManager', () => {
     const resolved = mgr.resolveStartupSessionMetadata('reuse_latest_session');
     expect(resolved).not.toBeNull();
     expect(resolved?.sessionId).toBe('discord:chan-1');
+    expect(resolved?.channelId).toBe('discord:chan-1');
     expect(resolved?.channelType).toBe('discord');
     expect(typeof resolved?.timestamp).toBe('number');
     expect(resolved?.lastRole).toBe('user');
@@ -3890,7 +3950,7 @@ describe('SessionManager', () => {
 
     // Precondition: the compaction decision genuinely triggers (>4 entries and
     // over budget) — this is not a no-op path.
-    const captured = mgr.captureAutoCompactionRecentEntries({ channelId: 'ch1', now: new Date() });
+    const captured = mgr.captureAutoCompactionRecentEntries({ channelId: 'ch1' });
     expect(captured.length).toBeGreaterThan(4);
 
     await runScheduledCompaction(mgr, mockLLM);
@@ -3955,7 +4015,6 @@ describe('SessionManager', () => {
     const captured = mgr.captureAutoCompactionRecentEntries({
       channelId: 'ch1',
       maxSessionEntryId: sourceEntryId!,
-      now: new Date(),
     });
 
     expect(captured.map(entry => entry.content)).toEqual([
@@ -4937,6 +4996,52 @@ describe('SessionManager', () => {
       expect(promptsSeen[1]).toContain(marker);
     }
     expect(promptsSeen[1]).not.toContain('PEER_TURN_1_UNIQUE');
+  });
+
+  it('shows her memory what she really did with her body', async () => {
+    const channelId = 'api:movements';
+    const mgr = new SessionManager(store, makeConfig({ dataDir: dir }));
+    mgr.characterName = 'Lyra';
+    const complete = vi.fn(async (_input: { systemPrompt?: string }) => ({ content: '<response></response>' }));
+    const extractor = new MemoryExtractor(
+      { complete } as unknown as LLMProviderPort,
+      mgr,
+      new InMemoryMemoryStore(),
+      { embed: vi.fn().mockResolvedValue(new Float32Array(8)), embedBatch: vi.fn(), dims: 8 } as never,
+      new EventBus(),
+      { extractionInterval: 3 },
+    );
+    const ask = (question: string): void => { mgr.recordUserMessage(channelId, question, 'u1', 'Morgan'); };
+    const show = (sentence: string, isError = false): number => (
+      mgr.recordToolObservation(channelId, { toolName: 'embody', content: sentence, isError }).entryId!
+    );
+    ask('Can you wave at me from the pier?');
+    show('You show joy at 0.7, gesture wave, for 4 seconds.');
+    mgr.recordToolObservation(channelId, { toolName: 'search', content: 'pier opening hours', isError: false });
+    mgr.recordAssistantMessage(channelId, 'I just waved at you.');
+    ask('Now nod for me, without a word.');
+    const lastRow = show('You show calm at 0.4, gesture nod, for 3 seconds.');
+
+    const messagesOnly = mgr.getRecentMessagesAtOrBefore(channelId, lastRow - 1, 2);
+    expect(messagesOnly.map(entry => entry.content)).toEqual(['I just waved at you.', 'Now nod for me, without a word.']);
+    const snapshot = mgr.getRecentMessagesAtOrBefore(channelId, lastRow, 2, { withBodyMovements: true });
+    expect(snapshot.map(entry => entry.authorName ?? entry.role)).toEqual(['embody', 'assistant', 'Morgan', 'embody']);
+
+    await extractor.maybeExtract(
+      channelId, undefined, undefined, undefined, undefined, undefined,
+      mgr.getRecentMessagesAtOrBefore(
+        channelId, lastRow, extractor.getBoundedExtractionSnapshotLimit(), { withBodyMovements: true },
+      ),
+    );
+    const transcript = complete.mock.calls[0]![0].systemPrompt!;
+    expect(transcript.match(/(?:Morgan|Lyra): .+/gu)).toEqual([
+      'Morgan: Can you wave at me from the pier?',
+      'Lyra: [body movement] joy at 0.7, gesture wave, for 4 seconds.',
+      'Lyra: I just waved at you.',
+      'Morgan: Now nod for me, without a word.',
+      'Lyra: [body movement] calm at 0.4, gesture nod, for 3 seconds.',
+    ]);
+    expect(transcript).not.toContain('pier opening hours');
   });
 });
 

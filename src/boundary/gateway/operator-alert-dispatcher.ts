@@ -1,11 +1,18 @@
 import type { ChannelOutboundDock } from '../../channels/backplane/types.js';
 import {
+  emitHealthEvent,
+  processObserverId,
+  stableHealthConditionCorrelationId,
+  type HealthEventPublisher,
+} from '../../shared/contracts/health-event.js';
+import {
   resolveOperatorAlertSinkConfiguration,
   type OperatorAlertSinkConfiguration,
   type OperatorAlertSinkId,
 } from '../../shared/contracts/operator-alerting.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
+import { INCIDENT_ALERT_SENDER } from './incident-alert-render.js';
 import { normalizeNotificationSenderMetadata } from './notification-sender.js';
 import type {
   NotifyNtfyParams,
@@ -29,6 +36,8 @@ export interface GatewayOperatorAlertDispatcherOptions {
   telegramChatId?: string;
   discordDock?: ChannelOutboundDock;
   discordChannelId?: string;
+  /** Records a failed delivery, so an operator who was not told can still find it. */
+  healthEvents: HealthEventPublisher;
   logger?: OperatorAlertLogger;
 }
 
@@ -42,6 +51,7 @@ export class GatewayOperatorAlertDispatcher {
   private readonly telegramChatId?: string;
   private readonly discordDock?: ChannelOutboundDock;
   private readonly discordChannelId?: string;
+  private readonly healthEvents: HealthEventPublisher;
   private readonly logger: OperatorAlertLogger;
 
   constructor(options: GatewayOperatorAlertDispatcherOptions) {
@@ -50,6 +60,7 @@ export class GatewayOperatorAlertDispatcher {
     this.telegramChatId = options.telegramChatId?.trim() || undefined;
     this.discordDock = options.discordDock;
     this.discordChannelId = options.discordChannelId?.trim() || undefined;
+    this.healthEvents = options.healthEvents;
     this.logger = options.logger ?? log;
   }
 
@@ -126,6 +137,7 @@ export class GatewayOperatorAlertDispatcher {
     }
 
     const deliveries = await Promise.all(attempts);
+    this.recordUndelivered(deliveries, sender.provenance);
     if (deliveries.every(delivery => delivery.status === 'failed')) {
       throw new Error(
         `Operator alert delivery failed for every configured sink (${deliveries
@@ -134,6 +146,37 @@ export class GatewayOperatorAlertDispatcher {
       );
     }
     return { deliveries };
+  }
+
+  /**
+   * Put an alert that some sink failed to deliver on the Garden's incident
+   * timeline. The incident is itself alerted through this dispatcher; when that
+   * alert fails, the escalation ledger already keeps it, and recording it here
+   * would make a dead sink feed itself.
+   */
+  private recordUndelivered(deliveries: readonly OperatorAlertDelivery[], provenance: string): void {
+    const failureCount = deliveries.filter(delivery => delivery.status === 'failed').length;
+    if (failureCount === 0 || provenance === INCIDENT_ALERT_SENDER.provenance) return;
+    const owner = { kind: 'system' } as const;
+    const code = 'operator_alert_delivery_failed';
+    // Not awaited: the incident path sends an alert of its own before it settles.
+    void emitHealthEvent(this.healthEvents, {
+      owner,
+      severity: failureCount === deliveries.length ? 'critical' : 'degraded',
+      code,
+      correlationId: stableHealthConditionCorrelationId(code, owner),
+      provenance: {
+        process: 'gateway',
+        component: 'operator_alerting',
+        observerId: processObserverId(),
+      },
+      observedAtMs: Date.now(),
+      evidence: { configuredSinkCount: deliveries.length, failureCount },
+    }).catch((error: unknown) => {
+      this.logger.error('Failed operator alert could not be recorded on the health plane', {
+        error: toErrorMessage(error),
+      });
+    });
   }
 
   private recordFailure(

@@ -1,0 +1,178 @@
+.companion-stage {
+  position: absolute;
+  inset: 0;
+  /* The wall of her studio, so that nothing flashes when the picture arrives. */
+  background: radial-gradient(ellipse 50% 50% at 50% 42%, #4c505c, #22252d);
+  color: #f6f1e7;
+}
+
+/* The padding tells the camera which part of the picture the page covers with its controls. */
+.companion-stage-frame {
+  position: absolute;
+  inset: 0;
+  padding: calc(4.4rem + env(safe-area-inset-top)) 0 calc(8.4rem + env(safe-area-inset-bottom));
+}
+
+.companion-stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 700ms ease;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.companion-stage[data-phase="ready"] canvas {
+  opacity: 1;
+}
+
+.companion-stage[data-phase="interrupted"] canvas {
+  opacity: 0.35;
+}
+
+.companion-stage canvas:focus-visible {
+  outline: 2px solid var(--color-gold);
+  outline-offset: -4px;
+}
+
+.companion-stage-notice {
+  position: absolute;
+  inset: 0 1.5rem 16%;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 1rem;
+  text-align: center;
+}
+
+.companion-stage-notice p {
+  max-width: 26rem;
+  margin: 0;
+  line-height: 1.6;
+}
+
+.companion-stage-glow {
+  width: 8.5rem;
+  height: 8.5rem;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(246, 228, 187, 0.5), rgba(246, 228, 187, 0.12) 45%, transparent 70%);
+  animation: breathe 3.6s ease-in-out infinite;
+}
+
+.companion-stage-notice progress {
+  width: 11rem;
+  height: 3px;
+  border: 0;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.16);
+  accent-color: var(--color-gold);
+  appearance: none;
+  overflow: hidden;
+}
+
+.companion-stage-notice progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.companion-stage-notice progress::-webkit-progress-value {
+  border-radius: 3px;
+  background: var(--color-gold);
+  transition: width 200ms linear;
+}
+
+.companion-stage-notice progress::-moz-progress-bar {
+  border-radius: 3px;
+  background: var(--color-gold);
+}
+
+.companion-stage-choices {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.6rem;
+}
+
+.companion-stage button {
+  min-height: 44px;
+  border-color: rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  background: rgba(26, 28, 35, 0.52);
+  color: inherit;
+  backdrop-filter: blur(16px);
+}
+
+.companion-stage-views {
+  position: absolute;
+  right: max(1rem, env(safe-area-inset-right));
+  bottom: calc(1.4rem + env(safe-area-inset-bottom));
+  z-index: 8;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.companion-stage-views button {
+  width: 46px;
+  height: 46px;
+  padding: 0;
+}
+
+/* The page around her takes on the light of the studio. */
+.in-studio .floating-button,
+.in-studio .floating-status,
+.in-studio .companion-view-switcher {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(26, 28, 35, 0.46);
+  box-shadow: none;
+  color: #f6f1e7;
+}
+
+.in-studio .companion-view-switcher button {
+  color: rgba(246, 241, 231, 0.78);
+}
+
+.in-studio .companion-view-switcher button.active {
+  background: rgba(255, 255, 255, 0.18);
+  box-shadow: none;
+  color: #fff;
+}
+
+.in-studio .authority-summary,
+body:has(.in-studio)::before,
+body:has(.in-studio)::after {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .companion-stage-frame {
+    padding-top: calc(6.8rem + env(safe-area-inset-top));
+  }
+
+  /* Next to her head there is only wall. */
+  .companion-stage-views {
+    top: calc(max(1rem, env(safe-area-inset-top)) + 3.4rem);
+    bottom: auto;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 520px) {
+  .companion-stage-frame {
+    padding-block: 1.2rem 0.6rem;
+  }
+
+  .companion-stage-views {
+    top: auto;
+    right: auto;
+    bottom: calc(1rem + env(safe-area-inset-bottom));
+    left: max(1rem, env(safe-area-inset-left));
+  }
+
+  .in-studio .companion-view-switcher {
+    right: 12.5rem;
+    left: auto;
+    transform: none;
+  }
+}

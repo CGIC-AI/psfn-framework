@@ -30,7 +30,8 @@ interface SessionMetadataEnvelope {
 export interface SessionEntryTurnContext {
   turnId: TurnID;
   turnIdSource: 'persisted' | 'backfilled';
-  turnRecordExpectation: 'required' | 'not_expected';
+  /** `none`: the writer stated that no TurnRecord will ever exist for this message. */
+  turnRecordExpectation: 'required' | 'not_expected' | 'none';
   requestId?: string;
   sourceMessageId?: string;
   replyToMessageId?: string;
@@ -102,6 +103,24 @@ export function buildSessionMetadataWithTurn(
   return JSON.stringify({
     ...base,
     turn,
+  });
+}
+
+/**
+ * For a delivered message of the companion that has no turn of its own: states
+ * that no TurnRecord will ever exist for it, so that a compaction summarizes it
+ * instead of hiding it. A turn written to the same metadata replaces this.
+ */
+export function buildSessionMetadataWithoutTurnRecord(
+  existingMetadata: string | undefined,
+): string {
+  const base = parseMetadataEnvelope(existingMetadata);
+  if (base.turn !== undefined) {
+    throw new Error('Session metadata already names a turn');
+  }
+  return JSON.stringify({
+    ...base,
+    turn: { schemaVersion: 1, turnRecord: 'none' },
   });
 }
 
@@ -182,17 +201,26 @@ export function resolveSessionEntryTurnContext(
   const requestId = parseOptionalStringField(rawTurn.requestId, 'metadata.turn.requestId');
   const sourceMessageId = parseOptionalStringField(rawTurn.sourceMessageId, 'metadata.turn.sourceMessageId');
   const replyToMessageId = parseOptionalStringField(rawTurn.replyToMessageId, 'metadata.turn.replyToMessageId');
+  // Taken only for the companion's own words: nobody else's text may enter a
+  // summary on a statement alone.
+  const statesNoTurnRecord = turnIdSource === 'backfilled'
+    && rawTurn.turnRecord === 'none'
+    && entry.role === 'assistant';
 
   return {
     turnId,
     turnIdSource,
     turnRecordExpectation: metadata.type === 'observed_message'
       ? 'not_expected'
-      : 'required',
+      : statesNoTurnRecord ? 'none' : 'required',
     ...(requestId ? { requestId } : {}),
     ...(sourceMessageId ? { sourceMessageId } : {}),
     ...(replyToMessageId ? { replyToMessageId } : {}),
   };
+}
+
+export function isSessionEntryWithoutTurnRecord(entry: SessionEntry): boolean {
+  return resolveSessionEntryTurnContext(entry).turnRecordExpectation === 'none';
 }
 
 export function resolveSessionEntryRoleEnvelopePreview(

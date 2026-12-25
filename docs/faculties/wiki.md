@@ -315,7 +315,9 @@ budget, so wiki can never displace memory content.
   highest cap; group turns get the conservative cap and a stricter similarity
   threshold (0.78 vs 0.6 default); DM turns get the normal ~1k cap. A disabled
   feature or zero cap returns `null` — the turn serves a `ready`, empty,
-  non-degraded snapshot (a skip, never a degradation).
+  non-degraded snapshot (a skip, never a degradation). A companion DM is always
+  a skip: a page does not say which conversation it came from
+  (see [Authorization and security](../memory/overview.md#authorization-and-security)).
 - **Cached-snapshot model** (mmo9.7.4): the turn hot path reads a synchronous
   last-good snapshot via `getWikiContextBlock` (no embed, no search) and
   schedules an off-path `refreshWikiContextBlock`. Snapshots are keyed by

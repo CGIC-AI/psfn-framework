@@ -81,17 +81,91 @@ afterEach(() => {
   sources.length = 0;
 });
 
+describe('what a mouth can listen to', () => {
+  it('hears the voice on its way to the speakers, with an audio device that outlives the connection', async () => {
+    const analyser = { connect: vi.fn() };
+    const connected = vi.spyOn(FakeBufferSource.prototype, 'connect');
+    vi.stubGlobal('AudioContext', class extends FakeAudioContext { createAnalyser() { return analyser; } });
+    const store = { consumeVoiceUtterance: vi.fn() };
+    const initial = stateWithQueuedAudio();
+    const { result, rerender } = renderHook(({ state }) => useVoicePlayback(state.voicePlayback, store as never), { initialProps: { state: initial } });
+    await waitFor(() => expect(result.current.active).toBe(true));
+    expect(result.current.analyser).toBe(analyser);
+    expect(connected).toHaveBeenCalledWith(analyser);
+    expect(analyser.connect).toHaveBeenCalledOnce();
+    const playing = sources[0]!;
+    rerender({ state: createInitialHubStreamState(AT) });
+    // A phone gives another device only for another touch.
+    expect(playing.stop).toHaveBeenCalledOnce();
+    expect(result.current).toMatchObject({ analyser, active: false });
+  });
+});
+
 describe('useVoicePlayback interruption bridge', () => {
-  it('stops the real Web Audio source immediately from the playback control', async () => {
+  it('counts her as speaking until the last sentence is over, also while the next one is on its way', async () => {
     vi.stubGlobal('AudioContext', FakeAudioContext);
     const store = { consumeVoiceUtterance: vi.fn() };
     const initial = stateWithQueuedAudio();
-    const { result } = renderHook(() => useVoicePlayback(initial.voicePlayback, store as never));
-    await waitFor(() => expect(result.current.active).toBe(true));
-    const playing = sources[0]!;
-    act(() => result.current.stop());
-    expect(playing.stop).toHaveBeenCalledOnce();
-    expect(result.current).toMatchObject({ active: false, mouthOpen: false });
+    const next = (state: HubStreamState, data: string) => reduceHubStreamState(state, {
+      type: 'hub.inbound', at: AT, event: { message: { type: 'text', data } },
+    });
+    const { result, rerender } = renderHook(({ state }) => useVoicePlayback(state.voicePlayback, store as never), { initialProps: { state: initial } });
+    await waitFor(() => expect(sources).toHaveLength(1));
+    const between = next({ ...initial, voicePlayback: { ...initial.voicePlayback, queue: [] } }, 'audio-init');
+    rerender({ state: between });
+    act(() => sources[0]!.onended?.());
+    await act(async () => undefined);
+    expect(result.current.active).toBe(true);
+    rerender({ state: next(between, 'audio-end') });
+    expect(result.current.active).toBe(false);
+  });
+
+  it('opens the audio device inside a touch, once', () => {
+    const opened: FakeAudioContext[] = [];
+    vi.stubGlobal('AudioContext', class extends FakeAudioContext { constructor() { super(); opened.push(this); } });
+    const { result, unmount } = renderHook(() => useVoicePlayback(createInitialHubStreamState(AT).voicePlayback, null));
+    expect(opened).toHaveLength(0);
+    act(() => { result.current.prepare(); result.current.prepare(); });
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.resume).toHaveBeenCalledTimes(2);
+    unmount();
+    expect(opened[0]!.close).toHaveBeenCalledOnce();
+  });
+
+  it('knows that nobody can hear her without an audio device, and tries again with the next touch', () => {
+    const playback = () => renderHook(() => useVoicePlayback(createInitialHubStreamState(AT).voicePlayback, null)).result;
+    vi.stubGlobal('AudioContext', undefined);
+    expect(playback().current.audible).toBe(false);
+
+    let broken = true;
+    vi.stubGlobal('AudioContext', class extends FakeAudioContext { constructor() { super(); if (broken) throw new Error('no device'); } });
+    const page = playback();
+    const touch = () => { act(() => { expect(page.current.prepare()).toBe(!broken); }); };
+    expect(page.current.audible).toBe(true);
+    touch();
+    expect(page.current.audible).toBe(false);
+    broken = false;
+    touch();
+    expect(page.current.audible).toBe(true);
+  });
+
+  it('opens the audio device with any touch while replies are read aloud, and with none otherwise', () => {
+    const opened: FakeAudioContext[] = [];
+    vi.stubGlobal('AudioContext', class extends FakeAudioContext { constructor() { super(); opened.push(this); } });
+    const { voicePlayback } = createInitialHubStreamState(AT);
+    const { rerender } = renderHook(({ aloud }) => useVoicePlayback(voicePlayback, null, aloud), { initialProps: { aloud: false } });
+    const touch = () => { act(() => { document.body.dispatchEvent(new Event('touchend', { bubbles: true })); }); };
+    touch();
+    expect(opened).toHaveLength(0);
+    rerender({ aloud: true });
+    expect(opened).toHaveLength(0);
+    // Her body on the page keeps its touches to itself.
+    document.body.addEventListener('touchend', event => { event.stopPropagation(); }, { once: true });
+    touch();
+    expect(opened).toHaveLength(1);
+    rerender({ aloud: false });
+    touch();
+    expect(opened[0]!.resume).toHaveBeenCalledOnce();
   });
 
   it.each([

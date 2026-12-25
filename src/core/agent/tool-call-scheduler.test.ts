@@ -1062,7 +1062,7 @@ describe('tool-call-scheduler', () => {
     const firstText = (first.toolResults[0] as ToolResultMessage).content[0]?.text;
     expect(execute).not.toHaveBeenCalled();
     expect(firstText).toContain('Validation failed for tool "journal":');
-    expect(firstText).toContain('  - title: must have required properties title, content');
+    expect(firstText).toContain('  - title: missing\n  - content: missing\n');
     expect((repeatedMalformed.toolResults[0] as ToolResultMessage).content).toEqual([
       {
         type: 'text',
@@ -1078,6 +1078,33 @@ describe('tool-call-scheduler', () => {
         missingRequirement: 'content',
       }),
     );
+  });
+
+  it.each([
+    ['a camelCase field', Type.Object({ channelId: Type.String() }), {}, { channelId: 'c1' }],
+    ['a nested field', Type.Object({ target: Type.Object({ id: Type.String() }) }), { target: {} }, { target: { id: 'c1' } }],
+    ['a field of one action among several', Type.Union([
+      Type.Object({ action: Type.Literal('brief'), message: Type.String() }),
+      Type.Object({ action: Type.Literal('relay'), dyad: Type.String(), intent: Type.String() }),
+      Type.Object({ action: Type.Literal('relay'), dyad: Type.String(), message: Type.String() }),
+      Type.Object({ action: Type.Literal('request'), approval_reference: Type.String() }),
+    ]), { action: 'brief' }, { action: 'brief', message: 'hello' }],
+  ])('runs the corrected call after %s was missing', async (_name, parameters, incomplete, corrected) => {
+    const execute = vi.fn(async () => ({ content: [{ type: 'text', text: 'done' }], details: {} }));
+    const probe = makeTool('probe', execute, { concurrency: makeConcurrencyMeta('exclusive') });
+    probe.parameters = parameters;
+    const options = { maxParallelToolCalls: 1, guard: createToolCallExecutionGuard() };
+    const call = (args: Record<string, unknown>) => executeToolCallsWithScheduler(
+      [probe],
+      makeAssistantToolCalls([{ name: 'probe', arguments: args }]),
+      undefined,
+      { stream: { push: () => undefined } },
+      options,
+    );
+
+    expect((await call(incomplete)).toolResults[0]).toMatchObject({ isError: true });
+    expect((await call(corrected)).toolResults[0]).toMatchObject({ isError: false });
+    expect(execute).toHaveBeenCalledTimes(1);
   });
 
   it('passes TypeBox-coerced numeric and boolean argument strings to tool execution', async () => {
@@ -1213,6 +1240,33 @@ describe('tool-call-scheduler', () => {
     );
   });
 
+  it('sends back unreadable argument text instead of running the tool or calling it a duplicate', async () => {
+    const execute = vi.fn(async () => ({ content: [{ type: 'text', text: 'ok' }], details: {} }));
+    const listing = makeTool('listing', execute, { concurrency: makeConcurrencyMeta('exclusive') });
+    declareToolCallIdempotency(listing, { default: 'idempotent' });
+    const call = { type: 'toolCall', name: 'listing', arguments: {} };
+
+    const result = await executeToolCallsWithScheduler(
+      [listing],
+      {
+        role: 'assistant',
+        content: [
+          { ...call, id: 'call-1' },
+          { ...call, id: 'call-2', argumentsError: 'Unexpected end of JSON input' },
+        ],
+        stopReason: 'length',
+      },
+      undefined,
+      { stream: { push: () => undefined } },
+      { maxParallelToolCalls: 1, guard: createToolCallExecutionGuard() },
+    );
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    const unreadable = result.toolResults[1] as ToolResultMessage;
+    expect((unreadable as ObservedToolResult).outcome).toBe('validation_rejection');
+    expect(unreadable.content[0]?.text).toContain('malformed arguments (Unexpected end of JSON input)');
+  });
+
   it('reprompts schema-invalid arguments and preserves the validation detail', async () => {
     const execute = vi.fn(async () => ({ content: [{ type: 'text', text: 'ok' }], details: {} }));
     const memory = makeTool('memory', execute, { concurrency: makeConcurrencyMeta('exclusive') });
@@ -1237,6 +1291,33 @@ describe('tool-call-scheduler', () => {
       'agent.tools.correction.reprompt',
       expect.objectContaining({ toolName: 'memory', defectClass: 'schema_invalid' }),
     );
+  });
+
+  it.each([
+    ['an empty string for a number', { limit: '' }],
+    ['a fraction for an integer', { limit: 3.5 }],
+    ['null for a required field', { limit: null }],
+    ['a single value for a list', { limit: 1, tags: 'everyone' }],
+  ])('sends back %s instead of running a value the model did not send', async (_name, args) => {
+    const execute = vi.fn(async () => ({ content: [{ type: 'text', text: 'ok' }], details: {} }));
+    const memory = makeTool('memory', execute, { concurrency: makeConcurrencyMeta('exclusive') });
+    memory.parameters = Type.Object({
+      limit: Type.Integer(),
+      tags: Type.Optional(Type.Array(Type.String())),
+    });
+
+    const result = await executeToolCallsWithScheduler(
+      [memory],
+      makeAssistantToolCalls([{ name: 'memory', arguments: args }]),
+      undefined,
+      { stream: { push: () => undefined } },
+      { maxParallelToolCalls: 1 },
+    );
+
+    const message = result.toolResults[0] as ToolResultMessage;
+    expect(execute).not.toHaveBeenCalled();
+    expect((message as ObservedToolResult).outcome).toBe('validation_rejection');
+    expect(message.content[0]?.text).toContain('Validation failed for tool "memory":');
   });
 
   it('emits recovered telemetry when a reprompted tool succeeds later in the same loop', async () => {

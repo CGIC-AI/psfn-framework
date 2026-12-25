@@ -19,10 +19,11 @@ import type {
   ContextMessage,
   LLMProviderObservability,
   LLMCallAccountingContext,
+  LLMModelHint,
+  LLMResponse,
   LLMStreamFirstOutputObservation,
   LLMSystemPromptCacheBoundaries,
   LLMUsageDetails,
-  ModelThinkingEffort,
   ObservabilityCallType,
   SubstrateMessage,
   TelemetryVisibility,
@@ -223,30 +224,14 @@ export type GatewayLLMMessage =
       provenance?: ContextMessage['provenance'];
     };
 
-export interface LLMChatParams extends GatewayCorrelationParams, GatewayLLMCancellationParams {
+export interface LLMChatParams extends GatewayCorrelationParams, GatewayLLMCancellationParams, LLMModelHint {
   model: string;
   provider: string;
-  pin?: boolean;
-  /**
-   * 23pp per-companion model selection: models.json registry entry id chosen
-   * by the calling companion's settings overlay. Resolved fail-closed against
-   * the gateway's registry; explicit model/provider fields take precedence.
-   */
-  slotKey?: string;
   messages: GatewayLLMMessage[];
   systemPrompt: string;
   /** PromptPlan cachePlan boundaries for systemPrompt (E2.4); hash-verified before use. */
   promptCacheBoundaries?: LLMSystemPromptCacheBoundaries;
   stream?: boolean;
-  maxTokens?: number;
-  contextWindow?: number;
-  thinkingEnabled?: boolean;
-  thinkingEffort?: ModelThinkingEffort;
-  temperature?: number;
-  topP?: number;
-  topK?: number;
-  repetitionPenalty?: number;
-  frequencyPenalty?: number;
   tools?: ToolSchema[];
   /** Runtime-derived disclosure classification; never model-visible or accepted by mcp.execute. */
   mcpOutboundSensitivity?: SensitivityLevel;
@@ -261,30 +246,14 @@ export interface LLMChatParams extends GatewayCorrelationParams, GatewayLLMCance
   workSpec?: LLMWorkSpecWireParams;
 }
 
-export interface LLMCompleteParams extends GatewayCorrelationParams, GatewayLLMCancellationParams {
+export interface LLMCompleteParams extends GatewayCorrelationParams, GatewayLLMCancellationParams, LLMModelHint {
   model: string;
   provider: string;
-  pin?: boolean;
-  /**
-   * 23pp per-companion model selection: models.json registry entry id chosen
-   * by the calling companion's settings overlay. Resolved fail-closed against
-   * the gateway's registry; explicit model/provider fields take precedence.
-   */
-  slotKey?: string;
   messages: GatewayLLMMessage[];
   systemPrompt: string;
   /** PromptPlan cachePlan boundaries for systemPrompt (E2.4); hash-verified before use. */
   promptCacheBoundaries?: LLMSystemPromptCacheBoundaries;
   purpose: CompletionPurpose;
-  maxTokens?: number;
-  contextWindow?: number;
-  thinkingEnabled?: boolean;
-  thinkingEffort?: ModelThinkingEffort;
-  temperature?: number;
-  topP?: number;
-  topK?: number;
-  repetitionPenalty?: number;
-  frequencyPenalty?: number;
   accounting?: LLMCallAccountingContext;
   /**
    * d8vq.2: declared work spec for an autonomous completion
@@ -857,10 +826,7 @@ export interface LLMChatResult {
   content: string;
   reasoning?: string;
   providerObservability?: LLMProviderObservability;
-  toolCalls: Array<{
-    id: string;
-    name: string;
-    input: Record<string, unknown>;
+  toolCalls: Array<LLMResponse['toolCalls'][number] & {
     /** Gateway-client transport detail; stripped before the model loop sees the tool call. */
     gatewayMcpPermit?: string;
   }>;
@@ -1364,6 +1330,7 @@ export interface GatewayMethods {
   'companion.episode.end_activity': [IcpEpisodeActivityEndParams, IcpConversationEpisode];
   'companion.initiation.permit.revoke': [IcpPermitRevokeParams, IcpPermitRevokeResult];
   'companion.initiation.permit.invalidate_for_self': [IcpPermitInvalidateSelfParams, { revokedCount: number }];
+  'companion.embodiment.screen': [Record<string, never>, { connected: boolean }];
   'companion.dyad.list_open': [IcpOpenDyadListParams, import('./icp-autonomy-contract.js').IcpOpenDyadProjection[]];
   'companion.dyad.list': [IcpOpenDyadListParams, import('../../shared/contracts/icp-gateway-contract.js').IcpDyadLifecycleProjection[]];
   'companion.dyad.transition': [IcpDyadLifecycleParams, import('../../shared/contracts/icp-gateway-contract.js').IcpDyadLifecycleResult];

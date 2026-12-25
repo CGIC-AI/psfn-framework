@@ -1,101 +1,80 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  createWebAudioClipSource,
-  VoicePlaybackController,
-  type AudioContextLike,
-} from '../lib/audio/voice-playback-controller.js';
+import { canPlaySpeech, SpeechPlayer } from '../lib/audio/speech-player.js';
 import type { HubStreamStore, VoicePlaybackState } from '../lib/stream/hub-stream.js';
 
-/** Browser AudioContext surface this hook drives, beyond the clip-source needs. */
-type ManagedAudioContext = AudioContextLike & {
-  resume?: () => Promise<void>;
-  close?: () => Promise<void>;
-};
+/** What browsers take for a deliberate act of the person, after which a page may make a sound. */
+const TOUCHES = ['pointerup', 'touchend', 'keydown'] as const;
 
-type AudioContextCtor = new () => ManagedAudioContext;
-
-function resolveAudioContextCtor(): AudioContextCtor | null {
-  const scope = globalThis as {
-    AudioContext?: AudioContextCtor;
-    webkitAudioContext?: AudioContextCtor;
-  };
-  return (scope.AudioContext ?? scope.webkitAudioContext) ?? null;
+export interface VoicePlaybackPresentation {
+  readonly mouthOpen: boolean;
+  /**
+   * She is speaking: a clip plays, or the next one is on its way. Quiet passages
+   * and the gap between two clips count, so that she can be interrupted there.
+   */
+  readonly active: boolean;
+  /** Hears everything she says, for a mouth that follows the sound itself. Null until she may speak. */
+  readonly analyser: AnalyserNode | null;
+  /** False once it is known that this browser has no audio device for her. */
+  readonly audible: boolean;
+  /** To be called inside a touch: a phone lets a page make a sound only after one. Returns `audible`. */
+  readonly prepare: () => boolean;
 }
 
 /**
  * Drive spoken-reply playback + v1 mouth lipsync from the reassembled audio
  * queue. Fail-closed and dormant by default: it does nothing until the session
- * advertises the `streamed_audio` ceiling and a reply is buffered, and it does
- * nothing when Web Audio is unavailable (text stays the source of truth).
- * Returns the current playback presentation. Playback activity is separate
- * from mouth amplitude so barge-in remains armed during quiet audio frames.
+ * advertises the `streamed_audio` ceiling and a reply is buffered, and it makes
+ * no sound when Web Audio is unavailable (text stays the source of truth).
+ * Returns the current playback presentation.
  */
-export interface VoicePlaybackPresentation {
-  readonly mouthOpen: boolean;
-  readonly active: boolean;
-  readonly stop: () => void;
-}
-
 export function useVoicePlayback(
   voicePlayback: VoicePlaybackState,
   store: HubStreamStore | null,
+  /** Her voice is wanted whatever the person does next: any touch then makes the page ready to be heard. */
+  readAloud = false,
 ): VoicePlaybackPresentation {
   const [mouthOpen, setMouthOpen] = useState(false);
-  const [active, setActive] = useState(false);
-  const controllerRef = useRef<VoicePlaybackController | null>(null);
-  const contextRef = useRef<ManagedAudioContext | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
+  const [audible, setAudible] = useState(canPlaySpeech);
+  const playerRef = useRef<SpeechPlayer | null>(null);
   const resetGenerationRef = useRef(voicePlayback.resetGeneration);
-  const stop = useCallback(() => {
-    controllerRef.current?.stop();
-    setMouthOpen(false);
-    setActive(false);
+
+  const prepare = useCallback(() => {
+    playerRef.current ??= new SpeechPlayer(setPlaying, setMouthOpen);
+    const opened = playerRef.current.open();
+    setAudible(opened);
+    setAnalyser(playerRef.current.analyser);
+    return opened;
   }, []);
 
-  function teardown(): void {
-    controllerRef.current?.dispose();
-    controllerRef.current = null;
-    void contextRef.current?.close?.();
-    contextRef.current = null;
-    setMouthOpen(false);
-    setActive(false);
-  }
+  useEffect(() => {
+    if (!readAloud) return undefined;
+    // Caught on the way down: her body keeps its touches to itself.
+    for (const touch of TOUCHES) window.addEventListener(touch, prepare, true);
+    return () => { for (const touch of TOUCHES) window.removeEventListener(touch, prepare, true); };
+  }, [prepare, readAloud]);
 
-  useEffect(() => () => teardown(), []);
+  useEffect(() => () => {
+    playerRef.current?.close();
+    playerRef.current = null;
+  }, []);
 
   useEffect(() => {
-    if (resetGenerationRef.current !== voicePlayback.resetGeneration) {
+    // The audio device outlives the connection: a phone gives another one only for another touch.
+    if (resetGenerationRef.current !== voicePlayback.resetGeneration || !voicePlayback.supported) {
       resetGenerationRef.current = voicePlayback.resetGeneration;
-      controllerRef.current?.stop();
-      setMouthOpen(false);
-      setActive(false);
-    }
-    if (!voicePlayback.supported) {
-      if (controllerRef.current) teardown();
-      return;
+      playerRef.current?.stop();
     }
     if (voicePlayback.queue.length === 0 || !store) return;
-    const Ctor = resolveAudioContextCtor();
-    if (!Ctor) return;
-    if (!controllerRef.current) {
-      let context: ManagedAudioContext;
-      try {
-        context = new Ctor();
-      } catch {
-        return;
-      }
-      contextRef.current = context;
-      controllerRef.current = new VoicePlaybackController({
-        source: createWebAudioClipSource(context),
-        onMouthOpen: (open) => setMouthOpen(open),
-        onPlaybackActive: setActive,
-      });
-    }
-    void contextRef.current?.resume?.();
+    prepare();
     for (const utterance of voicePlayback.queue) {
-      controllerRef.current.enqueue(utterance);
+      playerRef.current?.play(utterance);
       store.consumeVoiceUtterance(utterance.id);
     }
-  }, [store, voicePlayback]);
+  }, [prepare, store, voicePlayback]);
 
-  return { mouthOpen, active, stop };
+  const moreToCome = audible
+    && (voicePlayback.bracketOpen || voicePlayback.queue.length > 0);
+  return { mouthOpen, active: playing || moreToCome, analyser, audible, prepare };
 }

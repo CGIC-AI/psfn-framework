@@ -557,8 +557,8 @@ into:
 }
 ```
 
-`projection` is `human_surface` (default: a physical room device or the
-companion-ui app, admitted through the Hub-device attachment path as the
+`projection` is `human_surface` (default: a physical room device,
+admitted through the Hub-device attachment path as the
 companion-ui channel with a guest or SSO human) or `virtual_space` (a shared
 world). For `virtual_space` the gateway verifies the assertion with the same
 verifier ring and replay store against the endpoint's enrollment, the

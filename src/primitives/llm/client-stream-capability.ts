@@ -230,11 +230,7 @@ export async function runLLMStreamAttempt(
         case 'toolcall_end':
           markFirstOutput('tool');
           emittedData = true;
-          toolCalls.push({
-            id: event.toolCall.id,
-            name: event.toolCall.name,
-            input: event.toolCall.arguments,
-          });
+          toolCalls.push(...extractToolCallsFromContentBlocks([event.toolCall]));
           input.callbacks?.onToolCall?.(event.toolCall.name, event.toolCall.arguments);
           break;
 

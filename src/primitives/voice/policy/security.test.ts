@@ -40,6 +40,9 @@ describe('voice security policy', () => {
 
     expect(validateTtsInputText('reply', limits)).toBe('reply');
     expect(() => validateTtsInputText('this is too long', limits)).toThrow(VoiceSecurityError);
+    // Providers answer marks and pictures with no sound at all, or with an error.
+    for (const silent of ['...', '😊', '— !?', '  ']) expect(validateTtsInputText(silent)).toBe('');
+    for (const said of ['7', 'はい。', 'да']) expect(validateTtsInputText(said)).toBe(said);
 
     const totalAfterFirst = validateTtsAudioChunk(new Uint8Array([1, 2, 3]), 0, limits);
     expect(totalAfterFirst).toBe(3);

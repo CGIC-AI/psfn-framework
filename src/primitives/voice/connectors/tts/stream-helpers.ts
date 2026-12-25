@@ -20,7 +20,6 @@ export function singleChunkSession(
       yield {
         audio,
         sequence: 0,
-        isFinal: true,
         encoding,
         source,
       };
@@ -39,7 +38,7 @@ export async function* responseBodyToAudioChunks(
 ): AsyncGenerator<TtsAudioChunk> {
   const reader = body.getReader();
   let sequence = 0;
-  let pending: Uint8Array | null = null;
+  let halfSample: Uint8Array = Buffer.alloc(0);
 
   try {
     for (;;) {
@@ -54,30 +53,17 @@ export async function* responseBodyToAudioChunks(
         throw normalizeReadError?.(error) ?? error;
       }
       if (chunk.done) break;
-      if (chunk.value.byteLength === 0) continue;
-
-      if (pending) {
-        yield {
-          audio: pending,
-          sequence,
-          isFinal: false,
-          encoding,
-          source,
-        };
-        sequence += 1;
+      let audio: Uint8Array = chunk.value;
+      if (encoding === 'pcm_s16le') {
+        // The network may cut a sample in two; its first byte waits for the second.
+        const bytes = Buffer.concat([halfSample, audio]);
+        audio = bytes.subarray(0, bytes.byteLength - (bytes.byteLength % 2));
+        halfSample = bytes.subarray(audio.byteLength);
       }
+      if (audio.byteLength === 0) continue;
 
-      pending = chunk.value;
-    }
-
-    if (pending) {
-      yield {
-        audio: pending,
-        sequence,
-        isFinal: true,
-        encoding,
-        source,
-      };
+      yield { audio, sequence, encoding, source };
+      sequence += 1;
     }
   } finally {
     await reader.cancel().catch(() => undefined);

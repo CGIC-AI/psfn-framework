@@ -88,3 +88,23 @@ test("graceful peer close echoes one close frame and releases admission only at 
   assert.equal(c.cleanups(), 1); assert.equal(c.releases(), 1);
   const fresh = c.resources.admitSocket(true); assert.ok(fresh); fresh.release();
 });
+
+for (const full of [false, true]) {
+  test(`an answered ping takes no place in ${full ? "a full queue" : "a queue with one place left"}`, async () => {
+    const c = connection({ maxQueuedMessages: 2 });
+    const handled: string[] = [];
+    let release = (): void => undefined;
+    const busy = new Promise<void>(resolve => { release = resolve; });
+    const second = (): void => c.flow.enqueue(Buffer.from("2"), async () => { handled.push("second"); });
+    c.flow.keepAlive(async () => { handled.push("check"); });
+    c.flow.enqueue(Buffer.from("1"), async () => { await busy; handled.push("first"); });
+    if (full) second();
+    c.socket.emit("pong"); c.socket.emit("pong");
+    if (!full) second();
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(c.frames, [], "the socket stays open");
+    assert.deepEqual(handled, full ? ["first", "second", "check"] : ["first", "check", "second"]);
+    c.socket.emit("close", 1000);
+  });
+}

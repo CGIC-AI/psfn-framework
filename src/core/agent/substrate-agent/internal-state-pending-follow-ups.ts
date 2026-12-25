@@ -5,6 +5,7 @@ import {
   type PendingFollowUpContextProvider,
 } from '../../intention/pending-follow-ups.js';
 import { validatePendingFollowUpForInternalState } from '../../self-model/state.js';
+import type { SessionManager } from '../../session/manager.js';
 
 const log = createComponentLogger('InternalStatePendingFollowUps');
 
@@ -24,7 +25,8 @@ const QUARANTINE_SOURCE = 'internal_state';
 export async function resolveInternalStatePendingFollowUps(
   provider: PendingFollowUpContextProvider | null,
   canonicalContactKey: string | undefined,
-  sessionChannelId: string | undefined,
+  channelId: string,
+  sessions: Pick<SessionManager, 'getSessionRoute'>,
 ): Promise<PendingFollowUp[]> {
   if (!provider) return [];
   const followUps = provider.getPendingFollowUps(canonicalContactKey);
@@ -40,7 +42,12 @@ export async function resolveInternalStatePendingFollowUps(
       await quarantineInvalidFollowUp(provider, followUp, error);
     }
   }
-  return filterPendingFollowUpsForActiveChannel(valid, sessionChannelId);
+  if (valid.length === 0) return [];
+  return filterPendingFollowUpsForActiveChannel(
+    valid,
+    channelId,
+    sessions.getSessionRoute(channelId)?.updatedAt,
+  );
 }
 
 async function quarantineInvalidFollowUp(

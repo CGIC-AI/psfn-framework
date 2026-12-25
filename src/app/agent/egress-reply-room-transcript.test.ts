@@ -8,10 +8,7 @@ import { PassiveNameCandidateBuilder } from '../../core/participation/passive-na
 import type { ChannelDisclosureContext } from '../../system/trust/policy.js';
 import type { AgentResponse, SubstrateMessage } from '../../shared/contracts/runtime.js';
 import { OutboundReplyDeduper } from '../../system/lifecycle/outbound-reply-dedupe.js';
-import {
-  createAgentLoopEgressReplySender,
-  type EgressReplyRoomTranscriptPort,
-} from './egress-reply-sender.js';
+import { createAgentLoopEgressReplySender, createSessionRoomTranscript } from './egress-reply-sender.js';
 import type { EgressReplyDeliveryRequest } from '../../core/agent/arbiter/egress-lease-phase.js';
 
 /**
@@ -38,20 +35,6 @@ function makeSessionsDir(): string {
   const root = mkdtempSync(join(tmpdir(), 'psfn-egress-transcript-'));
   roots.push(root);
   return join(root, 'sessions');
-}
-
-function roomTranscriptPort(store: SessionStore): EgressReplyRoomTranscriptPort {
-  return {
-    recordCompanionRoomReply: (entry) => {
-      store.append({
-        channelId: entry.channelId,
-        role: 'assistant',
-        content: entry.content,
-        timestamp: entry.timestampMs,
-        channelVisibility: entry.channelVisibility,
-      });
-    },
-  };
 }
 
 function makeRequest(sourceEventId: string, content: string): EgressReplyDeliveryRequest {
@@ -96,7 +79,7 @@ describe('autonomous room reply on the durable room transcript', () => {
       companionName: 'Persephone',
       outboundReplyGuard: new OutboundReplyDeduper(),
       resolveDestinationDisclosure: () => PUBLIC_DISCLOSURE,
-      roomTranscript: roomTranscriptPort(store),
+      roomTranscript: createSessionRoomTranscript(store),
       now: () => clock,
     });
 
@@ -139,7 +122,7 @@ describe('autonomous room reply on the durable room transcript', () => {
       companionName: 'Persephone',
       outboundReplyGuard: new OutboundReplyDeduper(),
       resolveDestinationDisclosure: () => PUBLIC_DISCLOSURE,
-      roomTranscript: roomTranscriptPort(store),
+      roomTranscript: createSessionRoomTranscript(store),
       now: () => 1_700_000_001_000,
     });
     await sender.deliver(makeRequest('evt-1', 'Persephone is the migration done?'));

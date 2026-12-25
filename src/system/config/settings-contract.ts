@@ -4,6 +4,7 @@ import {
   RUNTIME_SETTINGS_KEYS,
   SETTINGS_FILE_NAME,
   SETTINGS_VALIDATION,
+  type RuntimeSettingKey,
 } from '../settings.js';
 import { BACKUP_FILE_NAME } from './backup-config.js';
 import { CAPABILITY_TIER_FILE_NAME } from './capability-tier-config.js';
@@ -119,11 +120,7 @@ export interface SettingsContractField {
   maximum?: number;
   enumValues?: string[];
   deprecated?: boolean;
-  /**
-   * True when a saved change reaches the running gateway and agent processes
-   * only after they restart. The Garden reports such a field as
-   * restart-required until the on-disk value matches what the process loaded.
-   */
+  /** True when a saved change is used only after a restart (see RESTART_REQUIRED_SETTINGS_FIELDS). */
   restartRequired?: boolean;
 }
 
@@ -433,15 +430,223 @@ const DEPRECATED_SETTINGS_FIELDS = new Set<string>([
   'modelRoster',
 ]);
 
-/**
- * Settings whose consumers live in the gateway and agent processes and are not
- * reloaded after a settings.json write (bead psfn-framework-y7mjg). The Garden
- * applies a save to its own config view only; the gateway's remote decision
- * service and the agents' decision sites keep the value they loaded at startup.
- */
-export const RESTART_REQUIRED_SETTINGS_FIELDS = ['decisionBackend'] as const;
+/** The keys of settings.json: the runtime keys without those another owner file holds. */
+export type SettingsFileKey = Exclude<
+  RuntimeSettingKey,
+  | 'primaryModel'
+  | 'primaryProvider'
+  | 'primaryMaxTokens'
+  | 'extractionModel'
+  | 'extractionProvider'
+  | 'extractionMaxTokens'
+  | 'capabilityTier'
+>;
 
-export type RestartRequiredSettingsField = typeof RESTART_REQUIRED_SETTINGS_FIELDS[number];
+/**
+ * What a saved settings.json change does to the processes that are already running (bead
+ * psfn-framework-7e2ms). The gateway, the companion and the Garden each hold their own copy of
+ * the settings, so every key is in exactly one of three lists: this one, the one for the file only
+ * or the one for a restart. `verify:settings-contract` fails on a key that is not.
+ *
+ * Live: every reader takes the value from the companion's config when it needs it. The Garden
+ * runs in the same process and puts a saved value there. No test sees a reader that copies the value
+ * when it is built, so read every use of a key before adding it here.
+ */
+export const LIVE_SETTINGS_FIELDS: readonly SettingsFileKey[] = [
+  // Turn context, history and compaction
+  'activeMemoryInlineBudgetMs',
+  'activeMemoryRetrievalMode',
+  'adaptiveContextBudgetsEnabled',
+  'compactionEmotionalSalienceThresholdPct',
+  'compactionThresholdPct',
+  'continuityMessageLimit',
+  'memoryRetrievalBudgetPct',
+  'observationMaskingWindow',
+  'reasoningEffort',
+  'sessionHistoryBudgetPct',
+  'sessionMirrorActiveWindowMs',
+  'sessionMirrorChannelOverrides',
+  'sessionMirrorEnabled',
+  'sessionMirrorMaxChars',
+  // Memory
+  'biographicalCandidatePolicy',
+  'extractionInterval',
+  'extractionThresholdPct',
+  'memoryDeletionPolicy',
+  'memoryExtractionEmotionalIntensityWeight',
+  'memoryExtractionMaxWrites',
+  'memoryExtractionMinConfidence',
+  'memoryExtractionMinImportance',
+  'memoryExtractionMinNovelty',
+  'memoryExtractionTelemetryEnabled',
+  'memoryPresentationProfile',
+  'memoryRetrievalTelemetryEnabled',
+  'profileSynthesisCooldownMs',
+  'profileSynthesisEnabled',
+  'profileSynthesisMinConfidence',
+  'profileSynthesisMinImportance',
+  'profileSynthesisMinNovelty',
+  'profileSynthesisMinSourceMemories',
+  'profileSynthesisMinWrites',
+  'profileSynthesisRefreshIntervalMs',
+  'profileSynthesisSourceMemoryLimit',
+  'wikiRetrievalChatTokenCap',
+  'wikiRetrievalEnabled',
+  'wikiRetrievalFocusTokenCap',
+  'wikiRetrievalGroupSimilarityThreshold',
+  'wikiRetrievalGroupTokenCap',
+  'wikiRetrievalSimilarityThreshold',
+  // Mixture of agents, shards, tools, disclosure checks
+  'cogSecPersonaConformance',
+  'moaAggregatorModel',
+  'moaEnabled',
+  'moaMaxRounds',
+  'moaMaxTokensPerRound',
+  'moaReferenceModels',
+  'moaTimeoutMs',
+  'promotedExtendedTools',
+  'shardToolsets',
+  // Image choices: the companion sends them to the gateway with each request
+  'imageFalCreateModel',
+  'imageFalEditModel',
+  'imageProvider',
+  'imageSelfieEditModel',
+];
+
+/** File only: the file itself is what counts, so no running process can be behind it. */
+export const FILE_ONLY_SETTINGS_FIELDS: readonly SettingsFileKey[] = [
+  // The Garden page takes the theme from the settings API, which reads the file
+  'uiThemeId',
+  // Nothing reads it any more
+  'chatApiBaseUrl',
+];
+
+/**
+ * Restart: the gateway reads the key, or something is built from it at startup. One such reader is
+ * enough, even when the others would take a new value at once.
+ */
+export const RESTART_REQUIRED_SETTINGS_FIELDS: readonly SettingsFileKey[] = [
+  // Read in several places, and at least one of them keeps its startup value
+  'activeTimezone', // the companion's clock changes at once, the gateway's does not
+  'biographicalDepthPolicy', // refresh schedule
+  'compositionalPolicy', // analysis workbench and post-turn work
+  'emosimProactivity', // observer sidecar
+  'memoryRetrievalPolicy', // session search limit
+  'modelPurposeSelection', // gateway client and the gateway's intake screeners
+  // Gateway: decisions, model routing, imports
+  'decisionBackend',
+  'embeddingApiDims',
+  'embeddingApiModel',
+  'embeddingApiUrl',
+  'embeddingDims',
+  'embeddingModel',
+  'embeddingOllamaUrl',
+  'embeddingProvider',
+  'importProcessingLocalEndpointUrl',
+  'importProcessingLocalModel',
+  'importProcessingRouteMode',
+  'importProcessingStrictPolicy',
+  'openRouterModelsApiUrl',
+  'openRouterProviderOrder',
+  'transformersCacheDir',
+  'transformersModel',
+  // Gateway: tools, files and network
+  'documentIngestMaxBytes',
+  'documentIngestPromptChars',
+  'documentIngestSidecarChars',
+  'documentIngestTextMaxBytes',
+  'homeAssistantEnabled',
+  'obsidianCliPath',
+  'obsidianTimeoutMs',
+  'obsidianVaultName',
+  'shellExec',
+  'webFetchAllowHttp',
+  'webFetchAllowInternalNetwork',
+  'webFetchDomainAllowlist',
+  'webFetchTlsCaCertPaths',
+  // Gateway: image providers
+  'comfyUiBaseUrl',
+  'imageComfyPollIntervalMs',
+  'imageComfyTimeoutMs',
+  'imageFalPollIntervalMs',
+  'imageFalTimeoutMs',
+  'imageWorkflows',
+  // Gateway: channels and voice
+  'deepgramListenEndpoint',
+  'deepgramModel',
+  'deepgramSttEndpoint',
+  'discordTriggerListenWindowMs',
+  'discordTriggerReactions',
+  'discordTriggerWords',
+  'echoTtsPreset',
+  'echoTtsUrl',
+  'echoTtsVoice',
+  'elevenLabsEndpointBase',
+  'elevenLabsModelId',
+  'elevenLabsSttModelId',
+  'speechServerSttModel',
+  'speechServerTtsModel',
+  'speechServerUrl',
+  'speechServerVoice',
+  'sttProvider',
+  'telegramAuthorizedUsers',
+  'telegramEnabled',
+  'ttsProvider',
+  'voiceEnabled',
+  'voiceId',
+  'voiceMaxFrameBytes',
+  'voiceMaxPendingFrames',
+  'voiceReadyCueText',
+  'voiceReplySegmenter',
+  'voiceSessionTimeoutMs',
+  'voiceTargetGuildId',
+  'voiceTargetUserId',
+  'wyomingShardRouting',
+  // Built or copied at startup: stores, retention, sessions
+  'custodySnapshotRetentionDays',
+  'healthEventStreamMaxRows',
+  'ledgerReadChunkBytes',
+  'ledgerReadMaxRowBytes',
+  'ledgerReadYieldRows',
+  'operationalMetadataRetentionDays',
+  'postgresStoreReadinessRetryAttempts',
+  'postgresStoreReadinessRetryBackoffMs',
+  'sessionRestartBehavior',
+  'sessionTailCache',
+  'sessionTombstoneAuthorityOwners',
+  'wikiStartupHydration',
+  // Built or copied at startup: memory and emotion
+  'emotionScoping',
+  'groupMemory',
+  'moodCongruenceWeight',
+  'narrativeEmotionAppraisal',
+  'observerEvalSidecar',
+  'textEmotionCacheDir',
+  'textEmotionDtype',
+  'textEmotionModel',
+  // Built or copied at startup: tools, shards, alarms and lifecycle
+  'analysisWorkbenchDirectResponseTimeoutMs',
+  'analysisWorkbenchExecutionTimeoutMs',
+  'analysisWorkbenchMaxIterations',
+  'analysisWorkbenchMaxSubQueries',
+  'analysisWorkbenchMaxTokens',
+  'analysisWorkbenchMaxWallTimeMs',
+  'analysisWorkbenchOutputTruncation',
+  'backgroundFailureEscalationThreshold',
+  'fsReadMaxBytes',
+  'intakeScreeningFailureAlertThreshold',
+  'lifecycleKubernetes',
+  'memoryRefreshFailureAlertThreshold',
+  'retryBaseDelayMs',
+  'retryMaxAttempts',
+  'satelliteHeartbeatStaleAfterMs',
+  'shardHeartbeatDisconnectAfterMs',
+  'shardHeartbeatStaleAfterMs',
+  'shardMaxConcurrent',
+  'sharedWorkspaceListPageBytes',
+  'sharedWorkspaceListPageSize',
+  'subagentMaxConcurrent',
+];
 
 const RESTART_REQUIRED_SETTINGS_FIELD_SET = new Set<string>(RESTART_REQUIRED_SETTINGS_FIELDS);
 

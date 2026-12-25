@@ -159,7 +159,7 @@ function normalizeLastActiveData(data: LastActiveData | LastActiveSessionData): 
 
   return {
     sessionId: rawSessionId,
-    channelId: rawSessionId,
+    channelId: (typeof data.channelId === 'string' && data.channelId.trim()) || rawSessionId,
     channelType,
     timestamp,
   };

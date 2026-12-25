@@ -13,7 +13,7 @@ loopback-only Garden/API connections.
 
 ## Prerequisites
 
-- Node.js 24.22.1 or newer in the Node 24 LTS line and `npm ci`
+- Node.js 24.24.0 or newer in the Node 24 LTS line and `npm ci`
 - `kubectl` and Helm
 - an existing Kubernetes cluster with a default StorageClass
 - Docker and k3d only when building directly into a local k3d cluster
@@ -153,6 +153,9 @@ without including Secret key names or values.
 Credential environment names (`provider.envName`, Eidoverse `tokenRef`, and
 `fleetAuth.credentialEnv`) must not alias another credential role or a managed
 or security-sensitive variable. Distinct custom names remain supported.
+`fleetAuth.credentialEnv` takes Secret references. A plain value is readable in
+the pod spec and in Helm's release history, so rendering fails on one, except
+for `API_CORS_ALLOWLIST` and `NODE_EXTRA_CA_CERTS`, which are not secret.
 `extraEnv` cannot replace chart-managed, security-sensitive or custom credential bindings, nor
 repeat a name. On upgrade, move any such overrides to their dedicated chart
 settings (for example `fleetAuth.testingHarnessGardenVerifierEnabled`) and

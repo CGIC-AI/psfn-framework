@@ -3,7 +3,7 @@ import type { DecisionRuntime } from '../../primitives/llm/decision/decide.js';
 import { buildAgentDecisionRuntime } from './decision/decision-runtime.js';
 import type { PlacesRegistryConfig } from '../../shared/contracts/places-registry.js';
 import type { SatelliteRegistryConfig } from '../../shared/contracts/satellite-registry.js';
-import type { EventBus } from '../../shared/event-bus.js';
+import type { EventBus, ExternalTelemetryEvent } from '../../shared/event-bus.js';
 import { resolveHealthEventOwner } from '../../shared/contracts/health-event.js';
 import type { EpisodicStorePort } from '../../faculties/memory/episodic/index.js';
 import {
@@ -124,6 +124,8 @@ import {
   createShareCapsuleCustodyStore,
 } from '../../core/cogsec/disclosure/index.js';
 import { createPublicationTool } from '../../core/cogsec/disclosure/publication-tool.js';
+import { CompanionBody } from '../../core/embodiment/body.js';
+import { createEmbodyTool } from '../../core/embodiment/embody-tool.js';
 import { IntrospectionConsentStore } from '../../faculties/introspection/consent-store.js';
 import { IntrospectionTurnSensitivityDecisions } from '../../faculties/introspection/turn-sensitivity.js';
 import { ContactBlockListStore } from '../../core/cogsec/contact-block-list.js';
@@ -176,10 +178,13 @@ import {
   type ToolConformanceRunner,
 } from '../../core/agent/tool-conformance/runner.js';
 import { getObserverEvalSidecarHealthSnapshot } from '../../core/eval/observer-sidecar/runtime.js';
-import { createSensorCognitionBridge } from '../../core/agent/perception/sensor-cognition-bridge.js';
+import {
+  createSensorCognitionBridge,
+  resolveObservationRefusal,
+  type PerceptionContext,
+} from '../../core/agent/perception/sensor-cognition-bridge.js';
 import { createIdentityClaimResolvingSink } from '../../core/agent/perception/identity-claim-resolver.js';
 import { createPerceptionNoteDeliverer } from '../../core/agent/perception/presence-note-delivery.js';
-import { createSharedSatellitePresenceSink } from '../../core/agent/perception/presence-follow.js';
 import { HubIdentityEnrollmentService } from '../../core/enrollment/service.js';
 import type { HubIdentityEnrollmentStorePort } from '../../core/enrollment/enrollment-store-port.js';
 import {
@@ -322,6 +327,8 @@ export interface AgentCoreRuntimeOptions {
 
 export interface AgentCoreRuntime {
   agentLoop: SubstrateAgent;
+  /** Why the agent would drop this telemetry event, or null when it has a use for it. */
+  observationRefusal: (event: ExternalTelemetryEvent) => string | null;
   sessionStore: SessionStore;
   sessionManager: SessionManager;
   conversationalActivityWorkset: RecoverableConversationalActivityWorksetPort;
@@ -807,6 +814,10 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   agentLoop.intakeSinkGate = intakeSinkGate;
   agentLoop.setCapabilityRuntime(capabilityRuntime);
   agentLoop.registerTool(createMcpTool({ gateway }), 'core');
+  agentLoop.registerTool(createEmbodyTool({
+    body: new CompanionBody(eventBus),
+    hasScreen: () => gateway.hasEmbodimentScreen(),
+  }), 'core');
   wireDiagnosticsRuntime(eventBus);
   // E5.5: persistent active-memory refresh failure raises an operator alert
   // through the system-derived gateway notification path. The threshold is
@@ -978,10 +989,9 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   // is unavailable); pre-turn assembly consults it AFTER memory context.
   agentLoop.wikiRetrieval = wikiRuntime.retrievalService;
   const imageReferenceStore = new ImageReferenceStore(pathSnapshot.companionDataDir);
-  const imageVisionReviewer = new DefaultImageVisionReviewer(config, {
+  const imageVisionReviewer = new DefaultImageVisionReviewer({
     binaryFetcher: gateway.webFetchBinary.bind(gateway),
     llmProvider,
-    runtime,
     referenceResolver: imageReferenceStore,
   });
   registerImageTools(agentLoop, new GatewayImageOps(gateway, () => ({
@@ -1145,18 +1155,18 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
     ),
   });
 
+  // Presence is observation, not a summons: this path owns no emanation movement
+  // authority. A shared device tells only its configured observation recipients.
   const perceptionNoteDeliverer = createPerceptionNoteDeliverer(sessionManager);
-  // Presence is observation, not a summons. Shared satellites deliver only
-  // exact, normalized scopes to configured observation recipients; this path
-  // owns no emanation movement authority.
-  const hasSharedSatellite = options.satelliteRegistryConfig?.satellites.some(
-    satellite => satellite.sharedDevice !== undefined,
-  ) === true;
-  if (hasSharedSatellite && !config.companionId) {
+  if (
+    options.satelliteRegistryConfig?.satellites.some(satellite => satellite.sharedDevice !== undefined)
+    && !config.companionId
+  ) {
     throw new Error('Shared-satellite observation routing requires config.companionId');
   }
-  const sharedSatellitePresenceSink = createSharedSatellitePresenceSink({
-    inner: perceptionNoteDeliverer,
+  const perceptionContext: PerceptionContext = {
+    satelliteRegistry: options.satelliteRegistryConfig,
+    placesRegistry: options.placesRegistryConfig,
     ...(config.companionId
       ? {
           companionId: createCompanionId(
@@ -1165,8 +1175,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
           ),
         }
       : {}),
-    satelliteRegistry: options.satelliteRegistryConfig,
-  });
+  };
   const perceptionSink = options.hubIdentityEnrollmentStore
     ? createIdentityClaimResolvingSink({
       enrollmentService: new HubIdentityEnrollmentService(
@@ -1174,14 +1183,13 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
         contactStore,
       ),
       contactStore,
-      presenceSink: sharedSatellitePresenceSink,
-      inner: sharedSatellitePresenceSink,
+      presenceSink: perceptionNoteDeliverer,
+      inner: perceptionNoteDeliverer,
     })
     : undefined;
   createSensorCognitionBridge({
+    ...perceptionContext,
     eventBus,
-    satelliteRegistry: options.satelliteRegistryConfig,
-    placesRegistry: options.placesRegistryConfig,
     ...(perceptionSink ? { sink: perceptionSink } : {}),
   });
   const intentionRuntime = options.intentionRuntime ?? (() => {
@@ -1297,6 +1305,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
 
   return {
     agentLoop,
+    observationRefusal: event => resolveObservationRefusal(event, perceptionContext),
     sessionStore,
     sessionManager,
     conversationalActivityWorkset: sessionComposition.conversationalActivityWorkset,

@@ -14,6 +14,17 @@ export function getRequestContext(): Partial<CorrelationMetadata> | undefined {
   return requestContextStorage.getStore();
 }
 
+/**
+ * The conversation that receives what this request produces. A rule about who
+ * receives material asks for this, never for `channelId`: a delegated worker
+ * has a channel of its own.
+ */
+export function resolveAudienceChannelId(
+  context: Pick<Partial<CorrelationMetadata>, 'audienceChannelId' | 'channelId'> | undefined = getRequestContext(),
+): string | undefined {
+  return context?.audienceChannelId ?? context?.channelId;
+}
+
 const INTERNAL_REFLECTION_CHANNEL_PREFIX = 'internal:reflection:';
 const INTERNAL_FREE_TIME_CHANNEL_PREFIX = 'internal:free-time:';
 

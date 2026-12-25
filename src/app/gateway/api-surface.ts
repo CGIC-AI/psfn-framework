@@ -7,7 +7,6 @@ import { ExternalChannelMcpRoute } from '../../channels/external/mcp-route.js';
 import type { SubstrateMessage } from '../../shared/contracts/runtime.js';
 import type {
   SatelliteClientCertIdentity,
-  SatelliteRegistryConfig,
   SatelliteRegistryProvider,
 } from '../../shared/contracts/satellite-registry.js';
 import { ApiServer } from '../../channels/api/server.js';
@@ -27,8 +26,13 @@ import {
 import {
   buildVoiceWebSocketServerOptions,
   createApiVoiceWebSocketRuntime,
+  requireVoiceReplySegmenterSettings,
 } from '../../channels/api/voice-websocket-runtime.js';
-import { createRuntimeVoiceSttConnector } from '../../channels/backplane/voice-provider-runtime.js';
+import {
+  createRuntimeVoiceSttConnector,
+  createRuntimeVoiceTtsConnector,
+  resolveRuntimeVoiceTtsProvider,
+} from '../../channels/backplane/voice-provider-runtime.js';
 import {
   computeGatewayChatRequestTimeoutMs,
   GatewayApiRuntime,
@@ -37,7 +41,11 @@ import type { GatewayServer } from '../../boundary/gateway/server.js';
 import type { EligibilityGate } from '../../system/capabilities/eligibility.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { buildExternalChannelProfiles, type RuntimeChannelsConfig } from '../../channels/backplane/config.js';
-import { resolveCompanionNameFromConfig } from '../../core/identity/companion-runtime.js';
+import {
+  resolveCompanionNameFromConfig,
+  resolveCoreCompanionIdFromConfig,
+} from '../../core/identity/companion-runtime.js';
+import { resolveConfiguredCompanionDataDir } from '../../persistence/layout.js';
 import type { EventBus } from '../../shared/event-bus.js';
 import type { CompanionRelayHttpDeps } from '../../channels/api/server/companion-relay-routes.js';
 import { CompanionStimulusIngress } from '../../channels/api/server/companion-stimuli.js';
@@ -60,16 +68,12 @@ import {
   GatewayCompanionUiActionBroker,
 } from '../../boundary/gateway/companion-ui-action-broker.js';
 import { GatewayCompanionUiAudioIngress } from '../../boundary/gateway/companion-ui-audio-ingress.js';
+import { GatewayCompanionUiSpeech } from '../../boundary/gateway/companion-ui-speech.js';
 import type {
   GatewayRequestCapabilitySigner,
   RequestCapabilityVerifier,
 } from '../../boundary/fleet-auth/request-capability.js';
 import { CompanionUiWebSocketAdapter } from '../../channels/api/companion-ui-websocket.js';
-import { CompanionUiAudioOutputRelay } from '../../channels/backplane/companion-ui-audio-output-relay.js';
-import {
-  companionUiPromptContent,
-  compileCompanionUiAction,
-} from '../../boundary/fleet-auth/companion-ui-action.js';
 import type { RequestCapabilityReplayPort } from '../../boundary/fleet-auth/request-capability-replay.js';
 import {
   GatewayFleetSsoRouter,
@@ -79,16 +83,8 @@ import {
   requireFleetSsoFleetManifest,
   resolveFleetSsoGardenUpstreams,
 } from '../../boundary/fleet-auth/fleet-sso-transport.js';
-import type {
-  PrimaryEmbodimentAuthorityPort,
-} from '../../boundary/fleet-auth/primary-embodiment.js';
-import {
-  dispatchCompanionUiKeyEmbodiment,
-  dispatchCompanionUiPrimaryEmbodiment,
-} from '../../boundary/gateway/companion-ui-primary-embodiment.js';
-import { dispatchCompanionUiApproval } from '../../boundary/gateway/companion-ui-approvals.js';
-import { dispatchCompanionUiKeyShard } from '../../boundary/gateway/companion-ui-key-shards.js';
-import { runCompanionUiConversationTurn } from '../../boundary/gateway/companion-ui-conversation-turn.js';
+import { CompanionAvatarRoute } from '../../boundary/gateway/companion-avatar-route.js';
+import { CompanionUiFrameDispatcher } from '../../boundary/gateway/companion-ui-dispatch.js';
 import { FleetAuthHttpRoutes } from '../../channels/api/server/fleet-auth-routes.js';
 import type { GatewayOperatorAccountAuthorityService } from '../../boundary/fleet-auth/operator-account-authority.js';
 import type { FleetEscalationCoordinator } from '../../boundary/fleet-auth/escalation.js';
@@ -98,9 +94,9 @@ import {
   GatewayHubDeviceIngressService,
   type HubDeviceHumanAttachmentPort,
 } from '../../boundary/fleet-auth/hub-device-ingress.js';
+import type { CompanionUiAttachmentSnapshot } from '../../shared/contracts/browser-session-attachment.js';
 import type {
   HubDeviceAssertionExpectedBinding,
-  HubDeviceAttachmentSnapshot,
   HubDevicePrincipal,
 } from '../../shared/contracts/hub-device-ingress.js';
 import { createCompanionId, type CompanionId } from '../../shared/routing/companion-id.js';
@@ -158,7 +154,6 @@ export interface StartOptionalGatewayApiServerOptions extends GatewayApiSurfaceB
   /** Loaded external channel adapters; served only when the API server runs. */
   externalChannelAdapters?: readonly ExternalChannelAdapter[];
   satelliteRegistryProvider: SatelliteRegistryProvider;
-  satelliteRegistry?: SatelliteRegistryConfig;
   /**
    * htm9.9: intake screening for voice transcripts (sourceClass
    * 'audio_transcript') — a transcript becomes prompt text, so audio is a
@@ -192,7 +187,6 @@ export interface StartOptionalGatewayApiServerOptions extends GatewayApiSurfaceB
   fleetLifecycle?: FleetLifecycleCommandPort;
   /** Canonical fleet-scoped model-attempt ledger used by the authenticated budget projection. */
   fleetModelUsage?: FleetModelUsageSummaryQueryPort;
-  primaryEmbodiments?: PrimaryEmbodimentAuthorityPort;
   /** Persistence-backed verifier/consumer required by authenticated Hub device ingress. */
   hubDeviceAssertionVerifier?: {
     verifyAndConsumeHubDeviceAssertion(
@@ -291,7 +285,6 @@ function resolveFleetSsoCompanionUi(
 ): {
   companionId: ReturnType<typeof createCompanionId>;
   origin: URL;
-  guestMode: 'disabled' | 'explicit';
 } | undefined {
   const rawOrigin = env.FLEET_SSO_COMPANION_UI_ORIGIN?.trim();
   if (!rawOrigin) return undefined;
@@ -308,14 +301,9 @@ function resolveFleetSsoCompanionUi(
     || origin.password || origin.pathname !== '/' || origin.search || origin.hash) {
     throw new Error('FLEET_SSO_COMPANION_UI_ORIGIN must be one exact internal HTTP origin');
   }
-  const rawGuestMode = env.FLEET_SSO_COMPANION_UI_GUEST_MODE?.trim() || 'disabled';
-  if (rawGuestMode !== 'disabled' && rawGuestMode !== 'explicit') {
-    throw new Error('FLEET_SSO_COMPANION_UI_GUEST_MODE must be disabled or explicit');
-  }
   return {
     companionId: createCompanionId(rawCompanionId, 'Fleet SSO Companion UI companion binding'),
     origin,
-    guestMode: rawGuestMode,
   };
 }
 
@@ -595,8 +583,7 @@ export async function startOptionalGatewayApiServer(
     && options.fleetAuthRequestCapabilities !== undefined
     && options.fleetAuthRequestCapabilityVerifier !== undefined
     && options.fleetAuthRequestCapabilityReplay !== undefined
-    && options.fleetPortalAuthorization !== undefined
-    && options.primaryEmbodiments !== undefined;
+    && options.fleetPortalAuthorization !== undefined;
   if (fleetAuthEnabled && !fleetSsoCompositionWired) {
     throw new Error(
       'Fleet-auth principal composition is incomplete; refusing to expose the gateway API',
@@ -770,58 +757,27 @@ export async function startOptionalGatewayApiServer(
       ?? (options.config.companionId ? [options.config.companionId] : []),
     selectableCompanionIds: options.channelsConfig?.api.selectableCompanionIds,
   });
-  const activeCompanionUiInteractions = new Map<string, AbortController>();
-  const beginCompanionUiInteraction = (
-    interactionId: string,
-    upstream?: AbortSignal,
-  ): Readonly<{ signal: AbortSignal; release: () => void }> => {
-    const controller = new AbortController();
-    const mirrorAbort = () => controller.abort(upstream?.reason);
-    if (upstream?.aborted) mirrorAbort();
-    else upstream?.addEventListener('abort', mirrorAbort, { once: true });
-    activeCompanionUiInteractions.set(interactionId, controller);
-    return Object.freeze({
-      signal: controller.signal,
-      release: () => {
-        upstream?.removeEventListener('abort', mirrorAbort);
-        if (activeCompanionUiInteractions.get(interactionId) === controller) {
-          activeCompanionUiInteractions.delete(interactionId);
-        }
-      },
-    });
-  };
   const companionUiVoiceLimits = buildVoiceWebSocketServerOptions(options.config);
-  // The audio output relay feeds the key-authenticated companion relay routes
-  // (`/v1/companion/*` audio) as well as the SSO Companion UI socket, so it is
-  // wired whenever the relay exists — never keyed on fleet auth.
-  const companionUiAudioOutputRelay = options.companionRelay
-    ? new CompanionUiAudioOutputRelay(companionUiVoiceLimits.maxFrameBytes!)
-    : undefined;
-  // The Companion UI WebSocket has two admission paths (psfn-framework-7oh9y):
-  // the Hub path (satellite key + Hub device assertion relaying a fleet SSO
-  // cookie or an explicit guest) and the key path (ADMIN_TOKEN / API_KEY bearer
-  // on the upgrade). Fleet SSO adds the cookie path; it is never a
-  // precondition. The socket is pinned to the fleet canonical origin when
-  // fleet auth exists, otherwise to COMPANION_UI_ORIGIN. Its STT ingress is
-  // built whenever the socket can exist.
+  // The Companion UI WebSocket has two admission paths, and either is enough to
+  // compose it: a signed-in person's own browser (fleet SSO cookie) and the
+  // operator's key (ADMIN_TOKEN / API_KEY, psfn-framework-7oh9y). The socket is
+  // pinned to the fleet canonical origin when fleet auth exists, otherwise to
+  // COMPANION_UI_ORIGIN. Its STT ingress is built whenever the socket can exist.
   const companionUiOrigin = options.config.fleetAuth?.canonicalOrigin
     ?? resolveStandaloneCompanionUiOrigin(env);
   const companionUiOperatorKeys = [env.ADMIN_TOKEN, env.API_KEY]
     .filter((key): key is string => Boolean(key?.trim()));
-  const companionUiHubPathComposable = hubDeviceIngress !== undefined
-    && options.satelliteRegistry !== undefined
-    && satelliteApiKeys.length > 0;
   const companionUiSsoComposable = options.config.fleetAuth !== undefined
     && options.fleetAuthBroker !== undefined
     && options.fleetAuthChildAssertions !== undefined
     && options.fleetAuthRequestCapabilities !== undefined;
   const companionUiWebSocketComposable = companionUiOrigin !== undefined
     && options.companionRelay !== undefined
-    && (companionUiHubPathComposable || companionUiOperatorKeys.length > 0);
+    && (companionUiSsoComposable || companionUiOperatorKeys.length > 0);
   if (!companionUiWebSocketComposable && companionUiOrigin === undefined && options.companionRelay) {
     log.info(
       'Companion UI WebSocket not composed: set COMPANION_UI_ORIGIN (or fleet auth) to pin its origin; '
-      + 'ADMIN_TOKEN / API_KEY then admit key sessions and a Hub device verifier admits Hub sessions',
+      + 'ADMIN_TOKEN / API_KEY then admit key sessions',
     );
   }
   const companionUiStt = companionUiWebSocketComposable
@@ -844,15 +800,29 @@ export async function startOptionalGatewayApiServer(
         maxTranscriptBytes: resolveVoiceSecurityLimits().maxTranscriptChars,
       })
     : undefined;
+  const companionUiSpeech = companionUiWebSocketComposable
+    && resolveRuntimeVoiceTtsProvider(options.config) !== 'disabled'
+    ? new GatewayCompanionUiSpeech({
+        createConnector: (companionId) => {
+          const owned = createRuntimeVoiceTtsConnector(options.config, {
+            eligibilityGate: options.eligibilityGate,
+            companionId,
+          });
+          if (!owned) throw new Error('Companion speech is unavailable');
+          return owned.connector;
+        },
+        sentences: requireVoiceReplySegmenterSettings(options.config),
+      })
+    : undefined;
   const companionUiScreenTranscript = async (input: Readonly<{
     companionId: CompanionId;
-    attachment?: HubDeviceAttachmentSnapshot;
+    attachment?: CompanionUiAttachmentSnapshot;
     requestId: string;
     transcript: string;
   }>): Promise<string> => {
     const screening = resolveOwnedIntakeScreening(options, input.companionId);
     if (!screening || !input.transcript.trim()) return input.transcript;
-    // Key-path sessions have no Hub attachment; their channel is the operator's
+    // Key-path sessions have no attachment; their channel is the operator's
     // own companion-ui lane (the same channel the REST key turn would land in).
     const channelId = input.attachment?.channel.id ?? `companion-ui:operator:${input.companionId}`;
     const screened = await screening.screen(input.transcript, {
@@ -872,116 +842,40 @@ export async function startOptionalGatewayApiServer(
     });
     return screened.effectiveText;
   };
-  const companionUiCancelAudioInteraction = async ({ interactionId }: Readonly<{
-    interactionId: string;
-  }>): Promise<void> => {
-    activeCompanionUiInteractions.get(interactionId)?.abort();
-  };
-  const companionUiWebSocket = companionUiWebSocketComposable && companionUiOrigin && options.companionRelay
+  const companionUiDispatcher = options.companionRelay
+    ? new CompanionUiFrameDispatcher({
+        runtime: gatewayApiRuntime,
+        gateway: options.gateway,
+        relay: options.companionRelay.relay,
+      })
+    : undefined;
+  const companionUiWebSocket = companionUiWebSocketComposable && companionUiOrigin
+    && options.companionRelay && companionUiDispatcher
     ? new CompanionUiWebSocketAdapter({
-        ...(companionUiHubPathComposable && env.FLEET_SSO_COMPANION_UI_HUB_ORIGIN?.trim()
-          ? { browserHubOrigin: env.FLEET_SSO_COMPANION_UI_HUB_ORIGIN.trim(),
-              browserHubTimeoutMs: GATEWAY_API_REQUEST_TIMEOUT_MS }
-          : {}),
         canonicalOrigin: companionUiOrigin,
-        ...(hubDeviceIngress && options.satelliteRegistry && satelliteApiKeys.length > 0 ? {
-          satelliteApiKeys,
-          satelliteRegistry: options.satelliteRegistry,
-          hubDeviceIngress,
-        } : {}),
-        guestMode: fleetSsoCompanionUi?.guestMode ?? 'disabled',
-        ...(trustedProxyClientCertToken ? { trustedProxyClientCertToken } : {}),
         eventRelay: options.companionRelay.relay,
-        ...(companionUiAudioOutputRelay ? { audioOutputRelay: companionUiAudioOutputRelay } : {}),
         ...(companionUiAudioIngress ? {
           audioIngress: companionUiAudioIngress,
           maxPendingAudioFrames: companionUiVoiceLimits.maxPendingFrames,
           screenAudioTranscript: companionUiScreenTranscript,
-          cancelAudioInteraction: companionUiCancelAudioInteraction,
         } : {}),
+        ...(companionUiSpeech ? { speech: companionUiSpeech } : {}),
         ...(companionUiOperatorKeys.length > 0 ? {
           operatorKeys: companionUiOperatorKeys,
           ...(env.ADMIN_TOKEN?.trim() ? { adminTokenCookieKey: env.ADMIN_TOKEN } : {}),
           operatorActionBroker: {
-            // Key path (psfn-framework-7oh9y): the bearer is the human authority,
-            // so frames dispatch with the key principal exactly as the REST API
-            // does. No Hub attachment, no fleet child assertion: shard frames go
-            // to the agent's key-authenticated shard route and embodiment status
-            // is read without an attachment (m1is8); embodiment handoff stays
-            // device-bound; everything else maps onto the key routes.
             execute: async input => {
               const registered = options.config.companionFleet
                 ? options.config.companionFleet.companions.some(entry => entry.companionId === input.companionId)
                 : options.config.companionId === input.companionId;
               if (!registered) throw new CompanionUiActionDeniedError();
-              const compiled = compileCompanionUiAction(
-                input.rawBody,
-                input.companionId,
-                input.physicalCeiling,
-              );
-              const frame = compiled.frame;
-              const body = frame.body as Record<string, unknown>;
-              if (frame.resource === 'conversation.status') return await gatewayApiRuntime.handleHealth();
-              if (frame.resource === 'conversation.interrupt') {
-                const interactionId = String(body.interactionId);
-                const active = activeCompanionUiInteractions.get(interactionId);
-                active?.abort();
-                return { interrupted: active !== undefined, interactionId };
-              }
-              if (frame.resource === 'tool_activity.subscribe') return { subscribed: true };
-              const shard = await dispatchCompanionUiKeyShard({
-                compiled,
-                rawBody: input.rawBody,
-                principal: input.principal,
-                runtime: gatewayApiRuntime,
-              });
-              if (shard.handled) return shard.result;
-              if (frame.resource === 'artifact.preview') {
-                const preview = options.companionRelay?.relay.getPreviewSource(
-                  String(body.id),
-                  input.companionId,
-                );
-                if (!preview?.previewable || !preview.bytes) throw new CompanionUiActionDeniedError();
-                return {
-                  artifactId: preview.artifactId,
-                  mediaType: preview.mediaType,
-                  sizeBytes: preview.sizeBytes,
-                  dataBase64: preview.bytes.toString('base64'),
-                };
-              }
-              const embodiment = await dispatchCompanionUiKeyEmbodiment({
-                compiled,
-                ...(options.primaryEmbodiments ? { authority: options.primaryEmbodiments } : {}),
-              });
-              if (embodiment.handled) return embodiment.result;
-              const approval = await dispatchCompanionUiApproval({
-                compiled,
-                gateway: options.gateway,
-              });
-              if (approval.handled) return approval.result;
-              const content = companionUiPromptContent(frame);
-              if (!content) {
-                throw new CompanionUiActionDeniedError();
-              }
-              const interaction = beginCompanionUiInteraction(frame.requestId, input.signal);
-              try {
-                return await runCompanionUiConversationTurn({
-                  runtime: gatewayApiRuntime,
-                  companionId: input.companionId,
-                  routeCompanionId: input.companionId,
-                  content,
-                  authority: { principal: input.principal, headers: {} },
-                  signal: interaction.signal,
-                  ...(input.onReplyDelta ? { onReplyDelta: input.onReplyDelta } : {}),
-                });
-              } finally {
-                interaction.release();
-              }
+              return await companionUiDispatcher.dispatchOperatorKey(input);
             },
           },
         } : {}),
         ...(companionUiSsoComposable ? { actionBroker: new GatewayCompanionUiActionBroker({
           resolveAuthorizationContext: input => options.fleetAuthBroker!.resolveAuthorizationContext(input),
+          disabledActionsByRole: options.config.fleetAuth!.rolePolicy.disabledActionsByRole,
           signer: options.fleetAuthRequestCapabilities!,
           childAssertions: options.fleetAuthChildAssertions!,
           approvalOwner: {
@@ -999,153 +893,8 @@ export async function startOptionalGatewayApiServer(
               return result.parentCompanionId;
             },
           },
-          dispatch: {
-            dispatch: async input => {
-              const frame = input.compiled.frame;
-              const body = frame.body as Record<string, unknown>;
-              // A Hub attachment channel is per connection, so it has no
-              // durable thread to read yet (the gateway never grants it).
-              if (frame.resource === 'conversation.history') throw new CompanionUiActionDeniedError();
-              if (frame.resource === 'shards.list'
-                || frame.resource === 'shards.history'
-                || frame.resource === 'shards.interact'
-                || frame.resource === 'shards.interrupt') {
-                const result = await gatewayApiRuntime.handleCompanionUiShardAction(
-                  input.compiled.target.companionId,
-                  {
-                    principal: input.deviceTransport.principal,
-                    headers: { ...input.deviceTransport.headers },
-                    ...(input.deviceTransport.clientCert
-                      ? { clientCert: input.deviceTransport.clientCert }
-                      : {}),
-                    hubDevicePrincipal: input.attachment.deviceActor.principal,
-                    hubDeviceAttachment: input.attachment,
-                    companionUiCapability: {
-                      token: input.childAssertion.token,
-                      requestId: input.childAssertion.requestId,
-                      decisionId: input.childAssertion.decisionId,
-                      versions: input.childAssertion.versions,
-                      parent: input.childAssertion.parent,
-                      rawBodyBase64Url: Buffer.from(input.compiled.target.body).toString('base64url'),
-                    },
-                  },
-                );
-                if (!result.ok) throw new Error(result.error.type);
-                return result.response;
-              }
-              const embodiment = await dispatchCompanionUiPrimaryEmbodiment({
-                compiled: input.compiled,
-                attachment: input.attachment,
-                ...(options.primaryEmbodiments ? { authority: options.primaryEmbodiments } : {}),
-              });
-              if (embodiment.handled) return embodiment.result;
-              const approval = await dispatchCompanionUiApproval({
-                compiled: input.compiled,
-                gateway: options.gateway,
-              });
-              if (approval.handled) return approval.result;
-              if (frame.resource === 'conversation.status') {
-                return await gatewayApiRuntime.handleHealth();
-              }
-              if (frame.resource === 'artifact.preview') {
-                const preview = options.companionRelay?.relay.getPreviewSource(
-                  String(body.id),
-                  input.compiled.target.companionId,
-                );
-                if (!preview?.previewable || !preview.bytes) throw new CompanionUiActionDeniedError();
-                return {
-                  artifactId: preview.artifactId,
-                  mediaType: preview.mediaType,
-                  sizeBytes: preview.sizeBytes,
-                  dataBase64: preview.bytes.toString('base64'),
-                };
-              }
-              if (frame.resource === 'tool_activity.subscribe') return { subscribed: true };
-              if (frame.resource === 'conversation.interrupt') {
-                const interactionId = String(body.interactionId);
-                const active = activeCompanionUiInteractions.get(interactionId);
-                active?.abort();
-                return { interrupted: active !== undefined, interactionId };
-              }
-              const content = companionUiPromptContent(frame);
-              if (!content) throw new Error('Companion UI action has no dispatcher');
-              const interaction = beginCompanionUiInteraction(frame.requestId, input.signal);
-              try {
-                return await runCompanionUiConversationTurn({
-                  runtime: gatewayApiRuntime,
-                  companionId: input.compiled.target.companionId,
-                  content,
-                  authority: {
-                    principal: input.deviceTransport.principal,
-                    headers: { ...input.deviceTransport.headers },
-                    ...(input.deviceTransport.clientCert ? { clientCert: input.deviceTransport.clientCert } : {}),
-                    hubDevicePrincipal: input.attachment.deviceActor.principal,
-                    hubDeviceAttachment: input.attachment,
-                    companionUiCapability: {
-                      token: input.childAssertion.token,
-                      requestId: input.childAssertion.requestId,
-                      decisionId: input.childAssertion.decisionId,
-                      versions: input.childAssertion.versions,
-                      parent: input.childAssertion.parent,
-                      rawBodyBase64Url: Buffer.from(input.compiled.target.body).toString('base64url'),
-                    },
-                  },
-                  signal: interaction.signal,
-                  ...(input.onReplyDelta ? { onReplyDelta: input.onReplyDelta } : {}),
-                });
-              } finally {
-                interaction.release();
-              }
-            },
-          },
+          dispatch: companionUiDispatcher,
         }) } : {}),
-        ...(fleetSsoCompanionUi?.guestMode === 'explicit' ? {
-          guestActionBroker: {
-            execute: async input => {
-              if (input.attachment.actor.kind !== 'guest') throw new Error('guest attachment required');
-              const compiled = compileCompanionUiAction(
-                input.rawBody,
-                input.companionId,
-                input.physicalCeiling,
-              );
-              const frame = compiled.frame;
-              const body = frame.body as Record<string, unknown>;
-              if (frame.resource === 'conversation.status') return await gatewayApiRuntime.handleHealth();
-              if (frame.resource === 'conversation.interrupt') {
-                const interactionId = String(body.interactionId);
-                const active = activeCompanionUiInteractions.get(interactionId);
-                active?.abort();
-                return { interrupted: active !== undefined, interactionId };
-              }
-              if (frame.resource !== 'conversation.interact'
-                && frame.resource !== 'conversation.audio'
-                && frame.resource !== 'conversation.touch') {
-                throw new Error('guest action denied');
-              }
-              const content = companionUiPromptContent(frame);
-              if (!content) throw new Error('Companion UI guest action has no dispatcher');
-              const interaction = beginCompanionUiInteraction(frame.requestId, input.signal);
-              try {
-                return await runCompanionUiConversationTurn({
-                  runtime: gatewayApiRuntime,
-                  companionId: input.companionId,
-                  content,
-                  authority: {
-                    principal: input.deviceTransport.principal,
-                    headers: { ...input.deviceTransport.headers },
-                    ...(input.deviceTransport.clientCert ? { clientCert: input.deviceTransport.clientCert } : {}),
-                    hubDevicePrincipal: input.attachment.deviceActor.principal,
-                    hubDeviceAttachment: input.attachment,
-                  },
-                  signal: interaction.signal,
-                  ...(input.onReplyDelta ? { onReplyDelta: input.onReplyDelta } : {}),
-                });
-              } finally {
-                interaction.release();
-              }
-            },
-          },
-        } : {}),
       })
     : undefined;
   const voiceWebSocketRuntime = createApiVoiceWebSocketRuntime({
@@ -1187,7 +936,6 @@ export async function startOptionalGatewayApiServer(
   const companionRelay: CompanionRelayHttpDeps | undefined = options.companionRelay
     ? {
         ...options.companionRelay,
-        ...(companionUiAudioOutputRelay ? { audioOutput: companionUiAudioOutputRelay } : {}),
         stimuli: new CompanionStimulusIngress({
           cooldownMs: COMPANION_STIMULUS_COOLDOWN_MS,
           deliver: async (message) => {
@@ -1275,6 +1023,22 @@ export async function startOptionalGatewayApiServer(
     // fleet-auth one.
     confirmationOperatorRequiresCompanionId: options.multiCompanion === true,
     ...(fleetSsoRouter ? { fleetSsoRouter } : {}),
+    ...(companionUiOrigin ? {
+      companionAvatars: new CompanionAvatarRoute({
+        canonicalOrigin: companionUiOrigin,
+        companions: options.config.companionFleet?.companions ?? [{
+          companionId: resolveCoreCompanionIdFromConfig(options.config),
+          companionDataDir: resolveConfiguredCompanionDataDir(options.config),
+        }],
+        ...(env.ADMIN_TOKEN?.trim() ? { adminToken: env.ADMIN_TOKEN } : {}),
+        ...(options.fleetAuthBroker ? {
+          fleet: {
+            broker: options.fleetAuthBroker,
+            trustProxy: isExplicitTrue(env.FLEET_SSO_TRUST_PROXY),
+          },
+        } : {}),
+      }),
+    } : {}),
     ...(options.fleetAuthChildAssertions
       ? {
           fleetAuthChildAssertions: options.fleetAuthChildAssertions,
@@ -1346,10 +1110,7 @@ export async function startOptionalGatewayApiServer(
             ...(env.ADMIN_TOKEN ? { adminToken: env.ADMIN_TOKEN } : {}),
             trustProxy: isExplicitTrue(env.FLEET_SSO_TRUST_PROXY),
             ...(fleetSsoCompanionUi ? {
-              companionUi: {
-                companionId: fleetSsoCompanionUi.companionId,
-                guestMode: fleetSsoCompanionUi.guestMode,
-              },
+              companionUi: { companionId: fleetSsoCompanionUi.companionId },
             } : {}),
             // Companion roster wire: the authenticated fleet portal projection
             // is the single least-authority, non-enumerating roster source, and

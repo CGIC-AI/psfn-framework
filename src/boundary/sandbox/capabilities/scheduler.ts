@@ -1,4 +1,5 @@
 import type { EventBus, EventName } from '../../../shared/event-bus.js';
+import { canViewerSeeScheduledTask } from '../../../core/scheduler/schedule-visibility.js';
 import type { Scheduler } from '../../../core/scheduler/scheduler.js';
 import type { TaskState } from '../../../core/scheduler/types.js';
 import type { ContextGetter, ScheduleMutationResult, ScheduleView } from './contracts.js';
@@ -31,7 +32,7 @@ export function createSchedulerCapabilities(options: CreateSchedulerCapabilities
     if (!options.scheduler) {
       return [];
     }
-    return options.scheduler.listTasks().map(task => ({
+    return options.scheduler.listTasks().filter(canViewerSeeScheduledTask).map(task => ({
       id: task.id,
       name: task.name,
       type: task.type,

@@ -81,7 +81,6 @@ This page is the top-level map of the memory faculty
 extraction seam that projects conversation into typed facts, the write, decay,
 and retrieval machinery, authorization and deletion, the background lanes, and
 the fail-closed invariants that govern all of it. Deep dives live on the linked
-<!-- openwiki: broken internal link [l0-archive.md] file "l0-archive.md" does not exist. Fix the href or restore the target, then delete this comment. -->
 pages: [`l0-archive.md`](l0-archive.md), [`l01-episodes.md`](l01-episodes.md),
 [`l2-typed.md`](l2-typed.md), and [`projection.md`](projection.md).
 
@@ -170,9 +169,7 @@ conversation that mattered, stored as Postgres rows with a versioned JSON
 contract (`Episode` in `src/shared/contracts/episodic-memory.ts`), plus the
 graph edges (arcs, lineage) and lifecycle state (watermarks, candidate
 decisions, message claims) that surround them. The full schema and lifecycle are
-documented in [`l01-episodes.md`](l01-episodes.md) and
-[`docs/SPEC_L01_LANDMARK_SCHEMA.md`](../../docs/SPEC_L01_LANDMARK_SCHEMA.md);
-the shape here is:
+documented in [`l01-episodes.md`](l01-episodes.md); the shape here is:
 
 - **Candidates, not verdicts.** Daytime synthesis writes `candidate` episodes
   (live and retrievable — the only record of the day) until the nightly sleep
@@ -331,6 +328,48 @@ Memory access is not similarity-only:
   surfaces); a product caller accidentally wired to the raw store throws instead
   of leaking unscoped rows (`postgres-store.ts`, `memory-store-port.ts`,
   `subject-authorized-store.ts`).
+- **Companion DMs recall by source.** In a `companion-dm:` turn a memory,
+  episode or contact shape is recalled only when the conversation it was formed
+  in may be read there (`isWithheldFromCompanionDm` in
+  `src/system/trust/policy.ts`, applied first by
+  `evaluateRetrievalAccessDecision` and `isEpisodeVisibleForTurn`). Private
+  human conversations are withheld at every sibling trust level, whatever the
+  record's sensitivity label. So is an unknown source: no recorded
+  conversation, a channel without a privacy label, or a label that awaits
+  review. Relationship facts record no source, so none are shown. The trust
+  ceilings still apply to what remains. A subagent or shard runs in a channel of
+  its own, so its turn also names the conversation that spawned it
+  (`audienceChannelId`), and that conversation decides.
+- **Companion DMs never read her meaning of an episode.** The dream pass writes
+  the meaning with her whole day in view, so it can hold what a human told her,
+  also on an episode of the companion DM itself. `episodeForAudience`
+  (`src/faculties/memory/retrieval/episodic-cloning.ts`) takes it out where an
+  episode is read, before scoring, so it neither shows nor matches. The stored
+  embedding was made with the meaning in it, so there such an episode is found
+  by lexical search only.
+- **Companion DMs get no record without a source conversation.** Wiki pages,
+  workspace files, projects, the values journal, human contacts, restricted
+  journal notes and the companion's physical place do not say which
+  conversation they came from, so a companion DM reads none of them, at any
+  sibling trust: `viewerAdmitsSensitivity`
+  (`src/core/session/session-viewer-access.ts`) is false there, and the prompt
+  carries no wiki block and no values section. An open thread shows only when
+  the appraisal of an exchange with that sibling formed it (it carries the ICP
+  root), and that appraisal reads no other thread. A biographical claim shows
+  only when every source may be recalled there. What the companion released to
+  every room stays visible: a `companion_global` scratchpad note, a published
+  biographical claim, her North Star and her skills.
+- **An internal turn that writes for a companion DM reads what that DM reads.**
+  The nightly review writes the orientation block of its conversation, and a
+  social-outreach turn writes a message into one. Both run on an `internal:`
+  channel, so the code that starts them names the conversation in
+  `routing.audienceChannelId`. `prepareTurnIdentityState` honours that field on
+  `internal:` channels and for companion DMs only; from there it is the audience
+  of the whole turn. No open thread reaches such a review or grounds its text,
+  because the threads may come from other conversations; the candidates stay
+  pending for her free time and the review of another conversation. The dream
+  pass is still her own reflection with full recall. Text an earlier review
+  wrote for a companion DM is not repaired.
 - **CogSec candidacy.** Every write asserts `evaluateCogSecMemoryCandidacy`
   (risk classes, disposition allow/review/reject), optionally consuming an
   intake sink-gate decision for the `memory_write` sink; rejection throws
@@ -536,7 +575,6 @@ Both tools are bounded and dry-run first; take a backup before an apply.
 
 ## Related pages
 
-<!-- openwiki: broken internal link [l0-archive.md] file "l0-archive.md" does not exist. Fix the href or restore the target, then delete this comment. -->
 - [`l0-archive.md`](l0-archive.md) — the L0 signed JSONL session archives and
   the append-only memory mutation log in full.
 - [`l01-episodes.md`](l01-episodes.md) — the L0.1 episode contract, synthesis
@@ -545,8 +583,7 @@ Both tools are bounded and dry-run first; take a backup before an apply.
   proposals, subject authorization, and the memory tool surface in full.
 - [`projection.md`](projection.md) — extraction, writer, embeddings, retrieval
   projections, and the pgvector migration in full.
-<!-- openwiki: broken internal link [../memory-persistence-authority.md] file "../memory-persistence-authority.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`../memory-persistence-authority.md`](../memory-persistence-authority.md) —
+- [`persistence-authority.md`](persistence-authority.md) —
   who may write to canonical storage, layout ownership, cutover, and runtime
   (Postgres) authority.
 - [`../faculties/core-memory.md`](../faculties/core-memory.md) — the bounded,
@@ -555,7 +592,4 @@ Both tools are bounded and dry-run first; take a backup before an apply.
 - [`../runtime/chat-turn-lifecycle.md`](../runtime/chat-turn-lifecycle.md) —
   where per-turn extraction, background work, and deferred post-turn actions
   fit in one interactive turn.
-- [`docs/SPEC_L01_LANDMARK_SCHEMA.md`](../../docs/SPEC_L01_LANDMARK_SCHEMA.md)
-  and [`docs/SPEC_MEMORY_PROJECTION_LAYER.md`](../../docs/SPEC_MEMORY_PROJECTION_LAYER.md)
-  — the operator-owned specifications for the L0.1 schema and the L2 projection
-  layer.
+- [`l01-episodes.md`](l01-episodes.md) — the L0.1 schema and lifecycle.

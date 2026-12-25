@@ -2,10 +2,8 @@ import { CompanionUiActionDeniedError } from '../../boundary/gateway/companion-u
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { TLSSocket } from 'node:tls';
 import { describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
-import { parseSatelliteRegistryConfig } from '../backplane/satellite-registry.js';
 import { deriveApiKeyPrincipalId } from '../backplane/http/auth.js';
 import { CompanionUiWebSocketAdapter } from './companion-ui-websocket.js';
 import { EventBus } from '../../shared/event-bus.js';
@@ -77,7 +75,6 @@ function keyRequest(bearer = adminToken, extra: Record<string, string> = {}): In
 }
 
 function fixture(options: {
-  hub?: boolean;
   keys?: readonly string[];
   adminCookie?: boolean;
   freshSockets?: boolean;
@@ -96,32 +93,8 @@ function fixture(options: {
     callback(accepted);
   });
   const operatorExecute = vi.fn(async () => ({ content: 'operator reply' }));
-  const admit = vi.fn(async () => { throw new Error('hub admission not expected'); });
   const adapter = new CompanionUiWebSocketAdapter({
     canonicalOrigin: origin,
-    ...(options.hub ? {
-      satelliteApiKeys: [satelliteKey],
-      satelliteRegistry: parseSatelliteRegistryConfig({
-        schemaVersion: 1,
-        enabled: true,
-        satellites: [{
-          satelliteId: 'office', displayName: 'Office', mobility: 'static', placeId: 'office',
-          endpoints: [{
-            endpointId: 'display', displayName: 'Display', claimTypes: ['hub-device'],
-            promptChannelType: 'satellite_hub',
-            auth: { mode: 'api_key', apiKeyPrincipalIds: [deriveApiKeyPrincipalId(satelliteKey)] },
-            defaultIdentity: {
-              authorId: 'legacy', authorName: 'Legacy', canonicalContactId: 'legacy-contact', channelPrivacy: 'private',
-            },
-            maxCapabilities: ['text'],
-            telemetryScopes: ['status'],
-            hubDeviceEnrollment: { deviceId: 'display', enrollmentVersion: 1, enrollmentStatus: 'active' },
-          }],
-        }],
-      }),
-      hubDeviceIngress: { admit } as never,
-      guestMode: 'explicit' as const,
-    } : {}),
     operatorKeys: options.keys ?? [adminToken, apiKey],
     ...(options.adminCookie ? { adminTokenCookieKey: adminToken } : {}),
     operatorActionBroker: { execute: operatorExecute },
@@ -132,7 +105,7 @@ function fixture(options: {
       close: (callback: (error?: Error) => void) => callback(),
     }) as never,
   });
-  return { adapter, admit, eventBus, handleUpgrade, operatorExecute, webSocket, webSockets };
+  return { adapter, eventBus, handleUpgrade, operatorExecute, webSocket, webSockets };
 }
 
 async function admitted(f: ReturnType<typeof fixture>, req: IncomingMessage): Promise<FakeSocket> {
@@ -199,7 +172,7 @@ describe('Companion UI WebSocket operator key path', () => {
     expect(() => new CompanionUiWebSocketAdapter({
       canonicalOrigin: origin,
       eventRelay: fixture().adapter as never,
-    })).toThrow(/Satellite Hub registry authority or an operator key/u);
+    })).toThrow(/fleet sign-in or an operator key/u);
   });
 
   it.each([['ADMIN_TOKEN', adminToken], ['API_KEY', apiKey]])(
@@ -238,10 +211,32 @@ describe('Companion UI WebSocket operator key path', () => {
         principal: { id: deriveApiKeyPrincipalId(key), mode: 'api_key' },
         physicalCeiling: expect.objectContaining({ capabilities: expect.arrayContaining(['text']) }),
       }));
-      expect(f.admit).not.toHaveBeenCalled();
       await f.adapter.stop();
     },
   );
+
+  it('names each socket of one key, so that the agent can tell their turns apart', async () => {
+    const f = fixture({ freshSockets: true });
+    for (let index = 0; index < 2; index += 1) {
+      f.adapter.handleUpgrade(keyRequest(), new FakeSocket() as unknown as Duplex, Buffer.alloc(0));
+      await vi.waitFor(() => expect(f.webSockets).toHaveLength(index + 1));
+      f.webSockets[index]!.emit('message', CONFIGURE, false);
+      await vi.waitFor(() => expect(f.webSockets[index]!.sent).toHaveLength(1));
+    }
+    const say = async (socket: number, requestId: string): Promise<unknown> => {
+      const sent = f.webSockets[socket]!.sent.length;
+      f.webSockets[socket]!.emit('message', Buffer.from(JSON.stringify({
+        schemaVersion: 1, requestId, action: 'companion.interact', resource: 'conversation.interact', body: { content: 'hi' },
+      })), false);
+      await vi.waitFor(() => expect(f.webSockets[socket]!.sent).toHaveLength(sent + 1));
+      return (f.operatorExecute.mock.calls.at(-1) as unknown as [{ connectionId: unknown }])[0].connectionId;
+    };
+    const first = await say(0, 'same-id');
+    expect(first).toEqual(expect.any(String));
+    expect(await say(0, 'next-id')).toBe(first);
+    expect(await say(1, 'same-id')).not.toBe(first);
+    await f.adapter.stop();
+  });
 
   it('denies an unknown bearer, and denies a key that borrows cookie, Hub, or identity provenance', async () => {
     await denied(fixture(), keyRequest('not-a-configured-key-at-all-here'));
@@ -252,14 +247,9 @@ describe('Companion UI WebSocket operator key path', () => {
     await denied(fixture(), request({ host: '127.0.0.1:10183', origin: 'http://evil.example.test', authorization: `Bearer ${adminToken}` }));
   });
 
-  it('denies a satellite bearer when only the key path is composed, and admits it when the Hub path is', async () => {
-    const keyOnly = fixture();
-    await denied(keyOnly, keyRequest(satelliteKey));
-    expect(keyOnly.admit).not.toHaveBeenCalled();
-
-    const both = fixture({ hub: true });
-    both.admit.mockImplementation(async () => { throw new Error('assertion rejected'); });
-    const hubUpgrade = keyRequest(satelliteKey, {
+  it('denies a satellite bearer, alone or with all a Hub presents for its device', async () => {
+    await denied(fixture(), keyRequest(satelliteKey));
+    await denied(fixture(), keyRequest(satelliteKey, {
       'x-psfn-hub-device-assertion': 'signed-hub-assertion',
       'x-psfn-satellite-claim-type': 'hub-device',
       'x-psfn-satellite-id': 'office',
@@ -267,18 +257,7 @@ describe('Companion UI WebSocket operator key path', () => {
       'x-psfn-satellite-session-id': 'hub-session-1',
       'x-psfn-satellite-capabilities': 'text',
       'x-psfn-satellite-telemetry-scopes': 'status',
-    });
-    // The Hub path insists on WSS; present a TLS socket so it reaches admission.
-    (hubUpgrade as { socket: unknown }).socket = Object.create(TLSSocket.prototype) as unknown;
-    await denied(both, hubUpgrade);
-    // The Hub path ran (and its assertion was rejected); the key path did not
-    // treat the satellite bearer as an operator.
-    expect(both.admit).toHaveBeenCalled();
-    expect(both.operatorExecute).not.toHaveBeenCalled();
-  });
-
-  it('rejects operator keys that collide with satellite keys', () => {
-    expect(() => fixture({ hub: true, keys: [satelliteKey] })).toThrow(/distinct from satellite keys/u);
+    }));
   });
 
   it('delivers companion relay events under the operator ceiling and refuses Hub renewals', async () => {
@@ -434,6 +413,8 @@ describe('Companion UI WebSocket operator key path', () => {
       [['reply.deltas.v1']],
       [['approvals.v2', 'thread.history.v1', 'reply.deltas.v1']],
       [['approvals.v2', 'reply.deltas.v1', 'reply.deltas.v1']],
+      [['approvals.v2', 'embodiment.v1', 'thread.history.v1']],
+      [['approvals.v2', 'speech.v1', 'embodiment.v1']],
       [['approvals.v2', 'transcript.everyone.v1']],
     ])('denies the non-canonical capability set %j', async (capabilities) => {
       const f = fixture();
@@ -499,21 +480,50 @@ describe('Companion UI WebSocket operator key path', () => {
     });
   });
 
+  it('shows her body to a key session that asked for it, and never to one that did not', async () => {
+    const payload = {
+      id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
+      provenance: 'chosen' as const,
+      expression: 'joy' as const,
+      intensity: 0.7,
+      gesture: 'wave' as const,
+      holdMs: 6_000,
+      timestamp: '2026-01-02T03:04:05.000Z',
+    };
+    for (const capabilities of [['approvals.v2', 'embodiment.v1'], ['approvals.v2']]) {
+      const f = fixture();
+      await admitted(f, keyRequest());
+      f.webSocket.emit('message', Buffer.from(JSON.stringify({
+        schemaVersion: 1, type: 'session.configure', eventCapabilities: capabilities,
+      })), false);
+      await vi.waitFor(() => expect(f.webSocket.sent).toHaveLength(1));
+      expect(JSON.parse(f.webSocket.sent[0]!)).toMatchObject({ eventCapabilities: capabilities });
+
+      await f.eventBus.emit('companion.embodiment.action', { payload, companionId, timestamp: Date.now() });
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(f.webSocket.sent.slice(1).map(frame => JSON.parse(frame))).toEqual(
+        capabilities.includes('embodiment.v1')
+          ? [{ schemaVersion: 1, type: 'event', event: { type: 'embodiment.action', data: payload } }]
+          : [],
+      );
+      expect(f.webSocket.closeArgs).toEqual([]);
+      await f.adapter.stop();
+    }
+  });
+
   describe('browser ADMIN_TOKEN cookie (key-or-SSO ruling)', () => {
     const cookieRequest = (cookie: string, extra: Record<string, string> = {}) => request({
       host: '127.0.0.1:10183', origin, cookie, ...extra,
     });
 
-    it('admits the HttpOnly psfn_token cookie as the ADMIN_TOKEN key, even with the Hub path composed', async () => {
-      for (const hub of [false, true]) {
-        const f = fixture({ adminCookie: true, hub });
-        await admitted(f, cookieRequest(`psfn_token=${adminToken}`));
-        f.webSocket.emit('message', CONFIGURE, false);
-        await vi.waitFor(() => expect(f.webSocket.sent.length).toBe(1));
-        expect(JSON.parse(f.webSocket.sent[0]!)).toMatchObject({ type: 'session.ready', device: { id: 'operator-key' } });
-        expect(f.admit).not.toHaveBeenCalled();
-        await f.adapter.stop();
-      }
+    it('admits the HttpOnly psfn_token cookie as the ADMIN_TOKEN key', async () => {
+      const f = fixture({ adminCookie: true });
+      await admitted(f, cookieRequest(`psfn_token=${adminToken}`));
+      f.webSocket.emit('message', CONFIGURE, false);
+      await vi.waitFor(() => expect(f.webSocket.sent.length).toBe(1));
+      expect(JSON.parse(f.webSocket.sent[0]!)).toMatchObject({ type: 'session.ready', device: { id: 'operator-key' } });
+      await f.adapter.stop();
     });
 
     it('denies a wrong cookie, a foreign origin, extra cookies, and the cookie when not composed', async () => {

@@ -1,9 +1,9 @@
-import { COMPANION_SCREEN_SHOTS, type CompanionScreenShot } from '../../../../src/shared/contracts/companion-screen.js';
+import { COMPANION_SCREEN_SHOTS } from '../../../../src/shared/contracts/companion-screen.js';
 
 /** Where the camera stands for each shot. Pure arithmetic: metres in, metres out. */
 
 /** How much of her is in the picture: down to the shoulders, the chest, the hips, the knees or the feet. */
-export type StageShot = CompanionScreenShot;
+export type StageShot = typeof COMPANION_SCREEN_SHOTS[number];
 export const STAGE_SHOTS = COMPANION_SCREEN_SHOTS;
 
 /** The standing figure: where it stands, heights above the origin, and half its width at the shoulders. */

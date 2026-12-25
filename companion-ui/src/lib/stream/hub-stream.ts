@@ -37,6 +37,7 @@ import type { DeviceLocationSample } from '../geolocation.js';
 import { hydrateThreadHistory } from './thread-history.js';
 import { COMPANION_EMBODIMENT_CAPABILITY } from '../../../../src/shared/contracts/companion-relay.js';
 import type { CompanionScreen } from '../../../../src/shared/contracts/companion-screen.js';
+import type { CompanionView } from '../../../../src/shared/contracts/companion-sight.js';
 import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
 
 export type { VoicePlaybackState, CompletedUtterance } from '../audio/frame-reassembly.js';
@@ -233,6 +234,8 @@ export interface HubStreamClientLike {
   setBodyShown?(shown: boolean): void;
   /** Gateway transport only: how this page shows her body. */
   setScreen?(screen: CompanionScreen | null): void;
+  /** Gateway transport only: a look at what the person shows her, for what they write or say next. */
+  showViews?(views: readonly CompanionView[]): void;
   /** Gateway transport only: which of her replies to this page should be read aloud. */
   setSpeechWanted?(wanted: SpeechWanted): void;
   refreshShards?(): void;
@@ -534,6 +537,10 @@ export class HubStreamStore {
 
   setScreen(screen: CompanionScreen | null): void {
     this.client.setScreen?.(screen);
+  }
+
+  showViews(views: readonly CompanionView[]): void {
+    this.client.showViews?.(views);
   }
 
   setSpeechWanted(wanted: SpeechWanted): void {

@@ -70,6 +70,20 @@ describe('DefaultImageVisionReviewer', () => {
     expect(llmProvider.complete).not.toHaveBeenCalled();
   });
 
+  it('looks at a picture without an address', async () => {
+    const binaryFetcher = vi.fn();
+    const reviewer = new DefaultImageVisionReviewer({
+      binaryFetcher,
+      llmProvider: reviewing('A desk.', (content) => {
+        expect(content.slice(1)).toEqual([{ type: 'image', data: '/9j/AAAA', mimeType: 'image/jpeg' }]);
+      }),
+    });
+    const images = [{ mimeType: 'image/jpeg', dataBase64: '/9j/AAAA' }];
+    await expect(reviewer.analyze({ imageUrls: [], images, question: 'What is there?' }))
+      .resolves.toEqual({ question: 'What is there?', summary: 'A desk.', model: 'vision-model', imageCount: 1 });
+    expect(binaryFetcher).not.toHaveBeenCalled();
+  });
+
   it('asks the injected provider for a vision completion', async () => {
     const llmProvider = {
       complete: vi.fn(async () => ({

@@ -121,6 +121,7 @@ import { createTurnId } from '../turns/id.js';
 import { EmotionState, type VADVector } from '../emotion/state.js';
 import type { EmotionObserver } from '../emotion/observer.js';
 import { EmotionAppraisal } from '../emotion/appraisal.js';
+import type { CompanionSight } from '../embodiment/sight.js';
 import type { AvatarMotions } from '../embodiment/avatar-motions.js';
 import type { SocialDesireFeltSignalWriter } from '../intention/social-desire-felt-signal.js';
 import type { ActiveConcernContextProvider } from '../intention/concern-store-port.js';
@@ -473,6 +474,8 @@ export class SubstrateAgent {
   scratchpadProvider: ScratchpadProvider | null = null;
   /** The motions of her avatar, for turns whose screen shows her. Null until her body is wired. */
   avatarMotions: AvatarMotions | null = null;
+  /** Her eyes on what a page shows her. Null until something can look for her. */
+  sight: CompanionSight | null = null;
   /**
    * Social-desire felt-signal writer (psfn-framework-hrmrq.85), assigned by
    * composition when the social-desire lane is enabled. The post-turn
@@ -1913,6 +1916,7 @@ export class SubstrateAgent {
       llmClient: this.llmClient,
       runtime: this.runtime,
       imageVisionReviewer: this.imageVisionReviewer,
+      sight: this.sight,
       generatedImageAssetPreparer: this.generatedImageAssetPreparer,
       visionIntakeScreener: this.visionIntakeScreener,
       cogSecMode: this.cogSecMode,

@@ -15,6 +15,7 @@ import {
   type CompanionUiAudioServerFrame,
 } from '../../../../src/shared/contracts/companion-ui-audio.js';
 import type { CompanionScreen } from '../../../../src/shared/contracts/companion-screen.js';
+import type { CompanionView } from '../../../../src/shared/contracts/companion-sight.js';
 import type {
   SatelliteHubClientEventMap,
   SatelliteHubConnectionState,
@@ -55,6 +56,7 @@ const SOCKET_CLOSING = 2;
 const SOCKET_CLOSED = 3;
 const DEFAULT_MAX_BUFFERED_AUDIO_BYTES = 1_048_576;
 const DEFAULT_MAX_PENDING_AUDIO_FRAMES = 32;
+const VIEWS_MAX_BUFFERED_BYTES = 262_144;
 /** Follows a hand on the picture closely enough, and is sparing with the 4,096 requests that the gateway takes on one socket. */
 const SCREEN_PAUSE_MS = 400;
 
@@ -316,6 +318,22 @@ export class CompanionGatewayClient {
       this.screenPause = undefined;
       this.tellScreen();
     }, SCREEN_PAUSE_MS);
+  }
+
+  /**
+   * Gives her a look at what the person shows her. It belongs to the next thing they write or say, and a newer
+   * one takes its place. An empty list takes back a look that waits. Does nothing where nobody would look.
+   */
+  showViews(views: readonly CompanionView[]): void {
+    const { socket } = this;
+    if (!this.session.takesViews || socket?.readyState !== SOCKET_OPEN) return;
+    // On a slow line her ears come first.
+    if (views.length > 0 && (this.session.activeShardId || (socket.bufferedAmount ?? 0) > VIEWS_MAX_BUFFERED_BYTES)) return;
+    socket.send(JSON.stringify({
+      schemaVersion: 1,
+      type: 'session.sight',
+      views: views.map(({ source, jpegBase64 }) => ({ source, jpegBase64 })),
+    }));
   }
 
   private asksForSpeech(): boolean {
@@ -773,6 +791,8 @@ export class CompanionGatewayClient {
       capabilities,
       eventCapabilities: [...ready.eventCapabilities],
       canListShards: ready.telemetryScopes.includes('status'),
+      // Only a gateway that knows of her body knows the frame. An older one closes the connection over it.
+      takesViews: ready.capabilities.includes('vision') && ready.capabilities.includes('avatar'),
     };
     this.takesScreen = ready.capabilities.includes('avatar');
     this.ready = true;

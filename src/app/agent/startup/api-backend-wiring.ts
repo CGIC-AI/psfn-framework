@@ -241,6 +241,7 @@ export async function wireAgentApiBackend(
     companionId: localCompanionId,
     observationRefusal,
     shardDirectory: shardManager.shardDirectory,
+    ...(agentLoop.sight ? { sight: agentLoop.sight } : {}),
     ...(config.fleetAuthVerifier
       ? {
           requestCapabilityVerifier: createRequestCapabilityVerifier(

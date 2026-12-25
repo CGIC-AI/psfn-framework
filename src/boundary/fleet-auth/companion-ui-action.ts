@@ -7,6 +7,7 @@ import type { CompiledGardenRequestTarget } from './request-capability-target.js
 import type { GardenRouteAuthorization } from './garden-route-authorization.js';
 import { FLEET_AUTH_ACTION_BASE_ROLE } from './role-action-policy.js';
 import { parseCompanionScreen, type CompanionScreen } from '../../shared/contracts/companion-screen.js';
+import { parseCompanionViews, type CompanionView } from '../../shared/contracts/companion-sight.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
@@ -343,6 +344,28 @@ export function parseCompanionUiSessionConfigureFrame(
 function describedScreen(value: unknown): CompanionScreen {
   try {
     return parseCompanionScreen(value);
+  } catch {
+    return deny();
+  }
+}
+
+/**
+ * What the person lets their companion see, ahead of the message it belongs to.
+ * Undefined for any other frame. A page sends one only to a gateway that lists
+ * `avatar`: an older one refuses it.
+ */
+export function parseCompanionUiSightFrame(rawBody: Uint8Array): readonly CompanionView[] | undefined {
+  if (rawBody.byteLength === 0 || rawBody.byteLength > COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes) deny();
+  let value: unknown;
+  try {
+    value = JSON.parse(Buffer.from(rawBody).toString('utf8')) as unknown;
+  } catch {
+    return deny();
+  }
+  if (!isRecord(value) || value.type !== 'session.sight') return undefined;
+  if (!hasExactKeys(value, ['schemaVersion', 'type', 'views']) || value.schemaVersion !== 1) deny();
+  try {
+    return parseCompanionViews(value.views);
   } catch {
     return deny();
   }

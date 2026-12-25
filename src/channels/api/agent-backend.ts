@@ -12,6 +12,7 @@ import type {
   ResponseStyle,
   SubstrateMessage,
 } from '../../shared/contracts/runtime.js';
+import type { CompanionSight } from '../../core/embodiment/sight.js';
 import type { LLMProviderPort } from '../../core/agent/contracts.js';
 import type {
   SatelliteClientCertIdentity,
@@ -193,6 +194,11 @@ interface ObservedTurnCompletion {
   dispose(): void;
 }
 
+/** A message can be stored. What the person let her see must not be. */
+function withoutViews({ heard, seen, screen }: CompanionUiPage): Omit<CompanionUiPage, 'views'> {
+  return { heard, seen, ...(screen ? { screen } : {}) };
+}
+
 function isAbortSignalAborted(signal: AbortSignal): boolean {
   return signal.aborted;
 }
@@ -228,6 +234,8 @@ export interface AgentApiBackendConfig {
   /** Agent-side verifier for linked gateway child assertions. */
   requestCapabilityVerifier?: RequestCapabilityVerifier;
   shardDirectory?: ShardDirectoryPort;
+  /** Her eyes on what a page shows her; absent where she has none. */
+  sight?: Pick<CompanionSight, 'look' | 'forget'>;
 }
 
 export class AgentApiBackend {
@@ -256,6 +264,7 @@ export class AgentApiBackend {
   private readonly onStreamDelta?: (requestId: string, text: string) => void | Promise<void>;
   private readonly requestCapabilityVerifier?: RequestCapabilityVerifier;
   private readonly shardDirectory: ShardDirectoryPort | null;
+  private readonly sight: Pick<CompanionSight, 'look' | 'forget'> | null;
   private readonly channelTurnLock = new FifoChannelLock();
   /** Messages whose turn has not ended yet, oldest first. */
   private readonly unsettledMessages = new Set<UnsettledThreadMessage>();
@@ -284,6 +293,7 @@ export class AgentApiBackend {
     this.onStreamDelta = config.onStreamDelta;
     this.requestCapabilityVerifier = config.requestCapabilityVerifier;
     this.shardDirectory = config.shardDirectory ?? null;
+    this.sight = config.sight ?? null;
     this.unregisterSchedulerHealthcheck = this.eventBus.on('schedule.healthcheck', ({ timestamp }) => {
       if (Number.isFinite(timestamp) && timestamp > 0) {
         this.lastSchedulerHealthcheckAtMs = Math.floor(timestamp);
@@ -769,7 +779,10 @@ export class AgentApiBackend {
       this.activeRequests.delete(params.requestId);
       // A reply goes out before its turn is on record, so the message stays
       // listed until the turn itself has ended.
-      this.attachTurnCleanup(() => { this.unsettledMessages.delete(message); }, turn);
+      this.attachTurnCleanup(() => {
+        this.unsettledMessages.delete(message);
+        this.sight?.forget(params.requestId);
+      }, turn);
     }
   }
 
@@ -1617,7 +1630,7 @@ export class AgentApiBackend {
     canonicalContactId?: string;
     satellite?: SatelliteRoutingMetadata;
     hubDeviceAttachment?: HubDeviceAttachmentSnapshot;
-    companionUiPage?: CompanionUiPage;
+    companionUiPage?: Omit<CompanionUiPage, 'views'>;
     isDirectMessage?: boolean;
     attachments?: Attachment[];
     /** Intake-firewall snapshots for the body and screened document attachments. */
@@ -1949,6 +1962,15 @@ export class AgentApiBackend {
       }
     }
 
+    // Now, so that she looks while the rest of the turn is prepared.
+    if (companionUiPage?.views) {
+      this.sight?.look({
+        messageId: requestId,
+        channelId,
+        views: companionUiPage.views,
+        ...(canonicalContactId ? { canonicalContactId } : {}),
+      });
+    }
     const lastUserAttachments = getLastUserMessageAttachments(request.messages);
     const chatBodyChannelClass = source === 'api'
       ? 'api_direct' as const
@@ -2018,7 +2040,7 @@ export class AgentApiBackend {
       canonicalContactId,
       satellite,
       ...(hubDeviceAttachment ? { hubDeviceAttachment } : {}),
-      ...(companionUiPage ? { companionUiPage } : {}),
+      ...(companionUiPage ? { companionUiPage: withoutViews(companionUiPage) } : {}),
       ...(privateDirectScope?.kind === 'dm' ? { isDirectMessage: true } : {}),
       attachments: [...lastUserAttachments, ...ingestedFiles.attachments],
       intakeEnvelopes: [

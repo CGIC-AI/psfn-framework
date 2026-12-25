@@ -116,6 +116,7 @@ function backend(options: {
   externalChannelProfiles?: Record<string, unknown>;
   shardDirectory?: Record<string, unknown>;
   contactStore?: null;
+  sight?: { look: (input: unknown) => void; forget: (messageId: string) => void };
 } = {}): AgentApiBackend {
   return new AgentApiBackend({
     agentLoop: fromAny({
@@ -193,6 +194,7 @@ function backend(options: {
       }),
     },
     ...(options.externalChannelProfiles ? { externalChannelProfiles: options.externalChannelProfiles } : {}),
+    ...(options.sight ? { sight: options.sight } : {}),
     ...(options.shardDirectory ? { shardDirectory: fromAny(options.shardDirectory) } : {}),
   });
 }
@@ -283,6 +285,20 @@ describe('a signed-in browser at the agent', () => {
         contactTrust: { contactId: CONTACT, trustLevel: 'trusted' },
       },
     }]);
+  });
+
+  it('shows her something for this message only, and the message that can be stored knows nothing of it', async () => {
+    const sight = { look: vi.fn(), forget: vi.fn() };
+    const views = [{ source: 'desktop', jpegBase64: '/9j/AAAA' }];
+    const turn = browserTurn('hello', { companionUiPage: { heard: true, seen: true, views } });
+    await expect(backend({ sight }).handleChatCompletion(turn)).resolves.toMatchObject({ ok: true });
+    expect(sight.look).toHaveBeenCalledExactlyOnceWith({
+      messageId: turn.requestId, channelId: companionUiThreadChannelId(COMPANION, PERSON), canonicalContactId: CONTACT, views,
+    });
+    expect(handled[0]?.id).toBe(turn.requestId);
+    expect(handled[0]?.routing?.companionUiPage).toEqual({ heard: true, seen: true });
+    expect(JSON.stringify(handled)).not.toContain('/9j/');
+    await vi.waitFor(() => expect(sight.forget).toHaveBeenCalledWith(turn.requestId));
   });
 
   it('is the only one whose turn may be a signed frame, not a device behind a Hub', async () => {

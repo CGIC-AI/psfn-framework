@@ -443,6 +443,58 @@ describe('Companion UI WebSocket operator key path', () => {
       await f.adapter.stop();
     });
 
+    const VIEW = { source: 'desktop', jpegBase64: '/9j/AAAA' };
+    const sight = (views: unknown) => Buffer.from(JSON.stringify({ schemaVersion: 1, type: 'session.sight', views }));
+    const status = Buffer.from(JSON.stringify({
+      schemaVersion: 1, requestId: 'req-status', action: 'companion.read', resource: 'conversation.status', body: {},
+    }));
+
+    it('gives what the person shows her to their next message, and to no other', async () => {
+      const f = fixture();
+      await admitted(f, keyRequest());
+      const later = { ...VIEW, jpegBase64: '/9j/BBBB' };
+      for (const frame of [configure(['approvals.v2']), sight([VIEW]), sight([later]), status, interact('req-1'), interact('req-2')]) {
+        f.webSocket.emit('message', frame, false);
+      }
+      await vi.waitFor(() => expect(f.operatorExecute).toHaveBeenCalledTimes(3));
+      const pages = (f.operatorExecute.mock.calls as unknown as [{ page: unknown }][]).map(([{ page }]) => page);
+      expect(pages).toEqual([
+        { heard: false, seen: false }, { heard: false, seen: false, views: [later] }, { heard: false, seen: false },
+      ]);
+      expect(f.webSocket.sent.join('')).not.toContain('/9j/');
+      await f.adapter.stop();
+    });
+
+    it('forgets what was shown when it is taken back, or too old to be meant', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const f = fixture();
+      try {
+        await admitted(f, keyRequest());
+        f.webSocket.emit('message', configure(['approvals.v2']), false);
+        for (const frame of [sight([VIEW]), sight([]), interact('req-1'), sight([VIEW])]) f.webSocket.emit('message', frame, false);
+        vi.setSystemTime(Date.now() + 30_001);
+        f.webSocket.emit('message', interact('req-2'), false);
+        await vi.waitFor(() => expect(f.operatorExecute).toHaveBeenCalledTimes(2));
+        for (const [input] of f.operatorExecute.mock.calls as unknown as [{ page: object }][]) expect(input.page).not.toHaveProperty('views');
+      } finally {
+        vi.useRealTimers();
+        await f.adapter.stop();
+      }
+    });
+
+    it.each<[string, Buffer[]]>([
+      ['before the session is configured', [sight([VIEW])]],
+      ['that is no picture', [configure(['approvals.v2']), sight([{ ...VIEW, jpegBase64: 'aGVsbG8=' }])]],
+      ['with a title', [configure(['approvals.v2']), sight([{ ...VIEW, title: 'my bank' }])]],
+    ])('closes over a view %s', async (_case, frames) => {
+      const f = fixture();
+      await admitted(f, keyRequest());
+      for (const frame of frames) f.webSocket.emit('message', frame, false);
+      await vi.waitFor(() => expect(f.webSocket.closeArgs[0]).toBeDefined());
+      expect(f.operatorExecute).not.toHaveBeenCalled();
+      await f.adapter.stop();
+    });
+
     it('serves conversation.history only on a session that negotiated thread.history.v1', async () => {
       const history = (requestId: string) => Buffer.from(JSON.stringify({
         schemaVersion: 1, requestId, action: 'companion.read', resource: 'conversation.history', body: {},

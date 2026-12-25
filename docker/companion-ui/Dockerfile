@@ -38,6 +38,7 @@ COPY src/shared/contracts/approval-envelope.ts \
      src/shared/contracts/avatar-manifest.ts \
      src/shared/contracts/companion-relay.ts \
      src/shared/contracts/companion-screen.ts \
+     src/shared/contracts/companion-sight.ts \
      src/shared/contracts/companion-ui-audio.ts \
      src/shared/contracts/embodiment-action.ts \
      src/shared/contracts/emotion-contracts.ts \

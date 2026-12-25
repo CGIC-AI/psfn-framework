@@ -6,6 +6,8 @@ import type { AccessState } from './companion-access.js';
 import type { ComposerController } from './composer-controller.js';
 import { MessageContent } from './message-content.js';
 import { ReadAloudButton } from './read-aloud-button.js';
+import { SightButton } from './sight-view.js';
+import type { SightController } from './use-sight.js';
 import type { BrowserMicrophoneState } from './use-browser-microphone.js';
 import '../styles/presence-panel.css';
 
@@ -69,7 +71,7 @@ function useSubtitles(stream: HubStreamState, speaking: boolean): string | null 
 
 /** Everything needed to be with her without leaving her: her words, a voice, a way to stop, a way to write. */
 export function PresencePanel({
-  label, presence, stream, speaking, microphone, voiceAvailable, readAloud, composer,
+  label, presence, stream, speaking, microphone, voiceAvailable, readAloud, composer, sight,
   onToggleVoice, onToggleReadAloud, onSend, onSignIn, onStop,
 }: {
   label: string;
@@ -80,6 +82,8 @@ export function PresencePanel({
   voiceAvailable: boolean;
   readAloud: boolean;
   composer: Pick<ComposerController, 'input' | 'setInput' | 'clearInput'>;
+  /** Undefined where she cannot look. */
+  sight?: SightController | undefined;
   onToggleVoice: () => void;
   /** Undefined where she has no voice. */
   onToggleReadAloud?: (() => void) | undefined;
@@ -144,8 +148,11 @@ export function PresencePanel({
         <button type="button" className="presence-sign-in" onClick={onSignIn}><LogIn aria-hidden /> Sign in</button>
       ) : (
         <div className="presence-controls">
-          <button type="button" className="presence-write" aria-expanded={writing} aria-label="Write a message" disabled={!connected && !writing}
-            onClick={() => { setWriting(!writing); }}><Keyboard aria-hidden /></button>
+          <div className="presence-showing">
+            {sight && <SightButton sight={sight} disabled={!connected} />}
+            <button type="button" className="presence-write" aria-expanded={writing} aria-label="Write a message" disabled={!connected && !writing}
+              onClick={() => { setWriting(!writing); }}><Keyboard aria-hidden /></button>
+          </div>
           <button type="button" className={`presence-voice ${hearing ? 'active' : ''}`} aria-pressed={hearing}
             aria-label={hearing ? 'Stop hands-free voice' : 'Start hands-free voice'}
             disabled={!voiceAvailable && !hearing} onClick={onToggleVoice}><Mic aria-hidden /></button>

@@ -181,7 +181,8 @@ export class DefaultImageVisionReviewer implements ImageVisionReviewer {
       .map((value) => value.trim())
       .filter((value) => value.length > 0)
       .slice(0, VISION_IMAGE_MAX_COUNT);
-    if (imageUrls.length === 0) {
+    const inlineImages = (input.images ?? []).slice(0, VISION_IMAGE_MAX_COUNT - imageUrls.length);
+    if (imageUrls.length + inlineImages.length === 0) {
       throw new Error('media action="analyze" requires at least one image URL');
     }
 
@@ -189,13 +190,18 @@ export class DefaultImageVisionReviewer implements ImageVisionReviewer {
     const imageLocalPaths = (input.imageLocalPaths ?? [])
       .map((value) => value.trim())
       .slice(0, imageUrls.length);
-    const imageBlocks = await Promise.all(imageUrls.map((url, index) => {
-      const localPath = imageLocalPaths[index];
-      if (localPath) {
-        return this.resolveLocalImageContent(localPath);
-      }
-      return this.resolveImageContent(url);
-    }));
+    const imageBlocks = [
+      ...await Promise.all(imageUrls.map((url, index) => {
+        const localPath = imageLocalPaths[index];
+        if (localPath) {
+          return this.resolveLocalImageContent(localPath);
+        }
+        return this.resolveImageContent(url);
+      })),
+      ...inlineImages.map(({ mimeType, dataBase64 }) => validateFetchedImage({
+        mimeType, dataBase64, sizeBytes: Buffer.byteLength(dataBase64, 'base64'),
+      })),
+    ];
 
     const embodimentReference = input.compareToReference === true
       ? await this.loadEmbodimentReference()

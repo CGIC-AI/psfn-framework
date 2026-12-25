@@ -236,9 +236,12 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       }),
     ));
 
+    const views = [{ source: 'front_camera', jpegBase64: '/9j/AAAA' }];
+    built.webSocket.emit('message', Buffer.from(JSON.stringify({ schemaVersion: 1, type: 'session.sight', views })), false);
     built.audioIngress?.callbacks?.onPartial('hello there');
     await built.audioIngress?.callbacks?.onUtterance('hello there');
     await vi.waitFor(() => expect(built.execute).toHaveBeenCalledOnce());
+    expect(built.execute.mock.calls[0]).toMatchObject([{ page: { views } }]);
     expect(built.screenAudioTranscript).toHaveBeenCalledWith(expect.objectContaining({
       companionId,
       transcript: 'hello there',

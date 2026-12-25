@@ -34,8 +34,11 @@ import {
   type HubStreamState,
 } from '../lib/stream/hub-stream.js';
 import { deriveOperationalTraces } from '../lib/traces.js';
+import { isLoud } from '../lib/sight.js';
 import { useSpriteManifest } from '../lib/sprites/use-sprite-manifest.js';
 import type { DeviceLocationSample } from '../lib/geolocation.js';
+import { SightTiles } from './sight-view.js';
+import { useSight, type SightKind } from './use-sight.js';
 import { useDeviceLocation } from './use-device-location.js';
 import { ActivityDrawer, traceMatchesFilter } from './activity-drawer.js';
 import { AvatarView } from './avatar-view.js';
@@ -76,6 +79,8 @@ import { useCompanionAvatar } from './use-companion-avatar.js';
 import { PresencePanel, presenceOf, turnOf } from './presence-panel.js';
 import { getConnectionTone, presentAccess, websocketPath, type AccessState } from './companion-access.js';
 
+const GLANCE_MS = 5_000;
+
 export function App({ onAccessSettled }: {
   /** Called once the page knows whether it has a session, and has renewed the one it has. */
   onAccessSettled?: () => void;
@@ -109,6 +114,10 @@ export function App({ onAccessSettled }: {
   const manualDisconnectRef = useRef(false);
   /** Who switched the microphone on, and to talk to whom. */
   const microphoneForRef = useRef<{ person: string | null; companionId: string | null } | null>(null);
+  /** The same for what she is shown. */
+  const sightForRef = useRef<{ person: string | null; companionId: string | null } | null>(null);
+  const glancedAtRef = useRef(0);
+  const sight = useSight(() => { storeRef.current?.showViews([]); });
   const interruptedLiveUserRef = useRef<string | null>(null);
   const browserAudioRelay = useMemo(() => ({
     async start(): Promise<void> {
@@ -120,6 +129,14 @@ export function App({ onAccessSettled }: {
     write(pcm: Uint8Array): Promise<void> {
       const store = browserMicStoreRef.current;
       if (!store) throw new Error('Companion microphone stream is not ready');
+      // While somebody speaks she looks every few seconds, so that the last look is close to their last word.
+      if (Date.now() - glancedAtRef.current >= GLANCE_MS && isLoud(pcm)) {
+        const views = sight.views();
+        if (views.length > 0) {
+          glancedAtRef.current = Date.now();
+          store.showViews(views);
+        }
+      }
       return store.sendPcmAudio(pcm);
     },
     async stop(): Promise<void> {
@@ -127,7 +144,7 @@ export function App({ onAccessSettled }: {
       browserMicStoreRef.current = null;
       await store?.stopPcmAudioStream();
     },
-  }), []);
+  }), [sight.views]);
   const browserMic = useBrowserMicrophone(browserAudioRelay);
   const captureAuthorized = browserMic.supported
     && access.state === 'signed_in'
@@ -388,6 +405,7 @@ export function App({ onAccessSettled }: {
         }
         displayStateBindingRef.current = status.displayStateBinding;
         if (microphoneForRef.current?.person !== status.displayStateBinding) void browserMic.stop();
+        if (sightForRef.current?.person !== status.displayStateBinding) sight.stop();
       }
       setAccess(status);
       setConfigError(null);
@@ -451,9 +469,11 @@ export function App({ onAccessSettled }: {
     if (authorityEpoch !== authorityEpochRef.current) return false;
     manualDisconnectRef.current = false;
     const companionId = path.split('/')[3]!;
-    const microphoneFor = microphoneForRef.current;
-    releaseInputs(microphoneFor?.companionId === companionId
-      && microphoneFor.person !== null && microphoneFor.person === displayStateBindingRef.current);
+    const isForHere = (switchedOnFor: { person: string | null; companionId: string | null } | null): boolean =>
+      switchedOnFor?.companionId === companionId
+      && switchedOnFor.person !== null && switchedOnFor.person === displayStateBindingRef.current;
+    releaseInputs(isForHere(microphoneForRef.current));
+    if (!isForHere(sightForRef.current)) sight.stop();
     setConnecting(true);
     setStreamState(createInitialHubStreamState());
     const oldStore = storeRef.current;
@@ -562,6 +582,7 @@ export function App({ onAccessSettled }: {
     displayStateBindingRef.current = null;
     threadMemoryRef.current.clear();
     releaseInputs(unanswered);
+    sight.stop();
     const store = storeRef.current;
     storeRef.current = null;
     store?.destroy();
@@ -578,6 +599,7 @@ export function App({ onAccessSettled }: {
   function disconnect() {
     manualDisconnectRef.current = true;
     releaseInputs();
+    sight.stop();
     storeRef.current?.disconnect();
   }
 
@@ -607,8 +629,20 @@ export function App({ onAccessSettled }: {
   }
 
   function sendUserText(text: string) {
-    if (canSend) storeRef.current?.sendUserText(text, { interrupt: true });
+    if (!canSend) return;
+    const views = sight.views();
+    if (views.length > 0) storeRef.current?.showViews(views);
+    storeRef.current?.sendUserText(text, { interrupt: true });
   }
+
+  /** Where she cannot look there is nothing to show her, except to switch off what is still on. */
+  const shown = streamState.session?.takesViews && sight.choices.length > 0 ? {
+    ...sight,
+    toggle: (kind: SightKind) => {
+      sightForRef.current = { person: displayStateBindingRef.current, companionId: fleet.activeCompanionIdRef.current };
+      sight.toggle(kind);
+    },
+  } : undefined;
 
   function stopReply() {
     storeRef.current?.interrupt();
@@ -754,6 +788,7 @@ export function App({ onAccessSettled }: {
               onToggleMic={() => { void toggleBrowserMic(false); }}
               readAloud={readAloud}
               onToggleReadAloud={speaks ? toggleReadAloud : undefined}
+              sight={shown}
               voiceStopActive={voiceStopActive}
               targetLabel={streamState.session?.activeShardId
                 ? streamState.session.shards?.find(
@@ -792,6 +827,7 @@ export function App({ onAccessSettled }: {
                 readAloud={readAloud}
                 onToggleReadAloud={speaks ? toggleReadAloud : undefined}
                 composer={composer}
+                sight={shown}
                 onSend={sendUserText}
                 onSignIn={login}
                 onStop={voiceStopActive || generationStopActive ? stopReply : undefined}
@@ -800,6 +836,7 @@ export function App({ onAccessSettled }: {
           />
         )}
       />
+      <SightTiles sight={sight} label={identityLabel} />
       <ToastLayer
         approvals={approvalsHere}
         artifacts={artifacts}
@@ -808,7 +845,7 @@ export function App({ onAccessSettled }: {
         onApprovalDecision={(id, decision) => { void decideApproval(id, decision); }}
         onArtifactPreview={previewArtifact}
         updateReady={updateReady}
-        voiceNotice={composer.voiceNotice ?? (activeView === 'avatar' ? null : microphoneNotice)}
+        voiceNotice={composer.voiceNotice ?? sight.problem ?? (activeView === 'avatar' ? null : microphoneNotice)}
       />
       {overlay && (
         <OverlayFrame onClose={() => setOverlay(null)} side={overlay === 'activity' ? 'left' : 'right'}>

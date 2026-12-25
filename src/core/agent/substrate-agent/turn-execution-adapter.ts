@@ -1,3 +1,4 @@
+import type { CompanionSight } from '../../embodiment/sight.js';
 import type { Agent } from '../../../boundary/pi-agent/index.js';
 import type { ScratchpadViewer } from '../../../faculties/memory/scratchpad-visibility.js';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
@@ -179,6 +180,8 @@ export interface TurnExecutionAdapterOptions {
   llmClient: LLMProviderPort;
   runtime: ProviderRuntime;
   imageVisionReviewer: ImageVisionReviewer | null;
+  /** What a page shows her this turn; absent or null where she has no eyes. */
+  sight?: Pick<CompanionSight, 'contextBlock'> | null;
   generatedImageAssetPreparer: GeneratedImageAssetPreparer | null;
   /** htm9.8 vision intake screener; null when the firewall is not wired. */
   visionIntakeScreener: VisionIntakeImageScreenerPort | null;
@@ -233,6 +236,7 @@ export function createTurnExecutionRuntimeAdapter(
     llmClient: options.llmClient,
     runtime: options.runtime,
     imageVisionReviewer: options.imageVisionReviewer,
+    sight: options.sight ?? null,
     generatedImageAssetPreparer: options.generatedImageAssetPreparer,
     visionIntakeScreener: options.visionIntakeScreener,
     cogSecMode: options.cogSecMode,

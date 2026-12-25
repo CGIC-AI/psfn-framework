@@ -10,6 +10,11 @@ import {
   COMPANION_SCREEN_FORMS,
   COMPANION_SCREEN_SHOTS,
 } from '../../../../shared/contracts/companion-screen.js';
+import {
+  COMPANION_SIGHT_MAX_BASE64_CHARACTERS,
+  COMPANION_SIGHT_MAX_VIEWS,
+  COMPANION_SIGHT_SOURCES,
+} from '../../../../shared/contracts/companion-sight.js';
 import { EMBODIMENT_LIGHTS } from '../../../../shared/contracts/embodiment-action.js';
 import { parseTurnPerformanceEvent } from '../../../../shared/telemetry/turn-performance.js';
 import type { TurnPerformanceIngestParams } from '../../protocol.js';
@@ -35,6 +40,11 @@ const companionScreen = strictObject({
   backdrop: enumSchema(COMPANION_SCREEN_BACKDROPS),
   light: enumSchema(EMBODIMENT_LIGHTS),
   figure: enumSchema(COMPANION_SCREEN_FIGURES),
+});
+
+const companionView = strictObject({
+  source: enumSchema(COMPANION_SIGHT_SOURCES),
+  jpegBase64: Type.String({ minLength: 1, maxLength: COMPANION_SIGHT_MAX_BASE64_CHARACTERS }),
 });
 
 const voiceFrame = {
@@ -88,6 +98,7 @@ export const agentMethodParamDecoders = {
     companionUiCapability: Type.Optional(unknownRecord),
     companionUiPage: Type.Optional(strictObject({
       heard: Type.Boolean(), seen: Type.Boolean(), screen: Type.Optional(companionScreen),
+      views: Type.Optional(Type.Array(companionView, { maxItems: COMPANION_SIGHT_MAX_VIEWS })),
     })),
     fleetGardenContact: Type.Optional(strictObject({
       principalId: nonEmptyCanonicalString, contactId: nonEmptyCanonicalString,

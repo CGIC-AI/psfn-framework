@@ -1,0 +1,83 @@
+import { Camera, Eye, MonitorUp, SwitchCamera, X, type LucideIcon } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import type { SightController, SightKind } from './use-sight.js';
+import '../styles/sight.css';
+
+const CHOICES: Readonly<Record<SightKind, { icon: LucideIcon; start: string; stop: string; shown: string }>> = {
+  desktop: { icon: MonitorUp, start: 'Share your screen', stop: 'Stop sharing your screen', shown: 'your screen' },
+  camera: { icon: Camera, start: 'Use the camera', stop: 'Turn the camera off', shown: 'your camera' },
+};
+
+/** The things she may be shown here, to choose from. */
+export function SightChoices({ sight, onChosen }: { sight: SightController; onChosen?: () => void }) {
+  return (
+    <>
+      {sight.choices.map((kind) => {
+        const { icon: Icon, start, stop } = CHOICES[kind];
+        const on = Boolean(sight.feeds[kind]);
+        return (
+          <button type="button" key={kind} aria-pressed={on} onClick={() => { sight.toggle(kind); onChosen?.(); }}>
+            <Icon aria-hidden />{on ? stop : start}
+          </button>
+        );
+      })}
+    </>
+  );
+}
+
+/** Her eyes, next to her ears and her voice. */
+export function SightButton({ sight, disabled }: { sight: SightController; disabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const on = Object.keys(sight.feeds).length > 0;
+  return (
+    <div className="sight-choice" onKeyDown={(event) => { if (event.key === 'Escape') setOpen(false); }}>
+      <button type="button" className={on ? 'active' : ''} aria-label="Show her something" title="Show her something" aria-expanded={open}
+        disabled={disabled && !on} onClick={() => { setOpen(!open); }}><Eye aria-hidden /></button>
+      {open && (
+        <div className="sight-menu" role="group" aria-label="What she can see">
+          <SightChoices sight={sight} onChosen={() => { setOpen(false); }} />
+          <p>She gets one still picture with each message you write or say. The pictures are not kept.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SightTile({ kind, sight, label }: { kind: SightKind; sight: SightController; label: string }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const feed = sight.feeds[kind];
+  const stream = feed?.stream ?? null;
+  const { attach } = sight;
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.srcObject = stream;
+    // A browser that wants a touch first shows the picture after the next one.
+    if (stream) void video.play()?.catch(() => undefined);
+    attach(kind, video);
+    return () => { attach(kind, null); video.srcObject = null; };
+  }, [attach, kind, stream]);
+  const { stop, shown } = CHOICES[kind];
+  return (
+    <figure className="sight-tile" data-source={feed?.source}>
+      <video ref={videoRef} muted playsInline aria-label={`What ${label} can see: ${shown}`} />
+      <figcaption>{label} can see this</figcaption>
+      <button type="button" className="sight-stop" aria-label={stop} title={stop} onClick={() => { sight.stop(kind); }}><X aria-hidden /></button>
+      {kind === 'camera' && sight.canFlip && (
+        <button type="button" className="sight-flip" aria-label="Use the other camera" title="Use the other camera" onClick={sight.flip}>
+          <SwitchCamera aria-hidden />
+        </button>
+      )}
+    </figure>
+  );
+}
+
+/** In sight on every view for as long as she can see something. */
+export function SightTiles({ sight, label }: { sight: SightController; label: string }) {
+  const on = (['desktop', 'camera'] as const).filter(kind => sight.feeds[kind]);
+  return on.length > 0 && (
+    <aside className="sight-tiles" aria-label={`What ${label} can see`}>
+      {on.map(kind => <SightTile key={kind} kind={kind} sight={sight} label={label} />)}
+    </aside>
+  );
+}

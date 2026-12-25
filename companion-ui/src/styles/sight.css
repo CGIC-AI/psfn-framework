@@ -1,0 +1,130 @@
+/* What she can see, small and always in sight. */
+.sight-tiles {
+  position: fixed;
+  top: calc(max(1rem, env(safe-area-inset-top)) + 4rem);
+  left: max(1rem, env(safe-area-inset-left));
+  z-index: 9;
+  display: grid;
+  gap: 0.6rem;
+  width: 200px;
+}
+
+.sight-tile {
+  position: relative;
+  margin: 0;
+  overflow: hidden;
+  border: 2px solid var(--color-gold);
+  border-radius: 14px;
+  background: #17140f;
+  box-shadow: var(--shadow-soft);
+}
+
+.sight-tile video {
+  display: block;
+  width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+}
+
+/* As in a mirror. She sees it the right way round. */
+.sight-tile[data-source="front_camera"] video {
+  transform: scaleX(-1);
+}
+
+.sight-tile figcaption {
+  padding: 0.25rem 0.5rem 0.35rem;
+  color: #fffdf8;
+  font-size: 0.75rem;
+  line-height: 1.25;
+}
+
+.sight-tile button {
+  position: absolute;
+  top: 4px;
+  width: 36px;
+  height: 36px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(23, 20, 15, 0.72);
+  color: #fffdf8;
+}
+
+.sight-tile button svg {
+  width: 1.15rem;
+  height: 1.15rem;
+}
+
+.sight-stop {
+  right: 4px;
+}
+
+.sight-flip {
+  left: 4px;
+}
+
+.sight-choice {
+  position: relative;
+}
+
+.presence-controls .sight-choice > button.active {
+  border-color: var(--color-gold);
+  color: var(--color-gold);
+}
+
+.sight-menu {
+  position: absolute;
+  bottom: calc(100% + 0.7rem);
+  left: 50%;
+  z-index: 10;
+  display: grid;
+  gap: 0.3rem;
+  width: 15.5rem;
+  padding: 0.6rem;
+  border: 1px solid var(--presence-line);
+  border-radius: 18px;
+  background: var(--presence-glass);
+  backdrop-filter: blur(18px);
+  transform: translateX(-50%);
+}
+
+.presence-controls .sight-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.6rem;
+  width: 100%;
+  height: auto;
+  min-height: 46px;
+  padding: 0.4rem 0.8rem;
+  border-color: transparent;
+  border-radius: 12px;
+  background: transparent;
+  text-align: left;
+}
+
+.sight-menu p {
+  margin: 0.1rem 0.8rem 0.3rem;
+  color: var(--presence-quiet);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+@media (max-width: 720px) {
+  .sight-tiles {
+    top: calc(max(1rem, env(safe-area-inset-top)) + 7rem);
+    width: 116px;
+  }
+
+  .sight-tile figcaption {
+    font-size: 0.68rem;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 520px) {
+  .sight-tiles {
+    top: calc(max(0.6rem, env(safe-area-inset-top)) + 3.4rem);
+    width: 116px;
+  }
+}

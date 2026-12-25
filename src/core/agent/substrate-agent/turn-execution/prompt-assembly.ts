@@ -411,6 +411,7 @@ export async function assembleTurnPrompt(input: {
   );
   const runtimeContextWithFatigue = [
     runtimeContext,
+    await runtime.sight?.contextBlock(message.id) ?? '',
     buildFatiguePromptAlert(fatigue),
     buildHumanAttentionBoundaryAlert(humanAttentionPressure),
   ].map(section => section.trim()).filter(Boolean).join('\n\n');

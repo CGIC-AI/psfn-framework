@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import type { ApprovalPanelState, ApprovalRequestView } from '../lib/approvals.js';
 import type { ArtifactShelfItem, ArtifactShelfState } from '../lib/artifacts.js';
+import { SightChoices } from './sight-view.js';
+import type { SightController } from './use-sight.js';
 
 export function ToastLayer({
   approvals,
@@ -267,7 +269,19 @@ function approvalStatusLabel(status: ApprovalRequestView['status']): string {
   }
 }
 
-export function AttachmentMenu() {
+export function AttachmentMenu({ sight, onChosen }: {
+  /** Undefined where she cannot look. */
+  sight?: SightController | undefined;
+  onChosen: () => void;
+}) {
+  if (sight) {
+    return (
+      <div className="attachment-menu" role="group" aria-label="What she can see">
+        <p>She gets one still picture with each message you write or say. The pictures are not kept.</p>
+        <SightChoices sight={sight} onChosen={onChosen} />
+      </div>
+    );
+  }
   return (
     <div className="attachment-menu" role="menu" aria-label="Attachments unavailable">
       <p>File and photo sharing is not available yet. You can paste text into your message.</p>

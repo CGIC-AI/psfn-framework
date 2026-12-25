@@ -23,6 +23,7 @@ import {
   companionUiPromptContent,
   parseCompanionUiActionFrame,
   parseCompanionUiSessionConfigureFrame,
+  parseCompanionUiSightFrame,
   type CompanionUiSessionConfigureFrame,
   type CompanionUiPhysicalCapabilityCeiling,
 } from '../../boundary/fleet-auth/companion-ui-action.js';
@@ -38,6 +39,7 @@ import {
   type CompanionEventEnvelope,
   type CompanionEventKind,
 } from '../../shared/contracts/companion-relay.js';
+import type { CompanionView } from '../../shared/contracts/companion-sight.js';
 import type { CompanionEventRelay } from '../backplane/companion-relay/relay.js';
 import {
   getBearerToken,
@@ -68,6 +70,8 @@ const CLOSE = Object.freeze({ denied: 4403, authorityChanged: 4401, shutdown: 10
 const RUNTIME_LIMITS = Object.freeze({
   maxPayloadBytes: 1_048_576,
   maxRequestIdsPerSocket: 4_096,
+  /** A view belongs to what the person says next. After this it no longer shows what they mean. */
+  viewsMaxAgeMs: 30_000,
   authorityPollMs: 5_000,
   /** A reverse proxy cuts a connection that has carried nothing for a while, often after a minute. */
   keepaliveMs: 25_000,
@@ -537,6 +541,13 @@ export class CompanionUiWebSocketAdapter {
     /** The last frame that configured the session. */
     let configured: CompanionUiSessionConfigureFrame | undefined;
     let readyCapabilities: readonly string[] = [];
+    /** What the person lets her see, until a message takes it along. */
+    let held: Readonly<{ views: readonly CompanionView[]; atMs: number }> | undefined;
+    const takeViews = (): readonly CompanionView[] => {
+      const taken = held;
+      held = undefined;
+      return taken && Date.now() - taken.atMs <= RUNTIME_LIMITS.viewsMaxAgeMs ? taken.views : [];
+    };
     let audioSocket: CompanionUiAudioSocketSession | null = null;
     let unsubscribeEvents: (() => void) | null = null;
     let eventDelivery = Promise.resolve();
@@ -583,6 +594,7 @@ export class CompanionUiWebSocketAdapter {
       body: Uint8Array,
       signal?: AbortSignal,
       onReplyDelta?: (text: string) => void,
+      views: readonly CompanionView[] = [],
     ): Promise<unknown> => {
       assertOpen();
       const seen = readyCapabilities.includes(COMPANION_EMBODIMENT_CAPABILITY);
@@ -595,6 +607,7 @@ export class CompanionUiWebSocketAdapter {
           heard: readyCapabilities.includes(COMPANION_UI_SPEECH_CAPABILITY),
           seen,
           ...(seen && configured?.screen ? { screen: configured.screen } : {}),
+          ...(views.length > 0 ? { views } : {}),
         },
         ...(signal ? { signal } : {}),
         ...(onReplyDelta ? { onReplyDelta } : {}),
@@ -627,7 +640,7 @@ export class CompanionUiWebSocketAdapter {
         refreshAuthority,
         attachment: () => attachment,
         reserveRequestId,
-        dispatchAction,
+        dispatchAction: (body, signal) => dispatchAction(body, signal, undefined, takeViews()),
         screenTranscript: this.config.screenAudioTranscript!,
         interactions,
         ...(speech ? { speech } : {}),
@@ -725,6 +738,12 @@ export class CompanionUiWebSocketAdapter {
           return;
         }
         if (!configured) throw new CompanionUiSocketDeniedError('session not configured');
+        const views = parseCompanionUiSightFrame(body);
+        if (views) {
+          reserveRequestId(`session.sight ${seenRequestIds.size}`);
+          held = { views, atMs: Date.now() };
+          return;
+        }
         if (audioSocket && await audioSocket.tryHandleControl(body)) return;
         const frame = parseCompanionUiActionFrame(body);
         reserveRequestId(frame.requestId);
@@ -742,7 +761,8 @@ export class CompanionUiWebSocketAdapter {
           send: value => { if (!closed) sendJson(output, value); },
         });
         failure.deltas = deltas;
-        const run = (signal?: AbortSignal) => dispatchAction(body, signal, deltas?.push);
+        const shown = isTurn && frame.resource !== 'shards.interact' ? takeViews() : [];
+        const run = (signal?: AbortSignal) => dispatchAction(body, signal, deltas?.push, shown);
         const result = isTurn ? await interactions.run(frame.requestId, run) : await run();
         deltas?.close();
         sendJson(output, {

@@ -657,6 +657,46 @@ describe('showing her body', () => {
   });
 });
 
+describe('showing her something', () => {
+  const SEEING_READY = { ...READY, capabilities: [...READY.capabilities, 'vision', 'avatar'] };
+  const DESKTOP = { source: 'desktop', jpegBase64: '/9j/AAAA' } as const;
+  const looks = (socket: FakeSocket) => framesOf(socket).filter(frame => frame.type === 'session.sight');
+
+  it('goes ahead of the message, with nothing else the page knows', async () => {
+    const socket = new FakeSocket();
+    const store = new HubStreamStore(await connectClient(socket, ['typed-1'], SEEING_READY));
+    socket.sent.length = 0;
+    const view = { ...DESKTOP, title: 'my bank' };
+    store.showViews([view]);
+    store.sendUserText('What do you think?');
+    expect(framesOf(socket)).toMatchObject([
+      { schemaVersion: 1, type: 'session.sight', views: [DESKTOP] }, { resource: 'conversation.interact' },
+    ]);
+    expect(socket.sent.join('')).not.toContain('my bank');
+  });
+
+  it.each([
+    ['an older gateway', [...READY.capabilities, 'vision']],
+    ['a gateway without eyes', [...READY.capabilities, 'avatar']],
+  ])('is not tried with %s: it would close the connection', async (_case, capabilities) => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, [], { ...READY, capabilities });
+    expect(client.snapshot().session.takesViews).toBe(false);
+    client.showViews([DESKTOP]);
+    client.showViews([]);
+    expect(looks(socket)).toEqual([]);
+  });
+
+  it('waits behind speech on a slow line, but taking it back does not', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, [], SEEING_READY);
+    socket.bufferedAmount = 262_145;
+    client.showViews([DESKTOP]);
+    client.showViews([]);
+    expect(looks(socket)).toMatchObject([{ views: [] }]);
+  });
+});
+
 describe('saying how the screen shows her', () => {
   const AVATAR_READY = { ...READY, capabilities: [...READY.capabilities, 'avatar'] };
   const PHONE = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own' } as const;

@@ -1196,7 +1196,8 @@ describe('executePostTurnBackgroundWork', () => {
     // B never ran its own extraction LLM (threw before the boundary crossing).
     expect(complete).toHaveBeenCalledOnce();
 
-    await expect(groupPromise).resolves.toBe(true);
+    // The drain dropped the group range, so its caller must not mark it covered.
+    await expect(groupPromise).resolves.toBe(false);
     await expect(stopping).resolves.toBe(true);
   });
 

@@ -121,6 +121,15 @@ prompt-assembly / memory-write sink gates without re-screening
 (`src/core/session/manager.ts#L836-L858`); persisting envelope snapshots while
 intake screening is off fails closed.
 
+In the global `shadow` mode no message waits for the checks. The firewall
+releases the original text at once with a snapshot of its own, the adapter hands
+the message on, and the check runs beside the turn and reports under the same
+envelope id (`src/boundary/gateway/intake/observing-screening.ts`). A message
+and its documents go on even when a check throws. The latency waterfall marks
+such check stages `besideTurn` and leaves them out of the length of the turn
+(`src/shared/telemetry/turn-performance.ts`). In `boundary` and `strict` the
+adapter waits for the verdict first.
+
 The gateway then notifies the agent over RPC:
 
 - `discord.message` → `GatewayClient.onDiscordMessage`

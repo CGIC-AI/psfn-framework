@@ -583,6 +583,62 @@ describe('TelegramAdapter', () => {
     expect(sendDocumentCall?.body.document).toBe('https://example.com/spec.pdf');
   });
 
+  it.each([
+    { globalMode: 'shadow' as const, outcome: 'goes through' },
+    { globalMode: 'strict' as const, outcome: 'is withheld' },
+  ])('$globalMode: a document whose check throws $outcome', async ({ globalMode }) => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-telegram-check-'));
+    const { fetchImpl } = makeFetchMock({
+      sendChatAction: () => true,
+      sendMessage: () => ({ message_id: 700 }),
+      getFile: body => ({ file_id: body.file_id, file_path: 'documents/notes.md' }),
+    });
+    const received: SubstrateMessage[] = [];
+    const adapter = new TelegramAdapter(makeConfig(), new EventBus(), {
+      fetchImpl,
+      personalFilesDir,
+      remoteFetch: async () => ({
+        ok: true,
+        status: 200,
+        bytes: Buffer.from('hello from telegram', 'utf8'),
+        contentType: 'text/markdown',
+      }),
+      intakeScreening: fromAny({
+        globalMode,
+        screen: async () => {
+          throw new Error('the scanner is gone');
+        },
+      }),
+    });
+    adapter.onMessage(async (message) => {
+      received.push(message);
+      return okResponse(message.channelId);
+    });
+
+    try {
+      await (fromAny(adapter)).handleUpdate({
+        update_id: 1,
+        message: {
+          message_id: 10,
+          date: 1_700_000_000,
+          chat: { id: 321, type: 'private' },
+          from: { id: 7, is_bot: false, username: 'media_user' },
+          document: { file_id: 'doc-file', file_name: 'notes.md', mime_type: 'text/markdown' },
+        },
+      });
+
+      expect(received).toHaveLength(1);
+      const [message] = received;
+      expect(message.content.includes('hello from telegram')).toBe(globalMode === 'shadow');
+      expect(message.attachments?.map(file => file.name)).toEqual(
+        globalMode === 'shadow' ? ['notes.md'] : undefined,
+      );
+      expect(message.routing?.intakeEnvelopes).toBeUndefined();
+    } finally {
+      rmSync(personalFilesDir, { recursive: true, force: true });
+    }
+  });
+
   it('sends response attachments after the text reply', async () => {
     const { fetchImpl, calls } = makeFetchMock({
       sendChatAction: () => true,

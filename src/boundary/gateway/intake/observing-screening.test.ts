@@ -122,6 +122,19 @@ describe('createObservingIntakeScreeningService', () => {
     });
   });
 
+  it('has the check timed as beside the turn', async () => {
+    const underlying = completeService();
+    const screen = vi.spyOn(underlying, 'screen');
+
+    await (await observing(underlying).screen('A page about trams.', input({
+      timing: { traceId: 'message-1' },
+    }))).observation;
+
+    expect(screen).toHaveBeenCalledWith('A page about trams.', expect.objectContaining({
+      timing: { traceId: 'message-1', besideTurn: true },
+    }));
+  });
+
   it('names the true source tier and never looks like a finished check', async () => {
     const released = await observing(completeService()).screen('A page about trams.', input());
 

@@ -28,8 +28,12 @@ import { pathToFileURL } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Attachment } from '../../shared/contracts/runtime.js';
 import type { IntakeEnvelopeSnapshot } from '../../shared/contracts/intake-envelope.js';
-import type { IntakeScreeningService } from '../../core/cogsec/intake/screening.js';
+import type {
+  IntakeScreeningResult,
+  IntakeScreeningService,
+} from '../../core/cogsec/intake/screening.js';
 import { resolvePersonalDownloadsDir } from '../../persistence/layout.js';
+import { createComponentLogger } from '../../shared/logger.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import { DERIVED_ATTACHMENT_CONTEXT_BOUNDARY } from '../../shared/tools/explicit-tool-request.js';
 import {
@@ -44,6 +48,8 @@ import {
   isSupportedOfficeDocumentContentType,
   parseDocxDocument,
 } from './office-document.js';
+
+const log = createComponentLogger('DocumentIngest');
 
 export const DOCUMENT_MAX_BYTES = 16 * 1024 * 1024;
 export const TEXT_DOCUMENT_MAX_BYTES = 4 * 1024 * 1024;
@@ -306,7 +312,8 @@ export function toDocumentAttachmentCandidate(raw: {
 // screening's effectiveText as promptText — identical to the input in shadow
 // mode, sanitized or replaced by the fixed withheld-content placeholder in
 // enforce mode — and the snapshots are stamped onto the message's
-// routing.intakeEnvelopes by the adapter.
+// routing.intakeEnvelopes by the adapter. A check that throws fails the
+// caller; only in global shadow the file goes through, without a snapshot.
 export interface ScreenedDocumentIngest {
   summary: DocumentIngestSummary;
   snapshots: IntakeEnvelopeSnapshot[];
@@ -332,18 +339,31 @@ export async function screenDocumentIngestSummary(
     // seams then refuse to serve those paths and audit the attempt.
     const artifactPaths = [result.attachment.localPath, result.parsedTextPath]
       .filter((path): path is string => typeof path === 'string' && path.length > 0);
-    const screened = await screening.screen(result.promptText, {
-      sourceClass: 'document',
-      origin: {
-        ref: `${context.channel}:${context.channelId}:${context.messageId}:${result.attachment.name}`.slice(0, 2048),
-        detail: `content-type:${result.attachment.contentType}`.slice(0, 512),
-      },
-      scope: 'context',
-      subject: { kind: 'attachment', index: context.attachmentIndexBase + index },
-      surface: { workflow: 'file_ingress' },
-      sourceChannelId: context.channelId,
-      ...(artifactPaths.length > 0 ? { artifactPaths } : {}),
-    });
+    let screened: IntakeScreeningResult;
+    try {
+      screened = await screening.screen(result.promptText, {
+        sourceClass: 'document',
+        origin: {
+          ref: `${context.channel}:${context.channelId}:${context.messageId}:${result.attachment.name}`.slice(0, 2048),
+          detail: `content-type:${result.attachment.contentType}`.slice(0, 512),
+        },
+        scope: 'context',
+        subject: { kind: 'attachment', index: context.attachmentIndexBase + index },
+        surface: { workflow: 'file_ingress' },
+        sourceChannelId: context.channelId,
+        ...(artifactPaths.length > 0 ? { artifactPaths } : {}),
+      });
+    } catch (error) {
+      if (screening.globalMode !== 'shadow') throw error;
+      log.error('Document check failed in shadow mode; the file goes through', {
+        channelId: context.channelId,
+        messageId: context.messageId,
+        name: result.attachment.name,
+        error: toErrorMessage(error),
+      });
+      screenedResults.push(result);
+      continue;
+    }
     snapshots.push(screened.snapshot);
     if (screened.withheld) {
       // Quarantined: the prompt text becomes the fixed withheld notice AND

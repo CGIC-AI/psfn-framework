@@ -17,13 +17,14 @@
 //   in the Garden Cognitive Security queue — a bypass attempt is never
 //   invisible) and, in enforce mode, withholds the read: the caller must
 //   return the fixed quarantine notice instead of content.
-// - Shadow mode observes only after the attempt is durably recorded: the read
-//   then proceeds (the content was delivered at intake anyway). Audit failure
-//   aborts in either mode so the queue never silently loses an access attempt.
+// - Shadow mode records the attempt and withholds nothing (the content was
+//   delivered at intake anyway). In global shadow no access waits for that: the
+//   gateway lets it through and runs this guard beside it
+//   (boundary/gateway/intake/observing-artifact-guard.ts).
 //
-// A failed audit write is logged and thrown. The caller therefore fails the
-// tool path closed instead of returning content without the required queue
-// evidence.
+// A failed audit write is logged and thrown in either mode. A caller that waits
+// for the verdict therefore fails the tool path closed instead of returning
+// content without the required queue evidence.
 
 import { realpathSync, statSync } from 'node:fs';
 import { createComponentLogger } from '../../../shared/logger.js';
@@ -129,7 +130,8 @@ export interface UnionQuarantinedArtifactAccessGuardOptions {
   now?: () => number;
 }
 
-function lookupEntries(
+/** Every path and physical identity a store may know the files at `paths` by. */
+export function lookupEntries(
   paths: readonly string[],
   physicalIdentities?: readonly (string | undefined)[],
 ): {
@@ -218,7 +220,9 @@ export function createQuarantinedArtifactAccessGuard(
       for (const path of paths) {
         // A broken quarantine store cannot prove the path is safe: fail
         // closed in enforce mode rather than serving possibly-held content.
-        log.error('Quarantined-artifact lookup failed; failing closed in enforce mode', {
+        log.error(mode === 'enforce'
+          ? 'Quarantined-artifact lookup failed; failing closed in enforce mode'
+          : 'Quarantined-artifact lookup failed', {
           path,
           via: context.via,
           error: error instanceof Error ? error.message : String(error),
@@ -234,7 +238,9 @@ export function createQuarantinedArtifactAccessGuard(
     const verdicts: QuarantinedArtifactCheckResult[] = lookups.map(({ entry, error }, index) => {
       const path = paths[index]!;
       if (error) {
-        log.error('Quarantined-artifact path canonicalization failed; failing this path closed', {
+        log.error(mode === 'enforce'
+          ? 'Quarantined-artifact path canonicalization failed; failing this path closed'
+          : 'Quarantined-artifact path canonicalization failed', {
           path,
           via: context.via,
           error: error instanceof Error ? error.message : String(error),

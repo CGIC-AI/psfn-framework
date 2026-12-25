@@ -164,6 +164,78 @@ describe('TurnPerformanceTracker', () => {
     }]);
   });
 
+  it('keeps a check that ran beside the turn out of its length', () => {
+    const tracker = new TurnPerformanceTracker();
+    const base = { traceId: 'message-1', companionId: 'companion-a' } as const;
+    tracker.observe(event({
+      ...base,
+      stage: 'channel_queue_wait',
+      monotonicAtMs: 130,
+      timestampMs: 1_030,
+      durationMs: 20,
+    }));
+    tracker.observe(event({
+      ...base,
+      stage: 'outbound_delivery',
+      monotonicAtMs: 270,
+      timestampMs: 1_170,
+      durationMs: 20,
+    }));
+    const turnAlone = tracker.recentWaterfalls()[0]!;
+    tracker.observe(event({
+      ...base,
+      stage: 'cogsec_local_screening',
+      stageStatus: 'observed',
+      besideTurn: true,
+      monotonicAtMs: 900,
+      timestampMs: 1_800,
+      durationMs: 850,
+    }));
+    tracker.observe(event({
+      ...base,
+      stage: 'cogsec_l2_screening',
+      stageStatus: 'not_run',
+      besideTurn: true,
+      monotonicAtMs: 901,
+      timestampMs: 1_801,
+    }));
+
+    const [withCheck] = tracker.recentWaterfalls();
+
+    expect(turnAlone.totalObservedMs).toBe(160);
+    expect(withCheck).toMatchObject({
+      totalObservedMs: turnAlone.totalObservedMs,
+      observedAtMs: turnAlone.observedAtMs,
+    });
+    expect(withCheck!.stages.filter(stage => stage.besideTurn)).toEqual([
+      {
+        stage: 'local_screening',
+        label: 'Local screening',
+        status: 'observed',
+        durationMs: 850,
+        besideTurn: true,
+      },
+      { stage: 'l2', label: 'L2', status: 'not_run', durationMs: null, besideTurn: true },
+    ]);
+  });
+
+  it('gives a message no length when only a check beside it was seen', () => {
+    const tracker = new TurnPerformanceTracker();
+    tracker.observe(event({
+      traceId: 'message-1',
+      stage: 'cogsec_local_screening',
+      besideTurn: true,
+      monotonicAtMs: 900,
+      timestampMs: 1_800,
+      durationMs: 850,
+    }));
+
+    expect(tracker.recentWaterfalls()[0]).toMatchObject({
+      totalObservedMs: 0,
+      observedAtMs: 1_800,
+    });
+  });
+
   it('keys identical shared-room message ids by companion without cross-companion leakage', () => {
     const tracker = new TurnPerformanceTracker();
     for (const [companionId, durationMs] of [['companion-a', 5], ['companion-b', 50]] as const) {
@@ -259,6 +331,22 @@ describe('parseTurnPerformanceEvent', () => {
     });
     expect(parsed.stageStatus).toBe('not_run');
     expect(parsed.durationMs).toBeUndefined();
+  });
+
+  it('accepts a stage that ran beside the turn', () => {
+    const beside = {
+      schemaVersion: 1,
+      traceId: 'message-1',
+      stage: 'cogsec_local_screening',
+      stageStatus: 'observed',
+      monotonicAtMs: 100,
+      timestampMs: 200,
+      durationMs: 5,
+      besideTurn: true,
+    };
+    expect(parseTurnPerformanceEvent(beside)).toEqual(beside);
+    expect(() => parseTurnPerformanceEvent({ ...beside, besideTurn: 'yes' }))
+      .toThrow('besideTurn must be a boolean');
   });
 
   it('rejects a skipped stage carrying a misleading zero duration', () => {

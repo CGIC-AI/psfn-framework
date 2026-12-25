@@ -1,5 +1,16 @@
-import type { IntakeScreeningService } from '../../../core/cogsec/intake/screening.js';
+import type {
+  IntakeScreeningResult,
+  IntakeScreeningService,
+} from '../../../core/cogsec/intake/screening.js';
 import type { McpCogSecScreeningPort } from './broker.js';
+
+/** A layer that could not finish leaves no result, whatever the layers before it said. */
+function readFinding(finished: IntakeScreeningResult | null): 'passed' | 'flagged' | null {
+  if (!finished) return null;
+  const { l2, l3 } = finished.observability.semanticTrace;
+  if (l2.status === 'failed_closed' || l3.status === 'failed_closed') return null;
+  return finished.action === 'pass' ? 'passed' : 'flagged';
+}
 
 export function createMcpCogSecScreeningPort(
   screeningFor: (companionId: string) => IntakeScreeningService | null,
@@ -23,6 +34,7 @@ export function createMcpCogSecScreeningPort(
       return {
         effectiveText: result.effectiveText,
         withheld: result.withheld,
+        ...(result.observation ? { observation: result.observation.then(readFinding) } : {}),
       };
     },
     async screenDynamicOutput(input) {

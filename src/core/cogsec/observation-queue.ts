@@ -14,6 +14,9 @@ import { toErrorMessage } from '../../shared/utils/errors.js';
 
 const log = createComponentLogger('CogSecObservation');
 
+/** How long a stopping process waits for work that only watches. */
+export const OBSERVATION_SHUTDOWN_GRACE_MS = 1_000;
+
 export interface ObservationQueueOptions<Purpose extends string = string> {
   /** Waiting and running observations together; one more is dropped and logged. */
   maxItems: number;
@@ -33,20 +36,22 @@ export interface ObservationQueueOptions<Purpose extends string = string> {
 export interface ObservationQueue<Purpose extends string = string> {
   /**
    * Starts `observe` once the caller has moved on. Never rejects: null means
-   * the observation was dropped or failed. The log says which, and names the
-   * envelope it belongs to.
+   * the observation was dropped, failed or left behind. The log says which, and
+   * names the envelope it belongs to, or the turn.
    */
   run<T>(
     purpose: Purpose,
     observe: () => Promise<T>,
     bytes?: number,
     envelopeId?: string,
+    turnId?: string,
   ): Promise<T | null>;
-  /** Resolves once no observation is waiting or running. */
-  settled(): Promise<void>;
+  /** Resolves once no observation is waiting or running: false after `close`. */
+  settled(): Promise<boolean>;
   /**
-   * For shutdown: takes nothing new and waits at most `graceMs` for the rest.
-   * What has not started by then never does.
+   * For shutdown: takes nothing new, waits at most `graceMs` for the rest and
+   * then gives up on it; what has not started by then never does. Those who wait
+   * for an observation get to act on its end before this resolves.
    */
   close(graceMs: number): Promise<void>;
 }
@@ -57,20 +62,33 @@ export function createObservationQueue<Purpose extends string = string>(
   const execute: NonNullable<ObservationQueueOptions['execute']> = options.execute
     ?? (observe => observe());
   const owner = options.companionId ? { companionId: options.companionId } : {};
-  const open = new Set<Promise<unknown>>();
+  /** Open observations, each with the way to give up on it. */
+  const open = new Map<Promise<unknown>, () => void>();
   let last: Promise<unknown> = Promise.resolve();
   let openBytes = 0;
   let dropped = 0;
   let closing: Promise<void> | undefined;
   let leftBehind = false;
 
-  const settled = async (): Promise<void> => {
-    while (open.size > 0) await Promise.all(open);
+  const settled = async (): Promise<boolean> => {
+    while (open.size > 0) await Promise.all(open.keys());
+    return !closing;
   };
 
   return {
-    run(purpose, observe, bytes = 0, envelopeId) {
-      const subject = { purpose, ...owner, ...(envelopeId ? { envelopeId } : {}) };
+    run<T>(
+      purpose: Purpose,
+      observe: () => Promise<T>,
+      bytes = 0,
+      envelopeId?: string,
+      turnId?: string,
+    ): Promise<T | null> {
+      const subject = {
+        purpose,
+        ...owner,
+        ...(envelopeId ? { envelopeId } : {}),
+        ...(turnId ? { turnId } : {}),
+      };
       if (closing || open.size >= options.maxItems || openBytes + bytes > options.maxBytes) {
         dropped += 1;
         const reason = closing ? 'shutting_down' : 'queue_full';
@@ -85,9 +103,15 @@ export function createObservationQueue<Purpose extends string = string>(
         return Promise.resolve(null);
       }
       openBytes += bytes;
+      const end = Promise.withResolvers<T | null>();
+      const item = end.promise.finally(() => {
+        openBytes -= bytes;
+        open.delete(item);
+      });
+      open.set(item, () => { end.resolve(null); });
       // The macrotask lets the caller use its answer before a scan takes the
       // event loop.
-      const item = last
+      last = last
         .then(() => nextMacrotask())
         .then(() => (leftBehind ? null : execute(observe)))
         .catch((error: unknown) => {
@@ -95,21 +119,21 @@ export function createObservationQueue<Purpose extends string = string>(
           if (!closing) options.onLost?.(purpose, 'failed', toErrorMessage(error));
           return null;
         })
-        .finally(() => {
-          openBytes -= bytes;
-          open.delete(item);
-        });
-      last = item;
-      open.add(item);
+        .then(end.resolve);
       return item;
     },
     settled,
     close(graceMs) {
-      closing ??= Promise.race([settled(), delay(graceMs, undefined, { ref: false })]).then(() => {
+      closing ??= open.size === 0 ? Promise.resolve() : Promise.race([
+        settled(),
+        delay(graceMs, undefined, { ref: false }),
+      ]).then(async () => {
         leftBehind = true;
         if (open.size > 0) {
           log.warn('CogSec observations left behind at shutdown', { ...owner, openItems: open.size });
+          for (const giveUp of open.values()) giveUp();
         }
+        await nextMacrotask();
       });
       return closing;
     },

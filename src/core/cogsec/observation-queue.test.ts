@@ -112,6 +112,17 @@ describe('createObservationQueue', () => {
     ]);
   });
 
+  it('names the turn of what it loses where there is no envelope', async () => {
+    const written = vi.spyOn(logger, 'write');
+    const queue = createObservationQueue({ ...UNBOUNDED, maxItems: 0 });
+
+    await queue.run('delivery', async () => 'never', 0, undefined, 'turn-1');
+
+    const lines = written.mock.calls.map(([info]) => info as Record<string, unknown>);
+    written.mockRestore();
+    expect(lines).toEqual([expect.objectContaining({ purpose: 'delivery', turnId: 'turn-1' })]);
+  });
+
   it('gives a shared pool one observation at a time', async () => {
     const first = controlled('first');
     const execute = vi.fn(<T>(observe: () => Promise<T>) => observe());
@@ -141,13 +152,47 @@ describe('createObservationQueue', () => {
     expect(seen).toEqual(['first', 'second']);
   });
 
-  it('does not hold up a shutdown and takes nothing new afterwards', async () => {
+  it('tells whoever waits for room whether there will be any', async () => {
+    const queue = createObservationQueue(UNBOUNDED);
+    await expect(queue.settled()).resolves.toBe(true);
+
+    const closed = queue.close(60_000);
+
+    await expect(queue.settled()).resolves.toBe(false);
+    await closed;
+  });
+
+  it('lets whoever waits for an observation act on its end before a shutdown goes on', async () => {
+    const queue = createObservationQueue(UNBOUNDED);
+    let written = false;
+    void queue.run('message', async () => 'checked').then(async () => {
+      for (let step = 0; step < 20; step += 1) await Promise.resolve();
+      written = true;
+    });
+
+    await queue.close(1_000);
+
+    expect(written).toBe(true);
+  });
+
+  it('takes no time for a shutdown when nothing is open', async () => {
+    let nextTurn = false;
+    setImmediate(() => { nextTurn = true; });
+
+    await createObservationQueue(UNBOUNDED).close(1_000);
+
+    expect(nextTurn).toBe(false);
+  });
+
+  it('does not hold up a shutdown, ends what is still open and takes nothing new afterwards', async () => {
     const queue = createObservationQueue(UNBOUNDED);
     const hanging = vi.fn(() => new Promise<string>(() => undefined));
-    void queue.run('image', hanging);
+    const ends: unknown[] = [];
+    void queue.run('image', hanging).then(end => { ends.push(end); });
     await vi.waitFor(() => { expect(hanging).toHaveBeenCalled(); });
 
     await queue.close(1);
+    expect(ends).toEqual([null]);
     const late = vi.fn(async () => 'late');
     await expect(queue.run('message', late)).resolves.toBeNull();
 

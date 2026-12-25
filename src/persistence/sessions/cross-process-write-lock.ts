@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { createComponentLogger } from '../../shared/logger.js';
+import { sleep } from '../../shared/utils/timing.js';
 import {
   assertCrossProcessLockHeartbeat,
   startCrossProcessLockHeartbeat,
@@ -225,6 +226,37 @@ function clearStaleLock(lockPath: string, staleMs: number): boolean {
   }
 
   return removeLockInstance(lockPath, observed);
+}
+
+/** Whether the lock, or a reclaimer moving it out of the way, makes others wait. */
+function isHeld(lockPath: string, staleMs: number): boolean {
+  if (!existsSync(dirname(lockPath))) return false;
+  const staleAfterMs = Math.max(staleMs, MIN_TOKENIZED_STALE_MS);
+  const isFresh = (path: string, time: 'mtimeMs' | 'ctimeMs'): boolean => {
+    const stats = statSync(path, { throwIfNoEntry: false });
+    return stats !== undefined && Date.now() - stats[time] <= staleAfterMs;
+  };
+  return isFresh(lockPath, 'mtimeMs')
+    || reclaimTombstonePaths(lockPath).some(path => isFresh(path, 'ctimeMs'));
+}
+
+/**
+ * Resolves once nobody holds the lock. `withCrossProcessWriteLock` puts the
+ * thread to sleep while it waits, and with it everybody else on the event loop.
+ * Work that nobody waits for comes here first, so that it finds the lock free.
+ */
+export async function untilCrossProcessWriteLockFree(
+  lockPath: string,
+  options: Omit<CrossProcessWriteLockOptions, 'assertCanContinue'>,
+): Promise<void> {
+  // What a crashed holder left behind can be cleared only once it is stale.
+  const deadline = Date.now() + options.staleMs + options.timeoutMs;
+  while (isHeld(lockPath, options.staleMs)) {
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for the cross-process write lock at ${lockPath}`);
+    }
+    await sleep(options.pollMs);
+  }
 }
 
 export function withCrossProcessWriteLock<T>(

@@ -8,11 +8,12 @@ import type { ConversationScope } from '../../session/conversation-scope.js';
 import type { IntakeChatBodyChannelClass } from '../../../system/config/intake-policy-config.js';
 import type { CogSecStructuralSurface } from '../../../shared/contracts/cogsec-mode.js';
 import { createComponentLogger } from '../../../shared/logger.js';
+import { toErrorMessage } from '../../../shared/utils/errors.js';
 import {
   parseMessageAddressingMetadata,
   type MessageAddressingMetadata,
 } from '../../../shared/contracts/message-addressing.js';
-import type { IntakeScreeningService } from './screening.js';
+import type { IntakeScreeningResult, IntakeScreeningService } from './screening.js';
 
 const log = createComponentLogger('ChatMessageIntakeScreening');
 
@@ -79,6 +80,8 @@ function resolveChatCogSecSurface(
 /**
  * Screens a prompt-bearing chat body at the channel boundary and returns the
  * effective content plus the snapshot that must travel with that exact body.
+ * A check that throws fails the caller; only in global shadow the message goes
+ * through, without a snapshot.
  */
 export async function screenChatMessageBody(
   input: ScreenChatMessageBodyInput,
@@ -122,26 +125,37 @@ export async function screenChatMessageBody(
 
   const cogSecSurface = resolveChatCogSecSurface(input, chatBodyContext);
 
-  const screened = await input.screening.screen(input.content, {
-    sourceClass: input.sourceClass,
-    origin: { ref: `${input.surface}:${input.channelId}:${input.messageId}` },
-    scope: 'context',
-    subject: { kind: 'body' },
-    sourceChannelId: input.channelId,
-    sourceMessageId: input.messageId,
-    surface: cogSecSurface,
-    ...(canonicalContactId
-      ? { canonicalContactId }
-      : {}),
-    ...(input.channelPrivacy ? { channelPrivacy: input.channelPrivacy } : {}),
-    ...(chatBodyContext ? { chatBodyContext } : {}),
-    timing: {
-      traceId: input.messageId,
-      requestId: input.messageId,
+  let screened: IntakeScreeningResult;
+  try {
+    screened = await input.screening.screen(input.content, {
+      sourceClass: input.sourceClass,
+      origin: { ref: `${input.surface}:${input.channelId}:${input.messageId}` },
+      scope: 'context',
+      subject: { kind: 'body' },
+      sourceChannelId: input.channelId,
+      sourceMessageId: input.messageId,
+      surface: cogSecSurface,
+      ...(canonicalContactId
+        ? { canonicalContactId }
+        : {}),
+      ...(input.channelPrivacy ? { channelPrivacy: input.channelPrivacy } : {}),
+      ...(chatBodyContext ? { chatBodyContext } : {}),
+      timing: {
+        traceId: input.messageId,
+        requestId: input.messageId,
+        channelId: input.channelId,
+        channelType: input.surface,
+      },
+    });
+  } catch (error) {
+    if (input.screening.globalMode !== 'shadow') throw error;
+    log.error('Message check failed in shadow mode; the message goes through', {
       channelId: input.channelId,
-      channelType: input.surface,
-    },
-  });
+      messageId: input.messageId,
+      error: toErrorMessage(error),
+    });
+    return { content: input.content, snapshot: null };
+  }
 
   return {
     content: screened.effectiveText,

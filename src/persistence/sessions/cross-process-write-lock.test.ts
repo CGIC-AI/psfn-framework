@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import {
   removeLockInstance,
+  untilCrossProcessWriteLockFree,
   withCrossProcessWriteLock,
   type LockInstanceIdentity,
 } from './cross-process-write-lock.js';
@@ -200,6 +201,58 @@ describe('withCrossProcessWriteLock', () => {
     })).toThrow(/lock ownership was lost/);
     // Our release must NOT have removed the sibling's live lock.
     expect(existsSync(lockPath)).toBe(true);
+  });
+});
+
+describe('untilCrossProcessWriteLockFree', () => {
+  let dir: string;
+  let lockPath: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'psfn-write-lock-free-'));
+    lockPath = join(dir, 'fixture.json.lock');
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['the lock of a holder at work', () => lockPath],
+    ['a lock that is being moved out of the way', () => `${lockPath}.reclaim-1-sibling`],
+  ])('waits for %s and leaves the event loop to others', async (_name, blocker) => {
+    mkdirSync(blocker());
+    let free = false;
+    const waiting = untilCrossProcessWriteLockFree(lockPath, OPTIONS).then(() => { free = true; });
+    for (let turn = 0; turn < 3; turn += 1) {
+      await new Promise(resolve => setTimeout(resolve, OPTIONS.pollMs));
+    }
+    expect(free).toBe(false);
+
+    rmSync(blocker(), { recursive: true });
+    await waiting;
+    expect(withCrossProcessWriteLock(lockPath, OPTIONS, () => 'written')).toBe('written');
+  });
+
+  it('needs neither a lock nor its directory', async () => {
+    await untilCrossProcessWriteLockFree(lockPath, OPTIONS);
+    await untilCrossProcessWriteLockFree(join(dir, 'missing', 'fixture.lock'), OPTIONS);
+  });
+
+  it('does not wait for a holder that has crashed', async () => {
+    mkdirSync(lockPath);
+    backdate(lockPath, 3_600);
+    await untilCrossProcessWriteLockFree(lockPath, OPTIONS);
+  });
+
+  it('gives up on a lock that is renewed for ever', async () => {
+    mkdirSync(lockPath);
+    backdate(lockPath, -3_600);
+    await expect(untilCrossProcessWriteLockFree(lockPath, {
+      pollMs: 1,
+      staleMs: 1,
+      timeoutMs: 1,
+    })).rejects.toThrow('Timed out waiting for the cross-process write lock');
   });
 });
 

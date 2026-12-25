@@ -30,7 +30,13 @@ import {
   stripCanaryCarrier,
   type CanaryScanResult,
 } from '../../core/cogsec/canary/egress-scan.js';
-import type { CogSecEventStore } from '../../core/cogsec/events.js';
+import type { CogSecCreateEventInput, CogSecEventStore } from '../../core/cogsec/events.js';
+import {
+  createObservationQueue,
+  OBSERVATION_SHUTDOWN_GRACE_MS,
+} from '../../core/cogsec/observation-queue.js';
+import { settledOrAborted } from '../../shared/utils/abort-signal.js';
+import { sleep } from '../../shared/utils/timing.js';
 import type { IntakeFirewallMode } from '../../system/config/intake-policy-config.js';
 import { isIntakeEnforcingMode } from '../../system/config/intake-policy-config.js';
 
@@ -42,7 +48,7 @@ export interface CanaryEgressGuardDeps {
   /** Canonical global CogSec mode; shadow observes, boundary/strict hold. */
   mode?: IntakeFirewallMode;
   /** Absent ⇒ the guard still HOLDS leaks, but records no durable CogSec event. */
-  cogSecEvents?: Pick<CogSecEventStore, 'createEvent'>;
+  cogSecEvents?: Pick<CogSecEventStore, 'createEvent' | 'untilWritable'>;
   log?: CanaryEgressGuardLogger;
   /** Optional audit hook (records a HELD decision alongside the normal trail). */
   recordAudit?: (entry: {
@@ -84,6 +90,8 @@ export interface CanaryEgressGuard {
     text: string;
     token: string | undefined;
   }): { forward: boolean };
+  /** For shutdown: writes the events shadow has put off. */
+  close(): Promise<void>;
 }
 
 function resolveSourceChannelId(method: string, params: unknown): string {
@@ -110,8 +118,16 @@ function resolveSourceChannelId(method: string, params: unknown): string {
  * evicted tail only weakens split-frame detection for the evicted stream (a
  * whole-frame token is still caught, and the final completion result is
  * independently scanned), so a hostile flood cannot grow memory unboundedly.
+ * The events shadow puts off have the same bound.
  */
 const MAX_TRACKED_STREAM_STATES = 512;
+
+/**
+ * How long shadow puts an event off. A write rewrites the whole event file on
+ * the event loop, and a message still needs that for its audit row and its way
+ * to the channel after the guard has let it go.
+ */
+const EVENT_FOLLOWS_AFTER_MS = 1_000;
 
 /** The calm, operator-reviewed message the companion sees for a held action. */
 export const CANARY_HELD_NOTICE = INTAKE_FIREWALL_NOTICE_TEMPLATES.sinkHeld;
@@ -128,6 +144,31 @@ export function createCanaryEgressGuard(deps: CanaryEgressGuardDeps): CanaryEgre
     return isIntakeEnforcingMode(mode)
       ? `${subject} matched the session integrity marker and was held for review.`
       : `${subject} matched the session integrity marker in shadow mode and was allowed.`;
+  };
+  const writeEvent = (method: string, event: CogSecCreateEventInput): void => {
+    try {
+      deps.cogSecEvents?.createEvent(event);
+    } catch (error) {
+      // Holding the action is what matters; a failed audit event is loud, not
+      // fatal to the hold.
+      deps.log?.warn('Failed to record canary egress CogSec event', {
+        method,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+  const stopping = new AbortController();
+  const lateEvents = createObservationQueue<'canary_event'>({
+    maxItems: MAX_TRACKED_STREAM_STATES,
+    maxBytes: Infinity,
+  });
+  const writeEventLater = (method: string, event: CogSecCreateEventInput): void => {
+    const messageIsOut = sleep(EVENT_FOLLOWS_AFTER_MS);
+    void lateEvents.run('canary_event', async () => {
+      await settledOrAborted(messageIsOut, stopping.signal);
+      await deps.cogSecEvents?.untilWritable();
+      writeEvent(method, event);
+    });
   };
   const recordLeak = (
     method: string,
@@ -147,26 +188,18 @@ export function createCanaryEgressGuard(deps: CanaryEgressGuardDeps): CanaryEgre
         ? { canaryEgressHeld: true, reason: scan.reason }
         : { canaryEgressWouldHold: true, reason: scan.reason },
     });
-    if (!deps.cogSecEvents) return;
-    try {
-      deps.cogSecEvents.createEvent({
-        type: 'prompt_injection',
-        severity: 'high',
-        status: 'open',
-        sourceChannelId: resolveSourceChannelId(method, params),
-        actor: 'cogsec:canary-egress',
-        actions: [],
-        sealedForensicPayloadHashes: [tokenHash],
-        safeAgentSummary: surfaceSummary(surface, method),
-      });
-    } catch (error) {
-      // Holding the action is what matters; a failed audit event is loud, not
-      // fatal to the hold.
-      deps.log?.warn('Failed to record canary egress CogSec event', {
-        method,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    const event: CogSecCreateEventInput = {
+      type: 'prompt_injection',
+      severity: 'high',
+      status: 'open',
+      sourceChannelId: resolveSourceChannelId(method, params),
+      actor: 'cogsec:canary-egress',
+      actions: [],
+      sealedForensicPayloadHashes: [tokenHash],
+      safeAgentSummary: surfaceSummary(surface, method),
+    };
+    if (isIntakeEnforcingMode(mode)) writeEvent(method, event);
+    else writeEventLater(method, event);
   };
 
   // d269: per-request streamed-reply scan state. `tail` keeps the last
@@ -280,6 +313,11 @@ export function createCanaryEgressGuard(deps: CanaryEgressGuardDeps): CanaryEgre
         });
       }
       return { forward: !isIntakeEnforcingMode(mode) };
+    },
+
+    async close() {
+      stopping.abort();
+      await lateEvents.close(OBSERVATION_SHUTDOWN_GRACE_MS);
     },
   };
 }

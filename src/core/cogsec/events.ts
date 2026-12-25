@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { withCrossProcessWriteLock } from '../../persistence/sessions/cross-process-write-lock.js';
+import {
+  untilCrossProcessWriteLockFree,
+  withCrossProcessWriteLock,
+} from '../../persistence/sessions/cross-process-write-lock.js';
 import { writeJsonAtomic } from '../../shared/utils/fs.js';
 import { isRecord } from '../../shared/utils/types.js';
 import type {
@@ -797,6 +800,14 @@ export class CogSecEventStore {
     this.filePath = filePath;
     this.now = options.now ?? (() => new Date());
     this.state = this.load();
+  }
+
+  /**
+   * Resolves once no other process holds the write lock. Every write puts the
+   * thread to sleep for it; a writer that nobody waits for asks here first.
+   */
+  untilWritable(): Promise<void> {
+    return untilCrossProcessWriteLockFree(`${this.filePath}.lock`, COGSEC_EVENT_LOCK_OPTIONS);
   }
 
   createEvent(input: CogSecCreateEventInput): CogSecEvent {

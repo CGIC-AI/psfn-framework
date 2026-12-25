@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -53,6 +53,17 @@ describe('CogSecEventStore', () => {
       'cogsec_20260701T000001Z_second',
       'cogsec_20260701T000000Z_first',
     ]);
+  });
+
+  it('waits for another writer without holding up everybody else', async () => {
+    const path = resolveCogSecEventsPath(makeTempRoot());
+    const lockOfAnotherWriter = `${path}.lock`;
+    mkdirSync(lockOfAnotherWriter, { recursive: true });
+    setImmediate(() => { rmSync(lockOfAnotherWriter, { recursive: true }); });
+
+    await new CogSecEventStore(path).untilWritable();
+
+    expect(existsSync(lockOfAnotherWriter)).toBe(false);
   });
 
   it('atomically correlates deterministic recurrence across store instances', () => {

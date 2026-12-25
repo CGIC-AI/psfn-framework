@@ -1968,13 +1968,6 @@
       "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
-      "file": "src/boundary/gateway/methods/web.ts",
-      "name": "screenWebContent.$call:truncation:slice.arg1#2",
-      "value": "2048",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
       "file": "src/boundary/gateway/methods/world.ts",
       "name": "MAX_MOVE_WAIT_MS",
       "value": "15_000",

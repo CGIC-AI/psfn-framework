@@ -6,7 +6,11 @@ import type { CompanionId } from '../../../shared/routing/companion-id.js';
 import type { IntakeScreeningService } from '../../../core/cogsec/intake/screening.js';
 import type { CogSecMode, IntakeEnforcementPosture } from '../../../shared/contracts/cogsec-mode.js';
 import type { IntakeQuarantineStore } from '../../../core/cogsec/intake/quarantine-store.js';
-import { createObservationQueue } from '../../../core/cogsec/observation-queue.js';
+import {
+  createObservationQueue,
+  OBSERVATION_SHUTDOWN_GRACE_MS,
+  type ObservationQueue,
+} from '../../../core/cogsec/observation-queue.js';
 import type { IntakeSourceClass } from '../../../shared/contracts/intake-envelope.js';
 import { loadIntakePolicyConfig } from '../../../system/config/intake-policy-config.js';
 import {
@@ -19,10 +23,10 @@ import {
   composeGatewayIntakeScreening,
   type GatewayIntakeScreeningComposition,
 } from './compose-screening.js';
+import { createObservingArtifactGuard } from './observing-artifact-guard.js';
 import {
   createObservingIntakeScreeningService,
   createObservingVisionIntakeScreener,
-  type IntakeObservationQueue,
 } from './observing-screening.js';
 import {
   createPooledIntakeScreeningService,
@@ -38,8 +42,6 @@ import {
  * as the largest single request the gateway takes from it.
  */
 const MAX_OBSERVED_BYTES = GATEWAY_RPC_MAX_FRAME_BYTES;
-/** How long a stopping gateway waits for checks that only watch. */
-const OBSERVATION_SHUTDOWN_GRACE_MS = 1_000;
 
 type BaseCompositionInput = Parameters<typeof composeGatewayIntakeScreening>[0];
 type QuarantineExpiredEvent = Parameters<
@@ -350,15 +352,6 @@ export async function composeGatewayIntakeScreeningRuntime(
   const quarantineStores = compositions
     .map(composition => composition.quarantine)
     .filter((store): store is IntakeQuarantineStore => store !== null);
-  const quarantinedArtifactGuard = multiCompanion
-    ? createUnionQuarantinedArtifactAccessGuard({
-        stores: quarantineStores,
-        mode,
-      })
-    : createQuarantinedArtifactAccessGuard({
-        store: singleComposition!.quarantine!,
-        mode,
-      });
 
   // ── Fleet-wide bounded screening pool (psfn-framework-yxz0z.4) ──
   // ONE pool spans every companion so the operator-owned worker bound limits
@@ -384,7 +377,27 @@ export async function composeGatewayIntakeScreeningRuntime(
         }
       : {}),
   });
-  const observationQueues: IntakeObservationQueue[] = [];
+  const observationQueues: Array<Pick<ObservationQueue, 'close'>> = [];
+  const composeArtifactGuard = (): QuarantinedArtifactAccessGuard => {
+    if (globalMode === 'shadow') {
+      const observations = createObservationQueue<'file_access'>({
+        maxItems: screeningPolicy.screeningPool.maxQueueDepth,
+        maxBytes: MAX_OBSERVED_BYTES,
+      });
+      observationQueues.push(observations);
+      return createObservingArtifactGuard({ stores: quarantineStores, observations });
+    }
+    return multiCompanion
+      ? createUnionQuarantinedArtifactAccessGuard({
+          stores: quarantineStores,
+          mode,
+        })
+      : createQuarantinedArtifactAccessGuard({
+          store: singleComposition!.quarantine!,
+          mode,
+        });
+  };
+  const quarantinedArtifactGuard = composeArtifactGuard();
   const serve = (
     composition: GatewayIntakeScreeningComposition,
     streamKey: string,

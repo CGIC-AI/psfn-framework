@@ -2,7 +2,7 @@
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fromAny } from '@total-typescript/shoehorn';
 import {
@@ -21,6 +21,10 @@ import type { IntakeFirewallMode } from '../../../system/config/intake-policy-co
 import { createCompanionId } from '../../../shared/routing/companion-id.js';
 import { createDefaultDecisionBackendSettings } from '../../../system/config/decision-backend-config.js';
 import { createIntakeQuarantineStore } from '../../../core/cogsec/intake/quarantine-store.js';
+import {
+  clearDiagnosticLogRingBufferForTests,
+  getRecentDiagnosticLogRecords,
+} from '../../../shared/logger.js';
 import type { ProviderRuntime } from '../../../primitives/llm/provider-runtime.js';
 import { logger } from '../../../shared/logger.js';
 
@@ -954,6 +958,53 @@ describe('composeGatewayIntakeScreeningRuntime in global shadow', () => {
     } finally {
       vi.useRealTimers();
     }
+    await runtime.dispose();
+  });
+});
+
+describe('composeGatewayIntakeScreeningRuntime with a quarantine store that cannot be read', () => {
+  const composeWithBrokenStore = async (mode: IntakeFirewallMode) => {
+    const input = makeDataDirs(mode, false);
+    const runtime = await composeGatewayIntakeScreeningRuntime({
+      ...input,
+      multiCompanion: false,
+      screenerBackend: TEST_SCREENER_BACKEND,
+      screenerTestCompletion: unusedScreenerCompletion,
+      injectionBackendFactory: fakeInjectionBackendFactory,
+    });
+    const storePath = resolveIntakeQuarantinePath(input.companionDataDir);
+    mkdirSync(dirname(storePath), { recursive: true });
+    writeFileSync(storePath, '{');
+    return runtime;
+  };
+
+  it('shadow: answers before it looks, lets the file through and logs the fault', async () => {
+    const runtime = await composeWithBrokenStore('shadow');
+    const look = vi.spyOn(runtime.quarantineStores[0]!, 'listActiveArtifactPaths');
+    clearDiagnosticLogRingBufferForTests();
+
+    const verdict = runtime.quarantinedArtifactGuard!.check(
+      '/workspace/notes.md',
+      { via: 'gateway:fs.read' },
+    );
+
+    expect(verdict).toEqual({ withheld: false });
+    expect(look).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      expect(getRecentDiagnosticLogRecords()).toEqual([
+        expect.objectContaining({ level: 'error', component: 'QuarantinedArtifactObservation' }),
+      ]);
+    });
+    await runtime.dispose();
+  });
+
+  it.each(['boundary', 'strict'] as const)('%s: fails the access', async (mode) => {
+    const runtime = await composeWithBrokenStore(mode);
+
+    expect(() => runtime.quarantinedArtifactGuard!.check(
+      '/workspace/notes.md',
+      { via: 'gateway:fs.read' },
+    )).toThrow(/Failed to resolve or audit quarantined-artifact access/u);
     await runtime.dispose();
   });
 });

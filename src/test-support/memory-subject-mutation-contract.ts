@@ -13,6 +13,7 @@ type SubjectMutationStore = Pick<
   MemoryStorePort,
   | 'getById'
   | 'getMemorySubjectClassification'
+  | 'getMemorySubjectClassifications'
   | 'insertMemory'
   | 'mutateAuthorizedMemorySubjects'
   | 'persistAuthorizedMemoryWrite'
@@ -241,6 +242,34 @@ export function describeMemorySubjectMutationContract(
         });
         await expect(ids({ kind: 'superseded_detail', memoryId: 'ws-old', supersededBy: 'ws-new' }))
           .resolves.toEqual({ total: 0, ids: [] });
+      });
+    }, timeoutMs);
+
+    it('reads many classifications with the answers and the authorization of single reads', async () => {
+      await withStore(async (store) => {
+        const port = store as unknown as MemoryStorePort;
+        for (const id of ['own-1', 'own-2', 'own-deleted', 'own-replaced', 'own-new']) {
+          await store.insertMemory(memory(id, 'contact-a'), CONTRACT_EMBEDDING);
+        }
+        await store.insertMemory(memory('foreign', 'contact-b'), CONTRACT_EMBEDDING);
+        await store.updateMemory('own-deleted', { deletedAt: 1_700_000_100_000 });
+        await store.updateMemory('own-replaced', { supersededBy: 'own-new' });
+
+        const ids = ['own-1', 'foreign', 'missing', 'own-deleted', 'own-replaced', 'own-2', 'own-new'];
+        const viewer = createSubjectAuthorizedMemoryStore(port, { viewerContactId: 'contact-a' });
+        for (const [reader, readable] of [
+          [store, ids.filter(id => id !== 'missing')],
+          [viewer, ['own-1', 'own-2', 'own-new']],
+          [createSubjectAuthorizedMemoryStore(port, {}), []],
+        ] as const) {
+          const batch = await reader.getMemorySubjectClassifications([...ids, 'own-1', '']);
+          expect([...batch.keys()].sort()).toEqual([...readable].sort());
+          for (const id of ids) {
+            expect(batch.get(id)).toEqual(await reader.getMemorySubjectClassification(id));
+          }
+        }
+        expect([...(await store.getMemorySubjectClassifications([' own-1 '])).keys()]).toEqual(['own-1']);
+        expect((await store.getMemorySubjectClassifications([])).size).toBe(0);
       });
     }, timeoutMs);
 

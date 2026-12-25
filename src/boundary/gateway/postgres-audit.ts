@@ -18,7 +18,6 @@ const DEFAULT_ROTATION_CONFIG: AuditRotationConfig = {
   maxCount: 50_000,
 };
 
-const SIZE_PRUNE_BATCH = 100;
 
 export interface PostgresGatewayAuditStoreOptions {
   pool?: Pool;
@@ -176,7 +175,6 @@ class PostgresGatewayAuditStore implements GatewayAuditStorePort {
     if (!row) {
       throw new Error('Failed to insert audit entry');
     }
-    await this.enforceRotation(timestamp);
     return Number(row.id);
   }
 
@@ -278,57 +276,36 @@ class PostgresGatewayAuditStore implements GatewayAuditStorePort {
     await this.pruneBySize();
   }
 
+  /** Keeps the newest rows that fit the limit, and always the newest one. */
   private async pruneBySize(): Promise<void> {
-    let currentSize = await this.getApproximatePayloadSizeBytes();
-    while (currentSize > this.rotation.maxSizeBytes) {
-      const removableRows = (await this.countRows()) - 1;
-      if (removableRows <= 0) {
-        break;
-      }
-      const batchSize = Math.min(SIZE_PRUNE_BATCH, removableRows);
-      const result = await executeQuery(
-        this.pool,
-        `
-          DELETE FROM gateway_audit
-          WHERE id IN (
-            SELECT id
-            FROM gateway_audit
-            ORDER BY timestamp ASC, id ASC
-            LIMIT $1
-          )
-        `,
-        [batchSize],
-      );
-      if (result.rowCount === 0) {
-        break;
-      }
-      currentSize = await this.getApproximatePayloadSizeBytes();
-    }
-  }
-
-  private async getApproximatePayloadSizeBytes(): Promise<number> {
-    const row = await queryOne<{ bytes: number | string }>(
+    await executeQuery(
       this.pool,
       `
-        SELECT COALESCE(SUM(
-          LENGTH(method) +
-          LENGTH(decision) +
-          COALESCE(LENGTH(params_json), 0) +
-          COALESCE(LENGTH(error), 0) +
-          24
-        ), 0)::BIGINT AS bytes
-        FROM gateway_audit
+        DELETE FROM gateway_audit
+        WHERE id IN (
+          SELECT id
+          FROM (
+            SELECT
+              id,
+              ROW_NUMBER() OVER newest_first AS position,
+              SUM(
+                LENGTH(method) +
+                LENGTH(decision) +
+                COALESCE(LENGTH(params_json), 0) +
+                COALESCE(LENGTH(error), 0) +
+                24
+              ) OVER newest_first AS bytes_kept
+            FROM gateway_audit
+            WINDOW newest_first AS (
+              ORDER BY timestamp DESC, id DESC
+              ROWS UNBOUNDED PRECEDING
+            )
+          ) AS sized
+          WHERE position > 1 AND bytes_kept > $1
+        )
       `,
+      [this.rotation.maxSizeBytes],
     );
-    return row ? Number(row.bytes) : 0;
-  }
-
-  private async countRows(): Promise<number> {
-    const row = await queryOne<{ cnt: number | string }>(
-      this.pool,
-      `SELECT COUNT(*)::INTEGER AS cnt FROM gateway_audit`,
-    );
-    return row ? Number(row.cnt) : 0;
   }
 }
 

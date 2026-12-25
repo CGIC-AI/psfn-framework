@@ -373,8 +373,11 @@ to the `gateway_audit` table:
   back as `AUTONOMOUS_TIER_REQUIRED` (preserving the historical autonomous-tier
   meaning); an unknown persisted decision throws.
 - **Rotation**: defaults are 10 MiB max payload, 30 days max age, and 50 000 max
-  rows; `enforceRotation` deletes by age, then by count, then prunes by size in
-  batches of 100 until under the byte budget.
+  rows; `enforceRotation` deletes by age, then by count, then keeps the
+  newest rows that fit the byte budget (always at least one). The gateway runs it at start and
+  then on `scheduler.json` `backgroundMaintenance.intervalMs`
+  (`src/boundary/gateway/audit-rotation.ts`), never inside an audited call, so
+  the table can pass a limit between two runs.
 
 Wiring: the gateway server calls `auditStore.append({method, decision, params})`
 for every RPC/policy method and `auditStore.complete(id, durationMs, error)` when

@@ -17,6 +17,7 @@ import {
   resolveGatewayReceiptStoreTargets,
 } from './intake/receipt-store-targets.js';
 import type { ResolvedCompanionDatabaseTopology } from '../../system/config/companion-database-config.js';
+import type { GatewayAuditStorePort } from './audit-port.js';
 import { createPostgresGatewayAuditStore } from './postgres-audit.js';
 import type { GatewayBootstrapInput } from './bootstrap-input.js';
 import { createGatewayPrivilegedServiceRegistry } from './privileged-services.js';
@@ -120,6 +121,8 @@ export interface GatewayPrivilegedCore {
   /** Native external MCP client runtime; null broker when every server is disabled. */
   mcp: McpGatewayRuntime;
   auditDb: null;
+  /** The gateway entrypoint owns the rotation lane of this store. */
+  auditStore: GatewayAuditStorePort;
   createGatewayServer(input: {
     discordAdapter: ChannelOutboundDock;
     telegramDock?: ChannelOutboundDock;
@@ -580,6 +583,7 @@ export async function buildGatewayPrivilegedCore(
     intakeScreening,
     mcp,
     auditDb: null,
+    auditStore,
     createGatewayServer: ({
       discordAdapter,
       telegramDock,

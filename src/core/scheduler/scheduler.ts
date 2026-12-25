@@ -285,6 +285,8 @@ export interface SchedulerRuntimeOptions {
    * run concurrently with itself. Absent, handlers run unbounded.
    */
   taskBudgetMs?: number;
+  /** The wake timer alone does not keep the process alive. */
+  unrefWakeTimer?: boolean;
 }
 
 /** Error text recorded on an attempt that outlived the scheduler task budget. */
@@ -304,6 +306,7 @@ export class Scheduler {
   private runProtectedTask?: SchedulerRuntimeOptions['runProtectedTask'];
   private healthEventSource?: HealthEventSource;
   private taskBudgetMs?: number;
+  private readonly unrefWakeTimer: boolean;
   private tasks = new Map<string, RuntimeScheduledTask>();
   /** Budget-failed attempts still settling, keyed by task id (never on the entry). */
   private overdueAttempts = new Map<string, OverdueAttempt>();
@@ -327,6 +330,7 @@ export class Scheduler {
     this.onEligibilityDecision = runtimeOptions.onEligibilityDecision;
     this.runProtectedTask = runtimeOptions.runProtectedTask;
     this.healthEventSource = runtimeOptions.healthEventSource;
+    this.unrefWakeTimer = runtimeOptions.unrefWakeTimer ?? false;
     if (runtimeOptions.taskBudgetMs !== undefined) {
       if (!Number.isSafeInteger(runtimeOptions.taskBudgetMs) || runtimeOptions.taskBudgetMs <= 0) {
         throw new Error('Scheduler taskBudgetMs must be a positive safe integer');
@@ -591,6 +595,7 @@ export class Scheduler {
           this.armNextWake(Date.now());
         });
     }, delay);
+    if (this.unrefWakeTimer) this.tickTimer.unref();
   }
 
   async stop(): Promise<void> {

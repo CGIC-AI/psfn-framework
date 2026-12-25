@@ -20,6 +20,7 @@ interface AuditRow {
 }
 
 class FakeAuditPool {
+  readonly statements: string[] = [];
   private rows: AuditRow[] = [];
   private nextId = 1;
 
@@ -31,6 +32,7 @@ class FakeAuditPool {
 
   async query<Row>(text: string, values: readonly unknown[] = []): Promise<QueryResult<Row>> {
     const normalized = text.replace(/\s+/g, ' ').trim();
+    this.statements.push(normalized);
 
     if (normalized.startsWith('INSERT INTO gateway_audit')) {
       const [timestamp, method, decision, paramsJson, durationMs, error] = values as [
@@ -80,29 +82,22 @@ class FakeAuditPool {
       return { rows: [], rowCount: before - this.rows.length };
     }
 
-    if (normalized.includes('DELETE FROM gateway_audit') && normalized.includes('ORDER BY timestamp ASC, id ASC LIMIT $1')) {
-      const [limit] = values as [number];
-      const ordered = [...this.rows].sort((left, right) => left.timestamp - right.timestamp || left.id - right.id);
-      const removeIds = new Set(ordered.slice(0, limit).map(row => row.id));
+    if (normalized.includes('DELETE FROM gateway_audit') && normalized.includes('bytes_kept > $1')) {
+      const [maxBytes] = values as [number];
+      let bytes = 0;
       const before = this.rows.length;
-      this.rows = this.rows.filter(row => !removeIds.has(row.id));
+      this.rows = [...this.rows]
+        .sort((left, right) => right.timestamp - left.timestamp || right.id - left.id)
+        .filter((row, index) => {
+          bytes += row.method.length + row.decision.length
+            + (row.paramsJson?.length ?? 0) + (row.error?.length ?? 0) + 24;
+          return index === 0 || bytes <= maxBytes;
+        });
       return { rows: [], rowCount: before - this.rows.length };
     }
 
     if (normalized.startsWith('SELECT COUNT(*)::INTEGER AS cnt FROM gateway_audit')) {
       return { rows: [{ cnt: this.rows.length } as Row] };
-    }
-
-    if (normalized.includes('COALESCE(SUM(') && normalized.includes('FROM gateway_audit')) {
-      const bytes = this.rows.reduce((total, row) => (
-        total
-        + row.method.length
-        + row.decision.length
-        + (row.paramsJson?.length ?? 0)
-        + (row.error?.length ?? 0)
-        + 24
-      ), 0);
-      return { rows: [{ bytes } as Row] };
     }
 
     if (normalized.includes('FROM gateway_audit') && normalized.includes('WHERE method = $1')) {
@@ -160,7 +155,7 @@ describe('postgres gateway audit adapter', () => {
     });
   });
 
-  it('logs, completes, and prunes audit entries', async () => {
+  it('appends with one insert and leaves pruning to rotation', async () => {
     const pool = new FakeAuditPool();
     const store = createPostgresGatewayAuditStoreFromPool(pool as never, {
       maxCount: 2,
@@ -187,6 +182,12 @@ describe('postgres gateway audit adapter', () => {
     expect(third).toBeGreaterThan(second);
 
     await store.complete(second, 150, 'approval denied');
+    expect(pool.statements.map(statement => statement.split(' ')[0])).toEqual([
+      'INSERT', 'INSERT', 'INSERT', 'UPDATE',
+    ]);
+    expect(await store.count()).toBe(3);
+
+    await store.enforceRotation();
 
     expect(await store.count()).toBe(2);
     const entries = await store.getRecent(10);

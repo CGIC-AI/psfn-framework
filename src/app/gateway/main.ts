@@ -56,6 +56,7 @@ import { hydrateSecretBearingConfig } from '../startup/support/secret-hydration.
 import { RUNTIME_MODE } from '../../system/lifecycle/runtime-mode.js';
 import { applyGatewayTlsConfig } from '../../boundary/gateway/tls.js';
 import { formatGatewayRpcEndpoint } from '../../boundary/gateway/transport.js';
+import { createGatewayAuditRotationScheduler } from '../../boundary/gateway/audit-rotation.js';
 import { buildGatewayPrivilegedCore } from '../../boundary/gateway/privileged-core.js';
 import { ShardWorkloadRegistry } from '../../faculties/shards/workload-registry.js';
 import {
@@ -751,6 +752,11 @@ async function main(): Promise<void> {
       mirrorDir: backupConfig.mirrorDir || '(none)',
     });
   }
+  const auditRotationScheduler = createGatewayAuditRotationScheduler({
+    eventBus,
+    auditStore: privilegedCore.auditStore,
+    intervalMs: startupHydration.schedulerConfig.backgroundMaintenance.intervalMs,
+  });
   // A separate scheduler keeps health checks alive while a backup/work task
   // awaits, and also covers gateways that have no fleet-auth backup scheduler.
   const healthDetectorScheduler = createRuntimeHealthDetectorScheduler({
@@ -764,7 +770,10 @@ async function main(): Promise<void> {
       config: startupHydration.schedulerConfig.healthDetectors,
       postgresPoolTelemetry: getPostgresPoolTelemetry,
       stuckJobs: {
-        listTasks: () => fleetAuthBackupScheduler?.listTasks() ?? [],
+        listTasks: () => [
+          ...auditRotationScheduler.listTasks(),
+          ...(fleetAuthBackupScheduler?.listTasks() ?? []),
+        ],
       },
     }),
   });
@@ -1328,6 +1337,7 @@ async function main(): Promise<void> {
   }
   gateway.start();
   healthDetectorScheduler.start();
+  auditRotationScheduler.start();
   fleetAuthBackupScheduler?.start();
   // Companion event relay (w9hj.1): fan-out hub for redacted operational
   // events. Approval events arrive on the gateway bus from the confirmation
@@ -1451,6 +1461,7 @@ async function main(): Promise<void> {
         { step: 'stop debug observer', action: () => stopDebugObserver() },
         { step: 'stop model price refresh', action: () => modelPriceBook.stop() },
         { step: 'stop runtime health watchdog', action: () => healthDetectorScheduler.stop() },
+        { step: 'stop audit rotation', action: () => auditRotationScheduler.stop() },
         ...(fleetAuthBackupScheduler
           ? [{
             step: 'stop fleet auth backup scheduler',

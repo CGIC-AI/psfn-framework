@@ -1,16 +1,18 @@
+import { Utf8ByteBudget, UpstreamResponseError } from "../shared/upstream-response.js";
+import { hubConsole as console } from "../shared/private-log.js";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
 import WebSocket, { WebSocketServer, type RawData } from "ws";
 
 import {
-  abortableAsyncIterable,
   abortReason,
   throwIfAborted,
 } from "../shared/abort.js";
 import { AsyncQueue } from "../shared/async-queue.js";
+import { startPrivateArtifactRetention } from "../shared/private-artifacts.js";
 import type { HubConfig } from "../shared/env.js";
 import {
   decodeAudioChunk,
@@ -30,11 +32,8 @@ import {
   writeJson,
   type ArtifactTurn,
 } from "./artifacts.js";
-import {
-  DeepgramRealtimeSession,
-  type TranscriptInterim,
-  type TranscriptResult,
-} from "./deepgram-live.js";
+import type { TranscriptResult } from "./deepgram-live.js";
+import { transcribePcmClip } from "./deepgram-prerecorded.js";
 import type { FrameworkAgentAdapter, FrameworkReplyInputMode } from "./framework-agent.js";
 import {
   CompanionBridge,
@@ -78,12 +77,13 @@ import {
   takeFlushChunk,
 } from "../shared/text.js";
 import {
-  authenticateHubDevice,
   intersectCapabilities,
   requireCurrentHubDeviceEnrollment,
   type HubDeviceIdentity,
   type HubDeviceRegistryAuthority,
 } from "./device-registry.js";
+import { HubAccess, rejectHubUpgrade } from "./hub-auth.js";
+import { HubAudioBuffer, HubResources, HubSocketFlow, rejectHttp, type HubSocketAdmission } from "./transport-resources.js";
 import type { PsfnChannelContext } from "./embodied-session.js";
 import { CompanionBrowserBridge } from "./companion-browser-bridge.js";
 import {
@@ -95,7 +95,9 @@ const COMPANION_AUDIO_OUTPUT_PUBLISH_WARNING = "Companion audio output publish f
 
 export class RealtimeHubServer {
   private readonly httpServer: http.Server;
-  private readonly wsServer = new WebSocketServer({ noServer: true });
+  private readonly wsServer: WebSocketServer;
+  private readonly resources: HubResources;
+  private readonly admissions = new WeakMap<WebSocket, HubSocketAdmission>();
   private readonly sessions: SessionStore;
   private readonly embodiedSessions: EmbodiedSessionRegistry;
   private readonly agent: FrameworkAgentAdapter;
@@ -114,14 +116,18 @@ export class RealtimeHubServer {
   private readonly eidoverseSupportsTravel: boolean;
   private readonly locationGeofence: HubLocationGeofence | null;
   private readonly companionBrowser: CompanionBrowserBridge | null;
+  private readonly access: HubAccess;
+  private readonly stopArtifactRetention: () => void;
 
   constructor(
     private readonly config: HubConfig,
     options: {
+      resources?: HubResources;
       agent?: FrameworkAgentAdapter;
       realtimeTts?: StreamingTtsAdapter;
       voxtaTts?: VoxtaTtsAdapter | null;
       voxtaStt?: VoxtaSttAdapter | null;
+      realtimeStt?: (pcm: Buffer, signal: AbortSignal) => Promise<TranscriptResult>;
       companion?: CompanionBridge | null;
       eidoverse?: (
         Pick<EidoverseEmbodiedSessionConfig, "worldName" | "agentName">
@@ -133,10 +139,18 @@ export class RealtimeHubServer {
       locationNow?: () => number;
     } = {},
   ) {
+    this.resources = options.resources ?? new HubResources(config.limits);
+    this.wsServer = new WebSocketServer({ noServer: true, autoPong: false, maxPayload: this.resources.limits.maxFrameBytes, perMessageDeflate: false });
+    this.access = new HubAccess(config, sessionId => this.sessions.delete(sessionId));
     if (config.deviceRegistry && !config.psfn.deviceAssertionIssuer) {
       throw new Error("Hub device registry requires the device assertion signing authority");
     }
-    this.sessions = new SessionStore(config.sessionTtlSeconds);
+    this.sessions = new SessionStore(
+      config.sessionTtlSeconds,
+      this.resources.limits.maxSessions,
+      this.resources.limits,
+      { onEvict: sessionId => this.access.forgetRealtimeSession(sessionId) },
+    );
     this.embodiedSessions = new EmbodiedSessionRegistry(resolveChannelType(config));
     this.agent = options.agent ?? createFrameworkAgent(config);
     this.eidoverse = options.eidoverse
@@ -148,6 +162,7 @@ export class RealtimeHubServer {
           embodiedSessions: this.embodiedSessions,
           sessions: this.sessions,
           agent: this.agent,
+          resources: this.resources,
           look: options.eidoverse.look,
           ...(options.eidoverse.onLookError ? { onLookError: options.eidoverse.onLookError } : {}),
           say: options.eidoverse.say,
@@ -166,7 +181,7 @@ export class RealtimeHubServer {
     this.eidoverseSupportsTravel = Boolean(options.eidoverse?.travel);
     this.companion = options.companion !== undefined
       ? options.companion
-      : (config.companion ? new CompanionBridge(config.companion) : null);
+      : (config.companion ? new CompanionBridge(config.companion, config.limits) : null);
     this.locationGeofence = config.location
       ? new HubLocationGeofence(config.location, options.locationNow)
       : null;
@@ -174,23 +189,26 @@ export class RealtimeHubServer {
       config.elevenlabsApiKey ?? "",
       config.elevenlabsModelId,
       config.elevenlabsVoiceId ?? "",
+      config.limits,
     );
     if (config.companionBrowser && !config.deviceRegistry) {
       throw new Error("Companion browser bridge requires the Hub device registry");
     }
     this.companionBrowser = config.companionBrowser && config.deviceRegistry
       ? new CompanionBrowserBridge(config.companionBrowser, config.psfn, config.deviceRegistry,
-          config.elevenlabsApiKey && config.elevenlabsVoiceId ? this.tts : null)
+          config.elevenlabsApiKey && config.elevenlabsVoiceId ? this.tts : null, undefined, this.resources)
       : null;
     const voxtaTts = options.voxtaTts === null
       ? undefined
       : options.voxtaTts
-        ?? (config.elevenlabsApiKey && config.elevenlabsVoiceId ? new ElevenLabsVoxtaTts(this.tts) : undefined);
+        ?? (config.elevenlabsApiKey && config.elevenlabsVoiceId ? new ElevenLabsVoxtaTts(this.tts, this.resources.limits) : undefined);
     const voxtaStt = options.voxtaStt === null
       ? undefined
       : options.voxtaStt
-        ?? (config.deepgramApiKey ? new DeepgramVoxtaStt(config.deepgramApiKey) : undefined);
+        ?? (config.deepgramApiKey ? new DeepgramVoxtaStt(config.deepgramApiKey, this.resources.limits) : undefined);
     this.voxta = new VoxtaFacade({
+      resources: this.resources,
+      access: this.access,
       config: config.voxta,
       sessions: this.sessions,
       embodiedSessions: this.embodiedSessions,
@@ -200,15 +218,35 @@ export class RealtimeHubServer {
       stt: voxtaStt,
     });
     this.httpServer = http.createServer((request, response) => {
-      if (this.voxta.handleHttp(request, response)) {
-        return;
+      request.on("error", () => response.destroy());
+      if (!this.resources.admitHttp(request, response)) return;
+      try {
+        if (this.voxta.handleHttp(request, response)) return;
+        response.statusCode = 200;
+        response.end("psfn-satellite-hub\n");
+      } catch (error) {
+        rejectHttp(request, response, error);
       }
-      response.statusCode = 200;
-      response.end("psfn-satellite-hub\n");
     });
+    this.httpServer.setTimeout(this.resources.limits.idleTimeoutMs, socket => socket.destroy());
+    this.httpServer.maxConnections = this.resources.limits.maxHttpConnections
+      + this.resources.limits.maxAuthenticatedConnections + this.resources.limits.maxUnauthenticatedConnections;
+    this.httpServer.headersTimeout = this.resources.limits.httpBodyTimeoutMs;
+    this.httpServer.requestTimeout = this.resources.limits.httpBodyTimeoutMs;
+    this.realtimeStt = options.realtimeStt ?? ((pcm, signal) => {
+      if (!config.deepgramApiKey) throw new Error("Deepgram STT is not configured for this hub");
+      return transcribePcmClip(config.deepgramApiKey, pcm, signal, this.resources.limits);
+    });
+    this.stopArtifactRetention = startPrivateArtifactRetention([config.artifactsRoot, config.voxta.audioFolder].filter((root): root is string => Boolean(root)));
   }
 
+  private readonly realtimeStt: (pcm: Buffer, signal: AbortSignal) => Promise<TranscriptResult>;
+
   async start(): Promise<void> {
+    if (this.closing) throw new Error("Hub has stopped");
+    if (this.config.access?.developerMode) {
+      console.warn("Satellite Hub developer mode: local unauthenticated callers can invoke providers; use only on a trusted loopback host");
+    }
     this.eidoverse?.connect();
     this.companion?.start();
     this.wsServer.on("connection", (socket) => {
@@ -228,20 +266,42 @@ export class RealtimeHubServer {
         this.eidoverseSupportsBodyActions
           ? (name, args) => { this.submitEidoverseBodyAction(name, args); }
           : null,
+        this.access,
+        this.resources,
+        this.admissions.get(socket)!,
+        this.realtimeStt,
       );
       connection.run().catch((error) => {
         console.error("Realtime connection failed:", error);
       });
     });
     this.httpServer.on("upgrade", (request, socket, head) => {
+      try {
+      if (!this.access.originAllowed(request)) {
+        rejectHubUpgrade(socket, 403);
+        return;
+      }
       if (this.companionBrowser?.handleUpgrade(request, socket, head)) return;
       if (this.voxta.shouldHandleUpgrade(request)) {
         this.voxta.handleUpgrade(request, socket, head);
         return;
       }
+      if (!this.access.allowRealtimeUpgrade(request)) {
+        rejectHubUpgrade(socket, 401);
+        return;
+      }
+      const admission = this.resources.admitSocket(this.access.developerAllowed(request));
+      if (!admission) return rejectHubUpgrade(socket, 429);
+      const releaseUpgrade = (): void => admission.release();
+      socket.once("close", releaseUpgrade);
       this.wsServer.handleUpgrade(request, socket, head, (websocket) => {
+        socket.off("close", releaseUpgrade);
+        this.admissions.set(websocket, admission);
         this.wsServer.emit("connection", websocket, request);
       });
+      } catch {
+        rejectHubUpgrade(socket, 400);
+      }
     });
 
     await new Promise<void>((resolve) => {
@@ -350,27 +410,45 @@ export class RealtimeHubServer {
     return this.eidoverse.travelTo(world);
   }
 
-  async close(): Promise<void> {
-    this.eidoverse?.disconnect();
-    await this.companionBrowser?.close();
-    await this.companion?.stop();
-    await this.agent.close();
-    await this.tts.close();
-    await new Promise<void>((resolve, reject) => {
-      this.wsServer.close((error) => (error ? reject(error) : resolve()));
-    });
-    await this.voxta.close();
-    await new Promise<void>((resolve, reject) => {
-      this.httpServer.close((error) => (error ? reject(error) : resolve()));
-    });
+  private closing: Promise<void> | undefined;
+
+  close(): Promise<void> {
+    return this.closing ??= this.shutdown();
+  }
+
+  private async shutdown(): Promise<void> {
+    const steps: Array<() => unknown> = [
+      this.stopArtifactRetention,
+      () => this.eidoverse?.disconnect(),
+      () => this.companionBrowser?.close(),
+      () => this.companion?.stop(),
+      () => this.agent.close(),
+      () => this.tts.close(),
+      () => {
+        for (const socket of this.wsServer.clients) {
+          socket.close(1001, "Hub shutting down");
+        }
+        return new Promise<void>((resolve, reject) => this.wsServer.close(error => error ? reject(error) : resolve()));
+      },
+      () => this.voxta.close(),
+      () => new Promise<void>((resolve, reject) => this.httpServer.close(error => {
+        if (error && (error as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") reject(error); else resolve();
+      })),
+    ];
+    try {
+      await this.resources.shutdown(steps);
+    } finally {
+      this.sessions.clear();
+      this.access.clearRealtimeSessions();
+    }
   }
 }
 
 class DeepgramVoxtaStt implements VoxtaSttAdapter {
-  constructor(private readonly apiKey: string) {}
+  constructor(private readonly apiKey: string, private readonly limits: HubResources["limits"]) {}
 
-  async transcribePcm(input: { pcm: Buffer }): Promise<{ text: string; provider: string }> {
-    const transcript = await transcribePcmClip(this.apiKey, input.pcm);
+  async transcribePcm(input: { pcm: Buffer; signal: AbortSignal }): Promise<{ text: string; provider: string }> {
+    const transcript = await transcribePcmClip(this.apiKey, input.pcm, input.signal, this.limits);
     return {
       text: transcript.text,
       provider: transcript.provider,
@@ -379,12 +457,17 @@ class DeepgramVoxtaStt implements VoxtaSttAdapter {
 }
 
 class ElevenLabsVoxtaTts implements VoxtaTtsAdapter {
-  constructor(private readonly tts: StreamingTtsAdapter) {}
+  constructor(private readonly tts: StreamingTtsAdapter, private readonly limits: HubResources["limits"]) {}
 
   async synthesizeWav(text: string, signal: AbortSignal): Promise<Buffer> {
+    signal = AbortSignal.any([signal, AbortSignal.timeout(this.limits.providerTimeoutMs)]);
     const mp3Chunks: Buffer[] = [];
+    let bytes = 0;
     const audio = this.tts.streamText(singleValueStream(text), { signal });
-    for await (const chunk of abortableAsyncIterable(audio, signal)) {
+    for await (const chunk of audio) {
+      throwIfAborted(signal);
+      bytes += chunk.byteLength;
+      if (bytes > this.limits.maxAudioBytes) throw new Error("Hub TTS audio exceeds byte limit");
       mp3Chunks.push(chunk);
     }
     throwIfAborted(signal);
@@ -392,12 +475,12 @@ class ElevenLabsVoxtaTts implements VoxtaTtsAdapter {
     if (mp3.length === 0) {
       return Buffer.alloc(0);
     }
-    return convertMp3ToWav(mp3, signal);
+    return convertMp3ToWav(mp3, signal, this.limits.maxAudioBytes);
   }
 }
 
 function createFrameworkAgent(config: HubConfig): FrameworkAgentAdapter {
-  return new PsfnModelAdapter(config.psfn, undefined, config.deviceRegistry);
+  return new PsfnModelAdapter(config.psfn, undefined, config.deviceRegistry, config.limits);
 }
 
 function resolveChannelType(config: HubConfig): string {
@@ -411,7 +494,7 @@ type EidoverseTravelRequestHandler = (world: string) => Promise<EidoverseTravelO
 type EidoverseBodyActionHandler = (name: string, args: unknown) => void;
 
 class RealtimeConnection {
-  private deviceId = `client-${Math.random().toString(16).slice(2, 10)}`;
+  private deviceId = `client-${randomUUID()}`;
   private deviceName = "Opanhome TS Client";
   private sessionId = `realtime:${this.deviceId}`;
   private channelId = "";
@@ -419,12 +502,15 @@ class RealtimeConnection {
   private satelliteName = this.deviceName;
   private capabilities: Required<SatelliteCapabilities> = DEFAULT_REALTIME_CAPABILITIES;
   private activeTurn: ArtifactTurn | null = null;
-  private sttSession: DeepgramRealtimeSession | null = null;
+  private readonly flow: HubSocketFlow;
+  private readonly audioInput: HubAudioBuffer;
+  private readonly lifetime = new AbortController();
+  private audioTask: Promise<void> | null = null;
+  private audioAbort: AbortController | null = null;
   private replyAbort = false;
   private replySequence = 0;
   private replyTask: Promise<void> | null = null;
   private replyAbortController: AbortController | null = null;
-  private messageChain: Promise<void> = Promise.resolve();
   private identityTask: Promise<RuntimeIdentity | undefined> | null = null;
   private claimIdentity: PsfnChannelContext["claimIdentity"];
   private authenticated: boolean;
@@ -454,8 +540,14 @@ class RealtimeConnection {
      * the `world.body` command structurally unavailable.
      */
     private readonly eidoverseBody: EidoverseBodyActionHandler | null = null,
+    private readonly access: HubAccess,
+    private readonly resources: HubResources,
+    private readonly admission: HubSocketAdmission,
+    private readonly transcribe: (pcm: Buffer, signal: AbortSignal) => Promise<TranscriptResult>,
   ) {
-    this.authenticated = !this.deviceRegistry;
+    this.authenticated = !this.deviceRegistry && this.config.access?.developerMode === true;
+    this.flow = new HubSocketFlow(socket, resources.limits, this.authenticated, () => { void this.cleanup(); }, admission.release);
+    this.audioInput = new HubAudioBuffer(resources.limits, () => this.flow.fail(1008, "Audio utterance timeout"));
     if (!this.deviceRegistry) this.attachSatellite();
     if (!this.deviceRegistry) this.subscribeCompanion();
   }
@@ -463,31 +555,24 @@ class RealtimeConnection {
   private subscribeCompanion(): void {
     if (this.unsubscribeCompanion || !this.companion) return;
     this.unsubscribeCompanion = this.companion.addListener((event) => {
-      this.messageChain = this.messageChain
-        .then(() => this.relayCompanionEvent(event))
-        .catch((error) => {
-          console.error("Companion event relay failed:", error);
-        });
+      this.flow.enqueue(Buffer.from(JSON.stringify(event)), () => this.relayCompanionEvent(event));
     });
   }
 
   async run(): Promise<void> {
-    this.socket.on("message", (raw) => {
-      const json = decodeRawData(raw);
-      if (!json) {
+    this.socket.on("message", (raw, isBinary) => this.flow.enqueue(raw, async () => {
+      let payload: ClientToHubMessage;
+      try {
+        const decoded: unknown = JSON.parse(decodeRawData(raw) ?? "");
+        if (isBinary || !decoded || typeof decoded !== "object" || Array.isArray(decoded)
+          || typeof (decoded as { type?: unknown }).type !== "string") throw new Error("Invalid realtime frame");
+        payload = decoded as ClientToHubMessage;
+      } catch {
+        this.flow.fail(1008, "Invalid realtime frame");
         return;
       }
-      const payload = JSON.parse(json) as ClientToHubMessage;
-      this.messageChain = this.messageChain
-        .then(() => this.handleMessage(payload))
-        .catch((error) => {
-          console.error("Realtime message handling failed:", error);
-        });
-    });
-    this.socket.on("close", () => {
-      void this.cleanup();
-    });
-
+      await this.handleMessage(payload);
+    }));
     console.log("Realtime client connected");
     // Without a device registry the pre-hello session.ready is provisional:
     // it advertises the presentation-only defaults under connection-minted
@@ -536,7 +621,7 @@ class RealtimeConnection {
           }
           let device: HubDeviceIdentity | null;
           try {
-            device = authenticateHubDevice(this.deviceRegistry.readCurrent(), message.credential);
+            device = this.access.verifyDevice(message.credential);
           } catch (error) {
             console.error("Hub device registry reload failed:", error);
             await this.send({
@@ -554,6 +639,11 @@ class RealtimeConnection {
             this.socket.close(1008, "device authentication failed");
             return;
           }
+          if (!this.admission.authenticate()) {
+            this.flow.fail(1013, "Hub authenticated connection quota exceeded");
+            return;
+          }
+          this.flow.authenticate();
           this.deviceId = device.deviceId;
           this.authenticatedDevice = device;
           this.deviceName = device.deviceName;
@@ -565,7 +655,7 @@ class RealtimeConnection {
             claimType: device.claimType,
             displayName: device.satelliteName,
           };
-          this.sessionId = deriveAuthenticatedSessionId(device.deviceId, message.sessionId);
+          this.sessionId = this.access.realtimeSession(device, message.sessionId);
           try {
             this.attachSatellite(
               undefined,
@@ -589,15 +679,13 @@ class RealtimeConnection {
           // authority in hello; keep the connection-scoped identity the Hub
           // minted instead of adopting an undefined id that would break the
           // session key and embodied-session attach.
-          this.deviceId = message.deviceId?.trim() || this.deviceId;
           this.deviceName = message.deviceName?.trim() || this.deviceName;
-          this.sessionId = message.sessionId?.trim() || `realtime:${this.deviceId}`;
-          this.satelliteId = message.satelliteId?.trim() || this.deviceId;
+          // Development callers never select another connection's session.
           this.satelliteName = message.satelliteName?.trim() || this.deviceName;
-          this.attachSatellite(message.channelId, ceilUnregisteredCapabilities(message.capabilities));
+          this.attachSatellite(undefined, ceilUnregisteredCapabilities(message.capabilities));
         }
         this.sessions.touch(this.sessionId);
-        console.log(`hello device=${this.deviceId} session=${this.sessionId}`);
+        console.info("hub.realtime.hello", { deviceId: this.deviceId, sessionId: this.sessionId });
         await this.send({
           type: "hello.ack",
           sessionId: this.sessionId,
@@ -618,6 +706,8 @@ class RealtimeConnection {
         await this.send({ type: "pong", sentAt: message.sentAt });
         return;
       case "interrupt":
+        this.audioAbort?.abort(new Error("Audio interrupted"));
+        this.audioInput.clear();
         if (!await this.cancelReply("client_interrupt")) {
           await this.send({ type: "assistant.interrupted", sessionId: this.sessionId });
         }
@@ -635,10 +725,18 @@ class RealtimeConnection {
         await this.handleUserText(message);
         return;
       case "audio":
-        await this.handleAudio(decodeAudioChunk(message.audio));
+        if (typeof message.audio !== "string" || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(message.audio)) {
+          throw new Error("Invalid PCM base64");
+        }
+        if (this.audioTask || this.replyTask) return;
+        if (this.audioInput.append(decodeAudioChunk(message.audio))) this.finishAudioInput();
         return;
       case "turn.start":
+        if (this.audioTask || this.replyTask) return;
+        this.audioInput.start();
+        return;
       case "turn.end":
+        this.finishAudioInput();
         return;
       case "approval.decision":
         await this.handleApprovalDecision(message);
@@ -876,36 +974,38 @@ class RealtimeConnection {
       this.activeTurn = null;
     }
 
-    const turn = createArtifactTurn(this.config.artifactsRoot, this.sessionId);
-    appendEvent(turn, "start", {
-      inputMode: "text",
-      sessionId: this.sessionId,
-      channelId: this.channelId,
-      satelliteId: this.satelliteId,
-      turnId: turn.turnId,
-    });
-    appendEvent(turn, "transcript", {
-      text: userText,
-      provider: "typed",
-      latencyMs: 0,
-    });
-    writeJson(turn.transcriptPath, {
-      text: userText,
-      provider: "typed",
-      latencyMs: 0,
-    });
+    this.startReply(async () => {
+      const turn = createArtifactTurn(this.config.artifactsRoot, this.sessionId);
+      appendEvent(turn, "start", {
+        inputMode: "text",
+        sessionId: this.sessionId,
+        channelId: this.channelId,
+        satelliteId: this.satelliteId,
+        turnId: turn.turnId,
+      });
+      appendEvent(turn, "transcript", {
+        text: userText,
+        provider: "typed",
+        latencyMs: 0,
+      });
+      writeJson(turn, turn.transcriptPath, {
+        text: userText,
+        provider: "typed",
+        latencyMs: 0,
+      });
 
-    await this.send({
-      type: "message",
-      data: {
-        role: "user",
-        content: userText,
-        final: true,
-      },
-    });
+      await this.send({
+        type: "message",
+        data: {
+          role: "user",
+          content: userText,
+          final: true,
+        },
+      });
 
-    this.sessions.append(this.sessionId, { role: "user", content: userText });
-    this.startReply(turn, userText, "text");
+      this.sessions.append(this.sessionId, { role: "user", content: userText });
+      return turn;
+    }, userText, "text");
   }
 
   private async handleTextSignal(signal: string): Promise<void> {
@@ -930,14 +1030,19 @@ class RealtimeConnection {
   private async handleRelaySttRequest(
     message: Extract<ClientToHubMessage, { type: "relay.stt" }>,
   ): Promise<void> {
+    if (typeof message.audio !== "string" || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(message.audio)) {
+      throw new Error("Invalid PCM base64");
+    }
+    const bytes = Buffer.byteLength(message.audio, "base64");
+    if (bytes % 2 !== 0 || bytes > Math.min(this.resources.limits.maxAudioBytes, this.resources.limits.maxAudioDurationMs * 32)) {
+      throw new Error("Relay audio exceeds PCM limit");
+    }
     try {
       if (!this.config.deepgramApiKey) {
         throw new Error("Deepgram STT is not configured for this hub");
       }
-      const transcript = await transcribePcmClip(
-        this.config.deepgramApiKey,
-        decodeAudioChunk(message.audio),
-      );
+      const pcm = decodeAudioChunk(message.audio);
+      const transcript = await this.resources.runProvider(signal => this.transcribe(pcm, signal), this.lifetime.signal);
       await this.send({
         type: "relay.stt.result",
         requestId: message.requestId,
@@ -963,13 +1068,14 @@ class RealtimeConnection {
       if (!this.config.elevenlabsApiKey || !this.config.elevenlabsVoiceId) {
         throw new Error("ElevenLabs TTS is not configured for this hub");
       }
-      for await (const audioChunk of this.tts.streamText(singleValueStream(spokenText))) {
+      await this.resources.runProviderStream(signal => this.tts.streamText(singleValueStream(spokenText), { signal }), async (audioChunk, signal) => {
+        throwIfAborted(signal);
         await this.send({
           type: "relay.tts.chunk",
           requestId: message.requestId,
           audio: encodeAudioChunk(audioChunk),
         });
-      }
+      }, this.lifetime.signal);
       await this.send({
         type: "relay.tts.done",
         requestId: message.requestId,
@@ -1056,8 +1162,8 @@ class RealtimeConnection {
       });
     } catch (error) {
       const detail = error instanceof CompanionRequestError
-        ? error.message
-        : `Approval decision failed: ${error instanceof Error ? error.message : String(error)}`;
+        ? `Companion approval decision failed (${error.status})`
+        : "Companion approval decision failed";
       await this.send({
         type: "error-event",
         data: { message: detail },
@@ -1204,44 +1310,26 @@ class RealtimeConnection {
         data: preview.dataBase64,
       });
     } catch (error) {
-      await sendError(error instanceof Error ? error.message : String(error));
+      await sendError(error instanceof UpstreamResponseError ? error.message
+        : error instanceof CompanionRequestError ? `Companion artifact preview failed (${error.status})`
+        : "Companion artifact preview failed");
     }
   }
 
-  private async handleAudio(chunk: Buffer): Promise<void> {
-    if (chunk.length === 0) {
-      return;
-    }
-    if (!this.config.deepgramApiKey) {
-      await this.send({
-        type: "error-event",
-        data: { message: "Deepgram STT is not configured for this hub" },
-      });
-      return;
-    }
-    await this.ensureSttSession();
-    if (this.replyTask && !this.replyAbort) {
-      return;
-    }
-    const turn = this.ensureActiveTurn();
-    appendPcm(turn, chunk);
-    this.sttSession?.sendAudio(chunk);
-  }
-
-  private async handleInterim(event: TranscriptInterim): Promise<void> {
-    if (!event.text.trim()) {
-      return;
-    }
-    const turn = this.ensureActiveTurn();
-    appendEvent(turn, "transcript.live", event);
-    await this.send({
-      type: "message",
-      data: {
-        role: "user",
-        content: event.text,
-        live: true,
-      },
-    });
+  private finishAudioInput(): void {
+    const pcm = this.audioInput.finish();
+    if (pcm.length === 0 || this.audioTask) return;
+    const controller = new AbortController();
+    this.audioAbort = controller;
+    const task = this.resources.runProvider(signal => this.transcribe(pcm, signal), AbortSignal.any([this.lifetime.signal, controller.signal]))
+      .then(async event => {
+        if (this.socket.readyState !== WebSocket.OPEN || this.lifetime.signal.aborted || controller.signal.aborted) return;
+        const turn = this.ensureActiveTurn(); appendPcm(turn, pcm);
+        await this.handleUtterance(event);
+      }).catch(async () => {
+        if (!this.lifetime.signal.aborted && !controller.signal.aborted) await this.send({ type: "error-event", data: { message: "Speech recognition unavailable" } });
+      }).finally(() => { if (this.audioTask === task) { this.audioTask = null; this.audioAbort = null; } });
+    this.audioTask = task;
   }
 
   private async handleUtterance(event: TranscriptResult): Promise<void> {
@@ -1254,11 +1342,11 @@ class RealtimeConnection {
       chunks: turn.chunks,
     });
     appendEvent(turn, "transcript", event);
-    writeJson(turn.transcriptPath, event);
-    console.log(`transcript turn=${turn.turnId} latency_ms=${event.latencyMs} text=${JSON.stringify(event.text)}`);
+    writeJson(turn, turn.transcriptPath, event);
+    console.info("hub.realtime.transcript", { turnId: turn.turnId, latencyMs: event.latencyMs, chars: event.text.length });
 
     if (!event.text.trim()) {
-      writeJson(turn.replyPath, {
+      writeJson(turn, turn.replyPath, {
         sessionId: this.sessionId,
         turnId: turn.turnId,
         status: "no_input",
@@ -1277,7 +1365,7 @@ class RealtimeConnection {
 
     if (this.replyTask && !this.replyAbort) {
       appendEvent(turn, "ignored", { reason: "reply_in_progress" });
-      writeJson(turn.replyPath, {
+      writeJson(turn, turn.replyPath, {
         sessionId: this.sessionId,
         turnId: turn.turnId,
         transcript: event.text,
@@ -1291,11 +1379,11 @@ class RealtimeConnection {
   }
 
   private startReply(
-    turn: ArtifactTurn,
+    prepareTurn: ArtifactTurn | (() => Promise<ArtifactTurn>),
     transcript: string,
     inputMode: FrameworkReplyInputMode,
   ): void {
-    const task = this.runReply(turn, transcript, inputMode);
+    const task = this.runReply(prepareTurn, transcript, inputMode);
     this.replyTask = task;
     void this.observeReplyTask(task);
   }
@@ -1313,18 +1401,21 @@ class RealtimeConnection {
   }
 
   private async runReply(
-    turn: ArtifactTurn,
+    prepareTurn: ArtifactTurn | (() => Promise<ArtifactTurn>),
     transcript: string,
     inputMode: FrameworkReplyInputMode,
   ): Promise<void> {
+    let turn: ArtifactTurn | undefined;
     const replyId = ++this.replySequence;
     this.replyAbort = false;
     const replyAbortController = new AbortController();
     this.replyAbortController = replyAbortController;
     let responseText = "";
+    const replyBytes = new Utf8ByteBudget(this.resources.limits.maxQueuedBytes);
     const shouldStreamAudio = canReceiveStreamingAudio(this.capabilities);
-    const audioSegmentQueue = shouldStreamAudio ? new AsyncQueue<string>() : null;
+    const audioSegmentQueue = shouldStreamAudio ? new AsyncQueue<string>(this.resources.limits.maxQueuedMessages) : null;
 
+    let audioFailed = false;
     const audioTask: Promise<void> = shouldStreamAudio && audioSegmentQueue ? (async () => {
       for await (const segmentText of audioSegmentQueue) {
         this.assertReplyActive(replyId, replyAbortController);
@@ -1336,17 +1427,16 @@ class RealtimeConnection {
           throw new Error("ElevenLabs TTS is not configured for this hub");
         }
         let emittedAudio = false;
-        const audio = this.tts.streamText(singleValueStream(spokenSegmentText), {
-          signal: replyAbortController.signal,
-        });
         try {
-          for await (const audioChunk of abortableAsyncIterable(audio, replyAbortController.signal)) {
+          await this.resources.runProviderStream(signal => this.tts.streamText(singleValueStream(spokenSegmentText), { signal }), async (audioChunk, signal) => {
+            throwIfAborted(signal);
             this.assertReplyActive(replyId, replyAbortController);
             if (!emittedAudio) {
               await this.deliverSpokenAudioFrame({
                 type: "text",
                 data: "audio-init",
               });
+              throwIfAborted(signal);
               this.assertReplyActive(replyId, replyAbortController);
             }
             emittedAudio = true;
@@ -1355,7 +1445,7 @@ class RealtimeConnection {
               data: encodeAudioChunk(audioChunk),
             });
             this.assertReplyActive(replyId, replyAbortController);
-          }
+          }, replyAbortController.signal);
         } finally {
           if (emittedAudio) {
             this.assertReplyActive(replyId, replyAbortController);
@@ -1368,25 +1458,36 @@ class RealtimeConnection {
         }
       }
     })() : Promise.resolve();
-    void audioTask.catch(() => undefined);
+    void audioTask.catch(error => {
+      audioSegmentQueue?.close();
+      if (!replyAbortController.signal.aborted) {
+        audioFailed = true;
+        replyAbortController.abort(error);
+      }
+    });
 
     try {
       let pendingAudioText = "";
       let audioHasStarted = false;
-      const stream = this.agent.streamReply({
-        inputMode,
-        userText: transcript,
-        conversationId: this.sessionId,
-        history: this.sessions.getHistory(this.sessionId),
-        channel: this.embodiedSessions.getContext(
-          this.sessionId,
-          this.satelliteId,
-          this.requireAttachmentOwnership(),
-        ),
-        signal: replyAbortController.signal,
-      });
-      for await (const delta of stream) {
+      await this.resources.runProviderStream(async signal => {
+        turn = typeof prepareTurn === "function" ? await prepareTurn() : prepareTurn;
+        throwIfAborted(signal);
+        return this.agent.streamReply({
+          inputMode,
+          userText: transcript,
+          conversationId: this.sessionId,
+          history: this.sessions.getHistory(this.sessionId),
+          channel: this.embodiedSessions.getContext(
+            this.sessionId,
+            this.satelliteId,
+            this.requireAttachmentOwnership(),
+          ),
+          signal,
+        });
+      }, async (delta, signal) => {
+        throwIfAborted(signal);
         this.assertReplyActive(replyId, replyAbortController);
+        replyBytes.append(delta);
         responseText += delta;
         await this.send({
           type: "message",
@@ -1412,7 +1513,7 @@ class RealtimeConnection {
             audioHasStarted = true;
           }
         }
-      }
+      }, replyAbortController.signal);
       this.assertReplyActive(replyId, replyAbortController);
       if (audioSegmentQueue && pendingAudioText.trim()) {
         audioSegmentQueue.push(pendingAudioText.trim());
@@ -1421,16 +1522,17 @@ class RealtimeConnection {
       await audioTask;
       this.assertReplyActive(replyId, replyAbortController);
 
+      if (!turn) throw new Error("Hub reply turn unavailable");
       responseText = responseText.trim();
       this.sessions.append(this.sessionId, { role: "assistant", content: responseText });
       appendEvent(turn, "reply", { text: responseText });
-      writeJson(turn.replyPath, {
+      writeJson(turn, turn.replyPath, {
         sessionId: this.sessionId,
         turnId: turn.turnId,
         transcript,
         response: responseText,
       });
-      console.log(`reply turn=${turn.turnId} text=${JSON.stringify(responseText)}`);
+      console.info("hub.realtime.reply", { turnId: turn.turnId, chars: responseText.length, outcome: "success" });
       await this.send({
         type: "message",
         data: {
@@ -1440,25 +1542,27 @@ class RealtimeConnection {
         },
       });
     } catch (error) {
+      const wasCancelled = !audioFailed && (this.replyAbort || replyId !== this.replySequence || replyAbortController.signal.aborted);
       audioSegmentQueue?.close();
+      replyAbortController.abort(error);
       await audioTask.catch(() => undefined);
-      if (this.replyAbort || replyId !== this.replySequence || replyAbortController.signal.aborted) {
+      if (wasCancelled) {
         // The in-flight request (including any bounded fallback attempt) was
         // cancelled because the client disconnected or interrupted. This is a
         // normal cancel, not a reply failure, so it must not surface as an
         // error-event.
-        appendEvent(turn, "reply.cancel", { reason: "client_interrupt" });
+        if (turn) appendEvent(turn, "reply.cancel", { reason: "client_interrupt" });
       } else {
-        writeJson(turn.replyPath, {
+        if (turn) writeJson(turn, turn.replyPath, {
           sessionId: this.sessionId,
           turnId: turn.turnId,
           transcript,
-          error: String(error),
+          error: "Hub reply failed",
         });
         await this.send({
           type: "error-event",
           data: {
-            message: String(error),
+            message: "Hub reply failed",
           },
         });
       }
@@ -1520,13 +1624,13 @@ class RealtimeConnection {
   private async sendRelayError(
     operation: "stt" | "tts",
     requestId: string,
-    error: unknown,
+    _error: unknown,
   ): Promise<void> {
     await this.send({
       type: "relay.error",
       requestId,
       operation,
-      message: error instanceof Error ? error.message : String(error),
+      message: `${operation.toUpperCase()} provider failed`,
     });
   }
 
@@ -1543,36 +1647,9 @@ class RealtimeConnection {
     return turn;
   }
 
-  private async ensureSttSession(): Promise<void> {
-    if (this.sttSession) {
-      return;
-    }
-    if (!this.config.deepgramApiKey) {
-      throw new Error("Deepgram STT is not configured for this hub");
-    }
-    this.sttSession = new DeepgramRealtimeSession(this.config.deepgramApiKey, 16000, {
-      onInterim: (event) => {
-        this.messageChain = this.messageChain
-          .then(() => this.handleInterim(event))
-          .catch((error) => {
-            console.error("Realtime interim handling failed:", error);
-          });
-      },
-      onUtterance: (event) => {
-        this.messageChain = this.messageChain
-          .then(() => this.handleUtterance(event))
-          .catch((error) => {
-            console.error("Realtime utterance handling failed:", error);
-          });
-      },
-      onError: (error) => {
-        console.error("Deepgram realtime session failed:", error);
-      },
-    });
-    await this.sttSession.start();
-  }
-
   private async cleanup(): Promise<void> {
+    this.lifetime.abort(new Error("Realtime connection closed"));
+    this.audioInput.clear();
     this.unsubscribeCompanion?.();
     this.unsubscribeCompanion = null;
     if (this.attachmentOwnership) {
@@ -1581,10 +1658,6 @@ class RealtimeConnection {
     }
     await this.cancelReply("connection_closed");
     this.activeTurn = null;
-    if (this.sttSession) {
-      await this.sttSession.close();
-      this.sttSession = null;
-    }
   }
 
   private async ensureCurrentDeviceEnrollment(): Promise<boolean> {
@@ -1620,7 +1693,7 @@ class RealtimeConnection {
     if (this.socket.readyState !== WebSocket.OPEN) {
       return;
     }
-    this.socket.send(JSON.stringify(message));
+    await this.flow.send(JSON.stringify(message));
   }
 
   private attachSatellite(
@@ -1694,18 +1767,11 @@ function hasBrowserAuthoredAuthority(message: ClientToHubMessage): boolean {
   ].some(field => Object.hasOwn(untrusted, field));
 }
 
-function deriveAuthenticatedSessionId(deviceId: string, requested: string | undefined): string {
-  const requestedSession = requested?.trim();
-  if (!requestedSession) return `realtime:${deviceId}`;
-  const digest = createHash("sha256").update(requestedSession, "utf8").digest("hex").slice(0, 20);
-  return `realtime:${deviceId}:${digest}`;
-}
-
 async function* singleValueStream(text: string): AsyncGenerator<string, void, void> {
   yield text;
 }
 
-async function convertMp3ToWav(mp3: Buffer, signal: AbortSignal): Promise<Buffer> {
+async function convertMp3ToWav(mp3: Buffer, signal: AbortSignal, maxBytes: number): Promise<Buffer> {
   throwIfAborted(signal);
   const ffmpeg = spawn("ffmpeg", [
     "-hide_banner",
@@ -1726,9 +1792,15 @@ async function convertMp3ToWav(mp3: Buffer, signal: AbortSignal): Promise<Buffer
     stdio: ["pipe", "pipe", "pipe"],
   });
   const stdout: Buffer[] = [];
-  const stderr: Buffer[] = [];
-  ffmpeg.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-  ffmpeg.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+  let stdoutBytes = 0;
+  let overflow = false;
+  ffmpeg.stdout.on("data", (chunk: Buffer) => {
+    stdoutBytes += chunk.length;
+    if (stdoutBytes > maxBytes) { overflow = true; ffmpeg.kill("SIGKILL"); }
+    else if (!overflow) stdout.push(chunk);
+  });
+  // Provider-generated audio may put content in decoder diagnostics. Drain it.
+  ffmpeg.stderr.resume();
   const exit = new Promise<void>((resolve, reject) => {
     let settled = false;
     const finish = (error?: unknown): void => {
@@ -1755,7 +1827,7 @@ async function convertMp3ToWav(mp3: Buffer, signal: AbortSignal): Promise<Buffer
         return;
       }
       finish(new Error(
-        `ffmpeg failed converting Voxta TTS audio: ${Buffer.concat(stderr).toString("utf8").trim()}`,
+        "ffmpeg failed converting Voxta TTS audio",
       ));
     });
     signal.addEventListener("abort", onAbort, { once: true });
@@ -1765,59 +1837,11 @@ async function convertMp3ToWav(mp3: Buffer, signal: AbortSignal): Promise<Buffer
   });
   ffmpeg.stdin.end(mp3);
   await exit;
+  if (overflow) throw new Error("Hub TTS audio exceeds byte limit");
   throwIfAborted(signal);
   return Buffer.concat(stdout);
 }
 
-async function transcribePcmClip(
-  apiKey: string,
-  pcm: Buffer,
-): Promise<TranscriptResult> {
-  const startedAt = Date.now();
-  const response = await fetch(
-    "https://api.deepgram.com/v1/listen" +
-      "?model=nova-3" +
-      "&encoding=linear16" +
-      "&sample_rate=16000" +
-      "&channels=1" +
-      "&smart_format=true",
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Token ${apiKey}`,
-        "Content-Type": "audio/raw",
-      },
-      body: new Uint8Array(pcm),
-    },
-  );
-  if (!response.ok) {
-    throw new Error(await formatDeepgramError(response));
-  }
-
-  const payload = await response.json() as {
-    results?: {
-      channels?: Array<{
-        alternatives?: Array<{
-          transcript?: string;
-        }>;
-      }>;
-    };
-  };
-  const text = payload.results?.channels?.[0]?.alternatives?.[0]?.transcript?.trim() || "";
-  return {
-    text,
-    provider: "deepgram-prerecorded",
-    latencyMs: Date.now() - startedAt,
-  };
-}
-
-async function formatDeepgramError(response: Response): Promise<string> {
-  const body = (await response.text()).trim();
-  if (body) {
-    return `Deepgram transcription failed (${response.status}): ${body}`;
-  }
-  return `Deepgram transcription failed (${response.status})`;
-}
 
 function decodeRawData(raw: RawData): string | null {
   if (typeof raw === "string") {

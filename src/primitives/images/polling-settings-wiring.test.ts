@@ -71,4 +71,15 @@ describe('ComfyUiImageClient — polling settings wiring (zet.7)', () => {
     expect(client.timeoutMs).toBe(180_000);
     expect(client.pollIntervalMs).toBe(1_500);
   });
+
+  it.each([
+    'ftp://127.0.0.1:8188',
+    'https://user:pass@comfy.example.test',
+    'https://comfy.example.test/#fragment',
+    'https:\\evil.example.test\\comfy',
+    'https://comfy.example.test%2eevil.invalid',
+  ])('rejects a non-canonical configured origin: %s', (baseUrl) => {
+    expect(() => new ComfyUiImageClient(baseUrl, workflows, {}))
+      .toThrow('ComfyUI base URL is invalid');
+  });
 });

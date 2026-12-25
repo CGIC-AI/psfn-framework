@@ -1,10 +1,9 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import {
-  DEFAULT_POSTGRES_TEST_IMAGE,
   PGVECTOR_POSTGRES_TEST_IMAGE,
   startPostgresTestHarness,
   type PostgresTestHarness,
@@ -45,19 +44,15 @@ afterAll(async () => {
   if (harness) await harness.stop();
 }, INTEGRATION_TIMEOUT_MS);
 
+function clientBinaries(): Pick<PostgresTestHarness['clientBinaries'], 'pgDumpBinary' | 'pgRestoreBinary'> {
+  if (!harness) throw new Error('Postgres tenancy integration harness is unavailable');
+  const { pgDumpBinary, pgRestoreBinary } = harness.clientBinaries;
+  return { pgDumpBinary, pgRestoreBinary };
+}
+
 async function freshDatabaseUrl(): Promise<string> {
   if (!harness) throw new Error('Postgres tenancy integration harness is unavailable');
   return (await harness.createDatabase()).databaseUrl;
-}
-
-function writeDockerPostgresClient(root: string, binary: 'pg_dump' | 'pg_restore'): string {
-  const path = join(root, binary);
-  writeFileSync(path, [
-    '#!/bin/sh',
-    `exec /usr/bin/docker run --rm --network host -e PGPASSWORD -v /tmp:/tmp ${DEFAULT_POSTGRES_TEST_IMAGE} ${binary} "$@"`,
-    '',
-  ].join('\n'), { encoding: 'utf8', mode: 0o700 });
-  return path;
 }
 
 describe('PostgreSQL flagship adoption boundary', () => {
@@ -136,8 +131,7 @@ describe('PostgreSQL flagship adoption boundary', () => {
       const sessionsDir = join(backupRoot, 'sessions');
       mkdirSync(sessionsDir, { recursive: true });
       try {
-        const pgDumpBinary = writeDockerPostgresClient(backupRoot, 'pg_dump');
-        const pgRestoreBinary = writeDockerPostgresClient(backupRoot, 'pg_restore');
+        const { pgDumpBinary, pgRestoreBinary } = clientBinaries();
         const backup = await runBackupCycle({
           postgres: {
             databaseUrl,
@@ -436,8 +430,7 @@ describe('PostgreSQL shard schema lifecycle', () => {
     mkdirSync(sessionsDir, { recursive: true });
     const lifecycle = createPostgresShardSchemaLifecycle({
       databaseUrl,
-      pgDumpBinary: writeDockerPostgresClient(root, 'pg_dump'),
-      pgRestoreBinary: writeDockerPostgresClient(root, 'pg_restore'),
+      ...clientBinaries(),
     });
     const binding = lifecycle.derive(
       PARENT_ID,

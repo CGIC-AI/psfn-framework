@@ -83,12 +83,24 @@ for (const name of ['PSFN_SMOKE_API_PORT', 'PSFN_SMOKE_HUB_PORT', 'PSFN_SMOKE_CO
     await new Promise(resolve => server.close(resolve));
   }
 }
+// The runtime refuses weak, placeholder or reused credentials, so each run
+// mints its own disposable smoke secrets. Reusing a stack with --no-up must
+// hand over the values that stack was started with.
+for (const name of [
+  'PSFN_SMOKE_POSTGRES_PASSWORD', 'PSFN_SMOKE_SHARED_MIGRATION_PASSWORD', 'PSFN_SMOKE_COMPANION_DB_PASSWORD',
+  'PSFN_SMOKE_API_KEY', 'PSFN_SMOKE_ADMIN_TOKEN', 'PSFN_SMOKE_SATELLITE_API_KEY',
+  'PSFN_SMOKE_PROVIDER_STUB_API_KEY', 'PSFN_SMOKE_SESSION_HMAC_KEY', 'PSFN_SMOKE_BACKUP_KEY',
+]) {
+  if (process.env[name]) continue;
+  if (process.argv.includes('--no-up')) throw new Error(`--no-up requires ${name} for the existing stack`);
+  process.env[name] = randomBytes(32).toString('hex');
+}
 process.env.PSFN_SMOKE_FLEET_ORIGIN = `https://127.0.0.1:${process.env.PSFN_SMOKE_FLEET_PORT}`;
 const ARTIFACT_PATH = resolve(process.env.PSFN_SMOKE_ARTIFACT_PATH || `${tmpdir()}/${process.env.COMPOSE_PROJECT_NAME}/evidence.json`);
 const evidence = { schemaVersion: 1, project: process.env.COMPOSE_PROJECT_NAME, status: 'failed', journeys: [] };
 const API_PORT = process.env.PSFN_SMOKE_API_PORT;
 const API_BASE = `http://127.0.0.1:${API_PORT}`;
-const API_KEY = process.env.PSFN_SMOKE_API_KEY || 'psfn-smoke-api-key-please-rotate';
+const API_KEY = process.env.PSFN_SMOKE_API_KEY;
 const AUTH_HEADERS = { Authorization: `Bearer ${API_KEY}` };
 const SMOKE_SESSION_ID = 'compose-persistence';
 const API_PRINCIPAL_ID = `api-key-${createHash('sha256').update(API_KEY.trim()).digest('hex').slice(0, 24)}`;
@@ -97,8 +109,7 @@ const HUB_PORT = process.env.PSFN_SMOKE_HUB_PORT || '18787';
 const COMPANION_UI_PORT = process.env.PSFN_SMOKE_COMPANION_UI_PORT || '18080';
 const GARDEN_BASE = `${process.env.PSFN_SMOKE_FLEET_ORIGIN}/companions/${process.env.PSFN_SMOKE_COMPANION_ID || '11111111-1111-4111-8111-111111111111'}/garden`;
 let gardenCa;
-const SATELLITE_API_KEY = process.env.PSFN_SMOKE_SATELLITE_API_KEY
-  || 'psfn-smoke-satellite-key-please-rotate';
+const SATELLITE_API_KEY = process.env.PSFN_SMOKE_SATELLITE_API_KEY;
 const HUB_VERIFY_TIMEOUT_MS = 20_000;
 const HUB_DEVICE_CREDENTIAL_BYTES = 32;
 
@@ -333,7 +344,7 @@ async function main() {
     const ca = compose(['exec', '-T', 'fleet-proxy', 'cat', '/run/psfn-fleet-tls/localhost.crt'], { capture: true });
     if (ca.status !== 0) throw new Error('Could not read the disposable HTTPS public certificate');
     gardenCa = ca.stdout;
-    const garden = await fetchWithTimeout(`${GARDEN_BASE}/api/admin/confirmations`, { method: 'GET', headers: { Authorization: `Bearer ${process.env.PSFN_SMOKE_ADMIN_TOKEN || 'psfn-smoke-admin-token-please-rotate'}` } }, 10_000)
+    const garden = await fetchWithTimeout(`${GARDEN_BASE}/api/admin/confirmations`, { method: 'GET', headers: { Authorization: `Bearer ${process.env.PSFN_SMOKE_ADMIN_TOKEN}` } }, 10_000)
       .catch((err) => err);
     if (!(garden instanceof Response) || !garden.ok) {
       fail(`Garden /health is not ready: ${garden instanceof Response ? `HTTP ${garden.status}` : String(garden)}`);
@@ -387,7 +398,7 @@ async function main() {
       if (initial !== 0) return initial;
       const journeyOptions = {
         apiBase: API_BASE, apiKey: API_KEY, gardenBase: GARDEN_BASE, gardenCa,
-        adminToken: process.env.PSFN_SMOKE_ADMIN_TOKEN || 'psfn-smoke-admin-token-please-rotate',
+        adminToken: process.env.PSFN_SMOKE_ADMIN_TOKEN,
         channelId: SMOKE_CHANNEL_ID, sessionId: SMOKE_SESSION_ID,
         message: `Stream restart proof ${randomBytes(8).toString('hex')}.`,
         restartAgent: async () => {

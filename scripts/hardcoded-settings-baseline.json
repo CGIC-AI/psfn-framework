@@ -2,6 +2,682 @@
   "$comment": "Inventory of hardcoded tuning/policy values in src/ that are intentionally code-owned or acknowledged migration debt (NOT owned by the settings contract). Generated + reviewed baseline for scripts/verify-hardcoded-settings.mjs. The gate fails when a NEW matching value appears that is not listed here, or when a listed value disappears. The gate keys on file + name identity; \"value\" is informational only. Entries discovered by the extended scanner carry a \"form\" and require a non-empty review \"note\"; the updater preserves notes but never invents justification. Regenerate with: npm run verify:hardcoded-settings -- --update (review the diff, and add a one-line \"note\" justifying why each deliberate refusal stays code-owned). To retire a constant from code, migrate it to an owned setting instead of baselining it.",
   "entries": [
     {
+      "file": "apps/satellite-hub/src/ts/device-studio-app/main.ts",
+      "name": "renderFrameLane.$call:math-clamp:Math.max.arg0#1",
+      "value": "4",
+      "form": "math-clamp",
+      "note": "Device Studio owns this minimum four-pixel event-lane height so sparse frame history remains visible without becoming a runtime setting."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/device-studio-app/main.ts",
+      "name": "renderFrameLane.$call:math-clamp:Math.min.arg0#1",
+      "value": "96",
+      "form": "math-clamp",
+      "note": "Device Studio owns this 96-pixel event-lane ceiling so dense frame history cannot monopolize the preview canvas."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/device-studio-app/stackchan-three-preview.ts",
+      "name": "StackChanThreePreview.render.$call:math-clamp:Math.min.arg0#1",
+      "value": "2",
+      "form": "math-clamp",
+      "note": "Device Studio owns the device-pixel-ratio ceiling of two to bound WebGL render-buffer memory on high-DPI displays."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/device-studio/transport.ts",
+      "name": "DEFAULT_MAX_LOG_ENTRIES",
+      "value": "250",
+      "note": "Device Studio owns this in-memory diagnostic-log retention bound so long preview sessions cannot grow browser memory without limit."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/device-studio/transport.ts",
+      "name": "DEFAULT_MOCK_STEP_DELAY_MS",
+      "value": "0",
+      "note": "Device Studio owns zero-delay mock steps so deterministic fixture playback remains immediate unless a caller explicitly supplies a presentation delay."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/companion-bridge.ts",
+      "name": "reconnectDelayMs.$call:math-clamp:Math.min.arg1#1",
+      "value": "16",
+      "form": "math-clamp",
+      "note": "The companion bridge owns this exponential-backoff exponent ceiling to prevent numeric overflow while retaining its configured maximum delay."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/deepgram-live.ts",
+      "name": "DeepgramRealtimeSession.start.$call:timer:setInterval.arg1#1",
+      "value": "8000",
+      "form": "timer",
+      "note": "The Deepgram wire adapter owns the eight-second keepalive cadence required to keep an otherwise idle live transcription socket open."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-adapter.ts",
+      "name": "MAX_EIDOVERSE_CONTEXT_NOTES",
+      "value": "12",
+      "note": "The Eidoverse adapter owns this twelve-note prompt-context ceiling to bound world-derived context injected into one turn."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-body-runner.ts",
+      "name": "DEFAULT_BODY_MAX_PENDING_NOTES",
+      "value": "4",
+      "note": "The Eidoverse body runner owns this four-note queue ceiling so asynchronous movement outcomes cannot accumulate without bound."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-body-runner.ts",
+      "name": "DEFAULT_BODY_WALK_TIMEOUT_MS",
+      "value": "95_000",
+      "note": "The Eidoverse body runner owns this 95-second walk deadline because it brackets the door protocol operation rather than operator tuning."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-body-runner.ts",
+      "name": "EIDOVERSE_MAX_CLIMB_ALTITUDE_M",
+      "value": "500",
+      "note": "The Eidoverse body runner owns the 500-metre climb refusal ceiling as a fixed physical safety boundary."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-body-runner.ts",
+      "name": "parseEidoverseBodyAction.$call:truncation:slice.arg1#1",
+      "value": "4000",
+      "form": "truncation",
+      "note": "The Eidoverse action parser owns this 4,000-character argument ceiling to bound untrusted world-action payload text before parsing."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcp.ts",
+      "name": "DEFAULT_PENDING_PINGS_POLL_INTERVAL_MS",
+      "value": "2_000",
+      "note": "The Eidoverse MCP compatibility adapter owns the two-second pending-ping poll cadence used by its fixed legacy transport contract."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcp.ts",
+      "name": "DEFAULT_RECONNECT_MAX_ATTEMPTS",
+      "value": "3",
+      "note": "The Eidoverse MCP compatibility adapter owns a three-attempt reconnect budget so a broken door cannot retry indefinitely."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcp.ts",
+      "name": "DEFAULT_RECONNECT_MAX_MS",
+      "value": "5_000",
+      "note": "The Eidoverse MCP compatibility adapter owns the five-second reconnect-delay ceiling to cap recovery latency."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcp.ts",
+      "name": "DEFAULT_REQUEST_TIMEOUT_MS",
+      "value": "10_000",
+      "note": "The Eidoverse MCP compatibility adapter owns the ten-second request deadline to bound each door operation."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcp.ts",
+      "name": "EIDOVERSE_SAY_MAX_TEXT_LENGTH",
+      "value": "4_000",
+      "note": "The Eidoverse say adapter owns this 4,000-character protocol ceiling so companion speech cannot exceed the door payload budget."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-client.ts",
+      "name": "DOOR_TOOL_DESCRIPTION_MAX",
+      "value": "160",
+      "note": "The MCPL door client owns this 160-character tool-description ceiling to bound door-authored prompt context."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-client.ts",
+      "name": "DOOR_TOOL_LIST_MAX",
+      "value": "64",
+      "note": "The MCPL door client owns this 64-tool list ceiling to bound door-authored capability context and memory."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-client.ts",
+      "name": "EidoverseMcplClient.listClips.$call:truncation:slice.arg1#1",
+      "value": "200",
+      "form": "truncation",
+      "note": "The MCPL door client owns this 200-clip response ceiling to bound untrusted door inventory materialization."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-config.ts",
+      "name": "DEFAULT_HANDSHAKE_TIMEOUT_MS",
+      "value": "10_000",
+      "note": "The MCPL transport owns the ten-second handshake deadline so an incomplete door negotiation cannot retain a socket indefinitely."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-config.ts",
+      "name": "DEFAULT_RECONNECT_MAX_ATTEMPTS",
+      "value": "3",
+      "note": "The MCPL transport owns a three-attempt reconnect budget so a failed door cannot retry without bound."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-config.ts",
+      "name": "DEFAULT_RECONNECT_MAX_MS",
+      "value": "5_000",
+      "note": "The MCPL transport owns the five-second reconnect-delay ceiling to bound recovery latency."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-config.ts",
+      "name": "DEFAULT_REQUEST_TIMEOUT_MS",
+      "value": "10_000",
+      "note": "The MCPL transport owns the ten-second request deadline to bound every door RPC."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-mcpl-config.ts",
+      "name": "DEFAULT_WAKE_QUEUE_LIMIT",
+      "value": "4",
+      "note": "The MCPL wake adapter owns this four-event queue ceiling so unsolicited door wake notifications remain bounded."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-snapshot.ts",
+      "name": "DEFAULT_SNAPSHOT_MAX_BYTES",
+      "value": "4_000_000",
+      "note": "The Eidoverse snapshot boundary owns this four-million-byte image ceiling to prevent unbounded door image allocation."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/eidoverse-snapshot.ts",
+      "name": "DEFAULT_SNAPSHOT_TIMEOUT_MS",
+      "value": "4_000",
+      "note": "The Eidoverse snapshot boundary owns this four-second capture deadline so a stalled door cannot retain the request."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/home-assistant/client.ts",
+      "name": "HomeAssistantClient.close.$call:timer:setTimeout.arg1#1",
+      "value": "1_000",
+      "form": "timer",
+      "note": "The Home Assistant client owns this one-second shutdown drain so process termination remains finite when the socket does not close."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/home-assistant/client.ts",
+      "name": "MAX_WS_PAYLOAD_BYTES",
+      "value": "2 * 1024 * 1024",
+      "note": "The Home Assistant WebSocket adapter owns this two-MiB frame ceiling to bound untrusted upstream allocation."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/home-assistant/client.ts",
+      "name": "reconnectDelay.$call:math-clamp:Math.min.arg1#1",
+      "value": "8",
+      "form": "math-clamp",
+      "note": "The Home Assistant client owns this exponential-backoff exponent ceiling to prevent overflow while respecting its configured maximum delay."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/home-assistant/control-server.ts",
+      "name": "MAX_ENTITY_IDS",
+      "value": "50",
+      "note": "The Home Assistant control boundary owns this 50-entity batch ceiling to bound authorization checks and upstream work per request."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/home-assistant/control-server.ts",
+      "name": "MAX_IDEMPOTENCY_ENTRIES",
+      "value": "1_024",
+      "note": "The Home Assistant control boundary owns this 1,024-entry replay cache ceiling to bound retained idempotency state."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/home-assistant/control-server.ts",
+      "name": "MAX_MOVE_WAIT_MS",
+      "value": "30_000",
+      "note": "The Home Assistant control boundary owns this 30-second movement wait ceiling so callers cannot hold a request indefinitely."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/psfn-model.ts",
+      "name": "DEFAULT_PSFN_AGENT_BUSY_MAX_RETRIES",
+      "value": "12",
+      "note": "The PSFN model adapter owns this twelve-retry compatibility budget for transient agent-busy responses within the absolute deadline."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/psfn-model.ts",
+      "name": "MAX_REPLY_ATTEMPTS",
+      "value": "2",
+      "note": "The PSFN model adapter owns this two-attempt reply ceiling so empty/transient provider responses cannot multiply work without bound."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/psfn-model.ts",
+      "name": "agentBusyRetryDelayMs.$call:math-clamp:Math.min.arg0#1",
+      "value": "5_000",
+      "form": "math-clamp",
+      "note": "The PSFN model adapter owns this five-second agent-busy retry-delay ceiling to keep bounded retry budgets responsive."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.audioSpeechRmsThreshold",
+      "value": "25",
+      "form": "object-member",
+      "note": "The Hub transport owns this PCM speech-detection floor as a fixed protocol-level noise guard for admitted audio."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.authenticationTimeoutMs",
+      "value": "5_000",
+      "form": "object-member",
+      "note": "The Hub transport owns this five-second authentication deadline so unauthenticated sockets cannot linger."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.httpBodyTimeoutMs",
+      "value": "10_000",
+      "form": "object-member",
+      "note": "The Hub HTTP transport owns this ten-second body deadline to close slow uploads."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.idleTimeoutMs",
+      "value": "30_000",
+      "form": "object-member",
+      "note": "The Hub WebSocket transport owns this 30-second idle deadline to reclaim silent peers."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxAudioBytes",
+      "value": "4 * 1024 * 1024",
+      "form": "object-member",
+      "note": "The Hub transport owns this four-MiB per-turn audio ceiling to bound decoded PCM retention."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxAudioDurationMs",
+      "value": "120_000",
+      "form": "object-member",
+      "note": "The Hub transport owns this two-minute audio-duration ceiling to bound provider work per turn."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxAuthenticatedConnections",
+      "value": "64",
+      "form": "object-member",
+      "note": "The Hub transport owns this 64-socket authenticated connection ceiling to bound fleet resource use."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxBufferedBytes",
+      "value": "1024 * 1024",
+      "form": "object-member",
+      "note": "The Hub socket writer owns this one-MiB buffered-output ceiling to fail closed under backpressure."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxFrameBytes",
+      "value": "256 * 1024",
+      "form": "object-member",
+      "note": "The Hub WebSocket transport owns this 256-KiB frame ceiling to bound allocation before message parsing."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxHttpBodyBytes",
+      "value": "64 * 1024",
+      "form": "object-member",
+      "note": "The Hub HTTP boundary owns this 64-KiB generic request-body ceiling to reject oversized control payloads."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxHttpConnections",
+      "value": "32",
+      "form": "object-member",
+      "note": "The Hub HTTP listener owns this 32-connection ceiling to bound socket retention."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxHttpRequests",
+      "value": "8",
+      "form": "object-member",
+      "note": "The Hub HTTP listener owns this eight-request concurrency ceiling to bound admitted work."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxPendingNegotiations",
+      "value": "128",
+      "form": "object-member",
+      "note": "The Hub transport owns this 128-socket negotiation ceiling to bound pre-authentication state."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxProviderOperations",
+      "value": "8",
+      "form": "object-member",
+      "note": "The Hub owns this eight-operation provider concurrency ceiling so admitted clients cannot fan out unbounded upstream work."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxQueuedBytes",
+      "value": "1024 * 1024",
+      "form": "object-member",
+      "note": "The Hub socket writer owns this one-MiB queued-output ceiling to bound unsent payload retention."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxQueuedMessages",
+      "value": "32",
+      "form": "object-member",
+      "note": "The Hub socket writer owns this 32-message queue ceiling to bound unsent message retention."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxSessionHistoryBytes",
+      "value": "4 * 1024 * 1024",
+      "form": "object-member",
+      "note": "The Hub session store owns this four-MiB serialized-history ceiling to bound one restored session."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxSessionHistoryMessageBytes",
+      "value": "1024 * 1024",
+      "form": "object-member",
+      "note": "The Hub session store owns this one-MiB per-message history ceiling to reject a single oversized record."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxSessionHistoryTotalBytes",
+      "value": "16 * 1024 * 1024",
+      "form": "object-member",
+      "note": "The Hub session store owns this 16-MiB aggregate history ceiling to bound process-wide restoration state."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxSessionIdBytes",
+      "value": "256",
+      "form": "object-member",
+      "note": "The Hub session boundary owns this 256-byte identifier ceiling to bound attacker-controlled map keys."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxSessions",
+      "value": "128",
+      "form": "object-member",
+      "note": "The Hub session store owns this 128-session ceiling to bound retained conversation state."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxUnauthenticatedConnections",
+      "value": "8",
+      "form": "object-member",
+      "note": "The Hub transport owns this eight-socket unauthenticated ceiling to resist handshake exhaustion."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxVisionBodyBytes",
+      "value": "4 * 1024 * 1024 + 64 * 1024",
+      "form": "object-member",
+      "note": "The Hub vision HTTP boundary owns this file-plus-envelope body ceiling so multipart overhead stays bounded."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.maxVisionFileBytes",
+      "value": "4 * 1024 * 1024",
+      "form": "object-member",
+      "note": "The Hub vision boundary owns this four-MiB decoded image ceiling before provider dispatch."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/transport-resources.ts",
+      "name": "DEFAULT_HUB_LIMITS.providerTimeoutMs",
+      "value": "30_000",
+      "form": "object-member",
+      "note": "The Hub owns this 30-second provider deadline to bound admitted upstream operations."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/voxta-facade.ts",
+      "name": "SIGNALR_KEEPALIVE_INTERVAL_MS",
+      "value": "15_000",
+      "note": "The Voxta SignalR adapter owns this fifteen-second keepalive interval as part of its upstream transport contract."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/hub/voxta-facade.ts",
+      "name": "VoxtaConnection.requestVisionCapture.$call:math-clamp:Math.max.arg0#1",
+      "value": "100",
+      "form": "math-clamp",
+      "note": "The Voxta vision adapter owns this 100-millisecond minimum timeout to avoid a zero-spin capture loop while honoring tighter remaining deadlines."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/alsa-volume.ts",
+      "name": "AlsaVolumeController.setPercent.$call:math-clamp:Math.min.arg0#1",
+      "value": "100",
+      "form": "math-clamp",
+      "note": "The Pi ALSA adapter owns the 100-percent hardware-volume ceiling so computed ducking values cannot exceed the mixer range."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/client.ts",
+      "name": "PLAYBACK_CAPTURE_COOLDOWN_MS",
+      "value": "0",
+      "note": "The Pi audio owner deliberately uses no post-playback capture cooldown; echo suppression is enforced by playback ownership instead."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/client.ts",
+      "name": "PiRealtimeClient.constructor.$call:timer:setTimeout.arg1#1",
+      "value": "1000",
+      "form": "timer",
+      "note": "The Pi realtime client owns this one-second capture restart delay to avoid a tight respawn loop after an input-process exit."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/client.ts",
+      "name": "PiRealtimeClient.handleChunk.$call:math-clamp:Math.max.arg0#1",
+      "value": "140",
+      "form": "math-clamp",
+      "note": "The Pi realtime detector owns this 140-millisecond interrupt debounce floor so voice activity cannot trigger a rapid interrupt loop."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/client.ts",
+      "name": "PiRealtimeClient.scheduleReconnect.$call:timer:setTimeout.arg1#1",
+      "value": "2000",
+      "form": "timer",
+      "note": "The Pi realtime transport owns this two-second reconnect delay to bound reconnect churn after a failed Hub socket."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.bodyTimeoutMs",
+      "value": "10_000",
+      "form": "object-member",
+      "note": "The Pi loopback control server owns this ten-second body deadline to close slowloris uploads before provider dispatch."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxConnections",
+      "value": "16",
+      "form": "object-member",
+      "note": "The Pi loopback control server owns this 16-socket ceiling to bound connection retention."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxDecodedAudioBytes",
+      "value": "1_048_576",
+      "form": "object-member",
+      "note": "The Pi control STT boundary owns this one-MiB decoded-audio ceiling before relay dispatch."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxHeaderBytes",
+      "value": "16_384",
+      "form": "object-member",
+      "note": "The Pi loopback control server owns this 16-KiB aggregate header ceiling to bound parser allocation."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxHeaders",
+      "value": "32",
+      "form": "object-member",
+      "note": "The Pi loopback control server owns this 32-header ceiling to bound header parsing work."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxInflightRequests",
+      "value": "8",
+      "form": "object-member",
+      "note": "The Pi loopback control server owns this eight-request concurrency ceiling to bound admitted HTTP work."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxJsonBodyBytes",
+      "value": "65_536",
+      "form": "object-member",
+      "note": "The Pi control boundary owns this 64-KiB JSON body ceiling before parsing and TTS dispatch."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxMetadataBytes",
+      "value": "1_024",
+      "form": "object-member",
+      "note": "The Pi control boundary owns this one-KiB metadata ceiling for provider names, MIME types, voices, models, prompts, and languages."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxMultipartBodyBytes",
+      "value": "2_097_152",
+      "form": "object-member",
+      "note": "The Pi control STT boundary owns this two-MiB multipart wire ceiling before form decoding."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxProviderOperations",
+      "value": "4",
+      "form": "object-member",
+      "note": "The Pi control boundary owns this four-operation provider cap; ownership remains charged until underlying settlement."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxReturnedAudioBytes",
+      "value": "8_388_608",
+      "form": "object-member",
+      "note": "The Pi control TTS boundary owns this eight-MiB returned-audio ceiling before writing an HTTP response."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxTranscriptBytes",
+      "value": "65_536",
+      "form": "object-member",
+      "note": "The Pi control STT boundary owns this 64-KiB transcript ceiling before serializing a response."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.maxTtsTextBytes",
+      "value": "16_384",
+      "form": "object-member",
+      "note": "The Pi control TTS boundary owns this 16-KiB normalized-text ceiling before relay dispatch."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.providerTimeoutMs",
+      "value": "30_000",
+      "form": "object-member",
+      "note": "The Pi control boundary owns this 30-second provider deadline and abort trigger."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/mic-control-server.ts",
+      "name": "DEFAULT_PI_CONTROL_RESOURCE_LIMITS.shutdownTimeoutMs",
+      "value": "1_000",
+      "form": "object-member",
+      "note": "The Pi control server owns this one-second shutdown-drain ceiling so cancellation-ignoring providers cannot block process exit."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "HubOpenAiRelayClient.scheduleReconnect.$call:timer:setTimeout.arg1#1",
+      "value": "2000",
+      "form": "timer",
+      "note": "The Pi relay transport owns this two-second reconnect delay to bound reconnect churn after a failed Hub socket."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxMetadataBytes",
+      "value": "1024",
+      "form": "object-member",
+      "note": "The Pi relay client owns this one-KiB metadata ceiling for provider, MIME, prompt, language, voice, and model fields."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxPendingRequests",
+      "value": "8",
+      "form": "object-member",
+      "note": "The Pi relay client owns this eight-request pending-map ceiling to bound request correlation state."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxReadyWaiters",
+      "value": "128",
+      "form": "object-member",
+      "note": "The Pi relay client owns this 128-waiter readiness ceiling to bound callers retained during reconnect."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxSttAudioBytes",
+      "value": "128 * 1024",
+      "form": "object-member",
+      "note": "The Pi relay client owns this 128-KiB PCM request ceiling so base64 framing stays below the Hub frame limit."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxTranscriptBytes",
+      "value": "64 * 1024",
+      "form": "object-member",
+      "note": "The Pi relay client owns this 64-KiB transcript ceiling before accepting an upstream result."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxTtsAudioBytes",
+      "value": "512 * 1024",
+      "form": "object-member",
+      "note": "The Pi relay client owns this 512-KiB aggregate synthesized-audio ceiling across all chunks."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxTtsChunkBytes",
+      "value": "128 * 1024",
+      "form": "object-member",
+      "note": "The Pi relay client owns this 128-KiB decoded chunk ceiling before retaining upstream audio."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxTtsChunks",
+      "value": "32",
+      "form": "object-member",
+      "note": "The Pi relay client owns this 32-chunk ceiling to bound array and framing overhead independently of byte size."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "PI_RELAY_RESOURCE_LIMITS.maxTtsTextBytes",
+      "value": "16 * 1024",
+      "form": "object-member",
+      "note": "The Pi relay client owns this 16-KiB normalized TTS text ceiling before WebSocket serialization."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "RELAY_REQUEST_LIMIT_ERROR",
+      "value": "\"Relay request exceeds resource limit\"",
+      "form": "string",
+      "note": "The Pi relay boundary owns this fixed content-free diagnostic for locally rejected oversized requests."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/pi-client/relay-client.ts",
+      "name": "RELAY_RESPONSE_LIMIT_ERROR",
+      "value": "\"Relay response exceeds resource limit\"",
+      "form": "string",
+      "note": "The Pi relay boundary owns this fixed content-free diagnostic for oversized or over-segmented upstream responses."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/shared/env.ts",
+      "name": "MAX_NODE_TIMER_MS",
+      "value": "2_147_483_647",
+      "note": "Satellite Hub configuration validation owns Node timer maximum 2,147,483,647 as a platform invariant, not operator tuning."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/shared/private-artifacts.ts",
+      "name": "startPrivateArtifactRetention.$call:timer:setInterval.arg1#1",
+      "value": "60_000",
+      "form": "timer",
+      "note": "Private artifact retention owns this one-minute cleanup cadence to expire bounded local artifacts without per-request scans."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/shared/text.ts",
+      "name": "SPOKEN_SEGMENT_FLUSH_OPTIONS.hardLimit",
+      "value": "220",
+      "form": "object-member",
+      "note": "Spoken-text segmentation owns this 220-character hard ceiling so an unpunctuated model stream cannot retain or emit an unbounded segment."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/shared/text.ts",
+      "name": "SPOKEN_SEGMENT_FLUSH_OPTIONS.softLimit",
+      "value": "140",
+      "form": "object-member",
+      "note": "Spoken-text segmentation owns this 140-character soft target to select natural flush points before the hard safety ceiling."
+    },
+    {
+      "file": "apps/satellite-hub/src/ts/shared/upstream-response.ts",
+      "name": "Utf8ByteBudget.bytes",
+      "value": "0",
+      "form": "class-field",
+      "note": "The shared upstream byte-budget counter owns zero as its structural initial state; the caller-supplied ceiling remains the policy input."
+    },
+    {
+      "file": "src/app/agent/control-plane.ts",
+      "name": "DEFAULT_EXTRACTION_DRAIN_TIMEOUT_MS",
+      "value": "10_000"
+    },
+    {
       "file": "src/app/agent/control-plane.ts",
       "name": "buildAgentControlPlane.createNotifyDispatcher.arg0.defaultBudgetChannel",
       "value": "'discord'",
@@ -35,11 +711,6 @@
       "value": "1",
       "form": "object-member",
       "note": "Existing mutable policy candidate buildAgentControlPlane.stopFn.maxAttempts; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/app/agent/control-plane.ts",
-      "name": "DEFAULT_EXTRACTION_DRAIN_TIMEOUT_MS",
-      "value": "10_000"
     },
     {
       "file": "src/app/agent/egress-reply-sender.ts",
@@ -430,6 +1101,12 @@
     },
     {
       "file": "src/app/e2e/icp-certification/process-harness.ts",
+      "name": "STOP_TIMEOUT_MS",
+      "value": "15_000",
+      "note": "Code-owned certification child shutdown deadline used only by the real-process test harness."
+    },
+    {
+      "file": "src/app/e2e/icp-certification/process-harness.ts",
       "name": "startIcpCertificationProcessHarness.createGateway.discordAdapter.outbound.textChunkLimit",
       "value": "2_000",
       "form": "object-member",
@@ -443,22 +1120,16 @@
       "note": "Deterministic test/certification fixture startIcpSingleCompanionFeatureOffHarness.gateway.discordAdapter.outbound.textChunkLimit; code-owned only for harness behavior and not used as an unowned production setting."
     },
     {
-      "file": "src/app/e2e/icp-certification/process-harness.ts",
-      "name": "STOP_TIMEOUT_MS",
-      "value": "15_000",
-      "note": "Code-owned certification child shutdown deadline used only by the real-process test harness."
-    },
-    {
       "file": "src/app/e2e/idle-purity-certification/emotion-model-fixture.ts",
-      "name": "configureIdlePurityEmotionFixture.json.arg1.model_max_length",
-      "value": "512",
+      "name": "configureIdlePurityEmotionFixture.json.arg1.model.max_input_chars_per_word",
+      "value": "100",
       "form": "object-member",
       "note": "Deterministic local tokenizer fixture for native ONNX idle-purity certification. This bound is read only inside the isolated test runtime and does not provide production model or operator policy defaults."
     },
     {
       "file": "src/app/e2e/idle-purity-certification/emotion-model-fixture.ts",
-      "name": "configureIdlePurityEmotionFixture.json.arg1.model.max_input_chars_per_word",
-      "value": "100",
+      "name": "configureIdlePurityEmotionFixture.json.arg1.model_max_length",
+      "value": "512",
       "form": "object-member",
       "note": "Deterministic local tokenizer fixture for native ONNX idle-purity certification. This bound is read only inside the isolated test runtime and does not provide production model or operator policy defaults."
     },
@@ -526,16 +1197,16 @@
     },
     {
       "file": "src/app/operator/kube-self-update-transport.ts",
+      "name": "DEFAULT_MAX_BUFFER",
+      "value": "16 * 1024 * 1024",
+      "note": "Code-owned child-process output allocation ceiling that limits operator-job memory exhaustion."
+    },
+    {
+      "file": "src/app/operator/kube-self-update-transport.ts",
       "name": "createLiveDeployPipelineRunner.archive.maxBuffer",
       "value": "512 * 1024 * 1024",
       "form": "object-member",
       "note": "Existing mutable policy candidate createLiveDeployPipelineRunner.archive.maxBuffer; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/app/operator/kube-self-update-transport.ts",
-      "name": "DEFAULT_MAX_BUFFER",
-      "value": "16 * 1024 * 1024",
-      "note": "Code-owned child-process output allocation ceiling that limits operator-job memory exhaustion."
     },
     {
       "file": "src/app/operator/kube-self-update-validation-transport.ts",
@@ -649,13 +1320,6 @@
     },
     {
       "file": "src/boundary/fleet-auth/garden-route-capabilities.ts",
-      "name": "modelUsageQuery.groupBy.maxValues",
-      "value": "2",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate modelUsageQuery.groupBy.maxValues; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/boundary/fleet-auth/garden-route-capabilities.ts",
       "name": "NO_BODY.maxBytes",
       "value": "0",
       "form": "object-member",
@@ -677,17 +1341,24 @@
     },
     {
       "file": "src/boundary/fleet-auth/garden-route-capabilities.ts",
-      "name": "singleton.Object.freeze.arg0.maxValues",
-      "value": "1",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate singleton.Object.freeze.arg0.maxValues; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/boundary/fleet-auth/garden-route-capabilities.ts",
       "name": "UPLOAD_BODY.maxBytes",
       "value": "12 * 1_024 * 1_024",
       "form": "object-member",
       "note": "Code-owned safety/resource guard UPLOAD_BODY.maxBytes; this fixed bound protects untrusted input or resource use independently of operator tuning."
+    },
+    {
+      "file": "src/boundary/fleet-auth/garden-route-capabilities.ts",
+      "name": "modelUsageQuery.groupBy.maxValues",
+      "value": "2",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate modelUsageQuery.groupBy.maxValues; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/boundary/fleet-auth/garden-route-capabilities.ts",
+      "name": "singleton.Object.freeze.arg0.maxValues",
+      "value": "1",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate singleton.Object.freeze.arg0.maxValues; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/boundary/fleet-auth/hub-device-assertion-replay-memory.ts",
@@ -766,13 +1437,13 @@
     },
     {
       "file": "src/boundary/gateway/attachment-materialization.ts",
-      "name": "MAX_GATEWAY_ATTACHMENT_BYTES",
-      "value": "25 * 1024 * 1024"
+      "name": "MAX_GATEWAY_ATTACHMENTS",
+      "value": "10"
     },
     {
       "file": "src/boundary/gateway/attachment-materialization.ts",
-      "name": "MAX_GATEWAY_ATTACHMENTS",
-      "value": "10"
+      "name": "MAX_GATEWAY_ATTACHMENT_BYTES",
+      "value": "25 * 1024 * 1024"
     },
     {
       "file": "src/boundary/gateway/bootstrap-input.ts",
@@ -1056,16 +1727,16 @@
     },
     {
       "file": "src/boundary/gateway/kubernetes-read-api.ts",
+      "name": "MAX_RESPONSE_BYTES",
+      "value": "2 * 1024 * 1024",
+      "note": "Code-owned Kubernetes API response allocation ceiling enforced during streaming to prevent memory exhaustion."
+    },
+    {
+      "file": "src/boundary/gateway/kubernetes-read-api.ts",
       "name": "loadServiceAccountToken.$call:length-guard:GreaterThanToken#1",
       "value": "16_384",
       "form": "length-guard",
       "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/boundary/gateway/kubernetes-read-api.ts",
-      "name": "MAX_RESPONSE_BYTES",
-      "value": "2 * 1024 * 1024",
-      "note": "Code-owned Kubernetes API response allocation ceiling enforced during streaming to prevent memory exhaustion."
     },
     {
       "file": "src/boundary/gateway/kubernetes-rollout-api.ts",
@@ -1114,13 +1785,6 @@
       "value": "0",
       "form": "object-member",
       "note": "Code-owned authorization boundary: PSFN never performs implicit OAuth scope escalation; policy changes require an operator owner-file update."
-    },
-    {
-      "file": "src/boundary/gateway/mcp/secure-fetch.ts",
-      "name": "createMcpSecureFetchController.secureFetch.connect.minVersion",
-      "value": "'TLSv1.2'",
-      "form": "object-member",
-      "note": "Code-owned transport safety floor: external MCP connections reject obsolete TLS protocol versions."
     },
     {
       "file": "src/boundary/gateway/mcp/secure-fetch.ts",
@@ -1224,15 +1888,15 @@
     },
     {
       "file": "src/boundary/gateway/methods/openrouter-web.ts",
+      "name": "DEFAULT_SEARCH_MAX_RESULTS",
+      "value": "5"
+    },
+    {
+      "file": "src/boundary/gateway/methods/openrouter-web.ts",
       "name": "callOpenRouter.$call:truncation:slice.arg1#1",
       "value": "500",
       "form": "truncation",
       "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/boundary/gateway/methods/openrouter-web.ts",
-      "name": "DEFAULT_SEARCH_MAX_RESULTS",
-      "value": "5"
     },
     {
       "file": "src/boundary/gateway/methods/params/llm.ts",
@@ -1268,16 +1932,16 @@
     },
     {
       "file": "src/boundary/gateway/methods/shell.ts",
+      "name": "MAX_GUARD_PATH_CANDIDATES",
+      "value": "128",
+      "note": "DoS guard on shell argv parsing for the quarantine read gate; not operator tuning."
+    },
+    {
+      "file": "src/boundary/gateway/methods/shell.ts",
       "name": "collectShellPathCandidates.$call:length-guard:GreaterThanToken#1",
       "value": "4096",
       "form": "length-guard",
       "note": "Code-owned shell path-entry DoS bound applied before candidate normalization and sandbox policy resolution."
-    },
-    {
-      "file": "src/boundary/gateway/methods/shell.ts",
-      "name": "MAX_GUARD_PATH_CANDIDATES",
-      "value": "128",
-      "note": "DoS guard on shell argv parsing for the quarantine read gate; not operator tuning."
     },
     {
       "file": "src/boundary/gateway/methods/shell.ts",
@@ -1292,20 +1956,6 @@
       "value": "3",
       "form": "object-member",
       "note": "Existing mutable policy candidate shellCircuitBreaker.failureThreshold; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/boundary/gateway/methods/web.ts",
-      "name": "screenWebContent.$call:truncation:slice.arg1#1",
-      "value": "2048",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/boundary/gateway/methods/web.ts",
-      "name": "screenWebContent.$call:truncation:slice.arg1#2",
-      "value": "2048",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
       "file": "src/boundary/gateway/methods/web.ts",
@@ -1332,6 +1982,20 @@
       "value": "8 * 1024 * 1024"
     },
     {
+      "file": "src/boundary/gateway/methods/web.ts",
+      "name": "screenWebContent.$call:truncation:slice.arg1#1",
+      "value": "2048",
+      "form": "truncation",
+      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
+    },
+    {
+      "file": "src/boundary/gateway/methods/web.ts",
+      "name": "screenWebContent.$call:truncation:slice.arg1#2",
+      "value": "2048",
+      "form": "truncation",
+      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
+    },
+    {
       "file": "src/boundary/gateway/methods/world.ts",
       "name": "MAX_MOVE_WAIT_MS",
       "value": "15_000",
@@ -1342,6 +2006,13 @@
       "name": "MOVE_TIMEOUT_MS",
       "value": "25_000",
       "note": "Code-owned protocol bound: the gateway waits at most this long for the hub to report a body move; derived from MAX_MOVE_WAIT_MS plus transport slack. Deferred plumbing to an owned world setting (n66dn.3 follow-up)."
+    },
+    {
+      "file": "src/boundary/gateway/pinned-address-agent.ts",
+      "name": "createPinnedAddressAgent.connect.minVersion",
+      "value": "'TLSv1.2'",
+      "form": "object-member",
+      "note": "Code-owned transport safety floor: shared pinned media/MCP connections reject obsolete TLS protocol versions. Extracted from the existing MCP transport."
     },
     {
       "file": "src/boundary/gateway/postgres-audit.ts",
@@ -1418,9 +2089,18 @@
       "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
-      "file": "src/boundary/gateway/server/rpc-frame-validation.ts",
-      "name": "FRAME_PREVIEW_LIMIT",
-      "value": "200"
+      "file": "src/boundary/gateway/server/work-budget.ts",
+      "name": "GatewayRpcWorkBudget.retainedBytes",
+      "value": "0",
+      "form": "class-field",
+      "note": "Code-owned Gateway RPC resource admission invariant (psfn-framework-zbbxj.12): finite work/output ceilings and zero-charge counter initialization cannot be widened by peers or runtime settings."
+    },
+    {
+      "file": "src/boundary/gateway/server/work-budget.ts",
+      "name": "GatewayRpcWorkBudget.retainedCount",
+      "value": "0",
+      "form": "class-field",
+      "note": "Code-owned Gateway RPC resource admission invariant (psfn-framework-zbbxj.12): finite work/output ceilings and zero-charge counter initialization cannot be widened by peers or runtime settings."
     },
     {
       "file": "src/boundary/gateway/session-integrity-worker-source.ts",
@@ -1446,9 +2126,48 @@
       "note": "Code-owned RPC parsing ceiling that bounds untrusted display-label allocation and diagnostic amplification."
     },
     {
-      "file": "src/boundary/gateway/transport.ts",
-      "name": "FRAME_PREVIEW_LIMIT",
-      "value": "200"
+      "file": "src/boundary/gateway/transport-admission.ts",
+      "name": "GATEWAY_RPC_FIRST_FRAME_TIMEOUT_MS",
+      "value": "5_000",
+      "note": "Code-owned protocol safety deadline bounds raw socket, TLS/HTTP setup, and initial frame/identity resource retention independently of peer activity (psfn-framework-iwl12)."
+    },
+    {
+      "file": "src/boundary/gateway/transport-admission.ts",
+      "name": "GATEWAY_RPC_MAX_CONNECTIONS",
+      "value": "64",
+      "note": "Code-owned aggregate RPC resource ceiling; trusted topology may reserve fewer slots but cannot raise this fixed maximum (psfn-framework-iwl12)."
+    },
+    {
+      "file": "src/boundary/gateway/transport-flow-limits.ts",
+      "name": "GATEWAY_RPC_REQUEST_CONCURRENCY",
+      "value": "4",
+      "note": "Code-owned Gateway RPC resource admission invariant (psfn-framework-zbbxj.12): finite work/output ceilings and zero-charge counter initialization cannot be widened by peers or runtime settings."
+    },
+    {
+      "file": "src/boundary/gateway/transport-flow-limits.ts",
+      "name": "GATEWAY_RPC_WORK_TIMEOUT_MS",
+      "value": "300_000",
+      "note": "Code-owned Gateway RPC resource admission invariant (psfn-framework-zbbxj.12): finite work/output ceilings and zero-charge counter initialization cannot be widened by peers or runtime settings."
+    },
+    {
+      "file": "src/boundary/gateway/transport-framing.ts",
+      "name": "GATEWAY_RPC_MAX_FRAME_BYTES",
+      "value": "64 * 1024 * 1024",
+      "note": "Code-owned psfn-rpc-v1 UTF-8 frame safety ceiling shared by both transports and directions (psfn-framework-iwl12). A 25 MiB attachment expands to about 33.3 MiB in base64, leaving envelope headroom under 64 MiB; operator tuning cannot bypass transport admission."
+    },
+    {
+      "file": "src/boundary/gateway/transport-output-budget.ts",
+      "name": "GatewayRpcOutputBudget.bytes",
+      "value": "0",
+      "form": "class-field",
+      "note": "Code-owned Gateway RPC resource admission invariant (psfn-framework-zbbxj.12): finite work/output ceilings and zero-charge counter initialization cannot be widened by peers or runtime settings."
+    },
+    {
+      "file": "src/boundary/gateway/transport-output-budget.ts",
+      "name": "GatewayRpcOutputBudget.frames",
+      "value": "0",
+      "form": "class-field",
+      "note": "Code-owned Gateway RPC resource admission invariant (psfn-framework-zbbxj.12): finite work/output ceilings and zero-charge counter initialization cannot be widened by peers or runtime settings."
     },
     {
       "file": "src/boundary/gateway/transport.ts",
@@ -1500,6 +2219,30 @@
       "value": "200"
     },
     {
+      "file": "src/boundary/integrations/filesystem/regex-search.ts",
+      "name": "MAX_PREVIEW_CHARS",
+      "value": "500",
+      "note": "Existing fs.search output compatibility and disclosure ceiling, shared with its isolated evaluator; code-owned protocol bound, not mutable tuning (psfn-framework-zbbxj.6)."
+    },
+    {
+      "file": "src/boundary/integrations/filesystem/regex-search.ts",
+      "name": "MAX_SEARCH_LINE_CHARS",
+      "value": "8_192",
+      "note": "Existing fs.search line-view compatibility and hard per-execution input ceiling; code-owned denial-of-service guard (psfn-framework-zbbxj.6)."
+    },
+    {
+      "file": "src/boundary/integrations/filesystem/regex-search.ts",
+      "name": "MAX_SEARCH_WORKERS",
+      "value": "4",
+      "note": "Process-wide hard safety ceiling with fail-fast admission and no queue; prevents concurrent hostile searches from creating unbounded workers (psfn-framework-zbbxj.6)."
+    },
+    {
+      "file": "src/boundary/integrations/filesystem/regex-search.ts",
+      "name": "SEARCH_TIME_BUDGET_MS",
+      "value": "2_000",
+      "note": "Existing fs.search safety deadline, now enforced by parent termination of the native evaluator; code-owned denial-of-service guard (psfn-framework-zbbxj.6)."
+    },
+    {
       "file": "src/boundary/integrations/filesystem/workspace-ops.ts",
       "name": "DEFAULT_LIST_MAX_ENTRIES",
       "value": "200"
@@ -1536,18 +2279,8 @@
     },
     {
       "file": "src/boundary/integrations/filesystem/workspace-ops.ts",
-      "name": "MAX_PREVIEW_CHARS",
-      "value": "500"
-    },
-    {
-      "file": "src/boundary/integrations/filesystem/workspace-ops.ts",
       "name": "MAX_SEARCH_CONTEXT_LINES",
       "value": "2"
-    },
-    {
-      "file": "src/boundary/integrations/filesystem/workspace-ops.ts",
-      "name": "MAX_SEARCH_LINE_CHARS",
-      "value": "8_192"
     },
     {
       "file": "src/boundary/integrations/filesystem/workspace-ops.ts",
@@ -1568,11 +2301,6 @@
       "file": "src/boundary/integrations/filesystem/workspace-ops.ts",
       "name": "MAX_SEARCH_REGEX_PATTERN_CHARS",
       "value": "1_000"
-    },
-    {
-      "file": "src/boundary/integrations/filesystem/workspace-ops.ts",
-      "name": "SEARCH_TIME_BUDGET_MS",
-      "value": "2_000"
     },
     {
       "file": "src/boundary/integrations/filesystem/workspace-ops.ts",
@@ -1734,13 +2462,6 @@
     },
     {
       "file": "src/boundary/integrations/web/search.ts",
-      "name": "createWebSearchQueryJson.withRetry.arg1.baseDelayMs",
-      "value": "0",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate createWebSearchQueryJson.withRetry.arg1.baseDelayMs; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/boundary/integrations/web/search.ts",
       "name": "DEFAULT_WEB_SEARCH_MAX_URLS",
       "value": "3"
     },
@@ -1748,6 +2469,13 @@
       "file": "src/boundary/integrations/web/search.ts",
       "name": "MAX_WEB_SEARCH_URLS",
       "value": "5"
+    },
+    {
+      "file": "src/boundary/integrations/web/search.ts",
+      "name": "createWebSearchQueryJson.withRetry.arg1.baseDelayMs",
+      "value": "0",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate createWebSearchQueryJson.withRetry.arg1.baseDelayMs; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/boundary/integrations/world/tools.ts",
@@ -1765,13 +2493,6 @@
     },
     {
       "file": "src/boundary/sandbox/capabilities/common.ts",
-      "name": "addEvidence.$call:truncation:slice.arg1#1",
-      "value": "100",
-      "form": "truncation",
-      "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/boundary/sandbox/capabilities/common.ts",
       "name": "BUDGET_EXCEEDED_MESSAGE",
       "value": "'[Budget exceeded: max sub-queries reached]'",
       "form": "string",
@@ -1783,6 +2504,13 @@
       "value": "'[Budget exceeded: max tool calls reached]'",
       "form": "string",
       "note": "Fixed diagnostic/protocol label TOOL_CALL_BUDGET_EXCEEDED_MESSAGE; code-owned because callers and tests consume its semantic value as part of the implementation contract, not operator tuning."
+    },
+    {
+      "file": "src/boundary/sandbox/capabilities/common.ts",
+      "name": "addEvidence.$call:truncation:slice.arg1#1",
+      "value": "100",
+      "form": "truncation",
+      "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
       "file": "src/boundary/sandbox/capabilities/llm.ts",
@@ -1814,13 +2542,13 @@
     },
     {
       "file": "src/boundary/sandbox/capabilities/shell.ts",
-      "name": "MAX_ARG_LENGTH",
-      "value": "4096"
+      "name": "MAX_ARGS",
+      "value": "64"
     },
     {
       "file": "src/boundary/sandbox/capabilities/shell.ts",
-      "name": "MAX_ARGS",
-      "value": "64"
+      "name": "MAX_ARG_LENGTH",
+      "value": "4096"
     },
     {
       "file": "src/boundary/sandbox/capabilities/shell.ts",
@@ -1859,13 +2587,6 @@
     },
     {
       "file": "src/boundary/sandbox/execution/analysis-workbench-child-source.ts",
-      "name": "executeSandbox.$call:timer:setInterval.arg1#1",
-      "value": "20",
-      "form": "timer",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/boundary/sandbox/execution/analysis-workbench-child-source.ts",
       "name": "MAX_IPC_ARRAY_LENGTH",
       "value": "10000"
     },
@@ -1880,6 +2601,13 @@
       "value": "2000"
     },
     {
+      "file": "src/boundary/sandbox/execution/analysis-workbench-child-source.ts",
+      "name": "executeSandbox.$call:timer:setInterval.arg1#1",
+      "value": "20",
+      "form": "timer",
+      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
+    },
+    {
       "file": "src/boundary/sandbox/execution/shell-execution-policy.ts",
       "name": "DEFAULT_RESOURCE_LIMIT_BINARY",
       "value": "'/usr/bin/prlimit'",
@@ -1888,15 +2616,15 @@
     },
     {
       "file": "src/boundary/sandbox/execution/shell-execution-policy.ts",
-      "name": "MAX_ARG_LENGTH",
-      "value": "4_096",
-      "note": "Code-owned DoS guard bounding one shell.exec argv entry before policy resolution; mirrors the REPL-side cap in capabilities/shell.ts."
-    },
-    {
-      "file": "src/boundary/sandbox/execution/shell-execution-policy.ts",
       "name": "MAX_ARGS",
       "value": "64",
       "note": "Code-owned DoS guard bounding the shell.exec argv count before policy resolution; mirrors the REPL-side cap in capabilities/shell.ts."
+    },
+    {
+      "file": "src/boundary/sandbox/execution/shell-execution-policy.ts",
+      "name": "MAX_ARG_LENGTH",
+      "value": "4_096",
+      "note": "Code-owned DoS guard bounding one shell.exec argv entry before policy resolution; mirrors the REPL-side cap in capabilities/shell.ts."
     },
     {
       "file": "src/boundary/sandbox/execution/shell-execution-policy.ts",
@@ -2237,13 +2965,6 @@
     },
     {
       "file": "src/channels/api/server/http.ts",
-      "name": "createApiHttpServer.server.minVersion",
-      "value": "'TLSv1.2'",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate createApiHttpServer.server.minVersion; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/channels/api/server/http.ts",
       "name": "DEFAULT_CHAT_REQUEST_TIMEOUT_MS",
       "value": "90_000"
     },
@@ -2251,6 +2972,13 @@
       "file": "src/channels/api/server/http.ts",
       "name": "MAX_BODY_SIZE",
       "value": "1_048_576"
+    },
+    {
+      "file": "src/channels/api/server/http.ts",
+      "name": "createApiHttpServer.server.minVersion",
+      "value": "'TLSv1.2'",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate createApiHttpServer.server.minVersion; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/channels/api/server/session.ts",
@@ -2261,6 +2989,12 @@
       "file": "src/channels/api/server/session.ts",
       "name": "MAX_INLINE_CHAT_IMAGES",
       "value": "4"
+    },
+    {
+      "file": "src/channels/api/voice-websocket-runtime.ts",
+      "name": "DEFAULT_MAX_BUFFERED_PCM_CHUNKS",
+      "value": "4_096",
+      "note": "Immutable code-owned DoS fail-safe ceiling for retained API voice PCM chunks; deliberately not operator-raiseable."
     },
     {
       "file": "src/channels/api/voice-websocket-runtime.ts",
@@ -2276,6 +3010,41 @@
       "file": "src/channels/api/voice-websocket-runtime.ts",
       "name": "DEFAULT_VOICE_WS_SESSION_TIMEOUT_MS",
       "value": "30_000"
+    },
+    {
+      "file": "src/channels/api/voice-websocket.ts",
+      "name": "DEFAULT_API_VOICE_WEBSOCKET_RESOURCE_LIMITS.maxBufferedBytes",
+      "value": "1024 * 1024",
+      "form": "object-member",
+      "note": "Immutable code-owned DoS fail-safe ceiling for API voice transport output bytes; deliberately not operator-raiseable."
+    },
+    {
+      "file": "src/channels/api/voice-websocket.ts",
+      "name": "DEFAULT_API_VOICE_WEBSOCKET_RESOURCE_LIMITS.maxConnections",
+      "value": "32",
+      "form": "object-member",
+      "note": "Immutable code-owned DoS fail-safe ceiling for global API voice connections; deliberately not operator-raiseable."
+    },
+    {
+      "file": "src/channels/api/voice-websocket.ts",
+      "name": "DEFAULT_API_VOICE_WEBSOCKET_RESOURCE_LIMITS.maxConnectionsPerPrincipal",
+      "value": "4",
+      "form": "object-member",
+      "note": "Immutable code-owned DoS fail-safe ceiling for per-principal API voice connections; deliberately not operator-raiseable."
+    },
+    {
+      "file": "src/channels/api/voice-websocket.ts",
+      "name": "DEFAULT_API_VOICE_WEBSOCKET_RESOURCE_LIMITS.maxPendingWrites",
+      "value": "32",
+      "form": "object-member",
+      "note": "Immutable code-owned DoS fail-safe ceiling for pending API voice transport writes; deliberately not operator-raiseable."
+    },
+    {
+      "file": "src/channels/api/voice-websocket.ts",
+      "name": "DEFAULT_API_VOICE_WEBSOCKET_RESOURCE_LIMITS.outputTimeoutMs",
+      "value": "5_000",
+      "form": "object-member",
+      "note": "Immutable code-owned DoS fail-safe deadline for API voice output and handshake ownership; deliberately not operator-raiseable."
     },
     {
       "file": "src/channels/backplane/companion-relay/redaction.ts",
@@ -2296,15 +3065,15 @@
     },
     {
       "file": "src/channels/backplane/companion-relay/redaction.ts",
-      "name": "MAX_EMOTION_DISCRETE_LABEL_LENGTH",
-      "value": "48",
-      "note": "Per-label truncation on the redacted emotion.snapshot relay payload; code-owned egress guard keeping classifier labels from carrying free text, not a tunable runtime setting."
-    },
-    {
-      "file": "src/channels/backplane/companion-relay/redaction.ts",
       "name": "MAX_EMOTION_DISCRETE_LABELS",
       "value": "5",
       "note": "Top-K clamp on the redacted emotion.snapshot relay payload; code-owned egress guard bounding satellite frame size against an open-vocabulary classifier, not a tunable runtime setting."
+    },
+    {
+      "file": "src/channels/backplane/companion-relay/redaction.ts",
+      "name": "MAX_EMOTION_DISCRETE_LABEL_LENGTH",
+      "value": "48",
+      "note": "Per-label truncation on the redacted emotion.snapshot relay payload; code-owned egress guard keeping classifier labels from carrying free text, not a tunable runtime setting."
     },
     {
       "file": "src/channels/backplane/companion-relay/redaction.ts",
@@ -2368,11 +3137,6 @@
       "note": "Nonempty text is a structural external-memory protocol and persisted-record invariant. minLength 1 excludes missing identity/evidence; it is not an operator-tunable content limit."
     },
     {
-      "file": "src/channels/backplane/http/auth.ts",
-      "name": "MIN_SATELLITE_API_KEY_LENGTH",
-      "value": "16"
-    },
-    {
       "file": "src/channels/backplane/http/client-cert.ts",
       "name": "MIN_TRUSTED_PROXY_TOKEN_LENGTH",
       "value": "32"
@@ -2389,8 +3153,27 @@
     },
     {
       "file": "src/channels/backplane/safe-remote-fetch.ts",
+      "name": "MAX_REMOTE_FETCH_OWNED_BODIES",
+      "value": "16",
+      "note": "Code-owned fail-closed resource ceiling: live response ownership is admitted before fetch and transfers to retained cleanup so cancellation-ignoring custom bodies cannot accumulate without bound."
+    },
+    {
+      "file": "src/channels/backplane/safe-remote-fetch.ts",
+      "name": "MAX_REMOTE_FETCH_RETAINED_DNS_WORK",
+      "value": "16",
+      "note": "Code-owned fail-closed resource ceiling: unresolved DNS promises remain charged after request timeout until actual settlement, preventing cancellation-ignoring resolvers from accumulating without bound."
+    },
+    {
+      "file": "src/channels/backplane/safe-remote-fetch.ts",
       "name": "REMOTE_FETCH_TIMEOUT_MS",
       "value": "30_000"
+    },
+    {
+      "file": "src/channels/backplane/safe-remote-fetch.ts",
+      "name": "fetchRemoteResource.dispatcher.maxOrigins",
+      "value": "1",
+      "form": "object-member",
+      "note": "Code-owned SSRF boundary: each media hop owns one origin and one approved address; its dispatcher is destroyed before the next hop."
     },
     {
       "file": "src/channels/discord/adapter.ts",
@@ -2435,13 +3218,13 @@
     },
     {
       "file": "src/channels/discord/attachments.ts",
-      "name": "DISCORD_MAX_IMAGE_ATTACHMENT_BYTES",
-      "value": "8 * 1024 * 1024"
+      "name": "DISCORD_MAX_IMAGE_ATTACHMENTS_PER_MESSAGE",
+      "value": "4"
     },
     {
       "file": "src/channels/discord/attachments.ts",
-      "name": "DISCORD_MAX_IMAGE_ATTACHMENTS_PER_MESSAGE",
-      "value": "4"
+      "name": "DISCORD_MAX_IMAGE_ATTACHMENT_BYTES",
+      "value": "8 * 1024 * 1024"
     },
     {
       "file": "src/channels/discord/clarification.ts",
@@ -2503,15 +3286,15 @@
     },
     {
       "file": "src/channels/shared/reaction-surface.ts",
-      "name": "MAX_MEANING_CHARS",
-      "value": "200",
-      "note": "Code-owned validation guard capping a one-line custom-emoji meaning length (jp36.3.1.2); error-string-coupled owner-file bound."
-    },
-    {
-      "file": "src/channels/shared/reaction-surface.ts",
       "name": "MAX_MEANINGS_PER_GUILD",
       "value": "512",
       "note": "Code-owned DoS guard bounding per-guild custom-emoji meaning entries in channels.json (jp36.3.1.2), mirroring intake-policy source-list bounds."
+    },
+    {
+      "file": "src/channels/shared/reaction-surface.ts",
+      "name": "MAX_MEANING_CHARS",
+      "value": "200",
+      "note": "Code-owned validation guard capping a one-line custom-emoji meaning length (jp36.3.1.2); error-string-coupled owner-file bound."
     },
     {
       "file": "src/channels/telegram/adapter.ts",
@@ -2599,6 +3382,11 @@
     },
     {
       "file": "src/core/agent/completion-notices.ts",
+      "name": "MAX_NOTICES_PER_CHANNEL",
+      "value": "8"
+    },
+    {
+      "file": "src/core/agent/completion-notices.ts",
       "name": "MAX_NOTICE_LABEL_CHARS",
       "value": "48",
       "note": "Code-owned wire-format bound keeping one internal child-result heading within the two-line prompt protocol."
@@ -2611,25 +3399,20 @@
     },
     {
       "file": "src/core/agent/completion-notices.ts",
-      "name": "MAX_NOTICE_RESULT_REF_LABEL_CHARS",
-      "value": "24",
-      "note": "Code-owned wire-format bound reserving space for actionable reference values in a bounded internal notice."
-    },
-    {
-      "file": "src/core/agent/completion-notices.ts",
       "name": "MAX_NOTICE_RESULT_REFS",
       "value": "4",
       "note": "Code-owned fan-out guard bounding untrusted child result metadata before it enters companion prompt context."
     },
     {
       "file": "src/core/agent/completion-notices.ts",
-      "name": "MAX_NOTICE_SUMMARY_CHARS",
-      "value": "160"
+      "name": "MAX_NOTICE_RESULT_REF_LABEL_CHARS",
+      "value": "24",
+      "note": "Code-owned wire-format bound reserving space for actionable reference values in a bounded internal notice."
     },
     {
       "file": "src/core/agent/completion-notices.ts",
-      "name": "MAX_NOTICES_PER_CHANNEL",
-      "value": "8"
+      "name": "MAX_NOTICE_SUMMARY_CHARS",
+      "value": "160"
     },
     {
       "file": "src/core/agent/fatigue/adaptive-tuning.ts",
@@ -2889,20 +3672,6 @@
     },
     {
       "file": "src/core/agent/substrate-agent/runtime-context.ts",
-      "name": "buildMetacognitiveNotesContextBlock.formatMetacognitiveNotesContextBlock.arg1.maxFlags",
-      "value": "2",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate buildMetacognitiveNotesContextBlock.formatMetacognitiveNotesContextBlock.arg1.maxFlags; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/core/agent/substrate-agent/runtime-context.ts",
-      "name": "buildMetacognitiveNotesContextBlock.formatMetacognitiveNotesContextBlock.arg1.minConfidence",
-      "value": "0.4",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate buildMetacognitiveNotesContextBlock.formatMetacognitiveNotesContextBlock.arg1.minConfidence; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/core/agent/substrate-agent/runtime-context.ts",
       "name": "SCRATCHPAD_PROMPT_MAX_ENTRIES",
       "value": "8"
     },
@@ -2922,6 +3691,20 @@
       "value": "64"
     },
     {
+      "file": "src/core/agent/substrate-agent/runtime-context.ts",
+      "name": "buildMetacognitiveNotesContextBlock.formatMetacognitiveNotesContextBlock.arg1.maxFlags",
+      "value": "2",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate buildMetacognitiveNotesContextBlock.formatMetacognitiveNotesContextBlock.arg1.maxFlags; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/core/agent/substrate-agent/runtime-context.ts",
+      "name": "buildMetacognitiveNotesContextBlock.formatMetacognitiveNotesContextBlock.arg1.minConfidence",
+      "value": "0.4",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate buildMetacognitiveNotesContextBlock.formatMetacognitiveNotesContextBlock.arg1.minConfidence; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
       "file": "src/core/agent/substrate-agent/tool-orchestration-runtime.ts",
       "name": "DEFAULT_PARALLEL_READ_MAX",
       "value": "3"
@@ -2934,15 +3717,15 @@
     },
     {
       "file": "src/core/agent/substrate-agent/turn-execution/agent-invocation.ts",
+      "name": "VISION_RECOVERY_REPLAY_MAX_ATTEMPTS",
+      "value": "3"
+    },
+    {
+      "file": "src/core/agent/substrate-agent/turn-execution/agent-invocation.ts",
       "name": "invokeAgentForTurn.runCorrectivePromptLifecycle.arg0.timeoutStage",
       "value": "'agent_turn_runtime_contradiction_retry'",
       "form": "object-member",
       "note": "Existing mutable policy candidate invokeAgentForTurn.runCorrectivePromptLifecycle.arg0.timeoutStage; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/core/agent/substrate-agent/turn-execution/agent-invocation.ts",
-      "name": "VISION_RECOVERY_REPLAY_MAX_ATTEMPTS",
-      "value": "3"
     },
     {
       "file": "src/core/agent/substrate-agent/turn-execution/pre-turn-state.ts",
@@ -3062,13 +3845,6 @@
     },
     {
       "file": "src/core/agent/tool-suggestion.ts",
-      "name": "confidenceFromScore.$call:return-arithmetic:SlashToken#1",
-      "value": "100",
-      "form": "return-arithmetic",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/core/agent/tool-suggestion.ts",
       "name": "DEFAULT_TOOL_SUGGESTION_LIMIT",
       "value": "5"
     },
@@ -3081,6 +3857,13 @@
       "file": "src/core/agent/tool-suggestion.ts",
       "name": "MIN_CONFIDENT_MATCH_SCORE",
       "value": "18"
+    },
+    {
+      "file": "src/core/agent/tool-suggestion.ts",
+      "name": "confidenceFromScore.$call:return-arithmetic:SlashToken#1",
+      "value": "100",
+      "form": "return-arithmetic",
+      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
       "file": "src/core/agent/tool-surface/descriptions/catalog-boundary-contracts.ts",
@@ -3563,13 +4346,13 @@
     },
     {
       "file": "src/core/contacts/pending-contact-approvals.ts",
-      "name": "DEFAULT_MAX_PREVIEW_LENGTH",
-      "value": "160"
+      "name": "DEFAULT_MAX_PREVIEWS",
+      "value": "3"
     },
     {
       "file": "src/core/contacts/pending-contact-approvals.ts",
-      "name": "DEFAULT_MAX_PREVIEWS",
-      "value": "3"
+      "name": "DEFAULT_MAX_PREVIEW_LENGTH",
+      "value": "160"
     },
     {
       "file": "src/core/contacts/postgres-adapter/contact-lifecycle-coordinator.ts",
@@ -3577,13 +4360,6 @@
       "value": "25",
       "form": "object-member",
       "note": "Existing mutable policy candidate recoverContactLifecycleMutations.leases.limit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/core/contacts/postgres-adapter/contact-lifecycle-recovery.ts",
-      "name": "deferContactLifecycleRecovery.$call:length-guard:GreaterThanToken#1",
-      "value": "128",
-      "form": "length-guard",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
       "file": "src/core/contacts/postgres-adapter/contact-lifecycle-recovery.ts",
@@ -3598,6 +4374,13 @@
       "value": "100",
       "form": "object-member",
       "note": "Existing mutable policy candidate RECOVERY_POLICY.maximumLimit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/core/contacts/postgres-adapter/contact-lifecycle-recovery.ts",
+      "name": "deferContactLifecycleRecovery.$call:length-guard:GreaterThanToken#1",
+      "value": "128",
+      "form": "length-guard",
+      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
       "file": "src/core/contacts/relationship-tools.ts",
@@ -3914,20 +4697,6 @@
     },
     {
       "file": "src/core/emotion/persona-adaptation.ts",
-      "name": "buildEmotionalAffectPromptVariables.emptyAffectVariables.runtime_affect_display_range_max",
-      "value": "''",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate buildEmotionalAffectPromptVariables.emptyAffectVariables.runtime_affect_display_range_max; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/core/emotion/persona-adaptation.ts",
-      "name": "buildEmotionalAffectPromptVariables.emptyAffectVariables.runtime_affect_display_range_min",
-      "value": "''",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate buildEmotionalAffectPromptVariables.emptyAffectVariables.runtime_affect_display_range_min; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/core/emotion/persona-adaptation.ts",
       "name": "PROMPT_VARIABLE_KEYS.displayRangeMax",
       "value": "[ 'hexaco_emotional_expression_display_range_max', 'extensions_hexaco_emotional_expression_display_range_max', 'character.hexaco.emotional_expression.display_range.max', 'emotional_expression_display_range_max', ]",
       "form": "object-member",
@@ -3939,6 +4708,20 @@
       "value": "[ 'hexaco_emotional_expression_display_range_min', 'extensions_hexaco_emotional_expression_display_range_min', 'character.hexaco.emotional_expression.display_range.min', 'emotional_expression_display_range_min', ]",
       "form": "object-member",
       "note": "Existing mutable policy candidate PROMPT_VARIABLE_KEYS.displayRangeMin; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/core/emotion/persona-adaptation.ts",
+      "name": "buildEmotionalAffectPromptVariables.emptyAffectVariables.runtime_affect_display_range_max",
+      "value": "''",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate buildEmotionalAffectPromptVariables.emptyAffectVariables.runtime_affect_display_range_max; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/core/emotion/persona-adaptation.ts",
+      "name": "buildEmotionalAffectPromptVariables.emptyAffectVariables.runtime_affect_display_range_min",
+      "value": "''",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate buildEmotionalAffectPromptVariables.emptyAffectVariables.runtime_affect_display_range_min; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/core/emotion/persona-adaptation.ts",
@@ -4023,6 +4806,18 @@
     },
     {
       "file": "src/core/eval/observer-sidecar/emosim-server-adapter.ts",
+      "name": "EMOSIM_MAX_READ_CADENCE_MS",
+      "value": "60_000",
+      "note": "Code-owned safety ceiling prevents a misconfigured inter-read delay from stalling the observer evaluation pipeline."
+    },
+    {
+      "file": "src/core/eval/observer-sidecar/emosim-server-adapter.ts",
+      "name": "EMOSIM_MIN_READ_CADENCE_MS",
+      "value": "1000",
+      "note": "Operator-mandated 1 Hz protocol floor prevents sub-second observer-sidecar polling regardless of mutable settings."
+    },
+    {
+      "file": "src/core/eval/observer-sidecar/emosim-server-adapter.ts",
       "name": "compactBody.$call:length-guard:GreaterThanToken#1",
       "value": "300",
       "form": "length-guard",
@@ -4034,18 +4829,6 @@
       "value": "300",
       "form": "truncation",
       "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/core/eval/observer-sidecar/emosim-server-adapter.ts",
-      "name": "EMOSIM_MAX_READ_CADENCE_MS",
-      "value": "60_000",
-      "note": "Code-owned safety ceiling prevents a misconfigured inter-read delay from stalling the observer evaluation pipeline."
-    },
-    {
-      "file": "src/core/eval/observer-sidecar/emosim-server-adapter.ts",
-      "name": "EMOSIM_MIN_READ_CADENCE_MS",
-      "value": "1000",
-      "note": "Operator-mandated 1 Hz protocol floor prevents sub-second observer-sidecar polling regardless of mutable settings."
     },
     {
       "file": "src/core/eval/observer-sidecar/levers.ts",
@@ -4133,13 +4916,6 @@
     },
     {
       "file": "src/core/icp/initiation-source-runtime.ts",
-      "name": "createIcpInitiationSourceRuntime.run.proposed.retryAttempt",
-      "value": "0",
-      "form": "object-member",
-      "note": "Algorithm state initializer createIcpInitiationSourceRuntime.run.proposed.retryAttempt; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
-    },
-    {
-      "file": "src/core/icp/initiation-source-runtime.ts",
       "name": "ICP_INITIATION_RETRY_COOLDOWN_MS",
       "value": "5 * 60_000"
     },
@@ -4152,6 +4928,13 @@
       "file": "src/core/icp/initiation-source-runtime.ts",
       "name": "MAX_SOURCE_RECORD_ID_CHARS",
       "value": "1_024"
+    },
+    {
+      "file": "src/core/icp/initiation-source-runtime.ts",
+      "name": "createIcpInitiationSourceRuntime.run.proposed.retryAttempt",
+      "value": "0",
+      "form": "object-member",
+      "note": "Algorithm state initializer createIcpInitiationSourceRuntime.run.proposed.retryAttempt; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
     },
     {
       "file": "src/core/icp/intention-candidate-adapter.ts",
@@ -4400,13 +5183,6 @@
     },
     {
       "file": "src/core/intention/concern-candidates.ts",
-      "name": "buildCandidateTitle.$call:truncation:slice.arg1#1",
-      "value": "75",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/core/intention/concern-candidates.ts",
       "name": "CONCERN_REVIEW_PENDING_GATE.openWhenAny.threshold",
       "value": "1",
       "form": "object-member",
@@ -4428,6 +5204,13 @@
       "file": "src/core/intention/concern-candidates.ts",
       "name": "DEFAULT_REVIEW_TURN_INTERVAL",
       "value": "3"
+    },
+    {
+      "file": "src/core/intention/concern-candidates.ts",
+      "name": "buildCandidateTitle.$call:truncation:slice.arg1#1",
+      "value": "75",
+      "form": "truncation",
+      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
       "file": "src/core/intention/concern-follow-up-outreach.ts",
@@ -4504,13 +5287,13 @@
     },
     {
       "file": "src/core/intention/concerns.ts",
-      "name": "MAX_ACTIVE_CONCERN_LIFETIME_MS",
-      "value": "7 * 24 * 60 * 60 * 1000"
+      "name": "MAX_ACTIVE_CONCERNS",
+      "value": "7"
     },
     {
       "file": "src/core/intention/concerns.ts",
-      "name": "MAX_ACTIVE_CONCERNS",
-      "value": "7"
+      "name": "MAX_ACTIVE_CONCERN_LIFETIME_MS",
+      "value": "7 * 24 * 60 * 60 * 1000"
     },
     {
       "file": "src/core/intention/concerns.ts",
@@ -5014,6 +5797,43 @@
     },
     {
       "file": "src/core/scheduler/reflection-policy.ts",
+      "name": "MAX_INTERVAL_MS",
+      "value": "604_800_000"
+    },
+    {
+      "file": "src/core/scheduler/reflection-policy.ts",
+      "name": "MAX_PROMPT_LENGTH",
+      "value": "2000"
+    },
+    {
+      "file": "src/core/scheduler/reflection-policy.ts",
+      "name": "MAX_TEMPLATES",
+      "value": "20"
+    },
+    {
+      "file": "src/core/scheduler/reflection-policy.ts",
+      "name": "MIN_INTERVAL_MS",
+      "value": "300_000"
+    },
+    {
+      "file": "src/core/scheduler/reflection-policy.ts",
+      "name": "MIN_PROMPT_LENGTH",
+      "value": "10"
+    },
+    {
+      "file": "src/core/scheduler/reflection-policy.ts",
+      "name": "WEEKLY_REVIEW_CADENCE",
+      "value": "{ kind: 'weekly', dayOfWeek: 0, hour: 7, minute: 0, timezone: 'local', }",
+      "form": "object",
+      "note": "Existing mutable policy candidate WEEKLY_REVIEW_CADENCE; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/core/scheduler/reflection-policy.ts",
+      "name": "WELLBEING_REFLECTION_PROMPT_POLICY_VERSION",
+      "value": "10"
+    },
+    {
+      "file": "src/core/scheduler/reflection-policy.ts",
       "name": "getDefaults.templates.deliberation.maxRounds@L513",
       "value": "3",
       "form": "object-member",
@@ -5097,41 +5917,19 @@
       "note": "Existing mutable policy candidate getDefaults.templates.intervalMs@L539; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
-      "file": "src/core/scheduler/reflection-policy.ts",
-      "name": "MAX_INTERVAL_MS",
-      "value": "604_800_000"
+      "file": "src/core/scheduler/reflection-template-runtime.ts",
+      "name": "MIN_SCHEDULED_TEMPLATE_GAP_MS",
+      "value": "60_000"
     },
     {
-      "file": "src/core/scheduler/reflection-policy.ts",
-      "name": "MAX_PROMPT_LENGTH",
-      "value": "2000"
+      "file": "src/core/scheduler/reflection-template-runtime.ts",
+      "name": "TEMPLATE_EXECUTION_BURST_LIMIT",
+      "value": "4"
     },
     {
-      "file": "src/core/scheduler/reflection-policy.ts",
-      "name": "MAX_TEMPLATES",
-      "value": "20"
-    },
-    {
-      "file": "src/core/scheduler/reflection-policy.ts",
-      "name": "MIN_INTERVAL_MS",
-      "value": "300_000"
-    },
-    {
-      "file": "src/core/scheduler/reflection-policy.ts",
-      "name": "MIN_PROMPT_LENGTH",
-      "value": "10"
-    },
-    {
-      "file": "src/core/scheduler/reflection-policy.ts",
-      "name": "WEEKLY_REVIEW_CADENCE",
-      "value": "{ kind: 'weekly', dayOfWeek: 0, hour: 7, minute: 0, timezone: 'local', }",
-      "form": "object",
-      "note": "Existing mutable policy candidate WEEKLY_REVIEW_CADENCE; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/core/scheduler/reflection-policy.ts",
-      "name": "WELLBEING_REFLECTION_PROMPT_POLICY_VERSION",
-      "value": "10"
+      "file": "src/core/scheduler/reflection-template-runtime.ts",
+      "name": "TEMPLATE_EXECUTION_COOLDOWN_MS",
+      "value": "10 * 60_000"
     },
     {
       "file": "src/core/scheduler/reflection-template-runtime.ts",
@@ -5160,21 +5958,6 @@
       "value": "2",
       "form": "object-member",
       "note": "Existing mutable policy candidate createReflectionTemplateRuntime.resolveReflectionSubstratePromptContext.context.recentReflectionJournalEntries.limit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/core/scheduler/reflection-template-runtime.ts",
-      "name": "MIN_SCHEDULED_TEMPLATE_GAP_MS",
-      "value": "60_000"
-    },
-    {
-      "file": "src/core/scheduler/reflection-template-runtime.ts",
-      "name": "TEMPLATE_EXECUTION_BURST_LIMIT",
-      "value": "4"
-    },
-    {
-      "file": "src/core/scheduler/reflection-template-runtime.ts",
-      "name": "TEMPLATE_EXECUTION_COOLDOWN_MS",
-      "value": "10 * 60_000"
     },
     {
       "file": "src/core/scheduler/reflection-template-runtime/experiential-deliberation.ts",
@@ -5208,6 +5991,31 @@
     {
       "file": "src/core/scheduler/reflection-template-runtime/runtime-helpers.ts",
       "name": "REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT",
+      "value": "50"
+    },
+    {
+      "file": "src/core/scheduler/schedule-tool.ts",
+      "name": "DEFAULT_LIST_LIMIT",
+      "value": "32"
+    },
+    {
+      "file": "src/core/scheduler/schedule-tool.ts",
+      "name": "MAX_ABSOLUTE_SCHEDULE_MS",
+      "value": "366 * 24 * 60 * 60_000"
+    },
+    {
+      "file": "src/core/scheduler/schedule-tool.ts",
+      "name": "MAX_DELAY_MINUTES",
+      "value": "10080"
+    },
+    {
+      "file": "src/core/scheduler/schedule-tool.ts",
+      "name": "MAX_LIST_LIMIT",
+      "value": "200"
+    },
+    {
+      "file": "src/core/scheduler/schedule-tool.ts",
+      "name": "MAX_SCHEDULED_TASKS",
       "value": "50"
     },
     {
@@ -5328,31 +6136,6 @@
       "value": "1",
       "form": "object-member",
       "note": "Immutable parser/wire/schema contract createScheduleTool.tool.parameters.title.minLength; code-owned because changing this lexical or protocol vocabulary requires a reviewed code release rather than mutable tuning."
-    },
-    {
-      "file": "src/core/scheduler/schedule-tool.ts",
-      "name": "DEFAULT_LIST_LIMIT",
-      "value": "32"
-    },
-    {
-      "file": "src/core/scheduler/schedule-tool.ts",
-      "name": "MAX_ABSOLUTE_SCHEDULE_MS",
-      "value": "366 * 24 * 60 * 60_000"
-    },
-    {
-      "file": "src/core/scheduler/schedule-tool.ts",
-      "name": "MAX_DELAY_MINUTES",
-      "value": "10080"
-    },
-    {
-      "file": "src/core/scheduler/schedule-tool.ts",
-      "name": "MAX_LIST_LIMIT",
-      "value": "200"
-    },
-    {
-      "file": "src/core/scheduler/schedule-tool.ts",
-      "name": "MAX_SCHEDULED_TASKS",
-      "value": "50"
     },
     {
       "file": "src/core/scheduler/scheduled-prompts.ts",
@@ -5512,13 +6295,6 @@
     },
     {
       "file": "src/core/self-model/state.ts",
-      "name": "deriveLegacyEmotionTelemetry.validateEmotionTelemetry.arg1.minConfidence",
-      "value": "0",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate deriveLegacyEmotionTelemetry.validateEmotionTelemetry.arg1.minConfidence; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/core/self-model/state.ts",
       "name": "MAX_SALIENT_ENTITIES",
       "value": "8"
     },
@@ -5526,6 +6302,13 @@
       "file": "src/core/self-model/state.ts",
       "name": "MAX_SALIENT_ENTITY_LENGTH",
       "value": "48"
+    },
+    {
+      "file": "src/core/self-model/state.ts",
+      "name": "deriveLegacyEmotionTelemetry.validateEmotionTelemetry.arg1.minConfidence",
+      "value": "0",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate deriveLegacyEmotionTelemetry.validateEmotionTelemetry.arg1.minConfidence; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/core/self-model/state.ts",
@@ -5772,13 +6555,6 @@
     },
     {
       "file": "src/core/session/manager-primitives.ts",
-      "name": "buildSessionSummarySourceBlock.$call:math-clamp:Math.max.arg0#1",
-      "value": "80",
-      "form": "math-clamp",
-      "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/core/session/manager-primitives.ts",
       "name": "DEFAULT_CONTINUITY_CONTEXT_LIMIT",
       "value": "10"
     },
@@ -5804,13 +6580,13 @@
     },
     {
       "file": "src/core/session/manager-primitives.ts",
-      "name": "MAX_FALLBACK_RECENT_SUMMARY_ITEM_CHARS",
-      "value": "140"
+      "name": "MAX_FALLBACK_RECENT_SUMMARY_ITEMS",
+      "value": "4"
     },
     {
       "file": "src/core/session/manager-primitives.ts",
-      "name": "MAX_FALLBACK_RECENT_SUMMARY_ITEMS",
-      "value": "4"
+      "name": "MAX_FALLBACK_RECENT_SUMMARY_ITEM_CHARS",
+      "value": "140"
     },
     {
       "file": "src/core/session/manager-primitives.ts",
@@ -5819,13 +6595,13 @@
     },
     {
       "file": "src/core/session/manager-primitives.ts",
-      "name": "MAX_PRESERVED_SAFETY_TAG_CONTENT_CHARS",
-      "value": "240"
+      "name": "MAX_PRESERVED_SAFETY_TAGS",
+      "value": "8"
     },
     {
       "file": "src/core/session/manager-primitives.ts",
-      "name": "MAX_PRESERVED_SAFETY_TAGS",
-      "value": "8"
+      "name": "MAX_PRESERVED_SAFETY_TAG_CONTENT_CHARS",
+      "value": "240"
     },
     {
       "file": "src/core/session/manager-primitives.ts",
@@ -5846,6 +6622,13 @@
       "file": "src/core/session/manager-primitives.ts",
       "name": "TEMPORAL_WINDOW_MIN_CONVERSATIONAL_ENTRIES",
       "value": "12"
+    },
+    {
+      "file": "src/core/session/manager-primitives.ts",
+      "name": "buildSessionSummarySourceBlock.$call:math-clamp:Math.max.arg0#1",
+      "value": "80",
+      "form": "math-clamp",
+      "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
       "file": "src/core/session/manager.ts",
@@ -6026,13 +6809,6 @@
     },
     {
       "file": "src/core/tools/analysis-workbench/loop.ts",
-      "name": "estimateIterationCostUsd.$call:return-arithmetic:SlashToken#1",
-      "value": "1_000_000",
-      "form": "return-arithmetic",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/core/tools/analysis-workbench/loop.ts",
       "name": "INVOCATION_RATE_LIMIT_REASON",
       "value": "'invocation rate limit'",
       "form": "string",
@@ -6077,6 +6853,13 @@
       "note": "Fixed diagnostic/protocol label RATE_LIMIT_ANSWER; code-owned because callers and tests consume its semantic value as part of the implementation contract, not operator tuning."
     },
     {
+      "file": "src/core/tools/analysis-workbench/loop.ts",
+      "name": "estimateIterationCostUsd.$call:return-arithmetic:SlashToken#1",
+      "value": "1_000_000",
+      "form": "return-arithmetic",
+      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
+    },
+    {
       "file": "src/core/tools/analysis-workbench/types.ts",
       "name": "createEmptyAnalysisWorkbenchDiagnostics.maxNestedAnalysisDepthReached",
       "value": "0",
@@ -6109,6 +6892,16 @@
     },
     {
       "file": "src/core/tools/lifecycle.ts",
+      "name": "DEFAULT_REBUILD_MAX_OUTPUT_CHARS",
+      "value": "40_000"
+    },
+    {
+      "file": "src/core/tools/lifecycle.ts",
+      "name": "DEFAULT_REBUILD_TIMEOUT_MS",
+      "value": "120_000"
+    },
+    {
+      "file": "src/core/tools/lifecycle.ts",
       "name": "completeDurableShutdownForRestart.$call:truncation:slice.arg1#1",
       "value": "160",
       "form": "truncation",
@@ -6127,16 +6920,6 @@
       "value": "1",
       "form": "object-member",
       "note": "Immutable parser/wire/schema contract createSystemTool.parameters.reason.minLength; code-owned because changing this lexical or protocol vocabulary requires a reviewed code release rather than mutable tuning."
-    },
-    {
-      "file": "src/core/tools/lifecycle.ts",
-      "name": "DEFAULT_REBUILD_MAX_OUTPUT_CHARS",
-      "value": "40_000"
-    },
-    {
-      "file": "src/core/tools/lifecycle.ts",
-      "name": "DEFAULT_REBUILD_TIMEOUT_MS",
-      "value": "120_000"
     },
     {
       "file": "src/core/tools/lifecycle.ts",
@@ -6208,15 +6991,15 @@
     },
     {
       "file": "src/core/tools/ntfy.ts",
-      "name": "CLARIFY_MAX_CHOICE_LENGTH",
-      "value": "200",
-      "note": "Code-owned clarify contract/DoS guard on per-choice length (vvf.5.1); error-string-coupled validation limit."
-    },
-    {
-      "file": "src/core/tools/ntfy.ts",
       "name": "CLARIFY_MAX_CHOICES",
       "value": "5",
       "note": "Code-owned clarify contract bound (vvf.5.1) matching the TypeBox schema maxItems; error-string-coupled validation limit."
+    },
+    {
+      "file": "src/core/tools/ntfy.ts",
+      "name": "CLARIFY_MAX_CHOICE_LENGTH",
+      "value": "200",
+      "note": "Code-owned clarify contract/DoS guard on per-choice length (vvf.5.1); error-string-coupled validation limit."
     },
     {
       "file": "src/core/tools/ntfy.ts",
@@ -6333,13 +7116,6 @@
     },
     {
       "file": "src/core/tools/results.ts",
-      "name": "companionVisibleOperationalFailure.retryHint",
-      "value": "'retry_after_delay'",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate companionVisibleOperationalFailure.retryHint; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/core/tools/results.ts",
       "name": "DEFAULT_RETRY_HINTS.policy_blocked",
       "value": "'try_alternative_input'",
       "form": "object-member",
@@ -6356,13 +7132,6 @@
       "file": "src/core/tools/results.ts",
       "name": "GATEWAY_POLICY_DENIED",
       "value": "-32002"
-    },
-    {
-      "file": "src/core/tools/results.ts",
-      "name": "internalToolFailureResult.textResultWithError.arg2.retryHint",
-      "value": "'operator_escalation'",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate internalToolFailureResult.textResultWithError.arg2.retryHint; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/core/tools/results.ts",
@@ -6405,6 +7174,20 @@
       "note": "Existing mutable policy candidate TOOL_ERROR_DIAGNOSTIC_TEMPLATE_KEYS.timeout; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
+      "file": "src/core/tools/results.ts",
+      "name": "companionVisibleOperationalFailure.retryHint",
+      "value": "'retry_after_delay'",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate companionVisibleOperationalFailure.retryHint; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/core/tools/results.ts",
+      "name": "internalToolFailureResult.textResultWithError.arg2.retryHint",
+      "value": "'operator_escalation'",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate internalToolFailureResult.textResultWithError.arg2.retryHint; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
       "file": "src/core/tools/self-diagnosis.ts",
       "name": "DEFAULT_EXEC.stdout.timeout",
       "value": "5_000",
@@ -6436,15 +7219,15 @@
     },
     {
       "file": "src/core/tools/self-status.ts",
+      "name": "DEFAULT_RECENT_CHANNEL_LIMIT",
+      "value": "8"
+    },
+    {
+      "file": "src/core/tools/self-status.ts",
       "name": "clampLimit.$call:math-clamp:Math.min.arg0#1",
       "value": "20",
       "form": "math-clamp",
       "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/core/tools/self-status.ts",
-      "name": "DEFAULT_RECENT_CHANNEL_LIMIT",
-      "value": "8"
     },
     {
       "file": "src/core/tools/session-search.ts",
@@ -6455,6 +7238,16 @@
       "file": "src/core/tools/session-search.ts",
       "name": "MAX_SESSION_GREP_LIMIT",
       "value": "50"
+    },
+    {
+      "file": "src/core/tools/session.ts",
+      "name": "DEFAULT_SESSION_LIST_LIMIT",
+      "value": "20"
+    },
+    {
+      "file": "src/core/tools/session.ts",
+      "name": "MAX_SESSION_LIST_LIMIT",
+      "value": "100"
     },
     {
       "file": "src/core/tools/session.ts",
@@ -6513,16 +7306,6 @@
       "note": "Immutable parser/wire/schema contract createSessionTool.parameters.summary.minLength; code-owned because changing this lexical or protocol vocabulary requires a reviewed code release rather than mutable tuning."
     },
     {
-      "file": "src/core/tools/session.ts",
-      "name": "DEFAULT_SESSION_LIST_LIMIT",
-      "value": "20"
-    },
-    {
-      "file": "src/core/tools/session.ts",
-      "name": "MAX_SESSION_LIST_LIMIT",
-      "value": "100"
-    },
-    {
       "file": "src/core/turns/observability-warnings.ts",
       "name": "CLAIM_SNIPPET_MAX_CHARS",
       "value": "180"
@@ -6554,15 +7337,15 @@
     },
     {
       "file": "src/faculties/context-feedback/runtime.ts",
+      "name": "FOLLOW_UP_TEXT_MAX_CHARS",
+      "value": "1_200"
+    },
+    {
+      "file": "src/faculties/context-feedback/runtime.ts",
       "name": "buildContextFeedbackCandidate.maxRetries",
       "value": "1",
       "form": "object-member",
       "note": "Existing mutable policy candidate buildContextFeedbackCandidate.maxRetries; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/faculties/context-feedback/runtime.ts",
-      "name": "FOLLOW_UP_TEXT_MAX_CHARS",
-      "value": "1_200"
     },
     {
       "file": "src/faculties/core-memory/startup-hydration.ts",
@@ -6611,6 +7394,11 @@
     },
     {
       "file": "src/faculties/file-ingest/document-ingest.ts",
+      "name": "TEXT_DOCUMENT_MAX_BYTES",
+      "value": "4 * 1024 * 1024"
+    },
+    {
+      "file": "src/faculties/file-ingest/document-ingest.ts",
       "name": "safeFileName.$call:truncation:slice.arg1#1",
       "value": "160",
       "form": "truncation",
@@ -6622,11 +7410,6 @@
       "value": "512",
       "form": "truncation",
       "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/faculties/file-ingest/document-ingest.ts",
-      "name": "TEXT_DOCUMENT_MAX_BYTES",
-      "value": "4 * 1024 * 1024"
     },
     {
       "file": "src/faculties/file-ingest/office-document.ts",
@@ -6641,15 +7424,15 @@
     },
     {
       "file": "src/faculties/file-ingest/quarantine.ts",
+      "name": "MAX_ARCHIVE_ENTRIES_TO_REPORT",
+      "value": "5"
+    },
+    {
+      "file": "src/faculties/file-ingest/quarantine.ts",
       "name": "isProbablyText.$call:math-clamp:Math.min.arg1#1",
       "value": "4096",
       "form": "math-clamp",
       "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/faculties/file-ingest/quarantine.ts",
-      "name": "MAX_ARCHIVE_ENTRIES_TO_REPORT",
-      "value": "5"
     },
     {
       "file": "src/faculties/file-ingest/zip-container.ts",
@@ -6658,13 +7441,13 @@
     },
     {
       "file": "src/faculties/introspection/consent-store.ts",
-      "name": "MAX_CHANNEL_ID_LENGTH",
-      "value": "240"
+      "name": "MAX_CHANNEL_IDS",
+      "value": "64"
     },
     {
       "file": "src/faculties/introspection/consent-store.ts",
-      "name": "MAX_CHANNEL_IDS",
-      "value": "64"
+      "name": "MAX_CHANNEL_ID_LENGTH",
+      "value": "240"
     },
     {
       "file": "src/faculties/introspection/consent-store.ts",
@@ -6970,13 +7753,6 @@
     },
     {
       "file": "src/faculties/memory/episodic/synthesis.ts",
-      "name": "getEntryFingerprint.$call:truncation:slice.arg1#1",
-      "value": "240",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/faculties/memory/episodic/synthesis.ts",
       "name": "MAX_CONSOLIDATION_SEARCH_WINDOW_MS",
       "value": "24 * 60 * 60_000"
     },
@@ -6994,6 +7770,13 @@
       "file": "src/faculties/memory/episodic/synthesis.ts",
       "name": "MIN_SINGLE_ENTRY_CHARS",
       "value": "120"
+    },
+    {
+      "file": "src/faculties/memory/episodic/synthesis.ts",
+      "name": "getEntryFingerprint.$call:truncation:slice.arg1#1",
+      "value": "240",
+      "form": "truncation",
+      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
       "file": "src/faculties/memory/episodic/synthesis.ts",
@@ -7107,20 +7890,6 @@
     },
     {
       "file": "src/faculties/memory/extraction/signals.ts",
-      "name": "computeNoveltyScore.maxSimilarity",
-      "value": "0",
-      "form": "number",
-      "note": "Algorithm state initializer computeNoveltyScore.maxSimilarity; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
-    },
-    {
-      "file": "src/faculties/memory/extraction/signals.ts",
-      "name": "deriveTranscriptEmotionalSignal.$call:math-clamp:Math.min.arg1#1",
-      "value": "4",
-      "form": "math-clamp",
-      "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/faculties/memory/extraction/signals.ts",
       "name": "EXTRACTION_PRE_LLM_GATE.blockWhen.threshold",
       "value": "0",
       "form": "object-member",
@@ -7144,6 +7913,20 @@
       "file": "src/faculties/memory/extraction/signals.ts",
       "name": "MEANINGFUL_ENTRY_SCORE_THRESHOLD",
       "value": "1.25"
+    },
+    {
+      "file": "src/faculties/memory/extraction/signals.ts",
+      "name": "computeNoveltyScore.maxSimilarity",
+      "value": "0",
+      "form": "number",
+      "note": "Algorithm state initializer computeNoveltyScore.maxSimilarity; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
+    },
+    {
+      "file": "src/faculties/memory/extraction/signals.ts",
+      "name": "deriveTranscriptEmotionalSignal.$call:math-clamp:Math.min.arg1#1",
+      "value": "4",
+      "form": "math-clamp",
+      "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
       "file": "src/faculties/memory/extraction/signals.ts",
@@ -7249,13 +8032,13 @@
     },
     {
       "file": "src/faculties/memory/near-turn-memory-lane.ts",
-      "name": "MAX_STALE_REVIEW_SCAN",
-      "value": "50"
+      "name": "MAX_STALE_REVIEWS_PER_RUN",
+      "value": "3"
     },
     {
       "file": "src/faculties/memory/near-turn-memory-lane.ts",
-      "name": "MAX_STALE_REVIEWS_PER_RUN",
-      "value": "3"
+      "name": "MAX_STALE_REVIEW_SCAN",
+      "value": "50"
     },
     {
       "file": "src/faculties/memory/near-turn-memory-lane.ts",
@@ -7295,16 +8078,16 @@
     },
     {
       "file": "src/faculties/memory/postgres-store/subject-queries.ts",
+      "name": "MEMORY_SUBJECT_DETAILS_BATCH_MAX",
+      "value": "256",
+      "note": "Code-owned fail-closed SQL and parameter ceiling that bounds subject-authorized detail batches; callers chunk larger sets."
+    },
+    {
+      "file": "src/faculties/memory/postgres-store/subject-queries.ts",
       "name": "buildSelector.limit",
       "value": "50",
       "form": "number",
       "note": "Existing mutable policy candidate buildSelector.limit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/faculties/memory/postgres-store/subject-queries.ts",
-      "name": "MEMORY_SUBJECT_DETAILS_BATCH_MAX",
-      "value": "256",
-      "note": "Code-owned fail-closed SQL and parameter ceiling that bounds subject-authorized detail batches; callers chunk larger sets."
     },
     {
       "file": "src/faculties/memory/retrieval-compose.ts",
@@ -7414,13 +8197,6 @@
     },
     {
       "file": "src/faculties/memory/sleeptime-agent.ts",
-      "name": "countSupportingTranscriptEntries.$call:math-clamp:Math.min.arg0#1",
-      "value": "2",
-      "form": "math-clamp",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/faculties/memory/sleeptime-agent.ts",
       "name": "DEFAULT_MAX_MEMORY_WRITES",
       "value": "4"
     },
@@ -7452,6 +8228,13 @@
       "value": "1",
       "form": "object-member",
       "note": "Existing mutable policy candidate SleeptimeMemoryAgent.inferIdlePostTurnActions.actions.push.arg0.maxRetries; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/faculties/memory/sleeptime-agent.ts",
+      "name": "countSupportingTranscriptEntries.$call:math-clamp:Math.min.arg0#1",
+      "value": "2",
+      "form": "math-clamp",
+      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
       "file": "src/faculties/memory/social-graph/graph-builder-worker.ts",
@@ -7489,17 +8272,17 @@
     },
     {
       "file": "src/faculties/memory/subject-authorized-store.ts",
-      "name": "listAllAuthorized.page.selector.limit",
-      "value": "500",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate listAllAuthorized.page.selector.limit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/faculties/memory/subject-authorized-store.ts",
       "name": "MEMORY_STORE_METHOD_POLICY",
       "value": "{ // --- authorized: explicit projection / denial in the proxy trap below --- insertMemory: 'authorized', persistMemoryWrite: 'authorized', searchByEmbedding: 'authorized', searchByText: 'authorized', updateMemory: 'authorized', recordPatchEvent: 'authorized', getAllActiveMemories: 'authorized', listMemories: 'authorized', listActiveMemories: 'authorized', listActiveMemoriesInWindow: 'authorized', listAdminMemories: 'authorized', getAdminMemoryPrivacySummary: 'authorized', countActiveMemories: 'authorized', getById: 'authorized', getByIds: 'authorized', softDeleteMemory: 'authorized', undoSoftDelete: 'authorized', getDeleteVersion: 'authorized', recordAbstractionLink: 'authorized', getAbstractionLinksForSourceMemory: 'authorized', getAbstractionLinksForAbstractedMemory: 'authorized', recordEvolutionLink: 'authorized', getEvolutionLinksForSourceMemory: 'authorized', getEvolutionLinksForTargetMemory: 'authorized', getStats: 'authorized', getMemoriesByChannel: 'authorized', getMemoriesByContact: 'authorized', getRecentlyAccessedMemories: 'authorized', linkMemories: 'authorized', unlinkMemories: 'authorized', getLinkedMemories: 'authorized', bulkDelete: 'authorized', bulkUpdate: 'authorized', bulkUpdateSalience: 'authorized', upsertRecentContactShape: 'authorized', getRecentContactShape: 'authorized', listRecentContactShapes: 'authorized', upsertMemoryMaintenanceReview: 'authorized', listMemoryMaintenanceReviews: 'authorized', getMemoryMaintenanceReview: 'authorized', getMemoryMaintenanceDiagnostics: 'authorized', listActiveMemoryEmbeddingsSince: 'authorized', queryAuthorizedMemorySubjects: 'authorized', aggregateAuthorizedMemorySubjects: 'authorized', mutateAuthorizedMemorySubjects: 'authorized', persistAuthorizedMemoryWrite: 'authorized', softDeleteAuthorizedMemorySubject: 'authorized', undoAuthorizedMemorySubjectDelete: 'authorized', getMemorySubjectClassification: 'authorized', backfillMemorySubjectClassifications: 'authorized', // --- pass-through-safe: exposes no contact-subject rows --- // Process-local monotonic counters (retrieval-cache / salience-decay // invalidation signals). They carry no memory content and are feature-detected // by their consumers; the bead requires the retrieval-cache getter keep working. getSalienceMaintenanceRevision: 'pass-through-safe', getRetrievalCorpusVersion: 'pass-through-safe', // Startup aggregate counts only; no memory identity, body, or subject rows. getStartupMemorySubjectClassificationCoverage: 'pass-through-safe', // Capability-free transaction boundary. Used by MemoryWriter.patch/patchMemory // through the subject store (memory tool action=patch). The operations inside // the handler run through this same authorized proxy (e.g. updateMemory -> // mutateAuthorizedMemorySubjects), so wrapping them in a DB transaction adds // atomicity without granting any unauthorized read or write. runInTransaction: 'pass-through-safe', // Companion-owned working scratchpad (ScratchpadProvider). Distinct ownership // contract from contact-subject memories: entries are process/companion-local // notes keyed by entry id, never per-contact subject rows, and the scratchpad // tool operates on this same store. No subject predicate applies. addScratchpadEntry: 'pass-through-safe', replaceScratchpadEntry: 'pass-through-safe', appendScratchpadEntry: 'pass-through-safe', removeScratchpadEntry: 'pass-through-safe', getScratchpadEntry: 'pass-through-safe', listScratchpadEntries: 'pass-through-safe', }",
       "form": "object",
       "note": "Existing mutable policy candidate MEMORY_STORE_METHOD_POLICY; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/faculties/memory/subject-authorized-store.ts",
+      "name": "listAllAuthorized.page.selector.limit",
+      "value": "500",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate listAllAuthorized.page.selector.limit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/faculties/memory/tools.ts",
@@ -7898,13 +8681,6 @@
     },
     {
       "file": "src/faculties/skills/loader.ts",
-      "name": "createSkillDocumentReadBudget.aggregateBudget",
-      "value": "{ chargedBytes: 0, maxBytes }",
-      "form": "object",
-      "note": "Renamed consolidation of the pre-existing readSkillContents.aggregateBudget debt (psfn-framework-7qeo1.18): one mutable read counter starting empty, whose only policy value maxBytes is the owner-file skills collection limit passed in by the caller. Reused by skill CogSec admission (psfn-framework-1fjvm.1); baseline size unchanged."
-    },
-    {
-      "file": "src/faculties/skills/loader.ts",
       "name": "DEFAULT_SKILL_COLLECTION_LIMITS.maxBinaryRequirements",
       "value": "64",
       "form": "object-member",
@@ -7944,6 +8720,13 @@
       "value": "24 * 1024 * 1024",
       "form": "object-member",
       "note": "Existing mutable policy candidate DEFAULT_SKILL_COLLECTION_LIMITS.maxRetainedBytes; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/faculties/skills/loader.ts",
+      "name": "createSkillDocumentReadBudget.aggregateBudget",
+      "value": "{ chargedBytes: 0, maxBytes }",
+      "form": "object",
+      "note": "Renamed consolidation of the pre-existing readSkillContents.aggregateBudget debt (psfn-framework-7qeo1.18): one mutable read counter starting empty, whose only policy value maxBytes is the owner-file skills collection limit passed in by the caller. Reused by skill CogSec admission (psfn-framework-1fjvm.1); baseline size unchanged."
     },
     {
       "file": "src/faculties/skills/loader.ts",
@@ -8045,13 +8828,6 @@
     },
     {
       "file": "src/faculties/subagents/tool-governance.ts",
-      "name": "denyGovernedCall.textResultWithError.arg2.retryHint",
-      "value": "'do_not_retry'",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate denyGovernedCall.textResultWithError.arg2.retryHint; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/faculties/subagents/tool-governance.ts",
       "name": "JOURNAL_POLICY",
       "value": "{ readActionsHelp: 'list, read, search', classify(params) { return classifyByActionSets( resolveExplicitAction(params), JOURNAL_READ_ACTIONS, JOURNAL_MUTATION_ACTIONS, ); }, }",
       "form": "object",
@@ -8077,6 +8853,13 @@
       "value": "{ readActionsHelp: 'list, read, search, semantic_search, world_notes_read', classify(params) { const explicit = resolveExplicitAction(params); if (explicit !== null || !isRecord(params)) { return classifyByActionSets(explicit, WIKI_READ_ACTIONS, WIKI_MUTATION_ACTIONS); } // Mirrors normalizeAction in faculties/wiki/tools.ts: an omitted action // only ever resolves to a read (search/read/list) or an error, so the // read defaults keep working from an automaton context. const hasQuery = typeof params.query === 'string' && params.query.trim().length > 0; const hasId = typeof params.id === 'string' && params.id.trim().length > 0; const hasWriteFields = typeof params.title === 'string' || typeof params.body === 'string'; if (hasQuery) return { action: 'search', kind: 'read' }; if (hasId && !hasWriteFields) return { action: 'read', kind: 'read' }; if (!hasId && !hasWriteFields) return { action: 'list', kind: 'read' }; return { action: null, kind: 'unresolved' }; }, }",
       "form": "object",
       "note": "Static subagent read/mutation governance table for canonical wiki actions (trimmed after b3h5p.2 split)"
+    },
+    {
+      "file": "src/faculties/subagents/tool-governance.ts",
+      "name": "denyGovernedCall.textResultWithError.arg2.retryHint",
+      "value": "'do_not_retry'",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate denyGovernedCall.textResultWithError.arg2.retryHint; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/faculties/subagents/tools.ts",
@@ -8169,13 +8952,6 @@
     },
     {
       "file": "src/faculties/wiki/pgvector-projection.ts",
-      "name": "chunkWikiBody.$call:math-clamp:Math.max.arg0#1",
-      "value": "200",
-      "form": "math-clamp",
-      "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/faculties/wiki/pgvector-projection.ts",
       "name": "DEFAULT_WIKI_CHUNK_MAX_CHARS",
       "value": "1200"
     },
@@ -8195,6 +8971,13 @@
       "file": "src/faculties/wiki/pgvector-projection.ts",
       "name": "WikiPgvectorProjectionStore.search.$call:math-clamp:Math.min.arg0#2",
       "value": "500",
+      "form": "math-clamp",
+      "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
+    },
+    {
+      "file": "src/faculties/wiki/pgvector-projection.ts",
+      "name": "chunkWikiBody.$call:math-clamp:Math.max.arg0#1",
+      "value": "200",
       "form": "math-clamp",
       "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
     },
@@ -8479,13 +9262,13 @@
     },
     {
       "file": "src/faculties/wiki/world-notes.ts",
-      "name": "MAX_NOTE_CHARS",
-      "value": "280"
+      "name": "MAX_NOTES",
+      "value": "64"
     },
     {
       "file": "src/faculties/wiki/world-notes.ts",
-      "name": "MAX_NOTES",
-      "value": "64"
+      "name": "MAX_NOTE_CHARS",
+      "value": "280"
     },
     {
       "file": "src/faculties/wiki/world-notes.ts",
@@ -8561,12 +9344,6 @@
       "name": "MAX_OPERATOR_AUTHORIZATION_LENGTH",
       "value": "1_024",
       "note": "Code-owned operator credential propagation bound that prevents oversized Authorization headers crossing processes."
-    },
-    {
-      "file": "src/operator/garden/operator-surface.ts",
-      "name": "MAX_OPERATOR_COOKIE_TOKEN_LENGTH",
-      "value": "512",
-      "note": "Code-owned operator credential propagation bound that prevents oversized cookie tokens crossing processes."
     },
     {
       "file": "src/operator/garden/routes/drift-review-routes.ts",
@@ -8766,13 +9543,13 @@
     },
     {
       "file": "src/operator/garden/services/images-service.ts",
-      "name": "MAX_GALLERY_TAG_CHARS",
-      "value": "64"
+      "name": "MAX_GALLERY_TAGS",
+      "value": "32"
     },
     {
       "file": "src/operator/garden/services/images-service.ts",
-      "name": "MAX_GALLERY_TAGS",
-      "value": "32"
+      "name": "MAX_GALLERY_TAG_CHARS",
+      "value": "64"
     },
     {
       "file": "src/operator/garden/services/intake-quarantine-service.ts",
@@ -9127,6 +9904,12 @@
       "note": "Algorithm state initializer scanJournalFileMetadata.minId; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
     },
     {
+      "file": "src/persistence/pinned-filesystem.ts",
+      "name": "NO_REPLACE_MOVE_TIMEOUT_MS",
+      "value": "5_000",
+      "note": "Code-owned fail-closed deadline for the fixed local renameat2 helper; it bounds syscall-helper settlement and is not operator policy."
+    },
+    {
       "file": "src/persistence/postgres.ts",
       "name": "POSTGRES_SCHEMA_NAME_MAX_LENGTH",
       "value": "63"
@@ -9148,6 +9931,13 @@
       "name": "MAX_TEXT_LENGTH",
       "value": "2_048",
       "note": "Code-owned durable queue identifier and metadata bound at the persistence trust boundary."
+    },
+    {
+      "file": "src/persistence/postgres/background-work-store.ts",
+      "name": "PostgresBackgroundWorkStore.completeEffect.$call:length-guard:GreaterThanToken#1",
+      "value": "128",
+      "form": "length-guard",
+      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
       "file": "src/persistence/postgres/background-work-store.ts",
@@ -9176,13 +9966,6 @@
       "value": "1",
       "form": "object-member",
       "note": "Code-owned fail-closed default for normalizeWelfarePolicy: a missing/invalid welfare policy collapses to age threshold 0 and defer threshold 1 (no deferral) rather than inventing tuning; the real values are owner-file settings validated upstream (entry re-keyed after 52epa and y5tu1 moved the surrounding lines)."
-    },
-    {
-      "file": "src/persistence/postgres/background-work-store.ts",
-      "name": "PostgresBackgroundWorkStore.completeEffect.$call:length-guard:GreaterThanToken#1",
-      "value": "128",
-      "form": "length-guard",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
       "file": "src/persistence/postgres/companion-presence-store.ts",
@@ -9584,6 +10367,28 @@
     },
     {
       "file": "src/persistence/sessions/turn-records.ts",
+      "name": "ROTATION_LOCK_TIMEOUT_MS",
+      "value": "5_000"
+    },
+    {
+      "file": "src/persistence/sessions/turn-records.ts",
+      "name": "TAIL_READ_ROTATION_RETRIES",
+      "value": "3"
+    },
+    {
+      "file": "src/persistence/sessions/turn-records.ts",
+      "name": "TURN_RECORD_CURSOR_ROW_LIMITS.maxBytes",
+      "value": "2 * 1024 * 1024",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate TURN_RECORD_CURSOR_ROW_LIMITS.maxBytes; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/persistence/sessions/turn-records.ts",
+      "name": "TURN_RECORD_SEGMENT_MAX_BYTES",
+      "value": "64 * 1024 * 1024"
+    },
+    {
+      "file": "src/persistence/sessions/turn-records.ts",
       "name": "identityLookupCache.maxEntries",
       "value": "256",
       "form": "object-member",
@@ -9611,26 +10416,9 @@
       "note": "Existing mutable policy candidate nextFreeSegmentNumber.maxSegment; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
-      "file": "src/persistence/sessions/turn-records.ts",
-      "name": "ROTATION_LOCK_TIMEOUT_MS",
-      "value": "5_000"
-    },
-    {
-      "file": "src/persistence/sessions/turn-records.ts",
-      "name": "TAIL_READ_ROTATION_RETRIES",
-      "value": "3"
-    },
-    {
-      "file": "src/persistence/sessions/turn-records.ts",
-      "name": "TURN_RECORD_CURSOR_ROW_LIMITS.maxBytes",
-      "value": "2 * 1024 * 1024",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate TURN_RECORD_CURSOR_ROW_LIMITS.maxBytes; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/persistence/sessions/turn-records.ts",
-      "name": "TURN_RECORD_SEGMENT_MAX_BYTES",
-      "value": "64 * 1024 * 1024"
+      "file": "src/persistence/workspaces/provisioning.ts",
+      "name": "SHARED_WORKSPACE_POLICY_VERSION",
+      "value": "1"
     },
     {
       "file": "src/persistence/workspaces/provisioning.ts",
@@ -9638,11 +10426,6 @@
       "value": "'refresh-on-version-bump'",
       "form": "object-member",
       "note": "Existing mutable policy candidate seedCompanionLibrary.writeJsonAtomic.arg1.overwritePolicy; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/persistence/workspaces/provisioning.ts",
-      "name": "SHARED_WORKSPACE_POLICY_VERSION",
-      "value": "1"
     },
     {
       "file": "src/persistence/workspaces/shared-workspace-bounds.ts",
@@ -9696,12 +10479,18 @@
       "value": "300_000"
     },
     {
+      "file": "src/primitives/images/provider-response.ts",
+      "name": "IMAGE_PROVIDER_RESULT_MAX_ASSETS",
+      "value": "4",
+      "note": "Code-owned provider-output safety ceiling matching the product's four-image generation contract; it bounds untrusted array fan-out before decoding or persistence."
+    },
+    {
       "file": "src/primitives/images/reference-store.ts",
       "name": "MAX_DESCRIPTION_CHARS",
       "value": "240"
     },
     {
-      "file": "src/primitives/images/remote-fetch.ts",
+      "file": "src/primitives/images/inline-image.ts",
       "name": "DEFAULT_REMOTE_IMAGE_MAX_BYTES",
       "value": "8 * 1024 * 1024"
     },
@@ -9784,18 +10573,6 @@
     },
     {
       "file": "src/primitives/llm/client.ts",
-      "name": "LLM_CIRCUIT_BREAKER_COOLDOWN_MS",
-      "value": "30_000",
-      "note": "zet.6 refusal: LLM circuit-breaker knob deferred (invasive provider-client plumbing)."
-    },
-    {
-      "file": "src/primitives/llm/client.ts",
-      "name": "LLM_CIRCUIT_BREAKER_FAILURE_THRESHOLD",
-      "value": "3",
-      "note": "zet.6 refusal: LLM circuit-breaker knob deferred (invasive provider-client plumbing)."
-    },
-    {
-      "file": "src/primitives/llm/client.ts",
       "name": "LLMClient.complete.transportContext.retryOwner",
       "value": "'caller'",
       "form": "object-member",
@@ -9821,6 +10598,18 @@
       "value": "'caller'",
       "form": "object-member",
       "note": "Existing mutable policy candidate LLMClient.stream.transportContext.retryOwner; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/primitives/llm/client.ts",
+      "name": "LLM_CIRCUIT_BREAKER_COOLDOWN_MS",
+      "value": "30_000",
+      "note": "zet.6 refusal: LLM circuit-breaker knob deferred (invasive provider-client plumbing)."
+    },
+    {
+      "file": "src/primitives/llm/client.ts",
+      "name": "LLM_CIRCUIT_BREAKER_FAILURE_THRESHOLD",
+      "value": "3",
+      "note": "zet.6 refusal: LLM circuit-breaker knob deferred (invasive provider-client plumbing)."
     },
     {
       "file": "src/primitives/llm/client.ts",
@@ -9987,13 +10776,6 @@
     },
     {
       "file": "src/primitives/voice/connectors/stt/deepgram-stream.ts",
-      "name": "DeepgramStreamingSttConnector.startStream.cancel.$call:truncation:slice.arg1#1",
-      "value": "120",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/primitives/voice/connectors/stt/deepgram-stream.ts",
       "name": "DEFAULT_FINALIZE_TIMEOUT_MS",
       "value": "2_000"
     },
@@ -10013,6 +10795,13 @@
       "value": "'drop_oldest' as const",
       "form": "string",
       "note": "Existing mutable policy candidate DEFAULT_TRANSCRIPT_QUEUE_OVERFLOW_POLICY; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/primitives/voice/connectors/stt/deepgram-stream.ts",
+      "name": "DeepgramStreamingSttConnector.startStream.cancel.$call:truncation:slice.arg1#1",
+      "value": "120",
+      "form": "truncation",
+      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
       "file": "src/primitives/voice/connectors/tts/stream-helpers.ts",
@@ -10121,27 +10910,6 @@
     },
     {
       "file": "src/primitives/voice/policy/reliability.ts",
-      "name": "DEFAULT_VOICE_RELIABILITY_BUDGETS.tts_first_byte.baseDelayMs",
-      "value": "250",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate DEFAULT_VOICE_RELIABILITY_BUDGETS.tts_first_byte.baseDelayMs; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/primitives/voice/policy/reliability.ts",
-      "name": "DEFAULT_VOICE_RELIABILITY_BUDGETS.tts_first_byte.maxRetries",
-      "value": "1",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate DEFAULT_VOICE_RELIABILITY_BUDGETS.tts_first_byte.maxRetries; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/primitives/voice/policy/reliability.ts",
-      "name": "DEFAULT_VOICE_RELIABILITY_BUDGETS.tts_first_byte.timeoutMs",
-      "value": "8_000",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate DEFAULT_VOICE_RELIABILITY_BUDGETS.tts_first_byte.timeoutMs; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/primitives/voice/policy/reliability.ts",
       "name": "DEFAULT_VOICE_RELIABILITY_BUDGETS.tts.baseDelayMs",
       "value": "0",
       "form": "object-member",
@@ -10160,6 +10928,27 @@
       "value": "125_000",
       "form": "object-member",
       "note": "Existing mutable policy candidate DEFAULT_VOICE_RELIABILITY_BUDGETS.tts.timeoutMs; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/primitives/voice/policy/reliability.ts",
+      "name": "DEFAULT_VOICE_RELIABILITY_BUDGETS.tts_first_byte.baseDelayMs",
+      "value": "250",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate DEFAULT_VOICE_RELIABILITY_BUDGETS.tts_first_byte.baseDelayMs; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/primitives/voice/policy/reliability.ts",
+      "name": "DEFAULT_VOICE_RELIABILITY_BUDGETS.tts_first_byte.maxRetries",
+      "value": "1",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate DEFAULT_VOICE_RELIABILITY_BUDGETS.tts_first_byte.maxRetries; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/primitives/voice/policy/reliability.ts",
+      "name": "DEFAULT_VOICE_RELIABILITY_BUDGETS.tts_first_byte.timeoutMs",
+      "value": "8_000",
+      "form": "object-member",
+      "note": "Existing mutable policy candidate DEFAULT_VOICE_RELIABILITY_BUDGETS.tts_first_byte.timeoutMs; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/primitives/voice/policy/security.ts",
@@ -10188,6 +10977,18 @@
       "value": "3_000",
       "form": "object-member",
       "note": "Existing mutable policy candidate DEFAULT_VOICE_SECURITY_LIMITS.maxTtsChars; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/primitives/voice/transports/websocket/runtime.ts",
+      "name": "DEFAULT_MAX_ACTIVE_SESSIONS",
+      "value": "32",
+      "note": "Immutable code-owned DoS fail-safe ceiling for active API voice sessions; deliberately not operator-raiseable."
+    },
+    {
+      "file": "src/primitives/voice/transports/websocket/runtime.ts",
+      "name": "DEFAULT_MAX_ACTIVE_SESSIONS_PER_CONNECTION",
+      "value": "1",
+      "note": "Immutable code-owned DoS fail-safe ceiling for API voice sessions per connection; deliberately not operator-raiseable."
     },
     {
       "file": "src/primitives/voice/transports/websocket/runtime.ts",
@@ -10225,6 +11026,12 @@
       "file": "src/primitives/voice/transports/websocket/server.ts",
       "name": "DEFAULT_MAX_FRAME_BYTES",
       "value": "256 * 1024"
+    },
+    {
+      "file": "src/primitives/voice/transports/websocket/server.ts",
+      "name": "DEFAULT_MAX_PENDING_CONTROL_FRAMES",
+      "value": "8",
+      "note": "Immutable code-owned DoS fail-safe ceiling for pending API voice control frames; deliberately not operator-raiseable."
     },
     {
       "file": "src/primitives/voice/transports/websocket/server.ts",
@@ -10546,6 +11353,20 @@
       "note": "Immutable parser/wire/schema contract FILESYSTEM_READ_PAGE_CONTRACT.minBytes; code-owned because changing this lexical or protocol vocabulary requires a reviewed code release rather than mutable tuning."
     },
     {
+      "file": "src/shared/contracts/filesystem.ts",
+      "name": "FILESYSTEM_SEARCH_QUERY_CONTRACT.maxChars",
+      "value": "8_192",
+      "form": "object-member",
+      "note": "Fixed fs.search denial-of-service input ceiling checked in constant time before trimming, byte counting or compilation; code-owned parser safety bound, not runtime tuning (psfn-framework-zbbxj.6)."
+    },
+    {
+      "file": "src/shared/contracts/filesystem.ts",
+      "name": "FILESYSTEM_SEARCH_QUERY_CONTRACT.maxUtf8Bytes",
+      "value": "8_192",
+      "form": "object-member",
+      "note": "Fixed fs.search UTF-8 query transfer ceiling shared by decoder, policy, tool and runtime; code-owned input safety contract preventing multibyte bypass of character limits (psfn-framework-zbbxj.6)."
+    },
+    {
       "file": "src/shared/contracts/health-event.ts",
       "name": "MAX_EVIDENCE_ENTRIES",
       "value": "16",
@@ -10568,6 +11389,11 @@
     },
     {
       "file": "src/shared/contracts/intake-envelope.ts",
+      "name": "MAX_EXTRACTED_FIELDS",
+      "value": "64"
+    },
+    {
+      "file": "src/shared/contracts/intake-envelope.ts",
       "name": "MAX_EXTRACTED_FIELD_KEY_CHARS",
       "value": "128"
     },
@@ -10575,11 +11401,6 @@
       "file": "src/shared/contracts/intake-envelope.ts",
       "name": "MAX_EXTRACTED_FIELD_VALUE_CHARS",
       "value": "4096"
-    },
-    {
-      "file": "src/shared/contracts/intake-envelope.ts",
-      "name": "MAX_EXTRACTED_FIELDS",
-      "value": "64"
     },
     {
       "file": "src/shared/contracts/intake-envelope.ts",
@@ -11422,6 +12243,47 @@
       "value": "256"
     },
     {
+      "file": "src/shared/net/bounded-websocket-output.ts",
+      "name": "WEBSOCKET_MAX_PENDING_BYTES",
+      "value": "2_097_180",
+      "note": "Code-owned cross-surface output guard: two maximum frames plus conservative wire headers bound callback-pending and native WebSocket bytes."
+    },
+    {
+      "file": "src/shared/net/bounded-websocket-output.ts",
+      "name": "WEBSOCKET_OUTPUT_LIMITS.maxConnections",
+      "value": "128",
+      "form": "object-member",
+      "note": "Code-owned cross-surface DoS guard: authenticated WebSocket populations fail closed at a fixed process-safety ceiling that peers and operator tuning cannot raise."
+    },
+    {
+      "file": "src/shared/net/bounded-websocket-output.ts",
+      "name": "WEBSOCKET_OUTPUT_LIMITS.maxFrameBytes",
+      "value": "1_048_576",
+      "form": "object-member",
+      "note": "Code-owned cross-surface output guard: no remaining Node WebSocket owner admits an application frame above one MiB."
+    },
+    {
+      "file": "src/shared/net/bounded-websocket-output.ts",
+      "name": "WEBSOCKET_OUTPUT_LIMITS.maxPayloadBytes",
+      "value": "1_048_576",
+      "form": "object-member",
+      "note": "Code-owned transport allocation guard: remaining browser and telemetry WebSockets reject frames above one MiB before application parsing."
+    },
+    {
+      "file": "src/shared/net/bounded-websocket-output.ts",
+      "name": "WEBSOCKET_OUTPUT_LIMITS.maxPendingFrames",
+      "value": "64",
+      "form": "object-member",
+      "note": "Code-owned output safety guard: callback-pending data and protocol control writes cannot exceed this finite per-socket frame count."
+    },
+    {
+      "file": "src/shared/net/bounded-websocket-output.ts",
+      "name": "WEBSOCKET_OUTPUT_LIMITS.writeTimeoutMs",
+      "value": "5_000",
+      "form": "object-member",
+      "note": "Code-owned teardown guard: a native WebSocket write or close that does not settle within five seconds is terminated rather than orphaned."
+    },
+    {
       "file": "src/shared/observability/health-event-stream.ts",
       "name": "MAX_HEALTH_EVENT_LIST_LIMIT",
       "value": "1_000",
@@ -11647,20 +12509,6 @@
     },
     {
       "file": "src/system/config/decision-backend-config.ts",
-      "name": "createDefaultDecisionBackendSettings.jev.maxRequestChars",
-      "value": "96_000",
-      "form": "object-member",
-      "note": "Canonical owner-file/schema metadata for settings.json decisionBackend (epic 4lf3r); the literal defines validation or bootstrap defaults for the owned JSON contract rather than a parallel runtime override."
-    },
-    {
-      "file": "src/system/config/decision-backend-config.ts",
-      "name": "createDefaultDecisionBackendSettings.jev.timeoutMs",
-      "value": "1_500",
-      "form": "object-member",
-      "note": "Canonical owner-file/schema metadata for settings.json decisionBackend (epic 4lf3r); the literal defines validation or bootstrap defaults for the owned JSON contract rather than a parallel runtime override."
-    },
-    {
-      "file": "src/system/config/decision-backend-config.ts",
       "name": "DECISION_BACKEND_RANGES.latencyBudgetMs",
       "value": "{ min: 10, max: 30_000 }",
       "form": "object-member",
@@ -11684,6 +12532,20 @@
       "file": "src/system/config/decision-backend-config.ts",
       "name": "DECISION_BACKEND_RANGES.timeoutMs",
       "value": "{ min: 50, max: 30_000 }",
+      "form": "object-member",
+      "note": "Canonical owner-file/schema metadata for settings.json decisionBackend (epic 4lf3r); the literal defines validation or bootstrap defaults for the owned JSON contract rather than a parallel runtime override."
+    },
+    {
+      "file": "src/system/config/decision-backend-config.ts",
+      "name": "createDefaultDecisionBackendSettings.jev.maxRequestChars",
+      "value": "96_000",
+      "form": "object-member",
+      "note": "Canonical owner-file/schema metadata for settings.json decisionBackend (epic 4lf3r); the literal defines validation or bootstrap defaults for the owned JSON contract rather than a parallel runtime override."
+    },
+    {
+      "file": "src/system/config/decision-backend-config.ts",
+      "name": "createDefaultDecisionBackendSettings.jev.timeoutMs",
+      "value": "1_500",
       "form": "object-member",
       "note": "Canonical owner-file/schema metadata for settings.json decisionBackend (epic 4lf3r); the literal defines validation or bootstrap defaults for the owned JSON contract rather than a parallel runtime override."
     },
@@ -11967,27 +12829,6 @@
     },
     {
       "file": "src/system/config/intake-policy-config.ts",
-      "name": "createDefaultInjectionClassifierWorkerConfig.callTimeoutMs",
-      "value": "60_000",
-      "form": "object-member",
-      "note": "Bootstrap default for intake-policy.json injectionClassifier.worker, used only when an owner file written before 3mbpi lacks the block; the seed carries the same value and the owner file is the authority."
-    },
-    {
-      "file": "src/system/config/intake-policy-config.ts",
-      "name": "createDefaultInjectionClassifierWorkerConfig.queueMax",
-      "value": "32",
-      "form": "object-member",
-      "note": "Bootstrap default for intake-policy.json injectionClassifier.worker, used only when an owner file written before 3mbpi lacks the block; the seed carries the same value and the owner file is the authority."
-    },
-    {
-      "file": "src/system/config/intake-policy-config.ts",
-      "name": "createSkillWriteSinkRule.maxSourceRiskTier",
-      "value": "'untrusted'",
-      "form": "object-member",
-      "note": "Canonical owner-file/schema metadata createSkillWriteSinkRule.maxSourceRiskTier; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
-    },
-    {
-      "file": "src/system/config/intake-policy-config.ts",
       "name": "INTAKE_POLICY_FILE_NAME",
       "value": "'intake-policy.json'",
       "form": "string",
@@ -12029,6 +12870,27 @@
       "file": "src/system/config/intake-policy-config.ts",
       "name": "MAX_SOURCE_LIST_NOTE_CHARS",
       "value": "512"
+    },
+    {
+      "file": "src/system/config/intake-policy-config.ts",
+      "name": "createDefaultInjectionClassifierWorkerConfig.callTimeoutMs",
+      "value": "60_000",
+      "form": "object-member",
+      "note": "Bootstrap default for intake-policy.json injectionClassifier.worker, used only when an owner file written before 3mbpi lacks the block; the seed carries the same value and the owner file is the authority."
+    },
+    {
+      "file": "src/system/config/intake-policy-config.ts",
+      "name": "createDefaultInjectionClassifierWorkerConfig.queueMax",
+      "value": "32",
+      "form": "object-member",
+      "note": "Bootstrap default for intake-policy.json injectionClassifier.worker, used only when an owner file written before 3mbpi lacks the block; the seed carries the same value and the owner file is the authority."
+    },
+    {
+      "file": "src/system/config/intake-policy-config.ts",
+      "name": "createSkillWriteSinkRule.maxSourceRiskTier",
+      "value": "'untrusted'",
+      "form": "object-member",
+      "note": "Canonical owner-file/schema metadata createSkillWriteSinkRule.maxSourceRiskTier; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
     },
     {
       "file": "src/system/config/load-config.ts",
@@ -12489,6 +13351,12 @@
     },
     {
       "file": "src/system/config/participation-config.ts",
+      "name": "RETIRED_APPRAISAL_MAX_OUTPUT_TOKENS",
+      "value": "200",
+      "note": "Migration marker (9z2z9): the exact retired seed value the scheduler owner migration recognizes as inherited and upgrades; not a runtime tunable."
+    },
+    {
+      "file": "src/system/config/participation-config.ts",
       "name": "createDefaultEgressLeasePhaseSettings.minReplyConfidence",
       "value": "0.5",
       "form": "object-member",
@@ -12586,10 +13454,16 @@
       "note": "Canonical owner-file/schema metadata createDefaultRoomSignalSettings.maxRoomVelocity; the code literal is the scheduler.json socialAutonomy.roomSignal bootstrap default (seeded in config/scheduler.seed.json and added by the owner migration), not a parallel runtime override."
     },
     {
-      "file": "src/system/config/participation-config.ts",
-      "name": "RETIRED_APPRAISAL_MAX_OUTPUT_TOKENS",
-      "value": "200",
-      "note": "Migration marker (9z2z9): the exact retired seed value the scheduler owner migration recognizes as inherited and upgrades; not a runtime tunable."
+      "file": "src/system/config/runtime-config-contracts.ts",
+      "name": "PROMOTED_EXTENDED_TOOL_SLOTS_MAX",
+      "value": "4"
+    },
+    {
+      "file": "src/system/config/runtime-config-contracts.ts",
+      "name": "SESSION_TAIL_CACHE_MAX_ENTRIES_RANGE",
+      "value": "{ min: 16, max: 8_192, } as const",
+      "form": "object",
+      "note": "Canonical owner-file/schema metadata SESSION_TAIL_CACHE_MAX_ENTRIES_RANGE; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
     },
     {
       "file": "src/system/config/runtime-config-contracts.ts",
@@ -12723,18 +13597,6 @@
       "value": "512",
       "form": "object-member",
       "note": "Canonical owner-file/schema metadata createDefaultSessionTailCacheSettings.maxEntriesPerChannel; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
-    },
-    {
-      "file": "src/system/config/runtime-config-contracts.ts",
-      "name": "PROMOTED_EXTENDED_TOOL_SLOTS_MAX",
-      "value": "4"
-    },
-    {
-      "file": "src/system/config/runtime-config-contracts.ts",
-      "name": "SESSION_TAIL_CACHE_MAX_ENTRIES_RANGE",
-      "value": "{ min: 16, max: 8_192, } as const",
-      "form": "object",
-      "note": "Canonical owner-file/schema metadata SESSION_TAIL_CACHE_MAX_ENTRIES_RANGE; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
     },
     {
       "file": "src/system/config/scheduler-config/background-work.ts",
@@ -13487,6 +14349,48 @@
     },
     {
       "file": "src/system/config/shell-exec-config.ts",
+      "name": "SHELL_EXEC_SETTINGS_RANGES.maxAddressSpaceBytes",
+      "value": "{ min: 128 * 1024 * 1024, max: 4 * 1024 * 1024 * 1024 }",
+      "form": "object-member",
+      "note": "Canonical owner-file/schema metadata SHELL_EXEC_SETTINGS_RANGES.maxAddressSpaceBytes; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
+    },
+    {
+      "file": "src/system/config/shell-exec-config.ts",
+      "name": "SHELL_EXEC_SETTINGS_RANGES.maxCpuSeconds",
+      "value": "{ min: 1, max: 3_600 }",
+      "form": "object-member",
+      "note": "Canonical owner-file/schema metadata SHELL_EXEC_SETTINGS_RANGES.maxCpuSeconds; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
+    },
+    {
+      "file": "src/system/config/shell-exec-config.ts",
+      "name": "SHELL_EXEC_SETTINGS_RANGES.maxFileBytes",
+      "value": "{ min: 1_024, max: 1024 * 1024 * 1024 }",
+      "form": "object-member",
+      "note": "Canonical owner-file/schema metadata SHELL_EXEC_SETTINGS_RANGES.maxFileBytes; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
+    },
+    {
+      "file": "src/system/config/shell-exec-config.ts",
+      "name": "SHELL_EXEC_SETTINGS_RANGES.maxOpenFiles",
+      "value": "{ min: 16, max: 4_096 }",
+      "form": "object-member",
+      "note": "Canonical owner-file/schema metadata SHELL_EXEC_SETTINGS_RANGES.maxOpenFiles; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
+    },
+    {
+      "file": "src/system/config/shell-exec-config.ts",
+      "name": "SHELL_EXEC_SETTINGS_RANGES.maxProcesses",
+      "value": "{ min: 8, max: 256 }",
+      "form": "object-member",
+      "note": "Canonical owner-file/schema metadata SHELL_EXEC_SETTINGS_RANGES.maxProcesses; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
+    },
+    {
+      "file": "src/system/config/shell-exec-config.ts",
+      "name": "SHELL_EXEC_SETTINGS_RANGES.timeoutMs",
+      "value": "{ min: 100, max: 3_600_000 }",
+      "form": "object-member",
+      "note": "Canonical owner-file/schema metadata SHELL_EXEC_SETTINGS_RANGES.timeoutMs; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
+    },
+    {
+      "file": "src/system/config/shell-exec-config.ts",
       "name": "createDefaultShellExecSettings.defaultMaxOutputChars",
       "value": "20_000",
       "form": "object-member",
@@ -13547,48 +14451,6 @@
       "value": "3_600_000",
       "form": "object-member",
       "note": "Canonical owner-file/schema metadata createDefaultShellExecSettings.maxTimeoutMs; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
-    },
-    {
-      "file": "src/system/config/shell-exec-config.ts",
-      "name": "SHELL_EXEC_SETTINGS_RANGES.maxAddressSpaceBytes",
-      "value": "{ min: 128 * 1024 * 1024, max: 4 * 1024 * 1024 * 1024 }",
-      "form": "object-member",
-      "note": "Canonical owner-file/schema metadata SHELL_EXEC_SETTINGS_RANGES.maxAddressSpaceBytes; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
-    },
-    {
-      "file": "src/system/config/shell-exec-config.ts",
-      "name": "SHELL_EXEC_SETTINGS_RANGES.maxCpuSeconds",
-      "value": "{ min: 1, max: 3_600 }",
-      "form": "object-member",
-      "note": "Canonical owner-file/schema metadata SHELL_EXEC_SETTINGS_RANGES.maxCpuSeconds; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
-    },
-    {
-      "file": "src/system/config/shell-exec-config.ts",
-      "name": "SHELL_EXEC_SETTINGS_RANGES.maxFileBytes",
-      "value": "{ min: 1_024, max: 1024 * 1024 * 1024 }",
-      "form": "object-member",
-      "note": "Canonical owner-file/schema metadata SHELL_EXEC_SETTINGS_RANGES.maxFileBytes; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
-    },
-    {
-      "file": "src/system/config/shell-exec-config.ts",
-      "name": "SHELL_EXEC_SETTINGS_RANGES.maxOpenFiles",
-      "value": "{ min: 16, max: 4_096 }",
-      "form": "object-member",
-      "note": "Canonical owner-file/schema metadata SHELL_EXEC_SETTINGS_RANGES.maxOpenFiles; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
-    },
-    {
-      "file": "src/system/config/shell-exec-config.ts",
-      "name": "SHELL_EXEC_SETTINGS_RANGES.maxProcesses",
-      "value": "{ min: 8, max: 256 }",
-      "form": "object-member",
-      "note": "Canonical owner-file/schema metadata SHELL_EXEC_SETTINGS_RANGES.maxProcesses; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
-    },
-    {
-      "file": "src/system/config/shell-exec-config.ts",
-      "name": "SHELL_EXEC_SETTINGS_RANGES.timeoutMs",
-      "value": "{ min: 100, max: 3_600_000 }",
-      "form": "object-member",
-      "note": "Canonical owner-file/schema metadata SHELL_EXEC_SETTINGS_RANGES.timeoutMs; the code literal defines validation, bootstrap, or Garden exposure for the owned JSON contract rather than a parallel runtime override."
     },
     {
       "file": "src/system/config/skills-config.ts",
@@ -14135,17 +14997,17 @@
     },
     {
       "file": "src/system/trust/runtime-policy.ts",
-      "name": "activePolicyRevision",
-      "value": "0",
-      "form": "number",
-      "note": "Algorithm state initializer activePolicyRevision; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
-    },
-    {
-      "file": "src/system/trust/runtime-policy.ts",
       "name": "DEFAULT_POLICY",
       "value": "{ trustCeiling: { primary: ['public', 'personal', 'intimate', 'confidential'], trusted: ['public', 'personal'], regular: ['public', 'personal'], public: ['public'], }, visibilityAllowed: { private: ['public', 'personal', 'intimate', 'confidential'], invite_only: ['public', 'personal'], public: ['public'], }, audienceScopeThresholds: DEFAULT_AUDIENCE_SCOPE_THRESHOLDS, participantRelationshipConfidenceThreshold: DEFAULT_PARTICIPANT_RELATIONSHIP_CONFIDENCE_THRESHOLD, channelClassification: { privatePrefixes: ['api:', 'sillytavern:', 'openwebui:', 'subagent:', 'shard:', 'internal:'], broadcastPrefixes: ['twitter:', 'social:'], defaultVisibility: 'invite_only', visibilityOverrides: { exact: {}, prefix: {}, }, }, }",
       "form": "object",
       "note": "Existing mutable policy candidate DEFAULT_POLICY; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/system/trust/runtime-policy.ts",
+      "name": "activePolicyRevision",
+      "value": "0",
+      "form": "number",
+      "note": "Algorithm state initializer activePolicyRevision; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
     },
     {
       "file": "src/test-support/charge-policy.ts",

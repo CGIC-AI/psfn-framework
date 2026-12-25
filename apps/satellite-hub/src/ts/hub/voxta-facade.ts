@@ -1,5 +1,6 @@
+import { Utf8ByteBudget } from "../shared/upstream-response.js";
+import { hubConsole as console } from "../shared/private-log.js";
 import crypto from "node:crypto";
-import fs from "node:fs";
 import type http from "node:http";
 import path from "node:path";
 import type { Duplex } from "node:stream";
@@ -7,6 +8,7 @@ import type { Duplex } from "node:stream";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
 
 import { abortReason, awaitWithAbort, throwIfAborted } from "../shared/abort.js";
+import { readPrivateArtifact, writePrivateArtifact } from "../shared/private-artifacts.js";
 import type { VoxtaFacadeConfig } from "../shared/env.js";
 import { sanitizeSpokenText } from "../shared/text.js";
 import type { FrameworkAgentAdapter } from "./framework-agent.js";
@@ -14,9 +16,11 @@ import {
   EmbodiedSessionRegistry,
   VOXTA_VAM_CAPABILITIES,
 } from "./embodied-session.js";
-import type { PsfnChannelContext, VisionCaptureImage, VisionCaptureMetadata } from "./embodied-session.js";
+import type { PsfnChannelContext, SatelliteAttachmentOwnership, VisionCaptureImage, VisionCaptureMetadata } from "./embodied-session.js";
 import type { ConversationMessage } from "./session-store.js";
 import { SessionStore } from "./session-store.js";
+import { HubAccess, rejectHubUpgrade, type HubPrincipal } from "./hub-auth.js";
+import { HubResources, HubSocketFlow, HubRequestError, readHubBody, rejectHttp, type HubSocketAdmission } from "./transport-resources.js";
 
 const SIGNALR_RECORD_SEPARATOR = "\x1e";
 const SIGNALR_KEEPALIVE_INTERVAL_MS = 15_000;
@@ -25,6 +29,8 @@ const VOXTA_SERVER_VERSION = "1.1.3";
 const VAM_PLUGIN_VERSION = "1.1.1";
 
 interface VoxtaFacadeDependencies {
+  resources: HubResources;
+  access: HubAccess;
   config: VoxtaFacadeConfig;
   sessions: SessionStore;
   embodiedSessions: EmbodiedSessionRegistry;
@@ -51,10 +57,12 @@ export interface VoxtaSttAdapter {
     sessionId: string;
     spec: VoxtaAudioInputSpec;
     pcm: Buffer;
+    signal: AbortSignal;
   }): Promise<{ text: string; provider?: string }>;
 }
 
 interface PendingConnection {
+  principalId: string;
   connectionId: string;
   connectionToken: string;
   createdAt: number;
@@ -74,11 +82,13 @@ type VoxtaServiceState = Record<VoxtaServiceType, boolean>;
 type VoxtaVisionSource = "Screen" | "Eyes";
 
 interface VoxtaFacadeRuntime {
+  audioOwners: Map<string, string>;
   serviceStates: Map<string, VoxtaServiceState>;
   connectionsByConfigurationId: Map<string, VoxtaConnection>;
   connectionsBySessionId: Map<string, VoxtaConnection>;
   pendingVisionRequests: Map<string, PendingVisionRequest>;
   connections: Set<VoxtaConnection>;
+  audioInputs: Set<VoxtaAudioInputStream>;
 }
 
 interface PendingVisionRequest {
@@ -114,29 +124,49 @@ interface VoxtaParticipant {
 }
 
 export class VoxtaFacade {
-  private readonly wsServer = new WebSocketServer({ noServer: true });
+  private readonly principalSessions = new Map<string, { sessionId: string; chatId: string }>();
+  private readonly wsServer: WebSocketServer;
   private readonly pendingConnections = new Map<string, PendingConnection>();
   private readonly runtime: VoxtaFacadeRuntime = {
+    audioOwners: new Map(),
     serviceStates: new Map(),
     connectionsByConfigurationId: new Map(),
     connectionsBySessionId: new Map(),
     pendingVisionRequests: new Map(),
     connections: new Set(),
+    audioInputs: new Set(),
   };
-  private readonly audioWsServer = new WebSocketServer({ noServer: true });
+  private readonly audioWsServer: WebSocketServer;
+  private readonly principals = new WeakMap<http.IncomingMessage, HubPrincipal>();
+  private readonly admissions = new WeakMap<http.IncomingMessage, HubSocketAdmission>();
 
   constructor(private readonly deps: VoxtaFacadeDependencies) {
+    const options = { noServer: true, autoPong: false, maxPayload: deps.resources.limits.maxFrameBytes, perMessageDeflate: false } as const;
+    this.wsServer = new WebSocketServer(options);
+    this.audioWsServer = new WebSocketServer(options);
     this.wsServer.on("connection", (socket, request) => {
       const url = new URL(request.url || "/hub", "http://localhost");
-      const connectionToken = url.searchParams.get("id") || crypto.randomUUID();
+      const connectionToken = url.searchParams.get("id") || "";
       const pending = this.pendingConnections.get(connectionToken);
       this.pendingConnections.delete(connectionToken);
+      const principal = this.principals.get(request)!;
+      let session = this.principalSessions.get(principal.id);
+      if (!session) {
+        session = { sessionId: crypto.randomUUID(), chatId: crypto.randomUUID() };
+        if (this.principalSessions.size >= this.deps.resources.limits.maxSessions) {
+          this.principalSessions.delete(this.principalSessions.keys().next().value!);
+        }
+        this.principalSessions.set(principal.id, session);
+      }
       const connection = new VoxtaConnection(
         socket,
         this.deps,
         this.runtime,
         pending?.connectionId ?? crypto.randomUUID(),
         publicBaseUrlForRequest(this.deps.config.publicBaseUrl, request),
+        principal,
+        session,
+        this.admissions.get(request)!,
       );
       connection.run();
     });
@@ -147,6 +177,10 @@ export class VoxtaFacade {
         this.runtime,
         this.deps.stt,
         normalizedString(url.searchParams.get("sessionId")) ?? "",
+        this.principals.get(request)!,
+        this.deps.access,
+        this.deps.resources,
+        this.admissions.get(request)!,
       );
       stream.run();
     });
@@ -154,42 +188,50 @@ export class VoxtaFacade {
 
   handleHttp(request: http.IncomingMessage, response: http.ServerResponse): boolean {
     const url = new URL(request.url || "/", "http://localhost");
+    if (!isVoxtaPath(url.pathname)) return false;
+    if (!this.deps.access.originAllowed(request)) {
+      writeJson(response, 403, { error: "Origin is not allowed" });
+      return true;
+    }
+    this.deps.access.writeCors(request, response);
+    if (!this.deps.config.enabled) {
+      writeJson(response, 404, { error: "Voxta facade is disabled" });
+      return true;
+    }
     if (isCorsPreflight(request, url.pathname)) {
-      writeCorsHeaders(response);
       response.statusCode = 204;
       response.end();
       return true;
     }
+    const principal = this.deps.access.authenticate(request);
+    if (!principal) {
+      writeJson(response, 401, { error: "Hub authentication required" });
+      return true;
+    }
+    this.principals.set(request, principal);
     const audioArtifact = parseAudioArtifactPath(url.pathname);
     if (audioArtifact) {
-      writeCorsHeaders(response);
       this.handleAudioArtifact(request, response, audioArtifact);
       return true;
     }
     const visionRequest = parseVisionRequestPath(url.pathname);
     if (visionRequest) {
-      writeCorsHeaders(response);
       void this.handleVisionRequest(request, response, url, visionRequest).catch((error) => {
-        writeJson(response, 500, {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        rejectHttp(request, response, error);
       });
       return true;
     }
     const serviceToggle = parseServiceTogglePath(url.pathname);
     if (serviceToggle) {
-      writeCorsHeaders(response);
       void this.handleServiceToggle(request, response, serviceToggle).catch((error) => {
-        writeJson(response, 500, {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        rejectHttp(request, response, error);
       });
       return true;
     }
     if (!isNegotiatePath(url.pathname)) {
-      return false;
+      writeJson(response, 404, { error: "Unknown Voxta route" });
+      return true;
     }
-    writeCorsHeaders(response);
     if (!this.deps.config.enabled) {
       writeJson(response, 404, { error: "Voxta facade is disabled" });
       return true;
@@ -200,9 +242,21 @@ export class VoxtaFacade {
       return true;
     }
 
+    void this.negotiate(request, response, principal).catch(error => rejectHttp(request, response, error));
+    return true;
+  }
+
+  private async negotiate(request: http.IncomingMessage, response: http.ServerResponse, principal: HubPrincipal): Promise<void> {
+    await readHubBody(request, this.deps.resources.limits.maxHttpBodyBytes, this.deps.resources.limits.httpBodyTimeoutMs);
     const connectionId = crypto.randomUUID();
     const connectionToken = crypto.randomUUID();
+    this.prunePendingConnections();
+    if (this.pendingConnections.size >= this.deps.resources.limits.maxPendingNegotiations) {
+      writeJson(response, 429, { error: "Hub pending negotiation quota exceeded" });
+      return;
+    }
     this.pendingConnections.set(connectionToken, {
+      principalId: principal.id,
       connectionId,
       connectionToken,
       createdAt: Date.now(),
@@ -219,31 +273,54 @@ export class VoxtaFacade {
         },
       ],
     });
-    return true;
   }
 
   shouldHandleUpgrade(request: http.IncomingMessage): boolean {
-    if (!this.deps.config.enabled) {
-      return false;
-    }
     const url = new URL(request.url || "/", "http://localhost");
-    return isHubPath(url.pathname) || isAudioInputStreamPath(url.pathname);
+    return isVoxtaPath(url.pathname);
   }
 
   handleUpgrade(request: http.IncomingMessage, socket: Duplex, head: Buffer): void {
     const url = new URL(request.url || "/", "http://localhost");
+    if (!this.deps.config.enabled) return rejectHubUpgrade(socket, 404);
+    const principal = this.deps.access.authenticate(request);
+    if (!principal) return rejectHubUpgrade(socket, 401);
+    this.principals.set(request, principal);
+    this.prunePendingConnections();
+    if (isAudioInputStreamPath(url.pathname)) {
+      if (!this.deps.resources.providerAvailable()) return rejectHubUpgrade(socket, 429);
+      const connection = this.runtime.connectionsBySessionId.get(url.searchParams.get("sessionId") ?? "");
+      if (!connection || !connection.ownedBy(principal)) return rejectHubUpgrade(socket, 403);
+      if (principal.device && !principal.device.maxCapabilities.input.includes("microphone_pcm")) return rejectHubUpgrade(socket, 403);
+      if (!this.deps.config.sttStreamEnabled) return rejectHubUpgrade(socket, 404);
+    } else if (isHubPath(url.pathname)) {
+      const id = url.searchParams.get("id");
+      if (id !== null) {
+        const pending = this.pendingConnections.get(id);
+        if (!pending || pending.principalId !== principal.id) return rejectHubUpgrade(socket, 401);
+      }
+    } else {
+      return rejectHubUpgrade(socket, 404);
+    }
+    const admission = this.deps.resources.admitSocket(true);
+    if (!admission) return rejectHubUpgrade(socket, 429);
+    this.admissions.set(request, admission);
+    const releaseUpgrade = (): void => admission.release();
+    socket.once("close", releaseUpgrade);
     const server = isAudioInputStreamPath(url.pathname) ? this.audioWsServer : this.wsServer;
     server.handleUpgrade(request, socket, head, (websocket) => {
+      socket.off("close", releaseUpgrade);
       server.emit("connection", websocket, request);
     });
   }
 
   async close(): Promise<void> {
+    for (const input of this.runtime.audioInputs) input.abort();
     for (const client of this.wsServer.clients) {
-      client.close();
+      client.close(1001, "Hub shutting down");
     }
     for (const client of this.audioWsServer.clients) {
-      client.close();
+      client.close(1001, "Hub shutting down");
     }
     await new Promise<void>((resolve, reject) => {
       this.wsServer.close((error) => (error ? reject(error) : resolve()));
@@ -254,7 +331,7 @@ export class VoxtaFacade {
   }
 
   private prunePendingConnections(): void {
-    const expiresBefore = Date.now() - 60_000;
+    const expiresBefore = Date.now() - this.deps.resources.limits.negotiationTtlMs;
     for (const [token, pending] of this.pendingConnections) {
       if (pending.createdAt < expiresBefore) {
         this.pendingConnections.delete(token);
@@ -276,27 +353,27 @@ export class VoxtaFacade {
       writeJson(response, 405, { error: "Voxta audio artifacts require GET or HEAD" });
       return;
     }
-    const filePath = path.join(voxtaAudioArtifactsRoot(this.deps.artifactsRoot), artifact.filename);
-    let stats: fs.Stats;
-    try {
-      stats = fs.statSync(filePath);
-    } catch {
+    if (this.runtime.audioOwners.get(artifact.filename) !== this.principals.get(request)?.id) {
       writeJson(response, 404, { error: "Voxta audio artifact not found" });
       return;
     }
-    if (!stats.isFile()) {
+    const filePath = path.join(voxtaAudioArtifactsRoot(this.deps.artifactsRoot), artifact.filename);
+    let bytes: Buffer;
+    try {
+      bytes = readPrivateArtifact(this.deps.artifactsRoot, filePath, this.deps.resources.limits.maxAudioBytes + 44);
+    } catch {
       writeJson(response, 404, { error: "Voxta audio artifact not found" });
       return;
     }
     response.statusCode = 200;
     response.setHeader("Content-Type", "audio/x-wav");
-    response.setHeader("Content-Length", String(stats.size));
+    response.setHeader("Content-Length", String(bytes.length));
     response.setHeader("Cache-Control", "no-store");
     if (request.method === "HEAD") {
       response.end();
       return;
     }
-    fs.createReadStream(filePath).pipe(response);
+    response.end(bytes);
   }
 
   private async handleServiceToggle(
@@ -313,18 +390,23 @@ export class VoxtaFacade {
       writeJson(response, 405, { error: "Voxta service updates require PUT" });
       return;
     }
-    const body = await readJsonBody(request);
+    const body = await readJsonBody(request, this.deps.resources);
     if (!isRecord(body) || typeof body.enabled !== "boolean") {
       writeJson(response, 400, { error: "Voxta service update body must be { enabled: boolean }" });
       return;
     }
+    const principal = this.principals.get(request)!;
     let connection = this.runtime.connectionsByConfigurationId.get(toggle.configurationId);
     if (!connection && this.runtime.connections.size === 1) {
       const soleConnection = [...this.runtime.connections][0];
-      if (soleConnection) {
+      if (soleConnection?.ownedBy(principal)) {
         connection = soleConnection;
         connection.adoptConfigurationId(toggle.configurationId);
       }
+    }
+    if (!connection || !connection.ownedBy(principal)) {
+      writeJson(response, 404, { error: "Voxta configuration not found" });
+      return;
     }
     let state = this.runtime.serviceStates.get(toggle.configurationId);
     if (!state) {
@@ -361,8 +443,18 @@ export class VoxtaFacade {
       return;
     }
     const connection = this.runtime.connectionsBySessionId.get(sessionId);
-    if (!connection) {
+    if (!connection || !connection.ownedBy(this.principals.get(request)!)) {
       writeJson(response, 404, { error: `Unknown Voxta session: ${sessionId}` });
+      return;
+    }
+    const principal = this.principals.get(request)!;
+    if (principal.device && !principal.device.maxCapabilities.input.includes("vision_upload")) {
+      writeJson(response, 403, { error: "Voxta vision capability required" });
+      return;
+    }
+    const pending = this.runtime.pendingVisionRequests.get(visionRequest.requestId);
+    if (pending && pending.sessionId !== sessionId) {
+      writeJson(response, 404, { error: "Voxta vision request not found" });
       return;
     }
     if (visionRequest.action === "cancel") {
@@ -386,8 +478,8 @@ export class VoxtaFacade {
       return;
     }
     const label = normalizedString(url.searchParams.get("label")) ?? "virtamate";
-    const upload = await readMultipartUpload(request);
-    const capture = persistVisionCapture({
+    const upload = await readMultipartUpload(request, this.deps.resources);
+    const capture = await persistVisionCapture({
       root: this.deps.artifactsRoot,
       requestId: visionRequest.requestId,
       sessionId,
@@ -412,11 +504,13 @@ export class VoxtaFacade {
 }
 
 class VoxtaConnection {
+  private readonly flow: HubSocketFlow;
   private readonly assistant: VoxtaParticipant;
   private readonly user: VoxtaParticipant;
   private readonly actionAllowlist: Set<string>;
   private servicesConfigurationsSetId: string = crypto.randomUUID();
-  private messageChain: Promise<void> = Promise.resolve();
+  private attachmentOwnership: SatelliteAttachmentOwnership | null = null;
+  private released = false;
   private sessionId: string;
   private chatId: string;
   private registeredSessionId: string | null = null;
@@ -434,10 +528,15 @@ class VoxtaConnection {
     private readonly runtime: VoxtaFacadeRuntime,
     _connectionId: string,
     private readonly publicBaseUrl: string,
+    private readonly principal: HubPrincipal,
+    session: { sessionId: string; chatId: string },
+    admission: HubSocketAdmission,
   ) {
-    const persistentKey = `${deps.config.satelliteId}:${deps.config.assistantId}:${deps.config.userId}`;
-    this.sessionId = stableVoxtaGuid("session", deps.config.sessionId ?? persistentKey);
-    this.chatId = stableVoxtaGuid("chat", deps.config.chatId ?? persistentKey);
+    this.flow = new HubSocketFlow(socket, deps.resources.limits, true, () => this.release(), admission.release);
+    // Only the authenticated transport may choose its conversation. Client or
+    // environment session hints cannot join another connection's history.
+    this.sessionId = session.sessionId;
+    this.chatId = session.chatId;
     this.assistant = {
       id: stableVoxtaGuid("assistant", deps.config.assistantId),
       name: deps.config.assistantName,
@@ -456,24 +555,37 @@ class VoxtaConnection {
     this.registerSession();
   }
 
+  ownedBy(principal: HubPrincipal): boolean {
+    return this.principal.id === principal.id;
+  }
+
   run(): void {
     this.keepAlive = setInterval(() => {
-      void this.sendFrame({ type: 6 });
+      void this.sendFrame({ type: 6 }).catch(() => this.flow.fail(1011, "Hub output failed"));
     }, SIGNALR_KEEPALIVE_INTERVAL_MS);
-    this.socket.on("message", (raw) => {
-      for (const frame of decodeSignalRFrames(raw)) {
-        this.messageChain = this.messageChain
-          .then(() => this.handleFrame(frame))
-          .catch((error) => {
-            console.error("Voxta message handling failed:", error);
-            void this.sendReceive({
-              $type: "error",
-              message: error instanceof Error ? error.message : String(error),
-            });
-          });
+    this.socket.on("message", (raw, isBinary) => this.flow.enqueue(raw, async () => {
+      let frames: unknown[];
+      try {
+        if (isBinary) throw new Error("Invalid SignalR frame");
+        frames = decodeSignalRFrames(raw);
+        if (frames.some(frame => !isValidSignalRFrame(frame))) throw new Error("Invalid SignalR frame");
+      } catch {
+        this.flow.fail(1008, "Invalid SignalR frame");
+        return;
       }
-    });
-    this.socket.on("close", () => {
+      if (frames.length > this.deps.resources.limits.maxQueuedMessages) {
+        this.flow.fail(1008, "SignalR batch exceeds queue limit"); return;
+      }
+      for (const frame of frames) {
+        await this.handleFrame(frame);
+      }
+    }));
+    this.socket.on("close", () => this.release());
+  }
+
+  private release(): void {
+      if (this.released) return;
+      this.released = true;
       if (this.keepAlive) {
         clearInterval(this.keepAlive);
         this.keepAlive = null;
@@ -482,6 +594,7 @@ class VoxtaConnection {
       for (const [configurationId, connection] of this.runtime.connectionsByConfigurationId) {
         if (connection === this) {
           this.runtime.connectionsByConfigurationId.delete(configurationId);
+          this.runtime.serviceStates.delete(configurationId);
         }
       }
       this.runtime.connections.delete(this);
@@ -489,10 +602,21 @@ class VoxtaConnection {
         this.runtime.connectionsBySessionId.delete(this.registeredSessionId);
         this.registeredSessionId = null;
       }
-    });
+      if (this.attachmentOwnership) {
+        this.deps.embodiedSessions.detachSatellite(this.sessionId,
+          this.principal.device?.satelliteId ?? this.deps.config.satelliteId, this.attachmentOwnership);
+        this.attachmentOwnership = null;
+      }
   }
 
   private async handleFrame(frame: unknown): Promise<void> {
+    try {
+      this.deps.access.assertCurrent(this.principal);
+    } catch {
+      this.cancelReply();
+      this.socket.close(1008, "Hub device authority changed");
+      return;
+    }
     if (!isRecord(frame)) {
       return;
     }
@@ -520,6 +644,11 @@ class VoxtaConnection {
     }
 
     const clientPayload = payload as VoxtaClientPayload;
+    if ((clientPayload.sessionId && clientPayload.sessionId !== this.sessionId)
+      || (clientPayload.chatId && clientPayload.chatId !== this.chatId)) {
+      await this.sendCompletion(invocation.invocationId, "Voxta session does not belong to this connection");
+      return;
+    }
     const type = typeof clientPayload.$type === "string" ? clientPayload.$type : "";
     switch (type) {
       case "authenticate":
@@ -613,6 +742,7 @@ class VoxtaConnection {
     for (const [id, connection] of this.runtime.connectionsByConfigurationId) {
       if (connection === this) {
         this.runtime.connectionsByConfigurationId.delete(id);
+        this.runtime.serviceStates.delete(id);
       }
     }
     this.servicesConfigurationsSetId = nextId;
@@ -698,6 +828,10 @@ class VoxtaConnection {
   }
 
   private async handleSend(invocationId: string | undefined, payload: VoxtaClientPayload): Promise<void> {
+    if (this.principal.device && !this.principal.device.maxCapabilities.input.includes("text")) {
+      await this.sendCompletion(invocationId, "Voxta text capability required");
+      return;
+    }
     const rawText = normalizedString(payload.text);
     if (!rawText) {
       await this.sendCompletion(invocationId, "Voxta send text is empty");
@@ -715,8 +849,8 @@ class VoxtaConnection {
       // the replacement user turn cannot enter the prior reply's history.
       await previousReply.catch(() => undefined);
     }
-    this.deps.sessions.append(this.sessionId, { role: "user", content: input.promptText });
     if (!shouldReplyToVoxtaSend(input, payload.doReply)) {
+      this.deps.sessions.append(this.sessionId, { role: "user", content: input.promptText });
       await this.sendReceive({
         $type: "chatFlow",
         state: "WaitingForUser",
@@ -756,7 +890,7 @@ class VoxtaConnection {
       console.error("Voxta message handling failed:", error);
       await this.sendReceive({
         $type: "error",
-        message: error instanceof Error ? error.message : String(error),
+        message: "Voxta reply failed",
       });
     } finally {
       if (this.replyTask === task) {
@@ -839,48 +973,58 @@ class VoxtaConnection {
     replyAbortController: AbortController,
   ): Promise<void> {
     let responseText = "";
-    await this.requestVisionCapturesIfNeeded(replyAbortController.signal);
-    this.assertReplyActive(replyId, replyAbortController);
-
-    await this.sendReceive({
-      $type: "chatFlow",
-      state: "Thinking",
-      sessionId: this.sessionId,
-    }, replyAbortController.signal);
-    this.assertReplyActive(replyId, replyAbortController);
-    await this.sendReceive({
-      $type: "replyGenerating",
-      sessionId: this.sessionId,
-      messageId,
-      senderId: this.assistant.id,
-      role: this.assistant.role,
-      thinkingSpeechUrl: "",
-      isNarration: false,
-    }, replyAbortController.signal);
-    this.assertReplyActive(replyId, replyAbortController);
-    await this.sendReceive({
-      $type: "replyStart",
-      sessionId: this.sessionId,
-      messageId,
-      senderId: this.assistant.id,
-      senderName: this.assistant.name,
-      role: this.assistant.role,
-      timestamp: new Date().toISOString(),
-    }, replyAbortController.signal);
-    this.assertReplyActive(replyId, replyAbortController);
-
-    const stream = this.deps.agent.streamReply({
-      inputMode: "voice",
-      userText,
-      conversationId: this.sessionId,
-      history: this.deps.sessions.getHistory(this.sessionId) as ConversationMessage[],
-      channel: this.agentChannelContext(),
-      signal: replyAbortController.signal,
-    });
-    for await (const delta of stream) {
+    const replyBytes = new Utf8ByteBudget(this.deps.resources.limits.maxQueuedBytes);
+    await this.deps.resources.runProviderStream(async signal => {
+      this.deps.sessions.append(this.sessionId, { role: "user", content: userText });
+      await this.requestVisionCapturesIfNeeded(signal);
       this.assertReplyActive(replyId, replyAbortController);
+
+      await this.sendReceive({
+        $type: "chatFlow",
+        state: "Thinking",
+        sessionId: this.sessionId,
+      }, signal);
+      this.assertReplyActive(replyId, replyAbortController);
+      await this.sendReceive({
+        $type: "replyGenerating",
+        sessionId: this.sessionId,
+        messageId,
+        senderId: this.assistant.id,
+        role: this.assistant.role,
+        thinkingSpeechUrl: "",
+        isNarration: false,
+      }, signal);
+      this.assertReplyActive(replyId, replyAbortController);
+      await this.sendReceive({
+        $type: "replyStart",
+        sessionId: this.sessionId,
+        messageId,
+        senderId: this.assistant.id,
+        senderName: this.assistant.name,
+        role: this.assistant.role,
+        timestamp: new Date().toISOString(),
+      }, signal);
+      this.assertReplyActive(replyId, replyAbortController);
+
+      throwIfAborted(signal);
+      return this.deps.agent.streamReply({
+        inputMode: "voice",
+        userText,
+        conversationId: this.sessionId,
+        history: this.deps.sessions.getHistory(this.sessionId) as ConversationMessage[],
+        channel: this.agentChannelContext(),
+        signal,
+      });
+    }, (delta, signal) => {
+      throwIfAborted(signal);
+      this.assertReplyActive(replyId, replyAbortController);
+      try { replyBytes.append(delta); }
+      catch {
+        replyAbortController.abort(new Error("Hub retained reply exceeds byte limit"));
+        throw new Error("Hub retained reply exceeds byte limit");
+      }
       responseText += delta;
-    }
+    }, replyAbortController.signal);
 
     this.assertReplyActive(replyId, replyAbortController);
     responseText = responseText.trim();
@@ -941,30 +1085,33 @@ class VoxtaConnection {
       return "silence:0";
     }
     try {
-      const wav = await awaitWithAbort(this.deps.tts.synthesizeWav(spokenText, signal), signal);
+      const wav = await this.deps.resources.runProvider(providerSignal => this.deps.tts!.synthesizeWav(spokenText, providerSignal), signal);
       throwIfAborted(signal);
+      if (wav.length > this.deps.resources.limits.maxAudioBytes) throw new Error("Hub TTS audio exceeds byte limit");
       if (wav.length === 0) {
         return "silence:0";
       }
       const filename = `voxta_${safePathPart(this.sessionId)}_${safePathPart(messageId)}_0.wav`;
+      this.runtime.audioOwners.set(filename, this.principal.id);
+      if (this.runtime.audioOwners.size > this.deps.resources.limits.maxSessions) {
+        this.runtime.audioOwners.delete(this.runtime.audioOwners.keys().next().value!);
+      }
       const audioFolder = this.deps.config.audioFolder;
       if (!audioFolder) {
         const directory = voxtaAudioArtifactsRoot(this.deps.artifactsRoot);
-        fs.mkdirSync(directory, { recursive: true });
         const filePath = path.join(directory, filename);
-        fs.writeFileSync(filePath, wav);
+        writePrivateArtifact(this.deps.artifactsRoot, filePath, wav);
         return `${this.publicBaseUrl}/api/voxta/audio/${encodeURIComponent(filename)}`;
       }
-      fs.mkdirSync(audioFolder, { recursive: true });
       const filePath = path.join(audioFolder, filename);
-      fs.writeFileSync(filePath, wav);
+      writePrivateArtifact(audioFolder, filePath, wav);
       return filePath;
     } catch (error) {
       if (signal.aborted) {
         throw abortReason(signal);
       }
       console.error("Voxta TTS artifact generation failed:", error);
-      return "silence:0";
+      throw new Error("Voxta speech unavailable");
     }
   }
 
@@ -1084,15 +1231,7 @@ class VoxtaConnection {
       return;
     }
     const wirePayload = sanitizeVoxtaWireValue(payload) as Record<string, unknown>;
-    const sendOperation = new Promise<void>((resolve, reject) => {
-      this.socket.send(`${JSON.stringify(wirePayload)}${SIGNALR_RECORD_SEPARATOR}`, (error) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-        resolve();
-      });
-    });
+    const sendOperation = this.flow.send(`${JSON.stringify(wirePayload)}${SIGNALR_RECORD_SEPARATOR}`);
     // SAFETY: reply cancellation releases only the logical waiter. The shared
     // authenticated socket stays open, and awaitWithAbort keeps observing a
     // callback that settles after detachment so it cannot reject unhandled.
@@ -1104,16 +1243,24 @@ class VoxtaConnection {
   }
 
   private attachSatellite(): void {
-    this.deps.embodiedSessions.attachSatellite({
+    const device = this.principal.device;
+    const attachment = this.deps.embodiedSessions.attachSatellite({
       sessionId: this.sessionId,
-      satelliteId: this.deps.config.satelliteId,
-      satelliteName: this.deps.config.satelliteName,
-      capabilities: VOXTA_VAM_CAPABILITIES,
+      satelliteId: device?.satelliteId ?? this.deps.config.satelliteId,
+      satelliteName: device?.satelliteName ?? this.deps.config.satelliteName,
+      capabilities: device?.maxCapabilities ?? VOXTA_VAM_CAPABILITIES,
+      ...(device ? {
+        claimIdentity: { satelliteId: device.satelliteId, endpointId: device.endpointId,
+          claimType: device.claimType, displayName: device.satelliteName },
+        deviceAuthority: device,
+      } : {}),
     });
+    this.attachmentOwnership = attachment.ownership;
   }
 
   private agentChannelContext(): PsfnChannelContext {
-    const context = this.deps.embodiedSessions.getContext(this.sessionId, this.deps.config.satelliteId);
+    this.deps.access.assertCurrent(this.principal);
+    const context = this.deps.embodiedSessions.getContext(this.sessionId, this.principal.device?.satelliteId ?? this.deps.config.satelliteId);
     return {
       ...context,
       visionCaptures: this.visionCaptures.slice(-4).map(stripVisionCaptureImageData),
@@ -1270,8 +1417,11 @@ class VoxtaConnection {
 }
 
 class VoxtaAudioInputStream {
+  private readonly flow: HubSocketFlow;
+  private bytes = 0;
+  private audioTimer: NodeJS.Timeout | undefined;
   private spec: VoxtaAudioInputSpec | null = null;
-  private readonly chunks: Buffer[] = [];
+  private audio: Buffer | null = null;
   private started = false;
   private closed = false;
 
@@ -1280,46 +1430,74 @@ class VoxtaAudioInputStream {
     private readonly runtime: VoxtaFacadeRuntime,
     private readonly stt: VoxtaSttAdapter | undefined,
     private readonly sessionId: string,
-  ) {}
+    private readonly principal: HubPrincipal,
+    private readonly access: HubAccess,
+    private readonly resources: HubResources,
+    private readonly admission: HubSocketAdmission,
+  ) {
+    this.flow = new HubSocketFlow(socket, resources.limits, true, rejected => {
+      if (rejected) { this.closed = true; this.audio = null; clearTimeout(this.audioTimer); this.runtime.audioInputs.delete(this); }
+    });
+    runtime.audioInputs.add(this);
+  }
+
+  abort(): void { this.closed = true; this.audio = null; clearTimeout(this.audioTimer); this.flow.fail(1001, "Hub shutting down"); this.runtime.audioInputs.delete(this); }
 
   run(): void {
+    this.socket.once("close", code => {
+      if (code !== 1000 && code !== 1005) { this.closed = true; this.audio = null; clearTimeout(this.audioTimer); }
+      void this.finish().catch((error) => {
+        console.error("Voxta audio input finalization failed:", error);
+      }).finally(() => { this.admission.release(); this.runtime.audioInputs.delete(this); });
+    });
     if (!normalizeGuid(this.sessionId) || !this.runtime.connectionsBySessionId.has(this.sessionId)) {
-      this.socket.close(1008, "Unknown Voxta audio input session");
+      this.flow.fail(1008, "Unknown Voxta audio input session");
       return;
     }
     this.socket.on("message", (raw, isBinary) => {
-      void this.handleMessage(raw, isBinary).catch((error) => {
-        console.error("Voxta audio input stream failed:", error);
-        this.socket.close(1011, error instanceof Error ? error.message : String(error));
-      });
-    });
-    this.socket.on("close", () => {
-      void this.finish().catch((error) => {
-        console.error("Voxta audio input finalization failed:", error);
-      });
+      this.flow.touch();
+      try { this.handleMessage(raw, isBinary); } catch {
+        this.closed = true;
+        this.audio = null;
+        clearTimeout(this.audioTimer);
+        this.flow.fail(1008, "Invalid Voxta audio input");
+      }
     });
   }
 
-  private async handleMessage(raw: RawData, isBinary: boolean): Promise<void> {
+  private handleMessage(raw: RawData, isBinary: boolean): void {
+    this.access.assertCurrent(this.principal);
     if (!this.spec) {
       if (isBinary) {
         throw new Error("Voxta audio input stream must start with a JSON stream spec");
       }
       this.spec = parseAudioInputSpec(decodeRawData(raw));
+      this.audio = Buffer.allocUnsafe(Math.min(this.resources.limits.maxAudioBytes,
+        Math.floor(this.resources.limits.maxAudioDurationMs * 32)));
+      this.audioTimer = setTimeout(() => {
+        this.closed = true; this.audio = null; this.flow.fail(1008, "Voxta audio duration exceeded");
+      }, this.resources.limits.maxAudioDurationMs);
       return;
     }
+    if (!isBinary || this.closed) throw new Error("Audio chunks must be binary");
     const chunk = rawDataToBuffer(raw);
     if (chunk.length === 0) {
       return;
     }
-    this.chunks.push(chunk);
+    const maxDurationBytes = Math.floor(this.spec.sampleRate * this.spec.channels * (this.spec.bitsPerSample / 8)
+      * this.resources.limits.maxAudioDurationMs / 1000);
+    if (chunk.length % (this.spec.channels * (this.spec.bitsPerSample / 8)) !== 0
+      || this.bytes + chunk.length > Math.min(this.resources.limits.maxAudioBytes, maxDurationBytes)) {
+      throw new Error("Voxta audio aggregate exceeded");
+    }
+    chunk.copy(this.audio!, this.bytes); this.bytes += chunk.length;
     if (!this.started) {
       this.started = true;
-      await this.connection()?.emitSpeechRecognitionStart();
     }
   }
 
   private async finish(): Promise<void> {
+    clearTimeout(this.audioTimer);
     if (this.closed) {
       return;
     }
@@ -1328,7 +1506,8 @@ class VoxtaAudioInputStream {
     if (!connection || !this.started || !this.spec) {
       return;
     }
-    const pcm = Buffer.concat(this.chunks);
+    const pcm = this.audio?.subarray(0, this.bytes) ?? Buffer.alloc(0);
+    this.audio = null;
     if (pcm.length === 0) {
       await connection.emitSpeechRecognitionEnd("");
       return;
@@ -1338,11 +1517,14 @@ class VoxtaAudioInputStream {
       await connection.emitSpeechRecognitionEnd("");
       return;
     }
-    const result = await this.stt.transcribePcm({
+    await connection.emitSpeechRecognitionStart();
+    const spec = this.spec;
+    const result = await this.resources.runProvider(signal => this.stt!.transcribePcm({
       sessionId: this.sessionId,
-      spec: this.spec,
+      spec,
       pcm,
-    });
+      signal,
+    }));
     const text = result.text.trim();
     if (text) {
       await connection.emitSpeechRecognitionPartial(text);
@@ -1351,7 +1533,9 @@ class VoxtaAudioInputStream {
   }
 
   private connection(): VoxtaConnection | undefined {
-    return this.runtime.connectionsBySessionId.get(this.sessionId);
+    this.access.assertCurrent(this.principal);
+    const connection = this.runtime.connectionsBySessionId.get(this.sessionId);
+    return connection?.ownedBy(this.principal) ? connection : undefined;
   }
 }
 
@@ -1377,10 +1561,10 @@ function isCorsPreflight(request: http.IncomingMessage, pathname: string): boole
   );
 }
 
-function writeCorsHeaders(response: http.ServerResponse): void {
-  response.setHeader("Access-Control-Allow-Origin", "*");
-  response.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, DELETE, OPTIONS");
-  response.setHeader("Access-Control-Allow-Headers", "content-type, authorization");
+function isVoxtaPath(pathname: string): boolean {
+  return isHubPath(pathname) || isNegotiatePath(pathname) || isAudioInputStreamPath(pathname)
+    || pathname.startsWith("/api/voxta/") || pathname.startsWith("/api/vision/")
+    || pathname.startsWith("/api/configurations/");
 }
 
 function writeJson(response: http.ServerResponse, statusCode: number, payload: unknown): void {
@@ -1442,31 +1626,29 @@ interface MultipartUpload {
   filename: string;
 }
 
-async function readMultipartUpload(request: http.IncomingMessage): Promise<MultipartUpload> {
+async function readMultipartUpload(request: http.IncomingMessage, resources: HubResources): Promise<MultipartUpload> {
   const contentType = String(request.headers["content-type"] || "");
   const boundary = /boundary=([^;]+)/i.exec(contentType)?.[1]?.trim();
-  if (!boundary) {
-    throw new Error("Voxta vision upload must be multipart/form-data with a boundary");
+  if (!/^multipart\/form-data\s*;/iu.test(contentType) || !boundary || boundary.length > 70) {
+    throw new HubRequestError(400, "Voxta vision upload requires a valid multipart boundary");
   }
-  const body = await readRequestBuffer(request);
+  const body = await readHubBody(request, resources.limits.maxVisionBodyBytes, resources.limits.httpBodyTimeoutMs);
   const part = extractMultipartFile(body, boundary.replace(/^"|"$/g, ""), "file");
-  if (!part) {
-    throw new Error("Voxta vision upload must include a file field");
+  if (!part || !extensionForMimeType(part.mimeType)) {
+    throw new HubRequestError(400, "Voxta vision upload requires one JPEG or PNG file");
   }
+  if (part.data.length > resources.limits.maxVisionFileBytes) throw new HubRequestError(413, "Voxta vision file exceeds byte limit");
   return part;
-}
-
-async function readRequestBuffer(request: http.IncomingMessage): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of request) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
 }
 
 function extractMultipartFile(body: Buffer, boundary: string, fieldName: string): MultipartUpload | null {
   const delimiter = Buffer.from(`--${boundary}`);
+  const ending = Buffer.from(`--${boundary}--`);
+  const tail = body.subarray(body.length - ending.length - 2);
+  if (!body.subarray(0, delimiter.length + 2).equals(Buffer.from(`--${boundary}\r\n`))
+    || (!body.subarray(body.length - ending.length).equals(ending) && !tail.equals(Buffer.concat([ending, Buffer.from("\r\n")])))) return null;
   let offset = 0;
+  let file: MultipartUpload | null = null;
   while (offset < body.length) {
     const partStart = body.indexOf(delimiter, offset);
     if (partStart === -1) {
@@ -1474,7 +1656,7 @@ function extractMultipartFile(body: Buffer, boundary: string, fieldName: string)
     }
     const headersStart = partStart + delimiter.length;
     if (body.subarray(headersStart, headersStart + 2).toString("ascii") === "--") {
-      return null;
+      return file;
     }
     const partBodyStart = body.indexOf(Buffer.from("\r\n\r\n"), headersStart);
     if (partBodyStart === -1) {
@@ -1491,9 +1673,10 @@ function extractMultipartFile(body: Buffer, boundary: string, fieldName: string)
     const disposition = /content-disposition:\s*form-data;([^\r\n]+)/i.exec(headerText)?.[1] || "";
     const name = /name="([^"]+)"/i.exec(disposition)?.[1] || "";
     if (name === fieldName) {
+      if (file) return null;
       const filename = /filename="([^"]*)"/i.exec(disposition)?.[1] || "upload.jpg";
       const mimeType = /content-type:\s*([^\r\n]+)/i.exec(headerText)?.[1]?.trim() || "application/octet-stream";
-      return {
+      file = {
         data: body.subarray(partBodyStart + 4, partBodyEnd),
         filename,
         mimeType,
@@ -1501,27 +1684,26 @@ function extractMultipartFile(body: Buffer, boundary: string, fieldName: string)
     }
     offset = nextPart;
   }
-  return null;
+  return file;
 }
 
-function persistVisionCapture(input: {
+async function persistVisionCapture(input: {
   root: string;
   requestId: string;
   sessionId: string;
   source: VoxtaVisionSource;
   label: string;
   upload: MultipartUpload;
-}): VisionCaptureImage {
+}): Promise<VisionCaptureImage> {
   const capturedAt = new Date();
   const dateKey = capturedAt.toISOString().slice(0, 10).replaceAll("-", "");
   const directory = path.join(input.root, "voxta-vision", dateKey);
-  fs.mkdirSync(directory, { recursive: true });
-  const extension = extensionForMimeType(input.upload.mimeType) ?? (path.extname(input.upload.filename) || ".bin");
+  const extension = extensionForMimeType(input.upload.mimeType) ?? ".bin";
   const filePath = path.join(
     directory,
     `voxta_${safePathPart(input.sessionId)}_${safePathPart(input.requestId)}_${input.source}${extension}`,
   );
-  fs.writeFileSync(filePath, input.upload.data);
+  writePrivateArtifact(input.root, filePath, input.upload.data);
   return {
     requestId: input.requestId,
     sessionId: input.sessionId,
@@ -1551,8 +1733,8 @@ function extensionForMimeType(mimeType: string): string | undefined {
   return undefined;
 }
 
-async function readJsonBody(request: http.IncomingMessage): Promise<unknown> {
-  const raw = (await readRequestBuffer(request)).toString("utf8").trim();
+async function readJsonBody(request: http.IncomingMessage, resources: HubResources): Promise<unknown> {
+  const raw = (await readHubBody(request, resources.limits.maxHttpBodyBytes, resources.limits.httpBodyTimeoutMs)).toString("utf8").trim();
   if (!raw) {
     return null;
   }
@@ -1569,6 +1751,14 @@ function decodeSignalRFrames(raw: RawData): unknown[] {
     .map((frame) => frame.trim())
     .filter(Boolean)
     .map((frame) => JSON.parse(frame) as unknown);
+}
+
+function isValidSignalRFrame(frame: unknown): boolean {
+  if (!isRecord(frame) || Array.isArray(frame)) return false;
+  if (Object.hasOwn(frame, "protocol")) return frame.protocol === "json" && frame.version === 1;
+  if (frame.type === 6) return true;
+  return frame.type === 1 && typeof frame.target === "string" && Array.isArray(frame.arguments)
+    && (frame.invocationId === undefined || typeof frame.invocationId === "string");
 }
 
 function decodeRawData(raw: RawData): string | null {
@@ -1628,6 +1818,11 @@ function parseAudioInputSpec(raw: string | null): VoxtaAudioInputSpec {
   };
   if (!spec.contentType) {
     throw new Error("Voxta audio input stream spec contentType is required");
+  }
+  if (spec.sampleRate !== 16000 || spec.channels !== 1 || spec.bitsPerSample !== 16
+    || !Number.isSafeInteger(spec.bufferMilliseconds) || spec.bufferMilliseconds < 1
+    || !["audio/wav", "audio/pcm", "audio/raw"].includes(spec.contentType)) {
+    throw new Error("Voxta audio requires 16kHz mono PCM16");
   }
   return spec;
 }

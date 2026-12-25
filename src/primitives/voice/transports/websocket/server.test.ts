@@ -238,6 +238,48 @@ describe('WebSocketVoiceServer', () => {
     await flushPromises();
   });
 
+  it('closes a connection whose concurrent control work exceeds its finite lane', async () => {
+    const connection = new FakeConnection('conn-control-pressure');
+    const controlGate = createDeferred();
+    const onFrame = vi.fn(async (_session, frame) => {
+      if (frame.type === 'ping') {
+        await controlGate.promise;
+      }
+    });
+    const onSessionClose = vi.fn();
+    const server = new WebSocketVoiceServer(
+      {
+        sessionTimeoutMs: 5_000,
+        maxFrameBytes: 1024,
+        maxPendingFrames: 4,
+        maxPendingControlFrames: 2,
+      },
+      { onFrame, onSessionClose },
+    );
+
+    server.attach(connection);
+    const ping = serializeVoiceWireFrame({
+      wire: VOICE_WIRE_PROTOCOL,
+      type: 'ping',
+      sessionId: 'conn-control-pressure',
+    });
+    connection.emitMessage(ping);
+    connection.emitMessage(ping);
+    await waitForCondition(() => onFrame.mock.calls.length === 2);
+
+    connection.emitMessage(ping);
+    await waitForCondition(() => onSessionClose.mock.calls.length === 1);
+
+    expect(connection.close).toHaveBeenCalledWith(1008, 'control frame queue overflow');
+    expect(onFrame).toHaveBeenCalledTimes(2);
+    expect(onSessionClose).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'conn-control-pressure' }),
+      'decode_error',
+    );
+
+    controlGate.resolve();
+  });
+
   it('records client disconnects without issuing a server close frame', async () => {
     const connection = new FakeConnection('conn-1c');
     const onSessionClose = vi.fn();

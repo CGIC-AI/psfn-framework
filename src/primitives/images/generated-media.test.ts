@@ -1,8 +1,10 @@
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -10,14 +12,40 @@ import {
 import { join } from 'node:path';
 import { fromAny } from '@total-typescript/shoehorn';
 import { tmpdir } from 'node:os';
-import { describe, expect, it, afterEach } from 'vitest';
+import { describe, expect, it, afterEach, vi } from 'vitest';
 import {
-  collectGeneratedImageAttachments,
+  collectGeneratedImageAttachments as collectGeneratedImageAttachmentsImpl,
   mergeChargedImageDeliverableSummaries,
   summarizeChargedImageDeliverables,
   summarizePendingPaidImageDeliverables,
 } from './generated-media.js';
 import { resolvePersonalImagesDir } from '../../persistence/layout.js';
+import { createGeneratedImageAssetPreparer } from './asset-preparation.js';
+import type { ImageRuntimeConfig } from './types.js';
+
+const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]);
+
+type CollectParams = Omit<Parameters<typeof collectGeneratedImageAttachmentsImpl>[0], 'prepareAssets'> & {
+  fetchImpl?: typeof fetch;
+  imageRuntimeConfig?: ImageRuntimeConfig;
+};
+
+/** Exercise core collection through the real host-owned asset preparer. */
+async function collectGeneratedImageAttachments(
+  params: CollectParams,
+): ReturnType<typeof collectGeneratedImageAttachmentsImpl> {
+  const { fetchImpl, imageRuntimeConfig, ...rest } = params;
+  return await collectGeneratedImageAttachmentsImpl({
+    ...rest,
+    prepareAssets: createGeneratedImageAssetPreparer(
+      imageRuntimeConfig ?? {
+        webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+      },
+      fetchImpl ?? fetch,
+    ),
+  });
+}
 
 describe('collectGeneratedImageAttachments', () => {
   const tempDirs: string[] = [];
@@ -29,6 +57,223 @@ describe('collectGeneratedImageAttachments', () => {
         rmSync(dir, { recursive: true, force: true });
       }
     }
+  });
+
+  it('withholds a zero-byte contained local image before delivery', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-local-image-zero-'));
+    tempDirs.push(personalFilesDir);
+    const imagesDir = resolvePersonalImagesDir(personalFilesDir);
+    mkdirSync(imagesDir, { recursive: true });
+    const localPath = join(imagesDir, 'empty.png');
+    writeFileSync(localPath, Buffer.alloc(0));
+
+    const attachments = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [fromAny({
+        role: 'toolResult',
+        toolName: 'generate_image',
+        content: [],
+        details: {
+          mediaResult: {
+            provider: 'fal',
+            mode: 'create',
+            fallbackUsed: false,
+            images: [{
+              url: 'https://images.example.test/empty.png',
+              contentType: 'image/png',
+              fileName: 'empty.png',
+              localPath,
+            }],
+          },
+        },
+      })],
+      fetchImpl: vi.fn() as typeof fetch,
+    });
+
+    expect(attachments).toEqual([]);
+    expect(existsSync(`${localPath}.image-meta.json`)).toBe(false);
+  });
+
+  it('fails closed without fetching or writing when no host asset preparer is wired', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-image-no-preparer-'));
+    tempDirs.push(personalFilesDir);
+    const fetchImpl = vi.fn();
+    vi.stubGlobal('fetch', fetchImpl);
+    try {
+      const attachments = await collectGeneratedImageAttachmentsImpl({
+        personalFilesDir,
+        prepareAssets: null,
+        turnMessages: [fromAny({
+          role: 'toolResult',
+          toolName: 'generate_image',
+          content: [],
+          details: {
+            mediaResult: {
+              provider: 'fal',
+              mode: 'create',
+              fallbackUsed: false,
+              images: [{ url: 'https://images.example.test/one.png', contentType: 'image/png' }],
+            },
+          },
+        })],
+      });
+
+      expect(attachments).toEqual([]);
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(existsSync(resolvePersonalImagesDir(personalFilesDir))).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('withholds a contained local image whose bytes contradict its declared MIME', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-local-image-mime-'));
+    tempDirs.push(personalFilesDir);
+    const imagesDir = resolvePersonalImagesDir(personalFilesDir);
+    mkdirSync(imagesDir, { recursive: true });
+    const localPath = join(imagesDir, 'mislabeled.jpg');
+    writeFileSync(localPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]));
+
+    const attachments = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [fromAny({
+        role: 'toolResult',
+        toolName: 'generate_image',
+        content: [],
+        details: {
+          mediaResult: {
+            provider: 'fal',
+            mode: 'create',
+            fallbackUsed: false,
+            images: [{
+              url: 'https://images.example.test/mislabeled.jpg',
+              contentType: 'image/jpeg',
+              fileName: 'mislabeled.jpg',
+              localPath,
+            }],
+          },
+        },
+      })],
+      fetchImpl: vi.fn() as typeof fetch,
+    });
+
+    expect(attachments).toEqual([]);
+    expect(existsSync(`${localPath}.image-meta.json`)).toBe(false);
+  });
+
+  it('withholds missing and escaping local image paths', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-local-image-containment-'));
+    const outsideDir = mkdtempSync(join(tmpdir(), 'psfn-local-image-outside-'));
+    tempDirs.push(personalFilesDir, outsideDir);
+    const imagesDir = resolvePersonalImagesDir(personalFilesDir);
+    mkdirSync(imagesDir, { recursive: true });
+    const outsidePath = join(outsideDir, 'outside.png');
+    writeFileSync(outsidePath, PNG_BYTES);
+
+    for (const localPath of [join(imagesDir, 'missing.png'), outsidePath]) {
+      const attachments = await collectGeneratedImageAttachments({
+        personalFilesDir,
+        turnMessages: [fromAny({
+          role: 'toolResult',
+          toolName: 'generate_image',
+          content: [],
+          details: {
+            mediaResult: {
+              provider: 'fal',
+              mode: 'create',
+              fallbackUsed: false,
+              images: [{
+                url: 'https://images.example.test/untrusted-local.png',
+                contentType: 'image/png',
+                localPath,
+              }],
+            },
+          },
+        })],
+        fetchImpl: vi.fn() as typeof fetch,
+      });
+      expect(attachments).toEqual([]);
+    }
+
+    expect(readFileSync(outsidePath)).toEqual(PNG_BYTES);
+    expect(readdirSync(imagesDir)).toEqual([]);
+  });
+
+  it('withholds a contained local path that aliases another inode name', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-local-image-hardlink-'));
+    const outsideDir = mkdtempSync(join(tmpdir(), 'psfn-local-image-hardlink-source-'));
+    tempDirs.push(personalFilesDir, outsideDir);
+    const imagesDir = resolvePersonalImagesDir(personalFilesDir);
+    mkdirSync(imagesDir, { recursive: true });
+    const outsidePath = join(outsideDir, 'outside.png');
+    const aliasPath = join(imagesDir, 'alias.png');
+    writeFileSync(outsidePath, PNG_BYTES);
+    linkSync(outsidePath, aliasPath);
+
+    const attachments = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [fromAny({
+        role: 'toolResult',
+        toolName: 'generate_image',
+        content: [],
+        details: {
+          mediaResult: {
+            provider: 'fal',
+            mode: 'create',
+            fallbackUsed: false,
+            images: [{
+              url: 'https://images.example.test/alias.png',
+              contentType: 'image/png',
+              localPath: aliasPath,
+            }],
+          },
+        },
+      })],
+      fetchImpl: vi.fn() as typeof fetch,
+    });
+
+    expect(attachments).toEqual([]);
+    expect(readFileSync(outsidePath)).toEqual(PNG_BYTES);
+    expect(existsSync(`${aliasPath}.image-meta.json`)).toBe(false);
+  });
+
+  it('rolls back every recovered image when a later metadata sidecar cannot be staged', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-recovered-image-rollback-'));
+    tempDirs.push(personalFilesDir);
+    const imagesRoot = resolvePersonalImagesDir(personalFilesDir);
+
+    await expect(collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [fromAny({
+        role: 'toolResult',
+        toolName: 'generate_image',
+        content: [],
+        details: {
+          mediaResult: {
+            provider: 'fal',
+            mode: 'create',
+            fallbackUsed: false,
+            images: [
+              {
+                url: 'https://images.example.test/first.png',
+                contentType: 'image/png',
+                fileName: 'first.png',
+              },
+              {
+                url: 'https://images.example.test/second.png',
+                contentType: 'image/png',
+                fileName: `${'z'.repeat(235)}.png`,
+              },
+            ],
+          },
+        },
+      })],
+      fetchImpl: vi.fn(async () => new Response(PNG_BYTES, {
+        headers: { 'content-type': 'image/png' },
+      })) as typeof fetch,
+    })).rejects.toMatchObject({ code: 'ENAMETOOLONG' });
+
+    expect(readdirSync(imagesRoot, { recursive: true })).toEqual([]);
   });
 
   it('persists generated image tool results into companion storage', async () => {
@@ -133,6 +378,208 @@ describe('collectGeneratedImageAttachments', () => {
         { ref: 'turn:turn-gallery-1', sensitivity: 'personal' },
       ]),
     });
+  });
+
+  it('does not fetch or persist a provider-supplied private-network attachment URL', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-private-generated-media-'));
+    tempDirs.push(personalFilesDir);
+    let privateAssetFetches = 0;
+
+    const attachments = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [fromAny({
+        role: 'toolResult',
+        toolName: 'generate_image',
+        content: [],
+        details: {
+          mediaResult: {
+            provider: 'fal',
+            mode: 'create',
+            fallbackUsed: false,
+            images: [{
+              url: 'https://169.254.169.254/latest/meta-data/role.png',
+              contentType: 'image/png',
+              fileName: 'role.png',
+            }],
+          },
+        },
+      })],
+      fetchImpl: async () => {
+        privateAssetFetches += 1;
+        return new Response(Buffer.from('metadata'), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      },
+    });
+
+    expect(privateAssetFetches).toBe(0);
+    expect(attachments).toEqual([]);
+  });
+
+  it('ignores an over-limit recovered provider result before attachment fan-out', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-over-limit-generated-media-'));
+    tempDirs.push(personalFilesDir);
+    const fetchImpl = vi.fn(async () => new Response(Buffer.from('png-bytes'), {
+      status: 200,
+      headers: { 'content-type': 'image/png' },
+    }));
+
+    const attachments = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [fromAny({
+        role: 'toolResult',
+        toolName: 'generate_image',
+        content: [],
+        details: {
+          mediaResult: {
+            provider: 'fal',
+            mode: 'create',
+            fallbackUsed: false,
+            images: Array.from({ length: 5 }, (_value, index) => ({
+              url: `https://images.example.test/many-${index}.png`,
+              contentType: 'image/png',
+              fileName: `many-${index}.png`,
+            })),
+          },
+        },
+      })],
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    expect(attachments).toEqual([]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const recoveredAttachments = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [],
+      paidDeliverables: [{
+        surface: 'paidImageGeneration',
+        toolName: 'generate_image',
+        artifactKind: 'image',
+        provider: 'fal',
+        artifacts: Array.from({ length: 5 }, (_value, index) => ({
+          url: `https://images.example.test/recovered-many-${index}.png`,
+          contentType: 'image/png',
+          fileName: `recovered-many-${index}.png`,
+        })),
+      }],
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(recoveredAttachments).toEqual([]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('does not re-emit invalid recovered assets and later accepts a raster asset', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-invalid-recovered-media-'));
+    tempDirs.push(personalFilesDir);
+    const fetchImpl = vi.fn();
+
+    const transcriptAttachments = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [fromAny({
+        role: 'toolResult',
+        toolName: 'generate_image',
+        content: [],
+        details: {
+          mediaResult: {
+            provider: 'comfyui_mcp',
+            mode: 'create',
+            fallbackUsed: false,
+            images: [{
+              url: 'data:text/html;base64,PGh0bWw+',
+              contentType: 'image/png',
+              fileName: 'mislabeled.png',
+            }],
+          },
+        },
+      })],
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(transcriptAttachments).toEqual([]);
+
+    const pendingAttachments = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [],
+      paidDeliverables: [{
+        surface: 'paidImageGeneration',
+        toolName: 'generate_image',
+        artifactKind: 'image',
+        provider: 'fal',
+        artifacts: [{
+          url: 'data:image/svg+xml;base64,PHN2Zy8+',
+          contentType: 'image/svg+xml',
+          fileName: 'vector.svg',
+        }],
+      }],
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(pendingAttachments).toEqual([]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const recovered = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [fromAny({
+        role: 'toolResult',
+        toolName: 'generate_image',
+        content: [],
+        details: {
+          mediaResult: {
+            provider: 'comfyui_mcp',
+            mode: 'create',
+            fallbackUsed: false,
+            images: [{
+              url: 'data:image/png;base64,AQID',
+              contentType: 'image/png',
+              fileName: 'recovered.png',
+            }],
+          },
+        },
+      })],
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(recovered).toHaveLength(1);
+    expect(existsSync(recovered[0]!.localPath!)).toBe(true);
+  });
+
+  it('withholds a recovered remote MIME mismatch before storage and recovers with prepared bytes', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-recovered-remote-mime-'));
+    tempDirs.push(personalFilesDir);
+    let responseCount = 0;
+    const fetchImpl = vi.fn(async () => {
+      responseCount += 1;
+      return responseCount === 1
+        ? new Response('<svg/>', { headers: { 'content-type': 'image/svg+xml' } })
+        : new Response(Buffer.from('recovered-png'), { headers: { 'content-type': 'image/png' } });
+    });
+    const turnMessages = (url: string) => [fromAny({
+      role: 'toolResult',
+      toolName: 'generate_image',
+      content: [],
+      details: {
+        mediaResult: {
+          provider: 'comfyui_mcp',
+          mode: 'create',
+          fallbackUsed: false,
+          images: [{ url, contentType: 'image/png', fileName: 'recovered.png' }],
+        },
+      },
+    })];
+
+    await expect(collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: turnMessages('https://images.example.test/unsafe.png'),
+      fetchImpl: fetchImpl as typeof fetch,
+    })).resolves.toEqual([]);
+    expect(existsSync(resolvePersonalImagesDir(personalFilesDir))).toBe(false);
+
+    const recovered = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: turnMessages('https://images.example.test/safe.png'),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(readFileSync(recovered[0]!.localPath!)).toEqual(Buffer.from('recovered-png'));
   });
 
   it('attaches generate_image results from structured tool details', async () => {
@@ -312,13 +759,13 @@ describe('collectGeneratedImageAttachments', () => {
     expect(readFileSync(attachments[0]!.localPath!)).toEqual(Buffer.from('png-three'));
   });
 
-  it('reuses existing local paths from generated media results instead of downloading again', async () => {
+  it('snapshots existing local image bytes instead of downloading them again', async () => {
     const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-generated-media-'));
     const personalDir = mkdtempSync(join(tmpdir(), 'psfn-personal-images-'));
     tempDirs.push(companionDataDir, personalDir);
     const localPath = join(resolvePersonalImagesDir(personalDir), 'purr-existing.png');
     mkdirSync(resolvePersonalImagesDir(personalDir), { recursive: true });
-    writeFileSync(localPath, 'existing image');
+    writeFileSync(localPath, PNG_BYTES);
 
     const attachments = await collectGeneratedImageAttachments({
       personalFilesDir: personalDir,
@@ -348,25 +795,25 @@ describe('collectGeneratedImageAttachments', () => {
       },
     });
 
-    expect(attachments).toEqual([
-      {
-        url: 'https://images.example.test/purr-existing.png',
-        contentType: 'image/png',
-        name: 'purr-existing.png',
-        localPath,
-      },
-    ]);
+    expect(attachments).toHaveLength(1);
+    expect(attachments[0]).toMatchObject({
+      url: 'https://images.example.test/purr-existing.png',
+      contentType: 'image/png',
+      name: 'purr-existing.png',
+    });
+    expect(attachments[0]!.localPath).not.toBe(localPath);
+    expect(readFileSync(attachments[0]!.localPath!)).toEqual(PNG_BYTES);
     expect(existsSync(resolvePersonalImagesDir(companionDataDir))).toBe(false);
   });
 
-  it('returns the canonical Personal Workspace image path instead of a mutable symlink alias', async () => {
+  it('withholds a symlink alias instead of delivering through a mutable path', async () => {
     const personalDir = mkdtempSync(join(tmpdir(), 'psfn-personal-images-'));
     tempDirs.push(personalDir);
     const imagesDir = resolvePersonalImagesDir(personalDir);
     mkdirSync(imagesDir, { recursive: true });
     const canonicalPath = join(imagesDir, 'canonical.png');
     const aliasPath = join(imagesDir, 'alias.png');
-    writeFileSync(canonicalPath, 'existing image');
+    writeFileSync(canonicalPath, PNG_BYTES);
     symlinkSync(canonicalPath, aliasPath);
 
     const attachments = await collectGeneratedImageAttachments({
@@ -392,8 +839,51 @@ describe('collectGeneratedImageAttachments', () => {
       },
     });
 
-    expect(attachments).toHaveLength(1);
-    expect(attachments[0]?.localPath).toBe(canonicalPath);
+    expect(attachments).toEqual([]);
+    expect(existsSync(`${canonicalPath}.image-meta.json`)).toBe(false);
+  });
+
+  it('withholds a local image when its symlink target mutates during preparation', async () => {
+    const personalDir = mkdtempSync(join(tmpdir(), 'psfn-personal-symlink-race-'));
+    const outsideDir = mkdtempSync(join(tmpdir(), 'psfn-outside-symlink-race-'));
+    tempDirs.push(personalDir, outsideDir);
+    const imagesDir = resolvePersonalImagesDir(personalDir);
+    mkdirSync(imagesDir, { recursive: true });
+    const insidePath = join(imagesDir, 'inside.png');
+    const outsidePath = join(outsideDir, 'outside.png');
+    const aliasPath = join(imagesDir, 'changing.png');
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+    writeFileSync(insidePath, pngBytes);
+    writeFileSync(outsidePath, pngBytes);
+    symlinkSync(insidePath, aliasPath);
+
+    const pending = collectGeneratedImageAttachments({
+      personalFilesDir: personalDir,
+      turnMessages: [fromAny({
+        role: 'toolResult',
+        toolName: 'generate_image',
+        content: [],
+        details: {
+          mediaResult: {
+            provider: 'fal',
+            mode: 'create',
+            fallbackUsed: false,
+            images: [{
+              url: 'https://images.example.test/changing.png',
+              contentType: 'image/png',
+              localPath: aliasPath,
+            }],
+          },
+        },
+      })],
+      fetchImpl: vi.fn() as typeof fetch,
+    });
+    rmSync(aliasPath);
+    symlinkSync(outsidePath, aliasPath);
+
+    await expect(pending).resolves.toEqual([]);
+    expect(existsSync(`${insidePath}.image-meta.json`)).toBe(false);
+    expect(existsSync(`${outsidePath}.image-meta.json`)).toBe(false);
   });
 
   it('recovers paid image attachments from tracked deliverables when turn messages miss the tool result', async () => {
@@ -402,7 +892,7 @@ describe('collectGeneratedImageAttachments', () => {
     tempDirs.push(companionDataDir, personalDir);
     const localPath = join(resolvePersonalImagesDir(personalDir), 'missed-transcript.jpg');
     mkdirSync(resolvePersonalImagesDir(personalDir), { recursive: true });
-    writeFileSync(localPath, 'existing image');
+    writeFileSync(localPath, JPEG_BYTES);
 
     const attachments = await collectGeneratedImageAttachments({
       personalFilesDir: personalDir,
@@ -436,13 +926,14 @@ describe('collectGeneratedImageAttachments', () => {
       },
     });
 
-    expect(attachments).toEqual([{
+    expect(attachments).toMatchObject([{
       url: 'https://images.example.test/missed-transcript.jpg',
       contentType: 'image/jpeg',
       name: 'missed-transcript.jpg',
-      localPath,
     }]);
-    const metadata = JSON.parse(readFileSync(`${localPath}.image-meta.json`, 'utf-8')) as {
+    expect(attachments[0]!.localPath).not.toBe(localPath);
+    expect(readFileSync(attachments[0]!.localPath!)).toEqual(JPEG_BYTES);
+    const metadata = JSON.parse(readFileSync(`${attachments[0]!.localPath!}.image-meta.json`, 'utf-8')) as {
       toolCallId: string;
       requestId: string;
       conversation: { requestId: string; turnId: string };
@@ -519,7 +1010,7 @@ describe('collectGeneratedImageAttachments', () => {
     mkdirSync(imagesDir, { recursive: true });
     const localPaths = Array.from({ length: 4 }, (_, index) => {
       const localPath = join(imagesDir, `selfie-${index + 1}.png`);
-      writeFileSync(localPath, `selfie ${index + 1}`);
+      writeFileSync(localPath, Buffer.concat([PNG_BYTES, Buffer.from([index + 1])]));
       return localPath;
     });
 
@@ -567,12 +1058,13 @@ describe('collectGeneratedImageAttachments', () => {
       },
     });
 
-    expect(attachments).toEqual([{
+    expect(attachments).toMatchObject([{
       url: 'https://images.example.test/selfie-4.png',
       contentType: 'image/png',
       name: 'selfie-4.png',
-      localPath: localPaths[3],
     }]);
+    expect(attachments[0]!.localPath).not.toBe(localPaths[3]);
+    expect(readFileSync(attachments[0]!.localPath!)).toEqual(Buffer.concat([PNG_BYTES, Buffer.from([4])]));
     expect(localPaths.every(existsSync)).toBe(true);
   });
 

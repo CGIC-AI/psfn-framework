@@ -22,6 +22,11 @@ import {
   createSpiffeCheckServerIdentity,
   requireMtlsPeerFileConfig,
 } from '../../shared/net/mtls.js';
+import {
+  BoundedWebSocketOutput,
+  normalizeWebSocketCloseCode,
+  WEBSOCKET_OUTPUT_LIMITS,
+} from '../../shared/net/bounded-websocket-output.js';
 import type {
   GardenAdminTransportClientEndpoint,
   GardenAdminTransportNetworkClientEndpoint,
@@ -86,7 +91,7 @@ function firstHeader(value: string | string[] | undefined): string | undefined {
 }
 
 /**
- * Removes the operator ADMIN_TOKEN session cookie (`psfn_token`) from a Cookie
+ * Removes standalone operator authority cookies from a Cookie
  * header while preserving every other cookie (e.g. `psfn_garden_session`).
  * Returns undefined when nothing survives.
  */
@@ -99,7 +104,7 @@ function stripAdminSessionCookie(cookieHeader: string | undefined): string | und
       if (!part) return false;
       const eq = part.indexOf('=');
       const name = eq < 0 ? part : part.slice(0, eq);
-      return name !== PSFN_ADMIN_SESSION_COOKIE;
+      return name !== PSFN_ADMIN_SESSION_COOKIE && name !== '__Host-psfn_session' && name !== '__Host-psfn_csrf';
     });
   return kept.length > 0 ? kept.join('; ') : undefined;
 }
@@ -123,6 +128,7 @@ function buildProxyHeaders(
   // process where it could be captured or replayed (x5rt.10). Strip the bearer
   // credential and the `psfn_token` session cookie; other cookies are kept.
   delete forwardedHeaders.authorization;
+  delete forwardedHeaders['x-csrf-token'];
   if (!trustedAuthorityHeaders) {
     const strippedCookie = stripAdminSessionCookie(firstHeader(headers.cookie));
     if (strippedCookie === undefined) {
@@ -162,6 +168,25 @@ function buildWebSocketHeaders(
     }
   }
   return normalized;
+}
+
+function buildProxyResponseHeaders(headers: IncomingHttpHeaders, res: ServerResponse): IncomingHttpHeaders {
+  if (!res.hasHeader('Content-Security-Policy')) return headers;
+  const forwarded = { ...headers };
+  // The less-trusted agent cannot weaken the operator browser boundary.
+  for (const name of ['content-security-policy', 'x-frame-options', 'x-content-type-options',
+    'referrer-policy', 'strict-transport-security', 'cache-control']) delete forwarded[name];
+  const cookies = forwarded['set-cookie']?.filter(value => {
+    const name = value.split('=', 1)[0]?.trim();
+    return name !== 'psfn_token' && name !== '__Host-psfn_session' && name !== '__Host-psfn_csrf';
+  });
+  if (cookies?.length) {
+    const existing = res.getHeader('Set-Cookie');
+    const previous = Array.isArray(existing) ? existing : (existing ? [String(existing)] : []);
+    forwarded['set-cookie'] = [...previous, ...cookies];
+  }
+  else delete forwarded['set-cookie'];
+  return forwarded;
 }
 
 function toWebSocketTlsOptions(tlsOptions: TlsRequestOptions): WebSocketTlsRequestOptions {
@@ -249,15 +274,46 @@ function buildTlsRequestOptions(
 }
 
 export class GardenAdminTransportProxy {
-  private readonly webSocketServer = new WebSocketServer({ noServer: true });
+  private readonly webSocketServer = new WebSocketServer({
+    noServer: true,
+    maxPayload: WEBSOCKET_OUTPUT_LIMITS.maxPayloadBytes,
+    perMessageDeflate: false,
+    autoPong: false,
+  });
   private readonly tlsRequestOptions: TlsRequestOptions | undefined;
+  private readonly activeBridges = new Set<() => void>();
+  private readonly pendingBridges = new Set<() => void>();
+  private stopped = false;
+  private webSocketServerClosed = false;
+  private closeComplete = false;
+  private closeCallbacks: Array<() => void> = [];
 
   constructor(private readonly endpoint: GardenAdminTransportClientEndpoint) {
     this.tlsRequestOptions = buildTlsRequestOptions(endpoint);
   }
 
   close(callback: () => void): void {
-    this.webSocketServer.close(callback);
+    if (this.closeComplete) {
+      queueMicrotask(callback);
+      return;
+    }
+    this.closeCallbacks.push(callback);
+    if (this.stopped) return;
+    this.stopped = true;
+    for (const close of [...this.pendingBridges]) close();
+    for (const close of this.activeBridges) close();
+    this.webSocketServer.close(() => {
+      this.webSocketServerClosed = true;
+      this.completeCloseIfDrained();
+    });
+  }
+
+  private completeCloseIfDrained(): void {
+    if (!this.stopped || !this.webSocketServerClosed || this.closeComplete
+      || this.pendingBridges.size > 0 || this.activeBridges.size > 0) return;
+    this.closeComplete = true;
+    const callbacks = this.closeCallbacks.splice(0);
+    for (const callback of callbacks) callback();
   }
 
   probeHealth(): Promise<GardenAdminTransportHealth> {
@@ -397,7 +453,7 @@ export class GardenAdminTransportProxy {
       req.method,
       buildProxyHeaders(req.headers),
       (proxyResponse) => {
-        res.writeHead(proxyResponse.statusCode ?? 502, proxyResponse.headers);
+        res.writeHead(proxyResponse.statusCode ?? 502, buildProxyResponseHeaders(proxyResponse.headers, res));
         proxyResponse.pipe(res);
         proxyResponse.on('error', (error) => {
           log.warn('Garden admin proxy response stream failed', {
@@ -438,7 +494,7 @@ export class GardenAdminTransportProxy {
       req.method,
       headers,
       (proxyResponse) => {
-        res.writeHead(proxyResponse.statusCode ?? 502, proxyResponse.headers);
+        res.writeHead(proxyResponse.statusCode ?? 502, buildProxyResponseHeaders(proxyResponse.headers, res));
         proxyResponse.pipe(res);
         proxyResponse.on('error', (error) => {
           log.warn('Garden admin proxy response stream failed', {
@@ -464,46 +520,138 @@ export class GardenAdminTransportProxy {
     expiresAtSeconds?: number,
     requestPath = '/api/admin/events',
   ): void {
-    const upstreamSocket = new WebSocket(
-      this.resolveTelemetryWebSocketUrl(requestPath),
-      this.buildTelemetryWebSocketOptions(req, trustedAuthorityHeaders),
-    );
-    let upgraded = false;
-    let failed = false;
-
-    const failBeforeUpgrade = (reason: string): void => {
-      if (upgraded || failed) return;
-      failed = true;
-      log.warn('Garden telemetry upstream websocket failed before upgrade', { reason });
-      socket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+    if (this.stopped
+      || this.activeBridges.size + this.pendingBridges.size >= WEBSOCKET_OUTPUT_LIMITS.maxConnections) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       socket.destroy();
-      upstreamSocket.terminate();
+      return;
+    }
+    let upstreamSocket: WebSocket;
+    try {
+      upstreamSocket = new WebSocket(
+        this.resolveTelemetryWebSocketUrl(requestPath),
+        this.buildTelemetryWebSocketOptions(req, trustedAuthorityHeaders),
+      );
+    } catch {
+      socket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    let pending = true;
+    let failureInitiated = false;
+    let downstreamTerminal = socket.destroyed;
+    let upstreamTerminal = upstreamSocket.readyState === WebSocket.CLOSED;
+    let timeout: NodeJS.Timeout | undefined;
+    let closePending!: () => void;
+    const releasePending = (): void => {
+      if (!pending) return;
+      pending = false;
+      if (timeout) clearTimeout(timeout);
+      this.pendingBridges.delete(closePending);
+      this.completeCloseIfDrained();
     };
+    const releaseFailedIfTerminal = (): void => {
+      if (failureInitiated && downstreamTerminal && upstreamTerminal) releasePending();
+    };
+    const failPending = (status?: 400 | 502 | 503): boolean => {
+      if (!pending) return false;
+      if (failureInitiated) {
+        releaseFailedIfTerminal();
+        return false;
+      }
+      failureInitiated = true;
+      if (timeout) clearTimeout(timeout);
+      if (!socket.destroyed) {
+        if (status !== undefined) {
+          const label = status === 400 ? 'Bad Request'
+            : status === 502 ? 'Bad Gateway'
+              : 'Service Unavailable';
+          try {
+            socket.write(`HTTP/1.1 ${status} ${label}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+          } catch {
+            // Teardown below remains authoritative when a broken peer cannot receive the status.
+          }
+        }
+        try { socket.destroy(); }
+        catch { downstreamTerminal = true; }
+      }
+      if (upstreamSocket.readyState !== WebSocket.CLOSED) {
+        try { upstreamSocket.terminate(); }
+        catch { upstreamTerminal = true; }
+      }
+      upstreamTerminal ||= upstreamSocket.readyState === WebSocket.CLOSED;
+      releaseFailedIfTerminal();
+      return true;
+    };
+    closePending = (): void => {
+      failPending(503);
+    };
+    this.pendingBridges.add(closePending);
+    timeout = setTimeout(() => {
+      failPending(502);
+    }, this.endpoint.timeoutMs);
+    timeout.unref();
 
     socket.once('error', () => {
-      if (upgraded) return;
-      upstreamSocket.terminate();
+      failPending();
     });
     socket.once('close', () => {
-      if (upgraded) return;
-      upstreamSocket.terminate();
+      downstreamTerminal = true;
+      failPending();
+      releaseFailedIfTerminal();
+    });
+    socket.once('end', () => {
+      failPending();
     });
 
     upstreamSocket.once('open', () => {
-      upgraded = true;
-      this.webSocketServer.handleUpgrade(req, socket, head, (clientSocket) => {
-        this.attachTelemetryBridge(clientSocket, upstreamSocket, expiresAtSeconds);
-      });
+      if (!pending) {
+        upstreamSocket.terminate();
+        return;
+      }
+      const promotion = { complete: false };
+      try {
+        this.webSocketServer.handleUpgrade(req, socket, head, (clientSocket) => {
+          if (!pending || this.stopped
+            || this.activeBridges.size >= WEBSOCKET_OUTPUT_LIMITS.maxConnections) {
+            clientSocket.terminate();
+            failPending();
+            return;
+          }
+          try {
+            this.attachTelemetryBridge(clientSocket, upstreamSocket, expiresAtSeconds);
+            promotion.complete = true;
+            releasePending();
+          } catch {
+            clientSocket.terminate();
+            failPending();
+          }
+        });
+      } catch {
+        failPending(400);
+        return;
+      }
+      if (!promotion.complete) failPending(400);
     });
     upstreamSocket.once('error', (error) => {
-      failBeforeUpgrade(String(error));
+      if (failPending(502)) {
+        log.warn('Garden telemetry upstream websocket failed before upgrade', { reason: String(error) });
+      }
     });
     upstreamSocket.once('unexpected-response', (_request, response) => {
       response.resume();
-      failBeforeUpgrade(`Unexpected upstream websocket response: ${response.statusCode ?? 0}`);
+      const reason = `Unexpected upstream websocket response: ${response.statusCode ?? 0}`;
+      if (failPending(502)) {
+        log.warn('Garden telemetry upstream websocket failed before upgrade', { reason });
+      }
     });
     upstreamSocket.once('close', (code, reason) => {
-      failBeforeUpgrade(`Upstream websocket closed before upgrade: ${code} ${reason.toString()}`);
+      upstreamTerminal = true;
+      const detail = `Upstream websocket closed before upgrade: ${code} ${reason.toString()}`;
+      if (failPending(502)) {
+        log.warn('Garden telemetry upstream websocket failed before upgrade', { reason: detail });
+      }
+      releaseFailedIfTerminal();
     });
   }
 
@@ -585,6 +733,9 @@ export class GardenAdminTransportProxy {
     const options: ClientOptions = {
       headers: buildWebSocketHeaders(req.headers, trustedAuthorityHeaders),
       handshakeTimeout: this.endpoint.timeoutMs,
+      maxPayload: WEBSOCKET_OUTPUT_LIMITS.maxPayloadBytes,
+      perMessageDeflate: false,
+      autoPong: false,
     };
 
     if (this.endpoint.mode === 'socket') {
@@ -608,55 +759,76 @@ export class GardenAdminTransportProxy {
     upstreamSocket: WebSocket,
     expiresAtSeconds?: number,
   ): void {
-    const closeWithReason = (target: WebSocket, code: number, reason: string): void => {
-      if (
-        target.readyState === WebSocket.CLOSING
-        || target.readyState === WebSocket.CLOSED
-      ) {
-        return;
-      }
-      target.close(code, reason);
+    let closed = false;
+    let clientTerminal = false;
+    let upstreamTerminal = false;
+    let expiryTimer: NodeJS.Timeout | undefined;
+    let clientOutput!: BoundedWebSocketOutput;
+    let upstreamOutput!: BoundedWebSocketOutput;
+    const close = (code = 1_000, reason = 'bridge_closed'): void => {
+      if (closed) return;
+      closed = true;
+      if (expiryTimer) clearTimeout(expiryTimer);
+      const safeCode = normalizeWebSocketCloseCode(code);
+      clientOutput.close(safeCode, reason);
+      upstreamOutput.close(safeCode, reason);
     };
+    const releaseIfTerminal = (): void => {
+      if (!clientTerminal || !upstreamTerminal) return;
+      this.activeBridges.delete(close);
+      this.completeCloseIfDrained();
+    };
+    clientOutput = new BoundedWebSocketOutput(clientSocket, WEBSOCKET_OUTPUT_LIMITS, () => {
+      close(1_011, 'client_output_failed');
+    });
+    upstreamOutput = new BoundedWebSocketOutput(upstreamSocket, WEBSOCKET_OUTPUT_LIMITS, () => {
+      close(1_011, 'upstream_output_failed');
+    });
+    this.activeBridges.add(close);
+    clientSocket.on('ping', data => clientOutput.pong(data));
+    upstreamSocket.on('ping', data => upstreamOutput.pong(data));
 
     clientSocket.on('message', (data, isBinary) => {
       if (upstreamSocket.readyState !== WebSocket.OPEN) return;
-      upstreamSocket.send(data, { binary: isBinary });
+      upstreamOutput.send(data, { binary: isBinary });
     });
     upstreamSocket.on('message', (data, isBinary) => {
       if (clientSocket.readyState !== WebSocket.OPEN) return;
-      clientSocket.send(data, { binary: isBinary });
+      clientOutput.send(data, { binary: isBinary });
     });
 
     clientSocket.on('close', () => {
-      closeWithReason(upstreamSocket, 1000, 'client_closed');
+      clientTerminal = true;
+      clientOutput.closed();
+      close(1_000, 'client_closed');
+      releaseIfTerminal();
     });
     upstreamSocket.on('close', (code, reason) => {
+      upstreamTerminal = true;
+      upstreamOutput.closed();
       const normalizedReason = reason.toString() || 'upstream_closed';
-      closeWithReason(clientSocket, code || 1000, normalizedReason);
+      close(code, normalizedReason);
+      releaseIfTerminal();
     });
 
     clientSocket.on('error', (error) => {
       log.warn('Garden telemetry client websocket failed', {
         error: String(error),
       });
-      closeWithReason(upstreamSocket, 1011, 'client_error');
+      close(1_011, 'client_error');
     });
     upstreamSocket.on('error', (error) => {
       log.warn('Garden telemetry upstream websocket failed', {
         error: String(error),
       });
-      closeWithReason(clientSocket, 1011, 'upstream_error');
+      close(1_011, 'upstream_error');
     });
 
     if (expiresAtSeconds !== undefined) {
-      const expiryTimer = setTimeout(() => {
-        closeWithReason(clientSocket, 1008, 'fleet_capability_expired');
-        closeWithReason(upstreamSocket, 1008, 'fleet_capability_expired');
+      expiryTimer = setTimeout(() => {
+        close(1_008, 'fleet_capability_expired');
       }, Math.max(0, (expiresAtSeconds * 1_000) - Date.now()));
       expiryTimer.unref();
-      const clearExpiry = (): void => clearTimeout(expiryTimer);
-      clientSocket.once('close', clearExpiry);
-      upstreamSocket.once('close', clearExpiry);
     }
   }
 }

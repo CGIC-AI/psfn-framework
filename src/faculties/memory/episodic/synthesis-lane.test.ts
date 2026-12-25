@@ -1312,16 +1312,14 @@ describe('EpisodeSynthesisLane', () => {
     const records = getRecentDiagnosticLogRecords();
     const failureLogs = records.filter(record => record.message === 'Episode synthesis failed for session');
     expect(failureLogs).toHaveLength(2);
+    // Log transports keep the per-session record but never free-text error
+    // detail (zbbxj.5); the thrown AggregateError still carries inner causes.
     expect(failureLogs.map(record => record.context)).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        revision: 1,
-        error: expect.stringContaining('discord:fail-a/episode_synthesis: upstream rate limit'),
-      }),
-      expect.objectContaining({
-        revision: 2,
-        error: expect.stringContaining('discord:fail-b/episode_synthesis: segmentation schema mismatch'),
-      }),
+      expect.objectContaining({ revision: 1, error: '[REDACTED_CONTENT]' }),
+      expect.objectContaining({ revision: 2, error: '[REDACTED_CONTENT]' }),
     ]));
+    expect(JSON.stringify(failureLogs)).not.toContain('upstream rate limit');
+    expect(JSON.stringify(failureLogs)).not.toContain('segmentation schema mismatch');
 
     expect(workset.recordFailure).toHaveBeenCalledWith(expect.objectContaining({
       logicalSessionId: 'discord:fail-a',

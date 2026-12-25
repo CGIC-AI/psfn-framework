@@ -19,6 +19,7 @@ import type { ConversationMessage } from "./session-store.js";
 import type { VoxtaTtsAdapter } from "./voxta-facade.js";
 
 const SIGNALR_RECORD_SEPARATOR = "\x1e";
+const VOXTA_TEST_TOKEN = "Voxta_8bQ6ZcP4fV9mR2tY7aS3dG5hJ0kL1nW_uEoXiCvBN";
 
 class FakeAgent implements FrameworkAgentAdapter {
   readonly calls: Array<{
@@ -103,6 +104,65 @@ class FirstReplyStallingVoxtaTts implements VoxtaTtsAdapter {
   }
 }
 
+for (const chunks of [["é".repeat(32), "é".repeat(32)], ["é".repeat(64), "x"], ["x".repeat(512)]]) {
+  const over = Buffer.byteLength(chunks.join("")) > 128;
+  test(`Voxta retained reply ${over ? "overflow" : "exact limit"} (${Buffer.byteLength(chunks.join(""))} bytes) bounds all side effects`, async () => {
+    const artifactsRoot = fs.mkdtempSync(path.join(os.tmpdir(), "voxta-reply-budget-"));
+    const ttsCalls: string[] = [];
+    const histories: ConversationMessage[][] = [];
+    let turns = 0;
+    const agent: FrameworkAgentAdapter = {
+      async *streamReply(input) {
+        histories.push([...(input.history ?? [])]);
+        for (const chunk of turns++ === 0 ? chunks : ["recovered"]) yield chunk;
+        return "";
+      },
+      async close() {},
+    };
+    const config = testHubConfig({ artifactsRoot, audioFolder: artifactsRoot });
+    config.limits = { maxQueuedBytes: 128 };
+    const server = new RealtimeHubServer(config, { agent, voxtaTts: {
+      async synthesizeWav(text) {
+        ttsCalls.push(text);
+        return wrapPcmAsWav(Buffer.alloc(32), { sampleRate: 16000, channels: 1, bitsPerSample: 16 });
+      },
+    } });
+    let socket: WebSocket | null = null;
+    try {
+      await server.start();
+      socket = await openSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/hub`);
+      const frames: unknown[] = [];
+      socket.on("message", raw => frames.push(...decodeSignalRFrames(raw)));
+      socket.send(encodeFrame({ protocol: "json", version: 1 }));
+      await waitForFrame(frames, frame => isRecord(frame) && Object.keys(frame).length === 0);
+      socket.send(encodeFrame(invocation("a", { $type: "authenticate" })));
+      await waitForCompletion(frames, "a");
+      socket.send(encodeFrame(invocation("s", { $type: "startChat" })));
+      await waitForCompletion(frames, "s");
+      socket.send(encodeFrame(invocation("t", { $type: "send", text: "go" })));
+      await waitForCompletion(frames, "t");
+      if (over) {
+        assert.equal(ttsCalls.length, 0);
+        assert.deepEqual(fs.readdirSync(artifactsRoot), []);
+        assert.equal(frames.some(frame => isRecord(frame) && Array.isArray(frame.arguments) && isRecord(frame.arguments[0]) && frame.arguments[0].$type === "replyChunk"), false);
+      } else {
+        assert.deepEqual(ttsCalls, [chunks.join("")]);
+        assert.equal(fs.readdirSync(artifactsRoot).filter(name => name.endsWith(".wav")).length, 1);
+        const chunk = await waitForVoxta(frames, "replyChunk");
+        assert.equal(chunk.text, chunks.join(""));
+      }
+      socket.send(encodeFrame(invocation("r", { $type: "send", text: "next" })));
+      await waitForCompletion(frames, "r");
+      assert.deepEqual(histories[1]?.filter(message => message.role === "assistant").map(message => message.content), over ? [] : [chunks.join("")]);
+      assert.equal(ttsCalls.at(-1), "recovered");
+    } finally {
+      socket?.close();
+      await server.close();
+      fs.rmSync(artifactsRoot, { recursive: true, force: true });
+    }
+  });
+}
+
 test("Voxta facade negotiates SignalR and routes SendMessage into the embodied session", async () => {
   const agent = new FakeAgent();
   const server = new RealtimeHubServer(testHubConfig(), { agent, voxtaTts: null });
@@ -112,7 +172,7 @@ test("Voxta facade negotiates SignalR and routes SendMessage into the embodied s
     await server.start();
     const address = server.address() as AddressInfo;
     const baseUrl = `http://127.0.0.1:${address.port}`;
-    const negotiate = await fetch(`${baseUrl}/hub/negotiate?negotiateVersion=1`, {
+    const negotiate = await voxtaFetch(`${baseUrl}/hub/negotiate?negotiateVersion=1`, {
       method: "POST",
     });
     assert.equal(negotiate.status, 200);
@@ -353,7 +413,7 @@ test("authenticated Voxta interruption detaches stalled TTS before admitting a r
 
     const oldTtsCall = tts.calls[0];
     assert.ok(oldTtsCall?.signal);
-    assert.equal(oldTtsCall.signal, agent.calls[0]?.signal);
+    assert.equal(oldTtsCall.signal.reason, agent.calls[0]?.signal?.reason);
     assert.equal(oldTtsCall.signal.aborted, true);
     assert.deepEqual(agent.calls[1]?.history?.map((message) => message.content), [
       "old reply",
@@ -431,7 +491,12 @@ test("Voxta interrupt detaches a stalled replyChunk send before admitting a repl
     delayedFirstReplyChunk = true;
     notifyReplyChunkSendStarted();
     const delayedCallback: SendCallback = (error) => {
-      void replyChunkSendRelease.then((lateError) => sendCallback(lateError ?? error));
+      void replyChunkSendRelease.then((duplicateError) => {
+        sendCallback(error);
+        // Cancellation does not erase the socket write. Its genuine first
+        // completion releases admission; only a replay is stale afterward.
+        if (duplicateError) sendCallback(duplicateError);
+      });
     };
     if (typeof optionsOrCallback === "function") {
       Reflect.apply(originalSend, this, [data, delayedCallback]);
@@ -505,7 +570,7 @@ test("Voxta interrupt detaches a stalled replyChunk send before admitting a repl
     );
 
     const payloadsBeforeLateCallback = voxtaPayloads(frames);
-    releaseReplyChunkSend(new Error("late stale replyChunk send failure"));
+    releaseReplyChunkSend(new Error("late duplicate replyChunk send failure"));
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.deepEqual(voxtaPayloads(frames), payloadsBeforeLateCallback);
 
@@ -830,6 +895,8 @@ test("Voxta facade writes VaM-playable WAV artifacts when VOXTA audio folder is 
     assert.match(String(chunk.audioUrl), /\.wav$/);
     assert.equal(path.dirname(String(chunk.audioUrl)), audioFolder);
     assert.equal(fs.existsSync(String(chunk.audioUrl)), true);
+    assert.equal(fs.statSync(String(chunk.audioUrl)).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(audioFolder).mode & 0o777, 0o700);
     const wav = fs.readFileSync(String(chunk.audioUrl));
     assert.equal(wav.toString("ascii", 0, 4), "RIFF");
     assert.equal(wav.toString("ascii", 8, 12), "WAVE");
@@ -888,7 +955,7 @@ test("Voxta facade serves proxy-fetchable WAV artifacts when no local VaM audio 
     assert.deepEqual(ttsCalls, ["Hello from PSFN"]);
     assert.equal(typeof chunk.audioUrl, "string");
     assert.match(String(chunk.audioUrl), new RegExp(`^http://127\\.0\\.0\\.1:${address.port}/api/voxta/audio/.+\\.wav$`));
-    const audio = await fetch(String(chunk.audioUrl));
+    const audio = await voxtaFetch(String(chunk.audioUrl));
     assert.equal(audio.status, 200);
     assert.equal(audio.headers.get("content-type"), "audio/x-wav");
     const wav = Buffer.from(await audio.arrayBuffer());
@@ -928,7 +995,7 @@ test("Voxta facade accepts AcidBubbles-style raw /hub WebSocket without negotiat
     const configurationId = activeConfigurationId(configuration);
     await waitForCompletion(frames, "auth-raw");
 
-    const toggleStt = await fetch(`${baseUrl}/api/configurations/${configurationId}/services/SpeechToText`, {
+    const toggleStt = await voxtaFetch(`${baseUrl}/api/configurations/${configurationId}/services/SpeechToText`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ enabled: false }),
@@ -941,7 +1008,7 @@ test("Voxta facade accepts AcidBubbles-style raw /hub WebSocket without negotiat
     );
     assert.equal(serviceEnabled(sttDisabled, "TextToSpeech"), true);
 
-    const toggleTts = await fetch(`${baseUrl}/api/configurations/${configurationId}/services/TextToSpeech`, {
+    const toggleTts = await voxtaFetch(`${baseUrl}/api/configurations/${configurationId}/services/TextToSpeech`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ enabled: false }),
@@ -954,7 +1021,7 @@ test("Voxta facade accepts AcidBubbles-style raw /hub WebSocket without negotiat
     );
 
     const proxyConfigurationId = crypto.randomUUID();
-    const toggleUnknownVision = await fetch(`${baseUrl}/api/configurations/${proxyConfigurationId}/services/ComputerVision`, {
+    const toggleUnknownVision = await voxtaFetch(`${baseUrl}/api/configurations/${proxyConfigurationId}/services/ComputerVision`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ enabled: true }),
@@ -1092,7 +1159,7 @@ test("Voxta facade accepts AcidBubbles vision capture uploads and exposes metada
     const chatStarted = await waitForVoxta(frames, "chatStarted");
     await waitForCompletion(frames, "start-vision");
 
-    const toggleVision = await fetch(`${baseUrl}/api/configurations/${configurationId}/services/ComputerVision`, {
+    const toggleVision = await voxtaFetch(`${baseUrl}/api/configurations/${configurationId}/services/ComputerVision`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ enabled: true }),
@@ -1120,7 +1187,7 @@ test("Voxta facade accepts AcidBubbles vision capture uploads and exposes metada
       (payload) => payload.source === "Eyes",
     );
     const upload = multipartBody("file", "virtamate.jpg", "image/jpeg", Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
-    const screenUpload = await fetch(
+    const screenUpload = await voxtaFetch(
       `${baseUrl}/api/vision/requests/${screenRequest.visionCaptureRequestId}/send`
         + `?sessionId=${chatStarted.sessionId}&source=Screen&label=virtamate`,
       {
@@ -1130,7 +1197,7 @@ test("Voxta facade accepts AcidBubbles vision capture uploads and exposes metada
       },
     );
     assert.equal(screenUpload.status, 200);
-    const eyesCancel = await fetch(
+    const eyesCancel = await voxtaFetch(
       `${baseUrl}/api/vision/requests/${eyesRequest.visionCaptureRequestId}?sessionId=${chatStarted.sessionId}`,
       { method: "DELETE" },
     );
@@ -1148,6 +1215,8 @@ test("Voxta facade accepts AcidBubbles vision capture uploads and exposes metada
     assert.equal(capture.mimeType, "image/jpeg");
     assert.equal(capture.bytes, 4);
     assert.equal(fs.existsSync(capture.filePath), true);
+    assert.equal(fs.statSync(capture.filePath).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.dirname(capture.filePath)).mode & 0o777, 0o700);
     assert.equal(fs.readFileSync(capture.filePath).toString("hex"), "ffd8ffd9");
     const image = agent.calls[0]?.channel?.visionCaptureImages?.[0];
     assert.ok(image);
@@ -1173,6 +1242,7 @@ function testHubConfig(overrides: {
     displayName: "Voxta VaM",
   });
   return {
+    access: { developerMode: false, allowedOrigins: [], voxtaToken: VOXTA_TEST_TOKEN },
     textOnlyMode: false,
     bindHost: "127.0.0.1",
     port: 0,
@@ -1221,12 +1291,18 @@ function testHubConfig(overrides: {
 }
 
 async function openSocket(url: string): Promise<WebSocket> {
-  const socket = new WebSocket(url);
+  const socket = new WebSocket(url, { headers: { Authorization: `Bearer ${VOXTA_TEST_TOKEN}` } });
   await new Promise<void>((resolve, reject) => {
     socket.once("open", resolve);
     socket.once("error", reject);
   });
   return socket;
+}
+
+async function voxtaFetch(url: string, options: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(options.headers);
+  headers.set("Authorization", `Bearer ${VOXTA_TEST_TOKEN}`);
+  return fetch(url, { ...options, headers });
 }
 
 function invocation(invocationId: string, payload: Record<string, unknown>): Record<string, unknown> {

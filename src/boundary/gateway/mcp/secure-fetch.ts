@@ -1,6 +1,5 @@
-import { createHash } from 'node:crypto';
-import { isIP } from 'node:net';
-import { Agent, fetch as undiciFetch, type Dispatcher } from 'undici';
+import { fetch as undiciFetch, type Agent, type Dispatcher } from 'undici';
+import { createPinnedAddressAgent } from '../pinned-address-agent.js';
 import {
   checkResolvedIP,
   evaluateUrlPolicy,
@@ -32,26 +31,80 @@ function normalizedUrl(input: string | URL | Request): string {
   return parsed.toString();
 }
 
-function targetKey(target: McpSecureFetchTarget, address: string): string {
-  const caHash = target.tlsCa
-    ? createHash('sha256').update(target.tlsCa, 'utf8').digest('hex')
-    : '';
-  return JSON.stringify([new URL(target.url).origin, address, caHash]);
+interface OwnedDispatcher {
+  address: string;
+  agent: Agent;
 }
 
-function pinnedLookup(address: string) {
-  return (
-    _hostname: string,
-    lookupOptions: { all?: boolean },
-    callback: (...args: unknown[]) => void,
-  ): void => {
-    const normalizedFamily = isIP(address) === 6 ? 6 : 4;
-    if (lookupOptions.all) {
-      callback(null, [{ address, family: normalizedFamily }]);
-      return;
-    }
-    callback(null, address, normalizedFamily);
-  };
+interface DispatcherRetirement {
+  completion: Promise<void>;
+}
+
+interface TargetState {
+  target: McpSecureFetchTarget;
+  current?: OwnedDispatcher;
+  retiring?: DispatcherRetirement;
+  retirementFailures: unknown[];
+}
+
+type Settlement = 'fulfilled' | 'rejected' | 'timed-out';
+
+async function settleWithin(operation: Promise<unknown>, timeoutMs: number): Promise<Settlement> {
+  let timeout: NodeJS.Timeout | undefined;
+  const settled = operation.then(
+    () => 'fulfilled' as const,
+    () => 'rejected' as const,
+  );
+  const deadline = new Promise<'timed-out'>(resolve => {
+    timeout = setTimeout(() => resolve('timed-out'), timeoutMs);
+    timeout.unref();
+  });
+  try {
+    return await Promise.race([settled, deadline]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+}
+
+function dispatcherIsIdle(agent: Agent): boolean {
+  return Object.values(agent.stats).every(stats => stats.size === 0);
+}
+
+async function waitForDispatcherIdle(agent: Agent, timeoutMs: number): Promise<boolean> {
+  if (dispatcherIsIdle(agent)) return true;
+  return new Promise(resolve => {
+    let settled = false;
+    let timeout: NodeJS.Timeout;
+    const finish = (idle: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      agent.off('drain', onDrain);
+      resolve(idle);
+    };
+    const onDrain = (): void => {
+      if (dispatcherIsIdle(agent)) finish(true);
+    };
+    agent.on('drain', onDrain);
+    timeout = setTimeout(() => finish(false), timeoutMs);
+    timeout.unref();
+    if (dispatcherIsIdle(agent)) finish(true);
+  });
+}
+
+async function closeDispatcher(agent: Agent, timeoutMs: number): Promise<unknown[]> {
+  // Undici Agent.close() clears its child-dispatcher registry before waiting,
+  // which makes a later Agent.destroy() unable to abort an unread response.
+  // Drain without accepting new controller work, then destroy the retained
+  // children. A deadline switches that final destroy from quiet to aborting.
+  const idle = await waitForDispatcherIdle(agent, timeoutMs);
+  const forced = await settleWithin(Promise.resolve().then(() => idle
+    ? agent.destroy()
+    : agent.destroy(new Error('MCP TLS dispatcher shutdown deadline exceeded'))), timeoutMs);
+  if (forced !== 'fulfilled') {
+    return [new Error('MCP TLS dispatcher forced destroy failed')];
+  }
+  return [];
 }
 
 export function createMcpSecureFetchController(options: {
@@ -62,16 +115,64 @@ export function createMcpSecureFetchController(options: {
   dnsResolver?: DnsResolver;
   networkFetch?: McpNetworkFetch;
 }): McpSecureFetchController {
-  const targets = new Map<string, McpSecureFetchTarget>();
+  const targets = new Map<string, TargetState>();
   for (const target of options.targets) {
     const url = normalizedUrl(target.url);
     if (targets.has(url)) throw new Error(`Duplicate MCP secure-fetch target '${url}'`);
-    targets.set(url, { ...target, url });
+    targets.set(url, {
+      target: { ...target, url },
+      retirementFailures: [],
+    });
   }
-  const dispatchers = new Map<string, Agent>();
   const networkFetch: McpNetworkFetch = options.networkFetch
     ?? (undiciFetch as unknown as McpNetworkFetch);
+  const dispatcherCloseTimeoutMs = Math.min(
+    options.connectTimeoutMs,
+    options.requestTimeoutMs,
+  );
   let closed = false;
+  let closePromise: Promise<void> | undefined;
+
+  const beginRetirement = (state: TargetState, agent: Agent): void => {
+    let retirement: DispatcherRetirement;
+    const completion = closeDispatcher(agent, dispatcherCloseTimeoutMs).then(failures => {
+      state.retirementFailures.push(...failures);
+      if (state.retiring === retirement) state.retiring = undefined;
+    });
+    retirement = { completion };
+    state.retiring = retirement;
+  };
+
+  const dispatcherFor = async (state: TargetState, address: string): Promise<Agent> => {
+    for (;;) {
+      if (closed) throw new Error('MCP secure fetch is closed');
+      if (state.retirementFailures.length > 0) {
+        throw new Error('MCP TLS dispatcher retirement failed');
+      }
+
+      const current = state.current;
+      if (current?.address === address) return current.agent;
+
+      // At most one current and one draining dispatcher exist for a target. A
+      // third DNS address waits for the draining transport to release ownership.
+      if (state.retiring) {
+        await state.retiring.completion;
+        continue;
+      }
+
+      const agent = createPinnedAddressAgent({
+        address,
+        connectTimeoutMs: options.connectTimeoutMs,
+        requestTimeoutMs: options.requestTimeoutMs,
+        maxResponseBytes: options.maxResponseBytes,
+        maxOrigins: options.targets.length,
+        ...(state.target.tlsCa ? { tlsCa: state.target.tlsCa } : {}),
+      });
+      state.current = { address, agent };
+      if (current) beginRetirement(state, current.agent);
+      return agent;
+    }
+  };
 
   const secureFetch = async (
     input: string | URL | Request,
@@ -79,8 +180,9 @@ export function createMcpSecureFetchController(options: {
   ): Promise<Response> => {
     if (closed) throw new Error('MCP secure fetch is closed');
     const url = normalizedUrl(input);
-    const target = targets.get(url);
-    if (!target) throw new Error(`MCP request URL is not allowlisted: ${url}`);
+    const state = targets.get(url);
+    if (!state) throw new Error(`MCP request URL is not allowlisted: ${url}`);
+    const { target } = state;
 
     const parsed = new URL(url);
     const policy = evaluateUrlPolicy(url, {
@@ -98,24 +200,7 @@ export function createMcpSecureFetchController(options: {
       throw new Error(`MCP request URL blocked: ${dns.reason ?? 'DNS yielded no usable address'}`);
     }
 
-    const key = targetKey(target, dns.address);
-    let dispatcher = dispatchers.get(key);
-    if (!dispatcher) {
-      dispatcher = new Agent({
-        connectTimeout: options.connectTimeoutMs,
-        headersTimeout: options.requestTimeoutMs,
-        bodyTimeout: options.requestTimeoutMs,
-        maxResponseSize: options.maxResponseBytes,
-        maxOrigins: options.targets.length,
-        connect: {
-          lookup: pinnedLookup(dns.address) as never,
-          rejectUnauthorized: true,
-          minVersion: 'TLSv1.2',
-          ...(target.tlsCa ? { ca: target.tlsCa } : {}),
-        },
-      });
-      dispatchers.set(key, dispatcher);
-    }
+    const dispatcher = await dispatcherFor(state, dns.address);
 
     return networkFetch(input, {
       ...init,
@@ -126,16 +211,28 @@ export function createMcpSecureFetchController(options: {
 
   return {
     fetch: secureFetch as typeof fetch,
-    async close() {
-      if (closed) return;
+    close() {
+      if (closePromise) return closePromise;
       closed = true;
-      const agents = [...dispatchers.values()];
-      dispatchers.clear();
-      const results = await Promise.allSettled(agents.map(agent => agent.close()));
-      const failures = results
-        .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-        .map(result => result.reason);
-      if (failures.length > 0) throw new AggregateError(failures, 'Failed to close MCP TLS dispatchers');
+      closePromise = (async () => {
+        const completions: Promise<void>[] = [];
+        for (const state of targets.values()) {
+          if (state.retiring) completions.push(state.retiring.completion);
+          if (state.current) {
+            const { agent } = state.current;
+            state.current = undefined;
+            completions.push(closeDispatcher(agent, dispatcherCloseTimeoutMs).then(failures => {
+              state.retirementFailures.push(...failures);
+            }));
+          }
+        }
+        await Promise.all(completions);
+        const failures = [...targets.values()].flatMap(state => state.retirementFailures);
+        if (failures.length > 0) {
+          throw new AggregateError(failures, 'Failed to close MCP TLS dispatchers');
+        }
+      })();
+      return closePromise;
     },
   };
 }

@@ -2,9 +2,9 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { timingSafeStringEqual } from '../../../shared/utils/secret-compare.js';
 import { TESTING_HARNESS_API_PRINCIPAL_ID } from '../../../shared/contracts/runtime-base.js';
+import { assertStrongCredential } from '../../../shared/security/credentials.js';
 
 const API_KEY_PRINCIPAL_DIGEST_LENGTH = 24;
-const MIN_SATELLITE_API_KEY_LENGTH = 16;
 export const INSECURE_LOCAL_API_PRINCIPAL_ID = 'local-insecure';
 
 export interface ApiAuthPrincipal {
@@ -28,6 +28,13 @@ export type UnscopedApiAuthPrincipal = ApiAuthPrincipal & {
 export interface TestingHarnessApiPrincipalCredential {
   principalId: string;
   apiKey: string;
+}
+
+export interface ResolveConfiguredApiTokenPrincipalOptions {
+  apiKey?: string;
+  adminToken?: string;
+  satelliteApiKeys?: readonly string[];
+  testingHarnessPrincipal?: TestingHarnessApiPrincipalCredential;
 }
 
 export const INSECURE_LOCAL_API_PRINCIPAL: Readonly<UnscopedApiAuthPrincipal> = Object.freeze({
@@ -83,6 +90,30 @@ export function principalFromTestingHarnessCredential(
     mode: 'api_key',
     scope: 'testing_harness',
   };
+}
+
+/** Resolve one presented credential through the server's configured key authorities. */
+export function resolveConfiguredApiTokenPrincipal(
+  candidate: string | null | undefined,
+  options: ResolveConfiguredApiTokenPrincipalOptions,
+): ApiAuthPrincipal | null {
+  if (!candidate) return null;
+  if (options.apiKey && isExpectedApiToken(candidate, options.apiKey)) {
+    return principalFromApiKeyToken(options.apiKey);
+  }
+  if (options.adminToken && isExpectedApiToken(candidate, options.adminToken)) {
+    return principalFromApiKeyToken(options.adminToken);
+  }
+  for (const satelliteApiKey of options.satelliteApiKeys ?? []) {
+    if (isExpectedApiToken(candidate, satelliteApiKey)) {
+      return principalFromSatelliteApiKeyToken(satelliteApiKey);
+    }
+  }
+  if (options.testingHarnessPrincipal
+    && isExpectedApiToken(candidate, options.testingHarnessPrincipal.apiKey)) {
+    return principalFromTestingHarnessCredential(options.testingHarnessPrincipal);
+  }
+  return null;
 }
 
 export function normalizeTestingHarnessApiPrincipalId(value: string): string {
@@ -155,9 +186,7 @@ export function validateSatelliteApiKeys(
     .filter((token): token is string => Boolean(token));
   const seenPrincipalIds = new Set<string>();
   for (const key of normalized) {
-    if (key.length < MIN_SATELLITE_API_KEY_LENGTH) {
-      throw new Error(`API_SATELLITE_KEYS entries must be at least ${MIN_SATELLITE_API_KEY_LENGTH} characters`);
-    }
+    assertStrongCredential(key, 'API_SATELLITE_KEYS');
     if (reserved.some(token => token === key)) {
       throw new Error('API_SATELLITE_KEYS entries must not reuse API_KEY or ADMIN_TOKEN');
     }

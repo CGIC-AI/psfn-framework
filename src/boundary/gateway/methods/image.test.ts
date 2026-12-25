@@ -58,7 +58,10 @@ describe('registerImageMethods model usage accounting', () => {
         },
       },
       audited: (_method: string, handler: (params: unknown) => Promise<unknown>) => handler,
-      imageConfig: { imageProvider: 'comfyui_mcp' },
+      imageConfig: {
+        imageProvider: 'comfyui_mcp',
+        webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+      },
       workspacePath,
       authenticatedCompanionId: () => 'companion-a',
       capabilityGrantSnapshotProvider: () => ({
@@ -334,6 +337,7 @@ describe('registerImageMethods model usage accounting', () => {
       imageConfig: {
         falApiKey: 'fal-key',
         comfyUiBaseUrl: 'https://comfy.example.test',
+        webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
         imageWorkflows: {
           comfyUi: {
             create: {
@@ -543,7 +547,10 @@ describe('registerImageMethods model usage accounting', () => {
         },
       },
       audited: (_method: string, handler: (params: unknown) => Promise<unknown>) => handler,
-      imageConfig: { falApiKey: 'fal-key' },
+      imageConfig: {
+        falApiKey: 'fal-key',
+        webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+      },
       workspacePath,
       modelUsageRecorder: {
         async recordUsageEvent(event: ModelUsageEventInput) {
@@ -612,7 +619,7 @@ describe('OpenRouter image generation budget (6da92)', () => {
     await Promise.all(tempDirs.splice(0).map(async dir => { await rm(dir, { recursive: true, force: true }); }));
   });
 
-  const PNG = Buffer.from('fake-png').toString('base64');
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64');
 
   async function harness(input: {
     perImageUsd?: number;
@@ -649,7 +656,7 @@ describe('OpenRouter image generation budget (6da92)', () => {
             id: 'openrouter',
             type: 'openrouter',
             enabled: true,
-            apiBaseUrl: 'https://openrouter.example.test/api/v1',
+            apiBaseUrl: 'https://openrouter.ai/api/v1',
             apiKeyRef: { kind: 'env', envName: 'OPENROUTER_API_KEY' },
           }],
         },

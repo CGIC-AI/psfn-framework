@@ -1,5 +1,45 @@
+{{- include "psfn.validateCredentials" . -}}
 {{- if not .Values.certificates.enabled -}}
 {{- fail "certificates.enabled must be true because PSFN Kubernetes network transports require mTLS certificates" -}}
+{{- end -}}
+{{- if .Values.satelliteHub.enabled -}}
+{{- $voxta := .Values.satelliteHub.voxta -}}
+{{- $tokenRef := $voxta.authTokenSecretRef -}}
+{{- if ne (empty $tokenRef.name) (empty $tokenRef.key) -}}
+{{- fail "satelliteHub.voxta.authTokenSecretRef requires both name and key" -}}
+{{- end -}}
+{{- if and $voxta.enabled (not (and $tokenRef.name $tokenRef.key)) -}}
+{{- fail "satelliteHub.voxta.enabled requires a dedicated authTokenSecretRef with name and key" -}}
+{{- end -}}
+{{- if and (not (include "psfn.satelliteHubDeviceRegistryEnabled" .)) (not .Values.satelliteHub.deviceAssertion.enabled) (not (and $voxta.enabled $tokenRef.name $tokenRef.key)) -}}
+{{- fail "Satellite Hub requires an enrolled device registry or enabled Voxta with a dedicated authTokenSecretRef" -}}
+{{- end -}}
+{{- range .Values.satelliteHub.allowedOrigins -}}
+{{- if or (not (regexMatch "^https?://[^/?#@,[:space:]]+$" .)) (contains "*" .) -}}
+{{- fail "satelliteHub.allowedOrigins must contain exact http(s) origins without paths or wildcards" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not .Values.fleetAuth.enabled -}}
+{{- if ne (int .Values.workloads.garden.replicaCount) 1 -}}
+{{- fail "standalone Garden requires workloads.garden.replicaCount=1 because login challenges, sessions, and revocation are process-local" -}}
+{{- end -}}
+{{- if or (not .Values.gardenBrowser.publicOrigin) (not (len .Values.gardenBrowser.trustedProxyAddresses)) -}}
+{{- fail "standalone Garden requires gardenBrowser.publicOrigin and gardenBrowser.trustedProxyAddresses for an explicit HTTPS TLS-terminating proxy contract" -}}
+{{- end -}}
+{{- range .Values.gardenBrowser.trustedProxyAddresses -}}
+{{- if or (not (regexMatch "^[0-9a-fA-F:.]+(/[1-9][0-9]*)?$" .)) (hasSuffix "/0" .) (eq . "0.0.0.0") (eq . "::") -}}
+{{- fail "gardenBrowser.trustedProxyAddresses must contain literal IPs or bounded CIDRs, never wildcard/all-network sources" -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.ingress.enabled .Values.ingress.garden.enabled -}}
+{{- if or (not .Values.ingress.garden.tls.enabled) (not .Values.ingress.garden.tls.secretName) -}}
+{{- fail "standalone Garden ingress requires ingress.garden.tls.enabled and an existing TLS secretName" -}}
+{{- end -}}
+{{- if ne .Values.gardenBrowser.publicOrigin (printf "https://%s" .Values.ingress.garden.host) -}}
+{{- fail "gardenBrowser.publicOrigin must exactly match the HTTPS Garden ingress host" -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- if not (regexMatch "^[A-Z][A-Z0-9_]*$" .Values.provider.envName) -}}
 {{- fail "provider.envName must match the providers.json uppercase env-name contract" -}}
@@ -357,7 +397,7 @@ never back a ClusterIssuer. */ -}}
 {{- end -}}
 {{- end -}}
 {{- if and .Values.secrets.create (not .Values.secrets.existingSecret) (not .Values.secrets.allowMissingRequired) -}}
-{{- $_ := required "secrets.values.backupEncryptionKey is required when secrets.allowMissingRequired=false" .Values.secrets.values.backupEncryptionKey -}}
+{{- $_ := required "Backup credential is required: select secrets.existingSecret or supply strong, distinct secrets.values credentials" .Values.secrets.values.backupEncryptionKey -}}
 {{- end -}}
 {{- if .Values.modelPrefetch.enabled -}}
 {{- if not .Values.persistence.modelCache.enabled -}}
@@ -526,20 +566,6 @@ never back a ClusterIssuer. */ -}}
 {{- end -}}
 {{- if and .Values.satelliteHub.enabled .Values.secrets.create (not .Values.secrets.existingSecret) (not .Values.secrets.allowMissingRequired) -}}
 {{- $_ := required "secrets.values.satelliteHubApiKey is required for satelliteHub.enabled=true when secrets.allowMissingRequired=false (dedicated satellite-scoped credential; never reuse the shared API_KEY)" .Values.secrets.values.satelliteHubApiKey -}}
-{{- end -}}
-{{- with .Values.secrets.values.satelliteHubApiKey -}}
-{{- if lt (len (trim .)) 16 -}}
-{{- fail "secrets.values.satelliteHubApiKey must be at least 16 characters (gateway API_SATELLITE_KEYS minimum)" -}}
-{{- end -}}
-{{- if or (eq (trim .) ($.Values.secrets.values.apiKey | default "")) (eq (trim .) ($.Values.secrets.values.adminToken | default "")) -}}
-{{- fail "secrets.values.satelliteHubApiKey must not reuse secrets.values.apiKey or secrets.values.adminToken" -}}
-{{- end -}}
-{{- end -}}
-{{- range splitList "," (.Values.secrets.values.extraSatelliteApiKeys | default "") -}}
-{{- $entry := trim . -}}
-{{- if and $entry (lt (len $entry) 16) -}}
-{{- fail "secrets.values.extraSatelliteApiKeys entries must each be at least 16 characters" -}}
-{{- end -}}
 {{- end -}}
 {{- if .Values.fleetAuth.enabled -}}
 {{- $authorityFloor := .Values.fleetAuth.authorityFloor | default dict -}}

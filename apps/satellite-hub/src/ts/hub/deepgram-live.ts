@@ -1,4 +1,6 @@
+import { resolveHubResourceLimits, type HubResourceLimits } from "./transport-resources.js";
 import WebSocket from "ws";
+import { ProviderSocketOutput } from "./provider-socket-output.js";
 
 export interface TranscriptInterim {
   text: string;
@@ -20,10 +22,13 @@ interface DeepgramRealtimeCallbacks {
 
 export class DeepgramRealtimeSession {
   private ws: WebSocket | null = null;
+  private output: ProviderSocketOutput | null = null;
   private keepAliveTimer: NodeJS.Timeout | null = null;
   private lastSendAt = Date.now();
   private readonly finalSegments: string[] = [];
   private interimText = "";
+  private finalBytes = 0;
+  private readonly limits: HubResourceLimits;
   private utteranceStartedAt = 0;
   private readonly endpointingMs = parsePositiveInt(process.env.DEEPGRAM_ENDPOINTING_MS, 800);
   private readonly utteranceEndMs = parsePositiveInt(process.env.DEEPGRAM_UTTERANCE_END_MS, 1800);
@@ -33,7 +38,9 @@ export class DeepgramRealtimeSession {
     private readonly sampleRate: number,
     private readonly callbacks: DeepgramRealtimeCallbacks,
     private readonly model = "nova-3",
-  ) {}
+    limits?: Partial<HubResourceLimits>,
+    private readonly connect = (url: string, options: WebSocket.ClientOptions) => new WebSocket(url, options),
+  ) { this.limits = resolveHubResourceLimits(limits); }
 
   async start(): Promise<void> {
     const url =
@@ -48,20 +55,43 @@ export class DeepgramRealtimeSession {
       "&vad_events=true" +
       "&smart_format=true";
 
-    this.ws = new WebSocket(url, {
+    this.ws = this.connect(url, {
+      maxPayload: this.limits.maxFrameBytes, perMessageDeflate: false, autoPong: false, handshakeTimeout: this.limits.providerTimeoutMs,
       headers: {
         Authorization: `Token ${this.apiKey}`,
       },
     });
+    const ws = this.ws;
+    const output = new ProviderSocketOutput(ws, this.limits, error => {
+      if (this.ws !== ws) return;
+      this.resetUtterance();
+      if (this.keepAliveTimer) clearInterval(this.keepAliveTimer);
+      this.keepAliveTimer = null;
+      this.callbacks.onError?.(error);
+    });
+    this.output = output;
+    ws.on("ping", data => { try { output.pong(data); } catch { /* Failure was delivered to onError. */ } });
+    ws.on("close", () => {
+      output.closed();
+      if (this.ws !== ws) return;
+      this.ws = null;
+      if (this.keepAliveTimer) clearInterval(this.keepAliveTimer);
+      this.keepAliveTimer = null;
+      this.resetUtterance();
+    });
     this.ws.on("message", (data) => {
+      if (this.ws !== ws) return;
       try {
         this.handleMessage(String(data));
-      } catch (error) {
-        this.callbacks.onError?.(error instanceof Error ? error : new Error(String(error)));
+      } catch {
+        this.resetUtterance();
+        this.ws?.terminate();
+        this.callbacks.onError?.(new Error("Deepgram provider response rejected"));
       }
     });
-    this.ws.on("error", (error) => {
-      this.callbacks.onError?.(error instanceof Error ? error : new Error(String(error)));
+    this.ws.on("error", () => {
+      if (this.ws !== ws) return;
+      this.callbacks.onError?.(new Error("Deepgram provider stream failed"));
     });
     await waitForOpen(this.ws);
     this.keepAliveTimer = setInterval(() => {
@@ -71,7 +101,7 @@ export class DeepgramRealtimeSession {
       if ((Date.now() - this.lastSendAt) < 8000) {
         return;
       }
-      this.ws.send(JSON.stringify({ type: "KeepAlive" }));
+      try { output.send(JSON.stringify({ type: "KeepAlive" })); } catch { /* Failure was delivered to onError. */ }
     }, 8000);
   }
 
@@ -82,7 +112,7 @@ export class DeepgramRealtimeSession {
     if (this.utteranceStartedAt === 0) {
       this.utteranceStartedAt = Date.now();
     }
-    this.ws.send(chunk);
+    this.output!.send(chunk);
     this.lastSendAt = Date.now();
   }
 
@@ -93,6 +123,7 @@ export class DeepgramRealtimeSession {
     }
     const ws = this.ws;
     this.ws = null;
+    this.resetUtterance();
     if (!ws) {
       return;
     }
@@ -102,7 +133,7 @@ export class DeepgramRealtimeSession {
         return;
       }
       ws.once("close", () => resolve());
-      ws.close();
+      ws.terminate();
     });
   }
 
@@ -127,8 +158,13 @@ export class DeepgramRealtimeSession {
       if (this.utteranceStartedAt === 0) {
         this.utteranceStartedAt = Date.now();
       }
+      if ((!isFinal || this.finalSegments[this.finalSegments.length - 1] !== transcript)
+        && this.finalBytes + Buffer.byteLength(transcript) + (this.finalSegments.length > 0 ? 1 : 0) > this.limits.maxQueuedBytes) {
+        throw new Error("Hub transcript exceeds byte limit");
+      }
       if (isFinal) {
         if (this.finalSegments[this.finalSegments.length - 1] !== transcript) {
+          this.finalBytes += Buffer.byteLength(transcript) + (this.finalSegments.length > 0 ? 1 : 0);
           this.finalSegments.push(transcript);
         }
         this.interimText = "";
@@ -172,6 +208,7 @@ export class DeepgramRealtimeSession {
 
   private resetUtterance(): void {
     this.finalSegments.length = 0;
+    this.finalBytes = 0;
     this.interimText = "";
     this.utteranceStartedAt = 0;
   }

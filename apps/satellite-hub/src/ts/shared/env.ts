@@ -3,6 +3,9 @@ import os from "node:os";
 import path from "node:path";
 
 import dotenv from "dotenv";
+import { assertStrongHubCredential } from "./credentials.js";
+import type { HubAccessConfig } from "../hub/hub-auth.js";
+import { loadHubResourceLimits, type HubResourceLimits } from "../hub/transport-resources.js";
 import { loadCompanionBrowserConfig, type CompanionBrowserConfig } from "../hub/companion-browser-config.js";
 import {
   loadHubDeviceRegistryAuthority,
@@ -98,6 +101,8 @@ export interface HubControlConfig {
 }
 
 export interface HubConfig {
+  limits?: Partial<HubResourceLimits>;
+  access?: HubAccessConfig;
   companionBrowser?: CompanionBrowserConfig | null;
   textOnlyMode: boolean;
   bindHost: string;
@@ -180,6 +185,8 @@ export interface AmicaBridgeConfig {
 export interface PiClientControlConfig {
   bindHost: string;
   port: number;
+  token: string;
+  trustedOrigin?: string;
 }
 
 export function resolveProjectRoot(): string {
@@ -197,6 +204,7 @@ export function loadPsfnRuntime(projectRoot: string): PsfnRuntimeConfig {
   const baseUrl = required("PSFN_API_BASE_URL");
   const model = process.env.PSFN_MODEL?.trim() || "psfn";
   const apiKey = process.env.PSFN_API_KEY?.trim() || undefined;
+  if (apiKey) assertStrongHubCredential(apiKey, "PSFN_API_KEY");
   const capabilityProfile = parseCapabilityProfile(process.env.PSFN_CAPABILITY_PROFILE) ?? DEFAULT_CAPABILITY_PROFILE;
   const profileDefaults = CAPABILITY_PROFILE_DEFAULTS[capabilityProfile];
   const claimNamespace = process.env.PSFN_CLAIM_NAMESPACE?.trim() || SATELLITE_CLAIM_NAMESPACE;
@@ -263,6 +271,8 @@ export function loadCompanionBridgeConfig(
   if (!baseUrl) {
     return null;
   }
+  const companionKey = optional("PSFN_COMPANION_API_KEY") ?? optional("PSFN_API_KEY");
+  if (companionKey) assertStrongHubCredential(companionKey, "PSFN_COMPANION_API_KEY");
   const identity: CompanionBridgeIdentity = {
     satelliteId: satelliteClaim.satelliteId?.trim() || "",
     endpointId: satelliteClaim.endpointId?.trim() || "",
@@ -289,7 +299,7 @@ export function loadCompanionBridgeConfig(
   }
   return {
     baseUrl: normalizedBaseUrl,
-    apiKey: optional("PSFN_COMPANION_API_KEY") ?? optional("PSFN_API_KEY"),
+    apiKey: companionKey,
     identity,
     previewMaxBytes,
     reconnectBaseMs,
@@ -332,8 +342,14 @@ export function loadHubConfig(projectRoot: string): HubConfig {
 
   return {
     textOnlyMode,
+    limits: loadHubResourceLimits(projectRoot),
+    access: {
+      developerMode: process.env.HUB_DEVELOPER_MODE?.trim() === "true",
+      allowedOrigins: splitCsv(process.env.HUB_ALLOWED_ORIGINS || ""),
+      ...(optional("VOXTA_AUTH_TOKEN") ? { voxtaToken: optional("VOXTA_AUTH_TOKEN") } : {}),
+    },
     companionBrowser: loadCompanionBrowserConfig(projectRoot),
-    bindHost: process.env.REALTIME_VOICE_BIND_HOST || "0.0.0.0",
+    bindHost: process.env.REALTIME_VOICE_BIND_HOST || "127.0.0.1",
     port: Number.parseInt(process.env.REALTIME_VOICE_PORT || "8787", 10),
     deepgramApiKey: textOnlyMode ? optional("DEEPGRAM_API_KEY") ?? null : required("DEEPGRAM_API_KEY"),
     elevenlabsApiKey: textOnlyMode ? optional("ELEVENLABS_API_KEY") ?? null : required("ELEVENLABS_API_KEY"),
@@ -446,9 +462,7 @@ export function loadHubControlConfig(requiredForHomeAssistant: boolean): HubCont
         : "HUB_CONTROL_BIND_HOST, HUB_CONTROL_PORT, and HUB_CONTROL_TOKEN must all be set together",
     );
   }
-  if (token.length < 16) {
-    throw new Error("HUB_CONTROL_TOKEN must be at least 16 characters");
-  }
+  assertStrongHubCredential(token, "HUB_CONTROL_TOKEN");
   const port = Number.parseInt(portValue, 10);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
     throw new Error("HUB_CONTROL_PORT must be a valid TCP port");
@@ -519,12 +533,15 @@ function validateReplyBudget(
 }
 
 function loadVoxtaFacadeConfig(projectRoot: string): VoxtaFacadeConfig {
+  if (optional("VOXTA_SESSION_ID") || optional("VOXTA_CHAT_ID")) {
+    throw new Error("Remove VOXTA_SESSION_ID and VOXTA_CHAT_ID: authenticated sessions are allocated by the Hub");
+  }
   return {
-    enabled: process.env.VOXTA_FACADE_ENABLED?.trim() !== "false",
+    enabled: process.env.VOXTA_FACADE_ENABLED?.trim() === "true",
     satelliteId: process.env.VOXTA_SATELLITE_ID?.trim() || "voxta-vam",
     satelliteName: process.env.VOXTA_SATELLITE_NAME?.trim() || "Voxta VaM",
-    sessionId: process.env.VOXTA_SESSION_ID?.trim() || null,
-    chatId: process.env.VOXTA_CHAT_ID?.trim() || null,
+    sessionId: null,
+    chatId: null,
     assistantId: process.env.VOXTA_ASSISTANT_ID?.trim() || "psfn-assistant",
     assistantName: process.env.VOXTA_ASSISTANT_NAME?.trim() || "PSFN",
     userId: process.env.VOXTA_USER_ID?.trim() || "voxta-user",
@@ -581,18 +598,29 @@ export function loadPiClientConfig(projectRoot: string): PiClientConfig {
   if (!Number.isInteger(relayRequestTimeoutMs) || relayRequestTimeoutMs <= 0) {
     throw new Error("PI_CLIENT_RELAY_REQUEST_TIMEOUT_MS must be a positive integer");
   }
+  const deviceCredential = optional("HUB_DEVICE_TOKEN");
+  const relayDeviceCredential = optional("HUB_RELAY_DEVICE_TOKEN");
 
   return {
-    hubUrl: required("HUB_WS_URL"),
-    deviceCredential: optional("HUB_DEVICE_TOKEN"),
-    relayDeviceCredential: optional("HUB_RELAY_DEVICE_TOKEN"),
+    hubUrl: parsePiHubUrl(required("HUB_WS_URL")),
+    deviceCredential,
+    relayDeviceCredential,
     deviceId: required("DEVICE_ID"),
     deviceName: required("DEVICE_NAME"),
     conversationId: optional("CONVERSATION_ID"),
     realtimeAudioEnabled: process.env.PI_CLIENT_REALTIME_AUDIO_ENABLED?.trim() !== "false",
     relayRequestTimeoutMs,
     amicaBridge,
-    control: loadPiClientControlConfig(),
+    control: loadPiClientControlConfig([
+      deviceCredential,
+      relayDeviceCredential,
+      amicaBridge?.token,
+      optional("DEEPGRAM_API_KEY"),
+      optional("ELEVENLABS_API_KEY"),
+      optional("PSFN_API_KEY"),
+      optional("HUB_CONTROL_TOKEN"),
+      optional("VOXTA_AUTH_TOKEN"),
+    ]),
     inputCommand: splitCommand(
       process.env.AUDIO_INPUT_COMMAND ||
         `arecord -q -f S16_LE -r ${sampleRate} -c 1 -D ${inputDevice} -t raw`,
@@ -622,6 +650,41 @@ export function loadPiClientConfig(projectRoot: string): PiClientConfig {
         }
       : null,
   };
+}
+
+function parsePiHubUrl(value: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error("HUB_WS_URL must be a canonical WebSocket URL");
+  }
+  if (
+    parsed.toString() !== value
+    || (parsed.protocol !== "ws:" && parsed.protocol !== "wss:")
+    || parsed.username.length > 0
+    || parsed.password.length > 0
+    || parsed.search.length > 0
+    || parsed.hash.length > 0
+  ) {
+    throw new Error("HUB_WS_URL must be a canonical WebSocket URL");
+  }
+  if (parsed.protocol === "wss:") {
+    return parsed.toString();
+  }
+  if (!isLiteralLoopbackWebSocketHost(parsed.hostname)) {
+    throw new Error("HUB_WS_URL must use wss outside literal loopback development");
+  }
+  return parsed.toString();
+}
+
+function isLiteralLoopbackWebSocketHost(hostname: string): boolean {
+  if (hostname === "[::1]") return true;
+  const octets = hostname.split(".");
+  return octets.length === 4
+    && octets[0] === "127"
+    && octets.every(octet => /^(?:0|[1-9]\d{0,2})$/u.test(octet)
+      && Number.parseInt(octet, 10) <= 255);
 }
 
 function loadAmicaBridgeConfig(): AmicaBridgeConfig | null {
@@ -656,20 +719,26 @@ function loadAmicaBridgeConfig(): AmicaBridgeConfig | null {
   };
 }
 
-function loadPiClientControlConfig(): PiClientControlConfig | null {
+function loadPiClientControlConfig(reservedCredentials: readonly (string | undefined)[]): PiClientControlConfig | null {
   const bindHost = optional("PI_CLIENT_CONTROL_BIND_HOST");
   const portValue = optional("PI_CLIENT_CONTROL_PORT");
+  const token = optional("PI_CLIENT_CONTROL_TOKEN");
+  const trustedOriginValue = optional("PI_CLIENT_CONTROL_TRUSTED_ORIGIN");
 
-  if (!bindHost && !portValue) {
+  if (!bindHost && !portValue && !token && !trustedOriginValue) {
     return null;
   }
-  if (!bindHost || !portValue) {
+  if (!bindHost || !portValue || !token) {
     throw new Error(
-      "PI_CLIENT_CONTROL_BIND_HOST and PI_CLIENT_CONTROL_PORT must both be set",
+      "PI_CLIENT_CONTROL_BIND_HOST, PI_CLIENT_CONTROL_PORT, and PI_CLIENT_CONTROL_TOKEN must all be set together",
     );
   }
-  if (!isLoopbackHost(bindHost)) {
-    throw new Error("PI_CLIENT_CONTROL_BIND_HOST must be a loopback address");
+  if (!isCanonicalLiteralLoopbackHost(bindHost)) {
+    throw new Error("PI_CLIENT_CONTROL_BIND_HOST must be a canonical literal loopback address");
+  }
+  assertStrongHubCredential(token, "PI_CLIENT_CONTROL_TOKEN");
+  if (reservedCredentials.some(credential => credential === token)) {
+    throw new Error("PI_CLIENT_CONTROL_TOKEN must be distinct from device, relay, provider, and control credentials");
   }
 
   const port = Number.parseInt(portValue, 10);
@@ -677,10 +746,37 @@ function loadPiClientControlConfig(): PiClientControlConfig | null {
     throw new Error("PI_CLIENT_CONTROL_PORT must be a valid TCP port");
   }
 
+  const trustedOrigin = trustedOriginValue
+    ? parsePiControlTrustedOrigin(trustedOriginValue, bindHost, port)
+    : undefined;
   return {
     bindHost,
     port,
+    token,
+    ...(trustedOrigin ? { trustedOrigin } : {}),
   };
+}
+
+function parsePiControlTrustedOrigin(value: string, bindHost: string, port: number): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error("PI_CLIENT_CONTROL_TRUSTED_ORIGIN must be a canonical loopback HTTP origin");
+  }
+  const expectedHost = bindHost === "::1" ? "[::1]" : bindHost;
+  if (
+    parsed.toString() !== `${value}/`
+    || parsed.origin !== value
+    || parsed.protocol !== "http:"
+    || parsed.hostname !== expectedHost
+    || parsed.port !== String(port)
+    || parsed.username || parsed.password || parsed.search || parsed.hash
+    || parsed.pathname !== "/"
+  ) {
+    throw new Error("PI_CLIENT_CONTROL_TRUSTED_ORIGIN must exactly match the canonical loopback listener origin");
+  }
+  return parsed.origin;
 }
 
 function resolvePath(projectRoot: string, value: string): string {
@@ -807,4 +903,13 @@ function parseEnum<T extends string>(value: string | undefined, allowed: readonl
 
 function isLoopbackHost(value: string): boolean {
   return value === "127.0.0.1" || value === "::1" || value === "localhost";
+}
+
+function isCanonicalLiteralLoopbackHost(value: string): boolean {
+  if (value === "::1") return true;
+  const octets = value.split(".");
+  return octets.length === 4
+    && octets[0] === "127"
+    && octets.every(octet => /^(?:0|[1-9]\d{0,2})$/u.test(octet)
+      && Number.parseInt(octet, 10) <= 255);
 }

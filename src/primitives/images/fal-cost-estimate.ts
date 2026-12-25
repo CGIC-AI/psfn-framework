@@ -1,7 +1,11 @@
 import { isRecord } from '../../shared/utils/types.js';
-import { sanitizeDiagnosticText } from '../../shared/diagnostics/redaction.js';
+import {
+  fetchImageProviderJson,
+  IMAGE_PROVIDER_METADATA_RESPONSE_MAX_BYTES,
+} from './provider-response.js';
 
 const FAL_PRICING_ESTIMATE_URL = 'https://api.fal.ai/v1/models/pricing/estimate';
+const FAL_API_ORIGIN = 'https://api.fal.ai';
 
 export interface FalImageCostEstimate {
   totalUsd: number;
@@ -29,31 +33,34 @@ export async function estimateFalImageRequestCost(params: {
     throw new Error('FAL image cost estimate unitQuantity must be a positive finite number');
   }
 
-  const response = await (params.fetchImpl ?? fetch)(FAL_PRICING_ESTIMATE_URL, {
-    method: 'POST',
-    headers: {
-      Authorization: `Key ${apiKey}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({
-      estimate_type: 'unit_price',
-      endpoints: {
-        [endpointId]: {
-          unit_quantity: params.unitQuantity,
-        },
+  const response = await fetchImageProviderJson({
+    fetchImpl: params.fetchImpl ?? fetch,
+    input: FAL_PRICING_ESTIMATE_URL,
+    approvedOrigin: FAL_API_ORIGIN,
+    init: {
+      method: 'POST',
+      headers: {
+        Authorization: `Key ${apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
       },
-    }),
+      body: JSON.stringify({
+        estimate_type: 'unit_price',
+        endpoints: {
+          [endpointId]: {
+            unit_quantity: params.unitQuantity,
+          },
+        },
+      }),
+    },
+    maxBytes: IMAGE_PROVIDER_METADATA_RESPONSE_MAX_BYTES,
   });
 
   if (!response.ok) {
-    const body = sanitizeDiagnosticText(await response.text());
-    throw new Error(
-      `FAL image cost estimate failed (${response.status}): ${body || response.statusText}`,
-    );
+    throw new Error(`FAL image cost estimate failed with HTTP ${response.status}`);
   }
 
-  const payload: unknown = await response.json();
+  const payload = response.payload;
   if (!isRecord(payload)) {
     throw new Error('FAL image cost estimate response must be a JSON object');
   }

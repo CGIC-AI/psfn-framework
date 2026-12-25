@@ -96,7 +96,7 @@ x-runtime-env: &runtime-env
 # POSTGRES_DATABASE_URL (runtime credential custody requires a file or fd), so
 # the seed writes it to the agent-auth volume and the agent reads it via
 # POSTGRES_DATABASE_URL_FILE — the same file-delivery shape k8s uses.
-x-postgres-admin-url: &postgres-admin-url postgresql://psfn:psfn@postgres:5432/psfn_smoke
+x-postgres-admin-url: &postgres-admin-url postgresql://psfn:${PSFN_SMOKE_POSTGRES_PASSWORD:?run through npm run smoke:docker, which mints per-run credentials}@postgres:5432/psfn_smoke
 
 # Tenancy-role credentials (psfn-framework-e5aoa). The gateway's multi-companion
 # topology check requires the shared migration authority and this companion's
@@ -112,15 +112,15 @@ x-postgres-admin-url: &postgres-admin-url postgresql://psfn:psfn@postgres:5432/p
 # from rewriting a real deployment's migration authority. The names now differ,
 # and the seed refuses any target that is not a smoke database, so a
 # misdirected run fails instead of succeeding against production.
-x-shared-migration-url: &shared-migration-url postgresql://shared_schema_migration_smoke:${PSFN_SMOKE_SHARED_MIGRATION_PASSWORD:-psfn-smoke-shared-migration}@postgres:5432/psfn_smoke
-x-companion-url: &companion-url postgresql://companion_smoke_runtime:${PSFN_SMOKE_COMPANION_DB_PASSWORD:-psfn-smoke-companion-runtime}@postgres:5432/psfn_smoke
+x-shared-migration-url: &shared-migration-url postgresql://shared_schema_migration_smoke:${PSFN_SMOKE_SHARED_MIGRATION_PASSWORD:?run through npm run smoke:docker, which mints per-run credentials}@postgres:5432/psfn_smoke
+x-companion-url: &companion-url postgresql://companion_smoke_runtime:${PSFN_SMOKE_COMPANION_DB_PASSWORD:?run through npm run smoke:docker, which mints per-run credentials}@postgres:5432/psfn_smoke
 
 # Dedicated satellite-scoped bearer for the Satellite Hub. It is DISTINCT from
 # API_KEY/ADMIN_TOKEN by contract (the gateway refuses a satellite key that
 # reuses either) and >=16 characters. The seed derives the matching
 # api-key-<sha256[:24]> principal into satellites.json; the gateway lists the
 # key in API_SATELLITE_KEYS and the hub presents it as PSFN_API_KEY.
-x-satellite-key: &satellite-key ${PSFN_SMOKE_SATELLITE_API_KEY:-psfn-smoke-satellite-key-please-rotate}
+x-satellite-key: &satellite-key ${PSFN_SMOKE_SATELLITE_API_KEY:?run through npm run smoke:docker, which mints per-run credentials}
 x-satellite-id: &satellite-id smoke-hub
 x-satellite-endpoint-id: &satellite-endpoint-id smoke-hub-endpoint
 x-satellite-claim-type: &satellite-claim-type satellite.endpoint
@@ -132,7 +132,7 @@ x-satellite-claim-type: &satellite-claim-type satellite.endpoint
 # present this exact bearer, so a green smoke proves the gateway resolved and
 # sent the credential; it is not a credential bypass. It is a local test double
 # credential, not a provider secret: it buys nothing and reaches nothing.
-x-provider-stub-key: &provider-stub-key ${PSFN_SMOKE_PROVIDER_STUB_API_KEY:-psfn-smoke-provider-stub-key-please-rotate}
+x-provider-stub-key: &provider-stub-key ${PSFN_SMOKE_PROVIDER_STUB_API_KEY:?run through npm run smoke:docker, which mints per-run credentials}
 x-provider-stub-reply: &provider-stub-reply ${PSFN_SMOKE_PROVIDER_STUB_REPLY:-Smoke stub acknowledges the compose smoke turn.}
 
 services:
@@ -141,7 +141,7 @@ services:
     environment:
       POSTGRES_DB: psfn_smoke
       POSTGRES_USER: psfn
-      POSTGRES_PASSWORD: psfn
+      POSTGRES_PASSWORD: ${PSFN_SMOKE_POSTGRES_PASSWORD:?run through npm run smoke:docker, which mints per-run credentials}
       PGDATA: /var/lib/postgresql/data/pgdata
     networks:
       - psfn-smoke-internal
@@ -190,8 +190,8 @@ services:
       # also relays the agent's persistence-tier backup key into that same
       # sourced file (mandatory encrypted backups), so the agent service declares
       # no secrets of its own.
-      GATEWAY_SESSION_HMAC_KEY: ${PSFN_SMOKE_SESSION_HMAC_KEY:-psfn-smoke-session-hmac-key}
-      PSFN_BACKUP_ENCRYPTION_KEY: ${PSFN_SMOKE_BACKUP_KEY:-psfn-smoke-backup-encryption-key-please-rotate}
+      GATEWAY_SESSION_HMAC_KEY: ${PSFN_SMOKE_SESSION_HMAC_KEY:?run through npm run smoke:docker, which mints per-run credentials}
+      PSFN_BACKUP_ENCRYPTION_KEY: ${PSFN_SMOKE_BACKUP_KEY:?run through npm run smoke:docker, which mints per-run credentials}
     depends_on:
       postgres:
         condition: service_healthy
@@ -331,8 +331,8 @@ services:
       # Secure local API: the port is published on 0.0.0.0, so a bearer is
       # required (the insecure bypass only permits loopback binds). The smoke
       # harness sends this key.
-      API_KEY: ${PSFN_SMOKE_API_KEY:-psfn-smoke-api-key-please-rotate}
-      ADMIN_TOKEN: ${PSFN_SMOKE_ADMIN_TOKEN:-psfn-smoke-admin-token-please-rotate}
+      API_KEY: ${PSFN_SMOKE_API_KEY:?run through npm run smoke:docker, which mints per-run credentials}
+      ADMIN_TOKEN: ${PSFN_SMOKE_ADMIN_TOKEN:?run through npm run smoke:docker, which mints per-run credentials}
       FLEET_SSO_TRUST_PROXY: "true"
       FLEET_SSO_COMPANION_UI_ORIGIN: http://companion-ui:8080
       # Per-satellite bearer credentials. Satellite principals are restricted to
@@ -341,8 +341,8 @@ services:
       # satellites.json.
       API_SATELLITE_KEYS: *satellite-key
       # Secrets live here (host-side gateway). Dev-only fixed values.
-      GATEWAY_SESSION_HMAC_KEY: ${PSFN_SMOKE_SESSION_HMAC_KEY:-psfn-smoke-session-hmac-key}
-      PSFN_BACKUP_ENCRYPTION_KEY: ${PSFN_SMOKE_BACKUP_KEY:-psfn-smoke-backup-encryption-key-please-rotate}
+      GATEWAY_SESSION_HMAC_KEY: ${PSFN_SMOKE_SESSION_HMAC_KEY:?run through npm run smoke:docker, which mints per-run credentials}
+      PSFN_BACKUP_ENCRYPTION_KEY: ${PSFN_SMOKE_BACKUP_KEY:?run through npm run smoke:docker, which mints per-run credentials}
       # The one provider credential this stack has, and the reason it needs no
       # provider account. providers.json (docker/smoke-fixtures) names this env
       # var as the `smoke-stub` apiKeyRef; the gateway resolves it through the
@@ -452,7 +452,7 @@ services:
       POSTGRES_DATABASE_URL: *companion-url
       ADMIN_HOST: 127.0.0.1
       ADMIN_PORT: "3001"
-      ADMIN_TOKEN: ${PSFN_SMOKE_ADMIN_TOKEN:-psfn-smoke-admin-token-please-rotate}
+      ADMIN_TOKEN: ${PSFN_SMOKE_ADMIN_TOKEN:?run through npm run smoke:docker, which mints per-run credentials}
       GATEWAY_OPERATOR_API_BASE_URL: http://127.0.0.1:3000/v1
       ADMIN_TRANSPORT_MODE: socket
       ADMIN_TRANSPORT_SOCKET: /run/psfn/garden-admin-${PSFN_SMOKE_COMPANION_ID:-11111111-1111-4111-8111-111111111111}.sock

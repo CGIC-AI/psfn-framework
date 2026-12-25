@@ -252,12 +252,54 @@ Apply the current `linux-voice-assistant` fork patch used for ESPHome fallback i
 Deploy the dedicated TypeScript Pi realtime client and disable `linux-voice-assistant` on that Pi:
 
 ```bash
-PI_USER=<pi-user> PI_PASSWORD='<pi-password>' HUB_WS_URL=ws://<hub-host>:8787/ DEVICE_ID=<device-id> DEVICE_NAME=<device-name> ./scripts/deploy-ts-pi-client.sh <pi-host>
+PI_USER=<pi-user> PI_PASSWORD='<pi-password>' HUB_WS_URL=wss://<hub-host>:8787/ DEVICE_ID=<device-id> DEVICE_NAME=<device-name> ./scripts/deploy-ts-pi-client.sh <pi-host>
 ```
 
 ## Configuration
 
 Runtime config comes from the project-local `.env`.
+
+The Python audio listener now requires explicit local development or a trusted
+HTTPS/auth relay. See [Python listener, resource, and artifact security](docs/python-security.md)
+for migration, exact admission rules, defaults, and retention.
+
+Python realtime output has one per-socket budget shared by application frames,
+automatic pong replies, explicit ping/pong, fragments, and close frames. The
+Deepgram live STT and ElevenLabs streaming TTS clients use the same owner through
+an explicit client connection factory, including automatic protocol replies.
+Each listener or provider socket has its own finite budget. The
+production defaults are 8,192 retained frames, 1,048,576 bytes, and a five-second
+absolute completion deadline. Admission occurs before serialization with a
+conservative 14-byte charge per frame; the native asyncio transport buffer and
+pending protocol output share that byte ceiling. TLS also counts the underlying
+TCP buffer and reserves record expansion inside that ceiling. HTTP handshake writes also
+pass the byte boundary. Compression stays disabled. The gate uses the pinned
+websockets 15.0.1 `send_frame` boundary, including its synchronous automatic
+control replies; `write_limit` and `drain` provide flow control only.
+
+Charges release when pending protocol output and the native transport buffer
+both empty. Partial drain and new frames never extend an outstanding deadline.
+Overflow, expiry, or write failure aborts TCP and clears pending output; failed
+owners retain their charges until terminal TCP cleanup. Close
+frames have no extra capacity reserve. The connection slot stays charged until
+terminal TCP cleanup. Failed output owners reject parsed and already queued
+application input before it can finalize a buffered audio turn. A single timer handle checks retained output every 10 ms
+and is canceled on cleanup; no output watcher task is created. Library tests can
+inject smaller `RealtimeOutputLimits` through `RealtimeVoiceServer.output_limits`.
+Both Python provider constructors accept the same `output_limits` injection.
+Provider output failures clear affected transcript/audio buffers, reject queued
+results, and settle reader, keepalive and context sender tasks. Shutdown owns a
+shielded cleanup task; repeated or canceled callers cannot release the socket
+early. A new stream reconnects after settlement. Python has no separate global
+provider-work counter; TypeScript's existing provider admission remains separate.
+Pending handshakes belong to cleanup as well; shutdown cancels connection setup
+and awaits terminal TCP cleanup before releasing the provider lifecycle.
+The cap measures process-owned serialized output and conservative frame charges;
+kernel TCP buffers and provider/application source objects have their own limits.
+Local socket regressions cover unread peers with reduced TCP buffers, exact and
+one-over admission, a legal 125-byte ping flood, control competition, deadlines,
+cancellation, shutdown, and fresh authenticated recovery. Live load validation
+remains pending.
 
 Important settings for the TypeScript realtime path:
 
@@ -308,9 +350,9 @@ Important settings for the Python ESPHome fallback path:
 - the companion bridge identifies itself on `GET` requests with `satelliteId`/`endpointId`/`claimType` query params taken from the existing `PSFN_SATELLITE_ID`, `PSFN_ENDPOINT_ID`, and `PSFN_CLAIM_TYPE`/`PSFN_CAPABILITY_PROFILE` registry identity; an incomplete identity fails closed at startup
 - `PSFN_COMPANION_PREVIEW_MAX_BYTES` caps artifact preview payloads relayed to satellites, defaulting to 1048576
 - `PSFN_COMPANION_RECONNECT_BASE_MS` and `PSFN_COMPANION_RECONNECT_MAX_MS` tune the companion SSE reconnect backoff
-- `VOXTA_FACADE_ENABLED` enables the Voxta-compatible SignalR facade on `/hub`, defaulting to `true`
+- `VOXTA_FACADE_ENABLED=true` opts into the Voxta-compatible SignalR facade on `/hub`; the default is `false`
 - `VOXTA_SATELLITE_ID` and `VOXTA_SATELLITE_NAME` identify the VaM/Voxta satellite in PSFN channel metadata
-- `VOXTA_SESSION_ID` and `VOXTA_CHAT_ID` optionally pin the VaM/Voxta conversation IDs; when unset the hub derives stable IDs from the Voxta satellite, assistant, and user IDs
+- Voxta session/chat IDs are random and bound to the authenticated principal by the server; reconnects retain that principal's IDs for the Hub process lifetime
 - `VOXTA_ASSISTANT_NAME`, `VOXTA_USER_NAME`, and related ID vars shape the Voxta welcome/chat payloads
 - `VOXTA_PUBLIC_BASE_URL` optionally overrides the public base URL used for proxy-fetchable Voxta audio artifacts
 - `VOXTA_AUDIO_FOLDER` enables direct VaM TTS playback by writing local `.wav` files, typically VaM `Custom\Sounds\Voxta`; when unset, TTS uses HTTP WAV URLs under `/api/voxta/audio/`
@@ -372,6 +414,217 @@ Supported HTTP and websocket routes:
 | `DELETE /api/vision/requests/{id}?sessionId=<guid>` | AcidBubbles vision capture cancellation |
 | `POST /voxta/hub/negotiate?negotiateVersion=1` | Alternate namespaced negotiation route |
 | `WS /voxta/hub?id=<connectionToken>` | Alternate namespaced websocket route |
+
+### Hub authentication and migration
+
+The Hub now defaults to `127.0.0.1:8787`, with Voxta and anonymous development
+disabled. A loopback listener without authority serves health information but
+rejects client traffic. Every non-loopback listener requires an enrolled device
+registry with its signing authority, or an enabled Voxta facade with a dedicated
+credential. Keep network traffic behind TLS; a remote address never implies trust.
+
+Enrolled realtime clients retain the existing `hello` handshake: supply the
+registry's exact `deviceId` and device `credential`. No session metadata,
+companion subscription, or turn is admitted before validation. The returned
+`hello.ack.sessionId` is authoritative. A requested thread label is scoped to
+that device, companion, and enrollment version; it cannot name another device's
+history. Channel and satellite identity come from the server.
+
+For native Voxta clients, send `Authorization: Bearer <credential>` on every
+HTTP request and WebSocket upgrade, including audio downloads, microphone
+streams, service toggles, and vision uploads. Use an enrolled device credential
+with the required capabilities, or configure `VOXTA_AUTH_TOKEN` with at least
+32 random bytes encoded as hex/base64url (for example, `openssl rand -hex 32`).
+The dedicated token represents one Voxta principal; enroll separate devices
+when callers need separate histories. The Hub rejects credential reuse with
+device, gateway, control, companion, Home Assistant, or provider credentials.
+Never send credentials in URLs. SignalR negotiation IDs are single-use,
+short-lived, and bound to the credential that negotiated them. A native raw
+`/hub` upgrade still works when its Authorization header is valid; the Voxta
+`authenticate` message alone is not an authentication credential.
+
+Set `HUB_ALLOWED_ORIGINS` to exact comma-separated browser origins, such as
+`https://client.example.test`. Wildcards and `null` are rejected. Native
+clients may omit Origin; all supplied Origins must match, even in developer
+mode. Companion UI bridge deployments must include their canonical browser
+origin. CORS preflight grants no session or turn authority.
+
+For local development, explicitly set `HUB_DEVELOPER_MODE=true` and bind to
+`127.0.0.1` or `::1`. Startup rejects wildcard, hostname, and remote binds and
+prints a warning that local callers can spend provider resources. Local clients
+receive connection-scoped identities and cannot choose session/channel IDs.
+Device-only powers remain unavailable without enrollment.
+
+Migration: remove old `VOXTA_SESSION_ID` / `VOXTA_CHAT_ID` pins, enable Voxta
+only when needed, configure its dedicated token on both Hub and native relay
+(`PSFN_VOXTA_RELAY_REMOTE_BEARER_TOKEN`), and replace cached IDs with those
+returned by the authenticated server. The relay must listen on a literal
+loopback address; it forwards credentials on SignalR, REST, audio downloads,
+and microphone upgrades. Clients unable to set headers must use this local
+relay. Anonymous remote clients are no longer supported.
+
+Rotate a Voxta token by replacing the secret on Hub and relay and restarting
+both, which closes old sockets and discards in-memory sessions and artifact
+ownership. Device rotation updates the registry digest and increments
+`enrollmentVersion`; revoke entries to deny the next authenticated event.
+Never print tokens or put them in Helm values or release history. Helm uses
+`satelliteHub.voxta.authTokenSecretRef`, defaults Voxta off, and rejects an
+exposed Hub without either registry authority or enabled dedicated Voxta
+authority. No live deployment is changed by these defaults.
+
+The supported Python `hub run` realtime/hybrid entrypoint follows the same
+literal-loopback development and `HUB_ALLOWED_ORIGINS` contract. For native
+authenticated access set a separate `HUB_REALTIME_AUTH_TOKEN` (32 random bytes
+as hex/base64url) and send it as a bearer header on upgrade. Python cannot
+enroll or impersonate a device; client conversation/device IDs cannot select
+server history. Both runtimes reject placeholder, repeated, and low-diversity
+access tokens. The standalone TypeScript loaders apply the shared deployment
+credential policy to PSFN, companion API, and control credentials as well.
+
+Hub transport admission defaults are 256 KiB per WebSocket frame (compression
+disabled), 64 KiB per JSON body, 4 MiB per vision file plus 64 KiB multipart
+overhead, and 4 MiB or 120 seconds per 16 kHz mono PCM16 utterance, whichever
+comes first. Bodies expire after 10 seconds. The TypeScript Hub allows 64
+authenticated and 8 awaiting-authentication sockets, 8 active HTTP requests,
+and 32 additional TCP connections; the total TCP population is capped at the
+sum. Authentication expires after 5 seconds, idle sockets after 30 seconds,
+and unused negotiations after 30 seconds, with at most 128 pending negotiations.
+Incoming queues allow 32 messages and 1 MiB including the active message;
+outgoing buffering and retained reply text allow 1 MiB. Session/history caches
+retain at most 128 entries and evict the least recently used entry. Provider
+speech queues allow 32 segments. Oversized input closes only its connection or
+returns 413/429; abandoned bodies return 408.
+
+The TypeScript Hub admits at most `maxProviderOperations` external operations
+(8 by default) across all surfaces. Each operation has `providerTimeoutMs`
+(30 seconds by default), combined with caller cancellation and Hub shutdown.
+Admission precedes provider invocation. Cancellation or expiry detaches the
+caller promptly; the slot remains occupied until the underlying promise or raw
+iterator, including its cleanup, actually settles. Reconnecting cannot replace
+that work. Shutdown stops admission and bounds every subsystem wait by
+`authenticationTimeoutMs`; a stopped server instance cannot be restarted.
+
+| Provider work | Admission owner |
+| --- | --- |
+| Realtime, Voxta and Eidoverse model replies | `HubResources.runProviderStream`, consuming the raw agent iterator |
+| Realtime microphone STT and relay STT | `HubResources.runProvider` around prerecorded transcription |
+| Voxta microphone STT | `HubResources.runProvider` around the outer STT adapter |
+| Realtime spoken replies and relay TTS | `HubResources.runProviderStream` around the raw TTS iterator |
+| Browser spoken replies | The same Hub resources passed through the browser bridge into speech synthesis |
+| Voxta WAV synthesis | `HubResources.runProvider` around the complete outer synthesis, including raw TTS consumption and audio conversion |
+| Eidoverse look, tool/clip lists, body actions, travel, snapshots and say | `HubResources.runProvider` around each external port operation |
+| Eidoverse pending-ping polling | The same Hub resources passed to the production wake lifecycle |
+
+Inner Deepgram/ElevenLabs adapters and world clients do not acquire another slot
+for work already admitted by their caller. Model streaming and simultaneous
+speech synthesis consume separate slots. If speech cannot acquire a slot, the
+turn fails with a content-free error, closes its speech queue and cancels the
+model; it creates no successful assistant history or speech artifact. Already
+delivered text deltas remain visible. Voxta model and speech run sequentially,
+so a single slot supports a successful complete turn.
+
+Local formatting, session/artifact writes and audio encoding are not separate
+provider operations. Identity metadata, companion control/SSE/audio relay,
+device tooling and world connection handshakes/notifications are bounded
+transport/control traffic rather than model or media provider invocations.
+Device Studio image generation runs outside the Hub server lifecycle.
+
+Upstream HTTP reads reject oversized `Content-Length` before reading, count
+received bytes before decoding, and cancel fetch bodies or destroy mTLS streams
+on overflow, cancellation, or expiry. Header/connect waits and finite body
+reads each have the configured `providerTimeoutMs` deadline (30 seconds by
+default); PSFN attempts also retain their shorter mode-specific deadlines.
+Error statuses that do not require the bounded PSFN 503 busy check cancel their
+bodies immediately. Diagnostics contain status/cause categories, never provider
+bodies, status text, credentials, or exception messages.
+
+| Upstream consumer | Streaming byte budget |
+| --- | --- |
+| PSFN completion, including 503 busy replies, fetch and mTLS | `maxQueuedBytes` (1 MiB), including the JSON envelope |
+| Identity, companion control JSON, prerecorded Deepgram STT | `maxHttpBodyBytes` (64 KiB) |
+| Device Studio FAL metadata JSON | Hub default `maxHttpBodyBytes` (64 KiB); default provider deadline |
+| Device Studio generated PNG / FAL SDK upload-control replies | Existing 12 MiB pack-review cap shared across sequential image downloads / 64 KiB metadata cap; default provider deadline |
+| Companion artifact preview | `PSFN_COMPANION_PREVIEW_MAX_BYTES` (1 MiB) |
+| Eidoverse snapshot | `EIDOVERSE_SNAPSHOT_MAX_BYTES` (4,000,000 bytes), snapshot deadline |
+| Companion SSE | `maxFrameBytes` (256 KiB) per retained UTF-8 frame; each decoded transport chunk is at most `maxQueuedBytes`; `idleTimeoutMs` between reads |
+| ElevenLabs / Deepgram / MCPL WebSocket receives | `maxFrameBytes` (256 KiB), compression disabled |
+| ElevenLabs TTS context and Voxta MP3 / WAV buffers | `maxAudioBytes` (4 MiB); TTS queue also limits message count |
+| Deepgram realtime retained transcript | `maxQueuedBytes` (1 MiB) per utterance |
+| Home Assistant WebSocket receives | Existing 2 MiB transport cap |
+| Amica acknowledgement | Body cancelled immediately; configured request deadline |
+
+Every outbound provider WebSocket write is admitted before enqueue: a frame
+must fit `maxFrameBytes`, aggregate output must fit `maxBufferedBytes`, and at
+most `maxQueuedMessages` send callbacks may remain pending. The socket owns
+these charges: cancelling a TTS context, resolving a request, or timing out a
+command cannot release an unfinished write. Native `bufferedAmount` overlaps
+callback-pending writes, so admission uses the larger byte charge instead of
+counting the same payload twice. Callbacks release their own charges once;
+terminal socket close releases abandoned callbacks. A write exceeding capacity,
+failing, or retaining its callback beyond `providerTimeoutMs` terminates that
+connection and fails its logical operations with content-free errors. A fresh
+connection creates a fresh budget. WebSocket automatic pong is disabled; actual
+pong control frames use the same admission and callbacks.
+
+| Outbound socket | Writes covered |
+| --- | --- |
+| ElevenLabs (created by the Hub server) | Context initialization, text/flush, cancellation/close, pong |
+| Deepgram realtime (reusable adapter; currently no production caller) | PCM audio, keepalive, pong |
+| MCPL (created by the Hub entrypoint) | Initialize, initialized notification, feature grant, requests, results/errors, pong |
+| Home Assistant (created by the Hub entrypoint) | Authentication, state/subscription initialization, service commands, pong |
+| Companion browser relay (attached by the Hub server) | Gateway and browser JSON/binary writes, assertion renewal, pong; uses its configured frame/byte caps, 32 pending frames and its handshake deadline |
+
+HTTP-only providers retain the HTTP limits above. Device Studio and Pi client
+sockets are endpoint clients.
+
+The main realtime, Voxta SignalR and Voxta audio listeners use the same
+socket-owned output admission for data, actual pong replies and close frames,
+including realtime sockets still awaiting hello authentication. Automatic pong
+is disabled. Each write must fit `maxFrameBytes`, `maxBufferedBytes` and
+`maxQueuedMessages`; native buffering also reserves the next unmasked frame
+header before enqueue. Callback-pending writes remain charged after caller
+cancellation. Listener writes and close handshakes have the existing
+`authenticationTimeoutMs` deadline. Overflow, callback failure or expiry
+terminates the connection with content-free errors; shutdown uses the same
+bounded close path. Logical cleanup cancels application work promptly, while
+connection admission remains held until terminal transport close. A normal
+Voxta microphone close still finalizes its accepted audio and retains its slot
+until STT finishes. New connections receive fresh output budgets.
+
+SSE remains a long-lived stream: completed frames release the frame budget and
+refresh the idle deadline. Delimiter fragments and UTF-8 characters spanning
+reads count toward the same frame. Voxta and realtime reply retention count
+cumulative UTF-8 bytes before each append; a Voxta overflow aborts the turn
+before TTS, artifact writes, assistant history, or `replyChunk`. Counters avoid
+rescanning retained text for every small delta.
+
+Realtime transport history also has independent UTF-8 retention limits. Session
+identifiers and requested thread labels are at most `maxSessionIdBytes` (256
+bytes); control characters are forbidden in requested labels. One retained
+message is at most `maxSessionHistoryMessageBytes` (1 MiB), one session retains
+at most `maxSessionHistoryBytes` (4 MiB), and all sessions together retain at
+most `maxSessionHistoryTotalBytes` (16 MiB), including identifier bytes. The
+existing 12-message and `maxSessions` count ceilings remain in force. Oldest
+messages or sessions are evicted before the aggregate can exceed its budget;
+session eviction also releases the authenticated principal/thread mapping so a
+later reconnect starts with a fresh transport session. These bounds protect the
+short-lived Hub continuity cache only; PSFN remains the authoritative memory
+owner.
+
+`HUB_RESOURCE_LIMITS_PATH` optionally points to a JSON object
+`{"schemaVersion":1,"limits":{"maxFrameBytes":262144}}` relative to the Hub
+root. Omitted limits retain these defaults; unknown keys and nonpositive or
+unbounded integers reject startup. The complete keys are declared in
+`src/ts/hub/transport-resources.ts`. Explicit `turn.start`/`turn.end` frames
+buffer a complete utterance before transcription or artifact creation. Existing
+continuous PCM clients still complete automatically after speech followed by
+800 ms of silence (RMS threshold 25 in PCM sample units); continuous silence,
+overflow, expiry, interrupt, or disconnect cannot submit an incomplete utterance.
+Python uses explicit turn frames, the same frame/audio/idle defaults, 64
+authenticated sockets, and a 32-frame bounded incoming queue; WebSocket writes
+apply backpressure. Its server constructor exposes smaller limits for embedding
+and focused tests. No paid provider or hardware checks are required to verify
+these transport boundaries.
 
 Supported Voxta client messages:
 
@@ -459,6 +712,10 @@ The custom client protocol is documented in
 
 Natural follow-up and interrupt behavior on the ESPHome fallback path still depends on a patched `linux-voice-assistant` endpoint. The stock endpoint is good enough to expose the ESPHome voice transport, but it does not own interruption strongly enough for the behavior this bridge wants.
 
+Headpat state input has one delivery worker and one coalesced pending event. A
+burst replaces that pending event instead of starting additional provider work,
+and shutdown rejects new events before joining the worker and closing providers.
+
 The current patch in
 [patches/linux-voice-assistant-followup-interrupt.patch](patches/linux-voice-assistant-followup-interrupt.patch)
 does three important things:
@@ -501,6 +758,38 @@ Deploy with:
 ```bash
 PI_PASSWORD='<pi-password>' ./scripts/deploy-ts-pi-client.sh <pi-host>
 ```
+
+`HUB_WS_URL` must use `wss://` for every remote Hub. Plain `ws://` is accepted
+only for canonical literal `127/8` or `[::1]` development URLs; credentials,
+queries, fragments, DNS names such as `localhost`, and non-canonical spellings
+are rejected before a connection is attempted.
+
+The optional Pi HTTP control API is disabled unless
+`PI_CLIENT_CONTROL_BIND_HOST`, `PI_CLIENT_CONTROL_PORT`, and a strong dedicated
+`PI_CLIENT_CONTROL_TOKEN` are all set. The token must not reuse either Hub
+device credential. It accepts only the exact literal-loopback listener Host and
+requires `Authorization: Bearer <token>` on every actual request. Browser
+preflights cannot carry that credential, so they authorize only the exact
+listener Host plus configured Origin and an allowlisted requested method/header;
+they read no body and invoke no side effect. Browser access is disabled by
+default; opt in with an exact matching
+`PI_CLIENT_CONTROL_TRUSTED_ORIGIN` such as `http://127.0.0.1:8789`. The server
+uses fixed connection, header, request-body, decoded-audio, provider-concurrency,
+response-size, and deadline ceilings; over-limit work is rejected before relay
+dispatch.
+
+The code-owned Pi control ceilings are 16 accepted connections, 32 headers and
+16 KiB of header bytes, 8 in-flight requests, 4 provider operations, 64 KiB of
+JSON, 2 MiB of multipart framing, 1 MiB of decoded upload audio, 16 KiB of TTS
+text, 1 KiB metadata fields, 64 KiB transcripts, 8 MiB returned audio, a
+10-second body deadline, a 30-second provider deadline, and a one-second
+shutdown drain. Timed-out provider admission remains charged until the
+underlying operation actually settles; cancellation-ignoring work therefore
+cannot accumulate past the fixed provider cap. The relay client
+separately permits 128 readiness waiters and 8 aggregate pending requests, with
+128 KiB STT input, 16 KiB TTS text, 32 TTS chunks, 128 KiB per chunk, and
+512 KiB aggregate TTS audio ceilings. These are security invariants and are not
+operator-expandable settings.
 
 ## Repository Layout
 

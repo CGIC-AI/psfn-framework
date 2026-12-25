@@ -68,6 +68,10 @@ import {
   parseCompanionUiSessionRenewal,
 } from './companion-ui-session-renewal.js';
 import { proxyCompanionUiBrowserUpgrade } from './companion-ui-hub-proxy.js';
+import {
+  BoundedWebSocketOutput,
+  WEBSOCKET_OUTPUT_LIMITS,
+} from '../../shared/net/bounded-websocket-output.js';
 import { CompanionUiReplyDeltaStream } from './companion-ui-reply-deltas.js';
 
 const log = createComponentLogger('CompanionUiWebSocket');
@@ -226,12 +230,13 @@ function hasForbiddenAuthorityHeader(request: IncomingMessage): boolean {
   return false;
 }
 
-function rejectUpgrade(socket: Duplex, status: 400 | 401 | 403 | 404): void {
+function rejectUpgrade(socket: Duplex, status: 400 | 401 | 403 | 404 | 503): void {
   if (socket.destroyed) return;
   const text = status === 400 ? 'Bad Request'
     : status === 401 ? 'Unauthorized'
       : status === 403 ? 'Forbidden'
-        : 'Not Found';
+        : status === 404 ? 'Not Found'
+          : 'Service Unavailable';
   socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   socket.destroy();
 }
@@ -243,8 +248,8 @@ function rawDataBytes(raw: RawData): Uint8Array {
   return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
 }
 
-function sendJson(socket: WebSocket, value: unknown): void {
-  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(value));
+function sendJson(output: BoundedWebSocketOutput, value: unknown): boolean {
+  return output.send(JSON.stringify(value));
 }
 
 interface ActionFailureContext {
@@ -260,7 +265,7 @@ interface ActionFailureContext {
  */
 function reportActionFailure(
   target: Readonly<{
-    socket: WebSocket;
+    output: BoundedWebSocketOutput;
     companionId: CompanionId;
     close: (code: number, reason: string) => void;
   }>,
@@ -274,7 +279,7 @@ function reportActionFailure(
     code,
     error: toErrorMessage(error),
   };
-  sendJson(target.socket, companionUiActionFailureFrame(failure.requestId, code));
+  sendJson(target.output, companionUiActionFailureFrame(failure.requestId, code));
   if (code === 'cancelled') {
     log.info('Companion UI interaction cancelled', details);
     return;
@@ -354,7 +359,12 @@ export class CompanionUiWebSocketAdapter {
   private readonly authorityPollMs: number;
   private readonly maxPendingAudioFrames: number;
   private readonly webSocketServer: WebSocketServer;
-  private readonly activeSockets = new Set<WebSocket>();
+  private readonly activeSockets = new Map<WebSocket, BoundedWebSocketOutput>();
+  private readonly pendingSockets = new Set<Duplex>();
+  // Raw Hub-proxied browser upgrades hold a public and an upstream socket
+  // each; they share the adapter's connection budget and stop() teardown.
+  private readonly proxiedSockets = new Set<Duplex>();
+  private pendingUpgrades = 0;
   private stopped = false;
 
   private readonly hubPath: boolean;
@@ -407,7 +417,12 @@ export class CompanionUiWebSocketAdapter {
       throw new Error('Companion UI audio backpressure limit is invalid');
     }
     this.webSocketServer = config.createWebSocketServer?.()
-      ?? new WebSocketServer({ noServer: true, maxPayload: RUNTIME_LIMITS.maxPayloadBytes });
+      ?? new WebSocketServer({
+        noServer: true,
+        maxPayload: RUNTIME_LIMITS.maxPayloadBytes,
+        perMessageDeflate: false,
+        autoPong: false,
+      });
   }
 
   handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): boolean {
@@ -422,6 +437,12 @@ export class CompanionUiWebSocketAdapter {
     if (this.adminTokenFromCookie(request) !== undefined) {
       void this.admitUpgrade(request, socket, head, match[1] as CompanionId);
     } else if (this.hubPath && this.config.browserHubOrigin && rawHeaderCount(request, 'authorization') === 0) {
+      if (this.stopped || this.connectionCount() >= WEBSOCKET_OUTPUT_LIMITS.maxConnections) {
+        rejectUpgrade(socket, 503);
+        return true;
+      }
+      this.proxiedSockets.add(socket);
+      socket.once('close', () => this.proxiedSockets.delete(socket));
       proxyCompanionUiBrowserUpgrade({ request, socket, head,
         hubOrigin: this.config.browserHubOrigin, canonicalOrigin: this.expectedOrigin,
         timeoutMs: this.config.browserHubTimeoutMs!, allowGuest: this.config.guestMode === 'explicit' });
@@ -438,8 +459,9 @@ export class CompanionUiWebSocketAdapter {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
-    for (const socket of this.activeSockets) socket.close(CLOSE.shutdown, 'server shutdown');
-    this.activeSockets.clear();
+    for (const socket of this.pendingSockets) socket.destroy();
+    for (const socket of this.proxiedSockets) socket.destroy();
+    for (const output of this.activeSockets.values()) output.close(CLOSE.shutdown, 'server shutdown');
     await new Promise<void>((resolve, reject) => {
       this.webSocketServer.close(error => {
         if (error && error.message !== 'The server is not running') reject(error);
@@ -448,12 +470,41 @@ export class CompanionUiWebSocketAdapter {
     });
   }
 
+  private connectionCount(): number {
+    return this.activeSockets.size + this.pendingUpgrades + this.proxiedSockets.size;
+  }
+
   private async admitUpgrade(
     request: IncomingMessage,
     socket: Duplex,
     head: Buffer,
     companionId: CompanionId,
   ): Promise<void> {
+    if (this.stopped
+      || this.connectionCount() >= WEBSOCKET_OUTPUT_LIMITS.maxConnections) {
+      rejectUpgrade(socket, 503);
+      return;
+    }
+    this.pendingUpgrades += 1;
+    this.pendingSockets.add(socket);
+    let pending = true;
+    const releasePending = (): void => {
+      if (!pending) return;
+      pending = false;
+      this.pendingUpgrades -= 1;
+      this.pendingSockets.delete(socket);
+      socket.off('close', releasePending);
+    };
+    const promote = (webSocket: WebSocket): boolean => {
+      releasePending();
+      if (this.stopped
+        || this.activeSockets.size + this.proxiedSockets.size >= WEBSOCKET_OUTPUT_LIMITS.maxConnections) {
+        webSocket.terminate();
+        return false;
+      }
+      return true;
+    };
+    socket.once('close', releasePending);
     let authority: UpgradeAuthority;
     try {
       const cookieKey = this.adminTokenFromCookie(request);
@@ -469,6 +520,7 @@ export class CompanionUiWebSocketAdapter {
           cookieKey !== undefined ? 'cookie' : 'bearer',
         );
         this.webSocketServer.handleUpgrade(request, socket, head, webSocket => {
+          if (!promote(webSocket)) return;
           this.attachOperatorSocket(webSocket, operator);
         });
         return;
@@ -489,9 +541,11 @@ export class CompanionUiWebSocketAdapter {
         throw new Error('guest attachment required');
       }
       this.webSocketServer.handleUpgrade(request, socket, head, webSocket => {
+        if (!promote(webSocket)) return;
         this.attachSocket(webSocket, authority, admission.attachment);
       });
     } catch {
+      releasePending();
       rejectUpgrade(socket, 403);
     }
   }
@@ -648,7 +702,6 @@ export class CompanionUiWebSocketAdapter {
     authority: UpgradeAuthority,
     initialAttachment: Awaited<ReturnType<GatewayHubDeviceIngressService['admit']>>['attachment'],
   ): void {
-    this.activeSockets.add(socket);
     let closed = false;
     let configured = false;
     let replyDeltas = false;
@@ -679,6 +732,7 @@ export class CompanionUiWebSocketAdapter {
     const effectiveAdvertisedCapabilities = audioOutputCapable
       ? advertisedCapabilities
       : advertisedCapabilities.filter(capability => capability !== 'audio_output');
+    let output!: BoundedWebSocketOutput;
     const close = (code: number, reason: string): void => {
       if (closed) return;
       closed = true;
@@ -689,11 +743,13 @@ export class CompanionUiWebSocketAdapter {
       unsubscribeAudioOutput = null;
       audioSocket?.close(reason);
       audioSocket = null;
-      this.activeSockets.delete(socket);
-      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
-        socket.close(code, reason);
-      }
+      output.close(code, reason);
     };
+    output = new BoundedWebSocketOutput(socket, WEBSOCKET_OUTPUT_LIMITS, reason => {
+      close(CLOSE.denied, reason);
+    });
+    this.activeSockets.set(socket, output);
+    socket.on('ping', data => output.pong(data));
     const sessionAuthority = new CompanionUiSessionAuthority(
       authority.assertion, initialAttachment,
       async assertion => (await this.config.hubDeviceIngress!.admit({
@@ -744,7 +800,7 @@ export class CompanionUiWebSocketAdapter {
         companionId: authority.companionId,
         ingress: this.config.audioIngress,
         maxPendingFrames: this.maxPendingAudioFrames,
-        send: value => sendJson(socket, value),
+        send: value => sendJson(output, value),
         refreshAuthority,
         attachment: () => sessionAuthority.attachment,
         reserveRequestId,
@@ -793,7 +849,7 @@ export class CompanionUiWebSocketAdapter {
                   await refreshAuthority();
                   if (!closed) {
                     sendJson(
-                      socket,
+                      output,
                       projectCompanionEventFrame(envelope, eventCapabilities),
                     );
                   }
@@ -816,7 +872,7 @@ export class CompanionUiWebSocketAdapter {
                 audioOutputDelivery = audioOutputDelivery.then(async () => {
                   await refreshAuthority();
                   if (!closed) {
-                    sendJson(socket, {
+                    sendJson(output, {
                       schemaVersion: 1,
                       type: 'event',
                       event: frame,
@@ -836,7 +892,7 @@ export class CompanionUiWebSocketAdapter {
             threadHistory: negotiated.threadHistory,
             durableThread: false,
           });
-          sendJson(socket, {
+          sendJson(output, {
             schemaVersion: 1,
             type: 'session.ready',
             device: authority.presentation.device,
@@ -851,7 +907,7 @@ export class CompanionUiWebSocketAdapter {
         if (renewal) {
           reserveRequestId(renewal.requestId);
           await sessionAuthority.renew(renewal.assertion);
-          sendJson(socket, {
+          sendJson(output, {
             schemaVersion: 1, type: 'hub.session.renewed', requestId: renewal.requestId,
           });
           return;
@@ -866,12 +922,12 @@ export class CompanionUiWebSocketAdapter {
           negotiated: replyDeltas,
           resource: frame.resource,
           requestId: frame.requestId,
-          send: value => { if (!closed) sendJson(socket, value); },
+          send: value => { if (!closed) sendJson(output, value); },
         });
         failure.deltas = deltas;
         const result = await dispatchAction(body, undefined, deltas?.push);
         deltas?.close();
-        sendJson(socket, {
+        sendJson(output, {
           schemaVersion: 1,
           type: 'result',
           requestId: frame.requestId,
@@ -880,10 +936,14 @@ export class CompanionUiWebSocketAdapter {
         });
       })().catch((error: unknown) => {
         failure.deltas?.close();
-        reportActionFailure({ socket, companionId: authority.companionId, close }, error, failure);
+        reportActionFailure({ output, companionId: authority.companionId, close }, error, failure);
       });
     });
-    socket.once('close', () => close(CLOSE.authorityChanged, 'closed'));
+    socket.once('close', () => {
+      output.closed();
+      this.activeSockets.delete(socket);
+      close(CLOSE.authorityChanged, 'closed');
+    });
     socket.once('error', () => close(CLOSE.authorityChanged, 'error'));
     log.info('Companion UI socket admitted', {
       companionId: authority.companionId,
@@ -898,7 +958,6 @@ export class CompanionUiWebSocketAdapter {
    * grants is delivered, and frames dispatch through the operator broker.
    */
   private attachOperatorSocket(socket: WebSocket, authority: OperatorUpgradeAuthority): void {
-    this.activeSockets.add(socket);
     let closed = false;
     let configured = false;
     let replyDeltas = false;
@@ -907,6 +966,7 @@ export class CompanionUiWebSocketAdapter {
     let unsubscribeEvents: (() => void) | null = null;
     let eventDelivery = Promise.resolve();
     const seenRequestIds = new Set<string>();
+    let output!: BoundedWebSocketOutput;
     const close = (code: number, reason: string): void => {
       if (closed) return;
       closed = true;
@@ -914,11 +974,13 @@ export class CompanionUiWebSocketAdapter {
       unsubscribeEvents = null;
       audioSocket?.close(reason);
       audioSocket = null;
-      this.activeSockets.delete(socket);
-      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
-        socket.close(code, reason);
-      }
+      output.close(code, reason);
     };
+    output = new BoundedWebSocketOutput(socket, WEBSOCKET_OUTPUT_LIMITS, reason => {
+      close(CLOSE.denied, reason);
+    });
+    this.activeSockets.set(socket, output);
+    socket.on('ping', data => output.pong(data));
     const reserveRequestId = (requestId: string): void => {
       if (seenRequestIds.has(requestId)
         || seenRequestIds.size >= RUNTIME_LIMITS.maxRequestIdsPerSocket) {
@@ -948,7 +1010,7 @@ export class CompanionUiWebSocketAdapter {
         companionId: authority.companionId,
         ingress: this.config.audioIngress!,
         maxPendingFrames: this.maxPendingAudioFrames,
-        send: value => sendJson(socket, value),
+        send: value => sendJson(output, value),
         refreshAuthority: async () => {
           if (closed || this.stopped) throw new CompanionUiSocketDeniedError('operator session closed');
         },
@@ -986,7 +1048,7 @@ export class CompanionUiWebSocketAdapter {
             allowedKinds: companionEventKindsForScopes(authority.physicalCeiling.telemetryScopes),
             onEvent: (envelope) => {
               eventDelivery = eventDelivery.then(() => {
-                if (!closed) sendJson(socket, projectCompanionEventFrame(envelope, eventCapabilities));
+                if (!closed) sendJson(output, projectCompanionEventFrame(envelope, eventCapabilities));
               }).catch(() => {
                 close(CLOSE.denied, 'event projection failed');
               });
@@ -998,7 +1060,7 @@ export class CompanionUiWebSocketAdapter {
             threadHistory: negotiated.threadHistory,
             durableThread: true,
           });
-          sendJson(socket, {
+          sendJson(output, {
             schemaVersion: 1,
             type: 'session.ready',
             device: OPERATOR_KEY_DEVICE,
@@ -1019,12 +1081,12 @@ export class CompanionUiWebSocketAdapter {
           negotiated: replyDeltas,
           resource: frame.resource,
           requestId: frame.requestId,
-          send: value => { if (!closed) sendJson(socket, value); },
+          send: value => { if (!closed) sendJson(output, value); },
         });
         failure.deltas = deltas;
         const result = await dispatchAction(body, undefined, deltas?.push);
         deltas?.close();
-        sendJson(socket, {
+        sendJson(output, {
           schemaVersion: 1,
           type: 'result',
           requestId: frame.requestId,
@@ -1033,10 +1095,14 @@ export class CompanionUiWebSocketAdapter {
         });
       })().catch((error: unknown) => {
         failure.deltas?.close();
-        reportActionFailure({ socket, companionId: authority.companionId, close }, error, failure);
+        reportActionFailure({ output, companionId: authority.companionId, close }, error, failure);
       });
     });
-    socket.once('close', () => close(CLOSE.authorityChanged, 'closed'));
+    socket.once('close', () => {
+      output.closed();
+      this.activeSockets.delete(socket);
+      close(CLOSE.authorityChanged, 'closed');
+    });
     socket.once('error', () => close(CLOSE.authorityChanged, 'error'));
     log.info('Companion UI operator key socket admitted', {
       companionId: authority.companionId,

@@ -1,27 +1,33 @@
 from __future__ import annotations
 
+from hub.storage.artifacts import ArtifactStore
+
 import asyncio
 import base64
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from io import BytesIO
 import json
 import logging
 from pathlib import Path
+import time
 import uuid
 import wave
 
-import websockets
+from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
 from hub.adapters.agent.psfn_streaming import PsfnStreamingProvider
 from hub.adapters.stt.deepgram_live import DeepgramLiveSTTProvider
 from hub.adapters.tts.elevenlabs_streaming import ElevenLabsStreamingTTS
+from hub.devices.realtime_admission import RealtimeAdmission
+from hub.devices.realtime_output import RealtimeOutputLimits
 from hub.media.http_audio import StaticAudioServer
 from hub.satellite_claims import ClientCertificateConfig, SatelliteClaimConfig
+from hub.security.realtime_access import RealtimeAccess
 from hub.storage.session_cache import SessionCache
-from hub.util import ensure_directory, isoformat_z, to_jsonable, utc_now, write_json
+from hub.util import isoformat_z, to_jsonable, utc_now
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -62,11 +68,15 @@ class _RealtimeConnection:
         psfn_author_name: str | None,
         psfn_satellite_claim: SatelliteClaimConfig,
         psfn_client_certificate: ClientCertificateConfig | None,
+        max_audio_bytes: int = 4 * 1024 * 1024,
+        max_audio_duration_seconds: float = 120,
+        idle_timeout_seconds: float = 30,
     ) -> None:
         self._websocket = websocket
         self._audio_server = audio_server
         self._session_cache = session_cache
         self._artifacts_root = artifacts_root
+        self._artifact_store: ArtifactStore | None = None
         self._stt = DeepgramLiveSTTProvider(api_key=deepgram_api_key)
         self._tts = ElevenLabsStreamingTTS(
             api_key=elevenlabs_api_key,
@@ -89,6 +99,20 @@ class _RealtimeConnection:
         self._active_turn: _RealtimeTurn | None = None
         self._reply_task: asyncio.Task[None] | None = None
         self._send_lock = asyncio.Lock()
+        self._max_audio_bytes = max_audio_bytes
+        self._max_audio_duration = max_audio_duration_seconds
+        self._idle_timeout = idle_timeout_seconds
+        self._pending_audio: bytearray | None = None
+        self._pending_started = 0.0
+        self._pending_wake_word: str | None = None
+        self._pending_turn_id: str | None = None
+
+    @property
+    def _artifacts(self) -> ArtifactStore:
+        if self._artifact_store is None:
+            self._artifact_store = ArtifactStore(self._artifacts_root)
+            self._artifacts_root = self._artifact_store.root
+        return self._artifact_store
 
     async def run(self) -> None:
         await self._send_json(
@@ -100,32 +124,42 @@ class _RealtimeConnection:
                 "audio_format": "pcm_s16le_16000_mono_in/mp3_44100_out",
             }
         )
-        async for raw_message in self._websocket:
-            if isinstance(raw_message, bytes):
-                continue
+        iterator = self._websocket.__aiter__()
+        while True:
+            timeout = self._idle_timeout
+            if self._pending_audio is not None:
+                timeout = min(timeout, self._max_audio_duration - (time.monotonic() - self._pending_started))
+            try:
+                raw_message = await asyncio.wait_for(anext(iterator), max(0, timeout))
+            except StopAsyncIteration:
+                return
+            # Output can fail while wait_for hands the received frame back.
+            if self._websocket.output.failed:
+                return
+            if not isinstance(raw_message, str):
+                raise ValueError("Realtime requires JSON text frames")
             payload = json.loads(raw_message)
+            if not isinstance(payload, dict) or not isinstance(payload.get("type"), str):
+                raise ValueError("Invalid realtime frame")
             await self._handle_message(payload)
 
     async def aclose(self) -> None:
-        await self._cancel_reply(reason="connection_closed")
-        if self._active_turn is not None:
-            with suppress(Exception):
+        async with AsyncExitStack() as resources:
+            if self._artifact_store is not None:
+                resources.callback(self._artifact_store.close)
+            resources.push_async_callback(self._agent.aclose)
+            resources.push_async_callback(self._tts.aclose)
+            resources.push_async_callback(self._stt.aclose)
+            self._pending_audio = None
+            await self._cancel_reply(reason="connection_closed")
+            if self._active_turn is not None:
+                self._active_turn = None
                 await self._stt.abort_turn()
-            self._active_turn = None
-        await self._stt.aclose()
-        await self._tts.aclose()
-        await self._agent.aclose()
 
     async def _handle_message(self, payload: dict[str, object]) -> None:
         message_type = str(payload.get("type") or "")
         if message_type == "hello":
-            self._device_id = str(payload.get("device_id") or self._device_id)
             self._device_name = str(payload.get("device_name") or self._device_name)
-            conversation_id = str(payload.get("conversation_id") or "").strip()
-            if conversation_id:
-                self._session_id = conversation_id
-            else:
-                self._session_id = f"realtime:{self._device_id}"
             self._session_cache.touch(self._session_id)
             await self._send_json(
                 {
@@ -138,23 +172,47 @@ class _RealtimeConnection:
             return
 
         if message_type == "interrupt":
+            self._pending_audio = None
             await self._cancel_reply(reason="client_interrupt")
             await self._send_json({"type": "assistant.interrupted", "session_id": self._session_id})
             return
 
         if message_type == "turn.start":
-            await self._start_turn(wake_word_phrase=_clean_optional(payload.get("wake_word_phrase")))
+            if self._pending_audio is not None:
+                raise ValueError("Overlapping audio turn")
+            self._pending_audio = bytearray()
+            self._pending_started = time.monotonic()
+            self._pending_wake_word = _clean_optional(payload.get("wake_word_phrase"))
+            self._pending_turn_id = f"turn-{uuid.uuid4().hex[:8]}"
+            await self._send_json({"type": "turn.started", "session_id": self._session_id,
+                                   "turn_id": self._pending_turn_id, "wake_word_phrase": self._pending_wake_word})
             return
 
         if message_type == "audio":
-            await self._handle_audio(_decode_audio(str(payload.get("audio") or "")))
+            value = payload.get("audio")
+            if not isinstance(value, str) or self._pending_audio is None:
+                raise ValueError("Audio requires an active turn")
+            data = base64.b64decode(value, validate=True)
+            if len(data) % 2 or len(self._pending_audio) + len(data) > min(self._max_audio_bytes, int(self._max_audio_duration * 32000)) or time.monotonic() - self._pending_started > self._max_audio_duration:
+                self._pending_audio = None
+                raise ValueError("Audio turn exceeds PCM limit")
+            self._pending_audio.extend(data)
             return
 
         if message_type == "turn.end":
+            pcm = bytes(self._pending_audio or b"")
+            self._pending_audio = None
+            if not pcm:
+                return
+            if time.monotonic() - self._pending_started > self._max_audio_duration:
+                raise ValueError("Audio turn exceeds duration")
+            await self._start_turn(wake_word_phrase=self._pending_wake_word)
+            await self._handle_audio(pcm)
             await self._finish_turn(reason=str(payload.get("reason") or "client_end"))
             return
 
         if message_type == "session.reset":
+            self._pending_audio = None
             await self._cancel_reply(reason="session_reset")
             if self._active_turn is not None:
                 with suppress(Exception):
@@ -165,7 +223,7 @@ class _RealtimeConnection:
             await self._send_json({"type": "session.reset.ack", "session_id": self._session_id})
             return
 
-        await self._send_json({"type": "error", "message": f"Unsupported message type: {message_type}"})
+        raise ValueError("Unsupported realtime frame")
 
     async def _start_turn(self, *, wake_word_phrase: str | None) -> None:
         await self._cancel_reply(reason="new_turn")
@@ -173,9 +231,9 @@ class _RealtimeConnection:
             with suppress(Exception):
                 await self._stt.abort_turn()
         started_at = utc_now()
-        turn_id = f"turn-{uuid.uuid4().hex[:8]}"
-        safe_session = self._session_id.replace("/", "_").replace(":", "_")
-        directory = ensure_directory(
+        turn_id = self._pending_turn_id or f"turn-{uuid.uuid4().hex[:8]}"
+        safe_session = uuid.uuid4().hex
+        directory = self._artifacts.directory(
             self._artifacts_root / started_at.strftime("%Y%m%d") / f"{started_at.strftime('%H%M%S')}_{safe_session}_{turn_id}"
         )
         turn = _RealtimeTurn(
@@ -190,15 +248,12 @@ class _RealtimeConnection:
             reply_path=directory / "reply.json",
             events_path=directory / "events.jsonl",
         )
-        turn.pcm_path.touch()
+        self._artifacts.write_bytes(turn.pcm_path, b"")
         try:
             await self._stt.start_turn(self._session_id)
         except Exception as exc:
-            _LOGGER.exception("Failed to start realtime STT turn")
-            with suppress(FileNotFoundError):
-                turn.pcm_path.unlink()
-            with suppress(OSError):
-                turn.directory.rmdir()
+            _LOGGER.error("Failed to start realtime STT turn")
+            self._artifacts.remove(turn.pcm_path)
             await self._send_json(
                 {
                     "type": "error",
@@ -217,20 +272,11 @@ class _RealtimeConnection:
                 "wake_word_phrase": wake_word_phrase,
             },
         )
-        await self._send_json(
-            {
-                "type": "turn.started",
-                "session_id": self._session_id,
-                "turn_id": turn_id,
-                "wake_word_phrase": wake_word_phrase,
-            }
-        )
 
     async def _handle_audio(self, data: bytes) -> None:
         if not data or self._active_turn is None:
             return
-        with self._active_turn.pcm_path.open("ab") as handle:
-            handle.write(data)
+        self._artifacts.append_bytes(self._active_turn.pcm_path, data)
         self._active_turn.bytes_received += len(data)
         self._active_turn.chunks += 1
         await self._stt.send_audio(data)
@@ -241,8 +287,8 @@ class _RealtimeConnection:
             return
         self._active_turn = None
         transcript = await self._stt.finish_turn()
-        turn.wav_path.write_bytes(_wav_bytes(turn.pcm_path.read_bytes()))
-        write_json(turn.transcript_path, transcript)
+        self._artifacts.write_bytes(turn.wav_path, _wav_bytes(self._artifacts.read_bytes(turn.pcm_path)))
+        self._artifacts.write_json(turn.transcript_path, transcript)
         self._append_event(
             turn,
             "stop",
@@ -264,7 +310,7 @@ class _RealtimeConnection:
             }
         )
         if not transcript.text.strip():
-            write_json(
+            self._artifacts.write_json(
                 turn.reply_path,
                 {
                     "session_id": self._session_id,
@@ -287,7 +333,7 @@ class _RealtimeConnection:
 
     async def _run_reply(self, *, turn: _RealtimeTurn, transcript: str, reason: str) -> None:
         response_text = ""
-        text_chunks: asyncio.Queue[str | None] = asyncio.Queue()
+        text_chunks: asyncio.Queue[str | None] = asyncio.Queue(maxsize=32)
         tts_task = asyncio.create_task(self._stream_audio_chunks(turn=turn, text_chunks=text_chunks))
         await self._send_json(
             {
@@ -312,7 +358,7 @@ class _RealtimeConnection:
                 await text_chunks.put(delta)
             await text_chunks.put(None)
             await tts_task
-            write_json(
+            self._artifacts.write_json(
                 turn.reply_path,
                 {
                     "session_id": turn.session_id,
@@ -332,11 +378,11 @@ class _RealtimeConnection:
             )
         except asyncio.CancelledError:
             with suppress(asyncio.QueueFull):
-                await text_chunks.put(None)
+                text_chunks.put_nowait(None)
             tts_task.cancel()
-            with suppress(Exception):
+            with suppress(asyncio.CancelledError, Exception):
                 await tts_task
-            write_json(
+            self._artifacts.write_json(
                 turn.reply_path,
                 {
                     "session_id": turn.session_id,
@@ -347,7 +393,7 @@ class _RealtimeConnection:
             )
             raise
         except Exception as exc:
-            write_json(
+            self._artifacts.write_json(
                 turn.reply_path,
                 {
                     "session_id": turn.session_id,
@@ -366,6 +412,10 @@ class _RealtimeConnection:
                 }
             )
         finally:
+            if not tts_task.done():
+                tts_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await tts_task
             if self._reply_task is asyncio.current_task():
                 self._reply_task = None
 
@@ -418,8 +468,7 @@ class _RealtimeConnection:
             "type": event_type,
             "payload": payload,
         }
-        with turn.events_path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, sort_keys=True) + "\n")
+        self._artifacts.append_bytes(turn.events_path, (json.dumps(entry, sort_keys=True) + "\n").encode("utf-8"))
 
 
 class RealtimeVoiceServer:
@@ -443,7 +492,28 @@ class RealtimeVoiceServer:
         psfn_author_name: str | None,
         psfn_satellite_claim: SatelliteClaimConfig,
         psfn_client_certificate: ClientCertificateConfig | None,
+        auth_token: str | None = None,
+        developer_mode: bool = False,
+        allowed_origins: tuple[str, ...] = (),
+        max_frame_bytes: int = 256 * 1024,
+        max_connections: int = 64,
+        output_limits: RealtimeOutputLimits | None = None,
+        max_audio_bytes: int = 4 * 1024 * 1024,
+        max_audio_duration_seconds: float = 120,
+        idle_timeout_seconds: float = 30,
     ) -> None:
+        self._access = RealtimeAccess(host, auth_token, developer_mode, allowed_origins)
+        if auth_token and auth_token in {psfn_api_key, deepgram_api_key, elevenlabs_api_key}:
+            raise ValueError("HUB_REALTIME_AUTH_TOKEN must not reuse another credential")
+        for value in (max_frame_bytes, max_connections, max_audio_bytes, max_audio_duration_seconds, idle_timeout_seconds):
+            if not isinstance(value, (int, float)) or not 0 < value <= 2_147_483_647:
+                raise ValueError("Realtime resource limits must be positive bounded numbers")
+        self._max_frame_bytes = max_frame_bytes
+        self._admission = RealtimeAdmission(max_connections, output_limits)
+        self._max_audio_bytes = max_audio_bytes
+        self._max_audio_duration = max_audio_duration_seconds
+        self._idle_timeout = idle_timeout_seconds
+        self._connections = self._admission.connections
         self._host = host
         self._port = port
         self._artifacts_root = artifacts_root
@@ -464,21 +534,61 @@ class RealtimeVoiceServer:
         self._server = None
 
     async def __aenter__(self) -> "RealtimeVoiceServer":
-        self._server = await websockets.serve(
+        self._admission.accepting = True
+        self._server = await serve(
             self._handle_connection,
             self._host,
             self._port,
-            max_size=None,
+            process_request=self._process_request,
+            create_connection=self._admission.create_connection,
+            max_size=self._max_frame_bytes,
+            max_queue=32,
+            write_limit=1024 * 1024,
+            open_timeout=5,
+            close_timeout=5,
+            compression=None,
             ping_interval=20,
             ping_timeout=20,
         )
         return self
 
+    @property
+    def port(self) -> int:
+        if self._server is None:
+            raise RuntimeError("Realtime server is not listening")
+        return self._server.sockets[0].getsockname()[1]
+
+    def _process_request(self, websocket, request):
+        from http import HTTPStatus
+
+        if websocket not in self._connections:
+            return websocket.respond(HTTPStatus.SERVICE_UNAVAILABLE, "Realtime access denied\n")
+        try:
+            status = self._access.reject_status(request, websocket.remote_address[0])
+        except (ValueError, TypeError):
+            status = HTTPStatus.BAD_REQUEST
+        if status is not None:
+            return websocket.respond(status, "Realtime access denied\n")
+        return None
+
     async def __aexit__(self, exc_type, exc, tb) -> None:
-        assert self._server is not None
-        self._server.close()
-        await self._server.wait_closed()
-        self._server = None
+        server = self._server
+        if server is None:
+            return
+        self._admission.stop()
+        server.close()
+        try:
+            await server.wait_closed()
+        except asyncio.CancelledError:
+            for connection in tuple(self._connections):
+                connection.transport.abort()
+            await server.wait_closed()
+            raise
+        finally:
+            # Repeated cancellation can interrupt the cleanup wait. Keep the
+            # closing server reachable so another exit can finish awaiting it.
+            if server.close_task.done() and self._server is server:
+                self._server = None
 
     async def _handle_connection(self, websocket) -> None:
         connection = _RealtimeConnection(
@@ -498,11 +608,16 @@ class RealtimeVoiceServer:
             psfn_author_name=self._psfn_author_name,
             psfn_satellite_claim=self._psfn_satellite_claim,
             psfn_client_certificate=self._psfn_client_certificate,
+            max_audio_bytes=self._max_audio_bytes,
+            max_audio_duration_seconds=self._max_audio_duration,
+            idle_timeout_seconds=self._idle_timeout,
         )
         try:
             await connection.run()
         except ConnectionClosed:
             return
+        except (ValueError, TypeError, TimeoutError):
+            await websocket.close(1008, "Invalid or expired realtime input")
         finally:
             await connection.aclose()
 

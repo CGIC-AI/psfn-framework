@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -134,7 +135,9 @@ export function createIsolatedE2ERuntime(
     process.env.COMPANION_PG_SCHEMA = 'public';
     // Postgres-only runtime persistence requires a URL at config load; e2e
     // runs may override with a real scratch database via the ambient env.
-    process.env.POSTGRES_DATABASE_URL ??= 'postgresql://psfn:psfn-local@127.0.0.1:5432/psfn_e2e';
+    // Config load refuses weak credentials, so the unused default gets a
+    // fresh per-run password instead of a fixed literal.
+    process.env.POSTGRES_DATABASE_URL ??= `postgresql://e2e:${randomBytes(32).toString('base64url')}@127.0.0.1:5432/psfn_e2e`;
 
     for (const ownerFile of [
       'settings.json',

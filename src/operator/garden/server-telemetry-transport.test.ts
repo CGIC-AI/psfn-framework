@@ -1,9 +1,14 @@
+import { createServer, type Server } from 'node:http';
+import { once } from 'node:events';
+import { WebSocket } from 'ws';
 import { describe, expect, it } from 'vitest';
-import type { ExternalTelemetryEvent } from '../../shared/event-bus.js';
+import { EventBus, type ExternalTelemetryEvent } from '../../shared/event-bus.js';
 import {
+  AdminServerTelemetryTransport,
   sanitizeExternalTelemetryIngested,
   sanitizeGardenQueueChanged,
 } from './server-telemetry-transport.js';
+import { WEBSOCKET_OUTPUT_LIMITS } from '../../shared/net/bounded-websocket-output.js';
 
 function telemetryEvent(payload: Record<string, unknown>): ExternalTelemetryEvent {
   return {
@@ -85,4 +90,118 @@ describe('sanitizeGardenQueueChanged', () => {
 
     expect(sanitized).toEqual({ queue: 'contact-approvals' });
   });
+});
+
+async function openTelemetryHarness(): Promise<{
+  eventBus: EventBus;
+  server: Server;
+  transport: AdminServerTelemetryTransport;
+  open(): Promise<WebSocket>;
+}> {
+  const eventBus = new EventBus();
+  const transport = new AdminServerTelemetryTransport(eventBus, () => true);
+  const server = createServer();
+  server.on('upgrade', (request, socket, head) => transport.handleUpgrade(request, socket, head));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('missing telemetry test address');
+  return {
+    eventBus,
+    server,
+    transport,
+    async open() {
+      const socket = new WebSocket(`ws://127.0.0.1:${address.port}/api/admin/events`);
+      await once(socket, 'open');
+      return socket;
+    },
+  };
+}
+
+function usageTelemetry(content: string) {
+  return {
+    message: {
+      id: 'msg-output-boundary', channelId: 'test-channel', channelType: 'terminal',
+      authorId: 'user-1', authorName: 'Tester', content, timestamp: new Date(),
+    },
+    usage: {
+      inputTokens: 1, outputTokens: 1, cacheReadTokens: 0,
+      llmCalls: 1, toolCalls: 0, contextUtilization: 1, estimatedCostUsd: 0,
+    },
+  };
+}
+
+describe('AdminServerTelemetryTransport output ownership', () => {
+  it('closes one over-budget telemetry socket and admits a fresh client', async () => {
+    const harness = await openTelemetryHarness();
+    const pressured = await harness.open();
+    try {
+      const closed = once(pressured, 'close');
+      await harness.eventBus.emit(
+        'agent.turn.usage',
+        usageTelemetry('x'.repeat(WEBSOCKET_OUTPUT_LIMITS.maxPendingBytes)),
+      );
+      await closed;
+
+      const recovered = await harness.open();
+      try {
+        const message = once(recovered, 'message');
+        await harness.eventBus.emit('agent.turn.usage', usageTelemetry('bounded recovery'));
+        const [raw] = await message;
+        expect(JSON.parse(raw.toString())).toMatchObject({ type: 'agent.turn.usage' });
+      } finally {
+        recovered.terminate();
+      }
+    } finally {
+      pressured.terminate();
+      await new Promise<void>(resolve => harness.transport.close(resolve));
+      await new Promise<void>(resolve => harness.server.close(() => resolve()));
+    }
+  });
+
+  it('admits the exact socket population, rejects one over, and releases terminal charges', async () => {
+    const harness = await openTelemetryHarness();
+    const admitted: WebSocket[] = [];
+    try {
+      admitted.push(...await Promise.all(Array.from(
+        { length: WEBSOCKET_OUTPUT_LIMITS.maxConnections },
+        () => harness.open(),
+      )));
+
+      const address = harness.server.address();
+      if (!address || typeof address === 'string') throw new Error('missing telemetry test address');
+      const excess = new WebSocket(`ws://127.0.0.1:${address.port}/api/admin/events`);
+      excess.on('error', () => undefined);
+      const status = await new Promise<number | undefined>(resolve => {
+        excess.once('unexpected-response', (_request, response) => {
+          resolve(response.statusCode);
+          response.destroy();
+        });
+      });
+      expect(status).toBe(503);
+
+      const released = admitted.pop();
+      if (!released) throw new Error('missing admitted telemetry socket');
+      const terminal = once(released, 'close');
+      released.terminate();
+      await terminal;
+
+      const recovered = await harness.open();
+      admitted.push(recovered);
+      const message = once(recovered, 'message');
+      await harness.eventBus.emit('agent.turn.usage', usageTelemetry('capacity recovered'));
+      const [raw] = await message;
+      expect(JSON.parse(raw.toString())).toMatchObject({ type: 'agent.turn.usage' });
+    } finally {
+      await Promise.all(admitted.map(async socket => {
+        if (socket.readyState === WebSocket.CLOSED) return;
+        const closed = once(socket, 'close');
+        socket.terminate();
+        await closed;
+      }));
+      await new Promise<void>(resolve => harness.transport.close(resolve));
+      await new Promise<void>(resolve => harness.transport.close(resolve));
+      await new Promise<void>(resolve => harness.server.close(() => resolve()));
+    }
+  }, 20_000);
 });

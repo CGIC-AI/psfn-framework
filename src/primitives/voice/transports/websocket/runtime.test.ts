@@ -182,6 +182,72 @@ describe('WebSocketVoiceRuntime', () => {
     expect(findAckFrame(harness.outboundFrames, 'session.start')).toBeDefined();
   });
 
+  it('rejects a second active session on one connection before allocating STT state', async () => {
+    const harness = createHarness({ maxActiveSessionsPerConnection: 1 });
+
+    await harness.runtime.handleFrame(harness.transportSession, {
+      wire: VOICE_WIRE_PROTOCOL,
+      type: 'session.start',
+      sessionId: 'voice-1',
+    });
+    await harness.runtime.handleFrame(harness.transportSession, {
+      wire: VOICE_WIRE_PROTOCOL,
+      type: 'session.start',
+      sessionId: 'voice-2',
+    });
+
+    expect(harness.startStream).toHaveBeenCalledTimes(1);
+    expect(harness.outboundFrames).toContainEqual(expect.objectContaining({
+      type: 'error',
+      code: 'RESOURCE_EXHAUSTED',
+      sessionId: 'voice-2',
+    }));
+
+    await harness.runtime.handleFrame(harness.transportSession, {
+      wire: VOICE_WIRE_PROTOCOL,
+      type: 'interrupt',
+      sessionId: 'voice-1',
+      reason: 'test release',
+    });
+    await harness.runtime.handleFrame(harness.transportSession, {
+      wire: VOICE_WIRE_PROTOCOL,
+      type: 'session.start',
+      sessionId: 'voice-2',
+    });
+    expect(harness.startStream).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds active sessions across connections before allocating STT state', async () => {
+    const harness = createHarness({ maxActiveSessions: 1, maxActiveSessionsPerConnection: 1 });
+    const otherConnection = { ...harness.transportSession, id: 'conn-2', connectionId: 'conn-2' };
+
+    await harness.runtime.handleFrame(harness.transportSession, {
+      wire: VOICE_WIRE_PROTOCOL,
+      type: 'session.start',
+      sessionId: 'voice-1',
+    });
+    await harness.runtime.handleFrame(otherConnection, {
+      wire: VOICE_WIRE_PROTOCOL,
+      type: 'session.start',
+      sessionId: 'voice-2',
+    });
+
+    expect(harness.startStream).toHaveBeenCalledTimes(1);
+    expect(harness.outboundFrames).toContainEqual(expect.objectContaining({
+      type: 'error',
+      code: 'RESOURCE_EXHAUSTED',
+      sessionId: 'voice-2',
+    }));
+
+    await harness.runtime.closeConnection('conn-1');
+    await harness.runtime.handleFrame(otherConnection, {
+      wire: VOICE_WIRE_PROTOCOL,
+      type: 'session.start',
+      sessionId: 'voice-2',
+    });
+    expect(harness.startStream).toHaveBeenCalledTimes(2);
+  });
+
   it('decodes audio.chunk, validates it, and streams transcript frames', async () => {
     const harness = createHarness();
 

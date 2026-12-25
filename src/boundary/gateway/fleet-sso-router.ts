@@ -11,7 +11,7 @@ import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { TLSSocket } from 'node:tls';
-import { WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 import {
   compileGatewayGardenRequestTarget,
   GardenRequestTargetError,
@@ -58,6 +58,10 @@ import { createSpiffeCheckServerIdentity } from '../../shared/net/mtls.js';
 import { createCompanionId, type CompanionId } from '../../shared/routing/companion-id.js';
 import { isRfc4122Uuid } from '../../shared/utils/types.js';
 import { timingSafeStringEqual } from '../../shared/utils/secret-compare.js';
+import {
+  BoundedWebSocketOutput,
+  WEBSOCKET_OUTPUT_LIMITS,
+} from '../../shared/net/bounded-websocket-output.js';
 import {
   parseFleetModelUsageResourceQuery,
   resolveFleetModelUsageInternalRequestTarget,
@@ -658,7 +662,11 @@ export class GatewayFleetSsoRouter {
   private readonly rejectedUpgradeServer = new WebSocketServer({
     noServer: true,
     clientTracking: false,
+    maxPayload: WEBSOCKET_OUTPUT_LIMITS.maxPayloadBytes,
+    perMessageDeflate: false,
+    autoPong: false,
   });
+  private readonly rejectedUpgradeSockets = new Map<WebSocket, BoundedWebSocketOutput>();
 
   constructor(private readonly options: GatewayFleetSsoRouterOptions) {
     const canonical = new URL(options.canonicalOrigin);
@@ -1076,9 +1084,21 @@ export class GatewayFleetSsoRouter {
       if (socket.destroyed) return;
       if (error instanceof FleetSsoUpstreamUpgradeError
         && this.canSurfaceUpstreamUpgradeFailure(request)) {
+        if (this.rejectedUpgradeSockets.size >= WEBSOCKET_OUTPUT_LIMITS.maxConnections) {
+          writeSocketError(socket, 503);
+          return;
+        }
         this.rejectedUpgradeServer.handleUpgrade(request, socket, head, (webSocket) => {
           const close = fleetGardenUpgradeClose(status);
-          webSocket.close(close.code, close.reason);
+          const output = new BoundedWebSocketOutput(webSocket, WEBSOCKET_OUTPUT_LIMITS);
+          this.rejectedUpgradeSockets.set(webSocket, output);
+          webSocket.on('ping', data => output.pong(data));
+          webSocket.once('close', () => {
+            output.closed();
+            this.rejectedUpgradeSockets.delete(webSocket);
+          });
+          webSocket.once('error', () => webSocket.terminate());
+          output.close(close.code, close.reason);
         });
         return;
       }

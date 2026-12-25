@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import ts from 'typescript';
 
@@ -89,6 +89,16 @@ const SKIP_DIRECTORIES = new Set([
   'fixtures',
 ]);
 
+const SATELLITE_SKIP_DIRECTORIES = new Set([
+  ...SKIP_DIRECTORIES,
+  'test-support',
+]);
+
+const PRODUCTION_SOURCE_DIRECTORIES = [
+  'src',
+  'apps/satellite-hub/src',
+];
+
 const ARITHMETIC_OPERATORS = new Set([
   ts.SyntaxKind.PlusToken,
   ts.SyntaxKind.MinusToken,
@@ -169,14 +179,14 @@ function isPolicyValueName(name, valueKind) {
   return valueKind === 'regex' ? isPolicyRegexName(name) : isTuningName(name);
 }
 
-function collectSourceFiles(directory, files) {
+function collectSourceFiles(directory, files, skipDirectories = SKIP_DIRECTORIES) {
   const entries = readdirSync(directory, { withFileTypes: true });
   for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
     const path = join(directory, entry.name);
     if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
-      if (SKIP_DIRECTORIES.has(entry.name)) continue;
-      collectSourceFiles(path, files);
+      if (skipDirectories.has(entry.name)) continue;
+      collectSourceFiles(path, files, skipDirectories);
       continue;
     }
     if (!entry.isFile()) continue;
@@ -851,9 +861,17 @@ function disambiguateDuplicateNames(found) {
 }
 
 export function scanHardcodedSettings(root) {
-  const sourceRoot = join(root, 'src');
   const files = [];
-  collectSourceFiles(sourceRoot, files);
+  for (const relativeDirectory of PRODUCTION_SOURCE_DIRECTORIES) {
+    const sourceRoot = join(root, relativeDirectory);
+    if (existsSync(sourceRoot)) {
+      collectSourceFiles(
+        sourceRoot,
+        files,
+        relativeDirectory === 'src' ? SKIP_DIRECTORIES : SATELLITE_SKIP_DIRECTORIES,
+      );
+    }
+  }
   files.sort((left, right) => left.localeCompare(right));
 
   let found = [];

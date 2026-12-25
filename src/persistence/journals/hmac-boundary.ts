@@ -1,5 +1,6 @@
 import type { CredentialVaultPort } from '../../shared/contracts/credential-contracts.js';
 import { resolveOptionalEnvCredential } from '../../shared/contracts/credential-contracts.js';
+import { assertStrongCredential, parseStrongSessionHmacRotationKeys } from '../../shared/security/credentials.js';
 import {
   buildSessionHmacKeyring,
   type SessionHmacKeyring,
@@ -54,7 +55,16 @@ export function createSessionHmacBoundaryService(
 ): SessionHmacBoundaryService {
   return {
     resolveKeyring() {
-      return buildSessionHmacKeyring(resolveSessionHmacKeyringInput(options));
+      const input = resolveSessionHmacKeyringInput(options);
+      if (input.singleKey !== undefined) assertStrongCredential(input.singleKey, GATEWAY_SESSION_HMAC_KEY_ENV);
+      if (input.serializedKeys !== undefined) {
+        parseStrongSessionHmacRotationKeys(input.serializedKeys);
+      }
+      const keyring = buildSessionHmacKeyring(input);
+      for (const value of Object.values(keyring?.keys ?? {})) {
+        assertStrongCredential(value, 'GATEWAY_SESSION_HMAC_KEY(S)');
+      }
+      return keyring;
     },
     requireKeyring(message) {
       const keyring = this.resolveKeyring();

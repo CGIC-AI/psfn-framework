@@ -337,6 +337,46 @@ function openWebSocketExpectStatus(
   });
 }
 
+function rawWebSocketUpgradeStatus(port: number, headers: readonly string[]): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1');
+    let response = '';
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error('Timed out waiting for raw websocket upgrade response'));
+    }, WAIT_TIMEOUT_MS);
+    socket.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    socket.on('data', (chunk: Buffer) => {
+      response += chunk.toString('ascii');
+      const firstLineEnd = response.indexOf('\r\n');
+      if (firstLineEnd < 0) return;
+      const match = /^HTTP\/1\.1 (\d{3}) /u.exec(response.slice(0, firstLineEnd));
+      clearTimeout(timer);
+      socket.destroy();
+      if (!match?.[1]) {
+        reject(new Error('Raw websocket upgrade returned an invalid status line'));
+        return;
+      }
+      resolve(Number.parseInt(match[1], 10));
+    });
+    socket.once('connect', () => {
+      socket.write(Buffer.from([
+        'GET /v1/voice/ws HTTP/1.1',
+        ...headers,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+        'Sec-WebSocket-Version: 13',
+        '',
+        '',
+      ].join('\r\n'), 'latin1'));
+    });
+  });
+}
+
 async function stopServer(server: ApiServer): Promise<void> {
   try {
     await server.stop();
@@ -436,6 +476,8 @@ function createMockSessionManager(): SessionManager {
 function createVoiceHooksProbe(): {
   probe: {
     opened: string[];
+    principalIds: string[];
+    credentialSources: string[];
     closed: Array<{ id: string; reason: VoiceWebSocketCloseReason }>;
     messages: Array<string | Uint8Array>;
   };
@@ -443,6 +485,8 @@ function createVoiceHooksProbe(): {
 } {
   const probe = {
     opened: [] as string[],
+    principalIds: [] as string[],
+    credentialSources: [] as string[],
     closed: [] as Array<{ id: string; reason: VoiceWebSocketCloseReason }>,
     messages: [] as Array<string | Uint8Array>,
   };
@@ -450,8 +494,10 @@ function createVoiceHooksProbe(): {
   return {
     probe,
     hooks: {
-      onSessionOpen: (session) => {
+      onSessionOpen: (session, context) => {
         probe.opened.push(session.id);
+        probe.principalIds.push(context.principal.id);
+        probe.credentialSources.push(context.credentialSource);
       },
       onSessionClose: (session, reason) => {
         probe.closed.push({ id: session.id, reason });
@@ -581,7 +627,7 @@ describe('ApiServer', () => {
         agentLoop: createMockAgentLoop(eventBus),
         eventBus,
         sessionManager: createMockSessionManager(),
-        apiKey: 'shared-api-key-for-test',
+        apiKey: 'shared-api-key-for-test-7924cf0e8b5da631',
         testingHarnessPrincipal: {
           principalId: 'testing-harness',
           apiKey: 'dedicated-testing-harness-key',
@@ -660,7 +706,7 @@ describe('ApiServer', () => {
         agentLoop: createMockAgentLoop(eventBus),
         eventBus,
         sessionManager: createMockSessionManager(),
-        apiKey: 'readiness-test-key',
+        apiKey: 'readiness-test-key-931b7e2af460c85d',
         runtime: new GatewayApiRuntime({
           isApiReady,
           requestAgent,
@@ -670,7 +716,7 @@ describe('ApiServer', () => {
       });
       await server.init();
       await server.start();
-      const headers = { Authorization: 'Bearer readiness-test-key' };
+      const headers = { Authorization: 'Bearer readiness-test-key-931b7e2af460c85d' };
       expect((await request(port, 'GET', '/readyz')).status).toBe(401);
       expect(isApiReady).not.toHaveBeenCalled();
       const result = await request(port, 'GET', '/readyz', undefined, headers);
@@ -692,13 +738,13 @@ describe('ApiServer', () => {
         agentLoop: createMockAgentLoop(eventBus),
         eventBus,
         sessionManager: createMockSessionManager(),
-        apiKey: 'readiness-test-key',
+        apiKey: 'readiness-test-key-931b7e2af460c85d',
         healthChecks: createHealthyHealthChecks(),
       });
       await server.init();
       await server.start();
       const result = await request(port, 'GET', '/readyz', undefined, {
-        Authorization: 'Bearer readiness-test-key',
+        Authorization: 'Bearer readiness-test-key-931b7e2af460c85d',
       });
       expect(result.status).toBe(503);
     });
@@ -876,7 +922,7 @@ describe('ApiServer', () => {
         }),
         eventBus,
         sessionManager: createMockSessionManager(),
-        apiKey: 'shared-api-key-for-test',
+        apiKey: 'shared-api-key-for-test-7924cf0e8b5da631',
         testingHarnessPrincipal: {
           principalId: 'testing-harness',
           apiKey: 'dedicated-testing-harness-key',
@@ -926,7 +972,7 @@ describe('ApiServer', () => {
         agentLoop,
         eventBus,
         sessionManager: createMockSessionManager(),
-        apiKey: 'shared-api-key-for-test',
+        apiKey: 'shared-api-key-for-test-7924cf0e8b5da631',
         testingHarnessPrincipal: {
           principalId: 'testing-harness',
           apiKey: 'dedicated-testing-harness-key',
@@ -2314,7 +2360,10 @@ describe('ApiServer', () => {
       await server.init();
       await server.start();
 
-      const ws = await openWebSocket(port, '/v1/voice/ws');
+      const ws = await openWebSocket(port, '/v1/voice/ws', {
+        Forwarded: 'for=203.0.113.77',
+        'X-Forwarded-For': '203.0.113.77',
+      });
       ws.send('voice-frame-1');
       await waitFor(() => voice.probe.messages.includes('voice-frame-1'));
 
@@ -2329,6 +2378,7 @@ describe('ApiServer', () => {
       await waitFor(() => voice.probe.closed.length === 1);
 
       expect(voice.probe.opened).toHaveLength(1);
+      expect(voice.probe.principalIds).toEqual([INSECURE_LOCAL_API_PRINCIPAL_ID]);
       expect(voice.probe.closed[0]).toEqual({
         id: voice.probe.opened[0],
         reason: 'client_disconnect',
@@ -2502,11 +2552,29 @@ describe('ApiServer startup auth guard', () => {
     );
   });
 
+  it('rejects insecure local mode on a loopback hostname instead of a literal address', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const server = createApiServer({
+      port,
+      host: 'localhost',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      allowInsecureWithoutAuth: true,
+    });
+    await server.init();
+
+    await expect(server.start()).rejects.toThrow(
+      'ALLOW_INSECURE_LOCAL_API=true requires API_HOST to be loopback using a literal address',
+    );
+  });
+
   it('starts without API_KEY when another principal source is wired', async () => {
     const eventBus = new EventBus();
     for (const source of [
-      { satelliteApiKeys: ['dedicated-satellite-key'] },
-      { adminToken: 'dedicated-admin-token' },
+      { satelliteApiKeys: ['dedicated-satellite-key-0172a4cef96b35d8'] },
+      { adminToken: 'dedicated-admin-token-483b62fc095ae71d' },
       { testingHarnessPrincipal: { principalId: 'testing-harness', apiKey: 'dedicated-testing-harness-key' } },
     ]) {
       const server = createApiServer({
@@ -2517,6 +2585,473 @@ describe('ApiServer startup auth guard', () => {
         ...source,
       });
       await expect(server.start()).resolves.toBeUndefined();
+      await stopServer(server);
+    }
+  });
+
+  it('requires the configured admin credential for remote voice upgrades', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const voice = createVoiceHooksProbe();
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      adminToken: 'dedicated-admin-token-483b62fc095ae71d',
+      corsAllowedOrigins: ['https://console.example.test'],
+      voiceWebSocketHooks: voice.hooks,
+    });
+    await server.init();
+    const rejectedToken = 'invented-rejected-voice-token-619d742a';
+    clearDiagnosticLogRingBufferForTests();
+
+    try {
+      await server.start();
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Forwarded: 'for=127.0.0.1;host=127.0.0.1',
+        'X-Forwarded-For': '127.0.0.1',
+        'X-Forwarded-Host': '127.0.0.1',
+      })).resolves.toBe(401);
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Authorization: `Bearer ${rejectedToken}`,
+      })).resolves.toBe(401);
+
+      const unauthenticatedHttp = await request(port, 'GET', '/v1/models');
+      expect(unauthenticatedHttp.status).toBe(401);
+      const authenticatedHttp = await request(port, 'GET', '/v1/models', undefined, {
+        Authorization: 'Bearer dedicated-admin-token-483b62fc095ae71d',
+      });
+      expect(authenticatedHttp.status).toBe(200);
+
+      const authenticated = await openWebSocket(port, '/v1/voice/ws', {
+        Authorization: 'Bearer dedicated-admin-token-483b62fc095ae71d',
+      });
+      await waitFor(() => voice.probe.opened.length === 1);
+      authenticated.close();
+
+      const cookieAuthenticated = await openWebSocket(port, '/v1/voice/ws', {
+        Cookie: 'psfn_token=dedicated-admin-token-483b62fc095ae71d',
+        Host: 'console.example.test',
+        Origin: 'https://console.example.test',
+      });
+      await waitFor(() => voice.probe.opened.length === 2);
+      cookieAuthenticated.close();
+
+      const subprotocolAuthenticated = await openWebSocketWithProtocols(
+        port,
+        '/v1/voice/ws',
+        ['voice-wire-v2', toAuthSubprotocol('dedicated-admin-token-483b62fc095ae71d')],
+      );
+      await waitFor(() => voice.probe.opened.length === 3);
+      subprotocolAuthenticated.close();
+
+      expect(voice.probe.principalIds).toEqual([
+        deriveApiKeyPrincipalId('dedicated-admin-token-483b62fc095ae71d'),
+        deriveApiKeyPrincipalId('dedicated-admin-token-483b62fc095ae71d'),
+        deriveApiKeyPrincipalId('dedicated-admin-token-483b62fc095ae71d'),
+      ]);
+      expect(voice.probe.credentialSources).toEqual([
+        'bearer',
+        'admin_cookie',
+        'subprotocol',
+      ]);
+      expect(JSON.stringify(getRecentDiagnosticLogRecords())).not.toContain(rejectedToken);
+    } finally {
+      await stopServer(server);
+      clearDiagnosticLogRingBufferForTests();
+    }
+  });
+
+  it('rejects an ambient admin cookie when the voice upgrade has no Origin', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const voice = createVoiceHooksProbe();
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      adminToken: 'dedicated-admin-token-483b62fc095ae71d',
+      corsAllowedOrigins: ['https://console.example.test'],
+      voiceWebSocketHooks: voice.hooks,
+    });
+    await server.init();
+
+    try {
+      await server.start();
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Cookie: 'psfn_token=dedicated-admin-token-483b62fc095ae71d',
+        Host: 'console.example.test',
+      })).resolves.toBe(403);
+      expect(voice.probe.opened).toHaveLength(0);
+    } finally {
+      await stopServer(server);
+    }
+  });
+
+  it('rejects noncanonical raw Host authorities before ambient-cookie voice admission', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const voice = createVoiceHooksProbe();
+    const adminToken = 'dedicated-admin-token-483b62fc095ae71d';
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      adminToken,
+      corsAllowedOrigins: [
+        'https://console.example.test',
+        'https://console.example.test:8443',
+        'https://127.0.0.1',
+        'https://[2001:db8::1]:9443',
+        'https://xn--bcher-kva.example.test',
+      ],
+      voiceWebSocketHooks: voice.hooks,
+    });
+    await server.init();
+    clearDiagnosticLogRingBufferForTests();
+
+    const rejectedAuthorities = [
+      { origin: 'https://console.example.test', host: 'console.example.test\\evil' },
+      { origin: 'https://console.example.test', host: '%63onsole.example.test' },
+      { origin: 'https://console.example.test', host: 'conso\tle.example.test' },
+      { origin: 'https://console.example.test', host: 'conso le.example.test' },
+      { origin: 'https://console.example.test', host: 'conso\x01le.example.test' },
+      { origin: 'https://console.example.test', host: 'console.example.test@attacker.invalid' },
+      { origin: 'https://console.example.test', host: 'console.example.test.' },
+      { origin: 'https://console.example.test', host: 'console..example.test' },
+      { origin: 'https://console.example.test', host: 'Console.example.test' },
+      { origin: 'https://console.example.test', host: 'console.example.test:' },
+      { origin: 'https://console.example.test', host: 'console.example.test:443' },
+      { origin: 'https://console.example.test', host: 'console.example.test:0443' },
+      { origin: 'https://console.example.test', host: 'console.example.test:0' },
+      { origin: 'https://console.example.test', host: 'console.example.test:65536' },
+      { origin: 'https://console.example.test', host: 'console.example.test/path' },
+      { origin: 'https://console.example.test', host: 'console.example.test?query' },
+      { origin: 'https://console.example.test', host: 'console.example.test#fragment' },
+      { origin: 'https://console.example.test:8443', host: 'console.example.test' },
+      { origin: 'https://console.example.test:8443', host: 'console.example.test:08443' },
+      { origin: 'https://127.0.0.1', host: '127.1' },
+      { origin: 'https://127.0.0.1', host: '0177.0.0.1' },
+      { origin: 'https://127.0.0.1', host: '0x7f.0.0.1' },
+      { origin: 'https://127.0.0.1', host: '2130706433' },
+      { origin: 'https://127.0.0.1', host: '127.000.000.001' },
+      { origin: 'https://[2001:db8::1]:9443', host: '2001:db8::1:9443' },
+      { origin: 'https://[2001:db8::1]:9443', host: '[2001:DB8::1]:9443' },
+      { origin: 'https://[2001:db8::1]:9443', host: '[2001:0db8::1]:9443' },
+      { origin: 'https://[2001:db8::1]:9443', host: '[2001:db8::1]' },
+      { origin: 'https://[2001:db8::1]:9443', host: '[2001:db8::1]:09443' },
+      { origin: 'https://xn--bcher-kva.example.test', host: 'b\u00fccher.example.test' },
+      { origin: 'https://xn--bcher-kva.example.test', host: 'XN--BCHER-KVA.example.test' },
+    ] as const;
+
+    try {
+      await server.start();
+      for (const { origin, host } of rejectedAuthorities) {
+        const status = await rawWebSocketUpgradeStatus(port, [
+          `Host: ${host}`,
+          `Origin: ${origin}`,
+          `Cookie: psfn_token=${adminToken}`,
+        ]);
+        expect([400, 403], host).toContain(status);
+      }
+      const duplicateHostStatus = await rawWebSocketUpgradeStatus(port, [
+        'Host: console.example.test',
+        'Host: attacker.invalid',
+        'Origin: https://console.example.test',
+        `Cookie: psfn_token=${adminToken}`,
+      ]);
+      expect([400, 403]).toContain(duplicateHostStatus);
+      expect(voice.probe.opened).toHaveLength(0);
+
+      const recovery = await openWebSocket(port, '/v1/voice/ws', {
+        Cookie: `psfn_token=${adminToken}`,
+        Host: 'console.example.test',
+        Origin: 'https://console.example.test',
+      });
+      await waitFor(() => voice.probe.opened.length === 1);
+      recovery.close();
+
+      const diagnosticRecords = JSON.stringify(getRecentDiagnosticLogRecords());
+      expect(diagnosticRecords).not.toContain(adminToken);
+      for (const { host } of rejectedAuthorities) {
+        expect(diagnosticRecords).not.toContain(host);
+      }
+    } finally {
+      await stopServer(server);
+      clearDiagnosticLogRingBufferForTests();
+    }
+  });
+
+  it('accepts canonical DNS, IPv4 and bracketed IPv6 Host authorities for voice cookies', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const voice = createVoiceHooksProbe();
+    const adminToken = 'dedicated-admin-token-483b62fc095ae71d';
+    const acceptedAuthorities = [
+      { origin: 'https://console.example.test', host: 'console.example.test' },
+      { origin: 'https://192.0.2.80:8443', host: '192.0.2.80:8443' },
+      { origin: 'https://[2001:db8::1]:9443', host: '[2001:db8::1]:9443' },
+      { origin: 'https://xn--bcher-kva.example.test', host: 'xn--bcher-kva.example.test' },
+    ] as const;
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      adminToken,
+      corsAllowedOrigins: acceptedAuthorities.map(({ origin }) => origin),
+      voiceWebSocketHooks: voice.hooks,
+    });
+    await server.init();
+
+    try {
+      await server.start();
+      for (const { origin, host } of acceptedAuthorities) {
+        await expect(rawWebSocketUpgradeStatus(port, [
+          `Host: ${host}`,
+          `Origin: ${origin}`,
+          `Cookie: psfn_token=${adminToken}`,
+        ]), host).resolves.toBe(101);
+      }
+      await waitFor(() => voice.probe.opened.length === acceptedAuthorities.length);
+      expect(voice.probe.credentialSources).toEqual(
+        acceptedAuthorities.map(() => 'admin_cookie'),
+      );
+    } finally {
+      await stopServer(server);
+    }
+  });
+
+  it('binds API and admin voice cookies to one exact trusted Origin and Host', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const voice = createVoiceHooksProbe();
+    const apiKey = 'legacy-api-key-0293b7efc1684a5d9c6013bf';
+    const adminToken = 'dedicated-admin-token-483b62fc095ae71d';
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      apiKey,
+      adminToken,
+      corsAllowedOrigins: ['https://console.example.test'],
+      voiceWebSocketHooks: voice.hooks,
+    });
+    await server.init();
+    clearDiagnosticLogRingBufferForTests();
+
+    const rejectedMetadata = [
+      {
+        status: 403,
+        headers: {
+          Cookie: `psfn_api_token=${apiKey}`,
+          Host: 'console.example.test',
+        },
+      },
+      {
+        status: 403,
+        headers: {
+          Cookie: `api_key=${apiKey}`,
+          Host: 'console.example.test',
+          Origin: 'null',
+        },
+      },
+      {
+        status: 403,
+        headers: {
+          Cookie: `psfn_token=${adminToken}`,
+          Host: 'console.example.test',
+          Origin: 'https://[',
+        },
+      },
+      {
+        status: 403,
+        headers: {
+          Cookie: `psfn_token=${adminToken}`,
+          Host: 'evil.example.test',
+          Origin: 'https://evil.example.test',
+        },
+      },
+      {
+        status: 403,
+        headers: {
+          Cookie: `psfn_api_token=${apiKey}`,
+          Host: 'attacker.invalid',
+          Origin: 'https://attacker.invalid',
+        },
+      },
+      {
+        status: 403,
+        headers: {
+          Cookie: `psfn_token=${adminToken}`,
+          Host: 'attacker.invalid',
+          Origin: 'https://console.example.test',
+        },
+      },
+      {
+        status: 400,
+        headers: {
+          Cookie: `psfn_api_token=${apiKey}`,
+          Host: 'https://console.example.test',
+          Origin: 'https://console.example.test',
+        },
+      },
+    ] as const;
+
+    try {
+      await server.start();
+      for (const { headers, status } of rejectedMetadata) {
+        await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', headers)).resolves.toBe(status);
+      }
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Authorization: `Bearer ${apiKey}`,
+        Host: 'evil.example.test',
+        Origin: 'https://evil.example.test',
+      })).resolves.toBe(403);
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Host: 'evil.example.test',
+        Origin: 'https://evil.example.test',
+        'Sec-WebSocket-Protocol': `voice-wire-v2, ${toAuthSubprotocol(adminToken)}`,
+      })).resolves.toBe(403);
+      expect(voice.probe.opened).toHaveLength(0);
+
+      await expect(rawWebSocketUpgradeStatus(port, [
+        'Host: console.example.test',
+        'Origin: https://console.example.test',
+        'Origin: https://evil.example.test',
+        `Cookie: psfn_token=${adminToken}`,
+      ])).resolves.toBe(403);
+      const duplicateHostStatus = await rawWebSocketUpgradeStatus(port, [
+        'Host: console.example.test',
+        'Host: evil.example.test',
+        'Origin: https://console.example.test',
+        `Cookie: psfn_token=${adminToken}`,
+      ]);
+      expect([400, 403]).toContain(duplicateHostStatus);
+      const malformedHostStatus = await rawWebSocketUpgradeStatus(port, [
+        'Host: [',
+        'Origin: https://console.example.test',
+        `Cookie: psfn_token=${adminToken}`,
+      ]);
+      expect([400, 403]).toContain(malformedHostStatus);
+      expect(voice.probe.opened).toHaveLength(0);
+
+      const apiCookie = await openWebSocket(port, '/v1/voice/ws', {
+        Cookie: `psfn_api_token=${apiKey}`,
+        Host: 'console.example.test',
+        Origin: 'https://console.example.test',
+      });
+      const adminCookie = await openWebSocket(port, '/v1/voice/ws', {
+        Cookie: `psfn_token=${adminToken}`,
+        Host: 'console.example.test',
+        Origin: 'https://console.example.test',
+      });
+      const browserBearer = await openWebSocket(port, '/v1/voice/ws', {
+        Authorization: `Bearer ${apiKey}`,
+        Host: 'console.example.test',
+        Origin: 'https://console.example.test',
+      });
+      await waitFor(() => voice.probe.opened.length === 3);
+      apiCookie.close();
+      adminCookie.close();
+      browserBearer.close();
+      expect(voice.probe.credentialSources).toEqual(['api_cookie', 'admin_cookie', 'bearer']);
+
+      const diagnosticRecords = JSON.stringify(getRecentDiagnosticLogRecords());
+      for (const sensitiveValue of [
+        apiKey,
+        adminToken,
+        'https://evil.example.test',
+        'https://attacker.invalid',
+        'attacker.invalid',
+      ]) {
+        expect(diagnosticRecords).not.toContain(sensitiveValue);
+      }
+    } finally {
+      await stopServer(server);
+      clearDiagnosticLogRingBufferForTests();
+    }
+  });
+
+  it('rejects a satellite-scoped credential on the unscoped voice surface', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      satelliteApiKeys: ['dedicated-satellite-key-0172a4cef96b35d8'],
+    });
+    await server.init();
+
+    try {
+      await server.start();
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Authorization: 'Bearer dedicated-satellite-key-0172a4cef96b35d8',
+      })).resolves.toBe(403);
+    } finally {
+      await stopServer(server);
+    }
+  });
+
+  it('rejects a testing-harness-scoped credential on the unscoped voice surface', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      testingHarnessPrincipal: {
+        principalId: 'testing-harness',
+        apiKey: 'dedicated-testing-harness-key',
+      },
+    });
+    await server.init();
+
+    try {
+      await server.start();
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Authorization: 'Bearer dedicated-testing-harness-key',
+      })).resolves.toBe(403);
+    } finally {
+      await stopServer(server);
+    }
+  });
+
+  it('does not turn a fleet-only authenticated server into an anonymous voice server', async () => {
+    const eventBus = new EventBus();
+    const port = await allocatePort();
+    const server = createApiServer({
+      port,
+      host: '0.0.0.0',
+      agentLoop: createMockAgentLoop(eventBus),
+      eventBus,
+      sessionManager: createMockSessionManager(),
+      fleetAuthHttpRoutes: new FleetAuthHttpRoutes({
+        broker: fromAny({}),
+        canonicalOrigin: 'https://fleet.example.test',
+        callbackPath: '/auth/discord/callback',
+      }),
+    });
+    await server.init();
+
+    try {
+      await server.start();
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws')).resolves.toBe(401);
+    } finally {
       await stopServer(server);
     }
   });
@@ -2555,13 +3090,13 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
       agentLoop: createMockAgentLoop(eventBus),
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'legacy-api-key',
-      adminToken: 'dedicated-admin-token',
+      apiKey: 'legacy-api-key-0293b7efc1684a5d9c6013bf',
+      adminToken: 'dedicated-admin-token-483b62fc095ae71d',
       testingHarnessPrincipal: {
         principalId: 'testing-harness',
         apiKey: 'dedicated-testing-harness-key',
       },
-      satelliteApiKeys: ['dedicated-satellite-key'],
+      satelliteApiKeys: ['dedicated-satellite-key-0172a4cef96b35d8'],
       // The registry endpoint admits the satellite key's derived principal, as
       // a Hub deployment lists its SATELLITE_HUB_API_KEY principal in satellites.json.
       satelliteRegistry: {
@@ -2572,7 +3107,7 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
             ...endpoint,
             auth: {
               mode: 'api_key' as const,
-              apiKeyPrincipalIds: [deriveApiKeyPrincipalId('dedicated-satellite-key')],
+              apiKeyPrincipalIds: [deriveApiKeyPrincipalId('dedicated-satellite-key-0172a4cef96b35d8')],
             },
           })),
         })),
@@ -2599,13 +3134,13 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
     expect(login.headers.location).toContain('discord.com/oauth2/authorize');
 
     const apiKeyAttempt = await request(port, 'GET', '/v1/models', undefined, {
-      Authorization: 'Bearer legacy-api-key',
+      Authorization: 'Bearer legacy-api-key-0293b7efc1684a5d9c6013bf',
     });
     expect(apiKeyAttempt.status).toBe(200);
     expect(JSON.parse(apiKeyAttempt.body).data[0].id).toBe(DEFAULT_COMPANION_ID);
 
     const adminTokenAttempt = await request(port, 'GET', '/v1/models', undefined, {
-      Authorization: 'Bearer dedicated-admin-token',
+      Authorization: 'Bearer dedicated-admin-token-483b62fc095ae71d',
     });
     expect(adminTokenAttempt.status).toBe(200);
 
@@ -2627,7 +3162,7 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
       agentLoop: createMockAgentLoop(eventBus),
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'legacy-api-key',
+      apiKey: 'legacy-api-key-0293b7efc1684a5d9c6013bf',
       corsAllowedOrigins: resolveApiCorsAllowedOrigins({
         explicitAllowlist: ['https://old-console.example.test'],
         canonicalOrigin: 'https://fleet.example.test',
@@ -2666,7 +3201,7 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
   });
 
   it('answers /health for key principals without any SSO resolver', async () => {
-    for (const bearer of ['legacy-api-key', 'dedicated-admin-token']) {
+    for (const bearer of ['legacy-api-key-0293b7efc1684a5d9c6013bf', 'dedicated-admin-token-483b62fc095ae71d']) {
       const health = await request(port, 'GET', '/health', undefined, {
         Authorization: `Bearer ${bearer}`,
       });
@@ -2684,7 +3219,7 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
       model: DEFAULT_COMPANION_ID,
       messages: [{ role: 'user', content: 'hello from the hub' }],
     }, {
-      Authorization: 'Bearer dedicated-satellite-key',
+      Authorization: 'Bearer dedicated-satellite-key-0172a4cef96b35d8',
       'X-PSFN-Satellite-Claim-Type': 'android-mobile',
       'X-PSFN-Satellite-ID': 'android-phone',
       'X-PSFN-Satellite-Endpoint-ID': 'companion-app',
@@ -2703,8 +3238,8 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
       agentLoop: mockAgent,
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'legacy-api-key',
-      satelliteApiKeys: ['dedicated-satellite-key'],
+      apiKey: 'legacy-api-key-0293b7efc1684a5d9c6013bf',
+      satelliteApiKeys: ['dedicated-satellite-key-0172a4cef96b35d8'],
       satelliteRegistry: {
         ...SATELLITE_TEST_REGISTRY,
         satellites: SATELLITE_TEST_REGISTRY.satellites.map(satellite => ({
@@ -2713,7 +3248,7 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
             ...endpoint,
             auth: {
               mode: 'api_key' as const,
-              apiKeyPrincipalIds: [deriveApiKeyPrincipalId('dedicated-satellite-key')],
+              apiKeyPrincipalIds: [deriveApiKeyPrincipalId('dedicated-satellite-key-0172a4cef96b35d8')],
             },
           })),
         })),
@@ -2726,7 +3261,7 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
       model: DEFAULT_COMPANION_ID,
       messages: [{ role: 'user', content: 'hello from another companion in the world' }],
     }, {
-      Authorization: 'Bearer dedicated-satellite-key',
+      Authorization: 'Bearer dedicated-satellite-key-0172a4cef96b35d8',
       'X-PSFN-Satellite-Claim-Type': 'android-mobile',
       'X-PSFN-Satellite-ID': 'android-phone',
       'X-PSFN-Satellite-Endpoint-ID': 'companion-app',
@@ -2785,7 +3320,7 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
           ...endpoint,
           auth: {
             mode: 'api_key' as const,
-            apiKeyPrincipalIds: [deriveApiKeyPrincipalId('dedicated-satellite-key')],
+            apiKeyPrincipalIds: [deriveApiKeyPrincipalId('dedicated-satellite-key-0172a4cef96b35d8')],
           },
           hubDeviceEnrollment: {
             deviceId: 'world-emanation', enrollmentVersion: 2, enrollmentStatus: 'active' as const, projection,
@@ -2799,8 +3334,8 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
         agentLoop: mockAgent,
         eventBus,
         sessionManager: createMockSessionManager(),
-        apiKey: 'legacy-api-key',
-        satelliteApiKeys: ['dedicated-satellite-key'],
+        apiKey: 'legacy-api-key-0293b7efc1684a5d9c6013bf',
+        satelliteApiKeys: ['dedicated-satellite-key-0172a4cef96b35d8'],
         satelliteRegistry: enrolledRegistry(projection),
         hubDeviceIngress: { verifyVirtualSpaceAssertion, admit, fenceRejectedAssertion } as never,
         hubDeviceCompanionId: DEFAULT_COMPANION_ID,
@@ -2813,7 +3348,7 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
       user: 'eidoverse:world-session',
       messages: [{ role: 'user', content: 'visitor: @nova are you a registered surface?' }],
     }, {
-      Authorization: 'Bearer dedicated-satellite-key',
+      Authorization: 'Bearer dedicated-satellite-key-0172a4cef96b35d8',
       'X-PSFN-Satellite-Claim-Type': 'android-mobile',
       'X-PSFN-Satellite-ID': 'android-phone',
       'X-PSFN-Satellite-Endpoint-ID': 'companion-app',
@@ -2899,7 +3434,7 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
           ...endpoint,
           auth: {
             mode: 'api_key' as const,
-            apiKeyPrincipalIds: [deriveApiKeyPrincipalId('dedicated-satellite-key')],
+            apiKeyPrincipalIds: [deriveApiKeyPrincipalId('dedicated-satellite-key-0172a4cef96b35d8')],
           },
         })),
       })),
@@ -2912,8 +3447,8 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
         agentLoop: mockAgent,
         eventBus,
         sessionManager: createMockSessionManager(),
-        apiKey: 'legacy-api-key',
-        satelliteApiKeys: ['dedicated-satellite-key'],
+        apiKey: 'legacy-api-key-0293b7efc1684a5d9c6013bf',
+        satelliteApiKeys: ['dedicated-satellite-key-0172a4cef96b35d8'],
         satelliteRegistry: fixtureRegistry(input.withProvenance),
         ...(input.devicesFlag ? { testingHarnessDevices: { enabled: true as const } } : {}),
         healthChecks: createHealthyHealthChecks(),
@@ -2925,7 +3460,7 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
       model: DEFAULT_COMPANION_ID,
       messages: [{ role: 'user', content: 'harness probe on a satellite bearer' }],
     }, {
-      Authorization: 'Bearer dedicated-satellite-key',
+      Authorization: 'Bearer dedicated-satellite-key-0172a4cef96b35d8',
       'X-PSFN-Satellite-Claim-Type': 'android-mobile',
       'X-PSFN-Satellite-ID': 'android-phone',
       'X-PSFN-Satellite-Endpoint-ID': 'companion-app',
@@ -2964,7 +3499,7 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
       model: DEFAULT_COMPANION_ID,
       messages: [{ role: 'user', content: 'hello' }],
     }, {
-      Authorization: 'Bearer dedicated-satellite-key',
+      Authorization: 'Bearer dedicated-satellite-key-0172a4cef96b35d8',
       'X-PSFN-Hub-Device-Assertion': 'header.claims.signature',
     });
     expect(response.status).toBe(400);
@@ -2977,7 +3512,7 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
     expect(unauthenticated.status).toBe(401);
     expect(JSON.parse(unauthenticated.body).error.type).toBe('invalid_api_key');
 
-    for (const bearer of ['dedicated-satellite-key', 'legacy-api-key', 'dedicated-admin-token']) {
+    for (const bearer of ['dedicated-satellite-key-0172a4cef96b35d8', 'legacy-api-key-0293b7efc1684a5d9c6013bf', 'dedicated-admin-token-483b62fc095ae71d']) {
       const attempt = await request(port, 'GET', relayPath, undefined, {
         Authorization: `Bearer ${bearer}`,
       });
@@ -2986,15 +3521,31 @@ describe('ApiServer with fleet auth configured alongside key auth', () => {
     }
   });
 
-  it('accepts voice WebSocket upgrades with the API key', async () => {
-    const ws = await openWebSocket(port, '/v1/voice/ws', {
-      Authorization: 'Bearer legacy-api-key',
-    });
-    ws.send('voice-frame-under-fleet-auth');
-    await waitFor(() => voice.probe.messages.includes('voice-frame-under-fleet-auth'));
-    ws.close();
+  it('uses unscoped API/admin credentials and rejects scoped credentials for voice upgrades', async () => {
+    for (const bearer of [
+      'legacy-api-key-0293b7efc1684a5d9c6013bf',
+      'dedicated-admin-token-483b62fc095ae71d',
+    ]) {
+      const ws = await openWebSocket(port, '/v1/voice/ws', {
+        Authorization: `Bearer ${bearer}`,
+      });
+      ws.send(`voice-frame-${bearer.slice(0, 9)}`);
+      await waitFor(() => voice.probe.messages.length === voice.probe.opened.length);
+      ws.close();
+    }
 
+    for (const bearer of [
+      'dedicated-satellite-key-0172a4cef96b35d8',
+      'dedicated-testing-harness-key',
+    ]) {
+      await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+        Authorization: `Bearer ${bearer}`,
+      })).resolves.toBe(403);
+    }
     await expect(openWebSocketExpectStatus(port, '/v1/voice/ws')).resolves.toBe(401);
+    await expect(openWebSocketExpectStatus(port, '/v1/voice/ws', {
+      Authorization: 'Bearer invented-wrong-voice-token-4f991a',
+    })).resolves.toBe(401);
   });
 
   it('admits only canonical-origin lifecycle initiation and its bounded CSRF preflight', async () => {
@@ -3103,7 +3654,7 @@ describe('ApiServer with auth', () => {
       agentLoop: createMockAgentLoop(eventBus),
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'test-secret-key',
+      apiKey: 'test-secret-key-6714bd2fc093e8a5',
     });
     await server.init();
     await server.start();
@@ -3129,7 +3680,7 @@ describe('ApiServer with auth', () => {
 
   it('accepts requests with correct key', async () => {
     const res = await request(port, 'GET', '/v1/models', undefined, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
     });
     expect(res.status).toBe(200);
   });
@@ -3141,7 +3692,7 @@ describe('ApiServer with auth', () => {
       agentLoop: createMockAgentLoop(eventBus),
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'test-secret-key',
+      apiKey: 'test-secret-key-6714bd2fc093e8a5',
       satelliteRegistry: SATELLITE_TEST_REGISTRY,
     });
     await server.init();
@@ -3152,7 +3703,7 @@ describe('ApiServer with auth', () => {
       'GET',
       '/v1/satellites/config?satelliteId=android-phone&endpointId=companion-app&claimType=android-mobile',
       undefined,
-      { Authorization: 'Bearer test-secret-key' },
+      { Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5' },
     );
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
@@ -3205,7 +3756,7 @@ describe('ApiServer with auth', () => {
       'GET',
       '/v1/satellites/config?satelliteId=android-phone&endpointId=companion-app&claimType=android-mobile',
       undefined,
-      { Authorization: 'Bearer test-secret-key' },
+      { Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5' },
     );
     expect(res.status).toBe(503);
     expect(JSON.parse(res.body).error.type).toBe('satellite_registry_not_configured');
@@ -3218,14 +3769,14 @@ describe('ApiServer with auth', () => {
       agentLoop: createMockAgentLoop(eventBus),
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'test-secret-key',
-      adminToken: 'test-admin-token',
+      apiKey: 'test-secret-key-6714bd2fc093e8a5',
+      adminToken: 'test-admin-token-1548e02bf76ca39d',
     });
     await server.init();
     await server.start();
 
     const res = await request(port, 'GET', '/v1/models', undefined, {
-      Authorization: 'Bearer test-admin-token',
+      Authorization: 'Bearer test-admin-token-1548e02bf76ca39d',
     });
     expect(res.status).toBe(200);
   });
@@ -3237,14 +3788,14 @@ describe('ApiServer with auth', () => {
       agentLoop: createMockAgentLoop(eventBus),
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'test-secret-key',
-      adminToken: 'test-admin-token',
+      apiKey: 'test-secret-key-6714bd2fc093e8a5',
+      adminToken: 'test-admin-token-1548e02bf76ca39d',
     });
     await server.init();
     await server.start();
 
     const res = await request(port, 'GET', '/v1/models', undefined, {
-      Cookie: 'psfn_token=test-admin-token',
+      Cookie: 'psfn_token=test-admin-token-1548e02bf76ca39d',
     });
     expect(res.status).toBe(200);
   });
@@ -3256,7 +3807,7 @@ describe('ApiServer with auth', () => {
     expect(unauthenticatedBody.error.type).toBe('invalid_api_key');
 
     const authenticated = await request(port, 'GET', '/health', undefined, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
     });
     expect(authenticated.status).not.toBe(401);
     const authenticatedBody = JSON.parse(authenticated.body);
@@ -3272,7 +3823,7 @@ describe('ApiServer with auth', () => {
       agentLoop: mockAgent,
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'test-secret-key',
+      apiKey: 'test-secret-key-6714bd2fc093e8a5',
       externalChannelProfiles: {
         'psfn-amica': {
           canonicalContactId: 'contact-primary-user',
@@ -3287,14 +3838,14 @@ describe('ApiServer with auth', () => {
       model: DEFAULT_COMPANION_ID,
       messages: [{ role: 'user', content: 'identity test' }],
     }, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
       'X-User-ID': 'spoofed-user',
       'X-User-Name': 'Spoof Name',
       'X-Session-ID': 'identity-session',
     });
     expect(res.status).toBe(200);
 
-    const principalId = deriveApiKeyPrincipalId('test-secret-key');
+    const principalId = deriveApiKeyPrincipalId('test-secret-key-6714bd2fc093e8a5');
     const call = (fromAny(mockAgent.handleMessage)).mock.calls[0][0];
     expect(call.authorId).toBe(principalId);
     expect(call.authorName).toBe('API Principal');
@@ -3309,7 +3860,7 @@ describe('ApiServer with auth', () => {
       agentLoop: mockAgent,
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'test-secret-key',
+      apiKey: 'test-secret-key-6714bd2fc093e8a5',
       externalChannelProfiles: {
         'psfn-amica': {
           canonicalContactId: 'contact-primary-user',
@@ -3324,7 +3875,7 @@ describe('ApiServer with auth', () => {
       model: DEFAULT_COMPANION_ID,
       messages: [{ role: 'user', content: 'satellite hello' }],
     }, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
       'X-PSFN-Channel-Type': 'psfn-amica',
       'X-PSFN-Channel-ID': 'psfn-amica:test:display',
       'X-PSFN-Author-ID': 'primary-user',
@@ -3350,7 +3901,7 @@ describe('ApiServer with auth', () => {
       agentLoop: mockAgent,
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'test-secret-key',
+      apiKey: 'test-secret-key-6714bd2fc093e8a5',
       satelliteRegistry: SATELLITE_TEST_REGISTRY,
     });
     await server.init();
@@ -3360,7 +3911,7 @@ describe('ApiServer with auth', () => {
       model: DEFAULT_COMPANION_ID,
       messages: [{ role: 'user', content: 'walk with me' }],
     }, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
       'X-PSFN-Satellite-Claim-Type': 'android-mobile',
       'X-PSFN-Satellite-ID': 'android-phone',
       'X-PSFN-Satellite-Endpoint-ID': 'companion-app',
@@ -3409,7 +3960,7 @@ describe('ApiServer with auth', () => {
       agentLoop: createMockAgentLoop(eventBus, message => receivedMessages.push(message)),
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'test-secret-key',
+      apiKey: 'test-secret-key-6714bd2fc093e8a5',
       satelliteRegistryProvider: () => {
         if (providerFailure) {
           throw new Error('satellite owner file unavailable');
@@ -3429,7 +3980,7 @@ describe('ApiServer with auth', () => {
         messages: [{ role: 'user', content: 'who owns this app?' }],
       },
       {
-        Authorization: 'Bearer test-secret-key',
+        Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
         'X-PSFN-Satellite-Claim-Type': 'android-mobile',
         'X-PSFN-Satellite-ID': 'android-phone',
         'X-PSFN-Satellite-Endpoint-ID': 'companion-app',
@@ -3460,7 +4011,7 @@ describe('ApiServer with auth', () => {
       agentLoop: mockAgent,
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'test-secret-key',
+      apiKey: 'test-secret-key-6714bd2fc093e8a5',
       externalChannelProfiles: {
         'psfn-amica': {
           authorId: 'primary-user',
@@ -3477,7 +4028,7 @@ describe('ApiServer with auth', () => {
       model: DEFAULT_COMPANION_ID,
       messages: [{ role: 'user', content: 'satellite hello' }],
     }, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
       'X-PSFN-Channel-Type': 'psfn-amica',
       'X-PSFN-Channel-ID': 'psfn-amica:test:display',
     });
@@ -3500,7 +4051,7 @@ describe('ApiServer with auth', () => {
       agentLoop: createMockAgentLoop(eventBus),
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'test-secret-key',
+      apiKey: 'test-secret-key-6714bd2fc093e8a5',
     });
     await server.init();
     await server.start();
@@ -3509,7 +4060,7 @@ describe('ApiServer with auth', () => {
       model: DEFAULT_COMPANION_ID,
       messages: [{ role: 'user', content: 'satellite hello' }],
     }, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
       'X-PSFN-Channel-Type': 'psfn-amica',
       'X-PSFN-Channel-ID': 'psfn-amica:test:display',
     });
@@ -3531,18 +4082,18 @@ describe('ApiServer with auth', () => {
       agentLoop: createMockAgentLoop(eventBus),
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'test-secret-key',
+      apiKey: 'test-secret-key-6714bd2fc093e8a5',
       contactStore,
     });
     await server.init();
     await server.start();
 
-    const principalId = deriveApiKeyPrincipalId('test-secret-key');
+    const principalId = deriveApiKeyPrincipalId('test-secret-key-6714bd2fc093e8a5');
     const challenge = await request(port, 'POST', '/v1/chat/completions', {
       model: DEFAULT_COMPANION_ID,
       messages: [{ role: 'user', content: 'claim identity' }],
     }, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
       'X-User-ID': 'spoofed-a',
       'X-Canonical-Contact-ID': contact.id,
       'X-Identity-Claim-Channel': 'discord',
@@ -3561,7 +4112,7 @@ describe('ApiServer with auth', () => {
       model: DEFAULT_COMPANION_ID,
       messages: [{ role: 'user', content: 'claim identity verified' }],
     }, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
       'X-User-ID': 'spoofed-b',
       'X-Canonical-Contact-ID': contact.id,
       'X-Identity-Claim-Channel': 'discord',
@@ -3594,12 +4145,12 @@ describe('ApiServer with auth', () => {
   });
 
   it('rejects websocket upgrades with api_key query token', async () => {
-    const status = await openWebSocketExpectStatus(port, '/v1/voice/ws?api_key=test-secret-key');
+    const status = await openWebSocketExpectStatus(port, '/v1/voice/ws?api_key=test-secret-key-6714bd2fc093e8a5');
     expect(status).toBe(401);
   });
 
   it('rejects websocket upgrades with token query token', async () => {
-    const status = await openWebSocketExpectStatus(port, '/v1/voice/ws?token=test-secret-key');
+    const status = await openWebSocketExpectStatus(port, '/v1/voice/ws?token=test-secret-key-6714bd2fc093e8a5');
     expect(status).toBe(401);
   });
 
@@ -3610,7 +4161,7 @@ describe('ApiServer with auth', () => {
 
   it('accepts websocket upgrades with correct key', async () => {
     const ws = await openWebSocket(port, '/v1/voice/ws', {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
     });
     ws.close();
   });
@@ -3619,7 +4170,7 @@ describe('ApiServer with auth', () => {
     const ws = await openWebSocketWithProtocols(
       port,
       '/v1/voice/ws',
-      ['voice-wire-v2', toAuthSubprotocol('test-secret-key')],
+      ['voice-wire-v2', toAuthSubprotocol('test-secret-key-6714bd2fc093e8a5')],
     );
     ws.close();
   });
@@ -3645,7 +4196,7 @@ describe('ApiServer with auth', () => {
       timestamp: new Date().toISOString(),
       payload: { status: 'ok' },
     }), {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
     });
 
     expect(res.status).toBe(400);
@@ -3663,7 +4214,7 @@ describe('ApiServer with auth', () => {
           path: '/v1/telemetry/ingest',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: 'Bearer test-secret-key',
+            Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
           },
         },
         (response) => {
@@ -3690,7 +4241,7 @@ describe('ApiServer with auth', () => {
       nonce: 'nonce-telemetry-unsafe',
       payload: { cmd: 'rm -rf /' },
     }, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
     });
 
     expect(res.status).toBe(403);
@@ -3713,7 +4264,7 @@ describe('ApiServer with auth', () => {
       channelId: 'ops-room',
       scope: 'cluster-a',
     }, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
     });
 
     expect(res.status).toBe(202);
@@ -3763,7 +4314,7 @@ describe('ApiServer with auth', () => {
         nonce: `nonce-bio-${label.replace(/\s+/g, '-')}-${Date.now()}`,
         payload,
       }, {
-        Authorization: 'Bearer test-secret-key',
+        Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
       });
 
       expect(res.status, label).toBe(400);
@@ -3787,7 +4338,7 @@ describe('ApiServer with auth', () => {
       nonce: `nonce-oversize-${Date.now()}`,
       payload: { status: 'ok', detail: 'x'.repeat(20 * 1024) },
     }, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
     });
 
     // 20KB single string trips the per-field string-length cap first.
@@ -3809,7 +4360,7 @@ describe('ApiServer with auth', () => {
       nonce: `nonce-unknown-field-${Date.now()}`,
       payload: { status: 'ok', ssn: '123-45-6789' },
     }, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
     });
 
     expect(res.status).toBe(400);
@@ -3833,7 +4384,7 @@ describe('ApiServer with auth', () => {
       payload: { satelliteId: 'sat-a', present: true, confidence: 0.91, occupancyCount: 1 },
       scope: 'presence',
     }, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
     });
 
     expect(res.status).toBe(202);
@@ -3857,10 +4408,10 @@ describe('ApiServer with auth', () => {
     };
 
     const first = await request(port, 'POST', '/v1/telemetry/ingest', body, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
     });
     const second = await request(port, 'POST', '/v1/telemetry/ingest', body, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
     });
 
     expect(first.status).toBe(202);
@@ -3876,8 +4427,8 @@ describe('ApiServer satellite auth hardening (Sprint-10 C1/H4/04-M1)', () => {
   const FINGERPRINT = 'a1'.repeat(32);
   const SUBJECT = 'CN=pi-voice, O=PSFN';
   const PROXY_TOKEN = 'proxy-shared-secret-of-32-chars!';
-  const KEY_A = 'satellite-key-alpha-0001';
-  const KEY_B = 'satellite-key-beta-0002';
+  const KEY_A = 'satellite-key-alpha-0001-93e42f6078a1b5cd';
+  const KEY_B = 'satellite-key-beta-0002-605b18cf3a9e42d7';
   const PRINCIPAL_A = `api-key-${createHash('sha256').update(KEY_A).digest('hex').slice(0, 24)}`;
   const PRINCIPAL_B = `api-key-${createHash('sha256').update(KEY_B).digest('hex').slice(0, 24)}`;
 
@@ -3986,7 +4537,7 @@ describe('ApiServer satellite auth hardening (Sprint-10 C1/H4/04-M1)', () => {
       agentLoop: createMockAgentLoop(eventBus),
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'test-secret-key',
+      apiKey: 'test-secret-key-6714bd2fc093e8a5',
       ...config,
     });
     await server.init();
@@ -3999,7 +4550,7 @@ describe('ApiServer satellite auth hardening (Sprint-10 C1/H4/04-M1)', () => {
     await startServer({ satelliteRegistry: MTLS_REGISTRY });
 
     const res = await request(port, 'GET', CONFIG_PULL_PATH, undefined, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
       'X-PSFN-Client-Cert-Fingerprint-SHA256': FINGERPRINT,
       'X-PSFN-Client-Cert-Subject': SUBJECT,
       'X-PSFN-Client-Cert-SPKI-SHA256': 'b2'.repeat(32),
@@ -4017,7 +4568,7 @@ describe('ApiServer satellite auth hardening (Sprint-10 C1/H4/04-M1)', () => {
       model: DEFAULT_COMPANION_ID,
       messages: [{ role: 'user', content: 'hello' }],
     }, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
       'X-PSFN-Satellite-Claim-Type': 'voice-pi',
       'X-PSFN-Satellite-ID': 'pi-voice',
       'X-PSFN-Satellite-Endpoint-ID': 'wyoming-voice',
@@ -4038,7 +4589,7 @@ describe('ApiServer satellite auth hardening (Sprint-10 C1/H4/04-M1)', () => {
 
     // Full binding set + authenticated proxy → allowed.
     const allowed = await request(port, 'GET', CONFIG_PULL_PATH, undefined, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
       'X-PSFN-Trusted-Proxy-Token': PROXY_TOKEN,
       'X-PSFN-Client-Cert-Fingerprint-SHA256': FINGERPRINT,
       'X-PSFN-Client-Cert-Subject': SUBJECT,
@@ -4048,7 +4599,7 @@ describe('ApiServer satellite auth hardening (Sprint-10 C1/H4/04-M1)', () => {
 
     // Same headers WITHOUT the proxy token → rejected.
     const noToken = await request(port, 'GET', CONFIG_PULL_PATH, undefined, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
       'X-PSFN-Client-Cert-Fingerprint-SHA256': FINGERPRINT,
       'X-PSFN-Client-Cert-Subject': SUBJECT,
     });
@@ -4057,7 +4608,7 @@ describe('ApiServer satellite auth hardening (Sprint-10 C1/H4/04-M1)', () => {
 
     // Single-attribute match (fingerprint only, subject binding unmet) → rejected.
     const partial = await request(port, 'GET', CONFIG_PULL_PATH, undefined, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
       'X-PSFN-Trusted-Proxy-Token': PROXY_TOKEN,
       'X-PSFN-Client-Cert-Fingerprint-SHA256': FINGERPRINT,
     });
@@ -4085,7 +4636,7 @@ describe('ApiServer satellite auth hardening (Sprint-10 C1/H4/04-M1)', () => {
       model: DEFAULT_COMPANION_ID,
       messages: [{ role: 'user', content: 'hello' }],
     }, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
       'X-PSFN-Client-Cert-Fingerprint-SHA256': FINGERPRINT,
       'X-PSFN-Client-Cert-Subject': SUBJECT,
       'X-PSFN-Trusted-Proxy-Token': PROXY_TOKEN,
@@ -4159,7 +4710,7 @@ describe('ApiServer satellite auth hardening (Sprint-10 C1/H4/04-M1)', () => {
 
     // The shared operator key keeps full API access.
     const sharedModels = await request(port, 'GET', '/v1/models', undefined, {
-      Authorization: 'Bearer test-secret-key',
+      Authorization: 'Bearer test-secret-key-6714bd2fc093e8a5',
     });
     expect(sharedModels.status).toBe(200);
   });
@@ -4170,8 +4721,8 @@ describe('ApiServer satellite auth hardening (Sprint-10 C1/H4/04-M1)', () => {
       agentLoop: createMockAgentLoop(eventBus),
       eventBus,
       sessionManager: createMockSessionManager(),
-      apiKey: 'test-secret-key-16ch',
-      satelliteApiKeys: ['test-secret-key-16ch'],
+      apiKey: 'test-secret-key-6714bd2fc093e8a5-16ch',
+      satelliteApiKeys: ['test-secret-key-6714bd2fc093e8a5-16ch'],
     })).toThrow('must not reuse API_KEY or ADMIN_TOKEN');
     // afterEach stop guard: give it something stoppable.
     server = createApiServer({

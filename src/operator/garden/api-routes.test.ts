@@ -407,6 +407,8 @@ function openWebSocketExpectStatus(
       if (settled) return;
       settled = true;
       ws.removeAllListeners();
+      // Terminating a still-connecting socket emits its abort asynchronously.
+      ws.on('error', () => undefined);
       ws.terminate();
       resolve(status);
     };
@@ -532,7 +534,7 @@ describe('AdminServer JSON API routes', () => {
   let refreshCapabilitiesSpy: ReturnType<typeof vi.fn>;
   let invalidateSkillsSpy: ReturnType<typeof vi.fn>;
   let updateSkillSpy: ReturnType<typeof vi.fn>;
-  const token = 'test-admin-token';
+  const token = 'test-admin-token-6f82db13a507e9c4b1062ad9';
   const authHeaders = {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
@@ -5210,8 +5212,10 @@ describe('AdminServer JSON API routes', () => {
   });
 
   it('streams telemetry over websocket and enforces websocket auth', async () => {
+    // Browser upgrade security runs first: without a bearer token or an
+    // Origin-bound session the upgrade is refused before any route handling.
     const unauthorizedStatus = await openWebSocketExpectStatus(port, '/api/admin/events');
-    expect(unauthorizedStatus).toBe(401);
+    expect(unauthorizedStatus).toBe(403);
 
     const ws = await openWebSocket(port, '/api/admin/events', {
       Authorization: `Bearer ${token}`,

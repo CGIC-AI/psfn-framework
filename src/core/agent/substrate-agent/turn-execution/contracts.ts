@@ -9,6 +9,7 @@ import type {
 } from '../../../../shared/telemetry/run-charge.js';
 import type { ComposeContext } from '../../../identity/prompt-types.js';
 import type { ImageVisionReviewer } from '../../../../shared/contracts/image-vision-review.js';
+import type { GeneratedImageAssetPreparer } from '../../../../primitives/images/generated-media.js';
 import type { VisionIntakeImageScreenerPort } from '../vision-attachments.js';
 import type { SessionManager } from '../../../session/manager.js';
 import type { CapturedSessionReads } from '../../../session/manager/captured-session-owner.js';
@@ -120,6 +121,8 @@ export interface TurnExecutionRuntime {
   llmClient: LLMProviderPort;
   runtime: ProviderRuntime;
   imageVisionReviewer: ImageVisionReviewer | null;
+  /** Host-owned generated-image asset preparation; null withholds generated images. */
+  generatedImageAssetPreparer?: GeneratedImageAssetPreparer | null;
   /** htm9.8 vision intake screener; null when the firewall is not wired. */
   visionIntakeScreener: VisionIntakeImageScreenerPort | null;
   cogSecMode: IntakeFirewallMode;

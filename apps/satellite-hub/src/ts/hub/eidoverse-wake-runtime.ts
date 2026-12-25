@@ -1,3 +1,5 @@
+import { HubResources } from "./transport-resources.js";
+import { hubConsole as console, privateHubLogger } from "../shared/private-log.js";
 import { createHash } from "node:crypto";
 
 import type { EidoverseAddressedUtterance } from "./eidoverse-adapter.js";
@@ -20,6 +22,7 @@ interface EidoverseWakeRuntimeLogger {
 }
 
 interface EidoverseWakeRuntimeOptions {
+  resources?: HubResources;
   logger?: EidoverseWakeRuntimeLogger;
   delay?: EidoversePollDelay;
 }
@@ -46,6 +49,7 @@ class EidoverseWakeRuntime {
     private readonly logger: EidoverseWakeRuntimeLogger,
     delay?: EidoversePollDelay,
   ) {
+    this.logger = privateHubLogger(logger);
     this.filter = new EidoverseWakeFilter(config, {
       onWake: async (event) => this.handleWake(event),
     });
@@ -87,8 +91,9 @@ export function createEidoverseWakeRuntime(
   config: EidoverseWakeFilterConfig & EidoversePendingPingsPollConfig,
   options: EidoverseWakeRuntimeOptions = {},
 ): EidoverseWakeRuntime {
+  const resources = options.resources ?? new HubResources();
   return new EidoverseWakeRuntime(
-    source,
+    { pendingPings: () => resources.runProvider(() => source.pendingPings()) },
     target,
     config,
     options.logger ?? console,

@@ -1,4 +1,5 @@
 import { resolveRuntimePathSnapshotFromConfig } from '../../persistence/layout.js';
+import { assertRuntimeCredentials } from '../../system/config/runtime-credentials.js';
 import { ensureActiveTimezone } from '../../shared/time/active-timezone.js';
 import { createComponentLogger, configureOperationalLogPersistence, closeOperationalLogPersistence } from '../../shared/logger.js';
 import { requireOperationalMetadataRetentionDays } from '../../shared/diagnostics/retention-policy.js';
@@ -37,6 +38,7 @@ import { createOperatorGatewayClients, resolveGatewayAuthPlan } from './gateway-
 const log = createComponentLogger('OperatorSurface');
 const DEFAULT_SHUTDOWN_FORCE_EXIT_TIMEOUT_MS = 15_000;
 
+assertRuntimeCredentials(process.env);
 ensureActiveTimezone();
 
 async function main(): Promise<void> {
@@ -108,6 +110,10 @@ async function main(): Promise<void> {
     host: process.env.ADMIN_HOST || undefined,
     token: process.env.ADMIN_TOKEN || undefined,
     allowInsecureWithoutToken: isExplicitTrue(process.env.ADMIN_ALLOW_INSECURE),
+    publicOrigin: process.env.ADMIN_PUBLIC_ORIGIN || undefined,
+    trustedProxyAddresses: process.env.ADMIN_TRUSTED_PROXY_ADDRESSES
+      ? process.env.ADMIN_TRUSTED_PROXY_ADDRESSES.split(',').map(address => address.trim())
+      : undefined,
     config,
     intakeQuarantineReads: new GardenIntakeQuarantineReads({ config }),
     ...(fleetControlPlane

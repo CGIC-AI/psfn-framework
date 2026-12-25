@@ -239,12 +239,31 @@ clears the queue, and deletes the stream state.
 `ApiVoiceWebSocketAdapter` (`src/channels/api/voice-websocket.ts`) upgrades
 websocket connections on the configured path (default `/v1/voice/ws`) from the
 API server's HTTP upgrade handler. Authentication accepts, in order: a bearer
-token, the `psfn_api_token` or `api_key` cookie, or an `auth.b64.<base64url>`
-websocket subprotocol; a failed check rejects the upgrade with 401, and an
-unknown upgrade path gets 404. When no API key is configured the adapter
-accepts the insecure-local principal (local/dev operation only). The adapter
-owns connection bookkeeping and close codes (1012 on server shutdown) and
-delegates session semantics to a pluggable `VoiceWebSocketRuntime`.
+token, an `auth.b64.<base64url>` websocket subprotocol, the `psfn_api_token` or
+`api_key` cookie, or the `psfn_token` administrator cookie. Missing or invalid
+credentials reject the upgrade with 401, recognized but unauthorized credentials
+or browser metadata reject it with 403, and an unknown upgrade path gets 404.
+API and administrator credentials are unscoped
+voice authorities; satellite and testing-harness credentials are recognized
+but rejected on this surface with 403. Cookie credentials are browser-only:
+they require one exact configured CORS origin and a single Host authority that
+matches it. Missing, duplicate, malformed, `null`, wildcard/sibling, cross-site,
+or Host-confused browser metadata is rejected before connection admission.
+For cookie upgrades, Host is a canonical ASCII authority: lowercase DNS names,
+four-component decimal IPv4, or lowercase compressed bracketed IPv6, followed
+only by an optional decimal port from 1 through 65535. Default ports must be
+omitted; a nondefault port must exactly match the Origin. Encoded characters,
+userinfo, whitespace, trailing or empty DNS labels, noncanonical IP aliases,
+and path/query/fragment syntax are rejected rather than normalized.
+Malformed request targets or Host syntax are rejected earlier with a
+content-free 400 at the shared API listener; syntactically valid but untrusted
+browser authority remains a 403 credential-policy rejection.
+Bearer and subprotocol clients may omit Origin, while a present Origin is held
+to the same exact policy. The insecure-local principal is available only under
+the explicit local-development setting with a literal loopback listener and
+actual loopback peer. The adapter owns connection bookkeeping and close codes
+(1012 on server shutdown) and delegates session semantics to a pluggable
+`VoiceWebSocketRuntime`.
 
 ### Wire protocol
 
@@ -260,6 +279,22 @@ The transport is `voice-wire-v2` (`src/primitives/voice/transports/websocket/typ
 (default 30s), max frame bytes (default 256 KiB), max pending frames (default
 32) — with owner-file settings `voiceSessionTimeoutMs`,
 `voiceMaxFrameBytes`, `voiceMaxPendingFrames` taking precedence.
+
+API voice also has compiled fail-safe ceilings below the configurable protocol
+limits: at most 32 concurrent connections globally and four per authenticated
+principal; one active voice session per connection and 32 globally; eight
+concurrent control frames per connection; and one socket-owned output budget of
+1 MiB / 32 pending writes with a five-second native-write deadline. Automatic
+WebSocket pong is disabled so RFC ping/pong, application frames, and close
+frames compete for that same budget. Gateway-buffered STT accepts at most 8 MiB
+of PCM and 4,096 chunks per active session, using constant-time running byte
+accounting. Admission is released only by terminal session/socket cleanup.
+Authenticated handshakes hold their global and per-principal admission slots
+until the upgrade either succeeds, terminates, or reaches the same five-second
+deadline; ownership transfers to the connection only inside the successful
+upgrade callback. Peer- and protocol-initiated close replies are interposed by
+the socket output owner, so they cannot bypass byte projection or the terminal
+deadline.
 
 ### Runtime session lifecycle
 

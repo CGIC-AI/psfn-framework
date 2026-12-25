@@ -101,6 +101,8 @@ export interface WebSocketVoiceConnection {
 export interface WebSocketVoiceServerOptions {
   maxFrameBytes: number;
   sessionTimeoutMs: number;
+  maxPendingFrames?: number;
+  maxPendingControlFrames?: number;
   now?: () => number;
 }
 
@@ -172,5 +174,7 @@ export interface WebSocketVoiceRuntimeOptions {
   ttsRequest?: Omit<TtsSynthesisRequest, 'text'>;
   reliability?: VoiceRuntimeReliabilityPolicy;
   maxAudioChunkBytes?: number;
+  maxActiveSessions?: number;
+  maxActiveSessionsPerConnection?: number;
   now?: () => number;
 }

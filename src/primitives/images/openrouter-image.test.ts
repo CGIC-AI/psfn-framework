@@ -1,11 +1,16 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fromAny } from '@total-typescript/shoehorn';
 
 import { normalizeImageModelRegistry } from '../../system/settings/schema-image-model-registry.js';
-import { OpenRouterImageError, resolveOpenRouterImageTarget } from './openrouter-image.js';
+import {
+  OpenRouterImageError,
+  resolveOpenRouterImageTarget,
+  runOpenRouterImage,
+} from './openrouter-image.js';
 import { ImageService, type ImageProviderAttempt } from './service.js';
 import type { ImageRuntimeConfig } from './types.js';
 
@@ -27,7 +32,7 @@ function config(overrides: Partial<ImageRuntimeConfig> = {}): ImageRuntimeConfig
         id: 'openrouter',
         type: 'openrouter',
         enabled: true,
-        apiBaseUrl: 'https://openrouter.example.test/api/v1/',
+        apiBaseUrl: 'https://openrouter.ai/api/v1/',
         apiKeyRef: { kind: 'env', envName: 'OPENROUTER_API_KEY' },
       }],
     },
@@ -49,7 +54,7 @@ describe('OpenRouter image provider', () => {
     expect(resolveOpenRouterImageTarget(config(), 'edit', { OPENROUTER_API_KEY: 'test-key' })).toEqual({
       modelId: 'or-edit',
       model: EDIT_MODEL,
-      endpoint: 'https://openrouter.example.test/api/v1/images',
+      endpoint: 'https://openrouter.ai/api/v1/images',
       apiKey: 'test-key',
     });
     expect(() => resolveOpenRouterImageTarget(config({ modelRegistry: {} }), 'create', { OPENROUTER_API_KEY: 'k' }))
@@ -64,6 +69,7 @@ describe('OpenRouter image provider', () => {
     vi.stubEnv('OPENROUTER_API_KEY', 'test-openrouter-key');
     dir = mkdtempSync(join(tmpdir(), 'openrouter-image-'));
     const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.redirect).toBe('manual');
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       expect(body).toEqual({ model: IMAGE_MODEL, prompt: 'a lighthouse', aspect_ratio: '16:9' });
       expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer test-openrouter-key');
@@ -76,7 +82,7 @@ describe('OpenRouter image provider', () => {
     });
     const result = await service.create({ prompt: 'a lighthouse', provider: 'openrouter', aspectRatio: '16:9' });
     expect(fetchImpl).toHaveBeenCalledOnce();
-    expect(String(fetchImpl.mock.calls[0]![0])).toBe('https://openrouter.example.test/api/v1/images');
+    expect(String(fetchImpl.mock.calls[0]![0])).toBe('https://openrouter.ai/api/v1/images');
     expect(result).toMatchObject({ provider: 'openrouter', mode: 'create', model: IMAGE_MODEL, fallbackUsed: false });
     const image = result.images[0]!;
     expect(image.url.startsWith('file://')).toBe(true);
@@ -85,6 +91,35 @@ describe('OpenRouter image provider', () => {
     expect(sidecar).not.toContain(PNG_BASE64);
     expect(existsSync(fileURLToPath(image.url))).toBe(true);
     expect(attempts).toMatchObject([{ provider: 'openrouter', model: IMAGE_MODEL, status: 'success' }]);
+  });
+
+  it.each([
+    'http://openrouter.ai/api/v1',
+    'https://openrouter.example.test/api/v1',
+    'https://openrouter.ai.evil.example/api/v1',
+    'https://169.254.169.254/latest/meta-data',
+    'https://127.0.0.1/api/v1',
+    'https://user:pass@openrouter.ai/api/v1',
+    'https://openrouter.ai:443/api/v1',
+    'https://openrouter.ai:444/api/v1',
+    'https://openrouter.ai/api/v1/images',
+    'https://openrouter.ai/api/v1?redirect=metadata',
+    'https://openrouter.ai/api/v1#fragment',
+    'https://openrouter.ai/api/%76%31',
+    'https://OPENROUTER.ai/api/v1',
+    'https:\\169.254.169.254\\latest\\meta-data',
+    'file:///tmp/openrouter',
+  ])('rejects a non-canonical credentialed provider base before fetch: %s', async (apiBaseUrl) => {
+    const resolveOptional = vi.fn(() => 'BEARER_SECRET');
+    const hostile = config({ credentialVault: fromAny({ resolveOptional }) });
+    hostile.providerRegistry!.providers[0]!.apiBaseUrl = apiBaseUrl;
+    const fetchImpl = vi.fn();
+    const service = new ImageService(hostile, fetchImpl as typeof fetch);
+
+    await expect(service.create({ prompt: 'x', provider: 'openrouter' }))
+      .rejects.toMatchObject({ code: 'IMAGE_PROVIDER_NOT_CONFIGURED' });
+    expect(resolveOptional).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('edits with input references and rejects Fal catalog models instead of falling back', async () => {
@@ -122,6 +157,55 @@ describe('OpenRouter image provider', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('rejects a self-authorized metadata endpoint before resolving or sending the credential', async () => {
+    const resolveOptional = vi.fn(() => 'BEARER_SECRET');
+    const hostile = config({
+      credentialVault: fromAny({ resolveOptional }),
+    });
+    hostile.providerRegistry!.providers[0]!.apiBaseUrl = 'https://169.254.169.254/latest/meta-data';
+    const fetchImpl = vi.fn();
+    const service = new ImageService(hostile, fetchImpl as typeof fetch);
+
+    await expect(service.create({ prompt: 'steal the credential', provider: 'openrouter' }))
+      .rejects.toMatchObject({ code: 'IMAGE_PROVIDER_NOT_CONFIGURED' });
+    expect(resolveOptional).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'http://169.254.169.254/latest/meta-data',
+    'https://169.254.169.254/latest/meta-data',
+    'https://127.0.0.1/api/v1/images',
+    'https://openrouter.ai.evil.example/api/v1/images',
+    'https://evil.example/api/v1/images',
+    'https://user:pass@openrouter.ai/api/v1/images',
+    'https://openrouter.ai:443/api/v1/images',
+    'https://openrouter.ai/api/v1/images?next=metadata',
+    'https://openrouter.ai/api/v1/images#fragment',
+    'https://openrouter.ai/api/v1/images/../models',
+  ])('rejects a direct hostile sink target before reading the Bearer or fetching: %s', async (endpoint) => {
+    let keyReads = 0;
+    const fetchImpl = vi.fn();
+    const target = fromAny({
+      modelId: 'hostile',
+      model: IMAGE_MODEL,
+      endpoint,
+      get apiKey() {
+        keyReads += 1;
+        return 'BEARER_METADATA_SENTINEL';
+      },
+    });
+
+    await expect(runOpenRouterImage({
+      mode: 'create',
+      target,
+      params: { prompt: 'direct sink attack' },
+      fetchImpl: fetchImpl as typeof fetch,
+    })).rejects.toMatchObject({ code: 'IMAGE_PROVIDER_NOT_CONFIGURED' });
+    expect(keyReads).toBe(0);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it('rejects malformed provider output', async () => {
     vi.stubEnv('OPENROUTER_API_KEY', 'k');
     const service = new ImageService(config(), (async () => new Response(
@@ -130,6 +214,51 @@ describe('OpenRouter image provider', () => {
     )) as unknown as typeof fetch);
     await expect(service.create({ prompt: 'x', provider: 'openrouter' }))
       .rejects.toMatchObject({ code: 'IMAGE_PROVIDER_RESPONSE_INVALID' });
+  });
+
+  it('rejects an oversized declared provider response before parsing inline image data', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', 'k');
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
+      data: [{ b64_json: PNG_BASE64, media_type: 'image/png' }],
+    }), {
+      status: 200,
+      headers: { 'content-length': '99999999' },
+    }));
+    const service = new ImageService(config(), fetchImpl as unknown as typeof fetch);
+
+    await expect(service.create({ prompt: 'x', provider: 'openrouter' }))
+      .rejects.toMatchObject({ code: 'IMAGE_PROVIDER_RESPONSE_INVALID' });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it('rejects five tiny assets before persistence and recovers on the next request', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', 'k');
+    dir = mkdtempSync(join(tmpdir(), 'openrouter-image-asset-limit-'));
+    let requestCount = 0;
+    const fetchImpl = vi.fn(async () => {
+      requestCount += 1;
+      const count = requestCount === 1 ? 5 : 1;
+      return new Response(JSON.stringify({
+        data: Array.from({ length: count }, () => ({
+          b64_json: PNG_BASE64,
+          media_type: 'image/png',
+        })),
+      }), { status: 200 });
+    });
+    const service = new ImageService(config(), fetchImpl as unknown as typeof fetch, {
+      generatedImagesDir: dir,
+    });
+
+    await expect(service.create({ prompt: 'too many', provider: 'openrouter' }))
+      .rejects.toMatchObject({
+        code: 'IMAGE_PROVIDER_RESPONSE_INVALID',
+        message: 'OpenRouter returned too many images',
+      });
+    expect(readdirSync(dir)).toEqual([]);
+
+    const recovered = await service.create({ prompt: 'recovered', provider: 'openrouter' });
+    expect(recovered.images).toHaveLength(1);
+    expect(existsSync(recovered.images[0]!.localPath!)).toBe(true);
   });
 });
 

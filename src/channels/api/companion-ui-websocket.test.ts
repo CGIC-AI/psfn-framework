@@ -40,9 +40,15 @@ class FakeSocket extends EventEmitter {
 
 class FakeWebSocket extends EventEmitter {
   readyState = WebSocket.OPEN;
+  bufferedAmount = 0;
   sent: string[] = [];
   closeArgs: unknown[] = [];
-  send(value: string): void { this.sent.push(value); }
+  send(value: string, _options?: unknown, callback?: (error?: Error) => void): void {
+    this.sent.push(value);
+    callback?.();
+  }
+  pong(_value: Buffer, _mask?: boolean, callback?: (error?: Error) => void): void { callback?.(); }
+  terminate(): void { this.readyState = WebSocket.CLOSED; this.emit('close'); }
   close(...args: unknown[]): void { this.closeArgs = args; this.readyState = WebSocket.CLOSED; this.emit('close'); }
 }
 
@@ -195,6 +201,28 @@ function fixture(options: { guest?: boolean; audio?: boolean; audioOutput?: bool
 }
 
 describe('Companion UI Hub assertion renewal', () => {
+  it('destroys an upgrade awaiting Hub admission before shutdown completes', async () => {
+    const f = fixture();
+    let releaseAdmission!: () => void;
+    f.admit.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { releaseAdmission = resolve; });
+      return {
+        devicePrincipal: f.attachment.deviceActor.principal,
+        sessionDisposition: 'created' as const,
+        attachment: f.attachment,
+      };
+    });
+    const tcp = new FakeSocket();
+    f.adapter.handleUpgrade(request(), tcp as unknown as Duplex, Buffer.alloc(0));
+    await vi.waitFor(() => expect(releaseAdmission).toBeTypeOf('function'));
+
+    await f.adapter.stop();
+    expect(tcp.destroyed).toBe(true);
+
+    releaseAdmission();
+    await vi.waitFor(() => expect(f.webSocket.readyState).toBe(WebSocket.CLOSED));
+  });
+
   it('replaces only assertion freshness and preserves the attached human and channel', async () => {
     const f = fixture();
     const tcp = new FakeSocket();

@@ -59,6 +59,7 @@ import { registerImageTools } from '../../primitives/images/runtime-wiring.js';
 import { GatewayImageOps } from '../../primitives/images/gateway-ops.js';
 import { ImageReferenceStore } from '../../primitives/images/reference-store.js';
 import { DefaultImageVisionReviewer } from '../../primitives/images/vision-reviewer.js';
+import { createGeneratedImageAssetPreparer } from '../../primitives/images/asset-preparation.js';
 import { PiProviderRuntime } from '../../primitives/llm/provider-runtime.js';
 import { registerWebTools } from '../../boundary/integrations/web/runtime-wiring.js';
 import { GatewayWebFetchOps } from '../../boundary/integrations/web/gateway-ops.js';
@@ -995,6 +996,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
     wardrobeLookResolver: wikiRuntime.personalProjects,
   });
   agentLoop.imageVisionReviewer = imageVisionReviewer;
+  agentLoop.generatedImageAssetPreparer = createGeneratedImageAssetPreparer(config);
   // htm9.8: vision intake screening — every inbound image attachment is
   // screened via the gateway (`intake.screen_image`) before it can become a
   // vision block; the gateway answers 'skipped' when the firewall is off.

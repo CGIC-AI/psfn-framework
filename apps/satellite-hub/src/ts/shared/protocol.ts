@@ -449,53 +449,36 @@ export interface ArtifactPreviewRequestMessage {
   artifactId: string;
 }
 
-export type SatelliteInputCapability =
-  | "text"
-  | "microphone_pcm"
-  | "final_transcript"
-  | "vision_upload"
-  | "wake_event"
-  | "device_location";
+export const SATELLITE_INPUT_CAPABILITIES = [
+  "text", "microphone_pcm", "final_transcript", "vision_upload", "wake_event", "device_location",
+] as const;
 
-export type SatelliteOutputCapability =
-  | "text"
-  | "subtitle"
-  | "streamed_audio"
-  | "local_file_audio"
-  | "animation"
-  | "action"
-  | "expression"
-  | "gaze"
-  | "servo"
-  | "artifact"
-  | "tool_activity"
-  | "emotion";
+export const SATELLITE_OUTPUT_CAPABILITIES = [
+  "text", "subtitle", "streamed_audio", "local_file_audio", "animation", "action",
+  "expression", "gaze", "servo", "artifact", "tool_activity", "emotion",
+] as const;
 
-export type SatelliteControlCapability =
-  | "interrupt"
-  | "mute"
-  | "sleep_wake"
-  | "presence"
-  | "session_attach"
-  | "touch"
-  | "approvals"
-  /**
-   * Authority to move the Hub's world-avatar emanation between worlds. Granted
-   * per device in the server-owned registry: a satellite that merely asks for
-   * it in its hello does not receive it.
-   */
-  | "world_travel"
-  /**
-   * Authority to move the world avatar's body inside its current world. Granted
-   * per device in the server-owned registry, separately from `world_travel`:
-   * walking across a room and moving to another world are different powers.
-   */
-  | "world_body";
+/**
+ * Advertisable control capabilities. Registry-owned grants remain authoritative:
+ * asking for `world_travel` or `world_body` in a hello does not confer either
+ * power, and moving between worlds stays separate from moving within one.
+ */
+export const SATELLITE_CONTROL_CAPABILITIES = [
+  "interrupt", "mute", "sleep_wake", "presence", "session_attach", "touch", "approvals",
+  "world_travel", "world_body",
+] as const;
 
-export type SatelliteSafetyCapability =
-  | "action_allowlist"
-  | "confirmation_required"
-  | "local_only";
+export const SATELLITE_SAFETY_CAPABILITIES = [
+  "action_allowlist", "confirmation_required", "local_only",
+] as const;
+
+export type SatelliteInputCapability = (typeof SATELLITE_INPUT_CAPABILITIES)[number];
+
+export type SatelliteOutputCapability = (typeof SATELLITE_OUTPUT_CAPABILITIES)[number];
+
+export type SatelliteControlCapability = (typeof SATELLITE_CONTROL_CAPABILITIES)[number];
+
+export type SatelliteSafetyCapability = (typeof SATELLITE_SAFETY_CAPABILITIES)[number];
 
 export interface SatelliteCapabilities {
   input?: SatelliteInputCapability[];

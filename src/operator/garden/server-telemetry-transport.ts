@@ -14,6 +14,10 @@ import {
 } from '../../boundary/fleet-auth/request-capability-target.js';
 import { requireGardenRouteCapability } from '../../boundary/fleet-auth/garden-route-capabilities.js';
 import { stripBrowserRequestCapabilityHeaders } from '../../boundary/fleet-auth/request-capability-transport.js';
+import {
+  BoundedWebSocketOutput,
+  WEBSOCKET_OUTPUT_LIMITS,
+} from '../../shared/net/bounded-websocket-output.js';
 
 const TELEMETRY_WEBSOCKET_PATH = '/api/admin/events';
 export const ADMIN_TELEMETRY_ROUTE_CAPABILITY = requireGardenRouteCapability(
@@ -128,7 +132,16 @@ export function sanitizeExternalTelemetryIngested(
 }
 
 export class AdminServerTelemetryTransport {
-  private webSocketServer = new WebSocketServer({ noServer: true });
+  private webSocketServer = new WebSocketServer({
+    noServer: true,
+    maxPayload: WEBSOCKET_OUTPUT_LIMITS.maxPayloadBytes,
+    perMessageDeflate: false,
+    autoPong: false,
+  });
+  private readonly activeSockets = new Map<WebSocket, BoundedWebSocketOutput>();
+  private stopped = false;
+  private closeComplete = false;
+  private closeCallbacks: Array<() => void> = [];
 
   constructor(
     private readonly eventBus: EventBus,
@@ -136,7 +149,19 @@ export class AdminServerTelemetryTransport {
   ) {}
 
   close(cb: () => void): void {
-    this.webSocketServer.close(cb);
+    if (this.closeComplete) {
+      queueMicrotask(cb);
+      return;
+    }
+    this.closeCallbacks.push(cb);
+    if (this.stopped) return;
+    this.stopped = true;
+    for (const output of this.activeSockets.values()) output.close(1012, 'server shutdown');
+    this.webSocketServer.close(() => {
+      this.closeComplete = true;
+      const callbacks = this.closeCallbacks.splice(0);
+      for (const callback of callbacks) callback();
+    });
   }
 
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
@@ -160,6 +185,11 @@ export class AdminServerTelemetryTransport {
     expiresAtSeconds?: number,
   ): void {
     stripBrowserRequestCapabilityHeaders(req.headers);
+    if (this.stopped) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     let target;
     try {
       target = validateGardenRequestMetadata({
@@ -180,13 +210,18 @@ export class AdminServerTelemetryTransport {
       || target.canonicalPath !== TELEMETRY_WEBSOCKET_PATH
       || target.canonicalQuery
     ) {
-      socket.write('HTTP/1.1 404 Not Found\\r\\n\\r\\n');
+      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
       socket.destroy();
       return;
     }
 
     if (!preauthorized && !this.checkUpgradeAuth(req)) {
-      socket.write('HTTP/1.1 401 Unauthorized\\r\\n\\r\\n');
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    if (this.activeSockets.size >= WEBSOCKET_OUTPUT_LIMITS.maxConnections) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       socket.destroy();
       return;
     }
@@ -226,12 +261,32 @@ export class AdminServerTelemetryTransport {
     ];
 
     const unsubscribers: Array<() => void> = [];
+    let cleaned = false;
+    let detached = false;
+    let expiryTimer: NodeJS.Timeout | undefined;
+    let output!: BoundedWebSocketOutput;
+    const detach = (): void => {
+      if (detached) return;
+      detached = true;
+      if (expiryTimer) clearTimeout(expiryTimer);
+      for (const unsub of unsubscribers) unsub();
+    };
+    const cleanup = (): void => {
+      if (cleaned) return;
+      cleaned = true;
+      detach();
+      this.activeSockets.delete(ws);
+      output.closed();
+    };
+    output = new BoundedWebSocketOutput(ws, WEBSOCKET_OUTPUT_LIMITS, detach);
+    this.activeSockets.set(ws, output);
+    ws.on('ping', data => output.pong(data));
     for (const eventName of telemetryEvents) {
       const unsub = this.eventBus.on(eventName, (data: EventMap[typeof eventName]) => {
         if (ws.readyState !== WebSocket.OPEN) return;
         const correlation = resolveTelemetryCorrelation(eventName, data);
         const sanitized = sanitizeAdminTelemetryPayload(eventName, data);
-        ws.send(JSON.stringify({
+        output.send(JSON.stringify({
           type: eventName,
           timestamp: Date.now(),
           correlation,
@@ -241,23 +296,19 @@ export class AdminServerTelemetryTransport {
       unsubscribers.push(unsub);
     }
 
-    const expiryTimer = expiresAtSeconds === undefined
+    expiryTimer = expiresAtSeconds === undefined
       ? undefined
-      : setTimeout(() => ws.close(1008, 'Fleet capability expired'), Math.max(
+      : setTimeout(() => output.close(1008, 'Fleet capability expired'), Math.max(
           0,
           (expiresAtSeconds * 1_000) - Date.now(),
         ));
     expiryTimer?.unref();
 
-    const cleanup = (): void => {
-      if (expiryTimer) clearTimeout(expiryTimer);
-      for (const unsub of unsubscribers) {
-        unsub();
-      }
-    };
-
     ws.on('close', cleanup);
-    ws.on('error', cleanup);
+    ws.on('error', () => {
+      detach();
+      if (ws.readyState !== WebSocket.CLOSED) ws.terminate();
+    });
   }
 }
 

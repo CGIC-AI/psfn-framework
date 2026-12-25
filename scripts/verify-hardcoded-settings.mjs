@@ -2,7 +2,7 @@
 // verify-hardcoded-settings
 //
 // Fail-closed gate that prevents NEW hardcoded tuning/policy values from
-// accreting in production source (`src/`) without being either:
+// accreting in production source (`src/` and `apps/satellite-hub/src/`) without being either:
 //   (a) migrated into an owned setting (settings contract + owner-file
 //       validation + Garden exposure + tests — the settings ownership chain),
 //   or
@@ -175,7 +175,7 @@ export function verifyHardcodedSettings(root) {
 
 const BASELINE_HEADER = {
   $comment: [
-    'Inventory of hardcoded tuning/policy values in src/ that are intentionally',
+    'Inventory of hardcoded tuning/policy values in root and Satellite Hub production source that are intentionally',
     'code-owned or acknowledged migration debt (NOT owned by the settings contract).',
     'Generated + reviewed baseline',
     'for scripts/verify-hardcoded-settings.mjs. The gate fails when a NEW matching',

@@ -1,4 +1,6 @@
-import fs from "node:fs";
+import { HubResources } from "./transport-resources.js";
+import { hubConsole as console } from "../shared/private-log.js";
+import { privateDirectory } from "../shared/private-artifacts.js";
 
 import { loadHubConfig, resolveProjectRoot } from "../shared/env.js";
 import {
@@ -32,18 +34,16 @@ import { HubControlServer, type HubWorldControlPort } from "./home-assistant/con
 async function main(): Promise<void> {
   const projectRoot = resolveProjectRoot();
   const config = loadHubConfig(projectRoot);
+  const resources = new HubResources(config.limits);
   // Transport selection is explicit and defaults to the Phase 1 poll, so a
   // deployment whose world fronts only the stdio MCP door keeps working when
   // this Hub learns to speak MCPL.
   const eidoverseTransport = loadEidoverseMcpTransport();
   const eidoverseConfig = eidoverseTransport === "poll" ? loadEidoverseMcpConfig() : null;
   const eidoverseMcplConfig = eidoverseTransport === "mcpl" ? loadEidoverseMcplConfig() : null;
-  fs.mkdirSync(config.artifactsRoot, { recursive: true });
-  const homeAssistant = config.homeAssistant ? new HomeAssistantClient(config.homeAssistant) : null;
-  const hubLogger = {
-    info: (message: string) => console.info(message),
-    warn: (message: string) => console.warn(message),
-  };
+  privateDirectory(config.artifactsRoot);
+  const homeAssistant = config.homeAssistant ? new HomeAssistantClient(config.homeAssistant, undefined, config.limits) : null;
+  const hubLogger = console;
   const eidoverse = eidoverseConfig
     ? new EidoverseMcpClient(eidoverseConfig, resolveEidoverseCredentialFromEnv, {
         logger: hubLogger,
@@ -52,6 +52,7 @@ async function main(): Promise<void> {
   const eidoverseMcpl = eidoverseMcplConfig
     ? new EidoverseMcplClient(eidoverseMcplConfig, resolveEidoverseCredentialFromEnv, {
         logger: hubLogger,
+        limits: config.limits,
       })
     : null;
   // The body runner reaches its tools through a narrow structural port, so it
@@ -61,7 +62,7 @@ async function main(): Promise<void> {
   const eidoverseBody = eidoverseTools
     && claimGrantsEidoverseBodyActions(config.psfn.satelliteClaim)
     ? new EidoverseBodyRunner(loadEidoverseBodyRunnerConfig(), eidoverseTools, {
-        logger: { warn: (message) => console.warn(message) },
+        logger: hubLogger,
       })
     : null;
   // Snapshot works on either transport. Each one names the URL its origin may
@@ -92,10 +93,11 @@ async function main(): Promise<void> {
   const eidoverseSnapshot = eidoverseSnapshotConfig
     ? new EidoverseSnapshotSource(eidoverseSnapshotConfig, {
         artifactsRoot: config.artifactsRoot,
-        logger: { warn: (message) => console.warn(message) },
+        logger: hubLogger,
       })
     : null;
   const server = new RealtimeHubServer(config, {
+    resources,
     eidoverse: eidoverseMcplConfig && eidoverseMcpl
       ? {
           worldName: eidoverseMcplConfig.worldName,
@@ -132,7 +134,8 @@ async function main(): Promise<void> {
       }, { logger: hubLogger })
     : eidoverseConfig && eidoverse
       ? createEidoverseProductionWakeLifecycle(eidoverse, server, eidoverseConfig, {
-          logger: { warn: (message) => console.warn(message) },
+          resources,
+          logger: hubLogger,
         })
       : null;
   // The control port carries the companion's own world-avatar surface whenever
@@ -160,38 +163,33 @@ async function main(): Promise<void> {
       await server.start();
     }
   } catch (error) {
-    await Promise.allSettled([
-      control?.close(),
-      homeAssistant?.close(),
-      eidoverseBody?.close(),
-      eidoverseProduction ? eidoverseProduction.close() : server.close(),
-    ]);
+    await resources.shutdown([
+      () => control?.close(),
+      () => homeAssistant?.close(),
+      () => eidoverseBody?.close(),
+      () => eidoverseProduction ? eidoverseProduction.close() : server.close(),
+    ]).catch(() => undefined);
     throw error;
   }
-  console.log(`TS hub listening on ws://${config.bindHost}:${config.port}/`);
+  console.info("hub.listen", { port: config.port });
   if (control) {
-    console.log(`Hub control listening on http://${config.control?.bindHost}:${config.control?.port}/internal/v1/`);
+    console.info("hub.control.listen", { port: config.control?.port });
   }
 
   let stopping = false;
   const stop = async (): Promise<void> => {
     if (stopping) return;
     stopping = true;
-    const results = await Promise.allSettled([
-      control?.close(),
-      homeAssistant?.close(),
-      eidoverseBody?.close(),
-      eidoverseProduction ? eidoverseProduction.close() : server.close(),
+    await resources.shutdown([
+      () => control?.close(),
+      () => homeAssistant?.close(),
+      () => eidoverseBody?.close(),
+      () => eidoverseProduction ? eidoverseProduction.close() : server.close(),
     ]);
-    const errors = results
-      .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-      .map((result) => result.reason);
-    if (errors.length > 0) {
-      throw new AggregateError(errors, "Satellite Hub shutdown failed");
-    }
   };
-  process.once("SIGINT", () => { void stop(); });
-  process.once("SIGTERM", () => { void stop(); });
+  const requestStop = () => { void stop().catch((error) => { console.error("Hub shutdown failed", error); process.exitCode = 1; }); };
+  process.once("SIGINT", requestStop);
+  process.once("SIGTERM", requestStop);
 }
 
 main().catch((error) => {

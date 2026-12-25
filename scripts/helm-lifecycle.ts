@@ -17,6 +17,7 @@ import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { parseEnv } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { assertDistinctCredentials, assertStrongCredential } from '../src/shared/security/credentials.js';
 import {
   assertCompletedPersistedTurn,
   composeApiPrincipalId,
@@ -318,7 +319,7 @@ export function loadHelmContext(): HelmContext {
     apiPort,
     gardenPort,
     apiBase: `http://127.0.0.1:${apiPort}`,
-    gardenBase: `${nativeGarden ? 'https' : 'http'}://127.0.0.1:${gardenPort}`,
+    gardenBase: env.ADMIN_PUBLIC_ORIGIN || `${nativeGarden ? 'https' : 'http'}://127.0.0.1:${gardenPort}`,
     ...(k3dCluster ? { k3dCluster } : {}),
     nativeGarden,
     publishTailnet,
@@ -337,7 +338,11 @@ function kubectl(context: HelmContext, args: string[], options: Parameters<typeo
 }
 
 function applyKubernetesObject(context: HelmContext, value: unknown): void {
-  kubectl(context, ['apply', '-f', '-'], { input: `${JSON.stringify(value)}\n`, capture: true });
+  const secret = record(value)?.kind === 'Secret';
+  const result = kubectl(context, ['apply', '-f', '-'], {
+    input: `${JSON.stringify(value)}\n`, capture: true, allowFailure: secret,
+  });
+  if (secret && result.status !== 0) fail('Kubernetes Secret apply failed; response details suppressed to protect credentials.');
 }
 
 function ensureNamespace(context: HelmContext): void {
@@ -383,15 +388,25 @@ function decodeSecretData(value: unknown): Record<string, string> | undefined {
 }
 
 function existingSecret(context: HelmContext, name: string): Record<string, string> | undefined {
-  const result = kubectl(context, ['get', 'secret', name, '-o', 'json'], {
+  const result = kubectl(context, ['get', 'secret', name, '--ignore-not-found', '-o', 'json'], {
     capture: true,
     allowFailure: true,
   });
-  return result.status === 0 ? decodeSecretData(JSON.parse(result.stdout) as unknown) : undefined;
+  if (result.status !== 0) fail('Cannot read existing Kubernetes credentials; refusing to generate replacement secrets.');
+  if (!result.stdout.trim()) return undefined;
+  try {
+    const data = decodeSecretData(JSON.parse(result.stdout) as unknown);
+    if (!data) fail('invalid secret data');
+    return data;
+  } catch {
+    fail('Cannot decode existing Kubernetes credentials; refusing to generate replacement secrets.');
+  }
 }
 
 function retained(existing: Record<string, string> | undefined, key: string): string {
-  return existing?.[key]?.trim() || randomBytes(32).toString('hex');
+  const value = existing?.[key] ?? randomBytes(32).toString('hex');
+  assertStrongCredential(value, key);
+  return value;
 }
 
 function deriveRoleProof(hmacKey: string, role: string, companionId: string): string {
@@ -403,7 +418,7 @@ function deriveRoleProof(hmacKey: string, role: string, companionId: string): st
 function resolveSecrets(context: HelmContext): RuntimeSecrets {
   const app = existingSecret(context, context.appSecret);
   const postgres = existingSecret(context, context.postgresSecret);
-  return {
+  const secrets = {
     apiKey: retained(app, 'API_KEY'),
     adminToken: retained(app, 'ADMIN_TOKEN'),
     hmacKey: retained(app, 'GATEWAY_SESSION_HMAC_KEY'),
@@ -412,14 +427,16 @@ function resolveSecrets(context: HelmContext): RuntimeSecrets {
     companionPassword: retained(postgres, 'companion-database-password'),
     sharedPassword: retained(postgres, 'shared-migration-database-password'),
   };
+  assertDistinctCredentials({ ...secrets, providerApiKey: context.providerApiKey });
+  return secrets;
 }
 
 function stageSecrets(context: HelmContext): void {
   const secrets = resolveSecrets(context);
   const postgresHost = `${context.release}-postgres`;
-  const adminUrl = `postgresql://postgres:${secrets.postgresPassword}@${postgresHost}:5432/psfn`;
-  const companionUrl = `postgresql://companion_main_runtime:${secrets.companionPassword}@${postgresHost}:5432/psfn`;
-  const sharedUrl = `postgresql://shared_schema_migration:${secrets.sharedPassword}@${postgresHost}:5432/psfn`;
+  const adminUrl = `postgresql://postgres:${encodeURIComponent(secrets.postgresPassword)}@${postgresHost}:5432/psfn`;
+  const companionUrl = `postgresql://companion_main_runtime:${encodeURIComponent(secrets.companionPassword)}@${postgresHost}:5432/psfn`;
+  const sharedUrl = `postgresql://shared_schema_migration:${encodeURIComponent(secrets.sharedPassword)}@${postgresHost}:5432/psfn`;
   applyKubernetesObject(context, {
     apiVersion: 'v1',
     kind: 'Secret',
@@ -537,7 +554,9 @@ function helmSetArgs(context: HelmContext): string[] {
     ['postgres.auth.username', 'postgres'],
     ['postgres.auth.existingSecret', context.postgresSecret],
     ['postgres.restoreVerify.roles.companionSchemaOwners[0]', 'companion_main_runtime'],
-    ['ingress.garden.host', context.nativeGarden ? '' : 'psfn-garden.local'],
+    ['gardenBrowser.publicOrigin', context.env.ADMIN_PUBLIC_ORIGIN ?? ''],
+    ['ingress.garden.host', context.env.ADMIN_PUBLIC_ORIGIN ? new URL(context.env.ADMIN_PUBLIC_ORIGIN).hostname : 'psfn-garden.local'],
+    ['ingress.garden.tls.secretName', context.env.ADMIN_TLS_SECRET_NAME ?? ''],
   ];
   const booleans: Array<[string, boolean]> = [
     ['fleet.enabled', false],
@@ -550,12 +569,14 @@ function helmSetArgs(context: HelmContext): string[] {
     ['ingress.enabled', context.nativeGarden],
     ['ingress.gateway.enabled', false],
     ['ingress.garden.enabled', context.nativeGarden],
+    ['ingress.garden.tls.enabled', context.nativeGarden],
     ['hostPorts.gatewayApi.enabled', false],
     ['hostPorts.garden.enabled', false],
   ];
   return [
     ...strings.flatMap(([name, value]) => ['--set-string', `${name}=${value}`]),
     ...booleans.flatMap(([name, value]) => ['--set', `${name}=${String(value)}`]),
+    '--set-json', `gardenBrowser.trustedProxyAddresses=${JSON.stringify(context.env.ADMIN_TRUSTED_PROXY_ADDRESSES?.split(',').map(value => value.trim()) ?? [])}`,
   ];
 }
 
@@ -670,18 +691,16 @@ async function requestGarden(
       timeoutMs,
       ...(input.token ? { token: input.token } : {}),
       ...(input.cookie ? { cookie: input.cookie } : {}),
+      ...(context.env.ADMIN_PUBLIC_ORIGIN ? { publicOrigin: context.env.ADMIN_PUBLIC_ORIGIN } : {}),
     });
   }
   const response = await fetch(`${context.gardenBase}${path}`, {
     method: input.method,
     redirect: 'manual',
-    ...(input.token
-      ? {
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ token: input.token }),
-        }
-      : {}),
-    ...(input.cookie ? { headers: { Cookie: input.cookie } } : {}),
+    headers: {
+      ...(input.token ? { Authorization: `Bearer ${input.token}` } : {}),
+      ...(input.cookie ? { Cookie: input.cookie } : {}),
+    },
     signal: AbortSignal.timeout(timeoutMs),
   });
   const text = await response.text();
@@ -840,16 +859,8 @@ async function doctor(context: HelmContext): Promise<void> {
   if (!gardenHealth.ok || record(gardenHealthBody)?.status !== 'ok') {
     fail(`Garden health failed (HTTP ${gardenHealth.status}).`);
   }
-  const login = await requestGarden(context, '/login', {
-    method: 'POST',
-    token: secrets.ADMIN_TOKEN,
-  });
-  const cookie = login.setCookie?.split(';', 1)[0];
-  if (login.status !== 302 || !cookie?.includes('psfn_token=')) {
-    fail(`Garden rejected the runtime Secret token (HTTP ${login.status}).`);
-  }
   const dashboard = await requestGarden(context, '/', {
-    cookie,
+    token: secrets.ADMIN_TOKEN,
   });
   const body = dashboard.text;
   if (!dashboard.ok || !body.toLowerCase().includes('<!doctype html')) {

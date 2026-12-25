@@ -77,7 +77,17 @@ npm run helm:token        # explicitly print the Garden login token
 npm run helm:down         # scale to zero and retain persistent state
 ```
 
-Garden defaults to `http://127.0.0.1:10053/login`; the API defaults to
+Standalone Garden requires an explicit HTTPS proxy: set `ADMIN_PUBLIC_ORIGIN`
+and `ADMIN_TRUSTED_PROXY_ADDRESSES` (or the corresponding `gardenBrowser` chart
+values). Native ingress also needs `ADMIN_TLS_SECRET_NAME`, an existing TLS
+Secret for the exact Garden host. Doctors use bearer authentication through the
+configured public origin. See [Garden browser sessions](../../../docs/security/garden-browser-sessions.md).
+Keep `workloads.garden.replicaCount=1`: standalone browser challenges, sessions,
+and revocation are process-local, so the chart rejects other counts. Multiple
+standalone replicas or a horizontal autoscaler require a shared session authority
+that this chart does not provide.
+
+The local Garden forwarding port defaults to `127.0.0.1:10053`; the API defaults to
 `http://127.0.0.1:10054/v1`. Override the local ports with
 `PSFN_GARDEN_PORT` and `PSFN_API_PORT`. Override the default `psfn`
 namespace/release with `PSFN_HELM_NAMESPACE` and `PSFN_HELM_RELEASE`.
@@ -97,11 +107,77 @@ when absent, so an upgrade does not overwrite changes made through Garden.
 ## Advanced chart use
 
 Direct `helm install` is an advanced integration boundary. The default values
-contain empty/placeholder secret inputs and expect the named owner ConfigMap;
+contain empty secret inputs and fail rendering or installation until credentials
+are supplied. `secrets.allowMissingRequired=true` is rejected. They also expect
+the named owner ConfigMap;
 the supported lifecycle creates those objects without leaking credential values
 into Helm history. Operators who bypass it must provide an existing Secret and
 owner ConfigMap, pin the application image, preserve all volume-retention rules,
 and independently satisfy the tenancy and mTLS contracts.
+
+The chart and runtime share `files/credential-policy.json`: credentials require
+32–512 printable ASCII characters, at least 12 distinct characters, and no
+published placeholders or repeated patterns. Generate each role independently
+with 32 cryptographically random bytes (the lifecycle uses 64 hexadecimal
+characters). API, administrator, HMAC, backup, worker, satellite, database and
+cache credentials must not be reused across roles. Inline third-party credentials
+also receive the strength and separation checks. An offline render can validate
+an existing Secret reference, but cannot inspect its contents; runtime startup
+and lifecycle validation still apply to credentials read from it.
+
+Every `secrets.keys` entry must select a distinct Secret data key, including
+optional provider/channel credentials, testing-harness authentication, Home
+Assistant, Hub credentials, and `satelliteApiKeys` (the combined Hub and extra
+satellite key list). This also applies to existing Secrets: custom key names
+are supported, but one data key cannot supply multiple credential roles.
+The same separation applies across application, PostgreSQL, Redis, bootstrap,
+Fleet, Voxta, custom `extraEnv` Secret references, and subordinate references
+when their Secret name and key coincide. TLS private-key tuples are reserved
+for their certificate identities. This inventory is evaluated after existing
+Secret names, key overrides, and per-companion database URL defaults resolve.
+PostgreSQL password and URL keys must differ. The runtime database URL may be
+shared by its consumers (including the bootstrap companion URL); references
+to different Secret names may use identical key spelling.
+Voxta's `satelliteHub.voxta.authTokenSecretRef` must select its own credential:
+never select an administrator, API, HMAC, backup, database, satellite, provider,
+Eidoverse, Fleet, or TLS private-key tuple. Prefer a dedicated external Secret.
+A shared existing app Secret may hold the distinct key selected by
+`secrets.keys.voxtaAuthToken` (default `VOXTA_AUTH_TOKEN`). For nonproduction
+chart-owned Secrets, `secrets.values.voxtaAuthToken` supplies that role and
+receives the same strength and value-distinctness checks as other credentials;
+set the Voxta reference to the rendered app Secret and that key explicitly.
+External Secret contents remain opaque to an offline render: distinct tuples
+must also contain independently generated values. Errors name roles and fields,
+without including Secret key names or values.
+
+Credential environment names (`provider.envName`, Eidoverse `tokenRef`, and
+`fleetAuth.credentialEnv`) must not alias another credential role or a managed
+or security-sensitive variable. Distinct custom names remain supported.
+`extraEnv` cannot replace chart-managed, security-sensitive or custom credential bindings, nor
+repeat a name. On upgrade, move any such overrides to their dedicated chart
+settings (for example `fleetAuth.testingHarnessGardenVerifierEnabled`) and
+give each external credential its own key and environment name.
+PostgreSQL URLs must not carry routing or authentication query overrides such
+as `?password=`; encoded parameter names are rejected too. Non-authentication
+options such as `application_name` and `sslmode` remain supported.
+Serialized HMAC rotation keys are checked against other credential roles at
+startup. Trimmed version labels must match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`;
+JavaScript prototype-property names are forbidden. Duplicate version labels
+fail. Multiple labels may retain the same HMAC key during migration, but no
+rotation key may reuse an API, administrator or other role's credential.
+
+Lint and render checks use an explicit non-production fixture containing only
+external Secret references:
+
+```bash
+helm lint deploy/helm/psfn -f scripts/fixtures/helm-nonproduction-values.yaml
+npm run verify:chart-render
+```
+
+The render verifier generates fresh temporary credentials for scenarios that
+test chart-created Secrets. Never install the fixture into a real deployment.
+For upgrades from placeholder or weak credentials, follow the staged rotation
+procedure in [operations](../../../docs/operations.md#credential-migration).
 
 The chart contains advanced fleet, ingress, Redis, Satellite Hub, Kubernetes
 self-management, and observer-eval values for operator-owned deployments. They

@@ -276,6 +276,7 @@ async function runSystemVoiceTurn(params: {
   const context: VoiceWebSocketRuntimeContext = {
     request,
     principal: INSECURE_LOCAL_API_PRINCIPAL,
+    credentialSource: 'insecure_local',
   };
   const detach = runtime.attach(connection, context);
   const sessionId = `voice-session-${Date.now()}`;

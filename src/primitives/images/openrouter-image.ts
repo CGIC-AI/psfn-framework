@@ -9,6 +9,12 @@ import type {
   ImageMode,
   ImageRuntimeConfig,
 } from './types.js';
+import {
+  fetchImageProviderJson,
+  IMAGE_PROVIDER_INLINE_RESPONSE_MAX_BYTES,
+  IMAGE_PROVIDER_RESULT_MAX_ASSETS,
+} from './provider-response.js';
+import { validateImageResultAsset } from './asset-validation.js';
 
 /**
  * OpenRouter image generation (s5b89). The model comes only from models.json
@@ -31,10 +37,13 @@ export class OpenRouterImageError extends Error {
 }
 
 const OUTPUT_FORMATS = new Set(['png', 'jpeg', 'webp']);
-const MEDIA_TYPE_PATTERN = /^image\/[a-z0-9.+-]+$/u;
-const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/u;
+const OPENROUTER_IMAGE_API_BASE_URL = 'https://openrouter.ai/api/v1';
+const OPENROUTER_IMAGE_ENDPOINT = `${OPENROUTER_IMAGE_API_BASE_URL}/images`;
+const OPENROUTER_IMAGE_ORIGIN = 'https://openrouter.ai';
+const OPENROUTER_IMAGE_TARGET: unique symbol = Symbol('OpenRouterImageTarget');
 
-export interface OpenRouterImageTarget {
+interface OpenRouterImageTarget {
+  readonly [OPENROUTER_IMAGE_TARGET]?: true;
   readonly modelId: string;
   readonly model: string;
   readonly endpoint: string;
@@ -60,6 +69,13 @@ export function resolveOpenRouterImageTarget(
       `Image model "${entry.id}" names provider "${entry.provider}", which is not an enabled providers.json OpenRouter entry with a credential reference`,
     );
   }
+  const normalizedApiBaseUrl = provider.apiBaseUrl.replace(/\/+$/u, '');
+  if (normalizedApiBaseUrl !== OPENROUTER_IMAGE_API_BASE_URL) {
+    throw new OpenRouterImageError(
+      'IMAGE_PROVIDER_NOT_CONFIGURED',
+      `Image provider "${provider.id}" must use the canonical OpenRouter image API base URL`,
+    );
+  }
   const apiKey = resolveInlineOrEnvCredential(undefined, config.credentialVault, provider.apiKeyRef.envName, env);
   if (!apiKey) {
     throw new OpenRouterImageError(
@@ -67,12 +83,17 @@ export function resolveOpenRouterImageTarget(
       `${provider.apiKeyRef.envName} is not configured for the openrouter image provider`,
     );
   }
-  return {
+  const target = {
     modelId: entry.id,
     model: entry.model,
-    endpoint: `${provider.apiBaseUrl.replace(/\/+$/u, '')}/images`,
+    endpoint: OPENROUTER_IMAGE_ENDPOINT,
     apiKey,
-  };
+  } as OpenRouterImageTarget;
+  Object.defineProperty(target, OPENROUTER_IMAGE_TARGET, {
+    value: true,
+    enumerable: false,
+  });
+  return Object.freeze(target);
 }
 
 function requestBody(
@@ -101,13 +122,23 @@ function parseImages(body: unknown): ImageGenerationResult['images'] {
   if (!isRecord(body) || !Array.isArray(body.data) || body.data.length === 0) {
     throw new OpenRouterImageError('IMAGE_PROVIDER_RESPONSE_INVALID', 'OpenRouter returned no images');
   }
+  if (body.data.length > IMAGE_PROVIDER_RESULT_MAX_ASSETS) {
+    throw new OpenRouterImageError(
+      'IMAGE_PROVIDER_RESPONSE_INVALID',
+      'OpenRouter returned too many images',
+    );
+  }
   return body.data.map((item) => {
     const mediaType = isRecord(item) && typeof item.media_type === 'string' ? item.media_type : 'image/png';
-    if (!isRecord(item) || typeof item.b64_json !== 'string' || !BASE64_PATTERN.test(item.b64_json)
-      || !MEDIA_TYPE_PATTERN.test(mediaType)) {
+    if (!isRecord(item) || typeof item.b64_json !== 'string') {
       throw new OpenRouterImageError('IMAGE_PROVIDER_RESPONSE_INVALID', 'OpenRouter returned a malformed image');
     }
-    return { url: `data:${mediaType};base64,${item.b64_json}`, contentType: mediaType };
+    const url = `data:${mediaType};base64,${item.b64_json}`;
+    try {
+      return validateImageResultAsset({ url, contentType: mediaType });
+    } catch {
+      throw new OpenRouterImageError('IMAGE_PROVIDER_RESPONSE_INVALID', 'OpenRouter returned a malformed image');
+    }
   });
 }
 
@@ -117,20 +148,44 @@ export async function runOpenRouterImage(input: {
   readonly params: ImageCreateParams | ImageEditParams;
   readonly fetchImpl: typeof fetch;
 }): Promise<ImageGenerationResult> {
+  if (
+    input.target[OPENROUTER_IMAGE_TARGET] !== true
+    || input.target.endpoint !== OPENROUTER_IMAGE_ENDPOINT
+    || !Object.isFrozen(input.target)
+  ) {
+    throw new OpenRouterImageError(
+      'IMAGE_PROVIDER_NOT_CONFIGURED',
+      'OpenRouter image target is not canonical',
+    );
+  }
   if (input.params.model) {
     throw new OpenRouterImageError(
       'IMAGE_MODEL_NOT_SUPPORTED',
       `Fal catalog model "${input.params.model}" cannot run on the openrouter image provider; omit model`,
     );
   }
-  const response = await input.fetchImpl(input.target.endpoint, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${input.target.apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(requestBody(input.mode, input.target.model, input.params)),
-  });
+  let response;
+  try {
+    response = await fetchImageProviderJson({
+      fetchImpl: input.fetchImpl,
+      input: OPENROUTER_IMAGE_ENDPOINT,
+      approvedOrigin: OPENROUTER_IMAGE_ORIGIN,
+      init: {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${input.target.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(requestBody(input.mode, input.target.model, input.params)),
+      },
+      maxBytes: IMAGE_PROVIDER_INLINE_RESPONSE_MAX_BYTES,
+    });
+  } catch {
+    throw new OpenRouterImageError(
+      'IMAGE_PROVIDER_RESPONSE_INVALID',
+      'OpenRouter returned an invalid image response',
+    );
+  }
   if (!response.ok) {
     throw new OpenRouterImageError(
       'IMAGE_PROVIDER_RESPONSE_INVALID',
@@ -139,7 +194,7 @@ export async function runOpenRouterImage(input: {
     );
   }
   const requestId = randomUUID();
-  const body = await response.json() as unknown;
+  const body = response.payload;
   const providerCostUsd = parseProviderCost(body);
   const images = parseImages(body).map((image, index) => ({
     ...image,

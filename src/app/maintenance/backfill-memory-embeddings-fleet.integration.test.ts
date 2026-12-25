@@ -31,8 +31,8 @@ const INTEGRATION_TIMEOUT_MS = 120_000;
 const CLI_TIMEOUT_MS = 60_000;
 const PRIMARY_SCHEMA = 'companion_repair_primary';
 const FOLLOWER_SCHEMA = 'companion_repair_follower';
-const PRIMARY_PASSWORD = 'repair-primary';
-const FOLLOWER_PASSWORD = 'repair-follower';
+const PRIMARY_PASSWORD = 'Rp7vK2mXq9LsT4wZb8NcH3yJf6Gd5Ea1';
+const FOLLOWER_PASSWORD = 'Fw3nD8tYk5RzB6hQm2VxC9pLs7Jg4Ue1';
 const PRIMARY_COMPANION_ID = '11111111-1111-4111-8111-111111111111';
 const FOLLOWER_COMPANION_ID = '22222222-2222-4222-8222-222222222222';
 // The seeded settings.json embeds with a 384-dimension local model.

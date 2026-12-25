@@ -6,8 +6,8 @@ import {
 } from './teardown-fleet-auth-grants.js';
 
 const URLS: Record<string, string> = {
-  shared: 'postgres://shared_owner:pw-shared@db.example.test:5432/psfn',
-  one: 'postgres://companion_one_runtime:pw-one@db.example.test:5432/psfn',
+  shared: 'postgres://shared_owner:pw-shared-3a91c47e0d5b26f8e1c94b07@db.example.test:5432/psfn',
+  one: 'postgres://companion_one_runtime:pw-one-8d24f6b0a1e93c57d2b6f190e5@db.example.test:5432/psfn',
 };
 
 function fleetConfig(overrides: Partial<SubstrateConfig> = {}): SubstrateConfig {

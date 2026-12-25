@@ -5,7 +5,6 @@ import * as net from 'node:net';
 import type * as https from 'node:https';
 import {
   JSONRPCServer,
-  JSONRPCClient,
   JSONRPCServerAndClient,
 } from 'json-rpc-2.0';
 import { DEFAULT_COMPANION_ID } from '../../core/identity/companion-naming.js';
@@ -14,6 +13,10 @@ import type { SubstrateMessage } from '../../shared/contracts/runtime.js';
 import type { GatewayRpcConnection } from './transport.js';
 import { GatewayInlineImageRetention } from './inline-image-retention.js';
 import { createSocketServer, createWebSocketRpcServer } from './transport.js';
+import { GatewayRpcSocketAdmission } from './transport-admission.js';
+import { GatewayConnectionWork } from './server/connection-work.js';
+import { GatewayRpcWorkBudget } from './server/work-budget.js';
+import { GatewayRpcClient } from './server/rpc-client.js';
 import {
   type RuntimeHealthResult,
   type OperatorAlertResult,
@@ -29,9 +32,9 @@ import type { ChannelPluginAccountRoute } from '../../channels/plugins/types.js'
 import type { SessionHmacKeyring } from '../../persistence/journals/journal-utils.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { createCompanionDisplayIdentityResolver } from '../../shared/companion-display-identity.js';
-import { toErrorMessage } from '../../shared/utils/errors.js';
 import { GatewayLLMRequestCancellation } from './llm-request-cancellation.js';
 import { GatewayMcpRequestCancellation } from './methods/mcp.js';
+import type { FilesystemSearchCancellation } from '../integrations/filesystem/search-cancellation.js';
 import { GatewayMcpInvocationAuthority } from './mcp/invocation-authority.js';
 import type { PolicyConfig } from './policy.js';
 import {
@@ -81,6 +84,7 @@ import { GatewayConnectionRpcMethods } from './server/rpc-method-registration.js
 import { GatewayAgentRequests } from './server/agent-request-routing.js';
 import { GatewayIcpInvalidationQueue } from './server/icp-invalidation-queue.js';
 import { GatewayConnectionAdmission } from './server/connection-admission.js';
+import { GatewayConnectionBudget } from './server/connection-budget.js';
 import {
   assertGatewayFleetScreeningAndDocks,
   assertGatewayTopologyOptions,
@@ -96,7 +100,6 @@ import {
 import type { GatewayConnectionStatus } from './server/connection-status.js';
 import {
   normalizeNdjsonFrameError,
-  summarizeFramePreview,
   validateJsonRpcFrame,
 } from './server/rpc-frame-validation.js';
 
@@ -115,8 +118,12 @@ export type {
 // ── Gateway Server Class ──
 
 export class GatewayServer {
+  private readonly filesystemSearchCancellationByConnection = new Map<GatewayRpcConnection, FilesystemSearchCancellation>();
+  private stopping = false;
   private rpcServer: net.Server | https.Server | null = null;
   private readonly connections = new Set<GatewayRpcConnection>();
+  private readonly workBudget = new GatewayRpcWorkBudget();
+  private readonly connectionWork = new Map<GatewayRpcConnection, GatewayConnectionWork>();
   private readonly rpcClients = new Map<GatewayRpcConnection, JSONRPCServerAndClient>();
   private readonly connectionStatuses = new Map<GatewayRpcConnection, GatewayConnectionStatus>();
   private readonly inlineImageRetentionByConnection = new Map<
@@ -168,6 +175,8 @@ export class GatewayServer {
   private readonly agentRequests: GatewayAgentRequests;
   private readonly icpInvalidations: GatewayIcpInvalidationQueue;
   private readonly connectionAdmission: GatewayConnectionAdmission;
+  private readonly connectionBudget: GatewayConnectionBudget;
+  private readonly pendingConnectionIdentities = new WeakSet<GatewayRpcConnection>();
 
   private companionDisplayLabel(companionId: string): string {
     return this.options.approvalParentLabelProvider?.(companionId)?.trim()
@@ -211,6 +220,7 @@ export class GatewayServer {
       inlineImageRetentionByConnection: this.inlineImageRetentionByConnection,
       llmRequestCancellationByConnection: this.llmRequestCancellationByConnection,
       mcpRequestCancellationByConnection: this.mcpRequestCancellationByConnection,
+      filesystemSearchCancellationByConnection: this.filesystemSearchCancellationByConnection,
       mcpInvocationAuthorityByConnection: this.mcpInvocationAuthorityByConnection,
       sessionHmacKeyring: this.sessionHmacKeyring,
       capabilityTierProvider: this.capabilityTierProvider,
@@ -218,7 +228,23 @@ export class GatewayServer {
       shardApprovalGrants: this.shardApprovalGrants,
       shardWorkloadRegistrar: this.shardWorkloadRegistrar,
       getRuntimeHealth: companionId => this.getRuntimeHealth(companionId),
-      identifyConnection: (conn, params) => this.connectionAdmission.identifyConnection(conn, params),
+      identifyConnection: async (conn, params) => {
+        this.pendingConnectionIdentities.add(conn);
+        try {
+          const result = await this.connectionAdmission.identifyConnection(conn, params);
+          if (!this.connections.has(conn) || !this.connectionBudget.reserve(conn, result.role, result.companionId)) {
+            throw new Error('Gateway connection identity slot is already occupied');
+          }
+          return result;
+        } catch (error) {
+          // A failed identify cannot retain a pending or persistent slot.
+          this.removeConnection(conn);
+          setImmediate(() => conn.destroy());
+          throw error;
+        } finally {
+          this.pendingConnectionIdentities.delete(conn);
+        }
+      },
       markConnectionReady: (conn, params) => this.connectionAdmission.markConnectionReady(conn, params),
       recordConnectionPosture: (conn, params) => this.connectionAdmission.recordConnectionPosture(conn, params),
       runtimeHealthTracker: this.runtimeHealthTracker,
@@ -245,6 +271,10 @@ export class GatewayServer {
     this.sessionHmacKeyring = options.sessionHmacKeyring;
     this.multiCompanion = options.multiCompanion ?? disabledGatewayMultiCompanionConfig();
     this.fleetCompanionIds = new Set(this.multiCompanion.fleetCompanionIds);
+    this.connectionBudget = new GatewayConnectionBudget(
+      this.multiCompanion.enabled,
+      this.multiCompanion.enabled ? this.fleetCompanionIds.size : 1,
+    );
     this.sharedWorkspaceReader = this.multiCompanion.enabled && this.multiCompanion.sharedWorkspacePath
       ? new SharedCompanionWorkspaceReader(this.multiCompanion.sharedWorkspacePath)
       : null;
@@ -572,22 +602,30 @@ export class GatewayServer {
   // ── Connection management ──
 
   start(): void {
+    this.stopping = false;
     const endpoint = this.options.gatewayRpcEndpoint ?? {
       kind: 'unix' as const,
       socketPath: this.options.socketPath,
     };
 
     this.rpcServer = endpoint.kind === 'unix'
-      ? createSocketServer(endpoint.socketPath, (conn) => this.registerConnection(conn))
+      ? createSocketServer(endpoint.socketPath, (conn) => this.registerConnection(conn), {
+          connectionLimits: { total: this.connectionBudget.total },
+        })
       : createWebSocketRpcServer({
           host: endpoint.host,
           port: endpoint.port,
           path: endpoint.path,
           tls: endpoint.tls,
+          connectionLimits: { total: this.connectionBudget.total },
         }, (conn) => this.registerConnection(conn));
   }
 
   private registerConnection(conn: GatewayRpcConnection): void {
+    if (this.stopping) {
+      conn.destroy();
+      return;
+    }
     log.info('Agent connected');
     this.connections.add(conn);
     this.connectionStatuses.set(conn, {
@@ -603,9 +641,13 @@ export class GatewayServer {
     });
     this.connectionLifecycle.appendConnectionTransition(conn, 'none', 'registering', 'connection_opened');
 
+    const rpcClient = new GatewayRpcClient((request) => {
+      if (!conn.send(request)) throw new Error('Gateway RPC outbound frame rejected');
+    });
     const serverAndClient = new JSONRPCServerAndClient(
-      new JSONRPCServer(),
-      new JSONRPCClient((request) => { conn.send(request); }),
+      new JSONRPCServer({ errorListener: () => log.error('Gateway RPC method execution failed') }),
+      rpcClient,
+      { errorListener: () => log.error('Gateway RPC message processing failed') },
     );
     this.rpcMethods.registerMethods(serverAndClient, conn);
     this.rpcClients.set(conn, serverAndClient);
@@ -615,60 +657,73 @@ export class GatewayServer {
 
     conn.on('frameError', (error: unknown) => {
       const frameError = normalizeNdjsonFrameError(error);
-      this.connectionAdmission.handleMalformedFrame(conn, 'ndjson', frameError.reason, frameError.preview);
+      this.connectionAdmission.handleMalformedFrame(conn, 'ndjson', frameError.reason);
     });
 
     conn.on('heartbeat', () => {
       this.connectionLifecycle.touchConnectionHealthcheck(conn);
     });
 
-    conn.onMessage((message) => {
-      void (async (): Promise<void> => {
-        if (!this.connections.has(conn)) {
-          return;
-        }
-        this.connectionLifecycle.touchConnectionHealthcheck(conn);
-        const validationError = validateJsonRpcFrame(message);
-        if (validationError) {
-          this.connectionAdmission.handleMalformedFrame(
-            conn,
-            'jsonrpc',
-            validationError,
-            summarizeFramePreview(message),
-          );
-          return;
-        }
-        const verdict = this.connectionAdmission.enforceCompanionFrameIdentity(conn, message as Record<string, unknown>);
-        if (verdict !== 'pass') {
-          return;
-        }
-        if (
-          !this.multiCompanion.enabled
-          && (message as Record<string, unknown>).method !== 'gateway.client.identify'
-        ) {
-          this.connectionLifecycle.transitionConnectionState(conn, 'ready', 'rpc_message_received');
-        }
-        const releaseInFlightHealthcheck = this.connectionLifecycle.beginInFlightHealthcheck(conn);
-        // json-rpc-2.0 receiveAndSend() payload param is typed as `any`; message is parsed JSON
+    const work = new GatewayConnectionWork(
+      this.workBudget,
+      async message => {
+        if (conn.destroyed || !this.connections.has(conn)) return;
+        // json-rpc-2.0 intentionally accepts parsed JSON as any.
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        try {
-          await serverAndClient.receiveAndSend(message as any);
-        } catch (error) {
-          const messageText = toErrorMessage(error);
-          this.connectionAdmission.handleMalformedFrame(
-            conn,
-            'jsonrpc',
-            `JSON-RPC receive/send failed: ${messageText}`,
-            summarizeFramePreview(message),
-          );
-        } finally {
-          releaseInFlightHealthcheck();
+        await serverAndClient.receiveAndSend(message as any);
+      },
+      () => this.connectionLifecycle.beginInFlightHealthcheck(conn),
+      () => {
+        log.error('Gateway RPC connection work limit or processing failure; closing connection');
+        this.removeConnection(conn);
+        conn.destroy();
+      },
+    );
+    this.connectionWork.set(conn, work);
+    conn.onMessage((message, serializedBytes) => {
+      if (!this.connections.has(conn)) {
+        return;
+      }
+      this.connectionLifecycle.touchConnectionHealthcheck(conn);
+      const validationError = validateJsonRpcFrame(message);
+      if (validationError) {
+        this.connectionAdmission.handleMalformedFrame(
+          conn,
+          'jsonrpc',
+          validationError,
+        );
+        return;
+      }
+      if (this.pendingConnectionIdentities.has(conn)
+        && (message as Record<string, unknown>).method !== 'gateway.client.identify') {
+        this.connectionAdmission.handleMalformedFrame(
+          conn,
+          'jsonrpc',
+          'JSON-RPC frame received before identity verification completed',
+        );
+        return;
+      }
+      const verdict = this.connectionAdmission.enforceCompanionFrameIdentity(conn, message as Record<string, unknown>);
+      if (verdict !== 'pass') {
+        return;
+      }
+      if (
+        !this.multiCompanion.enabled
+        && (message as Record<string, unknown>).method !== 'gateway.client.identify'
+      ) {
+        const status = this.connectionStatuses.get(conn);
+        if (!status || !this.connectionBudget.reserve(conn, status.role, status.companionId)) {
+          this.removeConnection(conn);
+          conn.destroy();
+          return;
         }
-      })().catch((handlingError: unknown) => {
-        log.error('Gateway connection message handling failed', {
-          error: toErrorMessage(handlingError),
-        });
-      });
+        this.connectionLifecycle.transitionConnectionState(conn, 'ready', 'rpc_message_received');
+      }
+      const bytes = serializedBytes ?? Buffer.byteLength(JSON.stringify(message), 'utf8');
+      const frame = message as Record<string, unknown>;
+      const control = rpcClient.expectsResponse(frame)
+        || frame.method === 'llm.cancel' || frame.method === 'mcp.cancel' || frame.method === 'fs.cancel';
+      work.accept(message, bytes, control);
     });
 
     conn.on('close', () => {
@@ -677,12 +732,13 @@ export class GatewayServer {
       this.removeConnection(conn);
     });
 
-    conn.on('error', (err) => {
-      const messageText = err instanceof Error ? err.message : String(err);
-      log.error('Connection error', { error: messageText });
+    conn.on('error', () => {
+      const messageText = 'Gateway RPC connection failed';
+      log.error('Connection error');
       this.connectionLifecycle.transitionConnectionState(conn, 'degraded', 'connection_error', messageText);
       this.connectionLifecycle.transitionConnectionState(conn, 'offline', 'connection_error', messageText);
       this.removeConnection(conn);
+      conn.destroy();
     });
   }
 
@@ -741,6 +797,10 @@ export class GatewayServer {
   }
 
   private removeConnection(conn: GatewayRpcConnection): void {
+    this.connectionWork.get(conn)?.close();
+    this.connectionWork.delete(conn);
+    this.rpcClients.get(conn)?.rejectAllPendingRequests('Gateway RPC connection closed');
+    this.connectionBudget.release(conn);
     // A crashed/restarted agent cannot leave a grant-bearing generation live.
     this.shardWorkloadRegistrar?.releaseConnection(conn);
     const status = this.connectionStatuses.get(conn);
@@ -757,10 +817,9 @@ export class GatewayServer {
         companionId: status.companionId,
       });
       void this.icpInvalidations.queueIcpInvalidation(status.companionId, 'peer_offline')
-        .catch((error: unknown) => {
+        .catch(() => {
           log.error('Failed to invalidate ICP permits after companion disconnect', {
             companionId: status.companionId,
-            error: toErrorMessage(error),
           });
         });
     }
@@ -772,14 +831,18 @@ export class GatewayServer {
     this.llmRequestCancellationByConnection.delete(conn);
     this.mcpRequestCancellationByConnection.get(conn)?.abortAll();
     this.mcpRequestCancellationByConnection.delete(conn);
+    const searches = this.filesystemSearchCancellationByConnection.get(conn);
+    // Retain an in-flight close so a concurrent server shutdown also joins it.
+    void searches?.close().then(() => {
+      this.filesystemSearchCancellationByConnection.delete(conn);
+    });
     this.mcpInvocationAuthorityByConnection.get(conn)?.clear();
     this.mcpInvocationAuthorityByConnection.delete(conn);
     const companionId = status?.companionId ?? this.options.companionId;
     if (companionId && this.options.mcpBroker) {
-      void this.options.mcpBroker.releaseCompanion(companionId).catch((error: unknown) => {
+      void this.options.mcpBroker.releaseCompanion(companionId).catch(() => {
         log.error('Failed to release MCP sessions after companion disconnect', {
           companionId,
-          error: toErrorMessage(error),
         });
       });
     }
@@ -876,6 +939,11 @@ export class GatewayServer {
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
+    for (const work of this.connectionWork.values()) work.close();
+    this.connectionWork.clear();
+    await Promise.all([...this.filesystemSearchCancellationByConnection.values()].map(searches => searches.close()));
+    this.filesystemSearchCancellationByConnection.clear();
     for (const retention of this.inlineImageRetentionByConnection.values()) {
       retention.clear();
     }
@@ -915,6 +983,7 @@ export class GatewayServer {
     this.companionMessageLane.clearDeliveryFailureReceipts();
 
     if (this.rpcServer) {
+      GatewayRpcSocketAdmission.closeServer(this.rpcServer);
       await new Promise<void>((resolve) => {
         this.rpcServer!.close(() => resolve());
       });

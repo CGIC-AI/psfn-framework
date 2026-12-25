@@ -1,11 +1,10 @@
 import { isRecord } from '../../shared/utils/types.js';
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { basename } from 'node:path';
 import type { AgentMessage } from '../../boundary/pi-agent/index.js';
 import type { Attachment } from '../../shared/contracts/runtime.js';
 import { createComponentLogger } from '../../shared/logger.js';
-import { isStrictSubpath, resolvePersonalImagesDir } from '../../persistence/layout.js';
-import { writeJsonAtomic } from '../../shared/utils/fs.js';
+import { resolvePersonalImagesDir } from '../../persistence/layout.js';
 import { IMAGE_PROVIDER_VALUES } from '../../shared/contracts/image-config-contracts.js';
 import type {
   ImageGenerationResult,
@@ -26,16 +25,23 @@ import {
 } from '../../shared/contracts/artifact-sensitivity.js';
 import {
   buildImageFileName,
-  deriveImageFileStem,
-  inferImageExtension,
 } from './file-naming.js';
 import { selectGeneratedImageAssetsForDelivery } from './delivery-selection.js';
+import { decodeInlineImageDataUrl } from './inline-image.js';
+import { IMAGE_PROVIDER_RESULT_MAX_ASSETS } from './provider-response.js';
+import {
+  getPreparedImageSourceUrl,
+  validateImageResultAssets,
+} from './asset-validation.js';
+import {
+  GENERATED_IMAGE_META_SUFFIX,
+  persistImageArtifactTransaction,
+} from './artifact-transaction.js';
 
 const log = createComponentLogger('ImageGeneratedMedia');
 // Live tool names first; retired names ('media', 'image_create', 'image_edit')
 // stay here only so old turn records can still attach generated files.
 const IMAGE_TOOL_NAMES = new Set(['generate_image', 'selfie_create', 'media', 'image_create', 'image_edit']);
-const GENERATED_IMAGE_META_SUFFIX = '.image-meta.json';
 
 export interface GeneratedImageGalleryContext {
   channelId?: string;
@@ -50,6 +56,17 @@ export interface GeneratedImageGalleryContext {
   /** Precomputed once so the durable sidecar and egress approval fingerprint are identical. */
   sensitivityClassification?: ArtifactSensitivityClassification;
 }
+
+/**
+ * Host capability that validates every provider image asset and snapshots its
+ * exact bytes as a data URL before delivery. DNS-pinned remote fetching and
+ * contained Personal Workspace reads stay host-owned; core only decodes the
+ * prepared inline bytes, so persistence and delivery never refetch.
+ */
+export type GeneratedImageAssetPreparer = (
+  images: readonly ImageResultAsset[],
+  options: Readonly<{ localPathRoot: string }>,
+) => Promise<ImageResultAsset[]>;
 
 interface CollectedImageGenerationResult {
   message: AgentMessage & {
@@ -145,8 +162,9 @@ function imageResultFromPendingDeliverable(
   if (!toolName || !IMAGE_TOOL_NAMES.has(toolName)) return null;
   const provider = normalizeImageProvider(deliverable.provider);
   if (provider !== 'fal') return null;
+  if ((deliverable.artifacts?.length ?? 0) > IMAGE_PROVIDER_RESULT_MAX_ASSETS) return null;
 
-  const images = (deliverable.artifacts ?? [])
+  const parsedImages = (deliverable.artifacts ?? [])
     .filter((artifact): artifact is PendingPaidDeliverableArtifact => (
       artifact.url.trim().length > 0
     ))
@@ -156,7 +174,13 @@ function imageResultFromPendingDeliverable(
       ...(artifact.fileName?.trim() ? { fileName: artifact.fileName.trim() } : {}),
       ...(artifact.localPath?.trim() ? { localPath: artifact.localPath.trim() } : {}),
     }));
-  if (images.length === 0) return null;
+  if (parsedImages.length === 0) return null;
+  let images: ImageResultAsset[];
+  try {
+    images = validateImageResultAssets(parsedImages);
+  } catch {
+    return null;
+  }
 
   const result: ImageGenerationResult = {
     provider,
@@ -218,8 +242,9 @@ function normalizeImageGenerationResult(parsed: unknown): ImageGenerationResult 
   if (!isRecord(parsed) || !Array.isArray(parsed.images)) {
     return null;
   }
+  if (parsed.images.length > IMAGE_PROVIDER_RESULT_MAX_ASSETS) return null;
 
-  const images = parsed.images
+  const parsedImages = parsed.images
     .filter((entry): entry is ImageResultAsset => isRecord(entry) && typeof entry.url === 'string')
     .map((entry) => ({
       url: entry.url.trim(),
@@ -235,7 +260,13 @@ function normalizeImageGenerationResult(parsed: unknown): ImageGenerationResult 
     }))
     .filter((entry) => entry.url.length > 0);
 
-  if (images.length === 0) {
+  if (parsedImages.length === 0) {
+    return null;
+  }
+  let images: ImageResultAsset[];
+  try {
+    images = validateImageResultAssets(parsedImages);
+  } catch {
     return null;
   }
   const provider = normalizeImageProvider(parsed.provider);
@@ -282,65 +313,6 @@ function resolveAttachmentName(storedPath: string, asset: ImageResultAsset): str
   const fileName = asset.fileName?.trim();
   if (fileName) return basename(fileName);
   return basename(storedPath);
-}
-
-async function persistImageAsset(params: {
-  asset: ImageResultAsset;
-  requestId?: string;
-  index: number;
-  storageDir: string;
-  fetchImpl: typeof fetch;
-}): Promise<Attachment> {
-  const { asset, requestId, index, storageDir, fetchImpl } = params;
-  const extension = inferImageExtension(asset.url, asset.contentType);
-  const fileStem = deriveImageFileStem(asset, requestId, index);
-  const existingLocalPath = asset.localPath?.trim();
-  if (existingLocalPath) {
-    return {
-      url: asset.url,
-      contentType: asset.contentType || 'image/png',
-      name: resolveAttachmentName(existingLocalPath, asset),
-      localPath: existingLocalPath,
-    };
-  }
-  const fileName = buildImageFileName(asset, requestId, index);
-  const storedPath = join(storageDir, fileName);
-
-  try {
-    const response = await fetchImpl(asset.url);
-    if (!response.ok) {
-      throw new Error(`download failed with ${response.status}`);
-    }
-    const buffer = Buffer.from(await response.arrayBuffer());
-    await writeFile(storedPath, buffer);
-    const responseContentType = response.headers.get('content-type')?.trim() || undefined;
-    return {
-      url: asset.url,
-      contentType: responseContentType || asset.contentType || 'image/png',
-      name: resolveAttachmentName(storedPath, asset),
-      localPath: storedPath,
-    };
-  } catch (error) {
-    log.warn('Failed to persist generated image locally; keeping remote asset only', {
-      url: asset.url,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return {
-      url: asset.url,
-      contentType: asset.contentType || 'image/png',
-      name: asset.fileName?.trim() || `${fileStem}${extension}`,
-    };
-  }
-}
-
-async function readExistingMetadata(path: string): Promise<Record<string, unknown>> {
-  try {
-    const parsed = JSON.parse(await readFile(`${path}${GENERATED_IMAGE_META_SUFFIX}`, 'utf-8')) as unknown;
-    if (isRecord(parsed)) return parsed;
-  } catch {
-    // New generated image artifacts normally do not have sidecars yet.
-  }
-  return {};
 }
 
 const EMBODIMENT_VERDICTS = new Set(['same_me', 'drifted', 'different_person']);
@@ -390,7 +362,7 @@ function cleanContext(context: GeneratedImageGalleryContext | undefined): Record
   return Object.keys(clean).length > 0 ? clean : undefined;
 }
 
-async function writeGeneratedImageGalleryMetadata(params: {
+function buildGeneratedImageGalleryMetadata(params: {
   localPath: string;
   asset: ImageResultAsset;
   attachment: Attachment;
@@ -398,21 +370,17 @@ async function writeGeneratedImageGalleryMetadata(params: {
   message: CollectedImageGenerationResult['message'];
   index: number;
   context?: GeneratedImageGalleryContext;
-}): Promise<void> {
+}): Record<string, unknown> {
   const { localPath, asset, attachment, result, message, index, context } = params;
-  const existing = await readExistingMetadata(localPath);
   const conversation = cleanContext(context);
   const embodiment = embodimentFromToolDetails(message.details);
   const sensitivityClassification = context?.sensitivityClassification
     ?? classifyArtifactSensitivity(context?.sensitivitySources ?? []);
   const contentType = attachment.contentType || asset.contentType || 'image/png';
   const artifactRefId = result.requestId || message.toolCallId || attachment.name;
-  const base: Record<string, unknown> = {
-    ...existing,
+  return {
     schemaVersion: 1,
-    createdAt: typeof existing.createdAt === 'string' && existing.createdAt.trim()
-      ? existing.createdAt
-      : new Date().toISOString(),
+    createdAt: new Date().toISOString(),
     provider: result.provider,
     mode: result.mode,
     ...(result.model ? { model: result.model } : {}),
@@ -420,7 +388,7 @@ async function writeGeneratedImageGalleryMetadata(params: {
     ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
     ...(result.requestId ? { requestId: result.requestId } : {}),
     imageIndex: index,
-    originalUrl: asset.url,
+    originalUrl: getPreparedImageSourceUrl(asset),
     contentType,
     ...(asset.fileName ? { providerFileName: asset.fileName } : {}),
     sourceToolName: message.toolName,
@@ -429,20 +397,14 @@ async function writeGeneratedImageGalleryMetadata(params: {
     ...(embodiment ? { embodiment } : {}),
     sensitivityClassification,
     artifactRefs: [
-      ...(
-        Array.isArray(existing.artifactRefs)
-          ? existing.artifactRefs
-          : []
-      ),
       {
         kind: 'shared_image',
         refId: artifactRefId,
-        url: asset.url,
+        url: getPreparedImageSourceUrl(asset),
         localPath,
       },
     ],
   };
-  writeJsonAtomic(`${localPath}${GENERATED_IMAGE_META_SUFFIX}`, base);
 }
 
 export async function readGeneratedImageSensitivityClassifications(
@@ -549,7 +511,8 @@ export async function collectGeneratedImageAttachments(params: {
   turnMessages: AgentMessage[];
   /** Authenticated companion Personal Workspace, never companion runtime data. */
   personalFilesDir: string;
-  fetchImpl?: typeof fetch;
+  /** Absent preparation fails closed: no generated image is delivered. */
+  prepareAssets: GeneratedImageAssetPreparer | null;
   galleryContext?: GeneratedImageGalleryContext;
   paidDeliverables?: readonly PendingPaidDeliverable[];
 }): Promise<Attachment[]> {
@@ -588,80 +551,88 @@ export async function collectGeneratedImageAttachments(params: {
     return [];
   }
 
-  const selectedAssets = selectGeneratedImageAssetsForDelivery({
-    imageResults,
-    turnMessages: params.turnMessages,
-  });
-  const needsStorage = imageResults.some(result => (
-    result.result.images.some(asset => !asset.localPath?.trim())
-  ));
-  let storageDir = '';
-  if (needsStorage) {
-    const now = new Date();
-    const dateDir = [
-      now.getUTCFullYear().toString().padStart(4, '0'),
-      (now.getUTCMonth() + 1).toString().padStart(2, '0'),
-      now.getUTCDate().toString().padStart(2, '0'),
-    ].join('-');
-    storageDir = join(resolvePersonalImagesDir(params.personalFilesDir), dateDir);
-    await mkdir(storageDir, { recursive: true });
+  const prepareAssets = params.prepareAssets;
+  if (!prepareAssets) {
+    log.warn('Generated image results were withheld because no asset preparer is wired', {
+      resultCount: imageResults.length,
+    });
+    return [];
   }
-
-  const fetchImpl = params.fetchImpl ?? fetch;
   const personalImagesRoot = resolvePersonalImagesDir(params.personalFilesDir);
-  const attachments: Attachment[] = [];
-  for (const { message, result } of imageResults) {
-    for (const [index, asset] of result.images.entries()) {
-      let verifiedAsset = asset;
-      if (asset.localPath?.trim()) {
-        let canonicalRoot: string;
-        let canonicalAsset: string;
-        try {
-          [canonicalRoot, canonicalAsset] = await Promise.all([
-            realpath(personalImagesRoot),
-            realpath(asset.localPath.trim()),
-          ]);
-        } catch (error) {
-          throw new Error(`Generated image localPath must be an existing Personal Workspace image: ${String(error)}`);
-        }
-        if (!isStrictSubpath(canonicalAsset, canonicalRoot)) {
-          throw new Error('Generated image localPath escapes the authenticated companion Personal Workspace image root');
-        }
-        // Never pass a mutable symlink alias to downstream channel delivery or
-        // metadata writers after validating its target.
-        verifiedAsset = { ...asset, localPath: canonicalAsset };
-      }
-      const attachment = await persistImageAsset({
-        asset: verifiedAsset,
-        requestId: result.requestId,
-        index,
-        storageDir,
-        fetchImpl,
+  const deliverableImageResults: CollectedImageGenerationResult[] = [];
+  for (const entry of imageResults) {
+    try {
+      const images = await prepareAssets(entry.result.images, {
+        localPathRoot: personalImagesRoot,
       });
-      if (selectedAssets.has(asset)) {
-        attachments.push(attachment);
-      }
-      if (attachment.localPath?.trim()) {
-        try {
-          await writeGeneratedImageGalleryMetadata({
-            localPath: attachment.localPath,
-            asset: verifiedAsset,
-            attachment,
-            result,
-            message,
-            index,
-            context: params.galleryContext,
-          });
-        } catch (error) {
-          log.warn('Failed to write generated image gallery sidecar', {
-            localPath: attachment.localPath,
-            requestId: result.requestId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
+      deliverableImageResults.push({
+        ...entry,
+        result: { ...entry.result, images },
+      });
+    } catch {
+      log.warn('Generated image result failed validation and was withheld', {
+        requestId: entry.result.requestId,
+        provider: entry.result.provider,
+      });
     }
   }
+  if (deliverableImageResults.length === 0) return [];
 
-  return attachments;
+  const selectedAssets = selectGeneratedImageAssetsForDelivery({
+    imageResults: deliverableImageResults,
+    turnMessages: params.turnMessages,
+  });
+  const now = new Date();
+  const dateDirectory = [
+    now.getUTCFullYear().toString().padStart(4, '0'),
+    (now.getUTCMonth() + 1).toString().padStart(2, '0'),
+    now.getUTCDate().toString().padStart(2, '0'),
+  ].join('-');
+  const drafts: Array<{
+    fileName: string;
+    bytes: Uint8Array;
+    metadata: (localPath: string) => Record<string, unknown>;
+    complete: (localPath: string) => { attachment: Attachment; selected: boolean };
+  }> = [];
+  for (const { message, result } of deliverableImageResults) {
+    for (const [index, asset] of result.images.entries()) {
+      if (asset.localPath?.trim()) {
+        throw new Error('Prepared generated image retained a mutable local path');
+      }
+      if (!asset.url.startsWith('data:')) {
+        throw new Error('Prepared generated image is not an owned inline snapshot');
+      }
+      const remote = decodeInlineImageDataUrl(asset.url);
+      const fileName = buildImageFileName(asset, result.requestId, index);
+      const attachment = (localPath: string): Attachment => ({
+        url: getPreparedImageSourceUrl(asset),
+        contentType: remote.contentType,
+        name: resolveAttachmentName(localPath, asset),
+        localPath,
+      });
+      drafts.push({
+        fileName,
+        bytes: remote.bytes,
+        metadata: localPath => buildGeneratedImageGalleryMetadata({
+          localPath,
+          asset,
+          attachment: attachment(localPath),
+          result,
+          message,
+          index,
+          context: params.galleryContext,
+        }),
+        complete: (publishedPath: string) => ({
+          attachment: attachment(publishedPath),
+          selected: selectedAssets.has(asset),
+        }),
+      });
+    }
+  }
+  const persisted = await persistImageArtifactTransaction({
+    storageRoot: personalImagesRoot,
+    dateDirectory,
+    drafts,
+  });
+  return persisted.filter(entry => entry.selected).map(entry => entry.attachment);
 }

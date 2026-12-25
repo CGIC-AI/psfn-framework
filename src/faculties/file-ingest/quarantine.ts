@@ -6,6 +6,7 @@
 // Never trusts the file extension or the declared content type alone.
 
 import { extname } from 'node:path';
+import { inferRasterContentTypeFromBytes } from '../../shared/utils/raster-signature.js';
 import {
   inferOfficeExpectedContentTypeFromName,
   inspectOfficeOpenXmlDocument,
@@ -336,11 +337,8 @@ function sniffAttachmentContent(bytes: Uint8Array): SniffedAttachmentContent {
   }
   if (startsWithBytes(bytes, [0x4d, 0x5a])) return { kind: 'executable', contentType: 'application/x-dosexec' };
   if (startsWithBytes(bytes, [0x00, 0x61, 0x73, 0x6d])) return { kind: 'executable', contentType: 'application/wasm' };
-  if (startsWithBytes(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
-    return { kind: 'image', contentType: 'image/png' };
-  }
-  if (startsWithBytes(bytes, [0xff, 0xd8, 0xff])) return { kind: 'image', contentType: 'image/jpeg' };
-  if (startsWithBytes(bytes, [0x47, 0x49, 0x46, 0x38])) return { kind: 'image', contentType: 'image/gif' };
+  const rasterContentType = inferRasterContentTypeFromBytes(bytes);
+  if (rasterContentType) return { kind: 'image', contentType: rasterContentType };
   if (isTarArchive(bytes)) return { kind: 'tar', contentType: 'application/x-tar' };
   if (isProbablyText(bytes)) {
     const text = decodeUtf8Preview(bytes, 4096).trimStart();

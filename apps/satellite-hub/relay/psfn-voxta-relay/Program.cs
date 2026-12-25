@@ -1,76 +1,13 @@
 using System.Collections.Concurrent;
-using System.Net;
-using System.Net.Http.Headers;
-using System.Net.WebSockets;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using NAudio.Wave;
 
-var builder = WebApplication.CreateBuilder(args);
-if (RelayOptions.ShouldShowHelp(args))
-{
-    Console.WriteLine(RelayOptions.Usage);
-    return;
-}
-
-var options = RelayOptions.FromArgs(args);
-
-builder.WebHost.UseUrls(options.ListenUrl);
-builder.Services.AddSignalR(options =>
-{
-    options.MaximumReceiveMessageSize = 1024 * 1024 * 32;
-});
-builder.Services.AddSingleton(options);
-builder.Services.AddSingleton(new HttpClient());
-builder.Services.AddSingleton<RelaySessionRegistry>();
-builder.Services.AddSingleton<AudioArtifactStore>();
-builder.Services.AddSingleton<RemoteApiProxy>();
-
-var app = builder.Build();
-
-app.MapHub<VoxtaRelayHub>("/hub", signalr =>
-{
-    signalr.Transports = HttpTransportType.WebSockets;
-});
-
-app.Map("/{**path}", async (
-    HttpContext context,
-    RemoteApiProxy proxy,
-    RelayOptions relayOptions,
-    ILoggerFactory loggerFactory) =>
-{
-    if (context.Request.Path.StartsWithSegments("/api"))
-    {
-        await proxy.ProxyAsync(context);
-        return;
-    }
-
-    loggerFactory.CreateLogger("Relay").LogInformation(
-        "PSFN Voxta relay running. Local={LocalUrl} RemoteHub={RemoteHubUrl}",
-        relayOptions.ListenUrl,
-        relayOptions.RemoteHubUrl);
-    context.Response.ContentType = "text/plain";
-    await context.Response.WriteAsync("psfn-voxta-relay\n");
-});
-
-app.Logger.LogInformation(
-    "PSFN Voxta relay starting. Local={LocalUrl} RemoteHub={RemoteHubUrl} RemoteApi={RemoteApiBaseUrl}",
-    options.ListenUrl,
-    options.RemoteHubUrl,
-    options.RemoteApiBaseUrl);
-app.Logger.LogInformation("Audio fallback folder: {AudioFolder}", options.FallbackAudioFolder);
-
-await app.RunAsync();
+return await RelayApplication.RunAsync(args);
 
 public sealed class VoxtaRelayHub(
     RelaySessionRegistry sessions,
@@ -81,14 +18,21 @@ public sealed class VoxtaRelayHub(
     public override async Task OnConnectedAsync()
     {
         var session = new BridgeSession(
-            Context.ConnectionId,
             Clients.Client(Context.ConnectionId),
             options,
             audioStore,
             logger);
         sessions.Add(Context.ConnectionId, session);
-        await session.ConnectAsync(Context.ConnectionAborted);
-        logger.LogInformation("Registered VaM client {ConnectionId}", Context.ConnectionId);
+        try
+        {
+            await session.ConnectAsync(Context.ConnectionAborted);
+        }
+        catch (Exception)
+        {
+            RelayLogging.Write(logger, RelayEvent.SessionConnectionFailed, session.CorrelationId);
+            throw;
+        }
+        RelayLogging.Write(logger, RelayEvent.ClientRegistered, session.CorrelationId);
         await base.OnConnectedAsync();
     }
 
@@ -98,7 +42,7 @@ public sealed class VoxtaRelayHub(
         {
             await session.DisposeAsync();
         }
-        logger.LogInformation("Unregistered VaM client {ConnectionId}", Context.ConnectionId);
+        RelayLogging.Write(logger, RelayEvent.ClientUnregistered, session?.CorrelationId);
         await base.OnDisconnectedAsync(exception);
     }
 
@@ -116,7 +60,6 @@ public sealed class BridgeSession : IAsyncDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    private readonly string _localConnectionId;
     private readonly ISingleClientProxy _localClient;
     private readonly RelayOptions _options;
     private readonly AudioArtifactStore _audioStore;
@@ -127,14 +70,14 @@ public sealed class BridgeSession : IAsyncDisposable
     private MicrophoneStream? _microphone;
     private string? _audioFolder;
 
+    public Guid CorrelationId { get; } = Guid.NewGuid();
+
     public BridgeSession(
-        string localConnectionId,
         ISingleClientProxy localClient,
         RelayOptions options,
         AudioArtifactStore audioStore,
         ILogger logger)
     {
-        _localConnectionId = localConnectionId;
         _localClient = localClient;
         _options = options;
         _audioStore = audioStore;
@@ -157,10 +100,7 @@ public sealed class BridgeSession : IAsyncDisposable
     public async Task ConnectAsync(CancellationToken cancellationToken)
     {
         await _remote.StartAsync(cancellationToken);
-        _logger.LogInformation(
-            "Session {ConnectionId} connected to remote {RemoteHubUrl}",
-            _localConnectionId,
-            _options.RemoteHubUrl);
+        RelayLogging.Write(_logger, RelayEvent.SessionConnected, CorrelationId);
     }
 
     public async Task SendLocalMessageAsync(JsonElement message, CancellationToken cancellationToken)
@@ -219,12 +159,8 @@ public sealed class BridgeSession : IAsyncDisposable
         var audioFolder = ReadString(capabilities?["audioFolder"]) ?? ReadString(message["audioFolder"]);
         if (!string.IsNullOrWhiteSpace(audioFolder))
         {
-            _audioFolder = audioFolder;
-            Directory.CreateDirectory(_audioFolder);
-            _logger.LogInformation(
-                "Session {ConnectionId} audio folder updated to {AudioFolder}",
-                _localConnectionId,
-                _audioFolder);
+            _audioFolder = _audioStore.ApproveAudioFolder(audioFolder);
+            RelayLogging.Write(_logger, RelayEvent.AudioFolderUpdated, CorrelationId);
         }
 
         capabilities ??= new JsonObject();
@@ -251,9 +187,10 @@ public sealed class BridgeSession : IAsyncDisposable
         {
             message[fieldName] = await _audioStore.EnsureLocalAsync(audioUrl, localAudioFolder);
         }
-        catch (Exception error)
+        catch (Exception)
         {
-            _logger.LogError(error, "Failed to localize {FieldName} {AudioUrl}", fieldName, audioUrl);
+            message.Remove(fieldName);
+            RelayLogging.Write(_logger, RelayEvent.AudioLocalizationFailed, CorrelationId);
         }
     }
 
@@ -273,7 +210,7 @@ public sealed class BridgeSession : IAsyncDisposable
         var sessionId = ReadString(message["sessionId"]);
         if (string.IsNullOrWhiteSpace(sessionId))
         {
-            _logger.LogWarning("Ignoring recordingRequest without sessionId");
+            RelayLogging.Write(_logger, RelayEvent.RecordingSessionMissing, CorrelationId);
             return;
         }
 
@@ -281,7 +218,7 @@ public sealed class BridgeSession : IAsyncDisposable
         {
             await _microphone.DisposeAsync();
         }
-        _microphone = new MicrophoneStream(_options, sessionId, _logger);
+        _microphone = new MicrophoneStream(_options, sessionId, _logger, CorrelationId);
         await _microphone.StartAsync();
     }
 
@@ -383,200 +320,6 @@ public sealed class BridgeSession : IAsyncDisposable
     }
 }
 
-public sealed class AudioArtifactStore(HttpClient httpClient, ILogger<AudioArtifactStore> logger)
-{
-    public async Task<string> EnsureLocalAsync(string audioUrl, string audioFolder)
-    {
-        Directory.CreateDirectory(audioFolder);
-
-        if (Uri.TryCreate(audioUrl, UriKind.Absolute, out var uri))
-        {
-            if (uri.Scheme is "http" or "https")
-            {
-                return await DownloadAsync(uri, audioFolder);
-            }
-            if (uri.Scheme == "file")
-            {
-                return await CopyLocalAsync(uri.LocalPath, audioFolder);
-            }
-        }
-
-        if (File.Exists(audioUrl))
-        {
-            return await CopyLocalAsync(audioUrl, audioFolder);
-        }
-
-        throw new FileNotFoundException("Audio URL is not a reachable HTTP/file/local path", audioUrl);
-    }
-
-    private async Task<string> DownloadAsync(Uri uri, string audioFolder)
-    {
-        using var response = await httpClient.GetAsync(uri);
-        response.EnsureSuccessStatusCode();
-        var extension = InferExtension(uri, response.Content.Headers.ContentType);
-        var localPath = Path.Combine(audioFolder, $"psfn_{Hash(uri.ToString())}{extension}");
-        await using var output = File.Create(localPath);
-        await response.Content.CopyToAsync(output);
-        logger.LogInformation("Downloaded remote audio {AudioUrl} -> {LocalPath}", uri, localPath);
-        return localPath;
-    }
-
-    private static async Task<string> CopyLocalAsync(string sourcePath, string audioFolder)
-    {
-        var extension = Path.GetExtension(sourcePath);
-        if (string.IsNullOrWhiteSpace(extension))
-        {
-            extension = ".wav";
-        }
-        var localPath = Path.Combine(audioFolder, $"psfn_{Hash(Path.GetFullPath(sourcePath))}{extension}");
-        if (!Path.GetFullPath(sourcePath).Equals(Path.GetFullPath(localPath), StringComparison.OrdinalIgnoreCase))
-        {
-            await using var input = File.OpenRead(sourcePath);
-            await using var output = File.Create(localPath);
-            await input.CopyToAsync(output);
-        }
-        return localPath;
-    }
-
-    private static string InferExtension(Uri uri, MediaTypeHeaderValue? contentType)
-    {
-        var extension = Path.GetExtension(uri.LocalPath);
-        if (!string.IsNullOrWhiteSpace(extension))
-        {
-            return extension;
-        }
-        return contentType?.MediaType?.ToLowerInvariant() switch
-        {
-            "audio/wav" or "audio/x-wav" or "audio/wave" => ".wav",
-            "audio/mpeg" or "audio/mp3" => ".mp3",
-            _ => ".wav",
-        };
-    }
-
-    private static string Hash(string value)
-    {
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)))[..24].ToLowerInvariant();
-    }
-}
-
-public sealed class MicrophoneStream : IAsyncDisposable
-{
-    private readonly RelayOptions _options;
-    private readonly string _sessionId;
-    private readonly ILogger _logger;
-    private readonly ClientWebSocket _socket = new();
-    private readonly SemaphoreSlim _sendLock = new(1, 1);
-    private WaveInEvent? _waveIn;
-    private bool _disposed;
-
-    public MicrophoneStream(RelayOptions options, string sessionId, ILogger logger)
-    {
-        _options = options;
-        _sessionId = sessionId;
-        _logger = logger;
-    }
-
-    public async Task StartAsync()
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            _logger.LogWarning("Microphone streaming requires Windows; recordingRequest ignored on this platform");
-            return;
-        }
-
-        var wsUrl = BuildAudioStreamUrl(_options.RemoteApiBaseUrl, _sessionId);
-        await _socket.ConnectAsync(wsUrl, CancellationToken.None);
-        await SendJsonAsync(new
-        {
-            sampleRate = 16000,
-            channels = 1,
-            bufferMilliseconds = 30,
-            bitsPerSample = 16,
-            contentType = "audio/wav",
-        });
-
-        _waveIn = new WaveInEvent
-        {
-            WaveFormat = new WaveFormat(16000, 16, 1),
-            BufferMilliseconds = 30,
-        };
-        _waveIn.DataAvailable += (_, args) => _ = SendAudioAsync(args.Buffer.AsMemory(0, args.BytesRecorded));
-        _waveIn.RecordingStopped += (_, args) =>
-        {
-            if (args.Exception is not null)
-            {
-                _logger.LogError(args.Exception, "Microphone recording stopped with error");
-            }
-        };
-        _waveIn.StartRecording();
-        _logger.LogInformation("Audio websocket opened for session {SessionId}: {Url}", _sessionId, wsUrl);
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-        _disposed = true;
-        _waveIn?.StopRecording();
-        _waveIn?.Dispose();
-        _sendLock.Dispose();
-        if (_socket.State == WebSocketState.Open)
-        {
-            await _socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "recording stopped", CancellationToken.None);
-        }
-        _socket.Dispose();
-    }
-
-    private async Task SendJsonAsync(object payload)
-    {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload);
-        await _socket.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None);
-    }
-
-    private async Task SendAudioAsync(ReadOnlyMemory<byte> pcm)
-    {
-        if (_disposed || _socket.State != WebSocketState.Open)
-        {
-            return;
-        }
-        await _sendLock.WaitAsync();
-        try
-        {
-            if (!_disposed && _socket.State == WebSocketState.Open)
-            {
-                await _socket.SendAsync(pcm, WebSocketMessageType.Binary, true, CancellationToken.None);
-            }
-        }
-        catch (Exception error)
-        {
-            _logger.LogWarning(error, "Audio websocket send failed");
-        }
-        finally
-        {
-            _sendLock.Release();
-        }
-    }
-
-    private static Uri BuildAudioStreamUrl(Uri remoteApiBaseUrl, string sessionId)
-    {
-        var builder = new UriBuilder(remoteApiBaseUrl)
-        {
-            Scheme = remoteApiBaseUrl.Scheme == "https" ? "wss" : "ws",
-            Path = JoinPath(remoteApiBaseUrl.AbsolutePath, "/ws/audio/input/stream"),
-            Query = $"sessionId={WebUtility.UrlEncode(sessionId)}",
-        };
-        return builder.Uri;
-    }
-
-    private static string JoinPath(string basePath, string path)
-    {
-        var normalizedBase = basePath == "/" ? "" : basePath.TrimEnd('/');
-        return $"{normalizedBase}/{path.TrimStart('/')}";
-    }
-}
-
 public sealed class RemoteApiProxy(HttpClient httpClient, RelayOptions options)
 {
     private static readonly HashSet<string> HopByHopHeaders = new(StringComparer.OrdinalIgnoreCase)
@@ -616,6 +359,7 @@ public sealed class RemoteApiProxy(HttpClient httpClient, RelayOptions options)
             }
         }
 
+        RelayAccess.Authenticate(request, options);
         using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
         context.Response.StatusCode = (int)response.StatusCode;
         foreach (var header in response.Headers)
@@ -685,15 +429,17 @@ public sealed record RelayOptions(
         Usage:
           PsfnVoxtaRelay.exe
           PsfnVoxtaRelay.exe --config .\appsettings.json
-          PsfnVoxtaRelay.exe --remote http://your-hub:8789 --audio-folder "E:\VAM\Custom\Sounds\Voxta"
+          PsfnVoxtaRelay.exe --remote https://companion.example.com:8789 --audio-folder "E:\VAM\Custom\Sounds\Voxta"
 
         Options:
           --config <path>       JSON config file. Default: appsettings.json next to the executable.
-          --remote <url>         Satellite hub base URL. Sets --remote-hub to <url>/hub and --api to <url>.
-          --remote-hub <url>     Full upstream SignalR hub URL.
-          --api <url>            Upstream REST/API base URL. Default: inferred from --remote-hub
+          --remote <url>         HTTPS satellite hub base URL. Literal loopback HTTP is allowed for development.
+                                 Sets --remote-hub to <url>/hub and --api to <url>.
+          --remote-hub <url>     Full upstream SignalR hub URL. HTTPS unless it uses a literal loopback address.
+          --api <url>            Upstream REST/API base URL. HTTPS unless it uses a literal loopback address.
+                                 Default: inferred from --remote-hub.
           --listen <url>         Local VaM listen URL. Default: http://127.0.0.1:8789
-          --audio-folder <path>  Fallback VaM audio folder. The plugin authenticate packet can override this.
+          --audio-folder <path>  Approved VaM audio root. The plugin may select a contained subdirectory.
           --token <token>        Optional bearer token for the upstream hub.
           --help                 Print this help.
 
@@ -799,7 +545,7 @@ public sealed record RelayOptions(
             var arg = args[index];
             if (!arg.StartsWith("--", StringComparison.Ordinal))
             {
-                throw new ArgumentException($"Unexpected argument '{arg}'. Use --help for usage.");
+                throw new ArgumentException("Unexpected relay argument. Use --help for usage.");
             }
 
             var keyValue = arg[2..];
@@ -869,12 +615,12 @@ public sealed record RelayFileConfig(
 
     public static RelayFileConfig Load(string path)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        using var document = RelayConfigReader.Read(path);
+        if (document is null)
         {
             return Empty;
         }
 
-        using var document = JsonDocument.Parse(File.ReadAllBytes(path));
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object)
         {

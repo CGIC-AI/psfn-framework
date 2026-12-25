@@ -52,6 +52,28 @@ describe('shared secret redaction', () => {
       },
     });
   });
+
+  it('keeps machine-shaped denial codes and principal ids but redacts free-text variants', () => {
+    expect(sanitizeOperationalMetadata({
+      reasonCode: 'request_body_forbidden',
+      principalId: 'principal-a',
+      reason: 'private denial reason',
+    })).toEqual({
+      reasonCode: 'request_body_forbidden',
+      principalId: 'principal-a',
+      reason: '[REDACTED_CONTENT]',
+    });
+    expect(sanitizeOperationalMetadata({ reason: 'already_present' })).toEqual({ reason: 'already_present' });
+    expect(sanitizeOperationalMetadata({
+      reasonCode: 'private reason must not be captured',
+      principalId: 'person@example.test',
+      toString: 'not-a-shape-rule',
+    })).toEqual({
+      reasonCode: '[REDACTED_CONTENT]',
+      principalId: '[REDACTED_CONTENT]',
+      toString: '[REDACTED_CONTENT]',
+    });
+  });
 });
 
 describe('numeric telemetry under content-shaped keys (d5e0p.18)', () => {

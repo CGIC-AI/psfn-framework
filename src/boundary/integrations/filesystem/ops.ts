@@ -63,6 +63,8 @@ export interface FilesystemSearchOptions {
   maxFiles?: number;
   maxBytesPerFile?: number;
   contextLines?: number;
+  /** Cancels matching and joins its isolated evaluator before rejecting. */
+  signal?: AbortSignal;
   /**
    * Optional batched read-seam guard. Called once with every bounded candidate
    * before opening/reading; false omits the corresponding file without letting its
@@ -78,7 +80,7 @@ export interface FilesystemSearchOptions {
     /** Cheap revision check against quarantine decisions made after screening. */
     revisionIsCurrent: () => boolean;
   };
-  /** Clock override for the cooperative search time budget (tests only). */
+  /** Clock override for scan checkpoints only; the worker deadline always uses a real timer. */
   now?: () => number;
 }
 

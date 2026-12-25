@@ -2,6 +2,13 @@ import { basename } from 'node:path';
 import { fetchRemoteImageBinary } from './remote-fetch.js';
 import { sleep } from '../../shared/utils/timing.js';
 import { normalizeJsonRecordForSerialization } from '../../shared/utils/json-serialization.js';
+import { isRecord } from '../../shared/utils/types.js';
+import {
+  assertImageProviderResultAssetCount,
+  fetchImageProviderJson,
+  IMAGE_PROVIDER_METADATA_RESPONSE_MAX_BYTES,
+} from './provider-response.js';
+import { validateImageResultAssets } from './asset-validation.js';
 import {
   cloneImageWorkflowSettings,
   type ComfyWorkflowTemplate,
@@ -65,8 +72,16 @@ function collectOutputImages(
   baseUrl: string,
   history: ComfyHistoryResponse,
 ): ImageResultAsset[] {
+  const outputs = Object.values(history.outputs ?? {});
+  let imageCount = 0;
+  for (const output of outputs) {
+    if (!Array.isArray(output.images)) continue;
+    imageCount += output.images.length;
+    assertImageProviderResultAssetCount(imageCount);
+  }
+
   const assets: ImageResultAsset[] = [];
-  for (const output of Object.values(history.outputs ?? {})) {
+  for (const output of outputs) {
     for (const image of output.images ?? []) {
       const fileName = image.filename ?? image.name;
       if (!fileName) continue;
@@ -76,22 +91,28 @@ function collectOutputImages(
       });
     }
   }
-  return assets;
+  return validateImageResultAssets(assets);
 }
 
-function stringifyMessages(messages: unknown): string {
-  if (!Array.isArray(messages)) return '';
-  return messages
-    .map((entry) => {
-      if (!Array.isArray(entry) || entry.length === 0) return '';
-      try {
-        return JSON.stringify(entry);
-      } catch {
-        return String(entry);
-      }
-    })
-    .filter(Boolean)
-    .join('; ');
+function normalizeComfyBaseUrl(baseUrl: string): URL {
+  try {
+    if (baseUrl !== baseUrl.trim() || baseUrl.includes('\\') || baseUrl.includes('%')) {
+      throw new Error('invalid');
+    }
+    const parsedBaseUrl = new URL(baseUrl);
+    if (
+      (parsedBaseUrl.protocol !== 'https:' && parsedBaseUrl.protocol !== 'http:')
+      || parsedBaseUrl.username !== ''
+      || parsedBaseUrl.password !== ''
+      || parsedBaseUrl.hash !== ''
+      || parsedBaseUrl.search !== ''
+    ) {
+      throw new Error('invalid');
+    }
+    return parsedBaseUrl;
+  } catch {
+    throw new Error('ComfyUI base URL is invalid');
+  }
 }
 
 function exactPlaceholderMatch(value: string): string | null {
@@ -145,30 +166,23 @@ function cloneWorkflowForProviderRequest(template: ComfyWorkflowTemplate): Recor
   return normalizeJsonRecordForSerialization(template.workflow, 'ComfyUI workflow');
 }
 
-async function readJsonOrThrow(response: Response, label: string): Promise<unknown> {
-  const text = await response.text();
-  if (!text.trim()) {
-    throw new Error(`${label} returned an empty response`);
-  }
-  try {
-    return JSON.parse(text) as unknown;
-  } catch (error) {
-    throw new Error(`${label} returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
 export class ComfyUiImageClient {
   /** Resolved overall wait cap for workflow completion (owner-file backed, zet.7). */
   readonly timeoutMs: number;
   /** Resolved poll cadence for workflow history (owner-file backed, zet.7). */
   readonly pollIntervalMs: number;
+  private readonly baseUrl: string;
+  private readonly providerOrigin: string;
 
   constructor(
-    private readonly baseUrl: string,
+    baseUrl: string,
     private readonly workflows: ImageWorkflowSettings,
     private readonly config: ImageRuntimeConfig,
     private readonly fetchImpl: typeof fetch = fetch,
   ) {
+    const parsedBaseUrl = normalizeComfyBaseUrl(baseUrl);
+    this.baseUrl = parsedBaseUrl.toString();
+    this.providerOrigin = parsedBaseUrl.origin;
     this.timeoutMs = config.imageComfyTimeoutMs ?? DEFAULT_COMFY_TIMEOUT_MS;
     this.pollIntervalMs = config.imageComfyPollIntervalMs ?? DEFAULT_COMFY_POLL_INTERVAL_MS;
   }
@@ -233,23 +247,28 @@ export class ComfyUiImageClient {
       context,
     ) as Record<string, unknown>;
 
-    const submitResponse = await this.fetchImpl(new URL('/prompt', this.baseUrl), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
+    const submitResponse = await fetchImageProviderJson({
+      fetchImpl: this.fetchImpl,
+      input: new URL('/prompt', this.baseUrl),
+      approvedOrigin: this.providerOrigin,
+      init: {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ prompt: renderedPrompt }),
       },
-      body: JSON.stringify({ prompt: renderedPrompt }),
+      maxBytes: IMAGE_PROVIDER_METADATA_RESPONSE_MAX_BYTES,
     });
     if (!submitResponse.ok) {
-      const payload = await readJsonOrThrow(submitResponse, 'ComfyUI prompt submit');
-      throw new Error(
-        `ComfyUI ${mode} submit failed (${submitResponse.status}): ${JSON.stringify(payload)}`,
-      );
+      throw new Error(`ComfyUI ${mode} submit failed with HTTP ${submitResponse.status}`);
     }
 
-    const submitPayload = await submitResponse.json() as { prompt_id?: string };
-    const promptId = submitPayload.prompt_id?.trim();
+    const submitPayload = submitResponse.payload;
+    const promptId = isRecord(submitPayload) && typeof submitPayload.prompt_id === 'string'
+      ? submitPayload.prompt_id.trim()
+      : '';
     if (!promptId) {
       throw new Error(`ComfyUI ${mode} submit did not return a prompt_id`);
     }
@@ -278,23 +297,28 @@ export class ComfyUiImageClient {
     const url = new URL(`/history/${promptId}`, this.baseUrl);
     while (Date.now() - startedAt < this.timeoutMs) {
       await sleep(this.pollIntervalMs);
-      const response = await this.fetchImpl(url, {
-        headers: { Accept: 'application/json' },
+      const response = await fetchImageProviderJson({
+        fetchImpl: this.fetchImpl,
+        input: url,
+        approvedOrigin: this.providerOrigin,
+        init: { headers: { Accept: 'application/json' } },
+        maxBytes: IMAGE_PROVIDER_METADATA_RESPONSE_MAX_BYTES,
       });
       if (!response.ok) continue;
 
-      const payload = await response.json() as Record<string, ComfyHistoryResponse>;
+      const payload = response.payload;
+      if (!isRecord(payload)) continue;
       if (!Object.hasOwn(payload, promptId)) continue;
-      const history = payload[promptId]!;
+      const history = payload[promptId];
+      if (!isRecord(history)) continue;
 
-      const status = history.status?.status_str;
+      const typedHistory = history as ComfyHistoryResponse;
+      const status = typedHistory.status?.status_str;
       if (status === 'success') {
-        return history;
+        return typedHistory;
       }
       if (status === 'error') {
-        throw new Error(
-          `ComfyUI ${mode} workflow failed: ${stringifyMessages(history.status?.messages) || 'unknown error'}`,
-        );
+        throw new Error(`ComfyUI ${mode} workflow failed`);
       }
     }
 
@@ -316,20 +340,30 @@ export class ComfyUiImageClient {
     formData.append('type', 'input');
     formData.append('overwrite', 'true');
 
-    const response = await this.fetchImpl(new URL('/upload/image', this.baseUrl), {
-      method: 'POST',
-      body: formData,
+    const response = await fetchImageProviderJson({
+      fetchImpl: this.fetchImpl,
+      input: new URL('/upload/image', this.baseUrl),
+      approvedOrigin: this.providerOrigin,
+      init: {
+        method: 'POST',
+        body: formData,
+      },
+      maxBytes: IMAGE_PROVIDER_METADATA_RESPONSE_MAX_BYTES,
     });
     if (!response.ok) {
-      const payload = await readJsonOrThrow(response, 'ComfyUI image upload');
-      throw new Error(`ComfyUI image upload failed (${response.status}): ${JSON.stringify(payload)}`);
+      throw new Error(`ComfyUI image upload failed with HTTP ${response.status}`);
     }
 
-    const payload = await response.json() as UploadedComfyImage;
-    if (!payload.name) {
+    const payload = response.payload;
+    if (!isRecord(payload) || typeof payload.name !== 'string' || !payload.name.trim()) {
       throw new Error('ComfyUI image upload did not return a file name');
     }
-    return payload;
+    return {
+      name: payload.name,
+      ...(typeof payload.filename === 'string' ? { filename: payload.filename } : {}),
+      ...(typeof payload.subfolder === 'string' ? { subfolder: payload.subfolder } : {}),
+      ...(typeof payload.type === 'string' ? { type: payload.type } : {}),
+    };
   }
 
   private async downloadImage(

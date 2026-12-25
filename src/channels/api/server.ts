@@ -72,7 +72,6 @@ import {
   sendJson,
 } from '../backplane/http/primitives.js';
 import {
-  clampHttpHeader as clampHeaderValue,
   normalizeCorsAllowedOrigins,
 } from './http-policy.js';
 import type { ExternalChannelProfileConfig } from '../backplane/config.js';
@@ -97,12 +96,14 @@ import {
   parseSchedulerHealthcheckStaleAfterMs,
   sendApiError,
   stopApiHttpServer,
+  type CanonicalApiRequestTarget,
   type ApiHttpServer,
   type ApiHttpServerTlsConfig,
 } from './server/http.js';
 import { stripBrowserRequestCapabilityHeaders } from '../../boundary/fleet-auth/request-capability-transport.js';
 import {
   resolveApiServerRequestPrincipal,
+  resolveApiServerVoicePrincipal,
   validateApiServerAuthConfig,
 } from './server/auth.js';
 import { handleModelsEndpoint } from './server/models.js';
@@ -593,8 +594,8 @@ export class ApiServer implements ChannelAdapterPort {
     this.runtime = config.runtime ?? null;
     this.externalMemoryMcp = config.externalMemoryMcp;
     this.externalChannelMcp = config.externalChannelMcp;
-    this.apiKey = clampHeaderValue(config.apiKey, 512);
-    this.adminToken = clampHeaderValue(config.adminToken, 512);
+    this.apiKey = config.apiKey;
+    this.adminToken = config.adminToken;
     // Re-validate satellite keys at the trust boundary (fail closed on weak
     // keys or collisions with the shared credentials), even when the caller
     // already parsed them from env.
@@ -644,7 +645,16 @@ export class ApiServer implements ChannelAdapterPort {
       }
     });
     this.voiceWebSocket = new ApiVoiceWebSocketAdapter({
-      apiKey: this.apiKey,
+      principalResolver: req => resolveApiServerVoicePrincipal(req, {
+        ...(this.apiKey ? { apiKey: this.apiKey } : {}),
+        ...(this.adminToken ? { adminToken: this.adminToken } : {}),
+        ...(this.satelliteApiKeys.length > 0 ? { satelliteApiKeys: this.satelliteApiKeys } : {}),
+        ...(this.testingHarnessPrincipal ? { testingHarnessPrincipal: this.testingHarnessPrincipal } : {}),
+        allowInsecureWithoutAuth: this.allowInsecureWithoutAuth,
+        hasAlternatePrincipalSource: this.hasAlternatePrincipalSource(),
+        listenerHost: this.host,
+        trustedBrowserOrigins: this.corsAllowedOrigins.exactOrigins,
+      }),
       path: config.voiceWebSocketPath,
       runtime: config.voiceWebSocketRuntime,
       runtimeHooks: config.voiceWebSocketHooks,
@@ -685,8 +695,14 @@ export class ApiServer implements ChannelAdapterPort {
       resolveChannelType: (): string => 'api',
     };
     this.server = createApiHttpServer({
-      handleRequest: (req, res) => this.handleRequest(req, res),
-      handleUpgrade: (req, socket, head) => this.handleUpgrade(req, socket, head),
+      handleRequest: (req, res, target) => this.handleRequest(req, res, target),
+      handleUpgrade: (req, socket, head, target) => this.handleUpgrade(req, socket, head, target),
+      handleRequestFailure: () => {
+        log.warn('API HTTP request dispatch failed closed');
+      },
+      handleUpgradeFailure: () => {
+        log.warn('API websocket upgrade dispatch failed closed');
+      },
     }, config.tls);
   }
 
@@ -702,16 +718,13 @@ export class ApiServer implements ChannelAdapterPort {
     // bypass is explicit, where "authenticated" means ANY wired principal
     // source: API_KEY, ADMIN_TOKEN, API_SATELLITE_KEYS, the testing-harness
     // key, or fleet SSO routes.
-    const alternatePrincipalSources = Boolean(this.adminToken)
-      || this.satelliteApiKeys.length > 0
-      || this.testingHarnessPrincipal !== undefined
-      || this.fleetAuthHttpRoutes !== undefined
-      || this.fleetSsoRouter !== undefined;
+    const alternatePrincipalSources = this.hasAlternatePrincipalSource();
     validateApiServerAuthConfig({
       host: this.host,
       port: this.port,
       apiKey: this.apiKey,
       allowInsecureWithoutAuth: this.allowInsecureWithoutAuth,
+      adminToken: this.adminToken,
       hasAlternatePrincipalSource: alternatePrincipalSources,
       logger: log,
     });
@@ -735,20 +748,37 @@ export class ApiServer implements ChannelAdapterPort {
     return stopApiHttpServer(this.server);
   }
 
-  private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+  private handleUpgrade(
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    target: CanonicalApiRequestTarget,
+  ): void {
     if (this.companionUiWebSocket?.handleUpgrade(req, socket, head)) return;
     stripBrowserRequestCapabilityHeaders(req.headers);
     if (this.fleetSsoRouter?.matches(req.url ?? '/')) {
       this.fleetSsoRouter.handleUpgrade(req, socket, head);
       return;
     }
-    const handled = this.voiceWebSocket.handleUpgrade(req, socket, head);
+    const handled = this.voiceWebSocket.handleUpgrade(req, socket, head, target);
     if (!handled) {
       this.voiceWebSocket.rejectUnknownUpgrade(socket);
     }
   }
 
-  private handleRequest(req: IncomingMessage, res: ServerResponse): void {
+  private hasAlternatePrincipalSource(): boolean {
+    return Boolean(this.adminToken)
+      || this.satelliteApiKeys.length > 0
+      || this.testingHarnessPrincipal !== undefined
+      || this.fleetAuthHttpRoutes !== undefined
+      || this.fleetSsoRouter !== undefined;
+  }
+
+  private handleRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    target: CanonicalApiRequestTarget,
+  ): void {
     stripBrowserRequestCapabilityHeaders(req.headers);
     if (this.externalMemoryMcp?.matches(req.url ?? '/')) {
       void this.externalMemoryMcp.handle(req, res);
@@ -769,8 +799,7 @@ export class ApiServer implements ChannelAdapterPort {
     if (fleetAuthCors === 'not_applicable'
       && !applyApiCorsPolicy(req, res, this.corsAllowedOrigins)) return;
 
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
-    const path = url.pathname;
+    const { url, path } = target;
     if (this.fleetAuthChildAssertionRoute?.matches(req.method, path)) {
       void this.fleetAuthChildAssertionRoute.handle(req, res);
       return;

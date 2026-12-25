@@ -519,7 +519,7 @@ test("companion bridge enforces the artifact preview size cap and relays denials
       contentType: "image/png",
       body: Buffer.alloc(64, 1),
     };
-    await assert.rejects(bridge.fetchArtifactPreview("art-2"), /size cap/);
+    await assert.rejects(bridge.fetchArtifactPreview("art-2"), /rejected \(size\)/);
 
     backplane.previewResponse = { status: 403, contentType: "application/json", body: Buffer.from("{\"error\":\"denied\"}") };
     await assert.rejects(
@@ -578,7 +578,7 @@ test("hub publishes one TTS lifecycle to both the local device and gateway relay
         claimType: "text-only",
         satelliteId: "hub-companion-test",
         endpointId: "companion-test",
-        sessionId: "companion-test:phone",
+        sessionId: client?.sessionId,
         capabilities: "audio_output",
       })),
     );
@@ -607,10 +607,10 @@ test("gateway audio publish failure is sanitized and does not abort local audio 
   const warnings: unknown[][] = [];
   const originalWarn = console.warn;
   let client: TestClient | null = null;
-  console.warn = (...args: unknown[]) => warnings.push(args);
 
   try {
     await server.start();
+    console.warn = (...args: unknown[]) => warnings.push(args);
     const port = (server.address() as AddressInfo).port;
     client = await TestClient.connect(port, "phone", STREAMING_AUDIO_CAPABILITIES);
     client.send({ type: "user.text", text: "speak despite relay failure" });
@@ -630,7 +630,7 @@ test("gateway audio publish failure is sanitized and does not abort local audio 
     assert.equal(backplane.audioOutputRequests.length, 3);
     assert.deepEqual(warnings, Array.from(
       { length: 3 },
-      () => ["Companion audio output publish failed"],
+      () => [JSON.stringify({ level: "warn", event: "Companion audio output publish failed" })],
     ));
     assert.doesNotMatch(JSON.stringify(warnings), /sensitive-audio|c2Vuc2l0aXZlLWF1ZGlv/u);
   } finally {
@@ -667,7 +667,7 @@ test("hub publishes an interruption reset after an opened gateway audio bracket"
     assert.deepEqual(backplane.audioOutputRequests.map(request => request.body), [
       { type: "text", data: "audio-init" },
       { type: "audio", data: Buffer.from("open-audio").toString("base64") },
-      { type: "assistant.interrupted", sessionId: "companion-test:phone" },
+      { type: "assistant.interrupted", sessionId: client.sessionId },
     ]);
     assert.equal(backplane.audioOutputRequests.some(request => (
       (request.body as { data?: unknown }).data === "audio-end"
@@ -803,7 +803,7 @@ test("hub forwards a capable client's typed touch interaction and relays the com
     await waitFor(() => backplane.stimulusRequests.length === 1, "touch stimulus forwarding");
     assert.deepEqual(backplane.stimulusRequests[0]?.body, {
       ...TEST_IDENTITY,
-      sessionId: "realtime:companion-app-device",
+      sessionId: client.sessionId,
       deviceId: "companion-app-device",
       kind: "headpat",
       region: "head",
@@ -989,7 +989,7 @@ test("authenticated Hub geofences device.location and forwards only typed transi
     await waitFor(() => backplane.stimulusRequests.length === 1, "left transition");
     assert.deepEqual(backplane.stimulusRequests[0]?.body, {
       ...TEST_IDENTITY,
-      sessionId: "realtime:phone",
+      sessionId: client.sessionId,
       deviceId: "phone",
       kind: "left",
       placeId: "home",
@@ -1015,7 +1015,7 @@ test("authenticated Hub geofences device.location and forwards only typed transi
     await waitFor(() => backplane.stimulusRequests.length === 2, "arrived transition");
     assert.deepEqual(backplane.stimulusRequests[1]?.body, {
       ...TEST_IDENTITY,
-      sessionId: "realtime:phone",
+      sessionId: client.sessionId,
       deviceId: "phone",
       kind: "arrived",
       placeId: "home",
@@ -1208,7 +1208,7 @@ test("hub serves artifact previews to capable satellites and fails closed otherw
     const tooLarge = await capable.waitForMessage("artifact.preview.error");
     assert.match(
       (tooLarge as Extract<HubToClientMessage, { type: "artifact.preview.error" }>).message,
-      /size cap/,
+      /rejected \(size\)/,
     );
 
     plain.send({ type: "artifact.preview", requestId: "req-4", artifactId: "art-1" });
@@ -1325,6 +1325,7 @@ class InterruptibleAudioTts implements StreamingTtsAdapter {
 
 class TestClient {
   readonly messages: HubToClientMessage[] = [];
+  sessionId = "";
 
   private constructor(
     private readonly socket: WebSocket,
@@ -1354,7 +1355,8 @@ class TestClient {
       satelliteName: satelliteId,
       capabilities,
     });
-    await client.waitForMessage("hello.ack");
+    const ack = await client.waitForMessage("hello.ack");
+    if (ack.type === "hello.ack") client.sessionId = ack.sessionId;
     return client;
   }
 
@@ -1380,7 +1382,8 @@ class TestClient {
     });
     const client = new TestClient(socket);
     client.send(hello);
-    await client.waitForMessage("hello.ack");
+    const ack = await client.waitForMessage("hello.ack");
+    if (ack.type === "hello.ack") client.sessionId = ack.sessionId;
     return client;
   }
 
@@ -1609,6 +1612,7 @@ function testHubConfig(options: {
   });
   return {
     textOnlyMode: !options.streamingAudio,
+    access: { developerMode: true, allowedOrigins: [] },
     bindHost: "127.0.0.1",
     port: 0,
     deepgramApiKey: null,
@@ -1708,3 +1712,54 @@ async function waitFor(condition: () => boolean, label: string, timeoutMs = 5_00
   }
   throw new Error(`Timed out waiting for ${label}`);
 }
+
+test("SSE frame admission counts UTF-8 across delimiter splits without rescanning tiny chunks", () => {
+  for (const delimiter of ["\n\n", "\r\r", "\r\n\r\n"]) {
+    const frame = `data: é🙂${delimiter}`;
+    for (let split = 0; split <= frame.length; split++) {
+      const parser = new SseStreamParser(Buffer.byteLength(frame));
+      assert.deepEqual([...parser.push(frame.slice(0, split)), ...parser.push(frame.slice(split))], [{ event: "message", data: "é🙂" }]);
+    }
+  }
+  const parser = new SseStreamParser(128);
+  parser.push("data: ");
+  parser.push("é".repeat(61));
+  assert.throws(() => parser.push("x"), /rejected \(size\)/u);
+  const tiny = new SseStreamParser(200_000);
+  const start = performance.now();
+  tiny.push("data: ");
+  for (let index = 0; index < 199_992; index++) tiny.push("x");
+  assert.equal(tiny.push("\n\n")[0]?.data.length, 199_992);
+  assert.ok(performance.now() - start < 1000, "frame accumulation must be linear in received bytes");
+});
+
+test("Companion SSE closes oversized frames and reconnects for a valid event", async () => {
+  let connections = 0;
+  let closed = 0;
+  const event = { kind: "emotion.snapshot", payload: EMOTION_PAYLOAD, emittedAt: "2026-07-09T00:00:04.000Z" };
+  const frame = `event: companion\ndata: ${JSON.stringify(event)}\n\n`;
+  const maxFrameBytes = Buffer.byteLength(frame);
+  const server = http.createServer((request, response) => {
+    request.resume();
+    response.on("close", () => closed++);
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    if (connections++ === 0) {
+      response.write("data: ");
+      response.write("x".repeat(maxFrameBytes));
+    } else response.write(frame);
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const bridge = new CompanionBridge(bridgeConfig(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, { reconnectBaseMs: 1, reconnectMaxMs: 1 }), { maxFrameBytes, idleTimeoutMs: 1000 });
+  const events: CompanionEvent[] = [];
+  bridge.addListener(event => events.push(event));
+  try {
+    bridge.start();
+    await waitFor(() => events.length === 1, "valid event after bounded reconnect");
+    assert.equal(connections, 2);
+    assert.ok(closed >= 1);
+  } finally {
+    await bridge.stop();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

@@ -1569,8 +1569,8 @@ export class GatewayClient implements
     }) as FsListResult;
   }
 
-  async fsSearch(params: FsSearchParams): Promise<FsSearchResult> {
-    return await this.transportRuntime.request('fs.search', params) as FsSearchResult;
+  async fsSearch({ signal, ...request }: FsSearchParams & { signal?: AbortSignal }): Promise<FsSearchResult> {
+    return await this.requestWithAbortSignal<FsSearchResult>('fs.search', request, signal, signal && 'fs');
   }
 
   async fsEdit(params: FsEditParams): Promise<FsEditResult> {
@@ -1801,7 +1801,7 @@ export class GatewayClient implements
     method: string,
     params: Record<string, unknown>,
     signal?: AbortSignal,
-    remoteCancellation?: 'llm' | 'mcp',
+    remoteCancellation?: 'llm' | 'mcp' | 'fs',
   ): Promise<T> {
     return await this.transportRuntime.requestWithAbortSignal<T>(
       method,

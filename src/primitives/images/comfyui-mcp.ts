@@ -1,4 +1,6 @@
 import { isRecord } from '../../shared/utils/types.js';
+import { IMAGE_PROVIDER_RESULT_MAX_ASSETS } from './provider-response.js';
+import { validateImageResultAssets } from './asset-validation.js';
 import type {
   ImageCreateParams,
   ImageEditParams,
@@ -119,6 +121,13 @@ function extractStructuredPayload(protocolResult: Record<string, unknown>): Reco
 
 function extractProtocolImageAssets(protocolResult: Record<string, unknown>): ImageResultAsset[] {
   if (!Array.isArray(protocolResult.content)) return [];
+  let assetCount = 0;
+  for (const block of protocolResult.content) {
+    if (!isRecord(block) || (block.type !== 'image' && block.type !== 'resource_link')) continue;
+    assetCount += 1;
+    assertComfyUiMcpAssetCount(assetCount);
+  }
+
   const images: ImageResultAsset[] = [];
   for (const block of protocolResult.content) {
     if (!isRecord(block)) continue;
@@ -147,6 +156,14 @@ function extractProtocolImageAssets(protocolResult: Record<string, unknown>): Im
     }
   }
   return images;
+}
+
+function assertComfyUiMcpAssetCount(assetCount: number): void {
+  if (assetCount <= IMAGE_PROVIDER_RESULT_MAX_ASSETS) return;
+  throw new ComfyUiMcpAdapterError(
+    'IMAGE_MCP_INVALID_RESULT',
+    'ComfyUI MCP returned too many image assets',
+  );
 }
 
 function optionalTrimmedString(value: unknown): string | undefined {
@@ -184,11 +201,12 @@ export function parseComfyUiMcpResult(
   }
   const protocolResult = parseJsonRecord(result.effectiveText);
   const payload = protocolResult ? extractStructuredPayload(protocolResult) : null;
-  const structuredImages = Array.isArray(payload?.images)
-    ? payload.images.map(parseImageAsset)
-    : [];
-  const protocolImages = protocolResult ? extractProtocolImageAssets(protocolResult) : [];
-  const images = structuredImages.length > 0 ? structuredImages : protocolImages;
+  const structuredImageValues = Array.isArray(payload?.images) ? payload.images : [];
+  assertComfyUiMcpAssetCount(structuredImageValues.length);
+  const structuredImages = structuredImageValues.map(parseImageAsset);
+  const images = structuredImages.length > 0
+    ? structuredImages
+    : protocolResult ? extractProtocolImageAssets(protocolResult) : [];
   if (images.length === 0 || images.some(image => image === null)) {
     throw new ComfyUiMcpAdapterError(
       'IMAGE_MCP_INVALID_RESULT',
@@ -197,12 +215,13 @@ export function parseComfyUiMcpResult(
   }
   const requestId = optionalTrimmedString(payload?.request_id);
   const model = optionalTrimmedString(payload?.model);
+  const validatedImages = validateImageResultAssets(images as ImageResultAsset[]);
   return {
     provider: 'comfyui_mcp',
     mode,
     ...(model ? { model } : {}),
     fallbackUsed: false,
     ...(requestId ? { requestId } : {}),
-    images: images as ImageResultAsset[],
+    images: validatedImages,
   };
 }

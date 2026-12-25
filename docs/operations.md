@@ -86,8 +86,8 @@ and never silently switches providers or deployment paths.
 | Logs | `npm run compose:logs` | `npm run local:logs` | `npm run helm:logs` |
 | Stop, preserving data | `npm run compose:down` | `npm run local:down` | `npm run helm:down` |
 
-All three lifecycles expose the same default local endpoints: Garden login at
-`http://127.0.0.1:10053/login` and the OpenAI-compatible API at
+All three lifecycles use the same default local forwarding ports: Garden at
+`127.0.0.1:10053` and the OpenAI-compatible API at
 `http://127.0.0.1:10054/v1`. Ports are overridable per path: `PSFN_API_PORT` /
 `PSFN_GARDEN_PORT` for Compose and Helm, `API_PORT` / `ADMIN_PORT` for the
 repository-native path, whose in-process operator alert sink additionally
@@ -95,6 +95,13 @@ defaults to `PSFN_LOCAL_ALERT_PORT` 10055. Compose and repository-native take
 the Garden `ADMIN_TOKEN` from the ignored `.env`; Kubernetes keeps it in the
 retained application Secret and exposes it only through `npm run helm:token` on
 explicit request.
+
+Standalone browser login requires an explicitly configured HTTPS proxy origin
+and immediate peer allowlist; local bearer automation remains available on
+loopback. Compose and Helm refuse unconfigured non-loopback browser listeners.
+See [Garden browser sessions](security/garden-browser-sessions.md) for configuration,
+cookie lifetime, CSRF, logout, and proxy requirements. Lifecycle doctors probe
+Garden with bearer credentials rather than browser login cookies.
 
 ## Authentication
 
@@ -125,12 +132,59 @@ The Hub device verifier ring is an owner-file block of its own
 and wins when both exist, but is not needed. The key-only recipe is in
 [operator/fleet-auth.md](operator/fleet-auth.md#hub-device-authority-without-fleet-auth).
 
+## Credential migration
+
+Chart and runtime credential validation uses the shared policy in
+`deploy/helm/psfn/files/credential-policy.json`: 32–512 printable ASCII characters,
+at least 12 distinct characters, no published placeholders, and no repeated
+patterns. These checks are a screening rule, not a measurement of entropy;
+generate each local credential independently from 32 cryptographically random
+bytes. API, Garden, gateway HMAC, backup, role proofs, satellite and PostgreSQL
+credentials are checked before serving their respective runtime surfaces,
+including database URLs loaded from agent credential files. Chart-created
+Redis and inline third-party credentials receive the same checks. The explicit
+local insecure modes still allow absent credentials on their supported loopback
+surfaces; they do not make a supplied weak credential acceptable.
+
+Upgrading does not rotate credentials automatically. `helm:up` preserves valid
+application and PostgreSQL values; a weak retained value or failed Kubernetes
+Secret read stops the operation with a role-only diagnostic. Secret application
+errors suppress Kubernetes response bodies, which may contain secret material.
+Offline Helm rendering cannot verify the contents or existence of a named
+external Secret; references must name operator-provisioned Secrets with the
+configured required keys. Runtime checks remain active for those inputs.
+
+For a deployment that used published defaults or shorter credentials:
+
+1. Keep a tested restore point and the previous pinned release available. Stop
+   all writers sharing the companion journals and database. Inventory the
+   affected roles privately; do not paste values into tickets, logs or Helm
+   values/history. Treat published defaults as compromised.
+2. Generate independent replacement API, Garden, satellite and database
+   credentials in the operator's secret store. Coordinate PostgreSQL role
+   password changes with every corresponding credential URL/file and Secret;
+   changing only the Kubernetes Secret does not change the database password.
+   Update satellite clients and their governed principal bindings together.
+3. Preserve journal integrity and backup readability before retiring keys.
+   Using the previous pinned release offline, verify old journal chains, select
+   a strong active HMAC key, and perform the sanctioned, reason-bearing
+   `session:repair:integrity` re-sign procedure with a durable audit record and
+   backup. Verify the resulting chains with the new key before removing the
+   weak old key from the runtime keyring. Do not just replace the HMAC key.
+   Restore/decrypt existing backup archives with their original keys and create
+   verified replacement archives under a strong new backup key; retain original
+   keys securely offline for as long as original archives are retained.
+4. Update operator-owned Secrets without printing their contents, then run
+   `helm:up` and `helm:doctor`. Verify authenticated API/Garden access, satellite
+   principals, journal integrity and a backup/restore round trip before resuming
+   ordinary operation. Keep the tested restore point until validation succeeds.
+
 ## Access and readiness
 
 `*:doctor` is the routine readiness check on every path. It verifies the
 supervisor/workloads, the Postgres role/schema topology, gateway
 `/health` with the `memory`, `embeddings`, and `scheduler` subsystems healthy,
-Garden `/health`, the Garden token login challenge, and the authenticated Garden
+Garden `/health` and the bearer-authenticated Garden
 UI. `*:verify` goes further: it runs one real provider-backed chat turn, proves
 the exact user/assistant pair landed in the canonical `_turn_records` JSONL
 journal, performs a full runtime restart (Compose restart, supervised restart,
@@ -265,16 +319,16 @@ provisions `shared_schema_migration_smoke` and `companion_smoke_runtime` (schema
 `scripts/ops/lib/postgres-tenancy.mjs` module the production
 `scripts/ops/psfn-compose-bootstrap.mjs` uses, so the two topologies cannot
 drift. The names are smoke-only on purpose: that provisioning step creates
-login roles and resets their passwords from a compose file that carries those
-passwords in plain text, so it refuses any target whose database, host, or role
+login roles and resets their passwords from compose-supplied values, so it refuses any target whose database, host, or role
 names are not the smoke stack's (psfn-framework-2xt9c). That database step runs after every owner-file,
 manifest, registry, and card write: the seed's file-laying phase depends on
 nothing external, so it is the seed's single external-state boundary. The superuser credential exists only inside the seed;
 the gateway authenticates as `companion_smoke_runtime` (its
 `POSTGRES_DATABASE_URL` must match the primary companion credential exactly),
 and the agent receives that same credential as a 0600 file on the auth volume.
-Override the generated role passwords with `PSFN_SMOKE_SHARED_MIGRATION_PASSWORD`
-and `PSFN_SMOKE_COMPANION_DB_PASSWORD`. A gateway that exits with
+`npm run smoke:docker` generates the superuser and role passwords per run
+(`PSFN_SMOKE_POSTGRES_PASSWORD`, `PSFN_SMOKE_SHARED_MIGRATION_PASSWORD`,
+`PSFN_SMOKE_COMPANION_DB_PASSWORD`); pass them only to reuse a stack with `--no-up`. A gateway that exits with
 `Shared schema migration database credential must authenticate as configured
 topology role shared_schema_migration_smoke` means the seed's provisioning step did not
 run or did not reach Postgres.

@@ -202,13 +202,17 @@ test('loads a local VRM for one companion and clears it for another companion an
   await expect(page.getByText('canopy.vrm', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Close Settings' }).click();
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toBeEnabled();
+  // A phone has room for one button, which opens the others.
+  await expect(page.getByRole('button', { name: 'Full body', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Framing', exact: true }).click();
+  await page.getByRole('button', { name: 'Full body', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Full body', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('img', { name: /^Canopy in 3D/ })).toBeVisible();
   await page.getByRole('button', { name: 'Thread', exact: true }).click();
   await selectCompanion(page, 'Meadow');
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Meadow', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Framing', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
   await page.getByRole('button', { name: 'Log out', exact: true }).click();
   await expect(page.getByLabel('Partner authority')).toContainText('Signed out');
@@ -223,7 +227,7 @@ test('shows a companion’s own body without any setup, and a local file only in
   const { sockets } = await attachCluster(page);
   await expect.poll(() => avatar.asked).toEqual([`/v1/companions/${CANOPY}/avatar/manifest.json`]);
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Bust', exact: true })).toBeEnabled();
   const body = page.getByRole('img', { name: /^Canopy in 3D/ });
   await expect(body).toBeVisible();
   await page.mouse.click(640, 180);
@@ -243,7 +247,7 @@ test('shows a companion’s own body without any setup, and a local file only in
   await page.getByRole('button', { name: 'Remove model', exact: true }).click();
   await expect(page.getByRole('button', { name: '3D model', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Close Settings' }).click();
-  await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Bust', exact: true })).toBeEnabled();
 
   await selectCompanion(page, 'Meadow');
   await expect(page.getByRole('heading', { name: 'Meadow', exact: true })).toBeVisible();
@@ -297,7 +301,7 @@ test('never shows a body that arrived damaged, and gets it on the next try', asy
   await expect(page.getByRole('button', { name: 'Choose another appearance', exact: true })).toBeVisible();
   avatar.damage(false);
   await page.getByRole('button', { name: 'Try again', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Bust', exact: true })).toBeEnabled();
 });
 
 test('keeps words and drawn sprites on a device without 3D', async ({ page }) => {

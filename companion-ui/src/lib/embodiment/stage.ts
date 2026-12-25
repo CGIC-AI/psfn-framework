@@ -2,7 +2,7 @@ import { AnimationMixer, Raycaster, Texture, Vector2, Vector3, WebGLRenderer, ty
 import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
 import { Companion, measure, type StageMotion } from './companion.js';
 import type { Reaction, TurnState } from './director.js';
-import type { Figure, StageInsets, StageView } from './framing.js';
+import type { Figure, StageInsets, StageShot } from './framing.js';
 import { loadModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
 import type { SpeechSource } from './mouth.js';
@@ -45,7 +45,9 @@ export interface EmbodimentStage {
   /** What she is heard saying: a Web Audio analyser on the sound, or a function that returns its loudness. */
   setSpeech: (source: SpeechSource | null) => void;
   /** `insets` are the parts of the canvas that the page covers with its own controls. */
-  setView: (view: StageView, insets?: StageInsets) => void;
+  setShot: (shot: StageShot, insets?: StageInsets) => void;
+  /** What the picture shows of her, also after somebody has moved the camera by hand. */
+  visibleShot: () => StageShot;
   resetView: () => void;
   setPaused: (paused: boolean) => void;
   /** Keeps one pose and changes only the face, as it does for people who prefer reduced motion. */
@@ -275,7 +277,8 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     act: action => performer?.companion?.act(action) ?? false,
     react: reaction => performer?.companion?.react(reaction) ?? false,
     setSpeech(source) { speech = source; performer?.companion?.mouth.hear(source); },
-    setView(next, insets = NO_INSETS) { view.setView(next, insets); },
+    setShot(next, insets = NO_INSETS) { view.setShot(next, insets); },
+    visibleShot: () => view.visible,
     resetView() { view.reset(); },
     setPaused(next) { if (next !== paused) { paused = next; run(); } },
     setStill(next) { still = next; stale = true; },

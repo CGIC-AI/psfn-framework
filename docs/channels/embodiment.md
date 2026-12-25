@@ -206,3 +206,26 @@ caller who may see her gets the same 404 and the gateway logs
 The hashes catch incomplete and mixed-up copies. They do not stop anyone who can
 write to the companion's data. The folder is part of that data, so every backup
 holds a full copy of it.
+
+## On the screens of this repository
+
+The stage in `companion-ui/src/lib/embodiment/` draws her in the Companion UI and
+on the Garden's Presence page.
+
+**Framing.** Five buttons show her from the shoulders up, as a bust, down to the
+hips, down to the knees, or whole. The active one also brings a camera back that
+somebody has turned or moved. On a phone one button opens the five. The
+Companion UI keeps this choice and the picture quality in the browser
+(`companion-ui.scene`), for the person who is signed in, and deletes them when
+they sign out.
+
+**Between her movements** she is never quite still, and no event is needed for
+it. She breathes, tips her head, and a small smile comes and goes. Her ears flick
+and turn, and prick up while somebody talks to her. Her tail swings with how she
+feels. A looping motion gives way to the next one of its `kind` after two rounds,
+and several motions of one gesture take turns. An `idle` motion with
+`"loop": false` is something small that she does by herself after 9 to 24 quiet
+seconds, such as stretching.
+
+Somebody whose device asks for less motion sees none of this: she stands still,
+and only her face changes.

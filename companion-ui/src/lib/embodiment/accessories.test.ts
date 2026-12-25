@@ -1,15 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { Quaternion, Vector3 } from 'three';
 import type { VRM } from '@pixiv/three-vrm';
-import { Accessories } from './accessories.js';
+import type { EmbodimentExpression } from '../../../../src/shared/contracts/embodiment-action.js';
+import { Accessories, type AccessoryWish } from './accessories.js';
 import { loadModel, type LoadedModel } from './load-model.js';
 import { companionModel, humanoidModel } from './model-fixture.js';
 
 const load = (data: ArrayBuffer): Promise<LoadedModel> => loadModel(data, new AbortController().signal);
 
-function step(vrm: VRM, accessories: Accessories, moods: Record<string, number>, seconds: number, still = true): void {
+const NO_WISH: AccessoryWish = { ears: null, tail: null, twitches: 0 };
+
+function step(
+  vrm: VRM, accessories: Accessories, moods: Partial<Record<EmbodimentExpression, number>>, seconds: number,
+  still = true, wish: Partial<AccessoryWish> = {},
+): void {
   for (let time = 0; time < seconds; time += 1 / 60) {
-    accessories.apply(new Map(Object.entries(moods)), 1 / 60, still);
+    accessories.apply(new Map(Object.entries(moods) as [EmbodimentExpression, number][]), 1 / 60, still, 'idle', { ...NO_WISH, ...wish });
     vrm.update(1 / 60);
   }
   vrm.scene.updateMatrixWorld(true);
@@ -66,17 +72,19 @@ describe('Accessories', () => {
     }
     const reach = tips.reduce((most, tip) => Math.max(most, tip.distanceTo(tips[0]!)), 0);
     expect(reach).toBeGreaterThan(0.01);
-    expect(reach).toBeLessThan(0.1);
-    // Slowly enough that nobody would call it wagging.
-    tips.forEach((tip, index) => { expect(tip.distanceTo(tips[Math.max(0, index - 1)]!)).toBeLessThan(0.0025); });
+    expect(reach).toBeLessThan(0.2);
+    // Mostly slowly enough that nobody would call it wagging, with a flick of the tip in between, and never a jump.
+    const paces = tips.slice(1).map((tip, index) => tip.distanceTo(tips[index]!)).sort((a, b) => a - b);
+    expect(paces[Math.floor(paces.length * 0.8)]).toBeLessThan(0.0025);
+    expect(paces.at(-1)).toBeLessThan(0.03);
     expect(twitching).toBeGreaterThan(0.1);
-    expect(twitching).toBeLessThan(3);
+    expect(twitching).toBeLessThan(15);
   });
 
   it('leaves a model alone that has no such data or a later version of it', async () => {
     const plain = await load(humanoidModel('1'));
     const none = await Accessories.read(plain.gltf, plain.vrm!);
-    expect(() => none.apply(new Map([['joy', 1]]), 0.1, false)).not.toThrow();
+    expect(() => { none.apply(new Map([['joy', 1]]), 0.1, false, 'listening', { ears: 'up', tail: 'wag', twitches: 1 }); }).not.toThrow();
     const later = await load(companionModel());
     later.gltf.parser.json.extras.psfnCompanion.schema = 'psfn.companion-motion/9';
     const accessories = await Accessories.read(later.gltf, later.vrm!);

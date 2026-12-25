@@ -1,11 +1,12 @@
-import { PersonStanding, RotateCcw, UserRound } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
 import { showAvatar } from '../lib/embodiment/avatar-source.js';
-import type { BodyRegion, EmbodimentStage, QualityChoice, StageView, TurnState } from '../lib/embodiment/index.js';
+import type { BodyRegion, EmbodimentStage, TurnState } from '../lib/embodiment/index.js';
 import { AvatarModelError } from '../lib/embodiment/model-file.js';
+import type { StageScene } from '../lib/embodiment/scene.js';
 import type { TouchStimulusKind } from '../lib/touch-interactions.js';
 import { TOUCH_REACTIONS } from '../lib/touch-reactions.js';
+import { StageControls } from './stage-controls.js';
 import type { OwnAvatar } from './use-companion-avatar.js';
 import '../styles/companion-stage.css';
 
@@ -15,20 +16,21 @@ type Status = { readonly phase: 'loading'; readonly percent: number }
 
 /** Her body on the page: loads the stage when it is needed and hands on what the conversation knows. */
 export function CompanionStage({
-  avatar, label, active, animated, quality, turn, movements, touch, voice, onShown, onTouch, onOtherAppearance,
+  avatar, label, active, animated, scene, turn, movements, touch, voice, onScene, onShown, onTouch, onOtherAppearance,
 }: {
   /** Her own avatar, or a file chosen on this device. */
   avatar: OwnAvatar | File;
   label: string;
   active: boolean;
   animated: boolean;
-  quality: QualityChoice;
+  scene: StageScene;
   turn: TurnState;
   /** What the gateway says her body does, in the order it came. */
   movements: readonly EmbodimentActionPayload[];
   /** The touch she has just felt here. */
   touch: { readonly kind: TouchStimulusKind } | null;
   voice: AnalyserNode | null;
+  onScene: (change: Partial<StageScene>) => void;
   /** Whether somebody can see her here now. */
   onShown: (shown: boolean) => void;
   /** Returns true to keep the stroke; otherwise it turns the view. */
@@ -40,8 +42,8 @@ export function CompanionStage({
   onTouchRef.current = onTouch;
   const [stage, setStage] = useState<EmbodimentStage | null>(null);
   const [status, setStatus] = useState<Status>({ phase: 'loading', percent: 0 });
-  const [view, setView] = useState<StageView>('portrait');
   const [attempt, setAttempt] = useState(0);
+  const { shot, quality } = scene;
 
   useEffect(() => {
     const life = new AbortController();
@@ -119,13 +121,13 @@ export function CompanionStage({
     const fit = (): void => {
       const { paddingTop, paddingBottom } = getComputedStyle(frame);
       const height = frame.clientHeight || 1;
-      stage.setView(view, { top: Number.parseFloat(paddingTop) / height || 0, bottom: Number.parseFloat(paddingBottom) / height || 0 });
+      stage.setShot(shot, { top: Number.parseFloat(paddingTop) / height || 0, bottom: Number.parseFloat(paddingBottom) / height || 0 });
     };
     fit();
     const observer = new ResizeObserver(fit);
     observer.observe(frame);
     return () => { observer.disconnect(); };
-  }, [stage, view]);
+  }, [stage, shot]);
 
   return (
     <section className="companion-stage" data-phase={status.phase} aria-label={`${label} 3D avatar`}>
@@ -147,15 +149,7 @@ export function CompanionStage({
           </div>
         </div>
       )}
-      {ready && (
-        <div className="companion-stage-views">
-          <button type="button" aria-label={view === 'portrait' ? 'Show the whole figure' : 'Show a portrait'}
-            onClick={() => { setView(view === 'portrait' ? 'full' : 'portrait'); }}>
-            {view === 'portrait' ? <PersonStanding aria-hidden /> : <UserRound aria-hidden />}
-          </button>
-          <button type="button" aria-label="Reset view" onClick={() => { stage?.resetView(); }}><RotateCcw aria-hidden /></button>
-        </div>
-      )}
+      {ready && <StageControls shot={shot} onShot={(next) => { if (next === shot) stage?.resetView(); else onScene({ shot: next }); }} />}
     </section>
   );
 }

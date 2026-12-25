@@ -200,10 +200,11 @@ export function App({ onAccessSettled }: {
   }, [readAloud, voicePlayback.audible, streamState.connection]);
   const body = {
     avatar: display.file ?? ownAvatar.avatar,
-    quality: display.quality,
+    scene: display.scene,
     turn: turnOf(presence),
     movements: streamState.movements,
     voice: voicePlayback.analyser,
+    onScene: display.setScene,
     onShown: setBodyShown,
   };
 

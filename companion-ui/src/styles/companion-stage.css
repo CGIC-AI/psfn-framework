@@ -105,19 +105,57 @@
   backdrop-filter: blur(16px);
 }
 
-.companion-stage-views {
+.stage-controls {
   position: absolute;
   right: max(1rem, env(safe-area-inset-right));
   bottom: calc(1.4rem + env(safe-area-inset-bottom));
   z-index: 8;
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: 0.6rem;
 }
 
-.companion-stage-views button {
-  width: 46px;
-  height: 46px;
+.stage-controls button {
+  width: 44px;
+  height: 44px;
   padding: 0;
+}
+
+.stage-controls svg {
+  width: 1.7rem;
+  height: 1.7rem;
+}
+
+.stage-controls .stage-controls-toggle {
+  display: none;
+}
+
+.stage-shots {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  background: rgba(26, 28, 35, 0.52);
+  backdrop-filter: blur(16px);
+}
+
+.stage-shots button {
+  border: 0;
+  background: transparent;
+  color: rgba(246, 241, 231, 0.72);
+  backdrop-filter: none;
+}
+
+.stage-shots button:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.stage-shots button[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
 }
 
 /* The page around her takes on the light of the studio. */
@@ -152,9 +190,17 @@ body:has(.in-studio)::after {
   }
 
   /* Next to her head there is only wall. */
-  .companion-stage-views {
+  .stage-controls {
     top: calc(max(1rem, env(safe-area-inset-top)) + 3.4rem);
     bottom: auto;
+  }
+
+  .stage-controls .stage-controls-toggle {
+    display: inline-flex;
+  }
+
+  .stage-controls[data-open="false"] .stage-shots {
+    display: none;
   }
 }
 
@@ -163,11 +209,24 @@ body:has(.in-studio)::after {
     padding-block: 1.2rem 0.6rem;
   }
 
-  .companion-stage-views {
+  .stage-controls {
     top: auto;
     right: auto;
     bottom: calc(1rem + env(safe-area-inset-bottom));
     left: max(1rem, env(safe-area-inset-left));
+    flex-direction: row;
+  }
+
+  .stage-controls .stage-controls-toggle {
+    display: inline-flex;
+  }
+
+  .stage-controls[data-open="false"] .stage-shots {
+    display: none;
+  }
+
+  .stage-shots {
+    flex-direction: row;
   }
 
   .in-studio .companion-view-switcher {

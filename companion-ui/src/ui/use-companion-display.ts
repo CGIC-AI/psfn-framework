@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { QualityChoice } from '../lib/embodiment/quality.js';
+import { asObject } from '../lib/embodiment/json.js';
+import { FIRST_SCENE, parseScene, type StageScene } from '../lib/embodiment/scene.js';
 import type { LocalSpritePack } from '../lib/sprites/import-sprite-pack.js';
 
 export type CompanionDisplayMode = 'none' | 'sprite' | 'model';
@@ -11,8 +12,14 @@ interface DisplayChoice {
   readonly spritePack: LocalSpritePack | null;
 }
 
-/** Holds who switched it on. Whoever signs in next on this device does not inherit it. */
+/** Both hold whose choice it is. Whoever signs in next on this device does not inherit it. */
 const READ_ALOUD_KEY = 'companion-ui.read-aloud';
+const SCENE_KEY = 'companion-ui.scene';
+
+interface OwnedScene {
+  readonly owner: string | null;
+  readonly scene: StageScene;
+}
 
 /** A browser may forbid a page to keep anything. The choice then lasts as long as the page is open. */
 function onDevice<T>(access: () => T): T | null {
@@ -24,6 +31,16 @@ function onDevice<T>(access: () => T): T | null {
 }
 
 const EMPTY_DISPLAY: DisplayChoice = { mode: null, file: null, spritePack: null };
+const NOBODYS_SCENE: OwnedScene = { owner: null, scene: FIRST_SCENE };
+
+function keptScene(): OwnedScene {
+  const kept = onDevice(() => asObject(JSON.parse(localStorage.getItem(SCENE_KEY) ?? 'null')));
+  return typeof kept?.owner === 'string' ? { owner: kept.owner, scene: parseScene(kept) } : NOBODYS_SCENE;
+}
+
+function sceneOf({ owner, scene }: OwnedScene, person: string | null | undefined): StageScene {
+  return owner === (person ?? null) ? scene : FIRST_SCENE;
+}
 
 /**
  * Local presentation choices belong to exactly one companion and open login.
@@ -31,8 +48,8 @@ const EMPTY_DISPLAY: DisplayChoice = { mode: null, file: null, spritePack: null 
  */
 export function useCompanionDisplay(companionId: string | null, hasOwnAvatar = false, person?: string | null) {
   const [choices, setChoices] = useState<ReadonlyMap<string, DisplayChoice>>(() => new Map());
-  // How much this device can draw says nothing about a companion or a person.
-  const [quality, setQuality] = useState<QualityChoice>('auto');
+  // The same for all companions: it says how somebody likes to look, and what this device can draw.
+  const [ownedScene, setOwnedScene] = useState(keptScene);
   const [readAloudFor, setReadAloudFor] = useState(() => onDevice(() => localStorage.getItem(READ_ALOUD_KEY)));
   const owned = useRef(choices);
   const selected = companionId ? choices.get(companionId) ?? EMPTY_DISPLAY : EMPTY_DISPLAY;
@@ -42,7 +59,17 @@ export function useCompanionDisplay(companionId: string | null, hasOwnAvatar = f
     owned.current = new Map();
   }, []);
 
-  useEffect(() => { if (person === null) keepReadAloudFor(null); }, [person]);
+  useEffect(() => {
+    if (person !== null) return;
+    keepReadAloudFor(null);
+    onDevice(() => { localStorage.removeItem(SCENE_KEY); });
+    setOwnedScene(NOBODYS_SCENE);
+  }, [person]);
+  const scene = sceneOf(ownedScene, person);
+  useEffect(() => {
+    const { owner } = ownedScene;
+    if (owner) onDevice(() => { localStorage.setItem(SCENE_KEY, JSON.stringify({ owner, ...ownedScene.scene })); });
+  }, [ownedScene]);
 
   function keepReadAloudFor(owner: string | null) {
     onDevice(() => { if (owner === null) localStorage.removeItem(READ_ALOUD_KEY); else localStorage.setItem(READ_ALOUD_KEY, owner); });
@@ -85,8 +112,10 @@ export function useCompanionDisplay(companionId: string | null, hasOwnAvatar = f
     ...selected,
     mode: selected.mode ?? (hasOwnAvatar ? 'model' as const : 'none' as const),
     hasOwnAvatar,
-    quality,
-    setQuality,
+    scene,
+    setScene: (change: Partial<StageScene>) => {
+      setOwnedScene(before => ({ owner: person ?? null, scene: { ...sceneOf(before, person), ...change } }));
+    },
     readAloud: Boolean(person) && readAloudFor === person,
     setReadAloud: (on: boolean) => { if (person) keepReadAloudFor(on ? person : null); },
     available: companionId !== null,

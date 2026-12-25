@@ -25,7 +25,7 @@ test('shows her, moves her and lets her act once', async ({ page }) => {
     const { fixture } = window;
     const { canvas, stage } = fixture.open();
     const wait = (ms: number) => new Promise(resolve => { setTimeout(resolve, ms); });
-    stage.setView('full');
+    stage.setShot('full');
     await stage.load({ data: fixture.companionModel() });
     await stage.addMotions([{ id: 'wave', kind: 'gesture', gesture: 'wave', loop: false, data: fixture.motionFile({ seconds: 1.6 }) }]);
     const action = {
@@ -57,7 +57,7 @@ test('keeps the shadow under her feet wherever she stands', async ({ page }) => 
     const shades: number[] = [];
     for (const forward of [0.02, -0.02]) {
       const { canvas, stage } = fixture.open();
-      stage.setView('full');
+      stage.setShot('full');
       await stage.load({ data: fixture.companionModel(), motions: [{ id: 'idle', kind: 'idle', loop: true, data: fixture.motionFile({ forward }) }] });
       await new Promise(resolve => { setTimeout(resolve, 300); });
       shades.push((await fixture.look(canvas)).shade);
@@ -89,7 +89,7 @@ test('draws nothing while nobody looks, and keeps still for people who prefer it
     await count(50);
     const paused = await count(400);
     stage.setPaused(false);
-    stage.setView('full');
+    stage.setShot('full');
     const back = await count(400);
     stage.dispose();
     return { still, smiling, paused, back };
@@ -147,7 +147,7 @@ test('comes back after the graphics card dropped the picture', async ({ page }) 
     const interruptions: boolean[] = [];
     const { canvas, stage } = fixture.open({ onInterrupted: (interrupted) => { interruptions.push(interrupted); } });
     const settle = () => new Promise(resolve => { setTimeout(resolve, 400); });
-    stage.setView('full');
+    stage.setShot('full');
     await stage.load({ data: fixture.companionModel() });
     await settle();
     const before = await fixture.look(canvas);

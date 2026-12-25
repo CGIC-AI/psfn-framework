@@ -2,7 +2,9 @@
   import { AvatarSource, showAvatar } from '$companion/embodiment/avatar-source.js';
   import type { TurnState } from '$companion/embodiment/director.js';
   import type { EmbodimentStage } from '$companion/embodiment/index.js';
+  import { STAGE_SHOTS } from '$companion/embodiment/framing.js';
   import { AvatarModelError } from '$companion/embodiment/model-file.js';
+  import { FIGURE_PATH, FIRST_SCENE, SHOT_BUTTONS } from '$companion/embodiment/scene.js';
   import { openWithFleetSession } from '$companion/fleet-session.js';
   import type { PresenceView } from './presence-session';
 
@@ -26,6 +28,7 @@
   let status = $state.raw<Status>({ phase: 'loading', percent: 0 });
   let attempt = $state(0);
   let pageVisible = $state(document.visibilityState === 'visible');
+  let shot = $state(FIRST_SCENE.shot);
   const ready = $derived(status.phase === 'ready');
 
   $effect(() => {
@@ -101,7 +104,7 @@
   $effect(() => { stage?.setTurn(turn); });
   $effect(() => { stage?.setSpeech(voice); });
   // The subtitles lie over the lower part of the picture.
-  $effect(() => { stage?.setView('portrait', { top: 0, bottom: 0.12 }); });
+  $effect(() => { stage?.setShot(shot, { top: 0, bottom: 0.12 }); });
   // The stage ignores what it has acted out before.
   $effect(() => { if (ready) for (const movement of movements) stage?.act(movement); });
   $effect(() => {
@@ -139,6 +142,20 @@
     <div class="presence-stage-notice" role="alert">
       <p>{status.message}</p>
       <button type="button" class="garden-action" onclick={() => { attempt += 1; }}>Try again</button>
+    </div>
+  {:else}
+    <div class="presence-shots" role="group" aria-label="How much of {label} to show">
+      {#each STAGE_SHOTS as choice (choice)}
+        {@const { label: name, filled } = SHOT_BUTTONS[choice]}
+        <!-- The shot she is in already brings a turned camera back. -->
+        <button type="button" aria-label={name} title={name} aria-pressed={choice === shot}
+          onclick={() => { if (choice === shot) stage?.resetView(); else shot = choice; }}>
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d={FIGURE_PATH} opacity="0.32" />
+            <svg width="24" height={filled} viewBox="0 0 24 {filled}"><path d={FIGURE_PATH} /></svg>
+          </svg>
+        </button>
+      {/each}
     </div>
   {/if}
 </div>
@@ -187,6 +204,31 @@
 
   .presence-stage-notice p { max-width: 26rem; }
   .presence-stage-notice progress { width: 11rem; height: 3px; accent-color: var(--color-gold-500); }
+
+  .presence-shots {
+    position: absolute;
+    top: 0.75rem;
+    right: 0.75rem;
+    display: grid;
+    gap: 2px;
+    border: 1px solid rgb(255 255 255 / 0.2);
+    border-radius: 999px;
+    background: rgb(26 28 35 / 0.52);
+    padding: 3px;
+    backdrop-filter: blur(16px);
+  }
+  .presence-shots button {
+    display: grid;
+    width: 2.5rem;
+    height: 2.5rem;
+    place-items: center;
+    border-radius: 50%;
+    color: rgb(246 241 231 / 0.72);
+  }
+  .presence-shots button:hover { background: rgb(255 255 255 / 0.1); }
+  .presence-shots button[aria-pressed='true'] { background: rgb(255 255 255 / 0.2); color: #fff; }
+  .presence-shots button:focus-visible { outline: 2px solid var(--color-gold-500); outline-offset: 1px; }
+  .presence-shots button > svg { width: 1.6rem; height: 1.6rem; }
 
   .presence-initial {
     display: grid;

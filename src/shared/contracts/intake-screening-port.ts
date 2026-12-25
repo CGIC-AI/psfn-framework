@@ -182,6 +182,11 @@ export interface IntakeScreeningInput {
   artifactPaths?: readonly string[];
   /** Content-free message correlation for bounded live latency telemetry. */
   timing?: IntakeScreeningTimingContext;
+  /**
+   * The envelope id a caller already works with, so that a check that ends
+   * later reports under the same identity. Default: a new one.
+   */
+  envelopeId?: string;
   atMs?: number;
 }
 
@@ -241,6 +246,11 @@ export interface IntakeScreeningResult {
   cogSecCaseId?: string;
   /** Deep layers were scheduled after pass-through and have not settled yet. */
   postEscalation?: 'pending';
+  /**
+   * Present when global shadow released the item at once and the whole check
+   * runs beside the caller. Never rejects; null when the check did not finish.
+   */
+  observation?: Promise<IntakeScreeningResult | null>;
   /** Content-addressed admission receipt. */
   receipt?: CogSecReceipt;
   /** Visible-not-swallowed failure minting or persisting the admission receipt. */

@@ -107,6 +107,8 @@ export interface GatewayVisionIntakeScreener {
     /** Attachment index on the carrying message (envelope subject). */
     subjectIndex?: number;
     canonicalContactId?: string;
+    /** Envelope id the caller already works with; default a new one. */
+    envelopeId?: string;
   }): Promise<VisionIntakeImageScreenResult>;
 }
 
@@ -456,6 +458,7 @@ export async function composeGatewayIntakeScreening(input: {
           ...(request.canonicalContactId !== undefined
             ? { canonicalContactId: request.canonicalContactId }
             : {}),
+          ...(request.envelopeId !== undefined ? { envelopeId: request.envelopeId } : {}),
           policy,
           model: liveScreenerModels.current().vision!,
           screening,

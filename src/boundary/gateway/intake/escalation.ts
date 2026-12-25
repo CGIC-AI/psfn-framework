@@ -296,6 +296,7 @@ export function createGatewayIntakeEscalationPort(
     // Throws (caught by the screening service, which quarantines) when the
     // CogSecEvent write or the quarantine hold fails.
     const result = applyL3ScreeningOutcome({
+      ...(request.envelopeId !== undefined ? { envelopeId: request.envelopeId } : {}),
       text: request.text,
       sourceClass: request.sourceClass,
       origin: request.origin,

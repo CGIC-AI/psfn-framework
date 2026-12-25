@@ -38,7 +38,6 @@
 // log) while `effectiveText` stays the original input (observe-only rollout).
 
 import type { IntakeScreenerUsageLedger } from './screener-usage.js';
-import { createHash } from 'node:crypto';
 import { createComponentLogger } from '../../../shared/logger.js';
 import {
   COGSEC_DECISION_REASON_MAX_CHARS,
@@ -68,6 +67,7 @@ import {
 } from '../../../system/config/intake-policy-config.js';
 import type { IntakeEnforcementPosture } from '../../../shared/contracts/cogsec-mode.js';
 import {
+  buildIntakeTextContentRef,
   INTAKE_QUARANTINE_RISK_LABELS,
   renderIntakeWithheldContentPlaceholder,
 } from '../../../core/cogsec/intake/screening.js';
@@ -922,6 +922,8 @@ export interface ApplyL3ScreeningOutcomeInput {
   actor?: string;
   /** What the envelope covers on the carrying message. Default `{kind:'body'}`. */
   subject?: IntakeEnvelopeSubject;
+  /** Envelope id the item already has; default a new one. */
+  envelopeId?: string;
   atMs?: number;
 }
 
@@ -942,26 +944,6 @@ export interface L3EscalationResult {
   withheld: boolean;
   /** The auditable CogSecEvent written for this L3 invocation. */
   cogSecCaseId: string;
-}
-
-function buildContentRef(text: string, store: string): {
-  store: string;
-  ref: string;
-  sha256: string;
-  sizeBytes: number;
-  mediaType: string;
-} {
-  const sha256 = createHash('sha256').update(text, 'utf8').digest('hex');
-  return {
-    // With a quarantine store configured (htm9.11), 'intake-quarantine' can
-    // resolve the hash handle for held items; without one the hash still
-    // identifies the content without carrying raw bytes on the envelope.
-    store,
-    ref: `sha256:${sha256}`,
-    sha256,
-    sizeBytes: Buffer.byteLength(text, 'utf8'),
-    mediaType: 'text/plain',
-  };
 }
 
 /**
@@ -1035,12 +1017,13 @@ export function applyL3ScreeningOutcome(
     decidedAtMs: atMs,
   };
   const contribution = l3ScreeningContribution(outcome);
-  const contentRef = buildContentRef(
+  const contentRef = buildIntakeTextContentRef(
     input.text,
     input.quarantine && posture === 'enforce' ? 'intake-quarantine' : 'unpersisted',
   );
 
   let envelope = createIntakeEnvelope({
+    ...(input.envelopeId !== undefined ? { id: input.envelopeId } : {}),
     sourceClass: input.sourceClass,
     sourceRiskTier,
     contentRef,

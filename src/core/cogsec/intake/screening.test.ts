@@ -1117,8 +1117,10 @@ describe('intake screening service (htm9.2)', () => {
       structuralProvenance: 'own_memory_read',
       origin: { ref: 'tool:memory' },
       scope: 'context',
+      envelopeId: 'envelope-of-the-caller',
     });
     expect(internal).toMatchObject({
+      envelope: { id: 'envelope-of-the-caller' },
       action: 'pass',
       withheld: false,
       effectiveText: HOSTILE_TEXT,

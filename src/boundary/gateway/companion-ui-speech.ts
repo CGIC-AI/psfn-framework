@@ -190,6 +190,11 @@ export class CompanionUiSpeechSession {
     private readonly socket: CompanionUiSpeechSocket,
   ) {}
 
+  /** Whether the page has something of hers to play. */
+  get sounding(): boolean {
+    return this.voice?.sent ?? false;
+  }
+
   /** Whether the page asked to hear her. It may change its mind while she thinks, or speaks. */
   setWanted(wanted: boolean): void {
     this.wanted = wanted;

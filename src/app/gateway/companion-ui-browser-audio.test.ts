@@ -31,6 +31,11 @@ class SyntheticMicrophone {
     this.wake();
   }
 
+  guess(text: string): void {
+    this.heard.push({ type: 'partial', text });
+    this.wake();
+  }
+
   get off(): boolean {
     return this.ended;
   }
@@ -195,6 +200,63 @@ describe('A signed-in browser with a microphone', () => {
     await eventually(async () => expect(await history()).toMatchObject([
       { content: 'tell me a story' }, { content: 'Reply to: tell me a story' },
     ]));
+  });
+
+  describe('when somebody goes on after a pause', () => {
+    const answers: Array<() => void> = [];
+
+    beforeEach(() => {
+      answers.length = 0;
+      surface.agent(COMPANION_ONE).respond = async ({ message, signal }) => {
+        await new Promise<void>((resolve, reject) => {
+          answers.push(resolve);
+          signal.addEventListener('abort', () => reject(new Error('interrupted')), { once: true });
+        });
+        return `Reply to: ${message.content}`;
+      };
+    });
+
+    it('lets go of the first answer and gives one after the rest', async () => {
+      const { socket, microphone } = await openMicrophone(PERSON_ONE);
+      microphone.hear('I moved the meeting.');
+      await eventually(() => expect(answers).toHaveLength(1));
+      microphone.guess('And I');
+      await socket.next(frame => frame.type === 'audio.turn.ended');
+      microphone.hear('And I told everybody.');
+      await eventually(() => expect(answers).toHaveLength(2));
+      answers[1]!();
+      await eventually(() => expect(spoken(socket)).toEqual([
+        { role: 'user', content: 'I moved the meeting.', final: true },
+        { role: 'user', content: 'And I', live: true },
+        { role: 'user', content: 'And I told everybody.', final: true },
+        { role: 'assistant', content: 'Reply to: And I told everybody.', final: true },
+      ]));
+      expect(surface.agent(COMPANION_ONE).turns).toMatchObject([
+        { content: 'I moved the meeting.' }, { content: 'And I told everybody.' },
+      ]);
+    });
+
+    it('keeps an answer that somebody has waited for', async () => {
+      const { socket, microphone } = await openMicrophone(PERSON_ONE);
+      microphone.hear('Look it up, please.');
+      await eventually(() => expect(answers).toHaveLength(1));
+      const now = Date.now();
+      vi.spyOn(Date, 'now').mockReturnValue(now + 3_000);
+      microphone.guess('Take your time');
+      await socket.next(frame => JSON.stringify(frame).includes('Take your time'));
+      answers[0]!();
+      await eventually(() => expect(spoken(socket).at(-1)).toMatchObject({ content: 'Reply to: Look it up, please.' }));
+    });
+
+    it('does not take noise for words', async () => {
+      const { socket, microphone } = await openMicrophone(PERSON_ONE);
+      microphone.hear('Good night.');
+      await eventually(() => expect(answers).toHaveLength(1));
+      microphone.guess('');
+      await socket.next(frame => JSON.stringify(frame).includes('"live":true'));
+      answers[0]!();
+      await eventually(() => expect(spoken(socket).at(-1)).toMatchObject({ content: 'Reply to: Good night.' }));
+    });
   });
 
   it('ends listening and nothing else when speech cannot be transcribed', async () => {

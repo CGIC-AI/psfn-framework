@@ -155,6 +155,7 @@ and the API voice websocket.
 | `deepgram` | yes | no | `deepgramModel`, `deepgramSttEndpoint` | `DEEPGRAM_API_KEY` |
 | `elevenlabs` | yes, Scribe realtime | yes | `elevenLabsEndpointBase`, `elevenLabsSttModelId` (STT), `elevenLabsModelId` and `ELEVENLABS_VOICE_ID` (TTS) | `ELEVENLABS_API_KEY` |
 | `speech_server` | yes | yes | `speechServerUrl`, `speechServerSttModel` (STT), `speechServerTtsModel` and `speechServerVoice` (TTS) | `SPEECH_SERVER_API_KEY`, optional |
+| `pipecat` | yes | no | `speechServerUrl`, `speechServerSttModel` | `SPEECH_SERVER_API_KEY`, optional |
 | `echo` | no | yes | `echoTtsUrl`, `echoTtsVoice`, `echoTtsPreset`, `echoTtsModel` | none |
 
 ### Your own speech server
@@ -187,10 +188,31 @@ address only when it is public and on port 80 or 443. A speech server anywhere
 else needs one more NetworkPolicy that allows egress from the gateway pods to
 it.
 
+### Pipecat as her ears
+
+`pipecat` is for a speech server that runs [Pipecat](https://github.com/pipecat-ai/pipecat)
+in front of its transcription (`stt/pipecat-stream.ts`). It hears better where a
+turn ends: Pipecat finds the voice with Silero and then judges by its sound, with
+Smart Turn, whether the person has finished or only hesitates. A finished sentence
+is answered sooner, and a pause for thought is not taken for the end.
+
+The gateway opens `ws {speechServerUrl}/v1/listen`, with an optional `language` and
+the same key as for the other calls, and sends the microphone as binary messages of
+PCM16 mono 16 kHz. The server answers with JSON:
+
+- `{"type":"partial","text":"..."}`: what the turn has said so far. An empty text
+  takes an earlier one back, because it was noise.
+- `{"type":"final","text":"...","startMs":0,"endMs":0}`: the turn is over.
+- `{"type":"error"}`: the speech could not be written down, and the stream ends.
+
+The gateway sends `{"type":"end"}` when the microphone goes off. The server then
+writes down what it still has and closes with code 1000. Any other close is an
+error, and so are 20 seconds without that close.
+
 ### Where a turn ends
 
 Every STT connector marks the end of what a person said with `utteranceFinal`.
-Deepgram decides that itself. For `elevenlabs` and `speech_server` the gateway
+Deepgram and Pipecat decide that themselves. For `elevenlabs` and `speech_server` the gateway
 finds the turns (`stt/speech-turn-detector.ts`):
 
 - Speech is sound that stands out from the quietest level of the last seconds,
@@ -481,7 +503,7 @@ check is `npm run verify:satellite-hub` (no live devices or paid providers).
 
 ## Configuration and operations
 
-- `sttProvider` (`deepgram`, `elevenlabs`, `speech_server`) and `ttsProvider`
+- `sttProvider` (`deepgram`, `elevenlabs`, `pipecat`, `speech_server`) and `ttsProvider`
   (`elevenlabs`, `speech_server`, `echo`), or `"disabled"`; missing provider
   selection throws at runtime-gate resolution. Garden shows them with the
   provider settings under Settings, Channels & Voice.

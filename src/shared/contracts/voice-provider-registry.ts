@@ -3,10 +3,10 @@
 // Pure provider-id vocabulary shared between core config/settings coercion and
 // host streaming STT/TTS connector registries.
 
-export type StreamingSttProvider = 'deepgram' | 'elevenlabs' | 'speech_server' | (string & {});
+export type StreamingSttProvider = 'deepgram' | 'elevenlabs' | 'pipecat' | 'speech_server' | (string & {});
 export type StreamingTtsProvider = 'elevenlabs' | 'echo' | 'speech_server' | (string & {});
 
-const registeredSttProviderIds = new Set<string>(['deepgram', 'elevenlabs', 'speech_server']);
+const registeredSttProviderIds = new Set<string>(['deepgram', 'elevenlabs', 'pipecat', 'speech_server']);
 const registeredTtsProviderIds = new Set<string>(['elevenlabs', 'echo', 'speech_server']);
 
 export function isStreamingSttProvider(provider: string): provider is StreamingSttProvider {

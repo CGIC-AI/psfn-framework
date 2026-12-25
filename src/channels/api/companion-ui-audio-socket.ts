@@ -18,6 +18,13 @@ import type { CompanionUiSpeechSession } from '../../boundary/gateway/companion-
 
 const log = createComponentLogger('CompanionUiAudioSocket');
 
+/**
+ * Who says more words this soon after a turn had not finished. It counts from
+ * the end of the turn to the first words heard after it, which take most of a
+ * second to be recognised.
+ */
+const GOES_ON_WITHIN_MS = 2_500;
+
 interface ActiveAudioStream {
   readonly requestId: string;
   readonly session: CompanionUiAudioIngressSession;
@@ -90,7 +97,7 @@ export class CompanionUiAudioSocketSession {
   private readonly streams = new Set<string>();
   /** Spoken turns run one after another, whichever of the streams they came from. */
   private turns: Promise<void> = Promise.resolve();
-  private turn: { readonly interactionId: string; interrupted: boolean } | null = null;
+  private turn: { readonly interactionId: string; readonly saidAt: number; interrupted: boolean } | null = null;
 
   constructor(private readonly options: CompanionUiAudioSocketOptions) {}
 
@@ -186,13 +193,16 @@ export class CompanionUiAudioSocketSession {
         companionId: this.options.companionId,
         onPartial: text => {
           if (!this.closed && this.active?.requestId === requestId) {
+            if (text) this.goesOn();
             this.sendConversation('user', text, { live: true });
           }
         },
         onUtterance: text => {
+          const saidAt = Date.now();
+          this.goesOn();
           // Its turn begins later. Until then this line tells the page that the stream did not end in silence.
           if (this.active?.stopping) this.sendConversation('user', text, { live: true });
-          this.turns = this.turns.then(() => this.deliverUtterance(requestId, text)).catch(error => {
+          this.turns = this.turns.then(() => this.deliverUtterance(requestId, text, saidAt)).catch(error => {
             log.warn('Companion UI spoken turn failed', { error: toErrorMessage(error) });
             this.failSocket();
           });
@@ -238,15 +248,31 @@ export class CompanionUiAudioSocketSession {
 
   /** Ends her voice and the spoken turn that is running. Stopping never waits for a permission. */
   private async interrupt(): Promise<void> {
+    this.stopTurn();
+    await this.options.refreshAuthority();
+  }
+
+  private stopTurn(): void {
     this.options.speech?.stop();
     if (this.turn) {
       this.turn.interrupted = true;
       this.options.interactions.interrupt(this.turn.interactionId);
     }
-    await this.options.refreshAuthority();
   }
 
-  private async deliverUtterance(requestId: string, transcript: string): Promise<void> {
+  /**
+   * More words right after a turn: that was a pause between two sentences. She
+   * lets go of the answer nobody has heard yet, and answers everything at once
+   * after the rest; what was said so far stays in the conversation. Once she
+   * can be heard, the page decides whether these words stop her.
+   */
+  private goesOn(): void {
+    if (this.turn && !this.options.speech?.sounding && Date.now() - this.turn.saidAt < GOES_ON_WITHIN_MS) {
+      this.stopTurn();
+    }
+  }
+
+  private async deliverUtterance(requestId: string, transcript: string, saidAt: number): Promise<void> {
     const isOpen = () => !this.closed;
     if (!isOpen()) return;
     const actionRequestId = randomUUID();
@@ -267,7 +293,7 @@ export class CompanionUiAudioSocketSession {
       resource: 'conversation.audio',
       body: { transcript: effectiveTranscript },
     }));
-    const turn = { interactionId: actionRequestId, interrupted: false };
+    const turn = { interactionId: actionRequestId, saidAt, interrupted: false };
     this.turn = turn;
     const aloud = this.options.speech?.beginTurn();
     this.options.send({ schemaVersion: 1, type: 'audio.turn.started', requestId });

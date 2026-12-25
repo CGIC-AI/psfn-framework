@@ -686,6 +686,10 @@ The request at the provider is cancelled, and a page that was told of her voice 
 app itself falls silent and sends `audio.interrupt` as soon as words are
 recognised while she speaks. Noise without words does not stop her.
 
+**Going on after a pause.** Words within 2.5 seconds of a spoken turn mean that it was
+not over. If nothing of the answer can be heard yet, the gateway lets go of it, and she
+answers once, after the rest. Both parts stay in the conversation.
+
 **When she cannot be heard.** The reply stays in the chat, and the page gets one
 `error-event` with `scope: "speech"` for it.
 
@@ -708,7 +712,8 @@ of each provider are on the
 
 - your own speech server: `speech_server` for both, `speechServerUrl`,
   `speechServerSttModel`, `speechServerTtsModel`, `speechServerVoice`, and
-  `SPEECH_SERVER_API_KEY` if it asks for a key;
+  `SPEECH_SERVER_API_KEY` if it asks for a key. Where that server runs Pipecat,
+  `pipecat` as `sttProvider` hears better when somebody has finished;
 - ElevenLabs: `elevenlabs` for both, `ELEVENLABS_API_KEY` and
   `ELEVENLABS_VOICE_ID`.
 

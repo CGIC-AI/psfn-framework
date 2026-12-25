@@ -3,6 +3,7 @@ import {
   createElevenLabsStreamingSttConnector,
   type ElevenLabsStreamingSttConfig,
 } from './elevenlabs-stream.js';
+import { createPipecatSttConnector } from './pipecat-stream.js';
 import {
   createSpeechServerSttConnector,
   isSpeechServerConfigured,
@@ -26,6 +27,7 @@ export {
 export interface StreamingSttConfigByProvider {
   deepgram: DeepgramStreamingSttConfig;
   elevenlabs: ElevenLabsStreamingSttConfig;
+  pipecat: SpeechServerConfig;
   speech_server: SpeechServerConfig;
   [provider: string]: unknown;
 }
@@ -127,6 +129,14 @@ const providerRegistrations = new Map<string, AnyStreamingSttProviderRegistratio
       }
       return { apiKey, model, endpointBase };
     },
+  }],
+  ['pipecat', {
+    createConnector: createPipecatSttConnector,
+    metadata: {
+      isConfigured: isSpeechServerConfigured,
+      eligibility: { requiredTokens: ['external.web'] },
+    },
+    resolveRuntimeConfig: (config) => resolveSpeechServerConfig(config, 'speechServerSttModel'),
   }],
   ['speech_server', {
     createConnector: createSpeechServerSttConnector,

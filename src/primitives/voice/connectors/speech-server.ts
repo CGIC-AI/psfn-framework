@@ -58,7 +58,7 @@ const TRANSCRIPT_ANSWER_BYTES = DEFAULT_VOICE_SECURITY_LIMITS.maxTranscriptChars
 const SPEECH_SAMPLE_RATE_HZ = 24_000;
 
 /** Checks the address, which may be private and plain http, and returns it without a final slash. */
-function speechServerAddress(url: string): string {
+export function speechServerAddress(url: string): string {
   let address: URL;
   try {
     address = new URL(url);
@@ -72,20 +72,26 @@ function speechServerAddress(url: string): string {
   return address.href.replace(/\/+$/, '');
 }
 
+/** The key as a header, if there is one. */
+export function speechServerAuthorization({ apiKey }: SpeechServerConfig): Record<string, string> {
+  if (apiKey && !/^[\x21-\x7e]+$/.test(apiKey)) {
+    throw new Error('SPEECH_SERVER_API_KEY contains characters that cannot be sent');
+  }
+  return apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
+}
+
 /**
  * A fetch that carries the key and never takes it to another address: a
  * redirect is an error. Answers are bounded, and failures name the status only,
  * because an error page may repeat what was said.
  */
 function speechServerFetch(config: SpeechServerConfig, maxBytes: number): typeof fetch {
-  const { apiKey, fetchImpl = fetch } = config;
-  if (apiKey && !/^[\x21-\x7e]+$/.test(apiKey)) {
-    throw new Error('SPEECH_SERVER_API_KEY contains characters that cannot be sent');
-  }
+  const { fetchImpl = fetch } = config;
+  const authorization = speechServerAuthorization(config);
 
   return async (input, init) => {
     const headers = new Headers(init?.headers);
-    if (apiKey) headers.set('Authorization', `Bearer ${apiKey}`);
+    for (const [name, value] of Object.entries(authorization)) headers.set(name, value);
 
     let response: Response;
     try {

@@ -454,6 +454,8 @@ export function buildTurnRecord(input: {
   introspectionSensitivityDecision?: IntrospectionTurnSensitivityDecision;
   /** Resolvable ref to this turn's durable custody snapshot (ccgdz.1). */
   custodySnapshotRef?: string;
+  /** Why there is no such ref, when there is none. */
+  custodySnapshotAbsence?: TurnRecord['custodySnapshotAbsence'];
   /**
    * Resolvable ref to this turn's durable context source manifest (ccgdz.4).
    * Absent when no manifest was recorded — which is the honest state, unlike
@@ -550,6 +552,7 @@ export function buildTurnRecord(input: {
     toolCalls,
     ...(input.contextManifestRef ? { contextManifestRef: input.contextManifestRef } : {}),
     ...(input.custodySnapshotRef ? { custodySnapshotRef: input.custodySnapshotRef } : {}),
+    ...(input.custodySnapshotAbsence ? { custodySnapshotAbsence: input.custodySnapshotAbsence } : {}),
     internalStateSnapshotRef: buildTurnRecordInternalStateSnapshotRef({
       trust: input.trustLevel,
       contact: input.canonicalContactKey,

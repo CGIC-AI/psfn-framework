@@ -661,6 +661,8 @@ export class TurnSupportRuntime {
     internalStateSnapshotRef?: string;
     persistedUserMessageContent?: string;
     custodySnapshotRef?: string;
+    custodySnapshotAbsence?: TurnRecord['custodySnapshotAbsence'];
+    contextManifestRef?: string;
     toolResultCustody?: ReadonlyMap<string, TurnToolResultCustodyRecord>;
   }, sessionReads: CapturedSessionReads): TurnRecord {
     if (input.message.channelId !== input.turnSessionIdentity.sourceChannelId) {

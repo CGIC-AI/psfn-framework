@@ -486,6 +486,8 @@ export interface TurnExecutionRuntime {
     internalStateSnapshotRef?: string;
     persistedUserMessageContent?: string;
     custodySnapshotRef?: string;
+    custodySnapshotAbsence?: TurnRecord['custodySnapshotAbsence'];
+    contextManifestRef?: string;
     toolResultCustody?: ReadonlyMap<string, TurnToolResultCustodyRecord>;
   }, sessionReads: CapturedSessionReads) => TurnRecord;
   emitTelemetry: (event: string, payload: Record<string, unknown>) => void;

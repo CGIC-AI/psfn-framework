@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { EventBus } from '../../../shared/event-bus.js';
 import { SessionManager } from '../../session/manager.js';
 import { SessionStore } from '../../../persistence/sessions/store.js';
+import { normalizeTurnRecord } from '../../../persistence/sessions/turn-records.js';
 import { createTurnId } from '../../turns/id.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import { DEFAULT_BACKGROUND_WORK_TUNING } from '../../../system/config/scheduler-config.js';
@@ -171,6 +172,49 @@ describe('TurnSupportRuntime role-envelope projections', () => {
     }, sessionReads));
 
     expect(record.roleEnvelopeRefs).toEqual(['turn_record_summary:env_runtime_projection_1']);
+  });
+
+  it('says in the stored record why the turn has no custody snapshot', () => {
+    const runtime = new TurnSupportRuntime({
+      eventBus: new EventBus(),
+      sessionManager,
+      backgroundWorkSupervisor: null,
+      hashPromptText: (text) => `hash:${text.length}`,
+      resolveContextWindow: () => 1_000,
+    });
+    const channelId = 'api:custody-absence';
+    const turnSessionIdentity = { sourceChannelId: channelId, logicalSessionId: channelId };
+    const sessionReads = sessionManager.createCapturedSessionReads(turnSessionIdentity);
+
+    const record = sessionReads.run(() => runtime.buildTurnRecord({
+      message: {
+        id: 'custody-absence',
+        channelId,
+        channelType: 'api',
+        authorId: 'user-1',
+        authorName: 'User',
+        content: 'Is the tram on time?',
+        timestamp: new Date(1_800_000_000_000),
+      },
+      turnSessionIdentity,
+      turnId: createTurnId(),
+      requestId: 'custody-absence',
+      startedAt: 1_800_000_000_000,
+      completedAt: 1_800_000_000_050,
+      userSessionEntryId: null,
+      assistantSessionEntryId: null,
+      model: 'test-model',
+      turnMessages: [],
+      promptMode: 'default',
+      promptText: 'System prompt',
+      trustLevel: 'regular',
+      speakerRole: 'user',
+      retrievalProvenanceRefs: [],
+      custodySnapshotAbsence: 'write_failed',
+    }, sessionReads));
+
+    expect(normalizeTurnRecord(JSON.parse(JSON.stringify(record)), channelId).custodySnapshotAbsence)
+      .toBe('write_failed');
   });
 
   it('persists scheduler-authored reflection stage provenance on the durable continuity row', () => {

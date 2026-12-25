@@ -106,6 +106,7 @@ export class PostgresL2BoundedReads {
     // iterative scans make that filtered top-k exact when pgvector supports them.
     const candidatePool = annCandidatePool(boundedLimit);
     const values: unknown[] = [encodeEmbeddingLiteral(embedding), threshold];
+    const thresholdParameter = `$${values.length}`;
     const scopePredicate = appendMemoryScopeSqlPredicate(normalizedScopeQuery, values);
     values.push(candidatePool);
     const rows = await runAnnTunedQuery<MemoryEmbeddingSearchRow>(
@@ -120,7 +121,7 @@ export class PostgresL2BoundedReads {
         ].join(' AND '),
         embeddingDims: this.ctx.embeddingDims,
         embeddingParameter: '$1',
-        thresholdParameter: '$2',
+        thresholdParameter,
         candidatePoolParameter: `$${values.length}`,
       }),
       values,

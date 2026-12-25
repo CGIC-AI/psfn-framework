@@ -1064,6 +1064,71 @@ describe('PostgresBiographicalProfileStore — exact digest-bound grants', () =>
     });
   });
 
+  it('lists claims with one grant query and the same sensitivity as single reads', async () => {
+    await withStore(async (_store, pool) => {
+      let readAt = NOW;
+      const store = new PostgresBiographicalProfileStore(pool, () => readAt);
+      const write = async (nickname: string) => await store.writeClaim({
+        subject: companion('purrs'),
+        kind: 'nickname',
+        value: { kind: 'nickname', nickname, scope: 'self' },
+        basis: 'explicit',
+        confidence: 0.9,
+        sources: [source({ sensitivityAtProjection: 'intimate' })],
+        now: NOW,
+      });
+      const grant = async (claimDigest: string, sourceSetDigest: string, expiresAt?: string) => (
+        await store.recordGrant({
+          claimDigest,
+          sourceSetDigest,
+          grantedSensitivity: 'public',
+          authorizingActor: 'operator',
+          authorityBasis: 'hitl-approval',
+          reason: 'invented approval',
+          ...(expiresAt ? { expiresAt } : {}),
+          now: NOW,
+        })
+      );
+      const plain = await write('Loaf');
+      const granted = await write('Biscuit');
+      const expiring = await write('Pickle');
+      const revoked = await write('Noodle');
+      const otherSources = await write('Waffle');
+      await grant(granted.claimDigest, granted.sourceSetDigest);
+      await grant(expiring.claimDigest, expiring.sourceSetDigest, '2026-08-09T12:30:00.000Z');
+      await store.revokeGrant(
+        (await grant(revoked.claimDigest, revoked.sourceSetDigest)).id,
+        { reason: 'withdrawn', now: NOW },
+      );
+      await grant(otherSources.claimDigest, 'e'.repeat(64));
+
+      readAt = new Date('2026-08-09T13:00:00.000Z');
+      const query = vi.spyOn(pool, 'query');
+      const listed = await store.listClaims({ subject: companion('purrs') });
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(Object.fromEntries(listed.map(claim => [claim.id, claim.effectiveSensitivity]))).toEqual({
+        [plain.id]: 'intimate',
+        [granted.id]: 'public',
+        [expiring.id]: 'intimate',
+        [revoked.id]: 'intimate',
+        [otherSources.id]: 'intimate',
+      });
+      for (const claim of listed) expect(await store.getClaim(claim.id)).toEqual(claim);
+      // The same list read inside a transaction uses that transaction's client.
+      query.mockClear();
+      expect(await store.runClaimTransaction(
+        companion('purrs'), 'nickname',
+        async transactionStore => await transactionStore.listClaims({ subject: companion('purrs') }),
+      ))
+        .toEqual(listed);
+      expect(query).not.toHaveBeenCalled();
+
+      expect(await store.listClaims({ subject: companion('nobody') })).toEqual([]);
+      expect(query).toHaveBeenCalledTimes(1);
+      query.mockRestore();
+    });
+  });
+
   it('a mismatched-digest grant does not lower the claim', async () => {
     await withStore(async (store) => {
       const claim = await store.writeClaim({

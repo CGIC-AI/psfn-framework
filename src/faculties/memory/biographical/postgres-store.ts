@@ -224,6 +224,36 @@ export class PostgresBiographicalProfileStore implements BiographicalProfileStor
     return reevaluateClaimEffective(claim, grants, now);
   }
 
+  /** One grant query for the whole list; one per claim floods the small authority pool. */
+  private async projectClaimsAtReadTime(
+    claims: readonly BiographicalClaim[],
+    now: Date,
+  ): Promise<BiographicalClaim[]> {
+    if (claims.length === 0) return [];
+    const rows = await this.queryRows<GrantRow & { claim_digest: string; source_set_digest: string }>(
+      `SELECT claim_digest, source_set_digest, grant_json FROM biographical_grants
+       WHERE (claim_digest, source_set_digest) IN (
+         SELECT * FROM unnest($1::text[], $2::text[])
+       )`,
+      [claims.map(claim => claim.claimDigest), claims.map(claim => claim.sourceSetDigest)],
+    );
+    const pairKey = (claimDigest: string, sourceSetDigest: string): string => (
+      JSON.stringify([claimDigest, sourceSetDigest])
+    );
+    const grantsByPair = new Map<string, BiographicalSensitivityGrant[]>();
+    for (const row of rows) {
+      const key = pairKey(row.claim_digest, row.source_set_digest);
+      const grants = grantsByPair.get(key) ?? [];
+      grants.push(assertGrantRecord(row.grant_json));
+      grantsByPair.set(key, grants);
+    }
+    return claims.map(claim => reevaluateClaimEffective(
+      claim,
+      grantsByPair.get(pairKey(claim.claimDigest, claim.sourceSetDigest)) ?? [],
+      now,
+    ));
+  }
+
   private async insertClaimRow(claim: BiographicalClaim, now: Date): Promise<void> {
     const { subjectKind, subjectId, subjectVersion } = subjectColumns(claim.subject);
     const nowIso = now.toISOString();
@@ -589,9 +619,9 @@ export class PostgresBiographicalProfileStore implements BiographicalProfileStor
        ORDER BY created_at ASC, id ASC ${paginationClause}`,
       params,
     );
-    const readAt = this.now();
-    return await Promise.all(
-      rows.map(async row => await this.projectClaimAtReadTime(deserializeClaim(row.claim_json), readAt)),
+    return await this.projectClaimsAtReadTime(
+      rows.map(row => deserializeClaim(row.claim_json)),
+      this.now(),
     );
   }
 

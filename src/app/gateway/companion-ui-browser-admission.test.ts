@@ -44,7 +44,7 @@ describe('A signed-in browser at the gateway', () => {
       schemaVersion: 1,
       type: 'session.ready',
       device: { id: 'browser', label: 'Browser' },
-      capabilities: ['text', 'vision', 'image_upload', 'touch'],
+      capabilities: ['text', 'vision', 'image_upload', 'touch', 'avatar'],
       telemetryScopes: ['status', 'approvals', 'artifacts', 'tool_activity', 'emotion'],
       eventCapabilities: ['approvals.v2', 'reply.deltas.v1', 'thread.history.v1'],
     });

@@ -534,8 +534,8 @@ export class CompanionUiWebSocketAdapter {
   private attachDirectSocket(socket: WebSocket, session: DirectSession): void {
     const { attachment, companionId, physicalCeiling, principalId } = session;
     let closed = false;
-    let configured = false;
-    let replyDeltas = false;
+    /** The last frame that configured the session. */
+    let configured: CompanionUiSessionConfigureFrame | undefined;
     let readyCapabilities: readonly string[] = [];
     let audioSocket: CompanionUiAudioSocketSession | null = null;
     let unsubscribeEvents: (() => void) | null = null;
@@ -585,6 +585,7 @@ export class CompanionUiWebSocketAdapter {
       onReplyDelta?: (text: string) => void,
     ): Promise<unknown> => {
       assertOpen();
+      const seen = readyCapabilities.includes(COMPANION_EMBODIMENT_CAPABILITY);
       return await session.execute({
         rawBody: body,
         companionId,
@@ -592,7 +593,8 @@ export class CompanionUiWebSocketAdapter {
         interrupt: interactionId => interactions.interrupt(interactionId),
         page: {
           heard: readyCapabilities.includes(COMPANION_UI_SPEECH_CAPABILITY),
-          seen: readyCapabilities.includes(COMPANION_EMBODIMENT_CAPABILITY),
+          seen,
+          ...(seen && configured?.screen ? { screen: configured.screen } : {}),
         },
         ...(signal ? { signal } : {}),
         ...(onReplyDelta ? { onReplyDelta } : {}),
@@ -648,10 +650,25 @@ export class CompanionUiWebSocketAdapter {
     const eventCapabilities = physicalCeiling.telemetryScopes.includes('approvals')
       ? [COMPANION_APPROVALS_V2_CAPABILITY] as const
       : [];
-    /** A page may ask again at any time: it does when it starts or stops drawing her body. */
+    const sendReady = (): void => {
+      sendJson(output, {
+        schemaVersion: 1,
+        type: 'session.ready',
+        device: session.device,
+        capabilities: physicalCeiling.capabilities,
+        telemetryScopes: physicalCeiling.telemetryScopes,
+        eventCapabilities: readyCapabilities,
+      });
+    };
+    /** A page may ask again at any time: when it starts or stops drawing her body, or draws it in another way. */
     const configure = (wanted: CompanionUiSessionConfigureFrame): void => {
-      configured = true;
-      replyDeltas = wanted.replyDeltas;
+      const before = configured;
+      configured = wanted;
+      // Only the description is new. Another subscription would tell the page again what it knows.
+      if (before && isDeepStrictEqual({ ...wanted, screen: null }, { ...before, screen: null })) {
+        sendReady();
+        return;
+      }
       const allowedKinds = companionEventKindsForScopes(physicalCeiling.telemetryScopes, wanted);
       unsubscribeEvents?.();
       unsubscribeEvents = this.config.eventRelay.subscribe({
@@ -660,6 +677,7 @@ export class CompanionUiWebSocketAdapter {
         // The operator follows everything the companion does; a person only
         // what it does with them.
         ...(attachment ? { channelId: attachment.channel.id } : {}),
+        screen: () => configured?.screen ?? 'page',
         onEvent: (envelope) => {
           eventDelivery = eventDelivery.then(async () => {
             try {
@@ -675,19 +693,12 @@ export class CompanionUiWebSocketAdapter {
       });
       readyCapabilities = readyEventCapabilities({
         approvals: eventCapabilities.length > 0,
-        replyDeltas,
+        replyDeltas: wanted.replyDeltas,
         threadHistory: wanted.threadHistory,
         embodiment: allowedKinds.includes('embodiment.action'),
         speech: wanted.speech && physicalCeiling.capabilities.includes('audio_output'),
       });
-      sendJson(output, {
-        schemaVersion: 1,
-        type: 'session.ready',
-        device: session.device,
-        capabilities: physicalCeiling.capabilities,
-        telemetryScopes: physicalCeiling.telemetryScopes,
-        eventCapabilities: readyCapabilities,
-      });
+      sendReady();
       speech?.setWanted(readyCapabilities.includes(COMPANION_UI_SPEECH_CAPABILITY));
     };
     socket.on('message', (raw, isBinary) => {
@@ -725,7 +736,7 @@ export class CompanionUiWebSocketAdapter {
         const isTurn = companionUiPromptContent(frame) !== undefined;
         const answerAloud = isTurn ? speech?.beginTurn() : undefined;
         const deltas = CompanionUiReplyDeltaStream.forFrame({
-          negotiated: replyDeltas,
+          negotiated: configured.replyDeltas,
           resource: frame.resource,
           requestId: frame.requestId,
           send: value => { if (!closed) sendJson(output, value); },

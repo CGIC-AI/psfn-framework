@@ -340,9 +340,14 @@ export class SurfaceSocket {
   }
 
   async configure(...optional: string[]): Promise<SurfaceFrame> {
+    return await this.describe(undefined, ...optional);
+  }
+
+  /** Configures the session and says how its screen shows her. */
+  async describe(screen: unknown, ...optional: string[]): Promise<SurfaceFrame> {
     const before = this.frames.length;
     this.sendRaw({
-      schemaVersion: 1, type: 'session.configure', eventCapabilities: ['approvals.v2', ...optional],
+      schemaVersion: 1, type: 'session.configure', eventCapabilities: ['approvals.v2', ...optional], screen,
     });
     return await this.next((frame, index) => index >= before && frame.type === 'session.ready');
   }

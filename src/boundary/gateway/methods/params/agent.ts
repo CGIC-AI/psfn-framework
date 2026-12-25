@@ -4,6 +4,13 @@ import { parseExternalMemoryExecuteParams } from '../../../../shared/contracts/e
 
 import type { SatelliteResponseEligibilityRpcParams } from '../../../../channels/api/types.js';
 import { CHANNEL_TYPES } from '../../../../shared/contracts/channel-types.js';
+import {
+  COMPANION_SCREEN_BACKDROPS,
+  COMPANION_SCREEN_FIGURES,
+  COMPANION_SCREEN_FORMS,
+  COMPANION_SCREEN_SHOTS,
+} from '../../../../shared/contracts/companion-screen.js';
+import { EMBODIMENT_LIGHTS } from '../../../../shared/contracts/embodiment-action.js';
 import { parseTurnPerformanceEvent } from '../../../../shared/telemetry/turn-performance.js';
 import type { TurnPerformanceIngestParams } from '../../protocol.js';
 import {
@@ -21,6 +28,14 @@ import {
   stringRecord,
   unknownRecord,
 } from './schema.js';
+
+const companionScreen = strictObject({
+  form: enumSchema(COMPANION_SCREEN_FORMS),
+  shot: enumSchema(COMPANION_SCREEN_SHOTS),
+  backdrop: enumSchema(COMPANION_SCREEN_BACKDROPS),
+  light: enumSchema(EMBODIMENT_LIGHTS),
+  figure: enumSchema(COMPANION_SCREEN_FIGURES),
+});
 
 const voiceFrame = {
   correlationId: nonEmptyCanonicalString,
@@ -71,7 +86,9 @@ export const agentMethodParamDecoders = {
     clientCert: Type.Optional(unknownRecord), hubDevicePrincipal: Type.Optional(unknownRecord),
     hubDeviceAttachment: Type.Optional(unknownRecord), browserAttachment: Type.Optional(unknownRecord),
     companionUiCapability: Type.Optional(unknownRecord),
-    companionUiPage: Type.Optional(strictObject({ heard: Type.Boolean(), seen: Type.Boolean() })),
+    companionUiPage: Type.Optional(strictObject({
+      heard: Type.Boolean(), seen: Type.Boolean(), screen: Type.Optional(companionScreen),
+    })),
     fleetGardenContact: Type.Optional(strictObject({
       principalId: nonEmptyCanonicalString, contactId: nonEmptyCanonicalString,
     })),

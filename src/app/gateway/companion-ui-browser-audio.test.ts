@@ -113,7 +113,7 @@ describe('A signed-in browser with a microphone', () => {
   it('is offered speech input, and no speech output where the gateway has no voice', async () => {
     const socket = await surface.openBrowser(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
     await expect(socket.configure()).resolves.toMatchObject({
-      capabilities: ['text', 'vision', 'image_upload', 'touch', 'audio_input', 'speech_to_text'],
+      capabilities: ['text', 'vision', 'image_upload', 'touch', 'avatar', 'audio_input', 'speech_to_text'],
     });
   });
 

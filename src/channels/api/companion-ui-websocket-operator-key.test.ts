@@ -425,6 +425,24 @@ describe('Companion UI WebSocket operator key path', () => {
       await f.adapter.stop();
     });
 
+    const screen = { form: 'phone', shot: 'half', backdrop: 'studio', light: 'day', figure: 'own' };
+    it.each<[string, Record<string, unknown>]>([
+      ['of a page that does not show her', { eventCapabilities: ['approvals.v2'], screen }],
+      ['with a word of its own', { screen: { ...screen, form: 'fridge' } }],
+      ['that says where the person is', { screen: { ...screen, place: 'at the beach' } }],
+      ['that leaves something out', { screen: { form: 'phone' } }],
+      ['that is empty', { screen: null }],
+    ])('denies a description %s', async (_case, fields) => {
+      const f = fixture();
+      await admitted(f, keyRequest());
+      f.webSocket.emit('message', Buffer.from(JSON.stringify({
+        schemaVersion: 1, type: 'session.configure', eventCapabilities: ['approvals.v2', 'embodiment.v1'], ...fields,
+      })), false);
+      await vi.waitFor(() => expect(f.webSocket.closeArgs[0]).toBeDefined());
+      expect(f.webSocket.sent.some(frame => frame.includes('session.ready'))).toBe(false);
+      await f.adapter.stop();
+    });
+
     it('serves conversation.history only on a session that negotiated thread.history.v1', async () => {
       const history = (requestId: string) => Buffer.from(JSON.stringify({
         schemaVersion: 1, requestId, action: 'companion.read', resource: 'conversation.history', body: {},

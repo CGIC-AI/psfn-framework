@@ -4,6 +4,7 @@ import {
   roomNoise,
   voice,
 } from '../../primitives/voice/connectors/stt/generated-audio.test-support.js';
+import type { CompanionScreen } from '../../shared/contracts/companion-screen.js';
 import { encodeCompanionUiAudioChunk } from '../../shared/contracts/companion-ui-audio.js';
 import {
   COMPANION_ONE,
@@ -343,18 +344,23 @@ describe('A browser that hears her', () => {
       ? await surface.openKey(COMPANION_ONE)
       : (await open()).socket;
     const pages = () => surface.agent(COMPANION_ONE).turns.map(turn => turn.routing?.companionUiPage);
-    const ask = async (...capabilities: string[]) => {
-      await socket.configure('reply.deltas.v1', ...capabilities);
+    const ask = async (screen?: CompanionScreen, ...capabilities: string[]) => {
+      await socket.describe(screen, 'reply.deltas.v1', ...capabilities);
       await socket.say('Can you see me?');
     };
+    const phone: CompanionScreen = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own' };
     await ask();
-    await ask('embodiment.v1');
-    await ask('embodiment.v1', 'speech.v1');
+    await ask(undefined, 'embodiment.v1');
+    await ask(phone, 'embodiment.v1');
+    await ask({ ...phone, shot: 'full', light: 'night' }, 'embodiment.v1', 'speech.v1');
+    await ask(undefined, 'embodiment.v1', 'speech.v1');
     // The page went back to the chat, and the speaker is off again.
     await ask();
     expect(pages()).toEqual([
       { heard: false, seen: false },
       { heard: false, seen: true },
+      { heard: false, seen: true, screen: phone },
+      { heard: true, seen: true, screen: { ...phone, shot: 'full', light: 'night' } },
       { heard: true, seen: true },
       { heard: false, seen: false },
     ]);

@@ -2,6 +2,7 @@ import { fromAny } from '@total-typescript/shoehorn';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { LiveShardDirectory } from '../../faculties/shards/directory.js';
 import { companionUiThreadChannelId } from '../../shared/contracts/browser-session-attachment.js';
+import type { CompanionScreen } from '../../shared/contracts/companion-screen.js';
 import type { SubstrateMessage } from '../../shared/contracts/runtime.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import {
@@ -400,6 +401,38 @@ describe('A signed-in browser and its conversation', () => {
     await page.say('still here');
     await expect(history(page)).resolves.toEqual(['still here', 'Reply to: still here']);
     expect(events(page)).toHaveLength(1);
+  });
+
+  it('takes a new description of the screen without a new subscription', async () => {
+    const act = async (id: string, provenance: 'automatic' | 'chosen'): Promise<void> => {
+      await surface.eventBus.emit('companion.embodiment.action', {
+        payload: { id, provenance, expression: 'joy', intensity: 0.7, holdMs: 12_000, timestamp: new Date().toISOString() },
+        companionId: COMPANION_ONE,
+        timestamp: Date.now(),
+      });
+    };
+    const shown = () => events(page).map(frame => (frame.event as { data: { id: string } }).data.id);
+    const [feeling, movement, later] = [
+      '8c1f0a52-6d3b-4e0e-9a55-2f7d1c9b4e10', '0d9f3f0e-2f0b-4c55-8a3a-5c4f6f1f0a11', '5b0c3c52-3d7f-4c8e-8f0a-6f1c2f0b7a12',
+    ];
+    const phone: CompanionScreen = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own' };
+    const page = await open(PERSON_ONE);
+    await act(feeling, 'automatic');
+    await act(movement, 'chosen');
+
+    const ready = await page.describe(phone, 'embodiment.v1');
+    // Only a gateway that takes a description says so.
+    expect(ready.capabilities).toContain('avatar');
+    await eventually(() => expect(shown()).toEqual([feeling, movement]));
+    expect(surface.relay.embodimentScreens(COMPANION_ONE)).toEqual([phone]);
+
+    for (const screen of [{ ...phone, shot: 'full' }, { ...phone, light: 'night' }, undefined, phone]) {
+      await expect(page.describe(screen, 'embodiment.v1')).resolves.toEqual(ready);
+      expect(surface.relay.embodimentScreens(COMPANION_ONE)).toEqual([screen ?? 'page']);
+    }
+    await act(later, 'chosen');
+    // What came before was not sent again.
+    await eventually(() => expect(shown()).toEqual([feeling, movement, later]));
   });
 
   it('opens only the images made in this person\'s conversation', async () => {

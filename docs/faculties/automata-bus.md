@@ -195,6 +195,11 @@ reviewer still stops at those. `readHistory` returns and validates the whole
 visible ledger; in production only the custody check around a purge does that,
 so nothing else notices damage to an event that nobody asks for.
 
+`readRunHistory` finds events by the `run_id` column, so it misses one that is
+filed under another run, and the retention proof of its run cannot know that.
+`readHistory` refuses such an event: the custody check then stops every purge
+until the row is put right.
+
 Readiness is asserted before runtime construction
 (`assertAutomataBusPostgresReady`): all required relations must exist with
 SELECT/INSERT privileges (DELETE additionally on `automata_bus_current_findings`,

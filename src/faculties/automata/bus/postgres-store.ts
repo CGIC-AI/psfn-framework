@@ -406,8 +406,8 @@ async function readVisibleEvents(
   const allowedSensitivities = SENSITIVITY_LEVELS.filter(level => (
     sensitivityAtMost(level, scope.maxSensitivity)
   ));
-  const rows = await queryable.query<AutomataBusEventRow>(`
-    SELECT companion_id, event_id, sequence, audiences, sensitivity, event_json
+  const rows = await queryable.query<AutomataBusEventRow & { run_id: unknown }>(`
+    SELECT companion_id, event_id, sequence, run_id, audiences, sensitivity, event_json
     FROM automata_bus_events
     WHERE companion_id = $1
       AND $2 = ANY(audiences)
@@ -415,7 +415,14 @@ async function readVisibleEvents(
       AND ${condition}
     ORDER BY sequence ASC
   `, [scope.companionId, scope.audience, allowedSensitivities, ...parameters]);
-  return rows.rows.map(parseEventRow).map(row => {
+  return rows.rows.map(stored => {
+    const row = parseEventRow(stored);
+    // The events of a run are found by this column. An event filed under
+    // another run is missed there, so whoever does read it stops, above all
+    // the custody check before a purge.
+    if (stored.run_id !== row.event.context.runId) {
+      throw new Error('Automata Bus row authority columns disagree with event_json');
+    }
     assertRowWithinScope(row, scope);
     return row.event;
   });
@@ -663,13 +670,9 @@ export class PostgresAutomataBusStore {
   async readRunHistory(input: AutomataBusRunReadScope): Promise<AutomataBusEvent[]> {
     const { runId, ...scope } = input;
     requireNonEmptyString(runId, 'runId');
-    const events = await readVisibleEvents(
+    return await readVisibleEvents(
       this.pool, parseReadScope(scope), 'run_id = $4', [runId],
     );
-    if (events.some(event => event.context.runId !== runId)) {
-      throw new Error('Automata Bus database returned an event of another run');
-    }
-    return events;
   }
 
   /**

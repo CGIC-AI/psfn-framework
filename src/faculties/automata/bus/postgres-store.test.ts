@@ -8,7 +8,7 @@ import {
   type AutomataBusSqlQueryResult,
 } from './postgres-store.js';
 
-interface StoredEventRow {
+interface CurrentFindingRow {
   companion_id: string;
   event_id: string;
   sequence: number;
@@ -17,9 +17,13 @@ interface StoredEventRow {
   event_json: AutomataBusEvent;
 }
 
+interface StoredEventRow extends CurrentFindingRow {
+  run_id: string;
+}
+
 class TestAutomataBusPool implements AutomataBusSqlPool {
   readonly eventRows: StoredEventRow[] = [];
-  readonly currentRows: StoredEventRow[] = [];
+  readonly currentRows: CurrentFindingRow[] = [];
   private transactionTail = Promise.resolve();
 
   async connect(): Promise<AutomataBusSqlClient & { release(): void }> {
@@ -87,7 +91,7 @@ class TestAutomataBusPool implements AutomataBusSqlPool {
         ,
         ,
         ,
-        ,
+        runId,
         ,
         ,
         audiences,
@@ -104,6 +108,7 @@ class TestAutomataBusPool implements AutomataBusSqlPool {
         companion_id: companionId,
         event_id: eventId,
         sequence,
+        run_id: runId,
         audiences,
         sensitivity,
         event_json: eventJson,
@@ -554,15 +559,19 @@ describe('PostgresAutomataBusStore', () => {
     }]);
   });
 
-  it('fails closed when persisted authority columns disagree with event JSON', async () => {
+  it.each([
+    ['companion', { companionId: 'companion-b' }],
+    ['run', { context: { ...finding().context, runId: 'run-2' } }],
+  ])('fails closed when the persisted %s column disagrees with event JSON', async (_column, other) => {
     const pool = new TestAutomataBusPool();
     pool.eventRows.push({
       companion_id: 'companion-a',
       event_id: 'finding-1',
       sequence: 1,
+      run_id: 'run-1',
       audiences: ['eligible-automata'],
       sensitivity: 'personal',
-      event_json: finding({ companionId: 'companion-b' }),
+      event_json: finding(other),
     });
     const store = new PostgresAutomataBusStore(pool);
 

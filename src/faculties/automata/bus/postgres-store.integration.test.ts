@@ -20,9 +20,16 @@ import {
 } from '../../../test-support/postgres-test-harness.js';
 import { countReceivedRows } from '../../../test-support/received-rows.js';
 import { recordStatements } from '../../../test-support/recorded-statements.js';
-import { ProductionAutomataRetentionProofSource } from '../production-retention-authority.js';
+import {
+  ProductionAutomataPermanentReferenceCustody,
+  ProductionAutomataRetentionProofSource,
+} from '../production-retention-authority.js';
 import type { AutomataRunRecord } from '../registry-contract.js';
+import { AutomataRetentionCoordinator } from '../retention-coordinator.js';
+import { InMemoryAutomataRetentionStore } from '../retention-store.js';
 import type { AutomataRunRegistry } from '../run-registry.js';
+import type { AutomataSessionClassification } from '../session-classification.js';
+import { AUTOMATA_TERMINAL_HANDOFF_SOURCE } from '../terminal-lifecycle.js';
 import type { AutomataBusEvent, AutomataBusRelationKind } from './contract.js';
 import { createAutomataBusReviewerOutcomeAdapter } from './production-reviewer-adapters.js';
 import type { AutomataBusProductionRuntime } from './production-runtime.js';
@@ -198,6 +205,7 @@ async function insertStoredEvents(
     schemaVersion: number;
     mustUnderstand: string[];
   }>,
+  runColumn: string | null = null,
 ): Promise<void> {
   await pool.query(`
     WITH stored AS (
@@ -207,15 +215,15 @@ async function insertStoredEvents(
       )
       SELECT event ->> 'companionId', event ->> 'eventId', (event ->> 'sequence')::bigint,
              (event ->> 'schemaVersion')::integer, (event ->> 'occurredAt')::timestamptz,
-             event ->> 'type', event #>> '{context,automatonClass}', event #>> '{context,runId}',
-             event #>> '{context,taskId}', $2::text[], $3, event
+             event ->> 'type', event #>> '{context,automatonClass}',
+             COALESCE($4, event #>> '{context,runId}'), event #>> '{context,taskId}', $2::text[], $3, event
       FROM jsonb_array_elements($1::jsonb) event
       RETURNING companion_id, event_id, sequence, audiences, sensitivity, event_json
     )
     INSERT INTO automata_bus_current_findings
       (companion_id, event_id, sequence, audiences, sensitivity, event_json)
     SELECT * FROM stored
-  `, [JSON.stringify(events), VISIBILITY.audiences, VISIBILITY.sensitivity]);
+  `, [JSON.stringify(events), VISIBILITY.audiences, VISIBILITY.sensitivity, runColumn]);
 }
 
 function storedFindings(count: number): AutomataBusEvent[] {
@@ -288,6 +296,7 @@ function ledgerReaders(pool: Pool, companionId = 'companion-a') {
   const registry = {
     getRun: (runId: string) => (runId === run.runId ? run : null),
     listClasses: () => [],
+    listRetainedRunsForRuntime: () => [run],
   } as unknown as AutomataRunRegistry;
   const store = new PostgresAutomataBusRuntimeStore(pool, companionId, registry);
   const writer = new CanonicalAutomataBusWriter({ companionId, store, runtime: nonIndexingRuntime() });
@@ -298,24 +307,42 @@ function ledgerReaders(pool: Pool, companionId = 'companion-a') {
   const scope = buildAutomataBusWorkerScope(access, run);
   const lifecycle = createAutomataTerminalLifecycleAdapter({ companionId, registry, store, writer });
   const outcomes = createAutomataBusReviewerOutcomeAdapter({ companionId, registry, store, writer });
-  const proofs = new ProductionAutomataRetentionProofSource({
-    companionId, registry, runs: { loadExact: async () => null }, bus: store,
-  });
+  const authority = { companionId, registry, runs: { loadExact: async () => null }, bus: store };
+  const proofs = new ProductionAutomataRetentionProofSource(authority);
+  const session: AutomataSessionClassification = {
+    schemaVersion: 1,
+    companionId,
+    sessionId: run.sessionIds[0]!,
+    ownership: 'automata',
+    runId: run.runId,
+    automatonClass: run.automatonClass,
+    workerGeneration: run.workerGeneration,
+    classifiedAtMs: run.createdAtMs,
+    retentionDeadlineMs: run.retentionDeadlineMs,
+  };
   return {
     inspectRun: async () => await access.port.inspect({ scope, runId: run.runId }),
     inspectEvent: async (eventId: string) => await access.port.inspect({ scope, eventId }),
     inspectForParent: async () => await lifecycle.inspectRun(run),
-    proveRetention: async () => await proofs.loadProof({
-      schemaVersion: 1,
-      companionId,
-      sessionId: run.sessionIds[0]!,
-      ownership: 'automata',
-      runId: run.runId,
-      automatonClass: run.automatonClass,
-      workerGeneration: run.workerGeneration,
-      classifiedAtMs: run.createdAtMs,
-      retentionDeadlineMs: run.retentionDeadlineMs,
-    }),
+    proveRetention: async () => await proofs.loadProof(session),
+    /** The sessions a retention pass begins to purge. */
+    purgedSessions: async () => {
+      const retention = new InMemoryAutomataRetentionStore();
+      await retention.recordClassification(session);
+      const purged: string[] = [];
+      await new AutomataRetentionCoordinator({
+        store: retention,
+        proofs,
+        custody: new ProductionAutomataPermanentReferenceCustody(authority),
+        purge: {
+          purgeExactSession: async ({ sessionId }) => {
+            purged.push(sessionId);
+            throw new Error('This test has no session to remove');
+          },
+        },
+      }).run({ companionId, nowMs: run.retentionDeadlineMs, limit: 1 });
+      return purged;
+    },
     handledClusters: async (...clusterIds: string[]) => await outcomes.findHandledClusterIds({
       scope: { companionId, audience: 'operator', maxSensitivity: 'confidential' },
       clusterIds,
@@ -563,6 +590,28 @@ describe('PostgresAutomataBusStore real Postgres', () => {
     });
 
     expect(await readWork(1_000)).toEqual(await readWork(10));
+  });
+
+  it('purges no session while the ledger files an event under another run than its own', async () => {
+    await withStore(async (_store, pool) => {
+      const { purgedSessions } = ledgerReaders(pool);
+      const context = { ...finding().context, runId: 'run-asked' };
+      const { body } = finding() as Extract<AutomataBusEvent, { type: 'finding' }>;
+      await insertStoredEvents(pool, [finding({
+        eventId: 'handoff',
+        context,
+        body: {
+          ...body,
+          source: AUTOMATA_TERMINAL_HANDOFF_SOURCE,
+          verification: { status: 'verified', by: 'reviewer', evidenceRefs: ['artifact:report'] },
+        },
+      } as Partial<AutomataBusEvent>)]);
+      expect(await purgedSessions()).toEqual(['session-1']);
+
+      // This finding still waits for its review, but the run's proof cannot find it.
+      await insertStoredEvents(pool, [finding({ eventId: 'misfiled', sequence: 2, context })], 'run-other');
+      expect(await purgedSessions()).toEqual([]);
+    });
   });
 
   it('stops the reviewer at a damaged outcome of any cluster and at an event of a newer release', async () => {

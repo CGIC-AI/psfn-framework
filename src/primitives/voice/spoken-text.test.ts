@@ -42,6 +42,9 @@ describe('spokenText', () => {
     ['Good.\n\n*She looks out of the window\nand hums.*\n\nWhere were we?', 'Good.\n\nWhere were we?'],
     [`*She ${'walks on and on '.repeat(40)}home.* There you are.`, 'There you are.'],
     ['*笑う* こんにちは。元気？はい', 'こんにちは。\n元気？\nはい'],
+    ['Oh *giggles* you did not.', 'Oh you did not.'],
+    ['Hey! *Giggles!* that tickles.', 'Hey! that tickles.'],
+    ['I missed you *purrs*, so much.', 'I missed you, so much.'],
   ])('leaves out what she does: %s', (written, spoken) => {
     expect(spokenText(written)).toBe(spoken);
   });
@@ -51,6 +54,7 @@ describe('spokenText', () => {
     ['*Never* do that again.', 'Never do that again.'],
     ['I said *no*.', 'I said no.'],
     ['Have you read *The Quiet Garden* yet?', 'Have you read The Quiet Garden yet?'],
+    ['He *laughs* at it, and your *smiles* are mine.', 'He laughs at it, and your smiles are mine.'],
     ['Un*believ*able, and one * alone.', 'Unbelievable, and one * alone.'],
   ])('keeps a stressed word, which can turn a sentence around: %s', (written, spoken) => {
     expect(spokenText(written)).toBe(spoken);

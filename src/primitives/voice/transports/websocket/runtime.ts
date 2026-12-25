@@ -545,6 +545,8 @@ export class WebSocketVoiceRuntime {
 
         const text = this.security.validateTranscriptText(chunk.text);
         if (text.length === 0) {
+          // Its guess was no word: a cough, a door.
+          if (chunk.type === 'partial') state.lastPartialTranscript = '';
           continue;
         }
 

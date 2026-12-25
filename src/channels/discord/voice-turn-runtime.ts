@@ -567,7 +567,11 @@ export async function transcribeOpusStream(
       for await (const chunk of activeSession.transcripts) {
         assertActiveVoiceTurn(runtime, turn);
         const transcriptText = chunk.text.trim();
-        if (!transcriptText) continue;
+        if (!transcriptText) {
+          // Its guess was no word: a cough, a door.
+          if (chunk.type === 'partial') latestPartial = '';
+          continue;
+        }
 
         if (chunk.type === 'partial') {
           latestPartial = transcriptText;

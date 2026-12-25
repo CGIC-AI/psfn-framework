@@ -7,14 +7,27 @@ const LINK = new RegExp(String.raw`\[([^\]\n]{0,300})\]${LINK_TARGET}`, 'gu');
 /** One pair of single asterisks and what is between them, within one paragraph. */
 const ASIDE = /(?<![*\p{L}\p{N}\\])\*(?![\s*])((?:[^*\n]|\n(?!\s*\n))+?)(?<![\s\\])\*(?![*\p{L}\p{N}])/gu;
 
+/** What people write of themselves in one word, also in the middle of a sentence: "Oh *giggles* you did". */
+const GESTURE = new RegExp(`^(?:${[
+  'beams', 'blinks', 'blushes', 'bows', 'chuckles', 'cries', 'cuddles', 'frowns', 'gasps', 'giggles', 'glances', 'grins',
+  'groans', 'growls', 'hugs', 'hums', 'kisses', 'laughs', 'meows', 'nods', 'nuzzles', 'pauses', 'pouts', 'purrs', 'shivers',
+  'shrugs', 'sighs', 'smiles', 'smirks', 'sniffles', 'sniffs', 'snorts', 'snuggles', 'sobs', 'squeaks', 'squeals', 'squirms',
+  'stretches', 'waves', 'whimpers', 'whispers', 'wiggles', 'winces', 'winks', 'yawns',
+].join('|')})[.!~…]*$`, 'iu');
+/** The same word belongs to the sentence after one of these: "he *laughs* at it", "your *smiles*". */
+const SOMEBODYS = /(?<!\p{L})(?:he|she|it|who|that|the|my|your|his|her|its|our|their|these|those)\s+$/iu;
+
 /**
  * Single asterisks hold what she does ("*smiles*") or a word she stresses. Only
  * the first may go: "do *not*" means the opposite without its word. It is an
- * action when it stands between sentences, or tells several words within one.
+ * action when it stands between sentences, tells several words within one, or
+ * is a word for nothing else.
  */
 function withoutActions(text: string): string {
   return text.replace(ASIDE, (span, words: string, at: number) => {
-    const opens = /(?:^|[\n.!?…:"”'’)\]*—-])\s*$/u.test(text.slice(Math.max(0, at - 40), at));
+    const before = text.slice(Math.max(0, at - 40), at);
+    if (GESTURE.test(words) && !SOMEBODYS.test(before)) return '';
+    const opens = /(?:^|[\n.!?…:"”'’)\]*—-])\s*$/u.test(before);
     const goesOn = /^(?:[ \t]*\p{Ll}|[,;:!?'’-]|\.(?!\.))/u.test(text.slice(at + span.length, at + span.length + 40));
     if (opens && !goesOn) return '';
     return /^\p{Ll}.*\s/su.test(words) ? '' : words;

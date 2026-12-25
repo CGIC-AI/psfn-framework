@@ -355,6 +355,12 @@ describe('WebSocketVoiceRuntime', () => {
       { type: 'final', text: 'What time is it?' },
       { type: 'partial', text: 'over there' },
     ])).toBe('What time is it? over there');
+    // The recogniser takes a guess back when it was no word.
+    expect(await heard([
+      { type: 'final', text: 'What time is it?' },
+      { type: 'partial', text: 'Hm' },
+      { type: 'partial', text: '' },
+    ])).toBe('What time is it?');
   });
 
   it('cancels in-flight synthesis when interrupted', async () => {

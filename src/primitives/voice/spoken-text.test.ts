@@ -57,6 +57,33 @@ const ACTIONS: Array<[written: string, spoken: string]> = [
   ['Mmm... *a sleepy little laugh, half a yawn* ...stay.', 'Mmm......stay.'],
   ['*Rain. A lamp is on. Nobody speaks.*\n\nThere you are.', 'There you are.'],
   ['I am here.\n\n*breathing.*\n\nStay.', 'I am here.\n\nStay.'],
+  ['Did you hear that? *freezes* what was it?', 'Did you hear that? what was it?'],
+  ['So I made tea *hands you a cup* and sat down.', 'So I made tea and sat down.'],
+  ['Oh *still giggling* you did not.', 'Oh you did not.'],
+  ['*opens the door* after you.', 'after you.'],
+  ['*Shakes her head* nothing.', 'nothing.'],
+  ['*Smiles* that is sweet.', 'that is sweet.'],
+  ['See you soon *waves from the window*', 'See you soon'],
+  ['*blushing* go away.', 'go away.'],
+  ['*hug* no way.', 'no way.'],
+  ['*nod* so, what now?', 'so, what now?'],
+  ["*hug* don't go.", "don't go."],
+  ["*blushing* that's sweet.", "that's sweet."],
+  ['*blushing* are you sure?', 'are you sure?'],
+  ['*hug* there you are.', 'there you are.'],
+  ['*yawning* good morning.', 'good morning.'],
+  ['*nod* of course.', 'of course.'],
+  ['*hug* miss you.', 'miss you.'],
+  ['*giggling* what is that?', 'what is that?'],
+  ['I love it *leans on your shoulder* really.', 'I love it really.'],
+  ['Guess what *leans in* we won.', 'Guess what we won.'],
+  ['ow, my head hurts *rubs her temples*', 'ow, my head hurts'],
+  ['That is so sweet *blushes* *waves*', 'That is so sweet'],
+  ['- *stretches* Tea first.', 'Tea first.'],
+  ['*hugs* everything will be okay.', 'everything will be okay.'],
+  ['*Giggles* that tickles!', 'that tickles!'],
+  ['*turns off the light* good night.', 'good night.'],
+  ['nothing *looks away*', 'nothing'],
 ];
 
 /** What belongs to the sentence. Without it she would say something else, or the opposite. */
@@ -135,6 +162,25 @@ const STRESSED: Array<[written: string, spoken: string]> = [
   ['Buy:\n- *two eggs*\n- *no milk*', 'Buy:\ntwo eggs\nno milk'],
   ['- *Take it at night.*\n- *Do not take two.*', 'Take it at night.\nDo not take two.'],
   ['1. *Opens the door.*\n2. *Closes the gate.*', '1, Opens the door.\n2, Closes the gate.'],
+  ['So how long? *takes a while* but it works.', 'So how long? takes a while but it works.'],
+  ['I missed your *soft laugh* so much.', 'I missed your soft laugh so much.'],
+  ['The baby? *Sleeps.* Do not wake him.', 'The baby? Sleeps. Do not wake him.'],
+  ['Careful. *hands shake* when it is cold.', 'Careful. hands shake when it is cold.'],
+  ['I brought tea, cake and warm *hugs*', 'I brought tea, cake and warm hugs'],
+  ['*Hugging* you never gets old.', 'Hugging you never gets old.'],
+  ['Everything *turns red* in autumn.', 'Everything turns red in autumn.'],
+  ['- *Opens the door*, not the gate.', 'Opens the door, not the gate.'],
+  ['- *two eggs* Not three.', 'two eggs Not three.'],
+  // The sentence has no verb without them.
+  ['Drinking on that *puts you in hospital* fast.', 'Drinking on that puts you in hospital fast.'],
+  ['If a child in your care *swallows a battery* call at once.', 'If a child in your care swallows a battery call at once.'],
+  ['If someone next to you *faints* lay them flat.', 'If someone next to you faints lay them flat.'],
+  ['The gas *takes your breath away* before you smell it.', 'The gas takes your breath away before you smell it.'],
+  ['The girl next door *waves* you over.', 'The girl next door waves you over.'],
+  ['Does it work? *shuts down* when it gets too hot.', 'Does it work? shuts down when it gets too hot.'],
+  ['Please, *hands away from the blade.* It is sharp.', 'Please, hands away from the blade. It is sharp.'],
+  ['Yes, *her lips are blue.* Call them.', 'Yes, her lips are blue. Call them.'],
+  ['I love *soft laughter* in the evening.', 'I love soft laughter in the evening.'],
 ];
 
 describe('spokenText', () => {
@@ -198,6 +244,16 @@ describe('spokenText', () => {
     createSpokenTextStream().push(`${text}\nx`);
     expect(performance.now() - started).toBeLessThan(700);
   });
+
+  it.each(['*his hands a…', 'Yes, *ears a…', '*a b,'])('and with one between asterisks: %s', opening => {
+    const started = performance.now();
+    spokenText(`${opening}${opening.at(-1)!.repeat(50_000)}\nx* b`);
+    expect(performance.now() - started).toBeLessThan(700);
+  });
+});
+
+it.each([...ACTIONS, ...STRESSED])('what comes later in the reply does not change it: %s', (written, spoken) => {
+  expect(spokenText(`${written}\n\nWell. *takes your hand* promise me.`)).toBe(`${spoken}\n\nWell. promise me.`);
 });
 
 describe('a reply that is still being written', () => {
@@ -215,6 +271,7 @@ describe('a reply that is still being written', () => {
     ['a star that opens nothing, up to the end of its paragraph', ['Take 5 *3. ', 'Yes.\n\n', 'Next. '], ['', 'Take 5 3. Yes.\n\n', 'Next. ', '']],
     ['bold words', ['**Good. ', 'Morning.** ', 'Tea? '], ['Good. ', 'Morning. ', 'Tea? ', '']],
     ['what never ends', ['Hello. ', '*and then she '], ['Hello. ', '', 'and then she ']],
+    ['an action after a dash', ['Did you sleep? ', '- *smiles* Tea is ready. '], ['Did you sleep? ', 'Tea is ready. ', '']],
   ])('holds back %s', (_name, written, spoken) => {
     expect(say(...written)).toEqual(spoken);
   });

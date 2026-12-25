@@ -17,7 +17,7 @@ const GESTURES = [
   'pauses', 'peeks', 'pokes', 'pounces', 'pouts', 'prances', 'purrs', 'quivers', 'salutes', 'scampers', 'scoffs', 'scoots',
   'scowls', 'scurries', 'shivers', 'shrugs', 'shudders', 'shushes', 'sighs', 'slumps', 'smiles', 'smirks', 'smooches', 'snarls',
   'sneezes', 'snickers', 'sniffles', 'sniffs', 'snores', 'snorts', 'snuggles', 'sobs', 'squeaks', 'squeals', 'squints', 'squirms',
-  'stammers', 'stomps', 'stretches', 'stumbles', 'stutters', 'sulks', 'swallows', 'swoons', 'tilts', 'trembles', 'twirls',
+  'stammers', 'stomps', 'stretches', 'stumbles', 'stutters', 'sulks', 'swoons', 'tilts', 'trembles', 'twirls',
   'twitches', 'wags', 'wails', 'waves', 'weeps', 'wheezes', 'whimpers', 'whines', 'whispers', 'whistles', 'wiggles', 'winces',
   'winks', 'wriggles', 'yawns', 'yelps',
 ];
@@ -40,7 +40,7 @@ const MOVES = [
 /** And of these only alone: "*thinks*", but not "*thinks so too*". */
 const ALONE = [
   'breathes', 'dances', 'drinks', 'freezes', 'jumps', 'licks', 'listens', 'melts', 'panics', 'ponders', 'screams', 'settles',
-  'sips', 'sits', 'spins', 'stares', 'stays', 'thinks', 'waits', 'yells',
+  'sips', 'sits', 'spins', 'stares', 'stays', 'swallows', 'thinks', 'waits', 'yells',
 ];
 /** More often a thing, or what a thing does. So only with whom or what: "*hands you a cup*", "*checks her phone*". */
 const THINGS = 'approaches|arches|bats|carries|chases|checks|cocks|covers|cracks|drapes|drums|feeds|fixes|follows|furrows|gathers|grips|guides|'
@@ -54,7 +54,7 @@ const SIGNS = 'eye roll|finger guns|fist bump|hair flip|head tilt|high five|jazz
 const BODY = 'arms?|breath|brows?|cheeks?|chin|ears?|eyebrows?|eyes?|face|feet|fingers?|foot|forehead|glasses|hair|hands?|head|knees?|lips?|mouth|nose|paws?|shoulders?|tail|throat|toes?|tongue|wings?';
 /** No sentence begins like this: "*Shakes her head*", "*Smiles softly*", "*Smiles* that is". */
 const SURE = new RegExp(
-  String.raw`\s(?:${BODY})\*|^(?:${GESTURES.join('|')})(?:\s+(?:\p{L}+ly|you|your|her|his|my|against|back|closer|into)|\*\s+(?:it|that|this|there) (?:is|was))(?!\p{L})`, 'iu',
+  String.raw`^[^*]*\s(?:${BODY})\*|^(?:${GESTURES.join('|')})(?:\s+(?:\p{L}+ly|you|your|her|his|my|against|back|closer|into))(?!\p{L})`, 'iu',
 );
 /** What takes a while, or opens at nine, is no action. */
 const NO_TIME = String.raw`(?!\s+(?:(?:\p{L}+\s+(?:of\s+)?)?(?:minute|hour|while|day|week|month|year)s?(?!\p{L})|long time|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|noon|night|midnight|\d|\p{L}+days?(?!\p{L})))`;
@@ -70,10 +70,10 @@ const going = (verbs: string[]): string => verbs.map(verb => verb.replace(
 const PHRASES = String.raw`blows (?:(?:you )?a kiss|kisses|on)|bursts (?:out (?:cry|laugh)ing|into (?:giggles|laughter|tears))|checks the (?:time|clock|fridge|oven|mirror)|clears (?:(?:her|his|my) )?throat|`
   + String.raw`comes (?:closer|over to you|up (?:to you|behind))|cracks up|dies laughing|(?:draws|traces) (?:\p{L}+ )?(?:circles|hearts|patterns)|drifts off|falls (?:asleep|into your|over laughing)|knocks (?:on|softly)|`
   + String.raw`(?:offers|brings|passes) (?:you )?(?:her|his|my|(?:an?|the|some) (?:blanket|cup|drink|glass|hand|mug|plate|seat|tissue))|pours (?:you|us|him|her|himself|herself|an?|another|some|the|coffee|tea|water|wine)|pretends (?:not )?to|`
-  + String.raw`(?:reaches|breathes) out|relaxes (?:into|against)|sneaks (?:closer|up behind)|tackles you|tears up|(?:thinks|waits) for a (?:moment|second|while|bit)|waits (?:patiently|by the door)|turns (?:\p{L}+ )?(?:red|pink)|`
+  + String.raw`(?:reaches|breathes) out|relaxes (?:into|against)|sneaks (?:closer|up behind)|swallows hard|tackles you|tears up|(?:thinks|waits) for a (?:moment|second|while|bit)|waits (?:patiently|by the door)|turns (?:\p{L}+ )?(?:red|pink)|`
   + String.raw`(?:writes|scribbles) \p{L}+ down|(?:starts|begins|tries|keeps) (?:not )?(?:to )?(?:${SOUNDS}|cry|dance|hum|laugh|sing|smile|(?:blush|cry|danc|giggl|humm|laugh|pac|purr|sing|smil|sniffl|sobb|trembl)ing)`;
 const DOES = new RegExp(
-  String.raw`^(?:(?:\p{L}+ly|still|then)\s+)?(?:${GESTURES.join('|')}|(?:${MOVES.join('|')})${WHERE}|${PHRASES}|`
+  String.raw`^(?:(?:\p{L}+ly|still|then)\s+)?(?:${GESTURES.join('|')}|(?!(?:(?:shuts|turns) (?:down|off|on)|runs on)(?! (?:the|an?|her|his|my|your|some)(?!\p{L}))|freezes over)(?:${MOVES.join('|')})${WHERE}|${PHRASES}|`
   + String.raw`(?:${THINGS}) (?:(?:out|up|(?<!hands )off) )?(?:you|him|them|her|his|your|our|an?|(?:my )?(?:${BODY}))|`
   + String.raw`(?:does(?!.*\?) (?:an?|her|his|jazz|finger)|makes an?|gives(?! me)|lets (?:out|go of))(?:\s+\S+){0,4}?\s+(?:${BODY}|${NOTES}|${SIGNS}))(?!\p{L})|^(?:${ALONE.join('|')})[.!~…]*$`, 'iu',
 );
@@ -85,7 +85,7 @@ const ARTICLE = 'an?|the|my|your|his|her|its|our|their|this|that|these|those|ano
 const NOTE = new RegExp(
   String.raw`^(?:(?:(?:${HOW}),?\s+)+(?:${NOTES})|(?:air|cheek|forehead|chef['’]s) kiss|(?:wide|puppy) eyes|${SIGNS})[.!~…]*$`, 'iu',
 );
-const NAMED = new RegExp(String.raw`(?:(?<!\p{L})(?:${ARTICLE}|with|of|is|are|was|were)(?:\s+(?:${HOW}),?)?|['’]s)\s+$`, 'iu');
+const NAMED = new RegExp(String.raw`(?:(?<!\p{L})(?:${ARTICLE}|with|of|is|are|was|were|(?:love|like|want|need|play|call|hear|get|give)s?|has|have|had|do|does|did|got|gave|said)(?:\s+(?:${HOW}),?)?|['’]s)\s+$`, 'iu');
 const SOUND = new RegExp(`^(?:${SOUNDS})[.!~…]*$`, 'iu');
 const DOING = new RegExp(
   String.raw`^(?:(?:\p{L}+ly|still)\s+)?(?:${going(GESTURES)}|(?:${going(MOVES)})${WHERE})(?!\p{L})`
@@ -93,14 +93,16 @@ const DOING = new RegExp(
 );
 /** In small letters, before another sentence: "*in a whisper*", "*softly*", "*ears perk up*", "*gets up*". */
 const HINTS = new RegExp(
-  String.raw`^(?:(?:quiet|soft|sleepi|shy|nervous|playful|sheepish)ly|(?:in|with|under) (?:an?|her|his) (?:\p{L}+ )?(?:${NOTES}|voice|breath)|`
+  String.raw`^(?:(?:(?:quiet|soft|sleepi|shy|nervous|playful|sheepish)ly|(?:in|with|under) (?:an?|her|his) (?:\p{L}+ )?(?:${NOTES}|voice|breath)|`
   + String.raw`brightens|checks on you|comes (?:back|in|over)|gets (?:up|closer|comfortable|comfy|cozy|cosy)|goes (?:quiet|silent|still|pale|over(?: to you)?|to the \p{L}+)|(?:lights|wakes) up|`
-  + String.raw`makes (?:room(?: for you)?|(?:you )?(?:(?:some|a cup of) )?(?:tea|coffee))|relaxes|sleeps|softens|stops|takes notes|thinks about it|waits for you|`
-  + String.raw`(?:(?:her|his) (?:${BODY})|arms|cheeks|ears|eyes|hands|knees|lips|paws|tail) (?!up|off|on|down|in|to|over|for|of|or|and|first)\p{L}.*)[.!~…]*$`, 'u',
+  + String.raw`makes (?:room(?: for you)?|(?:you )?(?:(?:some|a cup of) )?(?:tea|coffee))|relaxes|sleeps|softens|stops|takes notes|thinks about it|waits for you)[.!~…]*$|`
+  + String.raw`(?:(?:her|his) (?:${BODY})|arms|cheeks|ears|eyes|hands|knees|lips|paws|tail) (?!up|off|on|down|in|to|over|for|of|or|and|first|is|are|was|were)\p{L}.*$)`, 'u',
 );
 /** What one also gives and gets. */
 const GIFTS = 'cuddles|headpats|hugs|kisses|smooches';
 const GIFT = new RegExp(`^(?:${GIFTS})$`, 'iu');
+/** Whom it is done to follows: "the girl next door *waves* you over". */
+const DONE_TO_YOU = /^(?:boops|embraces|nudges|nuzzles|pokes|shushes|waves)\*[^\S\n]+you(?!['’\p{L}])/u;
 /** With what follows they are a thing: "*Waves* of it", "*Hugs* and *kisses*", "*Hugging* you". */
 const THING = new RegExp(
   String.raw`^(?:${GESTURES.join('|')})\*?\s+(?:of(?!\s+course)|for(?!\s+an?\s)|from(?!\s+(?:the|across|behind|under|ear)(?!\p{L}))|(?:are|were)(?!\s+(?:you|we|they|there))|(?:and|or)(?!\s+\p{L}+s(?!\p{L})))(?!\p{L})`
@@ -115,7 +117,16 @@ const NEW_SENTENCE = new RegExp(
   + String.raw`t?here(?=,| (?:i|you|we))|good (?:morning|night|evening|girl|boy|job|luck)|of course|(?:love|miss|missed|thank) you)(?!\p{L})`, 'iu',
 );
 
-const SENTENCE_BEGINS = /(?:^|\n|(?:(?<!\.)\.|[!?。！？])["”'’»)\]]*)\s*$/u;
+/** A verb or the like follows one word: "*Smiles* cost nothing", "*Hugs* always help". But "*hugs* poor baby". */
+const NEEDS_IT = /^\s+(?:(?:only|first|too)(?!\p{L})|(?:is|was|are|were|at|on|in|to|by|with|like|can|could|will|would|may|might|must|should|do|don['’]t|have|had|cost|help|make|matter|carry|come|(?:always|never)(?!\s+(?:here|there|yours)))\s+\p{L})/iu;
+/** The clause still waits for its verb: "if the skin around the wound *turns red*", "driving on it *puts you at risk*". */
+const WAITS = new RegExp(
+  String.raw`(?<!\p{L})(?:(?:if|unless|when|whenever)\s+(?:${ARTICLE}|(?:some|any)(?:body|one))|(?:every|some|no) ?(?:body|one))\s+(?:(?:to|of|with|by|near|behind|beside|from|on|at)\s+(?:you|me|us|him|her|it|them)\s+|`
+  + String.raw`(?!(?:i|you|he|she|it|we|they|is|are|was|were|has|have|had|can|could|will|would|\p{L}*[^suia]s)\s)\p{L}+\s+){1,7}$`
+  + String.raw`|(?:(?:^|[.!?,;:\n—–]|(?<!\p{L})(?:and|but|or|so|because))\s*\p{L}+ing|\p{L}\s+who|(?<!\p{L})whoever)\s+(?:\p{L}+\s+){1,4}(?<=(?:it|that|this)\s+)$`, 'iu',
+);
+
+const SENTENCE_BEGINS = /(?:^|\n|(?:(?<!\.)\.|[!?。！？])["”'’»)\]]*)\s*(?:•\s*)?$/u;
 const SENTENCE_GOES_ON = /^(?:[ \t]*(?:\p{Ll}|[,;:!?'’—–-])|\.(?!\.))/u;
 const PAUSE = /(?:[,:;…—–]|\.\.|\s-|["”»)\]]\s|\p{Extended_Pictographic}\uFE0F?)\s*$/u;
 const MARK = /^(?:[,;:!?]|\.(?!\.))/u;
@@ -137,7 +148,7 @@ const NAME = /(?<!\p{L})\p{Lu}\p{L}*\s+$/u;
 /** So it does after "your dog" at the beginning. But "my head hurts" and "that sounds nice" have their verb. */
 const SUBJECT = new RegExp(
   String.raw`(?:^|[.!?,;:•\n—–]|(?<!\p{L})(?:and|but|or|so|then|if|unless|when|whenever|once|until|since|because|though|that|while|how|where|as|way))\s*`
-  + String.raw`(?!th(?:is|at)\s+\p{L}+s\s)(?:(?:${ARTICLE})\s+(?:\p{L}+\s+)?\p{L}+(?<![^su]s)|(?:every|some|any|no)thing)\s+$`, 'iu',
+  + String.raw`(?!th(?:is|at)\s+(?:is|was|has|\p{L}*[^suia]s)\s)(?:(?:${ARTICLE})\s+(?:\p{L}+\s+)?\p{L}+(?<![^suia]s|(?<!\p{L})(?:is|was|has))|(?:every|some|any)thing)\s+$`, 'iu',
 );
 
 /** Set off from the words before: "… *a deep breath* …", "I was— *her voice catches* —there". */
@@ -170,14 +181,14 @@ function isAction(words: string, before: string, after: string): boolean {
   if (begins || INTERJECTION.test(before)) {
     // "*crying* is allowed", "*Takes a while* to work": the sentence begins with them.
     const goesOnWithThem = /^\s+\p{Ll}/u.test(after) && !/[.!?~…]$/u.test(words) && !NEW_SENTENCE.test(after);
-    if (does && !(goesOnWithThem && (/^\p{Lu}/u.test(words) || GIFT.test(words)) && !SURE.test(`${words}*${after}`))) return true;
+    if (does && !(goesOnWithThem && (/\s/u.test(words) ? /^\p{Lu}/u.test(words) && !SURE.test(`${words}*${after}`) : (/^\p{Lu}/u.test(words) || GIFT.test(words)) && NEEDS_IT.test(after)))) return true;
     if (DOING.test(words) && !goesOnWithThem && !THING.test(`${words}*${after}`)) return true;
-    if (HINTS.test(words) && (!goesOn || NEW_SENTENCE.test(after))) return true;
-  } else if (does) {
+    if (HINTS.test(words) && ((begins && !goesOn) || NEW_SENTENCE.test(after))) return true;
+  } else if (does && !WAITS.test(before)) {
     const several = /\s/u.test(words);
     const apart = ENDS.test(after) || NEW_SENTENCE.test(after);
     if (COMPLETE.test(before) || (PAUSE.test(before) && !LIST_GOES_ON.test(after))) return true;
-    const aside = several ? !MARK.test(after) : apart && !GIFT.test(words);
+    const aside = several ? !MARK.test(after) : apart && !GIFT.test(words) && !DONE_TO_YOU.test(`${words}*${after}`);
     if (aside && !INCOMPLETE.test(before) && !NAME.test(before) && !SUBJECT.test(before)) return true;
   }
   if (begins && !goesOn && DOES.test(words.replace(/^(?:s?he|they)\s+/iu, ''))) return true;
@@ -192,7 +203,7 @@ function isAction(words: string, before: string, after: string): boolean {
   // A title, a denial, or one word that is a whole sentence.
   if (/^\p{Lu}/u.test(words) || DENIES_OR_ASKS.test(words) || (ONE_WORD.test(words) && /[.!?]$/u.test(words))) return false;
   if (begins && !goesOn && !/^\s+I(?!\p{L})/u.test(after)) return true;
-  return (begins || /(?:…|\.\.)\s*$/u.test(before)) && /[.,;:…—–].*\p{L}/su.test(words);
+  return (begins || /(?:…|\.\.)\s*$/u.test(before)) && /^[^.,;:…—–]*[.,;:…—–].*\p{L}/su.test(words);
 }
 
 /**

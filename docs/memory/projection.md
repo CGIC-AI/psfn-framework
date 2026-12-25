@@ -33,6 +33,8 @@ sources:
     resource: repo://src/faculties/memory/retrieval/active-state.ts
   - id: openwiki-source-3bc6ebbe8e4f935ee1d5cd99
     resource: repo://src/faculties/memory/retrieval/compositional.ts
+  - id: openwiki-source-e5df767b43e51d4920e4b795
+    resource: repo://src/faculties/memory/retrieval/episode-scoring.ts
   - id: openwiki-source-f1e5723e2264433ed84f39ff
     resource: repo://src/faculties/memory/retrieval/episodic-resolution.ts
   - id: openwiki-source-68adf4562d48e659315422e2
@@ -124,11 +126,12 @@ the always-injected landmark view for a turn. When the query tokenizes to
 nothing and there is no scope query, it returns rolled-out-session breadcrumbs;
 otherwise it ranks episodes and expands arcs:
 
-- **Root scoring** — `scoreEpisode` matches query tokens against weighted
-  fields: themes × 2.4, title + companion meaning × 2.0, landmark × 1.3, affect
-  labels × 0.8, plus a phrase boost, salience (× 0.22), and a scope-match bonus
-  (× 0.18). An episode with no matched terms and no scope match is dropped;
-  roots must clear `minRootMatchScore` (default 0.18).
+- **Root scoring** — `createEpisodeScorer`
+  (`src/faculties/memory/retrieval/episode-scoring.ts`) matches query tokens
+  against weighted fields: themes × 2.4, title + companion meaning × 2.0,
+  landmark × 1.3, affect labels × 0.8, plus a phrase boost, salience (× 0.22),
+  and a scope-match bonus (× 0.18). An episode with no matched terms and no
+  scope match is dropped; roots must clear `minRootMatchScore` (default 0.18).
 - **Arc expansion** — `buildEpisodeChain` walks `listEpisodeArcsForEpisode`
   through `maxDepth` (default 2) and `maxEpisodesPerChain` (default 5); a
   related episode is useful when it scores above `minRelatedMatchScore` (0.08),

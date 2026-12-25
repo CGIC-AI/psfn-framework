@@ -569,8 +569,11 @@ export class SessionJournalRuntime {
   }
 
   /**
-   * Reads and checks the summary lines only. A broken line or a failed check
-   * leaves it to the full load to fence the summary and report the incident.
+   * Reads and checks each summary and the line before it, whose signature may be
+   * too damaged for a line to be signed against it. A broken line or a failed
+   * check leaves it to the full load to fence the summary and report the
+   * incident. Other lines are not checked here: only the next full load reports
+   * one that was changed by hand.
    * The index knows the files without a summary, but only for the state it was
    * made from; after any change each of them may have got one.
    */
@@ -583,20 +586,30 @@ export class SessionJournalRuntime {
       const isIndexed = beforeFingerprint === indexEntry.archiveFingerprint;
       const compactions: CompactionSummary[] = [];
       let scanTrusted = true;
-      for (const [archiveIndex, archive] of archives.entries()) {
+      let isBeforeSummary = false;
+      const matches = (entry: JournalEntry): boolean => {
+        const isSummary = entry.type === 'compaction';
+        const isNeeded = isSummary || isBeforeSummary;
+        isBeforeSummary = isSummary;
+        return isNeeded;
+      };
+      for (let archiveIndex = archives.length - 1; scanTrusted && archiveIndex >= 0; archiveIndex -= 1) {
+        const archive = archives[archiveIndex]!;
         const filename = basename(this.archivePort.resolveArchivePath(archive));
-        if (isIndexed && !indexEntry.compactionFilenames?.includes(filename)) continue;
-        const { matches, quarantined } = this.archivePort.readJournalMatchingEntriesBackward(archive, {
+        if (isIndexed && !indexEntry.compactionFilenames?.includes(filename)) {
+          isBeforeSummary = false;
+          continue;
+        }
+        const found = this.archivePort.readJournalMatchingEntriesBackward(archive, {
           limit: Number.MAX_SAFE_INTEGER,
-          matches: entry => entry.type === 'compaction',
+          matches,
           previousFileHmac: previousArchiveHmac(this.archivePort, archives, archiveIndex),
         });
-        scanTrusted = quarantined.length === 0 && matches.every(match => (
+        scanTrusted = found.quarantined.length === 0 && found.matches.every(match => (
           this.verifyAndNormalizeEntry(match.entry, [match.previousHmac]).verified
         ));
-        if (!scanTrusted) break;
-        for (const match of matches.reverse()) {
-          const summary = journalToCompactionSummary(match.entry);
+        for (const { entry } of found.matches) {
+          const summary = journalToCompactionSummary(entry);
           if (summary) compactions.push(summary);
         }
       }
@@ -607,7 +620,9 @@ export class SessionJournalRuntime {
           `L0 session ${archives.at(-1)?.channelId ?? 'unknown'} changed repeatedly while reading compactions`,
         );
       }
-      return scanTrusted ? { archiveFingerprint, compactions } : this.loadChannelChain(archives);
+      return scanTrusted
+        ? { archiveFingerprint, compactions: compactions.reverse() }
+        : this.loadChannelChain(archives);
     }
   }
 

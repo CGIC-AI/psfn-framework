@@ -483,6 +483,31 @@ describe('bounded reads of a conversation against reading everything', () => {
     }
   });
 
+  // Nothing may be signed against such a line, and only the full load knows that.
+  it.each([
+    ['a damaged signature', { _hmac: 'abc' }],
+    ['no key version', { _hmacKeyVersion: undefined }],
+  ])('fences and reports a summary written behind a line with %s', (_label, damage) => {
+    const lines = signAll(Array.from({ length: 40 }, (_, index) => (
+      index === 9 ? buildCompactionJournalEntry(10, CHANNEL, 'first summary', 5, 10_000) : messageLine(index + 1)
+    ))).map((entry, index) => JSON.stringify(index === 39 ? { ...entry, ...damage } : entry));
+    for (const fileCount of [1, 2]) {
+      const dir = newDir();
+      const root = join(dir, ROOT_FILE);
+      const filePaths = [root, makeRolledFilePath(root, 2)].slice(0, fileCount);
+      writeFileSync(root, toText(lines), 'utf8');
+      if (filePaths[1]) writeFileSync(filePaths[1], '', 'utf8');
+      openCountingStore(dir).store.insertCompaction(CHANNEL, 'second summary', 30);
+      expect(readLines(filePaths.at(-1)!).at(-1)).toContain('second summary');
+
+      const { store, incidents } = openCountingStore(dir);
+      const summaries = store.getCompactionSummaries(CHANNEL);
+      expect(summaries).toEqual(readEverything(filePaths).summaries);
+      expect(summaries.map(summary => summary.summary.startsWith('<unverified_history'))).toEqual([false, true]);
+      expect(incidents).toEqual([expect.objectContaining({ failedEntryCount: 2, firstFailedEntryId: 40 })]);
+    }
+  });
+
   it('reads a conversation without signatures as before', () => {
     const dir = newDir();
     const writer = new SessionStore(dir);

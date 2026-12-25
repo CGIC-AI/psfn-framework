@@ -312,6 +312,8 @@ export function previousArchiveHmac(
  * have the id before that of the next one: old lines copied behind newer ones
  * pass among themselves, and only their ids show that lines are missing between.
  * Null when anything is out of order, and only reading everything helps.
+ * Lines before the range are not checked here: only the next full load reports
+ * one that was changed by hand.
  */
 function readNewestEntries(
   context: JournalChainContext,

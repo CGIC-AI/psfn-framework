@@ -6249,6 +6249,7 @@ describe('SubstrateAgent steering + follow-up', () => {
     expect(sessionManager.recordSystemMessage).not.toHaveBeenCalled();
     expect(followUpSpy).not.toHaveBeenCalled();
 
+    runRealPrompt();
     await agent.handleMessage(makeMessage({ id: 'ordinary-after-pending-whisper' }));
     expect(followUpSpy).toHaveBeenCalledWith(expect.objectContaining({
       role: 'custom',
@@ -6382,6 +6383,7 @@ describe('SubstrateAgent steering + follow-up', () => {
 
     // A coordinator-created fresh ordinary steer turn — not public handleMessage —
     // must flush the pending whisper.
+    runRealPrompt();
     await agent.steer(makeMessage({ id: 'fresh-steer-flush', content: 'unrelated fresh steer' }));
 
     expect(followUpSpy).toHaveBeenCalledTimes(1);
@@ -6454,6 +6456,7 @@ describe('SubstrateAgent steering + follow-up', () => {
     expect(followUpSpy).not.toHaveBeenCalled();
 
     // The whisper is not silently dropped: the next fresh ordinary turn delivers it.
+    runRealPrompt();
     await agent.steer(makeMessage({ id: 'post-candidate-fresh-steer', content: 'after candidate' }));
     expect(followUpSpy).toHaveBeenCalledTimes(1);
     expect(followUpSpy).toHaveBeenCalledWith(expect.objectContaining({
@@ -6838,7 +6841,7 @@ describe('SubstrateAgent steering + follow-up', () => {
     expect(agent.getActiveTurnTools().map(tool => tool.name)).not.toContain('notify');
   });
 
-  it('fails candidate start closed when an errored ordinary loop leaves accepted queue ingress pending', async () => {
+  it('keeps a message that an errored ordinary loop has not read out of a candidate turn', async () => {
     const sessionManager = makeMockSessionManager();
     const nowMs = Date.now();
     const candidate: IcpInitiationCandidate = {
@@ -6924,13 +6927,7 @@ describe('SubstrateAgent steering + follow-up', () => {
     );
     const notifyProbe = makeExtendedProbeTool('notify');
     agent.registerTool(withCapabilityRequirement(notifyProbe, 'external.companion'), 'extended');
-    promptSpy
-      .mockImplementationOnce(function (this: Agent, input, images) {
-        return realAgentPrompt.call(this, input, images);
-      })
-      .mockImplementationOnce(function (this: Agent, input, images) {
-        return realAgentPrompt.call(this, input, images);
-      });
+    for (let run = 0; run < 3; run += 1) runRealPrompt();
 
     const erroredOrdinaryRun = agent.handleMessage(makeMessage({
       id: 'ordinary-owner-that-errors',
@@ -6941,19 +6938,16 @@ describe('SubstrateAgent steering + follow-up', () => {
     releaseErroredProvider();
     await erroredOrdinaryRun;
 
-    await expect(agent.handleIcpAutonomyCandidateTurn(candidateMessage)).rejects.toThrow(
-      'ordinary Agent queue ingress remains pending',
-    );
+    await agent.handleIcpAutonomyCandidateTurn(candidateMessage);
     expect(notifyProbe.execute).not.toHaveBeenCalled();
 
     await agent.handleMessage(makeMessage({
       id: 'ordinary-owner-drains-pending',
       content: 'drain accepted ordinary follow-up',
     }));
-    expect(providerContexts).toHaveLength(3);
-    expect(JSON.stringify(providerContexts[0]?.messages)).not.toContain(queuedMessage.content);
-    expect(JSON.stringify(providerContexts[1]?.messages)).not.toContain(queuedMessage.content);
-    expect(JSON.stringify(providerContexts[2]?.messages)).toContain(queuedMessage.content);
+    // The errored run, the candidate's run, then the two steps of the ordinary turn after it.
+    expect(providerContexts.map(context => JSON.stringify(context.messages).includes(queuedMessage.content)))
+      .toEqual([false, false, false, true]);
     for (const context of providerContexts) {
       expect(context.toolNames).toContain('notify');
     }
@@ -7683,13 +7677,19 @@ interface ScriptedMessage {
   calls?: string;
   /** The model writes the words and no more until its request is aborted. */
   hangs?: boolean;
+  /** It has written the words and is done when this is. */
+  until?: Promise<void>;
+  breaks?: boolean;
 }
 
 /** A model behind the real stream and the real agent loop, one entry per message it writes. */
-function makeScriptedModel(script: ScriptedMessage[]): LLMProviderPort {
-  const stream = vi.fn(async (_context: LLMContext, callbacks?: { onText?: (text: string) => void }, options?: { signal?: AbortSignal }) => {
-    const { words = '', calls, hangs } = script[stream.mock.calls.length - 1]!;
+function makeScriptedModel(script: ScriptedMessage[], prompts: string[] = []): LLMProviderPort {
+  const stream = vi.fn(async (context: LLMContext, callbacks?: { onText?: (text: string) => void }, options?: { signal?: AbortSignal }) => {
+    prompts.push(JSON.stringify(context));
+    const { words = '', calls, hangs, until, breaks } = script[stream.mock.calls.length - 1]!;
+    if (breaks) throw new Error('The model broke.');
     if (words) callbacks?.onText?.(words);
+    await until;
     if (hangs) {
       await new Promise((_resolve, reject) => {
         options!.signal!.addEventListener('abort', () => { reject(new Error('This operation was aborted')); }, { once: true });
@@ -7822,7 +7822,7 @@ describe('a turn that somebody calls off', () => {
     const prompts = promptSpy.mock.calls.length;
     const buildContext = sessionManager.buildContext.getMockImplementation();
     sessionManager.buildContext.mockImplementationOnce(async (...args: unknown[]) => {
-      expect(agent.cancelTurn('barge-in')).toEqual({ status: 'not_active' });
+      expect(agent.cancelTurn('barge-in')).toEqual({ status: 'signaled' });
       return await buildContext(...args);
     });
 
@@ -7830,6 +7830,157 @@ describe('a turn that somebody calls off', () => {
       .rejects.toThrow('Request was aborted');
     expect(promptSpy.mock.calls.length).toBe(prompts);
     expect(sessionManager.recordAssistantMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('what only she was told', () => {
+  const NOTE = 'Anna seems worried about her job.';
+  const REPORT = 'The blue bicycle is in stock.';
+  const report = fromPartial<Parameters<SubstrateAgent['deliverCompletionNotice']>[0]>({
+    sourceChannelId: 'page:anna',
+    logicalSessionId: 'page:anna',
+    notice: {
+      dedupeKey: 'k', handoffId: 'h', source: 'subagent', taskId: 'task-7', label: 'Find a present',
+      status: 'completed', summary: REPORT, resultRefs: [], createdAt: Date.now(),
+    },
+  });
+  const anna = (id: string): SubstrateMessage => (
+    makeMessage({ id, channelId: 'page:anna', authorId: 'anna', content: 'Hello', routing: ON_A_PAGE })
+  );
+  const ben = (id: string): SubstrateMessage => (
+    makeMessage({ id, channelId: 'discord:ben', channelType: 'discord', authorId: 'ben', content: 'Hi there' })
+  );
+
+  function makeRooms(script: ScriptedMessage[]) {
+    const prompts: string[] = [];
+    const eventBus = new EventBus();
+    const sessionManager = fromAny<any, unknown>(makeMockSessionManager());
+    const agent = new SubstrateAgent(eventBus, makeScriptedModel(script, prompts), sessionManager, 'test', makeConfig());
+    let written = '';
+    eventBus.on('agent.stream.delta', ({ text }) => { written += text; });
+    const note = async (): Promise<void> => await agent.followUp(makeMessage({
+      channelId: 'page:anna', authorId: 'system:intention', authorName: 'Whisper', content: NOTE,
+    }));
+    const speaking = async (words: string): Promise<void> => {
+      await vi.waitFor(() => { expect(written).toContain(words); });
+    };
+    const heard = (secret: string): boolean[] => prompts.map(prompt => prompt.includes(secret));
+    return { agent, sessionManager, note, speaking, heard };
+  }
+
+  it.each(['withdrawn', 'client_disconnected'])('waits for its own conversation after a turn that was %s while it was prepared', async (reason) => {
+    const { agent, sessionManager, note, heard } = makeRooms([
+      { words: 'Hello Ben.' }, { words: 'Hello Anna.' }, { words: 'I will ask her.' },
+    ]);
+    await note();
+    const called = new AbortController();
+    const buildContext = sessionManager.buildContext.getMockImplementation();
+    sessionManager.buildContext.mockImplementationOnce(async (...args: unknown[]) => {
+      called.abort(reason);
+      return await buildContext(...args);
+    });
+    await expect(agent.handleMessage(anna('anna-1'), undefined, { signal: called.signal })).rejects.toThrow('aborted');
+
+    runRealPrompt();
+    await agent.handleMessage(ben('ben-1'));
+    expect(heard(NOTE)).toEqual([false]);
+    runRealPrompt();
+    await agent.handleMessage(anna('anna-2'));
+    expect(heard(NOTE)).toContain(true);
+  });
+
+  it('waits for its own conversation when the run that should have read it was stopped', async () => {
+    const { agent, note, speaking, heard } = makeRooms([
+      { words: 'Well', hangs: true }, { words: 'Hello Ben.' }, { words: 'Hello Anna.' }, { words: 'One.' }, { words: 'Two.' }, { words: 'Three.' },
+    ]);
+    const called = new AbortController();
+    runRealPrompt();
+    const stopped = agent.handleMessage(anna('anna-1'), undefined, { signal: called.signal });
+    await speaking('Well');
+    await expect(agent.deliverCompletionNotice(report)).resolves.toBe('active_nudge');
+    await note();
+    await agent.steer({ ...anna('anna-1b'), content: 'And one more thing.' });
+    called.abort('client_disconnected');
+    agent.abort('anna-1');
+    await expect(stopped).rejects.toThrow('abort');
+
+    runRealPrompt();
+    await agent.handleMessage(ben('ben-1'));
+    for (const secret of [NOTE, REPORT, 'And one more thing.']) expect(heard(secret)).toEqual([false, false]);
+    runRealPrompt();
+    await agent.handleMessage(anna('anna-2'));
+    for (const secret of [NOTE, REPORT, 'And one more thing.']) expect(heard(secret)).toContain(true);
+  });
+
+  it('stays out of the run that keeps its own conversation waiting', async () => {
+    const told = Promise.withResolvers<void>();
+    const { agent, note, speaking, heard } = makeRooms([
+      { words: 'Let me tell you', until: told.promise }, { words: 'Hello Anna.' }, { words: 'I will ask her.' },
+    ]);
+    await note();
+    runRealPrompt();
+    const running = agent.handleMessage(ben('ben-1'));
+    await speaking('Let me tell you');
+    await expect(agent.handleMessage(anna('anna-1'))).rejects.toThrow('Agent is already processing.');
+    told.resolve();
+    await running;
+    expect(heard(NOTE)).toEqual([false]);
+
+    runRealPrompt();
+    await agent.handleMessage(anna('anna-2'));
+    expect(heard(NOTE)).toContain(true);
+  });
+
+  it('is told again in the turn that answers for one that was withdrawn', async () => {
+    const { agent, note, speaking, heard } = makeRooms([
+      { words: 'Well', hangs: true }, { words: 'Hello Anna.' }, { words: 'I will ask her.' },
+    ]);
+    agent.completionNotices.register('page:anna', report.notice);
+    await note();
+    const called = new AbortController();
+    runRealPrompt();
+    const withdrawn = agent.handleMessage(anna('anna-1'), undefined, { signal: called.signal });
+    await speaking('Well');
+    called.abort('withdrawn');
+    agent.abort('anna-1');
+    await expect(withdrawn).rejects.toThrow('abort');
+    expect([...heard(NOTE), ...heard(REPORT)]).toEqual([true, true]);
+
+    runRealPrompt();
+    await agent.handleMessage(anna('anna-2'));
+    expect(heard(NOTE).slice(1)).toContain(true);
+    expect(heard(REPORT).slice(1)).toContain(true);
+    expect(agent.completionNotices.peek('page:anna')).toEqual([]);
+  });
+
+  it('is not told again after a failure of the model, which it may have caused', async () => {
+    const { agent, note, heard } = makeRooms([{ breaks: true }, { words: 'Hello Anna.' }, { words: 'So.' }]);
+    await note();
+    runRealPrompt();
+    await agent.handleMessage(anna('anna-1')).catch(() => {});
+    expect(heard(NOTE)).toEqual([true]);
+    runRealPrompt();
+    await agent.handleMessage(anna('anna-2'));
+    expect(heard(NOTE).slice(1)).not.toContain(true);
+  });
+
+  it('does not matter to somebody else\'s run when a turn is cancelled by its own id while it is prepared', async () => {
+    const { agent, sessionManager, speaking } = makeRooms([{ words: 'Let me tell you', hangs: true }]);
+    runRealPrompt();
+    const running = agent.handleMessage(ben('ben-1'));
+    await speaking('Let me tell you');
+    const abort = vi.spyOn(Agent.prototype, 'abort');
+    const buildContext = sessionManager.buildContext.getMockImplementation();
+    sessionManager.buildContext.mockImplementationOnce(async (...args: unknown[]) => {
+      expect(agent.cancelTurn('anna-1')).toEqual({ status: 'signaled' });
+      return await buildContext(...args);
+    });
+
+    await expect(agent.handleMessage(anna('anna-1'), undefined, { cancellationId: 'anna-1' })).rejects.toThrow('aborted');
+    expect(abort).not.toHaveBeenCalled();
+    abort.mockRestore();
+    agent.abort('ben-1');
+    await expect(running).rejects.toThrow('abort');
   });
 });
 

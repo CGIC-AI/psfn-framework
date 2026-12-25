@@ -145,6 +145,7 @@ import {
 } from '../../session/turn-provenance.js';
 import { parseIcpRecoveryResponse } from '../../session/icp-delivery-recovery.js';
 import { ParentTurnContinuationBudgetExceededError } from '../turn-limits.js';
+import { isAgentProcessingPromptError } from '../../../system/lifecycle/turn-contention.js';
 import { parseTurnRecordBackgroundWorkHandoff } from '../background-work/types.js';
 import type { ForegroundWorkLease } from '../background-work/supervisor.js';
 import type { PrecomputedNoReplyDisposition } from '../../../shared/contracts/participation-types.js';
@@ -2144,6 +2145,10 @@ export async function handleMessageForTurn(
     const completedSourceRecordExists = completedTurnRecordState.persisted
       || recoveredSourceRecord !== null;
     const calledOff = TURN_CALL_OFF_REASONS.find(reason => reason === runtime.calledOff.reason);
+    const answersNobody = runtime.calledOff.aborted
+      ? calledOff === 'withdrawn' || !assistantMessageContent
+      : isAgentProcessingPromptError(error);
+    if (answersNobody && !completedSourceRecordExists) runtime.returnPrivateNotes();
     if (runtime.calledOff.aborted && !completedSourceRecordExists && userSessionEntryId !== null) {
       // The next turn has to know what this one did, and what she had said before somebody stopped her.
       try {

@@ -217,7 +217,8 @@ export interface TurnExecutionAdapterOptions {
   turnSupportRuntime: TurnSupportRuntime;
   toolRuntimeFacade: ToolRuntimeFacade;
   promptCacheRuntime: PromptCacheTurnRuntime;
-  completionNotices?: CompletionNoticeBuffer;
+  completionNotices?: Pick<CompletionNoticeBuffer, 'drain'>;
+  returnPrivateNotes?: () => void;
   callbacks: TurnExecutionAdapterCallbacks;
 }
 
@@ -250,6 +251,7 @@ export function createTurnExecutionRuntimeAdapter(
     systemPrompt: options.systemPrompt,
     promptCacheRuntime: options.promptCacheRuntime,
     completionNotices: options.completionNotices ?? new CompletionNoticeBuffer(),
+    returnPrivateNotes: options.returnPrivateNotes ?? (() => {}),
     memoryProvider: options.memoryProvider,
     artifactApprovalQueue: options.artifactApprovalQueue ?? null,
     artifactApprovalNotifier: options.artifactApprovalNotifier ?? null,

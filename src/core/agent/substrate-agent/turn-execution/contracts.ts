@@ -145,7 +145,9 @@ export interface TurnExecutionRuntime {
   /** Prompt-cache directive holder + prefix-stability tracker (E2.4). */
   promptCacheRuntime: PromptCacheTurnRuntime;
   /** Ephemeral background-completion notices rendered once into the next prompt. */
-  completionNotices: CompletionNoticeBuffer;
+  completionNotices: Pick<CompletionNoticeBuffer, 'drain'>;
+  /** This turn answers nobody: what only she was told in it waits for the next one of the conversation. */
+  returnPrivateNotes: () => void;
   memoryProvider: MemoryProvider | null;
   artifactApprovalQueue?: ApprovalQueuePort | null;
   artifactApprovalNotifier?: NotificationPort | null;

@@ -192,6 +192,7 @@ import { createTurnExecutionRuntimeAdapter } from './substrate-agent/turn-execut
 import type { BackgroundWorkRuntimeTuning } from './background-work/config.js';
 import {
   CompletionNoticeBuffer,
+  type CompletionNotice,
   type CompletionNoticeDeliveryDisposition,
   type CompletionNoticeDeliveryInput,
 } from './completion-notices.js';
@@ -539,7 +540,11 @@ export class SubstrateAgent {
    * a no-op — it must never abort a newer turn (critical for rapid voice segment
    * turns, mmo9.8).
    */
-  private activeTurnCancellation: { readonly id: string; readonly callOff: AbortController } | null = null;
+  private activeTurnCancellation: {
+    readonly id: string;
+    readonly requestId: string;
+    readonly callOff: AbortController;
+  } | null = null;
   /**
    * What calls off each turn under way, by message id. A model runs for only a
    * part of a turn: one that is called off before or between its runs has no
@@ -948,6 +953,15 @@ export class SubstrateAgent {
       isCurrentTurnCalledOff: () => {
         const turn = this.turnRunReservation.getCurrentOwnerAttribution()?.sourceId;
         return turn !== undefined && this.turnCallOffs.get(turn)?.signal.aborted === true;
+      },
+      onRunStart: () => {
+        const conversation = this.turnSupportRuntime.getActiveTurnSessionIdentity()?.sourceChannelId;
+        if (conversation !== undefined) this.turnQueueIngress.beginRun(conversation);
+      },
+      onRunEnd: (unread) => {
+        const conversation = this.turnSupportRuntime.getActiveTurnSessionIdentity()?.sourceChannelId;
+        if (conversation !== undefined) this.turnQueueIngress.endRun(conversation, unread);
+        else if (unread.length > 0) log.warn('Dropped messages of a run that names no conversation', { count: unread.length });
       },
     });
 
@@ -1801,8 +1815,11 @@ export class SubstrateAgent {
     if (this.activeTurnCancellation.id !== cancellationId) {
       return { status: 'owner_mismatch' };
     }
-    this.activeTurnCancellation.callOff.abort();
-    return this.abort();
+    const { callOff, requestId } = this.activeTurnCancellation;
+    callOff.abort();
+    // While this turn is still being prepared, the run is none or somebody else's.
+    this.abort(requestId);
+    return { status: 'signaled' };
   }
 
   async handleMessage(
@@ -1823,16 +1840,13 @@ export class SubstrateAgent {
     const laneClass = resolveTurnRunLaneClass(message);
     const runTurn = (): Promise<AgentResponse> => this.turnRunReservation.runShared(
       { kind: 'ordinary-turn', sourceId: message.id },
-      () => {
-        this.turnQueueIngress.enqueuePendingInternalFollowUpsForOrdinaryRun(message.channelId);
-        return this.handleMessageUnderReservation(
-          message,
-          deliveryLifecycle,
-          turnControl,
-          captureCompletedDisclosureLineage,
-          captureCompletedTurnEgressCustody,
-        );
-      },
+      () => this.handleMessageUnderReservation(
+        message,
+        deliveryLifecycle,
+        turnControl,
+        captureCompletedDisclosureLineage,
+        captureCompletedTurnEgressCustody,
+      ),
     );
     if (this.backgroundTurnPreemption.isPreemptableLane(laneClass)) {
       return this.backgroundTurnPreemption.track({ messageId: message.id, laneClass }, runTurn);
@@ -1873,7 +1887,7 @@ export class SubstrateAgent {
     const callOff = new AbortController();
     this.turnCallOffs.set(message.id, callOff);
     if (cancellationId !== null) {
-      this.activeTurnCancellation ??= { id: cancellationId, callOff };
+      this.activeTurnCancellation ??= { id: cancellationId, requestId: message.id, callOff };
     }
     let detachCancelSignal: (() => void) | null = null;
     if (turnControl?.signal) {
@@ -1905,6 +1919,7 @@ export class SubstrateAgent {
       // turn that never claimed the field must not clear the active turn's id.
       if (this.activeTurnCancellation?.callOff === callOff) this.activeTurnCancellation = null;
       if (this.turnCallOffs.get(message.id) === callOff) this.turnCallOffs.delete(message.id);
+      this.turnQueueIngress.settleTurn(message.id);
     }
   }
 
@@ -1917,6 +1932,7 @@ export class SubstrateAgent {
     captureCompletedDisclosureLineage?: (lineage: DisclosureLineage | undefined) => void,
     captureCompletedTurnEgressCustody?: CompletedTurnEgressCustodyCapture,
   ): Promise<AgentResponse> {
+    const readNotices = new Map<string, CompletionNotice[]>();
     const run = async (): Promise<AgentResponse> => handleMessageForTurn(createTurnExecutionRuntimeAdapter({
       calledOff,
       eventBus: this.eventBus,
@@ -1959,7 +1975,18 @@ export class SubstrateAgent {
       turnSupportRuntime: this.turnSupportRuntime,
       toolRuntimeFacade: this.toolRuntimeFacade,
       promptCacheRuntime: this.promptCacheRuntime,
-      completionNotices: this.completionNotices,
+      completionNotices: {
+        drain: (session) => {
+          const notices = this.completionNotices.drain(session);
+          readNotices.set(session, [...readNotices.get(session) ?? [], ...notices]);
+          return notices;
+        },
+      },
+      returnPrivateNotes: () => {
+        for (const [session, notices] of readNotices) this.completionNotices.putBack(session, notices);
+        readNotices.clear();
+        this.turnQueueIngress.returnNotes(message.id, message.channelId);
+      },
       callbacks: {
         resolveTaskKind: (turnMessage) => resolveTaskKindForRuntime(turnMessage, this.channelRegistry),
         buildTurnBudgetCharacteristics: (turnMessage, taskKind) => buildTurnBudgetCharacteristicsForRuntime(

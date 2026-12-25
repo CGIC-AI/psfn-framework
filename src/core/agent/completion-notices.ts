@@ -165,6 +165,13 @@ export class CompletionNoticeBuffer {
     return notices.filter(notice => now - notice.createdAt <= NOTICE_TTL_MS);
   }
 
+  /** Back to what waits, after a turn that answered nobody. What has come in since is newer. */
+  putBack(channelId: string, notices: readonly CompletionNotice[]): void {
+    const since = this.peek(channelId);
+    this.noticesByChannel.delete(channelId.trim());
+    for (const notice of [...notices, ...since]) this.register(channelId, notice);
+  }
+
   /** Peek without draining (observability/tests). */
   peek(channelId: string): readonly CompletionNotice[] {
     return this.noticesByChannel.get(channelId.trim()) ?? [];

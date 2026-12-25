@@ -9,7 +9,7 @@ import type { SessionEntry } from '../../core/session/types.js';
 import { createTurnId } from '../../core/turns/id.js';
 import {
   selectEligibleTurnRecordSnapshotEntries,
-  type SourceTurnRecordEligibility,
+  type SourceTurnRecordEligibilityKind,
 } from './turn-record-eligibility-snapshot.js';
 
 const SESSION = 'api:eligibility';
@@ -25,13 +25,15 @@ const withoutTurnRecord = entry({ metadata: buildSessionMetadataWithoutTurnRecor
 
 async function select(
   entries: readonly SessionEntry[],
-  kind: Exclude<SourceTurnRecordEligibility['kind'], 'eligible'>,
+  kind: Exclude<SourceTurnRecordEligibilityKind, 'eligible'>,
 ): Promise<readonly SessionEntry[]> {
   return await selectEligibleTurnRecordSnapshotEntries({
     entries,
     logicalSessionId: SESSION,
     requiredTurnIds: [SOURCE_TURN_ID],
-    lookupEligibility: async () => ({ kind }),
+    lookupEligibility: async (_channelId, _sessionId, turnIds) => (
+      new Map(turnIds.map(turnId => [turnId, kind]))
+    ),
   });
 }
 

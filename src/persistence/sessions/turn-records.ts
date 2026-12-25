@@ -1651,10 +1651,37 @@ export async function lookupTurnRecordIdentityAcrossSegments(
     identityLookupCache.retainedBytes += cached.retainedBytes;
     return cloneIdentityLookup(cached.lookup);
   }
-  const lookup = await lookupTurnRecordIdentitySnapshot({
+  const lookups = await lookupTurnRecordIdentitiesAcrossSegments(
+    sessionsDir,
+    channelId,
+    [turnId],
+    record => record,
+    options,
+  );
+  const lookup = lookups.get(turnId)!;
+  options.signal?.throwIfAborted();
+  const generationAfter = identityLookupGeneration(dir, sanitized);
+  if (generationBefore !== null && generationAfter === generationBefore) {
+    cacheIdentityLookup(cacheKey, generationAfter, lookup);
+  }
+  return lookup;
+}
+
+/** Resolves every given TurnID of one channel in a single pass over its segments. */
+async function lookupTurnRecordIdentitiesAcrossSegments<T>(
+  sessionsDir: string,
+  channelId: string,
+  turnIds: readonly string[],
+  project: (record: TurnRecord) => T,
+  options: LookupTurnRecordIdentityOptions = {},
+): Promise<ReadonlyMap<string, TurnRecordIdentityLookup<T>>> {
+  const sanitized = sanitizeChannelId(channelId);
+  const dir = turnRecordsDir(sessionsDir);
+  return await lookupTurnRecordIdentitySnapshot({
     activePath: join(dir, `${sanitized}.jsonl`),
     channelId,
-    turnId,
+    turnIds,
+    project,
     listRotatedPaths: () => listRotatedSegments(dir, sanitized)
       .sort((left, right) => right.segmentNumber - left.segmentNumber)
       .map(segment => segment.path),
@@ -1665,12 +1692,6 @@ export async function lookupTurnRecordIdentityAcrossSegments(
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.stats ? { stats: options.stats } : {}),
   });
-  options.signal?.throwIfAborted();
-  const generationAfter = identityLookupGeneration(dir, sanitized);
-  if (generationBefore !== null && generationAfter === generationBefore) {
-    cacheIdentityLookup(cacheKey, generationAfter, lookup);
-  }
-  return lookup;
 }
 
 /**
@@ -1807,17 +1828,17 @@ export function createFilesystemTurnRecordStorePort(
         lookupOptions,
       );
       if (lookup.kind !== 'unique') return lookup;
-      return {
-        kind: 'unique',
-        record: resolveTurnRecordStaticPrompt(
-          resolveTurnRecordWirePayload(
-            resolveTurnRecordToolDefinitions(lookup.record, sharedStore),
-            sharedStore,
-          ),
-          sharedStore,
-        ),
-      };
+      return { kind: 'unique', record: resolveStoredTurnRecord(lookup.record) };
     },
+    lookupTurnRecordIdentities: (channelId, turnIds, project, lookupOptions = {}) => (
+      lookupTurnRecordIdentitiesAcrossSegments(
+        sessionsDir,
+        channelId,
+        turnIds,
+        record => project(resolveStoredTurnRecord(record)),
+        lookupOptions,
+      )
+    ),
     findTurnRecord: (channelId, turnId) => {
       const record = findTurnRecordAcrossSegments(
         sessionsDir,

@@ -19,6 +19,8 @@ export class TurnRecordEligibilitySnapshotInvalidError extends Error {
   }
 }
 
+export type SourceTurnRecordEligibilityKind = SourceTurnRecordEligibility['kind'];
+
 export type SourceTurnRecordEligibility =
   | { readonly kind: 'missing' }
   | { readonly kind: 'ineligible' }
@@ -87,11 +89,12 @@ export async function selectEligibleTurnRecordSnapshotEntries(input: {
   entries: readonly SessionEntry[];
   logicalSessionId: string;
   requiredTurnIds?: readonly string[];
+  /** Answers all TurnIDs of one source channel together, so a window needs one scan. */
   lookupEligibility: (
     sourceChannelId: string,
     logicalSessionId: string,
-    turnId: string,
-  ) => Promise<SourceTurnRecordEligibility>;
+    turnIds: readonly string[],
+  ) => Promise<ReadonlyMap<string, SourceTurnRecordEligibilityKind>>;
 }): Promise<readonly SessionEntry[]> {
   const requiredTurnIdSet = new Set(
     (input.requiredTurnIds ?? [])
@@ -114,29 +117,45 @@ export async function selectEligibleTurnRecordSnapshotEntries(input: {
     }
   }
 
-  const omittedReferences = new Set<string>();
-  for (const [key, reference] of uniqueConsumed) {
-    if (reference.turnIdSource === 'persisted'
-      && reference.turnRecordExpectation === 'not_expected') {
-      continue;
-    }
-    const eligibility = await input.lookupEligibility(
-      reference.sourceChannelId,
-      input.logicalSessionId,
-      reference.turnId,
+  const lookedUp = [...uniqueConsumed].filter(([, reference]) => (
+    reference.turnIdSource !== 'persisted'
+    || reference.turnRecordExpectation !== 'not_expected'
+  ));
+  const turnIdsBySource = new Map<string, string[]>();
+  for (const [, { sourceChannelId, turnId }] of lookedUp) {
+    const turnIds = turnIdsBySource.get(sourceChannelId);
+    if (turnIds) turnIds.push(turnId);
+    else turnIdsBySource.set(sourceChannelId, [turnId]);
+  }
+  const eligibilityBySource = new Map<
+    string,
+    ReadonlyMap<string, SourceTurnRecordEligibilityKind>
+  >();
+  for (const [sourceChannelId, turnIds] of turnIdsBySource) {
+    eligibilityBySource.set(
+      sourceChannelId,
+      await input.lookupEligibility(sourceChannelId, input.logicalSessionId, turnIds),
     );
-    if (eligibility.kind === 'missing' && reference.turnRecordExpectation === 'none') {
+  }
+
+  const omittedReferences = new Set<string>();
+  for (const [key, reference] of lookedUp) {
+    const eligibility = eligibilityBySource
+      .get(reference.sourceChannelId)
+      ?.get(reference.turnId);
+    if (!eligibility) throw new Error('TurnRecord eligibility lookup left a TurnID unanswered');
+    if (eligibility === 'missing' && reference.turnRecordExpectation === 'none') {
       continue;
     }
-    if (eligibility.kind === 'missing'
+    if (eligibility === 'missing'
       && (reference.turnIdSource === 'backfilled'
         || (requiredTurnIdSet.size > 0 && !requiredTurnIdSet.has(reference.turnId)))) {
       omittedReferences.add(key);
       continue;
     }
-    if (eligibility.kind !== 'eligible') {
+    if (eligibility !== 'eligible') {
       throw new TurnRecordEligibilitySnapshotInvalidError(
-        eligibility.kind === 'missing'
+        eligibility === 'missing'
           ? 'Consumed TurnRecord is missing for an explicitly bound TurnID'
           : 'Consumed TurnRecord is duplicated, tombstoned, or belongs to another session',
       );

@@ -61,7 +61,6 @@ interface SpokenTurn {
 /** What somebody is saying at the moment. */
 interface Hearing {
   readonly since: number;
-  readonly first: string;
   readonly words: string;
   readonly forgotten: NodeJS.Timeout;
 }
@@ -106,10 +105,6 @@ function responseContent(result: unknown): string {
     throw new Error('Companion audio response was malformed');
   }
   return result.content;
-}
-
-function countWords(text: string): number {
-  return text.split(/\s+/u).length;
 }
 
 function reportCancellationFailure(error: unknown): void {
@@ -236,7 +231,7 @@ export class CompanionUiAudioSocketSession {
         },
         onUtterance: text => {
           const said: Utterance = { saidAt: Date.now() };
-          this.giveWay(this.hearing?.since ?? said.saidAt, true);
+          this.giveWay(this.hearing?.since ?? said.saidAt);
           this.hearsNothing();
           this.latest = said;
           // Its turn begins later. Until then this line tells the page that the stream did not end in silence.
@@ -307,19 +302,21 @@ export class CompanionUiAudioSocketSession {
     this.options.interactions.interrupt(running.interactionId, reason);
   }
 
-  /** Somebody is talking, or seems to be. She does not begin to speak before they are done. */
+  /**
+   * Somebody is talking, or seems to be. She does not begin to speak before
+   * they are done. It is a guess, which may grow and still be taken back, so
+   * it does not touch the answer.
+   */
   private hears(words: string): void {
     if (!words) {
       this.hearsNothing();
       return;
     }
     clearTimeout(this.hearing?.forgotten);
-    const { first = words, since = Date.now() } = this.hearing ?? {};
+    const { since = Date.now() } = this.hearing ?? {};
     const forgotten = setTimeout(() => { this.forgetGuess(); }, WORDS_FOLLOW_WITHIN_MS).unref();
-    this.hearing = { since, first, words, forgotten };
+    this.hearing = { since, words, forgotten };
     this.options.speech?.hold();
-    // The first words are a guess, and may have been a cough. When there are more, somebody is speaking.
-    if (countWords(words) > countWords(first)) this.giveWay(since, false);
   }
 
   private hearsNothing(): void {
@@ -335,17 +332,18 @@ export class CompanionUiAudioSocketSession {
   }
 
   /**
-   * What was said since `since` changes what she is doing. Right after a turn
-   * it means that the turn had not ended: she lets go of the answer nobody has
-   * heard, and answers everything at once after the rest. After that somebody
-   * has waited for the answer: she gives it first. While she speaks, the page
-   * stops her with the first words it is shown. A short "Stop!" is recognised
-   * at once, without any words before it, so that `complete` words do it here.
+   * Words that somebody began to say at `since` change what she is doing.
+   * Right after a turn they mean that the turn had not ended: she lets go of
+   * the answer nobody has heard, and answers everything at once after the
+   * rest. After that somebody has waited for the answer: she gives it first.
+   * While she speaks, the page stops her with the first words it is shown. A
+   * short "Stop!" is recognised at once, without any words before it, and does
+   * it here.
    */
-  private giveWay(since: number, complete: boolean): void {
+  private giveWay(since: number): void {
     const { latest, running } = this;
     if (this.options.speech?.sounding) {
-      if (complete) this.stopTurn('client_disconnected');
+      this.stopTurn('client_disconnected');
       return;
     }
     if (!latest || latest.over || since - latest.saidAt >= GOES_ON_WITHIN_MS) return;

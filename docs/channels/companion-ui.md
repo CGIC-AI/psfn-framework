@@ -698,13 +698,14 @@ recognised while she speaks. Noise without words does not stop her. An
 `audio.interrupt` within the first second of a new spoken turn that she has not begun
 to answer was meant for the turn before it, and does nothing.
 
-**When somebody speaks before she does.** The first words the recogniser shows are a
-guess and may have been a cough. They only keep her from beginning, for 10 seconds at
-most. The rest depends on when they come:
+**When somebody speaks before she does.** What the recogniser shows while somebody
+talks is a guess. It may grow and still be taken back, as after a cough. It only keeps
+her from beginning, for 10 seconds after the last guess at most. When the words are
+complete, it depends on when somebody began to say them:
 
-- Within 2.5 seconds of a spoken turn, more words mean that it was not over. She lets
-  go of the answer, also where the page shows its first words, and answers once, after
-  the rest.
+- Within 2.5 seconds of a spoken turn, they mean that it was not over. She lets go of
+  the answer, also where the page shows its first words, and answers once, after the
+  rest. An answer that was already complete stays in the chat and is not read aloud.
 - Later somebody has waited for the answer. She gives it to its end, and answers the
   new words after it.
 

@@ -48,6 +48,8 @@ import type {
   ScratchpadEntryReplaceOptions,
   MemoryEmbeddingSample,
   MemoryWriteCommit,
+  MemoryAccess,
+  MemorySubjectAuthorizedAccess,
   MemorySubjectAuthorizedMutation,
   MemorySubjectAuthorizedWrite,
   MemorySubjectAuthorizedDelete,
@@ -111,6 +113,7 @@ import {
 } from './postgres-store/subject-backfill.js';
 import type { MemorySubjectClassification } from '../../shared/contracts/memory-subject.js';
 import type { PostgresMemoryStoreCollaboratorContext } from './postgres-store/collaborator-context.js';
+import { PostgresMemoryAccessCounters } from './postgres-store/access-counters.js';
 import { PostgresMemoryDeletionStore } from './postgres-store/memory-deletion.js';
 import { PostgresMemorySubjectAuthorizedWrites } from './postgres-store/subject-authorized-writes.js';
 import { PostgresL2BoundedReads } from './postgres-store/bounded-reads.js';
@@ -253,6 +256,7 @@ class PostgresMemoryStore implements PostgresMemoryStorePort {
   private readonly collaboratorContext: PostgresMemoryStoreCollaboratorContext;
   private readonly memoryDeletion: PostgresMemoryDeletionStore;
   private readonly subjectAuthorizedWrites: PostgresMemorySubjectAuthorizedWrites;
+  private readonly accessCounters: PostgresMemoryAccessCounters;
   private readonly boundedReads: PostgresL2BoundedReads;
   private readonly bulkUpdates: PostgresMemoryBulkUpdates;
   private readonly links: PostgresMemoryLinkStore;
@@ -304,6 +308,7 @@ class PostgresMemoryStore implements PostgresMemoryStorePort {
       updateMemory: (id, updates, updateOptions) => this.updateMemory(id, updates, updateOptions),
       insertMemory: (memory, embedding) => this.insertMemory(memory, embedding),
     });
+    this.accessCounters = new PostgresMemoryAccessCounters(ctx);
     this.boundedReads = new PostgresL2BoundedReads(ctx, this.annIterativeScanAvailable);
     this.bulkUpdates = new PostgresMemoryBulkUpdates(ctx, this.readModel);
     this.links = new PostgresMemoryLinkStore(ctx);
@@ -663,6 +668,10 @@ class PostgresMemoryStore implements PostgresMemoryStorePort {
     await this.runInTransaction(update);
   }
 
+  async recordMemoryAccess(access: MemoryAccess): Promise<number> {
+    return await this.accessCounters.recordMemoryAccess(access);
+  }
+
   async getAllActiveMemories(limit: number = 10_000): Promise<PurrMemory[]> {
     return await this.readModel.getAllActiveMemories(limit);
   }
@@ -742,6 +751,10 @@ class PostgresMemoryStore implements PostgresMemoryStorePort {
 
   async mutateAuthorizedMemorySubjects(input: MemorySubjectAuthorizedMutation): Promise<number> {
     return await this.subjectAuthorizedWrites.mutateAuthorizedMemorySubjects(input);
+  }
+
+  async recordAuthorizedMemoryAccess(input: MemorySubjectAuthorizedAccess): Promise<number> {
+    return await this.accessCounters.recordAuthorizedMemoryAccess(input);
   }
 
   async persistAuthorizedMemoryWrite(input: MemorySubjectAuthorizedWrite): Promise<void> {

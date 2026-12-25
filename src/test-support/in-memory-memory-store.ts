@@ -1,6 +1,7 @@
 import { assertMemoryListPosition } from '../faculties/memory/list-position.js';
 import {
   type RecentContactShapeArtifact,
+  type MemoryAccess,
   type MemoryAdminListOptions,
   type MemoryAdminListResult,
   type MemoryAdminPrivacySummary,
@@ -26,6 +27,7 @@ import {
   type MemoryStoreUpdatePatch,
   type MemoryStoreUpdateOptions,
   type MemorySubjectAdminQuery,
+  type MemorySubjectAuthorizedAccess,
   type MemorySubjectAuthorizedDelete,
   type MemorySubjectAuthorizedMutation,
   type MemorySubjectAuthorizedQuery,
@@ -52,6 +54,7 @@ import {
   persistInMemoryAuthorizedSubject,
   queryInMemoryAuthorizedAdmin,
   queryInMemoryAuthorizedSubjects,
+  recordInMemoryAuthorizedAccess,
   softDeleteInMemoryAuthorizedSubject,
   undoDeleteInMemoryAuthorizedSubject,
 } from './in-memory-memory-subjects.js';
@@ -264,6 +267,16 @@ export class InMemoryMemoryStore {
     });
   }
 
+  recordMemoryAccess({ memoryIds, accessedAt }: MemoryAccess): number {
+    const accessed = this.activeEntries().filter(({ memory }) => memoryIds.includes(memory.id));
+    for (const { memory } of accessed) {
+      memory.accessCount += 1;
+      memory.lastAccessed = Math.max(memory.lastAccessed, accessedAt);
+      memory.salienceDecayAnchorAt = Math.max(memory.salienceDecayAnchorAt ?? accessedAt, accessedAt);
+    }
+    return accessed.length;
+  }
+
   recordPatchEvent(event: MemoryPatchEvent): void {
     this.patchEvents.push({
       ...event,
@@ -463,6 +476,10 @@ export class InMemoryMemoryStore {
 
   mutateAuthorizedMemorySubjects(input: MemorySubjectAuthorizedMutation) {
     return mutateInMemoryAuthorizedSubjects(this, input);
+  }
+
+  recordAuthorizedMemoryAccess(input: MemorySubjectAuthorizedAccess) {
+    return recordInMemoryAuthorizedAccess(this, input);
   }
 
   persistAuthorizedMemoryWrite(input: MemorySubjectAuthorizedWrite) {

@@ -1966,6 +1966,41 @@ describe('postgres memory store integration', () => {
     });
   }, INTEGRATION_TIMEOUT_MS);
 
+  it('counts an access without waiting for a memory that another transaction is changing', async () => {
+    await withMemoryDatabase(async (pool) => {
+      const memoryStore = await createPostgresMemoryStoreFromPool(pool, 4);
+      const memoryIds = ['changing-memory', 'referenced-memory', 'untouched-memory'];
+      for (const id of memoryIds) {
+        await memoryStore.insertMemory(
+          makeMemory({ id, provenance: { subjectContactId: 'contact-a' } }),
+          DEFAULT_EMBEDDING,
+        );
+      }
+      const other = await pool.connect();
+      try {
+        await other.query('BEGIN');
+        // As a contact merge does, and as the foreign key of a new link does.
+        await other.query("UPDATE l2_memories SET contact_id = 'contact-b' WHERE id = 'changing-memory'");
+        await other.query("SELECT 1 FROM l2_memories WHERE id = 'referenced-memory' FOR KEY SHARE");
+
+        await expect(memoryStore.recordAuthorizedMemoryAccess({
+          authorization: subjectAuthorization('contact-a', 'update'),
+          memoryIds,
+          accessedAt: 1_700_000_100_000,
+        })).resolves.toBe(2);
+      } finally {
+        await other.query('ROLLBACK');
+        other.release();
+      }
+
+      expect((await memoryStore.getByIds(memoryIds)).map(({ id, accessCount }) => [id, accessCount])).toEqual([
+        ['changing-memory', 0],
+        ['referenced-memory', 1],
+        ['untouched-memory', 1],
+      ]);
+    });
+  }, INTEGRATION_TIMEOUT_MS);
+
   it.each(['merge', 'delete'] as const)(
     'reloads the locked SQL row before an access-stat update after contact %s',
     async (operation) => {

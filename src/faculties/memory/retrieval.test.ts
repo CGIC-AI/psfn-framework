@@ -6,10 +6,9 @@ import {
   RetrievalIntegrityError,
   __retrieval_internals,
 } from './retrieval.js';
-import type { MemoryStorePort, MemorySubjectAuthorizedQuery } from './memory-store-port.js';
+import type { MemoryAccess, MemoryStorePort, MemorySubjectAuthorizedQuery } from './memory-store-port.js';
 import type { LLMProviderPort } from '../../core/agent/contracts.js';
 import type { EmbeddingProviderPort } from '../../shared/contracts/embedding-provider.js';
-import { MemorySubjectAuthorizationDeniedError } from '../../shared/contracts/memory-subject.js';
 import type { PurrMemory } from './types.js';
 import type { SensitivityLevel } from '../../system/trust/types.js';
 import type { ConsentFlags } from '../../system/trust/types.js';
@@ -62,7 +61,7 @@ function makeMockStore(memories: Array<PurrMemory & { similarity: number }>): Me
   return {
     searchByEmbedding: vi.fn().mockReturnValue(memories),
     searchByText: vi.fn().mockReturnValue([]),
-    updateMemory: vi.fn(),
+    recordMemoryAccess: vi.fn(async ({ memoryIds }: MemoryAccess) => memoryIds.length),
     getRecentContactShape: vi.fn().mockReturnValue(undefined),
     getById: vi.fn().mockImplementation((id: string) => memories.find(memory => memory.id === id)),
     getMemorySubjectClassification: vi.fn().mockImplementation((id: string) => {
@@ -195,7 +194,7 @@ describe('MemoryRetriever active memory context', () => {
     idCounter = 0;
   });
 
-  it('uses the SQL subject projection for production retrieval and access updates', async () => {
+  it('uses the SQL subject projection for production retrieval and access counters', async () => {
     const visible = makeMemory({
       id: 'subject-visible',
       text: 'subject visible retrieval marker',
@@ -210,6 +209,7 @@ describe('MemoryRetriever active memory context', () => {
       searchByEmbedding: rawSearch,
       searchByText: rawSearch,
       updateMemory: rawSearch,
+      recordMemoryAccess: rawSearch,
       getRecentContactShape: vi.fn().mockReturnValue(undefined),
       getEvolutionLinksForSourceMemory: vi.fn().mockReturnValue([]),
       queryAuthorizedMemorySubjects: vi.fn(async (input: MemorySubjectAuthorizedQuery) => {
@@ -220,7 +220,7 @@ describe('MemoryRetriever active memory context', () => {
         return { memories: [], total: 0 };
       }),
       aggregateAuthorizedMemorySubjects: vi.fn(async () => ({ kind: 'memories', memories: [], total: 0 })),
-      mutateAuthorizedMemorySubjects: vi.fn().mockResolvedValue(1),
+      recordAuthorizedMemoryAccess: vi.fn().mockResolvedValue(1),
     } as unknown as MemoryStorePort;
     const retriever = new MemoryRetriever(
       store,
@@ -244,13 +244,14 @@ describe('MemoryRetriever active memory context', () => {
       createDmConversationScope({ channelId: 'api:test', contact: { contactId: 'contact-a' } }),
     );
 
+    expect(await retriever.drainAccessRecording({ timeoutMs: 1_000 })).toBe(true);
     expect(output).toContain('subject visible retrieval marker');
     expect(rawSearch).not.toHaveBeenCalled();
     expect(authorizedQueries.some(query => (
       query.selector.kind === 'embedding_search'
       && query.authorization.viewerContactIds[0] === 'contact-a'
     ))).toBe(true);
-    expect(store.mutateAuthorizedMemorySubjects).toHaveBeenCalledWith(expect.objectContaining({
+    expect(store.recordAuthorizedMemoryAccess).toHaveBeenCalledWith(expect.objectContaining({
       authorization: expect.objectContaining({ action: 'update', viewerContactIds: ['contact-a'] }),
       memoryIds: ['subject-visible'],
     }));
@@ -503,7 +504,7 @@ describe('MemoryRetriever active memory context', () => {
       }
       return { memories: [], total: 0 };
     });
-    store.mutateAuthorizedMemorySubjects = vi.fn().mockResolvedValue(1);
+    store.recordAuthorizedMemoryAccess = vi.fn().mockResolvedValue(0);
     const retriever = new MemoryRetriever(
       store,
       makeMockEmbedding(),
@@ -2263,18 +2264,20 @@ describe('MemoryRetriever trust-gated filtering', () => {
     expect(result).not.toContain('Protected gated detail');
   });
 
-  it('does not update access stats for filtered-out memories', async () => {
+  it('does not count an access of filtered-out memories', async () => {
     const memories = makeAllSensitivities();
     const store = makeMockStore(memories);
     const embedding = makeMockEmbedding();
     const retriever = new MemoryRetriever(store, embedding, { retrievalLimit: 20 });
 
     await retriever.retrieve('test query', '1234567890', 'regular');
+    await retriever.drainAccessRecording({ timeoutMs: 1_000 });
 
-    // Regular trust allows public and personal memories; denied intimate/confidential memories are not updated.
-    const updateCalls = (store.updateMemory as ReturnType<typeof vi.fn>).mock.calls;
-    expect(updateCalls.length).toBe(2);
-    expect(updateCalls.map(call => call[0])).toEqual(['mem-1', 'mem-2']);
+    // Regular trust allows public and personal memories; denied intimate/confidential memories are not counted.
+    expect(store.recordMemoryAccess).toHaveBeenCalledExactlyOnceWith({
+      memoryIds: ['mem-1', 'mem-2'],
+      accessedAt: expect.any(Number),
+    });
   });
 
   it('trusted trust + private channel returns public + personal only', async () => {
@@ -2417,7 +2420,27 @@ describe('MemoryRetriever basic behavior', () => {
     expect(snapshot.withheldCandidateIds).toContain('stale-sensitive');
   });
 
-  it('fails closed when selected-memory access stat persistence fails', async () => {
+  it('fails closed when the memories themselves cannot be read', async () => {
+    const store = makeMockStore([]);
+    const readFailure = new Error('simulated memory read failure');
+    vi.mocked(store.searchByEmbedding).mockRejectedValue(readFailure);
+    const eventBus = makeMockEventBus();
+    const retriever = new MemoryRetriever(store, makeMockEmbedding(), { retrievalLimit: 20 }, eventBus);
+
+    const retrievalPromise = retriever.retrieve('remember this', 'api:test', 'primary');
+    await expect(retrievalPromise).rejects.toBeInstanceOf(RetrievalIntegrityError);
+    await expect(retrievalPromise).rejects.toMatchObject({
+      context: { stage: 'retrieve', channelId: 'api:test', trustLevel: 'primary' },
+      cause: readFailure,
+    });
+
+    expect(vi.mocked(eventBus.emit).mock.calls).toEqual([
+      ['memory.retrieval', expect.objectContaining({ reason: 'error', channelId: 'api:test' })],
+    ]);
+    expect(store.recordMemoryAccess).not.toHaveBeenCalled();
+  });
+
+  it('keeps the retrieval result when the access counters cannot be written', async () => {
     const memories = [
       makeMemory({
         id: 'integrity-retrieval-memory',
@@ -2427,36 +2450,33 @@ describe('MemoryRetriever basic behavior', () => {
       }),
     ];
     const store = makeMockStore(memories);
-    const persistenceFailure = new Error('simulated retrieval access stat failure');
-    (store.updateMemory as ReturnType<typeof vi.fn>).mockImplementation(() => {
-      throw persistenceFailure;
-    });
-    const embedding = makeMockEmbedding();
+    vi.mocked(store.recordMemoryAccess).mockRejectedValue(
+      new Error('simulated access counter failure near "Persistent memory"'),
+    );
     const eventBus = makeMockEventBus();
-    const retriever = new MemoryRetriever(store, embedding, { retrievalLimit: 20 }, eventBus);
+    const retriever = new MemoryRetriever(store, makeMockEmbedding(), { retrievalLimit: 20 }, eventBus);
+    const written = vi.spyOn(logger, 'write');
 
-    const retrievalPromise = retriever.retrieve('remember this', 'api:test', 'primary');
-    await expect(retrievalPromise).rejects.toBeInstanceOf(RetrievalIntegrityError);
-    await expect(retrievalPromise).rejects.toMatchObject({
-      context: {
-        stage: 'selected_access_update',
-        channelId: 'api:test',
-        trustLevel: 'primary',
-        memoryId: 'integrity-retrieval-memory',
-      },
-      cause: persistenceFailure,
-    });
+    const result = await retriever.retrieve('remember this', 'api:test', 'primary');
+    await retriever.drainAccessRecording({ timeoutMs: 1_000 });
 
-    const calls = ((eventBus.emit as unknown) as ReturnType<typeof vi.fn>).mock.calls;
-    expect(calls).toHaveLength(1);
-    expect(calls[0][0]).toBe('memory.retrieval');
-    expect(calls[0][1]).toMatchObject({
-      reason: 'error',
-      channelId: 'api:test',
-    });
+    const failures = written.mock.calls
+      .map(([info]) => info as Record<string, unknown>)
+      .filter(info => info.level === 'error');
+    written.mockRestore();
+    expect(result).toContain('Persistent memory');
+    expect(vi.mocked(eventBus.emit).mock.calls).toEqual([
+      ['memory.retrieval', expect.objectContaining({ reason: 'ok', returned: 1 })],
+    ]);
+    expect(failures).toEqual([expect.objectContaining({
+      message: 'Failed to record the access to recalled memories',
+      selected: 1,
+      durationMs: expect.any(Number),
+    })]);
+    expect(JSON.stringify(failures)).not.toMatch(/Persistent memory|integrity-retrieval-memory/u);
   });
 
-  it('keeps the retrieval result when an access stat write is refused by subject authorization', async () => {
+  it('keeps the retrieval result when subject authorization refuses an access counter', async () => {
     // Regression (psfn-framework-ib98o): a companion with many `unattributed`
     // memories had its ENTIRE active memory context discarded because the
     // bookkeeping access-counter write was refused for those subjects. The
@@ -2470,23 +2490,28 @@ describe('MemoryRetriever basic behavior', () => {
       }),
     ];
     const store = makeMockStore(memories);
-    (store.updateMemory as ReturnType<typeof vi.fn>).mockImplementation(() => {
-      throw new MemorySubjectAuthorizationDeniedError();
-    });
-    const embedding = makeMockEmbedding();
+    vi.mocked(store.recordMemoryAccess).mockResolvedValue(0);
     const eventBus = makeMockEventBus();
-    const retriever = new MemoryRetriever(store, embedding, { retrievalLimit: 20 }, eventBus);
+    const retriever = new MemoryRetriever(store, makeMockEmbedding(), { retrievalLimit: 20 }, eventBus);
+    const written = vi.spyOn(logger, 'write');
 
     const result = await retriever.retrieve('remember this', 'api:test', 'primary');
-    expect(result).toBeTruthy();
-    expect(JSON.stringify(result)).toContain('Recallable but unattributed memory');
+    await retriever.drainAccessRecording({ timeoutMs: 1_000 });
 
-    const calls = ((eventBus.emit as unknown) as ReturnType<typeof vi.fn>).mock.calls;
-    expect(calls[0][0]).toBe('memory.retrieval');
-    expect(calls[0][1]).toMatchObject({
-      reason: 'ok',
-      accessStatAuthorizationSkips: 1,
-    });
+    const records = written.mock.calls.map(([info]) => info as Record<string, unknown>);
+    written.mockRestore();
+    expect(result).toContain('Recallable but unattributed memory');
+    expect(vi.mocked(eventBus.emit).mock.calls).toEqual([
+      ['memory.retrieval', expect.objectContaining({ reason: 'ok', returned: 1 })],
+    ]);
+    expect(records).toContainEqual(expect.objectContaining({
+      level: 'info',
+      message: 'Recorded the access to recalled memories',
+      selected: 1,
+      counted: 0,
+      skipped: 1,
+      durationMs: expect.any(Number),
+    }));
   });
 
   it('scales retrieval count with context-window budgets when no hard limit is set', async () => {
@@ -3233,8 +3258,11 @@ describe('MemoryRetriever basic behavior', () => {
       policy_filter: expect.any(Number),
       ranking: expect.any(Number),
       selection: expect.any(Number),
+      enrichment: expect.any(Number),
       total: expect.any(Number),
     }));
+    // The counters are written behind the search and are no part of its time.
+    expect(stageTimings).not.toHaveProperty('access_update');
     expect(stageTimings.total).toBeGreaterThanOrEqual(stageTimings.embedding);
   });
 

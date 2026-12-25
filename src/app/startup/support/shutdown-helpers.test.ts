@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createRetryableShutdown,
+  drainMemoryWork,
   runShutdownSequence,
   type ShutdownLogger,
 } from './shutdown-helpers.js';
@@ -163,5 +164,36 @@ describe('runShutdownSequence', () => {
     await shutdown();
     expect(releaseAttempts).toBe(3);
     expect(closeDatabase).toHaveBeenCalledOnce();
+  });
+});
+
+describe('drainMemoryWork', () => {
+  it('waits for extractions and access counters at the same time, within one bound', async () => {
+    const logger = createLogger();
+    const extraction = Promise.withResolvers<boolean>();
+    const extractor = { stop: vi.fn(() => extraction.promise) };
+    const provider = { drainAccessRecording: vi.fn(async () => false) };
+
+    const drained = drainMemoryWork({ extractor, provider, timeoutMs: 5_000 }, logger);
+    expect(extractor.stop).toHaveBeenCalledExactlyOnceWith({ timeoutMs: 5_000 });
+    expect(provider.drainAccessRecording).toHaveBeenCalledExactlyOnceWith({ timeoutMs: 5_000 });
+    extraction.resolve(true);
+    await drained;
+
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+      'Proceeding with shutdown before the access to recalled memories was recorded',
+      { timeoutMs: 5_000 },
+    );
+  });
+
+  it('drains the extractions of an agent that recalls no memories', async () => {
+    const logger = createLogger();
+
+    await drainMemoryWork({ extractor: { stop: async () => false }, provider: null, timeoutMs: 5_000 }, logger);
+
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+      'Proceeding with shutdown before extraction drain completed',
+      { timeoutMs: 5_000 },
+    );
   });
 });

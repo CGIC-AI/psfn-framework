@@ -10,6 +10,7 @@ import type { CorrelationMetadata } from '../../shared/contracts/runtime.js';
 import { MEMORY_SUBJECT_DETAILS_BATCH_MAX } from './postgres-store/subject-queries.js';
 import type {
   ActiveMemoryListOptions,
+  MemoryAccess,
   MemoryAdminListOptions,
   MemoryAdminPrivacySummary,
   MemoryMaintenanceReviewInput,
@@ -293,6 +294,7 @@ export const MEMORY_STORE_METHOD_POLICY: Record<keyof MemoryStorePort, SubjectPr
   searchByEmbedding: 'authorized',
   searchByText: 'authorized',
   updateMemory: 'authorized',
+  recordMemoryAccess: 'authorized',
   recordPatchEvent: 'authorized',
   getAllActiveMemories: 'authorized',
   listMemories: 'authorized',
@@ -333,6 +335,7 @@ export const MEMORY_STORE_METHOD_POLICY: Record<keyof MemoryStorePort, SubjectPr
   queryAuthorizedMemorySubjects: 'authorized',
   aggregateAuthorizedMemorySubjects: 'authorized',
   mutateAuthorizedMemorySubjects: 'authorized',
+  recordAuthorizedMemoryAccess: 'authorized',
   persistAuthorizedMemoryWrite: 'authorized',
   softDeleteAuthorizedMemorySubject: 'authorized',
   undoAuthorizedMemorySubjectDelete: 'authorized',
@@ -717,6 +720,13 @@ export function createSubjectAuthorizedMemoryStore(
           const auth = authorization(currentContext(), 'update');
           if (!auth) deniedMutation();
           await target.mutateAuthorizedMemorySubjects({ authorization: auth, memoryIds: [memoryId], updates });
+        };
+      }
+      if (property === 'recordMemoryAccess' || property === 'recordAuthorizedMemoryAccess') {
+        return async ({ memoryIds, accessedAt }: MemoryAccess) => {
+          const auth = authorization(currentContext(), 'update');
+          if (!auth) deniedMutation();
+          return await target.recordAuthorizedMemoryAccess({ authorization: auth, memoryIds, accessedAt });
         };
       }
       if (property === 'bulkUpdate') {

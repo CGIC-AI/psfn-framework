@@ -217,6 +217,7 @@ import {
 import { createRuntimeSafeguardSurfaces } from '../startup/support/safeguard-surfaces.js';
 import {
   createRetryableShutdown,
+  drainMemoryWork,
   runShutdownSequence,
 } from '../startup/support/shutdown-helpers.js';
 import {
@@ -297,7 +298,7 @@ export interface StartCompanionRuntimeOptions {
   wrapStreamTransport?: (base: SubstrateStreamTransport) => SubstrateStreamTransport;
   /** Optional host-executed automata port (runs spawned subagents on the host). */
   automataHostExecution?: SubagentHostExecutionPort | null;
-  /** Graceful extraction drain timeout on shutdown. */
+  /** How long the shutdown waits for extractions and access counters. */
   shutdownDrainTimeoutMs?: number;
 }
 
@@ -1591,13 +1592,12 @@ async function composeCompanionRuntime(
         failClosed: true,
       },
       {
-        step: 'drain memory extractor',
-        action: async () => {
-          const drained = await memoryExtractor.stop({ timeoutMs: drainTimeoutMs });
-          if (!drained) {
-            log.warn('Proceeding with shutdown before extraction drain completed', { timeoutMs: drainTimeoutMs });
-          }
-        },
+        step: 'drain memory work',
+        action: () => drainMemoryWork({
+          extractor: memoryExtractor,
+          provider: agentLoop.memoryProvider,
+          timeoutMs: drainTimeoutMs,
+        }, log),
       },
       {
         step: 'write graceful shutdown markers',

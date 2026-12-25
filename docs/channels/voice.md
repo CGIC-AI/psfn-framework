@@ -315,8 +315,10 @@ plays the PCM directly, but playing MP3 there needs `ffmpeg` on the gateway
 host.
 
 Audio is passed on as it arrives, which for `speech_server` is one sentence at a
-time. Discord waits up to 8 seconds for the next piece; a longer gap ends the
-reply there.
+time. Discord waits up to 30 seconds for the next piece; a longer gap ends the
+reply there. When the provider fails after she has begun, she says what had
+arrived and stops, and the turn is an error. She does not begin again, but
+"repeat" says the whole reply once more.
 
 ## What is read aloud
 
@@ -357,8 +359,8 @@ The Discord adapter (`src/channels/discord/adapter.ts`) owns a
   runs the utterance through the configured message handler, and speaks the
   reply through a TTS connector; per-user stream error counters isolate a
   degraded stream and drive graceful teardown. Transcribing has 20 seconds from
-  the last sound, however long somebody speaks; a turn of more than 8 MiB of
-  PCM, about 43 seconds, is an error.
+  the last sound, however long somebody speaks; a turn of more than four minutes
+  is an error.
 
 In **gateway mode** the handler is installed by the voice module host:
 `createGatewayVoiceSurfaces` constructs a `GatewayVoiceModuleHost`, registers

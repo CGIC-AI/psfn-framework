@@ -597,7 +597,8 @@ describe('DiscordVoiceRuntime', () => {
       decryptionFailureTolerance: 9,
     }));
     // The 8 s for the first sentence, in 20 ms frames.
-    expect(voiceSdkMocks.createAudioPlayer).toHaveBeenCalledWith({ behaviors: { maxMissedFrames: 400 } });
+    expect(voiceSdkMocks.createAudioPlayer).toHaveBeenCalledWith({ behaviors: { maxMissedFrames: 1_500 } });
+    expect(securityMocks.resolveVoiceSecurityLimits).toHaveBeenCalledWith({ maxPcmBytes: 46_080_000 });
   });
 
   it('reconciles target voice state on init when client is already ready', async () => {
@@ -1295,6 +1296,8 @@ describe('DiscordVoiceRuntime', () => {
         error: 'tts buffer fallback failed',
       }),
     ]);
+    // "Repeat" says what was not heard to its end.
+    expect((fromAny(runtime)).lastAssistantUtterance).toBe('assistant response');
   });
 
   it('emits connection state events and attempts reconnect when disconnected', async () => {

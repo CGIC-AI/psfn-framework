@@ -33,17 +33,19 @@ import {
 } from '../backplane/voice-provider-runtime.js';
 import type { StreamingSttConnector } from '../../primitives/voice/connectors/stt/index.js';
 import type { IntakeScreeningService } from '../../core/cogsec/intake/screening.js';
-import type {
-  ActiveVoiceTurn,
-  DiscordVoiceRuntimeContext,
-  DiscordVoiceRuntimeConfig,
-  StructuredVoiceError,
-  VoiceConnectionRecoveryTrigger,
-  VoiceConnectionStateChange,
-  VoiceStreamDegradedPhase,
-  VoiceStreamTranscription,
-  VoiceTurnErrorStage,
-  VoiceTurnObservationKind,
+import {
+  MAX_REPLY_PAUSE_MS,
+  MAX_TURN_PCM_BYTES,
+  type ActiveVoiceTurn,
+  type DiscordVoiceRuntimeContext,
+  type DiscordVoiceRuntimeConfig,
+  type StructuredVoiceError,
+  type VoiceConnectionRecoveryTrigger,
+  type VoiceConnectionStateChange,
+  type VoiceStreamDegradedPhase,
+  type VoiceStreamTranscription,
+  type VoiceTurnErrorStage,
+  type VoiceTurnObservationKind,
 } from './voice-types.js';
 import {
   buildConfiguredTtsConnectors,
@@ -148,7 +150,7 @@ export class DiscordVoiceRuntime {
     this.voiceCompanionId = config.companionId;
     this.intakeScreening = intakeScreening ?? null;
     this.reliabilityBudgets = resolveVoiceReliabilityBudgets();
-    this.securityLimits = resolveVoiceSecurityLimits();
+    this.securityLimits = resolveVoiceSecurityLimits({ maxPcmBytes: MAX_TURN_PCM_BYTES });
     this.runtimeContext = this.createRuntimeContext();
 
     this.targetGuildId = config.voiceTargetGuildId ?? '';
@@ -503,9 +505,8 @@ export class DiscordVoiceRuntime {
 
     const player = createAudioPlayer({
       behaviors: {
-        // In 20 ms frames: the next sentence of a reply gets as long as the first.
-        // By default 100 ms without audio end the reply.
-        maxMissedFrames: this.reliabilityBudgets.tts_first_byte.timeoutMs / 20,
+        // In frames of 20 ms. By default 100 ms without audio end the reply.
+        maxMissedFrames: MAX_REPLY_PAUSE_MS / 20,
       },
     });
     connection.subscribe(player);

@@ -14,6 +14,10 @@ import type { MessageHandler } from '../backplane/types.js';
 
 export const CAPTURE_SILENCE_MS = 1_200;
 export const MIN_PCM_BYTES = 32_000;
+/** Four minutes of a call, 48 kHz stereo. More words than that do not fit into one transcript. */
+export const MAX_TURN_PCM_BYTES = 4 * 60 * 48_000 * 4;
+/** How long the provider may take for the next sentence of a reply before the reply ends there. */
+export const MAX_REPLY_PAUSE_MS = 30_000;
 export const UNKNOWN_VOICE_ERROR_CODE = 'VOICE_PIPELINE_ERROR';
 export const DECRYPT_RECOVERY_COOLDOWN_MS = 1_500;
 export const DECRYPT_RECOVERY_MAX_REJOINS = 3;

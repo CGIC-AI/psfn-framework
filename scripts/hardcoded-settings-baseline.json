@@ -3215,6 +3215,18 @@
     },
     {
       "file": "src/channels/discord/voice-types.ts",
+      "name": "MAX_REPLY_PAUSE_MS",
+      "value": "30_000",
+      "note": "Safety bound: a speech provider that stalls in the middle of a reply must not keep the call from listening."
+    },
+    {
+      "file": "src/channels/discord/voice-types.ts",
+      "name": "MAX_TURN_PCM_BYTES",
+      "value": "4 * 60 * 48_000 * 4",
+      "note": "DoS guard on one captured voice turn, in line with the code-owned transcript limit of the voice security policy."
+    },
+    {
+      "file": "src/channels/discord/voice-types.ts",
       "name": "DECRYPT_RECOVERY_COOLDOWN_MS",
       "value": "1_500"
     },

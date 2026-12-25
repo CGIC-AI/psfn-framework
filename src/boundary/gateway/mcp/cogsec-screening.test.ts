@@ -45,11 +45,18 @@ describe('MCP CogSec screening adapter', () => {
     });
   });
 
+  const finishedCheck = (action: string, l2: string, l3: string) => ({
+    action,
+    observability: { semanticTrace: { l2: { status: l2 }, l3: { status: l3 } } },
+  });
+
   it.each([
-    { finished: { action: 'pass' }, found: 'passed' },
-    { finished: { action: 'quarantine' }, found: 'flagged' },
-    { finished: null, found: null },
-  ])('hands on what a check beside the metadata found: $found', async ({ finished, found }) => {
+    { ended: 'clear', finished: finishedCheck('pass', 'flagged', 'clear'), found: 'passed' },
+    { ended: 'with a finding', finished: finishedCheck('quarantine', 'flagged', 'flagged'), found: 'flagged' },
+    { ended: 'without its second layer', finished: finishedCheck('quarantine', 'failed_closed', 'not_run'), found: null },
+    { ended: 'without its third layer', finished: finishedCheck('pass', 'flagged', 'failed_closed'), found: null },
+    { ended: 'lost', finished: null, found: null },
+  ])('hands on what a check beside the metadata found when it ended $ended', async ({ finished, found }) => {
     const screening = {
       ...screeningService(),
       screen: vi.fn(async (text: string) => ({

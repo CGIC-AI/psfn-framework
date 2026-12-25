@@ -59,7 +59,7 @@ export interface McpScreeningResult {
   withheld: boolean;
   /**
    * Present when global shadow released the text before its check: what the
-   * check found once it has ended, null when it was lost. Never rejects.
+   * check found once it has ended, null when it could not finish. Never rejects.
    */
   observation?: Promise<'passed' | 'flagged' | null>;
 }

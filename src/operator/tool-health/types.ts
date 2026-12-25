@@ -18,7 +18,8 @@ export interface McpRuntimeServerHealth {
   metadata: {
     /**
      * In global shadow the tools are usable before their check: 'unchecked'
-     * while it runs or when it was lost, 'flagged' when it found something.
+     * while it runs or when it could not finish, 'flagged' when it found
+     * something.
      */
     disposition: 'not_scanned' | 'unchecked' | 'passed' | 'flagged';
     sha256?: string;

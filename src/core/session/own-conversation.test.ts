@@ -125,6 +125,14 @@ describe('the private channels that are one conversation with a turn', () => {
     expect(isOwnSession(own, MESSAGES)).toBe(false);
   });
 
+  it('are proven by the lines of people: what the runtime said itself does not count', async () => {
+    stored.set(MESSAGES, {
+      privacy: 'private', authors: ['scheduler', ROBIN_ON_DISCORD, 'system:intention', 'internal:reflection'],
+    });
+    const own = await newResolver().resolve(inTheApp());
+    expect(own?.map(({ channelId }) => channelId)).toEqual([APP, MESSAGES]);
+  });
+
   it('are asked for only when two identities are bonded and the person has another channel', async () => {
     const resolver = newResolver();
     const [app] = inTheApp().bond.bondedIdentities;
@@ -166,6 +174,9 @@ describe('a channel stays a conversation of its own', () => {
     ['not_stored_as_private', { privacy: null, authors: [ROBIN_ON_DISCORD] }],
     ['not_stored_as_private', { privacy: 'invite_only', authors: [ROBIN_ON_DISCORD] }],
     ['no_user_line', { privacy: 'private', authors: [] }],
+    // Lines of the runtime itself do not prove whose conversation it is.
+    ['no_user_line', { privacy: 'private', authors: ['scheduler', 'system:intention'] }],
+    ['user_line_by_somebody_else', { privacy: 'private', authors: [ROBIN_ON_DISCORD, 'scheduler-of-sam'] }],
     ['user_line_by_somebody_else', { privacy: 'private', authors: [ROBIN_ON_DISCORD, '100000000000000009'] }],
     // A line that does not say who wrote it.
     ['user_line_by_somebody_else', { privacy: 'private', authors: [ROBIN_ON_DISCORD, null] }],

@@ -205,7 +205,7 @@ rebind an in-flight row.
   fires, `system`), appends to cross-channel continuity, and mirrors to active
   sessions unless the authorship guard re-tagged the message.
 - **Authorship integrity guard.** `detectInternalOriginForUserAttribution`
-  (`entry-attribution.ts#L382-L408`) refuses user attribution at append time for
+  (`entry-attribution.ts#L390-L414`) refuses user attribution at append time for
   internal-origin entries: `scheduler` author, `system:`/`internal:` author
   prefixes, intention-appraisal artifacts, and internal reflection requests.
   `recordUserMessage` re-tags the entry to role `system`, logs, and emits
@@ -343,7 +343,9 @@ conversation of its own, one channel at a time:
 4. A bonded identity of this contact on that platform wrote every line with the role
    `user` that is stored in it, not only the lines that are shown, and there is at
    least one. All ids the search index keeps the conversation under count, archives
-   included.
+   included. Lines with an author id of the runtime itself (`scheduler`, `system:…`,
+   `internal:…`) prove nothing either way: older conversations keep a few of them
+   with the role `user`, from before the authorship guard (§3).
 5. It is one to one as well. Companion DMs are never an own channel, and the rules
    for reading in a companion DM are asked first and win.
 

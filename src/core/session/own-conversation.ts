@@ -10,6 +10,7 @@ import {
   type TurnChannelBondInput,
 } from './channel-bond.js';
 import type { ConversationScope } from './conversation-scope.js';
+import { detectInternalAuthorId } from './entry-attribution.js';
 import type { RoomContentWindow } from './room-content-window.js';
 import type { SourceChannelSessionRoute } from './session-routes.js';
 
@@ -128,8 +129,11 @@ export class OwnConversationResolver {
       return undefined;
     }
     if (!speakers) return this.refuse(channelId, 'user_lines_unproven');
-    if (speakers.authorIds.size === 0) return this.refuse(channelId, 'no_user_line');
-    if ([...speakers.authorIds].some(authorId => !authorId || !allowedAuthors.has(authorId.trim()))) {
+    // Older conversations keep a few lines of the runtime itself with the role of a person.
+    const people = [...speakers.authorIds].map(authorId => authorId?.trim() ?? '')
+      .filter(authorId => !detectInternalAuthorId(authorId));
+    if (people.length === 0) return this.refuse(channelId, 'no_user_line');
+    if (people.some(authorId => !allowedAuthors.has(authorId))) {
       return this.refuse(channelId, 'user_line_by_somebody_else');
     }
     if (speakers.saidInGroup) return this.refuse(channelId, 'not_one_to_one');

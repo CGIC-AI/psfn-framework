@@ -241,6 +241,23 @@ describe('the app and the private messages of one person', () => {
   });
 
   it.each([
+    { bonded: 'the app alone', others: [] },
+    { bonded: 'both', others: [['user', '[via Discord] the kettle is on'], ['assistant', 'I hear you.']] },
+  ])('tell her every line once also after several resets, with $bonded bonded', async ({ others }) => {
+    world = await createTwoChannelWorld({ config: MIRROR_NOTES });
+    if (others.length > 0) await bondDiscord();
+    await world.onDiscord('the kettle is on');
+    for (const line of ['line 1', 'line 2', 'line 3']) {
+      world.harness.sessionManager.resetSourceChannelSession({ sourceChannelId: ROBINS_THREAD, reason: 'a fresh start' });
+      await world.inTheApp('conversation.interact', { content: line });
+    }
+    await world.inTheApp('conversation.interact', { content: 'line 4' });
+    expect(conversationOf(world.wire.at(-1))).toEqual([
+      ...others, ['user', 'line 3'], ['assistant', 'I hear you.'], ['user', 'line 4'],
+    ]);
+  });
+
+  it.each([
     { when: 'long ago', lineOfSam: '2026-10-01' },
     { when: 'just now', lineOfSam: undefined },
   ])('fall apart when somebody else wrote in one of them $when', async ({ lineOfSam }) => {
@@ -265,6 +282,36 @@ describe('the app and the private messages of one person', () => {
 
     await world.inTheApp('conversation.interact', { content: 'who was that?' });
     expect(JSON.stringify(world.wire.at(-1)!.messages)).not.toMatch(/this is Sam|kettle|line \d/);
+  });
+
+  it('stay one conversation with what the runtime itself said in them, long ago and today', async () => {
+    const before = await createTwoChannelWorld();
+    await before.onDiscord('morning');
+    // Until the runtime's own messages were kept from it, they were stored with the role of a person.
+    for (const [day, authorId] of [['2026-05-01', 'scheduler'], ['2026-05-02', 'system:intention']] as const) {
+      writeOldLine(before, day, {
+        channelId: ROBINS_MESSAGES, content: `a note by ${authorId}`, authorId, channelVisibility: 'private',
+      });
+    }
+    world = await createTwoChannelWorld({ restartOf: before });
+    await bondDiscord();
+    world.replyWith({ content: 'Is there tea left?' });
+    await world.harness.agent.handleMessage({
+      id: 'scheduled-1', channelId: ROBINS_MESSAGES, channelType: 'discord', isDirectMessage: true,
+      authorId: 'scheduler', authorName: 'Scheduler', content: 'time to ask about the tea', timestamp: new Date(),
+    });
+    const { sessionIds } = world.harness.sessionStore.getStoredConversation(ROBINS_MESSAGES);
+    const roles = new Map(sessionIds.flatMap(id => world.stored(id)).map(({ content, role }) => [content, role]));
+    expect(roles.get('a note by scheduler')).toBe('user');
+    expect(roles.get('a note by system:intention')).toBe('user');
+    expect(roles.get('time to ask about the tea')).toBe('system');
+
+    await world.inTheApp('conversation.interact', { content: 'I am in the app now' });
+    expect(conversationOf(world.wire.at(-1))).toEqual([
+      ['user', '[via Discord] morning'],
+      ['assistant', 'I hear you.\nIs there tea left?'],
+      ['user', 'I am in the app now'],
+    ]);
   });
 
   /** The same world after Robin wrote one line on the third platform; that identity is bonded. */
@@ -308,7 +355,7 @@ describe('the app and the private messages of one person', () => {
     expect(await promptsOf(true)).toBe(await promptsOf(false));
   });
 
-  it('are one conversation also in how long ago somebody spoke', async () => {
+  it.each(['the app', 'Discord'])('are one conversation also in how long ago somebody spoke, first in %s', async (first) => {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-01T12:00:00Z') });
     world = await createTwoChannelWorld();
     await bondDiscord();
@@ -323,9 +370,14 @@ describe('the app and the private messages of one person', () => {
       }),
     });
 
-    await world.inTheApp('conversation.interact', { content: 'I am in the app' });
+    const channels = [
+      () => world.inTheApp('conversation.interact', { content: 'I am in the app' }),
+      () => world.onDiscord('I am on Discord'),
+    ];
+    if (first === 'Discord') channels.reverse();
+    await channels[0]!();
     vi.setSystemTime(Date.parse('2026-12-04T12:00:00Z'));
-    await world.onDiscord('three days later on Discord');
+    await channels[1]!();
     vi.setSystemTime(Date.parse('2026-12-04T12:01:00Z'));
     await world.inTheApp('conversation.interact', { content: 'and in the app again' });
 

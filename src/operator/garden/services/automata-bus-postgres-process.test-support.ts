@@ -1,44 +1,44 @@
 import type { Pool } from 'pg';
 
-import type { AutomataClassLifecycleRuntime } from '../faculties/automata/bus/class-lifecycle.js';
-import type { AutomataBusEvent } from '../faculties/automata/bus/contract.js';
+import type { AutomataClassLifecycleRuntime } from '../../../faculties/automata/bus/class-lifecycle.js';
+import type { AutomataBusEvent } from '../../../faculties/automata/bus/contract.js';
 import {
   createAutomataBusProductionRuntime,
   type AutomataBusProductionRuntime,
-} from '../faculties/automata/bus/production-runtime.js';
+} from '../../../faculties/automata/bus/production-runtime.js';
 import {
   automataBusWorkerBoundsFromOwnerPolicy,
   CanonicalAutomataBusWriter,
   createAutomataTerminalLifecycleAdapter,
   createProductionAutomataBusWorkerAccess,
-} from '../faculties/automata/bus/production-worker-adapter.js';
-import { createProductionAutomataBusReindexService } from '../faculties/automata/bus/production-reindex.js';
-import type { AutomataBusEmbeddingIdentity } from '../faculties/automata/bus/query-ports.js';
-import type { AutomataBusReindexService } from '../faculties/automata/bus/reindex-service.js';
-import { PostgresAutomataBusRuntimeStore } from '../faculties/automata/bus/runtime-store.js';
-import { AutomataBusLagDrain } from '../faculties/automata/bus/vector-lag-drain.js';
-import type { AutomataOwnerPolicy } from '../faculties/automata/registry-contract.js';
+} from '../../../faculties/automata/bus/production-worker-adapter.js';
+import { createProductionAutomataBusReindexService } from '../../../faculties/automata/bus/production-reindex.js';
+import type { AutomataBusEmbeddingIdentity } from '../../../faculties/automata/bus/query-ports.js';
+import type { AutomataBusReindexService } from '../../../faculties/automata/bus/reindex-service.js';
+import { PostgresAutomataBusRuntimeStore } from '../../../faculties/automata/bus/runtime-store.js';
+import { AutomataBusLagDrain } from '../../../faculties/automata/bus/vector-lag-drain.js';
+import type { AutomataOwnerPolicy } from '../../../faculties/automata/registry-contract.js';
 import {
   AutomataRunRegistry,
   type AutomataRunRedeliveryOracle,
-} from '../faculties/automata/run-registry.js';
-import { PostgresAdminAutomataBusReadAdapter } from '../operator/garden/services/automata-bus-read-adapter.js';
+} from '../../../faculties/automata/run-registry.js';
+import { PostgresAdminAutomataBusReadAdapter } from './automata-bus-read-adapter.js';
 import {
   AdminAutomataDataService,
   type AdminAutomataSnapshot,
-} from '../operator/garden/services/automata-service.js';
-import { createPostgresPool, runPostgresMigrations } from '../persistence/postgres.js';
-import { PostgresAutomataRunStore } from '../persistence/postgres/automata-run-store.js';
-import { POSTGRES_AUTOMATA_MIGRATIONS } from '../persistence/postgres/migrations.js';
-import { POSTGRES_VECTOR_EXTENSION_MIGRATION } from '../persistence/postgres/vector-extension-migration.js';
+} from './automata-service.js';
+import { createPostgresPool, runPostgresMigrations } from '../../../persistence/postgres.js';
+import { PostgresAutomataRunStore } from '../../../persistence/postgres/automata-run-store.js';
+import { POSTGRES_AUTOMATA_MIGRATIONS } from '../../../persistence/postgres/migrations.js';
+import { POSTGRES_VECTOR_EXTENSION_MIGRATION } from '../../../persistence/postgres/vector-extension-migration.js';
 import {
   resolveHealthEventOwner,
   type HealthEventPublisher,
-} from '../shared/contracts/health-event.js';
-import { loadAutomataPolicySeedDefaults } from '../system/config/automata-policy-config.js';
-import { SENSITIVITY_LEVELS } from '../system/trust/types.js';
-import { NO_AUTOMATA_REDELIVERY } from './automata-run-redelivery.js';
-import type { PostgresTestHarness } from './postgres-test-harness.js';
+} from '../../../shared/contracts/health-event.js';
+import { loadAutomataPolicySeedDefaults } from '../../../system/config/automata-policy-config.js';
+import { SENSITIVITY_LEVELS } from '../../../system/trust/types.js';
+import { NO_AUTOMATA_REDELIVERY } from '../../../test-support/automata-run-redelivery.js';
+import type { PostgresTestHarness } from '../../../test-support/postgres-test-harness.js';
 
 export const TEST_AUTOMATA_EMBEDDING_IDENTITY: AutomataBusEmbeddingIdentity = {
   provider: 'example-provider',

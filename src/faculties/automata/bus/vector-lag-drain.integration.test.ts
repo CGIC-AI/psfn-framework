@@ -6,7 +6,7 @@ import {
   startAutomataBusPostgresProcess,
   TEST_AUTOMATA_EMBEDDING_IDENTITY,
   type AutomataBusPostgresProcess,
-} from '../../../test-support/automata-bus-postgres-process.js';
+} from '../../../operator/garden/services/automata-bus-postgres-process.test-support.js';
 import {
   PGVECTOR_POSTGRES_TEST_IMAGE,
   startPostgresTestHarness,

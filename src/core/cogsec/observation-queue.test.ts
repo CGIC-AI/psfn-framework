@@ -119,6 +119,15 @@ describe('createObservationQueue', () => {
     expect(written).toBe(true);
   });
 
+  it('takes no time for a shutdown when nothing is open', async () => {
+    let nextTurn = false;
+    setImmediate(() => { nextTurn = true; });
+
+    await createObservationQueue(UNBOUNDED).close(1_000);
+
+    expect(nextTurn).toBe(false);
+  });
+
   it('does not hold up a shutdown, ends what is still open and takes nothing new afterwards', async () => {
     const queue = createObservationQueue(UNBOUNDED);
     const hanging = vi.fn(() => new Promise<string>(() => undefined));

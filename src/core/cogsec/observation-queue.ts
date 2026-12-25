@@ -107,6 +107,7 @@ export function createObservationQueue<Purpose extends string = string>(
     settled,
     async close(graceMs) {
       closed = true;
+      if (open.size === 0) return;
       await Promise.race([settled(), delay(graceMs, undefined, { ref: false })]);
       if (open.size > 0) {
         log.warn('CogSec observations left behind at shutdown', { openItems: open.size });

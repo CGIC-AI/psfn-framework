@@ -100,7 +100,9 @@ client drops its connection on an event it does not know:
   it, because none of its devices draws these events.
 
 Ask only while something can draw her, and stop while the page is in the
-background: it is how her tool knows how many screens show her.
+background: it is how her tool knows how many screens show her. A page that
+vanishes without closing its socket still counts for up to 50 seconds, until the
+gateway has [missed its answer to a ping](companion-ui.md#losing-the-connection).
 
 ## What she knows of the screen
 

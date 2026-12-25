@@ -771,6 +771,10 @@ status who is signed in and decides by the opaque `displayStateBinding`:
   cleared as well, because nothing says who may see it. The app tries again by
   itself, with a back-off of up to 30 seconds.
 
+A device that has lost its network says no goodbye. The gateway pings every 25
+seconds, which a browser answers by itself, and closes a socket that has not
+answered by the next ping.
+
 A microphone that is on outlives the connection for up to a minute. It stays
 open, nobody hears it, and the page says so. On the next connection of the same
 person with the same companion it goes on, with the last two seconds it heard. After a

@@ -66,7 +66,7 @@ import { CompanionUiReplyDeltaStream } from './companion-ui-reply-deltas.js';
 
 const log = createComponentLogger('CompanionUiWebSocket');
 const PATH_PATTERN = /^\/companion-ui\/companions\/([0-9a-f-]+)\/ws$/u;
-const CLOSE = Object.freeze({ denied: 4403, authorityChanged: 4401, shutdown: 1012 });
+const CLOSE = Object.freeze({ denied: 4403, authorityChanged: 4401, vanished: 1001, shutdown: 1012 });
 const RUNTIME_LIMITS = Object.freeze({
   maxPayloadBytes: 1_048_576,
   maxRequestIdsPerSocket: 4_096,
@@ -661,7 +661,17 @@ export class CompanionUiWebSocketAdapter {
       void session.refresh!().then(() => { unanswered = false; }, authorityLost);
     }, this.authorityPollMs) : undefined;
     watch?.unref();
-    const keepalive = setInterval(() => { output.ping(); }, RUNTIME_LIMITS.keepaliveMs);
+    // A device that loses its network says no goodbye, and would count for minutes as a screen that shows her.
+    let awaitingPong = false;
+    socket.on('pong', () => { awaitingPong = false; });
+    const keepalive = setInterval(() => {
+      if (awaitingPong) {
+        close(CLOSE.vanished, 'ping unanswered');
+        return;
+      }
+      awaitingPong = true;
+      output.ping();
+    }, RUNTIME_LIMITS.keepaliveMs);
     keepalive.unref();
     const eventCapabilities = physicalCeiling.telemetryScopes.includes('approvals')
       ? [COMPANION_APPROVALS_V2_CAPABILITY] as const

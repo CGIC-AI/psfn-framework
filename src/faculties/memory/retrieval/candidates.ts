@@ -193,25 +193,25 @@ function recentLexicalSimilarity(
   );
 }
 
-/**
- * The best of the recent memories that share words with the conversation. Only
- * the compared part of the recent memories is read; the few chosen ones are
- * loaded by id, and one that is gone by then is not replaced.
- */
-export async function collectRecentLexicalMemoryCandidates(input: {
+interface RecentLexicalMatch {
+  id: string;
+  similarity: number;
+  extractedAt: number;
+}
+
+/** The recent memories that share words with the conversation, best first. Only their compared part is read. */
+export async function matchRecentMemoriesByWords(input: {
   memoryStore: MemoryStorePort;
   contextText: string;
-  existingIds: ReadonlySet<string>;
   scopeQuery: MemoryScopeQuery | undefined;
   memoryRetrievalPolicy?: MemoryRetrievalPolicy;
-}): Promise<RetrievedMemoryCandidate[]> {
+}): Promise<RecentLexicalMatch[]> {
   const contextTokens = new Set(tokenizeForExplicitMatch(input.contextText));
   if (contextTokens.size === 0) return [];
   const policy = resolveMemoryRetrievalPolicy(input.memoryRetrievalPolicy).lexicalAugment;
 
-  const matches: Array<{ id: string; similarity: number; extractedAt: number }> = [];
+  const matches: RecentLexicalMatch[] = [];
   for (const memory of await input.memoryStore.listRecentMemoryTexts(policy.maxScan)) {
-    if (input.existingIds.has(memory.id)) continue;
     if (isInternalMemoryArtifact(memory)) continue;
     if (input.scopeQuery?.mode === 'only' && !memoryMatchesScopeQuery(memory, input.scopeQuery)) {
       continue;
@@ -221,13 +221,22 @@ export async function collectRecentLexicalMemoryCandidates(input: {
       matches.push({ id: memory.id, similarity, extractedAt: memory.extractedAt });
     }
   }
+  return matches.sort((left, right) => (
+    right.similarity - left.similarity
+    || right.extractedAt - left.extractedAt
+  ));
+}
 
-  const similarityById = new Map(matches
-    .sort((left, right) => (
-      right.similarity - left.similarity
-      || right.extractedAt - left.extractedAt
-    ))
-    .slice(0, policy.selectedLimit)
+/** Loads the best matches that the other searches have not found. One that is gone by now is not replaced. */
+export async function loadRecentLexicalMatches(input: {
+  memoryStore: MemoryStorePort;
+  matches: readonly RecentLexicalMatch[];
+  existingIds: ReadonlySet<string>;
+  memoryRetrievalPolicy?: MemoryRetrievalPolicy;
+}): Promise<RetrievedMemoryCandidate[]> {
+  const similarityById = new Map(input.matches
+    .filter(match => !input.existingIds.has(match.id))
+    .slice(0, resolveMemoryRetrievalPolicy(input.memoryRetrievalPolicy).lexicalAugment.selectedLimit)
     .map(match => [match.id, match.similarity]));
   const chosen = await resolveMemoriesByIds(input.memoryStore, [...similarityById.keys()]);
   return chosen.map(memory => ({
@@ -235,4 +244,15 @@ export async function collectRecentLexicalMemoryCandidates(input: {
     similarity: similarityById.get(memory.id)!,
     retrievalChannel: 'lexical_augment',
   }));
+}
+
+/** Both steps at once, where the memories found by the other searches are known already. */
+export async function collectRecentLexicalMemoryCandidates(input: {
+  memoryStore: MemoryStorePort;
+  contextText: string;
+  existingIds: ReadonlySet<string>;
+  scopeQuery: MemoryScopeQuery | undefined;
+  memoryRetrievalPolicy?: MemoryRetrievalPolicy;
+}): Promise<RetrievedMemoryCandidate[]> {
+  return await loadRecentLexicalMatches({ ...input, matches: await matchRecentMemoriesByWords(input) });
 }

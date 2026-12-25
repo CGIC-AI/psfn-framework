@@ -36,8 +36,10 @@ import {
 } from './modes.js';
 import { resolveAuthorizedRetrievalAccessScope } from './access-scope.js';
 import {
-  collectRecentLexicalMemoryCandidates,
+  loadRecentLexicalMatches,
+  matchRecentMemoriesByWords,
   mergeScoredMemoryCandidates,
+  type RetrievedMemoryCandidate,
 } from './candidates.js';
 import {
   cloneEpisodicRetrievalChain,
@@ -54,6 +56,11 @@ import {
   createEpisodicQuarantineWithheldCollector,
   type MemoryQuarantineCandidate,
 } from './session-quarantine.js';
+import {
+  collectProactiveRecallCandidates,
+  PROACTIVE_RECALL_LIMIT,
+  selectContactEmotionalMemories,
+} from './social-context.js';
 import type {
   RetrievalQueryEmbeddingProvenance,
   TurnRetrievalQueryEmbedding,
@@ -108,8 +115,6 @@ export interface CaptureTurnMemorySnapshotDeps {
     withheldSourceMemoryIds: string[];
   }>;
   resolveEmotionalSnapshot(contactId: string): Promise<TurnMemorySnapshot['emotionalSnapshot']>;
-  collectContactEmotionalMemories(canonicalContactId: string): Promise<PurrMemory[]>;
-  collectProactiveRecallCandidates(channelId: string, canonicalContactId?: string): Promise<PurrMemory[]>;
   resolveEpisodicChains(
     input: Omit<EpisodicRetrievalInput, 'sessionQuarantineFilter'>,
   ): Promise<EpisodicRetrievalChain[]>;
@@ -154,9 +159,6 @@ export async function captureTurnMemorySnapshot(
   const operatorApproval = visibilityScope === 'approved_private_context';
   const roomVisibility = input.roomVisibility
     ?? await deps.resolveRoomVisibilityContext(channelId, canonicalContactId);
-  const rawRecentContactShape = canonicalContactId
-    ? await deps.memoryStore.getRecentContactShape(canonicalContactId)
-    : undefined;
   const access: RetrievalAccessOptions = {
     audienceChannelId: roomVisibility.conversationScope?.audienceChannelId ?? channelId,
     accessScope: effectiveAccessScope,
@@ -168,18 +170,94 @@ export async function captureTurnMemorySnapshot(
     operatorApproval,
     roomVisibility,
   };
-  const shapeAccess = await deps.resolveRecentContactShapeAccess(rawRecentContactShape, access);
+  const hasContextText = contextText.trim().length > 0;
+  if (hasContextText && input.retrievalQueryEmbedding && !deps.embeddingProvenance) {
+    throw new Error('Shared turn retrieval query embedding requires configured memory embedding provenance');
+  }
+  const candidateLimit = Math.max(40, limit * 4);
+  const memoryRetrievalPolicy = deps.resolveMemoryRetrievalPolicy();
+  const episodicQuarantine = createEpisodicQuarantineWithheldCollector();
+
+  const searchByMeaning = async (): Promise<RetrievedMemoryCandidate[]> => {
+    if (!hasContextText) return [];
+    const embedding = input.retrievalQueryEmbedding
+      ? await input.retrievalQueryEmbedding.value.resolve({
+        turnId: input.retrievalQueryEmbedding.turnId,
+        requestId: input.retrievalQueryEmbedding.requestId,
+        companionId: input.retrievalQueryEmbedding.companionId,
+        channelId,
+        ...(canonicalContactId ? { canonicalContactId } : {}),
+        queryText: contextText,
+        provenance: deps.embeddingProvenance!,
+      })
+      : await deps.embeddingService.embed(contextText);
+    return await deps.memoryStore.searchByEmbedding(
+      embedding,
+      deps.retrievalThreshold,
+      candidateLimit,
+      normalizedScopeQuery,
+      // Product recall snapshot: the retriever supplies the authorization stance
+      // it was configured with. In production `deps.memoryStore` is the subject-
+      // authorized projection and the stance is 'subject-enforced'.
+      deps.embeddingSearchAuthorization,
+    );
+  };
+
+  const searchByText = async (): Promise<RetrievedMemoryCandidate[]> => {
+    const search = (deps.memoryStore as Partial<Pick<MemoryStorePort, 'searchByText'>>).searchByText;
+    if (!hasContextText || typeof search !== 'function') return [];
+    return await search.call(deps.memoryStore, contextText, candidateLimit, normalizedScopeQuery);
+  };
+
+  const readEverythingElse = async () => {
+    const shapeAccess = await deps.resolveRecentContactShapeAccess(
+      canonicalContactId ? await deps.memoryStore.getRecentContactShape(canonicalContactId) : undefined,
+      access,
+    );
+    const emotionalSnapshot = canonicalContactId
+      ? await deps.resolveEmotionalSnapshot(canonicalContactId)
+      : undefined;
+    const contactMemories = canonicalContactId
+      ? await deps.memoryStore.getMemoriesByContact(canonicalContactId, PROACTIVE_RECALL_LIMIT)
+      : [];
+    return {
+      shapeAccess,
+      emotionalSnapshot,
+      contactMemories,
+      byText: await searchByText(),
+      recentMatches: await matchRecentMemoriesByWords({
+        memoryStore: deps.memoryStore,
+        contextText,
+        scopeQuery: normalizedScopeQuery,
+        memoryRetrievalPolicy,
+      }),
+      proactive: await collectProactiveRecallCandidates(deps.memoryStore, channelId, contactMemories),
+      episodicChains: deps.filterQuarantinedEpisodicChains(await deps.resolveEpisodicChains({
+        contextText,
+        channelId,
+        audienceChannelId: access.audienceChannelId,
+        ...(rolledOutSessionBoundary ? { rolledOutSessionBoundary } : {}),
+        trustLevel: effectiveTrust,
+        channelDisclosure,
+        canonicalContactId,
+        scopeQuery: normalizedScopeQuery,
+        onQuarantineWithheld: withheld => episodicQuarantine.record(withheld),
+      })),
+    };
+  };
+
+  // Nothing else has to wait for the embedding. Two lanes and no more, each with
+  // one query at a time: the stores share three connections, and one of them may
+  // be busy with work that outlasts this turn.
+  const [byMeaning, read] = await Promise.all([searchByMeaning(), readEverythingElse()]);
+
+  const { shapeAccess, emotionalSnapshot, episodicChains } = read;
   const recentContactShape = shapeAccess.recentContactShape;
-  const emotionalSnapshot = canonicalContactId
-    ? await deps.resolveEmotionalSnapshot(canonicalContactId)
-    : undefined;
   let quarantineWithheldSummary: MemoryWithheldSummary | undefined;
   const quarantineWithheldIds: string[] = [];
-  const applyQuarantineResult = <T extends MemoryQuarantineCandidate>(result: {
-    memories: T[];
-    summary?: MemoryWithheldSummary;
-    withheldIds: string[];
-  }): T[] => {
+  // What each source withholds is added up, and listed in the order of the calls below.
+  const admit = <T extends MemoryQuarantineCandidate>(memories: readonly T[]): T[] => {
+    const result = deps.filterQuarantinedMemories(memories);
     quarantineWithheldSummary = mergeMemoryWithheldSummaries(
       quarantineWithheldSummary,
       result.summary,
@@ -187,103 +265,21 @@ export async function captureTurnMemorySnapshot(
     quarantineWithheldIds.push(...result.withheldIds);
     return result.memories;
   };
-  let contactEmotionalMemories = canonicalContactId
-    ? await deps.collectContactEmotionalMemories(canonicalContactId)
-    : [];
-  contactEmotionalMemories = applyQuarantineResult(
-    deps.filterQuarantinedMemories(contactEmotionalMemories),
-  );
-
-  let semanticCandidates: Array<PurrMemory & { similarity: number; retrievalChannel?: 'embedding' | 'fts' | 'lexical_augment' }> = [];
-  let lexicalCandidates: Array<PurrMemory & { similarity: number; retrievalChannel?: 'embedding' | 'fts' | 'lexical_augment' }> = [];
-
-  if (contextText.trim().length > 0) {
-    if (input.retrievalQueryEmbedding && !deps.embeddingProvenance) {
-      throw new Error('Shared turn retrieval query embedding requires configured memory embedding provenance');
-    }
-    const candidateLimit = Math.max(40, limit * 4);
-    const [rawEmbeddingCandidates, rawLexicalCandidates] = await Promise.all([
-      (async () => {
-        const embedding = input.retrievalQueryEmbedding
-          ? await input.retrievalQueryEmbedding.value.resolve({
-            turnId: input.retrievalQueryEmbedding.turnId,
-            requestId: input.retrievalQueryEmbedding.requestId,
-            companionId: input.retrievalQueryEmbedding.companionId,
-            channelId,
-            ...(canonicalContactId ? { canonicalContactId } : {}),
-            queryText: contextText,
-            provenance: deps.embeddingProvenance!,
-          })
-          : await deps.embeddingService.embed(contextText);
-        return await deps.memoryStore.searchByEmbedding(
-          embedding,
-          deps.retrievalThreshold,
-          candidateLimit,
-          normalizedScopeQuery,
-          // Product recall snapshot: the retriever supplies the authorization stance
-          // it was configured with. In production `deps.memoryStore` is the subject-
-          // authorized projection and the stance is 'subject-enforced'.
-          deps.embeddingSearchAuthorization,
-        );
-      })(),
-      (async () => {
-        const searchByText = (deps.memoryStore as Partial<Pick<MemoryStorePort, 'searchByText'>>).searchByText;
-        if (typeof searchByText !== 'function') {
-          return [];
-        }
-        return await searchByText.call(
-          deps.memoryStore,
-          contextText,
-          candidateLimit,
-          normalizedScopeQuery,
-        );
-      })(),
-    ]);
-    semanticCandidates = rawEmbeddingCandidates
-      .filter(memory => !isInternalMemoryArtifact(memory))
-      .map(memory => cloneScoredMemory({ ...memory, retrievalChannel: 'embedding' }));
-    semanticCandidates = applyQuarantineResult(
-      deps.filterQuarantinedMemories(semanticCandidates),
-    );
-    lexicalCandidates = rawLexicalCandidates
-      .filter(memory => !isInternalMemoryArtifact(memory))
-      .map(memory => cloneScoredMemory({ ...memory, retrievalChannel: 'fts' }));
-    lexicalCandidates = applyQuarantineResult(
-      deps.filterQuarantinedMemories(lexicalCandidates),
-    );
-    const recentLexicalCandidates = await collectRecentLexicalMemoryCandidates({
-      memoryStore: deps.memoryStore,
-      contextText,
-      existingIds: new Set([
-        ...semanticCandidates.map(memory => memory.id),
-        ...lexicalCandidates.map(memory => memory.id),
-      ]),
-      scopeQuery: normalizedScopeQuery,
-      memoryRetrievalPolicy: deps.resolveMemoryRetrievalPolicy(),
-    });
-    semanticCandidates = mergeScoredMemoryCandidates(semanticCandidates, recentLexicalCandidates);
-    semanticCandidates = applyQuarantineResult(
-      deps.filterQuarantinedMemories(semanticCandidates),
-    );
-  }
-
-  const proactiveCandidates = applyQuarantineResult(deps.filterQuarantinedMemories(await deps.collectProactiveRecallCandidates(
-    channelId,
-    canonicalContactId,
-  )))
-    .map(cloneMemory);
-  const episodicQuarantine = createEpisodicQuarantineWithheldCollector();
-  const episodicChains = deps.filterQuarantinedEpisodicChains(await deps.resolveEpisodicChains({
-    contextText,
-    channelId,
-    audienceChannelId: access.audienceChannelId,
-    ...(rolledOutSessionBoundary ? { rolledOutSessionBoundary } : {}),
-    trustLevel: effectiveTrust,
-    channelDisclosure,
-    canonicalContactId,
-    scopeQuery: normalizedScopeQuery,
-    onQuarantineWithheld: withheld => episodicQuarantine.record(withheld),
-  }));
+  const contactEmotionalMemories = admit(selectContactEmotionalMemories(read.contactMemories));
+  const semanticMatches = admit(byMeaning
+    .filter(memory => !isInternalMemoryArtifact(memory))
+    .map(memory => cloneScoredMemory({ ...memory, retrievalChannel: 'embedding' as const })));
+  const lexicalCandidates = admit(read.byText
+    .filter(memory => !isInternalMemoryArtifact(memory))
+    .map(memory => cloneScoredMemory({ ...memory, retrievalChannel: 'fts' as const })));
+  const recentLexicalCandidates = await loadRecentLexicalMatches({
+    memoryStore: deps.memoryStore,
+    matches: read.recentMatches,
+    existingIds: new Set([...semanticMatches, ...lexicalCandidates].map(memory => memory.id)),
+    memoryRetrievalPolicy,
+  });
+  const semanticCandidates = admit(mergeScoredMemoryCandidates(semanticMatches, recentLexicalCandidates));
+  const proactiveCandidates = admit(read.proactive).map(cloneMemory);
   const retrievalCandidatesById = new Map<string, PurrMemory & { similarity: number }>();
   for (const candidate of [...semanticCandidates, ...lexicalCandidates]) {
     if (!retrievalCandidatesById.has(candidate.id)) {

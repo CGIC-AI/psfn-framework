@@ -176,7 +176,6 @@ import {
   buildSelectedContactContext,
   collectContactEmotionalMemories,
   collectEmotionalContinuityMemories,
-  collectProactiveRecallCandidates,
   resolveEmotionalSnapshot,
   resolveRetrievalSocialContext,
 } from './retrieval/social-context.js';
@@ -980,10 +979,6 @@ export class MemoryRetriever implements MemoryProvider {
           options,
         }),
         resolveEmotionalSnapshot: contactId => resolveEmotionalSnapshot(this.contactStore, contactId),
-        collectContactEmotionalMemories: contactId => collectContactEmotionalMemories(productMemoryStore, contactId),
-        collectProactiveRecallCandidates: (proactiveChannelId, proactiveContactId) => (
-          collectProactiveRecallCandidates(productMemoryStore, proactiveChannelId, proactiveContactId)
-        ),
         resolveEpisodicChains: episodicInput => this.resolveEpisodicChains(quarantineFilter, episodicInput),
         filterQuarantinedMemories: memories => this.filterIneligibleMemories(quarantineFilter, memories),
         filterQuarantinedEpisodicChains: chains => filterQuarantinedEpisodicChains(quarantineFilter, chains),

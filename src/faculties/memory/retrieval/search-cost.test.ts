@@ -108,18 +108,20 @@ function summarize(store: InMemoryMemoryStore, sourceMemoryIds: string[]): void 
 
 function makeRetriever(input: {
   store: InMemoryMemoryStore;
+  embeddings?: EmbeddingProviderPort;
   episodes?: Episode[];
+  episodicStore?: EpisodicRetrievalStore;
   filter?: MemorySessionQuarantineFilter;
   onTelemetry?: () => void;
 }): MemoryRetriever {
   return new MemoryRetriever(
     input.store.asPort(),
-    embeddingService,
+    input.embeddings ?? embeddingService,
     { retrievalThreshold: 0.1 },
     { recordMemoryRetrieval: async () => input.onTelemetry?.(), recordTurnUsage: async () => undefined },
     null,
     null,
-    makeEpisodicStore(input.episodes ?? []),
+    input.episodicStore ?? makeEpisodicStore(input.episodes ?? []),
     input.filter ?? null,
     true,
   );
@@ -146,8 +148,8 @@ function makeWithdrawal(): {
   };
 }
 
-async function refresh(retriever: MemoryRetriever, contextText: string): Promise<ActiveMemoryContextSnapshot> {
-  const snapshot = await retriever.refreshActiveMemoryContext({
+async function search(retriever: MemoryRetriever, contextText: string): Promise<ActiveMemoryContextSnapshot | null> {
+  return await retriever.refreshActiveMemoryContext({
     contextText,
     channelId: CHANNEL,
     sessionChannelId: CHANNEL,
@@ -156,6 +158,10 @@ async function refresh(retriever: MemoryRetriever, contextText: string): Promise
     canonicalContactId: CONTACT,
     conversationScope: createDmConversationScope({ channelId: CHANNEL, contact: { contactId: CONTACT } }),
   });
+}
+
+async function refresh(retriever: MemoryRetriever, contextText: string): Promise<ActiveMemoryContextSnapshot> {
+  const snapshot = await search(retriever, contextText);
   expect(snapshot?.refreshStatus).toBe('ready');
   return snapshot!;
 }
@@ -276,5 +282,90 @@ describe('cost of one memory search', () => {
     const after = await refresh(retriever, 'tell me about the roses in our garden');
     expect(after.contextBlock).toContain(kept.text);
     expect(after.contextBlock).not.toContain(formerly.text);
+  });
+});
+
+describe('loading the memories for an answer', () => {
+  const question = 'which lantern does the lighthouse keeper like best in the harbour';
+
+  it('looks for the meaning while the other memories are still being read', async () => {
+    const store = makeStore(makeMemory('kept'));
+    const searched = Promise.withResolvers<undefined>();
+    const searchByMeaning = store.queryAuthorizedMemorySubjects.bind(store);
+    vi.spyOn(store, 'queryAuthorizedMemorySubjects').mockImplementation(async (query) => {
+      if (query.selector.kind === 'embedding_search') searched.resolve(undefined);
+      return await searchByMeaning(query);
+    });
+    // The first of the other reads has no answer before the search by meaning runs.
+    vi.spyOn(store, 'getRecentContactShape').mockImplementation(() => searched.promise as never);
+
+    expect((await refresh(makeRetriever({ store }), question)).selectedMemoryIds).toEqual(['kept']);
+  });
+
+  it('reads the other memories while the embedding is still on its way', async () => {
+    const store = makeStore(makeMemory('kept'));
+    const lastRead = Promise.withResolvers<undefined>();
+    const episodicStore = makeEpisodicStore([makeEpisode('evening')]);
+    const listEpisodes = episodicStore.listEpisodes.bind(episodicStore);
+    const retriever = makeRetriever({
+      store,
+      episodicStore: {
+        ...episodicStore,
+        listEpisodes: async (options) => {
+          lastRead.resolve(undefined);
+          return await listEpisodes(options);
+        },
+      },
+      embeddings: {
+        ...embeddingService,
+        embed: async (text) => {
+          await lastRead.promise;
+          return vectorFor(text);
+        },
+      },
+    });
+
+    const found = await refresh(retriever, question);
+    expect(found.selectedMemoryIds).toEqual(['kept']);
+    expect(found.contextBlock).toContain('A lantern festival evening');
+  });
+
+  it('reads the newest memories with a person once', async () => {
+    const store = makeStore(...numbered(30, 'evening').map((id, index) => makeMemory(id, {
+      type: 'emotional',
+      text: `A quiet evening in the garden, number ${index}`,
+      extractedAt: Date.now() - index * 60_000,
+    })));
+    const slices = vi.spyOn(store, 'aggregateAuthorizedMemorySubjects');
+
+    const found = await refresh(makeRetriever({ store }), question);
+    expect(slices.mock.calls.map(([query]) => query.selector).filter(({ kind }) => kind === 'contact_filter'))
+      .toEqual([{ kind: 'contact_filter', contactId: CONTACT, limit: 24 }]);
+    expect(found.contextBlock).toContain('number 0');
+  });
+
+  it('keeps the last good memories when both halves of the loading fail, one after the other', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const store = makeStore(makeMemory('kept'));
+      const embed = vi.fn(embeddingService.embed);
+      const retriever = makeRetriever({ store, embeddings: { ...embeddingService, embed } });
+      const { contextBlock } = await refresh(retriever, question);
+
+      const shapeRead = Promise.withResolvers<undefined>();
+      vi.spyOn(store, 'getRecentContactShape').mockImplementation(() => shapeRead.promise as never);
+      embed.mockRejectedValue(new Error('no embedding'));
+      expect(await search(retriever, `${question}?`)).toMatchObject({
+        refreshStatus: 'degraded',
+        lastRefreshError: 'no embedding',
+        contextBlock,
+      });
+      shapeRead.reject(new Error('no answer'));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
   });
 });

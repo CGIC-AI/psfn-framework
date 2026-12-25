@@ -92,8 +92,18 @@ export function registerDurablePreemptedTaskRetry(input: {
       return true;
     },
     deferUntil(scope, { fromMs, runAtMs }): boolean {
-      const result = enqueue({ scope, deferredFromMs: fromMs }, fromMs, runAtMs);
-      return result === 'queued' || result === 'deduplicated';
+      try {
+        const result = enqueue({ scope, deferredFromMs: fromMs }, fromMs, runAtMs);
+        return result === 'queued' || result === 'deduplicated';
+      } catch (error) {
+        // An action counts as queued only once it is on disk: nothing is left behind.
+        log.warn('Durable queue has not taken a background task', {
+          taskId: input.taskId,
+          scope,
+          error: String(error),
+        });
+        return false;
+      }
     },
   };
 }

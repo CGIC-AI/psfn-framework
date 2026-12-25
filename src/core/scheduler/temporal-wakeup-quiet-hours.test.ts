@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -117,17 +117,22 @@ describe('morning wake whose slot lies in quiet hours', () => {
   function startProcess(input: {
     quietHours?: ProactiveQuietHoursConfig;
     recipientTimeZone?: string;
-    durableQueue?: 'none' | 'full';
+    durableQueue?: 'none' | 'full' | 'unwritable';
     outwardPath?: boolean;
+    waitForIdle?: () => Promise<void>;
   } = {}) {
     const eventBus = new EventBus();
     const scheduler = new Scheduler(eventBus, { tickIntervalMs: 60_000, heartbeatIntervalMs: 1_800_000 });
     const actions = wirePostTurnActionRuntime({
       eventBus,
       scheduler,
-      agentLoop: { waitForIdle: async () => undefined },
+      agentLoop: { waitForIdle: input.waitForIdle ?? (async () => undefined) },
       persistencePath: join(dir, 'post-turn-actions.json'),
     });
+    if (input.durableQueue === 'unwritable') {
+      rmSync(dir, { recursive: true });
+      writeFileSync(dir, '');
+    }
     const failures: string[] = [];
     eventBus.on('schedule.task.failed', event => { failures.push(event.error); });
     const summarizeCatchUp = vi.fn(async () => 'they planned the garden');
@@ -287,6 +292,34 @@ describe('morning wake whose slot lies in quiet hours', () => {
     expect(run.failures).toEqual([]);
   });
 
+  it('waits for a running conversation to pause without a model call of its own', async () => {
+    let paused = false;
+    let pause = (): void => undefined;
+    const run = startProcess({
+      waitForIdle: () => new Promise<void>(resolve => {
+        pause = () => { paused = true; resolve(); };
+      }),
+    });
+    run.invokeWakeTurn.mockImplementation(async () => {
+      if (!paused) throw new Error('Agent is already processing another prompt.');
+      return 'good morning';
+    });
+    await run.tickAt('08:00');
+
+    const ticks: Array<Promise<void>> = [];
+    for (const time of ['09:00', '09:01', '09:02']) {
+      ticks.push(run.tickAt(time));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(run.summarizeCatchUp).not.toHaveBeenCalled();
+
+    pause();
+    await Promise.all(ticks);
+    expect(run.summarizeCatchUp).toHaveBeenCalledTimes(1);
+    expect(run.invokeWakeTurn).toHaveBeenCalledTimes(1);
+    expect(run.dispatchOutbound).toHaveBeenCalledTimes(1);
+  });
+
   it('still greets the person when somebody else has written meanwhile', async () => {
     const other = 'discord:dm-jonas';
     sessions.openChannel(other, 'discord', JONAS, Date.parse('2026-06-10T12:00:00.000Z'));
@@ -317,6 +350,7 @@ describe('morning wake whose slot lies in quiet hours', () => {
     ['quiet hours end only on the next day', { quietHours: quietHours('07:00', '02:00') }],
     ['there is no durable queue', { durableQueue: 'none' as const }],
     ['the durable queue does not take the wake', { durableQueue: 'full' as const }],
+    ['the durable queue cannot be written', { durableQueue: 'unwritable' as const }],
   ])('wakes inwardly at its slot and says why the text stays unsent when %s', async (_case, options) => {
     const run = startProcess(options);
     await run.tickAt('08:00');
@@ -329,6 +363,10 @@ describe('morning wake whose slot lies in quiet hours', () => {
       [expect.objectContaining({ phase: 'skipped', reason: 'quiet_hours' })],
     ]);
     expect(warnings()).toEqual([expect.stringMatching(/^warn: .*[Qq]uiet hours cover the wake-up time/u)]);
+    expect(run.failures).toEqual([]);
+
+    await run.tickAt('09:00');
+    expect(run.invokeWakeTurn).toHaveBeenCalledTimes(1);
   });
 
   it.each([

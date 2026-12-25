@@ -66,7 +66,7 @@ function describeDevice(device: SatelliteRoutingMetadata): string[] {
     ...(device.telemetryScopes.includes('emotion')
       ? ['The device is told what you feel, so your face there can follow your feelings by itself.']
       : []),
-    'With embody you reach only the screens that follow it, and not every device does. Its answer says which ones were connected.',
+    'With embody you reach only the screens that follow it, and not every device does. Its answer says how many were connected.',
   ];
 }
 

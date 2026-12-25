@@ -70,7 +70,6 @@ import {
   processObserverId,
   resolveHealthEventOwner,
 } from '../../shared/contracts/health-event.js';
-import type { EmbodimentScreen } from '../../shared/contracts/companion-relay.js';
 import { createCompanionDisplayIdentityResolver } from '../../shared/companion-display-identity.js';
 import { PersonaMutationAttemptGuard } from './persona-mutation-attempt-guard.js';
 import { createPersonaOwnerPathRegistry } from './persona-owner-path-registry.js';
@@ -160,7 +159,7 @@ export interface GatewayPrivilegedCore {
     confirmationEscalation?: ConfirmationEscalationProducerOptions<NotifyNtfyParams>;
     sharedSatelliteQuietHoursAllows?: (nowMs: number, companionId: string) => boolean;
     credentialPresence?: GatewayCredentialPresenceResult;
-    embodimentScreens: (companionId: string | undefined) => EmbodimentScreen[];
+    embodimentScreens: (companionId: string | undefined) => number;
   }): GatewayServer;
 }
 

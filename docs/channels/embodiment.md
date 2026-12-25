@@ -97,7 +97,7 @@ client drops its connection on an event it does not know:
   it, because none of its devices draws these events.
 
 Ask only while something can draw her, and stop while the page is in the
-background: it is how her tool knows which screens show her.
+background: it is how her tool knows how many screens show her.
 
 ## What she knows of the screen
 
@@ -172,16 +172,16 @@ context lists those that no other word brings. That leaves out the kinds `mood`,
 `listening`, `thinking` and `talking`, an `idle` that loops, and a gesture that
 is only called `gesture-<gesture>`, such as `gesture-wave`.
 
-The result names the screens that were connected and how much of her each one
-showed, for example "a phone, from the hips up", and never claims that anyone
-looked. A movement can be her whole answer: she then ends the turn with
-`response_control`, and the page shows the movement and no message. What she did
-stays in the conversation, so that a turn later she still knows that she waved,
-or that she answered with a nod and no words. Her memory, her nightly review and
-the summaries of past episodes read it too, marked `[body movement]`: a sentence
-like "I waved to you" is then true for them and not an invention. After six
-movements in 30 seconds she has to wait, but she can always let go. Shards and
-subagents cannot move her.
+The result says how many screens that can show it were connected, and never
+claims that anyone looked. It says nothing else about them, because they can
+belong to other people than the one she is talking to. A movement can be her
+whole answer: she then ends the turn with `response_control`, and the page shows
+the movement and no message. What she did stays in the conversation, so that a
+turn later she still knows that she waved, or that she answered with a nod and
+no words. Her memory, her nightly review and the summaries of past episodes read
+it too, marked `[body movement]`: a sentence like "I waved to you" is then true
+for them and not an invention. After six movements in 30 seconds she has to
+wait, but she can always let go. Shards and subagents cannot move her.
 
 **Her feelings do**, in between. After each turn, fixed rules pick an expression
 for her emotional state; no model is asked. The labels of that state decide. If

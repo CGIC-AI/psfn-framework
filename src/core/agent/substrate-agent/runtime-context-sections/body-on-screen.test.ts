@@ -137,7 +137,7 @@ describe('what she reads about her body on a screen', () => {
       '[Your body on a screen]',
       'Your body is on a screen right now: the satellite device this message comes from. It stands in its place: while you are on it, you are in that room.',
       'The device is told what you feel, so your face there can follow your feelings by itself.',
-      'With embody you reach only the screens that follow it, and not every device does. Its answer says which ones were connected.',
+      'With embody you reach only the screens that follow it, and not every device does. Its answer says how many were connected.',
       '</runtime_body_on_screen>',
     ].join('\n'));
   });

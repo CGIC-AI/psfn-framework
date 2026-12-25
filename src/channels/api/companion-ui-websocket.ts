@@ -693,7 +693,6 @@ export class CompanionUiWebSocketAdapter {
         // The operator follows everything the companion does; a person only
         // what it does with them.
         ...(attachment ? { channelId: attachment.channel.id } : {}),
-        screen: () => configured?.screen ?? 'page',
         onEvent: (envelope) => {
           eventDelivery = eventDelivery.then(async () => {
             try {

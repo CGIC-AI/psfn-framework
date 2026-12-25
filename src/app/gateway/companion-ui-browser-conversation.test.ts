@@ -377,13 +377,13 @@ describe('A signed-in browser and its conversation', () => {
       });
     };
     const page = await open(PERSON_ONE);
-    expect(surface.relay.embodimentScreens(COMPANION_ONE)).toEqual([]);
+    expect(surface.relay.embodimentScreens(COMPANION_ONE)).toBe(0);
     await feels('8c1f0a52-6d3b-4e0e-9a55-2f7d1c9b4e10', 'joy');
     // This gateway has no voice, so it does not promise to speak.
     await expect(page.configure('reply.deltas.v1', 'thread.history.v1', 'embodiment.v1', 'speech.v1')).resolves.toMatchObject({
       eventCapabilities: ['approvals.v2', 'reply.deltas.v1', 'thread.history.v1', 'embodiment.v1'],
     });
-    expect(surface.relay.embodimentScreens(COMPANION_ONE)).toEqual(['page']);
+    expect(surface.relay.embodimentScreens(COMPANION_ONE)).toBe(1);
     // How she looks now arrives by itself; what her body did has passed.
     await eventually(() => expect(events(page)).toEqual([{
       schemaVersion: 1, type: 'event', event: { type: 'embodiment.action', data: {
@@ -395,7 +395,7 @@ describe('A signed-in browser and its conversation', () => {
     await expect(page.configure('reply.deltas.v1', 'thread.history.v1')).resolves.toMatchObject({
       eventCapabilities: ['approvals.v2', 'reply.deltas.v1', 'thread.history.v1'],
     });
-    expect(surface.relay.embodimentScreens(COMPANION_ONE)).toEqual([]);
+    expect(surface.relay.embodimentScreens(COMPANION_ONE)).toBe(0);
     await feels('0d9f3f0e-2f0b-4c55-8a3a-5c4f6f1f0a11', 'relief');
     // The conversation went on all the while.
     await page.say('still here');
@@ -424,11 +424,10 @@ describe('A signed-in browser and its conversation', () => {
     // Only a gateway that takes a description says so.
     expect(ready.capabilities).toContain('avatar');
     await eventually(() => expect(shown()).toEqual([feeling, movement]));
-    expect(surface.relay.embodimentScreens(COMPANION_ONE)).toEqual([phone]);
 
     for (const screen of [{ ...phone, shot: 'full' }, { ...phone, light: 'night' }, undefined, phone]) {
       await expect(page.describe(screen, 'embodiment.v1')).resolves.toEqual(ready);
-      expect(surface.relay.embodimentScreens(COMPANION_ONE)).toEqual([screen ?? 'page']);
+      expect(surface.relay.embodimentScreens(COMPANION_ONE)).toBe(1);
     }
     await act(later, 'chosen');
     // What came before was not sent again.

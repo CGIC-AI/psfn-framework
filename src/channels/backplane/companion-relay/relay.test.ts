@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventBus } from '../../../shared/event-bus.js';
 import type { CompanionEventEnvelope } from '../../../shared/contracts/companion-relay.js';
-import type { CompanionScreen } from '../../../shared/contracts/companion-screen.js';
 import { parseEmbodimentAction, type EmbodimentActionPayload } from '../../../shared/contracts/embodiment-action.js';
 import { companionEventKindsForScopes } from '../../../shared/contracts/companion-relay.js';
 import {
@@ -208,26 +207,22 @@ describe('CompanionEventRelay', () => {
     });
   });
 
-  it('lists the screens that show her now, as each describes itself at that moment', () => {
+  it('counts the screens that show her now, whoever sits before them', () => {
     const screen = (fields: Partial<Parameters<CompanionEventRelay['subscribe']>[0]>) => relay.subscribe({
       companionId: 'test-companion', allowedKinds: ['embodiment.action'], onEvent: () => undefined, ...fields,
     });
-    const phone: CompanionScreen = { form: 'phone', shot: 'bust', backdrop: 'apartment', light: 'day', figure: 'own' };
-    let described: CompanionScreen = phone;
     screen({ companionId: 'other-companion' });
     screen({ allowedKinds: ['emotion.snapshot'] });
-    expect(relay.embodimentScreens('test-companion')).toEqual([]);
+    expect(relay.embodimentScreens('test-companion')).toBe(0);
 
-    const close = screen({ screen: () => described });
-    screen({ screen: () => 'satellite' });
+    const close = screen({ channelId: 'thread-of-anna' });
+    screen({ channelId: 'thread-of-ben' });
     screen({});
-    expect(relay.embodimentScreens('test-companion')).toEqual([phone, 'satellite', 'page']);
-
-    described = { ...phone, shot: 'full' };
+    expect(relay.embodimentScreens('test-companion')).toBe(3);
     // A single companion is known to the relay and not to the one who asks.
-    expect(relay.embodimentScreens()).toEqual([described, 'satellite', 'page']);
+    expect(relay.embodimentScreens()).toBe(3);
     close();
-    expect(relay.embodimentScreens()).toEqual(['satellite', 'page']);
+    expect(relay.embodimentScreens()).toBe(2);
   });
 
   it('fans emotion snapshots only to subscribers granted the emotion scope', async () => {

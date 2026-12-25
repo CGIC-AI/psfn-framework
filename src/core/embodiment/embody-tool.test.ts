@@ -1,8 +1,6 @@
 import { validateToolArguments } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AvatarMotion } from '../../shared/contracts/avatar-manifest.js';
-import type { EmbodimentScreen } from '../../shared/contracts/companion-relay.js';
-import type { CompanionScreen } from '../../shared/contracts/companion-screen.js';
 import type { EmbodimentActionPayload } from '../../shared/contracts/embodiment-action.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { embodyEntry } from '../../test-support/embody-entry.js';
@@ -10,7 +8,6 @@ import { bodyMovementLine } from '../session/body-movement.js';
 import { CompanionBody } from './body.js';
 import { createEmbodyTool } from './embody-tool.js';
 
-const PHONE: CompanionScreen = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own' };
 const LONGEST_NAME = 'a-motion-with-the-longest-name-that-her-avatar-is-allowed-to-hav';
 
 const motion = (id: string, loop = false): AvatarMotion => ({
@@ -20,7 +17,7 @@ const motion = (id: string, loop = false): AvatarMotion => ({
 describe('embody tool', () => {
   let shown: EmbodimentActionPayload[];
   let motions: AvatarMotion[];
-  let screens: ReturnType<typeof vi.fn<() => Promise<readonly EmbodimentScreen[]>>>;
+  let screens: ReturnType<typeof vi.fn<() => Promise<number>>>;
   let tool: ReturnType<typeof createEmbodyTool>;
 
   beforeEach(() => {
@@ -29,7 +26,7 @@ describe('embody tool', () => {
     shown = [];
     bus.on('agent.embodiment.action', (action) => { shown.push(action); });
     motions = [motion('stretch'), motion('slow-dance', true), motion('gesture-celebrate')];
-    screens = vi.fn(async () => [PHONE]);
+    screens = vi.fn(async () => 1);
     tool = createEmbodyTool({ body: new CompanionBody(bus), motions: { list: () => motions }, screens });
   });
 
@@ -66,7 +63,7 @@ describe('embody tool', () => {
       holdMs: 4_500,
     })]);
     expect(text).toBe('You show amusement at 0.8, gesture laugh, gaze partner, pose mood, ears back, tail wag, '
-      + 'for 4.5 seconds. Connected at that moment: a phone, from the hips up.');
+      + 'for 4.5 seconds. One screen that can show it was connected at that moment.');
     expect(details).not.toHaveProperty('isError', true);
     // Her memory reads the same sentence later, without the "You".
     expect(remembered(text)).toMatch(/^\[body movement\] amusement at 0\.8, gesture laugh, /);
@@ -83,11 +80,11 @@ describe('embody tool', () => {
   it('changes what is behind her, which is no movement of hers', async () => {
     const alone = await embody({ backdrop: 'studio', light: 'night' });
     expect(shown[0]).toMatchObject({ backdrop: 'studio', light: 'night' });
-    expect(alone.text).toContain('You show a new picture behind you: backdrop studio, light night. Connected');
+    expect(alone.text).toContain('You show a new picture behind you: backdrop studio, light night. One screen');
 
     const both = await embody({ gesture: 'wave', light: 'day' });
     expect(both.text)
-      .toContain('You show neutral at 0, gesture wave, for 6 seconds, and a new picture behind you: light day. Connected');
+      .toContain('You show neutral at 0, gesture wave, for 6 seconds, and a new picture behind you: light day. One screen');
 
     const during = await embody({ light: 'evening' });
     expect(during.text).toContain('You show neutral at 0, for 6 seconds, and a new picture behind you: light evening.');
@@ -99,7 +96,7 @@ describe('embody tool', () => {
 
     expect(shown.map(({ provenance }) => provenance)).toEqual(['chosen', 'automatic']);
     expect(text).toBe('You show neutral at 0, as you feel it, and hold nothing any more. '
-      + 'Connected at that moment: a phone, from the hips up.');
+      + 'One screen that can show it was connected at that moment.');
     // Without it a later turn would still believe the hold.
     expect(remembered(text)).toMatch(/^\[body movement\] neutral at 0, as you feel it, and hold nothing any more\./);
 
@@ -145,19 +142,12 @@ describe('embody tool', () => {
     });
   });
 
-  it.each<[string, readonly EmbodimentScreen[], string]>([
-    ['no screen is connected', [],
-      'No screen that can show it was connected at that moment, so nobody could see it.'],
-    ['pages describe themselves', [
-      { ...PHONE, shot: 'face' }, { ...PHONE, form: 'tablet', shot: 'bust' },
-      { ...PHONE, form: 'computer', shot: 'knees' }, { ...PHONE, form: 'computer', shot: 'full' },
-    ], 'Connected at that moment: a phone, from the shoulders up; a tablet, from the chest up; '
-      + 'a computer, from the knees up; a computer, all of you.'],
-    ['a screen says nothing about itself', ['page', 'satellite'],
-      'Connected at that moment: a page that does not say how it shows you; a satellite device.'],
-    ['a page shows another figure', [{ ...PHONE, figure: 'file' }],
-      'Connected at that moment: a phone, from the hips up, with a figure that somebody opened there.'],
-  ])('says honestly when %s', async (_case, connected, sentence) => {
+  // She may be in a room or with somebody else, so the answer says nothing more about the screens of other people.
+  it.each<[string, number, string]>([
+    ['no screen', 0, 'No screen that can show it was connected at that moment, so nobody could see it.'],
+    ['one screen', 1, 'One screen that can show it was connected at that moment.'],
+    ['several screens', 2, '2 screens that can show it were connected at that moment.'],
+  ])('says honestly that there was %s', async (_case, connected, sentence) => {
     screens.mockResolvedValue(connected);
 
     const { text, details } = await embody({ gesture: 'wave' });
@@ -184,14 +174,16 @@ describe('embody tool', () => {
       expression: 'disappointment', intensity: 0.99, gesture: 'head_shake', gaze: 'partner', pose: 'listening',
       ears: 'twitch', tail: 'swish', backdrop: 'apartment', light: 'evening', hold_seconds: 3_599.9,
     };
-    screens.mockResolvedValue(Array.from({ length: 12 }, () => ({ ...PHONE, form: 'computer', shot: 'face' })));
-    const crowded = await embody(everything);
-    expect(crowded.text).toMatch(/Connected at that moment: 12 screens\.$/);
-    expect(remembered(crowded.text)).toContain('disappointment at 0.99, gesture head_shake');
+    for (const connected of [0, 1, 12]) {
+      screens.mockResolvedValueOnce(connected);
+      expect(remembered((await embody(everything)).text)).toContain('disappointment at 0.99, gesture head_shake');
+    }
+    screens.mockRejectedValueOnce(new Error('gateway socket closed'));
+    expect(remembered((await embody(everything)).text)).toContain('disappointment at 0.99, gesture head_shake');
 
     motions = [motion(LONGEST_NAME)];
     const long = await embody({ ...everything, motion: LONGEST_NAME });
-    expect(shown[1]).toMatchObject({ motion: LONGEST_NAME });
+    expect(shown.at(-1)).toMatchObject({ motion: LONGEST_NAME });
     expect(remembered(long.text)).toContain('tail swish, a motion, for 3599.9 seconds');
   });
 

@@ -17,7 +17,6 @@ import type {
   CompanionEventEnvelope,
   CompanionEventKind,
   CompanionToolActivityPayload,
-  EmbodimentScreen,
 } from '../../../shared/contracts/companion-relay.js';
 import {
   isToolCallOutcome,
@@ -58,8 +57,6 @@ export interface CompanionEventSubscriber {
    * for `COMPANION_WIDE_KINDS`.
    */
   channelId?: string;
-  /** For a subscriber that draws her: its screen at the moment of asking. It may change without a new subscription. */
-  screen?: () => EmbodimentScreen;
   onEvent(envelope: CompanionEventEnvelope): void;
 }
 
@@ -240,12 +237,15 @@ export class CompanionEventRelay {
     return this.subscribers.size;
   }
 
-  /** The connected screens that receive this companion's embodiment actions. */
-  embodimentScreens(companionId?: string): EmbodimentScreen[] {
+  /**
+   * How many connected screens receive this companion's embodiment actions. They may belong to different people,
+   * so nothing else about them leaves the gateway.
+   */
+  embodimentScreens(companionId?: string): number {
     const owner = companionId ?? this.defaultCompanionId;
     return [...this.subscribers]
       .filter(subscriber => subscriber.companionId === owner && subscriber.allowedKinds.includes('embodiment.action'))
-      .map(subscriber => subscriber.screen?.() ?? 'page');
+      .length;
   }
 
   getPreviewSource(

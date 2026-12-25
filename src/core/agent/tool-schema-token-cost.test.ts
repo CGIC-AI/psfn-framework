@@ -135,13 +135,13 @@ describe('full callable catalog schema token cost', () => {
       // The schedule option defer_if_busy is gone, a review asked for in a turn
       // always queues: -123 bytes / -23 tokens before, -140 bytes / -29 tokens after.
       // embody took on ears, tail, motion, backdrop, light and holds of up to an
-      // hour: +792 bytes / +196 tokens before, +955 bytes / +238 tokens after.
+      // hour: +792 bytes / +196 tokens before, +937 bytes / +234 tokens after.
       beforeTokens: 18_890,
-      afterTokens: 23_044,
-      deltaTokens: 4_154,
+      afterTokens: 23_040,
+      deltaTokens: 4_150,
       beforeBytes: 88_276,
-      afterBytes: 104_659,
-      providerSchemaHash: '2e55717dde99b79a0a16b158009588987d36bf90cf7137cc092ff79bc221c83d',
+      afterBytes: 104_641,
+      providerSchemaHash: 'ac9f23cfa6128e92cb62a1165c9a270b8e5e5f6adff16a1d358de23bb17b69b9',
       parameterSchemaHash: '54cb525cb121b241eb2a311d9ebdb428cf766565ae708ccd9952165da7f66c65',
     });
 

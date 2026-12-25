@@ -42,9 +42,9 @@ import { parseSafeInteger as safeInteger } from './row-guards.js';
 
 const log = createComponentLogger('IcpLocalPolicyAuthority');
 
-const POLICY_HOLD_LANE = 'icp-policy-hold';
+const HOLD_POOL_LANE = 'icp-policy-hold';
 /** Connections for retained locks. An acquisition beyond them waits for a release, at most one hold TTL. */
-const POLICY_HOLD_POOL_MAX = 2;
+const HOLD_POOL_CAPACITY = 2;
 
 interface CandidatePolicyRow extends QueryResultRow {
   candidate_id: string;
@@ -177,8 +177,8 @@ export class PostgresIcpLocalPolicyAuthority {
     this.holdPool = options.pool ?? createPostgresPool(databaseUrl, {
       ...tenant,
       applicationName: 'icp-local-policy-hold',
-      lane: POLICY_HOLD_LANE,
-      max: Math.min(options.policyHolds.maxOutstanding, POLICY_HOLD_POOL_MAX),
+      lane: HOLD_POOL_LANE,
+      max: Math.min(options.policyHolds.maxOutstanding, HOLD_POOL_CAPACITY),
     });
     this.ownsPool = options.pool === undefined;
     this.now = options.now ?? (() => Date.now());

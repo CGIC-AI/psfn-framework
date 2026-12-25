@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient, QueryResult } from 'pg';
+import type { SessionEntry } from '../../core/session/types.js';
 import { createDefaultPostgresSessionAdapters } from './postgres-adapters.js';
 
 interface ProjectedMessageRecord {
@@ -14,6 +15,7 @@ interface ProjectedMessageRecord {
   content: string;
   timestamp: number;
   channelVisibility: string;
+  metadata?: Record<string, unknown>;
 }
 
 class FakePostgresPool {
@@ -146,6 +148,7 @@ class FakePostgresPool {
         content: String(values[5] ?? ''),
         timestamp: Number(values[6] ?? 0),
         channelVisibility: String(values[7] ?? 'public'),
+        metadata: values[8] as Record<string, unknown>,
       };
       const existingIndex = this.records.findIndex(record => (
         record.channelId === next.channelId && record.messageId === next.messageId
@@ -189,6 +192,22 @@ class FakePostgresPool {
         kind: existing?.kind === 'redaction' ? 'redaction' : incomingKind,
       });
       return { rows: [], command: 'INSERT', rowCount: 1, oid: 0, fields: [] } as QueryResult;
+    }
+
+    if (normalized.startsWith('select channel_id, author_id, coalesce( bool_or(')) {
+      const channelIds = values[0] as string[];
+      const groups = Map.groupBy(
+        this.records.filter(record => record.role === 'user' && channelIds.includes(record.channelId)),
+        record => JSON.stringify([record.channelId, record.authorId]),
+      );
+      const rows = [...groups.values()].map(([first, ...more]) => ({
+        channel_id: first!.channelId,
+        author_id: first!.authorId,
+        said_in_group: [first!, ...more].some(({ metadata }) => (
+          (metadata?.conversationOrigin as { kind?: string } | undefined)?.kind === 'group_conversation'
+        )),
+      }));
+      return { rows, command: 'SELECT', rowCount: rows.length, oid: 0, fields: [] } as unknown as QueryResult;
     }
 
     if (normalized.startsWith('select channel_id, message_id, role,')) {
@@ -924,5 +943,116 @@ describe('postgres session adapters', () => {
         channelId: 'api:projection-drift',
       }),
     ]);
+  });
+});
+
+describe('who wrote the user lines of a stored conversation', () => {
+  const dirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+    dirs.length = 0;
+  });
+
+  async function openProjection(pool: FakePostgresPool) {
+    const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-pg-speakers-'));
+    dirs.push(sessionsDir);
+    const { transcriptProjection } = await createDefaultPostgresSessionAdapters('postgres://unused', {
+      sessionsDir, pool: pool as unknown as Pool,
+    });
+    let nextId = 100;
+    return {
+      projection: transcriptProjection,
+      say: (channelId: string, authorId: string | undefined, line: Partial<SessionEntry> = {}) => {
+        transcriptProjection.upsertSessionEntry({
+          id: nextId++, channelId, role: 'user', content: 'hello', timestamp: 1_000,
+          ...(authorId === undefined ? {} : { authorId }), ...line,
+        });
+      },
+      speakersOf: async (...channelIds: string[]) => {
+        const speakers = await transcriptProjection.readUserLineSpeakers?.(channelIds);
+        return speakers && { authorIds: [...speakers.authorIds].sort(), saidInGroup: speakers.saidInGroup };
+      },
+    };
+  }
+
+  const storedLine = (channelId: string, messageId: number, authorId: string | null): ProjectedMessageRecord => ({
+    channelId, messageId, role: 'user', authorId, authorName: null, content: 'stored', timestamp: 1_000,
+    channelVisibility: 'private',
+  });
+  const queriesIn = (pool: FakePostgresPool) => (
+    pool.statements.filter(statement => statement.startsWith('select channel_id, author_id'))
+  );
+
+  it('reads the table once for all lines of a conversation, and follows the lines added since', async () => {
+    const pool = new FakePostgresPool();
+    pool.records.push(
+      storedLine('dm', 1, 'robin'), storedLine('dm', 2, 'robin'), storedLine('dm#archive', 1, 'sam'),
+      { ...storedLine('dm', 3, 'the companion'), role: 'assistant' }, storedLine('another', 1, 'kim'),
+    );
+    const { say, speakersOf } = await openProjection(pool);
+
+    expect(await speakersOf('dm', 'dm#archive')).toEqual({ authorIds: ['robin', 'sam'], saidInGroup: false });
+    say('dm', 'robin');
+    expect(await speakersOf('dm')).toEqual({ authorIds: ['robin'], saidInGroup: false });
+    say('dm', 'kim');
+    expect(await speakersOf('dm')).toEqual({ authorIds: ['kim', 'robin'], saidInGroup: false });
+    expect(queriesIn(pool)).toHaveLength(1);
+
+    // An archive that is new to the conversation is read alone.
+    expect(await speakersOf('dm', 'another')).toEqual({ authorIds: ['kim', 'robin'], saidInGroup: false });
+    expect(queriesIn(pool)).toHaveLength(2);
+  });
+
+  it('counts a line that is not written to the table yet, or never could be', async () => {
+    const pool = new FakePostgresPool();
+    pool.records.push(storedLine('dm', 1, 'robin'));
+    pool.failWriteForChannel = 'dm';
+    const { projection, say, speakersOf } = await openProjection(pool);
+
+    say('dm', 'sam');
+    expect(await speakersOf('dm')).toMatchObject({ authorIds: ['robin', 'sam'] });
+    await projection.flushPendingWrites?.();
+    expect(await speakersOf('dm')).toMatchObject({ authorIds: ['robin', 'sam'] });
+  });
+
+  it('tells a line without an author and a line that was said to a group', async () => {
+    const pool = new FakePostgresPool();
+    pool.records.push(storedLine('stored-unnamed', 1, null), {
+      ...storedLine('stored-group', 1, 'robin'), metadata: { conversationOrigin: { kind: 'group_conversation' } },
+    });
+    const { say, speakersOf } = await openProjection(pool);
+    say('new-unnamed', undefined);
+    say('new-group', 'robin', { metadata: JSON.stringify({ conversationOrigin: { kind: 'group_conversation' } }) });
+
+    for (const age of ['stored', 'new']) {
+      expect(await speakersOf(`${age}-unnamed`)).toEqual({ authorIds: [null], saidInGroup: false });
+      expect(await speakersOf(`${age}-group`)).toEqual({ authorIds: ['robin'], saidInGroup: true });
+    }
+  });
+
+  it('proves nothing while lines may be missing, until all of them were projected again', async () => {
+    const { projection, say, speakersOf } = await openProjection(new FakePostgresPool());
+    say('dm', 'robin');
+    projection.markProjectionDrift('dm', 'A journal file is missing');
+    say('dm', 'robin');
+    expect(await speakersOf('dm')).toBeUndefined();
+    expect(await speakersOf('another', 'dm')).toBeUndefined();
+
+    projection.replaceChannelEntries('dm', [
+      { id: 1, channelId: 'dm', role: 'user', authorId: 'sam', content: 'the missing line', timestamp: 500 },
+    ]);
+    expect(await speakersOf('dm')).toEqual({ authorIds: ['sam'], saidInGroup: false });
+  });
+
+  it('forgets a conversation that was purged', async () => {
+    const pool = new FakePostgresPool();
+    const { projection, say, speakersOf } = await openProjection(pool);
+    say('dm', 'robin');
+    expect(await speakersOf('dm')).toMatchObject({ authorIds: ['robin'] });
+    projection.evictChannel?.('dm');
+    await projection.flushPendingWrites?.();
+    pool.records = [];
+    expect(await speakersOf('dm')).toEqual({ authorIds: [], saidInGroup: false });
   });
 });

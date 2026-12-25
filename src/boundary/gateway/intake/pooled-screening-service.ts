@@ -225,9 +225,7 @@ export function createPooledIntakeScreeningService(
             policy.surfacePostures,
             input.surface,
           );
-          failureMode = underlying.globalMode !== 'shadow' && surfacePosture.enforces
-            ? 'enforce'
-            : 'shadow';
+          failureMode = surfacePosture.enforces ? 'enforce' : 'shadow';
         }
         options.onFailClosed?.({
           stage: 'escalation',

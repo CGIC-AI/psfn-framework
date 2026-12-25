@@ -153,7 +153,7 @@ describe('the line to her', () => {
     };
     socket!.event({ type: 'embodiment.action', data: movement });
     await page.flush();
-    expect(page.view().movements).toEqual([movement]);
+    expect(page.view().movements).toEqual([{ action: movement, arrived: NOW }]);
 
     page.session.setBodyShown(false);
     expect(socket!.frames('session.configure').at(-1)!.eventCapabilities).not.toContain('embodiment.v1');

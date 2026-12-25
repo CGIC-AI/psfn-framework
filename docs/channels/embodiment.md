@@ -54,12 +54,13 @@ drops that.
 **Reading it.** An `automatic` event sets her resting expression, which stays
 until the next event; `holdMs` ends only its pose. A `chosen` event lies on top
 for `keepMs`, or for `holdMs` without it. Then her body returns to the resting
-expression, or to `neutral` before the first automatic event. The newest event
-replaces the one before it, so an `automatic` one also ends a hold: that is how
-she lets go. A gesture and a `twitch` happen once. So does a motion, unless the
-manifest says that it loops: then it lasts as long as the hold. A resting
-expression can last for minutes, so play it in full during `holdMs` and more
-lightly after that.
+expression, or to `neutral` before the first automatic event. Count that time by
+the clock, also while the screen draws nothing: no event says that a hold is
+over. The newest event replaces the one before it, so an `automatic` one also
+ends a hold: that is how she lets go. A gesture and a `twitch` happen once. So
+does a motion, unless the manifest says that it loops: then it lasts as long as
+the hold. A resting expression can last for minutes, so play it in full during
+`holdMs` and more lightly after that.
 
 `backdrop` and `light` do not end with the hold. They stay until she or the
 person at the screen picks something else, and the newest pick wins.
@@ -72,7 +73,8 @@ cannot know, each part with the `id` of the event it comes from:
 2. her last backdrop and her last light. Two events, if she picked them at
    different times;
 3. what she still holds, with the time that is left, but without its gesture or
-   twitch. A motion stays, because the gateway does not know which ones loop.
+   twitch. A motion stays, because the gateway does not know which ones loop. If
+   its file is still on the way, a looping one starts once it is there.
 
 A screen that knows an `id` already ignores the event. So nothing happens twice
 after a reconnect, and a backdrop that the person has picked in the meantime

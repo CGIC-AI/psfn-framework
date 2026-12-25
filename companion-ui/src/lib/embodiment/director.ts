@@ -50,7 +50,7 @@ const isHeadGesture = (gesture: EmbodimentGesture | undefined): gesture is HeadG
 
 /**
  * Decides what the body does: a looping base that follows the conversation, single gestures and strong
- * moods over it, and the way between them. Knows nothing about three.js; time only moves in `advance`.
+ * moods over it, and the way between them. Knows nothing about three.js; time only moves in `advance` and `pass`.
  */
 export class Director {
   readonly moods = new MoodTimeline();
@@ -61,8 +61,7 @@ export class Director {
   private loops = 0;
   private queue: MotionInfo[] = [];
   private turn: TurnState = 'idle';
-  /** `loop` is a motion that lasts for as long as she holds the movement. */
-  private acting: { movement: Movement; chosen: boolean; left: number; loop: MotionInfo | undefined } | null = null;
+  private acting: { movement: Movement; chosen: boolean; left: number } | null = null;
   /** Seconds until she shifts her weight, looks around or does something else that is small. */
   private quiet: number;
   private twitches = 0;
@@ -132,7 +131,7 @@ export class Director {
   private perform(movement: Movement, chosen: boolean): void {
     const holdSeconds = (movement.keepMs ?? movement.holdMs) / 1000;
     const named = this.motions.find(({ id }) => id === movement.motion);
-    this.acting = { movement, chosen, left: holdSeconds, loop: named?.loop ? named : undefined };
+    this.acting = { movement, chosen, left: holdSeconds };
     this.moods.show(movement.expression, movement.intensity, holdSeconds);
     if (movement.ears === 'twitch') this.twitches += 1;
 
@@ -149,14 +148,19 @@ export class Director {
     if (next) this.start(next, FADES.gesture);
   }
 
-  /** `still` keeps one relaxed pose while feelings come and go on the face. */
-  advance(dt: number, still = false): void {
-    this.moods.advance(dt);
-    if (this.head && (this.head.time += dt) >= HEAD_GESTURE_SECONDS[this.head.gesture]) this.startHead();
-    if (this.acting && (this.acting.left -= dt) <= 0) {
+  /** Time goes by, also without a picture of her: what she shows and holds ends when it should. Her motions wait. */
+  pass(seconds: number): void {
+    this.moods.advance(seconds);
+    if (this.head && (this.head.time += seconds) >= HEAD_GESTURE_SECONDS[this.head.gesture]) this.startHead();
+    if (this.acting && (this.acting.left -= seconds) <= 0) {
       this.acting = null;
       this.queue = [];
     }
+  }
+
+  /** `still` keeps one relaxed pose while feelings come and go on the face. */
+  advance(dt: number, still = false): void {
+    this.pass(dt);
     if (still) { this.rest(); return; }
     for (const layer of this.live) this.play(layer, dt);
     this.crossFade(dt);
@@ -205,7 +209,9 @@ export class Director {
       if (playing.time < playing.motion.duration - (next ? FADES.gesture : FADES.back) / 2) return;
       if (next) { this.queue.shift(); this.start(next, FADES.gesture); return; }
     }
-    const fitting = this.acting?.loop ? [this.acting.loop] : this.motions.filter(motion => motion.kind === this.state && motion.loop);
+    // Looked up each time, because a motion may arrive while she holds it already.
+    const held = this.motions.find(({ id, loop }) => loop && id === this.acting?.movement.motion);
+    const fitting = held ? [held] : this.motions.filter(motion => motion.kind === this.state && motion.loop);
     const choices = fitting.length ? fitting : this.motions.filter(motion => motion.kind === 'idle' && motion.loop);
     if (playing && choices.includes(playing.motion)) {
       if (this.fidget(dt) || this.loops < LOOPS_PER_VARIANT || choices.length < 2) return;

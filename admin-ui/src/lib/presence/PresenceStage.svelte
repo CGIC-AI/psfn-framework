@@ -5,6 +5,7 @@
   import type { EmbodimentStage } from '$companion/embodiment/index.js';
   import { STAGE_SHOTS } from '$companion/embodiment/framing.js';
   import { AvatarModelError } from '$companion/embodiment/model-file.js';
+  import { leftOf } from '$companion/embodiment/movements.js';
   import {
     BACKDROP_NAMES, describeScreen, FIGURE_PATH, FIRST_SCENE, followPicks, isBright, LIGHT_NAMES, LOOK_NAMES, SHOT_BUTTONS, STAGE_LIGHTS, STAGE_LOOKS,
   } from '$companion/embodiment/scene.js';
@@ -124,7 +125,7 @@
   // What stood there before stays when a room cannot be loaded.
   $effect(() => { stage?.setBackdrop(backdrop).catch(() => undefined); });
   // The stage ignores what it has acted out before.
-  $effect(() => { if (ready) for (const movement of movements) stage?.act(movement); });
+  $effect(() => { if (ready) for (const action of leftOf(movements)) stage?.act(action); });
   // Her own choice of the room and the light counts like one made here: the newest one holds.
   $effect(() => {
     const news = followPicks(picks, followed);

@@ -50,6 +50,36 @@ test('shows her, moves her and lets her act once', async ({ page }) => {
   expect(complaints).toEqual([]);
 });
 
+test('joins in a motion that arrives while she holds it, and lets go on time although nobody was looking', async ({ page }) => {
+  await open(page);
+  const hand = await page.evaluate(async () => {
+    const { fixture } = window;
+    const { canvas, stage } = fixture.open();
+    const wait = (ms: number) => new Promise(resolve => { setTimeout(resolve, ms); });
+    const height = async () => (await fixture.look(canvas)).hand;
+    stage.setShot('full');
+    await stage.load({ data: fixture.companionModel() });
+    await wait(300);
+    const before = await height();
+    stage.act({
+      id: 'dance', provenance: 'chosen', expression: 'neutral', intensity: 0, motion: 'dance', holdMs: 5000, timestamp: new Date().toISOString(),
+    });
+    // So slow that her arm is still up when somebody looks again.
+    await stage.addMotions([{ id: 'dance', kind: 'gesture', gesture: 'celebrate', loop: true, data: fixture.motionFile({ seconds: 8 }) }]);
+    await wait(2000);
+    const during = await height();
+    stage.setPaused(true);
+    await wait(3000);
+    stage.setPaused(false);
+    await wait(1200);
+    const after = await height();
+    stage.dispose();
+    return { before, during, after };
+  });
+  expect(hand.during).toBeGreaterThan(hand.before + 0.05);
+  expect(Math.abs(hand.after - hand.before)).toBeLessThan(0.02);
+});
+
 test('keeps the shadow under her feet wherever she stands', async ({ page }) => {
   await open(page);
   const [front, back] = await page.evaluate(async () => {

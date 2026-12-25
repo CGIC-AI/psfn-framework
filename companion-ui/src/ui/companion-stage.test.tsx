@@ -15,7 +15,7 @@ const show = vi.mocked(showAvatar);
 const stageHandle = () => ({
   deviceClass: 'phone' as const, load: vi.fn(async () => undefined), addMotions: vi.fn(async () => undefined),
   setTurn: vi.fn(), act: vi.fn(() => true), react: vi.fn(() => true), setSpeech: vi.fn(), setShot: vi.fn(),
-  visibleShot: vi.fn(() => 'bust' as const), resetView: vi.fn(),
+  resetView: vi.fn(),
   setBackdrop: vi.fn(async () => undefined), setLight: vi.fn(), setLook: vi.fn(),
   setPaused: vi.fn(), setStill: vi.fn(), dispose: vi.fn(),
 }) satisfies EmbodimentStage;
@@ -31,10 +31,11 @@ const movement: EmbodimentActionPayload = {
 };
 const props = {
   avatar: new File(['a model'], 'nova.vrm'), label: 'Nova', active: true, animated: true, scene: FIRST_SCENE, picture: null, turn: 'idle',
-  movements: [], touch: null, voice: null, onScene: vi.fn(), onPicture: vi.fn(async () => undefined), onShown: vi.fn(), onTouch: vi.fn(() => true), onOtherAppearance: vi.fn(),
+  movements: [], touch: null, voice: null, onScene: vi.fn(), onPicture: vi.fn(async () => undefined), onShown: vi.fn(), onFramed: vi.fn(), onTouch: vi.fn(() => true), onOtherAppearance: vi.fn(),
 } as const;
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
   engine.create.mockReset();
   props.onShown.mockReset();
   props.onScene.mockReset();
@@ -42,7 +43,7 @@ beforeEach(() => {
   show.mockReset();
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('her body on the page', () => {
   it('hands on what the conversation knows, and offers five shots of her', async () => {
@@ -69,7 +70,7 @@ describe('her body on the page', () => {
     expect(props.onShown).toHaveBeenCalledExactlyOnceWith(true);
 
     const voice = {} as AnalyserNode;
-    view.rerender(<CompanionStage {...props} turn="talking" voice={voice} movements={[movement]} touch={{ kind: 'hug' }}
+    view.rerender(<CompanionStage {...props} turn="talking" voice={voice} movements={[{ action: movement, arrived: Date.now() }]} touch={{ kind: 'hug' }}
       active={false} animated={false} />);
     expect(stage.setTurn).toHaveBeenLastCalledWith('talking');
     expect(stage.setSpeech).toHaveBeenLastCalledWith(voice);
@@ -168,7 +169,7 @@ describe('her body on the page', () => {
       await new Promise<void>((resolve) => { arrive = resolve; });
     });
     const avatar = own();
-    const view = render(<CompanionStage {...props} avatar={avatar} scene={{ ...FIRST_SCENE, quality: 'light' }} movements={[movement]} />);
+    const view = render(<CompanionStage {...props} avatar={avatar} scene={{ ...FIRST_SCENE, quality: 'light' }} movements={[{ action: movement, arrived: Date.now() }]} />);
     await waitFor(() => { expect(view.getByRole('progressbar').getAttribute('value')).toBe('42'); });
     expect(tell().quality).toBe('light');
     expect(show).toHaveBeenCalledWith(stage, avatar.source, avatar.manifest, expect.anything());
@@ -176,6 +177,27 @@ describe('her body on the page', () => {
     await act(async () => { arrive(); });
     expect(stage.act).toHaveBeenCalledExactlyOnceWith(movement);
     expect(props.onShown).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it('lets a stage that is built anew act out only what is left of her movements', async () => {
+    const dance = { ...movement, id: 'two', provenance: 'chosen', motion: 'dance', holdMs: 30_000, keepMs: 600_000 } as const;
+    const arrived = Date.now();
+    const movements = [{ action: movement, arrived }, { action: dance, arrived }];
+    const { stage: first } = nextStage();
+    const view = render(<CompanionStage {...props} movements={movements} />);
+    await waitFor(() => { expect(first.act.mock.calls).toEqual([[movement], [dance]]); });
+
+    // Another setting for the quality builds a new stage, which knows nothing of her.
+    const built = async (quality: 'light' | 'high', passed: number) => {
+      vi.setSystemTime(arrived + passed);
+      const { stage } = nextStage();
+      view.rerender(<CompanionStage {...props} movements={movements} scene={{ ...FIRST_SCENE, quality }} />);
+      await waitFor(() => { expect(stage.act).toHaveBeenCalled(); });
+      return stage.act.mock.calls;
+    };
+    const feeling = { ...movement, holdMs: 500 };
+    expect(await built('light', 540_000)).toEqual([[feeling], [{ ...dance, keepMs: 60_000 }]]);
+    expect(await built('high', 600_000)).toEqual([[feeling]]);
   });
 
   it('gives another model a new canvas and forgets the one before', async () => {
@@ -194,6 +216,17 @@ describe('her body on the page', () => {
     expect(view.getByRole('img')).not.toBe(canvas);
     await act(async () => { finish(); });
     expect(view.getByRole('status').textContent).toContain('on the way');
+  });
+
+  it('says how the picture shows her, to whoever asks for it now', async () => {
+    const { tell } = nextStage();
+    const view = render(<CompanionStage {...props} />);
+    await view.findByRole('button', { name: 'Bust' });
+    const onFramed = vi.fn();
+    view.rerender(<CompanionStage {...props} onFramed={onFramed} />);
+    act(() => { tell().onFramed?.({ shot: 'face', drawn: 'still' }); });
+    expect(onFramed).toHaveBeenCalledExactlyOnceWith({ shot: 'face', drawn: 'still' });
+    expect(engine.create).toHaveBeenCalledOnce();
   });
 
   it('does not build a stage for somebody who has left', async () => {

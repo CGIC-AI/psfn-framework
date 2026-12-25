@@ -16,13 +16,14 @@ import type {
   GatewayCompanionUiActionBroker,
 } from '../../boundary/gateway/companion-ui-action-broker.js';
 import type { CompanionUiAudioIngressPort } from '../../boundary/gateway/companion-ui-audio-ingress.js';
-import type { GatewayCompanionUiSpeech } from '../../boundary/gateway/companion-ui-speech.js';
+import type { CompanionUiSpokenTurn, GatewayCompanionUiSpeech } from '../../boundary/gateway/companion-ui-speech.js';
 import { FleetAuthorizationDeniedError } from '../../boundary/gateway/fleet-authorization-context.js';
 import {
   companionUiDeviceFreeCeiling,
   companionUiPromptContent,
   parseCompanionUiActionFrame,
   parseCompanionUiSessionConfigureFrame,
+  parseCompanionUiSightFrame,
   type CompanionUiSessionConfigureFrame,
   type CompanionUiPhysicalCapabilityCeiling,
 } from '../../boundary/fleet-auth/companion-ui-action.js';
@@ -38,7 +39,8 @@ import {
   type CompanionEventEnvelope,
   type CompanionEventKind,
 } from '../../shared/contracts/companion-relay.js';
-import type { CompanionEventRelay } from '../backplane/companion-relay/relay.js';
+import type { CompanionView } from '../../shared/contracts/companion-sight.js';
+import type { CompanionEventRelay, CompanionEventSubscriber } from '../backplane/companion-relay/relay.js';
 import {
   getBearerToken,
   hasCookieValue,
@@ -68,6 +70,8 @@ const CLOSE = Object.freeze({ denied: 4403, authorityChanged: 4401, shutdown: 10
 const RUNTIME_LIMITS = Object.freeze({
   maxPayloadBytes: 1_048_576,
   maxRequestIdsPerSocket: 4_096,
+  /** A look belongs to what the person says in the next moments. After this it no longer shows what they mean. */
+  viewsMaxAgeMs: 30_000,
   authorityPollMs: 5_000,
   /** A reverse proxy cuts a connection that has carried nothing for a while, often after a minute. */
   keepaliveMs: 25_000,
@@ -201,6 +205,7 @@ interface ActionFailureContext {
   requestId: string;
   dispatching: boolean;
   deltas?: CompanionUiReplyDeltaStream;
+  aloud?: CompanionUiSpokenTurn;
 }
 
 /**
@@ -534,18 +539,36 @@ export class CompanionUiWebSocketAdapter {
   private attachDirectSocket(socket: WebSocket, session: DirectSession): void {
     const { attachment, companionId, physicalCeiling, principalId } = session;
     let closed = false;
-    let configured = false;
-    let replyDeltas = false;
+    /** The last frame that configured the session. */
+    let configured: CompanionUiSessionConfigureFrame | undefined;
     let readyCapabilities: readonly string[] = [];
+    /** The newest look at what the person shows her. Somebody who goes on after a pause still means the same one. */
+    let shown: readonly CompanionView[] = [];
+    let shownTimer: ReturnType<typeof setTimeout> | undefined;
+    const show = (views: readonly CompanionView[]): void => {
+      clearTimeout(shownTimer);
+      shown = views;
+      if (views.length > 0) shownTimer = setTimeout(() => { shown = []; }, RUNTIME_LIMITS.viewsMaxAgeMs).unref();
+    };
     let audioSocket: CompanionUiAudioSocketSession | null = null;
+    let subscriber: CompanionEventSubscriber | undefined;
     let unsubscribeEvents: (() => void) | null = null;
     let eventDelivery = Promise.resolve();
     const seenRequestIds = new Set<string>();
     const interactions = new CompanionUiInteractions();
     let output!: BoundedWebSocketOutput;
+    let pings = 0;
+    /** Who waits for the answer to a ping: then the page has everything that was sent before it. */
+    const waitingForPong: { readonly ping: number; readonly answered: () => void }[] = [];
+    const ping = (answered?: () => void): void => {
+      pings += 1;
+      if (answered) waitingForPong.push({ ping: pings, answered });
+      output.ping(Buffer.from(String(pings)));
+    };
     const close = (code: number, reason: string): void => {
       if (closed) return;
       closed = true;
+      show([]);
       clearInterval(watch);
       clearInterval(keepalive);
       unsubscribeEvents?.();
@@ -553,6 +576,7 @@ export class CompanionUiWebSocketAdapter {
       audioSocket?.close(reason);
       audioSocket = null;
       speech?.close();
+      for (const { answered } of waitingForPong.splice(0)) answered();
       output.close(code, reason);
     };
     output = new BoundedWebSocketOutput(socket, WEBSOCKET_OUTPUT_LIMITS, reason => {
@@ -583,8 +607,11 @@ export class CompanionUiWebSocketAdapter {
       body: Uint8Array,
       signal?: AbortSignal,
       onReplyDelta?: (text: string) => void,
+      views: readonly CompanionView[] = [],
+      mayFinish?: () => Promise<void>,
     ): Promise<unknown> => {
       assertOpen();
+      const seen = readyCapabilities.includes(COMPANION_EMBODIMENT_CAPABILITY);
       return await session.execute({
         rawBody: body,
         companionId,
@@ -592,10 +619,13 @@ export class CompanionUiWebSocketAdapter {
         interrupt: interactionId => interactions.interrupt(interactionId),
         page: {
           heard: readyCapabilities.includes(COMPANION_UI_SPEECH_CAPABILITY),
-          seen: readyCapabilities.includes(COMPANION_EMBODIMENT_CAPABILITY),
+          seen,
+          ...(seen && configured?.screen ? { screen: configured.screen } : {}),
+          ...(views.length > 0 ? { views } : {}),
         },
         ...(signal ? { signal } : {}),
         ...(onReplyDelta ? { onReplyDelta } : {}),
+        ...(mayFinish ? { mayFinish } : {}),
       });
     };
     const refreshAuthority = async (): Promise<void> => {
@@ -604,9 +634,12 @@ export class CompanionUiWebSocketAdapter {
     };
     const speech = physicalCeiling.capabilities.includes('audio_output') ? this.config.speech!.open({
       companionId,
-      send: event => new Promise<void>(sent => {
-        sendJson(output, { schemaVersion: 1, type: 'event', event }, sent);
-      }),
+      // A slow line has one sentence to carry at a time. With more, whatever comes after them would be late by as
+      // much: an answer, a movement, and the end of a reply that nobody wants to hear any more.
+      send: async event => {
+        await new Promise<void>(sent => { sendJson(output, { schemaVersion: 1, type: 'event', event }, sent); });
+        if (event.data === 'audio-end' && !closed) await new Promise<void>(ping);
+      },
       refresh: async () => {
         try {
           await refreshAuthority();
@@ -625,7 +658,9 @@ export class CompanionUiWebSocketAdapter {
         refreshAuthority,
         attachment: () => attachment,
         reserveRequestId,
-        dispatchAction,
+        dispatchAction: (body, signal, onReplyDelta, mayFinish) => (
+          dispatchAction(body, signal, onReplyDelta, shown, mayFinish)
+        ),
         screenTranscript: this.config.screenAudioTranscript!,
         interactions,
         ...(speech ? { speech } : {}),
@@ -643,23 +678,57 @@ export class CompanionUiWebSocketAdapter {
       void session.refresh!().then(() => { unanswered = false; }, authorityLost);
     }, this.authorityPollMs) : undefined;
     watch?.unref();
-    const keepalive = setInterval(() => { output.ping(); }, RUNTIME_LIMITS.keepaliveMs);
+    // A device that loses its network says no goodbye, and would count for minutes as a screen that shows her.
+    // Its connection stays all the same: on a slow line a ping waits behind a sentence of hers.
+    let unansweredPings = 0;
+    const answers = (): boolean => unansweredPings < 2;
+    /** Any frame of the page is one, also while its answer to a ping is still on the way. */
+    const signOfLife = (): void => {
+      const isBack = !answers();
+      unansweredPings = 0;
+      if (isBack && subscriber) this.config.eventRelay.tellBody(subscriber);
+    };
+    socket.on('pong', (data: Buffer) => {
+      signOfLife();
+      // Of several pings a browser may answer only the last.
+      while (waitingForPong[0] && waitingForPong[0].ping <= Number(data)) waitingForPong.shift()!.answered();
+    });
+    const keepalive = setInterval(() => {
+      unansweredPings += 1;
+      ping();
+    }, RUNTIME_LIMITS.keepaliveMs);
     keepalive.unref();
     const eventCapabilities = physicalCeiling.telemetryScopes.includes('approvals')
       ? [COMPANION_APPROVALS_V2_CAPABILITY] as const
       : [];
-    /** A page may ask again at any time: it does when it starts or stops drawing her body. */
+    const sendReady = (): void => {
+      sendJson(output, {
+        schemaVersion: 1,
+        type: 'session.ready',
+        device: session.device,
+        capabilities: physicalCeiling.capabilities,
+        telemetryScopes: physicalCeiling.telemetryScopes,
+        eventCapabilities: readyCapabilities,
+      });
+    };
+    /** A page may ask again at any time: when it starts or stops drawing her body, or draws it in another way. */
     const configure = (wanted: CompanionUiSessionConfigureFrame): void => {
-      configured = true;
-      replyDeltas = wanted.replyDeltas;
+      const before = configured;
+      configured = wanted;
+      // Only the description is new. Another subscription would tell the page again what it knows.
+      if (before && isDeepStrictEqual({ ...wanted, screen: null }, { ...before, screen: null })) {
+        sendReady();
+        return;
+      }
       const allowedKinds = companionEventKindsForScopes(physicalCeiling.telemetryScopes, wanted);
-      unsubscribeEvents?.();
-      unsubscribeEvents = this.config.eventRelay.subscribe({
+      const former = subscriber;
+      subscriber = {
         companionId,
         allowedKinds,
         // The operator follows everything the companion does; a person only
         // what it does with them.
         ...(attachment ? { channelId: attachment.channel.id } : {}),
+        answers,
         onEvent: (envelope) => {
           eventDelivery = eventDelivery.then(async () => {
             try {
@@ -672,25 +741,20 @@ export class CompanionUiWebSocketAdapter {
             close(CLOSE.denied, 'event projection failed');
           });
         },
-      });
+      };
+      unsubscribeEvents = this.config.eventRelay.subscribe(subscriber, former);
       readyCapabilities = readyEventCapabilities({
         approvals: eventCapabilities.length > 0,
-        replyDeltas,
+        replyDeltas: wanted.replyDeltas,
         threadHistory: wanted.threadHistory,
         embodiment: allowedKinds.includes('embodiment.action'),
         speech: wanted.speech && physicalCeiling.capabilities.includes('audio_output'),
       });
-      sendJson(output, {
-        schemaVersion: 1,
-        type: 'session.ready',
-        device: session.device,
-        capabilities: physicalCeiling.capabilities,
-        telemetryScopes: physicalCeiling.telemetryScopes,
-        eventCapabilities: readyCapabilities,
-      });
+      sendReady();
       speech?.setWanted(readyCapabilities.includes(COMPANION_UI_SPEECH_CAPABILITY));
     };
     socket.on('message', (raw, isBinary) => {
+      signOfLife();
       if (isBinary) {
         if (!configured || !audioSocket) {
           close(CLOSE.denied, 'audio stream not ready');
@@ -714,6 +778,12 @@ export class CompanionUiWebSocketAdapter {
           return;
         }
         if (!configured) throw new CompanionUiSocketDeniedError('session not configured');
+        const views = parseCompanionUiSightFrame(body);
+        if (views) {
+          reserveRequestId(`session.sight ${seenRequestIds.size}`);
+          if (!closed) show(views);
+          return;
+        }
         if (audioSocket && await audioSocket.tryHandleControl(body)) return;
         const frame = parseCompanionUiActionFrame(body);
         reserveRequestId(frame.requestId);
@@ -721,17 +791,24 @@ export class CompanionUiWebSocketAdapter {
         assertResourceNegotiated(frame.resource, readyCapabilities);
         failure.dispatching = true;
         // In the order the frames came: what follows may be the turn that replaces this one.
-        if (frame.resource === 'conversation.interrupt') speech?.stop();
+        if (frame.resource === 'conversation.interrupt') speech?.skip();
         const isTurn = companionUiPromptContent(frame) !== undefined;
-        const answerAloud = isTurn ? speech?.beginTurn() : undefined;
+        // A shard answers in writing only, and is shown nothing.
+        const inPerson = isTurn && frame.resource !== 'shards.interact';
+        if (inPerson) audioSocket?.writesInstead();
+        const aloud = inPerson ? speech?.beginTurn(() => { interactions.interrupt(frame.requestId); }) : undefined;
+        failure.aloud = aloud;
         const deltas = CompanionUiReplyDeltaStream.forFrame({
-          negotiated: replyDeltas,
+          negotiated: configured.replyDeltas,
           resource: frame.resource,
           requestId: frame.requestId,
           send: value => { if (!closed) sendJson(output, value); },
         });
         failure.deltas = deltas;
-        const run = (signal?: AbortSignal) => dispatchAction(body, signal, deltas?.push);
+        const run = (signal?: AbortSignal) => dispatchAction(body, signal, deltas && (text => {
+          deltas.push(text);
+          aloud?.write(text);
+        }), inPerson ? shown : []);
         const result = isTurn ? await interactions.run(frame.requestId, run) : await run();
         deltas?.close();
         sendJson(output, {
@@ -741,10 +818,10 @@ export class CompanionUiWebSocketAdapter {
           ok: true,
           result,
         });
-        // A shard answers in writing only.
-        if (frame.resource !== 'shards.interact') answerAloud?.(result);
+        aloud?.answer(result);
       })().catch((error: unknown) => {
         failure.deltas?.close();
+        failure.aloud?.end();
         reportActionFailure({ output, companionId, close }, error, failure);
       });
     });

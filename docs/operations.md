@@ -975,7 +975,9 @@ the first sweep with a fresh budget. The record in
 `nextFailureRetryAt`, `failureRetryExhaustedAt` and `lastFailure.error` (the
 cause chain). After the cap, fix the cause and replay the range with the
 Garden group-memory backfill (`POST /api/admin/group-memory/<channel>/backfill`,
-`mode: "dry_run"` first); a processed span clears the retry state.
+`mode: "dry_run"` first); a processed span clears the retry state. A live run of
+more than 15 seconds is answered with 503 while it goes on in the agent: follow it
+in the same record.
 
 ## Diagnosis order
 

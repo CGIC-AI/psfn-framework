@@ -85,6 +85,8 @@ export interface GatewayRpcConnection extends EventEmitter {
   onMessage(handler: MessageHandler): void;
   destroy(): void;
   readonly destroyed: boolean;
+  /** The other side does not read what it was sent; the connection closes when much more comes. */
+  readonly congested: boolean;
   readonly serializedTransportStats: GatewayRpcSerializedTransportStats;
 }
 
@@ -340,6 +342,10 @@ export class NdjsonConnection extends EventEmitter implements GatewayRpcConnecti
     this.finishClose();
   }
 
+  get congested(): boolean {
+    return this.outputBudget.congested;
+  }
+
   get destroyed(): boolean {
     return this.socket.destroyed;
   }
@@ -502,6 +508,10 @@ class WebSocketRpcConnection extends EventEmitter implements GatewayRpcConnectio
     // terminate also destroys a peer that is already CLOSING but never acks.
     this.socket.terminate();
     this.finishClose();
+  }
+
+  get congested(): boolean {
+    return this.outputBudget.congested;
   }
 
   get destroyed(): boolean {

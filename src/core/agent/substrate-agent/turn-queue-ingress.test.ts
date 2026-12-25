@@ -75,57 +75,70 @@ function makeSubstrateMessage(id: string): SubstrateMessage {
   };
 }
 
-describe('TurnQueueIngressCoordinator pending-flush bookkeeping', () => {
-  it('delivers a deferred whisper only to a run of its own conversation (o5wf5)', () => {
+describe('TurnQueueIngressCoordinator: what waits for a conversation', () => {
+  it('gives a private note once, and only to a run of its own conversation (o5wf5)', () => {
     const { coordinator, agent } = makeCoordinator();
     const whisper = makeWhisper('private note formed in the trusted room');
     coordinator.deferInternalFollowUp(whisper, 'api:trusted-room');
 
-    coordinator.enqueuePendingInternalFollowUpsForOrdinaryRun('api:public-room');
+    coordinator.beginRun('api:public-room');
     expect(agent.followUpCalls).toEqual([]);
 
-    coordinator.enqueuePendingInternalFollowUpsForOrdinaryRun('api:trusted-room');
+    coordinator.beginRun('api:trusted-room');
+    coordinator.beginRun('api:trusted-room');
     expect(agent.followUpCalls).toEqual([whisper]);
   });
 
-  it('flushes a deferred whisper once and does not re-enqueue it on a later flush', () => {
-    const { coordinator, agent } = makeCoordinator();
+  it('gives a candidate turn nothing', () => {
+    let owner: TurnRunOwnerAttribution = { kind: 'candidate-turn', sourceId: 'candidate' };
+    const { coordinator, agent } = makeCoordinator({ resolveOwner: () => owner });
     const whisper = makeWhisper('breathe');
     coordinator.deferInternalFollowUp(whisper, 'test-channel');
 
-    coordinator.enqueuePendingInternalFollowUpsForOrdinaryRun('test-channel');
-    coordinator.enqueuePendingInternalFollowUpsForOrdinaryRun('test-channel');
+    coordinator.beginRun('test-channel');
+    expect(agent.followUpCalls).toEqual([]);
 
+    owner = { kind: 'ordinary-turn', sourceId: 'turn' };
+    coordinator.beginRun('test-channel');
     expect(agent.followUpCalls).toEqual([whisper]);
   });
 
-  it('splices a delivered whisper on the message_start carrying its exact reference', () => {
+  it('keeps what a run has not read for the next run of that conversation', () => {
     const { coordinator, agent } = makeCoordinator();
-    const whisper = makeWhisper('breathe');
-    coordinator.deferInternalFollowUp(whisper, 'test-channel');
-    coordinator.enqueuePendingInternalFollowUpsForOrdinaryRun('test-channel');
+    const [unread, newer] = [makeWhisper('not read'), makeWhisper('formed later')];
+    coordinator.endRun('api:trusted-room', [unread]);
+    coordinator.deferInternalFollowUp(newer, 'api:trusted-room');
 
-    // The by-reference message_start removes the delivered entry, so re-deferring
-    // the same object produces a fresh entry that flushes again.
-    coordinator.observeAgentEvent({ type: 'message_start', message: whisper });
-    coordinator.deferInternalFollowUp(whisper, 'test-channel');
-    coordinator.enqueuePendingInternalFollowUpsForOrdinaryRun('test-channel');
-
-    expect(agent.followUpCalls).toEqual([whisper, whisper]);
+    coordinator.beginRun('api:public-room');
+    expect(agent.followUpCalls).toEqual([]);
+    coordinator.beginRun('api:trusted-room');
+    expect(agent.followUpCalls).toEqual([unread, newer]);
   });
 
-  it('never splices a whisper on a spread-cloned message_start', () => {
-    const { coordinator, agent } = makeCoordinator();
+  it('gives the notes of a turn that answered nobody again, and those of any other turn not', () => {
+    const { coordinator, agent } = makeCoordinator({
+      resolveOwner: () => ({ kind: 'ordinary-turn', sourceId: 'turn' }),
+    });
     const whisper = makeWhisper('breathe');
+    const read = (): void => {
+      agent.followUpCalls.length = 0;
+      coordinator.beginRun('test-channel');
+      agent.emit({ type: 'agent_start' });
+      for (const message of agent.followUpCalls) agent.emit({ type: 'message_start', message });
+      agent.emit({ type: 'message_start', message: { role: 'user', content: 'Hello', timestamp: 1 } });
+      agent.emit({ type: 'agent_end', messages: [] });
+    };
     coordinator.deferInternalFollowUp(whisper, 'test-channel');
-    coordinator.enqueuePendingInternalFollowUpsForOrdinaryRun('test-channel');
 
-    // Assistant message_start events are spread-cloned upstream and must never
-    // false-match a pending whisper.
-    coordinator.observeAgentEvent({ type: 'message_start', message: { ...whisper } as AgentMessage });
-    coordinator.enqueuePendingInternalFollowUpsForOrdinaryRun('test-channel');
-
+    read();
+    coordinator.returnNotes('turn', 'test-channel');
+    read();
     expect(agent.followUpCalls).toEqual([whisper]);
+
+    coordinator.settleTurn('turn');
+    coordinator.returnNotes('turn', 'test-channel');
+    read();
+    expect(agent.followUpCalls).toEqual([]);
   });
 });
 
@@ -152,7 +165,7 @@ describe('TurnQueueIngressCoordinator active-run coalescing', () => {
     agent.emit({ type: 'agent_end', messages: [] });
   });
 
-  it('lets a concurrent whisper coalesce into a fresh ordinary run once its agent_start fires', async () => {
+  it('lets a concurrent message join a fresh ordinary run once its agent_start fires', async () => {
     let currentOwner: TurnRunOwnerAttribution | null = null;
     const runGate = deferred();
     const { coordinator, agent } = makeCoordinator({
@@ -170,14 +183,9 @@ describe('TurnQueueIngressCoordinator active-run coalescing', () => {
     const running = slot.run(makeSubstrateMessage('fresh-1'));
     await nextTick();
 
-    // The run is active because agent_start fired, so a concurrent whisper
-    // coalesces into it rather than starting yet another fresh turn.
+    // The run is active because agent_start fired, so a concurrent message
+    // joins it rather than starting yet another fresh turn.
     expect(coordinator.canQueueIntoActiveOrdinaryRun()).toBe(true);
-    const whisper = makeWhisper('coalesce me');
-    coordinator.deferInternalFollowUp(whisper, 'test-channel');
-    coordinator.enqueuePendingInternalFollowUpsForOrdinaryRun('test-channel');
-    expect(agent.followUpCalls).toEqual([whisper]);
-
     runGate.release();
     await running;
     expect(coordinator.canQueueIntoActiveOrdinaryRun()).toBe(false);

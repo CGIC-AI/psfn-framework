@@ -277,6 +277,34 @@ describe('createCodeModeExecuteTool (Hybrid Code Mode REPL)', () => {
     expect(result.details?.isError).toBe(true);
   });
 
+  it('hands on empty objects as they are', async () => {
+    const spy = vi.fn(async () => ({ ok: true }));
+    const executeTool = createCodeModeExecuteTool({
+      getCallableTools: () => [makeJsonTool('memory', spy, Type.Object({}, { additionalProperties: true }))],
+    });
+
+    const result = await executeTool.execute('exec-empty', { code: 'await sdk.memory({}); await sdk.memory({ filter: {} });' });
+
+    expect(result.details?.isError).toBeUndefined();
+    expect(spy.mock.calls).toEqual([[{}], [{ filter: {} }]]);
+  });
+
+  it('lists a call that threw behind the ones that worked', async () => {
+    const executeTool = createCodeModeExecuteTool({
+      getCallableTools: () => [
+        makeJsonTool('memory', async () => ({ ok: true }), Type.Object({})),
+        makeJsonTool('schedule', async () => { throw new Error('Request was aborted'); }, Type.Object({})),
+      ],
+    });
+
+    const result = await executeTool.execute('exec-threw', {
+      code: 'await sdk.memory({}); await sdk.schedule({}); return "both";',
+    });
+
+    expect(result.details?.innerCalls).toEqual([{ tool: 'memory', ok: true }, { tool: 'schedule', ok: false }]);
+    expect(result.details?.isError).toBe(true);
+  });
+
   it('validates inner tool arguments against their JSON schema before invoking the handler', async () => {
     const spy = vi.fn(async () => ({ ok: true }));
     const memory = makeJsonTool('memory', spy, Type.Object({

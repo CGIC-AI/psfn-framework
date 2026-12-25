@@ -1714,10 +1714,16 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
     });
 
     // Somebody looks at her: she can move without searching for the tool first.
-    for (const [seen, expected] of [[true, ['embody']], [false, []]] as const) {
-      const message = {
-        ...(ordinaryMessage as object), id: `msg-hcm-seen-${seen}`, routing: { companionUiPage: { heard: true, seen } },
-      } as never;
+    const device = (...effective: string[]) => ({
+      satellite: { claimType: 'room-display', capabilities: { effective, policyDenied: [] }, telemetryScopes: [] },
+    });
+    for (const [where, routing, expected] of [
+      ['page-shown', { companionUiPage: { heard: true, seen: true } }, ['embody']],
+      ['page-chat', { companionUiPage: { heard: true, seen: false } }, []],
+      ['device-avatar', device('text', 'avatar'), ['embody']],
+      ['device-voice', device('text', 'audio_input'), []],
+    ] as const) {
+      const message = { ...(ordinaryMessage as object), id: `msg-hcm-${where}`, routing } as never;
       await facade.runWithTurnToolContext(message, async () => {
         facade.applyActiveToolsToAgentForTurn(message, undefined, 'chat', correlation, { intent: null });
         const wireNames = facade.resolveOwnedTurnProviderWireTools()?.map(t => t.name) ?? [];

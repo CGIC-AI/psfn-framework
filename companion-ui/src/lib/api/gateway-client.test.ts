@@ -3,6 +3,7 @@ import type { SatelliteHubWebSocketLike } from './client.js';
 import { HubStreamStore } from '../stream/hub-stream.js';
 import { deriveOperationalTraces } from '../traces.js';
 import { CompanionGatewayClient } from './gateway-client.js';
+import { MAX_UNANSWERED_PCM_CHUNKS } from './pcm-audio.js';
 import { parseCompanionUiAudioChunk } from '../../../../src/shared/contracts/companion-ui-audio.js';
 
 class FakeSocket implements SatelliteHubWebSocketLike {
@@ -128,7 +129,7 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     socket.message(delta('turn-1', 0, 'Hel'));
     socket.message(delta('turn-1', 1, 'lo'));
     await flushAsyncMessage();
-    expect(store.snapshot().liveAssistant?.content).toBe('Hello');
+    expect(store.snapshot().liveAssistant).toMatchObject({ content: 'Hello' });
     expect(store.snapshot().messages.map(message => message.content)).toEqual(['hello']);
     socket.message(reply('turn-1', 'Hello there'));
     await flushAsyncMessage();
@@ -187,8 +188,9 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     socket.message(delta('turn-2', 0, 'Sure'));
     socket.message(reply('turn-2', 'Sure.'));
     await flushAsyncMessage();
+    // What somebody has read stays; the rest that was on its way does not follow.
     expect(store.snapshot().messages.map(message => message.content))
-      .toEqual(['long answer please', 'short one', 'Sure.']);
+      .toEqual(['long answer please', 'Once upon —', 'short one', 'Sure.']);
     store.destroy();
   });
 
@@ -401,6 +403,20 @@ describe('hearing her replies', () => {
     expect(socket.closeCalls).toEqual([]);
   });
 
+  it('stops the typed reply somebody reads before the spoken question that waits behind it', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1', 'typed-1', 'stop-1'], STREAMING_READY);
+    await microphoneOn(client, socket, 'mic-1');
+    client.sendUserText('When does the parcel come?');
+    socket.message(audioFrame('audio.turn.started', 'mic-1'));
+    socket.message(delta('typed-1', 0, 'It comes on Friday'));
+    await flushAsyncMessage();
+    client.interrupt();
+    expect(framesOf(socket).at(-1)).toMatchObject({ resource: 'conversation.interrupt', body: { interactionId: 'typed-1' } });
+    client.interrupt();
+    expect(framesOf(socket).at(-1)).toEqual(audioFrame('audio.interrupt', 'mic-1'));
+  });
+
   it('stops the voice of a touch', async () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, ['touch-1', 'stop-1']);
@@ -550,6 +566,30 @@ describe('a turn without words', () => {
     store.destroy();
   });
 
+  it('takes back what she was writing when a spoken turn is given up, and nothing of a complete one', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1']);
+    const store = new HubStreamStore(client);
+    await microphoneOn(client, socket, 'mic-1');
+    const writes = (content: string) => (
+      { schemaVersion: 1, type: 'event', event: { type: 'message', data: { role: 'assistant', content, live: true } } });
+    const turn = async (...frames: readonly Record<string, unknown>[]) => {
+      for (const frame of [audioFrame('audio.turn.started', 'mic-1'), ...frames]) socket.message(frame);
+      await flushAsyncMessage();
+      const live = store.snapshot().liveAssistant;
+      socket.message(audioFrame('audio.turn.ended', 'mic-1'));
+      await flushAsyncMessage();
+      expect(store.snapshot()).toMatchObject({ phase: 'listening', liveAssistant: null });
+      return live;
+    };
+    expect(await turn(said('user', 'I moved it.'), writes('Oh, '), writes('to when?')))
+      .toMatchObject({ content: 'Oh, to when?' });
+    expect(await turn(said('user', 'To noon.'), writes('Noon'), said('assistant', 'Noon it is.'))).toBeNull();
+    expect(words(store)).toEqual(['I moved it.', 'To noon.', 'Noon it is.']);
+    expect(socket.closeCalls).toEqual([]);
+    store.destroy();
+  });
+
   it('is only one that had none', async () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, ['mic-1', 'touch-1']);
@@ -560,6 +600,7 @@ describe('a turn without words', () => {
     socket.message(said('user', 'hello'));
     socket.message(said('assistant', 'Hello.'));
     socket.message(audioFrame('audio.turn.ended', 'mic-1'));
+    await flushAsyncMessage();
     // Nobody waits for words after a touch.
     client.sendTouchInteraction(pat);
     socket.message(reply('touch-1', ''));
@@ -569,28 +610,33 @@ describe('a turn without words', () => {
     ]);
   });
 
-  it('leaves the page waiting for what she has yet to answer', async () => {
+  it.each([['a nod', ''], ['words', 'Yes.']])('leaves the page waiting for what she has yet to answer after %s', async (_, answer) => {
     const socket = new FakeSocket();
-    const client = await connectClient(socket, ['mic-1', 'touch-1', 'turn-1', 'turn-2']);
+    const client = await connectClient(socket, ['mic-1', 'touch-1', 'turn-1', 'turn-2', 'turn-3', 'turn-4']);
     const store = new HubStreamStore(client);
     await microphoneOn(client, socket, 'mic-1');
-    const phaseAfter = async (frame: Record<string, unknown>) => {
-      socket.message(frame);
+    const phaseAfter = async (...frames: ReadonlyArray<Record<string, unknown>>) => {
+      for (const frame of frames) socket.message(frame);
       await flushAsyncMessage();
       return store.snapshot().phase;
     };
     client.sendTouchInteraction(pat);
     client.sendUserText('and a question');
-    expect(await phaseAfter(reply('touch-1', ''))).toBe('responding');
+    expect(await phaseAfter(reply('touch-1', answer))).toBe('responding');
     expect(await phaseAfter(audioFrame('audio.turn.started', 'mic-1'))).toBe('responding');
-    expect(await phaseAfter(reply('turn-1', ''))).toBe('responding');
+    expect(await phaseAfter(reply('turn-1', answer))).toBe('responding');
     client.sendUserText('and another');
-    expect(await phaseAfter(audioFrame('audio.turn.ended', 'mic-1'))).toBe('responding');
-    expect(await phaseAfter(reply('turn-2', ''))).toBe('listening');
+    expect(await phaseAfter(...answer ? [said('assistant', answer)] : [], audioFrame('audio.turn.ended', 'mic-1'))).toBe('responding');
+    expect(await phaseAfter(reply('turn-2', answer))).toBe('listening');
+    client.sendUserText('one that is stopped');
+    client.sendUserText('and one behind it');
+    client.interrupt();
+    expect(await phaseAfter({ schemaVersion: 1, type: 'result', requestId: 'turn-3', ok: false, error: { code: 'cancelled' } })).toBe('responding');
+    expect(await phaseAfter(reply('turn-4', answer))).toBe('listening');
     store.destroy();
   });
 
-  it('ends the waiting for a shard, and not in a thread that was left meanwhile', async () => {
+  it.each([['before', true], ['after', false]])('ends the waiting for a shard, and not in a thread that was left and is answered %s it', async (_, before) => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, ['turn-1', 'list-1', 'history-1', 'shard-1']);
     const store = new HubStreamStore(client);
@@ -604,7 +650,7 @@ describe('a turn without words', () => {
     client.selectShard('a');
     await result('history-1', []);
     client.sendUserText('question for the shard');
-    socket.message(reply('turn-1', ''));
+    if (before) socket.message(reply('turn-1', ''));
     await flushAsyncMessage();
     expect(store.snapshot().phase).toBe('responding');
     await result('shard-1', {
@@ -654,6 +700,187 @@ describe('showing her body', () => {
     await connecting;
     await flushAsyncMessage();
     expect(client.snapshot()).toMatchObject({ ready: true, session: { eventCapabilities: READY.eventCapabilities } });
+  });
+});
+
+describe('showing her something', () => {
+  const SEEING_READY = { ...READY, capabilities: [...READY.capabilities, 'vision', 'avatar'] };
+  const DESKTOP = { source: 'desktop', jpegBase64: '/9j/AAAA' } as const;
+  const looks = (socket: FakeSocket) => framesOf(socket).filter(frame => frame.type === 'session.sight');
+
+  it('goes ahead of the message, with nothing else the page knows', async () => {
+    const socket = new FakeSocket();
+    const store = new HubStreamStore(await connectClient(socket, ['typed-1'], SEEING_READY));
+    socket.sent.length = 0;
+    const view = { ...DESKTOP, title: 'my bank' };
+    store.showViews([view]);
+    store.sendUserText('What do you think?');
+    expect(framesOf(socket)).toMatchObject([
+      { schemaVersion: 1, type: 'session.sight', views: [DESKTOP] }, { resource: 'conversation.interact' },
+    ]);
+    expect(socket.sent.join('')).not.toContain('my bank');
+  });
+
+  it.each([
+    ['an older gateway', [...READY.capabilities, 'vision']],
+    ['a gateway without eyes', [...READY.capabilities, 'avatar']],
+  ])('is not tried with %s: it would close the connection', async (_case, capabilities) => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, [], { ...READY, capabilities });
+    expect(client.snapshot().session.takesViews).toBe(false);
+    client.showViews([DESKTOP]);
+    client.showViews([]);
+    expect(looks(socket)).toEqual([]);
+  });
+
+  it('waits while the gateway has yet to answer all the sound that may be under way', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1'], SEEING_READY);
+    await microphoneOn(client, socket, 'mic-1');
+    // The microphone shows her something just before it sends the last of them.
+    for (let sequence = 1; sequence < MAX_UNANSWERED_PCM_CHUNKS; sequence += 1) void client.pcmAudio.write(new Uint8Array(640));
+    client.showViews([DESKTOP]);
+    client.showViews([]);
+    expect(looks(socket)).toMatchObject([{ views: [] }]);
+    socket.message({ ...audioFrame('audio.ack', 'mic-1'), sequence: 0 });
+    await flushAsyncMessage();
+    client.showViews([DESKTOP]);
+    expect(looks(socket)).toMatchObject([{ views: [] }, { views: [DESKTOP] }]);
+  });
+
+  it('waits behind speech on a slow line, but taking it back does not', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, [], SEEING_READY);
+    socket.bufferedAmount = 262_145;
+    client.showViews([DESKTOP]);
+    client.showViews([]);
+    expect(looks(socket)).toMatchObject([{ views: [] }]);
+  });
+});
+
+describe('saying how the screen shows her', () => {
+  const AVATAR_READY = { ...READY, capabilities: [...READY.capabilities, 'avatar'] };
+  const PHONE = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own', drawn: 'moving' } as const;
+  const told = (socket: FakeSocket) => framesOf(socket).filter(frame => frame.type === 'session.configure').map(frame => frame.screen);
+
+  it('tells it while the page shows her, and only what is new', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['typed-1', 'typed-2'], AVATAR_READY);
+    client.setScreen(PHONE);
+    client.sendUserText('Can you hear me?');
+    expect(told(socket)).toEqual([]);
+    client.setBodyShown(true);
+    client.setScreen({ drawn: 'moving', figure: 'own', light: 'day', backdrop: 'apartment', shot: 'half', form: 'phone' });
+    client.sendUserText('There you are.');
+    expect(told(socket)).toEqual([PHONE]);
+    client.setBodyShown(false);
+    client.setScreen({ ...PHONE, shot: 'full' });
+    client.setBodyShown(true);
+    expect(told(socket)).toEqual([PHONE, undefined, { ...PHONE, shot: 'full' }]);
+  });
+
+  it('tells it when the person asks for a still picture, and when they take that back', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['typed-1', 'typed-2'], AVATAR_READY);
+    client.setBodyShown(true);
+    client.setScreen(PHONE);
+    client.setScreen({ ...PHONE, drawn: 'still' });
+    client.sendUserText('It makes me dizzy.');
+    client.setScreen(PHONE);
+    client.sendUserText('Better now.');
+    expect(told(socket).slice(1)).toEqual([PHONE, { ...PHONE, drawn: 'still' }, PHONE]);
+  });
+
+  it('tells an older gateway nothing: it would close the connection', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['typed-1']);
+    client.setBodyShown(true);
+    client.setScreen(PHONE);
+    client.sendUserText('Hello.');
+    expect(told(socket)).toEqual([undefined]);
+  });
+
+  it('leaves out whatever else the page knows, which the gateway would refuse', async () => {
+    const socket = new FakeSocket();
+    const store = new HubStreamStore(await connectClient(socket, [], AVATAR_READY));
+    store.setBodyShown(true);
+    const scene = { ...PHONE, quality: 'full' };
+    store.setScreen(scene);
+    expect(told(socket)).toEqual([undefined, PHONE]);
+  });
+
+  it('follows a hand on the picture with few frames, and ends with the last of it', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, [], AVATAR_READY);
+    client.setBodyShown(true);
+    socket.sent.length = 0;
+    vi.useFakeTimers();
+    try {
+      for (const shot of ['full', 'knees', 'half', 'bust'] as const) client.setScreen({ ...PHONE, shot });
+      expect(told(socket)).toEqual([{ ...PHONE, shot: 'full' }]);
+      vi.advanceTimersByTime(400);
+      expect(told(socket).slice(1)).toEqual([{ ...PHONE, shot: 'bust' }]);
+      client.setScreen({ ...PHONE, shot: 'face' });
+      client.setScreen({ ...PHONE, shot: 'bust' });
+      vi.advanceTimersByTime(10_000);
+      expect(told(socket)).toHaveLength(2);
+      client.setScreen(null);
+      expect(told(socket).slice(2)).toEqual([undefined]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tells it at once before a message, a touch and speech', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['typed-1', 'touch-1', 'mic-1'], AVATAR_READY);
+    client.setSpeechWanted('never');
+    client.setBodyShown(true);
+    client.setScreen(PHONE);
+    socket.sent.length = 0;
+    client.setScreen({ ...PHONE, light: 'night' });
+    client.sendUserText('Good night.');
+    client.setScreen({ ...PHONE, shot: 'face' });
+    client.sendTouchInteraction({ kind: 'headpat', region: 'head', count: 1, durationMs: 20 });
+    client.setScreen({ ...PHONE, shot: 'full' });
+    void client.pcmAudio.start();
+    expect(framesOf(socket).map(({ type, resource, screen }) => screen ?? resource ?? type)).toEqual([
+      { ...PHONE, light: 'night' }, 'conversation.interact',
+      { ...PHONE, shot: 'face' }, 'conversation.touch',
+      { ...PHONE, shot: 'full' }, 'audio.start',
+    ]);
+  });
+
+  it('tells it again after a reconnect, as soon as it knows that this gateway takes it', async () => {
+    const sockets = [new FakeSocket(), new FakeSocket(), new FakeSocket()];
+    const [first, second, older] = sockets as [FakeSocket, FakeSocket, FakeSocket];
+    const client = new CompanionGatewayClient({ url: 'wss://fleet.example.test/ws', webSocketFactory: () => sockets.shift()! });
+    client.setBodyShown(true);
+    client.setScreen(PHONE);
+    for (const [socket, ready] of [[first, AVATAR_READY], [second, AVATAR_READY], [older, READY]] as const) {
+      const connecting = client.connect();
+      socket.open();
+      expect(told(socket)).toEqual([undefined]);
+      socket.message(ready);
+      await connecting;
+      socket.serverClose(1006);
+    }
+    expect([first, second, older].map(told)).toEqual([[undefined, PHONE], [undefined, PHONE], [undefined]]);
+  });
+
+  it('is no news for the page itself', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, [], AVATAR_READY);
+    const sessions = vi.fn();
+    client.on('session', sessions);
+    client.setBodyShown(true);
+    client.setScreen(PHONE);
+    const shown = { ...AVATAR_READY, eventCapabilities: ['approvals.v2', 'embodiment.v1'] };
+    socket.message(shown);
+    socket.message(shown);
+    await flushAsyncMessage();
+    expect(sessions).toHaveBeenCalledTimes(1);
+    expect(socket.closeCalls).toEqual([]);
   });
 });
 

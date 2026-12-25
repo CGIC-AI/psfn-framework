@@ -4,6 +4,7 @@ import type {
   AgentMessage,
 } from '../../../boundary/pi-agent/index.js';
 import type { SubstrateMessage } from '../../../shared/contracts/runtime.js';
+import { isInternalWhisperMessage } from '../messages.js';
 import type { TurnRunOwnerAttribution } from './turn-run-reservation.js';
 
 interface TurnQueueIngressCoordinatorOptions {
@@ -25,15 +26,22 @@ export interface FreshOrdinaryTurnSlot {
   dispose(): void;
 }
 
-/** Owns the boundary between attributed Substrate ingress and Pi's raw queues. */
+interface WaitingMessage {
+  message: AgentMessage;
+  /** The conversation it belongs to. Only a run of that one may read it. */
+  channelId: string;
+}
+
+/**
+ * Owns the boundary between attributed Substrate ingress and Pi's raw queues.
+ * Those know no conversations and every turn shares them, so a message is in
+ * there only while a run of its own conversation has the agent (psfn-framework-o5wf5).
+ */
 export class TurnQueueIngressCoordinator {
   private activePiQueueOwner: TurnRunOwnerAttribution | null = null;
-  private readonly pendingOrdinaryInternalFollowUps: Array<{
-    message: AgentMessage;
-    /** The conversation the whisper belongs to; it is delivered only there. */
-    channelId: string;
-    enqueued: boolean;
-  }> = [];
+  private waiting: WaitingMessage[] = [];
+  /** Private notes that the runs of a turn have read, by the id of the turn. */
+  private readonly readNotes = new Map<string, AgentMessage[]>();
   private freshOrdinaryIngressTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: TurnQueueIngressCoordinatorOptions) {}
@@ -44,11 +52,9 @@ export class TurnQueueIngressCoordinator {
       return;
     }
     if (event.type === 'message_start') {
-      const pendingIndex = this.pendingOrdinaryInternalFollowUps.findIndex(
-        pending => pending.message === event.message,
-      );
-      if (pendingIndex >= 0) {
-        this.pendingOrdinaryInternalFollowUps.splice(pendingIndex, 1);
+      const turn = this.activePiQueueOwner?.sourceId;
+      if (turn !== undefined && isInternalWhisperMessage(event.message)) {
+        this.readNotes.set(turn, [...this.readNotes.get(turn) ?? [], event.message]);
       }
       return;
     }
@@ -62,21 +68,33 @@ export class TurnQueueIngressCoordinator {
       && this.activePiQueueOwner.kind !== 'candidate-turn';
   }
 
-  /**
-   * Hold a private whisper for the next ordinary run of its own conversation
-   * (psfn-framework-o5wf5): a note formed in one room never reaches a run
-   * serving another.
-   */
+  /** Hold a private whisper for the next ordinary run of its own conversation. */
   deferInternalFollowUp(message: AgentMessage, channelId: string): void {
-    this.pendingOrdinaryInternalFollowUps.push({ message, channelId, enqueued: false });
+    this.waiting.push({ message, channelId });
   }
 
-  enqueuePendingInternalFollowUpsForOrdinaryRun(channelId: string): void {
-    for (const pending of this.pendingOrdinaryInternalFollowUps) {
-      if (pending.enqueued || pending.channelId !== channelId) continue;
-      pending.enqueued = true;
-      this.options.agent.followUp(pending.message);
-    }
+  /** The conversation has the agent now, so what waits for it may go into the queue. */
+  beginRun(channelId: string): void {
+    if (this.options.resolveOwner()?.kind === 'candidate-turn') return;
+    const due = this.waiting.filter(entry => entry.channelId === channelId);
+    this.waiting = this.waiting.filter(entry => entry.channelId !== channelId);
+    for (const { message } of due) this.options.agent.followUp(message);
+  }
+
+  /** What a run of this conversation has not read waits for the next one. */
+  endRun(channelId: string, unread: readonly AgentMessage[]): void {
+    this.waiting.push(...unread.map(message => ({ message, channelId })));
+  }
+
+  /** Nobody gets an answer from this turn, so the notes it has read wait again. */
+  returnNotes(turn: string, channelId: string): void {
+    const notes = this.readNotes.get(turn) ?? [];
+    this.waiting.unshift(...notes.map(message => ({ message, channelId })));
+    this.settleTurn(turn);
+  }
+
+  settleTurn(turn: string): void {
+    this.readNotes.delete(turn);
   }
 
   /**
@@ -100,10 +118,6 @@ export class TurnQueueIngressCoordinator {
       run: async (message: SubstrateMessage): Promise<void> => {
         try {
           await predecessor;
-          // Coordinator-created fresh ordinary turns must flush deferred internal
-          // whispers too; otherwise a fresh-turn-only sequence (idle steer/followUp)
-          // never delivers a whisper that public handleMessage would have flushed.
-          this.enqueuePendingInternalFollowUpsForOrdinaryRun(message.channelId);
           await this.options.runFreshOrdinary(message);
         } finally {
           settle();

@@ -21,6 +21,7 @@ import type {
   AdaptiveToolDecisionTelemetry,
   AdaptiveToolSnapshotTelemetry,
 } from '../core/agent/adaptive-tools-telemetry.js';
+import type { TurnCallOffReason } from './contracts/turn-call-off.js';
 import type { CompletionHandoffRecord } from './contracts/completion-handoff.js';
 import type { HumanAttentionPressureEvent } from '../core/agent/fatigue/human-attention-pressure.js';
 import type { ReasoningEffortChange } from '../core/agent/reasoning-effort/runtime.js';
@@ -657,7 +658,7 @@ export interface EventMap {
    * Content-free Garden-visible telemetry: signal ids, attempt count, and the
    * guard outcome only — never the companion's response text.
    * `retry_scheduled` fires when the first detection triggers the
-   * strengthened-anchor retry; `retry_cleared` when the retried response no
+   * corrective prompt; `retry_cleared` when the corrected response no
    * longer disputes the anchor; `system_note_appended` when the retry still
    * disputed it and the concern was surfaced as a system note while her reply
    * stayed verbatim (psfn-framework-zagpk).
@@ -699,7 +700,7 @@ export interface EventMap {
   'agent.stream.thinking': { channelId: string; text: string } & EventCorrelationFields;
   'api.turn.abort': {
     channelId: string;
-    reason: 'timeout' | 'client_disconnected';
+    reason: TurnCallOffReason;
   } & EventCorrelationFields;
   'agent.toolcall.start': {
     channelId: string;

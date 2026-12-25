@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { deflateSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import {
   appendDocumentIngestToContent,
@@ -29,31 +30,38 @@ function fetchResourceUsing(fetchImpl: typeof fetch): DocumentResourceFetch {
   return (url, options) => fetchRemoteResource(url, { ...options, fetchImpl });
 }
 
-function buildSimplePdf(text: string): Buffer {
-  const escaped = text.replace(/[\\()]/g, match => `\\${match}`);
-  const stream = `BT /F1 24 Tf 100 700 Td (${escaped}) Tj ET`;
+/** A PDF whose list of pages names each of these page contents `timesListed` times. */
+function buildPdf(contents: string[], timesListed = 1): Buffer {
+  const kids = contents.map((_content, index) => `${4 + index * 2} 0 R`);
   const objects = [
-    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj',
-    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj',
-    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj',
-    `4 0 obj\n<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream\nendobj`,
-    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj',
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    `<< /Type /Pages /Count ${kids.length * timesListed} /Kids [${kids.map(kid => `${kid} `.repeat(timesListed)).join('')}] >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ...contents.flatMap((content, index) => {
+      const packed = deflateSync(content).toString('latin1');
+      return [
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + index * 2} 0 R >>`,
+        `<< /Filter /FlateDecode /Length ${packed.length} >>\nstream\n${packed}\nendstream`,
+      ];
+    }),
   ];
 
   let body = '%PDF-1.4\n';
-  const offsets = [0];
-  for (const object of objects) {
-    offsets.push(Buffer.byteLength(body));
-    body += `${object}\n`;
-  }
+  const offsets = objects.map((object, index) => {
+    const offset = body.length;
+    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return `${String(offset).padStart(10, '0')} 00000 n \n`;
+  });
+  return Buffer.from(
+    `${body}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.join('')}`
+    + `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${body.length}\n%%EOF\n`,
+    'latin1',
+  );
+}
 
-  const xrefOffset = Buffer.byteLength(body);
-  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (let index = 1; index <= objects.length; index += 1) {
-    body += `${String(offsets[index]).padStart(10, '0')} 00000 n \n`;
-  }
-  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
-  return Buffer.from(body);
+/** Page contents that show these lines below one another. */
+function pdfLines(lines: string[]): string {
+  return `BT /F1 6 Tf 72 760 Td ${lines.map(line => `(${line}) Tj 0 -7 Td `).join('')}ET`;
 }
 
 function buildZip(entries: Record<string, Buffer | string>): Buffer {
@@ -133,7 +141,8 @@ function xmlEscape(text: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function buildDocx(paragraphs: string[], options: {
+/** A Word file with these paragraphs, or with this XML as its body. */
+function buildDocx(content: string[] | string, options: {
   macroEnabled?: boolean;
   extraEntries?: Record<string, Buffer | string>;
 } = {}): Buffer {
@@ -152,7 +161,7 @@ function buildDocx(paragraphs: string[], options: {
     macroOverride,
     '</Types>',
   ].join('');
-  const bodyXml = paragraphs
+  const bodyXml = typeof content === 'string' ? content : content
     .map(paragraph => `<w:p><w:r><w:t>${xmlEscape(paragraph)}</w:t></w:r></w:p>`)
     .join('');
   const documentXml = [
@@ -194,23 +203,127 @@ describe('document file ingest faculty (extracted from Discord, htm9.9)', () => 
   it('parses UTF-8 text and markdown attachment bytes', async () => {
     await expect(
       parseDocumentBytes(Buffer.from('# Notes\n\nhello purr', 'utf8'), 'text/markdown'),
-    ).resolves.toBe('# Notes\n\nhello purr');
+    ).resolves.toEqual({ text: '# Notes\n\nhello purr', cutOff: false });
   });
 
   it('parses PDF attachment text', async () => {
-    const parsed = await parseDocumentBytes(buildSimplePdf('Hello PDF'), 'application/pdf');
+    const parsed = await parseDocumentBytes(buildPdf([pdfLines(['Hello PDF'])]), 'application/pdf');
 
-    expect(parsed).toContain('Hello PDF');
+    expect(parsed).toEqual({ text: 'Hello PDF', cutOff: false });
   });
 
   it('parses DOCX attachment text', async () => {
-    const parsed = await parseDocumentBytes(
+    const { text } = await parseDocumentBytes(
       buildDocx(['Hello DOCX', 'Second paragraph & more']),
       DOCX_CONTENT_TYPE,
     );
 
-    expect(parsed).toContain('Hello DOCX');
-    expect(parsed).toContain('Second paragraph & more');
+    expect(text).toContain('Hello DOCX');
+    expect(text).toContain('Second paragraph & more');
+  });
+
+  it('reads what a Word file says, whatever way its elements are written', async () => {
+    const { text } = await parseDocumentBytes(buildDocx([
+      '<w:p><w:r><w:t xml:space="preserve">One </w:t></w:r><w:r><w:tab/><w:t>two</w:t><w:br w:type="page"/></w:r></w:p>',
+      '<w:p><w:r><w:t/><w:t></w:t><w:t><![CDATA[a<b]]></w:t><w:tbl/><w:t\n>&#x33;</w:t></w:r></w:p>',
+    ].join('')), DOCX_CONTENT_TYPE);
+
+    expect(text).toBe('One \ttwo\n\n<![CDATA[a<b]]>3\n');
+  });
+
+  it.each([
+    ['a Word file whose elements never end', 'open.docx', DOCX_CONTENT_TYPE, () => buildDocx('<w:t>'.repeat(200_000))],
+    ['a text with a long run of blanks', 'notes.txt', 'text/plain', () => Buffer.from(`a${' '.repeat(200_000)}b`)],
+    ['a PDF that names a page of text ten thousand times', 'pages.pdf', 'application/pdf',
+      () => buildPdf([pdfLines(Array.from({ length: 40 }, () => 'She looked up, and smiled at him.'))], 10_000)],
+  ])('is done with %s at once', async (_what, name, contentType, build) => {
+    // The gateway serves everybody on one thread, and anybody in a room can send a file.
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-discord-slow-'));
+    const bytes = build();
+    try {
+      const started = performance.now();
+      await ingestDocumentAttachments([{
+        id: 'att-slow',
+        name,
+        url: `https://cdn.discordapp.com/attachments/a/b/${name}`,
+        contentType,
+        declaredContentType: contentType,
+        sizeBytes: bytes.byteLength,
+      }], {
+        channel: 'discord' as const,
+        fetchResource: fetchResourceUsing(async () => new Response(bytes, { headers: { 'content-type': contentType } })),
+        personalFilesDir,
+        channelId: 'discord-channel',
+        messageId: 'message-slow',
+        authorId: 'user-1',
+        createdAt: new Date('2026-06-29T12:00:00.000Z'),
+      });
+      expect(performance.now() - started).toBeLessThan(2_000);
+    } finally {
+      rmSync(personalFilesDir, { recursive: true, force: true });
+    }
+  });
+
+  it('serves everybody else while it reads a small PDF that never ends, and keeps what it had read', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-discord-endless-'));
+    // One line of 100,000 letters that runs out of the page, on a page that is named 1,000 times.
+    const bytes = buildPdf([`BT /F1 12 Tf 72 700 Td ${'(a) Tj '.repeat(100_000)}ET`], 1_000);
+    let lastTurn = performance.now();
+    let longestWait = 0;
+    const turns = setInterval(() => {
+      longestWait = Math.max(longestWait, performance.now() - lastTurn);
+      lastTurn = performance.now();
+    }, 10);
+    try {
+      const summary = await ingestDocumentAttachments([{
+        id: 'att-endless',
+        name: 'report.pdf',
+        url: 'inline:file:att-endless',
+        contentType: 'application/pdf',
+        declaredContentType: 'application/pdf',
+        sizeBytes: bytes.byteLength,
+        bytes,
+      }], {
+        channel: 'api' as const,
+        personalFilesDir,
+        channelId: 'api-channel',
+        messageId: 'message-endless',
+        authorId: 'user-1',
+        createdAt: new Date('2026-06-29T12:00:00.000Z'),
+      });
+      longestWait = Math.max(longestWait, performance.now() - lastTurn);
+
+      expect(longestWait).toBeLessThan(2_000);
+      const result = summary.results[0]!;
+      expect(result.parsedText).toMatch(/^a{50,}\n\na{50,}/u);
+      expect(result.truncatedForPrompt).toBe(true);
+      expect(result.promptText).toBe(
+        `${result.parsedText}\n\n[Parsed attachment truncated for prompt; reading the file took too much time or`
+        + ` memory and was stopped; parsed sidecar up to there: ${result.parsedTextPath}]`,
+      );
+      expect(readFileSync(result.parsedTextPath, 'utf8')).toBe(result.parsedText);
+    } finally {
+      clearInterval(turns);
+      rmSync(personalFilesDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('reads every page of a PDF, and no more of it than is kept', async () => {
+    const line = (number: number) => `Line ${number} says   nothing new.`;
+    const lines = Array.from({ length: 300 }, (_value, index) => line(index + 1));
+    const pages = [lines.slice(0, 100), [], ...[1, 2].map(part => lines.slice(part * 100, part * 100 + 100))];
+    const bytes = buildPdf(pages.map(pdfLines));
+    const whole = pages
+      .filter(page => page.length > 0)
+      .map(page => page.join(' ').replace(/ +/g, ' '))
+      .join('\n\n');
+
+    await expect(parseDocumentBytes(bytes, 'application/pdf')).resolves.toEqual({ text: whole, cutOff: false });
+    const begun = await parseDocumentBytes(bytes, 'application/pdf', 1_000);
+    expect(begun.cutOff).toBe(false);
+    expect(begun.text.length).toBeGreaterThan(1_000);
+    expect(begun.text.length).toBeLessThan(whole.length);
+    expect(whole.startsWith(begun.text)).toBe(true);
   });
 
   it('infers supported document type from filename when Discord sends octet-stream', () => {

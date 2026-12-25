@@ -34,8 +34,11 @@ import {
   type HubStreamState,
 } from '../lib/stream/hub-stream.js';
 import { deriveOperationalTraces } from '../lib/traces.js';
+import { isLoud } from '../lib/sight.js';
 import { useSpriteManifest } from '../lib/sprites/use-sprite-manifest.js';
 import type { DeviceLocationSample } from '../lib/geolocation.js';
+import { SightTiles } from './sight-view.js';
+import { useSight, type SightKind } from './use-sight.js';
 import { useDeviceLocation } from './use-device-location.js';
 import { ActivityDrawer, traceMatchesFilter } from './activity-drawer.js';
 import { AvatarView } from './avatar-view.js';
@@ -59,13 +62,10 @@ import {
   SettingsDrawer,
 } from './settings-drawer.js';
 import { ThreadView } from './thread-view.js';
-import { isBright } from '../lib/embodiment/scene.js';
+import { describeScreen, FIRST_SCENE, isBright, type StageFraming } from '../lib/embodiment/scene.js';
 import type { ActivityFilter, OverlayDrawer } from './types.js';
 import { useFleetRouting } from './use-fleet-routing.js';
-import {
-  shouldInterruptForMicrophoneSpeech,
-  useBrowserMicrophone,
-} from './use-browser-microphone.js';
+import { useBrowserMicrophone } from './use-browser-microphone.js';
 import { useVoicePlayback } from './use-voice-playback.js';
 import { useZ02Link } from './use-z02-link.js';
 import { WishlistDrawer } from './wishlist-drawer.js';
@@ -75,6 +75,8 @@ import { CompanionThreadMemory } from '../lib/stream/companion-thread-memory.js'
 import { useCompanionAvatar } from './use-companion-avatar.js';
 import { PresencePanel, presenceOf, turnOf } from './presence-panel.js';
 import { getConnectionTone, presentAccess, websocketPath, type AccessState } from './companion-access.js';
+
+const GLANCE_MS = 5_000;
 
 export function App({ onAccessSettled }: {
   /** Called once the page knows whether it has a session, and has renewed the one it has. */
@@ -109,7 +111,18 @@ export function App({ onAccessSettled }: {
   const manualDisconnectRef = useRef(false);
   /** Who switched the microphone on, and to talk to whom. */
   const microphoneForRef = useRef<{ person: string | null; companionId: string | null } | null>(null);
-  const interruptedLiveUserRef = useRef<string | null>(null);
+  /** The same for what she is shown. */
+  const sightForRef = useRef<{ person: string | null; companionId: string | null } | null>(null);
+  const glancedAtRef = useRef(0);
+  const sight = useSight(streamState.connection === 'ready', () => { storeRef.current?.showViews([]); });
+  /** While somebody speaks she looks every few seconds, so that the last look is close to their last word. */
+  const lookWhileSpeaking = useCallback((pcm: Uint8Array) => {
+    if (Date.now() - glancedAtRef.current < GLANCE_MS || !isLoud(pcm)) return;
+    const views = sight.views();
+    if (views.length === 0) return;
+    glancedAtRef.current = Date.now();
+    storeRef.current?.showViews(views);
+  }, [sight.views]);
   const browserAudioRelay = useMemo(() => ({
     async start(): Promise<void> {
       const store = storeRef.current;
@@ -120,6 +133,7 @@ export function App({ onAccessSettled }: {
     write(pcm: Uint8Array): Promise<void> {
       const store = browserMicStoreRef.current;
       if (!store) throw new Error('Companion microphone stream is not ready');
+      lookWhileSpeaking(pcm);
       return store.sendPcmAudio(pcm);
     },
     async stop(): Promise<void> {
@@ -127,7 +141,7 @@ export function App({ onAccessSettled }: {
       browserMicStoreRef.current = null;
       await store?.stopPcmAudioStream();
     },
-  }), []);
+  }), [lookWhileSpeaking]);
   const browserMic = useBrowserMicrophone(browserAudioRelay);
   const captureAuthorized = browserMic.supported
     && access.state === 'signed_in'
@@ -173,6 +187,7 @@ export function App({ onAccessSettled }: {
     write(pcm: Uint8Array): Promise<void> {
       const store = z02AudioStoreRef.current;
       if (!store) throw new Error('Companion audio stream is not ready');
+      lookWhileSpeaking(pcm);
       return store.sendPcmAudio(pcm);
     },
     async stop(): Promise<void> {
@@ -180,7 +195,7 @@ export function App({ onAccessSettled }: {
       z02AudioStoreRef.current = null;
       await store?.stopPcmAudioStream();
     },
-  }), []);
+  }), [lookWhileSpeaking]);
   const z02Link = useZ02Link(undefined, { audioRelay: z02AudioRelay });
   const voicePlayback = useVoicePlayback(streamState.voicePlayback, storeRef.current, display.readAloud);
   const mouthOpen = voicePlayback.mouthOpen;
@@ -193,9 +208,16 @@ export function App({ onAccessSettled }: {
     stream: streamState,
   });
   const [bodyShown, setBodyShown] = useState(false);
-  // While she can be seen here, her movements come to this page, and she knows that somebody sees them.
+  const [framing, setFraming] = useState<StageFraming>({ shot: FIRST_SCENE.shot, drawn: 'moving' });
+  const { backdrop, light } = display.scene;
+  const figure = display.file ? 'file' : 'own';
+  // While she can be seen here, her movements come to this page, and she knows how somebody sees them.
+  useEffect(() => {
+    storeRef.current?.setScreen(describeScreen({ ...framing, backdrop, light, figure }));
+  }, [framing, backdrop, light, figure, streamState.connection]);
   useEffect(() => { storeRef.current?.setBodyShown(bodyShown); }, [bodyShown, streamState.connection]);
-  useEffect(() => { display.follow(streamState.movements); }, [display.follow, streamState.movements]);
+  const { chosenBackdrop, chosenLight } = streamState;
+  useEffect(() => { display.follow({ backdrop: chosenBackdrop, light: chosenLight }); }, [display.follow, chosenBackdrop, chosenLight]);
   const readAloud = display.readAloud && voicePlayback.audible;
   useEffect(() => {
     storeRef.current?.setSpeechWanted(!voicePlayback.audible ? 'never' : readAloud ? 'always' : 'conversation');
@@ -210,6 +232,7 @@ export function App({ onAccessSettled }: {
     onScene: display.setScene,
     onPicture: display.choosePicture,
     onShown: setBodyShown,
+    onFramed: setFraming,
   };
 
   useEffect(() => {
@@ -335,30 +358,10 @@ export function App({ onAccessSettled }: {
   const spriteState = deriveSpriteState(streamState, traces, browserMic.state.phase === 'active', connecting);
   const microphoneNotice = ['requesting', 'active', 'error'].includes(browserMic.state.phase) ? browserMic.state.detail : null;
   const latestToolActivity = streamState.toolActivity.at(-1) ?? null;
-  const latestTrace = traces.at(-1);
-  const companionTalking = voicePlayback.active
-    || Boolean(streamState.liveAssistant)
-    || (latestTrace?.operationClass === 'relay_tts' && latestTrace.status === 'active');
   const voiceStopActive = voicePlayback.active;
   const generationStopActive = Boolean(streamState.session?.capabilities?.control?.includes('interrupt'))
     && (Boolean(streamState.liveAssistant)
       || (z02Link.state.phase === 'linked' && streamState.phase === 'responding'));
-
-  useEffect(() => {
-    const liveUser = streamState.liveUser;
-    if (!liveUser) {
-      interruptedLiveUserRef.current = null;
-      return;
-    }
-    if (!shouldInterruptForMicrophoneSpeech({
-      captureActive: browserMic.state.phase === 'active',
-      companionTalking,
-      liveUserId: liveUser.id,
-      lastInterruptedLiveUserId: interruptedLiveUserRef.current,
-    })) return;
-    interruptedLiveUserRef.current = liveUser.id;
-    storeRef.current?.interrupt();
-  }, [browserMic.state.phase, companionTalking, streamState.liveUser]);
 
   async function refreshAuthority(connectWhenAllowed: boolean) {
     let authorityEpoch = authorityEpochRef.current + 1;
@@ -380,6 +383,7 @@ export function App({ onAccessSettled }: {
         }
         displayStateBindingRef.current = status.displayStateBinding;
         if (microphoneForRef.current?.person !== status.displayStateBinding) void browserMic.stop();
+        if (sightForRef.current?.person !== status.displayStateBinding) sight.stop();
       }
       setAccess(status);
       setConfigError(null);
@@ -409,7 +413,7 @@ export function App({ onAccessSettled }: {
     }
   }
 
-  /** Nobody can say who may see this page. A microphone that is on waits, unheard, for the person who left it on. */
+  /** Nobody can say who may see this page. A microphone, screen or camera that is on waits, unsent, for the person who switched it on. */
   function goOffline(message?: string) {
     clearHumanScopedState(true);
     setAccess({ state: 'offline' });
@@ -443,9 +447,11 @@ export function App({ onAccessSettled }: {
     if (authorityEpoch !== authorityEpochRef.current) return false;
     manualDisconnectRef.current = false;
     const companionId = path.split('/')[3]!;
-    const microphoneFor = microphoneForRef.current;
-    releaseInputs(microphoneFor?.companionId === companionId
-      && microphoneFor.person !== null && microphoneFor.person === displayStateBindingRef.current);
+    const isForHere = (switchedOnFor: { person: string | null; companionId: string | null } | null): boolean =>
+      switchedOnFor?.companionId === companionId
+      && switchedOnFor.person !== null && switchedOnFor.person === displayStateBindingRef.current;
+    releaseInputs(isForHere(microphoneForRef.current));
+    if (!isForHere(sightForRef.current)) sight.stop();
     setConnecting(true);
     setStreamState(createInitialHubStreamState());
     const oldStore = storeRef.current;
@@ -554,6 +560,7 @@ export function App({ onAccessSettled }: {
     displayStateBindingRef.current = null;
     threadMemoryRef.current.clear();
     releaseInputs(unanswered);
+    if (!unanswered) sight.stop();
     const store = storeRef.current;
     storeRef.current = null;
     store?.destroy();
@@ -570,6 +577,7 @@ export function App({ onAccessSettled }: {
   function disconnect() {
     manualDisconnectRef.current = true;
     releaseInputs();
+    sight.stop();
     storeRef.current?.disconnect();
   }
 
@@ -599,8 +607,20 @@ export function App({ onAccessSettled }: {
   }
 
   function sendUserText(text: string) {
-    if (canSend) storeRef.current?.sendUserText(text, { interrupt: true });
+    if (!canSend) return;
+    const views = sight.views();
+    if (views.length > 0) storeRef.current?.showViews(views);
+    storeRef.current?.sendUserText(text, { interrupt: true });
   }
+
+  /** Where she cannot look there is nothing to show her, except to switch off what is still on. */
+  const shown = streamState.session?.takesViews && sight.choices.length > 0 ? {
+    ...sight,
+    toggle: (kind: SightKind) => {
+      sightForRef.current = { person: displayStateBindingRef.current, companionId: fleet.activeCompanionIdRef.current };
+      sight.toggle(kind);
+    },
+  } : undefined;
 
   function stopReply() {
     storeRef.current?.interrupt();
@@ -746,6 +766,7 @@ export function App({ onAccessSettled }: {
               onToggleMic={() => { void toggleBrowserMic(false); }}
               readAloud={readAloud}
               onToggleReadAloud={speaks ? toggleReadAloud : undefined}
+              sight={shown}
               voiceStopActive={voiceStopActive}
               targetLabel={streamState.session?.activeShardId
                 ? streamState.session.shards?.find(
@@ -784,6 +805,7 @@ export function App({ onAccessSettled }: {
                 readAloud={readAloud}
                 onToggleReadAloud={speaks ? toggleReadAloud : undefined}
                 composer={composer}
+                sight={shown}
                 onSend={sendUserText}
                 onSignIn={login}
                 onStop={voiceStopActive || generationStopActive ? stopReply : undefined}
@@ -792,6 +814,7 @@ export function App({ onAccessSettled }: {
           />
         )}
       />
+      <SightTiles sight={sight} label={identityLabel} />
       <ToastLayer
         approvals={approvalsHere}
         artifacts={artifacts}
@@ -800,7 +823,7 @@ export function App({ onAccessSettled }: {
         onApprovalDecision={(id, decision) => { void decideApproval(id, decision); }}
         onArtifactPreview={previewArtifact}
         updateReady={updateReady}
-        voiceNotice={composer.voiceNotice ?? (activeView === 'avatar' ? null : microphoneNotice)}
+        voiceNotice={composer.voiceNotice ?? sight.problem ?? (activeView === 'avatar' ? null : microphoneNotice)}
       />
       {overlay && (
         <OverlayFrame onClose={() => setOverlay(null)} side={overlay === 'activity' ? 'left' : 'right'}>

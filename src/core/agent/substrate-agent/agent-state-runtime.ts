@@ -1,5 +1,6 @@
 import type { AssistantMessage, TextContent } from '@earendil-works/pi-ai';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
+import { isLoopCheckInMessage } from '../scheduled-agent-loop.js';
 
 interface AgentStateRuntimeLogger {
   warn(message: string, payload?: Record<string, unknown>): void;
@@ -88,4 +89,38 @@ export function extractResponseText(input: {
 
   input.logger.warn('No assistant message found in agent state after prompt');
   return '';
+}
+
+/**
+ * Everything she wrote in this reply: the latest message and, before it, each
+ * one whose tool results it goes on from. A page shows and speaks her words
+ * while she writes them, so what she says before a gesture is part of what she
+ * said. A message that was corrected is not: its correction comes from a note,
+ * and a notice of the runtime follows it directly. `shown` tells what of a
+ * message a reader has seen, for a reply that breaks off.
+ */
+export function extractWholeReplyText(input: {
+  messages: readonly unknown[];
+  upperBoundExclusive?: number;
+  logger: AgentStateRuntimeLogger;
+  shown?: (text: string) => string;
+}): string {
+  const messages = input.messages as readonly { role: string }[];
+  const latest = getLatestAssistantMessage(messages, input.upperBoundExclusive);
+  const parts = [extractResponseText({ assistantMessage: latest, logger: input.logger })];
+  const isOnTheWay = (message: { role: string } | undefined): boolean => (
+    message?.role === 'toolResult' || isLoopCheckInMessage(message)
+  );
+  let index = latest ? messages.lastIndexOf(latest) - 1 : -1;
+  while (isOnTheWay(messages[index])) {
+    while (isOnTheWay(messages[index])) index -= 1;
+    const earlier = messages[index];
+    if (earlier?.role !== 'assistant') break;
+    parts.unshift((earlier as AssistantMessage).content
+      .flatMap(block => block.type === 'text' ? [block.text] : [])
+      .join(''));
+    index -= 1;
+  }
+  const { shown = part => part } = input;
+  return parts.map(shown).filter(part => part.trim().length > 0).join('\n\n');
 }

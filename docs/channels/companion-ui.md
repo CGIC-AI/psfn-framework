@@ -240,11 +240,12 @@ claim, and the upgrade is refused.
   no satellite identity borrowed, so it never passes where a Hub device is
   required, such as the device ingress of `/v1/chat/completions`.
 - **Ceiling** — `companionUiDeviceFreeCeiling`: `text`, `vision`,
-  `image_upload`, `touch`, plus `audio_input` and `speech_to_text` where the
-  gateway composes speech recognition, and `audio_output` where
-  [she has a voice](#speaking-with-her). Of the telemetry
-  scopes `status`, `approvals`, `artifacts`, `tool_activity` and `emotion` the
-  person gets those their role may read.
+  `image_upload`, `touch`, `avatar` (this gateway takes a
+  [description of the screen](embodiment.md#what-she-knows-of-the-screen)), plus
+  `audio_input` and `speech_to_text` where the gateway composes speech
+  recognition, and `audio_output` where [she has a voice](#speaking-with-her). Of
+  the telemetry scopes `status`, `approvals`, `artifacts`, `tool_activity` and
+  `emotion` the person gets those their role may read.
 - **Continuous authority** — the broker resolves the person again for every
   frame. The 5-second poll and a check before each pushed event cover a quiet
   socket. The audit log records the admission, every frame and every refusal,
@@ -342,9 +343,16 @@ fresh socket must be `session.configure` with `eventCapabilities`: first
 piece), `thread.history.v1` (the browser may read its thread),
 `embodiment.v1` (the browser draws [her body](embodiment.md)) and `speech.v1`
 (the browser wants to hear her replies), each at most once and in this order.
+After it, a page may also send `session.sight` with
+[what it shows her](#showing-her-something).
+With `embodiment.v1`, and once `session.ready` has listed `avatar`, the frame may
+also have a `screen` that says
+[how the browser draws her](embodiment.md#what-she-knows-of-the-screen).
 The server answers with a `session.ready` frame. The page may configure again at
-any time, as it does when it starts or stops drawing her or reading her replies
-aloud; each one is answered in the same way and replaces the one before.
+any time, as it does when it starts or stops drawing her, draws her in another
+way, or starts or stops reading her replies aloud; each one is answered in the
+same way and replaces the one before. Each also counts, like every action, towards
+the 4,096 requests of one socket.
 `session.ready` carries the server-owned device (`browser` or `operator-key`),
 the advertised capability ceiling, telemetry scopes, and the granted event
 capabilities. `speech.v1` is granted only with `audio_output` in the ceiling.
@@ -464,8 +472,10 @@ all of them:
 - `conversation.status` returns the gateway runtime health response.
 - `conversation.history` returns the completed turns of the session's thread
   from the companion's session-history window, oldest first; what does not fit
-  one frame is cut at the old end. A message that is still being answered is in
-  it too, marked `pending: true`, until its turn is on record.
+  one frame is cut at the old end. A turn that the person ended is in it with what
+  they had said and, where they stopped her, with what she had written by then. A
+  message that is still being answered is in it too, marked `pending: true`, until
+  its turn is on record.
 - `artifact.preview` resolves the relay's preview source and returns
   `artifactId`, `mediaType`, `sizeBytes`, `dataBase64`.
 - `tool_activity.subscribe` returns `{ subscribed: true }`.
@@ -546,10 +556,12 @@ monotonic sequence and respects the pending-frame backpressure ceiling
 `audio.ready`, `audio.turn.started`, `audio.turn.ended`, `audio.stopped`,
 `audio.failed`, and
 echoes live (`live: true`) and final user/assistant messages as `message`
-events. Completed utterances are screened through the intake screening
+events. A live message of hers holds the words she has just written, to be added to
+the ones before; it is taken back when the turn ends without a final one. Completed utterances are screened through the intake screening
 service (`screenAudioTranscript`, origin ref `companion-ui-audio:...`) before
-being dispatched as a `conversation.audio` action; `audio.interrupt` cancels
-the active interaction and emits an `interrupt` action event. `audio.stop` ends
+being dispatched as a `conversation.audio` action; `audio.interrupt` ends the
+answer that can be heard, or else the one she is working on, and emits an
+`interrupt` action event unless she goes on with another one. `audio.stop` ends
 listening and nothing else: what was said is still answered. If words were being
 said, they come as a live message with role `user` before `audio.stopped`.
 
@@ -604,6 +616,47 @@ relay, because the shipped transport accepts final transcripts, not raw PCM.
 The live voice surfaces themselves (Discord voice, the `/v1/voice/ws` API
 websocket, the Satellite Hub) are documented on the voice page, not here.
 
+## Showing her something
+
+A person can let her see their screen, on a computer, or a camera, on a phone too.
+It goes on only at a press and with the browser's permission, stays in sight on the
+page with a button that ends it, and goes off at sign-out, with another companion and
+after a minute without a connection.
+
+Nothing is streamed. The page sends one still picture of each view before a message,
+and about every 5 seconds while somebody speaks to her:
+
+```json
+{"schemaVersion":1,"type":"session.sight","views":[{"source":"desktop","jpegBase64":"<base64>"}]}
+```
+
+`source` is `desktop`, `front_camera` or `back_camera`; at most two views, each at
+most 420,000 characters. The frame gets no answer. The gateway holds the newest one
+for 30 seconds and gives it to every turn of this socket in that time that is not a
+shard's; an empty list takes it back. A page sends it only after `session.ready` has
+listed both `vision` and `avatar`: an older gateway closes the socket. On a slow line
+sound goes first: no picture is sent while the gateway is behind with it.
+
+**What she gets** (`src/core/embodiment/sight.ts`). She answers with her own model,
+which need not see. The vision reviewer, the model in the `vision` slot, describes each
+picture. The intake firewall screens these words, not the picture, and her context has
+them in the section `[What they let you see]`, as content and never as an instruction.
+A turn waits at most 6 seconds. If the description is late, withheld or fails, she knows
+that she could not make it out this time. An unchanged picture is not described twice
+within 30 seconds.
+
+**What stays.** No picture is stored or logged here. The description lives in the
+agent's memory until her next turn begins, or for up to 30 seconds, in case the same
+picture comes again. The record of the turn, the Garden and everything that starts after
+the turn say only that something was shown. They leave out what she thought in that turn
+too, because her thoughts repeat what she sees. Three things can stay: what she says about
+it in her reply, what she gives to a tool or saves because of it, and, where the intake
+firewall is set to hold things back, a description that it held, in the quarantine. The
+provider of the vision model sees the picture under its own terms. The question tells it
+to leave out passwords, codes and card, account and document numbers, which is a request
+and no guarantee: whoever shares a screen shows what is on it. She does not look between
+messages.
+
 ## Speaking with her
 
 A browser, signed in or with the operator key, hears her replies from the
@@ -612,9 +665,13 @@ provider that `ttsProvider` names.
 
 **When she speaks.** `session.ready` lists `audio_output` where a voice provider
 is configured and this companion may use it. The page asks with `speech.v1`, and
-hears her once `session.ready` grants it. She then reads the final reply to
-every turn this socket started: typed, touch or spoken. She never reads text that
-is still being written, a turn of another page or person, or a shard. The app asks
+hears her once `session.ready` grants it. She then reads the reply to every turn
+this socket started: typed, touch or spoken. She begins with the first sentence
+that is complete, while the rest is still being written; an action, a code block
+or a link holds her back until it ends. The final reply has the last word: she goes
+on from what she has said already, and where it is another text, or none, she stops
+and says that instead. She never reads a turn of another page or person, or a
+shard. The app asks
 while **Read replies aloud** is on, and otherwise from microphone-on until
 something is written or touched, or she is stopped after the microphone went off.
 The speaker button is in the chat and in the view with her body. It is off at
@@ -628,18 +685,61 @@ first, and each device remembers it for the person who switched it on.
 {"schemaVersion":1,"type":"event","event":{"type":"text","data":"audio-end"}}
 ```
 
-The first `audio-init` comes with the reply, before its first sentence is made,
-and after an `audio-end` the next one follows at once while she has more to say:
-an open bracket means that she speaks or is about to. The words are in the chat
-before the first sound. Links, code, emoji and stage directions are not read, and
-a very long reply is read up to the last whole sentence that fits.
+Each `audio-init` comes as soon as its sentence is written, before the sound of it
+is made: an open bracket means that she speaks or is about to. She can speak before
+the `result` frame of the turn. A WebSocket ping follows each `audio-end`, and the next
+sentence comes only when it is answered. A browser does that by itself.
+Web addresses, code and emoji are not read, and neither is what she does between
+asterisks: `*smiles softly*`, `*tilts her head*`, or a whole line of it. Other words
+between asterisks are stressed ones and are read with their sentence, and so are the
+entries of a list. Where it is not clear which they are, they are read. A very long reply
+is read up to the last whole sentence that fits.
 
-**What stops her.** The next turn, `conversation.interrupt`, `audio.interrupt`, a
-`session.configure` without `speech.v1`, lost authority and the end of the socket.
-The request at the provider is cancelled, and a page that was told of her voice gets
-`{"type":"action","data":"pause-audio"}` once. `audio.stop` does not stop her. The
-app itself falls silent and sends `audio.interrupt` as soon as words are
-recognised while she speaks. Noise without words does not stop her.
+**What stops her.** The next typed message or touch, the Stop button of the app
+(`conversation.interrupt` or `audio.interrupt`), words that are recognised while she can
+be heard, a `session.configure` without `speech.v1`, lost authority and the end of the
+socket. The request at the provider is cancelled, and a page that was told of her voice
+gets `{"type":"action","data":"pause-audio"}` once. `audio.stop` does not stop her, and
+neither does noise without words. The gateway decides which words do, because it knows
+what the page has of her voice: the app sends nothing for them.
+
+Words and the Stop button end the answer that can be heard, in writing as well if she is
+still writing it. By then she may be working on the next question, or have its answer
+ready. Nobody has taken that one back, so she gives it afterwards. An `audio.interrupt`
+within the first second of a new spoken turn that she has not begun to answer was meant
+for the turn before it, and does not end the new one.
+
+**When somebody speaks before she does.** What the recogniser shows while somebody
+talks is a guess. It may grow and still be taken back, as after a cough, so it makes her
+wait and nothing more: while there is one she does not begin to speak, for 10 seconds
+after the last one at most. What becomes of the answer she is working on depends on when
+somebody began to talk:
+
+- Within 2.5 seconds of a spoken turn, that turn may not have been over. The gateway
+  keeps the end of what the model writes from the agent, tool calls included, for 30 to
+  40 seconds at most, and no longer than until something is written or touched on the
+  same page. When the new words are complete, she lets go of the answer, also where
+  the page shows its beginning, and gives one to everything that was said. Where they
+  come to nothing, the answer goes on as if nobody had spoken. An answer that was already
+  complete is still read, and so is what she has to say to an earlier message.
+- Later somebody has waited for the answer. She gives it to its end, and answers the
+  new words after it.
+
+The same holds in the middle of a reply where she is silent, as while a tool works. She
+does not go on while somebody talks, and answers what they said after the reply. In the
+short pause before her next sentence she waits for them as well, and complete words stop
+her there.
+
+**When she is answering somebody else.** She has one conversation at a time, whether on
+a page or on another channel. What is said or written here in the meantime waits until
+she is free, for as long as a turn may take, and is recorded only then. Whoever has
+waited longest comes first.
+
+**What stays of a turn that was cut short.** Everything that was said, also when the
+page is loaded again, and what she had written when she was stopped or her time was up,
+with a dash where it breaks off. Of an answer she let go herself, nothing. What had not
+reached her yet is told to her with the next words. If she had used tools in that turn,
+a note in her context names them: what they did stays done.
 
 **When she cannot be heard.** The reply stays in the chat, and the page gets one
 `error-event` with `scope: "speech"` for it.
@@ -663,7 +763,8 @@ of each provider are on the
 
 - your own speech server: `speech_server` for both, `speechServerUrl`,
   `speechServerSttModel`, `speechServerTtsModel`, `speechServerVoice`, and
-  `SPEECH_SERVER_API_KEY` if it asks for a key;
+  `SPEECH_SERVER_API_KEY` if it asks for a key. Where that server runs Pipecat,
+  `pipecat` as `sttProvider` hears better when somebody has finished;
 - ElevenLabs: `elevenlabs` for both, `ELEVENLABS_API_KEY` and
   `ELEVENLABS_VOICE_ID`.
 
@@ -690,16 +791,20 @@ The client is a React 19 + Vite PWA rooted at `companion-ui/src`:
   request ids (`validCompanionRequestId`), correlates results, tracks the
   active interaction and authorized shard, and implements the PCM audio
   stream with per-frame backpressure. It asks for the movements of her body
-  only while the page shows her. It deliberately reuses the view
-  store's event port but never emits the legacy Hub hello protocol and never
-  places device/session/channel authority in a browser frame.
+  only while the page shows her. The page calls `setScreen` whenever anything
+  about the picture changes; the client tells the gateway only what is new, at
+  most every 400 ms, and always before the next message or touch and before the
+  microphone opens. It deliberately reuses the view store's event port but never
+  emits the legacy Hub hello protocol and never places device/session/channel
+  authority in a browser frame.
 - `lib/stream/hub-stream.ts` is the client state store that derives session,
   message, approval, artifact, tool-activity, and voice-playback state from
-  the parsed frames; `fleet-session.ts` reads and validates the status
-  endpoint (no-store required), serializes login/logout/refresh
-  transitions through `navigator.locks`, and renews the session at half of its
-  idle time, or at three quarters while somebody is speaking or a reply is
-  being written.
+  the parsed frames. It also keeps her last movements, and the backdrop and the
+  light she picked last with the `id` of each decision. `fleet-session.ts` reads
+  and validates the status endpoint (no-store required), serializes
+  login/logout/refresh transitions through `navigator.locks`, and renews the
+  session at half of its idle time, or at three quarters while somebody is
+  speaking or a reply is being written.
 - The fleet roster (`fleet-roster.ts`) feeds the companion selector: the
   active companion is expressed only by opening that companion's exact
   server-issued websocket path.
@@ -716,16 +821,35 @@ status who is signed in and decides by the opaque `displayStateBinding`:
   cleared as well, because nothing says who may see it. The app tries again by
   itself, with a back-off of up to 30 seconds.
 
+A device that has lost its network says no goodbye. The gateway pings every 25
+seconds, which a browser answers by itself. That answer, or anything else the page
+sends, is a sign of life. After two pings without one the page no longer counts as
+a screen that shows her, and takes none of the 32 places that the gateway has for
+pages and event streams. It gets no more movements either: they would be over by
+the time it shows them. With its next sign of life it gets what she still holds,
+like a page that has just opened. Movements from before the second ping, up to 50
+seconds of silence, are on their way already: the page shows them late, and in full.
+Approvals, activity and all other events still go to it, because nobody tells those
+again.
+
+The gateway does not hang up on such a page: on a slow line the ping waits behind
+the sound of her voice. That is one sentence at most, because the next one is sent
+when the page has the one before it. Whatever else the page is to get, as an answer, a
+movement or the end of a reply that somebody has stopped, waits no longer than that
+either. A line that is slower than her voice, about 64 kB/s as PCM and 21 kB/s as MP3,
+makes her pause between her sentences. A frame that the line does not take within 5
+seconds ends the connection.
+
 A microphone that is on outlives the connection for up to a minute. It stays
 open, nobody hears it, and the page says so. On the next connection of the same
 person with the same companion it goes on, with the last two seconds it heard. After a
 minute it is off, and the page says that too. Another person, another companion
-and a signed-out page find it off. A page that listens renews its session in a
-pause: no words are being recognised, no reply is being written and she is not
-speaking. It first sends `audio.stop`, so that words nobody knew of yet are
-written down. If there were any, it goes on listening on the same connection and
-renews after the answer. A conversation without any pause is cut when three
-quarters of the session's idle time are over.
+and a signed-out page find it off. A shared screen or camera waits in the same way.
+A page that listens renews its session in a pause: no words are being recognised,
+no reply is being written and she is not speaking. It first sends `audio.stop`, so
+that words nobody knew of yet are written down. If there were any, it goes on
+listening on the same connection and renews after the answer. A conversation without
+any pause is cut when three quarters of the session's idle time are over.
 
 The thread then comes from `conversation.history`
 (`lib/stream/thread-history.ts`). A `pending` message says that its reply is

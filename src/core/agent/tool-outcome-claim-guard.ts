@@ -4,13 +4,17 @@ import {
   resolveToolCallOutcome,
 } from '../../shared/contracts/tool-call-outcome.js';
 import { resolveExplicitToolRequestSequence } from '../../shared/tools/explicit-tool-request.js';
+import { EMBODY_TOOL_NAME } from '../session/body-movement.js';
 import { CANONICAL_FIRST_PARTY_TOOL_SURFACES } from './tool-surface/registry.js';
 
+// These checks read whatever a model wrote, on the one thread the whole
+// companion runs on. A sentence start is `[.!?]\s)\s*`: with `\s+)\s*` a long run
+// of blanks has a different match for every way to share it out.
 const EXECUTION_SUCCESS_CLAIM_PATTERNS = [
-  /(?:^|[.!?]\s+)\s*(?:done|completed|finished|success)\s*[.!?]?(?:\s|$)/iu,
+  /(?:^|[.!?]\s)\s*(?:done|completed|finished|success)\s*[.!?]?(?:\s|$)/iu,
   /\b(?:i(?:'ve| have)?|we(?:'ve| have)?)\s+(?:successfully\s+)?(?:completed|finished|executed|ran|sent|saved|wrote|created|updated|deleted|fetched|downloaded|uploaded|attached|posted|published|scheduled|cancelled|canceled)\b/iu,
   /\b(?:the|that|your)\s+(?:operation|request|task|action|file|message|document|event|job)\s+(?:has been|was|is)\s+(?:successfully\s+)?(?:completed|finished|executed|sent|saved|created|updated|deleted|fetched|downloaded|uploaded|attached|posted|published|scheduled|cancelled|canceled)\b/iu,
-  /(?:^|[.!?]\s+)\s*(?:successfully\s+)?(?:completed|finished|executed|ran|sent|saved|wrote|created|updated|deleted|fetched|downloaded|uploaded|attached|posted|published|scheduled|cancelled|canceled)\b/iu,
+  /(?:^|[.!?]\s)\s*(?:successfully\s+)?(?:completed|finished|executed|ran|sent|saved|wrote|created|updated|deleted|fetched|downloaded|uploaded|attached|posted|published|scheduled|cancelled|canceled)\b/iu,
 ];
 
 export const UNCONFIRMED_TOOL_EXECUTION_CORRECTION =
@@ -21,7 +25,7 @@ export const UNAVAILABLE_REQUESTED_TOOL_CORRECTION =
 
 const STRUCTURED_EXECUTION_SUCCESS_KEY = /^(?:success|succeeded|completed|done|created|updated|deleted|sent|saved|wrote|written|executed|ran|fetched|downloaded|uploaded|attached|posted|published|scheduled|cancelled|canceled|restored|imported|appended|notified|inspected|viewed|listed|linked|redacted|considered|started|worked|toggled(?:Twice)?|disabledThenRestored)$/iu;
 const STRUCTURED_EXECUTION_FAILURE_PATTERN = /\b(?:could not|cannot|can't|failed|failure|error|denied|blocked|refused|rejected|retired|unavailable|not executed|not completed)\b/iu;
-const UNFINISHED_TOOL_EXECUTION_NARRATION_PATTERN = /(?:^|[.!?]\s+)\s*(?:(?:now|next|then)\s+(?:(?:i|we)(?:'ll|\s+will|'m|\s+am|\s+are)?\s+)?|(?:i|we)(?:'ll|\s+will)\s+(?:now\s+)?)(?:call(?:ing)?|us(?:e|ing)|invok(?:e|ing)|runn?ing|execut(?:e|ing)|trigger(?:ing)?|updat(?:e|ing)|creat(?:e|ing)|send(?:ing)?|writ(?:e|ing)|delet(?:e|ing)|redact(?:ing)?|import(?:ing)?|patch(?:ing)?|mov(?:e|ing)|set(?:ting)?)\b/iu;
+const UNFINISHED_TOOL_EXECUTION_NARRATION_PATTERN = /(?:^|[.!?]\s)\s*(?:(?:now|next|then)\s+(?:(?:i|we)(?:'ll|\s+will|'m|\s+am|\s+are)?\s+)?|(?:i|we)(?:'ll|\s+will)\s+(?:now\s+)?)(?:call(?:ing)?|us(?:e|ing)|invok(?:e|ing)|runn?ing|execut(?:e|ing)|trigger(?:ing)?|updat(?:e|ing)|creat(?:e|ing)|send(?:ing)?|writ(?:e|ing)|delet(?:e|ing)|redact(?:ing)?|import(?:ing)?|patch(?:ing)?|mov(?:e|ing)|set(?:ting)?)\b/iu;
 
 export function detectsUnfinishedToolExecutionNarration(responseText: string): boolean {
   // A structured JSON reply (e.g. a sleeptime-review plan) is data: its string
@@ -31,28 +35,46 @@ export function detectsUnfinishedToolExecutionNarration(responseText: string): b
   return UNFINISHED_TOOL_EXECUTION_NARRATION_PATTERN.test(responseText.trim());
 }
 
-function parseStructuredResponse(responseText: string): unknown {
-  const trimmed = responseText.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed);
+/** What is inside the code fence when the whole reply is one, otherwise the reply. */
+function withoutCodeFence(trimmed: string): string {
+  if (trimmed.length < 6 || !trimmed.startsWith('```') || !trimmed.endsWith('```')) return trimmed;
+  return trimmed.slice(3, -3).replace(/^json/iu, '').trim();
+}
+
+function parseJson(text: string): unknown {
   try {
-    return JSON.parse(fenced?.[1] ?? trimmed);
+    return JSON.parse(text);
   } catch {
     return undefined;
   }
 }
 
+function parseStructuredResponse(responseText: string): unknown {
+  return parseJson(withoutCodeFence(responseText.trim()));
+}
+
 /**
  * The JSON object a reply ends with after a prose preamble (r6: "Correction -
- * ... Updated final:\n\n{"redacted":false,...}"), or undefined.
+ * ... Updated final:\n\n{"redacted":false,...}"), or undefined. It can only begin
+ * at the brace that belongs to the last one, so the text is read once.
  */
 function parseTrailingJsonObject(responseText: string): unknown {
   const trimmed = responseText.trim();
   if (!trimmed.endsWith('}')) return undefined;
-  for (let start = trimmed.lastIndexOf('{'); start >= 0; start = trimmed.lastIndexOf('{', start - 1)) {
-    try {
-      return JSON.parse(trimmed.slice(start));
-    } catch {
-      // Not a complete object from here; widen to an earlier brace.
+  let depth = 0;
+  let inString = false;
+  for (let at = trimmed.length - 1; at >= 0; at -= 1) {
+    const sign = trimmed[at];
+    if (sign === '"') {
+      // Read backwards, a quote is part of a string after an odd number of backslashes.
+      let backslashes = 0;
+      while (trimmed[at - backslashes - 1] === '\\') backslashes += 1;
+      if (backslashes % 2 === 0) inString = !inString;
+    } else if (!inString && sign === '}') {
+      depth += 1;
+    } else if (!inString && sign === '{') {
+      depth -= 1;
+      if (depth === 0) return parseJson(trimmed.slice(at));
     }
   }
   return undefined;
@@ -65,13 +87,18 @@ function reportsStructuredExecutionFailure(value: unknown): boolean {
   return Object.entries(value).some(([key, entry]) => entry === false && STRUCTURED_EXECUTION_SUCCESS_KEY.test(key));
 }
 
+/** Goes along a list, not into itself: a model can write more levels than the stack holds. */
 function containsStructuredExecutionSuccess(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(containsStructuredExecutionSuccess);
-  if (!value || typeof value !== 'object') return false;
-  return Object.entries(value).some(([key, entry]) => (
-    (entry === true && STRUCTURED_EXECUTION_SUCCESS_KEY.test(key))
-    || containsStructuredExecutionSuccess(entry)
-  ));
+  const waiting = [value];
+  while (waiting.length > 0) {
+    const next = waiting.pop();
+    if (!next || typeof next !== 'object') continue;
+    for (const [key, entry] of Object.entries(next)) {
+      if (entry === true && STRUCTURED_EXECUTION_SUCCESS_KEY.test(key)) return true;
+      waiting.push(entry);
+    }
+  }
+  return false;
 }
 
 function claimsExecutionSuccess(responseText: string, explicitToolRequest: boolean): boolean {
@@ -113,10 +140,15 @@ export function rejectsUnconfirmedToolExecutionClaim(input: {
   let observedNonExecutionOutcome = false;
   const successfulToolNames = new Set<string>();
   const observedToolOutcomes: Array<{ toolName: string; outcome: ReturnType<typeof resolveToolCallOutcome> }> = [];
-  for (const message of input.turnMessages) {
-    if (!isToolResultOutcomeProjection(message)) continue;
+  const results = input.turnMessages.flatMap(message => isToolResultOutcomeProjection(message) ? [message] : []);
+  // A movement of her body comes with nearly everything she says on a page. No claim below is about one,
+  // unless it is all she did and "Done!" all she says.
+  const claimsMovement = /^\s*(?:done|completed|finished|success)[\s.!]*$/iu.test(input.responseText)
+    && results.every(({ toolName }) => toolName === EMBODY_TOOL_NAME);
+  for (const message of results) {
     const outcome = resolveToolCallOutcome(message);
     observedToolOutcomes.push({ toolName: message.toolName, outcome });
+    if (message.toolName === EMBODY_TOOL_NAME && !claimsMovement) continue;
     // lpxg3.2: a partial result is a call that ran and returned usable output;
     // a hold or a missing screening verdict is a call that ran and returned
     // nothing, so it belongs to neither bucket — it is not a claimable success

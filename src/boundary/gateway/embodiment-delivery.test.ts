@@ -93,7 +93,7 @@ describe('embodiment.action delivery', () => {
           personalWorkspaceByCompanionId: Object.fromEntries(companions.map(id => [id, `/workspace/${id}`])),
         },
       }),
-      hasEmbodimentScreen: companionId => relay.hasEmbodimentScreen(companionId),
+      embodimentScreens: companionId => relay.embodimentScreens(companionId),
     });
     server.start();
   }
@@ -127,11 +127,13 @@ describe('embodiment.action delivery', () => {
     companionId: CompanionId,
     scopes: readonly SatelliteTelemetryScope[],
     embodiment = true,
+    channelId?: string,
   ): { received: CompanionEventEnvelope[]; close: () => void } {
     const received: CompanionEventEnvelope[] = [];
     const close = relay.subscribe({
       companionId,
       allowedKinds: companionEventKindsForScopes(scopes, { embodiment }),
+      ...(channelId ? { channelId } : {}),
       onEvent: envelope => { received.push(envelope); },
     });
     return { received, close };
@@ -177,17 +179,20 @@ describe('embodiment.action delivery', () => {
     const her = await connectAgent(HER);
     const embody = createEmbodyTool({
       body: new CompanionBody(her.bus),
-      hasScreen: () => her.client.hasEmbodimentScreen(),
+      motions: { list: () => [] },
+      screens: () => her.client.embodimentScreens(),
     });
     const text = async (params: Record<string, unknown>): Promise<string> => (
       JSON.stringify((await embody.execute('call-1', params)).content)
     );
     openScreen(OTHER, ['emotion']);
-    expect(await text({ gesture: 'shrug' })).toContain('No screen that can show it was connected at that moment');
+    expect(await text({ gesture: 'shrug', hold_seconds: 0.5 }))
+      .toContain('No screen that follows embody was connected at that moment');
+    await new Promise(resolve => { setTimeout(resolve, 600); });
 
     const screen = openScreen(HER, ['emotion']);
     expect(await text({ expression: 'amusement', gesture: 'laugh', hold_seconds: 0.5 }))
-      .toContain('A screen that can show it was connected at that moment');
+      .toContain('One screen that shows you was connected at that moment.');
     await her.bus.emit('agent.emotion.snapshot', {
       trigger: 'post_turn',
       vad: { valence: 0.7, arousal: 0.5, dominance: 0.2 },
@@ -198,10 +203,15 @@ describe('embodiment.action delivery', () => {
       timestamp: Date.now(),
     });
 
-    // Her choice comes first and holds for half a second. Her feeling is known
-    // to the screen in the meantime, but shows on her only after that.
-    await vi.waitFor(() => expect(screen.received).toHaveLength(3), { timeout: 5_000 });
+    // The shrug was over before this screen came. Then her choice comes first and
+    // holds for half a second. Her feeling is known to the screen in the meantime,
+    // but shows on her only after that.
+    await vi.waitFor(() => expect(screen.received).toHaveLength(4), { timeout: 5_000 });
     expect(screen.received).toEqual([
+      expect.objectContaining({
+        kind: 'embodiment.action',
+        payload: { id: expect.any(String), timestamp: expect.any(String), provenance: 'chosen', expression: 'neutral', intensity: 0, holdMs: 500 },
+      }),
       expect.objectContaining({
         kind: 'embodiment.action',
         payload: expect.objectContaining({
@@ -215,7 +225,7 @@ describe('embodiment.action delivery', () => {
       }),
     ]);
     // Unlike the snapshot, the action does not say where the feeling came from.
-    const [chosen, , automatic] = screen.received;
+    const [, chosen, , automatic] = screen.received;
     expect(JSON.stringify([chosen, automatic])).not.toContain('private-room');
   });
 
@@ -223,10 +233,10 @@ describe('embodiment.action delivery', () => {
     await stopGateway();
     startGateway(HER);
     const { bus, client } = await connectAgent();
-    expect(await client.hasEmbodimentScreen()).toBe(false);
+    expect(await client.embodimentScreens()).toBe(0);
 
     const screen = openScreen(HER, ['emotion']);
-    expect(await client.hasEmbodimentScreen()).toBe(true);
+    expect(await client.embodimentScreens()).toBe(1);
     const sent = action();
     await bus.emit('agent.embodiment.action', sent);
     await vi.waitFor(() => expect(screen.received).toHaveLength(1));
@@ -246,18 +256,18 @@ describe('embodiment.action delivery', () => {
     expect(screen.received[0]!.payload).toEqual(valid);
   });
 
-  it('tells the agent whether a screen that can show her body is connected', async () => {
+  // Anna and Ben each have a thread with her. In Ben's she must not read what Anna has open.
+  it('tells the agent how many screens show her body, and nothing else about them or about another companion', async () => {
     const her = await connectAgent(HER);
-    expect(await her.client.hasEmbodimentScreen()).toBe(false);
-
     openScreen(OTHER, ['emotion']);
     openScreen(HER, ['tool_activity']);
     openScreen(HER, ['emotion'], false);
-    expect(await her.client.hasEmbodimentScreen()).toBe(false);
+    expect(await her.client.embodimentScreens()).toBe(0);
 
-    const screen = openScreen(HER, ['emotion']);
-    expect(await her.client.hasEmbodimentScreen()).toBe(true);
-    screen.close();
-    expect(await her.client.hasEmbodimentScreen()).toBe(false);
+    const anna = openScreen(HER, ['emotion'], true, 'thread-of-anna');
+    openScreen(HER, ['emotion'], true, 'thread-of-ben');
+    expect(await her.client.embodimentScreens()).toBe(2);
+    anna.close();
+    expect(await her.client.embodimentScreens()).toBe(1);
   });
 });

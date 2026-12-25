@@ -575,8 +575,8 @@ export class GatewayClient implements
     options?: LLMProviderStreamOptions,
   ): Promise<LLMResponse> {
     // Keep one opaque fallback available even when private telemetry strips
-    // source correlation. Stream notifications still need a connection-local
-    // routing key that cannot expose the source request identifier.
+    // source correlation: the request still needs an id, and it cannot expose
+    // the source request identifier.
     const opaqueRoutingRequestId = `req-${++this.requestCounter}`;
     const contextRequestId = context.correlation?.requestId?.trim()
       || context.correlation?.icpCorrelation?.requestId.trim()
@@ -626,12 +626,16 @@ export class GatewayClient implements
       toStreamRoutingPurpose(options?.workSpec?.purpose),
     );
 
-    // Register chunk handler before sending the RPC so no chunks are missed
+    // Register chunk handler before sending the RPC so no chunks are missed.
+    // The turn's request id would not do: her reply and what a helper writes for
+    // it meanwhile share it, and the second would take the pieces of the first.
+    const streams = Boolean(callbacks?.onText || callbacks?.onFirstOutput);
+    const streamId = randomUUID();
     if (callbacks?.onText) {
-      this.chunkHandlers.set(streamRequestId, callbacks.onText);
+      this.chunkHandlers.set(streamId, callbacks.onText);
     }
     if (callbacks?.onFirstOutput) {
-      this.firstOutputHandlers.set(streamRequestId, callbacks.onFirstOutput);
+      this.firstOutputHandlers.set(streamId, callbacks.onFirstOutput);
     }
 
     try {
@@ -645,15 +649,15 @@ export class GatewayClient implements
         model,  // gateway resolves roster defaults when hint fields are unset
         provider,
         ...usageCorrelation,
-        // This ID is transport routing, not source correlation. Private calls
-        // receive the opaque connection-local ID above after their source
-        // identifiers have been collapsed.
+        // Private calls receive the opaque connection-local ID above after
+        // their source identifiers have been collapsed.
         requestId: streamRequestId,
         ...(selectionSlotKey !== undefined ? { slotKey: selectionSlotKey } : {}),
         messages: referencedMessages.messages,
         systemPrompt: context.systemPrompt,
         ...(context.promptCacheBoundaries ? { promptCacheBoundaries: context.promptCacheBoundaries } : {}),
-        stream: Boolean(callbacks?.onText || callbacks?.onFirstOutput),
+        stream: streams,
+        ...(streams ? { streamId } : {}),
         ...(context.tools?.length ? { tools: context.tools } : {}),
         ...(mcpDisclosureLineage
           ? { mcpOutboundSensitivity: mcpDisclosureLineage.effectiveSensitivity }
@@ -736,8 +740,8 @@ export class GatewayClient implements
       callbacks?.onError?.(err);
       throw err;
     } finally {
-      this.chunkHandlers.delete(streamRequestId);
-      this.firstOutputHandlers.delete(streamRequestId);
+      this.chunkHandlers.delete(streamId);
+      this.firstOutputHandlers.delete(streamId);
     }
   }
 
@@ -1811,13 +1815,13 @@ export class GatewayClient implements
     this.reverseRpcRuntime.publishCompanionEvent(params);
   }
 
-  /** Whether a screen that can show this companion's body is connected right now. */
-  async hasEmbodimentScreen(): Promise<boolean> {
-    const screen = await this.transportRuntime
-      .request<import('./protocol.js').GatewayMethods['companion.embodiment.screen'][1]>(
-        'companion.embodiment.screen', {},
+  /** How many connected screens can show this companion's body right now. */
+  async embodimentScreens(): Promise<number> {
+    const { connected } = await this.transportRuntime
+      .request<import('./protocol.js').GatewayMethods['companion.embodiment.screens'][1]>(
+        'companion.embodiment.screens', {},
       );
-    return screen.connected;
+    return connected;
   }
 
   private handleChunkNotification(params: unknown): void {

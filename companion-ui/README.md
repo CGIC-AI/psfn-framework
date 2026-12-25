@@ -241,7 +241,8 @@ build, so another page can use the same folder:
 
 ```ts
 const { createEmbodimentStage, showAvatar } = await import('./lib/embodiment/index.js');
-const stage = createEmbodimentStage(canvas, { quality: 'auto', onFailed: showText });
+// onFramed hears how much of her is in the picture, also after somebody has moved the camera.
+const stage = createEmbodimentStage(canvas, { quality: 'auto', onFailed: showText, onFramed: tellHer });
 stage.setBackdrop('apartment'); // or 'studio', or 'picture' with a Blob
 stage.setLight('evening');
 stage.setLook('anime');
@@ -483,6 +484,9 @@ sending it. There is no draft-only dictation mode.
 Browser voice follows the gateway-owned contract, capability-gated and
 fail-closed:
 
+- She can be **shown** the computer's screen or a camera
+  ([how](../docs/channels/companion-ui.md#showing-her-something)). The eye button in the
+  view with her body and the attachment menu in the chat offer it.
 - Spoken-reply **playback** is wired. When the negotiated session ceiling
   advertises the `streamed_audio` output capability, the speaker button asks for
   every reply to be read aloud; a microphone conversation is answered aloud

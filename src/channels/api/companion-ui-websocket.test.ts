@@ -1,16 +1,18 @@
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { CompanionUiWebSocketAdapter } from './companion-ui-websocket.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { CompanionEventRelay } from '../backplane/companion-relay/relay.js';
 import { encodeCompanionUiAudioChunk } from '../../shared/contracts/companion-ui-audio.js';
+import type { EmbodimentActionPayload } from '../../shared/contracts/embodiment-action.js';
 import type {
   CompanionUiAudioIngressCallbacks,
   CompanionUiAudioIngressSession,
 } from '../../boundary/gateway/companion-ui-audio-ingress.js';
+import type { CompanionUiSpeechSocket, GatewayCompanionUiSpeech } from '../../boundary/gateway/companion-ui-speech.js';
 
 const companionId = '11111111-1111-4111-8111-111111111111';
 const CONFIGURE = Buffer.from(JSON.stringify({
@@ -36,8 +38,14 @@ class FakeWebSocket extends EventEmitter {
   bufferedAmount = 0;
   sent: string[] = [];
   closeArgs: unknown[] = [];
-  pings = 0;
-  ping(_value: Buffer, _mask?: boolean, callback?: (error?: Error) => void): void { this.pings += 1; callback?.(); }
+  pings: Buffer[] = [];
+  /** The device has lost its network: it answers nothing any more, and nothing says so. */
+  vanished = false;
+  ping(value: Buffer, _mask?: boolean, callback?: (error?: Error) => void): void {
+    this.pings.push(value);
+    callback?.();
+    if (!this.vanished) this.emit('pong', value);
+  }
   send(value: string, _options?: unknown, callback?: (error?: Error) => void): void {
     this.sent.push(value);
     callback?.();
@@ -63,7 +71,7 @@ function request(overrides: Partial<IncomingMessage> = {}): IncomingMessage {
   } as IncomingMessage;
 }
 
-function fixture(options: { audio?: boolean } = {}) {
+function fixture(options: { audio?: boolean; speech?: GatewayCompanionUiSpeech } = {}) {
   const eventBus = new EventBus();
   const eventRelay = new CompanionEventRelay({
     eventBus,
@@ -79,7 +87,9 @@ function fixture(options: { audio?: boolean } = {}) {
       channel: { source: 'server', id: 'companion-ui-thread:person', companionId },
     },
     physicalCeiling: {
-      capabilities: ['text', ...(options.audio ? ['audio_input', 'speech_to_text'] : [])],
+      capabilities: [
+        'text', ...(options.audio ? ['audio_input', 'speech_to_text'] : []), ...(options.speech ? ['audio_output'] : []),
+      ],
       telemetryScopes: ['status'],
     },
     authorizationEventId: 'event-1',
@@ -102,6 +112,7 @@ function fixture(options: { audio?: boolean } = {}) {
       audioIngress,
       screenAudioTranscript,
     } : {}),
+    ...(options.speech ? { speech: options.speech } : {}),
     eventRelay,
     authorityPollMs: 60_000,
     createWebSocketServer: () => ({
@@ -113,6 +124,8 @@ function fixture(options: { audio?: boolean } = {}) {
     adapter,
     admission,
     admitBrowserSession,
+    eventBus,
+    eventRelay,
     execute,
     handleUpgrade,
     webSocket,
@@ -182,17 +195,191 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       // Common proxies cut a connection that has carried nothing for 60 seconds, some after 50.
       for (let minute = 1; minute <= 3; minute += 1) {
         await vi.advanceTimersByTimeAsync(60_000);
-        expect(built.webSocket.pings).toBeGreaterThanOrEqual(2 * minute);
+        expect(built.webSocket.pings.length).toBeGreaterThanOrEqual(2 * minute);
       }
 
       built.webSocket.close();
-      const pings = built.webSocket.pings;
+      const pings = built.webSocket.pings.length;
       await vi.advanceTimersByTimeAsync(120_000);
-      expect(built.webSocket.pings).toBe(pings);
+      expect(built.webSocket.pings).toHaveLength(pings);
     } finally {
       vi.useRealTimers();
       await built.adapter.stop();
     }
+  });
+
+  it('does not count a page that has vanished without a word as a screen that shows her, and hangs up on nobody', async () => {
+    vi.useFakeTimers();
+    const built = fixture();
+    built.admission.physicalCeiling.telemetryScopes.push('emotion');
+    try {
+      built.adapter.handleUpgrade(request(), new FakeSocket() as unknown as Duplex, Buffer.alloc(0));
+      await vi.waitFor(() => expect(built.handleUpgrade).toHaveBeenCalledOnce());
+      built.webSocket.emit('message', Buffer.from(JSON.stringify({
+        schemaVersion: 1, type: 'session.configure', eventCapabilities: ['approvals.v2', 'embodiment.v1'],
+      })), false);
+      await vi.waitFor(() => expect(built.eventRelay.embodimentScreens(companionId)).toBe(1));
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(built.eventRelay.embodimentScreens(companionId)).toBe(1);
+
+      built.webSocket.vanished = true;
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(built.eventRelay.embodimentScreens(companionId)).toBe(1);
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(built.eventRelay.embodimentScreens(companionId)).toBe(0);
+
+      // It may as well be a slow line, on which the question waits behind the sound of her voice.
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(built.webSocket.closeArgs).toEqual([]);
+      built.webSocket.emit('pong', Buffer.alloc(0));
+      expect(built.eventRelay.embodimentScreens(companionId)).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      await built.adapter.stop();
+    }
+  });
+
+  describe('a page that has left two pings unanswered', () => {
+    const MINUTE = 60_000;
+    const DANCE: EmbodimentActionPayload = {
+      id: '3f2504e0-4f89-41d3-9a0c-0305e82c3302', provenance: 'chosen', expression: 'joy', intensity: 0.7,
+      motion: 'slow-dance', holdMs: 30_000, keepMs: 10 * MINUTE, timestamp: '2026-01-02T03:04:05.000Z',
+    };
+    const WAVE: EmbodimentActionPayload = {
+      ...DANCE, id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301', motion: undefined, keepMs: undefined, gesture: 'wave', holdMs: 6_000,
+    };
+    let built: ReturnType<typeof fixture>;
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      built = fixture();
+      built.admission.physicalCeiling.telemetryScopes.push('emotion', 'tool_activity');
+      built.adapter.handleUpgrade(request(), new FakeSocket() as unknown as Duplex, Buffer.alloc(0));
+      await vi.waitFor(() => expect(built.handleUpgrade).toHaveBeenCalledOnce());
+      built.webSocket.emit('message', Buffer.from(JSON.stringify({
+        schemaVersion: 1, type: 'session.configure', eventCapabilities: ['approvals.v2', 'embodiment.v1'],
+      })), false);
+      await vi.waitFor(() => expect(built.eventRelay.embodimentScreens(companionId)).toBe(1));
+      built.webSocket.vanished = true;
+      await vi.advanceTimersByTimeAsync(50_000);
+      built.webSocket.sent = [];
+    });
+    afterEach(async () => {
+      vi.useRealTimers();
+      await built.adapter.stop();
+    });
+
+    const move = (payload: EmbodimentActionPayload) =>
+      built.eventBus.emit('companion.embodiment.action', { payload, companionId, timestamp: Date.now() });
+    /** The events the page has been sent since the last look. */
+    async function events(): Promise<{ type: string; data: unknown }[]> {
+      await vi.advanceTimersByTimeAsync(0);
+      return built.webSocket.sent.splice(0).map(frame => JSON.parse(frame)).filter(({ type }) => type === 'event').map(({ event }) => event);
+    }
+
+    it('is told no movement, which it would act out when it is over, and later what she still holds', async () => {
+      await move(WAVE);
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      await move(DANCE);
+      expect(await events()).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(4 * MINUTE);
+      built.webSocket.emit('pong', Buffer.alloc(0));
+      expect(await events()).toEqual([{ type: 'embodiment.action', data: { ...DANCE, keepMs: 6 * MINUTE } }]);
+      // From now on it hears of her as before, and only once.
+      built.webSocket.emit('pong', Buffer.alloc(0));
+      await move(WAVE);
+      expect(await events()).toEqual([{ type: 'embodiment.action', data: JSON.parse(JSON.stringify(WAVE)) }]);
+    });
+
+    it('still gets everything that nobody tells it again', async () => {
+      const data = { id: 'call-1', tool: 'shell', phase: 'started', timestamp: '2026-01-02T03:04:05.000Z' } as const;
+      await built.eventBus.emit('companion.tool.activity', {
+        payload: data, companionId, channelId: built.admission.attachment.channel.id, timestamp: Date.now(),
+      });
+      expect(await events()).toEqual([{ type: 'tool.activity', data }]);
+    });
+
+    // On a slow line its answer to the ping waits behind the sound of her voice, but its words reach her at once.
+    it('shows her again in the very turn that it asks for', async () => {
+      expect(built.eventRelay.embodimentScreens(companionId)).toBe(0);
+      const counted: number[] = [];
+      built.execute.mockImplementationOnce(async () => {
+        counted.push(built.eventRelay.embodimentScreens(companionId));
+        return { content: 'Hello!', channelId: 'server-owned-channel', inputTokens: 1, outputTokens: 1 };
+      });
+      built.webSocket.emit('message', Buffer.from(JSON.stringify({
+        schemaVersion: 1, requestId: 'wave-please', action: 'companion.interact', resource: 'conversation.interact',
+        body: { content: 'Wave to me, please' },
+      })), false);
+      await vi.waitFor(() => expect(counted).toEqual([1]));
+      await move(WAVE);
+      expect(await events()).toEqual([{ type: 'embodiment.action', data: JSON.parse(JSON.stringify(WAVE)) }]);
+    });
+  });
+
+  describe('a sentence of hers', () => {
+    let built: ReturnType<typeof fixture>;
+    let voice: CompanionUiSpeechSocket;
+    /** What has gone through, in order. */
+    let through: string[];
+    const send = (data: 'audio-init' | 'audio-end', name: string = data) => {
+      void voice.send({ type: 'text', data }).then(() => { through.push(name); });
+    };
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      through = [];
+      const open = vi.fn((socket: CompanionUiSpeechSocket) => ({ close: vi.fn(), socket }));
+      built = fixture({ speech: { available: () => true, open } as unknown as GatewayCompanionUiSpeech });
+      built.webSocket.vanished = true;
+      built.adapter.handleUpgrade(request(), new FakeSocket() as unknown as Duplex, Buffer.alloc(0));
+      await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+      [[voice]] = open.mock.calls as [[CompanionUiSpeechSocket]];
+    });
+    afterEach(async () => {
+      vi.useRealTimers();
+      await built.adapter.stop();
+    });
+
+    it('counts as sent once the page has all of it, also where it answers only the last of several pings', async () => {
+      send('audio-init');
+      send('audio-end');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(through).toEqual(['audio-init']);
+      const [behindIt] = built.webSocket.pings;
+
+      // Meanwhile the gateway asks whether anybody is there.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(built.webSocket.pings).toHaveLength(2);
+      const [, later] = built.webSocket.pings;
+      expect(later).not.toEqual(behindIt);
+      // A sign of life that answers nothing.
+      built.webSocket.emit('pong', Buffer.alloc(0));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(through).toEqual(['audio-init']);
+
+      built.webSocket.emit('pong', later);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(through).toEqual(['audio-init', 'audio-end']);
+    });
+
+    it('is not taken for a newer one, and holds up nobody once the connection has ended', async () => {
+      send('audio-end', 'first');
+      send('audio-end', 'second');
+      await vi.advanceTimersByTimeAsync(0);
+      const [first] = built.webSocket.pings;
+      built.webSocket.emit('pong', first);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(through).toEqual(['first']);
+
+      built.webSocket.close();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(through).toEqual(['first', 'second']);
+      send('audio-end', 'too late');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(through).toEqual(['first', 'second', 'too late']);
+    });
   });
 
   it('binds a continuous PCM stream to socket authority and dispatches final speech as a signed audio turn', async () => {
@@ -236,9 +423,12 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       }),
     ));
 
+    const views = [{ source: 'front_camera', jpegBase64: '/9j/AAAA' }];
+    built.webSocket.emit('message', Buffer.from(JSON.stringify({ schemaVersion: 1, type: 'session.sight', views })), false);
     built.audioIngress?.callbacks?.onPartial('hello there');
     await built.audioIngress?.callbacks?.onUtterance('hello there');
     await vi.waitFor(() => expect(built.execute).toHaveBeenCalledOnce());
+    expect(built.execute.mock.calls[0]).toMatchObject([{ page: { views } }]);
     expect(built.screenAudioTranscript).toHaveBeenCalledWith(expect.objectContaining({
       companionId,
       transcript: 'hello there',
@@ -332,12 +522,13 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       }),
     ));
 
+    const input = built.execute.mock.calls[0]?.[0] as { signal?: AbortSignal; onReplyDelta?: (text: string) => void };
+    input.onReplyDelta?.('There is ');
     built.webSocket.emit('message', Buffer.from(JSON.stringify({
       schemaVersion: 1,
       type: 'audio.interrupt',
       requestId: 'z02-stream-interrupt',
     })), false);
-    const input = built.execute.mock.calls[0]?.[0] as { signal?: AbortSignal };
     await vi.waitFor(() => expect(input.signal?.aborted).toBe(true));
     finishAction();
     await delivering;

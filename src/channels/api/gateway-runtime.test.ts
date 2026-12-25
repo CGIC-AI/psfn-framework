@@ -363,6 +363,41 @@ describe('GatewayApiRuntime', () => {
     );
   });
 
+  it('lets the answers of a turn wait under its own id, for as long as the turn runs', async () => {
+    const held = new Map<string, () => Promise<void>>();
+    const mayFinish = async () => undefined;
+    const requestAgent = vi.fn(async (_method: string, { requestId }: { requestId: string }) => {
+      expect([...held]).toEqual([[requestId, mayFinish]]);
+      throw new Error('the agent is gone');
+    });
+    const runtime = new GatewayApiRuntime({
+      requestAgent,
+      requestCompanionAgent: vi.fn(),
+      subscribeApiStream: vi.fn(() => () => {}),
+      holdAnswers: (requestId: string, wait: () => Promise<void>) => {
+        held.set(requestId, wait);
+        return () => held.delete(requestId);
+      },
+    });
+
+    await expect(runtime.handleChatCompletion({ ...createChatRequest(), mayFinish })).rejects.toThrow('the agent is gone');
+    expect(requestAgent).toHaveBeenCalledOnce();
+    expect(held.size).toBe(0);
+  });
+
+  it('listens no longer to a turn that was cancelled before it began', async () => {
+    const unsubscribe = vi.fn();
+    const runtime = new GatewayApiRuntime({
+      requestAgent: vi.fn(async () => ({ cancelled: false })),
+      requestCompanionAgent: vi.fn(),
+      subscribeApiStream: vi.fn(() => unsubscribe),
+    });
+    await expect(runtime.handleChatCompletion({
+      ...createChatRequest(), onDelta: vi.fn(), signal: AbortSignal.abort('withdrawn'),
+    })).resolves.toMatchObject({ ok: false, error: { type: 'request_cancelled' } });
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it('routes authenticated satellite HTTP chat through shared response arbitration', async () => {
     const primary = createCompanionId('11111111-1111-4111-8111-111111111111');
     const requestAgent = vi.fn();

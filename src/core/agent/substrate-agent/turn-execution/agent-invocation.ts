@@ -36,10 +36,11 @@ import {
   readActiveTurnToolSchemas,
 } from '../turn-tool-context.js';
 import {
-  buildRuntimeDatetimeAnchorRetryPrompt,
   buildRuntimeDatetimeContradictionSystemNote,
+  buildRuntimeDatetimeCorrectionNote,
   buildRuntimeDatetimeDetectionContext,
   detectRuntimeDatetimeContradiction,
+  isDoubtAboutSomethingElse,
 } from '../runtime-datetime-contradiction-guard.js';
 import { resolveAppearanceContextFromTemplateVariables } from '../runtime-context.js';
 import { RUNTIME_FALLBACK_NOTICE_TEMPLATES } from '../../../../shared/runtime-fallback-provenance.js';
@@ -65,6 +66,7 @@ import {
   buildPseudoToolCallCorrectionNote,
   detectPseudoToolCalls,
   PSEUDO_TOOL_CALL_CORRECTION,
+  takeStreamedText,
 } from '../../pseudo-tool-call-guard.js';
 import {
   buildMissingImageToolCorrectionContent,
@@ -97,6 +99,10 @@ NonNullable<AgentResponse['metadata']['diagnostics']>['runtimeContradiction']
 export interface AgentInvocationMutableState {
   turnMessages: AgentMessage[];
   turnStartMessageIndex: number | null;
+  /** A call to one of these that the model writes as text is not shown to anybody. */
+  registeredToolNames: readonly string[];
+  /** What a reader has seen of the first run's words, once it has ended. Any other run corrects it. */
+  firstReply?: string;
 }
 
 export interface AgentInvocationResult {
@@ -599,6 +605,7 @@ export async function invokeAgentForTurn(input: {
     ...activeTools.map(tool => tool.name),
     ...CANONICAL_FIRST_PARTY_TOOL_SURFACES.map(tool => tool.name),
   ])];
+  mutableState.registeredToolNames = registeredToolNames;
   if (turnSnapshot.plan) {
     // Bind resolved tool definitions to the assembled context plan before the
     // snapshot is (re-)emitted and persisted. The current message is supplied
@@ -704,7 +711,13 @@ export async function invokeAgentForTurn(input: {
     historyMessages,
     enforceUntrustedCompactionGuard(providerSystemPrompt),
   );
-  mutableState.turnStartMessageIndex = runtime.agent.state.messages.length;
+  const turnStartMessageIndex = runtime.agent.state.messages.length;
+  mutableState.turnStartMessageIndex = turnStartMessageIndex;
+  // A correction goes on with the messages of the turn. One that is stopped half-way has done its work all the same.
+  const exitCorrection = (): void => {
+    runtime.clearActiveTurnContext();
+    mutableState.turnMessages = runtime.agent.state.messages.slice(turnStartMessageIndex);
+  };
   if (turnSnapshot.promptContext?.providerObservability?.providerWireMessages) {
     // Live captures always carry the wire messages (prompt-assembly seeds them
     // from the serialized plan). Preserve absence rather than coercing to [].
@@ -794,7 +807,7 @@ export async function invokeAgentForTurn(input: {
       ),
     });
   } catch (error) {
-    if (!isVisionTurn) {
+    if (!isVisionTurn || runtime.calledOff.aborted) {
       throw error;
     }
     const errorMessage = sanitizeDiagnosticText(toErrorMessage(error));
@@ -829,7 +842,9 @@ export async function invokeAgentForTurn(input: {
   responseModel = runtimeFallbackModel ?? runtime.agent.state.model.id;
   firstTokenAt = providerFirstOutputAt;
 
-  responseText = runtime.extractResponseText();
+  const firstReply = runtime.extractResponseText();
+  responseText = firstReply;
+  mutableState.firstReply = runtime.extractResponseText(text => takeStreamedText(text, registeredToolNames));
   const runtimeContradictionDetection = detectRuntimeDatetimeContradiction(
     buildRuntimeDatetimeDetectionContext({
       plan: turnSnapshot.plan,
@@ -850,7 +865,7 @@ export async function invokeAgentForTurn(input: {
     runtimeContradictionDiagnostics = {
       runtimeContradiction: runtimeContradictionDiagnostic,
     };
-    log.warn('Runtime datetime contradiction detected; retrying with strengthened anchor', {
+    log.warn('Runtime datetime contradiction detected; sending one corrective prompt', {
       channelId: message.channelId,
       matchedSignals: runtimeContradictionDetection.matchedSignals,
     });
@@ -863,14 +878,6 @@ export async function invokeAgentForTurn(input: {
       attempts: 1,
       timestamp: Date.now(),
     });
-
-    const preRetryTurnUsage = turnUsage;
-    const strengthenedSystemPrompt = buildRuntimeDatetimeAnchorRetryPrompt(providerSystemPrompt);
-    replaceAgentTranscript(
-      runtime.agent,
-      historyMessages,
-      enforceUntrustedCompactionGuard(strengthenedSystemPrompt),
-    );
 
     await runCorrectivePromptLifecycle({
       bridge: runtime.bridge,
@@ -894,26 +901,17 @@ export async function invokeAgentForTurn(input: {
         toolTurnOutcome.intent,
         turnSessionIdentity,
       ),
-      exitActiveTurn: () => runtime.clearActiveTurnContext(),
-      invokePrompt: () => runtime.agent.prompt(currentPromptMessage),
+      exitActiveTurn: exitCorrection,
+      invokePrompt: () => runtime.agent.prompt(buildRuntimeDatetimeCorrectionNote(firstReply)),
       runWithVisionTurnTimeout,
     });
 
     mutableState.turnMessages = runtime.agent.state.messages.slice(mutableState.turnStartMessageIndex);
-    const retryTurnUsage = runtime.accumulateTurnUsage(mutableState.turnMessages);
-    turnUsage = {
-      inputTokens: preRetryTurnUsage.inputTokens + retryTurnUsage.inputTokens,
-      outputTokens: preRetryTurnUsage.outputTokens + retryTurnUsage.outputTokens,
-      cacheReadTokens: preRetryTurnUsage.cacheReadTokens + retryTurnUsage.cacheReadTokens,
-      llmCalls: preRetryTurnUsage.llmCalls + retryTurnUsage.llmCalls,
-      toolCalls: preRetryTurnUsage.toolCalls + retryTurnUsage.toolCalls,
-      contextUtilization: Math.max(preRetryTurnUsage.contextUtilization, retryTurnUsage.contextUtilization),
-      ...(preRetryTurnUsage.estimatedCostUsd !== undefined || retryTurnUsage.estimatedCostUsd !== undefined
-        ? { estimatedCostUsd: (preRetryTurnUsage.estimatedCostUsd ?? 0) + (retryTurnUsage.estimatedCostUsd ?? 0) }
-        : {}),
-    };
+    turnUsage = runtime.accumulateTurnUsage(mutableState.turnMessages);
     responseModel = runtime.agent.state.model.id;
-    responseText = runtime.extractResponseText();
+    const correctedReply = runtime.extractResponseText();
+    // Silence takes nothing back: the reply has been seen and heard, and stands.
+    responseText = correctedReply.trim() ? correctedReply : firstReply;
 
     const retryContradictionDetection = detectRuntimeDatetimeContradiction(
       buildRuntimeDatetimeDetectionContext({
@@ -922,7 +920,11 @@ export async function invokeAgentForTurn(input: {
       }),
       responseText,
     );
-    if (retryContradictionDetection.contradictionDetected) {
+    if (retryContradictionDetection.contradictionDetected && !isDoubtAboutSomethingElse({
+      firstReply,
+      correctedReply: responseText,
+      matchedSignals: retryContradictionDetection.matchedSignals,
+    })) {
       runtimeContradictionDiagnostic = {
         ...runtimeContradictionDiagnostic,
         attempts: 2,
@@ -1004,7 +1006,7 @@ export async function invokeAgentForTurn(input: {
         toolTurnOutcome.intent,
         turnSessionIdentity,
       ),
-      exitActiveTurn: () => runtime.clearActiveTurnContext(),
+      exitActiveTurn: exitCorrection,
       invokePrompt: () => runtime.agent.prompt(correctiveNote),
       runWithVisionTurnTimeout,
     });
@@ -1106,7 +1108,7 @@ export async function invokeAgentForTurn(input: {
         toolTurnOutcome.intent,
         turnSessionIdentity,
       ),
-      exitActiveTurn: () => runtime.clearActiveTurnContext(),
+      exitActiveTurn: exitCorrection,
       invokePrompt: () => runtime.agent.prompt(correctiveNote),
       runWithVisionTurnTimeout,
     });
@@ -1221,6 +1223,7 @@ export async function invokeAgentForTurn(input: {
         });
       }
     } catch (error) {
+      if (runtime.calledOff.aborted) throw error;
       const sanitizedRecoveryError = sanitizeDiagnosticText(toErrorMessage(error));
       recoveryErrorMessage = VISION_RECOVERY_FAILURE_DIAGNOSTIC;
       log.warn('Vision recovery replay failed; applying runtime fallback reply', {

@@ -11,6 +11,7 @@ import {
 import type { ComposerController } from './composer-controller.js';
 import { AttachmentMenu } from './context-layers.js';
 import { ReadAloudButton } from './read-aloud-button.js';
+import type { SightController } from './use-sight.js';
 
 export function Composer({
   canSend,
@@ -24,6 +25,7 @@ export function Composer({
   onToggleMic,
   readAloud,
   onToggleReadAloud,
+  sight,
   targetLabel,
 }: {
   canSend: boolean;
@@ -38,6 +40,8 @@ export function Composer({
   readAloud: boolean;
   /** Undefined where she has no voice. */
   onToggleReadAloud?: (() => void) | undefined;
+  /** Undefined where she cannot look. */
+  sight?: SightController | undefined;
   targetLabel?: string;
 }) {
   function submit(event?: FormEvent<HTMLFormElement>) {
@@ -66,7 +70,9 @@ export function Composer({
         >
           <Plus aria-hidden />
         </button>
-        {controller.attachmentMenuOpen && <AttachmentMenu />}
+        {controller.attachmentMenuOpen && (
+          <AttachmentMenu sight={sight} onChosen={() => { controller.setAttachmentMenuOpen(false); }} />
+        )}
       </div>
       <textarea
         ref={controller.inputRef}

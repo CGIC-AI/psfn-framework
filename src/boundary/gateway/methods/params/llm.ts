@@ -168,6 +168,7 @@ export const llmMethodParamDecoders = {
   'llm.chat': gatewayDecoder('llm.chat', strictObject({
     ...llmCommon,
     stream: optionalBoolean,
+    streamId: optionalCanonicalUuid(),
     tools: Type.Optional(Type.Array(toolSchema)),
     mcpOutboundSensitivity: Type.Optional(enumSchema([
       'public', 'personal', 'intimate', 'confidential',

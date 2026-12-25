@@ -621,7 +621,7 @@ export function neutralizeUntrustedDelimiters(
 ): { text: string; collisions: number } {
   let collisions = 0;
   const neutralized = text.replace(
-    /<\s*\/?\s*untrusted_content\b[^<>]*>?/giu,
+    /<\s*(?:\/\s*)?untrusted_content\b[^<>]*>?/giu,
     () => {
       collisions += 1;
       return '[delimiter-collision-removed]';

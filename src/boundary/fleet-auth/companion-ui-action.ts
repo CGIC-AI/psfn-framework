@@ -6,6 +6,8 @@ import type { FleetAuthAction } from '../../system/config/fleet-auth-config.js';
 import type { CompiledGardenRequestTarget } from './request-capability-target.js';
 import type { GardenRouteAuthorization } from './garden-route-authorization.js';
 import { FLEET_AUTH_ACTION_BASE_ROLE } from './role-action-policy.js';
+import { parseCompanionScreen, type CompanionScreen } from '../../shared/contracts/companion-screen.js';
+import { parseCompanionViews, type CompanionView } from '../../shared/contracts/companion-sight.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
@@ -137,6 +139,8 @@ export interface CompanionUiSessionConfigureFrame {
   readonly embodiment: boolean;
   /** The page wants to hear her replies (granted only where the gateway can speak). */
   readonly speech: boolean;
+  /** How the page shows her, if it says so. */
+  readonly screen?: CompanionScreen;
 }
 
 export interface CompanionUiPhysicalCapabilityCeiling {
@@ -148,14 +152,15 @@ export interface CompanionUiPhysicalCapabilityCeiling {
  * Physical ceiling of a session: an operator key or a signed-in browser. No
  * device stands behind it, so no device telemetry. The gateway hears and speaks
  * only where it has a provider for it; an agent, which cannot know that, allows
- * both.
+ * both. `avatar` tells a page that this gateway takes a description of its
+ * screen: one that does not list it refuses the whole frame.
  */
 export function companionUiDeviceFreeCeiling(
   audio: Readonly<{ hears: boolean; speaks: boolean }>,
 ): CompanionUiPhysicalCapabilityCeiling {
   return physicalCeiling(
     [
-      'text', 'vision', 'image_upload', 'touch',
+      'text', 'vision', 'image_upload', 'touch', 'avatar',
       ...(audio.hears ? ['audio_input', 'speech_to_text'] as const : []),
       ...(audio.speaks ? ['audio_output'] as const : []),
     ],
@@ -309,7 +314,7 @@ export function parseCompanionUiSessionConfigureFrame(
     return deny();
   }
   if (!isRecord(value) || value.type !== 'session.configure') return undefined;
-  if (!hasExactKeys(value, ['schemaVersion', 'type', 'eventCapabilities'])
+  if (!hasExactKeys(value, ['schemaVersion', 'type', 'eventCapabilities'], ['screen'])
     || value.schemaVersion !== 1
     || !Array.isArray(value.eventCapabilities)) {
     deny();
@@ -323,15 +328,47 @@ export function parseCompanionUiSessionConfigureFrame(
     || order.some((position, index) => position < 0 || (index > 0 && position <= order[index - 1]!))) {
     deny();
   }
+  const embodiment = optional.includes(COMPANION_EMBODIMENT_CAPABILITY);
   return Object.freeze({
     schemaVersion: 1,
     type: 'session.configure',
     eventCapabilities: Object.freeze([COMPANION_APPROVALS_V2_CAPABILITY] as const),
     replyDeltas: optional.includes(COMPANION_UI_REPLY_DELTAS_CAPABILITY),
     threadHistory: optional.includes(COMPANION_UI_THREAD_HISTORY_CAPABILITY),
-    embodiment: optional.includes(COMPANION_EMBODIMENT_CAPABILITY),
+    embodiment,
     speech: optional.includes(COMPANION_UI_SPEECH_CAPABILITY),
+    ...(value.screen !== undefined ? { screen: embodiment ? describedScreen(value.screen) : deny() } : {}),
   });
+}
+
+function describedScreen(value: unknown): CompanionScreen {
+  try {
+    return parseCompanionScreen(value);
+  } catch {
+    return deny();
+  }
+}
+
+/**
+ * What the person lets their companion see, ahead of the message it belongs to.
+ * Undefined for any other frame. A page sends one only to a gateway that lists
+ * `avatar`: an older one refuses it.
+ */
+export function parseCompanionUiSightFrame(rawBody: Uint8Array): readonly CompanionView[] | undefined {
+  if (rawBody.byteLength === 0 || rawBody.byteLength > COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes) deny();
+  let value: unknown;
+  try {
+    value = JSON.parse(Buffer.from(rawBody).toString('utf8')) as unknown;
+  } catch {
+    return deny();
+  }
+  if (!isRecord(value) || value.type !== 'session.sight') return undefined;
+  if (!hasExactKeys(value, ['schemaVersion', 'type', 'views']) || value.schemaVersion !== 1) deny();
+  try {
+    return parseCompanionViews(value.views);
+  } catch {
+    return deny();
+  }
 }
 
 function authorizationFor(resource: CompanionUiActionResource): GardenRouteAuthorization {

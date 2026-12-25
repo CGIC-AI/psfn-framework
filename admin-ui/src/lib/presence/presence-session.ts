@@ -17,6 +17,8 @@ import {
 } from '$companion/stream/hub-stream.js';
 import { withFleetSessionRequestLock } from '$lib/api/fleet-session';
 import { COMPANION_UI_SPEECH_CAPABILITY } from '../../../../src/shared/contracts/companion-relay.js';
+import type { CompanionScreen } from '../../../../src/shared/contracts/companion-screen.js';
+import type { ScenePicks } from '$companion/embodiment/scene.js';
 import { heardOf, phaseOf, subtitleOf, type PresenceLink, type PresencePhase } from './view';
 
 const RETRY_FIRST_MS = 500;
@@ -35,6 +37,8 @@ const DENIED = { code: 4403, reason: 'action denied' };
 export interface PresenceView {
   readonly phase: PresencePhase;
   readonly movements: HubStreamState['movements'];
+  /** The room and the light she has picked herself, which count until somebody picks others. */
+  readonly picks: ScenePicks;
   readonly heard: string | null;
   readonly subtitle: string | null;
   readonly microphone: 'off' | 'asking' | 'on' | 'unavailable';
@@ -117,6 +121,7 @@ export class PresenceSession {
   private refused = false;
 
   private bodyShown = false;
+  private screen: CompanionScreen | null = null;
   private capture: Capture | null = null;
   private microphone: 'off' | 'asking' | 'on' = 'off';
   private readonly wakeLock = new ScreenWakeLockController();
@@ -153,6 +158,12 @@ export class PresenceSession {
   setBodyShown(shown: boolean): void {
     this.bodyShown = shown;
     this.store?.setBodyShown(shown);
+  }
+
+  /** How she is shown here. She is told while she is in sight. */
+  setScreen(screen: CompanionScreen): void {
+    this.screen = screen;
+    this.store?.setScreen(screen);
   }
 
   /** False when it could not be sent; the words stay with the person then. */
@@ -268,6 +279,7 @@ export class PresenceSession {
       const store = new HubStreamStore(client);
       this.client = client;
       this.store = store;
+      store.setScreen(this.screen);
       store.setBodyShown(this.bodyShown);
       store.setSpeechWanted(this.speech === 'on' || this.speech === 'asking' ? 'always' : 'never');
       await store.connect();
@@ -417,6 +429,7 @@ export class PresenceSession {
     this.onChange({
       phase,
       movements: this.link === 'open' ? this.stream.movements : [],
+      picks: { backdrop: this.stream.chosenBackdrop, light: this.stream.chosenLight },
       heard: heardOf(this.stream, phase),
       subtitle: subtitle?.text ?? null,
       microphone: this.link === 'open' && !this.mayListen() ? 'unavailable' : this.microphone,

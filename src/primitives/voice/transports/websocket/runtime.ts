@@ -1,3 +1,4 @@
+import { createSpokenTextStream, spokenText } from '../../spoken-text.js';
 import { createComponentLogger } from '../../../../shared/logger.js';
 import { toError } from '../../../../shared/utils/errors.js';
 import { classifyVoiceControlIntent, type VoiceControlIntent } from '../../control-intent.js';
@@ -87,6 +88,13 @@ function isAbortLikeError(error: unknown): boolean {
 
 function toSessionKey(transportSession: WebSocketVoiceSession, frameSessionId: string): string {
   return `${transportSession.connectionId}:${frameSessionId}`;
+}
+
+/** What is said of a reply that is still being written: no actions, markup or addresses. */
+async function* spokenSegments(segments: WebSocketVoiceAssistantStream['segments']): AsyncGenerator<string> {
+  const spoken = createSpokenTextStream();
+  for await (const segment of segments) yield spoken.push(segment.text);
+  yield spoken.flush();
 }
 
 export class WebSocketVoiceRuntime {
@@ -376,7 +384,7 @@ export class WebSocketVoiceRuntime {
         await this.streamAssistantPlayback(state, stream);
       } else {
         const assistantText = this.security.validateTtsInputText(
-          await this.runStage(
+          spokenText(await this.runStage(
             'llm',
             (stageSignal) => this.onAssistantTurn({
               transportSession,
@@ -385,7 +393,7 @@ export class WebSocketVoiceRuntime {
               signal: stageSignal,
             }),
             state.abortController.signal,
-          ),
+          )),
         );
 
         this.throwIfInterrupted(state);
@@ -537,6 +545,8 @@ export class WebSocketVoiceRuntime {
 
         const text = this.security.validateTranscriptText(chunk.text);
         if (text.length === 0) {
+          // Its guess was no word: a cough, a door.
+          if (chunk.type === 'partial') state.lastPartialTranscript = '';
           continue;
         }
 
@@ -627,12 +637,12 @@ export class WebSocketVoiceRuntime {
     let seq = 0;
     // mmo9.7.5: accumulate spoken segments so a later "repeat"
     // control can replay the whole utterance locally (no model turn).
-    const spokenSegments: string[] = [];
-    for await (const segment of stream.segments) {
+    const said: string[] = [];
+    for await (const written of spokenSegments(stream.segments)) {
       this.throwIfInterrupted(state);
-      const text = this.security.validateTtsInputText(segment.text);
+      const text = this.security.validateTtsInputText(written);
       if (text.length === 0) continue;
-      spokenSegments.push(text);
+      said.push(text);
 
       await this.synthesizeTts(state, text, async (audio) => {
         totalBytes = this.security.validateTtsAudioChunk(audio, totalBytes);
@@ -646,7 +656,7 @@ export class WebSocketVoiceRuntime {
       this.throwIfInterrupted(state);
     }
 
-    const spoken = spokenSegments.join(' ').trim();
+    const spoken = said.join(' ').trim();
     if (spoken.length > 0) {
       this.lastAssistantUtterance.set(state.transportSession.connectionId, spoken);
     }

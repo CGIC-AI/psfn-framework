@@ -13,6 +13,7 @@ const LIBRARY: readonly MotionInfo[] = [
   { id: 'mood-joy', kind: 'mood', expression: 'joy', loop: false, duration: 5 },
   { id: 'mood-anger', kind: 'mood', expression: 'anger', loop: false, duration: 3 },
 ];
+const DANCE: MotionInfo = { id: 'dance', kind: 'gesture', gesture: 'celebrate', loop: true, duration: 4 };
 
 /** Chance that always picks the first of several. */
 const FIRST = () => 0;
@@ -136,9 +137,8 @@ describe('director', () => {
   });
 
   it('plays the motion she names: once, or for as long as she holds it', () => {
-    const dance: MotionInfo = { id: 'dance', kind: 'gesture', gesture: 'celebrate', loop: true, duration: 4 };
     const twirl: MotionInfo = { id: 'twirl', kind: 'gesture', gesture: 'celebrate', loop: false, duration: 3 };
-    const subject = director([...LIBRARY, dance, twirl]);
+    const subject = director([...LIBRARY, DANCE, twirl]);
     subject.act(action({ motion: 'twirl', holdMs: 9000 }));
     run(subject, 1);
     expect(main(subject)).toBe('twirl');
@@ -231,6 +231,74 @@ describe('director', () => {
     expect(subject.wish).toEqual({ ears: null, tail: null, twitches: 0 });
   });
 
+  it('ends a hold on time, also when nobody has seen the greater part of it', () => {
+    const subject = director([...LIBRARY, DANCE]);
+    subject.act(action({ motion: 'dance', expression: 'love', intensity: 1, tail: 'wag', holdMs: 30_000, keepMs: 300_000 }));
+    run(subject, 30);
+    subject.skip(210);
+    run(subject, 59);
+    expect(main(subject)).toBe('dance');
+    expect(subject.moods.weights()).toEqual(new Map([['love', 1]]));
+    subject.skip(1);
+    run(subject, 1);
+    expect(main(subject)).toBe('idle-1');
+    expect(subject.moods.weights().size).toBe(0);
+    expect(subject.wish.tail).toBeNull();
+  });
+
+  it('does not finish a motion that was over while nobody saw her', () => {
+    const subject = director();
+    subject.act(action({ expression: 'joy', pose: 'mood', holdMs: 6000 }));
+    run(subject, 1);
+    expect(main(subject)).toBe('mood-joy');
+    subject.skip(5);
+    run(subject, STEP);
+    expect(main(subject)).toBe('idle-1');
+  });
+
+  it('does not begin what waited its turn when that would be over as well by the time somebody sees her again', () => {
+    const subject = director();
+    subject.act(action({ gesture: 'nod' }));
+    subject.act(action({ gesture: 'head_shake' }));
+    subject.act(action({ gesture: 'wave', expression: 'joy', pose: 'mood', holdMs: 30_000, keepMs: 600_000 }));
+    run(subject, 0.5);
+    expect([main(subject), subject.headGesture?.gesture]).toEqual(['gesture-wave', 'nod']);
+    subject.skip(60);
+    run(subject, STEP);
+    expect([main(subject), subject.headGesture]).toEqual(['idle-1', null]);
+  });
+
+  it.each([
+    ['every picture comes a little late', STEP, 0.002],
+    ['only one picture a second is drawn', 0.1, 0.9],
+    ['somebody looks away for a moment', STEP, 0, 1],
+  ])('still takes a posture after a gesture when %s', (_case, drawn, late, away = 0) => {
+    const subject = director();
+    subject.act(action({ gesture: 'wave', expression: 'joy', pose: 'mood', holdMs: 30_000 }));
+    subject.skip(away);
+    const seen = new Set<string | undefined>();
+    for (let time = 0; time < 12; time += drawn + late) {
+      subject.skip(late);
+      subject.advance(drawn);
+      seen.add(main(subject));
+    }
+    expect([...seen]).toEqual(['gesture-wave', 'mood-joy', 'idle-1']);
+  });
+
+  it('dances as soon as the dance has arrived, for what is left of the hold', () => {
+    const subject = director();
+    subject.act(action({ motion: 'dance', holdMs: 9000 }));
+    run(subject, 4);
+    expect(main(subject)).toBe('idle-1');
+    subject.addMotion(DANCE);
+    run(subject, 1);
+    expect(main(subject)).toBe('dance');
+    run(subject, 3.9);
+    expect(main(subject)).toBe('dance');
+    run(subject, 0.2);
+    expect(main(subject)).toBe('idle-1');
+  });
+
   it('counts a twitch once, also when a connection that came back brings the action again', () => {
     const subject = director();
     const twitch = action({ ears: 'twitch' });
@@ -238,6 +306,19 @@ describe('director', () => {
     subject.act(action());
     expect(subject.act(twitch)).toBe(false);
     expect(subject.wish).toEqual({ ears: null, tail: null, twitches: 1 });
+  });
+
+  // The relay tells an old light again under its old id, just before what she holds.
+  it('goes on with what she holds when it hears again of a light from the beginning of a long evening', () => {
+    const subject = director([...LIBRARY, DANCE]);
+    const light = action({ light: 'evening', holdMs: 500 });
+    subject.act(light);
+    for (let count = 0; count < 1000; count += 1) subject.act(action({ provenance: 'automatic' }));
+    subject.act(action({ motion: 'dance', holdMs: 30_000, keepMs: 300_000 }));
+    run(subject, 2);
+    expect(subject.act(light)).toBe(false);
+    run(subject, 3);
+    expect(main(subject)).toBe('dance');
   });
 
   it('keeps how she feels on her face, more lightly, and returns to it from what she chose', () => {
@@ -289,14 +370,19 @@ describe('director', () => {
     expect(main(subject)).toBe('talking-1');
   });
 
-  it('nods and shakes the head itself when there is no motion for it', () => {
-    const subject = director();
+  it('nods and shakes with the head alone, so that her hands go on with what they do', () => {
+    const subject = director([...LIBRARY, { id: 'gesture-head_shake', kind: 'gesture', gesture: 'head_shake', loop: false, duration: 2 }]);
     subject.act(action({ gesture: 'head_shake' }));
     run(subject, 0.7);
     expect(subject.headGesture?.gesture).toBe('head_shake');
     expect(subject.headGesture?.progress).toBeCloseTo(0.5, 1);
     expect(main(subject)).toBe('idle-1');
     run(subject, 0.8);
+    expect(subject.headGesture).toBeNull();
+    // The whole body, only by its name.
+    subject.act(action({ motion: 'gesture-head_shake' }));
+    run(subject, 0.7);
+    expect(main(subject)).toBe('gesture-head_shake');
     expect(subject.headGesture).toBeNull();
   });
 

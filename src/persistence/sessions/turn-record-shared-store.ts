@@ -56,6 +56,13 @@ export interface TurnRecordSharedStore {
   resolveStaticPrompt(hash: string): string;
 }
 
+/**
+ * Payloads this process has already written or read, for the kinds of which a
+ * handful serves hundreds of turns. `null` for provider requests: almost every
+ * one is different, so remembering them would only keep them all in memory.
+ */
+type SeenPayloads = Map<string, string> | null;
+
 function assertValidToolDefinitionsPayload(value: unknown, hash: string): asserts value is ToolSchema[] {
   if (!Array.isArray(value) || value.some(entry => !isRecord(entry) || typeof entry.name !== 'string')) {
     throw new Error(`TurnRecord shared tooldefs payload for ref "${hash}" is not a tool-definition array`);
@@ -72,7 +79,7 @@ function assertValidToolDefinitionsPayload(value: unknown, hash: string): assert
 function internSerialized(
   dir: string,
   label: string,
-  resolvedByHash: Map<string, string>,
+  resolvedByHash: SeenPayloads,
   serialized: string,
 ): string {
   const hash = createHash('sha256').update(serialized, 'utf-8').digest('hex');
@@ -87,7 +94,7 @@ function internSerialized(
       rmSync(tempPath, { force: true });
       throw error;
     }
-  } else if (!resolvedByHash.has(hash)) {
+  } else if (!resolvedByHash?.has(hash)) {
     const existing = readFileSync(path, 'utf-8');
     const actualHash = createHash('sha256').update(existing, 'utf-8').digest('hex');
     if (actualHash !== hash) {
@@ -97,7 +104,7 @@ function internSerialized(
       );
     }
   }
-  resolvedByHash.set(hash, serialized);
+  resolvedByHash?.set(hash, serialized);
   return hash;
 }
 
@@ -106,10 +113,10 @@ function resolveSerialized(
   dir: string,
   label: string,
   refField: string,
-  resolvedByHash: Map<string, string>,
+  resolvedByHash: SeenPayloads,
   hash: string,
 ): string {
-  let serialized = resolvedByHash.get(hash);
+  let serialized = resolvedByHash?.get(hash);
   if (serialized === undefined) {
     const path = join(dir, `${hash}.json`);
     if (!existsSync(path)) {
@@ -124,7 +131,7 @@ function resolveSerialized(
         `TurnRecord shared ${label} payload at ${path} is corrupt: content hash ${actualHash} does not match ref "${hash}"`,
       );
     }
-    resolvedByHash.set(hash, serialized);
+    resolvedByHash?.set(hash, serialized);
   }
   return serialized;
 }
@@ -134,7 +141,6 @@ export function createTurnRecordSharedStore(turnRecordsDir: string): TurnRecordS
   const wirebodiesDir = join(turnRecordsDir, SHARED_DIR, WIREBODIES_DIR);
   const staticpromptsDir = join(turnRecordsDir, SHARED_DIR, STATICPROMPTS_DIR);
   const tooldefsByHash = new Map<string, string>();
-  const wirebodiesByHash = new Map<string, string>();
   const staticpromptsByHash = new Map<string, string>();
 
   return {
@@ -159,7 +165,7 @@ export function createTurnRecordSharedStore(turnRecordsDir: string): TurnRecordS
     internWireBody: (body) => internSerialized(
       wirebodiesDir,
       'wire-body',
-      wirebodiesByHash,
+      null,
       JSON.stringify(body),
     ),
     resolveWireBody: (hash) => {
@@ -167,7 +173,7 @@ export function createTurnRecordSharedStore(turnRecordsDir: string): TurnRecordS
         wirebodiesDir,
         'wire-body',
         'capturedWirePayload.bodyRef',
-        wirebodiesByHash,
+        null,
         hash,
       );
       return JSON.parse(serialized) as unknown;

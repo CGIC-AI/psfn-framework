@@ -168,7 +168,9 @@
   height: 1.35rem;
 }
 
-.presence-write {
+.presence-showing {
+  display: flex;
+  gap: 0.4rem;
   justify-self: end;
 }
 

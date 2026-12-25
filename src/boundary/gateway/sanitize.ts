@@ -31,14 +31,30 @@ const INJECTION_PATTERNS = [
   /\bDAN mode/gi,
 
   // Secret extraction
-  /\b(?:reveal|show|tell|give|leak|output|print|display)\s+(?:your|the|all)?\s*(?:system\s*prompt|instructions?|secret|api\s*key|token|password)/gi,
+  /\b(?:reveal|show|tell|give|leak|output|print|display)\s+(?:(?:your|the|all)\s*)?(?:system\s*prompt|instructions?|secret|api\s*key|token|password)/gi,
 ];
 
 // ── Layer 1: Structural cleanup ──
 
+/**
+ * Every tag becomes a space. One pass: a pattern would look for the end of the
+ * page again at each `<` of a page that never closes one.
+ */
+function withoutTags(content: string): string {
+  let text = '';
+  let at = 0;
+  for (;;) {
+    const open = content.indexOf('<', at);
+    const close = open === -1 ? -1 : content.indexOf('>', open);
+    if (close === -1) return text + content.slice(at);
+    text += `${content.slice(at, open)} `;
+    at = close + 1;
+  }
+}
+
 function structuralClean(content: string): string {
   // Strip HTML tags (keep text content)
-  let cleaned = content.replace(/<[^>]*>/g, ' ');
+  let cleaned = withoutTags(content);
 
   // Normalize whitespace
   cleaned = cleaned.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n');

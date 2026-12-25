@@ -9,7 +9,7 @@ export interface VoicePlaybackPresentation {
   readonly mouthOpen: boolean;
   /**
    * She is speaking: a clip plays, or the next one is on its way. Quiet passages
-   * and the gap between two clips count, so that she can be interrupted there.
+   * and the gap between two clips count, so that she can be stopped there.
    */
   readonly active: boolean;
   /** Hears everything she says, for a mouth that follows the sound itself. Null until she may speak. */

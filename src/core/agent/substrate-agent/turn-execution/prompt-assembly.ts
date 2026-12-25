@@ -58,6 +58,7 @@ import type { TurnRetrievalTelemetryRecord } from '../../../turns/observability.
 import { detectTurnObservabilityWarnings } from '../../../turns/observability-warnings.js';
 import type { TurnSnapshot } from '../../../turns/snapshot.js';
 import { buildFatiguePromptAlert } from '../../fatigue/runtime-enforcement.js';
+import { withoutSight } from '../../../embodiment/sight.js';
 import {
   buildHumanAttentionBoundaryAlert,
   type HumanAttentionPressureEvent,
@@ -411,6 +412,7 @@ export async function assembleTurnPrompt(input: {
   );
   const runtimeContextWithFatigue = [
     runtimeContext,
+    await runtime.sight?.contextBlock(message.id) ?? '',
     buildFatiguePromptAlert(fatigue),
     buildHumanAttentionBoundaryAlert(humanAttentionPressure),
   ].map(section => section.trim()).filter(Boolean).join('\n\n');
@@ -570,9 +572,10 @@ export async function assembleTurnPrompt(input: {
   const fullPrompt = renderPromptPlanAssembledPrompt({ blocks: planBlocks });
   // Preserve this exact canonical identity/policy/runtime boundary for
   // background deliberation. Session memories, prior chat, completion notices,
-  // and the turn's provider-only datetime anchor deliberately stay out.
+  // what she was shown, and the turn's provider-only datetime anchor
+  // deliberately stay out.
   if (promptMode === 'default') {
-    runtime.captureAuthoritativeSystemPrompt?.(fullPrompt);
+    runtime.captureAuthoritativeSystemPrompt?.(withoutSight(fullPrompt));
   }
 
   const contextStageStart = Date.now();

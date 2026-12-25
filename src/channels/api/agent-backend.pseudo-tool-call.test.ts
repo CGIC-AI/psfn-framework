@@ -53,7 +53,11 @@ describe('a tool call written as reply text, while the reply is streamed', () =>
       segmenter: { minSegmentLength: 8, maxBufferLength: 240 },
     });
     const spoken: string[] = [];
-    for await (const segment of segments) spoken.push(segment.text.trim());
+    for await (const segment of segments) {
+      const text = segment.text.trim();
+      // The transport asks for no audio where there are no words.
+      if (text) spoken.push(text);
+    }
     return spoken;
   }
 
@@ -63,7 +67,7 @@ describe('a tool call written as reply text, while the reply is streamed', () =>
 
     const result = await chat(harness, text => shown.push(text));
 
-    expect(shown).toEqual(['Let me look. ', 'Nothing ', 'was changed.']);
+    expect(shown.join('')).toBe('Let me look. \n\nNothing was changed.');
     expect(result).toMatchObject({ ok: true, response: { content: 'Nothing was changed.' } });
     expect(wire).toHaveLength(2);
     expect(JSON.stringify(wire[1])).toContain('wrote a call to identity as text');

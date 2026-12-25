@@ -1,3 +1,4 @@
+import type { CompanionSight } from '../../../embodiment/sight.js';
 import type { Agent, AgentMessage, AgentTool } from '../../../../boundary/pi-agent/index.js';
 import type { ScratchpadViewer } from '../../../../faculties/memory/scratchpad-visibility.js';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
@@ -72,6 +73,7 @@ import type {
 import type { ToolTurnOutcome } from '../tool-runtime-contracts.js';
 import type { ApprovalQueuePort } from '../../../../system/capabilities/approval-queue-port.js';
 import type { NotificationPort } from '../../../../shared/contracts/notification-port.js';
+import type { TurnCallOffReason } from '../../../../shared/contracts/turn-call-off.js';
 import type { ArtifactEgressDestination } from '../../../artifacts/sensitivity-egress.js';
 import type { PromptCacheTurnRuntime } from './prompt-cache-runtime.js';
 import type { CompletionNoticeBuffer } from '../../completion-notices.js';
@@ -105,6 +107,8 @@ export type TurnAdmissionSessionManager = TurnSessionManager & Pick<
 >;
 
 export interface TurnExecutionRuntime {
+  /** Aborts when somebody stops or withdraws this turn; its reason is a TurnCallOffReason where the caller gave one. */
+  calledOff: AbortSignal;
   eventBus: EventBus;
   costTelemetry: CostTelemetryPort;
   durableChargeRecorder?: DurableRunChargeRecorder | null;
@@ -121,6 +125,8 @@ export interface TurnExecutionRuntime {
   llmClient: LLMProviderPort;
   runtime: ProviderRuntime;
   imageVisionReviewer: ImageVisionReviewer | null;
+  /** What a page shows her this turn; absent or null where she has no eyes. */
+  sight?: Pick<CompanionSight, 'contextBlock' | 'isShown'> | null;
   /** Host-owned generated-image asset preparation; null withholds generated images. */
   generatedImageAssetPreparer?: GeneratedImageAssetPreparer | null;
   /** htm9.8 vision intake screener; null when the firewall is not wired. */
@@ -139,7 +145,9 @@ export interface TurnExecutionRuntime {
   /** Prompt-cache directive holder + prefix-stability tracker (E2.4). */
   promptCacheRuntime: PromptCacheTurnRuntime;
   /** Ephemeral background-completion notices rendered once into the next prompt. */
-  completionNotices: CompletionNoticeBuffer;
+  completionNotices: Pick<CompletionNoticeBuffer, 'drain'>;
+  /** This turn answers nobody: what only she was told in it waits for the next one of the conversation. */
+  returnPrivateNotes: () => void;
   memoryProvider: MemoryProvider | null;
   artifactApprovalQueue?: ApprovalQueuePort | null;
   artifactApprovalNotifier?: NotificationPort | null;
@@ -416,7 +424,8 @@ export interface TurnExecutionRuntime {
   ) => void;
   clearActiveTurnContext: () => void;
   setActiveTurnCorrelation: (correlation: CorrelationMetadata | null) => void;
-  extractResponseText: () => string;
+  /** `shown` tells what of a message a reader has seen, for a reply that breaks off. */
+  extractResponseText: (shown?: (text: string) => string) => string;
   getLatestAssistantMessage: () => AssistantMessage | null;
   accumulateTurnUsage: (messages: AgentMessage[]) => TurnUsage;
   recordToolObservations: (
@@ -465,6 +474,7 @@ export interface TurnExecutionRuntime {
     turnMessages: AgentMessage[];
     status?: TurnRecord['status'];
     continuationStop?: ParentTurnContinuationStop;
+    calledOff?: TurnCallOffReason;
     promptMode: MessagePromptOverrideMode;
     promptText: string;
     trustLevel: TrustLevel;

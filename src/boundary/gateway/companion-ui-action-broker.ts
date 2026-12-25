@@ -38,6 +38,8 @@ export interface CompanionUiSocketHooks {
   readonly signal?: AbortSignal;
   /** Reply-delta sink; present only when the socket negotiated deltas. */
   readonly onReplyDelta?: (text: string) => void;
+  /** Settles when she may finish her answer. Before, the person seems to go on with what it is about. */
+  readonly mayFinish?: () => Promise<void>;
   /** Stops one of this socket's own turns; false when it is not running that turn. */
   readonly interrupt: (interactionId: string) => boolean;
   /** What this page makes of her answer, as its last `session.ready` confirmed it. */
@@ -279,6 +281,7 @@ export class GatewayCompanionUiActionBroker {
       interrupt: input.interrupt,
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.onReplyDelta ? { onReplyDelta: input.onReplyDelta } : {}),
+      ...(input.mayFinish ? { mayFinish: input.mayFinish } : {}),
       page: input.page,
     });
   }

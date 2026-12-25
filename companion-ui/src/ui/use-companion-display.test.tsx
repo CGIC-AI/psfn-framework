@@ -1,7 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
-import { FIRST_SCENE } from '../lib/embodiment/scene.js';
+import { FIRST_SCENE, type ScenePicks } from '../lib/embodiment/scene.js';
 import { findPicture, forgetPicture, keepPicture, redraw } from '../lib/own-picture.js';
 import { buildSpriteManifest } from '../lib/sprites/manifest.js';
 import { useCompanionDisplay } from './use-companion-display.js';
@@ -177,36 +176,59 @@ describe('how somebody likes to see her', () => {
     expect(localStorage).toHaveLength(0);
   });
 
-  it.each(['{', '7', '{"owner":"person-one","shot":"moon","quality":["high"],"followed":7}', '{"shot":"full"}'])('starts afresh where %s was kept', (kept) => {
+  it.each([
+    '{', '7', '{"owner":"person-one","shot":"moon","quality":["high"],"followed":7}', '{"shot":"full"}',
+    '{"owner":"person-one","followed":{"companion-one":null}}', '{"owner":"person-one","followed":{"companion-one":{"light":["one"]}}}',
+  ])('starts afresh where %s was kept', (kept) => {
     localStorage.setItem('companion-ui.scene', kept);
-    expect(device('person-one').result.current.scene).toEqual(FIRST_SCENE);
+    const { result } = device('person-one');
+    expect(result.current.scene).toEqual(FIRST_SCENE);
+    act(() => { result.current.follow({ backdrop: null, light: { id: 'one', word: 'night' } }); });
+    expect(result.current.scene).toEqual({ ...FIRST_SCENE, light: 'night' });
   });
 
   describe('when she chooses the room or the light herself', () => {
-    const choice = (id: string, fields: Partial<EmbodimentActionPayload>): EmbodimentActionPayload => ({
-      id, provenance: 'chosen', expression: 'neutral', intensity: 1, holdMs: 1000, timestamp: '2026-01-01T00:00:00.000Z', ...fields,
-    });
+    const evening: ScenePicks = { backdrop: null, light: { id: 'one', word: 'evening' } };
 
     it('follows her until the person picks something else, also when the gateway repeats her choice later', () => {
-      const evening = choice('one', { light: 'evening' });
       const first = device('person-one');
-      act(() => { first.result.current.follow([choice('smile', {}), evening]); });
+      act(() => { first.result.current.follow(evening); });
       expect(first.result.current.scene).toEqual({ ...FIRST_SCENE, light: 'evening' });
       act(() => { first.result.current.setScene({ light: 'day' }); });
-      act(() => { first.result.current.follow([evening]); });
+      act(() => { first.result.current.follow(evening); });
       expect(first.result.current.scene.light).toBe('day');
       first.unmount();
       const { result } = device('person-one');
-      act(() => { result.current.follow([evening]); });
+      act(() => { result.current.follow(evening); });
       expect(result.current.scene.light).toBe('day');
-      act(() => { result.current.follow([evening, choice('two', { backdrop: 'studio' })]); });
+      act(() => { result.current.follow({ ...evening, backdrop: { id: 'two', word: 'studio' } }); });
       expect(result.current.scene).toEqual({ ...FIRST_SCENE, backdrop: 'studio' });
     });
 
-    it('changes nothing for a movement without either', () => {
+    it('leaves the room that the person has picked instead, however much she and others pick after that', () => {
+      const studio = { id: 'studio', word: 'studio' } as const;
+      const { result, rerender } = renderHook(({ companion }) => useCompanionDisplay(companion, true, 'person-one'), {
+        initialProps: { companion: 'companion-one' },
+      });
+      const picks = (next: ScenePicks) => { act(() => { result.current.follow(next); }); };
+      picks({ backdrop: studio, light: null });
+      expect(result.current.scene.backdrop).toBe('studio');
+      act(() => { result.current.setScene({ backdrop: 'apartment' }); });
+      for (let round = 0; round < 20; round += 1) {
+        rerender({ companion: 'companion-two' });
+        picks({ backdrop: null, light: { id: `two ${round}`, word: 'night' } });
+        expect(result.current.scene).toMatchObject({ backdrop: 'apartment', light: 'night' });
+        rerender({ companion: 'companion-one' });
+        // The gateway brings her old room with every new connection.
+        picks({ backdrop: studio, light: { id: `one ${round}`, word: 'evening' } });
+        expect(result.current.scene).toMatchObject({ backdrop: 'apartment', light: 'evening' });
+      }
+    });
+
+    it('changes nothing while she has picked nothing', () => {
       const { result } = device('person-one');
       const before = result.current.scene;
-      act(() => { result.current.follow([choice('wave', { gesture: 'wave' })]); });
+      act(() => { result.current.follow({ backdrop: null, light: null }); });
       expect(result.current.scene).toBe(before);
     });
   });

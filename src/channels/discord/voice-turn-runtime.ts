@@ -25,6 +25,7 @@ import {
 } from '../../primitives/voice/policy/security.js';
 import { createPcm16leMonoConverter } from '../../primitives/voice/audio.js';
 import { classifyVoiceControlIntent } from '../../primitives/voice/control-intent.js';
+import { spokenText } from '../../primitives/voice/spoken-text.js';
 import type { SttStreamSession } from '../../primitives/voice/connectors/stt/index.js';
 import type { StreamingTtsConnector } from '../../primitives/voice/connectors/tts/index.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
@@ -566,7 +567,11 @@ export async function transcribeOpusStream(
       for await (const chunk of activeSession.transcripts) {
         assertActiveVoiceTurn(runtime, turn);
         const transcriptText = chunk.text.trim();
-        if (!transcriptText) continue;
+        if (!transcriptText) {
+          // Its guess was no word: a cough, a door.
+          if (chunk.type === 'partial') latestPartial = '';
+          continue;
+        }
 
         if (chunk.type === 'partial') {
           latestPartial = transcriptText;
@@ -645,7 +650,7 @@ export async function speakVoiceText(
     assertActiveVoiceTurn(runtime, turn);
   }
 
-  const safeText = validateTtsInputText(text, runtime.securityLimits);
+  const safeText = validateTtsInputText(spokenText(text), runtime.securityLimits);
   if (!safeText) return;
 
   const connectorOrder = buildFallbackOrder(

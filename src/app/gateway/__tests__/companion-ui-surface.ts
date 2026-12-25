@@ -31,10 +31,13 @@ import { parseSatelliteRegistryConfig, SATELLITE_CLAIM_HEADERS } from '../../../
 import { SessionManager } from '../../../core/session/manager.js';
 import { createTurnId } from '../../../core/turns/id.js';
 import { SessionStore } from '../../../persistence/sessions/store.js';
-import type { SubstrateMessage } from '../../../shared/contracts/runtime.js';
+import type { MessageHandlerOptions } from '../../../shared/contracts/channel-prompt-port.js';
+import type { CompanionView } from '../../../shared/contracts/companion-sight.js';
+import type { SubstrateMessage, TurnRecord } from '../../../shared/contracts/runtime.js';
 import type { ShardDirectoryPort } from '../../../shared/contracts/shard-directory.js';
 import { EventBus } from '../../../shared/event-bus.js';
 import { createCompanionId, type CompanionId } from '../../../shared/routing/companion-id.js';
+import { markBrokenOff } from '../../../shared/utils/broken-off.js';
 import type { FleetAuthAction, FleetAuthConfig, FleetAuthRole } from '../../../system/config/fleet-auth-config.js';
 import { testShadowIntakeScreening } from '../../../test-support/intake-screening.js';
 import { startOptionalGatewayApiServer } from '../api-surface.js';
@@ -211,22 +214,28 @@ export interface SurfaceModelTurn {
 export class SurfaceAgent {
   readonly eventBus = new EventBus();
   readonly turns: SubstrateMessage[] = [];
+  /** The pictures that came with a message, by its id. */
+  readonly shown = new Map<string, readonly CompanionView[]>();
   readonly sessions: SessionManager;
   readonly backend: AgentApiBackend;
   /** The scripted model; a test replaces it to stream, wait or fail. */
   respond: (turn: SurfaceModelTurn) => Promise<string> = async ({ message }) => `Reply to: ${message.content}`;
+  /** What the agent does before it asks the model, when there is no model run to abort; a test replaces it to wait. */
+  prepare: (message: SubstrateMessage) => Promise<void> = async () => undefined;
   /** Runs between the reply and its durable record; a test replaces it to hold the record back. */
   beforeRecord: () => Promise<void> = async () => undefined;
   private readonly running = new Map<string, AbortController>();
   private clock = Date.now();
 
-  constructor(readonly companionId: CompanionId, options: {
+  constructor(readonly companionId: CompanionId, private readonly options: {
     dataDir: string;
     verifier: ReturnType<typeof createRequestCapabilityVerifier>;
     satelliteRegistry: ReturnType<typeof parseSatelliteRegistryConfig>;
     contactIds: ReadonlySet<string>;
     shardDirectory?: ShardDirectoryPort;
     onStreamDelta: (requestId: string, text: string) => void;
+    /** What the end of a model's answer waits for at the gateway. */
+    mayFinish: (requestId: string) => Promise<void>;
   }) {
     this.sessions = new SessionManager(new SessionStore(options.dataDir), fromAny({
       primaryModel: 'test-model',
@@ -239,11 +248,13 @@ export class SurfaceAgent {
     }));
     this.backend = new AgentApiBackend({
       agentLoop: fromAny({
-        handleMessage: (message: SubstrateMessage) => this.handleMessage(message),
+        handleMessage: (message: SubstrateMessage, _callbacks: undefined, options?: MessageHandlerOptions) => (
+          this.handleMessage(message, options?.signal)
+        ),
         abort: (requestId: string) => {
           const controller = this.running.get(requestId);
           controller?.abort();
-          return { status: controller ? 'signaled' : 'not_found' };
+          return { status: controller ? 'signaled' : 'not_active' };
         },
       }),
       eventBus: this.eventBus,
@@ -258,22 +269,34 @@ export class SurfaceAgent {
       requestCapabilityVerifier: options.verifier,
       satelliteRegistry: options.satelliteRegistry,
       onStreamDelta: options.onStreamDelta,
+      sight: { look: ({ messageId, views }) => { this.shown.set(messageId, views); }, forget: () => undefined },
       ...(options.shardDirectory ? { shardDirectory: options.shardDirectory } : {}),
     });
   }
 
-  private async handleMessage(message: SubstrateMessage) {
+  private async handleMessage(message: SubstrateMessage, calledOff?: AbortSignal) {
     const controller = new AbortController();
-    this.running.set(message.id, controller);
     this.turns.push(message);
+    let written = '';
     try {
+      await this.prepare(message);
+      if (calledOff?.aborted) throw new Error('Request was aborted');
+      this.running.set(message.id, controller);
       const content = await this.respond({
         message,
         signal: controller.signal,
         stream: async text => {
-          await this.eventBus.emit('agent.stream.delta', { channelId: message.channelId, text });
+          if (!controller.signal.aborted) written += text;
+          await this.eventBus.emit('agent.stream.delta', {
+            channelId: message.channelId, text, originStage: 'agent.turn.prompt',
+          });
+          // A model writes on later. What comes at once is sent as one piece.
+          await new Promise(resolve => { setImmediate(resolve); });
         },
       });
+      if (!controller.signal.aborted) {
+        await Promise.race([this.options.mayFinish(message.id), once(controller.signal, 'abort')]);
+      }
       if (controller.signal.aborted) throw new Error('turn aborted');
       const response = {
         content,
@@ -283,9 +306,15 @@ export class SurfaceAgent {
       // As in the real turn: the reply goes out before its record is durable.
       await this.eventBus.emit('agent.turn.end', fromAny({ message, response }));
       await this.beforeRecord();
-      await this.recordTurn(message, content);
+      await this.recordTurn(message, { status: 'completed' }, content);
       return fromAny(response);
     } catch (error) {
+      if (calledOff?.aborted) {
+        const reason: NonNullable<TurnRecord['calledOff']> = calledOff.reason;
+        await this.recordTurn(message, { status: 'failed', calledOff: reason }, (
+          reason === 'client_disconnected' ? markBrokenOff(written) : ''
+        ));
+      }
       await this.eventBus.emit('agent.error', fromAny({ message, error }));
       throw error;
     } finally {
@@ -293,7 +322,11 @@ export class SurfaceAgent {
     }
   }
 
-  private async recordTurn(message: SubstrateMessage, reply: string): Promise<void> {
+  private async recordTurn(
+    message: SubstrateMessage,
+    outcome: Pick<TurnRecord, 'status' | 'calledOff'>,
+    reply: string,
+  ): Promise<void> {
     const at = this.clock += 10;
     const turnId = createTurnId();
     this.sessions.recordUserMessage(
@@ -309,11 +342,11 @@ export class SurfaceAgent {
       channelType: message.channelType,
       startedAt: at,
       completedAt: at + 5,
-      status: 'completed',
+      ...outcome,
       userMessage: {
         role: 'user', content: message.content, timestamp: message.timestamp.getTime(), sourceMessageId: message.id,
       },
-      assistantMessage: { role: 'assistant', content: reply, timestamp: at + 5 },
+      ...(reply ? { assistantMessage: { role: 'assistant' as const, content: reply, timestamp: at + 5 } } : {}),
       toolCalls: [],
       extractedMemoryIds: [],
       concernDeltaRefs: [],
@@ -340,9 +373,14 @@ export class SurfaceSocket {
   }
 
   async configure(...optional: string[]): Promise<SurfaceFrame> {
+    return await this.describe(undefined, ...optional);
+  }
+
+  /** Configures the session and says how its screen shows her. */
+  async describe(screen: unknown, ...optional: string[]): Promise<SurfaceFrame> {
     const before = this.frames.length;
     this.sendRaw({
-      schemaVersion: 1, type: 'session.configure', eventCapabilities: ['approvals.v2', ...optional],
+      schemaVersion: 1, type: 'session.configure', eventCapabilities: ['approvals.v2', ...optional], screen,
     });
     return await this.next((frame, index) => index >= before && frame.type === 'session.ready');
   }
@@ -486,6 +524,7 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
   });
 
   const streams = new Map<string, (text: string) => void>();
+  const heldAnswers = new Map<string, () => Promise<void>>();
   const contactIds = new Set([PERSON_ONE.contactId, PERSON_TWO.contactId]);
   const agents = new Map([COMPANION_ONE, COMPANION_TWO].map(companionId => [companionId, new SurfaceAgent(companionId, {
     dataDir: mkdtempSync(join(dataDir, 'agent-')),
@@ -493,6 +532,7 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     satelliteRegistry,
     contactIds,
     onStreamDelta: (requestId, text) => streams.get(requestId)?.(text),
+    mayFinish: async requestId => { await heldAnswers.get(requestId)?.(); },
     ...(options.shardDirectory ? { shardDirectory: options.shardDirectory(companionId) } : {}),
   })]));
 
@@ -587,6 +627,10 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
       subscribeApiStream: (requestId: string, onDelta: (text: string) => void) => {
         streams.set(requestId, onDelta);
         return () => streams.delete(requestId);
+      },
+      holdAnswers: (requestId: string, mayFinish: () => Promise<void>) => {
+        heldAnswers.set(requestId, mayFinish);
+        return () => heldAnswers.delete(requestId);
       },
       getFleetConnectionSnapshot: () => ({ generatedAt: 1, connections: [] }),
       listOperatorConfirmations: () => ({ pending: [] }),

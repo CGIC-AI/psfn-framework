@@ -4,6 +4,11 @@ import { EventBus } from '../../shared/event-bus.js';
 import { AgentApiBackend } from './agent-backend.js';
 import { parseSatelliteRegistryConfig } from '../backplane/satellite-registry.js';
 import { deriveApiKeyPrincipalId } from '../backplane/http/auth.js';
+import {
+  captureReplyCanary,
+  getReplyCanaryCaptureToken,
+  recordReplyCanaryToken,
+} from '../../core/cogsec/canary/reply-canary.js';
 import type { IntakeScreeningService } from '../../core/cogsec/intake/screening.js';
 import { monotonicEpochNowMs } from '../../shared/telemetry/turn-performance.js';
 import type { AgentResponse } from '../../shared/contracts/runtime.js';
@@ -106,7 +111,7 @@ describe('AgentApiBackend testing-harness provenance', () => {
           manifestId: 'manifest-tool-matrix',
         },
       }),
-    }), undefined, undefined);
+    }), undefined, { signal: expect.any(AbortSignal), waitWhileBusy: true });
     const seedOptions = sessionManager.recordAssistantMessage.mock.calls[0]?.[5];
     expect(JSON.parse(seedOptions.metadata).testingHarness).toEqual({
       schemaVersion: 1,
@@ -195,7 +200,7 @@ describe('AgentApiBackend testing-harness provenance', () => {
           manifestId: 'shakedown:coverage:47023c9c-2a7e-4dad-b950-a8fe74608eee',
         },
       }),
-    }), undefined, undefined);
+    }), undefined, { signal: expect.any(AbortSignal), waitWhileBusy: true });
   });
 
   it('marks a world speaker the door classified as AI as machine intelligence on the split path (ugstg, mech8)', async () => {
@@ -989,6 +994,80 @@ describe('AgentApiBackend chat completion deadlines', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    // The page already says the first attempt aloud. It takes that back when the reply turns out to be another one.
+    ['a page the pieces of the first attempt only', { heard: true, seen: true }, ['It is Monday.']],
+    ['every other client all of them', undefined, ['It is Monday.It is Friday.']],
+  ])('hands %s, when an attempt had to be corrected', async (_, companionUiPage, pieces) => {
+    const eventBus = new EventBus();
+    const handed: string[] = [];
+    const backend = new AgentApiBackend({
+      agentLoop: fromAny({
+        handleMessage: vi.fn(async ({ channelId }: { channelId: string }) => {
+          await eventBus.emit('agent.stream.delta', { channelId, text: 'It is Monday.', originStage: 'agent.turn.prompt' });
+          await eventBus.emit('agent.stream.delta', {
+            channelId, text: 'It is Friday.', originStage: 'agent.turn.runtime_contradiction_retry',
+          });
+          return { content: 'It is Friday.', channelId, metadata: { inputTokens: 1, outputTokens: 1 } };
+        }),
+        abort: vi.fn(),
+      }),
+      eventBus,
+      sessionManager: createSessionManagerStub(),
+      onStreamDelta: (_requestId, text) => { handed.push(text); },
+    });
+
+    await expect(backend.handleChatCompletion({
+      requestId: 'req-corrected',
+      request: { model: 'test-model', stream: true, messages: [{ role: 'user', content: 'What day is it?' }] },
+      principal: { id: 'principal-1', mode: 'api_key' },
+      headers: {},
+      ...(companionUiPage ? { companionUiPage } : {}),
+    })).resolves.toMatchObject({ ok: true, response: { content: 'It is Friday.' } });
+
+    expect(handed).toEqual(pieces);
+  });
+
+  it('hands on in one piece what comes at once, before the result and with the token of the leak guard', async () => {
+    const eventBus = new EventBus();
+    const handed: Array<{ text: string; token: string | undefined }> = [];
+    const write = async (channelId: string, pieces: number): Promise<string> => {
+      const text = Array.from({ length: pieces }, (_, index) => `word${index} `);
+      for (const piece of text) await eventBus.emit('agent.stream.delta', { channelId, text: piece, originStage: 'agent.turn.prompt' });
+      return text.join('');
+    };
+    let first = '';
+    let last = '';
+    const backend = new AgentApiBackend({
+      agentLoop: fromAny({
+        handleMessage: vi.fn(async ({ channelId }: { channelId: string }) => {
+          recordReplyCanaryToken('leak-guard-token');
+          first = await write(channelId, 30);
+          await new Promise<void>((resolve) => { setImmediate(resolve); });
+          last = await write(channelId, 30);
+          return { content: first + last, channelId, metadata: { inputTokens: 1, outputTokens: 1 } };
+        }),
+        abort: vi.fn(),
+      }),
+      eventBus,
+      sessionManager: createSessionManagerStub(),
+      onStreamDelta: (_requestId, text) => { handed.push({ text, token: getReplyCanaryCaptureToken() }); },
+    });
+
+    const result = await captureReplyCanary(async () => await backend.handleChatCompletion({
+      requestId: 'req-burst',
+      request: { model: 'test-model', stream: true, messages: [{ role: 'user', content: 'Tell me.' }] },
+      principal: { id: 'principal-1', mode: 'api_key' },
+      headers: {},
+    }));
+
+    expect(result).toMatchObject({ ok: true, response: { content: first + last } });
+    expect(handed).toEqual([
+      { text: first, token: 'leak-guard-token' },
+      { text: last, token: 'leak-guard-token' },
+    ]);
   });
 
   it('aborts the substrate turn and returns request_timeout when the RPC deadline expires', async () => {

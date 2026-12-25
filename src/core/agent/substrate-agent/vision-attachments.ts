@@ -157,7 +157,7 @@ const DEDICATED_VISION_REVIEW_INSTRUCTION = [
 // Delimiter neutralization for the review wrapper tag: OCR'd/reviewed pixels
 // must not be able to forge, or break out of, the untrusted-data label their
 // summary is delivered under.
-const UNTRUSTED_IMAGE_REVIEW_TAG_PATTERN = /<\s*\/?\s*untrusted_image_review\b[^<>]*>?/giu;
+const UNTRUSTED_IMAGE_REVIEW_TAG_PATTERN = /<\s*(?:\/\s*)?untrusted_image_review\b[^<>]*>?/giu;
 const DEDICATED_VISION_REVIEW_FAILURE_INSTRUCTION = [
   '[Runtime note]',
   'The current Participant turn included image input, but the dedicated vision pipeline failed for this turn.',

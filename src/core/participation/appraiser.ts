@@ -445,7 +445,7 @@ function stripUnsafeControlChars(text: string): string {
 
 /** Neutralize wrapper-tag collisions so quoted content cannot forge the datamark boundary. */
 function neutralizeWrapperCollisions(text: string): string {
-  return text.replace(/<\s*\/?\s*untrusted_context\b[^<>]*>?/giu, '[wrapper-collision-removed]');
+  return text.replace(/<\s*(?:\/\s*)?untrusted_context\b[^<>]*>?/giu, '[wrapper-collision-removed]');
 }
 
 /**

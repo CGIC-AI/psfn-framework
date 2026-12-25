@@ -9,7 +9,7 @@ import type { CompanionUiSocketHooks } from './companion-ui-action-broker.js';
 /** Who the agent is told is speaking; each admission derives its own. */
 export type CompanionUiTurnAuthority = Omit<
   ApiRuntimeChatRequest,
-  'request' | 'signal' | 'onDelta' | 'companionId' | 'companionUiPage'
+  'request' | 'signal' | 'onDelta' | 'mayFinish' | 'companionId' | 'companionUiPage'
 >;
 
 /**
@@ -29,7 +29,7 @@ export async function runCompanionUiConversationTurn(input: Readonly<{
   authority: CompanionUiTurnAuthority;
   socket: CompanionUiSocketHooks;
 }>): Promise<Omit<ApiChatCompletionRpcSuccess['response'], 'companionId'>> {
-  const { signal, onReplyDelta, page } = input.socket;
+  const { signal, onReplyDelta, mayFinish, page } = input.socket;
   const result = await input.runtime.handleChatCompletion({
     ...input.authority,
     companionId: input.companionId,
@@ -42,11 +42,12 @@ export async function runCompanionUiConversationTurn(input: Readonly<{
     ...(signal ? { signal } : {}),
     companionUiPage: page,
     ...(onReplyDelta ? { onDelta: onReplyDelta } : {}),
+    ...(mayFinish ? { mayFinish } : {}),
   });
   if (!result.ok) {
     // An interrupted turn may end as a cancellation or as the error its
     // aborted run produced; either way the browser asked for it to stop.
-    if (signal?.aborted) throw new CompanionUiInteractionCancelledError();
+    if (signal?.aborted) throw new CompanionUiInteractionCancelledError(result.error.type !== 'request_cancelled');
     throw new Error(result.error.type);
   }
   // Routing provenance stays at the gateway; the browser receives only its

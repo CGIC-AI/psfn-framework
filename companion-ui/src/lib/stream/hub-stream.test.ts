@@ -547,7 +547,7 @@ describe('hub stream reducer', () => {
     const session = (...eventCapabilities: string[]): HubStreamReducerEvent =>
       ({ type: 'client.session', session: { eventCapabilities }, at: '2026-06-17T00:00:00.000Z' });
     const ids = (events: HubStreamReducerEvent[]) =>
-      events.reduce(reduceHubStreamState, createInitialHubStreamState('2026-06-17T00:00:00.000Z')).movements.map(({ id }) => id);
+      events.reduce(reduceHubStreamState, createInitialHubStreamState('2026-06-17T00:00:00.000Z')).movements.map(({ action }) => action.id);
 
     const watched = [
       session('approvals.v2', 'embodiment.v1'),
@@ -556,6 +556,40 @@ describe('hub stream reducer', () => {
     expect(ids(watched)).toEqual(['waves', 'feels again']);
     expect(ids([...watched, session('approvals.v2'), movement('late', 'chosen')])).toEqual([]);
     expect(ids([...watched, { type: 'client.state', at: '2026-06-17T00:00:02.000Z', event: { previous: 'ready', current: 'closed' } }])).toEqual([]);
+  });
+
+  it('notes by the clock of this device when a movement has arrived', () => {
+    const at = '2026-06-17T00:00:01.000Z';
+    const data = {
+      id: 'dances', provenance: 'chosen', expression: 'joy', intensity: 1, holdMs: 30_000, keepMs: 600_000, timestamp: '2026-06-17T00:03:00.000Z',
+    } as const;
+    const events: HubStreamReducerEvent[] = [
+      { type: 'client.session', session: { eventCapabilities: ['embodiment.v1'] }, at },
+      { type: 'hub.inbound', at, event: { message: { type: 'embodiment.action', data } } },
+    ];
+    expect(events.reduce(reduceHubStreamState, createInitialHubStreamState(at)).movements).toEqual([{ action: data, arrived: Date.parse(at) }]);
+  });
+
+  it('keeps her last backdrop and her last light, each with the decision it came from', () => {
+    const at = '2026-06-17T00:00:00.000Z';
+    const picks = (id: string, picture: { backdrop?: 'apartment' | 'studio'; light?: 'day' | 'night' }): HubStreamReducerEvent => ({
+      type: 'hub.inbound', at, event: { message: { type: 'embodiment.action', data: {
+        id, provenance: 'chosen', expression: 'neutral', intensity: 0, ...picture, holdMs: 500, timestamp: at,
+      } } },
+    });
+    const session = (...eventCapabilities: string[]): HubStreamReducerEvent => ({ type: 'client.session', session: { eventCapabilities }, at });
+    const picture = (events: HubStreamReducerEvent[]) => {
+      const { chosenBackdrop, chosenLight } = events.reduce(reduceHubStreamState, createInitialHubStreamState(at));
+      return [chosenBackdrop, chosenLight];
+    };
+
+    const watched = [
+      session('embodiment.v1'),
+      picks('both', { backdrop: 'studio', light: 'day' }), picks('dims it', { light: 'night' }), picks('waves', {}),
+    ];
+    expect(picture(watched)).toEqual([{ id: 'both', word: 'studio' }, { id: 'dims it', word: 'night' }]);
+    expect(picture([...watched, session('approvals.v2')])).toEqual([null, null]);
+    expect(picture([...watched, { type: 'client.state', at, event: { previous: 'ready', current: 'closed' } }])).toEqual([null, null]);
   });
 
   it('clears emotion affect when connection authority is lost', () => {
@@ -939,6 +973,16 @@ describe('hub stream voice playback wiring', () => {
     expect(state.voicePlayback.queue).toHaveLength(0);
     expect(state.voicePlayback.bracketOpen).toBe(false);
     expect(state.voicePlayback.droppedFrames).toBeGreaterThan(0);
+  });
+
+  it('shows that she is thinking also after a sound that was no word', () => {
+    const at = '2026-07-22T00:00:00.000Z';
+    let state = inbound(createInitialHubStreamState(at), { type: 'message', data: { role: 'user', content: 'Well?', final: true } }, at);
+    for (const heard of ['Hm', '']) {
+      state = inbound(state, { type: 'message', data: { role: 'user', content: heard, live: true } }, at);
+      expect(state.phase).toBe('responding');
+      expect(state.liveUser?.content ?? '').toBe(heard);
+    }
   });
 
   it('leaves ordinary caption text frames untouched', () => {

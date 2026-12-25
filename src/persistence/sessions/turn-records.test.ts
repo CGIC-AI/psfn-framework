@@ -26,6 +26,7 @@ import {
   createFilesystemTurnRecordStorePort,
   getQuarantinedTurnRecordLineCount,
   lookupTurnRecordIdentityAcrossSegments,
+  normalizeTurnRecord,
   readRecentTurnRecordsAcrossSegments,
   readTurnRecordPageAcrossSegments,
   type TurnRecordIdentityLookupStats,
@@ -1410,6 +1411,19 @@ describe('turn-records', () => {
     expect(JSON.stringify(record.continuationStop)).not.toContain(record.userMessage.content);
   });
 
+  it('keeps why somebody ended a turn, and refuses a reason it does not know or on a turn that was completed', () => {
+    const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-turn-records-called-off-'));
+    const record = createTurnRecord({ status: 'failed', assistantMessage: undefined, calledOff: 'withdrawn' });
+    const turnRecordStore = createFilesystemTurnRecordStorePort(sessionsDir);
+
+    turnRecordStore.appendTurnRecord(record);
+
+    expect(turnRecordStore.readRecentTurnRecords(record.channelId, 5)).toEqual([record]);
+    for (const wrong of [{ calledOff: 'bored' }, { calledOff: '' }, { status: 'completed' }]) {
+      expect(() => normalizeTurnRecord({ ...record, ...wrong }, record.channelId)).toThrow('"calledOff"');
+    }
+  });
+
   it('round-trips a durable satellite/place location', () => {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-turn-records-location-'));
     const record = createTurnRecord({
@@ -2345,6 +2359,29 @@ describe('turn-records content-addressed captured wire payload (bead hgw3-80f6)'
     const freshStore = createFilesystemTurnRecordStorePort(sessionsDir);
     expect(() => freshStore.readRecentTurnRecords(record.channelId, 5))
       .toThrow(/bodyRef .* is dangling/);
+  });
+
+  it('keeps no body in memory, neither after writing nor after reading it', () => {
+    const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-turn-records-wire-memory-'));
+    const record = createWireCaptureTurnRecord(wireBody);
+    const store = createFilesystemTurnRecordStorePort(sessionsDir);
+    store.appendTurnRecord(record);
+    expect(store.readRecentTurnRecords(record.channelId, 5)).toEqual([record]);
+
+    const [sidecarFile] = readdirSync(wirebodiesDir(sessionsDir));
+    rmSync(join(wirebodiesDir(sessionsDir), sidecarFile!));
+
+    expect(() => store.readRecentTurnRecords(record.channelId, 5)).toThrow(/bodyRef .* is dangling/);
+  });
+
+  it('checks a stored body before a second record refers to it', () => {
+    const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-turn-records-wire-rewritten-'));
+    const store = createFilesystemTurnRecordStorePort(sessionsDir);
+    store.appendTurnRecord(createWireCaptureTurnRecord(wireBody));
+    const [sidecarFile] = readdirSync(wirebodiesDir(sessionsDir));
+    writeFileSync(join(wirebodiesDir(sessionsDir), sidecarFile!), '{"model":"another"}', 'utf-8');
+
+    expect(() => store.appendTurnRecord(createWireCaptureTurnRecord(wireBody))).toThrow(/is corrupt/);
   });
 
   it('rejects a record carrying both an inline body and a bodyRef', () => {

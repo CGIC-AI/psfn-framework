@@ -3,7 +3,7 @@ import { startDevServer } from './fixtures/dev-server.js';
 
 /** Speaking with her in a real browser: its own microphone beeps once a second, its own audio device plays her. */
 test.use({
-  permissions: ['microphone'],
+  permissions: ['microphone', 'camera'],
   launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] },
 });
 
@@ -19,6 +19,8 @@ test.afterAll(async () => { await server?.close(); });
 interface Connection {
   readonly socket: WebSocketRoute;
   readonly controls: Array<{ type: string; requestId: string }>;
+  /** Messages, and what she was shown, in the order they came. */
+  readonly said: Array<{ type?: string; views?: Array<{ source: string; jpegBase64: string }>; resource?: string }>;
   /** The last `session.configure` asked for her voice. */
   hears: boolean;
   chunks: number;
@@ -31,7 +33,7 @@ interface Connection {
 }
 
 /** A gateway with ears and a voice, as far as the page can tell. */
-async function openPage(page: Page, idleMs = 3_600_000) {
+async function openPage(page: Page, idleMs = 3_600_000, sees = false) {
   const connections: Connection[] = [];
   const state = { person: 'a'.repeat(64) };
   await page.route('**/v1/fleet-auth/**', async route => {
@@ -55,7 +57,7 @@ async function openPage(page: Page, idleMs = 3_600_000) {
   await page.routeWebSocket('**/companion-ui/companions/*/ws', socket => {
     const send = (frame: Record<string, unknown>) => { socket.send(JSON.stringify({ schemaVersion: 1, ...frame })); };
     const connection: Connection = {
-      socket, controls: [], hears: false, chunks: 0, deaf: false, lastWords: '', send, emit: event => { send({ type: 'event', event }); },
+      socket, controls: [], said: [], hears: false, chunks: 0, deaf: false, lastWords: '', send, emit: event => { send({ type: 'event', event }); },
     };
     connections.push(connection);
     socket.onMessage(raw => {
@@ -70,9 +72,11 @@ async function openPage(page: Page, idleMs = 3_600_000) {
         connection.hears = frame.eventCapabilities.includes('speech.v1');
         send({
           type: 'session.ready', device: { id: 'browser', label: 'Browser' }, telemetryScopes: ['status', 'approvals'],
-          capabilities: ['text', 'touch', 'audio_input', 'speech_to_text', 'audio_output'],
+          capabilities: ['text', 'touch', 'audio_input', 'speech_to_text', 'audio_output', ...(sees ? ['vision', 'avatar'] : [])],
           eventCapabilities: frame.eventCapabilities,
         });
+      } else if (frame.type === 'session.sight') {
+        connection.said.push(frame);
       } else if (frame.type?.startsWith('audio.')) {
         connection.controls.push(frame);
         connection.deaf = false;
@@ -82,6 +86,7 @@ async function openPage(page: Page, idleMs = 3_600_000) {
         }
         if (answer) send({ type: answer, requestId: frame.requestId });
       } else {
+        if (frame.resource === 'conversation.interact') connection.said.push(frame);
         const results: Record<string, unknown> = {
           'conversation.interact': { content: 'I was thinking of you.', channelId: 'thread', inputTokens: 1, outputTokens: 1 },
         };
@@ -234,10 +239,12 @@ test('falls silent when somebody talks over her, and goes on listening', async (
   // No other page renews the session into this.
   expect(await page.evaluate(async () => (await navigator.locks.query()).held?.map(({ name }) => name))).toEqual(['fleet-session-conversation']);
 
+  // The gateway knows which words stop her.
   connection.emit({ type: 'message', data: { role: 'user', content: 'No, wait', live: true } });
+  connection.emit({ type: 'action', data: 'pause-audio' });
   await expect(page.locator('.avatar-stage.mouth-open')).toHaveCount(0, { timeout: 1_000 });
-  await expect.poll(() => connection.controls.map(control => control.type)).toEqual(['audio.start', 'audio.interrupt']);
   await expect(page.getByRole('button', { name: 'Stop Canopy speaking', exact: true })).toHaveCount(0);
+  expect(connection.controls.map(control => control.type)).toEqual(['audio.start']);
   const heard = connection.chunks;
   // It was only noise after all.
   await expect(page.locator('.presence-heard')).toHaveText('No, wait');
@@ -245,6 +252,36 @@ test('falls silent when somebody talks over her, and goes on listening', async (
   await expect(page.locator('.presence-heard')).toHaveCount(0);
   await expect.poll(() => connection.chunks).toBeGreaterThan(heard + 20);
   expect(connections).toHaveLength(1);
+});
+
+test('lets her go on when there was a sound while she is still writing', async ({ page }) => {
+  const { connections } = await openPage(page);
+  const connection = connections[0]!;
+  await handsFree(page);
+  const { requestId } = connection.controls[0]!;
+  const says = (role: 'user' | 'assistant', content: string, state: { live: true } | { final: true }) => {
+    connection.emit({ type: 'message', data: { role, content, ...state } });
+  };
+  connection.send({ type: 'audio.turn.started', requestId });
+  says('user', 'Tell me a story', { final: true });
+  says('assistant', 'Once upon ', { live: true });
+  const reply = page.locator('.presence-subtitles');
+  await expect(reply).toContainText('Once upon');
+  says('user', 'Hm', { live: true });
+  await expect(page.locator('.presence-heard')).toHaveText('Hm');
+  says('user', '', { live: true });
+  await expect(page.locator('.presence-heard')).toHaveCount(0);
+  says('assistant', 'a time', { live: true });
+  await expect(reply).toContainText('Once upon a time');
+
+  say(connection, clip([10, 0.5]));
+  await expect(page.locator('.avatar-stage.mouth-open')).toBeVisible();
+  says('user', 'Hm', { live: true });
+  await expect(page.locator('.presence-heard')).toHaveText('Hm');
+  expect(connection.controls.map(control => control.type)).toEqual(['audio.start']);
+  await page.getByRole('button', { name: 'Stop Canopy speaking', exact: true }).click();
+  await expect(page.locator('.avatar-stage.mouth-open')).toHaveCount(0, { timeout: 1_000 });
+  await expect.poll(() => connection.controls.map(control => control.type)).toEqual(['audio.start', 'audio.interrupt']);
 });
 
 test('renews the session in a pause of the conversation and goes on listening', async ({ page }) => {
@@ -328,4 +365,73 @@ test('says so when speech cannot be transcribed, and can be switched on again', 
   await expect(microphone(page)).toHaveAttribute('aria-pressed', 'true');
   expect(connections).toHaveLength(1);
   expect(connection.controls.map(control => control.type)).toEqual(['audio.start', 'audio.start']);
+});
+
+/** Width, height and the mean brightness of a JPEG, as this browser decodes it. */
+async function look(page: Page, jpegBase64: string) {
+  return await page.evaluate(async base64 => {
+    const picture = await createImageBitmap(await (await fetch(`data:image/jpeg;base64,${base64}`)).blob());
+    const context = Object.assign(document.createElement('canvas'), { width: picture.width, height: picture.height }).getContext('2d')!;
+    context.drawImage(picture, 0, 0);
+    const { data } = context.getImageData(0, 0, picture.width, picture.height);
+    return { width: picture.width, height: picture.height, light: data.reduce((sum, value) => sum + value, 0) / data.length };
+  }, jpegBase64);
+}
+
+test('shows her the camera and the screen with each message, and nothing once they are off', async ({ page }) => {
+  const { connections } = await openPage(page, undefined, true);
+  const { said } = connections[0]!;
+  const send = async (text: string) => {
+    await page.getByLabel('Message your companion', { exact: true }).fill(text);
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  };
+  await send('Can you see me?');
+  await expect.poll(() => said.map(frame => frame.type ?? frame.resource)).toEqual(['conversation.interact']);
+
+  await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+  await page.getByRole('button', { name: 'Show her something', exact: true }).click();
+  await page.getByRole('button', { name: 'Use the camera', exact: true }).click();
+  const tiles = page.getByRole('complementary', { name: 'What Canopy can see', exact: true });
+  await expect(tiles.getByText('Canopy can see this')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Show her something', exact: true }).click();
+  await page.getByRole('button', { name: 'Share your screen', exact: true }).click();
+  await expect(tiles.getByText('Canopy can see this')).toHaveCount(2);
+  await expect.poll(() => page.evaluate(() => [...document.querySelectorAll<HTMLVideoElement>('.sight-tile video')].map(video => video.videoWidth > 0))).toEqual([true, true]);
+  // On is not the same as looked at.
+  expect(said).toHaveLength(1);
+
+  await page.getByRole('button', { name: 'Thread', exact: true }).click();
+  await expect(tiles).toBeVisible();
+  await send('And now?');
+  await expect.poll(() => said.map(frame => frame.type ?? frame.resource)).toEqual(['conversation.interact', 'session.sight', 'conversation.interact']);
+  const { views } = said[1]!;
+  expect(views!.map(view => view.source)).toEqual(['desktop', 'front_camera']);
+  for (const view of views!) {
+    const picture = await look(page, view.jpegBase64);
+    expect(Math.min(picture.width, picture.height)).toBeGreaterThan(200);
+    expect(picture.light).toBeGreaterThan(70);
+  }
+
+  await page.getByRole('button', { name: 'Turn the camera off', exact: true }).click();
+  await page.getByRole('button', { name: 'Stop sharing your screen', exact: true }).click();
+  await expect(tiles).toHaveCount(0);
+  const before = said.length;
+  await send('Good night.');
+  await expect.poll(() => said.at(-1)!.resource).toBe('conversation.interact');
+  await expect.poll(() => said.length).toBeGreaterThan(before);
+  expect(said.slice(3).flatMap(frame => frame.views ?? [])).toEqual([]);
+});
+
+test('shows her the camera while somebody speaks to her, and not in silence', async ({ page }) => {
+  const { connections } = await openPage(page, undefined, true);
+  const { said } = connections[0]!;
+  await handsFree(page);
+  await expect.poll(() => connections[0]!.chunks).toBeGreaterThan(60);
+  expect(said).toEqual([]);
+  await page.getByRole('button', { name: 'Show her something', exact: true }).click();
+  await page.getByRole('button', { name: 'Use the camera', exact: true }).click();
+  // The fake microphone beeps once a second.
+  await expect.poll(() => said.filter(frame => frame.views?.[0]?.source === 'front_camera').length, { timeout: 15_000 }).toBeGreaterThan(1);
+  await page.getByRole('button', { name: 'Turn the camera off', exact: true }).click();
+  await expect.poll(() => said.at(-1)!.views).toEqual([]);
 });

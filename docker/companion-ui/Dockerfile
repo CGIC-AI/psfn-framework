@@ -38,8 +38,10 @@ COPY src/shared/contracts/approval-envelope.ts \
      src/shared/contracts/avatar-manifest.ts \
      src/shared/contracts/companion-relay.ts \
      src/shared/contracts/companion-screen.ts \
+     src/shared/contracts/companion-sight.ts \
      src/shared/contracts/companion-ui-audio.ts \
      src/shared/contracts/embodiment-action.ts \
+     src/shared/contracts/embodiment-hold.ts \
      src/shared/contracts/emotion-contracts.ts \
      src/shared/contracts/filesystem.ts \
      src/shared/contracts/hub-device-assertion-verifier.ts \
@@ -50,7 +52,7 @@ COPY src/shared/contracts/approval-envelope.ts \
      src/shared/contracts/trust-contracts.ts \
      /build/src/shared/contracts/
 COPY src/shared/routing/companion-id.ts /build/src/shared/routing/
-COPY src/shared/utils/types.ts /build/src/shared/utils/
+COPY src/shared/utils/broken-off.ts src/shared/utils/types.ts /build/src/shared/utils/
 COPY src/system/trust/context-envelope.ts /build/src/system/trust/
 RUN npm run build
 

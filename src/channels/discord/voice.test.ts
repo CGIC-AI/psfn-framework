@@ -755,7 +755,10 @@ describe('DiscordVoiceRuntime', () => {
       stop: vi.fn(),
     };
 
-    await (fromAny(runtime)).speakText('hello world');
+    await (fromAny(runtime)).speakText('*smiles softly*');
+    expect(echoConnector.synthesizeStream).not.toHaveBeenCalled();
+    await (fromAny(runtime)).speakText('*smiles softly* hello **world**');
+    expect(echoConnector.synthesizeStream.mock.calls).toMatchObject([[{ text: 'hello world' }, undefined]]);
 
     // Echo should be the preferred provider
     expect(reliabilityMocks.buildFallbackOrder).toHaveBeenCalledWith('echo', ['echo']);
@@ -1147,6 +1150,29 @@ describe('DiscordVoiceRuntime', () => {
       encoding: 'pcm_s16le',
       interimResults: true,
     });
+  });
+
+  it.each([
+    ['answers a guess that never got a final', [{ type: 'partial', text: 'Hm' }], ['Hm']],
+    ['answers nothing when the guess was taken back', [{ type: 'partial', text: 'Hm' }, { type: 'partial', text: '' }], []],
+  ])('%s', async (_name, chunks, answered) => {
+    connectorMocks.sttConnector.startStream.mockResolvedValue({
+      transcripts: (async function* () { yield* chunks; })(),
+      writeAudio: vi.fn(async () => {}),
+      endInput: vi.fn(async () => {}),
+      cancel: vi.fn(async () => {}),
+    });
+    const handler = vi.fn(async () => ({
+      content: '   ',
+      channelId: 'discord-voice:guild-1',
+      metadata: { model: 'test-model', inputTokens: 1, outputTokens: 1, durationMs: 1 },
+    }));
+    const { runtime } = makeRuntimeHarness(new EventBus(), handler);
+    (fromAny(runtime)).decodeOpusToPcmStream = vi.fn(() => makePcmStream(40_000));
+
+    await (fromAny(runtime)).handleUtterance();
+
+    expect(handler.mock.calls.map(([message]: any[]) => message.content)).toEqual(answered);
   });
 
   it('emits injected partials as telemetry only and screens the final before the handler (mmo9.6.3)', async () => {

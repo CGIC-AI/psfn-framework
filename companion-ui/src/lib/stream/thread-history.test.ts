@@ -106,6 +106,25 @@ describe('hydrateThreadHistory (jtr6e)', () => {
     ]))).toEqual(['user: durable question', 'assistant: durable answer', 'user: lost words']);
   });
 
+  it('knows two halves of a question again that reached her as one, between messages that were lost', () => {
+    const state = {
+      ...createInitialHubStreamState(),
+      messages: [
+        message('remembered:1:user', 'durable question'),
+        message('remembered:2:assistant', 'durable answer', 'assistant'),
+        message('remembered:3:user', 'Hello?'),
+        message('remembered:4:user', 'And what about tomorrow?'),
+        message('remembered:5:user', 'I mean in Berlin.'),
+        message('remembered:6:user', 'I mean in Berlin.'),
+      ],
+    };
+    expect(rows(hydrateThreadHistory(state, [
+      ...history, { role: 'user', content: 'And what about tomorrow? I mean in Berlin.', createdAt: 1_800_000_000_100, pending: true },
+    ])).slice(2)).toEqual([
+      'user: And what about tomorrow? I mean in Berlin. (pending)', 'user: Hello? (missing)', 'user: I mean in Berlin. (missing)',
+    ]);
+  });
+
   it('does not take an earlier message with the same words for the lost one', () => {
     const state = {
       ...createInitialHubStreamState(),

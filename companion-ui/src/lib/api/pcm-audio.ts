@@ -1,3 +1,6 @@
+/** Chunks of 20 ms under way at once: a round trip to the other end of the world takes half a second. The gateway accepts 32. */
+export const MAX_UNANSWERED_PCM_CHUNKS = 28;
+
 /** The gateway has ended this stream: what was said last was not understood. The connection and the chat go on. */
 export class PcmAudioNotUnderstoodError extends Error {
   constructor() {

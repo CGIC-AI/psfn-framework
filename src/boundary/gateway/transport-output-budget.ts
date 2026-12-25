@@ -20,6 +20,11 @@ export class GatewayRpcOutputBudget {
     };
   }
 
+  /** A good part of what was sent has not been taken yet: whoever can join messages waits. */
+  get congested(): boolean {
+    return this.frames >= GATEWAY_RPC_OUTBOUND_FRAMES / 4;
+  }
+
   close(): void {
     this.closed = true;
     this.frames = 0;

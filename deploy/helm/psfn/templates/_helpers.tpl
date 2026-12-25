@@ -1384,3 +1384,58 @@ agent's startup guard cannot prove isolation and fails closed.
   value: kubernetes-network-policy
 {{- end }}
 {{- end -}}
+
+{{/*
+Whether a process still answers. A port check cannot tell: the kernel goes on
+accepting connections for a process that hangs. Any answer counts, a refusal
+too, since a restart helps nobody who is starting or waits for something else.
+Three minutes without one, and the container starts again.
+*/}}
+{{- define "psfn.livenessTiming" -}}
+periodSeconds: 30
+timeoutSeconds: 10
+failureThreshold: 6
+{{- end -}}
+
+{{/* The agent's admin transport talks to callers with a certificate only. */}}
+{{- define "psfn.agentLivenessProbe" -}}
+exec:
+  command:
+    - node
+    - -e
+    - |
+      const fs = require('node:fs');
+      const request = require('node:https').get({
+        host: '127.0.0.1',
+        port: Number(process.env.ADMIN_TRANSPORT_LISTEN_PORT),
+        path: '/api/admin/__transport_probe__',
+        cert: fs.readFileSync(process.env.ADMIN_TRANSPORT_TLS_CERT_PATH),
+        key: fs.readFileSync(process.env.ADMIN_TRANSPORT_TLS_KEY_PATH),
+        // Who answers is the question of the readiness probe.
+        rejectUnauthorized: false,
+        timeout: 8000,
+      }, () => process.exit(0));
+      request.once('timeout', () => process.exit(1));
+      request.once('error', error => process.exit(error.code === 'ECONNREFUSED' ? 1 : 0));
+initialDelaySeconds: 45
+{{ include "psfn.livenessTiming" . }}
+{{- end -}}
+
+{{- define "psfn.gatewayLivenessProbe" -}}
+exec:
+  command:
+    - node
+    - -e
+    - |
+      const request = require('node:http').get({
+        host: '127.0.0.1',
+        port: Number(process.env.API_PORT),
+        path: '/readyz',
+        headers: { Authorization: `Bearer ${process.env.API_KEY?.trim()}` },
+        timeout: 8000,
+      }, () => process.exit(0));
+      request.once('timeout', () => process.exit(1));
+      request.once('error', error => process.exit(error.code === 'ECONNREFUSED' ? 1 : 0));
+initialDelaySeconds: 30
+{{ include "psfn.livenessTiming" . }}
+{{- end -}}

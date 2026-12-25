@@ -659,42 +659,6 @@ export function toProceduralMemoryText(candidate: {
   );
 }
 
-export function inferBehavioralResponseStrategy(responseContent: string): (typeof BEHAVIORAL_RESPONSE_STRATEGIES)[number] {
-  const normalized = responseContent.trim();
-  if (!normalized) {
-    throw new Error('Behavioral pattern responseContent is required to infer strategy');
-  }
-  const lower = normalized.toLowerCase();
-
-  if (/\b(i hear you|that sounds|i'm sorry|that must be|you are not alone|i can see)\b/.test(lower)) {
-    return 'empathy';
-  }
-  if (/\b(haha|lol|joke|playful|lighten)\b/.test(lower)) {
-    return 'humor';
-  }
-  if (
-    normalized.includes('```')
-    || /^\s*1\.\s/m.test(normalized)
-    || /\b(step|steps|algorithm|implementation|debug)\b/.test(lower)
-    || /\b(api|schema|typescript|function|compile|stack trace)\b/.test(lower)
-  ) {
-    return 'technical';
-  }
-  if (/\b(let's focus|let's return|come back to|for now|we can revisit)\b/.test(lower)) {
-    return 'redirect';
-  }
-  if (/\b(that makes sense|valid|understandable|it's okay to)\b/.test(lower)) {
-    return 'validation';
-  }
-  if (/\?\s*$/.test(normalized) || /\b(could you|would you|can you|what if)\b/.test(lower)) {
-    return 'questioning';
-  }
-  if (/\b(do this|must|need to|stop|start)\b/.test(lower)) {
-    return 'direct';
-  }
-  return 'supportive';
-}
-
 export function normalizeRecentResolutionWindowMs(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return DEFAULT_RECENT_RESOLUTION_WINDOW_MS;
   const floored = Math.floor(value);

@@ -23,12 +23,16 @@ export const COMPANION_SCREEN_BACKDROPS = [...EMBODIMENT_BACKDROPS, 'picture'] a
 /** `own` is the avatar the operator installed for her. `file` is a model the person opened: it has none of her motions. */
 export const COMPANION_SCREEN_FIGURES = ['own', 'file'] as const;
 
+/** `still`: the person asked for less motion. Then only her face, ears and tail, the backdrop and the light change. */
+export const COMPANION_SCREEN_DRAWN = ['moving', 'still'] as const;
+
 export interface CompanionScreen {
   form: typeof COMPANION_SCREEN_FORMS[number];
   shot: typeof COMPANION_SCREEN_SHOTS[number];
   backdrop: typeof COMPANION_SCREEN_BACKDROPS[number];
   light: EmbodimentLight;
   figure: typeof COMPANION_SCREEN_FIGURES[number];
+  drawn: typeof COMPANION_SCREEN_DRAWN[number];
 }
 
 const FIELDS: Readonly<{ [Field in keyof CompanionScreen]: readonly CompanionScreen[Field][] }> = {
@@ -37,6 +41,7 @@ const FIELDS: Readonly<{ [Field in keyof CompanionScreen]: readonly CompanionScr
   backdrop: COMPANION_SCREEN_BACKDROPS,
   light: EMBODIMENT_LIGHTS,
   figure: COMPANION_SCREEN_FIGURES,
+  drawn: COMPANION_SCREEN_DRAWN,
 };
 
 /** Rebuilds the description. Throws unless every field is there, holds a known word and nothing else comes with it. */
@@ -51,6 +56,6 @@ export function parseCompanionScreen(value: unknown): CompanionScreen {
     return value[field] as CompanionScreen[Field];
   };
   return {
-    form: word('form'), shot: word('shot'), backdrop: word('backdrop'), light: word('light'), figure: word('figure'),
+    form: word('form'), shot: word('shot'), backdrop: word('backdrop'), light: word('light'), figure: word('figure'), drawn: word('drawn'),
   };
 }

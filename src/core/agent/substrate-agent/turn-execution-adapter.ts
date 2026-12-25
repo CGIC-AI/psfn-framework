@@ -1,4 +1,5 @@
-import type { Agent } from '../../../boundary/pi-agent/index.js';
+import type { CompanionSight } from '../../embodiment/sight.js';
+import type { Agent, AgentMessage } from '../../../boundary/pi-agent/index.js';
 import type { ScratchpadViewer } from '../../../faculties/memory/scratchpad-visibility.js';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { EventBus } from '../../../shared/event-bus.js';
@@ -26,6 +27,7 @@ import type { ParticipantRelationshipEdgeInput, ResolvedAuthorContext, UserRunti
 import type { TurnAdmissionRuntime } from './turn-execution/contracts.js';
 import type { PromptCacheTurnRuntime } from './turn-execution/prompt-cache-runtime.js';
 import { CompletionNoticeBuffer } from '../completion-notices.js';
+import { withoutThoughts } from './turn-records.js';
 import type { TurnSupportRuntime } from './turn-support-runtime.js';
 import type { ToolRuntimeFacade } from './tool-runtime-facade.js';
 import type { ChannelMeta } from '../../../system/trust/policy.js';
@@ -161,11 +163,12 @@ interface TurnExecutionAdapterCallbacks {
     templateVariables?: Record<string, string>,
   ) => string | null;
   resolveContextWindow: () => number;
-  extractResponseText: () => string;
+  extractResponseText: (shown?: (text: string) => string) => string;
   getLatestAssistantMessage: () => AssistantMessage | null;
 }
 
 export interface TurnExecutionAdapterOptions {
+  calledOff: AbortSignal;
   eventBus: EventBus;
   costTelemetry: CostTelemetryPort;
   durableChargeRecorder?: DurableRunChargeRecorder | null;
@@ -179,6 +182,8 @@ export interface TurnExecutionAdapterOptions {
   llmClient: LLMProviderPort;
   runtime: ProviderRuntime;
   imageVisionReviewer: ImageVisionReviewer | null;
+  /** What a page shows her this turn; absent or null where she has no eyes. */
+  sight?: Pick<CompanionSight, 'contextBlock' | 'isShown'> | null;
   generatedImageAssetPreparer: GeneratedImageAssetPreparer | null;
   /** htm9.8 vision intake screener; null when the firewall is not wired. */
   visionIntakeScreener: VisionIntakeImageScreenerPort | null;
@@ -213,14 +218,19 @@ export interface TurnExecutionAdapterOptions {
   turnSupportRuntime: TurnSupportRuntime;
   toolRuntimeFacade: ToolRuntimeFacade;
   promptCacheRuntime: PromptCacheTurnRuntime;
-  completionNotices?: CompletionNoticeBuffer;
+  completionNotices?: Pick<CompletionNoticeBuffer, 'drain'>;
+  returnPrivateNotes?: () => void;
   callbacks: TurnExecutionAdapterCallbacks;
 }
 
 export function createTurnExecutionRuntimeAdapter(
   options: TurnExecutionAdapterOptions,
 ): TurnAdmissionRuntime {
+  const toKeep = (message: SubstrateMessage, turnMessages: AgentMessage[]): AgentMessage[] => (
+    options.sight?.isShown(message.id) ? withoutThoughts(turnMessages) : turnMessages
+  );
   return {
+    calledOff: options.calledOff,
     eventBus: options.eventBus,
     costTelemetry: options.costTelemetry,
     durableChargeRecorder: options.durableChargeRecorder ?? null,
@@ -233,6 +243,7 @@ export function createTurnExecutionRuntimeAdapter(
     llmClient: options.llmClient,
     runtime: options.runtime,
     imageVisionReviewer: options.imageVisionReviewer,
+    sight: options.sight ?? null,
     generatedImageAssetPreparer: options.generatedImageAssetPreparer,
     visionIntakeScreener: options.visionIntakeScreener,
     cogSecMode: options.cogSecMode,
@@ -244,6 +255,7 @@ export function createTurnExecutionRuntimeAdapter(
     systemPrompt: options.systemPrompt,
     promptCacheRuntime: options.promptCacheRuntime,
     completionNotices: options.completionNotices ?? new CompletionNoticeBuffer(),
+    returnPrivateNotes: options.returnPrivateNotes ?? (() => {}),
     memoryProvider: options.memoryProvider,
     artifactApprovalQueue: options.artifactApprovalQueue ?? null,
     artifactApprovalNotifier: options.artifactApprovalNotifier ?? null,
@@ -492,7 +504,7 @@ export function createTurnExecutionRuntimeAdapter(
     ),
     clearActiveTurnContext: () => options.turnSupportRuntime.clearActiveTurnContext(),
     setActiveTurnCorrelation: (correlation) => options.turnSupportRuntime.setActiveTurnCorrelation(correlation),
-    extractResponseText: () => options.callbacks.extractResponseText(),
+    extractResponseText: shown => options.callbacks.extractResponseText(shown),
     getLatestAssistantMessage: () => options.callbacks.getLatestAssistantMessage(),
     accumulateTurnUsage: (messages) => options.turnSupportRuntime.accumulateTurnUsage(messages),
     recordToolObservations: (
@@ -507,7 +519,7 @@ export function createTurnExecutionRuntimeAdapter(
       turnSessionIdentity,
       turnId,
       requestId,
-      turnMessages,
+      toKeep(message, turnMessages),
       trustLevel,
     ),
     recordAssistantMessage: (
@@ -535,8 +547,9 @@ export function createTurnExecutionRuntimeAdapter(
     ),
     buildTurnToolSummary: (turnMessages) => options.turnSupportRuntime.buildTurnToolSummary(turnMessages),
     inferPostTurnActions: (context) => options.turnSupportRuntime.inferPostTurnActions(context),
-    buildTurnRecord: (input, sessionReads) => (
-      options.turnSupportRuntime.buildTurnRecord(input, sessionReads)
+    buildTurnRecord: (input, sessionReads) => options.turnSupportRuntime.buildTurnRecord(
+      { ...input, turnMessages: toKeep(input.message, input.turnMessages) },
+      sessionReads,
     ),
     emitTelemetry: (eventName, payload) => options.turnSupportRuntime.emitTelemetry(eventName, payload),
     consumeIntentionalNoReplyDecision: (turnId) => options.turnSupportRuntime.consumeIntentionalNoReplyDecision(turnId),

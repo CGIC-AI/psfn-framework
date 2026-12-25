@@ -79,7 +79,7 @@ import { PromptCacheTurnRuntime } from './substrate-agent/turn-execution/prompt-
 import { TurnRunReservation } from './substrate-agent/turn-run-reservation.js';
 import { TurnQueueIngressCoordinator } from './substrate-agent/turn-queue-ingress.js';
 import { convertToLlm } from './messages.js';
-import { createEventBridge, type EventBridge } from './event-bridge.js';
+import { createEventBridge, withPrivateThinking, type EventBridge } from './event-bridge.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { ReasoningEffortRuntime } from './reasoning-effort/runtime.js';
 import { isOwnTimeReasoningLane, resolveReasoningEffortLane } from './reasoning-effort/lanes.js';
@@ -110,6 +110,7 @@ import {
   canonicalizeDisabledTools,
   getDisabledToolsFromAccess,
 } from '../../system/capabilities/tool-overrides.js';
+import { settledOrAborted } from '../../shared/utils/abort-signal.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import {
   type GatewayToolMetadataCoverage,
@@ -121,6 +122,8 @@ import { createTurnId } from '../turns/id.js';
 import { EmotionState, type VADVector } from '../emotion/state.js';
 import type { EmotionObserver } from '../emotion/observer.js';
 import { EmotionAppraisal } from '../emotion/appraisal.js';
+import type { CompanionSight } from '../embodiment/sight.js';
+import type { AvatarMotions } from '../embodiment/avatar-motions.js';
 import type { SocialDesireFeltSignalWriter } from '../intention/social-desire-felt-signal.js';
 import type { ActiveConcernContextProvider } from '../intention/concern-store-port.js';
 import type { PendingFollowUpContextProvider } from '../intention/pending-follow-ups.js';
@@ -190,6 +193,7 @@ import { createTurnExecutionRuntimeAdapter } from './substrate-agent/turn-execut
 import type { BackgroundWorkRuntimeTuning } from './background-work/config.js';
 import {
   CompletionNoticeBuffer,
+  type CompletionNotice,
   type CompletionNoticeDeliveryDisposition,
   type CompletionNoticeDeliveryInput,
 } from './completion-notices.js';
@@ -204,6 +208,7 @@ import {
 import {
   deriveCharacterName as deriveCharacterNameForRuntime,
   extractResponseText as extractResponseTextForRuntime,
+  extractWholeReplyText as extractWholeReplyTextForRuntime,
   getLatestAssistantMessage as getLatestAssistantMessageForRuntime,
   resolveContextWindow as resolveContextWindowForRuntime,
 } from './substrate-agent/agent-state-runtime.js';
@@ -470,6 +475,10 @@ export class SubstrateAgent {
   // E8.3: supplemental wiki RAG — null until the pgvector projection is wired.
   wikiRetrieval: WikiRetrievalPort | null = null;
   scratchpadProvider: ScratchpadProvider | null = null;
+  /** The motions of her avatar, for turns whose screen shows her. Null until her body is wired. */
+  avatarMotions: AvatarMotions | null = null;
+  /** Her eyes on what a page shows her. Null until something can look for her. */
+  sight: CompanionSight | null = null;
   /**
    * Social-desire felt-signal writer (psfn-framework-hrmrq.85), assigned by
    * composition when the social-desire lane is enabled. The post-turn
@@ -522,17 +531,18 @@ export class SubstrateAgent {
    */
   private currentTurnEvidenceDependency: ToolCallEvidenceDependency = 'required';
   /**
-   * mmo9.6.1: transport-agnostic cancellation identity of the CURRENT active
-   * turn (from `message.routing.cancellationId` or the dispatch options).
-   * CLAIMED by a turn only when it carries an id AND the slot is unregistered,
-   * and cleared in the finally only by the turn that claimed it, so concurrent
-   * ordinary turns (granted as overlapping shared readers by the turn-run
-   * reservation) cannot overwrite or null it. {@link cancelTurn} can abort IFF
-   * the caller names the turn that is actually running. A stale/mismatched id is
-   * a no-op — it must never abort a newer turn (critical for rapid voice segment
-   * turns, mmo9.8).
+   * The turns under way: what calls each one off, and the transport-agnostic
+   * identity (mmo9.6.1) under which {@link cancelTurn} knows it. Several can be
+   * under way at a time, also of one message that was handed in twice, and one
+   * that was called off while it was prepared ends only after that. A model runs
+   * for only a part of a turn: one that is called off before or between its runs
+   * has no run to abort, and must not begin the next one.
    */
-  private activeTurnCancellationId: string | null = null;
+  private readonly turnsUnderWay = new Set<{
+    readonly messageId: string;
+    readonly callOff: AbortController;
+    readonly cancellationId: string | undefined;
+  }>();
   activeConcernProvider: ActiveConcernContextProvider | null = null;
   pendingFollowUpProvider: PendingFollowUpContextProvider | null = null;
   behavioralPatternProvider: BehavioralPatternContextProvider | null = null;
@@ -919,6 +929,8 @@ export class SubstrateAgent {
       });
     };
 
+    /** Of the run that is under way. A turn whose time is up gives up its context before its run has ended. */
+    let conversation: string | undefined;
     installAgentToolSchedulerPatch(this.agent, {
       maxParallelToolCalls: DEFAULT_TOOL_SCHEDULER_MAX_PARALLEL,
       resolveEvidenceDependency: () => this.currentTurnEvidenceDependency,
@@ -932,6 +944,18 @@ export class SubstrateAgent {
     }, undefined, {
       // z4vhu: a preempted background turn never takes the run slot afterwards.
       isCurrentTurnPreempted: () => this.backgroundTurnPreemption.isCurrentTurnPreempted(),
+      isCurrentTurnCalledOff: () => {
+        const current = this.turnRunReservation.getCurrentOwnerAttribution()?.sourceId;
+        return [...this.turnsUnderWay].some(turn => turn.messageId === current && turn.callOff.signal.aborted);
+      },
+      onRunStart: () => {
+        conversation = this.turnSupportRuntime.getActiveTurnSessionIdentity()?.sourceChannelId;
+        if (conversation !== undefined) this.turnQueueIngress.beginRun(conversation);
+      },
+      onRunEnd: (unread) => {
+        if (conversation !== undefined) this.turnQueueIngress.endRun(conversation, unread);
+        else if (unread.length > 0) log.warn('Dropped messages of a run that names no conversation', { count: unread.length });
+      },
     });
 
     this.installRuntimeHooks();
@@ -991,6 +1015,7 @@ export class SubstrateAgent {
       situatedEmanationTracker: this.situatedEmanationTracker,
       getWorldPlaneMap: () => this.worldPlaneMap,
       getWorldNotes: () => this.worldNotes,
+      getAvatarMotions: () => this.avatarMotions,
       resolveSituatedFallbackPlaceIdForTurn: (message) => this.resolveSituatedFallbackPlaceIdForTurn(message),
       getActiveConcernProvider: () => this.activeConcernProvider,
       getBehavioralPatternProvider: () => this.behavioralPatternProvider,
@@ -1765,25 +1790,26 @@ export class SubstrateAgent {
   }
 
   /**
-   * mmo9.6.1: identity-guarded turn cancellation. Aborts the active turn IFF
-   * its cancellation identity matches `cancellationId`. A cancel that names a
-   * turn which is no longer active (already finished, or superseded by a newer
-   * turn) is a deliberate no-op — it returns `owner_mismatch`/`not_active` and
-   * never aborts whatever turn is currently running. This is the seam voice
-   * barge-in and preemptive control frames route through so a late interrupt
-   * cannot kill the next turn.
+   * mmo9.6.1: identity-guarded turn cancellation. Stops the turn that carries
+   * `cancellationId`, and no other. A cancel that names a turn which is no
+   * longer under way (already finished, or superseded by a newer turn) is a
+   * deliberate no-op — it returns `owner_mismatch`/`not_active` and never aborts
+   * whatever turn is currently running. This is the seam voice barge-in and
+   * preemptive control frames route through so a late interrupt cannot kill the
+   * next turn.
    */
   cancelTurn(cancellationId: string): SubstrateAgentAbortResult {
     if (!cancellationId) {
       return { status: 'owner_mismatch' };
     }
-    if (this.activeTurnCancellationId === null) {
-      return { status: 'not_active' };
+    const named = [...this.turnsUnderWay].filter(turn => turn.cancellationId === cancellationId);
+    for (const turn of named) {
+      turn.callOff.abort();
+      // While a turn is still being prepared, the run is none or somebody else's.
+      this.abort(turn.messageId);
     }
-    if (this.activeTurnCancellationId !== cancellationId) {
-      return { status: 'owner_mismatch' };
-    }
-    return this.abort();
+    if (named.length > 0) return { status: 'signaled' };
+    return { status: this.turnsUnderWay.size === 0 ? 'not_active' : 'owner_mismatch' };
   }
 
   async handleMessage(
@@ -1804,26 +1830,29 @@ export class SubstrateAgent {
     const laneClass = resolveTurnRunLaneClass(message);
     const runTurn = (): Promise<AgentResponse> => this.turnRunReservation.runShared(
       { kind: 'ordinary-turn', sourceId: message.id },
-      () => {
-        this.turnQueueIngress.enqueuePendingInternalFollowUpsForOrdinaryRun(message.channelId);
-        return this.handleMessageUnderReservation(
-          message,
-          deliveryLifecycle,
-          turnControl,
-          captureCompletedDisclosureLineage,
-          captureCompletedTurnEgressCustody,
-        );
-      },
+      () => this.handleMessageUnderReservation(
+        message,
+        deliveryLifecycle,
+        turnControl,
+        captureCompletedDisclosureLineage,
+        captureCompletedTurnEgressCustody,
+      ),
     );
     if (this.backgroundTurnPreemption.isPreemptableLane(laneClass)) {
       return this.backgroundTurnPreemption.track({ messageId: message.id, laneClass }, runTurn);
     }
-    // A higher-priority turn clears lower-priority background turns off the
-    // agent BEFORE it touches agent state (z4vhu).
-    const preempting = this.backgroundTurnPreemption.preemptFor({ messageId: message.id, laneClass });
-    if (preempting === null) return runTurn();
-    await preempting;
-    return runTurn();
+    for (;;) {
+      // A higher-priority turn clears lower-priority background turns off the
+      // agent BEFORE it touches agent state (z4vhu).
+      const preempting = this.backgroundTurnPreemption.preemptFor({ messageId: message.id, laneClass });
+      if (!turnControl?.waitWhileBusy) {
+        if (preempting !== null) await preempting;
+        return runTurn();
+      }
+      // The end of a turn that gives way is one like any other, so whoever has waited longest comes next.
+      if (turnControl.signal?.aborted || this.turnRunReservation.isIdle()) return runTurn();
+      await settledOrAborted(this.turnRunReservation.waitForNextEnd(), turnControl.signal);
+    }
   }
 
   private async handleMessageUnderReservation(
@@ -1833,34 +1862,21 @@ export class SubstrateAgent {
     captureCompletedDisclosureLineage?: (lineage: DisclosureLineage | undefined) => void,
     captureCompletedTurnEgressCustody?: CompletedTurnEgressCustodyCapture,
   ): Promise<AgentResponse> {
-    const cancellationId = turnControl?.cancellationId ?? message.routing?.cancellationId ?? null;
-    // mmo9.6.1: register this turn's cancellation identity for the lifetime of
-    // the run and wire the dispatch AbortSignal to the identity-guarded cancel
-    // so aborting the signal cancels THIS turn and no other.
-    //
-    // handleMessage dispatches ordinary turns through `turnRunReservation.runShared`,
-    // a reader-writer lock that grants consecutive ordinary turns CONCURRENTLY
-    // (see turn-run-reservation.ts drain: `while (queue[0]?.mode === 'shared')`).
-    // Only ONE of those overlapping turns becomes the pi-agent `activeRun`; every
-    // other concurrent dispatch throws 'Agent is already processing' and is a
-    // throw-away. A throw-away turn MUST NOT overwrite — or null — the running
-    // turn's cancellation identity, or a voice barge-in silently no-ops
-    // (psfn-framework-mmo9.6.1): a concurrent scheduler/heartbeat/API turn carries
-    // no cancellationId and, under the old unconditional assignment, reset the
-    // field to null while a voice turn was mid-generation. So a turn CLAIMS the
-    // identity only when it carries one AND none is currently registered, and it
-    // CLEARS only the identity it itself registered — leaving the genuinely
-    // active run the sole owner of the cancellation identity.
-    const claimsCancellationIdentity =
-      cancellationId !== null && this.activeTurnCancellationId === null;
-    if (claimsCancellationIdentity) {
-      this.activeTurnCancellationId = cancellationId;
-    }
+    const cancellationId = turnControl?.cancellationId ?? message.routing?.cancellationId;
+    // mmo9.6.1: this turn can be stopped by its cancellation identity, or by the
+    // dispatch AbortSignal, for as long as it is under way. The turn-run
+    // reservation grants ordinary turns CONCURRENTLY, and all of them share one
+    // pi agent, so either way stops THIS turn's run and no other.
+    const callOff = new AbortController();
+    const turn = { messageId: message.id, callOff, cancellationId };
+    this.turnsUnderWay.add(turn);
     let detachCancelSignal: (() => void) | null = null;
-    if (turnControl?.signal && cancellationId !== null) {
+    if (turnControl?.signal) {
       const signal = turnControl.signal;
       const onAbort = (): void => {
-        this.cancelTurn(cancellationId);
+        callOff.abort(signal.reason);
+        // Whoever gives no identity aborts the run as well, and reads the result.
+        if (cancellationId !== undefined) this.abort(message.id);
       };
       if (signal.aborted) {
         onAbort();
@@ -1872,6 +1888,7 @@ export class SubstrateAgent {
     try {
       return await this.handleMessageUnderReservationInner(
         message,
+        callOff.signal,
         deliveryLifecycle,
         turnControl?.conversationScope,
         turnControl?.precomputedNoReplyDisposition,
@@ -1880,23 +1897,23 @@ export class SubstrateAgent {
       );
     } finally {
       detachCancelSignal?.();
-      // Clear only the identity THIS turn registered. A concurrent throw-away
-      // turn that never claimed the field must not clear the active turn's id.
-      if (claimsCancellationIdentity && this.activeTurnCancellationId === cancellationId) {
-        this.activeTurnCancellationId = null;
-      }
+      this.turnsUnderWay.delete(turn);
+      this.turnQueueIngress.settleTurn(message.id);
     }
   }
 
   private async handleMessageUnderReservationInner(
     message: SubstrateMessage,
+    calledOff: AbortSignal,
     deliveryLifecycle?: TurnDeliveryLifecycle,
     conversationScope?: import('../session/conversation-scope.js').ConversationScope,
     precomputedNoReplyDisposition?: import('../../shared/contracts/participation-types.js').PrecomputedNoReplyDisposition,
     captureCompletedDisclosureLineage?: (lineage: DisclosureLineage | undefined) => void,
     captureCompletedTurnEgressCustody?: CompletedTurnEgressCustodyCapture,
   ): Promise<AgentResponse> {
+    const readNotices = new Map<string, CompletionNotice[]>();
     const run = async (): Promise<AgentResponse> => handleMessageForTurn(createTurnExecutionRuntimeAdapter({
+      calledOff,
       eventBus: this.eventBus,
       costTelemetry: createEventBusCostTelemetryPort(this.eventBus),
       durableChargeRecorder: this.durableChargeRecorder,
@@ -1909,6 +1926,7 @@ export class SubstrateAgent {
       llmClient: this.llmClient,
       runtime: this.runtime,
       imageVisionReviewer: this.imageVisionReviewer,
+      sight: this.sight,
       generatedImageAssetPreparer: this.generatedImageAssetPreparer,
       visionIntakeScreener: this.visionIntakeScreener,
       cogSecMode: this.cogSecMode,
@@ -1916,7 +1934,7 @@ export class SubstrateAgent {
       config: this.config,
       runtimeMode: this.runtimeMode,
       agent: this.agent,
-      bridge: this.bridge,
+      bridge: this.sight?.isShown(message.id) ? withPrivateThinking(this.bridge) : this.bridge,
       systemPrompt: this.systemPrompt,
       memoryProvider: this.memoryProvider,
       artifactApprovalQueue: this.artifactApprovalQueue,
@@ -1936,7 +1954,18 @@ export class SubstrateAgent {
       turnSupportRuntime: this.turnSupportRuntime,
       toolRuntimeFacade: this.toolRuntimeFacade,
       promptCacheRuntime: this.promptCacheRuntime,
-      completionNotices: this.completionNotices,
+      completionNotices: {
+        drain: (session) => {
+          const notices = this.completionNotices.drain(session);
+          readNotices.set(session, [...readNotices.get(session) ?? [], ...notices]);
+          return notices;
+        },
+      },
+      returnPrivateNotes: () => {
+        for (const [session, notices] of readNotices) this.completionNotices.putBack(session, notices);
+        readNotices.clear();
+        this.turnQueueIngress.returnNotes(message.id, message.channelId);
+      },
       callbacks: {
         resolveTaskKind: (turnMessage) => resolveTaskKindForRuntime(turnMessage, this.channelRegistry),
         buildTurnBudgetCharacteristics: (turnMessage, taskKind) => buildTurnBudgetCharacteristicsForRuntime(
@@ -2109,13 +2138,16 @@ export class SubstrateAgent {
           this.config,
           this.agent.state.model as { contextWindow?: unknown } | undefined,
         ),
-        extractResponseText: () => extractResponseTextForRuntime({
-          assistantMessage: getLatestAssistantMessageForRuntime(
-            this.agent.state.messages,
-            this.promptContextBuilder.getUserFacingBoundaryIndex(),
-          ),
-          logger: log,
-        }),
+        extractResponseText: (shown = text => text) => {
+          const messages = this.agent.state.messages;
+          const upperBoundExclusive = this.promptContextBuilder.getUserFacingBoundaryIndex();
+          return message.routing?.companionUiPage
+            ? extractWholeReplyTextForRuntime({ messages, upperBoundExclusive, logger: log, shown })
+            : shown(extractResponseTextForRuntime({
+              assistantMessage: getLatestAssistantMessageForRuntime(messages, upperBoundExclusive),
+              logger: log,
+            }));
+        },
         getLatestAssistantMessage: () => getLatestAssistantMessageForRuntime(
           this.agent.state.messages,
           this.promptContextBuilder.getUserFacingBoundaryIndex(),

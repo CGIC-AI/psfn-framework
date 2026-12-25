@@ -189,10 +189,7 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 3
           livenessProbe:
-            tcpSocket:
-              port: admin-https
-            initialDelaySeconds: 45
-            periodSeconds: 20
+            {{- include "psfn.agentLivenessProbe" . | nindent 12 }}
           resources:
             {{- toYaml $root.Values.workloads.agent.resources | nindent 12 }}
           volumeMounts:

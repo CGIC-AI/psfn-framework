@@ -258,10 +258,7 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 3
           livenessProbe:
-            tcpSocket:
-              port: http-api
-            initialDelaySeconds: 30
-            periodSeconds: 20
+            {{- include "psfn.gatewayLivenessProbe" . | nindent 12 }}
           resources:
             {{- toYaml .Values.workloads.gateway.resources | nindent 12 }}
           volumeMounts:
@@ -551,10 +548,7 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 3
           livenessProbe:
-            tcpSocket:
-              port: admin-https
-            initialDelaySeconds: 45
-            periodSeconds: 20
+            {{- include "psfn.agentLivenessProbe" . | nindent 12 }}
           resources:
             {{- toYaml .Values.workloads.agent.resources | nindent 12 }}
           volumeMounts:

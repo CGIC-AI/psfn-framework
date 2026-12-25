@@ -125,11 +125,14 @@ describe('agent core runtime builder', () => {
     expect(coreRuntimeSource).toContain('createMcpTool({ gateway })');
   });
 
-  it('gives her one body on the agent bus and lets it ask the gateway for a screen', () => {
+  it('gives her one body on the agent bus and lets it ask the gateway how many screens show it', () => {
     const coreRuntimeSource = readSource('core-runtime.ts');
     expect(coreRuntimeSource).toContain('agentLoop.registerTool(createEmbodyTool({');
     expect(coreRuntimeSource.split('new CompanionBody(eventBus)')).toHaveLength(2);
-    expect(coreRuntimeSource).toContain('hasScreen: () => gateway.hasEmbodimentScreen()');
+    expect(coreRuntimeSource).toContain('screens: () => gateway.embodimentScreens()');
+    // The tool and her runtime context name the same motions.
+    expect(coreRuntimeSource).toContain('agentLoop.avatarMotions = avatarMotions;');
+    expect(coreRuntimeSource).toContain('motions: avatarMotions,');
   });
 
   it('production-wires ordinary sink denial incidents through the canonical operator notifier', () => {

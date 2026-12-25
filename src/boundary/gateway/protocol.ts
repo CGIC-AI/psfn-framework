@@ -232,6 +232,8 @@ export interface LLMChatParams extends GatewayCorrelationParams, GatewayLLMCance
   /** PromptPlan cachePlan boundaries for systemPrompt (E2.4); hash-verified before use. */
   promptCacheBoundaries?: LLMSystemPromptCacheBoundaries;
   stream?: boolean;
+  /** Names this stream alone. One request can have several: her reply, and what a helper of hers writes meanwhile. */
+  streamId?: string;
   tools?: ToolSchema[];
   /** Runtime-derived disclosure classification; never model-visible or accepted by mcp.execute. */
   mcpOutboundSensitivity?: SensitivityLevel;
@@ -1093,11 +1095,13 @@ export type OperatorAlertResult = {
 // ── Notification types (gateway → agent, no response) ──
 
 export interface LLMChunkNotification {
+  /** The `streamId` of the call, or its `requestId` where it named none. */
   requestId: string;
   text: string;
 }
 
 export interface LLMFirstOutputNotification extends LLMStreamFirstOutputObservation {
+  /** As in {@link LLMChunkNotification}. */
   requestId: string;
 }
 
@@ -1330,7 +1334,7 @@ export interface GatewayMethods {
   'companion.episode.end_activity': [IcpEpisodeActivityEndParams, IcpConversationEpisode];
   'companion.initiation.permit.revoke': [IcpPermitRevokeParams, IcpPermitRevokeResult];
   'companion.initiation.permit.invalidate_for_self': [IcpPermitInvalidateSelfParams, { revokedCount: number }];
-  'companion.embodiment.screen': [Record<string, never>, { connected: boolean }];
+  'companion.embodiment.screens': [Record<string, never>, { connected: number }];
   'companion.dyad.list_open': [IcpOpenDyadListParams, import('./icp-autonomy-contract.js').IcpOpenDyadProjection[]];
   'companion.dyad.list': [IcpOpenDyadListParams, import('../../shared/contracts/icp-gateway-contract.js').IcpDyadLifecycleProjection[]];
   'companion.dyad.transition': [IcpDyadLifecycleParams, import('../../shared/contracts/icp-gateway-contract.js').IcpDyadLifecycleResult];

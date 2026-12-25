@@ -16,6 +16,7 @@ import {
   sanitizeTurnStageTelemetry,
 } from '../../../turns/observability.js';
 import type { TurnSnapshot } from '../../../turns/snapshot.js';
+import { withoutSight } from '../../../embodiment/sight.js';
 import { createComponentLogger } from '../../../../shared/logger.js';
 import { toErrorMessage } from '../../../../shared/utils/errors.js';
 import {
@@ -135,13 +136,22 @@ export function createTurnExecutionObservability(input: {
     });
   };
 
+  /** What she sees ends with the turn, and so do her thoughts about it. A snapshot is stored, and shown in the Garden. */
+  const isShown = runtime.sight?.isShown(message.id) === true;
+  const toKeep = <T extends Pick<TurnSnapshot, 'promptContext'>>(snapshot: T): T => {
+    if (!isShown) return snapshot;
+    const kept = withoutSight(snapshot);
+    delete kept.promptContext?.response?.reasoning;
+    return kept;
+  };
+
   const buildTurnSnapshotPayload = (snapshot: TurnSnapshot) => ({
-    snapshot: structuredClone(snapshot),
+    snapshot: toKeep(structuredClone(snapshot)),
     ...runtime.withCorrelationPurpose(turnCorrelationBase, 'agent.turn.snapshot'),
   });
 
   const recordObservedTurnSnapshot = (snapshot: TurnSnapshot): void => {
-    observedTurnSnapshot = sanitizeTurnSnapshot(snapshot);
+    observedTurnSnapshot = toKeep(sanitizeTurnSnapshot(snapshot));
   };
 
   const emitTurnSnapshotInBackground = (snapshot: TurnSnapshot): void => {

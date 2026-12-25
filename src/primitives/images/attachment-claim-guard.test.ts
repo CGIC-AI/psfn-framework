@@ -77,6 +77,26 @@ describe('rejectsMissingImageAttachmentClaim', () => {
   });
 });
 
+describe('a very long run of blanks in a reply', () => {
+  it.each([
+    ['blanks after a sentence', `Well.${' '.repeat(200_000)}and that was all.`],
+    ['line breaks after a sentence', `Well.${'\n'.repeat(200_000)}and that was all.`],
+    ['blank lines with spaces', `Well.${' \n'.repeat(100_000)}and that was all.`],
+  ])('costs no more than the same number of letters: %s', (_what, responseText) => {
+    const started = performance.now();
+    expect(rejectsMissingImageAttachmentClaim({ responseText, attachmentCount: 0 })).toBe(false);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it.each([
+    'Look.\n \n   *image attached*',
+    '  [photo attached]',
+    'Ready.  \n Here is the photo.',
+  ])('still finds the claim behind blanks and line breaks: %j', (responseText) => {
+    expect(rejectsMissingImageAttachmentClaim({ responseText, attachmentCount: 0 })).toBe(true);
+  });
+});
+
 describe('healMissingImageAttachmentClaim', () => {
   it('removes a claim sentence in the middle of a paragraph and preserves the surrounding prose', () => {
     const responseText = "The lighting finally clicked. Here's your selfie. I kept the warmer color palette.";
@@ -84,6 +104,13 @@ describe('healMissingImageAttachmentClaim', () => {
     expect(healMissingImageAttachmentClaim(responseText)).toBe(
       'The lighting finally clicked. I kept the warmer color palette.',
     );
+  });
+
+  it('takes the claim out of a reply with a very long line of unfinished pictures at once', () => {
+    const unfinished = '!['.repeat(50_000);
+    const started = performance.now();
+    expect(healMissingImageAttachmentClaim(`*image attached* ${unfinished}`)).toBe(unfinished);
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 
   it('removes multiple claim sentences across lines', () => {

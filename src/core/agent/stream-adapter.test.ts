@@ -924,9 +924,9 @@ describe('createSubstrateStreamFn', () => {
     }), {});
     const events = await collectStreamEvents(stream as AsyncIterable<unknown>);
 
-    expect(events).toHaveLength(4);
-    expect((events[0] as { type: string }).type).toBe('start');
-    expect((events.at(-1) as { type: string; message: { model: string } }).type).toBe('done');
+    // The first text event has all of it. A second one would show the reply twice.
+    expect(events.map(event => (event as { type: string }).type)).toEqual(['start', 'text_start', 'done']);
+    expect(events[1]).toMatchObject({ partial: { content: [{ type: 'text', text: 'Recovered on fallback.' }] } });
     expect((events.at(-1) as { message: { model: string } }).message.model).toBe('openrouter/moonshotai/kimi-k2.5');
     expect(streamAdapterMocks.transportStream).toHaveBeenCalledTimes(2);
     expect((streamAdapterMocks.transportStream.mock.calls[0]?.[0] as LLMContext).modelHint?.model).toBe('deepseek/deepseek-v3.2');
@@ -1960,7 +1960,7 @@ describe('createSubstrateStreamFn', () => {
     }), {});
     const events = await collectStreamEvents(stream as AsyncIterable<unknown>);
 
-    expect(events).toHaveLength(4);
+    expect(events).toHaveLength(3);
     expect((events.at(-1) as { type: string }).type).toBe('done');
     expect((streamAdapterMocks.transportStream.mock.calls[0]?.[0] as LLMContext).systemPrompt).toBe('System');
     expect((streamAdapterMocks.transportStream.mock.calls[0]?.[0] as LLMContext).modelHint).toMatchObject({

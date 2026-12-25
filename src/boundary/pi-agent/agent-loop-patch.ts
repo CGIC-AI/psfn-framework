@@ -75,6 +75,7 @@ export function resolveInstalledAgentTurnTools(agent: Agent): readonly AgentTool
 }
 
 type PatchedRunOptions = { skipInitialSteeringPoll?: boolean };
+type PatchedMessageQueue = { hasItems: () => boolean; drain: () => AgentMessage[] };
 
 /**
  * Private pi-agent-core Agent internals (1.11.0) the scheduler graft relies on.
@@ -91,6 +92,8 @@ type PatchedAgent = {
   createLoopConfig: (options?: PatchedRunOptions) => AgentLoopConfig;
   /** Public Agent surface: enqueue an internal follow-up onto the follow-up queue. */
   followUp: (message: AgentMessage) => void;
+  steeringQueue: PatchedMessageQueue;
+  followUpQueue: PatchedMessageQueue;
   processEvents: (event: unknown) => Promise<void>;
   activeRun?: {
     promise: Promise<void>;
@@ -137,14 +140,31 @@ export class AgentRunPreemptedError extends Error {
   }
 }
 
+/** The turn was called off while no model ran for it; it ends like an aborted run. */
+export class AgentTurnCalledOffError extends Error {
+  constructor() {
+    super('Request was aborted');
+    this.name = 'AgentTurnCalledOffError';
+  }
+}
+
 /**
- * Run-slot preemption hooks injected by the owning runtime (z4vhu). The
- * boundary only knows lane-class strings from the request context; the runtime
- * owns the priority policy and which turns are preempted.
+ * Run-slot hooks injected by the owning runtime (z4vhu). The boundary only
+ * knows lane-class strings from the request context; the runtime owns the
+ * priority policy and which turns are preempted or called off.
  */
-export interface AgentRunPreemptionHooks {
+export interface AgentRunHooks {
   /** True when the turn calling prompt() was preempted before it started its run. */
   isCurrentTurnPreempted(): boolean;
+  /** True when somebody stopped or withdrew the turn calling prompt() before it started its run. */
+  isCurrentTurnCalledOff(): boolean;
+  /** The turn calling prompt() has the run now, and nobody has looked into the queues yet. */
+  onRunStart(): void;
+  /**
+   * What this run has left in the queues. They are shared by every conversation,
+   * so whatever stayed there would be read by the run of somebody else.
+   */
+  onRunEnd(unread: AgentMessage[]): void;
 }
 
 /**
@@ -222,7 +242,7 @@ export function installAgentToolSchedulerPatch(
   schedulerOptions: ToolCallSchedulerOptions,
   promptCacheHooks?: AgentLoopPromptCacheHooks,
   continuationFuseLimits?: Partial<ParentTurnContinuationFuseLimits>,
-  runPreemption?: AgentRunPreemptionHooks,
+  runHooks?: AgentRunHooks,
 ): void {
   const target = agent as unknown as PatchedAgent;
   if (target.__psfnToolSchedulerPatched) {
@@ -287,7 +307,7 @@ export function installAgentToolSchedulerPatch(
     // (psfn-framework-8l9c) and then exits early (assistant error/abort or a
     // throw) before delivering held-back EXTERNAL user follow-ups, the loop
     // returns them here so the journaled user message is processed by a later
-    // run instead of being silently dropped.
+    // run of its conversation (`onRunEnd`) instead of being silently dropped.
     config.requeueFollowUpMessages = (messages: AgentMessage[]): void => {
       for (const message of messages) {
         this.followUp(message);
@@ -324,6 +344,7 @@ export function installAgentToolSchedulerPatch(
     let terminalStreamError: Error | null = null;
     let sawTerminalStreamError = false;
     try {
+      runHooks?.onRunStart();
       const stream = messages
         ? agentLoopWithScheduler(
             messages,
@@ -358,6 +379,14 @@ export function installAgentToolSchedulerPatch(
               : new Error(String(event.error));
             terminalStreamError = normalizedError;
             sawTerminalStreamError = true;
+            // The provider stream of an aborted run ends in an error, not in a
+            // message. What was written by then may have been read or heard.
+            const written = partial?.role === 'assistant'
+              ? partial.content.filter(block => block.type === 'text' && block.text.trim().length > 0)
+              : [];
+            if (abortController.signal.aborted && partial?.role === 'assistant' && written.length > 0) {
+              this._state.messages = [...this._state.messages, { ...partial, content: written, stopReason: 'aborted' }];
+            }
             partial = null;
             this._state.errorMessage = normalizedError.message;
             break;
@@ -402,7 +431,7 @@ export function installAgentToolSchedulerPatch(
         if (!onlyEmpty) {
           this._state.messages = [...this._state.messages, partial];
         } else if (abortController.signal.aborted) {
-          throw new Error('Request was aborted');
+          throw new AgentTurnCalledOffError();
         }
       }
     } catch (error) {
@@ -427,19 +456,29 @@ export function installAgentToolSchedulerPatch(
       this._state.isStreaming = false;
       this._state.streamingMessage = undefined;
       this._state.pendingToolCalls = new Set();
+      if (runHooks) {
+        const unread: AgentMessage[] = [];
+        for (const queue of [this.steeringQueue, this.followUpQueue]) {
+          while (queue.hasItems()) unread.push(...queue.drain());
+        }
+        runHooks.onRunEnd(unread);
+      }
       const run = this.activeRun;
       this.activeRun = undefined;
       run.resolve();
     }
   }
 
-  if (runPreemption) {
+  if (runHooks) {
     // A preempted turn that had not started its run yet must not take the
     // slot afterwards: it fails with the same typed contention instead.
     const stockPrompt = agent.prompt.bind(agent);
     agent.prompt = (async (...args: Parameters<Agent['prompt']>): Promise<void> => {
-      if (runPreemption.isCurrentTurnPreempted()) {
+      if (runHooks.isCurrentTurnPreempted()) {
         throw new AgentRunPreemptedError();
+      }
+      if (runHooks.isCurrentTurnCalledOff()) {
+        throw new AgentTurnCalledOffError();
       }
       await stockPrompt(...args);
     }) as Agent['prompt'];

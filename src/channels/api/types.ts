@@ -305,6 +305,8 @@ export type ApiCompanionUiShardActionRpcResult =
 
 export interface ApiChatCompletionCancelRpcParams {
   requestId: string;
+  /** Nobody has heard or read any of the reply, and a later turn answers this one as well. */
+  withdrawn?: boolean;
 }
 
 export interface ApiChatCompletionCancelRpcResult {
@@ -353,6 +355,8 @@ export interface ApiRuntimeChatRequest {
   /** See `ApiChatCompletionRpcParams.fleetGardenContact`. */
   fleetGardenContact?: FleetGardenContactBinding;
   onDelta?: (text: string, companionId?: string) => void;
+  /** Settles when she may finish her answer: the end of what the model writes for this turn waits for it. */
+  mayFinish?: () => Promise<void>;
   signal?: AbortSignal;
 }
 

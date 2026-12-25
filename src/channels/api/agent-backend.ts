@@ -12,6 +12,7 @@ import type {
   ResponseStyle,
   SubstrateMessage,
 } from '../../shared/contracts/runtime.js';
+import type { CompanionSight } from '../../core/embodiment/sight.js';
 import type { LLMProviderPort } from '../../core/agent/contracts.js';
 import type {
   SatelliteClientCertIdentity,
@@ -78,11 +79,14 @@ import {
   type FifoChannelLease,
   FifoChannelLock,
   emitTurnContentionTelemetry,
+  isAgentProcessingPromptError,
   isBusyTurnError,
+  isPreemptedTurnError,
 } from '../../system/lifecycle/turn-contention.js';
 import { resolveApiTurnIdentity } from './external-channel-claim.js';
 import type { ExternalChannelProfileConfig } from '../backplane/config.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
+import { joinPieces } from '../../shared/utils/join-pieces.js';
 import {
   isExplicitToolContractError,
   isExplicitToolRequestError,
@@ -97,6 +101,8 @@ import {
   monotonicEpochNowMs,
 } from '../../shared/telemetry/turn-performance.js';
 import { createComponentLogger } from '../../shared/logger.js';
+import type { TurnCallOffReason } from '../../shared/contracts/turn-call-off.js';
+import type { MessageHandlerOptions } from '../../shared/contracts/channel-prompt-port.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import type { RequestCapabilityVerifier } from '../../boundary/fleet-auth/request-capability.js';
 import {
@@ -117,7 +123,6 @@ import { dispatchCompanionUiShardFrame } from './companion-ui-shard-dispatch.js'
 import { readCompanionUiThreadHistory, type UnsettledThreadMessage } from './companion-ui-thread-history.js';
 import {
   type ActiveApiTurnRequest,
-  type ApiTurnCancellationReason,
   QueuedApiTurnCancellation,
 } from './turn-cancellation.js';
 
@@ -193,6 +198,11 @@ interface ObservedTurnCompletion {
   dispose(): void;
 }
 
+/** A message can be stored. What the person let her see must not be. */
+function withoutViews({ heard, seen, screen }: CompanionUiPage): Omit<CompanionUiPage, 'views'> {
+  return { heard, seen, ...(screen ? { screen } : {}) };
+}
+
 function isAbortSignalAborted(signal: AbortSignal): boolean {
   return signal.aborted;
 }
@@ -228,6 +238,8 @@ export interface AgentApiBackendConfig {
   /** Agent-side verifier for linked gateway child assertions. */
   requestCapabilityVerifier?: RequestCapabilityVerifier;
   shardDirectory?: ShardDirectoryPort;
+  /** Her eyes on what a page shows her; absent where she has none. */
+  sight?: Pick<CompanionSight, 'look' | 'forget'>;
 }
 
 export class AgentApiBackend {
@@ -256,6 +268,7 @@ export class AgentApiBackend {
   private readonly onStreamDelta?: (requestId: string, text: string) => void | Promise<void>;
   private readonly requestCapabilityVerifier?: RequestCapabilityVerifier;
   private readonly shardDirectory: ShardDirectoryPort | null;
+  private readonly sight: Pick<CompanionSight, 'look' | 'forget'> | null;
   private readonly channelTurnLock = new FifoChannelLock();
   /** Messages whose turn has not ended yet, oldest first. */
   private readonly unsettledMessages = new Set<UnsettledThreadMessage>();
@@ -284,6 +297,7 @@ export class AgentApiBackend {
     this.onStreamDelta = config.onStreamDelta;
     this.requestCapabilityVerifier = config.requestCapabilityVerifier;
     this.shardDirectory = config.shardDirectory ?? null;
+    this.sight = config.sight ?? null;
     this.unregisterSchedulerHealthcheck = this.eventBus.on('schedule.healthcheck', ({ timestamp }) => {
       if (Number.isFinite(timestamp) && timestamp > 0) {
         this.lastSchedulerHealthcheckAtMs = Math.floor(timestamp);
@@ -346,7 +360,7 @@ export class AgentApiBackend {
     const cancelled = await this.cancelActiveRequest(
       params.requestId,
       active,
-      'client_disconnected',
+      params.withdrawn ? 'withdrawn' : 'client_disconnected',
     );
     return { cancelled };
   }
@@ -354,7 +368,7 @@ export class AgentApiBackend {
   private async cancelActiveRequest(
     requestId: string,
     active: ActiveApiTurnRequest,
-    reason: ApiTurnCancellationReason,
+    reason: TurnCallOffReason,
   ): Promise<boolean> {
     let abortResult: SubstrateAgentAbortResult | null = null;
     try {
@@ -614,6 +628,7 @@ export class AgentApiBackend {
     }
 
     let unsubscribe = () => {};
+    const pieces = joinPieces((text) => { void Promise.resolve(params.onDelta?.(text)); });
     let turnCompletion: ObservedTurnCompletion | null = null;
     let turn: Promise<unknown> = Promise.resolve();
     const message = {
@@ -669,7 +684,9 @@ export class AgentApiBackend {
       unsubscribe = params.onDelta
         ? this.eventBus.on('agent.stream.delta', (data) => {
           if (data.channelId !== pendingTurn.value.channelId) return;
-          void Promise.resolve(params.onDelta?.(data.text));
+          // A page takes back what it has shown and said when the reply is another one. So a corrected attempt comes whole.
+          if (params.companionUiPage && data.originStage !== 'agent.turn.prompt') return;
+          pieces.add(data.text);
         })
         : () => {};
 
@@ -683,12 +700,16 @@ export class AgentApiBackend {
           ...pendingTurn.value.substrateMsg,
           routing: { ...(pendingTurn.value.substrateMsg.routing ?? {}), bufferedTextDelivery: true as const },
         };
-      const turnPromise = this.agentLoop.handleMessage(
+      const turnPromise = this.takeTurn(
         turnMessage,
-        undefined,
-        pendingTurn.value.conversationScope
-          ? { conversationScope: pendingTurn.value.conversationScope }
-          : undefined,
+        {
+          // Reaches the turn while it is still being prepared, when there is no model run to abort.
+          signal: activeRequest.signal,
+          waitWhileBusy: true,
+          ...(pendingTurn.value.conversationScope
+            ? { conversationScope: pendingTurn.value.conversationScope }
+            : {}),
+        },
       );
       turn = turnPromise;
       turnCompletion.attachFallback(turnPromise);
@@ -766,10 +787,15 @@ export class AgentApiBackend {
       }
       turnCompletion?.dispose();
       unsubscribe();
+      // What is still waiting belongs in front of the result.
+      pieces.flush();
       this.activeRequests.delete(params.requestId);
       // A reply goes out before its turn is on record, so the message stays
       // listed until the turn itself has ended.
-      this.attachTurnCleanup(() => { this.unsettledMessages.delete(message); }, turn);
+      this.attachTurnCleanup(() => {
+        this.unsettledMessages.delete(message);
+        this.sight?.forget(params.requestId);
+      }, turn);
     }
   }
 
@@ -1037,7 +1063,8 @@ export class AgentApiBackend {
       settle(() => resolveCompletion(response));
     });
     const unsubscribeError = this.eventBus.on('agent.error', ({ message, error }) => {
-      if (message.id !== messageId) return;
+      // A refused turn is tried again. Where that is all in vain, the turn itself says so.
+      if (message.id !== messageId || isBusyTurnError(error)) return;
       settle(() => rejectCompletion(error));
     });
     cleanup = () => {
@@ -1146,6 +1173,16 @@ export class AgentApiBackend {
         waitMs: Math.max(0, Date.now() - lockStartMs),
       });
     };
+  }
+
+  /** While a turn that has waited for her is being prepared, a message from elsewhere may still come first. */
+  private async takeTurn(message: SubstrateMessage, control: MessageHandlerOptions): Promise<AgentResponse> {
+    try {
+      return await this.agentLoop.handleMessage(message, undefined, control);
+    } catch (error) {
+      if (!isAgentProcessingPromptError(error) || isPreemptedTurnError(error) || control.signal?.aborted) throw error;
+      return await this.agentLoop.handleMessage(message, undefined, control);
+    }
   }
 
   private abortActiveTurn(requestId: string, channelId: string): SubstrateAgentAbortResult {
@@ -1617,7 +1654,7 @@ export class AgentApiBackend {
     canonicalContactId?: string;
     satellite?: SatelliteRoutingMetadata;
     hubDeviceAttachment?: HubDeviceAttachmentSnapshot;
-    companionUiPage?: CompanionUiPage;
+    companionUiPage?: Omit<CompanionUiPage, 'views'>;
     isDirectMessage?: boolean;
     attachments?: Attachment[];
     /** Intake-firewall snapshots for the body and screened document attachments. */
@@ -1949,6 +1986,15 @@ export class AgentApiBackend {
       }
     }
 
+    // Now, so that she looks while the rest of the turn is prepared.
+    if (companionUiPage?.views) {
+      this.sight?.look({
+        messageId: requestId,
+        channelId,
+        views: companionUiPage.views,
+        ...(canonicalContactId ? { canonicalContactId } : {}),
+      });
+    }
     const lastUserAttachments = getLastUserMessageAttachments(request.messages);
     const chatBodyChannelClass = source === 'api'
       ? 'api_direct' as const
@@ -2018,7 +2064,7 @@ export class AgentApiBackend {
       canonicalContactId,
       satellite,
       ...(hubDeviceAttachment ? { hubDeviceAttachment } : {}),
-      ...(companionUiPage ? { companionUiPage } : {}),
+      ...(companionUiPage ? { companionUiPage: withoutViews(companionUiPage) } : {}),
       ...(privateDirectScope?.kind === 'dm' ? { isDirectMessage: true } : {}),
       attachments: [...lastUserAttachments, ...ingestedFiles.attachments],
       intakeEnvelopes: [

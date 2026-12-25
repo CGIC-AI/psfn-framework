@@ -36,7 +36,11 @@ import {
 import type { DeviceLocationSample } from '../geolocation.js';
 import { hydrateThreadHistory } from './thread-history.js';
 import { COMPANION_EMBODIMENT_CAPABILITY } from '../../../../src/shared/contracts/companion-relay.js';
+import { markBrokenOff } from '../../../../src/shared/utils/broken-off.js';
+import type { CompanionScreen } from '../../../../src/shared/contracts/companion-screen.js';
+import type { CompanionView } from '../../../../src/shared/contracts/companion-sight.js';
 import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { ArrivedMovement } from '../embodiment/movements.js';
 
 export type { VoicePlaybackState, CompletedUtterance } from '../audio/frame-reassembly.js';
 
@@ -188,7 +192,13 @@ export interface HubStreamState {
   /** Latest redacted emotion snapshot, or null when none received / authority cleared. */
   emotion: EmotionSnapshotStreamEntry | null;
   /** Her last automatic expression and the last thing she chose to do, in the order they came. */
-  movements: readonly EmbodimentActionPayload[];
+  movements: readonly ArrivedMovement[];
+  /**
+   * The backdrop she picked last, and the light. A connection that comes back brings them again. The `id` of her
+   * decision tells whether the page has followed it already: the person may have picked something else since.
+   */
+  chosenBackdrop: { id: string; word: NonNullable<EmbodimentActionPayload['backdrop']> } | null;
+  chosenLight: { id: string; word: NonNullable<EmbodimentActionPayload['light']> } | null;
   /** Latest coordinate-free location resolution result from the Hub. */
   deviceLocation: DeviceLocationStreamStatus | null;
   voicePlayback: VoicePlaybackState;
@@ -224,6 +234,10 @@ export interface HubStreamClientLike {
   supportsDeviceLocation?(): boolean;
   /** Gateway transport only: this page shows her body, and wants its movements. */
   setBodyShown?(shown: boolean): void;
+  /** Gateway transport only: how this page shows her body. */
+  setScreen?(screen: CompanionScreen | null): void;
+  /** Gateway transport only: a look at what the person shows her, for what they write or say next. */
+  showViews?(views: readonly CompanionView[]): void;
   /** Gateway transport only: which of her replies to this page should be read aloud. */
   setSpeechWanted?(wanted: SpeechWanted): void;
   refreshShards?(): void;
@@ -244,6 +258,10 @@ export interface HubStreamStoreOptions {
 
 const DEFAULT_PREVIEW_TIMEOUT_MS = 15_000;
 const PENDING_REPLY_REREAD_MS = 3_000;
+/** What a page knows of her body while it does not show it. */
+const NO_BODY: Pick<HubStreamState, 'movements' | 'chosenBackdrop' | 'chosenLight'> = {
+  movements: [], chosenBackdrop: null, chosenLight: null,
+};
 
 export function createInitialHubStreamState(at = new Date().toISOString()): HubStreamState {
   return {
@@ -262,7 +280,7 @@ export function createInitialHubStreamState(at = new Date().toISOString()): HubS
     artifactPreviews: {},
     toolActivity: [],
     emotion: null,
-    movements: [],
+    ...NO_BODY,
     deviceLocation: null,
     voicePlayback: createVoicePlaybackState(false),
     sequence: 0,
@@ -312,7 +330,7 @@ export function reduceHubStreamState(
       return {
         ...state,
         session: cloneSession(event.session) ?? null,
-        movements: receivesMovements(event.session) ? state.movements : [],
+        ...(receivesMovements(event.session) ? {} : NO_BODY),
         deviceLocation: authorityChanged ? null : state.deviceLocation,
         voicePlayback,
         ...(shardSelectionChanged ? {
@@ -519,6 +537,14 @@ export class HubStreamStore {
     this.client.setBodyShown?.(shown);
   }
 
+  setScreen(screen: CompanionScreen | null): void {
+    this.client.setScreen?.(screen);
+  }
+
+  showViews(views: readonly CompanionView[]): void {
+    this.client.showViews?.(views);
+  }
+
   setSpeechWanted(wanted: SpeechWanted): void {
     this.client.setSpeechWanted?.(wanted);
   }
@@ -641,7 +667,7 @@ function applyConnectionState(
           // Drop stale companion affect on lost authority so the sprite falls
           // back to a neutral default rather than freezing a past expression.
           emotion: null,
-          movements: [],
+          ...NO_BODY,
           deviceLocation: null,
           voicePlayback: createVoicePlaybackState(
             false,
@@ -730,7 +756,11 @@ function applyInboundMessage(
     case 'assistant.interrupted':
       return {
         ...base,
-        phase: 'interrupted',
+        phase: message.more ? 'responding' : 'interrupted',
+        // What somebody has read stays where it is, and she remembers it like this.
+        messages: base.liveAssistant ? [...base.messages, {
+          ...base.liveAssistant, content: markBrokenOff(base.liveAssistant.content), live: false, final: true,
+        }] : base.messages,
         liveAssistant: null,
         voicePlayback: resetVoicePlayback(base.voicePlayback),
       };
@@ -882,7 +912,13 @@ function applyInboundMessage(
       // Whatever was still on its way when the page stopped showing her is over by the time it does again.
       if (!receivesMovements(base.session)) return base;
       const { data } = message;
-      return { ...base, movements: [...base.movements.filter(({ provenance }) => provenance !== data.provenance), data] };
+      const { id, backdrop, light } = data;
+      return {
+        ...base,
+        movements: [...base.movements.filter(({ action }) => action.provenance !== data.provenance), { action: data, arrived: Date.parse(at) }],
+        ...(backdrop ? { chosenBackdrop: { id, word: backdrop } } : {}),
+        ...(light ? { chosenLight: { id, word: light } } : {}),
+      };
     }
     case 'device.location.status':
       return {
@@ -899,7 +935,10 @@ function applyInboundMessage(
       // the caption channel; only the exact bracket signals touch playback.
       const signal = classifyPlaybackSignal(message);
       if (!signal) return base;
-      return { ...base, voicePlayback: reduceVoicePlayback(base.voicePlayback, signal, at) };
+      return {
+        ...base,
+        voicePlayback: reduceVoicePlayback(base.voicePlayback, signal, at),
+      };
     }
     case 'action':
       // Either stops in-flight speech. A pause says nothing about the turn: she may be thinking already
@@ -985,9 +1024,9 @@ function applyConversationMessage(
     };
   }
 
-  // She has finished without words: what was streamed goes, and nobody waits for an answer any more.
+  // She has finished without words: what was streamed goes, and nobody waits for this answer any more.
   if (message.data.role === 'assistant' && !streamMessage.content) {
-    return { ...state, phase: 'listening', liveAssistant: null };
+    return { ...state, phase: message.data.more ? 'responding' : 'listening', liveAssistant: null };
   }
 
   if (message.data.role === 'user' && streamMessage.live && !streamMessage.final) {
@@ -995,7 +1034,8 @@ function applyConversationMessage(
     if (!streamMessage.content) return { ...state, liveUser: null };
     return {
       ...state,
-      phase: 'listening',
+      // She hears it while she thinks and writes, and goes on with that until the words turn out to stop her.
+      phase: state.phase === 'responding' ? state.phase : 'listening',
       liveUser: {
         ...streamMessage,
         id: state.liveUser?.id ?? streamMessage.id,
@@ -1006,7 +1046,7 @@ function applyConversationMessage(
   const messages = [...state.messages, { ...streamMessage, live: false, final: true }];
   return {
     ...state,
-    phase: message.data.role === 'assistant' ? 'listening' : 'responding',
+    phase: message.data.role === 'assistant' && !message.data.more ? 'listening' : 'responding',
     liveUser: message.data.role === 'user' ? null : state.liveUser,
     liveAssistant: message.data.role === 'assistant' ? null : state.liveAssistant,
     messages,

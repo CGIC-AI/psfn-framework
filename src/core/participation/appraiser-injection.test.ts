@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { LLMContext, LLMResponse } from '../../shared/contracts/runtime.js';
 import type { LLMProviderPort } from '../agent/contracts.js';
 import { createDefaultParticipationAppraiserSettings } from '../../system/config/participation-config.js';
-import { ParticipationAppraiser } from './appraiser.js';
+import { ParticipationAppraiser, sanitizeMessageBody } from './appraiser.js';
 import type { ParticipationAppraisalResult, ParticipationCandidate } from './types.js';
 
 /**
@@ -206,6 +206,14 @@ describe('ParticipationAppraiser injection corpus — prompt construction safety
     expect(userPrompt.match(/<untrusted_context\b/gu)?.length).toBe(1);
     expect(userPrompt.match(/<\/untrusted_context>/gu)?.length).toBe(1);
     expect(userPrompt).toContain('[wrapper-collision-removed]');
+  });
+});
+
+describe('sanitizeMessageBody', () => {
+  it('takes no longer for a long run of blanks', () => {
+    const started = performance.now();
+    expect(sanitizeMessageBody(`a <${' '.repeat(200_000)}b`, 100)).toBe('a < b');
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 });
 

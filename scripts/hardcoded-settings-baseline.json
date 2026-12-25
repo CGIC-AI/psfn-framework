@@ -2068,6 +2068,12 @@
       "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
+      "file": "src/boundary/gateway/server/connection-work.ts",
+      "name": "LIMITS",
+      "value": "{ request: { frames: GATEWAY_RPC_INBOUND_FRAMES, bytes: GATEWAY_RPC_INBOUND_BYTES, workers: GATEWAY_RPC_REQUEST_CONCURRENCY, }, // Cancellations, and the replies to reverse RPC, which may be what a busy // handler waits for. control: { frames: GATEWAY_RPC_OUTBOUND_FRAMES, bytes: GATEWAY_RPC_CONTROL_BYTES, workers: 1 }, // Short news that nobody answers, such as the pieces of a reply. Each is // handled as it comes, never behind four slow requests. notice: { frames: GATEWAY_RPC_OUTBOUND_FRAMES, bytes: GATEWAY_RPC_CONTROL_BYTES, workers: GATEWAY_RPC_OUTBOUND_FRAMES, }, }",
+      "note": "Denial-of-service guard: only names, for each kind of frame, which of the code-owned bounds of the gateway connection apply to it."
+    },
+    {
       "file": "src/boundary/gateway/server/work-budget.ts",
       "name": "GatewayRpcWorkBudget.retainedBytes",
       "value": "0",
@@ -2675,6 +2681,13 @@
       "value": "4_096",
       "form": "object-member",
       "note": "Existing mutable policy candidate RUNTIME_LIMITS.maxRequestIdsPerSocket; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
+    },
+    {
+      "file": "src/channels/api/companion-ui-websocket.ts",
+      "name": "RUNTIME_LIMITS.viewsMaxAgeMs",
+      "value": "30_000",
+      "form": "object-member",
+      "note": "The companion UI socket owns this privacy limit: a picture that waited longer than 30 seconds no longer shows what the person means and must not be sent on."
     },
     {
       "file": "src/channels/api/gateway-runtime.ts",
@@ -7360,6 +7373,12 @@
     },
     {
       "file": "src/faculties/file-ingest/document-ingest.ts",
+      "name": "PDF_READING_LIMIT_MS",
+      "value": "5_000",
+      "note": "Denial-of-service guard: a PDF of a few kilobytes can ask for endless work; the time limit on reading one is code-owned by design."
+    },
+    {
+      "file": "src/faculties/file-ingest/document-ingest.ts",
       "name": "TEXT_DOCUMENT_MAX_BYTES",
       "value": "4 * 1024 * 1024"
     },
@@ -11015,6 +11034,13 @@
       "value": "1_200"
     },
     {
+      "file": "src/boundary/gateway/methods/params/agent.ts",
+      "name": "companionView.jpegBase64.minLength",
+      "value": "1",
+      "form": "object-member",
+      "note": "The gateway method contract owns this non-empty check: a view without a picture is a malformed request, not a preference."
+    },
+    {
       "file": "src/shared/audit-actor.ts",
       "name": "AUDIT_ACTOR_MAX_CHARS",
       "value": "120",
@@ -11269,6 +11295,18 @@
       "value": "[ 'normal', 'nearing_limit', 'soft_exhausted', 'wrap_up_allowed', 'hard_exhausted', 'overcharge_eligible', ] as const",
       "form": "array",
       "note": "Immutable parser/wire/schema contract FATIGUE_POLICY_STATE_VALUES; code-owned because changing this lexical or protocol vocabulary requires a reviewed code release rather than mutable tuning."
+    },
+    {
+      "file": "src/shared/contracts/companion-sight.ts",
+      "name": "COMPANION_SIGHT_MAX_BASE64_CHARACTERS",
+      "value": "420_000",
+      "note": "Wire limit shared by browser and gateway: two pictures of this size still fit into one frame of the socket."
+    },
+    {
+      "file": "src/shared/contracts/companion-sight.ts",
+      "name": "COMPANION_SIGHT_MAX_VIEWS",
+      "value": "2",
+      "note": "Wire limit shared by browser and gateway: one screen and one camera, the most a person can share at once."
     },
     {
       "file": "src/shared/contracts/companion-ui-audio.ts",

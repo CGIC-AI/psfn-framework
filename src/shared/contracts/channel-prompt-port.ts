@@ -19,7 +19,13 @@ import type { PrecomputedNoReplyDisposition } from './participation-types.js';
  * handler that ignores them behaves exactly as before.
  */
 export interface MessageHandlerOptions {
+  /** Calls this turn off whenever it aborts, also before a model runs; its reasons are in turn-call-off.ts. */
   signal?: AbortSignal;
+  /**
+   * This message comes after whoever she is answering, before any of it is on record.
+   * Without it the turn is refused as busy when it wants to ask the model.
+   */
+  waitWhileBusy?: true;
   cancellationId?: string;
   /** Authenticated scope already consumed by pre-dispatch intake screening. */
   conversationScope?: ConversationScope;

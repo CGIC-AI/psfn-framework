@@ -50,6 +50,36 @@ test('shows her, moves her and lets her act once', async ({ page }) => {
   expect(complaints).toEqual([]);
 });
 
+test('joins in a motion that arrives while she holds it, and lets go on time although nobody was looking', async ({ page }) => {
+  await open(page);
+  const hand = await page.evaluate(async () => {
+    const { fixture } = window;
+    const { canvas, stage } = fixture.open();
+    const wait = (ms: number) => new Promise(resolve => { setTimeout(resolve, ms); });
+    const height = async () => (await fixture.look(canvas)).hand;
+    stage.setShot('full');
+    await stage.load({ data: fixture.companionModel() });
+    await wait(300);
+    const before = await height();
+    stage.act({
+      id: 'dance', provenance: 'chosen', expression: 'neutral', intensity: 0, motion: 'dance', holdMs: 5000, timestamp: new Date().toISOString(),
+    });
+    // So slow that her arm is still up when somebody looks again.
+    await stage.addMotions([{ id: 'dance', kind: 'gesture', gesture: 'celebrate', loop: true, data: fixture.motionFile({ seconds: 8 }) }]);
+    await wait(2000);
+    const during = await height();
+    stage.setPaused(true);
+    await wait(3000);
+    stage.setPaused(false);
+    await wait(1200);
+    const after = await height();
+    stage.dispose();
+    return { before, during, after };
+  });
+  expect(hand.during).toBeGreaterThan(hand.before + 0.05);
+  expect(Math.abs(hand.after - hand.before)).toBeLessThan(0.02);
+});
+
 test('keeps the shadow under her feet wherever she stands', async ({ page }) => {
   await open(page);
   const [front, back] = await page.evaluate(async () => {
@@ -74,7 +104,8 @@ test('draws nothing while nobody looks, and keeps still for people who prefer it
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const drawn = await page.evaluate(async () => {
     const { fixture } = window;
-    const { stage } = fixture.open();
+    const told: unknown[] = [];
+    const { stage } = fixture.open({ onFramed: (framing) => { told.push(framing); } });
     const count = async (ms: number) => {
       const from = fixture.draws();
       await new Promise(resolve => { setTimeout(resolve, ms); });
@@ -83,6 +114,9 @@ test('draws nothing while nobody looks, and keeps still for people who prefer it
     await stage.load({ data: fixture.companionModel() });
     await count(1500);
     const still = await count(400);
+    const [first] = told;
+    stage.act({ id: 'tail', provenance: 'chosen', expression: 'neutral', intensity: 0, tail: 'up', holdMs: 3000, timestamp: new Date().toISOString() });
+    const lifting = await count(400);
     stage.act({ id: 'smile', provenance: 'automatic', expression: 'joy', intensity: 1, holdMs: 3000, timestamp: new Date().toISOString() });
     const smiling = await count(400);
     stage.setPaused(true);
@@ -92,9 +126,10 @@ test('draws nothing while nobody looks, and keeps still for people who prefer it
     stage.setShot('full');
     const back = await count(400);
     stage.dispose();
-    return { still, smiling, paused, back };
+    return { first, still, lifting, smiling, paused, back };
   });
-  expect(drawn).toEqual({ still: 0, smiling: expect.any(Number), paused: 0, back: expect.any(Number) });
+  expect(drawn).toMatchObject({ first: { shot: 'bust', drawn: 'still' }, still: 0, paused: 0 });
+  expect(drawn.lifting).toBeGreaterThan(0);
   expect(drawn.smiling).toBeGreaterThan(0);
   expect(drawn.back).toBeGreaterThan(0);
 });
@@ -146,7 +181,8 @@ test('leaves nothing behind when models change and when the stage closes', async
   const found = await page.evaluate(async () => {
     const { fixture } = window;
     const settle = () => new Promise(resolve => { setTimeout(resolve, 250); });
-    const { canvas, stage } = fixture.open();
+    // Without the glow, which comes and goes with the speed of the machine and has buffers of its own.
+    const { canvas, stage } = fixture.open({ quality: 'light' });
     const motions = () => [{ id: 'idle', kind: 'idle', loop: true, data: fixture.motionFile() }] as const;
     const change = async () => {
       await stage.load({ data: fixture.companionModel(), motions: motions() });

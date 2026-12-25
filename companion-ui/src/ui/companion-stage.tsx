@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
 import { showAvatar } from '../lib/embodiment/avatar-source.js';
 import type { BodyRegion, EmbodimentStage, TurnState } from '../lib/embodiment/index.js';
 import { AvatarModelError } from '../lib/embodiment/model-file.js';
-import { BACKDROP_NAMES, type StageScene } from '../lib/embodiment/scene.js';
+import { leftOf, type ArrivedMovement } from '../lib/embodiment/movements.js';
+import { BACKDROP_NAMES, type StageFraming, type StageScene } from '../lib/embodiment/scene.js';
 import type { TouchStimulusKind } from '../lib/touch-interactions.js';
 import { TOUCH_REACTIONS } from '../lib/touch-reactions.js';
 import { StageControls } from './stage-controls.js';
@@ -16,7 +16,7 @@ type Status = { readonly phase: 'loading'; readonly percent: number }
 
 /** Her body on the page: loads the stage when it is needed and hands on what the conversation knows. */
 export function CompanionStage({
-  avatar, label, active, animated, scene, picture, turn, movements, touch, voice, onScene, onPicture, onShown, onTouch, onOtherAppearance,
+  avatar, label, active, animated, scene, picture, turn, movements, touch, voice, onScene, onPicture, onShown, onFramed, onTouch, onOtherAppearance,
 }: {
   /** Her own avatar, or a file chosen on this device. */
   avatar: OwnAvatar | File;
@@ -28,7 +28,7 @@ export function CompanionStage({
   picture: Blob | null | undefined;
   turn: TurnState;
   /** What the gateway says her body does, in the order it came. */
-  movements: readonly EmbodimentActionPayload[];
+  movements: readonly ArrivedMovement[];
   /** The touch she has just felt here. */
   touch: { readonly kind: TouchStimulusKind } | null;
   voice: AnalyserNode | null;
@@ -37,13 +37,15 @@ export function CompanionStage({
   onPicture: (file: File) => Promise<void>;
   /** Whether somebody can see her here now. */
   onShown: (shown: boolean) => void;
+  /** How the picture shows her now, also after somebody has moved the camera or asked for less motion. */
+  onFramed: (framing: StageFraming) => void;
   /** Returns true to keep the stroke; otherwise it turns the view. */
   onTouch: (region: BodyRegion, event: PointerEvent) => boolean;
   onOtherAppearance: () => void;
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
-  const onTouchRef = useRef(onTouch);
-  onTouchRef.current = onTouch;
+  const tell = useRef({ onFramed, onTouch });
+  tell.current = { onFramed, onTouch };
   const [stage, setStage] = useState<EmbodimentStage | null>(null);
   const [status, setStatus] = useState<Status>({ phase: 'loading', percent: 0 });
   const [attempt, setAttempt] = useState(0);
@@ -77,7 +79,8 @@ export function CompanionStage({
       if (life.signal.aborted) return;
       created = createEmbodimentStage(canvas, {
         quality,
-        onTouch: (region, event) => onTouchRef.current(region, event),
+        onTouch: (region, event) => tell.current.onTouch(region, event),
+        onFramed: (next) => { tell.current.onFramed(next); },
         onInterrupted: (now) => {
           interrupted = now;
           report(now ? { phase: 'interrupted' } : shown ? { phase: 'ready' } : { phase: 'loading', percent: 100 });
@@ -122,16 +125,16 @@ export function CompanionStage({
   useEffect(() => {
     if (!ready || !active) return;
     // Behind another page or a locked screen nobody sees her.
-    const tell = (): void => { onShown(!document.hidden); };
-    tell();
-    document.addEventListener('visibilitychange', tell);
+    const look = (): void => { onShown(!document.hidden); };
+    look();
+    document.addEventListener('visibilitychange', look);
     return () => {
-      document.removeEventListener('visibilitychange', tell);
+      document.removeEventListener('visibilitychange', look);
       onShown(false);
     };
   }, [ready, active, onShown]);
   // The stage ignores what it has acted out before.
-  useEffect(() => { if (ready) for (const movement of movements) stage?.act(movement); }, [stage, movements, ready]);
+  useEffect(() => { if (ready) for (const action of leftOf(movements)) stage?.act(action); }, [stage, movements, ready]);
   useEffect(() => { if (ready && touch) stage?.react(TOUCH_REACTIONS[touch.kind]); }, [stage, touch, ready]);
   useEffect(() => {
     const frame = frameRef.current;

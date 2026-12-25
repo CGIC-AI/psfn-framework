@@ -4,6 +4,7 @@ import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { resolveCompanionAvatarDir } from '../../persistence/layout.js';
 import {
+  AVATAR_MANIFEST_BYTES,
   parseAvatarManifest,
   type OperatorAvatarManifest,
 } from '../../shared/contracts/avatar-manifest.js';
@@ -14,7 +15,6 @@ import {
 } from '../../shared/utils/contained-file.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 
-const MANIFEST_BYTES = 256 * 1024;
 const PIECE_BYTES = 64 * 1024;
 /** File times move in steps, on some file systems of a whole second. */
 const SETTLED_AFTER_MS = 1_000;
@@ -66,7 +66,7 @@ export class CompanionAvatarFolder {
       throw new Error(`avatar manifest: ${reasonOf(error)}`);
     }
     try {
-      if (opened.stats.size > MANIFEST_BYTES) throw new Error('avatar manifest: it is larger than 256 KiB');
+      if (opened.stats.size > AVATAR_MANIFEST_BYTES) throw new Error('avatar manifest: it is larger than 256 KiB');
       const pieces: Buffer[] = [];
       for await (const piece of contentOf(opened)) pieces.push(piece);
       return parseAvatarManifest(parseJson(Buffer.concat(pieces).toString('utf8')));

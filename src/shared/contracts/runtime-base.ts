@@ -1,6 +1,8 @@
 import type { RuntimeLaneClass } from './runtime-lanes.js';
 import type { ContextManifest } from './context-manifest-contracts.js';
 import type { CompanionPresenceMetadata, EmbodimentPresenceMetadata } from './presence-contracts.js';
+import type { CompanionScreen } from './companion-screen.js';
+import type { CompanionView } from './companion-sight.js';
 import type { CredentialReference } from './credential-contracts.js';
 import type { TrustLevel, ChannelPrivacy } from './trust-contracts.js';
 import type { TurnID } from './turn-contracts.js';
@@ -550,6 +552,10 @@ export interface CompanionUiPage {
   readonly heard: boolean;
   /** Her body is on the screen there. */
   readonly seen: boolean;
+  /** How it is shown there, in the words of the page. Not every page says it. */
+  readonly screen?: CompanionScreen;
+  /** What the person lets her see there. It ends at the agent and never enters a message. */
+  readonly views?: readonly CompanionView[];
 }
 
 export interface MessageRoutingMetadata {
@@ -580,7 +586,7 @@ export interface MessageRoutingMetadata {
   satellite?: SatelliteRoutingMetadata;
   /** Separate server-authored human/device provenance for Companion UI turns. */
   hubDeviceAttachment?: HubDeviceAttachmentSnapshot;
-  companionUiPage?: CompanionUiPage;
+  companionUiPage?: Omit<CompanionUiPage, 'views'>;
   /** Gateway-authoritative location-room classification for companion turns. */
   room?: {
     placeId: string;

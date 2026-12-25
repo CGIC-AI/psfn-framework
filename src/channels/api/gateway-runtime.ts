@@ -13,6 +13,7 @@ import type {
   ApiServerRuntime,
   ApiTelemetryIngestRpcResult,
 } from './types.js';
+import type { TurnCallOffReason } from '../../shared/contracts/turn-call-off.js';
 import { monotonicEpochNowMs } from '../../shared/telemetry/turn-performance.js';
 import type { SatelliteRegistryProvider } from '../../shared/contracts/satellite-registry.js';
 import { resolveSharedSatelliteObservationDeliveries } from '../../shared/telemetry/sensor-ingest-port.js';
@@ -51,7 +52,7 @@ export class GatewayApiRuntime implements ApiServerRuntime {
   constructor(
     private readonly gateway: Pick<
       GatewayServer,
-      'requestAgent' | 'requestCompanionAgent' | 'subscribeApiStream'
+      'requestAgent' | 'requestCompanionAgent' | 'subscribeApiStream' | 'holdAnswers'
     > & Partial<Pick<
       GatewayServer,
       'requestSharedSatelliteChatCompletion' | 'cancelSharedSatelliteChatCompletion' | 'isApiReady'
@@ -212,7 +213,10 @@ export class GatewayApiRuntime implements ApiServerRuntime {
       try {
         return await requestAgent<ApiChatCompletionCancelRpcResult>(
           'api.chat.cancel',
-          { requestId },
+          {
+            requestId,
+            ...(input.signal?.reason === ('withdrawn' satisfies TurnCallOffReason) ? { withdrawn: true } : {}),
+          },
         );
       } catch {
         return undefined;
@@ -225,6 +229,7 @@ export class GatewayApiRuntime implements ApiServerRuntime {
 
     if (input.signal) {
       if (input.signal.aborted) {
+        unsubscribe();
         await cancel();
         return {
           ok: false,
@@ -239,6 +244,7 @@ export class GatewayApiRuntime implements ApiServerRuntime {
       }
     }
 
+    const letGo = input.mayFinish ? this.gateway.holdAnswers(requestId, input.mayFinish) : () => {};
     try {
       const result = await requestAgent<ApiChatCompletionRpcResult>('api.chat.completion', {
         requestId,
@@ -269,6 +275,7 @@ export class GatewayApiRuntime implements ApiServerRuntime {
       if (input.signal) {
         input.signal.removeEventListener('abort', onAbort);
       }
+      letGo();
       unsubscribe();
     }
   }

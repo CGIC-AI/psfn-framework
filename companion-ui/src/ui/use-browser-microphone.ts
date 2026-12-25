@@ -14,18 +14,6 @@ export type BrowserMicrophoneState = Readonly<{
   wakeLockHeld: boolean;
 }>;
 
-export function shouldInterruptForMicrophoneSpeech(input: {
-  readonly captureActive: boolean;
-  readonly companionTalking: boolean;
-  readonly liveUserId: string | null;
-  readonly lastInterruptedLiveUserId: string | null;
-}): boolean {
-  return input.captureActive
-    && input.companionTalking
-    && input.liveUserId !== null
-    && input.liveUserId !== input.lastInterruptedLiveUserId;
-}
-
 interface CaptureLike {
   startFromUserGesture(): Promise<void>;
   hold(): boolean;
@@ -49,8 +37,8 @@ const IDLE_MICROPHONE_STATE: BrowserMicrophoneState = {
 
 const failedState = (detail: string): BrowserMicrophoneState => ({ ...IDLE_MICROPHONE_STATE, phase: 'error', detail });
 
-/** How long a microphone waits for its connection. After that nobody expects it to be on. */
-const HOLD_MS = 60_000;
+/** How long a microphone or a camera waits for its connection. After that nobody expects it to be on. */
+export const HOLD_MS = 60_000;
 
 export function useBrowserMicrophone(
   relay: PcmAudioStreamPort,

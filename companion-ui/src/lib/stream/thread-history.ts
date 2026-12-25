@@ -61,7 +61,8 @@ function settlePending(message: HubStreamMessage, read: readonly HubStreamMessag
  * they were lost with the connection, or their turn failed. A message known
  * from an earlier read is recognised by its time. One sent since then has only
  * our own time, so it is recognised by its words, and each new message on the
- * server accounts for one of ours.
+ * server accounts for one of ours, or for several that were said one after the
+ * other: what she had not answered yet reaches her together with the next words.
  */
 function lostMessages(
   remembered: readonly HubStreamMessage[],
@@ -73,11 +74,16 @@ function lostMessages(
   const newWords = read
     .filter(message => message.role === 'user' && !knownIn(remembered, message))
     .map(({ content }) => content);
+  let accountedTo = 0;
   return remembered.filter((message, index) => {
-    if (message.role !== 'user' || knownIn(read, message)) return false;
-    const accounted = newWords.indexOf(message.content);
+    if (index < accountedTo || message.role !== 'user' || knownIn(read, message)) return false;
+    let words = message.content;
+    let end = index + 1;
+    for (; !newWords.includes(words) && remembered[end]?.role === 'user'; end += 1) words += ` ${remembered[end]!.content}`;
+    const accounted = newWords.indexOf(words);
     if (accounted === -1) return index > lastReply;
     newWords.splice(accounted, 1);
+    accountedTo = end;
     return false;
   }).map(message => ({ ...message, reply: 'missing' }));
 }

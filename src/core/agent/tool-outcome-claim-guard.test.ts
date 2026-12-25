@@ -42,6 +42,80 @@ describe('tool outcome final-response conformance', () => {
     )).toBe(false);
   });
 
+  // A companion runs on one thread: a check that does not end on something a
+  // model wrote stops her altogether, and only a restart brings her back.
+  it.each([
+    ['an object that is not valid JSON', '{"memory_writes": [{"text": "He said "hello" to her."}]}'],
+    ['an object with a comma too many', '{"done": true,}'],
+    ['words in curly brackets', '{smiles and waves}'],
+    ['the same in a code fence', '```json\n{"done": true,}\n```'],
+    ['nested brackets that never parse', `${'{'.repeat(2_000)}${'}'.repeat(2_000)}`],
+  ])('comes to an end on %s', (_what, responseText) => {
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      requestText: 'Call notify exactly once.',
+      activeToolNames: ['notify'],
+      responseText,
+      turnMessages: [],
+    })).toBe(false);
+    expect(detectsUnfinishedToolExecutionNarration(responseText)).toBe(false);
+  });
+
+  it('still finds a valid object behind one that is broken', () => {
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      requestText: 'Call notify exactly once.',
+      activeToolNames: ['notify'],
+      responseText: '{not this one} {"notified": true}',
+      turnMessages: [],
+    })).toBe(true);
+  });
+
+  it.each([
+    ['with brackets and quotes in a text', 'Final:\n{"notified": true, "text": "a } and a { and \\"both\\""}'],
+    ['with a text that ends in a backslash', 'Final: {"path": "C:\\\\", "notified": true}'],
+    ['with objects in it', 'Final: {"result": {"ids": [1, {"a": 2}], "notified": true}}'],
+    ['after a quote that stays open', 'She said "yes: {"notified": true}'],
+  ])('finds the object a reply ends with, %s', (_what, responseText) => {
+    const turnMessages = [toolResult('policy_denial')];
+    expect(rejectsUnconfirmedToolExecutionClaim({ responseText, turnMessages })).toBe(true);
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      responseText: responseText.replace('true', 'null'), turnMessages,
+    })).toBe(false);
+  });
+
+  // The turn failed on these, and her reply was lost.
+  it('reads a reply with more levels than the stack holds', () => {
+    const nested = (core: string): string => `${'{"a":'.repeat(50_000)}${core}${'}'.repeat(50_000)}`;
+    const claims = (responseText: string): boolean => rejectsUnconfirmedToolExecutionClaim({
+      responseText, turnMessages: [toolResult('policy_denial')],
+    });
+    expect(claims(`${'['.repeat(50_000)}${']'.repeat(50_000)}`)).toBe(false);
+    expect(claims(nested('1'))).toBe(false);
+    expect(claims(`Here it is: ${nested('1')}`)).toBe(false);
+    expect(claims(`Here it is: ${nested('{"done": true}')}`)).toBe(true);
+  });
+
+  it.each([
+    ['a sentence end and blanks', (blanks: string) => `Well.${blanks}and that was all.`],
+    ['a sentence end and line breaks', (blanks: string) => `Well.${blanks.replaceAll(' ', '\n')}and that was all.`],
+    ['a code fence that stays open', (blanks: string) => `\`\`\`json\n${blanks}and that was all.`],
+    ['objects that do not fit together', (blanks: string) => `Here it is: ${blanks.replaceAll('    ', '[{"a":')} }`],
+  ])('takes no longer for a long reply: %s', (_what, reply) => {
+    const responseText = reply(' '.repeat(200_000));
+    const started = performance.now();
+    expect(rejectsUnconfirmedToolExecutionClaim({ responseText, turnMessages: [] })).toBe(false);
+    expect(detectsUnfinishedToolExecutionNarration(responseText)).toBe(false);
+    // Milliseconds in practice; it was minutes when a run could be shared out in many ways.
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it('reads a claim and a narration across blanks and line breaks as before', () => {
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      responseText: 'All right.\n\n   Updated  the file.',
+      turnMessages: [toolResult('policy_denial')],
+    })).toBe(true);
+    expect(detectsUnfinishedToolExecutionNarration('All right.\n\n  Next   I will\ncall the tool.')).toBe(true);
+  });
+
   it.each(['policy_denial', 'validation_rejection', 'duplicate_skip', 'dependency_skip'])(
     'rejects execution-success claims for a %s-only operation',
     (outcome) => {
@@ -51,6 +125,33 @@ describe('tool outcome final-response conformance', () => {
       })).toBe(true);
     },
   );
+
+  it('takes a movement of her body for no evidence, neither against what she says nor for it', () => {
+    const responseText = 'I finished the book you gave me, and it made me think of you.';
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      responseText, turnMessages: [namedToolResult('embody', 'validation_rejection')],
+    })).toBe(false);
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      responseText: 'Done, I saved it.',
+      turnMessages: [namedToolResult('embody', 'success'), namedToolResult('memory', 'validation_rejection')],
+    })).toBe(true);
+    // Where it is all she did, "Done!" can be about nothing else.
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      responseText: 'Done!', turnMessages: [namedToolResult('embody', 'validation_rejection')],
+    })).toBe(true);
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      responseText: 'Done!', turnMessages: [namedToolResult('embody', 'validation_rejection'), namedToolResult('embody', 'success')],
+    })).toBe(false);
+    // Asked for by name it is what the claim is about.
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      requestText: 'Call embody exactly once.', activeToolNames: ['embody'],
+      responseText: 'Done.', turnMessages: [namedToolResult('embody', 'validation_rejection')],
+    })).toBe(true);
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      requestText: 'Call embody exactly once.', activeToolNames: ['embody'],
+      responseText: 'Done.', turnMessages: [namedToolResult('embody', 'success')],
+    })).toBe(false);
+  });
 
   it('accepts a structured failure report after a prose preamble (r6 memory_redact)', () => {
     // Verbatim r6 Vega reply to the retired memory redact alias.

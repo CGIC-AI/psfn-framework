@@ -1,7 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import {
-  EMBODIMENT_HOLD_MS,
   parseEmbodimentAction,
   type EmbodimentActionPayload,
 } from '../../../shared/contracts/embodiment-action.js';
@@ -34,6 +33,7 @@ import { isRecord } from '../../../shared/utils/types.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import { materializeContainedFileSync } from '../../../shared/utils/contained-file.js';
 import type { ConfirmationApprovalOwner } from '../../../system/capabilities/confirmation-queue.js';
+import { EmbodimentMemory } from './embodiment-memory.js';
 
 const log = createComponentLogger('CompanionEventRelay');
 
@@ -57,8 +57,16 @@ export interface CompanionEventSubscriber {
    * for `COMPANION_WIDE_KINDS`.
    */
   channelId?: string;
+  /**
+   * False while the device gives no sign of life. Then it does not count towards `MAX_SUBSCRIBERS`, and gets no movements
+   * of her body, which would be over by the time it sees them: `tellBody` makes up for that. All other events still go to
+   * it, because nobody tells those again.
+   */
+  answers?(): boolean;
   onEvent(envelope: CompanionEventEnvelope): void;
 }
+
+const isThere = ({ answers }: CompanionEventSubscriber): boolean => answers?.() ?? true;
 
 export interface CompanionArtifactPreviewEntry {
   artifactId: string;
@@ -117,8 +125,8 @@ function embodimentEnvelope(
 export class CompanionEventRelay {
   private readonly subscribers = new Set<CompanionEventSubscriber>();
   private readonly previews = new Map<string, CompanionArtifactPreviewEntry>();
-  /** How each companion looks between her movements: her last automatic expression. */
-  private readonly restingExpressions = new Map<string, EmbodimentActionPayload>();
+  /** By companion. */
+  private readonly bodies = new Map<string, EmbodimentMemory>();
   private readonly previewRoots: readonly string[];
   private readonly previewRootByCompanionId: Readonly<Record<string, string>> | null;
   private readonly maxPreviewBytes: number;
@@ -195,7 +203,11 @@ export class CompanionEventRelay {
       }),
       options.eventBus.on('companion.embodiment.action', ({ payload, companionId }) => {
         const owner = companionId ?? this.defaultCompanionId;
-        if (owner && payload.provenance === 'automatic') this.restingExpressions.set(owner, payload);
+        if (owner) {
+          const body = this.bodies.get(owner) ?? new EmbodimentMemory();
+          this.bodies.set(owner, body);
+          body.remember(payload);
+        }
         this.publish(owner, embodimentEnvelope(owner, payload));
       }),
     );
@@ -207,40 +219,54 @@ export class CompanionEventRelay {
     }
     this.subscribers.clear();
     this.previews.clear();
-    this.restingExpressions.clear();
+    this.bodies.clear();
   }
 
-  subscribe(subscriber: CompanionEventSubscriber): () => void {
-    if (this.subscribers.size >= MAX_SUBSCRIBERS) {
+  /** `former` is what the same connection has followed until now. Its place goes to `subscriber`. */
+  subscribe(subscriber: CompanionEventSubscriber, former?: CompanionEventSubscriber): () => void {
+    const hasPlace = former !== undefined && this.subscribers.delete(former);
+    if (!hasPlace && [...this.subscribers].filter(isThere).length >= MAX_SUBSCRIBERS) {
       throw new Error('Companion event relay subscriber limit reached');
     }
     this.subscribers.add(subscriber);
-    const resting = this.restingExpressions.get(subscriber.companionId);
-    if (resting && subscriber.allowedKinds.includes('embodiment.action')) {
-      // A screen that connects now learns how she looks, not what she did: the
-      // posture has passed. The caller answers its client before the event.
-      const { pose: _pose, ...expression } = resting;
-      queueMicrotask(() => {
-        if (!this.subscribers.has(subscriber)) return;
-        this.deliver(subscriber, embodimentEnvelope(subscriber.companionId, {
-          ...expression, holdMs: EMBODIMENT_HOLD_MS.shortest,
-        }));
-      });
-    }
+    this.tellBody(subscriber);
     return () => {
       this.subscribers.delete(subscriber);
     };
+  }
+
+  /** Tells a screen how she looks now: one that has just connected, or one that gives a sign of life again. */
+  tellBody(subscriber: CompanionEventSubscriber): void {
+    if (!subscriber.allowedKinds.includes('embodiment.action')) return;
+    // The caller answers its client before the events.
+    queueMicrotask(() => {
+      try {
+        for (const action of this.bodies.get(subscriber.companionId)?.recall() ?? []) {
+          if (!this.subscribers.has(subscriber)) return;
+          this.deliver(subscriber, embodimentEnvelope(subscriber.companionId, action));
+        }
+      } catch (error) {
+        // Nobody else catches it here, and an uncaught error ends the gateway for everybody.
+        log.error('Could not tell a screen how the companion looks now', {
+          companionId: subscriber.companionId, error: toErrorMessage(error),
+        });
+      }
+    });
   }
 
   subscriberCount(): number {
     return this.subscribers.size;
   }
 
-  /** Whether a connected screen receives this companion's embodiment actions. */
-  hasEmbodimentScreen(companionId?: string): boolean {
+  /**
+   * How many connected screens receive this companion's embodiment actions. They may belong to different people,
+   * so nothing else about them leaves the gateway.
+   */
+  embodimentScreens(companionId?: string): number {
     const owner = companionId ?? this.defaultCompanionId;
-    return [...this.subscribers].some(subscriber => subscriber.companionId === owner
-      && subscriber.allowedKinds.includes('embodiment.action'));
+    return [...this.subscribers].filter(subscriber => (
+      subscriber.companionId === owner && subscriber.allowedKinds.includes('embodiment.action') && isThere(subscriber)
+    )).length;
   }
 
   getPreviewSource(
@@ -270,6 +296,7 @@ export class CompanionEventRelay {
     for (const subscriber of [...this.subscribers]) {
       if (subscriber.companionId !== companionId) continue;
       if (!subscriber.allowedKinds.includes(envelope.kind)) continue;
+      if (envelope.kind === 'embodiment.action' && !isThere(subscriber)) continue;
       if (subscriber.channelId !== undefined
         && !COMPANION_WIDE_KINDS.has(envelope.kind)
         && envelope.channelId !== subscriber.channelId) continue;

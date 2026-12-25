@@ -3,6 +3,7 @@ import type { AgentMessage } from '../../../boundary/pi-agent/index.js';
 import type { AssistantMessage, TextContent, ToolResultMessage } from '@earendil-works/pi-ai';
 import type { SessionManager } from '../../session/manager.js';
 import type { AgentResponse, MessagePromptOverrideMode, ParentTurnContinuationStop, RuntimeFallbackProvenance, SubstrateMessage, TurnID, TurnRecord, TurnRecordAuditPrivacy, TurnRecordToolCall, TurnUsage } from '../../../shared/contracts/runtime.js';
+import type { TurnCallOffReason } from '../../../shared/contracts/turn-call-off.js';
 import type { TrustLevel } from '../../../system/trust/types.js';
 import { normalizeChannelPrivacy } from '../../../system/trust/context-envelope.js';
 import type { ChannelMeta } from '../../../system/trust/policy.js';
@@ -16,6 +17,7 @@ import { buildSessionMetadataWithRuntimeFallbackProvenance } from '../../session
 import type { TurnToolSummary } from '../../../shared/contracts/skills-runtime-port.js';
 import { normalizeRoleEnvelopeRefs } from '../../internal-role-envelopes/projections.js';
 import { normalizeToolArguments } from '../../../shared/tool-argument-normalization.js';
+import { EMBODY_TOOL_NAME } from '../../session/body-movement.js';
 import { buildSessionMetadataWithIcpCorrelation } from '../../session/icp-correlation-metadata.js';
 import { buildSessionMetadataWithReflectionTurn } from '../../session/reflection-turn-provenance.js';
 import { buildSessionMetadataWithTestingHarnessProvenance } from '../../session/testing-harness-provenance.js';
@@ -35,11 +37,14 @@ import {
   isToolCallOutcome,
 } from '../../../shared/contracts/tool-call-outcome.js';
 import { buildTurnRecordInternalStateSnapshotRef } from '../../../shared/contracts/turn-record-internal-state-ref.js';
+import { isRecord } from '../../../shared/utils/types.js';
 import {
   getToolResultIntakeScreening,
   getToolResultInvocationAudit,
   redactSecretBearingToolArguments,
 } from '../tool-call-scheduler.js';
+import { attachToolResultInvocationAudit } from '../tool-result-invocation-audit.js';
+import type { CodeModeInnerToolCallSummary } from '../../tools/code-mode-execute.js';
 
 export type TurnSessionWriteManager = Pick<
   SessionManager,
@@ -433,6 +438,7 @@ export function buildTurnRecord(input: {
   turnMessages: AgentMessage[];
   status?: TurnRecord['status'];
   continuationStop?: ParentTurnContinuationStop;
+  calledOff?: TurnCallOffReason;
   promptMode: MessagePromptOverrideMode;
   promptText: string;
   trustLevel: TrustLevel;
@@ -504,6 +510,7 @@ export function buildTurnRecord(input: {
     completedAt: Math.max(input.startedAt, input.completedAt),
     status,
     ...(input.continuationStop ? { continuationStop: { ...input.continuationStop } } : {}),
+    ...(input.calledOff ? { calledOff: input.calledOff } : {}),
     ...(location ? { location } : {}),
     auditPrivacy: resolveTurnRecordAuditPrivacy(
       input.message,
@@ -577,6 +584,33 @@ export function buildTurnRecord(input: {
       ? { icpCorrelation: input.message.routing.icpCorrelation }
       : {}),
   };
+}
+
+/**
+ * What a turn that somebody ended had done with her tools by then, for her
+ * next one. A later prompt shows no tool results, and no words of hers tell of
+ * these: she would do it all again. Names only, because this stands in her
+ * conversation as a note of the runtime. Her movements are kept there already.
+ */
+export function noteWorkOfCalledOffTurn(turnMessages: AgentMessage[]): string | null {
+  const used = buildTurnToolCalls(turnMessages)
+    .filter(({ outcome, details }) => outcome !== 'dependency_skip' && !(isRecord(details) && details.notStarted === true))
+    .flatMap(listWorkOfToolCall)
+    .filter(({ name }) => name !== EMBODY_TOOL_NAME && /^[\w.:-]{1,64}$/u.test(name))
+    .map(({ name, end }) => `${name}${end}`);
+  return used.length === 0 ? null : (
+    `That turn was cut short. By then you had used: ${[...new Set(used)].join(', ')}. What this did stays done.`
+  );
+}
+
+/** A script of hers is one call. What it did are the calls inside, and it is worth a word itself only where it broke off. */
+function listWorkOfToolCall({ toolName, isError, details }: TurnRecordToolCall): Array<{ name: string; end: string }> {
+  const inner = isRecord(details) && Array.isArray(details.innerCalls)
+    ? (details.innerCalls as CodeModeInnerToolCallSummary[])
+      .map(({ tool, ok, withheld }) => ({ name: tool, end: ok || withheld ? '' : ' (failed)' }))
+    : [];
+  if (inner.length > 0 && isError === false) return inner;
+  return [...inner, { name: toolName, end: isError ? ' (failed)' : isError === undefined ? ' (unfinished)' : '' }];
 }
 
 export function accumulateTurnUsage(messages: AgentMessage[], contextWindow: number): TurnUsage {
@@ -655,6 +689,20 @@ export function sanitizePersistedReasoningText(reasoning: string | undefined): s
   if (normalized.split('\n').length > 3) return undefined;
   if (REASONING_CONTAMINATION_PATTERNS.some(pattern => pattern.test(normalized))) return undefined;
   return normalized;
+}
+
+/** Copies for the record of a turn in which she was shown something: her thoughts repeat it. */
+export function withoutThoughts(turnMessages: readonly AgentMessage[]): AgentMessage[] {
+  return turnMessages.map((message) => {
+    if (isAssistantAgentMessage(message)) {
+      return { ...message, content: message.content.filter(block => block.type !== 'thinking') };
+    }
+    if (!isToolResultAgentMessage(message)) return message;
+    const audit = getToolResultInvocationAudit(message);
+    if (audit?.rationale === undefined) return message;
+    const { rationale: _thoughts, ...kept } = audit;
+    return attachToolResultInvocationAudit({ ...message }, kept);
+  });
 }
 
 function buildTurnToolCalls(

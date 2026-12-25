@@ -1,10 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { PcmAudioNotUnderstoodError, type PcmAudioStreamPort } from '../lib/api/pcm-audio.js';
-import {
-  shouldInterruptForMicrophoneSpeech,
-  useBrowserMicrophone,
-} from './use-browser-microphone.js';
+import { useBrowserMicrophone } from './use-browser-microphone.js';
 
 const relay: PcmAudioStreamPort = {
   start: async () => undefined,
@@ -158,35 +155,5 @@ describe('useBrowserMicrophone', () => {
 
     expect(createCapture).not.toHaveBeenCalled();
     expect(result.current.state.detail).toMatch(/text composer/iu);
-  });
-});
-
-describe('microphone speech interruption', () => {
-  it('interrupts once when hands-free partial speech overlaps a companion reply', () => {
-    expect(shouldInterruptForMicrophoneSpeech({
-      captureActive: true,
-      companionTalking: true,
-      liveUserId: 'utterance-1',
-      lastInterruptedLiveUserId: null,
-    })).toBe(true);
-    expect(shouldInterruptForMicrophoneSpeech({
-      captureActive: true,
-      companionTalking: true,
-      liveUserId: 'utterance-1',
-      lastInterruptedLiveUserId: 'utterance-1',
-    })).toBe(false);
-  });
-
-  it('stays inert without active capture, live speech, or a companion reply', () => {
-    for (const input of [
-      { captureActive: false, companionTalking: true, liveUserId: 'utterance-1' },
-      { captureActive: true, companionTalking: false, liveUserId: 'utterance-1' },
-      { captureActive: true, companionTalking: true, liveUserId: null },
-    ]) {
-      expect(shouldInterruptForMicrophoneSpeech({
-        ...input,
-        lastInterruptedLiveUserId: null,
-      })).toBe(false);
-    }
   });
 });

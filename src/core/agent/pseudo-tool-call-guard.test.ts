@@ -4,6 +4,7 @@ import {
   buildPseudoToolCallCorrectionNote,
   createPseudoToolCallStreamGuard,
   detectPseudoToolCalls,
+  takeStreamedText,
 } from './pseudo-tool-call-guard.js';
 import { convertToLlm } from './messages.js';
 
@@ -54,6 +55,22 @@ describe('detectPseudoToolCalls (psfn-framework-mv4xr)', () => {
     // reply text is empty; a real call with empty arguments never reaches text.
     expect(detectPseudoToolCalls('', REGISTERED)).toEqual([]);
     expect(detectPseudoToolCalls('<tool_call>identity.list_layers({})</tool_call>', [])).toEqual([]);
+  });
+});
+
+describe('takeStreamedText', () => {
+  it('is what a reader had seen of a reply that broke off', () => {
+    expect(takeStreamedText('I write it down. <tool_call>notify({"text":"see', REGISTERED)).toBe('I write it down. ');
+    expect(takeStreamedText('I write it down. <tool_ca', REGISTERED)).toBe('I write it down. ');
+    expect(takeStreamedText('3 < 4, and <b>that</b> is', REGISTERED)).toBe('3 < 4, and <b>that</b> is');
+  });
+
+  it('reads a very long reply of nothing but brackets at once', () => {
+    // A turn that was called off hands its whole reply over in one piece.
+    const reply = '<'.repeat(150_000);
+    const started = performance.now();
+    expect(takeStreamedText(reply, REGISTERED)).toBe(reply.slice(0, -1));
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 });
 

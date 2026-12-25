@@ -56,7 +56,7 @@ generated: { by: "openwiki/0.4.3", at: "2026-08-28T13:30:04.287Z" }
 
 # Voice
 
-Voice is the spoken-turn surface of PSFN. There are exactly three live voice
+Voice is the spoken-turn surface of PSFN. There are exactly four live voice
 paths, all of which funnel into the same companion turn pipeline; everything
 else named "Wyoming" in the codebase is retired or leftover, not a setup path.
 
@@ -70,6 +70,11 @@ else named "Wyoming" in the codebase is retired or leftover, not a setup path.
   configured STT and TTS providers, transport control intents (stop / interrupt
   / repeat handled locally with zero model calls), and both a final-only and a
   live streaming reply path.
+- **The browser app**: a page sends its microphone over its own gateway socket
+  (`src/channels/api/companion-ui-audio-socket.ts`) and hears replies there,
+  sentence by sentence (`src/boundary/gateway/companion-ui-speech.ts`), with the
+  configured STT and TTS providers. See
+  [companion-ui.md](./companion-ui.md#speaking-with-her).
 - **Satellite Hub**: the endpoint and embodiment runtime under
   `apps/satellite-hub` with two voice transports — an ESPHome Native API
   fallback (Python hub) and a custom realtime websocket hub (TypeScript) — both
@@ -90,6 +95,7 @@ flowchart TD
     subgraph SURFACES["Live voice surfaces"]
         DISCORD["Discord voice - DiscordVoiceRuntime"]
         APIWS["API voice websocket - /v1/voice/ws"]
+        BROWSER["Browser app - its gateway socket"]
         HUB["Satellite Hub - ESPHome Native API and realtime websocket"]
     end
 
@@ -98,6 +104,7 @@ flowchart TD
         GWSTREAM["GatewayServer.requestAgentVoiceStream"]
         VPR["voice-provider-runtime - gated STT and TTS connectors"]
         APISRV["ApiServer - ApiVoiceWebSocketAdapter"]
+        PAGE["CompanionUiAudioSocketSession and CompanionUiSpeechSession"]
     end
 
     subgraph AGENT["Agent process"]
@@ -114,6 +121,9 @@ flowchart TD
     GWSTREAM --> RRPC
     RRPC --> LOOP
     APIWS --> VPR
+    BROWSER --> PAGE
+    PAGE --> LOOP
+    PAGE --> VPR
     VPR --> PROVIDERS
     HUB --> API["PSFN OpenAI-compatible API edge"]
     API --> AGENT
@@ -121,15 +131,15 @@ flowchart TD
 
 *Voice surface topology: Discord voice and the API voice websocket run on the
 gateway process and reach the agent through the gateway's reverse voice-stream
-RPC; Satellite Hub reaches the agent through the PSFN API edge; the
-voice-provider runtime owns connector selection and eligibility gating on the
-gateway side.*
+RPC; what is said in the browser app is an ordinary message of the page;
+Satellite Hub reaches the agent through the PSFN API edge; the voice-provider
+runtime owns connector selection and eligibility gating on the gateway side.*
 
 ## Voice-provider runtime
 
 `src/channels/backplane/voice-provider-runtime.ts` is the shared backbone that
-resolves and constructs the streaming STT/TTS connectors used by Discord voice
-and the API voice websocket.
+resolves and constructs the streaming STT/TTS connectors used by Discord voice,
+the API voice websocket and the browser app.
 
 - `resolveRuntimeVoiceProviderGate` reads `sttProvider` and `ttsProvider` from
   config (`settings.json`); each may be a registered provider id or `"disabled"`.
@@ -155,6 +165,7 @@ and the API voice websocket.
 | `deepgram` | yes | no | `deepgramModel`, `deepgramSttEndpoint` | `DEEPGRAM_API_KEY` |
 | `elevenlabs` | yes, Scribe realtime | yes | `elevenLabsEndpointBase`, `elevenLabsSttModelId` (STT), `elevenLabsModelId` and `ELEVENLABS_VOICE_ID` (TTS) | `ELEVENLABS_API_KEY` |
 | `speech_server` | yes | yes | `speechServerUrl`, `speechServerSttModel` (STT), `speechServerTtsModel` and `speechServerVoice` (TTS) | `SPEECH_SERVER_API_KEY`, optional |
+| `pipecat` | yes | no | `speechServerUrl`, `speechServerSttModel` | `SPEECH_SERVER_API_KEY`, optional |
 | `echo` | no | yes | `echoTtsUrl`, `echoTtsVoice`, `echoTtsPreset`, `echoTtsModel` | none |
 
 ### Your own speech server
@@ -187,10 +198,34 @@ address only when it is public and on port 80 or 443. A speech server anywhere
 else needs one more NetworkPolicy that allows egress from the gateway pods to
 it.
 
+### Pipecat as her ears
+
+`pipecat` is for a speech server that runs [Pipecat](https://github.com/pipecat-ai/pipecat)
+in front of its transcription (`stt/pipecat-stream.ts`). It hears better where a
+turn ends: Pipecat finds the voice with Silero and then judges by its sound, with
+Smart Turn, whether the person has finished or only hesitates. On 80 public recordings
+the words were ready 0.32 seconds after a finished sentence, against 0.72 with the
+gateway's own rule, and 5 of 40 hesitations were taken for the end, against 39. A
+finished sentence was heard as several turns more often, 14 of 40 against 6. The browser
+app joins such turns again when they follow each other within 2.5 seconds.
+
+The gateway opens `ws {speechServerUrl}/v1/listen`, with an optional `language` and
+the same key as for the other calls, and sends the microphone as binary messages of
+PCM16 mono 16 kHz. The server answers with JSON:
+
+- `{"type":"partial","text":"..."}`: what the turn has said so far. An empty text
+  takes an earlier one back, because it was noise.
+- `{"type":"final","text":"...","startMs":0,"endMs":0}`: the turn is over.
+- `{"type":"error"}`: the speech could not be written down, and the stream ends.
+
+The gateway sends `{"type":"end"}` when the microphone goes off. The server then
+writes down what it still has and closes with code 1000. Any other close is an
+error, and so are 20 seconds without that close.
+
 ### Where a turn ends
 
 Every STT connector marks the end of what a person said with `utteranceFinal`.
-Deepgram decides that itself. For `elevenlabs` and `speech_server` the gateway
+Deepgram and Pipecat decide that themselves. For `elevenlabs` and `speech_server` the gateway
 finds the turns (`stt/speech-turn-detector.ts`):
 
 - Speech is sound that stands out from the quietest level of the last seconds,
@@ -237,6 +272,24 @@ host.
 Audio is passed on as it arrives, which for `speech_server` is one sentence at a
 time. Discord waits up to 8 seconds for the next piece; a longer gap ends the
 reply there.
+
+## What is read aloud
+
+Discord voice, `/v1/voice/ws` and the browser app read a reply through one filter,
+`src/primitives/voice/spoken-text.ts`. It leaves out markup, web addresses, code blocks,
+emoji, and what she does between single asterisks: `*smiles softly*`, `*tilts her head*`,
+a whole line of it, or several words set off by pauses, as in `I am... *barely above a
+whisper* ...glad`. Other words between asterisks are stressed ones and are read with
+their sentence, as in `do *not* touch it` or `*hugging you* never gets old`. So are the
+entries of a list, with a bullet or a number: `- *Take it at night.*` Where it is not clear
+which they are, they are read: an action that is heard is a blemish, a missing "not" says
+the opposite. The filter knows the usual English actions, and notes of them such as
+`*soft laugh*`. Actions in other languages, and those written in another way, such as
+`(smiles)` or `_smiles_`, may be read.
+
+Satellite Hub does not use this filter. Its ESPHome path hands her text to the speech
+service as it is. Its realtime websocket leaves out everything between asterisks or
+underscores, stressed words as well (`apps/satellite-hub/src/ts/shared/text.ts`).
 
 ## Discord voice (gateway module host)
 
@@ -481,7 +534,7 @@ check is `npm run verify:satellite-hub` (no live devices or paid providers).
 
 ## Configuration and operations
 
-- `sttProvider` (`deepgram`, `elevenlabs`, `speech_server`) and `ttsProvider`
+- `sttProvider` (`deepgram`, `elevenlabs`, `pipecat`, `speech_server`) and `ttsProvider`
   (`elevenlabs`, `speech_server`, `echo`), or `"disabled"`; missing provider
   selection throws at runtime-gate resolution. Garden shows them with the
   provider settings under Settings, Channels & Voice.

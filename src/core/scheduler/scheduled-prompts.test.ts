@@ -174,3 +174,35 @@ describe('scheduled prompt rehydration', () => {
     }
   });
 });
+
+describe('a scheduled prompt that comes due while she answers somebody else', () => {
+  const REFUSED = 'Agent is already processing.';
+  const GAVE_WAY = 'Agent is already processing another prompt. Background run preempted by a foreground turn.';
+
+  it.each([
+    ['is tried until it has its turn, whoever comes first', [REFUSED, REFUSED, REFUSED], undefined, 4, 'completed'],
+    ['is tried again when it gave way to somebody', [REFUSED, GAVE_WAY, REFUSED], undefined, 4, 'completed'],
+    ['is not begun a third time, because its tools may have acted', [GAVE_WAY, REFUSED, GAVE_WAY], undefined, 3, 'pending'],
+    ['is not asked again when only its reply could not be sent', [], 'channel_busy', 1, 'pending'],
+  ])('%s', async (_, refusals, unsent, turns, status) => {
+    const records = [createRecord({ runAt: '2020-01-01T00:00:00.000Z' })];
+    const { scheduler, store, agentLoop, sender } = createRuntime(records);
+    for (const refusal of refusals) agentLoop.handleMessage.mockRejectedValueOnce(new Error(refusal));
+    if (unsent) sender.send.mockRejectedValueOnce(new Error(unsent));
+    const waitForIdle = vi.fn(async () => undefined);
+    await rehydrateScheduledPromptTasks({
+      scheduler,
+      agentLoop: { ...agentLoop, waitForIdle },
+      sender,
+      scheduledPromptStore: store,
+      isApprovedPrimaryChannel: async () => false,
+    });
+
+    await scheduler.tick();
+
+    expect(agentLoop.handleMessage).toHaveBeenCalledTimes(turns);
+    expect(waitForIdle).toHaveBeenCalledTimes(status === 'completed' ? refusals.length : turns - 1);
+    expect(sender.send.mock.calls).toEqual(status === 'completed' || unsent ? [['discord:heartbeat', 'scheduled response']] : []);
+    expect(records[0]?.status).toBe(status);
+  });
+});

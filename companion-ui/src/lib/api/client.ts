@@ -35,6 +35,8 @@ export interface SatelliteHubSession {
   shards?: readonly ShardDirectoryEntry[];
   activeShardId?: string;
   canListShards?: boolean;
+  /** Gateway transport only: she can look at what a page shows her. */
+  takesViews?: boolean;
   identity?: RuntimeIdentity;
 }
 

@@ -106,7 +106,10 @@ The manifest classifies every macro into one of three volatility classes
   its frame: `runtime_response_style_is_concise_voice` is true where the reply
   will be heard, on a voice channel or a page that reads it aloud, and
   `runtime_body_seen` where the page shows her body and her `embody` tool is
-  active.
+  active. No seeded layer uses the second one: code tells her how she is seen, in
+  the section `runtime_body_on_screen`
+  (`runtime-context-sections/body-on-screen.ts`), so it reaches her also after
+  she has made a layer her own. The macro stays for such a layer.
 
 The producer string is not documentation: the namespace refuses a variable whose
 registered producer did not write it only indirectly — every write to a key the

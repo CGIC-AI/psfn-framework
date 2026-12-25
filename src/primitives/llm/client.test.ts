@@ -3793,6 +3793,8 @@ describe('LLMClient model budget gates and usage metering', () => {
         }),
         gate: options => options.handler,
       },
+      requesterCongested: () => false,
+      mayFinish: async () => undefined,
       notifyRequester(method, params) {
         receiveFromGateway?.({ jsonrpc: '2.0', method, params });
       },
@@ -5329,6 +5331,38 @@ describe('LLMClient model budget gates and usage metering', () => {
 
     expect(response.content).toBe(content);
     expect(streamedText.join('')).toBe(content);
+  });
+
+  it('streams a reply that begins with a heading of nothing but blanks without falling behind', async () => {
+    const client = new LLMClient(makeConfig(), {
+    });
+    const pieces = ['#', ...Array.from({ length: 3_000 }, () => '    '), 'Garden plan'];
+    const content = pieces.join('');
+
+    mocks.streamSimple.mockImplementation(async function* streamBlanks() {
+      for (const delta of pieces) yield { type: 'text_delta', delta };
+      yield {
+        type: 'done',
+        message: {
+          model: 'z-ai/glm-5',
+          usage: { input: 8, output: 4 },
+          content: [{ type: 'text', text: content }],
+        },
+        reason: 'stop',
+      };
+    });
+
+    const streamedText: string[] = [];
+    const started = performance.now();
+    await client.stream({
+      systemPrompt: 'System',
+      messages: [{ role: 'user', content: 'Make a quick plan' }],
+    }, {
+      onText: (delta) => streamedText.push(delta),
+    });
+
+    expect(streamedText.join('')).toBe(content);
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it('records successful completion only through the canonical usage recorder', async () => {

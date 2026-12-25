@@ -4,6 +4,8 @@ import {
   serializePromptPlanSystemPrompt,
   type PromptPlan,
 } from './turn-execution/prompt-plan.js';
+import { MESSAGE_CLASSES } from '../message-classes.js';
+import type { SystemNoteMessage } from '../messages.js';
 
 export interface RuntimeDatetimePromptContextLike {
   assembledPrompt?: string;
@@ -211,23 +213,48 @@ export function detectRuntimeDatetimeContradiction(
   };
 }
 
-export function buildRuntimeDatetimeAnchorRetryPrompt(baseSystemPrompt: string): string {
-  const strengthenedAnchor = [
-    '<runtime_datetime_guard>',
-    'The runtime current_datetime block is authoritative for this turn.',
-    'Do not claim the clock is wrong, off, buggy, or doubtful.',
-    'If a draft response starts to dispute the anchor, discard that framing and answer from the authoritative runtime datetime block instead.',
-    '</runtime_datetime_guard>',
-  ].join('\n');
+/**
+ * Whether a reply that comes back after the correction settles it. She may
+ * write it again as it was where she doubted something else, so the same words
+ * settle it, unless one of them can only be about the clock.
+ */
+export function isDoubtAboutSomethingElse(input: {
+  firstReply: string;
+  correctedReply: string;
+  matchedSignals: readonly string[];
+}): boolean {
+  return input.firstReply.trim().endsWith(input.correctedReply.trim())
+    && CONTRADICTION_PATTERNS.every(({ signal, requiresDatetimeAdjacency }) => (
+      requiresDatetimeAdjacency || !input.matchedSignals.includes(signal)
+    ));
+}
 
-  return [baseSystemPrompt.trim(), strengthenedAnchor]
-    .filter(section => section.length > 0)
-    .join('\n\n');
+/**
+ * The corrective note for a reply that disputes the clock. It continues the
+ * turn, as the other corrections do: asked again from the start, the model
+ * would not know what it has done, and would do it twice. The reply is quoted
+ * because it need not be the last thing she wrote: it can have several parts,
+ * and a private thought can follow it. The check can take another doubt for one
+ * about the clock, so the reply may stay as it is.
+ */
+export function buildRuntimeDatetimeCorrectionNote(reply: string): SystemNoteMessage {
+  return {
+    role: 'custom',
+    type: 'systemNote',
+    messageClass: MESSAGE_CLASSES.systemNote,
+    content: 'Runtime correction: this reply of yours seems to doubt the runtime\'s clock:\n'
+      + `<reply>\n${reply}\n</reply>\n`
+      + 'The runtime current_datetime block is authoritative for this turn: do not claim that the clock is '
+      + 'wrong, off, buggy, or doubtful. Write the whole reply again, answering from that block. It takes the '
+      + 'place of that one, so do not mention this correction. If it doubted something else, write it again as '
+      + 'it was. Tool calls that ran are done: do not repeat them.',
+    timestamp: Date.now(),
+  };
 }
 
 export function buildRuntimeDatetimeContradictionSystemNote(): string {
   return [
-    'Runtime datetime concern: the previous assistant response still disputed the authoritative runtime current_datetime anchor after the strengthened-anchor retry.',
+    'Runtime datetime concern: the previous assistant response still disputed the authoritative runtime current_datetime anchor after a correction.',
     'The response was preserved verbatim as companion-authored speech.',
     "On the next turn, use that turn's runtime current_datetime block as the authoritative clock.",
   ].join(' ');

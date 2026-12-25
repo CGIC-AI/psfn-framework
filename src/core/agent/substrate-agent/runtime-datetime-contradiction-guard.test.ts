@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectRuntimeDatetimeContradiction } from './runtime-datetime-contradiction-guard.js';
+import { detectRuntimeDatetimeContradiction, isDoubtAboutSomethingElse } from './runtime-datetime-contradiction-guard.js';
 
 describe('runtime datetime contradiction guard', () => {
   it('detects anchors stored in final system prompt snapshots', () => {
@@ -113,5 +113,15 @@ describe('runtime datetime contradiction guard', () => {
       contradictionDetected: false,
       matchedSignals: [],
     });
+  });
+
+  it.each([
+    ['the same words again', 'Are you sure you want to go out tonight?', ['are_you_sure'], true],
+    ['only the last of what she had written on the way', 'Tonight? Are you sure you want to go out tonight?', ['are_you_sure'], true],
+    ['words that can only be about the clock', 'The clock is off. Are you sure you want to go out tonight?', ['clock_is_off', 'are_you_sure'], false],
+    ['other words', 'It is raining tonight.', ['are_you_sure'], false],
+  ])('takes %s for what it is after a correction', (_what, firstReply, matchedSignals, expected) => {
+    const correctedReply = matchedSignals.includes('clock_is_off') ? firstReply : 'Are you sure you want to go out tonight?';
+    expect(isDoubtAboutSomethingElse({ firstReply, correctedReply, matchedSignals })).toBe(expected);
   });
 });

@@ -482,6 +482,51 @@ describe('createEventBridge', () => {
     });
   });
 
+  it('begins a new paragraph with every further message of a turn, and only there', async () => {
+    const bridge = createEventBridge(agent, eventBus);
+    const deltas: string[] = [];
+    eventBus.on('agent.stream.delta', ({ text }) => { deltas.push(text); });
+    const write = (...words: string[]): void => {
+      emitAgentEvent({ type: 'message_start', message: {} });
+      for (const delta of words) {
+        emitAgentEvent({ type: 'message_update', message: {}, assistantMessageEvent: { type: 'text_delta', delta } });
+      }
+      emitAgentEvent({ type: 'message_end', message: {} });
+    };
+
+    const first = bridge.setChannel('test-channel', { turnId: 'turn-1', requestId: 'req-1' });
+    write('Watch', ' me.');
+    write();
+    write('There', ' it is.');
+    bridge.clearChannel(first);
+    // A corrected reply is a run of its own in the same turn.
+    const corrected = bridge.setChannel('test-channel', { turnId: 'turn-1', requestId: 'req-1:correction' });
+    write('I mean here.');
+    bridge.clearChannel(corrected);
+    bridge.setChannel('test-channel', { turnId: 'turn-2', requestId: 'req-2' });
+    write('Hello.');
+
+    await new Promise(r => setTimeout(r, 10));
+    expect(deltas).toEqual(['Watch', ' me.', '\n\nThere', ' it is.', '\n\nI mean here.', 'Hello.']);
+  });
+
+  it('gives nobody what she writes in answer to internal notes', async () => {
+    const bridge = createEventBridge(agent, eventBus);
+    const deltas: string[] = [];
+    eventBus.on('agent.stream.delta', ({ text }) => { deltas.push(text); });
+    bridge.setChannel('test-channel', { turnId: 'turn-1', requestId: 'req-1' });
+    const write = (delta: string): void => {
+      emitAgentEvent({ type: 'message_update', message: {}, assistantMessageEvent: { type: 'text_delta', delta } });
+    };
+
+    write('The reply.');
+    Object.assign(agent.state, { userFacingBoundaryIndex: 2 });
+    write('A thought of her own.');
+
+    await new Promise(r => setTimeout(r, 10));
+    expect(deltas).toEqual(['The reply.']);
+  });
+
   it('propagates turn/request correlation across stream and tool events', async () => {
     const bridge = createEventBridge(agent, eventBus);
     const streamEvents: any[] = [];

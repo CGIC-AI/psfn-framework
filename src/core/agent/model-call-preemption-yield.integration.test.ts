@@ -245,6 +245,8 @@ async function setupRig(retryMaxAttempts: number): Promise<Rig> {
     workspacePath: dataDir,
     sessionHmacKeyring: { activeVersion: 'v1', keys: { v1: 'test' } },
     notifyRequester: () => undefined,
+    requesterCongested: () => false,
+    mayFinish: async () => undefined,
     nextStreamRequestId: () => 'gw-stream',
     authenticatedCompanionId: () => undefined,
     llmRequestCancellation: new GatewayLLMRequestCancellation(),

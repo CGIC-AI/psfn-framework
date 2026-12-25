@@ -347,7 +347,7 @@ export const TOOLING_PROMPT_RUNTIME_MACRO_HINTS: PromptRuntimeMacroHint[] = [
   toolingTurnHint('{{runtime_tooling_registered_extended_count}}', 'Count of extended tools registered for the turn before policy filters.', '3'),
   toolingTurnHint('{{runtime_appearance_context_body}}', 'Appearance-context body that tool prompts can splice into self-image requests.', 'Tall black dress, soft gold jewelry, moonlit conservatory backdrop.'),
   toolingTurnHint('{{runtime_self_image_tool_active}}', 'Whether a self-image generation tool is currently active.', 'false'),
-  toolingTurnHint('{{runtime_body_seen}}', 'Whether the Participant sees the companion\'s body on their screen this turn and her embody tool is active.', 'false'),
+  toolingTurnHint('{{runtime_body_seen}}', 'Whether a page shows the companion\'s body to the Participant this turn and her embody tool is active. The runtime_body_on_screen section already tells her.', 'false'),
   toolingTurnHint('{{runtime_extended_tools_total}}', 'Total number of extended tools registered for the current turn.', '3'),
   toolingTurnHint('{{runtime_extended_tools_callable_count}}', 'Count of extended tools callable under the current capability tier.', '2'),
   toolingTurnHint('{{runtime_extended_tools_blocked_count}}', 'Count of extended tools blocked by the current capability tier.', '1'),

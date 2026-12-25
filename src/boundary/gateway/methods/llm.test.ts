@@ -123,6 +123,8 @@ function createHarness(options: {
     workspacePath: process.cwd(),
     sessionHmacKeyring: { activeVersion: 'v1', keys: { v1: 'test' } },
     notifyRequester: vi.fn(),
+    requesterCongested: vi.fn(() => false),
+    mayFinish: vi.fn(async () => undefined),
     listPendingConfirmations: () => [],
     listConfirmationHistory: () => [],
     resolveConfirmation: vi.fn(async () => ({
@@ -158,6 +160,8 @@ function createHarness(options: {
     complete,
     modelDiscovery,
     notifyRequester: runtime.notifyRequester,
+    requesterCongested: runtime.requesterCongested,
+    mayFinish: runtime.mayFinish,
     mcpInvocationAuthority,
   };
 }
@@ -482,6 +486,97 @@ describe('registerLLMMethods', () => {
       .resolves.toEqual({ embeddings: [[1, 2, 3]] });
     expect(embedBatch).toHaveBeenCalledWith(['durable background'], undefined);
     expect(providerSignal).toBeUndefined();
+  });
+
+  describe('the pieces of a reply on their way to the agent', () => {
+    const streamId = '4b1d0a5e-7c3f-4a52-9d0e-2f6b8c1a3e77';
+    const ask = { requestId: 'request-1', messages: [{ role: 'user', content: 'hello' }], systemPrompt: 'system', stream: true };
+
+    it('travel together where they come at once, under the id of their stream, and arrive before the answer', async () => {
+      const harness = createHarness();
+      harness.stream.mockImplementationOnce(async (_context, callbacks) => {
+        for (const piece of ['One ', 'two ', 'three. ']) callbacks?.onText?.(piece);
+        await new Promise(resolve => setTimeout(resolve, 5));
+        for (const piece of ['Four ', 'five.']) callbacks?.onText?.(piece);
+        return { content: 'One two three. Four five.', toolCalls: [], model: 'mock-model', inputTokens: 1, outputTokens: 1, stopReason: 'stop' };
+      });
+
+      await harness.invoke('llm.chat', { ...ask, streamId });
+
+      const sent = [
+        ['llm.chunk', { requestId: streamId, text: 'One two three. ' }],
+        ['llm.chunk', { requestId: streamId, text: 'Four five.' }],
+      ];
+      expect(harness.notifyRequester.mock.calls).toEqual(sent);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(harness.notifyRequester.mock.calls).toEqual(sent);
+    });
+
+    it('wait for each other while the agent does not read, at the longest until the answer', async () => {
+      const harness = createHarness();
+      harness.stream.mockImplementationOnce(async (_context, callbacks) => {
+        const say = async (piece: string): Promise<void> => {
+          callbacks?.onText?.(piece);
+          await new Promise(resolve => setTimeout(resolve, 5));
+        };
+        await say('One ');
+        harness.requesterCongested.mockReturnValue(true);
+        await say('two ');
+        await say('three. ');
+        expect(harness.notifyRequester).toHaveBeenCalledTimes(1);
+        harness.requesterCongested.mockReturnValue(false);
+        await vi.waitFor(() => { expect(harness.notifyRequester).toHaveBeenCalledTimes(2); });
+        harness.requesterCongested.mockReturnValue(true);
+        await say('Four.');
+        return { content: 'One two three. Four.', toolCalls: [], model: 'mock-model', inputTokens: 1, outputTokens: 1, stopReason: 'stop' };
+      });
+
+      await harness.invoke('llm.chat', { ...ask, streamId });
+
+      expect(harness.notifyRequester.mock.calls.map(([, { text }]: [string, { text: string }]) => text))
+        .toEqual(['One ', 'two three. ', 'Four.']);
+    });
+
+    it('arrive also where the provider fails after them, and under the id of the request where the stream has none', async () => {
+      const harness = createHarness();
+      harness.stream.mockImplementationOnce(async (_context, callbacks) => {
+        callbacks?.onText?.('One mom');
+        throw new Error('the provider hung up');
+      });
+
+      await expect(harness.invoke('llm.chat', ask)).rejects.toThrow('the provider hung up');
+
+      expect(harness.notifyRequester.mock.calls).toEqual([['llm.chunk', { requestId: 'request-1', text: 'One mom' }]]);
+    });
+  });
+
+  describe('the end of an answer while somebody seems to go on with the question', () => {
+    const ask = { model: 'mock-model', provider: 'openrouter', messages: [{ role: 'user', content: 'Will it rain?' }], systemPrompt: '' };
+
+    it('waits with its tool calls until the turn may finish, and no other turn waits with it', async () => {
+      const harness = createHarness();
+      const quiet = Promise.withResolvers<void>();
+      harness.mayFinish.mockImplementation(async (requestId: string) => { if (requestId === 'spoken') await quiet.promise; });
+      const answered = vi.fn();
+      const answer = harness.invoke('llm.chat', { ...ask, requestId: 'spoken' }).then(answered);
+      await harness.invoke('llm.chat', { ...ask, requestId: 'typed' });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(harness.stream).toHaveBeenCalledTimes(2);
+      expect(answered).not.toHaveBeenCalled();
+      quiet.resolve();
+      await answer;
+      expect(answered).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'spoken' }));
+    });
+
+    it('is given up at once when the agent cancels it', async () => {
+      const harness = createHarness();
+      harness.mayFinish.mockReturnValue(new Promise(() => undefined));
+      const cancellationId = '11111111-1111-4111-8111-111111111111';
+      const answer = harness.invoke('llm.chat', { ...ask, requestId: 'spoken', cancellationId });
+      await vi.waitFor(() => { expect(harness.mayFinish).toHaveBeenCalled(); });
+      await expect(harness.invoke('llm.cancel', { cancellationId })).resolves.toEqual({ cancelled: true });
+      await expect(answer).rejects.toThrow('cancelled by its owning connection');
+    });
   });
 
   it('forwards provider first-output observations as content-free requester notifications', async () => {

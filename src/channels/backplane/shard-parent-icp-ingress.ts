@@ -13,6 +13,7 @@ import type { AgentResponse, SubstrateMessage } from '../../shared/contracts/run
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import { createComponentLogger } from '../../shared/logger.js';
+import { isAgentProcessingPromptError } from '../../system/lifecycle/turn-contention.js';
 
 export interface OrdinaryCompanionTurnIngress {
   handleMessage(message: SubstrateMessage): Promise<AgentResponse>;
@@ -28,7 +29,6 @@ export interface PolicyGovernedShardParentIcpDeliveryOptions {
 }
 
 const log = createComponentLogger('ShardParentIcpIngress');
-const AGENT_BUSY_PATTERN = /already processing a prompt/i;
 
 /**
  * Narrow local adapter for one ordinary shard→parent→same-shard exchange.
@@ -54,9 +54,7 @@ export function createPolicyGovernedShardParentIcpDelivery(
       try {
         return await options.agentLoop.handleMessage(message);
       } catch (error) {
-        if (!(error instanceof Error) || !AGENT_BUSY_PATTERN.test(error.message)) {
-          throw error;
-        }
+        if (!isAgentProcessingPromptError(error)) throw error;
         log.warn('Parent companion busy; holding shard ICP until the active turn finishes', {
           attempt,
           messageId: message.id,

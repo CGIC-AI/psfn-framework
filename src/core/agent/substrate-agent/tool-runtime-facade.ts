@@ -90,6 +90,7 @@ import {
 import { resolveIcpAutonomyCandidateSchedulerOrigin } from '../../icp/candidate-scheduler-origin.js';
 import { getRequestContext } from '../../../primitives/llm/request-context.js';
 import { createIcpCandidateScopedNotifyTool } from './icp-candidate-notify-tool.js';
+import { isHerBodyShown } from './runtime-context-sections/body-on-screen.js';
 
 const log = createComponentLogger('tool-runtime-facade');
 
@@ -612,7 +613,7 @@ export class ToolRuntimeFacade {
       ? resolveExplicitlyRequestedToolNames(messageContent, activeTools.map(tool => tool.name))
       : [];
     // A smile that has to be searched for and scripted first comes seconds late, or not at all.
-    if (context?.message.routing?.companionUiPage?.seen) directToolNames.push('embody');
+    if (context && isHerBodyShown(context.message)) directToolNames.push('embody');
     return selectHybridCodeModeWireTools(activeTools, { directToolNames });
   }
 

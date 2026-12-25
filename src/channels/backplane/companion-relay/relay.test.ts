@@ -1,14 +1,16 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventBus } from '../../../shared/event-bus.js';
 import type { CompanionEventEnvelope } from '../../../shared/contracts/companion-relay.js';
-import type { EmbodimentActionPayload } from '../../../shared/contracts/embodiment-action.js';
+import { parseEmbodimentAction, type EmbodimentActionPayload } from '../../../shared/contracts/embodiment-action.js';
 import { companionEventKindsForScopes } from '../../../shared/contracts/companion-relay.js';
+import { EmbodimentMemory } from './embodiment-memory.js';
 import {
   CompanionEventRelay,
   parseCompanionRelayPublishParams,
+  type CompanionEventSubscriber,
 } from './relay.js';
 
 describe('companionEventKindsForScopes', () => {
@@ -107,28 +109,206 @@ describe('CompanionEventRelay', () => {
     expect(toolsOnly[0].channelId).toBe('chan-1');
   });
 
-  it('tells a screen that connects later how she looks, but not what she did', async () => {
+  describe('what a screen learns about her body when it connects', () => {
+    const MINUTE = 60_000;
+    const FEELING = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+    const FIRST = '3f2504e0-4f89-41d3-9a0c-0305e82c3302';
+    const SECOND = '3f2504e0-4f89-41d3-9a0c-0305e82c3303';
+    const THIRD = '3f2504e0-4f89-41d3-9a0c-0305e82c3304';
+
     const action = (fields: Partial<EmbodimentActionPayload>): EmbodimentActionPayload => ({
-      id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301', provenance: 'automatic', expression: 'sadness', intensity: 0.6,
-      gaze: 'down', holdMs: 12_000, timestamp: '2026-01-02T03:04:05.000Z', ...fields,
+      id: FIRST, provenance: 'chosen', expression: 'joy', intensity: 0.7, holdMs: 6_000,
+      timestamp: '2026-01-02T03:04:05.000Z', ...fields,
     });
+    const feeling = (fields: Partial<EmbodimentActionPayload> = {}): EmbodimentActionPayload =>
+      action({ id: FEELING, provenance: 'automatic', expression: 'sadness', intensity: 0.6, holdMs: 12_000, ...fields });
     const act = (payload: EmbodimentActionPayload) =>
       eventBus.emit('companion.embodiment.action', { payload, timestamp: Date.now() });
-    await act(action({ pose: 'mood' }));
-    await act(action({ provenance: 'chosen', expression: 'joy', gesture: 'wave' }));
+    /** A choice of hers whose time is over, shown with the face she has now. */
+    const over = (id: string) => action({ id, expression: 'sadness', intensity: 0.6, holdMs: 500 });
 
-    const screen = collect(['emotion.snapshot', 'embodiment.action']);
-    const other = collect(['emotion.snapshot']);
-    const left: CompanionEventEnvelope[] = [];
-    relay.subscribe({ companionId: 'test-companion', allowedKinds: ['embodiment.action'], onEvent: e => left.push(e) })();
-    const stranger: CompanionEventEnvelope[] = [];
-    relay.subscribe({ companionId: 'other-companion', allowedKinds: ['embodiment.action'], onEvent: e => stranger.push(e) });
-    // Whoever subscribed answers its client first.
-    expect(screen).toEqual([]);
-    await Promise.resolve();
-    expect(screen).toMatchObject([{ kind: 'embodiment.action', companionId: 'test-companion' }]);
-    expect(screen[0]?.payload).toEqual(action({ holdMs: 500 }));
-    expect([other, left, stranger]).toEqual([[], [], []]);
+    /** Everything a screen gets that connects at this moment. */
+    async function connect(): Promise<EmbodimentActionPayload[]> {
+      const received = collect(['embodiment.action']);
+      // Whoever subscribed answers its client first.
+      expect(received).toEqual([]);
+      await Promise.resolve();
+      const actions = received.map(({ payload }) => payload as EmbodimentActionPayload);
+      for (const one of actions) expect(one).toEqual(parseEmbodimentAction(one));
+      return actions;
+    }
+
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('is told how she looks, but not a posture that has passed', async () => {
+      expect(await connect()).toEqual([]);
+      await act(feeling({ gaze: 'down', pose: 'mood' }));
+      expect(await connect()).toEqual([feeling({ gaze: 'down', holdMs: 500 })]);
+    });
+
+    it('concerns only a screen of hers that is still there and asked for her body', async () => {
+      await act(feeling());
+      const other = collect(['emotion.snapshot']);
+      const left: CompanionEventEnvelope[] = [];
+      relay.subscribe({ companionId: 'test-companion', allowedKinds: ['embodiment.action'], onEvent: e => left.push(e) })();
+      const stranger: CompanionEventEnvelope[] = [];
+      relay.subscribe({ companionId: 'other-companion', allowedKinds: ['embodiment.action'], onEvent: e => stranger.push(e) });
+      await Promise.resolve();
+      expect([other, left, stranger]).toEqual([[], [], []]);
+    });
+
+    it('gets a hold with the time that is left, and nothing that happened once', async () => {
+      await act(feeling());
+      await act(action({
+        gesture: 'wave', gaze: 'up', pose: 'mood', ears: 'twitch', tail: 'curl', motion: 'slow-dance',
+        holdMs: 30_000, keepMs: 10 * MINUTE,
+      }));
+      const lasting = action({ gaze: 'up', tail: 'curl', motion: 'slow-dance' });
+
+      await vi.advanceTimersByTimeAsync(4 * MINUTE);
+      expect(await connect()).toEqual([
+        feeling({ holdMs: 500 }), { ...lasting, holdMs: 30_000, keepMs: 6 * MINUTE },
+      ]);
+      await vi.advanceTimersByTimeAsync(5.5 * MINUTE);
+      expect((await connect())[1]).toEqual({ ...lasting, holdMs: 30_000 });
+      await vi.advanceTimersByTimeAsync(30_000 - 1);
+      expect((await connect())[1]).toEqual({ ...lasting, holdMs: 500 });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await connect()).toEqual([feeling({ holdMs: 500 }), over(FIRST)]);
+    });
+
+    it('gets no more than the whole of a hold when the clock was set back in the meantime', async () => {
+      const long = action({ holdMs: 30_000, keepMs: 60 * MINUTE });
+      await act(long);
+      await vi.advanceTimersByTimeAsync(30_000);
+      vi.setSystemTime(Date.now() - 31_000);
+      expect(await connect()).toEqual([long]);
+    });
+
+    it('gets the newest hold only, and none that she let go of', async () => {
+      await act(action({ holdMs: 30_000, keepMs: MINUTE }));
+      const newest = action({ id: SECOND, expression: 'pride', pose: 'thinking', ears: 'back', holdMs: 5_000 });
+      await act(newest);
+      expect(await connect()).toEqual([newest]);
+
+      await act(feeling());
+      expect(await connect()).toEqual([feeling({ holdMs: 500 })]);
+    });
+
+    // The screen was away when the short one came, and by itself it would go on with the long one.
+    it('learns that a long hold was replaced by a short one, which is over as well', async () => {
+      await act(feeling());
+      await act(action({ holdMs: 30_000, keepMs: 10 * MINUTE }));
+      await act(action({ id: SECOND, expression: 'pride', gesture: 'wave', holdMs: 5_000 }));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await connect()).toEqual([feeling({ holdMs: 500 }), over(SECOND)]);
+    });
+
+    it('gets her last backdrop and light, each under the id of its own decision', async () => {
+      await act(action({ backdrop: 'studio', light: 'day', holdMs: 500 }));
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      const unmoved = { expression: 'neutral', intensity: 0, holdMs: 500 } as const;
+      // One decision is one action. She has not shown a feeling yet.
+      expect(await connect()).toEqual([action({ backdrop: 'studio', light: 'day', ...unmoved })]);
+
+      await act(action({ id: SECOND, light: 'night', holdMs: 500 }));
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(await connect()).toEqual([
+        action({ backdrop: 'studio', ...unmoved }), action({ id: SECOND, light: 'night', ...unmoved }),
+      ]);
+
+      await act(feeling());
+      expect(await connect()).toEqual([
+        feeling({ holdMs: 500 }), { ...over(FIRST), backdrop: 'studio' }, { ...over(SECOND), light: 'night' },
+      ]);
+    });
+
+    // A screen that was opened, or built her anew, after she had picked the light does not know that decision, only the
+    // hold. It would take the light for a newer choice, and the hold for one that it has acted out already.
+    it('hears from an older decision as well what she holds now, and for how long', async () => {
+      await act(action({ backdrop: 'studio', light: 'day', holdMs: 500 }));
+      await act(feeling());
+      await act(action({ id: SECOND, light: 'night', holdMs: 500 }));
+      await act(action({
+        id: THIRD, backdrop: 'apartment', gesture: 'wave', pose: 'mood', ears: 'twitch', tail: 'wag', motion: 'slow-dance',
+        holdMs: 30_000, keepMs: 10 * MINUTE,
+      }));
+      await vi.advanceTimersByTimeAsync(4 * MINUTE);
+      const now = action({ id: THIRD, tail: 'wag', motion: 'slow-dance', holdMs: 30_000, keepMs: 6 * MINUTE });
+      expect(await connect()).toEqual([
+        feeling({ holdMs: 500 }),
+        { ...now, id: SECOND, light: 'night' },
+        // Two actions with one id would be a movement and its repeat.
+        { ...now, backdrop: 'apartment' },
+      ]);
+    });
+  });
+
+  it('keeps its places for those who answer, however many have vanished without a word', () => {
+    let there = true;
+    const screen = (fields: Partial<CompanionEventSubscriber> = {}): CompanionEventSubscriber => ({
+      companionId: 'test-companion', allowedKinds: ['tool.activity'], answers: () => there, onEvent: () => undefined, ...fields,
+    });
+    const first = screen();
+    relay.subscribe(first);
+    const open = () => relay.subscribe(screen());
+    for (let count = 1; count < 32; count += 1) open();
+    expect(open).toThrow('subscriber limit reached');
+    there = false;
+    expect(open).not.toThrow();
+
+    // They are back, and there are more than 32. One of them wants to follow something else, and has its place already.
+    there = true;
+    const next = screen({ allowedKinds: ['embodiment.action'] });
+    const leave = relay.subscribe(next, first);
+    expect(relay.subscriberCount()).toBe(33);
+    expect(relay.embodimentScreens('test-companion')).toBe(1);
+    leave();
+    // Without one it has to wait like everybody else.
+    expect(() => relay.subscribe(first, next)).toThrow('subscriber limit reached');
+  });
+
+  it('keeps a failure to tell one screen about her body away from the process, and goes on with the next movement', async () => {
+    const replays: (() => void)[] = [];
+    vi.stubGlobal('queueMicrotask', (replay: () => void) => { replays.push(replay); });
+    const recall = vi.spyOn(EmbodimentMemory.prototype, 'recall').mockImplementation(() => { throw new Error('boom'); });
+    try {
+      const wave: EmbodimentActionPayload = {
+        id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301', provenance: 'chosen', expression: 'joy', intensity: 0.7,
+        gesture: 'wave', holdMs: 6_000, timestamp: '2026-01-02T03:04:05.000Z',
+      };
+      await eventBus.emit('companion.embodiment.action', { payload: wave, timestamp: Date.now() });
+      const received = collect(['embodiment.action']);
+      expect(replays).toHaveLength(1);
+      expect(replays[0]).not.toThrow();
+      expect(recall).toHaveBeenCalledOnce();
+
+      await eventBus.emit('companion.embodiment.action', { payload: wave, timestamp: Date.now() });
+      expect(received.map(({ payload }) => payload)).toEqual([wave]);
+    } finally {
+      recall.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('counts the screens that show her now, whoever sits before them', () => {
+    const screen = (fields: Partial<Parameters<CompanionEventRelay['subscribe']>[0]>) => relay.subscribe({
+      companionId: 'test-companion', allowedKinds: ['embodiment.action'], onEvent: () => undefined, ...fields,
+    });
+    screen({ companionId: 'other-companion' });
+    screen({ allowedKinds: ['emotion.snapshot'] });
+    expect(relay.embodimentScreens('test-companion')).toBe(0);
+
+    const close = screen({ channelId: 'thread-of-anna' });
+    screen({ channelId: 'thread-of-ben' });
+    screen({ answers: () => true });
+    screen({ answers: () => false });
+    expect(relay.embodimentScreens('test-companion')).toBe(3);
+    // A single companion is known to the relay and not to the one who asks.
+    expect(relay.embodimentScreens()).toBe(3);
+    close();
+    expect(relay.embodimentScreens()).toBe(2);
   });
 
   it('fans emotion snapshots only to subscribers granted the emotion scope', async () => {

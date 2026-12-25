@@ -138,6 +138,27 @@ describe('DeepgramStreamingSttConnector', () => {
     expect(socket.sent.some((entry) => typeof entry === 'string' && entry.includes('Finalize'))).toBe(true);
   });
 
+  it('takes back a guess that turned out not to be words, and tells nobody of silence', async () => {
+    const socket = new FakeWebSocket();
+    const connector = new DeepgramStreamingSttConnector({
+      apiKey: 'test-key',
+      webSocketFactory: () => {
+        queueMicrotask(() => { socket.readyState = 1; socket.emit('open'); });
+        return socket;
+      },
+      finalizeTimeoutMs: 5,
+    });
+    const session = await connector.startStream({ sampleRateHz: 16_000, channels: 1, encoding: 'pcm_s16le' });
+    const transcripts = collectAsync(session.transcripts);
+    for (const [transcript, isFinal] of [['', true], ['hm', false], ['', false], ['', true], ['', true], ['hello', false], ['hello', true], ['', true]]) {
+      socket.emit('message', { data: JSON.stringify({ type: 'Results', is_final: isFinal, channel: { alternatives: [{ transcript }] } }) });
+    }
+    await session.endInput();
+    expect((await transcripts).map(({ type, text }) => [type, text])).toEqual([
+      ['partial', 'hm'], ['partial', ''], ['partial', 'hello'], ['final', 'hello'],
+    ]);
+  });
+
   it('fails the transcript stream when socket closes unexpectedly', async () => {
     const socket = new FakeWebSocket();
 

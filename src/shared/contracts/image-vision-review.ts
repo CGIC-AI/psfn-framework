@@ -35,6 +35,8 @@ export interface ImageVisionReview {
 export interface ImageVisionReviewRequest {
   imageUrls: string[];
   imageLocalPaths?: string[];
+  /** Pictures without an address, which are looked at and kept nowhere. */
+  images?: readonly Readonly<{ mimeType: string; dataBase64: string }>[];
   question?: string;
   prompt?: string;
   mode?: ImageMode;

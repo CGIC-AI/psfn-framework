@@ -2,16 +2,53 @@ import {
   GATEWAY_RPC_CONTROL_BYTES,
   GATEWAY_RPC_INBOUND_BYTES,
   GATEWAY_RPC_INBOUND_FRAMES,
+  GATEWAY_RPC_OUTBOUND_FRAMES,
   GATEWAY_RPC_REQUEST_CONCURRENCY,
   GATEWAY_RPC_WORK_TIMEOUT_MS,
 } from '../transport-flow-limits.js';
 import { withGatewayRpcWorkLifetime } from '../rpc-work-lifetime.js';
 import type { GatewayRpcWorkBudget } from './work-budget.js';
 
+/**
+ * What one connection may have admitted of each kind, and how many of them run
+ * at once. Only requests take long. Of the others a peer that was busy for a
+ * moment sends all at once, and as many as it may send at all: too many cost it
+ * the connection, and an agent ends with that.
+ */
+const LIMITS = {
+  request: {
+    frames: GATEWAY_RPC_INBOUND_FRAMES,
+    bytes: GATEWAY_RPC_INBOUND_BYTES,
+    workers: GATEWAY_RPC_REQUEST_CONCURRENCY,
+  },
+  // Cancellations, and the replies to reverse RPC, which may be what a busy
+  // handler waits for.
+  control: { frames: GATEWAY_RPC_OUTBOUND_FRAMES, bytes: GATEWAY_RPC_CONTROL_BYTES, workers: 1 },
+  // Short news that nobody answers, such as the pieces of a reply. Each is
+  // handled as it comes, never behind four slow requests.
+  notice: {
+    frames: GATEWAY_RPC_OUTBOUND_FRAMES,
+    bytes: GATEWAY_RPC_CONTROL_BYTES,
+    workers: GATEWAY_RPC_OUTBOUND_FRAMES,
+  },
+};
+
+type GatewayWorkKind = keyof typeof LIMITS;
+
+const CONTROLS: ReadonlySet<unknown> = new Set(['llm.cancel', 'mcp.cancel', 'fs.cancel']);
+const NOTICES: ReadonlySet<unknown> = new Set(['api.stream.delta', 'companion.event.publish']);
+
+/** The kind of a frame that is no reply to reverse RPC. */
+export function workKind(frame: Record<string, unknown>): GatewayWorkKind {
+  if (CONTROLS.has(frame.method)) return 'control';
+  // With an id it asks for an answer, and waits for its turn as every request does.
+  return NOTICES.has(frame.method) && !Object.hasOwn(frame, 'id') ? 'notice' : 'request';
+}
+
 interface PendingFrame {
   message: unknown;
   bytes: number;
-  control: boolean;
+  kind: GatewayWorkKind;
   release: () => void;
 }
 
@@ -19,12 +56,11 @@ interface PendingFrame {
 export class GatewayConnectionWork {
   private readonly queue: PendingFrame[] = [];
   private readonly active = new Map<PendingFrame, () => void>();
-  private retainedRequestBytes = 0;
-  private retainedControlBytes = 0;
-  private retainedRequests = 0;
-  private retainedControls = 0;
-  private requestCount = 0;
-  private controlCount = 0;
+  private readonly held = {
+    request: { frames: 0, bytes: 0, running: 0 },
+    control: { frames: 0, bytes: 0, running: 0 },
+    notice: { frames: 0, bytes: 0, running: 0 },
+  };
   private closed = false;
   private pendingPump: NodeJS.Immediate | undefined;
 
@@ -35,28 +71,21 @@ export class GatewayConnectionWork {
     private readonly fail: () => void,
   ) {}
 
-  accept(message: unknown, bytes: number, control: boolean): void {
+  accept(message: unknown, bytes: number, kind: GatewayWorkKind): void {
     if (this.closed) return;
-    const overBudget = control
-      // Cancellations and reverse-RPC replies: a peer may cancel every retained
-      // request at once, so control count follows the request bound while
-      // aggregate control bytes stay capped at one maximum frame.
-      ? this.retainedControls >= GATEWAY_RPC_INBOUND_FRAMES
-        || bytes > GATEWAY_RPC_CONTROL_BYTES - this.retainedControlBytes
-      : this.retainedRequests >= GATEWAY_RPC_INBOUND_FRAMES
-        || bytes > GATEWAY_RPC_INBOUND_BYTES - this.retainedRequestBytes;
-    if (overBudget) {
+    const held = this.held[kind];
+    if (held.frames >= LIMITS[kind].frames || bytes > LIMITS[kind].bytes - held.bytes) {
       this.reject();
       return;
     }
-    const release = this.budget.reserve(bytes);
+    const release = this.budget.reserve(bytes, kind === 'request');
     if (!release) {
       this.reject();
       return;
     }
-    if (control) { this.retainedControlBytes += bytes; this.retainedControls++; }
-    else { this.retainedRequestBytes += bytes; this.retainedRequests++; }
-    this.queue.push({ message, bytes, control, release });
+    held.bytes += bytes;
+    held.frames++;
+    this.queue.push({ message, bytes, kind, release });
     this.pump();
   }
 
@@ -80,13 +109,10 @@ export class GatewayConnectionWork {
 
   private pump(): void {
     while (!this.closed) {
-      // A response must be able to unblock reverse RPC made by a busy handler.
-      const index = this.queue.findIndex(frame => frame.control
-        ? this.controlCount === 0 : this.requestCount < GATEWAY_RPC_REQUEST_CONCURRENCY);
+      const index = this.queue.findIndex(({ kind }) => this.held[kind].running < LIMITS[kind].workers);
       if (index < 0) return;
       const frame = this.queue.splice(index, 1)[0]!;
-      if (frame.control) this.controlCount++;
-      else this.requestCount++;
+      this.held[frame.kind].running++;
       const releaseHealth = this.beginHealthcheck();
       const timer = setTimeout(() => this.reject(), GATEWAY_RPC_WORK_TIMEOUT_MS);
       timer.unref();
@@ -109,8 +135,8 @@ export class GatewayConnectionWork {
 
   private releaseRetained(frame: PendingFrame): void {
     frame.release();
-    if (frame.control) { this.retainedControlBytes -= frame.bytes; this.retainedControls--; }
-    else { this.retainedRequestBytes -= frame.bytes; this.retainedRequests--; }
+    this.held[frame.kind].bytes -= frame.bytes;
+    this.held[frame.kind].frames--;
   }
 
   private finish(frame: PendingFrame): void {
@@ -119,8 +145,7 @@ export class GatewayConnectionWork {
     stop();
     this.active.delete(frame);
     this.releaseRetained(frame);
-    if (frame.control) this.controlCount--;
-    else this.requestCount--;
+    this.held[frame.kind].running--;
     if (this.closed) return;
     // Yield between batches even when every handler settles immediately.
     if (!this.pendingPump) this.pendingPump = setImmediate(() => {

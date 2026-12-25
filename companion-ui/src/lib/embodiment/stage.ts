@@ -10,7 +10,7 @@ import type { SpeechSource } from './mouth.js';
 import { Picture } from './picture.js';
 import { chooseDeviceClass, PictureGovernor, readDevice, type DeviceClass, type QualityChoice } from './quality.js';
 import { disposeScenes } from './resources.js';
-import { FIRST_SCENE, type StageBackdrop, type StageLight, type StageLook } from './scene.js';
+import { FIRST_SCENE, type StageBackdrop, type StageFraming, type StageLight, type StageLook } from './scene.js';
 import { Studio } from './studio.js';
 import type { BodyRegion } from './touch.js';
 import { View } from './view.js';
@@ -28,6 +28,8 @@ export interface StageOptions {
   readonly quality?: QualityChoice;
   /** She was touched. Return true to keep the stroke; otherwise it turns the view. */
   readonly onTouch?: (region: BodyRegion, event: PointerEvent) => boolean;
+  /** Another part of her is in the picture than before, or it has become a still one or a moving one. */
+  readonly onFramed?: (framing: StageFraming) => void;
   /** The graphics card took the picture away (true) or gave it back (false). */
   readonly onInterrupted?: (interrupted: boolean) => void;
   /** The stage has stopped for good and waits to be disposed. */
@@ -53,11 +55,9 @@ export interface EmbodimentStage {
   setLook: (look: StageLook) => void;
   /** `insets` are the parts of the canvas that the page covers with its own controls. */
   setShot: (shot: StageShot, insets?: StageInsets) => void;
-  /** What the picture shows of her, also after somebody has moved the camera by hand. */
-  visibleShot: () => StageShot;
   resetView: () => void;
   setPaused: (paused: boolean) => void;
-  /** Keeps one pose and changes only the face, as it does for people who prefer reduced motion. */
+  /** Keeps one pose and changes only the face, ears and tail, as it does for people who prefer reduced motion. */
   setStill: (still: boolean) => void;
   dispose: () => void;
 }
@@ -115,6 +115,8 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   let last = 0;
   let giveUp: ReturnType<typeof setTimeout> | undefined;
   let working: Promise<unknown> = Promise.resolve();
+  /** What `onFramed` has told last. */
+  let framed: StageFraming | null = null;
 
   const visible = (): boolean => !lost && canvas.clientWidth > 0 && canvas.clientHeight > 0;
 
@@ -143,6 +145,8 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     if (!calm && governor.frame(elapsed)) sharpen(governor);
     const expressing = (): boolean => companion?.expressing ?? false;
     const moved = view.advance(elapsed, companion?.headMoved ?? new Vector3(), companion?.liftedHands() ?? null);
+    const [shot, drawn] = [view.visible, calm ? 'still' : 'moving'] as const;
+    if (shot !== framed?.shot || drawn !== framed.drawn) options.onFramed?.(framed = { shot, drawn });
     const relit = studio.advance(elapsed);
     if (relit) picture.refresh();
     const changing = [moved, stale, !calm, expressing(), relit, picture.advance(view.camera, elapsed)];
@@ -322,7 +326,6 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     setLight(light) { studio.set({ light }); },
     setLook(look) { studio.set({ look }); },
     setShot(next, insets = NO_INSETS) { view.setShot(next, insets); },
-    visibleShot: () => view.visible,
     resetView() { view.reset(); },
     setPaused(next) { if (next !== paused) { paused = next; run(); } },
     setStill(next) { still = next; stale = true; },

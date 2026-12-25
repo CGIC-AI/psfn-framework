@@ -1,5 +1,5 @@
-import { COMPANION_SCREEN_BACKDROPS } from '../../../../src/shared/contracts/companion-screen.js';
-import { EMBODIMENT_LIGHTS } from '../../../../src/shared/contracts/embodiment-action.js';
+import { COMPANION_SCREEN_BACKDROPS, type CompanionScreen } from '../../../../src/shared/contracts/companion-screen.js';
+import { EMBODIMENT_BACKDROPS, EMBODIMENT_LIGHTS } from '../../../../src/shared/contracts/embodiment-action.js';
 import { STAGE_SHOTS, type StageShot } from './framing.js';
 import { asObject } from './json.js';
 import type { QualityChoice } from './quality.js';
@@ -11,6 +11,8 @@ export const STAGE_BACKDROPS = COMPANION_SCREEN_BACKDROPS;
 /** The time of day by its light. */
 export type StageLight = typeof EMBODIMENT_LIGHTS[number];
 export const STAGE_LIGHTS = EMBODIMENT_LIGHTS;
+/** How much there is of the light of each time of day; 1 in all. */
+export type Daylight = Readonly<Record<StageLight, number>>;
 
 /** Drawn like an anime figure, or lit like something in a photo. */
 export const STAGE_LOOKS = ['anime', 'natural'] as const;
@@ -36,6 +38,52 @@ export function parseScene(value: unknown): StageScene {
   const kept = asObject(value) ?? {};
   const pick = <Part extends keyof StageScene>(part: Part): StageScene[Part] => WORDS[part].find(word => word === kept[part]) ?? FIRST_SCENE[part];
   return { shot: pick('shot'), backdrop: pick('backdrop'), light: pick('light'), look: pick('look'), quality: pick('quality') };
+}
+
+/** Something she picked herself, with the id of the action it came in. */
+interface Picked<Word> { readonly id: string; readonly word: Word }
+
+/** Her last room and her last light. The gateway brings them again whenever a page connects. */
+export interface ScenePicks {
+  readonly backdrop: Picked<typeof EMBODIMENT_BACKDROPS[number]> | null;
+  readonly light: Picked<StageLight> | null;
+}
+
+/** The last picks of one companion that a page has followed, by id. */
+export interface FollowedPicks { readonly backdrop?: string; readonly light?: string }
+
+/** Reads what a page has remembered of them. */
+export function parseFollowed(value: unknown): FollowedPicks {
+  const { backdrop, light } = asObject(value) ?? {};
+  return { ...(typeof backdrop === 'string' && { backdrop }), ...(typeof light === 'string' && { light }) };
+}
+
+/**
+ * What she picks counts like a choice of the person: the newest one holds. So each of her picks is followed
+ * once. The gateway brings none but her last ones again, so these are enough to remember. Null when there is
+ * nothing new.
+ */
+export function followPicks({ backdrop, light }: ScenePicks, followed: FollowedPicks): {
+  readonly change: Partial<StageScene>;
+  readonly followed: FollowedPicks;
+} | null {
+  const newBackdrop = backdrop && backdrop.id !== followed.backdrop ? backdrop : null;
+  const newLight = light && light.id !== followed.light ? light : null;
+  if (!newBackdrop && !newLight) return null;
+  return {
+    change: { ...(newBackdrop && { backdrop: newBackdrop.word }), ...(newLight && { light: newLight.word }) },
+    followed: { ...followed, ...(newBackdrop && { backdrop: newBackdrop.id }), ...(newLight && { light: newLight.id }) },
+  };
+}
+
+/** What only the stage knows of the picture: a hand may have moved the camera, and the device may ask for less motion. */
+export type StageFraming = Pick<CompanionScreen, 'shot' | 'drawn'>;
+
+/** What she is told of this screen. A finger on a small screen makes it a phone, and on a larger one a tablet. */
+export function describeScreen({ shot, backdrop, light, figure, drawn }: Omit<CompanionScreen, 'form'>): CompanionScreen {
+  const form = !matchMedia('(pointer: coarse)').matches ? 'computer'
+    : Math.min(screen.width, screen.height) < 600 ? 'phone' : 'tablet';
+  return { form, shot, backdrop, light, figure, drawn };
 }
 
 export const BACKDROP_NAMES: Readonly<Record<StageBackdrop, string>> = { apartment: 'Apartment', studio: 'Studio', picture: 'Your picture' };

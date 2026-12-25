@@ -1358,6 +1358,30 @@ describe('tool-call-scheduler', () => {
     );
   });
 
+  it.each([1, 3])('starts no further call once the turn is called off, with %i at a time', async (maxParallelToolCalls) => {
+    const controller = new AbortController();
+    const ran: string[] = [];
+    const tool = (name: string) => makeTool(name, async () => {
+      ran.push(name);
+      controller.abort();
+      return { content: [{ type: 'text', text: 'ok' }], details: {} };
+    }, { concurrency: makeConcurrencyMeta('exclusive') });
+    const { toolResults } = await executeToolCallsWithScheduler(
+      [tool('memory'), tool('notify')],
+      fromAny(makeAssistantMessage(['memory', 'notify'])),
+      undefined,
+      { signal: controller.signal, stream: { push: () => undefined } },
+      { maxParallelToolCalls },
+    );
+
+    expect(ran).toEqual(['memory']);
+    // Each call still has a result: a transcript with an open one is refused.
+    expect(toolResults.map(({ toolName, isError, details }) => ({ toolName, isError, details }))).toEqual([
+      { toolName: 'memory', isError: false, details: {} },
+      { toolName: 'notify', isError: true, details: expect.objectContaining({ notStarted: true }) },
+    ]);
+  });
+
   it('emits cancelled telemetry when execution aborts before a tool call runs', async () => {
     const telemetry = vi.fn();
     const controller = new AbortController();

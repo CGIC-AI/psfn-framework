@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
 import { asObject } from '../lib/embodiment/json.js';
-import { FIRST_SCENE, parseScene, type StageScene } from '../lib/embodiment/scene.js';
+import {
+  FIRST_SCENE, followPicks, parseFollowed, parseScene, type FollowedPicks, type ScenePicks, type StageScene,
+} from '../lib/embodiment/scene.js';
 import type { LocalSpritePack } from '../lib/sprites/import-sprite-pack.js';
 import { useOwnPicture } from './use-own-picture.js';
 
@@ -18,14 +19,11 @@ interface DisplayChoice {
 const READ_ALOUD_KEY = 'companion-ui.read-aloud';
 const SCENE_KEY = 'companion-ui.scene';
 
-/** Enough for the last choices of every companion somebody talks with. */
-const REMEMBERED_CHOICES = 12;
-
 interface OwnedScene {
   readonly owner: string | null;
   readonly scene: StageScene;
-  /** What companions chose themselves and this page has followed, by its id. */
-  readonly followed: readonly string[];
+  /** What each companion has picked herself and this page has followed, by the id of the companion. */
+  readonly followed: Readonly<Record<string, FollowedPicks>>;
 }
 
 /** A browser may forbid a page to keep anything. The choice then lasts as long as the page is open. */
@@ -38,13 +36,13 @@ function onDevice<T>(access: () => T): T | null {
 }
 
 const EMPTY_DISPLAY: DisplayChoice = { mode: null, file: null, spritePack: null };
-const NOBODYS_SCENE: OwnedScene = { owner: null, scene: FIRST_SCENE, followed: [] };
+const NOBODYS_SCENE: OwnedScene = { owner: null, scene: FIRST_SCENE, followed: {} };
 
 function keptScene(): OwnedScene {
   const kept = onDevice(() => asObject(JSON.parse(localStorage.getItem(SCENE_KEY) ?? 'null')));
   if (typeof kept?.owner !== 'string') return NOBODYS_SCENE;
-  const followed = Array.isArray(kept.followed) ? kept.followed.filter(id => typeof id === 'string') : [];
-  return { owner: kept.owner, scene: parseScene(kept), followed };
+  const followed = Object.entries(asObject(kept.followed) ?? {}).map(([companion, picks]) => [companion, parseFollowed(picks)]);
+  return { owner: kept.owner, scene: parseScene(kept), followed: Object.fromEntries(followed) };
 }
 
 function ownedBy(person: string | null | undefined, kept: OwnedScene): OwnedScene {
@@ -89,19 +87,15 @@ export function useCompanionDisplay(companionId: string | null, hasOwnAvatar = f
       return { ...kept, scene: { ...kept.scene, ...change } };
     });
   }
-  /**
-   * What she chooses behind her, and her light, count like a choice of the person: the newest one holds.
-   * The gateway tells a page that connects again what she chose last, so each choice is followed once.
-   */
-  const follow = useCallback((movements: readonly EmbodimentActionPayload[]) => {
+  /** Follows the room and the light she picks. What was followed is kept too, or a reload would bring back a pick the person has changed since. */
+  const follow = useCallback((picks: ScenePicks) => {
+    if (companionId === null) return;
     setOwnedScene((before) => {
       const kept = ownedBy(person, before);
-      const fresh = movements.filter(({ id, backdrop, light }) => (backdrop ?? light) && !kept.followed.includes(id));
-      if (fresh.length === 0) return before;
-      const next = fresh.reduce<StageScene>((now, { backdrop = now.backdrop, light = now.light }) => ({ ...now, backdrop, light }), kept.scene);
-      return { ...kept, scene: next, followed: [...kept.followed, ...fresh.map(({ id }) => id)].slice(-REMEMBERED_CHOICES) };
+      const news = followPicks(picks, kept.followed[companionId] ?? {});
+      return news ? { ...kept, scene: { ...kept.scene, ...news.change }, followed: { ...kept.followed, [companionId]: news.followed } } : before;
     });
-  }, [person]);
+  }, [companionId, person]);
 
   function keepReadAloudFor(owner: string | null) {
     onDevice(() => { if (owner === null) localStorage.removeItem(READ_ALOUD_KEY); else localStorage.setItem(READ_ALOUD_KEY, owner); });

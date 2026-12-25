@@ -1,6 +1,7 @@
 import type { ChannelType } from './channel-types.js';
 import type { TurnID } from './turn-contracts.js';
 import type { ChannelPrivacy } from './trust-contracts.js';
+import type { TurnCallOffReason } from './turn-call-off.js';
 import type { IcpConversationCorrelation } from './icp-autonomy.js';
 import type {
   ParentTurnContinuationStop,
@@ -71,6 +72,8 @@ export interface TurnRecord {
   status: 'completed' | 'failed';
   /** Present when the parent-turn continuation fuse terminated this run. */
   continuationStop?: ParentTurnContinuationStop;
+  /** Present on a failed turn that somebody ended. What they had said still stands. */
+  calledOff?: TurnCallOffReason;
   /** Durable room/satellite place origin; absent on unbound turns. */
   location?: TurnRecordLocation;
   auditPrivacy?: TurnRecordAuditPrivacy;

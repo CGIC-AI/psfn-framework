@@ -64,6 +64,7 @@ describe('voice provider discovery', () => {
     expect(voiceProviderEnvName('stt', 'deepgram')).toBe('DEEPGRAM_API_KEY');
     expect(voiceProviderEnvName('tts', 'elevenlabs')).toBe('ELEVENLABS_API_KEY');
     expect(voiceProviderEnvName('stt', 'speech_server')).toBe('SPEECH_SERVER_API_KEY');
+    expect(voiceProviderEnvName('stt', 'pipecat')).toBe('SPEECH_SERVER_API_KEY');
     expect(voiceProviderEnvName('tts', 'echo')).toBeUndefined();
   });
 });

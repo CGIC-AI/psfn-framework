@@ -73,7 +73,7 @@ memory candidacy.**
 | Size caps | 16 MiB document / 4 MiB text byte caps, 24k prompt chars, 240k sidecar chars; owner-file overridable (zet.7) |
 | Byte resolution | SSRF-guarded fetch port or inline base64 bytes; cap enforced while streaming, declared size never trusted |
 | Binary quarantine | Deterministic pre-parse risk classification over name + declared MIME + magic-byte sniff; risky binaries written to the quarantine store, content withheld |
-| Parsing | PDF (pdfjs-dist legacy), DOCX (clean containers only), plain text / markdown / CSV (UTF-8 decode) |
+| Parsing | PDF (pdfjs-dist legacy, in a process of its own with limits), DOCX (clean containers only), plain text / markdown / CSV (UTF-8 decode) |
 | Intake screening | Every accepted document screened (sourceClass `document`) before parsed text lands in the prompt; envelope snapshots ride message routing |
 | Prompt rendering | Soft notices for results / quarantined / failures appended after the derived-attachment boundary; withheld documents show only an envelope reference |
 | Disk layout | `downloads/<channel>/<yyyy-mm-dd>/` for accepted files + `.parsed.txt` sidecars; `downloads/quarantine/<channel>/<yyyy-mm-dd>/` for quarantined bytes + `.quarantine.json` |
@@ -204,9 +204,12 @@ rendered notice carries status, sizes, hash, and reasons —
 
 `parseDocumentBytes` dispatches on the normalized content type:
 
-- **PDF** — `pdfjs-dist/legacy/build/pdf.mjs` with `disableWorker: true` and a
-  resolved `standard_fonts` data URL; per-page `getTextContent` items are
-  joined; the document is destroyed in a `finally`.
+- **PDF** — `pdfjs-dist/legacy/build/pdf.mjs` with a resolved `standard_fonts`
+  data URL, in a Node process of its own with an empty environment, one PDF at
+  a time. Per-page text items are joined. Reading ends when there is more text
+  than the sidecar keeps, or after 5 seconds, or when the process needs more
+  than 512 MiB of heap. After the time or memory limit the text up to there is
+  kept and the document counts as truncated.
 - **DOCX** — `parseDocxDocument` (below); any unsafe or macro container
   throws `unsupported or unsafe Office document container`.
 - **Text family** — UTF-8 `TextDecoder` with BOM strip; `normalizeParsedText`
@@ -244,7 +247,9 @@ A clean document is saved as
 `.parsed.txt` sidecar holding up to `parsedSidecarChars` of parsed text. The
 prompt payload is capped at `parsedPromptChars`; when truncated, the rendered
 section appends `[Parsed attachment truncated for prompt; full parsed sidecar:
-<path>]`. `appendDocumentIngestToContent` emits, in order: the
+<path>]`. For a PDF whose reading was stopped the note says `reading the file
+took too much time or memory and was stopped; parsed sidecar up to there:
+<path>`. `appendDocumentIngestToContent` emits, in order: the
 `DERIVED_ATTACHMENT_CONTEXT_BOUNDARY` runtime note ("The following attachment
 context was derived by the runtime from Participant-provided files." — only
 participant-authored text before this boundary may opt into forced tool

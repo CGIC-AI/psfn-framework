@@ -4,6 +4,7 @@ import {
   roomNoise,
   voice,
 } from '../../primitives/voice/connectors/stt/generated-audio.test-support.js';
+import type { CompanionScreen } from '../../shared/contracts/companion-screen.js';
 import { encodeCompanionUiAudioChunk } from '../../shared/contracts/companion-ui-audio.js';
 import {
   COMPANION_ONE,
@@ -155,6 +156,26 @@ describe('A browser that hears her', () => {
     expect(waited).toBeLessThan(600);
   });
 
+  it.each(['typed', 'spoken'])('begins to answer a %s question while the rest is still being written', async how => {
+    let writeOn = () => {};
+    const heardFirst = new Promise<void>(resolve => { writeOn = resolve; });
+    surface.agent(COMPANION_ONE).respond = async ({ stream }) => {
+      await stream(`${SENTENCES[0]} *She smiles. Then she looks away.* `);
+      await stream(`${SENTENCES[1]} You`);
+      await heardFirst;
+      await stream(STORY.slice(STORY.indexOf('You') + 3));
+      return STORY.replace('There was', '*She smiles. Then she looks away.* There was');
+    };
+    const { socket } = await open(PERSON_ONE, 'speech.v1');
+    if (how === 'typed') socket.send('companion.interact', 'conversation.interact', { content: 'Tell me.' });
+    else await (await microphone(socket)).hears(question(1));
+    await eventually(() => expect(heard(socket.frames)).toHaveLength(2));
+    expect(provider.spoken).toEqual(SENTENCES.slice(0, 2));
+    writeOn();
+    await eventually(() => expect(heard(socket.frames)).toHaveLength(SENTENCES.length));
+    expect(provider.spoken).toEqual(SENTENCES);
+  });
+
   it.each([
     ['before the last words are written down', 0, async () => undefined],
     ['while she is thinking', 0, async (socket: SurfaceSocket) => {
@@ -252,6 +273,27 @@ describe('A browser that hears her', () => {
     await expect(socket.say('Still there?')).resolves.toMatchObject({ ok: true });
   });
 
+  /** Without a limit she would send all she has to say into such a line, and whatever comes next would wait behind it. */
+  it.each(['goes on when the page has it', 'is stopped there'])('gives a slow line one sentence at a time, and %s', async then => {
+    const { socket } = await open(PERSON_ONE, 'speech.v1');
+    const turn = socket.send('companion.interact', 'conversation.interact', { content: 'Tell me.' });
+    socket.socket.pause();
+    await eventually(() => expect(provider.spoken).toHaveLength(1));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(provider.spoken).toHaveLength(1);
+
+    if (then === 'is stopped there') {
+      socket.send('companion.interact', 'conversation.interrupt', { interactionId: turn });
+      socket.send('companion.interact', 'conversation.interact', { content: 'Are you there?' });
+      await eventually(() => expect(surface.agent(COMPANION_ONE).turns).toHaveLength(2));
+      socket.socket.resume();
+      await eventually(() => expect(heard(socket.frames).length).toBeGreaterThan(1));
+      const stopped = socket.frames.findIndex(frame => JSON.stringify(frame).includes('pause-audio'));
+      expect(heard(socket.frames.slice(0, stopped))).toHaveLength(1);
+    } else socket.socket.resume();
+    await eventually(() => expect(heardLengths(socket).slice(-SENTENCES.length)).toEqual(lengths(SENTENCES)));
+  });
+
   it('says nothing to a page that never asked, not even on the other socket of the same person', async () => {
     const { socket, token, ready } = await open();
     expect(ready.capabilities).toContain('audio_output');
@@ -343,18 +385,23 @@ describe('A browser that hears her', () => {
       ? await surface.openKey(COMPANION_ONE)
       : (await open()).socket;
     const pages = () => surface.agent(COMPANION_ONE).turns.map(turn => turn.routing?.companionUiPage);
-    const ask = async (...capabilities: string[]) => {
-      await socket.configure('reply.deltas.v1', ...capabilities);
+    const ask = async (screen?: CompanionScreen, ...capabilities: string[]) => {
+      await socket.describe(screen, 'reply.deltas.v1', ...capabilities);
       await socket.say('Can you see me?');
     };
+    const phone: CompanionScreen = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own', drawn: 'moving' };
     await ask();
-    await ask('embodiment.v1');
-    await ask('embodiment.v1', 'speech.v1');
+    await ask(undefined, 'embodiment.v1');
+    await ask(phone, 'embodiment.v1');
+    await ask({ ...phone, shot: 'full', drawn: 'still' }, 'embodiment.v1', 'speech.v1');
+    await ask(undefined, 'embodiment.v1', 'speech.v1');
     // The page went back to the chat, and the speaker is off again.
     await ask();
     expect(pages()).toEqual([
       { heard: false, seen: false },
       { heard: false, seen: true },
+      { heard: false, seen: true, screen: phone },
+      { heard: true, seen: true, screen: { ...phone, shot: 'full', drawn: 'still' } },
       { heard: true, seen: true },
       { heard: false, seen: false },
     ]);

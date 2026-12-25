@@ -7775,6 +7775,47 @@ describe('a turn that somebody calls off', () => {
     });
   });
 
+  it('leaves as her words only what the page had shown of them', async () => {
+    const { agent, sessionManager, written, called } = makeTurn([
+      { words: 'I write it down. <tool_call>garden_ledger({"text":"see', hangs: true },
+    ]);
+    runRealPrompt();
+    const turn = agent.handleMessage(makeMessage({ routing: ON_A_PAGE }), undefined, { signal: called.signal });
+    await vi.waitFor(() => { expect(written.join('')).toBe('I write it down. '); });
+    called.abort('client_disconnected');
+    agent.abort('msg-1');
+
+    await expect(turn).rejects.toThrow('abort');
+    expect(sessionManager.recordAssistantMessage.mock.calls.map((call: unknown[]) => call[1])).toEqual(['I write it down.']);
+    expect(sessionManager.recordTurn.mock.calls[0][0].assistantMessage.content).toBe('I write it down.');
+  });
+
+  it('leaves what a corrected attempt had done when she is stopped in it', async () => {
+    const script: ScriptedMessage[] = [
+      { words: 'I write it down. <tool_call>garden_ledger({"text":"seeds"})</tool_call>' },
+      { calls: 'garden_ledger' },
+      { words: 'It is written, and now', hangs: true },
+    ];
+    const prompts: string[] = [];
+    const sessionManager = fromAny<any, unknown>(makeMockSessionManager());
+    const agent = new SubstrateAgent(new EventBus(), makeScriptedModel(script, prompts), sessionManager, 'test', makeConfig());
+    agent.registerTool(makeExtendedProbeTool('garden_ledger'), 'core');
+    const called = new AbortController();
+    runRealPrompt();
+    runRealPrompt();
+    const turn = agent.handleMessage(makeMessage({ routing: ON_A_PAGE }), undefined, { signal: called.signal });
+    await vi.waitFor(() => { expect(prompts).toHaveLength(3); });
+    called.abort('client_disconnected');
+    agent.abort('msg-1');
+
+    await expect(turn).rejects.toThrow('abort');
+    expect(sessionManager.recordToolObservation).toHaveBeenCalledOnce();
+    expect(sessionManager.recordAssistantMessage.mock.calls.map((call: unknown[]) => call[1])).toEqual(['It is written, and now —']);
+    expect(sessionManager.appendContextSystemNote.mock.calls.map((call: unknown[]) => call[1])).toEqual([
+      'That turn was cut short. By then you had used: garden_ledger. What this did stays done.',
+    ]);
+  });
+
   it('leaves only what she did when nobody had heard a word of it', async () => {
     const { agent, sessionManager, written, called } = makeTurn([
       { words: 'I write it down.', calls: 'garden_ledger' },

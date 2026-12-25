@@ -5,7 +5,7 @@ import type { AgentMessage, AgentTool } from '../../boundary/pi-agent/index.js';
 import { textResult, textResultWithError } from '../tools/results.js';
 import type { AgentLoopErrorEvent, ScheduledAgentEvent } from './agent-loop-events.js';
 import { convertToLlm } from './messages.js';
-import { agentLoopWithScheduler, resolveStreamResult } from './scheduled-agent-loop.js';
+import { agentLoopWithScheduler, isLoopCheckInMessage, resolveStreamResult } from './scheduled-agent-loop.js';
 import {
   AGENT_LOOP_ASSISTANT_STEP_CHECK_IN_AT,
   AGENT_LOOP_MAX_ASSISTANT_STEPS_PER_RUN,
@@ -703,6 +703,7 @@ describe('scheduled-agent-loop stream result contract', () => {
       return event.message.content.includes('[SYSTEM: Long-Horizon Check-In]');
     });
     expect(checkInMessages).toHaveLength(1);
+    expect(events.filter(event => event.type === 'message_end' && isLoopCheckInMessage(event.message))).toEqual(checkInMessages);
     expect(checkInMessages[0]?.message?.content)
       .toContain(`used ${AGENT_LOOP_ASSISTANT_STEP_CHECK_IN_AT} assistant steps`);
     const terminalError = events.find((event) => event.type === 'agent_error')?.error;

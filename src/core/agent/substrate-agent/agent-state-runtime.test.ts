@@ -116,6 +116,18 @@ describe('extractWholeReplyText', () => {
     expect(replyIn([user, wrote('embody(wave)'), wrote('That did not work.')])).toBe('That did not work.');
   });
 
+  it('goes on over the note that only pauses a long run', () => {
+    const checkIn = { role: 'custom', type: 'systemNote', content: '[SYSTEM: Long-Horizon Check-In] You have used 18 assistant steps in this turn. ' };
+    expect(replyIn([user, wrote('Let me look.', 1), result, wrote('', 1), result, checkIn, wrote('', 1), result, wrote('Found it.')]))
+      .toBe('Let me look.\n\nFound it.');
+    expect(replyIn([user, wrote('Let me look.', 1), result, checkIn, wrote('Found it.')])).toBe('Let me look.\n\nFound it.');
+  });
+
+  it('leaves out what a note corrected after a gesture had ended the reply', () => {
+    const note = { role: 'custom', type: 'systemNote', content: 'You wrote about a picture and made none.' };
+    expect(replyIn([user, wrote('Here is the picture!', 1), result, note, wrote('', 1), result, wrote('Now there is one.')])).toBe('Now there is one.');
+  });
+
   it('ends where she turns to internal notes', () => {
     const whisper = { role: 'custom', type: 'internalWhisper', content: 'a reminder' };
     expect(replyIn([user, wrote('Watch me.', 1), result, wrote('There.'), whisper, wrote('Noted.')], 4))

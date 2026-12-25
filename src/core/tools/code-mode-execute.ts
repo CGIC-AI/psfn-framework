@@ -73,9 +73,10 @@ export function isCodeModeSdkCallableTool(toolName: string): boolean {
     && !CODE_MODE_META_EXCLUDED_TOOLS.has(normalized);
 }
 
-interface CodeModeInnerToolCallSummary {
+export interface CodeModeInnerToolCallSummary {
   tool: string;
   ok: boolean;
+  /** It ran, and she was not shown the result. */
   withheld?: boolean;
 }
 
@@ -239,7 +240,13 @@ export function createCodeModeExecuteTool(
             );
           }
 
-          const result = await tool.execute(innerCallId, validatedArgs, signal);
+          let result: AgentToolResult<unknown>;
+          try {
+            result = await tool.execute(innerCallId, validatedArgs, signal);
+          } catch (toolError) {
+            innerCalls.push({ tool: tool.name, ok: false });
+            throw toolError;
+          }
           const rawText = extractResultText(result);
           const hasResultContent = Array.isArray(result.content) && result.content.length > 0;
           const hasNonText = hasNonTextResultContent(result);

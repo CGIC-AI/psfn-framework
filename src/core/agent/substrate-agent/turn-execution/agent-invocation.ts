@@ -97,6 +97,8 @@ NonNullable<AgentResponse['metadata']['diagnostics']>['runtimeContradiction']
 export interface AgentInvocationMutableState {
   turnMessages: AgentMessage[];
   turnStartMessageIndex: number | null;
+  /** A call to one of these that the model writes as text is not shown to anybody. */
+  registeredToolNames: readonly string[];
 }
 
 export interface AgentInvocationResult {
@@ -599,6 +601,7 @@ export async function invokeAgentForTurn(input: {
     ...activeTools.map(tool => tool.name),
     ...CANONICAL_FIRST_PARTY_TOOL_SURFACES.map(tool => tool.name),
   ])];
+  mutableState.registeredToolNames = registeredToolNames;
   if (turnSnapshot.plan) {
     // Bind resolved tool definitions to the assembled context plan before the
     // snapshot is (re-)emitted and persisted. The current message is supplied
@@ -704,7 +707,13 @@ export async function invokeAgentForTurn(input: {
     historyMessages,
     enforceUntrustedCompactionGuard(providerSystemPrompt),
   );
-  mutableState.turnStartMessageIndex = runtime.agent.state.messages.length;
+  const turnStartMessageIndex = runtime.agent.state.messages.length;
+  mutableState.turnStartMessageIndex = turnStartMessageIndex;
+  // A correction goes on with the messages of the turn. One that is stopped half-way has done its work all the same.
+  const exitCorrection = (): void => {
+    runtime.clearActiveTurnContext();
+    mutableState.turnMessages = runtime.agent.state.messages.slice(turnStartMessageIndex);
+  };
   if (turnSnapshot.promptContext?.providerObservability?.providerWireMessages) {
     // Live captures always carry the wire messages (prompt-assembly seeds them
     // from the serialized plan). Preserve absence rather than coercing to [].
@@ -1004,7 +1013,7 @@ export async function invokeAgentForTurn(input: {
         toolTurnOutcome.intent,
         turnSessionIdentity,
       ),
-      exitActiveTurn: () => runtime.clearActiveTurnContext(),
+      exitActiveTurn: exitCorrection,
       invokePrompt: () => runtime.agent.prompt(correctiveNote),
       runWithVisionTurnTimeout,
     });
@@ -1106,7 +1115,7 @@ export async function invokeAgentForTurn(input: {
         toolTurnOutcome.intent,
         turnSessionIdentity,
       ),
-      exitActiveTurn: () => runtime.clearActiveTurnContext(),
+      exitActiveTurn: exitCorrection,
       invokePrompt: () => runtime.agent.prompt(correctiveNote),
       runWithVisionTurnTimeout,
     });

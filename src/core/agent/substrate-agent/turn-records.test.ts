@@ -2022,6 +2022,19 @@ describe('what a turn that somebody ended had done with her tools', () => {
     ])).toBe('That turn was cut short. By then you had used: diary, mail (failed), lamp (unfinished). What this did stays done.');
   });
 
+  it('names what a script of hers called, not the script, also where it broke off', () => {
+    const script = (isError: boolean, innerCalls: unknown[]) => [calls('execute'), fromAny<AgentMessage, unknown>({
+      ...result('execute', isError), details: { innerCalls },
+    })];
+    expect(noteWorkOfCalledOffTurn(script(false, [{ tool: 'memory', ok: true }, { tool: 'embody', ok: true }, { tool: 'schedule', ok: true }])))
+      .toBe('That turn was cut short. By then you had used: memory, schedule. What this did stays done.');
+    expect(noteWorkOfCalledOffTurn(script(true, [
+      { tool: 'memory', ok: true }, { tool: 'wiki', ok: false, withheld: true }, { tool: 'mail', ok: false },
+    ]))).toBe('That turn was cut short. By then you had used: memory, wiki, mail (failed). What this did stays done.');
+    expect(noteWorkOfCalledOffTurn(script(true, [])))
+      .toBe('That turn was cut short. By then you had used: execute (failed). What this did stays done.');
+  });
+
   it('is nothing where she only moved, which her conversation keeps by itself, or used none', () => {
     expect(noteWorkOfCalledOffTurn([calls('embody'), result('embody')])).toBeNull();
     expect(noteWorkOfCalledOffTurn([])).toBeNull();

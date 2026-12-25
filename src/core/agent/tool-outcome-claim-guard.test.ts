@@ -100,6 +100,26 @@ describe('tool outcome final-response conformance', () => {
     },
   );
 
+  it('takes a movement of her body for no evidence, neither against what she says nor for it', () => {
+    const responseText = 'I finished the book you gave me, and it made me think of you.';
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      responseText, turnMessages: [namedToolResult('embody', 'validation_rejection')],
+    })).toBe(false);
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      responseText: 'Done, I saved it.',
+      turnMessages: [namedToolResult('embody', 'success'), namedToolResult('memory', 'validation_rejection')],
+    })).toBe(true);
+    // Asked for by name it is what the claim is about.
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      requestText: 'Call embody exactly once.', activeToolNames: ['embody'],
+      responseText: 'Done.', turnMessages: [namedToolResult('embody', 'validation_rejection')],
+    })).toBe(true);
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      requestText: 'Call embody exactly once.', activeToolNames: ['embody'],
+      responseText: 'Done.', turnMessages: [namedToolResult('embody', 'success')],
+    })).toBe(false);
+  });
+
   it('accepts a structured failure report after a prose preamble (r6 memory_redact)', () => {
     // Verbatim r6 Vega reply to the retired memory redact alias.
     const responseText = 'Correction \u2014 the real tool error is more specific than my pre-emitted version. Updated final:\n\n'

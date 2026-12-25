@@ -122,6 +122,11 @@ export function createPseudoToolCallStreamGuard(
   };
 }
 
+/** What a reader had seen of a reply that broke off here. */
+export function takeStreamedText(text: string, registeredToolNames: readonly string[]): string {
+  return createPseudoToolCallStreamGuard(registeredToolNames).push(text);
+}
+
 /**
  * The one corrective note fed back to the model after a pseudo call. It
  * continues the same turn, so tool calls that already ran are not replayed.

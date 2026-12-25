@@ -98,6 +98,7 @@ import {
   UNAVAILABLE_REQUESTED_TOOL_CORRECTION,
   UNCONFIRMED_TOOL_EXECUTION_CORRECTION,
 } from '../tool-outcome-claim-guard.js';
+import { takeStreamedText } from '../pseudo-tool-call-guard.js';
 import { CANONICAL_FIRST_PARTY_TOOL_SURFACES } from '../tool-surface/registry.js';
 import { resolveExplicitlyRequestedToolNames } from '../../../shared/tools/explicit-tool-request.js';
 import {
@@ -763,6 +764,7 @@ export async function handleMessageForTurn(
   const invocationState: AgentInvocationMutableState = {
     turnMessages,
     turnStartMessageIndex: null,
+    registeredToolNames: [],
   };
   const recordDeferredSessionEntry = (contentOverride?: string): number | null => {
     if (speakerRole === 'system') {
@@ -2106,7 +2108,10 @@ export async function handleMessageForTurn(
       && observedFailureTurnMessages.includes(latestUserFacingAssistant);
     if (assistantBelongsToFailedTurn) {
       try {
-        const extracted = runtime.extractResponseText().trim();
+        const written = runtime.extractResponseText();
+        const extracted = (runtime.calledOff.aborted
+          ? takeStreamedText(written, invocationState.registeredToolNames)
+          : written).trim();
         if (extracted.length > 0) {
           assistantMessageContent = extracted;
         }

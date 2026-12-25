@@ -37,12 +37,14 @@ import {
   isToolCallOutcome,
 } from '../../../shared/contracts/tool-call-outcome.js';
 import { buildTurnRecordInternalStateSnapshotRef } from '../../../shared/contracts/turn-record-internal-state-ref.js';
+import { isRecord } from '../../../shared/utils/types.js';
 import {
   getToolResultIntakeScreening,
   getToolResultInvocationAudit,
   redactSecretBearingToolArguments,
 } from '../tool-call-scheduler.js';
 import { attachToolResultInvocationAudit } from '../tool-result-invocation-audit.js';
+import type { CodeModeInnerToolCallSummary } from '../../tools/code-mode-execute.js';
 
 export type TurnSessionWriteManager = Pick<
   SessionManager,
@@ -592,11 +594,22 @@ export function buildTurnRecord(input: {
  */
 export function noteWorkOfCalledOffTurn(turnMessages: AgentMessage[]): string | null {
   const used = buildTurnToolCalls(turnMessages)
-    .filter(call => call.toolName !== EMBODY_TOOL_NAME && /^[\w.:-]{1,64}$/u.test(call.toolName))
-    .map(call => `${call.toolName}${call.isError ? ' (failed)' : call.isError === undefined ? ' (unfinished)' : ''}`);
+    .flatMap(listWorkOfToolCall)
+    .filter(({ name }) => name !== EMBODY_TOOL_NAME && /^[\w.:-]{1,64}$/u.test(name))
+    .map(({ name, end }) => `${name}${end}`);
   return used.length === 0 ? null : (
     `That turn was cut short. By then you had used: ${[...new Set(used)].join(', ')}. What this did stays done.`
   );
+}
+
+/** A script of hers is one call. What it did are the calls inside, also where it broke off after them. */
+function listWorkOfToolCall({ toolName, isError, details }: TurnRecordToolCall): Array<{ name: string; end: string }> {
+  const inner = isRecord(details) && Array.isArray(details.innerCalls)
+    ? details.innerCalls as CodeModeInnerToolCallSummary[]
+    : [];
+  return inner.length > 0
+    ? inner.map(({ tool, ok, withheld }) => ({ name: tool, end: ok || withheld ? '' : ' (failed)' }))
+    : [{ name: toolName, end: isError ? ' (failed)' : isError === undefined ? ' (unfinished)' : '' }];
 }
 
 export function accumulateTurnUsage(messages: AgentMessage[], contextWindow: number): TurnUsage {

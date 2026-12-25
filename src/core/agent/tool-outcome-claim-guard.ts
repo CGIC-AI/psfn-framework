@@ -4,6 +4,7 @@ import {
   resolveToolCallOutcome,
 } from '../../shared/contracts/tool-call-outcome.js';
 import { resolveExplicitToolRequestSequence } from '../../shared/tools/explicit-tool-request.js';
+import { EMBODY_TOOL_NAME } from '../session/body-movement.js';
 import { CANONICAL_FIRST_PARTY_TOOL_SURFACES } from './tool-surface/registry.js';
 
 // These checks read whatever a model wrote, on the one thread the whole
@@ -127,6 +128,8 @@ export function rejectsUnconfirmedToolExecutionClaim(input: {
     if (!isToolResultOutcomeProjection(message)) continue;
     const outcome = resolveToolCallOutcome(message);
     observedToolOutcomes.push({ toolName: message.toolName, outcome });
+    // A movement of her body comes with nearly everything she says on a page. No claim below is about one.
+    if (message.toolName === EMBODY_TOOL_NAME) continue;
     // lpxg3.2: a partial result is a call that ran and returned usable output;
     // a hold or a missing screening verdict is a call that ran and returned
     // nothing, so it belongs to neither bucket — it is not a claimable success

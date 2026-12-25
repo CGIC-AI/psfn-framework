@@ -335,12 +335,22 @@ async function runLoop(
   }
 }
 
+const LOOP_CHECK_IN = '[SYSTEM: Long-Horizon Check-In]';
+
+/** A note that only pauses a long run. What she said before it is still part of her reply. */
+export function isLoopCheckInMessage(message: unknown): boolean {
+  return isRecord(message)
+    && message.role === 'custom'
+    && typeof message.content === 'string'
+    && message.content.startsWith(LOOP_CHECK_IN);
+}
+
 function buildLoopCheckInMessage(stepCount: number): SystemNoteMessage {
   return {
     role: 'custom',
     type: 'systemNote',
     messageClass: MESSAGE_CLASSES.systemNote,
-    content: `[SYSTEM: Long-Horizon Check-In] You have used ${stepCount} assistant steps in this turn. `
+    content: `${LOOP_CHECK_IN} You have used ${stepCount} assistant steps in this turn. `
       + 'Pause before the next tool call: state the current goal, what has been proven, what remains uncertain, '
       + 'and whether to continue inline, delegate to an automaton/shard, create or claim a bead, or stop with partial findings. '
       + 'Do not repeat failed tool calls; continue only when the next step directly advances the goal and fits the charge budget.',

@@ -1,5 +1,6 @@
 import type { AssistantMessage, TextContent } from '@earendil-works/pi-ai';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
+import { isLoopCheckInMessage } from '../scheduled-agent-loop.js';
 
 interface AgentStateRuntimeLogger {
   warn(message: string, payload?: Record<string, unknown>): void;
@@ -105,9 +106,12 @@ export function extractWholeReplyText(input: {
   const messages = input.messages as readonly { role: string }[];
   const latest = getLatestAssistantMessage(messages, input.upperBoundExclusive);
   const parts = [extractResponseText({ assistantMessage: latest, logger: input.logger })];
+  const isOnTheWay = (message: { role: string } | undefined): boolean => (
+    message?.role === 'toolResult' || isLoopCheckInMessage(message)
+  );
   let index = latest ? messages.lastIndexOf(latest) - 1 : -1;
-  while (messages[index]?.role === 'toolResult') {
-    while (messages[index]?.role === 'toolResult') index -= 1;
+  while (isOnTheWay(messages[index])) {
+    while (isOnTheWay(messages[index])) index -= 1;
     const earlier = messages[index];
     if (earlier?.role !== 'assistant') break;
     parts.unshift((earlier as AssistantMessage).content

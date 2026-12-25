@@ -478,6 +478,8 @@ async function executeSingleToolCall(
       correction = buildMalformedArgumentsCorrection(toolCall.name, toolCall.arguments, toolCall.argumentsError);
     } else {
       const validatedArgs = validateToolArguments(tool, toolCall.arguments);
+      // Few tools look at the signal themselves before they do their work.
+      context.signal?.throwIfAborted();
       result = await tool.execute(toolCall.id, validatedArgs, context.signal, (partialResult) => {
         context.stream.push({
           type: 'tool_execution_update',

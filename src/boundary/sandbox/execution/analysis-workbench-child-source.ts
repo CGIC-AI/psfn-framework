@@ -247,8 +247,9 @@ const PURE_HELPERS = {
 
 function isPlainObject(value) {
   if (!value || typeof value !== 'object') return false;
+  // A script runs in a context of its own, with an Object.prototype of its own.
   const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  return proto === null || Object.getPrototypeOf(proto) === null;
 }
 
 function sanitizeForIpc(value, depth = 0, seen = new WeakSet()) {

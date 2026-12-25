@@ -67,7 +67,7 @@ describe('a tool call written as reply text, while the reply is streamed', () =>
 
     const result = await chat(harness, text => shown.push(text));
 
-    expect(shown).toEqual(['Let me look. ', '\n\nNothing ', 'was changed.']);
+    expect(shown.join('')).toBe('Let me look. \n\nNothing was changed.');
     expect(result).toMatchObject({ ok: true, response: { content: 'Nothing was changed.' } });
     expect(wire).toHaveLength(2);
     expect(JSON.stringify(wire[1])).toContain('wrote a call to identity as text');

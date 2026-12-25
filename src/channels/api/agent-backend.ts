@@ -199,6 +199,28 @@ function withoutViews({ heard, seen, screen }: CompanionUiPage): Omit<CompanionU
   return { heard, seen, ...(screen ? { screen } : {}) };
 }
 
+/**
+ * Pieces of a reply on their way to the gateway, joined for each pass of the
+ * event loop. The gateway closes a connection that sends more messages at once
+ * than it holds, and this process ends with it. A reply's pieces do come at once:
+ * after any pause, and when they were held back until the reply was complete.
+ */
+function joinPieces(send: (text: string) => void): { add(text: string): void; flush(): void } {
+  let waiting = '';
+  const flush = (): void => {
+    const text = waiting;
+    waiting = '';
+    if (text) send(text);
+  };
+  return {
+    add(text) {
+      if (!waiting) setImmediate(flush);
+      waiting += text;
+    },
+    flush,
+  };
+}
+
 function isAbortSignalAborted(signal: AbortSignal): boolean {
   return signal.aborted;
 }
@@ -624,6 +646,7 @@ export class AgentApiBackend {
     }
 
     let unsubscribe = () => {};
+    const pieces = joinPieces((text) => { void Promise.resolve(params.onDelta?.(text)); });
     let turnCompletion: ObservedTurnCompletion | null = null;
     let turn: Promise<unknown> = Promise.resolve();
     const message = {
@@ -681,7 +704,7 @@ export class AgentApiBackend {
           if (data.channelId !== pendingTurn.value.channelId) return;
           // A page takes back what it has shown and said when the reply is another one. So a corrected attempt comes whole.
           if (params.companionUiPage && data.originStage !== 'agent.turn.prompt') return;
-          void Promise.resolve(params.onDelta?.(data.text));
+          pieces.add(data.text);
         })
         : () => {};
 
@@ -782,6 +805,8 @@ export class AgentApiBackend {
       }
       turnCompletion?.dispose();
       unsubscribe();
+      // What is still waiting belongs in front of the result.
+      pieces.flush();
       this.activeRequests.delete(params.requestId);
       // A reply goes out before its turn is on record, so the message stays
       // listed until the turn itself has ended.

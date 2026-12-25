@@ -58,9 +58,9 @@ it('leaves the answer in progress alone when it refuses a message of another con
 
   expect(await answer).toMatchObject({ ok: true, response: { content: 'Your appointment is on Friday.' } });
   expect(secondAnswer).toMatchObject({ ok: true, response: { content: 'Good evening.' } });
-  expect({ activeSession, shownToFirst, shownToSecond }).toEqual({
+  expect({ activeSession, shownToFirst: shownToFirst.join(''), shownToSecond: shownToSecond.join('') }).toEqual({
     activeSession: 'api:operator-key-a',
-    shownToFirst: ['Your appointment ', 'is on Friday.'],
-    shownToSecond: ['Good evening.'],
+    shownToFirst: 'Your appointment is on Friday.',
+    shownToSecond: 'Good evening.',
   });
 });

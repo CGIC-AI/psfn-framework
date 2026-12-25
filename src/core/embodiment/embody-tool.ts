@@ -1,22 +1,35 @@
 import { Type } from '@sinclair/typebox';
 import type { Static } from '@sinclair/typebox';
 import type { SubstrateAgentTool } from '../../boundary/pi-agent/index.js';
+import type { EmbodimentScreen } from '../../shared/contracts/companion-relay.js';
+import type { CompanionScreen } from '../../shared/contracts/companion-screen.js';
 import {
+  EMBODIMENT_BACKDROPS,
+  EMBODIMENT_EARS,
   EMBODIMENT_EXPRESSIONS,
   EMBODIMENT_GAZES,
   EMBODIMENT_GESTURES,
   EMBODIMENT_HOLD_MS,
+  EMBODIMENT_KEEP_MS,
+  EMBODIMENT_LIGHTS,
   EMBODIMENT_POSES,
+  EMBODIMENT_TAILS,
   type EmbodimentActionPayload,
 } from '../../shared/contracts/embodiment-action.js';
+import { heldFor } from '../../shared/contracts/embodiment-hold.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import { CANONICAL_TOOL_SURFACE_DESCRIPTIONS } from '../agent/tool-surface/descriptions.js';
 import { BODY_MOVEMENT_LEAD, EMBODY_TOOL_NAME } from '../session/body-movement.js';
+import { deriveToolObservationContextShape } from '../session/tool-observation-context.js';
 import { textResult, textResultWithError } from '../tools/results.js';
+import { motionsByName, type AvatarMotions } from './avatar-motions.js';
 import { CHOSEN_HOLD_MS, CHOSEN_INTENSITY, type CompanionBody } from './body.js';
 
 const log = createComponentLogger('EmbodyTool');
+
+const SHORTEST_HOLD = EMBODIMENT_HOLD_MS.shortest / 1000;
+const LONGEST_HOLD = EMBODIMENT_KEEP_MS.longest / 1000;
 
 function oneOf<const Word extends string>(words: readonly Word[], description: string) {
   return Type.Optional(Type.Unsafe<Word>({ type: 'string', enum: [...words], description }));
@@ -32,45 +45,83 @@ const EMBODY_PARAMETERS = Type.Object({
   gesture: oneOf(EMBODIMENT_GESTURES, 'One movement, made once.'),
   gaze: oneOf(EMBODIMENT_GAZES, 'Where you look. partner is the person you are with.'),
   pose: oneOf(EMBODIMENT_POSES, 'How you hold your whole body. mood is the posture of your expression.'),
+  ears: oneOf(EMBODIMENT_EARS, 'What your ears do. twitch happens once.'),
+  tail: oneOf(EMBODIMENT_TAILS, 'What your tail does.'),
+  motion: Type.Optional(Type.String({
+    description: 'One of your own motions, by its name. Most play once. One that goes on lasts only as long as you hold it, so give it hold_seconds.',
+  })),
+  backdrop: oneOf(EMBODIMENT_BACKDROPS, 'The picture behind you. It stays until you or the person at the screen picks another.'),
+  light: oneOf(EMBODIMENT_LIGHTS, 'The light of that picture. It stays too.'),
   hold_seconds: Type.Optional(Type.Number({
-    minimum: EMBODIMENT_HOLD_MS.shortest / 1000,
-    maximum: EMBODIMENT_HOLD_MS.longest / 1000,
-    description: `How long you hold it, ${CHOSEN_HOLD_MS / 1000} seconds unless you say otherwise.`,
+    minimum: 0,
+    maximum: LONGEST_HOLD,
+    description: `How long you hold it, up to an hour. Without it ${CHOSEN_HOLD_MS / 1000} seconds, or until the end of what you hold already. 0 on its own lets go of everything at once.`,
   })),
 }, { additionalProperties: false });
 
 type EmbodyParams = Static<typeof EMBODY_PARAMETERS>;
 
-function describeAction(action: EmbodimentActionPayload): string {
+/** The words an action holds for these fields, each with the name of the parameter. */
+function wordsOf(action: EmbodimentActionPayload, ...fields: (keyof EmbodyParams & keyof EmbodimentActionPayload)[]): string[] {
+  return fields.flatMap(field => action[field] === undefined ? [] : [`${field} ${action[field]}`]);
+}
+
+function describeMovement(action: EmbodimentActionPayload, brief: boolean): string {
   return [
     `${action.expression} at ${action.intensity}`,
-    ...(action.gesture ? [`gesture ${action.gesture}`] : []),
-    ...(action.gaze ? [`gaze ${action.gaze}`] : []),
-    ...(action.pose ? [`pose ${action.pose}`] : []),
-    `for ${action.holdMs / 1000} seconds`,
+    ...wordsOf(action, 'gesture', 'gaze', 'pose', 'ears', 'tail'),
+    ...(brief && action.motion ? ['a motion'] : wordsOf(action, 'motion')),
+    action.provenance === 'automatic'
+      ? 'as you feel it, and hold nothing any more'
+      : `for ${Math.round(heldFor(action) / 100) / 10} seconds`,
   ].join(', ');
 }
 
-/**
- * Claims only what the gateway knows: that a screen was connected, not that anyone looked.
- * She reads the sentence again in the history of later turns, so it speaks of the moment she moved.
- */
-async function describeScreen(hasScreen: () => Promise<boolean>): Promise<string> {
-  try {
-    return await hasScreen()
-      ? 'A screen that can show it was connected at that moment.'
-      : 'No screen that can show it was connected at that moment, so nobody could see it.';
-  } catch (error) {
-    log.warn('Could not ask the gateway whether a screen shows her body', { error: toErrorMessage(error) });
-    return 'Whether a screen was connected at that moment could not be checked.';
-  }
+const SHOWN_OF_HER: Readonly<Record<CompanionScreen['shot'], string>> = {
+  face: 'from the shoulders up',
+  bust: 'from the chest up',
+  half: 'from the hips up',
+  knees: 'from the knees up',
+  full: 'all of you',
+};
+
+function describeScreen(screen: EmbodimentScreen): string {
+  if (screen === 'satellite') return 'a satellite device';
+  if (screen === 'page') return 'a page that does not say how it shows you';
+  const figure = screen.figure === 'file' ? ', with a figure that somebody opened there' : '';
+  return `a ${screen.form}, ${SHOWN_OF_HER[screen.shot]}${figure}`;
+}
+
+/** Claims only what the gateway knows: that a screen was connected, not that anyone looked. */
+function describeScreens(screens: readonly EmbodimentScreen[] | null, brief: boolean): string {
+  if (!screens) return 'Whether a screen was connected at that moment could not be checked.';
+  if (screens.length === 0) return 'No screen that can show it was connected at that moment, so nobody could see it.';
+  return `Connected at that moment: ${brief ? `${screens.length} screens` : screens.map(describeScreen).join('; ')}.`;
 }
 
 /** Her own hand on her body. */
-export function createEmbodyTool({ body, hasScreen }: {
+export function createEmbodyTool({ body, motions, screens }: {
   body: CompanionBody;
-  hasScreen: () => Promise<boolean>;
+  motions: Pick<AvatarMotions, 'list'>;
+  /** The screens that show her right now. */
+  screens: () => Promise<readonly EmbodimentScreen[]>;
 }): SubstrateAgentTool {
+  /** She reads the sentence again in the history of later turns, so it speaks of the moment she moved. */
+  async function tell(describe: (brief: boolean) => string) {
+    let connected: readonly EmbodimentScreen[] | null = null;
+    try {
+      connected = await screens();
+    } catch (error) {
+      log.warn('Could not ask the gateway which screens show her body', { error: toErrorMessage(error) });
+    }
+    const sentence = (brief: boolean): string =>
+      `${BODY_MOVEMENT_LEAD}${describe(brief)}. ${describeScreens(connected, brief)}`;
+    const whole = sentence(false);
+    // Later turns and her memory read only an answer that is kept as it is, and a long one is not.
+    const isKept = deriveToolObservationContextShape(whole).displayMode === 'full';
+    return textResult(isKept ? whole : sentence(true));
+  }
+
   return {
     name: EMBODY_TOOL_NAME,
     label: EMBODY_TOOL_NAME,
@@ -82,10 +133,30 @@ export function createEmbodyTool({ body, hasScreen }: {
         return refuse('invalid_input', 'Nothing to show yet: give at least one of '
           + `${Object.keys(EMBODY_PARAMETERS.properties).join(', ')}.`);
       }
+      if (holdSeconds === 0) {
+        if (Object.keys(choice).length > 0) {
+          return refuse('invalid_input', 'hold_seconds 0 lets go of everything you hold. Give it on its own.');
+        }
+        const released = body.release();
+        return released
+          ? await tell(brief => describeMovement(released, brief))
+          : textResult('You hold nothing: your body follows what you feel.');
+      }
+      if (holdSeconds !== undefined && !(holdSeconds >= SHORTEST_HOLD && holdSeconds <= LONGEST_HOLD)) {
+        return refuse('invalid_input', `hold_seconds is 0 to let go, or from ${SHORTEST_HOLD} to ${LONGEST_HOLD}.`);
+      }
+      const known = choice.motion === undefined ? [] : motions.list();
+      const motion = known.find(({ id }) => id === choice.motion);
+      if (choice.motion !== undefined && !motion) {
+        const names = motionsByName(known).map(({ id }) => id);
+        return refuse('invalid_input', 'You have no motion with that name. '
+          + (names.length ? `Yours are ${names.join(', ')}.` : 'There is none you could call by a name right now.'));
+      }
       let moved: ReturnType<CompanionBody['move']>;
       try {
         moved = body.move({
           ...choice,
+          ...(motion ? { motionLoops: motion.loop } : {}),
           ...(holdSeconds !== undefined ? { holdMs: Math.round(holdSeconds * 1000) } : {}),
         });
       } catch (error) {
@@ -95,7 +166,12 @@ export function createEmbodyTool({ body, hasScreen }: {
         return refuse('rate_limited', 'You have moved a lot just now. '
           + `You can move again in ${Math.ceil(moved.waitMs / 1000)} seconds.`);
       }
-      return textResult(`${BODY_MOVEMENT_LEAD}${describeAction(moved.shown)}. ${await describeScreen(hasScreen)}`);
+      const { shown, holds } = moved;
+      const picture = wordsOf(shown, 'backdrop', 'light').join(', ');
+      return await tell(brief => [
+        ...(holds ? [describeMovement(shown, brief)] : []),
+        ...(picture ? [`a new picture behind you: ${picture}`] : []),
+      ].join(', and '));
     },
   };
 }

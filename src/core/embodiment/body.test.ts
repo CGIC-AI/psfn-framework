@@ -197,7 +197,8 @@ describe('CompanionBody', () => {
 
   describe('moving because she wants to', () => {
     it('shows her choice at once, with defaults for what she left open', () => {
-      expect(body.move({ expression: 'amusement', gesture: 'laugh', gaze: 'partner' })).toEqual({ shown: shown[0] });
+      expect(body.move({ expression: 'amusement', gesture: 'laugh', gaze: 'partner' }))
+        .toEqual({ shown: shown[0], holds: true });
       expect(shown[0]).toEqual(parseEmbodimentAction(shown[0]));
       expect(shown[0]).toMatchObject({
         provenance: 'chosen',
@@ -234,7 +235,7 @@ describe('CompanionBody', () => {
       expect(shown[2]).toMatchObject({ expression: 'pride', gaze: 'partner', pose: 'thinking' });
       expect(shown[2]).not.toHaveProperty('gesture');
 
-      await vi.advanceTimersByTimeAsync(6 * SECOND);
+      await vi.advanceTimersByTimeAsync(18 * SECOND);
       body.move({ gesture: 'wave' });
       expect(shown[3]).not.toHaveProperty('gaze');
       expect(shown[3]).not.toHaveProperty('pose');
@@ -273,6 +274,170 @@ describe('CompanionBody', () => {
       expect(faces()).toEqual(['chosen anger', 'chosen relief', 'automatic joy']);
     });
 
+    it('shows what she feels as soon as a hold ends, however short ago her face last changed', async () => {
+      await feel('joy', 0.9);
+      await vi.advanceTimersByTimeAsync(SECOND);
+      body.move({ expression: 'anger', holdMs: 2 * SECOND });
+      await feel('sadness', 0.9);
+      await vi.advanceTimersByTimeAsync(2 * SECOND);
+
+      expect(faces()).toEqual(['automatic joy', 'chosen anger', 'automatic sadness']);
+    });
+  });
+
+  describe('holding something for longer', () => {
+    const times = (): Array<[number, number | undefined]> => shown.map(({ holdMs, keepMs }) => [holdMs, keepMs]);
+
+    it('says how long in a way that an older screen understands too', () => {
+      body.move({ expression: 'joy', holdMs: 30 * SECOND });
+      body.move({ expression: 'joy', holdMs: 30 * SECOND + 1 });
+      body.move({ expression: 'joy', holdMs: 60 * MINUTE });
+
+      expect(times()).toEqual([
+        [30 * SECOND, undefined],
+        [30 * SECOND, 30 * SECOND + 1],
+        [30 * SECOND, 60 * MINUTE],
+      ]);
+      for (const action of shown) expect(action).toEqual(parseEmbodimentAction(action));
+    });
+
+    it('goes on for the time that is left when she adds something without saying how long', async () => {
+      body.move({ expression: 'joy', intensity: 0.9, holdMs: 10 * MINUTE });
+      await vi.advanceTimersByTimeAsync(4 * MINUTE);
+      body.move({ gesture: 'wave' });
+      await vi.advanceTimersByTimeAsync(5 * MINUTE + 40 * SECOND);
+      body.move({ expression: 'pride' });
+      await vi.advanceTimersByTimeAsync(18 * SECOND);
+      // Two seconds are too short for a movement, so this one takes its usual time.
+      body.move({ gesture: 'nod' });
+
+      expect(shown.slice(1)).toMatchObject([
+        { expression: 'joy', intensity: 0.9, gesture: 'wave', holdMs: 30 * SECOND, keepMs: 6 * MINUTE },
+        { expression: 'pride', intensity: 0.7, holdMs: 20 * SECOND },
+        { expression: 'pride', intensity: 0.7, gesture: 'nod', holdMs: 6 * SECOND },
+      ]);
+      expect(shown[2]).not.toHaveProperty('keepMs');
+    });
+
+    it('does not let her feelings move her face before the end', async () => {
+      await feel('joy', 0.9);
+      body.move({ expression: 'pride', holdMs: 5 * MINUTE });
+      await vi.advanceTimersByTimeAsync(3 * MINUTE);
+      await feel('sadness', 0.9);
+      await vi.advanceTimersByTimeAsync(2 * MINUTE - 1);
+      expect(faces()).toEqual(['automatic joy', 'chosen pride']);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(faces()).toEqual(['automatic joy', 'chosen pride', 'automatic sadness']);
+    });
+
+    it('keeps ears, tail and a motion that loops, and nothing that happens only once', async () => {
+      body.move({ ears: 'back', tail: 'curl', motion: 'slow-dance', motionLoops: true, holdMs: MINUTE });
+      body.move({ gesture: 'wave' });
+      expect(shown[1]).toMatchObject({ ears: 'back', tail: 'curl', motion: 'slow-dance', gesture: 'wave' });
+
+      body.move({ ears: 'twitch', motion: 'stretch' });
+      expect(shown[2]).toMatchObject({ ears: 'twitch', tail: 'curl', motion: 'stretch' });
+
+      body.move({ gaze: 'up' });
+      expect(shown[3]).toMatchObject({ tail: 'curl', gaze: 'up' });
+      for (const once of ['ears', 'motion', 'gesture']) expect(shown[3]).not.toHaveProperty(once);
+    });
+
+    it('ends a motion that loops when she picks a pose, which would not show under it', () => {
+      body.move({ motion: 'slow-dance', motionLoops: true, tail: 'sway', holdMs: MINUTE });
+      body.move({ pose: 'listening' });
+
+      expect(shown[1]).toMatchObject({ pose: 'listening', tail: 'sway' });
+      expect(shown[1]).not.toHaveProperty('motion');
+    });
+
+    it('changes what is behind her without a word about her face', async () => {
+      await feel('joy', 0.9);
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(body.move({ light: 'night' })).toEqual({ shown: shown[1], holds: false });
+      expect(shown[1]).toMatchObject({
+        provenance: 'chosen', expression: 'joy', intensity: 0.63, light: 'night', holdMs: EMBODIMENT_HOLD_MS.shortest,
+      });
+      // Nothing keeps her face from following what she feels, and there is nothing to let go of.
+      expect(body.release()).toBeNull();
+      await feel('sadness', 0.9);
+      expect(faces().at(-1)).toBe('automatic sadness');
+
+      body.move({ expression: 'pride', tail: 'up', holdMs: 5 * MINUTE });
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(body.move({ backdrop: 'studio' })).toMatchObject({ holds: true });
+      expect(shown.at(-1)).toMatchObject({ expression: 'pride', tail: 'up', backdrop: 'studio', keepMs: 4 * MINUTE });
+      expect(shown.at(-1)).not.toHaveProperty('light');
+
+      // It stays on the screen by itself, so later movements do not repeat it.
+      body.move({ gesture: 'nod' });
+      expect(shown.at(-1)).not.toHaveProperty('backdrop');
+    });
+  });
+
+  describe('letting go', () => {
+    it('returns to what she feels at once, also when her face has only just changed', async () => {
+      await feel('joy', 0.9);
+      body.move({ expression: 'pride', pose: 'thinking', tail: 'still', holdMs: 60 * MINUTE });
+      await vi.advanceTimersByTimeAsync(SECOND);
+      await feel('sadness', 0.9);
+
+      expect(body.release()).toBe(shown[2]);
+      expect(shown[2]).toEqual({
+        id: expect.any(String),
+        provenance: 'automatic',
+        expression: 'sadness',
+        intensity: 0.5,
+        holdMs: 12 * SECOND,
+        timestamp: '2026-12-24T18:00:01.000Z',
+      });
+
+      body.move({ gesture: 'wave' });
+      expect(shown[3]).toMatchObject({ expression: 'sadness', holdMs: 6 * SECOND });
+      expect(shown[3]).not.toHaveProperty('tail');
+    });
+
+    it('tells her screens also when she feels as before, or nothing in particular', async () => {
+      await feel('joy', 1.2);
+      body.move({ expression: 'anger', holdMs: MINUTE });
+      expect(body.release()).toMatchObject({ provenance: 'automatic', expression: 'joy', pose: 'mood' });
+
+      body.move({ expression: 'anger', holdMs: 60 * MINUTE });
+      await vi.advanceTimersByTimeAsync(30 * MINUTE);
+      expect(body.release()).toMatchObject({ provenance: 'automatic', expression: 'neutral', intensity: 0 });
+    });
+
+    it('has nothing to show when she holds nothing', async () => {
+      expect(body.release()).toBeNull();
+      body.move({ gesture: 'nod' });
+      await vi.advanceTimersByTimeAsync(6 * SECOND);
+      expect(body.release()).toBeNull();
+      expect(faces()).toEqual(['chosen neutral']);
+    });
+
+    it('is always possible, also after she has moved too often', () => {
+      for (let move = 0; move < 6; move += 1) body.move({ expression: 'joy', holdMs: MINUTE });
+      expect(body.move({ expression: 'joy' })).toHaveProperty('waitMs');
+
+      expect(body.release()).toMatchObject({ provenance: 'automatic' });
+      expect(body.release()).toBeNull();
+    });
+
+    it('still waits before the next change by itself', async () => {
+      await feel('joy', 0.9);
+      body.move({ expression: 'pride', holdMs: MINUTE });
+      body.release();
+      await feel('sadness', 0.9);
+      await vi.advanceTimersByTimeAsync(12 * SECOND - 1);
+      expect(faces().at(-1)).toBe('automatic joy');
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(faces().at(-1)).toBe('automatic sadness');
+    });
+  });
+
+  describe('moving too much', () => {
     it('refuses to flood her screens, says when she can move again, and still follows how she feels', async () => {
       for (let move = 0; move < 6; move += 1) {
         expect(body.move({ gesture: 'nod', holdMs: SECOND })).toHaveProperty('shown');
@@ -292,7 +457,7 @@ describe('CompanionBody', () => {
 
     it('refuses what the contract does not know', () => {
       expect(() => body.move({ expression: 'smug' as never })).toThrow('embodiment.action: expression');
-      expect(() => body.move({ gesture: 'wave', holdMs: 60 * SECOND })).toThrow('embodiment.action: holdMs');
+      expect(() => body.move({ gesture: 'wave', holdMs: 60 * MINUTE + 1 })).toThrow('embodiment.action: keepMs');
       expect(shown).toEqual([]);
       // A refused choice does not count against her.
       for (let move = 0; move < 6; move += 1) expect(body.move({ gesture: 'nod' })).toHaveProperty('shown');

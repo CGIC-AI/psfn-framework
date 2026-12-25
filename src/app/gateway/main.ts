@@ -1177,7 +1177,7 @@ async function main(): Promise<void> {
     },
     // Late-bound: the relay is composed as soon as the gateway listens, before
     // any agent can ask.
-    hasEmbodimentScreen: companionId => companionRelay.hasEmbodimentScreen(companionId),
+    embodimentScreens: companionId => companionRelay.embodimentScreens(companionId),
   });
   requestCompanionAuthorityAgent = async (companionId, method, params) => (
     await gateway.requestCompanionAgent(companionId, method, params)

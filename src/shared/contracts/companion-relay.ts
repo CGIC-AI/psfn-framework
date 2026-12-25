@@ -5,6 +5,7 @@ import type {
   ApprovalSourceSystem,
 } from './approval-envelope.js';
 import type { ToolCallOutcome } from './tool-call-outcome.js';
+import type { CompanionScreen } from './companion-screen.js';
 import type { AcacAxis } from './emotion-contracts.js';
 import type { EmbodimentActionPayload } from './embodiment-action.js';
 
@@ -72,6 +73,12 @@ export const COMPANION_UI_THREAD_HISTORY_CAPABILITY = 'thread.history.v1' as con
  * whether such a screen is connected.
  */
 export const COMPANION_EMBODIMENT_CAPABILITY = 'embodiment.v1' as const;
+
+/**
+ * A screen that shows her body right now: as its page describes it, `page` if
+ * the page says nothing about it, or `satellite` for a device behind the Hub.
+ */
+export type EmbodimentScreen = CompanionScreen | 'page' | 'satellite';
 
 /**
  * Opt-in Companion UI wire capability for spoken replies: this page wants to

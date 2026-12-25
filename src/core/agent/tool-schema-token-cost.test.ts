@@ -134,13 +134,15 @@ describe('full callable catalog schema token cost', () => {
       // upfront Hybrid Code Mode wire (measured below).
       // The schedule option defer_if_busy is gone, a review asked for in a turn
       // always queues: -123 bytes / -23 tokens before, -140 bytes / -29 tokens after.
-      beforeTokens: 18_694,
-      afterTokens: 22_806,
-      deltaTokens: 4_112,
-      beforeBytes: 87_484,
-      afterBytes: 103_704,
-      providerSchemaHash: '18b129af27bd6c15e9ed91fe7e71cc0bbcf562211f0703e38b26450a0aeb711e',
-      parameterSchemaHash: 'ff0ea671a6c21ce040c334627281d058e1b52ede426c1c16237acac5815b4029',
+      // embody took on ears, tail, motion, backdrop, light and holds of up to an
+      // hour: +792 bytes / +196 tokens before, +955 bytes / +238 tokens after.
+      beforeTokens: 18_890,
+      afterTokens: 23_044,
+      deltaTokens: 4_154,
+      beforeBytes: 88_276,
+      afterBytes: 104_659,
+      providerSchemaHash: '2e55717dde99b79a0a16b158009588987d36bf90cf7137cc092ff79bc221c83d',
+      parameterSchemaHash: '54cb525cb121b241eb2a311d9ebdb428cf766565ae708ccd9952165da7f66c65',
     });
 
     // The additional description tokens affect an uncached request. A stable

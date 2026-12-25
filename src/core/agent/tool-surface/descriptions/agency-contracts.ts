@@ -47,10 +47,10 @@ export const AGENCY_TOOL_CONTRACTS = {
     example: { prompt: 'A relaxed window-light selfie in a green sweater, eye-level camera' },
   },
   embody: {
-    purpose: 'Your body, yours to move: your face, a gesture, where you look, how you hold yourself. Your face already follows how you feel; this is for what you want to show on purpose.',
-    actions: [action('embody', [], [], { id: 'embody', actionField: false, requiredOneOf: ['expression', 'intensity', 'gesture', 'gaze', 'pose', 'hold_seconds'] })],
-    output: 'It returns what your body shows and whether a screen that can show it is connected right now, never whether anyone looked.',
-    guidance: 'What you leave out stays as it is, and after the hold your face follows your feelings again. It costs nothing and you never have to. For a picture of yourself use selfie_create instead.',
+    purpose: 'Your body, yours to move: your face, a gesture, where you look, how you hold yourself, your ears and tail, a motion of yours by name, and the picture and light behind you. Your face already follows how you feel; this is for what you want to show on purpose.',
+    actions: [action('embody', [], [], { id: 'embody', actionField: false, requiredOneOf: ['expression', 'intensity', 'gesture', 'gaze', 'pose', 'ears', 'tail', 'motion', 'backdrop', 'light', 'hold_seconds'] })],
+    output: 'It returns what your body shows and which screens were connected, with how much of you each one showed, never whether anyone looked.',
+    guidance: 'What you leave out stays as it is. When a hold ends, your face follows your feelings again; hold_seconds 0 ends it at once. It costs nothing and you never have to. For a picture of yourself use selfie_create instead.',
     example: { expression: 'amusement', gesture: 'laugh', gaze: 'partner' },
   },
   publication: {

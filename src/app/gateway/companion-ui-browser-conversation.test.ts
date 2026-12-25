@@ -376,13 +376,13 @@ describe('A signed-in browser and its conversation', () => {
       });
     };
     const page = await open(PERSON_ONE);
-    expect(surface.relay.hasEmbodimentScreen(COMPANION_ONE)).toBe(false);
+    expect(surface.relay.embodimentScreens(COMPANION_ONE)).toEqual([]);
     await feels('8c1f0a52-6d3b-4e0e-9a55-2f7d1c9b4e10', 'joy');
     // This gateway has no voice, so it does not promise to speak.
     await expect(page.configure('reply.deltas.v1', 'thread.history.v1', 'embodiment.v1', 'speech.v1')).resolves.toMatchObject({
       eventCapabilities: ['approvals.v2', 'reply.deltas.v1', 'thread.history.v1', 'embodiment.v1'],
     });
-    expect(surface.relay.hasEmbodimentScreen(COMPANION_ONE)).toBe(true);
+    expect(surface.relay.embodimentScreens(COMPANION_ONE)).toEqual(['page']);
     // How she looks now arrives by itself; what her body did has passed.
     await eventually(() => expect(events(page)).toEqual([{
       schemaVersion: 1, type: 'event', event: { type: 'embodiment.action', data: {
@@ -394,7 +394,7 @@ describe('A signed-in browser and its conversation', () => {
     await expect(page.configure('reply.deltas.v1', 'thread.history.v1')).resolves.toMatchObject({
       eventCapabilities: ['approvals.v2', 'reply.deltas.v1', 'thread.history.v1'],
     });
-    expect(surface.relay.hasEmbodimentScreen(COMPANION_ONE)).toBe(false);
+    expect(surface.relay.embodimentScreens(COMPANION_ONE)).toEqual([]);
     await feels('0d9f3f0e-2f0b-4c55-8a3a-5c4f6f1f0a11', 'relief');
     // The conversation went on all the while.
     await page.say('still here');

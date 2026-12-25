@@ -1,4 +1,5 @@
 import { mergeGatewayModelHints } from './client/model-hints.js';
+import type { EmbodimentScreen } from '../../shared/contracts/companion-relay.js';
 import type { ExternalMemoryExecuteParams, ExternalMemoryExecuteResult } from '../../shared/contracts/external-memory.js';
 // ── Gateway Client ──
 // Agent-side typed RPC wrapper. Implements LLMProviderPort and EmbeddingProviderPort
@@ -1811,13 +1812,13 @@ export class GatewayClient implements
     this.reverseRpcRuntime.publishCompanionEvent(params);
   }
 
-  /** Whether a screen that can show this companion's body is connected right now. */
-  async hasEmbodimentScreen(): Promise<boolean> {
-    const screen = await this.transportRuntime
-      .request<import('./protocol.js').GatewayMethods['companion.embodiment.screen'][1]>(
-        'companion.embodiment.screen', {},
+  /** The connected screens that can show this companion's body right now. */
+  async embodimentScreens(): Promise<EmbodimentScreen[]> {
+    const { screens } = await this.transportRuntime
+      .request<import('./protocol.js').GatewayMethods['companion.embodiment.screens'][1]>(
+        'companion.embodiment.screens', {},
       );
-    return screen.connected;
+    return screens;
   }
 
   private handleChunkNotification(params: unknown): void {

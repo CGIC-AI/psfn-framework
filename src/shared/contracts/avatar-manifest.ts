@@ -18,6 +18,8 @@ import {
 
 const SCHEMA = 'psfn.avatar/1';
 const LARGEST_FILE_BYTES = 64 * 1024 * 1024;
+/** Nobody reads a larger `manifest.json`. */
+export const AVATAR_MANIFEST_BYTES = 256 * 1024;
 const DEVICE_CLASSES = ['desktop', 'phone'] as const;
 const MOTION_KINDS = ['idle', 'listening', 'thinking', 'talking', 'mood', 'gesture'] as const;
 
@@ -45,7 +47,7 @@ interface AvatarModel extends AvatarFile {
   materialRoles: Readonly<Record<string, string>>;
 }
 
-interface AvatarMotion extends AvatarFile {
+export interface AvatarMotion extends AvatarFile {
   kind: typeof MOTION_KINDS[number];
   /** Always there for `mood`. */
   expression?: EmbodimentExpression;

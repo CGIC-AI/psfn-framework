@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import {
+  EMBODIMENT_HOLD_MS,
   parseEmbodimentAction,
   type EmbodimentActionPayload,
 } from '../../shared/contracts/embodiment-action.js';
+import { holdFor } from '../../shared/contracts/embodiment-hold.js';
 import type { EventBus, EventMap } from '../../shared/event-bus.js';
 import { DEFAULT_EMOTION_TELEMETRY_STALE_AFTER_MS } from '../emotion/telemetry-validation.js';
 import { isExperientialSelfDirectedSessionId, isInternalSessionId } from '../session/session-id.js';
@@ -26,9 +28,20 @@ export const CHOSEN_INTENSITY = 0.7;
 const MOVES_PER_WINDOW = 6;
 const MOVE_WINDOW_MS = 30_000;
 
-/** What she asks of her body. She keeps what she leaves out. */
-export type EmbodimentChoice = Partial<
-  Pick<EmbodimentActionPayload, 'expression' | 'intensity' | 'gesture' | 'gaze' | 'pose' | 'holdMs'>
+/** What she asks of her body. What she leaves out stays as it is, also the end of a hold. */
+export interface EmbodimentChoice extends Partial<
+  Omit<EmbodimentActionPayload, 'id' | 'provenance' | 'timestamp' | 'holdMs' | 'keepMs'>
+> {
+  /** The whole time, also when it is longer than an event can say with `holdMs`. */
+  holdMs?: number;
+  /** Her avatar says that this motion goes on until the hold ends. */
+  motionLoops?: boolean;
+}
+
+/** What lasts until the hold ends. A gesture, a twitch and a motion that does not loop are over before. */
+type Held = Pick<
+  EmbodimentActionPayload,
+  'expression' | 'intensity' | 'gaze' | 'pose' | 'ears' | 'tail' | 'motion'
 >;
 
 /**
@@ -52,8 +65,8 @@ export class CompanionBody {
   /** The expression she returns to: the last automatic one. Null before the first. */
   private resting: FeltExpression | null = null;
   private restedAt = -Infinity;
-  private chosen: EmbodimentActionPayload | null = null;
-  private chosenUntil = -Infinity;
+  private held: Held | null = null;
+  private heldUntil = -Infinity;
   private movedAt: number[] = [];
   private nextLook: ReturnType<typeof setTimeout> | undefined;
 
@@ -61,31 +74,64 @@ export class CompanionBody {
     eventBus.on('agent.emotion.snapshot', (snapshot) => { this.feel(snapshot); });
   }
 
-  /** Shows her choice at once, or says how long she has to wait after moving too often. */
-  move(choice: EmbodimentChoice): { shown: EmbodimentActionPayload } | { waitMs: number } {
+  /**
+   * Shows her choice at once, or says how long she has to wait after moving too often. `holds` is false when only the
+   * picture behind her has changed: that lasts by itself, and her face goes on following her feelings.
+   */
+  move(choice: EmbodimentChoice): { shown: EmbodimentActionPayload; holds: boolean } | { waitMs: number } {
     const now = Date.now();
     this.movedAt = this.movedAt.filter(at => now - at < MOVE_WINDOW_MS);
     const [first] = this.movedAt;
     if (first !== undefined && this.movedAt.length >= MOVES_PER_WINDOW) {
       return { waitMs: first + MOVE_WINDOW_MS - now };
     }
-    const held = now < this.chosenUntil ? this.chosen : null;
+    const { holdMs, motionLoops = false, backdrop, light, ...movement } = choice;
+    const held = now < this.heldUntil ? this.held : null;
+    const moves = Object.keys(movement).length > 0;
+    const holds = moves || holdMs !== undefined || held !== null;
     const present = held ?? this.resting ?? AT_REST;
+    const kept: Partial<Held> = { ...held };
+    // A motion that loops covers her whole body, so a new pose would not show under it.
+    if (movement.pose) delete kept.motion;
+    const wholeMs = holdMs ?? Math.max(
+      held ? this.heldUntil - now : 0,
+      moves ? CHOSEN_HOLD_MS : EMBODIMENT_HOLD_MS.shortest,
+    );
     const shown = this.show({
-      // Not the gesture: she makes it once.
-      gaze: held?.gaze,
-      pose: held?.pose,
-      ...choice,
+      ...kept,
+      ...movement,
+      backdrop,
+      light,
       provenance: 'chosen',
-      expression: choice.expression ?? present.expression,
-      intensity: choice.intensity ?? (choice.expression ? CHOSEN_INTENSITY : present.intensity),
-      holdMs: choice.holdMs ?? CHOSEN_HOLD_MS,
+      expression: movement.expression ?? present.expression,
+      intensity: movement.intensity ?? (movement.expression ? CHOSEN_INTENSITY : present.intensity),
+      ...holdFor(wholeMs),
     });
     this.movedAt.push(now);
-    this.chosen = shown;
-    this.chosenUntil = now + shown.holdMs;
+    if (holds) {
+      const { expression, intensity, gaze, pose, ears, tail, motion } = shown;
+      this.held = {
+        expression, intensity, gaze, pose, tail,
+        ears: ears === 'twitch' ? undefined : ears,
+        motion: movement.motion === undefined || motionLoops ? motion : undefined,
+      };
+      this.heldUntil = now + wholeMs;
+      this.follow();
+    }
+    return { shown, holds };
+  }
+
+  /**
+   * Ends what she holds: her body shows what she feels again. Screens learn it from an automatic event, which ends
+   * a hold also on one that is older than this method. Null if she holds nothing.
+   */
+  release(): EmbodimentActionPayload | null {
+    const now = Date.now();
+    if (now >= this.heldUntil) return null;
+    this.heldUntil = now;
+    const shown = this.rest(this.feltNow(now), now);
     this.follow();
-    return { shown };
+    return shown;
   }
 
   private feel({ vad, discrete, confidence, channelId }: EventMap['agent.emotion.snapshot']): void {
@@ -100,33 +146,40 @@ export class CompanionBody {
   private follow(): void {
     clearTimeout(this.nextLook);
     const now = Date.now();
-    const fadesAt = this.readAt + DEFAULT_EMOTION_TELEMETRY_STALE_AFTER_MS;
-    if (now >= fadesAt) this.reading = null;
-
-    const freeAt = Math.max(this.chosenUntil, this.restedAt + AUTOMATIC_HOLD_MS);
+    const felt = this.feltNow(now);
+    // Her face changes at the end of a hold in any case, so then it need not wait for the latest feeling.
+    const freeAt = this.heldUntil > this.restedAt ? this.heldUntil : this.restedAt + AUTOMATIC_HOLD_MS;
     if (now < freeAt) {
       this.lookAgainAt(freeAt);
       return;
     }
-    if (this.reading) this.lookAgainAt(fadesAt);
+    if (this.reading) this.lookAgainAt(this.readAt + DEFAULT_EMOTION_TELEMETRY_STALE_AFTER_MS);
     else if (!this.resting) return;
 
-    const felt = this.reading
-      ? expressionOfFeeling(this.reading, this.resting?.expression ?? AT_REST.expression)
-      : AT_REST;
-    const strong = felt.intensity >= STRONG_FEELING;
     if (
       felt.expression === this.resting?.expression
       && Math.abs(felt.intensity - this.resting.intensity) < VISIBLE_STEP
       // Her body joins in also when the feeling has grown strong in small steps.
-      && (!strong || this.resting.intensity >= STRONG_FEELING)
+      && (felt.intensity < STRONG_FEELING || this.resting.intensity >= STRONG_FEELING)
     ) return;
+    this.rest(felt, now);
+  }
+
+  /** The expression of her feeling, or rest when nothing has told of one for a while. */
+  private feltNow(now: number): FeltExpression {
+    if (now >= this.readAt + DEFAULT_EMOTION_TELEMETRY_STALE_AFTER_MS) this.reading = null;
+    return this.reading
+      ? expressionOfFeeling(this.reading, this.resting?.expression ?? AT_REST.expression)
+      : AT_REST;
+  }
+
+  private rest(felt: FeltExpression, now: number): EmbodimentActionPayload {
     this.resting = felt;
     this.restedAt = now;
-    this.show({
+    return this.show({
       ...felt,
       provenance: 'automatic',
-      ...(strong ? { pose: 'mood' } : {}),
+      ...(felt.intensity >= STRONG_FEELING ? { pose: 'mood' } : {}),
       holdMs: AUTOMATIC_HOLD_MS,
     });
   }

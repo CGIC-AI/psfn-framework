@@ -584,6 +584,7 @@ describe('companion relay routes', () => {
       const shows = await openSseStream(port, `/v1/companion/events?${EMOTION_QUERY}&caps=embodiment.v1`, AUTH);
       const deployed = await openSseStream(port, `/v1/companion/events?${EMOTION_SECONDARY_QUERY}&caps=approvals.v2`, AUTH);
       const withoutScope = await openSseStream(port, `/v1/companion/events?${HUB_QUERY}&caps=embodiment.v1`, AUTH);
+      expect(relay.embodimentScreens()).toEqual(['satellite']);
       const payload = {
         id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
         provenance: 'automatic' as const,

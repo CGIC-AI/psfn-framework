@@ -10,7 +10,9 @@ import { createEmbodyTool } from '../../core/embodiment/embody-tool.js';
 import {
   companionEventKindsForScopes,
   type CompanionEventEnvelope,
+  type EmbodimentScreen,
 } from '../../shared/contracts/companion-relay.js';
+import type { CompanionScreen } from '../../shared/contracts/companion-screen.js';
 import type { EmbodimentActionPayload } from '../../shared/contracts/embodiment-action.js';
 import type { SatelliteTelemetryScope } from '../../shared/contracts/satellite-registry.js';
 import { EventBus } from '../../shared/event-bus.js';
@@ -29,6 +31,7 @@ import { createSocketClient } from './transport.js';
 const HER = createCompanionId('11111111-1111-4111-8111-111111111111');
 const OTHER = createCompanionId('22222222-2222-4222-8222-222222222222');
 const KEYRING = { activeVersion: 'v1', keys: { v1: 'invented-test-session-secret' } };
+const PHONE: CompanionScreen = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own' };
 
 function action(overrides: Partial<EmbodimentActionPayload> = {}): EmbodimentActionPayload {
   return {
@@ -93,7 +96,7 @@ describe('embodiment.action delivery', () => {
           personalWorkspaceByCompanionId: Object.fromEntries(companions.map(id => [id, `/workspace/${id}`])),
         },
       }),
-      hasEmbodimentScreen: companionId => relay.hasEmbodimentScreen(companionId),
+      embodimentScreens: companionId => relay.embodimentScreens(companionId),
     });
     server.start();
   }
@@ -127,11 +130,13 @@ describe('embodiment.action delivery', () => {
     companionId: CompanionId,
     scopes: readonly SatelliteTelemetryScope[],
     embodiment = true,
+    screen: EmbodimentScreen = 'page',
   ): { received: CompanionEventEnvelope[]; close: () => void } {
     const received: CompanionEventEnvelope[] = [];
     const close = relay.subscribe({
       companionId,
       allowedKinds: companionEventKindsForScopes(scopes, { embodiment }),
+      screen: () => screen,
       onEvent: envelope => { received.push(envelope); },
     });
     return { received, close };
@@ -173,21 +178,24 @@ describe('embodiment.action delivery', () => {
     expect(screen.received).toHaveLength(1);
   });
 
-  it('shows what she chooses and how she feels, and tells her honestly whether a screen is there', async () => {
+  it('shows what she chooses and how she feels, and tells her honestly which screens are there', async () => {
     const her = await connectAgent(HER);
     const embody = createEmbodyTool({
       body: new CompanionBody(her.bus),
-      hasScreen: () => her.client.hasEmbodimentScreen(),
+      motions: { list: () => [] },
+      screens: () => her.client.embodimentScreens(),
     });
     const text = async (params: Record<string, unknown>): Promise<string> => (
       JSON.stringify((await embody.execute('call-1', params)).content)
     );
     openScreen(OTHER, ['emotion']);
-    expect(await text({ gesture: 'shrug' })).toContain('No screen that can show it was connected at that moment');
+    expect(await text({ gesture: 'shrug', hold_seconds: 0.5 }))
+      .toContain('No screen that can show it was connected at that moment');
+    await new Promise(resolve => { setTimeout(resolve, 600); });
 
-    const screen = openScreen(HER, ['emotion']);
+    const screen = openScreen(HER, ['emotion'], true, PHONE);
     expect(await text({ expression: 'amusement', gesture: 'laugh', hold_seconds: 0.5 }))
-      .toContain('A screen that can show it was connected at that moment');
+      .toContain('Connected at that moment: a phone, from the hips up.');
     await her.bus.emit('agent.emotion.snapshot', {
       trigger: 'post_turn',
       vad: { valence: 0.7, arousal: 0.5, dominance: 0.2 },
@@ -223,10 +231,10 @@ describe('embodiment.action delivery', () => {
     await stopGateway();
     startGateway(HER);
     const { bus, client } = await connectAgent();
-    expect(await client.hasEmbodimentScreen()).toBe(false);
+    expect(await client.embodimentScreens()).toEqual([]);
 
     const screen = openScreen(HER, ['emotion']);
-    expect(await client.hasEmbodimentScreen()).toBe(true);
+    expect(await client.embodimentScreens()).toEqual(['page']);
     const sent = action();
     await bus.emit('agent.embodiment.action', sent);
     await vi.waitFor(() => expect(screen.received).toHaveLength(1));
@@ -246,18 +254,19 @@ describe('embodiment.action delivery', () => {
     expect(screen.received[0]!.payload).toEqual(valid);
   });
 
-  it('tells the agent whether a screen that can show her body is connected', async () => {
+  it('tells the agent which screens show her body, and nothing of another companion', async () => {
     const her = await connectAgent(HER);
-    expect(await her.client.hasEmbodimentScreen()).toBe(false);
+    expect(await her.client.embodimentScreens()).toEqual([]);
 
-    openScreen(OTHER, ['emotion']);
+    openScreen(OTHER, ['emotion'], true, { ...PHONE, shot: 'face' });
     openScreen(HER, ['tool_activity']);
     openScreen(HER, ['emotion'], false);
-    expect(await her.client.hasEmbodimentScreen()).toBe(false);
+    expect(await her.client.embodimentScreens()).toEqual([]);
 
-    const screen = openScreen(HER, ['emotion']);
-    expect(await her.client.hasEmbodimentScreen()).toBe(true);
+    const screen = openScreen(HER, ['emotion'], true, PHONE);
+    openScreen(HER, ['emotion'], true, 'satellite');
+    expect(await her.client.embodimentScreens()).toEqual([PHONE, 'satellite']);
     screen.close();
-    expect(await her.client.hasEmbodimentScreen()).toBe(false);
+    expect(await her.client.embodimentScreens()).toEqual(['satellite']);
   });
 });

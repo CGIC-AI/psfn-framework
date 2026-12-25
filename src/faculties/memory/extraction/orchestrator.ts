@@ -244,6 +244,21 @@ export async function runExtractionOrchestration(
   const adoptedJobRun = (run: AutomataBusWorkerRun): boolean => (
     !options.automataOwnerRunId && isBackgroundWorkOwnedRun(run.binding.lineage)
   );
+  // 8fbwe: a job-owned run is re-entered by the job's redelivery and
+  // terminalized by its lifecycle, and a receipt-bound run is re-entered by its
+  // receipt's retry. A run this extraction opened with neither owner must not be
+  // left running behind an interruption; a later extraction of the same source
+  // opens a retry run from it.
+  const settleInterruptedRun = async (): Promise<void> => {
+    if (!automataRun || !settlesOwnRun || adoptedJobRun(automataRun)) return;
+    await automataRun.settle({
+      lifecycleState: 'failed',
+      outcome: 'blocked',
+      stateReason: 'memory_extraction_failed',
+      failureReason: MEMORY_EXTRACTION_PREEMPTED_FAILURE,
+      resultKind: 'none',
+    });
+  };
   try {
     if (
       isTestingSessionId(options.channelId)
@@ -498,7 +513,11 @@ export async function runExtractionOrchestration(
         boundaryFactCount: normalization.boundaryFactCount,
       };
       await options.emitExtractionEnd(telemetry);
-      await settleExtractionAutomataRun(automataRun, telemetry);
+      // aco4y: a drain dropped the facts, so a completed run would make the
+      // turn's redelivered job skip them for good. A stale session route has
+      // nothing left to extract and does complete.
+      if (options.isDraining?.()) await settleInterruptedRun();
+      else await settleExtractionAutomataRun(automataRun, telemetry);
       return emptyExtractionOutputs();
     }
 
@@ -647,20 +666,7 @@ export async function runExtractionOrchestration(
       || (error instanceof Error && error.name === 'ModelCallPreemptedError')
       || (options.automataOwnerRunId !== undefined && findModelBudgetRefusal(error) !== undefined);
     if (controlSignal) {
-      // 8fbwe: a job-owned run is re-entered by the job's redelivery and
-      // terminalized by its lifecycle, and a receipt-bound run is re-entered by
-      // its receipt's retry. A run this extraction opened with neither owner
-      // must not be left running behind the signal; a later extraction of the
-      // same source opens a retry run from it.
-      if (automataRun && settlesOwnRun && !adoptedJobRun(automataRun)) {
-        await automataRun.settle({
-          lifecycleState: 'failed',
-          outcome: 'blocked',
-          stateReason: 'memory_extraction_failed',
-          failureReason: MEMORY_EXTRACTION_PREEMPTED_FAILURE,
-          resultKind: 'none',
-        });
-      }
+      await settleInterruptedRun();
       throw error;
     }
     let failure: unknown = error;

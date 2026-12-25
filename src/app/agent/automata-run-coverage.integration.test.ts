@@ -1,7 +1,10 @@
 import { fromAny } from '@total-typescript/shoehorn';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { memoryExtractionJobRunBinding } from '../../core/agent/background-work/automata-run-redelivery.js';
+import {
+  createBackgroundWorkRunRedeliveryOracle,
+  memoryExtractionJobRunBinding,
+} from '../../core/agent/background-work/automata-run-redelivery.js';
 import type {
   ClaimedBackgroundWorkJob,
   MemoryExtractionBackgroundPayload,
@@ -18,6 +21,7 @@ import {
   AUTOMATA_TERMINAL_NO_FINDING_SOURCE,
 } from '../../faculties/automata/terminal-lifecycle.js';
 import { MemoryExtractor } from '../../faculties/memory/extraction.js';
+import { resetLastExtractionCount } from '../../faculties/memory/extraction/runtime-helpers.js';
 import { loadAutomataPolicySeedDefaults } from '../../system/config/automata-policy-config.js';
 import {
   createAutomataBusTestDatabase,
@@ -435,6 +439,74 @@ describe('Automata coverage after background extraction jobs', () => {
       expect(await terminalHandoffs(process, requestId)).toHaveLength(1);
     } finally {
       await process.close();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it.each([
+    { opener: 'job', jobAttemptedFirst: true, openerWorkerId: 'background-work:job-drain-job', runs: 1 },
+    { opener: 'compaction', jobAttemptedFirst: false, openerWorkerId: 'memory-extraction', runs: 2 },
+  ])('redelivers a job after a shutdown cut a compaction of its turn short (run opened by the $opener)', async ({
+    opener, jobAttemptedFirst, openerWorkerId, runs,
+  }) => {
+    const databaseUrl = await createAutomataBusTestDatabase(harness);
+    const shared = extractionJob(`drain-${opener}`);
+    const { requestId } = shared.payload.source;
+    const previous = await startAutomataBusPostgresProcess({ databaseUrl, companionId: COMPANION_ID });
+    try {
+      const { extractor, complete } = createExtractor(previous);
+      if (jobAttemptedFirst) {
+        complete.mockRejectedValueOnce(preemption());
+        await createBackgroundWorkAutomataLifecycle(previous.lifecycle).onClaimed(shared);
+        await expect(extract(extractor, shared, MEANINGFUL)).rejects.toThrow('model call preempted');
+        complete.mockClear();
+      }
+      let answer!: (response: { content: string }) => void;
+      complete.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+      const compaction = compact(extractor, shared);
+      await vi.waitFor(() => { expect(complete).toHaveBeenCalledOnce(); });
+      const stopped = extractor.stop();
+      answer({ content: '<response></response>' });
+      await compaction;
+      expect(await stopped).toBe(true);
+    } finally {
+      await previous.close();
+    }
+
+    // Interval coverage lives in memory, so a restarted process starts without it.
+    resetLastExtractionCount();
+    const current = await startAutomataBusPostgresProcess({
+      databaseUrl,
+      companionId: COMPANION_ID,
+      redelivery: createBackgroundWorkRunRedeliveryOracle({
+        listNonTerminalJobsForRunLinkage: async () => [{
+          ...shared.job, state: 'queued', leaseExpiryCount: 0, boundaryCrossed: false,
+        }],
+      }),
+    });
+    try {
+      const lifecycle = createBackgroundWorkAutomataLifecycle(current.lifecycle);
+      const { extractor, complete } = createExtractor(current);
+      await lifecycle.onClaimed(shared);
+      await extract(extractor, shared, MEANINGFUL);
+      await lifecycle.onCompleted(shared);
+      expect(complete).toHaveBeenCalledOnce();
+
+      const opened = await current.registry.loadExactRun(requestId);
+      const retry = current.registry.listRetainedRunsForRuntime().find(run => run.sourceRunId === requestId);
+      expect(opened).toMatchObject({
+        workerId: openerWorkerId,
+        ...(jobAttemptedFirst ? {} : { status: 'failed', failureReason: 'interrupted_without_owner' }),
+      });
+      const finished = jobAttemptedFirst ? opened! : retry!;
+      expect(finished).toMatchObject({ status: 'completed', statusReason: 'memory_extraction_completed' });
+      expect(await terminalHandoffs(current, finished.runId)).toHaveLength(1);
+      expect(await coverageOf(current, 'memory.extraction')).toMatchObject({
+        runs: { total: runs, active: 0 },
+        terminalizationGaps: 0,
+        degradationReasons: [],
+      });
+    } finally {
+      await current.close();
     }
   }, INTEGRATION_TIMEOUT_MS);
 

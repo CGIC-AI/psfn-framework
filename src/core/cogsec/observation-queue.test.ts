@@ -152,4 +152,55 @@ describe('createObservationQueue', () => {
 
     expect(late).not.toHaveBeenCalled();
   });
+
+  it('names a check that fails while a shutdown still waits for it', async () => {
+    const written = vi.spyOn(logger, 'write');
+    const onLost = vi.fn();
+    const queue = createObservationQueue({ ...UNBOUNDED, onLost });
+    const store = controlled('answered');
+    const failing = queue.run('message', async () => {
+      await store.observe();
+      throw new Error('store is away');
+    });
+    await vi.waitFor(() => { expect(store.started()).toBe(true); });
+
+    const closed = queue.close(60_000);
+    store.finish();
+    await failing;
+    await closed;
+
+    const lines = written.mock.calls.map(([info]) => info as Record<string, unknown>);
+    written.mockRestore();
+    expect(lines).toEqual([expect.objectContaining({ message: 'CogSec observation failed' })]);
+    expect(onLost).not.toHaveBeenCalled();
+  });
+
+  it('starts nothing more once a shutdown has stopped waiting', async () => {
+    const queue = createObservationQueue(UNBOUNDED);
+    const running = controlled('running');
+    const waiting = vi.fn(async () => 'against a closed store');
+    void queue.run('message', running.observe);
+    const left = queue.run('message', waiting);
+    await vi.waitFor(() => { expect(running.started()).toBe(true); });
+
+    await queue.close(1);
+    running.finish();
+
+    await expect(left).resolves.toBeNull();
+    expect(waiting).not.toHaveBeenCalled();
+  });
+
+  it('closes once, however often it is told to', async () => {
+    const written = vi.spyOn(logger, 'write');
+    const queue = createObservationQueue(UNBOUNDED);
+    void queue.run('image', () => new Promise<string>(() => undefined));
+
+    const closed = queue.close(1);
+    expect(queue.close(1)).toBe(closed);
+    await closed;
+
+    const lines = written.mock.calls.map(([info]) => info as Record<string, unknown>);
+    written.mockRestore();
+    expect(lines).toEqual([expect.objectContaining({ openItems: 1 })]);
+  });
 });

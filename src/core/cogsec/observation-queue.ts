@@ -44,7 +44,10 @@ export interface ObservationQueue<Purpose extends string = string> {
   ): Promise<T | null>;
   /** Resolves once no observation is waiting or running. */
   settled(): Promise<void>;
-  /** For shutdown: takes nothing new and waits at most `graceMs` for the rest. */
+  /**
+   * For shutdown: takes nothing new and waits at most `graceMs` for the rest.
+   * What has not started by then never does.
+   */
   close(graceMs: number): Promise<void>;
 }
 
@@ -58,7 +61,8 @@ export function createObservationQueue<Purpose extends string = string>(
   let last: Promise<unknown> = Promise.resolve();
   let openBytes = 0;
   let dropped = 0;
-  let closed = false;
+  let closing: Promise<void> | undefined;
+  let leftBehind = false;
 
   const settled = async (): Promise<void> => {
     while (open.size > 0) await Promise.all(open);
@@ -67,9 +71,9 @@ export function createObservationQueue<Purpose extends string = string>(
   return {
     run(purpose, observe, bytes = 0, envelopeId) {
       const subject = { purpose, ...owner, ...(envelopeId ? { envelopeId } : {}) };
-      if (closed || open.size >= options.maxItems || openBytes + bytes > options.maxBytes) {
+      if (closing || open.size >= options.maxItems || openBytes + bytes > options.maxBytes) {
         dropped += 1;
-        const reason = closed ? 'shutting_down' : 'queue_full';
+        const reason = closing ? 'shutting_down' : 'queue_full';
         log.warn('CogSec observation dropped', {
           ...subject,
           reason,
@@ -77,7 +81,7 @@ export function createObservationQueue<Purpose extends string = string>(
           openBytes,
           droppedTotal: dropped,
         });
-        if (!closed) options.onLost?.(purpose, 'dropped', reason);
+        if (!closing) options.onLost?.(purpose, 'dropped', reason);
         return Promise.resolve(null);
       }
       openBytes += bytes;
@@ -85,13 +89,10 @@ export function createObservationQueue<Purpose extends string = string>(
       // event loop.
       const item = last
         .then(() => nextMacrotask())
-        .then(() => execute(observe))
+        .then(() => (leftBehind ? null : execute(observe)))
         .catch((error: unknown) => {
-          // close() has already named what a shutdown leaves behind.
-          if (!closed) {
-            log.error('CogSec observation failed', { ...subject, error });
-            options.onLost?.(purpose, 'failed', toErrorMessage(error));
-          }
+          log.error('CogSec observation failed', { ...subject, error });
+          if (!closing) options.onLost?.(purpose, 'failed', toErrorMessage(error));
           return null;
         })
         .finally(() => {
@@ -103,12 +104,14 @@ export function createObservationQueue<Purpose extends string = string>(
       return item;
     },
     settled,
-    async close(graceMs) {
-      closed = true;
-      await Promise.race([settled(), delay(graceMs, undefined, { ref: false })]);
-      if (open.size > 0) {
-        log.warn('CogSec observations left behind at shutdown', { ...owner, openItems: open.size });
-      }
+    close(graceMs) {
+      closing ??= Promise.race([settled(), delay(graceMs, undefined, { ref: false })]).then(() => {
+        leftBehind = true;
+        if (open.size > 0) {
+          log.warn('CogSec observations left behind at shutdown', { ...owner, openItems: open.size });
+        }
+      });
+      return closing;
     },
   };
 }

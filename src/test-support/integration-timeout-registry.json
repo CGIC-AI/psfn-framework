@@ -233,9 +233,9 @@
     {
       "file": "src/faculties/memory/postgres-store/whole-corpus-reads.integration.test.ts",
       "timeoutMs": 120000,
-      "measuredBaselineMs": 1200,
+      "measuredBaselineMs": 20600,
       "baselineSource": "measured",
-      "note": "psfn-framework-dnaqt: keyset page scans and the bounded recently-accessed recall slice against the real containerized PostgreSQL harness, raw and through the subject-authorized proxy. Focused local full-file wall was 1.19s on 2026-09-24 with a warm harness slot; 120s matches the repo integration cap and preserves headroom for cold image startup and shared harness-slot contention."
+      "note": "psfn-framework-dnaqt: keyset page scans, the bounded recently-accessed recall slice, vector searches over a populated HNSW index, the room read of the social graph builder and the health request against the real containerized PostgreSQL harness, raw and through the subject-authorized proxy. Focused local full-file wall was 20.6s on 2026-12-25 on a busy machine, the slowest test 4.95s; 120s matches the repo integration cap and preserves headroom for cold image startup and shared harness-slot contention."
     },
     {
       "file": "src/faculties/memory/postgres-store/l2-read-model.integration.test.ts",

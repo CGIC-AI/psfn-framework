@@ -2,9 +2,9 @@ import { createWavFromPcm16le } from '../../primitives/voice/audio.js';
 import type { StreamingTtsConnector } from '../../primitives/voice/connectors/tts/types.js';
 import { runWithVoiceStageBudget } from '../../primitives/voice/policy/reliability.js';
 import { DEFAULT_VOICE_SECURITY_LIMITS, validateTtsInputText } from '../../primitives/voice/policy/security.js';
-import { createReplySegmenter } from '../../primitives/voice/reply-stream/segmenter.js';
+import { createReplySegmenter, type ReplySegmenter } from '../../primitives/voice/reply-stream/segmenter.js';
 import type { SegmenterConfig } from '../../primitives/voice/reply-stream/types.js';
-import { spokenText } from '../../primitives/voice/spoken-text.js';
+import { createSpokenTextStream, spokenText, unsaidText } from '../../primitives/voice/spoken-text.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
@@ -52,8 +52,24 @@ export interface GatewayCompanionUiSpeechOptions {
 
 interface Voice {
   readonly controller: AbortController;
+  /** What she says, in order. Grows while the reply is being written. */
+  readonly sentences: string[];
+  /** No sentence follows the ones above. */
+  complete: boolean;
+  /** Called when one of the two has changed. */
+  changed: () => void;
   /** The browser has something to stop. */
   sent: boolean;
+}
+
+/** One turn of a socket, as its reply comes in. */
+export interface CompanionUiSpokenTurn {
+  /** Words of the reply, as they are written. */
+  readonly write: (text: string) => void;
+  /** The turn's authorised result, which has the last word on what she says. */
+  readonly answer: (result: unknown) => void;
+  /** The turn is over. Without an answer she says no more than what was written by then. */
+  readonly end: () => void;
 }
 
 function until(at: number, signal: AbortSignal): Promise<void> {
@@ -98,9 +114,19 @@ export class GatewayCompanionUiSpeech {
     return this.options.createConnector(companionId);
   }
 
-  /** The sentences of a reply that are read aloud: whole ones, up to what a voice turn may say. */
-  sentences(text: string): readonly string[] {
-    const { maxTtsChars } = DEFAULT_VOICE_SECURITY_LIMITS;
+  /** Splits a reply that is being written, by the same measure as {@link sentences}. */
+  splitter(): ReplySegmenter {
+    return createReplySegmenter(this.options.sentences);
+  }
+
+  /**
+   * The sentences of a reply that are read aloud: whole ones, up to what a voice turn may say.
+   * `said` are the sentences of the same turn before them.
+   */
+  sentences(text: string, said: readonly string[] = []): readonly string[] {
+    const maxTtsChars = DEFAULT_VOICE_SECURITY_LIMITS.maxTtsChars
+      - said.reduce((sum, sentence) => sum + Buffer.byteLength(sentence), 0);
+    if (maxTtsChars <= 0) return [];
     const splitter = createReplySegmenter(this.options.sentences);
     // Twice what fits: the end of this is a torn sentence, and always beyond the limit below.
     const start = text.slice(0, 2 * maxTtsChars);
@@ -114,7 +140,7 @@ export class GatewayCompanionUiSpeech {
       return bytes > maxTtsChars;
     });
     // A first sentence that does not fit is refused below, where its failure is told.
-    return tooMuch === -1 ? all : all.slice(0, Math.max(1, tooMuch));
+    return tooMuch === -1 ? all : all.slice(0, Math.max(said.length === 0 ? 1 : 0, tooMuch));
   }
 
   /** One of the few places at the provider; `task` runs as soon as there is one. */
@@ -148,9 +174,10 @@ export class GatewayCompanionUiSpeech {
 }
 
 /**
- * Her voice on one socket. It says the final replies of the turns this socket
- * ran, one file per sentence, and nothing else. Whatever is newer replaces what
- * she is saying: a stop, the next turn, a page that no longer listens.
+ * Her voice on one socket. It says the replies of the turns this socket ran,
+ * one file per sentence, and nothing else. She begins while the reply is still
+ * being written, with the same words the page shows by then. Whatever is newer
+ * replaces what she is saying: a stop, the next turn, a page that no longer listens.
  */
 export class CompanionUiSpeechSession {
   private wanted = false;
@@ -169,12 +196,41 @@ export class CompanionUiSpeechSession {
     if (!wanted) this.silence();
   }
 
-  /** A turn of this socket begins. What it returns takes the turn's authorised result. */
-  beginTurn(): (result: unknown) => void {
+  /** A turn of this socket begins. */
+  beginTurn(): CompanionUiSpokenTurn {
     this.stop();
     const { turn } = this;
-    return result => {
-      if (this.wanted && turn === this.turn) this.say(result);
+    const current = (): boolean => turn === this.turn;
+    const splitter = this.service.splitter();
+    const spoken = createSpokenTextStream();
+    /** The part of this reply she says while it is written; null until there is something to say. */
+    let voice: Voice | null = null;
+    /** Whoever starts to listen in the middle hears the reply from its beginning, once it is complete. */
+    let follows = this.wanted;
+    return {
+      write: text => {
+        if (!current() || !follows) return;
+        if (!this.wanted || (voice && voice !== this.voice)) {
+          follows = false;
+          return;
+        }
+        for (const written of splitter.push(text)) {
+          const sentences = this.service.sentences(spoken.push(written), voice?.sentences);
+          if (sentences.length === 0) continue;
+          voice ??= this.begin();
+          voice.sentences.push(...sentences);
+          voice.changed();
+        }
+      },
+      answer: result => {
+        if (current() && this.wanted) this.answer(result, voice === this.voice ? voice : null);
+      },
+      end: () => {
+        follows = false;
+        if (!voice) return;
+        voice.complete = true;
+        voice.changed();
+      },
     };
   }
 
@@ -200,24 +256,60 @@ export class CompanionUiSpeechSession {
     if (voice.sent) void this.socket.send({ type: 'action', data: 'pause-audio' });
   }
 
-  private say(result: unknown): void {
-    if (!isRecord(result) || result.noReply || typeof result.content !== 'string') return;
-    const text = spokenText(result.content);
-    if (!text) return;
-    this.voice = { controller: new AbortController(), sent: false };
-    void this.speak(text, this.voice);
+  private begin(): Voice {
+    const voice: Voice = {
+      controller: new AbortController(), sentences: [], complete: false, changed: () => undefined, sent: false,
+    };
+    this.voice = voice;
+    void this.speak(voice);
+    return voice;
   }
 
-  private async speak(text: string, voice: Voice): Promise<void> {
+  /** Says what is left of the reply. `begun` is what she says of it already. */
+  private answer(result: unknown, begun: Voice | null): void {
+    const text = isRecord(result) && !result.noReply && typeof result.content === 'string'
+      ? spokenText(result.content) : '';
+    const rest = begun ? unsaidText(text, begun.sentences) : text;
+    // Nothing is to be said after all, or something else than what was written first.
+    if (begun && (!text || rest === null)) this.silence();
+    if (!text) return;
+    const said = rest === null ? [] : begun?.sentences ?? [];
+    const sentences = this.service.sentences(rest ?? text, said);
+    if (sentences.length === 0 && said.length === 0) return;
+    const voice = said.length > 0 ? begun! : this.begin();
+    voice.sentences.push(...sentences);
+    voice.complete = true;
+    voice.changed();
+  }
+
+  /** The sentence at `index`, once it is written; undefined when the reply ends before it. */
+  private async sentence(voice: Voice, index: number): Promise<string | undefined> {
+    const { signal } = voice.controller;
+    while (index >= voice.sentences.length && !voice.complete) {
+      await new Promise<void>((resolve, reject) => {
+        const stopped = (): void => { reject(new Error('Spoken reply stopped')); };
+        signal.addEventListener('abort', stopped, { once: true });
+        voice.changed = () => {
+          signal.removeEventListener('abort', stopped);
+          resolve();
+        };
+      });
+    }
+    signal.throwIfAborted();
+    return voice.sentences[index];
+  }
+
+  private async speak(voice: Voice): Promise<void> {
     const { signal } = voice.controller;
     /** When the browser will have played each clip, as far as the gateway can tell. */
     const heard: number[] = [];
     try {
       const connector = this.service.connector(this.socket.companionId);
-      const sentences = this.service.sentences(text);
       await this.socket.refresh();
-      await this.send({ type: 'text', data: 'audio-init' }, voice);
-      for (const [index, sentence] of sentences.entries()) {
+      for (let index = 0; ; index += 1) {
+        const sentence = await this.sentence(voice, index);
+        if (sentence === undefined) return;
+        await this.send({ type: 'text', data: 'audio-init' }, voice);
         await until(heard[index - CLIPS_AHEAD - 1] ?? 0, signal);
         const clip = await this.makeClip(connector, sentence, signal);
         await this.socket.refresh();
@@ -226,7 +318,6 @@ export class CompanionUiSpeechSession {
         }
         await this.send({ type: 'text', data: 'audio-end' }, voice);
         heard.push(Math.max(heard.at(-1) ?? 0, Date.now()) + clip.durationMs);
-        if (index + 1 < sentences.length) await this.send({ type: 'text', data: 'audio-init' }, voice);
       }
     } catch (error) {
       if (signal.aborted) return;

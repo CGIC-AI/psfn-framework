@@ -112,9 +112,97 @@ describe('Her voice on one Companion UI socket', () => {
   });
   afterEach(() => { vi.useRealTimers(); });
 
+  describe('while the reply is being written', () => {
+    const words = (turn: { write: (text: string) => void }, text: string): void => {
+      for (const word of text.split(/(?<=\s)/u)) turn.write(word);
+    };
+
+    it('says the first sentence before the last is written, and every sentence once', async () => {
+      const { events, session } = socketOn(service(voice));
+      const turn = session.beginTurn();
+      words(turn, 'This is the first sentence. *She looks up. Then she smiles.* This is ');
+      await settle();
+      expect(voice.asked).toEqual(['This is the first sentence.']);
+      expect(clips(events)).toHaveLength(1);
+      // Nothing is announced that is not written yet.
+      expect(events.at(-1)).toEqual({ type: 'text', data: 'audio-end' });
+      words(turn, 'the second one. And the last');
+      turn.answer(reply('This is the first sentence. *She looks up. Then she smiles.* This is the second one. And the last'));
+      turn.end();
+      await settle();
+      expect(voice.asked).toEqual(['This is the first sentence.', 'This is the second one.', 'And the last']);
+      expect(clips(events)).toHaveLength(3);
+    });
+
+    it.each([
+      ['nothing, when she chose silence', reply('', { noReply: { reason: 'x' } }), []],
+      ['the reply as it was decided', reply('I would rather not say that now.'), ['I would rather not say that now.']],
+    ])('stops and says %s', async (_, result, then) => {
+      const { events, session } = socketOn(service(voice));
+      const turn = session.beginTurn();
+      words(turn, 'Of course I can tell you. One moment');
+      await settle();
+      turn.answer(result);
+      turn.end();
+      await settle();
+      expect(events).toContainEqual(PAUSE);
+      expect(voice.asked).toEqual(['Of course I can tell you.', ...then]);
+    });
+
+    it('finishes what was written of a turn that failed', async () => {
+      const { events, session } = socketOn(service(voice));
+      const turn = session.beginTurn();
+      words(turn, 'Of course I can tell you. One moment');
+      turn.end();
+      words(turn, 'more. And even more of this. ');
+      await settle();
+      expect(voice.asked).toEqual(['Of course I can tell you.']);
+      expect(events).not.toContainEqual(PAUSE);
+    });
+
+    it('is silent at once when somebody talks over her, whatever is still written', async () => {
+      const { session } = socketOn(service(voice));
+      const turn = session.beginTurn();
+      words(turn, 'Of course I can tell you. One moment');
+      await settle();
+      session.stop();
+      words(turn, 'more. And even more of this. ');
+      turn.answer(reply('Of course I can tell you. One moment more. And even more of this.'));
+      await settle();
+      expect(voice.asked).toEqual(['Of course I can tell you.']);
+    });
+
+    it('waits for the whole reply where the page began to listen in the middle', async () => {
+      const { session } = socketOn(service(voice));
+      session.setWanted(false);
+      const turn = session.beginTurn();
+      words(turn, 'This is the first sentence. ');
+      session.setWanted(true);
+      words(turn, 'This is the second sentence. ');
+      await settle();
+      expect(voice.asked).toEqual([]);
+      turn.answer(reply('This is the first sentence. This is the second sentence.'));
+      await settle();
+      expect(voice.asked).toEqual(['This is the first sentence.', 'This is the second sentence.']);
+    });
+
+    it('says no more in pieces than at once', async () => {
+      const long = 'She counts one more sheep now. '.repeat(400);
+      const { session } = socketOn(service(voice));
+      const turn = session.beginTurn();
+      words(turn, long);
+      turn.answer(reply(long));
+      await vi.advanceTimersByTimeAsync(600_000);
+      const inPieces = voice.asked.splice(0);
+      session.beginTurn().answer(reply(long));
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(inPieces).toEqual(voice.asked);
+    });
+  });
+
   it('reads a reply one sentence at a time, each as a whole WAV file', async () => {
     const { events, session } = socketOn(service(voice));
-    session.beginTurn()(reply('**Good morning**, my dear friend! *smiles* How did you sleep last night? 😊'));
+    session.beginTurn().answer(reply('**Good morning**, my dear friend! *smiles* How did you sleep last night? 😊'));
     await settle();
     expect(voice.asked).toEqual(['Good morning, my dear friend!', 'How did you sleep last night?']);
     expect(voice.encodings).toEqual(['pcm_s16le', 'pcm_s16le']);
@@ -130,7 +218,7 @@ describe('Her voice on one Companion UI socket', () => {
   it('hands on an MP3 file as the provider made it', async () => {
     voice.clip = () => Buffer.from('an mp3 file');
     const { events, session } = socketOn(service(voice, { pcm: false }));
-    session.beginTurn()(reply('Good morning, my dear friend!'));
+    session.beginTurn().answer(reply('Good morning, my dear friend!'));
     await settle();
     expect(voice.encodings).toEqual(['mp3']);
     expect(clips(events).map(String)).toEqual(['an mp3 file']);
@@ -139,7 +227,7 @@ describe('Her voice on one Companion UI socket', () => {
   it('sends the first sentence before it has made the last', async () => {
     voice.take = async text => { if (text.includes('second')) await new Promise(() => undefined); };
     const { events, session } = socketOn(service(voice));
-    session.beginTurn()(reply(FOUR));
+    session.beginTurn().answer(reply(FOUR));
     await settle();
     expect(clips(events)).toHaveLength(1);
     expect(voice.asked).toHaveLength(2);
@@ -149,7 +237,7 @@ describe('Her voice on one Companion UI socket', () => {
 
   it('is never more than two sentences ahead of what she is saying', async () => {
     const { events, session } = socketOn(service(voice));
-    session.beginTurn()(reply(FOUR));
+    session.beginTurn().answer(reply(FOUR));
     await settle();
     expect(voice.asked).toHaveLength(3);
     await vi.advanceTimersByTimeAsync(490);
@@ -168,7 +256,7 @@ describe('Her voice on one Companion UI socket', () => {
   ])('says nothing for %s', async (_, wanted, result) => {
     const { events, session } = socketOn(service(voice));
     session.setWanted(wanted);
-    session.beginTurn()(result);
+    session.beginTurn().answer(result);
     await settle();
     expect(voice.asked).toEqual([]);
     expect(events).toEqual([]);
@@ -182,7 +270,7 @@ describe('Her voice on one Companion UI socket', () => {
   ])('is stopped at once by %s, which cancels the running request', async (_, stop, last) => {
     voice.take = async text => { if (text.includes('second')) await new Promise(() => undefined); };
     const { events, session } = socketOn(service(voice));
-    session.beginTurn()(reply(FOUR));
+    session.beginTurn().answer(reply(FOUR));
     await settle();
     const before = events.length;
     stop(session);
@@ -206,7 +294,7 @@ describe('Her voice on one Companion UI socket', () => {
     });
     voice.clip = () => Buffer.alloc(100_000);
     session.setWanted(true);
-    session.beginTurn()(reply('Good morning, my dear friend!'));
+    session.beginTurn().answer(reply('Good morning, my dear friend!'));
     await settle();
     session.stop();
     release();
@@ -217,7 +305,7 @@ describe('Her voice on one Companion UI socket', () => {
   it('tells the browser that she is about to speak before the first sentence is made', async () => {
     voice.take = async () => { await new Promise(() => undefined); };
     const { events, session } = socketOn(service(voice));
-    session.beginTurn()(reply(FOUR));
+    session.beginTurn().answer(reply(FOUR));
     await settle();
     expect(voice.asked).toHaveLength(1);
     expect(events).toEqual([OPEN]);
@@ -227,11 +315,11 @@ describe('Her voice on one Companion UI socket', () => {
 
   it('does not say the reply of a turn that was stopped or overtaken', async () => {
     const { session } = socketOn(service(voice));
-    const stopped = session.beginTurn();
+    const stopped = session.beginTurn().answer;
     session.stop();
     stopped(reply('An answer nobody waits for any more.'));
-    const older = session.beginTurn();
-    const newer = session.beginTurn();
+    const older = session.beginTurn().answer;
+    const newer = session.beginTurn().answer;
     older(reply('An answer to the question before.'));
     newer(reply('An answer to the latest question.'));
     await settle();
@@ -240,7 +328,7 @@ describe('Her voice on one Companion UI socket', () => {
 
   it('says a reply that comes after the page asked for it in the middle of the turn', async () => {
     const { session } = socketOn(service(voice));
-    const answer = session.beginTurn();
+    const { answer } = session.beginTurn();
     session.setWanted(false);
     session.setWanted(true);
     answer(reply('Good morning, my dear friend!'));
@@ -251,7 +339,7 @@ describe('Her voice on one Companion UI socket', () => {
   it('says once that a reply cannot be heard, and leaves it there', async () => {
     voice.take = async () => { throw new Error('Speech server answered HTTP 400'); };
     const { events, session } = socketOn(service(voice));
-    session.beginTurn()(reply(FOUR));
+    session.beginTurn().answer(reply(FOUR));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(voice.asked).toHaveLength(1);
     expect(events).toEqual([OPEN, NOTICE]);
@@ -260,7 +348,7 @@ describe('Her voice on one Companion UI socket', () => {
   it('lets her finish what the browser already has before it says that the rest failed', async () => {
     voice.take = async text => { if (text.includes('third')) throw new Error('Speech server answered HTTP 400'); };
     const { events, session } = socketOn(service(voice));
-    session.beginTurn()(reply(FOUR));
+    session.beginTurn().answer(reply(FOUR));
     await vi.advanceTimersByTimeAsync(1_000);
     expect(events).not.toContainEqual(NOTICE);
     await vi.advanceTimersByTimeAsync(2_000);
@@ -271,7 +359,7 @@ describe('Her voice on one Companion UI socket', () => {
   it('gives up on a provider that does not answer, after one more try', async () => {
     voice.take = async () => { await new Promise(() => undefined); };
     const { events, session } = socketOn(service(voice));
-    session.beginTurn()(reply(FOUR));
+    session.beginTurn().answer(reply(FOUR));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(voice.asked).toHaveLength(2);
     expect(voice.cancelled).toHaveLength(2);
@@ -283,7 +371,7 @@ describe('Her voice on one Companion UI socket', () => {
     const { events, session } = socketOn(service(voice), {
       refresh: async () => { if (allowed-- <= 0) { session.close(); throw new Error('session revoked'); } },
     });
-    session.beginTurn()(reply(FOUR));
+    session.beginTurn().answer(reply(FOUR));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(clips(events)).toHaveLength(1);
     expect(events).not.toContainEqual(NOTICE);
@@ -292,7 +380,7 @@ describe('Her voice on one Companion UI socket', () => {
   it('reads a long reply up to the last whole sentence that fits', async () => {
     voice.clip = () => Buffer.alloc(2);
     const { events, session } = socketOn(service(voice));
-    session.beginTurn()(reply('She counts one more sheep now. '.repeat(200)));
+    session.beginTurn().answer(reply('She counts one more sheep now. '.repeat(200)));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(new Set(voice.asked)).toEqual(new Set(['She counts one more sheep now.']));
     expect(voice.asked).toHaveLength(Math.floor(3_000 / 'She counts one more sheep now.'.length));
@@ -301,7 +389,7 @@ describe('Her voice on one Companion UI socket', () => {
 
   it('cuts text without an end of sentence where a clip gets too long', async () => {
     const { session } = socketOn(service(voice));
-    session.beginTurn()(reply('and then '.repeat(100)));
+    session.beginTurn().answer(reply('and then '.repeat(100)));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(voice.asked.length).toBeGreaterThan(2);
     for (const text of voice.asked) expect(text.length).toBeLessThan(260);
@@ -310,7 +398,7 @@ describe('Her voice on one Companion UI socket', () => {
   it('leaves out marks that stand alone, for which a provider makes no sound', async () => {
     voice.clip = text => (/\w/u.test(text) ? Buffer.alloc(RATE) : Buffer.alloc(0));
     const { events, session } = socketOn(service(voice));
-    session.beginTurn()(reply('I was not sure what to say to that.\n\n...'));
+    session.beginTurn().answer(reply('I was not sure what to say to that.\n\n...'));
     await settle();
     expect(voice.asked).toEqual(['I was not sure what to say to that.']);
     expect(clips(events)).toHaveLength(1);
@@ -320,7 +408,7 @@ describe('Her voice on one Companion UI socket', () => {
   it('refuses a clip that a browser would refuse, and stays below its limits', async () => {
     const { events, session } = socketOn(service(voice));
     voice.clip = () => Buffer.alloc(4 * 1024 * 1024 - 44);
-    session.beginTurn()(reply('This is the longest clip there can be.'));
+    session.beginTurn().answer(reply('This is the longest clip there can be.'));
     await settle();
     const chunks = events.filter(event => event.type === 'audio');
     expect(clips(events)[0]!.byteLength).toBeLessThan(VOICE_PLAYBACK_LIMITS.maxUtteranceBytes);
@@ -331,7 +419,7 @@ describe('Her voice on one Companion UI socket', () => {
     }
     events.length = 0;
     voice.clip = () => Buffer.alloc(4 * 1024 * 1024);
-    session.beginTurn()(reply('This one is too long by a few bytes.'));
+    session.beginTurn().answer(reply('This one is too long by a few bytes.'));
     await vi.advanceTimersByTimeAsync(0);
     expect(events).toEqual([PAUSE, OPEN, NOTICE]);
   });
@@ -341,7 +429,7 @@ describe('Her voice on one Companion UI socket', () => {
     const waiting: Array<() => void> = [];
     voice.take = async () => { await new Promise<void>(resolve => { waiting.push(resolve); }); };
     const sockets = Array.from({ length: 6 }, () => socketOn(speech));
-    for (const { session } of sockets) session.beginTurn()(reply(FOUR));
+    for (const { session } of sockets) session.beginTurn().answer(reply(FOUR));
     await settle();
     expect(voice.running).toBe(4);
     // Whoever hangs up while waiting takes no place.
@@ -360,8 +448,8 @@ describe('Her voice on one Companion UI socket', () => {
     const first = socketOn(speech);
     const second = socketOn(speech);
     second.session.setWanted(false);
-    first.session.beginTurn()(reply('Only the first page hears this one.'));
-    second.session.beginTurn()(reply('Nobody asked for this one at all.'));
+    first.session.beginTurn().answer(reply('Only the first page hears this one.'));
+    second.session.beginTurn().answer(reply('Nobody asked for this one at all.'));
     await settle();
     second.session.stop();
     expect(clips(first.events)).toHaveLength(1);

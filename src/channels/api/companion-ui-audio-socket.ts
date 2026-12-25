@@ -36,7 +36,11 @@ export interface CompanionUiAudioSocketOptions {
   /** Whoever stands behind a fleet session; absent on the operator key path. */
   readonly attachment: () => CompanionUiAttachmentSnapshot | undefined;
   readonly reserveRequestId: (requestId: string) => void;
-  readonly dispatchAction: (body: Uint8Array, signal: AbortSignal) => Promise<unknown>;
+  readonly dispatchAction: (
+    body: Uint8Array,
+    signal: AbortSignal,
+    onReplyDelta?: (text: string) => void,
+  ) => Promise<unknown>;
   readonly screenTranscript: (input: Readonly<{
     companionId: CompanionId;
     attachment?: CompanionUiAttachmentSnapshot;
@@ -265,22 +269,23 @@ export class CompanionUiAudioSocketSession {
     }));
     const turn = { interactionId: actionRequestId, interrupted: false };
     this.turn = turn;
-    const answerAloud = this.options.speech?.beginTurn();
+    const aloud = this.options.speech?.beginTurn();
     this.options.send({ schemaVersion: 1, type: 'audio.turn.started', requestId });
     this.sendConversation('user', effectiveTranscript, { final: true });
     try {
       const result = await this.options.interactions.run(
         actionRequestId,
-        signal => this.options.dispatchAction(body, signal),
+        signal => this.options.dispatchAction(body, signal, aloud?.write),
       );
       const content = responseContent(result);
       if (isOpen() && !turn.interrupted && content) {
         this.sendConversation('assistant', content, { final: true });
-        answerAloud?.(result);
+        aloud?.answer(result);
       }
     } catch (error) {
       if (!turn.interrupted) throw error;
     } finally {
+      aloud?.end();
       this.turn = null;
       if (isOpen()) {
         this.options.send({ schemaVersion: 1, type: 'audio.turn.ended', requestId });

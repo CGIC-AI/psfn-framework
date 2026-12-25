@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { spokenText } from './spoken-text.js';
+import { createSpokenTextStream, spokenText, unsaidText } from './spoken-text.js';
 
 describe('spokenText', () => {
   it.each([
@@ -74,5 +74,37 @@ describe('spokenText', () => {
     const started = performance.now();
     spokenText(text);
     expect(performance.now() - started).toBeLessThan(300);
+  });
+});
+
+describe('a reply that is still being written', () => {
+  const say = (...sentences: string[]): string[] => {
+    const stream = createSpokenTextStream();
+    return [...sentences.map(sentence => stream.push(sentence)), stream.flush()];
+  };
+
+  it.each<[string, string[], string[]]>([
+    ['whole sentences go at once', ['Good morning. ', 'How are you?'], ['Good morning. ', 'How are you?', '']],
+    ['an action over two sentences', ['*She looks up. ', 'Then she smiles.* ', 'Hello. '], ['', '', 'Hello. ', '']],
+    ['an action after words', ['Hello. *She looks up. ', 'Smiles.* There you are. '], ['', 'Hello. There you are. ', '']],
+    ['a code block', ['Look:\n', '```ts\n', 'const a = 1. ', 'b;\n', '```\n', 'Done. '], ['Look:\n', '', '', '', '', 'Done. ', '']],
+    ['a link', ['See [the letter. ', 'It is long.](https://example.test/a) ', 'Bye. '], ['', 'See the letter. It is long. ', 'Bye. ', '']],
+    ['a star that opens nothing, up to the end of its paragraph', ['Take 5 *3. ', 'Yes.\n\n', 'Next. '], ['', 'Take 5 3. Yes.\n\n', 'Next. ', '']],
+    ['bold words', ['**Good. ', 'Morning.** ', 'Tea? '], ['Good. ', 'Morning. ', 'Tea? ', '']],
+    ['what never ends', ['Hello. ', '*and then she '], ['Hello. ', '', 'and then she ']],
+  ])('holds back %s', (_name, written, spoken) => {
+    expect(say(...written)).toEqual(spoken);
+  });
+
+  it.each<[string, string, string[], string | null]>([
+    ['nothing was said', 'Hello there.', [], 'Hello there.'],
+    ['the beginning was said', 'Hello, you. How are you?', ['Hello, you.'], 'How are you?'],
+    ['all was said', 'Hello, you.', ['Hello, you.'], ''],
+    ['words before a tool are not in it', 'It rains. Take a coat.', ['Let me look.', 'It rains.'], 'Take a coat.'],
+    ['it is another reply', 'I would rather not.', ['Sure, here it comes.'], null],
+    ['a quote comes next', 'She said so. "Really?"', ['She said so.'], '"Really?"'],
+    ['letters of two units', '𝐀𝐁 yes. No.', ['𝐀𝐁 yes.'], 'No.'],
+  ])('knows what is left when %s', (_name, text, said, left) => {
+    expect(unsaidText(text, said)).toBe(left);
   });
 });

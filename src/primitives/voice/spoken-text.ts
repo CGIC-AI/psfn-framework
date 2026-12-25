@@ -67,3 +67,65 @@ export function spokenText(reply: string): string {
     .trim();
   return /[\p{L}\p{N}]/u.test(said) ? said : '';
 }
+
+/** Whether an action, a code block or a link has begun in this text and not ended. */
+function isOpen(text: string): boolean {
+  let fence: string | null = null;
+  let after = 0;
+  for (const line of text.matchAll(/^[ \t]*(```|~~~)[^\n]*\n?/gmu)) {
+    if (fence !== null && fence !== line[1]) continue;
+    fence = fence === null ? line[1]! : null;
+    after = line.index + line[0].length;
+  }
+  if (fence !== null) return true;
+  // An action or a link ends with its paragraph at the latest.
+  const paragraph = text.slice(after).split(/\n\s*\n/u).at(-1)!.replace(/\*{2,}/gu, '');
+  return /(?<![\p{L}\p{N}\\])\*(?![\s*])/u.test(paragraph.replace(ASIDE, ''))
+    || /\[[^\]\n]*$|\]\([^)\n]*$/u.test(paragraph);
+}
+
+export interface SpokenTextStream {
+  /** Takes the next whole sentences as written; returns what can be said by now, or an empty text. */
+  push(sentences: string): string;
+  /** The reply is complete: what is said of the rest. */
+  flush(): string;
+}
+
+/** {@link spokenText} for a reply that is still being written. Holds back what has begun and not ended. */
+export function createSpokenTextStream(): SpokenTextStream {
+  let held = '';
+  const say = (): string => {
+    const said = spokenText(held);
+    const gap = /\s*$/u.exec(held)![0];
+    held = '';
+    return said && said + gap;
+  };
+  return {
+    push(sentences) {
+      held += sentences;
+      return isOpen(held) ? '' : say();
+    },
+    flush: say,
+  };
+}
+
+/**
+ * What of a complete spoken text is left to say after `said`. Pieces she said
+ * early may be missing from it, such as words before a tool was used. Null when
+ * it does not go on from anything she said: it is another reply.
+ */
+export function unsaidText(text: string, said: readonly string[]): string | null {
+  const letters = (part: string): string => part.replace(/[^\p{L}\p{N}]/gu, '');
+  if (said.length === 0) return text;
+  const whole = letters(text);
+  const pieces = said.map(letters);
+  const from = pieces.findIndex((_, index) => whole.startsWith(pieces.slice(index).join('')));
+  if (from === -1) return null;
+  let left = pieces.slice(from).join('').length;
+  let at = 0;
+  while (left > 0) {
+    if (/[\p{L}\p{N}]/u.test(String.fromCodePoint(text.codePointAt(at)!))) left -= text.codePointAt(at)! > 0xffff ? 2 : 1;
+    at += text.codePointAt(at)! > 0xffff ? 2 : 1;
+  }
+  return text.slice(at).replace(/^[^\p{L}\p{N}\s]+/u, '').trimStart();
+}

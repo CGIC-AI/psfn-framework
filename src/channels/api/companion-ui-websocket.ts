@@ -16,7 +16,7 @@ import type {
   GatewayCompanionUiActionBroker,
 } from '../../boundary/gateway/companion-ui-action-broker.js';
 import type { CompanionUiAudioIngressPort } from '../../boundary/gateway/companion-ui-audio-ingress.js';
-import type { GatewayCompanionUiSpeech } from '../../boundary/gateway/companion-ui-speech.js';
+import type { CompanionUiSpokenTurn, GatewayCompanionUiSpeech } from '../../boundary/gateway/companion-ui-speech.js';
 import { FleetAuthorizationDeniedError } from '../../boundary/gateway/fleet-authorization-context.js';
 import {
   companionUiDeviceFreeCeiling,
@@ -205,6 +205,7 @@ interface ActionFailureContext {
   requestId: string;
   dispatching: boolean;
   deltas?: CompanionUiReplyDeltaStream;
+  aloud?: CompanionUiSpokenTurn;
 }
 
 /**
@@ -640,7 +641,7 @@ export class CompanionUiWebSocketAdapter {
         refreshAuthority,
         attachment: () => attachment,
         reserveRequestId,
-        dispatchAction: (body, signal) => dispatchAction(body, signal, undefined, takeViews()),
+        dispatchAction: (body, signal, onReplyDelta) => dispatchAction(body, signal, onReplyDelta, takeViews()),
         screenTranscript: this.config.screenAudioTranscript!,
         interactions,
         ...(speech ? { speech } : {}),
@@ -753,7 +754,9 @@ export class CompanionUiWebSocketAdapter {
         // In the order the frames came: what follows may be the turn that replaces this one.
         if (frame.resource === 'conversation.interrupt') speech?.stop();
         const isTurn = companionUiPromptContent(frame) !== undefined;
-        const answerAloud = isTurn ? speech?.beginTurn() : undefined;
+        // A shard answers in writing only.
+        const aloud = isTurn && frame.resource !== 'shards.interact' ? speech?.beginTurn() : undefined;
+        failure.aloud = aloud;
         const deltas = CompanionUiReplyDeltaStream.forFrame({
           negotiated: configured.replyDeltas,
           resource: frame.resource,
@@ -762,7 +765,10 @@ export class CompanionUiWebSocketAdapter {
         });
         failure.deltas = deltas;
         const shown = isTurn && frame.resource !== 'shards.interact' ? takeViews() : [];
-        const run = (signal?: AbortSignal) => dispatchAction(body, signal, deltas?.push, shown);
+        const run = (signal?: AbortSignal) => dispatchAction(body, signal, deltas && (text => {
+          deltas.push(text);
+          aloud?.write(text);
+        }), shown);
         const result = isTurn ? await interactions.run(frame.requestId, run) : await run();
         deltas?.close();
         sendJson(output, {
@@ -772,10 +778,10 @@ export class CompanionUiWebSocketAdapter {
           ok: true,
           result,
         });
-        // A shard answers in writing only.
-        if (frame.resource !== 'shards.interact') answerAloud?.(result);
+        aloud?.answer(result);
       })().catch((error: unknown) => {
         failure.deltas?.close();
+        failure.aloud?.end();
         reportActionFailure({ output, companionId, close }, error, failure);
       });
     });

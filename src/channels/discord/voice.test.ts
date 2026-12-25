@@ -755,7 +755,10 @@ describe('DiscordVoiceRuntime', () => {
       stop: vi.fn(),
     };
 
-    await (fromAny(runtime)).speakText('hello world');
+    await (fromAny(runtime)).speakText('*smiles softly*');
+    expect(echoConnector.synthesizeStream).not.toHaveBeenCalled();
+    await (fromAny(runtime)).speakText('*smiles softly* hello **world**');
+    expect(echoConnector.synthesizeStream.mock.calls).toMatchObject([[{ text: 'hello world' }]]);
 
     // Echo should be the preferred provider
     expect(reliabilityMocks.buildFallbackOrder).toHaveBeenCalledWith('echo', ['echo']);

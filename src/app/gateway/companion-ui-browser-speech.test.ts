@@ -156,6 +156,26 @@ describe('A browser that hears her', () => {
     expect(waited).toBeLessThan(600);
   });
 
+  it.each(['typed', 'spoken'])('begins to answer a %s question while the rest is still being written', async how => {
+    let writeOn = () => {};
+    const heardFirst = new Promise<void>(resolve => { writeOn = resolve; });
+    surface.agent(COMPANION_ONE).respond = async ({ stream }) => {
+      await stream(`${SENTENCES[0]} *She smiles. Then she looks away.* `);
+      await stream(`${SENTENCES[1]} You`);
+      await heardFirst;
+      await stream(STORY.slice(STORY.indexOf('You') + 3));
+      return STORY.replace('There was', '*She smiles. Then she looks away.* There was');
+    };
+    const { socket } = await open(PERSON_ONE, 'speech.v1');
+    if (how === 'typed') socket.send('companion.interact', 'conversation.interact', { content: 'Tell me.' });
+    else await (await microphone(socket)).hears(question(1));
+    await eventually(() => expect(heard(socket.frames)).toHaveLength(2));
+    expect(provider.spoken).toEqual(SENTENCES.slice(0, 2));
+    writeOn();
+    await eventually(() => expect(heard(socket.frames)).toHaveLength(SENTENCES.length));
+    expect(provider.spoken).toEqual(SENTENCES);
+  });
+
   it.each([
     ['before the last words are written down', 0, async () => undefined],
     ['while she is thinking', 0, async (socket: SurfaceSocket) => {

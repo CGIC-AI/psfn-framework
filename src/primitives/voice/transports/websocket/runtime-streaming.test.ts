@@ -196,6 +196,20 @@ describe('WebSocketVoiceRuntime streaming path (mmo9.8.3)', () => {
     expect(seqs).toEqual([0, 1]);
   });
 
+  it('never speaks what she does, also where it runs over two sentences', async () => {
+    const segment = (text: string, seq: number) => ({ seq, text, turnId: 'turn-1', cancellationId: 'turn-1' });
+    const harness = createStreamHarness(() => ({
+      segments: (async function* () {
+        yield segment('*She looks up. ', 0);
+        yield segment('Then she smiles.* ', 1);
+        yield segment('Good **morning**. ', 2);
+      })(),
+    }));
+    await harness.runtime.handleFrame(harness.session, { wire: VOICE_WIRE_PROTOCOL, type: 'session.start', sessionId: 'v1' });
+    await harness.runtime.handleFrame(harness.session, { wire: VOICE_WIRE_PROTOCOL, type: 'session.end', sessionId: 'v1' });
+    expect(harness.ttsInputs).toEqual(['Good morning. ']);
+  });
+
   it('emits first audio before the full turn completes', async () => {
     let finishTurn = () => {};
     const turnComplete = new Promise<void>((resolve) => { finishTurn = resolve; });

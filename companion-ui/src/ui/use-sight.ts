@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CompanionSightSource, CompanionView } from '../../../src/shared/contracts/companion-sight.js';
 import { stillOf } from '../lib/sight.js';
+import { HOLD_MS } from './use-browser-microphone.js';
 
 export type SightKind = 'desktop' | 'camera';
 
@@ -16,9 +17,10 @@ const end = (feed: Feed | undefined): void => { feed?.stream.getTracks().forEach
 /**
  * What the person lets her see: their desktop, a camera, or both. It goes on
  * only at a press, and is in sight on the page as long as it is on. Pictures
- * leave it one by one, when `views` is asked for them.
+ * leave it one by one, when `views` is asked for them. Without a connection it
+ * goes off after a minute, like the microphone.
  */
-export function useSight(onStopped: () => void) {
+export function useSight(connected: boolean, onStopped: () => void) {
   const [feeds, setFeeds] = useState<Feeds>({});
   const [problem, setProblem] = useState<string | null>(null);
   const feedsRef = useRef(feeds);
@@ -50,6 +52,12 @@ export function useSight(onStopped: () => void) {
     Object.values(feedsRef.current).forEach(end);
     feedsRef.current = {};
   }, []);
+
+  useEffect(() => {
+    if (connected) return undefined;
+    const timer = window.setTimeout(() => { stop(); }, HOLD_MS);
+    return () => { window.clearTimeout(timer); };
+  }, [connected, stop]);
 
   const open = useCallback(async (kind: SightKind, source: CompanionSightSource, ask: () => Promise<MediaStream>) => {
     const attempt = ++attemptRef.current;

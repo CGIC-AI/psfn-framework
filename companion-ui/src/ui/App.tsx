@@ -117,8 +117,16 @@ export function App({ onAccessSettled }: {
   /** The same for what she is shown. */
   const sightForRef = useRef<{ person: string | null; companionId: string | null } | null>(null);
   const glancedAtRef = useRef(0);
-  const sight = useSight(() => { storeRef.current?.showViews([]); });
+  const sight = useSight(streamState.connection === 'ready', () => { storeRef.current?.showViews([]); });
   const interruptedLiveUserRef = useRef<string | null>(null);
+  /** While somebody speaks she looks every few seconds, so that the last look is close to their last word. */
+  const lookWhileSpeaking = useCallback((pcm: Uint8Array) => {
+    if (Date.now() - glancedAtRef.current < GLANCE_MS || !isLoud(pcm)) return;
+    const views = sight.views();
+    if (views.length === 0) return;
+    glancedAtRef.current = Date.now();
+    storeRef.current?.showViews(views);
+  }, [sight.views]);
   const browserAudioRelay = useMemo(() => ({
     async start(): Promise<void> {
       const store = storeRef.current;
@@ -129,14 +137,7 @@ export function App({ onAccessSettled }: {
     write(pcm: Uint8Array): Promise<void> {
       const store = browserMicStoreRef.current;
       if (!store) throw new Error('Companion microphone stream is not ready');
-      // While somebody speaks she looks every few seconds, so that the last look is close to their last word.
-      if (Date.now() - glancedAtRef.current >= GLANCE_MS && isLoud(pcm)) {
-        const views = sight.views();
-        if (views.length > 0) {
-          glancedAtRef.current = Date.now();
-          store.showViews(views);
-        }
-      }
+      lookWhileSpeaking(pcm);
       return store.sendPcmAudio(pcm);
     },
     async stop(): Promise<void> {
@@ -144,7 +145,7 @@ export function App({ onAccessSettled }: {
       browserMicStoreRef.current = null;
       await store?.stopPcmAudioStream();
     },
-  }), [sight.views]);
+  }), [lookWhileSpeaking]);
   const browserMic = useBrowserMicrophone(browserAudioRelay);
   const captureAuthorized = browserMic.supported
     && access.state === 'signed_in'
@@ -190,6 +191,7 @@ export function App({ onAccessSettled }: {
     write(pcm: Uint8Array): Promise<void> {
       const store = z02AudioStoreRef.current;
       if (!store) throw new Error('Companion audio stream is not ready');
+      lookWhileSpeaking(pcm);
       return store.sendPcmAudio(pcm);
     },
     async stop(): Promise<void> {
@@ -197,7 +199,7 @@ export function App({ onAccessSettled }: {
       z02AudioStoreRef.current = null;
       await store?.stopPcmAudioStream();
     },
-  }), []);
+  }), [lookWhileSpeaking]);
   const z02Link = useZ02Link(undefined, { audioRelay: z02AudioRelay });
   const voicePlayback = useVoicePlayback(streamState.voicePlayback, storeRef.current, display.readAloud);
   const mouthOpen = voicePlayback.mouthOpen;

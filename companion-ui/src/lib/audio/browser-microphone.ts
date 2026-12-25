@@ -8,8 +8,8 @@ import {
 
 /** Chunks of 20 ms under way at once: a round trip may last longer than one. The gateway accepts 32. */
 const MAX_UNANSWERED_PCM_CHUNKS = 16;
-/** Three seconds of speech may wait while the page or the line is busy. */
-const MAX_QUEUED_PCM_CHUNKS = 150;
+/** Fifteen seconds of speech may wait while the page or the line is busy: a slow line needs that for two pictures. */
+const MAX_QUEUED_PCM_CHUNKS = 750;
 /** The last two seconds heard without a stream are sent on the next one: a renewal takes about one, and no words. */
 const HELD_PCM_CHUNKS = 100;
 

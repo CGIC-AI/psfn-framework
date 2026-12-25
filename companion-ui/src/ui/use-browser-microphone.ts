@@ -49,8 +49,8 @@ const IDLE_MICROPHONE_STATE: BrowserMicrophoneState = {
 
 const failedState = (detail: string): BrowserMicrophoneState => ({ ...IDLE_MICROPHONE_STATE, phase: 'error', detail });
 
-/** How long a microphone waits for its connection. After that nobody expects it to be on. */
-const HOLD_MS = 60_000;
+/** How long a microphone or a camera waits for its connection. After that nobody expects it to be on. */
+export const HOLD_MS = 60_000;
 
 export function useBrowserMicrophone(
   relay: PcmAudioStreamPort,

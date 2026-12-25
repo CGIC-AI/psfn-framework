@@ -33,7 +33,7 @@ describe('what the person lets her see', () => {
     getUserMedia.mockResolvedValue(camera.media);
     const onStopped = vi.fn();
     function Page() {
-      const sight = useSight(onStopped);
+      const sight = useSight(true, onStopped);
       return <><SightButton sight={sight} disabled={false} /><SightTiles sight={sight} label="Canopy" /></>;
     }
     render(<Page />);
@@ -51,7 +51,7 @@ describe('what the person lets her see', () => {
     const [desktop, camera] = [stream(), stream()];
     getDisplayMedia.mockResolvedValue(desktop.media);
     getUserMedia.mockResolvedValue(camera.media);
-    const { result, unmount } = renderHook(() => useSight(() => undefined));
+    const { result, unmount } = renderHook(() => useSight(true, () => undefined));
     await act(async () => { result.current.toggle('desktop'); });
     await act(async () => { result.current.toggle('camera'); });
     expect(Object.keys(result.current.feeds).sort()).toEqual(['camera', 'desktop']);
@@ -61,11 +61,32 @@ describe('what the person lets her see', () => {
     expect(camera.track.stop).toHaveBeenCalled();
   });
 
+  it('waits a minute for a lost connection, and then goes off', async () => {
+    vi.useFakeTimers();
+    try {
+      const camera = stream();
+      getUserMedia.mockResolvedValue(camera.media);
+      const { result, rerender } = renderHook(({ connected }) => useSight(connected, () => undefined), { initialProps: { connected: true } });
+      await act(async () => { result.current.toggle('camera'); });
+      rerender({ connected: false });
+      act(() => { vi.advanceTimersByTime(59_000); });
+      rerender({ connected: true });
+      act(() => { vi.advanceTimersByTime(3_600_000); });
+      expect(Object.keys(result.current.feeds)).toEqual(['camera']);
+      rerender({ connected: false });
+      act(() => { vi.advanceTimersByTime(60_000); });
+      expect(result.current.feeds).toEqual({});
+      expect(camera.track.stop).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('never comes on after it was switched off, however late the browser answers', async () => {
     const camera = stream();
     let answer!: (media: MediaStream) => void;
     getUserMedia.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
-    const { result } = renderHook(() => useSight(() => undefined));
+    const { result } = renderHook(() => useSight(true, () => undefined));
     act(() => { result.current.toggle('camera'); });
     act(() => { result.current.stop(); });
     await act(async () => { answer(camera.media); });
@@ -76,7 +97,7 @@ describe('what the person lets her see', () => {
   it('explains a camera that is not allowed, and takes a closed question about the desktop as an answer', async () => {
     getUserMedia.mockRejectedValue(refused());
     getDisplayMedia.mockRejectedValue(refused());
-    const { result } = renderHook(() => useSight(() => undefined));
+    const { result } = renderHook(() => useSight(true, () => undefined));
     await act(async () => { result.current.toggle('camera'); });
     expect(result.current.problem).toContain('not allowed');
     await act(async () => { result.current.toggle('desktop'); });
@@ -87,7 +108,7 @@ describe('what the person lets her see', () => {
     touch = true;
     const [front, back] = [stream(), stream()];
     getUserMedia.mockResolvedValueOnce(front.media).mockResolvedValueOnce(back.media);
-    const { result } = renderHook(() => useSight(() => undefined));
+    const { result } = renderHook(() => useSight(true, () => undefined));
     expect(result.current.choices).toEqual(['camera']);
     await act(async () => { result.current.toggle('camera'); });
     await act(async () => { result.current.flip(); });

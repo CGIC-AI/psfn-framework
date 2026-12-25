@@ -119,8 +119,9 @@ describe('BrowserMicrophoneCapture', () => {
       fixture.callbacks?.pcm(new Uint8Array(COMPANION_PCM_CHUNK_BYTES));
       taken += 1;
     }
-    // Three seconds may wait, and no more than the gateway accepts are on their way.
-    expect(taken).toBeLessThan(200);
+    // Fifteen seconds may wait, and no more than the gateway accepts are on their way.
+    expect(taken).toBeGreaterThan(700);
+    expect(taken).toBeLessThan(800);
     expect(fixture.failures[0]?.message).toMatch(/backlog/u);
     expect(answers.length).toBeLessThan(32);
 

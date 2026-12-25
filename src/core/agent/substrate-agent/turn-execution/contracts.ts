@@ -123,7 +123,7 @@ export interface TurnExecutionRuntime {
   runtime: ProviderRuntime;
   imageVisionReviewer: ImageVisionReviewer | null;
   /** What a page shows her this turn; absent or null where she has no eyes. */
-  sight?: Pick<CompanionSight, 'contextBlock'> | null;
+  sight?: Pick<CompanionSight, 'contextBlock' | 'isShown'> | null;
   /** Host-owned generated-image asset preparation; null withholds generated images. */
   generatedImageAssetPreparer?: GeneratedImageAssetPreparer | null;
   /** htm9.8 vision intake screener; null when the firewall is not wired. */

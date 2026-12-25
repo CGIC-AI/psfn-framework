@@ -70,7 +70,7 @@ const CLOSE = Object.freeze({ denied: 4403, authorityChanged: 4401, shutdown: 10
 const RUNTIME_LIMITS = Object.freeze({
   maxPayloadBytes: 1_048_576,
   maxRequestIdsPerSocket: 4_096,
-  /** A view belongs to what the person says next. After this it no longer shows what they mean. */
+  /** A look belongs to what the person says in the next moments. After this it no longer shows what they mean. */
   viewsMaxAgeMs: 30_000,
   authorityPollMs: 5_000,
   /** A reverse proxy cuts a connection that has carried nothing for a while, often after a minute. */
@@ -542,12 +542,13 @@ export class CompanionUiWebSocketAdapter {
     /** The last frame that configured the session. */
     let configured: CompanionUiSessionConfigureFrame | undefined;
     let readyCapabilities: readonly string[] = [];
-    /** What the person lets her see, until a message takes it along. */
-    let held: Readonly<{ views: readonly CompanionView[]; atMs: number }> | undefined;
-    const takeViews = (): readonly CompanionView[] => {
-      const taken = held;
-      held = undefined;
-      return taken && Date.now() - taken.atMs <= RUNTIME_LIMITS.viewsMaxAgeMs ? taken.views : [];
+    /** The newest look at what the person shows her. Somebody who goes on after a pause still means the same one. */
+    let shown: readonly CompanionView[] = [];
+    let shownTimer: ReturnType<typeof setTimeout> | undefined;
+    const show = (views: readonly CompanionView[]): void => {
+      clearTimeout(shownTimer);
+      shown = views;
+      if (views.length > 0) shownTimer = setTimeout(() => { shown = []; }, RUNTIME_LIMITS.viewsMaxAgeMs).unref();
     };
     let audioSocket: CompanionUiAudioSocketSession | null = null;
     let unsubscribeEvents: (() => void) | null = null;
@@ -558,6 +559,7 @@ export class CompanionUiWebSocketAdapter {
     const close = (code: number, reason: string): void => {
       if (closed) return;
       closed = true;
+      show([]);
       clearInterval(watch);
       clearInterval(keepalive);
       unsubscribeEvents?.();
@@ -641,7 +643,7 @@ export class CompanionUiWebSocketAdapter {
         refreshAuthority,
         attachment: () => attachment,
         reserveRequestId,
-        dispatchAction: (body, signal, onReplyDelta) => dispatchAction(body, signal, onReplyDelta, takeViews()),
+        dispatchAction: (body, signal, onReplyDelta) => dispatchAction(body, signal, onReplyDelta, shown),
         screenTranscript: this.config.screenAudioTranscript!,
         interactions,
         ...(speech ? { speech } : {}),
@@ -742,7 +744,7 @@ export class CompanionUiWebSocketAdapter {
         const views = parseCompanionUiSightFrame(body);
         if (views) {
           reserveRequestId(`session.sight ${seenRequestIds.size}`);
-          held = { views, atMs: Date.now() };
+          if (!closed) show(views);
           return;
         }
         if (audioSocket && await audioSocket.tryHandleControl(body)) return;
@@ -754,8 +756,9 @@ export class CompanionUiWebSocketAdapter {
         // In the order the frames came: what follows may be the turn that replaces this one.
         if (frame.resource === 'conversation.interrupt') speech?.stop();
         const isTurn = companionUiPromptContent(frame) !== undefined;
-        // A shard answers in writing only.
-        const aloud = isTurn && frame.resource !== 'shards.interact' ? speech?.beginTurn() : undefined;
+        // A shard answers in writing only, and is shown nothing.
+        const inPerson = isTurn && frame.resource !== 'shards.interact';
+        const aloud = inPerson ? speech?.beginTurn() : undefined;
         failure.aloud = aloud;
         const deltas = CompanionUiReplyDeltaStream.forFrame({
           negotiated: configured.replyDeltas,
@@ -764,11 +767,10 @@ export class CompanionUiWebSocketAdapter {
           send: value => { if (!closed) sendJson(output, value); },
         });
         failure.deltas = deltas;
-        const shown = isTurn && frame.resource !== 'shards.interact' ? takeViews() : [];
         const run = (signal?: AbortSignal) => dispatchAction(body, signal, deltas && (text => {
           deltas.push(text);
           aloud?.write(text);
-        }), shown);
+        }), inPerson ? shown : []);
         const result = isTurn ? await interactions.run(frame.requestId, run) : await run();
         deltas?.close();
         sendJson(output, {

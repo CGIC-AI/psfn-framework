@@ -181,7 +181,7 @@ export interface TurnExecutionAdapterOptions {
   runtime: ProviderRuntime;
   imageVisionReviewer: ImageVisionReviewer | null;
   /** What a page shows her this turn; absent or null where she has no eyes. */
-  sight?: Pick<CompanionSight, 'contextBlock'> | null;
+  sight?: Pick<CompanionSight, 'contextBlock' | 'isShown'> | null;
   generatedImageAssetPreparer: GeneratedImageAssetPreparer | null;
   /** htm9.8 vision intake screener; null when the firewall is not wired. */
   visionIntakeScreener: VisionIntakeImageScreenerPort | null;

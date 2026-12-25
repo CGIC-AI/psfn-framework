@@ -124,7 +124,6 @@ import {
   createShareCapsuleCustodyStore,
 } from '../../core/cogsec/disclosure/index.js';
 import { createPublicationTool } from '../../core/cogsec/disclosure/publication-tool.js';
-import { isIntakeEnforcingMode } from '../../system/config/intake-policy-config.js';
 import { CompanionSight } from '../../core/embodiment/sight.js';
 import { AvatarMotions } from '../../core/embodiment/avatar-motions.js';
 import { CompanionBody } from '../../core/embodiment/body.js';
@@ -1021,8 +1020,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   };
   agentLoop.sight = new CompanionSight({
     reviewer: imageVisionReviewer,
-    screener: agentLoop.visionIntakeScreener,
-    enforcing: () => isIntakeEnforcingMode(agentLoop.cogSecMode),
+    screening: () => sessionManager.intakeScreening,
   });
   const promptStore = wirePromptRuntime(
     agentLoop,

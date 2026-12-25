@@ -449,7 +449,7 @@ describe('Companion UI WebSocket operator key path', () => {
       schemaVersion: 1, requestId: 'req-status', action: 'companion.read', resource: 'conversation.status', body: {},
     }));
 
-    it('gives what the person shows her to their next message, and to no other', async () => {
+    it('gives the newest thing the person shows her to each of their messages, and to nothing else', async () => {
       const f = fixture();
       await admitted(f, keyRequest());
       const later = { ...VIEW, jpegBase64: '/9j/BBBB' };
@@ -459,20 +459,20 @@ describe('Companion UI WebSocket operator key path', () => {
       await vi.waitFor(() => expect(f.operatorExecute).toHaveBeenCalledTimes(3));
       const pages = (f.operatorExecute.mock.calls as unknown as [{ page: unknown }][]).map(([{ page }]) => page);
       expect(pages).toEqual([
-        { heard: false, seen: false }, { heard: false, seen: false, views: [later] }, { heard: false, seen: false },
+        { heard: false, seen: false }, { heard: false, seen: false, views: [later] }, { heard: false, seen: false, views: [later] },
       ]);
       expect(f.webSocket.sent.join('')).not.toContain('/9j/');
       await f.adapter.stop();
     });
 
     it('forgets what was shown when it is taken back, or too old to be meant', async () => {
-      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       const f = fixture();
       try {
         await admitted(f, keyRequest());
         f.webSocket.emit('message', configure(['approvals.v2']), false);
         for (const frame of [sight([VIEW]), sight([]), interact('req-1'), sight([VIEW])]) f.webSocket.emit('message', frame, false);
-        vi.setSystemTime(Date.now() + 30_001);
+        vi.advanceTimersByTime(30_000);
         f.webSocket.emit('message', interact('req-2'), false);
         await vi.waitFor(() => expect(f.operatorExecute).toHaveBeenCalledTimes(2));
         for (const [input] of f.operatorExecute.mock.calls as unknown as [{ page: object }][]) expect(input.page).not.toHaveProperty('views');

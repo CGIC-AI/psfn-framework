@@ -16,6 +16,7 @@ import type { LLMRequestOptions } from './client-request-capability.js';
 import type { ProviderRuntime } from './provider-runtime.js';
 import {
   extractReasoningContent,
+  extractReasoningReplay,
   extractTextContent,
 } from './conversion.js';
 import {
@@ -270,9 +271,11 @@ export async function runLLMStreamAttempt(
             event.message.usage.input,
             event.message.usage.output,
           );
+          const reasoningReplay = extractReasoningReplay(event.message);
           response = {
             content,
             ...(reasoning ? { reasoning } : {}),
+            ...(reasoningReplay ? { reasoningReplay } : {}),
             providerObservability: input.providerObservability,
             toolCalls: finalToolCalls.length > 0 ? finalToolCalls : toolCalls,
             model: event.message.model,

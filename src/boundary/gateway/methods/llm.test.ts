@@ -264,6 +264,9 @@ it('preserves canonical pi-ai tool results while stripping transient message dec
             name: 'memory',
             arguments: { action: 'search' },
           }],
+          api: 'openai-completions',
+          provider: 'openrouter',
+          model: 'test-model',
         },
         {
           role: 'toolResult',

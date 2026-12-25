@@ -99,6 +99,14 @@ const gatewayConversationMessage = strictObject({
   content: messageContent,
   provenance: Type.Optional(unknownRecord),
 });
+const gatewayProducedAssistantMessage = strictObject({
+  role: Type.Literal('assistant'),
+  content: messageContent,
+  api: nonEmptyCanonicalString,
+  provider: nonEmptyCanonicalString,
+  model: nonEmptyCanonicalString,
+  provenance: Type.Optional(unknownRecord),
+});
 const gatewayToolResultMessage = strictObject({
   role: Type.Literal('toolResult'),
   toolCallId: Type.String(),
@@ -124,6 +132,7 @@ const gatewayToolResultMessage = strictObject({
 });
 const gatewayMessage = Type.Union([
   gatewayConversationMessage,
+  gatewayProducedAssistantMessage,
   gatewayToolResultMessage,
 ]);
 const toolSchema = strictObject({

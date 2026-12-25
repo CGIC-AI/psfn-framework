@@ -285,6 +285,29 @@ describe('gateway RPC parameter decoder catalog', () => {
     }
   });
 
+  it('takes the model that produced an assistant message whole, and on no other message', () => {
+    const produced = { api: 'openai-completions', provider: 'zai', model: 'glm-5.4' };
+    const params = (message: Record<string, unknown>) => ({
+      messages: [{ content: [{ type: 'thinking', thinking: 'Look it up.', thinkingSignature: 'reasoning_content' }], ...message }],
+      systemPrompt: 'system',
+      model: '',
+      provider: '',
+    });
+    const valid = params({ role: 'assistant', ...produced });
+    expect(gatewayMethodParamDecoders['llm.chat'](valid)).toBe(valid);
+
+    const { model: _model, ...unnamed } = produced;
+    for (const message of [
+      { role: 'assistant', ...unnamed },
+      { role: 'assistant', ...produced, api: '' },
+      { role: 'assistant', ...produced, provider: 42 },
+      { role: 'assistant', ...produced, responseModel: 'glm-5.4-1201' },
+      { role: 'user', ...produced },
+    ]) {
+      expectInvalid(gatewayMethodParamDecoders['llm.chat'], params(message));
+    }
+  });
+
   it('admits only canonical cancellation identifiers', () => {
     const validParams = {
       cancellationId: '44444444-4444-4444-8444-444444444444',

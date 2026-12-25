@@ -1,11 +1,12 @@
 import type {
+  AssistantMessage,
   Message,
   Tool as PiTool,
   Context as PiContext,
   TextContent as TextBlock,
   ThinkingContent as ThinkingBlock,
 } from '@earendil-works/pi-ai';
-import type { ContextMessage, LLMContext, ToolSchema } from '../../shared/contracts/runtime.js';
+import type { ContextMessage, LLMContext, LLMReasoningReplay, ToolSchema } from '../../shared/contracts/runtime.js';
 import {
   contextMessagesToPiMessages,
   mergeSystemContextIntoSystemPrompt,
@@ -43,6 +44,31 @@ export function extractReasoningContent(blocks?: unknown[]): string {
     .filter(isThinkingBlock)
     .map(block => block.thinking)
     .join('');
+}
+
+/** The thinking blocks of a finished response, or undefined when it has none. */
+export function extractReasoningReplay(message: AssistantMessage): LLMReasoningReplay | undefined {
+  const blocks: LLMReasoningReplay['blocks'] = [];
+  let otherBlocks = 0;
+  let sawText = false;
+  for (const block of message.content) {
+    if (block.type === 'thinking') {
+      blocks.push({
+        thinking: block.thinking,
+        ...(block.thinkingSignature ? { thinkingSignature: block.thinkingSignature } : {}),
+        ...(block.redacted ? { redacted: true } : {}),
+        contentIndex: blocks.length + otherBlocks,
+      });
+    } else if (block.type === 'toolCall') {
+      otherBlocks += 1;
+    } else if (!sawText && block.text.trim().length > 0) {
+      sawText = true;
+      otherBlocks += 1;
+    }
+  }
+  if (blocks.length === 0) return undefined;
+  // `model` is the id that was requested; pi keeps an id the provider echoes apart from it.
+  return { api: message.api, provider: message.provider, model: message.model, blocks };
 }
 
 export function toPiTools(tools: ToolSchema[]): PiTool[] {

@@ -110,6 +110,13 @@ function normalizeLlmMessages<P extends { messages: Array<{ role: unknown; conte
           isError: message.isError,
         }
       : { role, content };
+    // Session history and runtime notes name no producing model; a message that names one keeps it,
+    // because pi replays reasoning only to the model that produced it.
+    if (role === 'assistant' && message.provider) {
+      normalized.api = message.api;
+      normalized.provider = message.provider;
+      normalized.model = message.model;
+    }
     if (isRecord(provenance)) normalized.provenance = provenance;
     return normalized;
   });
@@ -435,6 +442,7 @@ const cancellableLlmDescriptors = [
       return {
         content: response.content,
         ...(response.reasoning ? { reasoning: response.reasoning } : {}),
+        ...(response.reasoningReplay ? { reasoningReplay: response.reasoningReplay } : {}),
         ...(response.providerObservability ? { providerObservability: response.providerObservability } : {}),
         toolCalls,
         model: response.model,

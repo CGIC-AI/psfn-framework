@@ -1072,7 +1072,7 @@ describe('turn-records tool persistence', () => {
           stopReason: 'toolUse',
           timestamp: 1_700_000_200_100,
           content: [
-            { type: 'thinking', thinking: 'Need to save the exact secret string.' },
+            { type: 'thinking', thinking: 'Need to save the exact secret string.', thinkingSignature: 'opaque-envelope' },
             {
               type: 'toolCall',
               id: 'call-3',
@@ -1126,6 +1126,8 @@ describe('turn-records tool persistence', () => {
         thoughtSignature: 'sig-3',
       },
     ]);
+    // What a provider signed is for the next request of the turn, not for the record.
+    expect(JSON.stringify(record)).not.toContain('opaque-envelope');
   });
 
   it('normalizes placeholder memory action=write text from step_text in the canonical turn record', () => {

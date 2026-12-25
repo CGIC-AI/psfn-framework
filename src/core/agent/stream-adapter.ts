@@ -641,6 +641,7 @@ function createTransportEventStream(
         enqueueThinkingEvents(queue, state, response.reasoning);
         enqueueMissingTextEvents(queue, state, response.content);
         enqueueToolCallEvents(queue, state, responseToolCalls, resolveContextTools(params.context));
+        restoreProducedReasoning(state, response.reasoningReplay);
         queue.push({
           type: 'done',
           reason: response.stopReason,
@@ -813,6 +814,28 @@ function enqueueThinkingEvents(
     contentIndex,
     partial: cloneAssistantMessage(state.partial),
   } as AssistantMessageEvent);
+}
+
+/**
+ * Puts the thinking blocks back as and where the model produced them, in place of the display text the
+ * events carried. The producing model is named with them: it is what pi compares before a replay, and
+ * neither this agent's model nor the candidate need be the one that answered.
+ */
+function restoreProducedReasoning(
+  state: TransportMessageState,
+  replay: LLMResponse['reasoningReplay'],
+): void {
+  if (!replay) {
+    return;
+  }
+  const content: AssistantMessage['content'] = state.partial.content.filter(block => block.type !== 'thinking');
+  for (const { contentIndex, ...block } of replay.blocks) {
+    content.splice(contentIndex, 0, { type: 'thinking', ...block });
+  }
+  state.partial.content = content;
+  state.partial.api = replay.api;
+  state.partial.provider = replay.provider;
+  state.partial.model = replay.model;
 }
 
 function enqueueToolCallEvents(

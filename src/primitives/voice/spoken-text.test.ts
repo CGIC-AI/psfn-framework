@@ -33,6 +33,11 @@ const ACTIONS: Array<[written: string, spoken: string]> = [
   ['So I made tea *holds up the cup* and thought of you.', 'So I made tea and thought of you.'],
   ['Yes, *smiles* of course.', 'Yes, of course.'],
   ['that is so funny *laughs* i love it', 'that is so funny i love it'],
+  ['I am... *barely above a whisper* ...glad you came.', 'I am......glad you came.'],
+  ['I was — *her voice catches* — worried.', 'I was — — worried.'],
+  ['And you? *he does not look up from the book* I thought so.', 'And you? I thought so.'],
+  ['Still here 🤍 *curled up on the sofa, not moving at all* 🤍 Come.', 'Still here Come.'],
+  ['Well — *giggle* — maybe.', 'Well — — maybe.'],
   // At the end, in place of a full stop.
   ['That is so sweet of you *blushes*', 'That is so sweet of you'],
   ['I am so tired *rubs her eyes*\nGood night.', 'I am so tired\nGood night.'],
@@ -76,6 +81,12 @@ const STRESSED: Array<[written: string, spoken: string]> = [
   ['*Always.*', 'Always.'],
   ['It was... *perfect*', 'It was... perfect'],
   ['行こう。 *行かない* はい。', '行こう。 行かない はい。'],
+  // Between pauses, but somebody says them, or the sentence goes on with them.
+  ['Come in... *i missed you* ...so much.', 'Come in... i missed you...so much.'],
+  ['Stay — *you silly thing* — a while.', 'Stay — you silly thing — a while.'],
+  ['She told me... *do not open it* ...twice.', 'She told me... do not open it...twice.'],
+  ['That was... *the best day* of my life.', 'That was... the best day of my life.'],
+  ['All I want is a... *hug*... please.', 'All I want is a... hug... please.'],
   // Words that are an action elsewhere.
   ['She never *cries*.', 'She never cries.'],
   ['She always *smiles* at you.', 'She always smiles at you.'],
@@ -156,12 +167,13 @@ describe('spokenText', () => {
 
   it.each([
     ...['*', '* a', '*a* ', '[', '](', '`', '<a ', '_a', '| ', '~~', '\\', '![', '**a ', 'a*b '],
-    ...['.', ',', ':', '!?', 'a.', ' ,', '```\n'],
+    ...['.', ',', ':', '!?', 'a.', ' ,', '```\n', ' ', '* ', '…', '— ', 'she '],
   ])('is done at once with a long row of %j', piece => {
-    const text = `So ${piece.repeat(20_000 / piece.length)}`;
+    const text = `So ${piece.repeat(50_000 / piece.length)}`;
     const started = performance.now();
     spokenText(text);
-    expect(performance.now() - started).toBeLessThan(300);
+    createSpokenTextStream().push(`${text}\nx`);
+    expect(performance.now() - started).toBeLessThan(700);
   });
 });
 

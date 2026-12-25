@@ -45,9 +45,12 @@ const DOES = new RegExp(
   String.raw`^(?:\p{L}+ly\s+)?(?:${GESTURES.join('|')}|(?:${MOVES.join('|')})${WHERE})(?!\p{L})`
   + String.raw`|^(?:${ALONE.join('|')})[.!~…]*$`, 'iu',
 );
+/** Noted down like a sound: "*giggle*". */
+const SOUNDS = 'blush|chuckle|cough|gasp|giggle|grin|groan|gulp|hug|nod|pout|purr|shrug|sigh|smirk|sniff|sniffle|snort|sob|wink|yawn';
+const SOUND = new RegExp(`^(?:${SOUNDS})[.!~…]*$`, 'iu');
 const DOING = new RegExp(
   String.raw`^(?:\p{L}+ly\s+)?(?:${going(GESTURES)}|(?:${going(MOVES)})${WHERE})(?!\p{L})`
-  + String.raw`|^(?:${going(ALONE)}|blush|chuckle|cough|gasp|giggle|grin|groan|gulp|hug|nod|pout|purr|shrug|sigh|smirk|sniff|sniffle|snort|sob|wink|yawn)[.!~…]*$`, 'iu',
+  + String.raw`|^(?:${going(ALONE)}|${SOUNDS})[.!~…]*$`, 'iu',
 );
 /** With what follows they are a thing: "*Waves* of it", "*Hugs* and *kisses*". */
 const THING = new RegExp(
@@ -75,6 +78,13 @@ const INCOMPLETE = /(?<!\p{L})(?:i|you|he|she|it|we|they|me|us|him|them|who|that
 const NAME = /(?<!\p{L})\p{Lu}\p{L}*\s+$/u;
 const SUBJECT = /(?:^|[.!?,;:\n—–]|(?<!\p{L})(?:and|but|or|if|when|because|that|while|how|where|as))\s*(?:the|an?|my|your|his|her|its|our|their|this|that|these|those|each|every|some|no|one)\s+(?:\p{L}+\s+)?\p{L}+\s+$/iu;
 
+/** Set off from the words before: "… *a deep breath* …", "I was— *her voice catches* —there". */
+const SET_OFF = /(?:…|\.\.|[—–]|\s-|\p{Extended_Pictographic}\uFE0F?)\s*$/u;
+const RESUMES = /^(?:[^\S\n]*(?:\p{Ll}|[,;:!?])|\.(?!\.))/u;
+/** How words begin that somebody says: "… *i missed you* …", "stay — *you silly thing* — a while". */
+const SAYS = /^(?:i|you|we|it|that|this|there|here|what|who|why|how|when|where|and|but|or|so|because|if|do|don|does|did|can|could|will|would|should|let|is|are|was|oh|ah|hey|hi|yes|yeah|please|thanks?|(?:my )?god)(?!\p{L})/iu;
+const TELLS = /^(?:s?he|they|her|his|their)(?!\p{L})/iu;
+
 const LINE_BEGINS = /(?:^|\n)[^\p{L}\p{N}\n"“”„«»‘(]*$/u;
 const LINE_ENDS = /^(?:[^\p{L}\p{N}\n"“”„«»‘(*]|\*[^*\n]+\*)*(?:$|\n)/u;
 const ONE_WORD = /^[\p{Lu}\p{Ll}\p{M}'’-]+[.!?~…]*$/u;
@@ -100,6 +110,11 @@ function isAction(words: string, before: string, after: string): boolean {
   if (begins && !goesOn && DOES.test(words.replace(/^(?:s?he|they)\s+/iu, ''))) return true;
   // A line of its own is a stage direction, unless it is a name or what was announced before it.
   if (LINE_BEGINS.test(before) && LINE_ENDS.test(after) && !ONE_WORD.test(words) && !/:\s*$/u.test(before)) return true;
+  if (SOUND.test(words) && /[—–]\s*$/u.test(before) && /^\s*[—–]/u.test(after)) return true;
+  // So are several words in small letters that stand between two pauses or two sentences.
+  if (/^\p{Ll}\S*\s+\S/u.test(words) && !/[?？]/u.test(words) && !SAYS.test(words)
+    && (TELLS.test(words) || !DENIES_OR_ASKS.test(words.split(/\s/u, 1)[0]!))
+    && ((begins && !goesOn) || (SET_OFF.test(before) && !RESUMES.test(after)))) return true;
   // A title, a denial, or one word that is a whole sentence.
   if (/^\p{Lu}/u.test(words) || DENIES_OR_ASKS.test(words) || (ONE_WORD.test(words) && /[.!?]$/u.test(words))) return false;
   if (begins && !goesOn && !/^\s+I(?!\p{L})/u.test(after)) return true;
@@ -192,8 +207,9 @@ function isOpen(text: string): boolean {
   if (fence !== null) return true;
   // An action or a link ends with its paragraph at the latest.
   const paragraph = text.slice(after).split(/\n\s*\n/u).at(-1)!.replace(/\*{2,}/gu, '');
+  const line = paragraph.slice(paragraph.lastIndexOf('\n') + 1);
   return /(?<![\p{L}\p{N}\\])\*(?![\s*])/u.test(paragraph.replace(ASIDE, ''))
-    || /\[[^\]\n]*$|\]\([^)\n]*$/u.test(paragraph)
+    || line.lastIndexOf('[') > line.lastIndexOf(']') || line.lastIndexOf('](') > line.lastIndexOf(')')
     || /(?<=[^\s\\])\*[ \t]*(?:[^\s.,;:!?…*]+[ \t]*)?$/u.test(paragraph)
     || /(?:^|\n)[^\p{L}\p{N}\n]*\*[^*]+\*[^\p{L}\p{N}\n]*$/u.test(paragraph);
 }

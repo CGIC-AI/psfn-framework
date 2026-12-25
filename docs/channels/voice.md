@@ -278,7 +278,8 @@ reply there.
 Discord voice, `/v1/voice/ws` and the browser app read a reply through one filter,
 `src/primitives/voice/spoken-text.ts`. It leaves out markup, web addresses, code blocks,
 emoji, and what she does between single asterisks: `*smiles softly*`, `*tilts her head*`,
-or a whole line of it. Other words between asterisks are stressed ones and are read with
+a whole line of it, or several words set off by pauses, as in `I am... *barely above a
+whisper* ...glad`. Other words between asterisks are stressed ones and are read with
 their sentence, as in `do *not* touch it`. Where it is not clear which they are, they are
 read: an action that is heard is a blemish, a missing "not" says the opposite. The filter
 knows the usual English actions. Actions in other languages, and those written in another

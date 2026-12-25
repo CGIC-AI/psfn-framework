@@ -2,7 +2,7 @@
 
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { AvatarSource, parseAvatarManifest, showAvatar, type AvatarMotion } from './avatar-source.js';
+import { AvatarSource, parseAvatarManifest, showAvatar, wardrobe, type AvatarMotion } from './avatar-source.js';
 import type { StageMotion } from './companion.js';
 import type { EmbodimentStage, StageModel } from './stage.js';
 
@@ -152,5 +152,22 @@ describe('showAvatar', () => {
     await showAvatar(handle, source, parseAvatarManifest(MANIFEST), { signal: life.signal });
     await new Promise(resolve => setTimeout(resolve, 5));
     expect(open.mock.calls.map(([url]) => url.split('/').at(-1))).toEqual([MANIFEST.models[0]!.sha256, MANIFEST.motions[0]!.sha256]);
+  });
+
+  it('offers named outfits in the active tier and downloads only the one chosen', async () => {
+    const large = MANIFEST.models[0]!;
+    const small = MANIFEST.models[1]!;
+    const manifest = parseAvatarManifest({ ...MANIFEST, models: [
+      large, { ...small, deviceClass: 'desktop', outfit: 'Evening' }, model('spare', 'desktop'), model('pocket', 'phone'),
+    ] });
+    const { loaded, stage: handle } = stage('desktop');
+    const { open, source } = server();
+    expect(wardrobe(manifest, 'desktop').map(m => m.id)).toEqual(['large', 'small']);
+    expect(wardrobe(manifest, 'phone').map(m => m.id)).toEqual(['pocket']);
+    await showAvatar(handle, source, manifest, { signal: signal(), modelId: 'small' });
+    expect(new TextDecoder().decode(loaded[0]!.data as ArrayBuffer)).toBe('small');
+    expect(open.mock.calls.some(([url]) => url.endsWith(large.sha256))).toBe(false);
+    await expect(showAvatar(handle, source, manifest, { signal: signal(), modelId: 'pocket' })).rejects.toThrow(/quality/);
+    expect(loaded).toHaveLength(1);
   });
 });

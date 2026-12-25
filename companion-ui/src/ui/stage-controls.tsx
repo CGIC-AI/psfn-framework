@@ -1,4 +1,4 @@
-import { Camera, ImagePlus, LampFloor, Moon, Sofa, Sparkles, Spotlight, Sun, Sunset, X, type LucideIcon } from 'lucide-react';
+import { Camera, ImagePlus, Shirt, LampFloor, Moon, Sofa, Sparkles, Spotlight, Sun, Sunset, X, type LucideIcon } from 'lucide-react';
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { STAGE_SHOTS, type StageShot } from '../lib/embodiment/framing.js';
 import {
@@ -49,8 +49,16 @@ function Choice<Word extends string>({ title, words, names, icons, chosen, onCho
   );
 }
 
+interface Wardrobe {
+  readonly options: readonly { id: string; outfit?: string }[];
+  readonly worn: string;
+  readonly changing: string | null;
+  choose: (id: string) => void;
+}
+
 /** What she stands in: the room, its light, and how she is drawn. */
-function PlacePanel({ scene, hasPicture, problem, onScene, onPicture }: {
+function PlacePanel({ scene, wardrobe, hasPicture, problem, onScene, onPicture }: {
+  wardrobe: Wardrobe | null;
   scene: StageScene;
   hasPicture: boolean;
   problem: string | null;
@@ -76,12 +84,25 @@ function PlacePanel({ scene, hasPicture, problem, onScene, onPicture }: {
       {problem && <p role="alert">{problem}</p>}
       <Choice title="Light" words={STAGE_LIGHTS} names={LIGHT_NAMES} icons={LIGHT_ICONS} chosen={light} onChoose={(next) => { onScene({ light: next }); }} />
       <Choice title="Look" words={STAGE_LOOKS} names={LOOK_NAMES} icons={LOOK_ICONS} chosen={look} onChoose={(next) => { onScene({ look: next }); }} />
+      {wardrobe && <div className="stage-choice stage-outfits" role="group" aria-label="Outfit" aria-busy={wardrobe.changing !== null}>
+        <h3>Outfit</h3>
+        <div>
+          {wardrobe.options.map(({ id, outfit }) => (
+            <button type="button" key={id} aria-pressed={wardrobe.worn === id} disabled={wardrobe.changing !== null}
+              onClick={() => { if (wardrobe.worn !== id) wardrobe.choose(id); }}>
+              <Shirt aria-hidden />
+              <span>{wardrobe.changing === id ? 'Changing…' : outfit ?? 'Original'}</span>
+            </button>
+          ))}
+        </div>
+      </div>}
     </div>
   );
 }
 
 /** How much of her is in the picture, and what she stands in. On a phone one button opens the shots. */
 export function StageControls({ scene, onShot, ...place }: {
+  wardrobe: Wardrobe | null;
   scene: StageScene;
   /** The person has a picture of their own for behind her. */
   hasPicture: boolean;

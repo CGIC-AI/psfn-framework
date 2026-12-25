@@ -284,6 +284,10 @@ into a folder `avatar` in the companion's data root (`COMPANION_DATA_DIR`, or he
 - `deviceClass` is `desktop` or `phone`. `kind` is `idle`, `listening`,
   `thinking`, `talking`, `mood` (needs `expression`) or `gesture` (needs
   `gesture`).
+- A model may have an `outfit` label, such as `Winter coat` (one line, 1 to 48
+  characters without leading or trailing whitespace). The first model for each
+  device class is its default. Give each additional outfit a distinct label and
+  its own model id. Fit every outfit to the same rig and motions.
 - `id` and the roles in `materialRoles` are lowercase names of up to 64
   characters. An `id` is unique in its list. She calls a motion by its `id`, so
   let it say what one sees: `slow-turn`, not `clip-07`.
@@ -350,10 +354,21 @@ deletes them when they sign out. A picture of their own lies in the browser's ca
 storage (`companion-ui.picture`), is never sent anywhere, and goes at the same
 moment. The Garden forgets these choices with the page.
 
+**Outfit.** In the Companion UI, open **Room and light** to change clothes.
+This choice appears when the current quality tier has more than one outfit.
+The previous outfit stays visible until the new file is ready. Switching
+quality or reopening the stage restores the default. A local VRM can carry
+the same surface roles as a packaged model in `material.extras.psfnMaterialRole`.
+Roles listed in the manifest take precedence.
+
 **Between her movements** she is never quite still, and no event is needed for
 it. She breathes, tips her head, and a small smile comes and goes. Her ears flick
-and turn, and prick up while somebody talks to her. Her tail swings with how she
-feels. A looping motion gives way to the next one of its `kind` after two rounds,
+and follow a glance, most visibly when she is curious. Listening perks them up
+unless her expression holds them down. Curiosity brings a quicker flick of
+the tail tip and grief a slower sweep. A startle shows sooner than grief, the
+eyes lead a smile, and the lids open slowly in relief. The stage reads the
+same expression and intensity for all of these movements. Explicit ear and
+tail poses take priority. A looping motion gives way to the next one of its `kind` after two rounds,
 and several motions of one gesture take turns. An `idle` motion with
 `"loop": false` is something small that she does by herself after 9 to 24 quiet
 seconds, such as stretching.

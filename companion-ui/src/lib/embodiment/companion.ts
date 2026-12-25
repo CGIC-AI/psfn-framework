@@ -114,7 +114,7 @@ export class Companion {
     if (still) { gaze.rest(partner); blink.rest(); }
     else {
       if (gaze.advance(dt, director.gaze, director.state, partner)) blink.now();
-      blink.advance(dt);
+      blink.advance(dt, moods);
     }
     // Eyes stay on their mark while the head nods or shakes around them.
     const gesture = headTurn(director);
@@ -123,8 +123,8 @@ export class Companion {
     body.turnEyes(eyes, this.headPlace().distanceTo(eye));
     const face = still || poise.smile < 0.01 ? moods : new Map(moods).set(HINT.mood, (moods.get(HINT.mood) ?? 0) + poise.smile * HINT.share);
     // The upper lid follows an eye that looks down.
-    this.face.apply(face, mouth, Math.max(blink.value, clamp(eyes.pitch / 11, 0, 1) * 0.25));
-    this.accessories.apply(moods, dt, still, director.state, director.wish);
+    this.face.apply(face, mouth, Math.max(blink.value, clamp(eyes.pitch / 11, 0, 1) * 0.25), still ? undefined : dt);
+    this.accessories.apply(moods, dt, still, director.state, director.wish, gaze.eyes.yaw);
     // Hair that fell over a shoulder while she bent down would stay there. It slips past as she rises.
     for (const [joint, obstacles] of this.springs) joint.colliderGroups = director.recovering ? [] : obstacles;
     this.vrm.update(dt);

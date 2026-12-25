@@ -119,13 +119,13 @@ export class Accessories {
   }
 
   /** `still` leaves only what her feelings and her own wishes do. */
-  apply(moods: ReadonlyMap<EmbodimentExpression, number>, dt: number, still: boolean, state: TurnState, wish: AccessoryWish): void {
-    if (wish.twitches > this.twitches) this.ears.twitch();
+  apply(moods: ReadonlyMap<EmbodimentExpression, number>, dt: number, still: boolean, state: TurnState, wish: AccessoryWish, gazeYaw = 0): void {
+    if (!still && wish.twitches > this.twitches) this.ears.twitch();
     this.twitches = wish.twitches;
     this.heldEars.advance(dt, (wish.ears && EAR_WORDS[wish.ears]) ?? null);
     this.heldTail.advance(dt, (wish.tail && TAIL_WORDS[wish.tail]) ?? null);
     if (!still) {
-      this.ears.advance(dt, state, wish.ears);
+      this.ears.advance(dt, state, wish.ears, moods, gazeYaw);
       this.tail.advance(dt, wish.tail, moods);
     }
     const total = [...moods.values()].reduce((sum, weight) => sum + weight, 0);

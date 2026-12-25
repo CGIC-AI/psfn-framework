@@ -7927,13 +7927,16 @@ describe('a reply that is taken for a doubt about the clock', () => {
     expect(sessionManager.appendContextSystemNote).not.toHaveBeenCalled();
   });
 
-  it('stays whole on a page where she writes only the end of it again', async () => {
+  it.each<[string, ScriptedMessage[]]>([
+    ['in one message', [{ words: 'The clock must be off, it is still Wednesday for me. Did you sleep well?' }]],
+    ['with a tool between its parts', [
+      { words: 'The clock must be off, it is still Wednesday for me.', calls: 'garden_ledger' }, { words: 'Did you sleep well?' },
+    ]],
+  ])('is quoted whole, and gone when she leaves the doubt out, %s', async (_, first) => {
     const prompts: string[] = [];
     const sessionManager = fromAny<any, unknown>(makeMockSessionManager());
     const agent = new SubstrateAgent(new EventBus(), makeScriptedModel([
-      { words: 'Are you sure you want to go out tonight?', calls: 'garden_ledger' },
-      { words: 'It will rain until ten.' },
-      { words: 'It will rain until ten.' },
+      ...first, { words: 'Did you sleep well?' },
     ], prompts), sessionManager, 'test', makeConfig());
     agent.registerTool(makeExtendedProbeTool('garden_ledger'), 'core');
     runRealPrompt();
@@ -7941,12 +7944,13 @@ describe('a reply that is taken for a doubt about the clock', () => {
 
     const response = await agent.handleMessage(makeMessage({ routing: ON_A_PAGE }));
 
-    const reply = 'Are you sure you want to go out tonight?\n\nIt will rain until ten.';
-    expect(prompts).toHaveLength(3);
-    expect(prompts[2]).toContain(JSON.stringify(reply).slice(1, -1));
-    expect(response.content).toBe(reply);
-    expect(sessionManager.recordTurn.mock.calls[0][0].assistantMessage.content).toBe(reply);
+    const quote = `<reply>\n${first.map(({ words }) => words).join('\n\n')}\n</reply>`;
+    expect(prompts).toHaveLength(first.length + 1);
+    expect(prompts.at(-1)).toContain(JSON.stringify(quote).slice(1, -1));
+    expect(response.content).toBe('Did you sleep well?');
+    expect(sessionManager.recordTurn.mock.calls[0][0].assistantMessage.content).toBe('Did you sleep well?');
     expect(response.metadata.diagnostics?.runtimeContradiction).toMatchObject({ retrySucceeded: true });
+    expect(sessionManager.appendContextSystemNote).not.toHaveBeenCalled();
   });
 });
 

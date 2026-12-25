@@ -909,9 +909,7 @@ export async function invokeAgentForTurn(input: {
     mutableState.turnMessages = runtime.agent.state.messages.slice(mutableState.turnStartMessageIndex);
     turnUsage = runtime.accumulateTurnUsage(mutableState.turnMessages);
     responseModel = runtime.agent.state.model.id;
-    const correctedReply = runtime.extractResponseText();
-    // Where she writes only the end of it again, the words before it stand as well.
-    responseText = firstReply.trim().endsWith(correctedReply.trim()) ? firstReply : correctedReply;
+    responseText = runtime.extractResponseText();
 
     const retryContradictionDetection = detectRuntimeDatetimeContradiction(
       buildRuntimeDatetimeDetectionContext({

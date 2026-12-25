@@ -963,6 +963,16 @@ describe('hub stream voice playback wiring', () => {
     expect(state.voicePlayback.droppedFrames).toBeGreaterThan(0);
   });
 
+  it('shows that she is thinking also after a sound that was no word', () => {
+    const at = '2026-07-22T00:00:00.000Z';
+    let state = inbound(createInitialHubStreamState(at), { type: 'message', data: { role: 'user', content: 'Well?', final: true } }, at);
+    for (const heard of ['Hm', '']) {
+      state = inbound(state, { type: 'message', data: { role: 'user', content: heard, live: true } }, at);
+      expect(state.phase).toBe('responding');
+      expect(state.liveUser?.content ?? '').toBe(heard);
+    }
+  });
+
   it('leaves ordinary caption text frames untouched', () => {
     let state = withStreamedAudio('2026-07-22T00:00:00.000Z');
     state = inbound(state, { type: 'text', data: 'a subtitle line' }, '2026-07-22T00:00:01.000Z');

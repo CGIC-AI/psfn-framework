@@ -128,7 +128,8 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     socket.message(delta('turn-1', 0, 'Hel'));
     socket.message(delta('turn-1', 1, 'lo'));
     await flushAsyncMessage();
-    expect(store.snapshot().liveAssistant?.content).toBe('Hello');
+    expect(store.snapshot().liveAssistant).toMatchObject({ content: 'Hello' });
+    expect(store.snapshot().liveAssistant?.spoken).toBeUndefined();
     expect(store.snapshot().messages.map(message => message.content)).toEqual(['hello']);
     socket.message(reply('turn-1', 'Hello there'));
     await flushAsyncMessage();
@@ -187,8 +188,9 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     socket.message(delta('turn-2', 0, 'Sure'));
     socket.message(reply('turn-2', 'Sure.'));
     await flushAsyncMessage();
+    // What somebody has read stays; the rest that was on its way does not follow.
     expect(store.snapshot().messages.map(message => message.content))
-      .toEqual(['long answer please', 'short one', 'Sure.']);
+      .toEqual(['long answer please', 'Once upon —', 'short one', 'Sure.']);
     store.destroy();
   });
 
@@ -560,14 +562,16 @@ describe('a turn without words', () => {
     const turn = async (...frames: readonly Record<string, unknown>[]) => {
       for (const frame of [audioFrame('audio.turn.started', 'mic-1'), ...frames]) socket.message(frame);
       await flushAsyncMessage();
-      const live = store.snapshot().liveAssistant?.content;
+      const live = store.snapshot().liveAssistant;
       socket.message(audioFrame('audio.turn.ended', 'mic-1'));
       await flushAsyncMessage();
       expect(store.snapshot()).toMatchObject({ phase: 'listening', liveAssistant: null });
       return live;
     };
-    expect(await turn(said('user', 'I moved it.'), writes('Oh, '), writes('to when?'))).toBe('Oh, to when?');
-    expect(await turn(said('user', 'To noon.'), writes('Noon'), said('assistant', 'Noon it is.'))).toBeUndefined();
+    // The page leaves it to the gateway what ends an answer to spoken words.
+    expect(await turn(said('user', 'I moved it.'), writes('Oh, '), writes('to when?')))
+      .toMatchObject({ content: 'Oh, to when?', spoken: true });
+    expect(await turn(said('user', 'To noon.'), writes('Noon'), said('assistant', 'Noon it is.'))).toBeNull();
     expect(words(store)).toEqual(['I moved it.', 'To noon.', 'Noon it is.']);
     expect(socket.closeCalls).toEqual([]);
     store.destroy();

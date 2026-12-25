@@ -36,6 +36,7 @@ import {
 import type { DeviceLocationSample } from '../geolocation.js';
 import { hydrateThreadHistory } from './thread-history.js';
 import { COMPANION_EMBODIMENT_CAPABILITY } from '../../../../src/shared/contracts/companion-relay.js';
+import { markBrokenOff } from '../../../../src/shared/utils/broken-off.js';
 import type { CompanionScreen } from '../../../../src/shared/contracts/companion-screen.js';
 import type { CompanionView } from '../../../../src/shared/contracts/companion-sight.js';
 import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
@@ -64,6 +65,8 @@ export interface HubStreamMessage {
   channelId?: string;
   /** A message whose reply this connection will not carry: still being written, or none is coming. */
   reply?: 'pending' | 'missing';
+  /** Live words of hers in answer to something said aloud. */
+  spoken?: boolean;
 }
 
 /** Her voice is not kept: it is some 200 MB an hour, and what plays it has its own state. */
@@ -755,6 +758,10 @@ function applyInboundMessage(
       return {
         ...base,
         phase: 'interrupted',
+        // What somebody has read stays where it is, and she remembers it like this.
+        messages: base.liveAssistant ? [...base.messages, {
+          ...base.liveAssistant, content: markBrokenOff(base.liveAssistant.content), live: false, final: true,
+        }] : base.messages,
         liveAssistant: null,
         voicePlayback: resetVoicePlayback(base.voicePlayback),
       };
@@ -998,6 +1005,7 @@ function applyConversationMessage(
     receivedAt: at,
     sessionId: state.session?.sessionId,
     channelId: state.session?.channelId,
+    ...(message.data.spoken ? { spoken: true } : {}),
   };
 
   if (message.data.role === 'assistant' && streamMessage.live && !streamMessage.final) {
@@ -1025,7 +1033,8 @@ function applyConversationMessage(
     if (!streamMessage.content) return { ...state, liveUser: null };
     return {
       ...state,
-      phase: 'listening',
+      // She hears it while she thinks and writes, and goes on with that until the words turn out to stop her.
+      phase: state.phase === 'responding' ? state.phase : 'listening',
       liveUser: {
         ...streamMessage,
         id: state.liveUser?.id ?? streamMessage.id,

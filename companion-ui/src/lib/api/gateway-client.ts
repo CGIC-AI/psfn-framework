@@ -720,6 +720,7 @@ export class CompanionGatewayClient {
       // Only a spoken turn answers in events.
       if (event.type === 'message' && event.data.role === 'assistant') {
         this.spokenWords = event.data.live === true && event.data.final !== true;
+        if (this.spokenWords) event.data.spoken = true;
       }
       this.emitInbound(event);
       return false;

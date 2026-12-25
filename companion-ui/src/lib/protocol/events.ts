@@ -128,6 +128,8 @@ export interface MessageEvent {
     content: string;
     live?: boolean;
     final?: boolean;
+    /** Live words of hers in answer to something said aloud. The gateway does not send this; the client knows it. */
+    spoken?: boolean;
   };
 }
 

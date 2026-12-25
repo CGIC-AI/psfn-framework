@@ -252,6 +252,34 @@ test('falls silent when somebody talks over her, and goes on listening', async (
   expect(connections).toHaveLength(1);
 });
 
+test('lets her go on when there was a sound while she is still writing', async ({ page }) => {
+  const { connections } = await openPage(page);
+  const connection = connections[0]!;
+  await handsFree(page);
+  const { requestId } = connection.controls[0]!;
+  const says = (role: 'user' | 'assistant', content: string, state: { live: true } | { final: true }) => {
+    connection.emit({ type: 'message', data: { role, content, ...state } });
+  };
+  connection.send({ type: 'audio.turn.started', requestId });
+  says('user', 'Tell me a story', { final: true });
+  says('assistant', 'Once upon ', { live: true });
+  const reply = page.locator('.presence-subtitles');
+  await expect(reply).toContainText('Once upon');
+  says('user', 'Hm', { live: true });
+  await expect(page.locator('.presence-heard')).toHaveText('Hm');
+  says('user', '', { live: true });
+  await expect(page.locator('.presence-heard')).toHaveCount(0);
+  says('assistant', 'a time', { live: true });
+  await expect(reply).toContainText('Once upon a time');
+  expect(connection.controls.map(control => control.type)).toEqual(['audio.start']);
+
+  // Once she can be heard, the first words stop her.
+  say(connection, clip([10, 0.5]));
+  await expect(page.locator('.avatar-stage.mouth-open')).toBeVisible();
+  says('user', 'Hm', { live: true });
+  await expect.poll(() => connection.controls.map(control => control.type)).toEqual(['audio.start', 'audio.interrupt']);
+});
+
 test('renews the session in a pause of the conversation and goes on listening', async ({ page }) => {
   const { connections } = await openPage(page, 8_000);
   await handsFree(page);

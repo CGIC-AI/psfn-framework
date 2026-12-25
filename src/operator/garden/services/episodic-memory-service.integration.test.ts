@@ -1,5 +1,4 @@
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import type { QueryResult } from 'pg';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import { PostgresEpisodicStore } from '../../../faculties/memory/episodic/postgres-store.js';
 import { createPostgresPool, ensurePostgresSchema } from '../../../persistence/postgres.js';
 import { POSTGRES_MEMORY_MIGRATIONS } from '../../../persistence/postgres/migrations.js';
@@ -7,6 +6,8 @@ import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../../test-support/postgres-test-harness.js';
+import { countReceivedRows } from '../../../test-support/received-rows.js';
+import { recordStatements } from '../../../test-support/recorded-statements.js';
 import { AdminEpisodicMemoryDataService } from './episodic-memory-service.js';
 
 const INTEGRATION_TIMEOUT_MS = 120_000;
@@ -28,6 +29,8 @@ it('opens on the newest episodes and reads no more of 1,001 than of 30', async (
   if (!harness) throw new Error('PostgreSQL integration harness is not available');
   const database = await harness.createDatabase();
   const pool = createPostgresPool(database.databaseUrl, { allowExitOnIdle: true, max: 2 });
+  const statements = recordStatements(pool);
+  const receivedRows = countReceivedRows(pool);
   try {
     await ensurePostgresSchema(pool, POSTGRES_MEMORY_MIGRATIONS);
     const store = new PostgresEpisodicStore(pool);
@@ -54,19 +57,11 @@ it('opens on the newest episodes and reads no more of 1,001 than of 30', async (
       }
     };
     const openPage = async () => {
-      const query = vi.spyOn(pool, 'query');
+      const sent = statements.length;
+      const received = receivedRows();
       const list = await service.listEpisodes(new URLSearchParams({ limit: String(PAGE_SIZE) }));
       const { threads } = await service.listThreads();
-      const results = await Promise.all(query.mock.results.map(call => call.value as Promise<QueryResult>));
-      query.mockRestore();
-      return {
-        list,
-        threads,
-        read: {
-          statements: results.length,
-          rows: results.reduce((sum, result) => sum + (result.rowCount ?? 0), 0),
-        },
-      };
+      return { list, threads, read: { statements: statements.length - sent, rows: receivedRows() - received } };
     };
 
     await createUpTo(30);

@@ -1,5 +1,4 @@
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import type { Pool, QueryResult } from 'pg';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import { fromPartial } from '@total-typescript/shoehorn';
 import { createPostgresMemoryStoreFromPool } from '../../../faculties/memory/postgres-store.js';
 import type { PurrMemory } from '../../../faculties/memory/types.js';
@@ -8,6 +7,8 @@ import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../../test-support/postgres-test-harness.js';
+import { countReceivedRows } from '../../../test-support/received-rows.js';
+import { recordStatements } from '../../../test-support/recorded-statements.js';
 import type { FleetGardenRequestContext } from '../garden-request-context.js';
 import { AdminMemoryDataService } from './memory-service.js';
 import type { AdminMemorySessionService } from './types/memory.js';
@@ -28,7 +29,7 @@ afterAll(async () => {
 }, INTEGRATION_TIMEOUT_MS);
 
 interface MemoryPages {
-  pool: Pool;
+  count(request: () => Promise<unknown>): Promise<{ statements: number; rows: number }>;
   add(memory: Partial<PurrMemory>): Promise<void>;
   signedIn(role: FleetGardenRequestContext['actor']['role']): AdminMemorySessionService;
   operator: AdminMemorySessionService;
@@ -38,6 +39,8 @@ async function withMemoryPages(handler: (pages: MemoryPages) => Promise<void>): 
   if (!harness) throw new Error('PostgreSQL integration harness is not available');
   const { databaseUrl } = await harness.createDatabase();
   const pool = createPostgresPool(databaseUrl, { allowExitOnIdle: true, max: 3 });
+  const statements = recordStatements(pool);
+  const receivedRows = countReceivedRows(pool);
   try {
     const store = await createPostgresMemoryStoreFromPool(pool, VECTOR.length);
     const service = new AdminMemoryDataService({
@@ -47,7 +50,12 @@ async function withMemoryPages(handler: (pages: MemoryPages) => Promise<void>): 
     });
     let added = 0;
     await handler({
-      pool,
+      count: async (request) => {
+        const sent = statements.length;
+        const received = receivedRows();
+        await request();
+        return { statements: statements.length - sent, rows: receivedRows() - received };
+      },
       add: async (memory) => {
         added += 1;
         await store.insertMemory({
@@ -99,17 +107,7 @@ async function withMemoryPages(handler: (pages: MemoryPages) => Promise<void>): 
 }
 
 it('asks as many statements for 60 memories as for 5', async () => {
-  await withMemoryPages(async ({ pool, add, signedIn, operator }) => {
-    const count = async (request: () => Promise<unknown>): Promise<{ statements: number; rows: number }> => {
-      const query = vi.spyOn(pool, 'query');
-      await request();
-      const results = await Promise.all(query.mock.results.map(call => call.value as Promise<QueryResult>));
-      query.mockRestore();
-      return {
-        statements: results.length,
-        rows: results.reduce((sum, result) => sum + (result.rowCount ?? 0), 0),
-      };
-    };
+  await withMemoryPages(async ({ count, add, signedIn, operator }) => {
     const owner = signedIn('owner');
     const read = async () => ({
       list: (await count(() => owner.listMemories(new URLSearchParams({ limit: '50' })))).statements,

@@ -1,4 +1,4 @@
-import type { Pool, QueryResult } from 'pg';
+import type { Pool } from 'pg';
 import { fromPartial } from '@total-typescript/shoehorn';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -9,6 +9,8 @@ import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../test-support/postgres-test-harness.js';
+import { countReceivedRows } from '../../test-support/received-rows.js';
+import { recordStatements } from '../../test-support/recorded-statements.js';
 import { PostgresModelUsageStore } from './model-usage-store.js';
 import type {
   ModelUsageEventInput,
@@ -73,7 +75,12 @@ afterAll(async () => {
   if (harness) await harness.stop();
 }, INTEGRATION_TIMEOUT_MS);
 
-async function withStore<T>(handler: (store: PostgresModelUsageStore, pool: Pool) => Promise<T>): Promise<T> {
+async function withStore<T>(handler: (
+  store: PostgresModelUsageStore,
+  pool: Pool,
+  statements: readonly string[],
+  receivedRows: () => number,
+) => Promise<T>): Promise<T> {
   if (!harness) throw new Error('Postgres integration harness is unavailable');
   const database = await harness.createDatabase();
   const pool = createPostgresPool(database.databaseUrl, {
@@ -81,8 +88,15 @@ async function withStore<T>(handler: (store: PostgresModelUsageStore, pool: Pool
     allowExitOnIdle: true,
     max: 2,
   });
+  const statements = recordStatements(pool);
+  const receivedRows = countReceivedRows(pool);
   try {
-    return await handler(new PostgresModelUsageStore(pool, { companionId: 'companion-a' }), pool);
+    return await handler(
+      new PostgresModelUsageStore(pool, { companionId: 'companion-a' }),
+      pool,
+      statements,
+      receivedRows,
+    );
   } finally {
     await pool.end();
   }
@@ -1433,7 +1447,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
   }, INTEGRATION_TIMEOUT_MS);
 
   it('loads only calls a charge can match and lets the ledger add up all others', async () => {
-    await withStore(async (store, pool) => {
+    await withStore(async (store, pool, statements, receivedRows) => {
       const atMs = Date.UTC(2026, 6, 14, 12);
       const call = async (
         logicalCallId: string,
@@ -1491,13 +1505,13 @@ describe('PostgresModelUsageStore reconciliation', () => {
           WHERE plain.logical_call_id = 'plain-1'
         `, [plainCalls + 1, count]);
         plainCalls = count;
-        const query = vi.spyOn(pool, 'query');
+        const sent = statements.length;
+        const received = receivedRows();
         const data = await service.getChargeCostReconciliation({ sinceMs: atMs, untilMs: atMs + 1 });
-        const results = await Promise.all(query.mock.results.map(result => result.value as Promise<QueryResult>));
-        query.mockRestore();
 
         // Three calls a charge can match, and one row with the sum of all others.
-        expect(results.map(result => result.rowCount).sort()).toEqual([1, 3]);
+        expect({ statements: statements.length - sent, rows: receivedRows() - received })
+          .toEqual({ statements: 2, rows: 4 });
         expect(data.sourceTotals).toMatchObject({
           chargeUnits: 11, chargeEvents: 4, calls: count + 3, totalTokens: 15 * (count + 3),
           effectiveCostUsd: 0.25 * (count + 3),

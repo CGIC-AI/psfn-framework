@@ -4,12 +4,13 @@
 
 This source-level audit reviewed PSFN at baseline commit `e6a9546051f4`. It confirmed nine first-pass findings: **1 Critical, 4 High, 3 Medium, and 1 Low**. The most serious issue allowed an anonymous network caller to enter Satellite Hub and Voxta conversation paths, select or predict sessions, invoke paid providers, and receive model output. Other findings covered remotely triggerable process termination and resource exhaustion, deployable weak credentials, unsafe standalone Garden browser authentication, conversation-data leakage, regular-expression denial of service, and a DNS-rebinding race.
 
-All nine source findings have remediations in the release-candidate branch. The remediation review also found and fixed additional denial-of-service and supply-chain weaknesses. Source status is therefore **remediated, pending merge and live private-environment validation**. It is not a claim that production has been deployed, rotated, penetration-tested, or certified.
+All nine source findings have remediations on `main` since 2026-12-24. The remediation review also found and fixed additional weaknesses; both lists are below. Source status is therefore **remediated and merged, pending live private-environment validation**. It is not a claim that production has been deployed, rotated, penetration-tested, or certified.
 
 | Item | Value |
 | --- | --- |
 | Audited baseline | `e6a9546051f4` |
-| Validated implementation head | `e8c63d33aba92a3f08d0e306fa3b6f156a0a4ce6` |
+| Validated implementation head, October | `e8c63d33aba92a3f08d0e306fa3b6f156a0a4ce6` |
+| Merged to `main` | 2026-12-24, pull request #695, merge commit `95f2efdbdaa2480544ea0e2507686772cdacdfe7` |
 | Primary findings | 1 Critical / 4 High / 3 Medium / 1 Low |
 | Tracker epic | `psfn-framework-zbbxj` |
 | Source certification | `psfn-framework-zbbxj.8` |
@@ -21,7 +22,7 @@ The review covered application trust boundaries in the TypeScript services, Pyth
 
 The audit used manual data-flow and authorization review, adversarial input analysis, configuration and secret tracing, dependency-vulnerability scans, and exploit-shaped unit, process, HTTP, WebSocket, filesystem, chart-render, and network-seam tests. It did not use production credentials or mutate a live deployment.
 
-Severity reflects a combination of exploitability, required access, confidentiality/integrity/availability impact, and blast radius. “Remediated” below means the control and a regression test are present in the release candidate; it does not mean the corresponding change is already on `main` or deployed.
+Severity reflects a combination of exploitability, required access, confidentiality/integrity/availability impact, and blast radius. “Remediated” below means the control and a regression test are present on `main`; it does not mean that a deployment already runs them. “Release candidate” and “assembled branch” name the branch that was merged with pull request #695.
 
 ## Primary findings
 
@@ -112,6 +113,43 @@ These items are not retroactively included in the original nine-finding severity
 
 Independent reviews of successive assembled candidates found AF-05 through AF-16; each finding was reproduced, assigned a blocking bead, remediated, and independently retested before this report was updated. The remediation review also closed credential-role alias and database-override bypasses, synchronized credential policy copies, refreshed stale security fixtures, and separated encoded transport limits from decoded media limits. These are defense-in-depth corrections within the primary findings rather than separately counted vulnerabilities.
 
+### Findings of the later reviews
+
+The reviews of the assembled candidate went on after PSFN-AF-16. What they found is listed here by its bead under `psfn-framework-zbbxj`, with the commits that fixed it. The severity is the priority of the bead (P0 critical, P1 high, P2 medium). The regression tests are part of the same commits.
+
+| Bead | Severity | Finding | What holds now | Commits |
+| --- | --- | --- | --- | --- |
+| `.24` | High | Remote image downloads had no limit once the headers had arrived, and the address that was checked was not the one that was used | One deadline covers the whole download, reading stops at 8 MiB, and the connection goes to the checked address | `d1c49532f` |
+| `.25` | High | The Voxta relay sent its long-lived token over plain HTTP and WebSocket to remote hosts | TLS is required outside loopback, for the derived audio socket too | `89606e0be`, `e7b515c0e` |
+| `.26` | Medium | Every ESPHome headpat started a provider call, without any limit | Bursts are merged, and no new work is admitted once the providers close | `951f31563` |
+| `.27` | Medium | The MCP client kept a connection pool for every address a host name ever had | One current and one draining pool | `998058efc` |
+| `.28` | High | API voice sockets had no limit for connections, sessions, audio or output | All four are finite, and pongs share the byte and frame budget of the output | `9a4021334` |
+| `.29` | Medium | An enrolled device could fill the Hub's memory with session histories | Byte limits per message, per session and for the whole Hub, and a limit for identifiers | `30c8382aa` |
+| `.30` | Critical | Without an API key, remote voice sockets were open to anybody, although other credentials were configured | A voice socket needs an unscoped credential; the insecure mode works on literal loopback addresses only | `4a16bc560` |
+| `.31` | Medium | Strangers who only opened the login page could lock administrators out | Login challenges are stateless and take no place from sessions | `feef2260b` |
+| `.32` | Medium | Companion UI and Garden telemetry sockets could grow their output without end | All of them write through one bounded sender, and a test fails when a new socket goes around it | `dc944e64d` |
+| `.33` | High | A foreign page could open the voice socket with an administrator's cookie | An upgrade with a cookie needs the exact trusted Origin and Host | `e11e0a1b5` |
+| `.34` | Medium | Closing the MCP client hung on a response nobody had read | The connection is closed by force at the deadline | `725c54b84` |
+| `.35` | High | Image providers could answer with data of any size, number and type | Limits apply before parsing and decoding, at most four images are taken, and errors carry no provider text | `026112e08` |
+| `.36` | Medium | A failed voice handshake kept its place for ever | Malformed, aborted and slow upgrades give it back | `e8a81a110` |
+| `.37` | Medium | Loosely written `Host` values passed the check for cookies | Only canonical values pass | `5da0336c2` |
+| `.38` | High | A broken Garden handshake left its upstream socket open | The proxy owns the upstream until the upgrade is complete | `e395df561` |
+| `.39` | High | A malformed request target or `Host` ended the gateway process, before any sign-in | Such a request is refused and the process goes on | `ceac60ba1` |
+| `.40` | High | ComfyUI and recovered images skipped the check, or came back unchecked when it failed | Every image is checked before it counts as delivered, and a refused one is withheld | `e663a610c` |
+| `.41` | High | An image provider could send a request that carried the API key to another host | The provider's origin is fixed, and redirects are refused | `7a09771d3` |
+| `.42` | Medium | Malformed input ended both Pi clients | It is contained, and the clients reconnect | `7734e0cea`, `e16e6343e` |
+| `.43` | High | Pi clients sent device credentials over plain WebSocket | TLS is required outside literal loopback | `7734e0cea`, `e16e6343e` |
+| `.44` | High | The Pi control API had no sign-in and did not look at `Host` and `Origin` | It has a credential of its own and accepts one exact Host and Origin | `7734e0cea` |
+| `.45` | High | The Pi control API had no limits | Bodies, deadlines, connections, provider calls and results are limited | `7734e0cea`, `5bed6c9bd` |
+| `.46` | High | A remote image counted as delivered before anybody had read it | Its bytes are fetched and checked first | `edec04a0b` |
+| `.47` | High | The OpenRouter image address was checked against itself | The key goes to the fixed OpenRouter origin only | `0c4ad1179` |
+| `.48` | High | Provider work went on after a Pi client had left, and the scan for hard-coded limits did not cover the Hub | Leaving cancels the work, its place stays taken until it has ended, and the scan covers the Hub | `5bed6c9bd` |
+| `.49` | High | Two decoders for the same Hub messages could drift apart | One shared decoder | `ea660882f` |
+| `.50` | High | A failed image could leave half an attempt on disk | An attempt becomes visible as a whole or not at all | `3368f26ed` |
+| `.51` | High | The function that sends the OpenRouter key accepted any address | It refuses every address but one, before the key is touched | `f4708d593` |
+| `.52` | High | Error text from the Hub went into the Pi client's log | Only fixed texts do; proven with real processes | `5bed6c9bd`, `e16e6343e` |
+| `.53` | High | Swapped folders, links and races could lead the image store outside its folder | Reads and writes hold on to the folder they opened, refuse links and never replace a foreign folder; a rollback is flushed to disk | `c4d70bfa6`, `61bf5cbd5`, `0e026562a` |
+
 ## Validation evidence
 
 The root validator reproduced implementation-agent claims on the assembled branch at `e8c63d33aba92a3f08d0e306fa3b6f156a0a4ce6`. Because the pre-PR gate and independent exact-head reviews must run after this report itself is committed, their final commit/result attestations are recorded on `psfn-framework-zbbxj.8` and the pull request rather than self-referentially embedded here.
@@ -129,7 +167,7 @@ The root validator reproduced implementation-agent claims on the assembled branc
 | Python dependencies | Frozen Python 3.11 sync, 221 Python tests on the assembled head, wheel/sdist build, and pinned OSV scan passed with 36 packages and zero findings |
 | .NET relay | Two locked restores, two builds with zero warnings/errors, two format checks, logger/artifact/microphone/build-contract harness, 92 authority cases, seven IPv4/IPv6 actual-process auth/Host/privacy tests, two online transitive NuGet scans, and locked self-contained `win-x64` single-file publish passed |
 | Repository dependency scan | Digest-pinned OSV-Scanner 2.4.0 scanned eight committed lockfiles and 1,366 resolved package records with zero known findings and no suppressions |
-| Final repository gate | Run once on the final committed pull-request head; exact result and SHA are recorded on `psfn-framework-zbbxj.8` and the pull request |
+| Final repository gate | Passed on the pull-request head `b7134cfd2`, whose tree is the tree of the merge commit; recorded on `psfn-framework-zbbxj.8` and the pull request |
 | Independent exact-head review | Standards, specification, adversarial, and scanner results are recorded on `psfn-framework-zbbxj.8` and the pull request after this report commit |
 
 ## Residual risk and required live validation
@@ -147,4 +185,4 @@ Until that evidence exists, operators should treat the candidate as source-remed
 
 ## Tracking and closure policy
 
-The implementation beads remain open or in progress until their commits land on `main`. Completion evidence is recorded on each bead, and the integrated certification bead is the dependency for the final pull request. This prevents a pushed branch or passing agent-local test from being misrepresented as shipped remediation.
+An implementation bead stays open until its commits are on `main`, so that a pushed branch or a passing local test is never taken for a shipped remediation. The beads of this audit were closed after the merge of 2026-12-24, each with its commits. The bead for the live validation, `psfn-framework-9yibw`, stays open.

@@ -93,8 +93,8 @@ export function resolveUnreportedAttemptCharge(input: {
   status: 'success' | 'failure';
   error: Error | undefined;
   reportedTokens: number;
-  /** The request's input token estimate, already capped to the context window. */
-  requestInputTokens: number | undefined;
+  /** The request's input token estimate, already capped to the context window; asked only when it is charged. */
+  requestInputTokens: (() => number) | undefined;
   outcome: UnreportedAttemptOutcome | undefined;
 }): UnreportedAttemptCharge | undefined {
   if (input.status !== 'failure' || !input.error || input.requestInputTokens === undefined) return undefined;
@@ -106,7 +106,7 @@ export function resolveUnreportedAttemptCharge(input: {
   }
   return {
     basis: 'input_bound',
-    inputTokens: Math.max(0, Math.ceil(input.requestInputTokens)),
+    inputTokens: Math.max(0, Math.ceil(input.requestInputTokens())),
     outputTokens: 0,
   };
 }

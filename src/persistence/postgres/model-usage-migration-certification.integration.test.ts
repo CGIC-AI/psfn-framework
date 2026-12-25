@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
 
-import { createPostgresPool } from '../postgres.js';
+import { createPostgresPool, ensurePostgresSchema, withPostgresClient } from '../postgres.js';
 import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../test-support/postgres-test-harness.js';
+import { POSTGRES_MODEL_USAGE_MIGRATIONS } from './migrations.js';
 import {
   certifyModelUsageMigrations,
   inspectModelUsageMigrationEvidence,
@@ -140,6 +141,31 @@ async function insertLegacyEvidenceCorpus(pool: Pool): Promise<void> {
         'legacy:legacy-estimate-null-cost'
       )
   `);
+}
+
+async function withMigratedLedger<T>(
+  events: number,
+  operation: (pool: Pool) => Promise<T>,
+): Promise<T> {
+  if (!harness) throw new Error('Postgres test harness is unavailable');
+  const { databaseUrl } = await harness.createDatabase();
+  const pool = createPostgresPool(databaseUrl, { allowExitOnIdle: true, max: 1 });
+  try {
+    await ensurePostgresSchema(pool, POSTGRES_MODEL_USAGE_MIGRATIONS);
+    await pool.query(`
+      INSERT INTO model_usage_events (
+        id, logical_call_id, recorded_at_ms, started_at_ms, day_key, month_key,
+        status, call_kind, call_type, purpose, session_id, provider, model, event_fingerprint
+      )
+      SELECT 'event-' || event, 'call-' || event, 1752300600000 + event, 1752300600000 + event,
+             '2025-07-12', '2025-07', 'success', 'chat', 'chat', 'conversation', 'session-' || event,
+             'openrouter', 'chat-model', 'fingerprint-' || event
+      FROM generate_series(1, $1::integer) AS event
+    `, [events]);
+    return await operation(pool);
+  } finally {
+    await pool.end();
+  }
 }
 
 describe('model usage migration certification', () => {
@@ -341,5 +367,69 @@ describe('model usage migration certification', () => {
     } finally {
       await pool.end();
     }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('reads no row of a migrated ledger at the next start, however long it is', async () => {
+    const readsOfTheNextStart = async (events: number): Promise<unknown> => (
+      await withMigratedLedger(events, async pool => await withPostgresClient(pool, async (client) => {
+        const reads = async (): Promise<{ scans: number; rows: number }> => {
+          const counted = await client.query<{ scans: string; rows: string }>(`
+            SELECT seq_scan + COALESCE(idx_scan, 0) AS scans, seq_tup_read + COALESCE(idx_tup_fetch, 0) AS rows
+            FROM pg_stat_xact_user_tables
+            WHERE relid = 'model_usage_events'::regclass
+          `);
+          return { scans: Number(counted.rows[0]?.scans), rows: Number(counted.rows[0]?.rows) };
+        };
+        const before = await reads();
+        for (const statement of POSTGRES_MODEL_USAGE_MIGRATIONS) await client.query(statement);
+        const after = await reads();
+        return { scans: after.scans - before.scans, rows: after.rows - before.rows };
+      }))
+    );
+
+    expect(await readsOfTheNextStart(3)).toEqual({ scans: 0, rows: 0 });
+    expect(await readsOfTheNextStart(3_000)).toEqual({ scans: 0, rows: 0 });
+  }, INTEGRATION_TIMEOUT_MS);
+
+  const ACCOUNTING_CHECK = 'model_usage_events_accounting_schema_version_check';
+  const ATTRIBUTION_CHECK = 'model_usage_events_attribution_schema_version_check';
+  it.each([
+    ['the accounting check is gone', `
+      ALTER TABLE model_usage_events DROP CONSTRAINT ${ACCOUNTING_CHECK};
+      UPDATE model_usage_events SET accounting_schema_version = 1 WHERE id = 'event-2';
+    `],
+    ['the accounting check was loosened under its old name', `
+      ALTER TABLE model_usage_events DROP CONSTRAINT ${ACCOUNTING_CHECK};
+      UPDATE model_usage_events SET accounting_schema_version = 1 WHERE id = 'event-2';
+      ALTER TABLE model_usage_events ADD CONSTRAINT ${ACCOUNTING_CHECK} CHECK (accounting_schema_version IN (1, 2));
+    `],
+    ['the accounting check was never validated', `
+      ALTER TABLE model_usage_events DROP CONSTRAINT ${ACCOUNTING_CHECK};
+      UPDATE model_usage_events SET accounting_schema_version = 1 WHERE id = 'event-2';
+      ALTER TABLE model_usage_events ADD CONSTRAINT ${ACCOUNTING_CHECK} CHECK (accounting_schema_version = 2) NOT VALID;
+    `],
+    ['the attribution check is gone', `
+      ALTER TABLE model_usage_events DROP CONSTRAINT ${ATTRIBUTION_CHECK};
+      UPDATE model_usage_events SET session_id = ' ' WHERE id = 'event-2';
+    `],
+    ['the attribution version may be empty', `
+      ALTER TABLE model_usage_events ALTER COLUMN attribution_schema_version DROP NOT NULL;
+      UPDATE model_usage_events SET attribution_schema_version = NULL, session_id = ' ' WHERE id = 'event-2';
+    `],
+  ])('repairs old rows again while %s', async (_state, changeByHand) => {
+    await withMigratedLedger(3, async (pool) => {
+      await pool.query(changeByHand);
+
+      await ensurePostgresSchema(pool, POSTGRES_MODEL_USAGE_MIGRATIONS);
+
+      const session = changeByHand.includes('session_id') ? 'unknown' : 'session-2';
+      expect((await pool.query(`
+        SELECT session_id, accounting_schema_version, attribution_schema_version
+        FROM model_usage_events
+        ORDER BY id
+      `)).rows).toEqual(['session-1', session, 'session-3'].map(session_id => (
+        { session_id, accounting_schema_version: 2, attribution_schema_version: 1 }
+      )));
+    });
   }, INTEGRATION_TIMEOUT_MS);
 });

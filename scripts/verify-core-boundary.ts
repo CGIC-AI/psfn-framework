@@ -77,6 +77,7 @@ export const HOST_ONLY_PREFIXES = Object.freeze([
   'core/cogsec/intake/durable-admission.ts',
   'core/cogsec/intake/post-escalation-incidents.ts',
   'core/cogsec/intake/screening.ts',
+  'core/cogsec/intake/shadow-release.ts',
   'core/cogsec/intake/sink-gate-incidents.ts',
   'core/cogsec/intake/sink-gates.ts',
   'core/cogsec/intake/scanners/',

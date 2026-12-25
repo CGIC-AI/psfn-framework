@@ -70,10 +70,9 @@ export interface WikiToolDeps {
   worldNotes?: WorldNotesLibrary;
   /**
    * Content-addressed CogSec admission for wiki documents
-   * (psfn-framework-1fjvm.2). Wired, no document body, summary, or preview
-   * leaves this tool until its exact canonical bytes are admitted. Absent, the
-   * tool behaves exactly as before. A gate that only observes sees what is
-   * read and withholds nothing.
+   * (psfn-framework-1fjvm.2). Unless it only observes, no document body, summary,
+   * or preview leaves this tool until its exact canonical bytes are admitted.
+   * Absent, the tool behaves exactly as before.
    */
   admissionGate?: WikiAdmissionGate;
 }
@@ -194,8 +193,6 @@ function withheldWikiDocument(
 export function createWikiTool(store: WikiStorePort, deps: WikiToolDeps): SubstrateAgentTool {
   const semanticSearch = deps.semanticSearch;
   const admissionGate = deps.admissionGate;
-  // `list` and `search` read every document once more, for the verdict alone.
-  const withholdingGate = admissionGate?.observesOnly ? undefined : admissionGate;
   const tool: SubstrateAgentTool = {
     name: 'wiki',
     label: 'wiki',
@@ -275,6 +272,8 @@ export function createWikiTool(store: WikiStorePort, deps: WikiToolDeps): Substr
       toolCallId: string,
       params: WikiToolParams = {},
     ): Promise<AgentToolResult<{ isError?: boolean }>> => {
+      // `list` and `search` read every document once more, for the verdict alone.
+      const withholdingGate = admissionGate?.observesOnly ? undefined : admissionGate;
       let action: WikiAction = 'list';
       try {
         action = normalizeAction(params);

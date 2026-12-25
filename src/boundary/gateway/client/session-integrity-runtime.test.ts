@@ -3,14 +3,19 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { JournalEntry } from '../../../core/session/types.js';
 import {
   buildSessionHmacKeyring,
   signJournalEntry,
   type SessionHmacKeyring,
 } from '../../../persistence/journals/journal-utils.js';
-import { GatewayClientSessionIntegrityRuntime } from './session-integrity-runtime.js';
+import type { SessionIntegrityProvider } from '../../../persistence/sessions/store.js';
+import { SESSION_INTEGRITY_VERIFY_CACHE_MAX_ENTRIES } from '../session-integrity-worker-source.js';
+import {
+  GatewayClientSessionIntegrityRuntime,
+  type SessionIntegritySyncRequest,
+} from './session-integrity-runtime.js';
 
 /**
  * psfn-framework-ebjki regression: the synchronous session-integrity bridge
@@ -59,6 +64,7 @@ const JUST_OVER_RESPONSE_LIMIT_CHARACTERS = 23_000;
 const SEVERAL_HUNDRED_KIB_CHARACTERS = 120_000;
 const BURST_SIGN_REQUESTS = 2_000;
 const SESSION_INTEGRITY_RPC_TIMEOUT_MS = 5_000;
+const TALK = 'api:whole-conversation';
 
 function moduleUrl(relativePath: string): string {
   return new URL(relativePath, import.meta.url).href;
@@ -158,5 +164,67 @@ describe('GatewayClientSessionIntegrityRuntime over a real gateway socket', () =
       expect(signed._hmac).toBe(signJournalEntry(entry, keyring, previousHmac)._hmac);
       previousHmac = signed._hmac ?? null;
     }
+  });
+});
+
+describe('finished checks of GatewayClientSessionIntegrityRuntime', () => {
+  function countChecks() {
+    const asked = vi.fn((_method: string, params: Record<string, unknown>) => (
+      { verified: true, observedHmac: (params.entry as JournalEntry)._hmac }
+    ));
+    const provider = new GatewayClientSessionIntegrityRuntime({ endpoint: null, rpcTimeoutMs: 1_000 })
+      .createProvider(asked as SessionIntegritySyncRequest);
+    return { asked, provider };
+  }
+
+  function line(id: number, other: Record<string, unknown> = {}): JournalEntry {
+    return {
+      type: 'message', id, channelId: TALK, role: 'user', content: 'text', timestamp: 1_000, _hmac: `hmac-${id}`, ...other,
+    } as JournalEntry;
+  }
+
+  function checkAll(provider: SessionIntegrityProvider, lineCount: number): void {
+    for (let id = 1; id <= lineCount; id += 1) provider.verify(line(id), id > 1 ? `hmac-${id - 1}` : null);
+  }
+
+  it('asks once for every line of a long conversation that is read again and again', () => {
+    const { asked, provider } = countChecks();
+
+    checkAll(provider, 9_055);
+    checkAll(provider, 9_055);
+
+    expect(asked).toHaveBeenCalledTimes(9_055);
+  });
+
+  it('asks again for a line that differs in anything, or stands behind another one', () => {
+    const { asked, provider } = countChecks();
+    const checks: Array<[JournalEntry, string | null]> = [
+      [line(1), 'hmac-0'],
+      [line(1), 'hmac-9'],
+      [line(1), ''],
+      [line(1), null],
+      [line(1, { content: 'other text' }), 'hmac-0'],
+      [line(1, { _hmac: 'hmac-9' }), 'hmac-0'],
+      [line(1, { _hmacKeyVersion: 'v2' }), 'hmac-0'],
+      [line(1, { authorId: null }), 'hmac-0'],
+      [line(1, { surprise: true }), 'hmac-0'],
+    ];
+
+    for (const [entry, previousHmac] of [...checks, ...checks]) provider.verify(entry, previousHmac);
+
+    expect(asked.mock.calls.map(([, params]) => [params.entry, params.previousHmac])).toEqual(checks);
+  });
+
+  it('forgets the check that was not needed for longest when it has too many', () => {
+    const { asked, provider } = countChecks();
+    checkAll(provider, SESSION_INTEGRITY_VERIFY_CACHE_MAX_ENTRIES);
+    provider.verify(line(1), null);
+    provider.verify(line(1), 'one more');
+    asked.mockClear();
+
+    provider.verify(line(1), null);
+    expect(asked).not.toHaveBeenCalled();
+    provider.verify(line(2), 'hmac-1');
+    expect(asked).toHaveBeenCalledTimes(1);
   });
 });

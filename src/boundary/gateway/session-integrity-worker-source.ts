@@ -6,7 +6,7 @@ import {
 } from './transport-flow-limits.js';
 import { GATEWAY_RPC_MAX_FRAME_BYTES } from './transport-framing.js';
 
-export const SESSION_INTEGRITY_VERIFY_CACHE_MAX_ENTRIES = 4_096;
+export const SESSION_INTEGRITY_VERIFY_CACHE_MAX_ENTRIES = 65_536;
 
 export const SESSION_INTEGRITY_WORKER_SOURCE = `
 const net = require('node:net');

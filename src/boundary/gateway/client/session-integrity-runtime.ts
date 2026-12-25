@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { JSONRPCErrorException } from 'json-rpc-2.0';
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import type { JournalEntry } from '../../../core/session/types.js';
@@ -191,30 +192,10 @@ function decodeWorkerReply<T>(reply: unknown, method: string): T {
   return rpcResponse.result as T;
 }
 
+/**
+ * One line after one predecessor. The whole line counts, also what the types do
+ * not know: any other line has to be checked for itself.
+ */
 function buildVerifyCacheKey(entry: JournalEntry, previousHmac: string | null): string {
-  return JSON.stringify({
-    previousHmac,
-    type: entry.type,
-    id: entry.id,
-    channelId: entry.channelId,
-    role: entry.role ?? null,
-    content: entry.content ?? null,
-    authorId: entry.authorId ?? null,
-    authorName: entry.authorName ?? null,
-    timestamp: entry.timestamp,
-    discordMessageId: entry.discordMessageId ?? null,
-    metadata: entry.metadata ?? null,
-    originChannelId: entry.originChannelId ?? null,
-    channelVisibility: entry.channelVisibility ?? null,
-    summary: entry.summary ?? null,
-    coveredUpTo: entry.coveredUpTo ?? null,
-    marker: entry.marker ?? null,
-    tombstoneTargetType: entry.tombstoneTargetType ?? null,
-    tombstoneTargetId: entry.tombstoneTargetId ?? null,
-    tombstoneAction: entry.tombstoneAction ?? null,
-    tombstoneActor: entry.tombstoneActor ?? null,
-    tombstoneReason: entry.tombstoneReason ?? null,
-    _hmac: entry._hmac ?? null,
-    _hmacKeyVersion: entry._hmacKeyVersion ?? null,
-  });
+  return createHash('sha256').update(JSON.stringify([previousHmac, entry])).digest('base64');
 }

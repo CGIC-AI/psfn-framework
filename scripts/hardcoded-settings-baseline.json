@@ -2090,7 +2090,7 @@
     {
       "file": "src/boundary/gateway/session-integrity-worker-source.ts",
       "name": "SESSION_INTEGRITY_VERIFY_CACHE_MAX_ENTRIES",
-      "value": "4_096"
+      "value": "65_536"
     },
     {
       "file": "src/boundary/gateway/shard-workload-registrar.ts",

@@ -99,6 +99,8 @@ export interface AgentInvocationMutableState {
   turnStartMessageIndex: number | null;
   /** A call to one of these that the model writes as text is not shown to anybody. */
   registeredToolNames: readonly string[];
+  /** What the first run wrote, once it has ended. Any other run corrects it. */
+  firstReply?: string;
 }
 
 export interface AgentInvocationResult {
@@ -839,6 +841,7 @@ export async function invokeAgentForTurn(input: {
   firstTokenAt = providerFirstOutputAt;
 
   responseText = runtime.extractResponseText();
+  mutableState.firstReply = responseText;
   const runtimeContradictionDetection = detectRuntimeDatetimeContradiction(
     buildRuntimeDatetimeDetectionContext({
       plan: turnSnapshot.plan,

@@ -602,14 +602,14 @@ export function noteWorkOfCalledOffTurn(turnMessages: AgentMessage[]): string | 
   );
 }
 
-/** A script of hers is one call. What it did are the calls inside, also where it broke off after them. */
+/** A script of hers is one call. What it did are the calls inside, and it is worth a word itself only where it broke off. */
 function listWorkOfToolCall({ toolName, isError, details }: TurnRecordToolCall): Array<{ name: string; end: string }> {
   const inner = isRecord(details) && Array.isArray(details.innerCalls)
-    ? details.innerCalls as CodeModeInnerToolCallSummary[]
+    ? (details.innerCalls as CodeModeInnerToolCallSummary[])
+      .map(({ tool, ok, withheld }) => ({ name: tool, end: ok || withheld ? '' : ' (failed)' }))
     : [];
-  return inner.length > 0
-    ? inner.map(({ tool, ok, withheld }) => ({ name: tool, end: ok || withheld ? '' : ' (failed)' }))
-    : [{ name: toolName, end: isError ? ' (failed)' : isError === undefined ? ' (unfinished)' : '' }];
+  if (inner.length > 0 && isError === false) return inner;
+  return [...inner, { name: toolName, end: isError ? ' (failed)' : isError === undefined ? ' (unfinished)' : '' }];
 }
 
 export function accumulateTurnUsage(messages: AgentMessage[], contextWindow: number): TurnUsage {

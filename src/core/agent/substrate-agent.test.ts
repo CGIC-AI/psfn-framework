@@ -7790,7 +7790,10 @@ describe('a turn that somebody calls off', () => {
     expect(sessionManager.recordTurn.mock.calls[0][0].assistantMessage.content).toBe('I write it down.');
   });
 
-  it('leaves what a corrected attempt had done when she is stopped in it', async () => {
+  it.each([
+    ['on a page, which is shown no attempt but the first', { routing: ON_A_PAGE }, 'I write it down.'],
+    ['on another channel', {}, 'It is written, and now —'],
+  ])('leaves what a corrected attempt had done when she is stopped in it %s', async (_where, where, words) => {
     const script: ScriptedMessage[] = [
       { words: 'I write it down. <tool_call>garden_ledger({"text":"seeds"})</tool_call>' },
       { calls: 'garden_ledger' },
@@ -7803,14 +7806,14 @@ describe('a turn that somebody calls off', () => {
     const called = new AbortController();
     runRealPrompt();
     runRealPrompt();
-    const turn = agent.handleMessage(makeMessage({ routing: ON_A_PAGE }), undefined, { signal: called.signal });
+    const turn = agent.handleMessage(makeMessage(where), undefined, { signal: called.signal });
     await vi.waitFor(() => { expect(prompts).toHaveLength(3); });
     called.abort('client_disconnected');
     agent.abort('msg-1');
 
     await expect(turn).rejects.toThrow('abort');
     expect(sessionManager.recordToolObservation).toHaveBeenCalledOnce();
-    expect(sessionManager.recordAssistantMessage.mock.calls.map((call: unknown[]) => call[1])).toEqual(['It is written, and now —']);
+    expect(sessionManager.recordAssistantMessage.mock.calls.map((call: unknown[]) => call[1])).toEqual([words]);
     expect(sessionManager.appendContextSystemNote.mock.calls.map((call: unknown[]) => call[1])).toEqual([
       'That turn was cut short. By then you had used: garden_ledger. What this did stays done.',
     ]);

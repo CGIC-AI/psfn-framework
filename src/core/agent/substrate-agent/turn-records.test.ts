@@ -2030,7 +2030,7 @@ describe('what a turn that somebody ended had done with her tools', () => {
       .toBe('That turn was cut short. By then you had used: memory, schedule. What this did stays done.');
     expect(noteWorkOfCalledOffTurn(script(true, [
       { tool: 'memory', ok: true }, { tool: 'wiki', ok: false, withheld: true }, { tool: 'mail', ok: false },
-    ]))).toBe('That turn was cut short. By then you had used: memory, wiki, mail (failed). What this did stays done.');
+    ]))).toBe('That turn was cut short. By then you had used: memory, wiki, mail (failed), execute (failed). What this did stays done.');
     expect(noteWorkOfCalledOffTurn(script(true, [])))
       .toBe('That turn was cut short. By then you had used: execute (failed). What this did stays done.');
   });

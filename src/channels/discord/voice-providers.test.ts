@@ -10,9 +10,9 @@ import { createPcm16leMonoConverter } from '../../primitives/voice/audio.js';
 import { createSpeechServerSttConnector, createSpeechServerTtsConnector } from '../../primitives/voice/connectors/speech-server.js';
 import { mixToPcm, voice } from '../../primitives/voice/connectors/stt/generated-audio.test-support.js';
 import { resolveVoiceReliabilityBudgets } from '../../primitives/voice/policy/reliability.js';
-import { DEFAULT_VOICE_SECURITY_LIMITS } from '../../primitives/voice/policy/security.js';
+import { DEFAULT_VOICE_SECURITY_LIMITS, resolveVoiceSecurityLimits } from '../../primitives/voice/policy/security.js';
 import { EventBus } from '../../shared/event-bus.js';
-import type { ActiveVoiceTurn, VoiceTurnRuntimeContext } from './voice-types.js';
+import { MAX_REPLY_PAUSE_MS, MAX_TURN_PCM_BYTES, type ActiveVoiceTurn, type VoiceTurnRuntimeContext } from './voice-types.js';
 import {
   cancelVoiceTurnResources,
   decodeOpusToPcmStream,
@@ -60,8 +60,8 @@ function tone(hz: number, seconds: number): Buffer {
 /** A player that plays into a list of opus packets instead of a Discord call. */
 function recordingPlayer(): { player: AudioPlayer; packets: Buffer[]; resources: AudioResource[] } {
   const player = createAudioPlayer({
-    // 400 as in DiscordVoiceRuntime; voice.test.ts checks it there.
-    behaviors: { maxMissedFrames: 400, noSubscriber: NoSubscriberBehavior.Play },
+    // As in DiscordVoiceRuntime; voice.test.ts checks it there.
+    behaviors: { maxMissedFrames: MAX_REPLY_PAUSE_MS / 20, noSubscriber: NoSubscriberBehavior.Play },
   });
   const packets: Buffer[] = [];
   const resources: AudioResource[] = [];
@@ -218,6 +218,57 @@ describe('Discord voice with our own speech server', () => {
 
     // 0.6 s are 30 packets. The player fills the gap with silence, which is three bytes each.
     expect(packets.filter(packet => packet.length > 3).length).toBeGreaterThan(27);
+  });
+
+  it('does not begin the reply again when the server dies after the first sentence', async () => {
+    let requests = 0;
+    const url = await speechServer((request, response) => {
+      request.resume();
+      requests += 1;
+      response.writeHead(200, { 'content-type': 'audio/pcm', 'x-sample-rate': '24000' });
+      response.write(tone(440, 0.6));
+      setTimeout(() => response.destroy(), 100);
+    });
+    const { player, packets } = recordingPlayer();
+    const { runtime, turn } = voiceRuntime(player);
+
+    await expect(playWithTtsConnector(
+      runtime, createSpeechServerTtsConnector({ url, model: 'omnivoice', voice: 'v' }), 'Yes. That is a long story.', turn,
+    )).rejects.toMatchObject({ voiceStage: 'tts', voiceCode: 'VOICE_SPEECH_BROKE_OFF' });
+
+    expect(requests).toBe(1);
+    // What had arrived is heard to its end: 0.6 s are 30 packets.
+    const heard = packets.filter(packet => packet.length > 3).length;
+    expect(heard).toBeGreaterThan(27);
+    expect(heard).toBeLessThan(33);
+  });
+
+  it('hears a turn of several minutes, and refuses one without end', async () => {
+    const second = Buffer.alloc(48_000 * 4, 1);
+    const hear = async (seconds: number): Promise<number> => {
+      const { runtime, turn } = voiceRuntime(recordingPlayer().player, {
+        securityLimits: resolveVoiceSecurityLimits({ maxPcmBytes: MAX_TURN_PCM_BYTES }),
+        decodeOpusToPcmStream: () => Readable.from(Array<Buffer>(seconds).fill(second)),
+        sttConnector: fromPartial({
+          startStream: async () => {
+            const over = Promise.withResolvers<void>();
+            return {
+              writeAudio: async () => undefined,
+              endInput: async () => { over.resolve(); },
+              cancel: async () => { over.resolve(); },
+              transcripts: (async function* () {
+                await over.promise;
+                yield { type: 'final' as const, text: 'A long story.' };
+              })(),
+            };
+          },
+        }),
+      });
+      return (await transcribeOpusStream(runtime, Readable.from([]), turn)).pcmBytes / second.length;
+    };
+
+    await expect(hear(200)).resolves.toBe(200);
+    await expect(hear(241)).rejects.toThrow('voice.pcm exceeds safety limit');
   });
 
   it('encodes a long reply while it plays, not all at once', async () => {

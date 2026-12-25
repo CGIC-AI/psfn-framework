@@ -144,8 +144,14 @@ From this she learns
   instead, and the names of her motions.
 
 A page without a `screen` gets the short form: the person sees her body now, and
-she can wave or smile. A satellite may not follow `embody`, so she is told to
-read in the result which screens did.
+she can wave or smile.
+
+A satellite draws her in its own way, and one behind the Hub never receives
+`embodiment.action`. There she learns where the device stands, that her face can
+follow her feelings (only if the satellite has the scope `emotion`), and that
+`embody` reaches only the screens that follow it. She gets no names of motions
+there and is not told to answer with a movement alone, because nobody might ever
+see it.
 
 A page whose replies are read aloud (`speech.v1`) has her write words that can be
 spoken.

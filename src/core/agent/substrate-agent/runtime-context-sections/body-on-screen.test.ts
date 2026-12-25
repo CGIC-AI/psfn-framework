@@ -130,18 +130,20 @@ describe('what she reads about her body on a screen', () => {
     ].join('\n'));
   });
 
-  it('puts her into the room of a satellite device and leaves its name to its own section', () => {
-    expect(block(onDevice(), { motions: MOTIONS })).toBe([
+  // A device may never hear of `embody`: a promise of motions, or a nod in place of an answer, would be lost there.
+  it('puts her into the room of a satellite device and promises her nothing that it may not do', () => {
+    expect(block(onDevice({ telemetryScopes: ['status', 'emotion'] }), { motions: MOTIONS })).toBe([
       '<runtime_body_on_screen>',
       '[Your body on a screen]',
       'Your body is on a screen right now: the satellite device this message comes from. It stands in its place: while you are on it, you are in that room.',
-      'By itself your face follows what you feel. With embody you can decide instead, for a moment or longer, and let go again: expression, gesture, gaze, pose, ears, tail, backdrop, light, and a motion of yours by name.',
-      'Motions that play once: stretch, big-wave.',
-      'Motions that go on while you hold them: slow-dance.',
-      'Not every device follows embody; its answer names the screens that did.',
-      ASK,
+      'The device is told what you feel, so your face there can follow your feelings by itself.',
+      'With embody you reach only the screens that follow it, and not every device does. Its answer says which ones were connected.',
       '</runtime_body_on_screen>',
     ].join('\n'));
+  });
+
+  it('does not say that a device knows her feelings when they are kept from it', () => {
+    expect(block(onDevice({ telemetryScopes: ['status'] }))).not.toContain('feel');
   });
 
   const room = 'It stands in its place: while you are on it, you are in that room.';

@@ -48,13 +48,26 @@ function describePage({ form, shot, backdrop, light, figure }: CompanionScreen):
   ];
 }
 
-/** Its name and where it stands are in the satellite section already. */
-function describeDevice({ mobility, staticLocationLabel, placeId }: SatelliteRoutingMetadata): string {
-  const device = 'Your body is on a screen right now: the satellite device this message comes from.';
-  if (mobility === 'mobile' || mobility === 'portable') return `${device} It travels, so it is not bound to a room.`;
+function describePlace({ mobility, staticLocationLabel, placeId }: SatelliteRoutingMetadata): string {
+  if (mobility === 'mobile' || mobility === 'portable') return ' It travels, so it is not bound to a room.';
   return mobility === 'static' || staticLocationLabel || placeId
-    ? `${device} It stands in its place: while you are on it, you are in that room.`
-    : device;
+    ? ' It stands in its place: while you are on it, you are in that room.'
+    : '';
+}
+
+/**
+ * Its name and where it stands are in the satellite section already. A device
+ * draws her in its own way, and one behind the Hub never hears of `embody`. So
+ * she must not count on a motion there, nor answer with nothing but a nod.
+ */
+function describeDevice(device: SatelliteRoutingMetadata): string[] {
+  return [
+    `Your body is on a screen right now: the satellite device this message comes from.${describePlace(device)}`,
+    ...(device.telemetryScopes.includes('emotion')
+      ? ['The device is told what you feel, so your face there can follow your feelings by itself.']
+      : []),
+    'With embody you reach only the screens that follow it, and not every device does. Its answer says which ones were connected.',
+  ];
 }
 
 function describeControl(motions: readonly AvatarMotion[]): string[] {
@@ -78,7 +91,6 @@ export function buildBodyOnScreenContextBlock({ message, canEmbody, avatarMotion
   if (!canEmbody || !isHerBodyShown(message)) return '';
   const { companionUiPage, satellite } = message.routing ?? {};
   const screen = companionUiPage?.screen;
-  const motions = screen?.figure === 'file' ? [] : avatarMotions?.list() ?? [];
   const ask = 'When you want to wave, nod, smile or look at them, do it with embody instead of describing it or saying you cannot. '
     + 'When nothing needs saying, the movement can be your whole answer: call response_control with no_reply after it.';
   return wrapPromptSectionXml({
@@ -86,14 +98,13 @@ export function buildBodyOnScreenContextBlock({ message, canEmbody, avatarMotion
     content: [
       '[Your body on a screen]',
       ...(screen
-        ? [...describePage(screen), ...describeControl(motions), ask]
+        ? [
+          ...describePage(screen),
+          ...describeControl(screen.figure === 'file' ? [] : avatarMotions?.list() ?? []),
+          ask,
+        ]
         : satellite
-          ? [
-            describeDevice(satellite),
-            ...describeControl(motions),
-            'Not every device follows embody; its answer names the screens that did.',
-            ask,
-          ]
+          ? describeDevice(satellite)
           : [`The Participant sees your body on their screen right now. ${ask}`]),
     ].join('\n'),
   });

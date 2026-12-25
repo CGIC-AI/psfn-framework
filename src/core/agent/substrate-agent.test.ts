@@ -2824,7 +2824,7 @@ describe('SubstrateAgent.handleMessage', () => {
     expect(section?.content).toContain('Shared mindspace: Shared Living Room (virtual twin of Living Room)');
   });
 
-  it('tells her how a page shows her and which motions of her avatar she can call', async () => {
+  it('tells her how a page shows her and which motions she can call there, and promises her none on a device', async () => {
     const sessionManager = fromAny(makeMockSessionManager());
     const agent = new SubstrateAgent(new EventBus(), makeMockLLMProvider(), sessionManager, 'test', makeConfig());
     agent.registerTool(fromAny(createEmbodyTool({
@@ -2845,13 +2845,30 @@ describe('SubstrateAgent.handleMessage', () => {
       },
     }));
 
-    const record = sessionManager.recordTurn.mock.calls[0]?.[0];
-    const section = record?.observability?.snapshot?.promptContext?.runtimeContextSections
+    await agent.handleMessage(makeMessage({
+      id: 'msg-seen-on-device',
+      routing: {
+        source: 'satellite',
+        satellite: fromPartial({
+          satelliteId: 'desk-lamp', satelliteDisplayName: 'Desk Lamp', endpointId: 'display', endpointDisplayName: 'Display',
+          claimType: 'room-display', sessionId: 'evening', mobility: 'static', promptChannelType: 'room_satellite',
+          capabilities: { advertised: [], registryMax: [], effective: ['text', 'avatar'], policyDenied: [] },
+          telemetryScopes: ['emotion'],
+        }),
+      },
+    }));
+
+    const sectionOfTurn = (turn: number) => sessionManager.recordTurn.mock.calls[turn]?.[0]
+      ?.observability?.snapshot?.promptContext?.runtimeContextSections
       ?.find((candidate: { id: string }) => candidate.id === 'runtime_body_on_screen');
-    expect(section?.content).toContain("Your body is on a screen right now: the Participant's tablet.");
-    expect(section?.content).toContain('In the picture: all of you, down to your feet.');
-    expect(section?.content).toContain('Motions that go on while you hold them: slow-dance.');
-    expect(section?.scopeProvenance?.producer).toBe('runtime-context.body-on-screen');
+    const page = sectionOfTurn(0);
+    expect(page?.content).toContain("Your body is on a screen right now: the Participant's tablet.");
+    expect(page?.content).toContain('In the picture: all of you, down to your feet.');
+    expect(page?.content).toContain('Motions that go on while you hold them: slow-dance.');
+    expect(page?.scopeProvenance?.producer).toBe('runtime-context.body-on-screen');
+    const device = sectionOfTurn(1);
+    expect(device?.content).toContain('Your body is on a screen right now: the satellite device this message comes from.');
+    expect(device?.content).not.toContain('slow-dance');
   });
 
   it('uses canonical contact key for continuity indexing and context lookup', async () => {

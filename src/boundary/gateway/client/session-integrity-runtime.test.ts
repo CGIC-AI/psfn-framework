@@ -1,20 +1,27 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { runInThisContext } from 'node:vm';
+import { Worker, type MessagePort } from 'node:worker_threads';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { JournalEntry } from '../../../core/session/types.js';
 import { createFilesystemSessionArchivePort } from '../../../persistence/journals/journal/port.js';
 import {
   buildSessionHmacKeyring,
   signJournalEntry,
+  verifyJournalEntryIntegrity,
   type SessionHmacKeyring,
 } from '../../../persistence/journals/journal-utils.js';
 import type { SessionIntegrityProvider } from '../../../persistence/sessions/store.js';
 import { SessionJournalRuntime } from '../../../persistence/sessions/store/journal-runtime.js';
 import type { SessionIntegrityFailureEvent } from '../../../shared/contracts/session-integrity.js';
-import { SESSION_INTEGRITY_VERIFY_CACHE_MAX_ENTRIES } from '../session-integrity-worker-source.js';
+import {
+  SESSION_INTEGRITY_VERIFY_CACHE_MAX_ENTRIES,
+  SESSION_INTEGRITY_WORKER_SOURCE,
+} from '../session-integrity-worker-source.js';
 import { GATEWAY_RPC_MAX_FRAME_BYTES } from '../transport-framing.js';
 import {
   GatewayClientSessionIntegrityRuntime,
@@ -31,7 +38,9 @@ import {
  * The gateway side runs in a child process because `sign`/`verify` block this
  * thread in `Atomics.wait`. It uses the real NDJSON socket server, the real
  * `session.hmac.*` handlers and the real limits of a connection; this side uses
- * the real runtime and worker. A line may tell it to fail once.
+ * the real runtime and worker. A line may tell it to fail once, or to stand
+ * still: then it takes everything from that line on at once, when a signature is
+ * asked for the second time.
  */
 const GATEWAY_CHILD_SOURCE = `
 (async () => {
@@ -61,13 +70,19 @@ const GATEWAY_CHILD_SOURCE = `
       () => conn.destroy(),
     );
     conn.on('close', () => work.close());
+    let waiting = null;
     conn.onMessage((message, bytes) => {
       const content = message.params?.entry?.content;
       if (failures.delete(content)) {
         if (content === env.HANG_UP_ONCE) conn.destroy();
         return;
       }
-      work.accept(message, bytes, 'request');
+      if (content === env.STAND_STILL) waiting ??= [];
+      const frames = waiting ?? [];
+      frames.push([message, bytes]);
+      if (waiting && frames.filter(([{ method }]) => method === 'session.hmac.sign').length < 2) return;
+      waiting = null;
+      for (const [frame, size] of frames) work.accept(frame, size, 'request');
     });
   });
   server.once('listening', () => process.stdout.write('ready\\n'));
@@ -88,6 +103,7 @@ const SESSION_INTEGRITY_RPC_TIMEOUT_MS = 5_000;
 const TALK = 'api:whole-conversation';
 const HANG_UP_ONCE = 'hang up once';
 const STAY_SILENT_ONCE = 'stay silent once';
+const STAND_STILL = 'stand still';
 
 function moduleUrl(relativePath: string): string {
   return new URL(relativePath, import.meta.url).href;
@@ -102,6 +118,7 @@ function startGatewayChild(socketPath: string): Promise<ChildProcess> {
       SESSION_HMAC_TEST_KEY: TEST_HMAC_KEY,
       HANG_UP_ONCE,
       STAY_SILENT_ONCE,
+      STAND_STILL,
       TRANSPORT_MODULE_URL: moduleUrl('../transport.ts'),
       SESSION_HMAC_MODULE_URL: moduleUrl('../methods/session-hmac.ts'),
       CONNECTION_WORK_MODULE_URL: moduleUrl('../server/connection-work.ts'),
@@ -143,6 +160,8 @@ describe('GatewayClientSessionIntegrityRuntime over a real gateway socket', () =
     const started = new GatewayClientSessionIntegrityRuntime({
       endpoint: { kind: 'unix', socketPath },
       rpcTimeoutMs,
+      signMaxRetries: 3,
+      signRetryBaseDelayMs: 1,
     });
     startedRuntimes.push(started);
     return started;
@@ -247,29 +266,33 @@ describe('GatewayClientSessionIntegrityRuntime over a real gateway socket', () =
       } catch (error) {
         talk = error;
       }
-      return { result: { talk, incidents }, singleChecks: singleChecks.mock.calls.length };
+      return {
+        result: { talk, incidents },
+        checkedAlone: singleChecks.mock.calls.map(([, { entry }]) => (entry as JournalEntry).id),
+      };
     }
 
     it('does not wait for every line', () => {
-      const { result, singleChecks } = load(signTalk(), startRuntime());
+      const { result, checkedAlone } = load(signTalk(), startRuntime());
 
       expect(result).toEqual({
         talk: { contents: Array.from({ length: 300 }, (_, index) => `line ${index}`), lastHmac: expect.any(String) },
         incidents: [],
       });
-      expect(singleChecks).toBe(0);
+      // The first line of a file shows that the gateway answers.
+      expect(checkedAlone).toEqual([1, FIRST_FILE_LINES + 1]);
     });
 
     it.each([0, 1, 127, 128, 199, 200, 299])('fences and reports a changed line %i as single checks do', (index) => {
       const lines = signTalk();
       lines[index] = lines[index]!.replace(`line ${index}`, 'another text');
 
-      const { result, singleChecks } = load(lines, startRuntime());
+      const { result, checkedAlone } = load(lines, startRuntime());
 
       expect(result).toEqual(load(lines, startRuntime(), false).result);
       expect(result.incidents).toMatchObject([{ firstFailedEntryId: index + 1 }]);
       // Only a check of its own may condemn a line.
-      expect(singleChecks).toBe(1);
+      expect(new Set(checkedAlone)).toEqual(new Set([1, FIRST_FILE_LINES + 1, index + 1]));
     });
 
     it.each([0, 127, 128, 199, 200, 299])('treats a broken line %i as single checks do', (index) => {
@@ -294,22 +317,103 @@ describe('GatewayClientSessionIntegrityRuntime over a real gateway socket', () =
     ])('goes on line by line when the gateway $gateway', ({ content }) => {
       const lines = signTalk(new Map([[150, { content }]]));
 
-      const { result, singleChecks } = load(lines, startRuntime(1_000));
+      const { result, checkedAlone } = load(lines, startRuntime(1_000));
 
       expect(result).toEqual(load(lines, startRuntime(), false).result);
       expect(result.incidents).toEqual([]);
-      expect(singleChecks).toBeGreaterThan(0);
-      expect(singleChecks).toBeLessThan(FIRST_FILE_LINES);
+      expect(checkedAlone).toContain(151);
+      expect(checkedAlone.length).toBeLessThan(FIRST_FILE_LINES);
+    });
+
+    it.each([0, 150])('keeps the connection for the next message when the gateway stands still from line %i on', (index) => {
+      const lines = signTalk(new Map([[index, { content: STAND_STILL }]]));
+      const standing = startRuntime(500);
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        expect(load(lines, standing).result.talk).toBeInstanceOf(Error);
+      }
+      const next = largeEntry(301, 0, 1);
+      expect(standing.createProvider().sign(next, null)).toEqual(signJournalEntry(next, keyring, null));
+    });
+
+    it('asks together for what a slow gateway did not get to', () => {
+      vi.spyOn(Worker.prototype, 'postMessage').mockImplementation(({ stateBuffer, replyPort, calls }: {
+        stateBuffer: SharedArrayBuffer;
+        replyPort: MessagePort;
+        calls: ReadonlyArray<{ entry: JournalEntry; previousHmac: string | null }>;
+      }) => {
+        const responses = calls.slice(0, 30)
+          .map(({ entry, previousHmac }) => ({ result: verifyJournalEntryIntegrity(entry, keyring, previousHmac) }));
+        replyPort.postMessage({ ok: true, responses });
+        Atomics.store(new Int32Array(stateBuffer), 0, 1);
+      });
+
+      const { result, checkedAlone } = load(signTalk(), startRuntime());
+
+      expect(result.incidents).toEqual([]);
+      expect(result.talk).toMatchObject({ contents: { length: 300 } });
+      expect(checkedAlone).toEqual([1, FIRST_FILE_LINES + 1]);
     });
 
     it('leaves a line that is too long to go with others to its own check', () => {
       const content = 'x'.repeat(GATEWAY_RPC_MAX_FRAME_BYTES / 4);
 
-      const { result, singleChecks } = load(signTalk(new Map([[150, { content }]])), startRuntime());
+      const { result, checkedAlone } = load(signTalk(new Map([[150, { content }]])), startRuntime());
 
       expect(result.incidents).toEqual([]);
-      expect(singleChecks).toBe(1);
+      expect(checkedAlone).toEqual([1, 151, FIRST_FILE_LINES + 1]);
     });
+  });
+});
+
+describe('the worker of GatewayClientSessionIntegrityRuntime', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('stops asking a slow gateway while the last answers can still arrive in time', async () => {
+    vi.useFakeTimers();
+    const timeoutMs = 3_000;
+    const socket = Object.assign(new EventEmitter(), {
+      setEncoding: () => {},
+      write: (frame: string) => {
+        const { id } = JSON.parse(frame) as { id: string };
+        setTimeout(() => { socket.emit('data', `${JSON.stringify({ id, result: {} })}\n`); }, 400);
+      },
+    });
+    const parentPort = new EventEmitter();
+    const modules: Record<string, unknown> = {
+      'node:net': {
+        createConnection: () => {
+          queueMicrotask(() => { socket.emit('connect'); });
+          return socket;
+        },
+      },
+      'node:worker_threads': { parentPort },
+      ws: {},
+    };
+    // The code of the worker runs on this thread, where the test sets the clock.
+    const startWorker = runInThisContext(`(require) => {${SESSION_INTEGRITY_WORKER_SOURCE}}`) as (
+      require: (name: string) => unknown,
+    ) => void;
+    startWorker(name => modules[name]);
+
+    const replyPort = { postMessage: vi.fn() };
+    parentPort.emit('message', {
+      stateBuffer: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
+      replyPort,
+      endpoint: { kind: 'unix', socketPath: 'gateway.sock' },
+      method: 'session.hmac.verify',
+      calls: Array.from({ length: 128 }, () => ({})),
+      requestId: 1,
+      timeoutMs,
+    });
+    await vi.advanceTimersByTimeAsync(timeoutMs);
+
+    expect(replyPort.postMessage).toHaveBeenCalledWith({ ok: true, responses: expect.any(Array) });
+    const [{ responses }] = replyPort.postMessage.mock.calls[0] as [{ responses: unknown[] }];
+    expect(responses.length).toBeGreaterThan(8);
+    expect(responses.length).toBeLessThan(128);
   });
 });
 

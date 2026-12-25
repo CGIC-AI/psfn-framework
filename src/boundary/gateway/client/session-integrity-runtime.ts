@@ -44,6 +44,8 @@ export type SessionIntegritySyncRequest = <T>(
 export class GatewayClientSessionIntegrityRuntime {
   private worker: Worker | null = null;
   private requestCounter = 0;
+  /** Whether the last request was answered. A load finds out anew for every file. */
+  private isGatewayAnswering = false;
   private readonly verifyCache = new Map<string, JournalIntegrityVerificationResult>();
 
   constructor(private readonly options: GatewayClientSessionIntegrityRuntimeOptions) {}
@@ -93,7 +95,12 @@ export class GatewayClientSessionIntegrityRuntime {
   }
 
   private verifyAhead(lines: readonly JournalEntry[], from: number, previousHmac: string | null): number {
-    const cacheKeys: string[] = [];
+    // One line goes alone first. A gateway that stands still keeps every request
+    // it is sent, and closes the connection when it wakes up to too many.
+    if (from === 0) this.isGatewayAnswering = false;
+    if (!this.isGatewayAnswering) return from + 1;
+
+    const asked: Array<{ line: number; cacheKey: string }> = [];
     const calls: Array<{ entry: JournalEntry; previousHmac: string | null }> = [];
     const end = Math.min(lines.length, from + CHECKS_PER_WAIT);
     let characters = 0;
@@ -106,7 +113,7 @@ export class GatewayClientSessionIntegrityRuntime {
       if (this.recallVerification(cacheKey)) continue;
       characters += check.length;
       if (characters > CHARACTERS_PER_WAIT) break;
-      cacheKeys.push(cacheKey);
+      asked.push({ line: next, cacheKey });
       calls.push({ entry, previousHmac: lineBefore });
     }
     if (calls.length > 0) {
@@ -114,8 +121,10 @@ export class GatewayClientSessionIntegrityRuntime {
         const responses = this.requestAllSync('session.hmac.verify', calls);
         for (const [index, response] of responses.entries()) {
           const result = isRecord(response) ? response.result as SessionHmacVerifyResult | undefined : undefined;
-          if (result?.verified) this.rememberVerification(cacheKeys[index]!, result);
+          if (result?.verified) this.rememberVerification(asked[index]!.cacheKey, result);
         }
+        // What a slow gateway did not get to is asked for in the next look.
+        next = asked[responses.length]?.line ?? next;
       } catch (error) {
         log.warn('Checking session lines together failed; checking them one by one', {
           lines: calls.length,
@@ -204,10 +213,10 @@ export class GatewayClientSessionIntegrityRuntime {
   }
 
   /**
-   * Blocks until the worker has the answers to all calls. The reply travels
-   * whole over a per-request MessagePort and is drained synchronously after the
-   * wake-up signal, so its size is bounded only by structured clone, never by a
-   * fixed shared buffer.
+   * Blocks until the worker has the answers to the calls, or to the first of
+   * them when the gateway is slow. The reply travels whole over a per-request
+   * MessagePort and is drained synchronously after the wake-up signal, so its
+   * size is bounded only by structured clone, never by a fixed shared buffer.
    */
   private requestAllSync(
     method: 'session.hmac.sign' | 'session.hmac.verify',
@@ -218,6 +227,7 @@ export class GatewayClientSessionIntegrityRuntime {
     const state = new Int32Array(stateBuffer);
     const { port1: replyPort, port2: workerReplyPort } = new MessageChannel();
     const requestId = ++this.requestCounter;
+    this.isGatewayAnswering = false;
 
     try {
       worker.postMessage({
@@ -240,7 +250,9 @@ export class GatewayClientSessionIntegrityRuntime {
       if (!delivered) {
         throw new Error(`Session integrity RPC signalled completion without a reply for ${method}`);
       }
-      return decodeWorkerReply(delivered.message, method);
+      const responses = decodeWorkerReply(delivered.message, method);
+      this.isGatewayAnswering = true;
+      return responses;
     } finally {
       replyPort.close();
     }

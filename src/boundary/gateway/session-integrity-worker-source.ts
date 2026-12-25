@@ -547,8 +547,10 @@ async function identifySessionIntegrityConnection(
 
 // Sends the calls without waiting for one answer before the next request. The
 // answers come back in the order of the calls; what is not sent in time has none.
+// The second half of the time is for the last answers: with one of them missing
+// at the end the caller gives up on all.
 async function requestRpcs(endpoint, method, calls, id, timeoutMs, companionId, companionAuthToken) {
-  const deadline = Date.now() + timeoutMs;
+  const deadline = Date.now() + timeoutMs / 2;
   const connection = await ensureConnection(endpoint);
   await identifySessionIntegrityConnection(
     connection,

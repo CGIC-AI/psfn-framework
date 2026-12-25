@@ -16,7 +16,10 @@ import {
   parsePgNumber,
 } from './rows.js';
 import { clampLimit } from './utils.js';
-import { buildMemorySubjectAuthorizationPredicate } from './subject-policy.js';
+import {
+  buildMemorySubjectAuthorizationPredicate,
+  type MemorySubjectAuthorizationPredicateOptions,
+} from './subject-policy.js';
 import { MEMORY_SUBJECT_METADATA_SELECT_COLUMNS } from './subject-queries.js';
 import {
   ADMIN_DURABLE_MEMORY_TAGS,
@@ -114,8 +117,10 @@ function appendAuthorizationPredicate(
   input: MemorySubjectAdminQuery,
   filterValues: unknown[],
   filterClauses: string[],
+  options: Pick<MemorySubjectAuthorizationPredicateOptions, 'checkInScanOrder'> = {},
 ): { where: string; values: unknown[] } {
   const predicate = buildMemorySubjectAuthorizationPredicate(input.authorization, {
+    ...options,
     memoryAlias: 'memory',
     firstParameter: filterValues.length + 1,
   });
@@ -231,9 +236,10 @@ async function queryAuthorizedSlice(
   clause: string,
   filterValues: unknown[],
   limit: number,
-  orderBy = 'memory.extracted_at DESC, memory.id DESC',
+  options: { orderBy?: string; checkInScanOrder?: boolean } = {},
 ): Promise<MemorySubjectAdminResult> {
-  const { where, values } = appendAuthorizationPredicate(input, filterValues, [clause]);
+  const { orderBy = 'memory.extracted_at DESC, memory.id DESC', ...predicateOptions } = options;
+  const { where, values } = appendAuthorizationPredicate(input, filterValues, [clause], predicateOptions);
   const safeLimit = clampLimit(limit, 50, 1, 500);
   const rows = await pool.query<MemoryRow>(
     `
@@ -285,6 +291,8 @@ async function queryContactFilter(
     `memory.contact_id = ${contactParam}`,
     filterValues,
     limit,
+    // idx_l2_memories_contact_newest delivers the memories of one contact in this order.
+    { checkInScanOrder: true },
   );
 }
 
@@ -299,7 +307,7 @@ async function queryRecentlyAccessed(
     INTERNAL_ARTIFACT_EXCLUSION_SQL,
     [],
     limit,
-    'memory.last_accessed DESC, memory.extracted_at DESC, memory.id DESC',
+    { orderBy: 'memory.last_accessed DESC, memory.extracted_at DESC, memory.id DESC' },
   );
 }
 

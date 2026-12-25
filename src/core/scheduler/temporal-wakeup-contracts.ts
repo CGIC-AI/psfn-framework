@@ -8,6 +8,7 @@ export type MorningWakeSkipReason =
   | 'privacy_boundary'
   | 'no_partner_activity'
   | 'partner_recently_active'
+  | 'partner_maybe_active'
   | 'anti_loop_note_today'
   | 'no_activation_since_wake';
 
@@ -39,8 +40,9 @@ export interface MorningWakeEvaluateInput {
   lastWakeupNoteAtMs?: number;
   /**
    * Only for a wake that runs later than its slot: the contacts who have
-   * written since the slot, in any live channel. `undefined` stands for a
-   * speaker without a proven contact, who may be anybody.
+   * written since the slot, whatever the channel. `undefined` stands for a
+   * speaker without a proven contact in a one-to-one conversation, who may be
+   * anybody. In a room such a speaker is taken for somebody else and left out.
    */
   writersSinceSlot?: ReadonlySet<string | undefined>;
 }

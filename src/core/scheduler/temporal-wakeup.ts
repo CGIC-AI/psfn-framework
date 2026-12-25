@@ -46,6 +46,7 @@ import type {
   OutreachOutboxStore,
   OutreachOutboxTerminalPhase,
 } from '../intention/outreach-outbox.js';
+import { classifyConversationalActivity } from '../session/conversational-activity.js';
 import type { StartupSessionMetadata } from '../session/manager.js';
 import { isInternalSessionId, isTestingSessionId } from '../session/session-id.js';
 import {
@@ -376,8 +377,11 @@ export function evaluateMorningWakeEligibility(
   const writers = input.writersSinceSlot;
   if (writers && writers.size > 0) {
     const person = resolveSessionEntrySpeakerContactId(lastPartner);
-    if (person === undefined || writers.has(person) || writers.has(undefined)) {
+    if (person !== undefined && writers.has(person)) {
       return { allowed: false, reason: 'partner_recently_active', nowMs, sessionId };
+    }
+    if (person === undefined || writers.has(undefined)) {
+      return { allowed: false, reason: 'partner_maybe_active', nowMs, sessionId };
     }
   }
   const todayKey = temporalWakeupLocalDateKey(nowMs, timeZone);
@@ -554,6 +558,8 @@ export interface TemporalWakeupSessionManagerPort {
   getRecentSessionEntries?(channelId: string, limit: number): SessionEntry[];
   /** Every journal chain of the conversation; see SessionManager.getJournalSessionGroup. */
   getJournalSessionGroup?(sessionId: string): { sessionIds: readonly string[] };
+  /** See SessionManager.listUserEntriesSince. Without it a wake that runs later than its slot greets nobody. */
+  listUserEntriesSince?(sinceMs: number): SessionEntry[];
   /** Context-visible system-note lane; see SessionManager.appendContextSystemNote. */
   appendContextSystemNote(channelId: string, note: string, source?: string): void;
   /** Configure the latest-only ephemeral frame derived on a real channel turn. */
@@ -860,21 +866,28 @@ function collectEligibleWakeupChannels<TDecision extends { allowed: boolean }>(p
   return eligible;
 }
 
-/**
- * The contacts who have written in a live channel since `sinceMs`; see
- * MorningWakeEvaluateInput.writersSinceSlot.
- */
+/** Who has written since `sinceMs`; see MorningWakeEvaluateInput.writersSinceSlot. */
 function listWritersSince(
-  options: TemporalWakeupRuntimeOptions,
+  sessionManager: TemporalWakeupSessionManagerPort,
   sinceMs: number,
-  nowMs: number,
-  recentLimit: number,
 ): Set<string | undefined> {
-  return new Set(enumerateWakeupChannels(options, nowMs).flatMap(channel => (
-    options.sessionManager.getRecentMessages(channel.sessionId, recentLimit)
-      .filter(entry => entry.role === 'user' && entry.timestamp >= sinceMs)
-      .map(entry => resolveSessionEntrySpeakerContactId(entry))
-  )));
+  const writers = new Set<string | undefined>();
+  if (!sessionManager.listUserEntriesSince) return writers.add(undefined);
+  for (const entry of sessionManager.listUserEntriesSince(sinceMs)) {
+    const { kind } = classifyConversationalActivity(entry);
+    if (kind !== 'direct_message' && kind !== 'group_conversation') continue;
+    const contactId = resolveSessionEntrySpeakerContactId(entry);
+    if (contactId !== undefined || kind === 'direct_message') writers.add(contactId);
+  }
+  return writers;
+}
+
+/** Whether a message can ever go out to the channel. */
+async function canReachOutward(
+  options: TemporalWakeupRuntimeOptions,
+  { channelId, channelType }: StartupSessionMetadata,
+): Promise<boolean> {
+  return await options.canDispatchTo?.({ channelId, channelType: resolveWakeupChannelType(channelType) }) ?? false;
 }
 
 async function buildCatchUpSummary(
@@ -1128,7 +1141,7 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
         const recentLimit = Math.max(morning.catchUpEntryLimit, 8);
         const writersSinceSlot = movedFromMs === undefined
           ? undefined
-          : listWritersSince(options, movedFromMs, nowMs, recentLimit);
+          : listWritersSince(options.sessionManager, movedFromMs);
         const eligibleChannels = collectEligibleWakeupChannels<MorningWakeDecision>({
           options,
           nowMs,
@@ -1167,11 +1180,16 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
           },
         });
 
-        const turnCandidates = eligibleChannels.filter(
-          candidate => candidate.decision.invokeFullTurn && options.invokeWakeTurn,
-        );
+        const turnCandidates: typeof eligibleChannels = [];
+        for (const candidate of eligibleChannels) {
+          if (!candidate.decision.invokeFullTurn || !options.invokeWakeTurn) continue;
+          // A moved wake has waited for its message. It does not turn to another
+          // channel because of what has been going on there meanwhile.
+          if (movedFromMs !== undefined && !(await canReachOutward(options, candidate.channel))) continue;
+          turnCandidates.push(candidate);
+        }
         if (turnCandidates.length === 0) {
-          log.debug('Morning wake: no active model-turn candidate; no frame persisted');
+          log.info('Morning wake: no active model-turn candidate; no frame persisted');
           return;
         }
 
@@ -1191,10 +1209,7 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
         );
         const canSendLaterToday = !timeGate.allowed
           && temporalWakeupLocalDateKey(timeGate.nextEligibleAtMs, timeZone) === currentFrameDateKey
-          && await options.canDispatchTo?.({
-            channelId: outwardTarget.channel.channelId,
-            channelType: resolveWakeupChannelType(outwardTarget.channel.channelType),
-          });
+          && await canReachOutward(options, outwardTarget.channel);
         // The message is written when it can be sent, and every check above
         // runs again then. Nothing marks today's wake as done before that.
         if (

@@ -360,9 +360,10 @@ frame forward on two complementary paths:
   same day, and the dispatcher serves the target channel, the whole wake moves to their end
   through the durable queue that also keeps a preempted wake (`preempted-task-retry.ts`):
   the text is written when it is sent, every check runs again then, and a person who has
-  written since the slot, in any live channel, is not greeted any more. In every other case
-  the wake runs at its slot, its text is not sent, and a warning says that quiet hours cover
-  the wake-up time.
+  written since the slot, whatever the channel, is not greeted any more. A speaker without a
+  known contact may be that person in a one-to-one conversation, but not in a room. In every
+  other case the wake runs at its slot, its text is not sent, and a warning says that quiet
+  hours cover the wake-up time.
   Fan-out enumerates recently-active live channels (group/DM/satellite), each gated by
   its own eligibility and anti-loop state; the single outward target is the most
   recently active channel, so idle scheduler ticks never fan rows out. A channel whose

@@ -842,6 +842,25 @@ export class SessionManager implements SessionManagerTypeSurface {
     }
   }
 
+  /**
+   * What has been written to the companion since `sinceMs`, in every session
+   * whatever its channel. Each is read back as far as that time, so a line does
+   * not get lost behind the ones that followed.
+   */
+  listUserEntriesSince(sinceMs: number): SessionEntry[] {
+    const entries: SessionEntry[] = [];
+    for (const summary of this.store.listSessionsByRecentActivity(Number.MAX_SAFE_INTEGER)) {
+      if (summary.lastActivityAt < sinceMs) break;
+      entries.push(...this.store.findLatestEntries(
+        summary.sessionId,
+        entry => entry.role === 'user',
+        Number.MAX_SAFE_INTEGER,
+        { stopBeforeTimestamp: sinceMs },
+      ));
+    }
+    return entries;
+  }
+
   getSessionActivity(sessionId: string): SessionActivitySummary | null {
     return this.store.getSessionActivity(sessionId);
   }

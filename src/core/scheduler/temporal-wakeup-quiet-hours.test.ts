@@ -1,28 +1,35 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fromPartial } from '@total-typescript/shoehorn';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { wirePostTurnActionRuntime } from '../../app/startup/composition/post-turn-actions.js';
+import { SessionStore } from '../../persistence/sessions/store.js';
 import { EventBus } from '../../shared/event-bus.js';
 import {
   clearDiagnosticLogRingBufferForTests,
   getRecentDiagnosticLogRecords,
   logger,
 } from '../../shared/logger.js';
+import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { DEFAULT_TEMPORAL_WAKEUP_CONFIG } from '../../system/config/scheduler-config.js';
-import type { ProactiveQuietHoursConfig } from '../intention/proactive-time-gate.js';
-import type { StartupSessionMetadata } from '../session/manager.js';
-import { buildSessionMetadataWithSpeakerAttribution } from '../session/speaker-attribution.js';
-import type { SessionEntry } from '../session/types.js';
-import { Scheduler } from './scheduler.js';
 import {
-  registerTemporalWakeupTasks,
-  TEMPORAL_WAKEUP_MORNING_TASK_ID,
-  type TemporalWakeupSessionManagerPort,
-} from './temporal-wakeup.js';
+  resetRuntimeChannelEnvelopeLabels,
+  setRuntimeChannelEnvelopeLabels,
+} from '../../system/trust/runtime-channel-labels.js';
+import type { ProactiveQuietHoursConfig } from '../intention/proactive-time-gate.js';
+import { SessionManager } from '../session/manager.js';
+import { buildSessionMetadataWithSpeakerAttribution } from '../session/speaker-attribution.js';
+import { Scheduler } from './scheduler.js';
+import { registerTemporalWakeupTasks, TEMPORAL_WAKEUP_MORNING_TASK_ID } from './temporal-wakeup.js';
 
 const DM = 'discord:dm-mira';
+const OTHER_DM = 'discord:dm-jonas';
 const SATELLITE = 'satellite:kitchen';
+const BRIDGE = 'external:bridge';
+const ROOM = 'discord:room';
+const PUBLIC_ROOM = 'discord:lobby';
+const ROOMS = [ROOM, PUBLIC_ROOM];
 const MIRA = 'contact-mira';
 const JONAS = 'contact-jonas';
 
@@ -37,60 +44,28 @@ function at(time: string): number {
   return Date.parse(`2026-06-11T${time}:00.000Z`);
 }
 
-/** The conversations of one test; they outlive a restarted process. */
-function makeSessions() {
-  const channels = new Map<string, { channelType: string; entries: SessionEntry[] }>();
-  const notes: Array<{ channelId: string; note: string }> = [];
-  const push = (channelId: string, entry: Omit<SessionEntry, 'id' | 'channelId'>): void => {
-    const { entries } = channels.get(channelId)!;
-    entries.push({ id: entries.length + 1, channelId, ...entry });
-  };
-  const rows = (): StartupSessionMetadata[] => [...channels]
-    .map(([channelId, { channelType, entries }]) => ({
-      sessionId: channelId,
-      channelId,
-      channelType,
-      timestamp: entries.at(-1)!.timestamp,
-      lastRole: entries.at(-1)!.role,
-    }))
-    .sort((left, right) => right.timestamp - left.timestamp);
-  const port: TemporalWakeupSessionManagerPort = {
-    resolveStartupSessionMetadata: () => rows()[0] ?? null,
-    listRecentlyActiveChannels: () => rows(),
-    getRecentMessages: (channelId, limit = 50) => channels.get(channelId)!.entries
-      .filter(entry => entry.role !== 'system').slice(-limit),
-    getRecentSessionEntries: (channelId, limit) => channels.get(channelId)!.entries.slice(-limit),
-    appendContextSystemNote: (channelId, note, source) => {
-      notes.push({ channelId, note });
-      push(channelId, {
-        role: 'system',
-        content: note,
-        timestamp: Date.now(),
-        metadata: JSON.stringify({ sessionLane: { schemaVersion: 1, kind: 'system_note', source } }),
-      });
-    },
-  };
+/** The conversations of one test, as the session manager writes and reads them; they outlive a restarted process. */
+function makeSessions(dir: string, lastMessageAt = Date.parse('2026-06-10T21:58:00.000Z')) {
+  const manager = new SessionManager(
+    new SessionStore(join(dir, 'sessions')),
+    fromPartial<SubstrateConfig>({ dataDir: dir }),
+    new EventBus(),
+  );
+  const notes = vi.spyOn(manager, 'appendContextSystemNote');
   /** `contactId: null` is a speaker the runtime could not resolve to a contact. */
   const say = (channelId: string, contactId: string | null, timestamp: number): void => {
-    push(channelId, {
-      role: 'user',
-      content: 'hello',
-      timestamp,
-      ...(contactId ? { metadata: buildSessionMetadataWithSpeakerAttribution(undefined, contactId) } : {}),
-    });
-    push(channelId, { role: 'assistant', content: 'hello you', timestamp: timestamp + 1_000 });
+    const now = Date.now();
+    const speaker = contactId ?? 'stranger';
+    vi.setSystemTime(timestamp);
+    manager.recordUserMessage(channelId, 'hello', speaker, speaker, !ROOMS.includes(channelId), undefined, (
+      contactId ? { metadata: buildSessionMetadataWithSpeakerAttribution(undefined, contactId) } : {}
+    ));
+    vi.setSystemTime(timestamp + 1_000);
+    manager.recordAssistantMessage(channelId, 'hello you');
+    vi.setSystemTime(now);
   };
-  channels.set(DM, { channelType: 'discord', entries: [] });
-  say(DM, MIRA, Date.parse('2026-06-10T21:58:00.000Z'));
-  return {
-    port,
-    notes,
-    say,
-    openChannel(channelId: string, channelType: string, contactId: string, timestamp: number): void {
-      channels.set(channelId, { channelType, entries: [] });
-      say(channelId, contactId, timestamp);
-    },
-  };
+  say(DM, MIRA, lastMessageAt);
+  return { manager, notes, say };
 }
 
 describe('morning wake whose slot lies in quiet hours', () => {
@@ -102,11 +77,13 @@ describe('morning wake whose slot lies in quiet hours', () => {
     vi.useFakeTimers();
     vi.setSystemTime(at('07:00'));
     dir = mkdtempSync(join(tmpdir(), 'psfn-quiet-wake-'));
-    sessions = makeSessions();
+    setRuntimeChannelEnvelopeLabels({ [PUBLIC_ROOM]: { privacy: 'public' } });
+    sessions = makeSessions(dir);
     clearDiagnosticLogRingBufferForTests();
   });
 
   afterEach(() => {
+    resetRuntimeChannelEnvelopeLabels();
     rmSync(dir, { recursive: true, force: true });
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
@@ -123,16 +100,15 @@ describe('morning wake whose slot lies in quiet hours', () => {
   } = {}) {
     const eventBus = new EventBus();
     const scheduler = new Scheduler(eventBus, { tickIntervalMs: 60_000, heartbeatIntervalMs: 1_800_000 });
+    const queueDir = join(dir, 'queue');
+    // A file where the folder belongs.
+    if (input.durableQueue === 'unwritable') writeFileSync(queueDir, '');
     const actions = wirePostTurnActionRuntime({
       eventBus,
       scheduler,
       agentLoop: { waitForIdle: input.waitForIdle ?? (async () => undefined) },
-      persistencePath: join(dir, 'post-turn-actions.json'),
+      persistencePath: join(queueDir, 'post-turn-actions.json'),
     });
-    if (input.durableQueue === 'unwritable') {
-      rmSync(dir, { recursive: true });
-      writeFileSync(dir, '');
-    }
     const failures: string[] = [];
     eventBus.on('schedule.task.failed', event => { failures.push(event.error); });
     const summarizeCatchUp = vi.fn(async () => 'they planned the garden');
@@ -143,7 +119,7 @@ describe('morning wake whose slot lies in quiet hours', () => {
     const recordOutcome = vi.fn();
     registerTemporalWakeupTasks({
       scheduler,
-      sessionManager: sessions.port,
+      sessionManager: sessions.manager,
       config: {
         ...DEFAULT_TEMPORAL_WAKEUP_CONFIG,
         morningWake: { ...DEFAULT_TEMPORAL_WAKEUP_CONFIG.morningWake, localTime: '08:00', timezone: 'utc' },
@@ -195,7 +171,7 @@ describe('morning wake whose slot lies in quiet hours', () => {
 
     expect(run.summarizeCatchUp).not.toHaveBeenCalled();
     expect(run.invokeWakeTurn).not.toHaveBeenCalled();
-    expect(sessions.notes).toEqual([]);
+    expect(sessions.notes).not.toHaveBeenCalled();
     expect(run.queuedFor()).toEqual([at('09:00')]);
     expect(info.mock.calls.filter(([message]) => String(message).startsWith('Morning wake moved'))).toEqual([[
       expect.any(String),
@@ -218,7 +194,7 @@ describe('morning wake whose slot lies in quiet hours', () => {
       [expect.objectContaining({ channelId: DM, content: 'good morning' })],
     ]);
     expect(run.recordOutcome.mock.calls).toEqual([[expect.objectContaining({ phase: 'sent' })]]);
-    expect(sessions.notes).toHaveLength(1);
+    expect(sessions.notes).toHaveBeenCalledTimes(1);
 
     await run.tickAt('09:01');
     await run.runSlotAgain();
@@ -254,9 +230,15 @@ describe('morning wake whose slot lies in quiet hours', () => {
     ['shortly before the message would go out', '09:00', () => sessions.say(DM, MIRA, at('08:40'))],
     ['and has been silent for hours again', '12:00', () => sessions.say(DM, MIRA, at('08:10'))],
     ['on another channel', '09:00', () => sessions.say(SATELLITE, MIRA, at('08:10'))],
-    ['as a speaker without a proven contact', '09:00', () => sessions.say(SATELLITE, null, at('08:10'))],
+    ['in a room that no wake may enter', '09:00', () => sessions.say(PUBLIC_ROOM, MIRA, at('08:20'))],
+    ['over a bridge, which no wake can use', '12:00', () => sessions.say(BRIDGE, MIRA, at('11:59'))],
+    ['in a room where others have been talking since', '12:00', () => {
+      sessions.say(ROOM, MIRA, at('08:20'));
+      for (let line = 0; line < 40; line += 1) sessions.say(ROOM, JONAS, at('08:21') + line * 2_000);
+    }],
   ])('sends nothing when the person has written meanwhile %s', async (_case, end, writes) => {
-    sessions.openChannel(SATELLITE, 'wyoming', MIRA, Date.parse('2026-06-10T18:00:00.000Z'));
+    sessions.say(SATELLITE, MIRA, Date.parse('2026-06-10T18:00:00.000Z'));
+    sessions.say(OTHER_DM, JONAS, Date.parse('2026-06-10T18:00:00.000Z'));
     const run = startProcess({ quietHours: quietHours('00:00', end) });
     await run.tickAt('08:00');
     expect(run.queuedFor()).toEqual([at(end)]);
@@ -268,8 +250,37 @@ describe('morning wake whose slot lies in quiet hours', () => {
     expect(run.summarizeCatchUp).not.toHaveBeenCalled();
     expect(run.invokeWakeTurn).not.toHaveBeenCalled();
     expect(run.dispatchOutbound).not.toHaveBeenCalled();
-    expect(sessions.notes).toEqual([]);
+    expect(sessions.notes).not.toHaveBeenCalled();
     expect(run.failures).toEqual([]);
+  });
+
+  it('sends nothing and says that it is not sure when an unknown speaker has written one to one', async () => {
+    const run = startProcess();
+    await run.tickAt('08:00');
+
+    const info = vi.spyOn(logger, 'info');
+    sessions.say(SATELLITE, null, at('08:10'));
+    await run.tickAt('09:00');
+
+    expect(run.invokeWakeTurn).not.toHaveBeenCalled();
+    expect(info.mock.calls.filter(([message]) => message === 'Morning wake skipped')).toContainEqual([
+      expect.any(String),
+      { reason: 'partner_maybe_active', sessionId: DM },
+    ]);
+  });
+
+  it('says that it ends when the last conversation is too long ago by then', async () => {
+    sessions = makeSessions(join(dir, 'older'), Date.parse('2026-06-08T21:58:00.000Z'));
+    const run = startProcess({ quietHours: quietHours('00:00', '22:00') });
+    await run.tickAt('08:00');
+    expect(run.queuedFor()).toEqual([at('22:00')]);
+
+    const info = vi.spyOn(logger, 'info');
+    await run.tickAt('22:00');
+    expect(run.invokeWakeTurn).not.toHaveBeenCalled();
+    expect(info.mock.calls.map(([message]) => message)).toContainEqual(
+      expect.stringContaining('no active model-turn candidate'),
+    );
   });
 
   it('gives way for good to a person who writes while the greeting is being written', async () => {
@@ -320,16 +331,23 @@ describe('morning wake whose slot lies in quiet hours', () => {
     expect(run.dispatchOutbound).toHaveBeenCalledTimes(1);
   });
 
-  it('still greets the person when somebody else has written meanwhile', async () => {
-    const other = 'discord:dm-jonas';
-    sessions.openChannel(other, 'discord', JONAS, Date.parse('2026-06-10T12:00:00.000Z'));
+  it.each([
+    ['somebody else has written one to one', OTHER_DM, JONAS, at('08:10')],
+    ['somebody else has written in a room', ROOM, JONAS, at('08:10')],
+    ['an unknown speaker has written in a room', ROOM, null, at('08:10')],
+    ['a room fell silent only just before the slot', ROOM, JONAS, at('07:50')],
+  ])('still greets the person when %s', async (_case, channelId, contactId, timestamp) => {
+    sessions.say(OTHER_DM, JONAS, Date.parse('2026-06-10T12:00:00.000Z'));
     const run = startProcess({ quietHours: quietHours('00:00', '12:00') });
+    if (timestamp < at('08:00')) sessions.say(channelId, contactId, timestamp);
     await run.tickAt('08:00');
+    expect(run.queuedFor()).toEqual([at('12:00')]);
 
-    sessions.say(other, JONAS, at('08:10'));
+    if (timestamp > at('08:00')) sessions.say(channelId, contactId, timestamp);
     await run.tickAt('12:00');
 
     expect(run.dispatchOutbound.mock.calls).toEqual([[expect.objectContaining({ channelId: DM })]]);
+    expect(run.failures).toEqual([]);
   });
 
   it('follows the quiet hours of the recipient, not of the server', async () => {
@@ -357,7 +375,7 @@ describe('morning wake whose slot lies in quiet hours', () => {
 
     expect(run.queuedFor()).toEqual([]);
     expect(run.invokeWakeTurn).toHaveBeenCalledTimes(1);
-    expect(sessions.notes).toHaveLength(1);
+    expect(sessions.notes).toHaveBeenCalledTimes(1);
     expect(run.dispatchOutbound).not.toHaveBeenCalled();
     expect(run.recordOutcome.mock.calls).toEqual([
       [expect.objectContaining({ phase: 'skipped', reason: 'quiet_hours' })],
@@ -370,18 +388,18 @@ describe('morning wake whose slot lies in quiet hours', () => {
   });
 
   it.each([
-    ['the companion UI', 'companion-ui:mira', 'companion-ui'],
-    ['a room', 'discord:room', 'discord'],
+    ['the companion UI', 'companion-ui:mira'],
+    ['a room', ROOM],
   ])('wakes inwardly at its slot when the last conversation was in %s, where no message can go', async (
-    _case, channelId, channelType,
+    _case, channelId,
   ) => {
-    sessions.openChannel(channelId, channelType, MIRA, Date.parse('2026-06-10T22:40:00.000Z'));
+    sessions.say(channelId, MIRA, Date.parse('2026-06-10T22:40:00.000Z'));
     const run = startProcess();
     await run.tickAt('08:00');
 
     expect(run.queuedFor()).toEqual([]);
     expect(run.invokeWakeTurn).toHaveBeenCalledTimes(1);
-    expect(sessions.notes).toEqual([expect.objectContaining({ channelId })]);
+    expect(sessions.notes.mock.calls.map(([target]) => target)).toEqual([channelId]);
     expect(run.dispatchOutbound).not.toHaveBeenCalled();
     expect(run.failures).toEqual([]);
     expect(warnings()).toEqual([expect.stringMatching(/quiet hours cover the wake-up time/iu)]);
@@ -393,7 +411,7 @@ describe('morning wake whose slot lies in quiet hours', () => {
 
     expect(run.queuedFor()).toEqual([]);
     expect(run.invokeWakeTurn).toHaveBeenCalledTimes(1);
-    expect(sessions.notes).toHaveLength(1);
+    expect(sessions.notes).toHaveBeenCalledTimes(1);
   });
 
   it('does not move a second time when quiet hours were extended meanwhile', async () => {
@@ -406,7 +424,7 @@ describe('morning wake whose slot lies in quiet hours', () => {
 
     expect(after.queuedFor()).toEqual([]);
     expect(after.invokeWakeTurn).toHaveBeenCalledTimes(1);
-    expect(sessions.notes).toHaveLength(1);
+    expect(sessions.notes).toHaveBeenCalledTimes(1);
     expect(after.dispatchOutbound).not.toHaveBeenCalled();
     expect(warnings()).toEqual([expect.stringMatching(/quiet hours cover the wake-up time/iu)]);
   });

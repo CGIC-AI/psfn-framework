@@ -40,7 +40,7 @@ describe('public credential startup boundaries', { timeout: 60_000 }, () => {
     const directory = mkdtempSync(join(tmpdir(), 'psfn-startup-hmac-rotation-'));
     const apiKey = randomBytes(32).toString('hex');
     try {
-      const result = spawnSync(process.execPath, ['--import', resolve('node_modules/tsx/dist/loader.mjs'), resolve('src/app/gateway/main.ts')], {
+      const result = spawnSync(process.execPath, ['--import', resolve('node_modules/tsx/dist/loader.mjs'), resolve('src/app/gateway/entry.ts')], {
         cwd: directory, encoding: 'utf8', env: { PATH: process.env.PATH, TZ: 'UTC', [role]: apiKey,
           GATEWAY_SESSION_HMAC_KEY: randomBytes(32).toString('hex'),
           GATEWAY_SESSION_HMAC_KEYS: `v1:${apiKey},v2=${randomBytes(32).toString('hex')}`,
@@ -72,7 +72,7 @@ describe('public credential startup boundaries', { timeout: 60_000 }, () => {
       const keyring = createSessionHmacBoundaryService({ env }).requireKeyring('missing');
       expect(keyring.activeVersion).toBe('v2');
       expect(keyring.keys.v2 === current && keyring.keys.v1 === single).toBe(true);
-      const result = spawnSync(process.execPath, ['--import', resolve('node_modules/tsx/dist/loader.mjs'), '--import', diagnosticPreload, resolve('src/app/gateway/main.ts')], {
+      const result = spawnSync(process.execPath, ['--import', resolve('node_modules/tsx/dist/loader.mjs'), '--import', diagnosticPreload, resolve('src/app/gateway/entry.ts')], {
         cwd: directory, encoding: 'utf8', env,
       });
       expect(result.error).toBeUndefined();
@@ -110,7 +110,7 @@ describe('public credential startup boundaries', { timeout: 60_000 }, () => {
         'unsafe version': `v1:${old},__proto__:${current}`,
       }[mode];
       try {
-        const result = spawnSync(process.execPath, ['--import', resolve('node_modules/tsx/dist/loader.mjs'), resolve('src/app/gateway/main.ts')], {
+        const result = spawnSync(process.execPath, ['--import', resolve('node_modules/tsx/dist/loader.mjs'), resolve('src/app/gateway/entry.ts')], {
           cwd: directory, encoding: 'utf8', env: { PATH: process.env.PATH, TZ: 'UTC',
             GATEWAY_SESSION_HMAC_KEYS: serialized, GATEWAY_SESSION_HMAC_ACTIVE_VERSION: 'v2' },
         });
@@ -137,7 +137,7 @@ describe('public credential startup boundaries', { timeout: 60_000 }, () => {
     const override = 'weak-query-credential-probe';
     const databaseUrl = `postgresql://postgres:${password}@127.0.0.1:5432/psfn?${parameter}=${override}`;
     try {
-      const result = spawnSync(process.execPath, ['--import', resolve('node_modules/tsx/dist/loader.mjs'), resolve('src/app/gateway/main.ts')], {
+      const result = spawnSync(process.execPath, ['--import', resolve('node_modules/tsx/dist/loader.mjs'), resolve('src/app/gateway/entry.ts')], {
         cwd: directory, encoding: 'utf8', env: { PATH: process.env.PATH, TZ: 'UTC', POSTGRES_DATABASE_URL: databaseUrl },
       });
       expect(result.status).not.toBe(0);
@@ -153,7 +153,7 @@ describe('public credential startup boundaries', { timeout: 60_000 }, () => {
       const directory = mkdtempSync(join(tmpdir(), 'psfn-startup-credentials-'));
       const value = 'CHANGE_ME_nonsecret-startup-probe-0123456789';
       try {
-        const result = spawnSync(process.execPath, ['--import', resolve('node_modules/tsx/dist/loader.mjs'), resolve(`src/app/${component}/main.ts`)], {
+        const result = spawnSync(process.execPath, ['--import', resolve('node_modules/tsx/dist/loader.mjs'), resolve(`src/app/${component}/entry.ts`)], {
           cwd: directory, encoding: 'utf8', env: { PATH: process.env.PATH, TZ: 'UTC', [role!]: value },
         });
         expect(result.status).not.toBe(0);

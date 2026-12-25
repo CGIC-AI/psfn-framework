@@ -352,7 +352,7 @@ test('delivery and product gates validate only their owned change surface', () =
     assert.ok(!scriptSourceNames.includes(unrelated), `script source change must not run ${unrelated}`);
   }
 
-  for (const path of ['tsup.config.ts', 'src/app/gateway/main.ts']) {
+  for (const path of ['tsup.config.ts', 'src/app/gateway/entry.ts']) {
     const buildContractNames = buildGatePlan({ paths: [path] })
       .filter(({ skip }) => !skip)
       .map(({ name }) => name);

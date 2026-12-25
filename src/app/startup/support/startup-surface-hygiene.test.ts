@@ -39,9 +39,9 @@ describe('startup surface hygiene', () => {
       expect(source).not.toContain(removedStartupHarnessReference);
     }
 
-    expect(scripts.gateway).toBe('tsx src/app/gateway/main.ts');
-    expect(scripts.agent).toBe('tsx src/app/agent/main.ts');
-    expect(scripts.operator).toBe('tsx src/app/operator/main.ts');
+    expect(scripts.gateway).toBe('tsx src/app/gateway/entry.ts');
+    expect(scripts.agent).toBe('tsx src/app/agent/entry.ts');
+    expect(scripts.operator).toBe('tsx src/app/operator/entry.ts');
     expect(scripts).not.toHaveProperty('dev');
     expect(scripts).not.toHaveProperty('start');
     expect(scripts).not.toHaveProperty('split');

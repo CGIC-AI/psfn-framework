@@ -3,7 +3,7 @@
 // Uses the configured heartbeat channel or last-active channel.
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createComponentLogger } from '../../shared/logger.js';
 import {
@@ -134,7 +134,10 @@ async function flushLastActiveWrite(path: string, state: PendingLastActiveWrite)
     const snapshot = state.latest;
     try {
       await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, JSON.stringify(snapshot) + '\n', 'utf-8');
+      // Every start reads this file and refuses one that is cut off.
+      const temporaryPath = `${path}.${process.pid}.${Date.now()}.tmp`;
+      await writeFile(temporaryPath, JSON.stringify(snapshot) + '\n', 'utf-8');
+      await rename(temporaryPath, path);
     } catch (err) {
       log.error('Failed to write last active channel', { error: String(err) });
     }

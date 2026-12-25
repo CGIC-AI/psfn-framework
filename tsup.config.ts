@@ -2,9 +2,9 @@ import { defineConfig } from 'tsup';
 
 const entries = {
     index: 'src/app/startup/index.ts',
-    'gateway-main': 'src/app/gateway/main.ts',
-    'agent-main': 'src/app/agent/main.ts',
-    'operator-main': 'src/app/operator/main.ts',
+    'gateway-main': 'src/app/gateway/entry.ts',
+    'agent-main': 'src/app/agent/entry.ts',
+    'operator-main': 'src/app/operator/entry.ts',
     'cert-manager-main': 'src/app/cert-manager/main.ts',
     'migrate-scheduler-owner': 'src/app/maintenance/migrate-scheduler-owner.ts',
     'migrate-required-settings-blocks':

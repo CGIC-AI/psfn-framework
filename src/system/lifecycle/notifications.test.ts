@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { resolveLastActiveSessionPath } from '../../persistence/layout.js';
@@ -412,6 +412,19 @@ describe('Last-active channel tracking', () => {
     const data = JSON.parse(raw);
     expect(data.timestamp).toBeGreaterThan(0);
     expect(data.channelId).toBe('timestamped-channel');
+  });
+
+  it('replaces the file in one step: a process that ends meanwhile must not leave half of it', async () => {
+    const lastActivePath = resolveLastActiveSessionPath(tempDir);
+    const sameFile = join(tempDir, 'same-file');
+    mkdirSync(dirname(lastActivePath), { recursive: true });
+    writeFileSync(lastActivePath, 'old', 'utf-8');
+    linkSync(lastActivePath, sameFile);
+
+    writeLastActiveChannel(tempDir, 'new-channel');
+    await vi.waitFor(() => expect(readFileSync(lastActivePath, 'utf-8')).toContain('new-channel'));
+
+    expect(readFileSync(sameFile, 'utf-8')).toBe('old');
   });
 
   it('reads and writes last-active session metadata', () => {

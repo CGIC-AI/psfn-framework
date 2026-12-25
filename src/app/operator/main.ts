@@ -10,8 +10,8 @@ import {
   createSignalShutdownHandler,
   installSignalHandlers,
   registerProcessErrorHandlers,
-  FATAL_ERROR_MESSAGE,
 } from '../startup/support/signal-shutdown.js';
+import { FATAL_ERROR_MESSAGE } from '../startup/support/early-stop.js';
 import { runShutdownSequence } from '../startup/support/shutdown-helpers.js';
 import { isExplicitTrue } from '../startup/support/env-parsing.js';
 import {

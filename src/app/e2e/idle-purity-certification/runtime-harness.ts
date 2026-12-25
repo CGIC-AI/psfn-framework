@@ -31,7 +31,7 @@ import {
 import { startIcpCertificationModelServer } from '../icp-certification/openai-fixture-server.js';
 import { provisionIcpCertificationDatabase } from '../icp-certification/process-harness.js';
 
-const PRODUCTION_AGENT_ENTRY = resolve('src/app/agent/main.ts');
+const PRODUCTION_AGENT_ENTRY = resolve('src/app/agent/entry.ts');
 const START_TIMEOUT_MS = DEFAULT_ADMIN_TRANSPORT_TIMEOUT_MS * 6;
 const STOP_TIMEOUT_MS = DEFAULT_ADMIN_TRANSPORT_TIMEOUT_MS * 2;
 const MAX_CAPTURED_OUTPUT_CHARS = DEFAULT_ADMIN_TRANSPORT_TIMEOUT_MS * 2;

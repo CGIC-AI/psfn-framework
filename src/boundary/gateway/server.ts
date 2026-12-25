@@ -940,6 +940,19 @@ export class GatewayServer {
     this.connectionLifecycle.refreshConnectionHealth(now);
   }
 
+  /** Nobody new gets in from here on. Agents that are in stay connected until `stop`. */
+  stopAcceptingAgents(): void {
+    this.stopping = true;
+    this.rpcServer?.close();
+    for (const conn of [...this.connections]) {
+      if (this.connectionBudget.has(conn)) continue;
+      // Without an answer: a refusal is final for an agent, after a closed connection it tries again
+      // and then meets the next gateway.
+      this.removeConnection(conn);
+      conn.destroy();
+    }
+  }
+
   async stop(): Promise<void> {
     this.stopping = true;
     for (const work of this.connectionWork.values()) work.close();

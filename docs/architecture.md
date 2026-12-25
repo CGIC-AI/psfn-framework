@@ -101,6 +101,10 @@ The split runtime is the only supported shape. Four process roles exist:
 | Operator | `src/app/operator/main.ts` | Operator plane: Garden HTTP/UI, admin traffic proxied over the private admin transport |
 | Cert-manager | `src/app/cert-manager/main.ts` | Optional sidecar hosting the private CA for the satellite backplane |
 
+Gateway, agent and operator are started through the small `entry.ts` beside
+their `main.ts`: it listens for a stop signal and only then loads the process,
+so a pod that is replaced in its first seconds ends at once.
+
 The legacy monolith entrypoint `src/app/startup/index.ts` is disabled and
 exits fail-closed with an error directing operators to the split entrypoints.
 
@@ -291,6 +295,12 @@ TLS handshakes, HTTP headers and requests also have five-second bounds. Failed
 or duplicate identity claims close the new peer, preserving an existing binding.
 Timeout, framing failure, transport error, close and shutdown release charges;
 malformed JSON-RPC audits retain fixed reasons and no payload or exception text.
+
+A gateway that is told to stop first closes its listener and every connection
+that has not identified yet; agents that are in stay connected until the server
+itself stops. An agent whose connection is closed before its identify is
+answered treats that as a gateway that is not there and connects again after
+the same backoff. A refusal that the gateway answers stays fatal.
 
 If the bounded connect retry budget is exhausted before the gateway becomes
 ready, the agent exits through the lifecycle restart contract (supervised

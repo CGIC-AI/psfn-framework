@@ -28,6 +28,11 @@ export class GatewayConnectionBudget {
     return true;
   }
 
+  /** Whether the connection has said who it is and was let in. */
+  has(conn: GatewayRpcConnection): boolean {
+    return [...this.slots.values()].includes(conn);
+  }
+
   release(conn: GatewayRpcConnection): void {
     for (const [key, current] of this.slots) {
       if (current === conn) this.slots.delete(key);

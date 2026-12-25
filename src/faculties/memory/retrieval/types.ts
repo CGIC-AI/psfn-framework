@@ -122,12 +122,6 @@ export interface RetrievalTelemetry {
   relevanceStoppedCount?: number;
   selectionCapSkippedCount?: number;
   selectionCapSkippedByType?: Record<string, number>;
-  /**
-   * Selected memories whose access-counter update was refused by subject
-   * authorization (unattributed/ambiguous subjects). The memories were still
-   * recalled and rendered; only the bookkeeping write was skipped.
-   */
-  accessStatAuthorizationSkips?: number;
   selectionStopReason?: 'budget' | 'relevance' | 'exhausted';
   selectionScoreFloor?: number;
   selectedTypes?: Record<string, number>;
@@ -149,7 +143,6 @@ export interface RetrievalTelemetry {
     | 'ranking'
     | 'selection'
     | 'enrichment'
-    | 'access_update'
     | 'total',
     number
   >>;

@@ -169,14 +169,16 @@ sequenceDiagram
     end
 ```
 
-*Untrusted content crosses the runtime boundary only as a screened envelope; quarantine holds stay in the gateway-side store until a human decision.*
+*Untrusted content crosses the runtime boundary only as a screened envelope; quarantine holds stay in the gateway-side store until a human decision. In the global `shadow` mode the gateway answers first and screens beside the work (§6).*
 
 Composition points:
 
 - Gateway: `composeGatewayIntakeScreening` builds L1 + L1.5 (ONNX, when
   provisioned) + L2/L3 escalation + vision, plus the durable quarantine store
-  (`src/boundary/gateway/intake/compose-screening.ts#L141-L160`). The gateway
-  also owns the fleet-wide bounded `ScreeningPool`.
+  (`src/boundary/gateway/intake/compose-screening.ts#L141-L160`).
+  `composeGatewayIntakeScreeningRuntime` (`fleet-screening.ts`) puts them behind
+  the fleet-wide bounded `ScreeningPool` and decides by the global mode whether
+  a caller waits for them.
 - Agent: `maybeCreateIntakeSinkGate` and `maybeCreateIntakeScreeningService`
   build the sink gate and the L1-only screening service from the same
   intake-policy.json owner file; the gate is threaded to every consequential
@@ -284,12 +286,13 @@ owner-file pattern: strict fail-closed validation, `loadRequiredJson` with
 seed-example guidance, atomic saves, and an explicit migration command for older
 schema versions (`npm run migrate:intake-policy-owner`). Key sections:
 
-- **`mode`**: `shadow` (evaluate + telemeter every declared vector, never
-  block), `boundary` (enforce external ingress and registered outbound
-  publication; the clean bubble makes internal activity non-blocking), `strict`
-  (enforce every vector). The retired `off` and `enforce` values are migrated
-  explicitly (off → shadow, enforce → strict) and rejected at validation
-  thereafter (`intake-policy-config.ts#L81-L103`).
+- **`mode`**: `shadow` (evaluate + telemeter every declared vector beside the
+  work: never block it and never make it wait, see §6), `boundary` (enforce
+  external ingress and registered outbound publication; the clean bubble makes
+  internal activity non-blocking), `strict` (enforce every vector). The retired
+  `off` and `enforce` values are migrated explicitly (off → shadow, enforce →
+  strict) and rejected at validation thereafter
+  (`intake-policy-config.ts#L81-L103`).
 - **`surfacePostures`**: one matrix over channel classes (`operator_direct`,
   `private_direct`, `group_chat`, `public_channel`) and workflows
   (`file_ingress`, `web_fetch`, `web_search`), with profiles
@@ -350,7 +353,9 @@ schema versions (`npm run migrate:intake-policy-owner`). Key sections:
   change it excuses.
 - **`screeningPool`**: the bounded async screening pool — concurrency 2–4,
   queue depth 1–1024, whole-item deadline 5s–300s, bounded by the code-owned
-  contract `intake-screening-pool-contract.json`.
+  contract `intake-screening-pool-contract.json`. In global `shadow` the queue
+  depth also bounds how many checks of one companion may be open beside its
+  work.
 - **`driftDetection`**: knobs for the four slow-poisoning signals plus the
   second-arrow rumination lane.
 
@@ -411,12 +416,10 @@ protectai/deberta-v3-base-prompt-injection-v2 in-process on the gateway. It
 emits a calibrated 0–1 P(injection) into `envelope.scores` under
 `onnx-prompt-injection` and at most one `injection/override_attempt` label. The
 score **never hard-blocks alone** (known over-defense behavior, InjecGuard
-arXiv 2410.22770); per-tier thresholds in policy decide when it counts. In
-enforce mode the ~700 MiB weights are a **hard startup prerequisite** — a
-degraded L1-only firewall under an enforce posture is a fail-closed violation.
-In shadow mode weights are optional; absence emits one loud startup warning and
-marks the composition `injectionClassifier.degraded`
-(`compose-screening.ts#L10-L21`).
+arXiv 2410.22770); per-tier thresholds in policy decide when it counts. The
+~700 MiB weights are a **hard startup prerequisite** in every mode, `shadow`
+included: a gateway that reported a full firewall and ran on L1 alone would
+mislead its operator (`compose-screening.ts`).
 
 ### L2: the fast API LLM screener
 
@@ -495,7 +498,8 @@ rule) and runs through L1 with `sourceClass: 'image_ocr'` — a tier mapped
 image-derived text by construction. `enabled: false` restores the pre-htm9.8
 bypass; with `enabled: true` the pipeline fails closed in enforce mode — an
 unreachable vision model means the image is withheld, never delivered unscreened
-(`vision-screener.ts#L1-L33`).
+(`vision-screener.ts#L1-L33`). In global `shadow` the image is released at once
+and screened beside the turn (§6).
 
 ## 6. The screening service and decision flow
 
@@ -548,7 +552,48 @@ serial, preserving decision/delivery order. Pool-level failures (caller
 cancellation, the hard whole-item deadline, disposal, worker crash) synthesize a
 **fail-closed result**: enforce withholds with a quarantine decision; shadow
 passes the original but records the miss in audit. The synthesized result never
-writes a durable hold (`pooled-screening-service.ts#L1-L27`).
+writes a durable hold (`pooled-screening-service.ts#L1-L27`). In global `shadow`
+the pool carries only the checks that run beside the work.
+
+### Global shadow: the answer first, the check beside it
+
+The global `shadow` mode holds nothing back, so nothing that passes the gateway
+waits for a check either. The checks are the same as in the other modes; only
+their place is different:
+
+- **Release first.** The gateway hands out observing forms of the screening
+  service and the vision screener
+  (`src/boundary/gateway/intake/observing-screening.ts`). They release a text or
+  a picture at once under an envelope of its own: state `released`, the true
+  source tier, posture `shadow`, no labels and no receipt.
+- **Check beside.** The complete check then runs in the screening pool and
+  reports under the **same envelope id**: in the log, as CogSec events and as
+  operator alerts. The stored conversation does not get the findings: an item
+  keeps the snapshot it was released with, without labels and without a receipt,
+  and a later switch to `boundary` or `strict` finds it that way.
+- **Limits.** For each companion at most `screeningPool.maxQueueDepth` checks,
+  together with at most 64 MiB of content, are open at a time. A check beyond
+  that is dropped (log line `CogSec observation dropped`, reason `queue_full`);
+  one that fails is not repeated (`CogSec observation failed`). Both are reported
+  like any screening that could not finish (`intake.screening.fail_closed`). A
+  stopping gateway waits one second for open checks and logs how many it leaves
+  behind (`src/core/cogsec/observation-queue.ts`).
+- **No result is claimed before there is one.** The audit rows
+  `web.fetch.intake_screening` and `web.search.intake_screening` are written when
+  the check has ended, and say `checkLost: true` when it was lost, also when a
+  stop cut it off. The Garden shows the metadata of an MCP server as in use
+  without a check result until the check has passed or flagged it.
+- **An error stops nothing.** A message or an attached document whose check
+  throws goes on without a snapshot, and the error is logged
+  (`src/core/cogsec/intake/chat-message-screening.ts`,
+  `src/faculties/file-ingest/document-ingest.ts`).
+- **A check is not part of a turn.** Its stages in the latency waterfall carry
+  `besideTurn` and do not count into the length of the turn
+  (`src/shared/telemetry/turn-performance.ts`).
+
+File and shell calls (§10) and the canary guard (§13) follow the same rule. In
+`boundary` and `strict` the gateway composes none of this: there the caller waits
+for the verdict and for its record.
 
 ## 7. Sink gates: the actual security boundary
 
@@ -730,6 +775,14 @@ without the required queue evidence (`quarantined-artifact-guard.ts#L1-L26`,
 for sandbox launches; enforce mode throws when the store cannot enumerate — a
 sandbox that cannot know what to mask must not launch.
 
+In global `shadow` no file is withheld, so the gateway composes
+`src/boundary/gateway/intake/observing-artifact-guard.ts` around that guard: a
+file or shell call goes through at once and never waits for a store, its lock or
+its error. Beside the call its paths are compared with a copy of what the stores
+hold, which is renewed when a store has changed or after a minute. An access to a
+held file is recorded on the entry, once no other process holds the store's lock,
+and logged as a warning, as before.
+
 ## 11. Incidents: events, lineage, revocation, regeneration
 
 ### CogSec events
@@ -829,10 +882,11 @@ any durable or audit record carries the sha256 digest only — and rotates per
 session so a leaked token has no replay value. At the gateway egress boundary,
 `scanEgressParamsForCanary` runs a deterministic substring check over outbound
 free text (bounded by depth/node/byte caps that fail closed on exceedance); a
-hit holds the action as a prompt-leak/hijack signal. The reserved carrier
-parameter key (`__cogsecCanary`) rides with each request and is stripped by the
-egress guard before the real handler runs (`canary-token.ts#L1-L17`,
-`egress-scan.ts#L1-L49`).
+hit holds the action as a prompt-leak/hijack signal. In global `shadow` the
+action goes out, and the CogSec event for the hit is written a second later, or
+when the gateway stops. The reserved carrier parameter key (`__cogsecCanary`)
+rides with each request and is stripped by the egress guard before the real
+handler runs (`canary-token.ts#L1-L17`, `egress-scan.ts#L1-L49`).
 
 ### Outbound disclosure
 
@@ -901,16 +955,26 @@ assembly itself stable:
   `npm run migrate:intake-policy-owner`), `config/intake-l1-rules.json`
   (hot-reloadable L1 rules), `intake-screening-pool-contract.json` (code-owned
   bounds).
-- **Rollout**: start in `shadow` (observe-only, zero behavior change except the
-  hard trifecta tier), move to `boundary`, then `strict`. Surface postures can
-  narrow enforcement per channel/workflow within boundary/strict but never make
-  a shadow deployment disruptive.
+- **Rollout**: start in `shadow` (observe-only: nothing waits, and no behavior
+  changes except the hard trifecta tier), move to `boundary`, then `strict`.
+  Surface postures can narrow enforcement per channel/workflow within
+  boundary/strict but never make a shadow deployment disruptive.
 - **Provisioning**: `npm run provision:injection-model` for the L1.5 ONNX
-  weights; enforce mode fails startup without them.
+  weights; the gateway does not start without them.
 - **Failure posture**: L1 scanning is fail-open-advisory (errors visible);
-  construction, policy validation, envelope validation, quarantine holds, L2/L3
-  escalation failures, artifact-guard audit writes, and pool deadlines all fail
-  closed.
+  construction, policy validation, and envelope validation fail closed in every
+  mode. Quarantine holds, L2/L3 escalation failures, artifact-guard audit writes,
+  and pool deadlines fail closed in `boundary` and `strict`; in global `shadow`
+  they are logged, reported, and stop nothing.
+
+**Before you leave `shadow`, do not take the records of the sink gates for a
+trial of the label rules.** In global `shadow` the gateway releases an item
+before it has been checked, so its envelope carries the true source tier but no
+risk labels. The gates (§7) still record `deny` for what a `maxSourceRiskTier`
+rules out. For an item that `boundary` or `strict` would stop only because of its
+labels (`denyRiskLabels`) they record `allow`. What the check found stands in the
+log line `Intake screening observability` under the same envelope id, labels
+included; CogSec events and alerts follow as in the other modes.
 
 ## 17. Related pages
 

@@ -6,6 +6,8 @@ import type {
 } from '$lib/types/tools';
 
 type AdminAdaptiveToolTelemetryEvent = AdminAdaptiveToolsData['recentTelemetry'][number];
+type McpMetadataDisposition =
+  NonNullable<RuntimeServiceHealth['mcp']>['servers'][number]['metadata']['disposition'];
 
 export const SERVICE_LABELS: Record<RuntimeServiceHealth['serviceId'], string> = {
   gateway: 'Gateway RPC',
@@ -28,6 +30,13 @@ export const HEALTH_BADGE: Record<RuntimeServiceHealthStatus, string> = {
   degraded: 'border-gold-300 bg-gold-100 text-gold-700',
   unavailable: 'border-wilt-300 bg-wilt-100 text-wilt-700',
   not_applicable: 'border-bark-300 bg-bark-100 text-shadow-700',
+};
+
+export const MCP_METADATA_LABELS: Record<McpMetadataDisposition, string> = {
+  not_scanned: 'not scanned yet',
+  unchecked: 'in use, no check result',
+  passed: 'screened',
+  flagged: 'in use, flagged by its check',
 };
 
 export const AVAILABILITY_LABELS: Record<AdminToolAvailabilityStatus, string> = {

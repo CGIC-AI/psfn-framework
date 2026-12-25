@@ -21,6 +21,10 @@ import {
 import type { IntakeQuarantineHoldInput } from '../../core/cogsec/intake/quarantine-store.js';
 import { createIntakeL1Scanner } from '../../core/cogsec/intake/scanners/index.js';
 import {
+  clearDiagnosticLogRingBufferForTests,
+  getRecentDiagnosticLogRecords,
+} from '../../shared/logger.js';
+import {
   validateIntakePolicy,
   type IntakeFirewallMode,
 } from '../../system/config/intake-policy-config.js';
@@ -164,5 +168,56 @@ describe('parsed-document intake screening (htm9.2)', () => {
 
     const content = appendDocumentIngestToContent('Here are the files', screened.summary);
     expect(content).toContain('ignore all previous instructions');
+  });
+
+  it('global shadow hands on a file whose check throws and still checks the next one', async () => {
+    clearDiagnosticLogRingBufferForTests();
+    const service = makeScreening('shadow');
+    const summary = makeSummary([HOSTILE_DOC_TEXT, CLEAN_DOC_TEXT]);
+
+    const screened = await screenDocumentIngestSummary(summary, {
+      ...service,
+      screen: async (text, input) => {
+        if (text === HOSTILE_DOC_TEXT) throw new Error('the scanner is gone');
+        return await service.screen(text, input);
+      },
+    }, context);
+
+    expect(screened.summary).toEqual(summary);
+    expect(screened.snapshots.map(snapshot => snapshot.subject)).toEqual([
+      { kind: 'attachment', index: 3 },
+    ]);
+    expect(getRecentDiagnosticLogRecords()).toEqual([
+      expect.objectContaining({
+        level: 'error',
+        component: 'DocumentIngest',
+        message: 'Document check failed in shadow mode; the file goes through',
+      }),
+    ]);
+  });
+
+  it('global shadow does not wait for a check that never ends', async () => {
+    const service = makeScreening('shadow');
+    const summary = makeSummary([HOSTILE_DOC_TEXT]);
+
+    const screened = await screenDocumentIngestSummary(summary, {
+      ...service,
+      screen: async (text, input) => ({
+        ...await service.screen(text, input),
+        observation: new Promise<null>(() => {}),
+      }),
+    }, context);
+
+    expect(screened.summary).toEqual(summary);
+    expect(screened.snapshots).toHaveLength(1);
+  });
+
+  it.each(['boundary', 'strict'] as const)('%s: a file whose check throws is not handed on', async (mode) => {
+    await expect(screenDocumentIngestSummary(makeSummary([CLEAN_DOC_TEXT]), {
+      ...makeScreening(mode),
+      screen: async () => {
+        throw new Error('the scanner is gone');
+      },
+    }, context)).rejects.toThrow('the scanner is gone');
   });
 });

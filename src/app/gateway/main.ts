@@ -180,6 +180,7 @@ import {
 } from '../../core/cogsec/intake/quarantine-escalation-producer.js';
 import type { IntakeQuarantineEntry } from '../../core/cogsec/intake/quarantine-store.js';
 import type { IntakeCogSecFindingEvent } from '../../core/cogsec/intake/screening.js';
+import { OBSERVATION_SHUTDOWN_GRACE_MS } from '../../core/cogsec/observation-queue.js';
 import {
   awaitOptionalPostgresStoreReadiness,
   awaitPostgresStoreReadiness,
@@ -1478,6 +1479,10 @@ async function main(): Promise<void> {
         {
           step: 'close human escalation ledger',
           action: async () => { await humanEscalationStore.close(); },
+        },
+        {
+          step: 'write open audit rows',
+          action: () => privilegedCore.auditStore.close(OBSERVATION_SHUTDOWN_GRACE_MS),
         },
         { step: 'close PostgreSQL pool owner', action: () => postgresPoolOwner.close() },
       ], log);

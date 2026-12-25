@@ -224,7 +224,6 @@ import { TurnSupportRuntime } from './substrate-agent/turn-support-runtime.js';
 import {
   BackgroundWorkSupervisor,
   type BackgroundWorkAutomataLifecyclePort,
-  type BackgroundWorkExecutionScope,
 } from './background-work/supervisor.js';
 import type {
   BackgroundWorkStorePort,
@@ -1759,14 +1758,6 @@ export class SubstrateAgent {
       ),
       tick: () => supervisor.tick(),
     });
-  }
-
-  setBackgroundWorkExecutionScope(scope: BackgroundWorkExecutionScope): void {
-    const supervisor = this.backgroundWorkSupervisor;
-    if (!supervisor) {
-      throw new Error('Durable background work supervisor is not configured');
-    }
-    supervisor.setExecutionScope(scope);
   }
 
   async stopBackgroundWork(): Promise<void> {

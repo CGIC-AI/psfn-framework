@@ -19,6 +19,11 @@ import type { GatewayAuditStorePort } from './audit-port.js';
 import { deriveCompanionAuthToken } from './companion-auth.js';
 import { KubeSelfManagementController } from '../../system/lifecycle/kube-self-management.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
+import {
+  CANARY_CARRIER_PARAM_KEY,
+  generateCanaryToken,
+} from '../../core/cogsec/canary/canary-token.js';
+import { CogSecEventStore } from '../../core/cogsec/events.js';
 import { createIntakeQuarantineStore } from '../../core/cogsec/intake/quarantine-store.js';
 import { createQuarantinedArtifactAccessGuard } from '../../core/cogsec/intake/quarantined-artifact-guard.js';
 import { INTAKE_FIREWALL_NOTICE_TEMPLATES } from '../../core/cogsec/intake-firewall-notice-templates.js';
@@ -865,6 +870,47 @@ describe('GatewayServer', () => {
       expect(response.error?.message).toContain('retry with "docs/note.txt"');
     } finally {
       rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it('lets a message with a canary hit out before it writes the event in shadow, and writes it before it stops', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gw-canary-event-'));
+    const eventsPath = join(dir, 'cogsec-events.json');
+    const lockOfAnotherProcess = `${eventsPath}.lock`;
+    const cogSecEvents = new CogSecEventStore(eventsPath);
+    const createEvent = vi.spyOn(cogSecEvents, 'createEvent');
+    const sendText = vi.fn(async () => { expect(createEvent).not.toHaveBeenCalled(); });
+
+    try {
+      const { server, conn } = await setupServerConnection({
+        ...createMinimalOptions(),
+        cogSecEvents,
+        discordAdapter: fromAny({ id: 'discord', outbound: { textChunkLimit: 2000, sendText } }),
+        auditStore: createMockAuditStore({
+          append: vi.fn(async () => {
+            await new Promise(resolve => { setTimeout(resolve, 5); });
+            return 1;
+          }),
+        }),
+      });
+      mkdirSync(lockOfAnotherProcess);
+      const token = generateCanaryToken();
+
+      const response = await invokeRpc(conn, 964, 'discord.send', {
+        channelId: 'channel-1',
+        content: `marker ${token}`,
+        [CANARY_CARRIER_PARAM_KEY]: token,
+      });
+
+      expect(response.result).toEqual({ success: true });
+      expect(sendText).toHaveBeenCalledOnce();
+      rmSync(lockOfAnotherProcess, { recursive: true });
+      await server.stop();
+      expect(new CogSecEventStore(eventsPath).listEvents()).toEqual([
+        expect.objectContaining({ sourceChannelId: 'channel-1', actor: 'cogsec:canary-egress' }),
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

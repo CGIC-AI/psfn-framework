@@ -1,3 +1,5 @@
+import type { MemoryProvider } from '../../../core/agent/contracts.js';
+
 export interface ShutdownLogger {
   info: (message: string, meta?: Record<string, unknown>) => void;
   warn: (message: string, meta?: Record<string, unknown>) => void;
@@ -66,6 +68,30 @@ export async function runShutdownSequence(
       shutdownStep.maxAttempts,
       shutdownStep.failClosed,
     );
+  }
+}
+
+/**
+ * Waits for the memory work no turn waits for: extractions, and the access
+ * counters of recalled memories. Both at once, so `timeoutMs` bounds the whole.
+ */
+export async function drainMemoryWork(
+  { extractor, provider, timeoutMs }: {
+    extractor: { stop(options: { timeoutMs: number }): Promise<boolean> };
+    provider: Pick<MemoryProvider, 'drainAccessRecording'> | null;
+    timeoutMs: number;
+  },
+  logger: ShutdownLogger,
+): Promise<void> {
+  const [extracted, accessRecorded] = await Promise.all([
+    extractor.stop({ timeoutMs }),
+    provider?.drainAccessRecording?.({ timeoutMs }) ?? true,
+  ]);
+  if (!extracted) {
+    logger.warn('Proceeding with shutdown before extraction drain completed', { timeoutMs });
+  }
+  if (!accessRecorded) {
+    logger.warn('Proceeding with shutdown before the access to recalled memories was recorded', { timeoutMs });
   }
 }
 

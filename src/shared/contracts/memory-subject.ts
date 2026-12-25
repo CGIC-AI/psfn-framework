@@ -11,7 +11,7 @@ export const MEMORY_SUBJECT_CLASSIFIER_VERSION = 1;
  * not cover every requested memory. Callers performing a *mutation* must keep
  * treating this as fatal. Callers doing bookkeeping on rows retrieval already
  * selected and rendered (access counters) must degrade instead of discarding
- * the caller's work — see the retrieval access-stat loop.
+ * the caller's work — see recordAuthorizedMemoryAccess.
  */
 export class MemorySubjectAuthorizationDeniedError extends Error {
   constructor(message = 'Memory subject authorization denied') {

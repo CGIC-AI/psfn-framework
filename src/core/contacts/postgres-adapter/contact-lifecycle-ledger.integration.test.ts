@@ -7,6 +7,7 @@ import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../../test-support/postgres-test-harness.js';
+import { recordStatements } from '../../../test-support/recorded-statements.js';
 import type { ContactStorePort } from '../contact-store-port.js';
 import { createPostgresContactStore } from '../postgres-adapter.js';
 
@@ -344,6 +345,36 @@ describe('Postgres companion contact lifecycle ledger', () => {
       expect(new Set(lock.rows.map(row => row.lock_state))).toEqual(new Set(['active']));
     } finally {
       await Promise.all([pool.end(), secondPool.end()]);
+    }
+  }, TIMEOUT_MS);
+
+  it('asks a single question while no intent is due', async () => {
+    const databaseUrl = await freshDatabaseUrl();
+    const { pool, store } = await createVerifiedOwner(databaseUrl);
+    const workerPool = createPostgresPool(databaseUrl, {
+      applicationName: 'psfn-contact-lifecycle-recovery-worker',
+      allowExitOnIdle: true,
+      max: 1,
+    });
+    try {
+      const statements = recordStatements(workerPool);
+      const worker = await createPostgresContactStore(databaseUrl, undefined, { pool: workerPool });
+      const claim = async () => {
+        statements.length = 0;
+        return await worker.claimContactLifecycleRecovery({ leaseOwner: 'worker' });
+      };
+
+      await expect(claim()).resolves.toEqual([]);
+      expect(statements).toHaveLength(1);
+
+      const intentId = '7ca7b810-9dad-41d1-80b4-00c04fd430c8';
+      await store.prepareContactLifecycleIntent(prepareRequest(intentId));
+      await expect(claim()).resolves.toMatchObject([{ intentId, leaseOwner: 'worker' }]);
+
+      await expect(claim()).resolves.toEqual([]);
+      expect(statements).toHaveLength(1);
+    } finally {
+      await Promise.all([pool.end(), workerPool.end()]);
     }
   }, TIMEOUT_MS);
 

@@ -736,9 +736,6 @@ async function main(): Promise<void> {
     companionId: resolveCoreCompanionIdFromConfig(config),
     maxFindings: config.automataPolicy!.operatorMutationLimit,
   });
-  agentLoop.setBackgroundWorkExecutionScope(
-    handler => companionAvailability.run('do_not_disturb', handler),
-  );
 
   gateway.onContactAuthoritySnapshot(async ({ contactId, providerSubjectId }) => (
     await contactStore.readVerifiedDiscordContactAuthority(contactId, providerSubjectId)

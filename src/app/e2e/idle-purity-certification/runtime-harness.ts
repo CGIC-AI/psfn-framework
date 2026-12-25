@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import type { Pool } from 'pg';
 
 import { GatewayServer } from '../../../boundary/gateway/server.js';
+import type { ChannelOutboundDock } from '../../../channels/backplane/types.js';
 import { createPostgresPool } from '../../../persistence/postgres.js';
 import { PostgresModelUsageStore } from '../../../persistence/postgres/model-usage-store.js';
 import { EventBus } from '../../../shared/event-bus.js';
@@ -176,6 +177,10 @@ function parseSchedulerTaskIds(payload: unknown): readonly string[] {
 export async function startIdlePurityRuntimeHarness(input: {
   databaseUrl: string;
   fixture: IcpCertificationFixture;
+  /** The Discord side of the gateway; without one everything sent there is dropped. */
+  discordAdapter?: ChannelOutboundDock;
+  /** Awaited before the model provider answers an extraction. */
+  beforeExtraction?: () => Promise<void>;
 }): Promise<IdlePurityRuntimeHarness> {
   if (input.fixture.topology !== 'single_companion') {
     throw new Error('Idle-purity certification requires a single-companion fixture');
@@ -183,7 +188,9 @@ export async function startIdlePurityRuntimeHarness(input: {
   configureIdlePurityEmotionFixture(input.fixture);
   await provisionIcpCertificationDatabase(input.databaseUrl, input.fixture);
   const previousOpenRouterApiKey = process.env.OPENROUTER_API_KEY;
-  const modelServer = await startIcpCertificationModelServer();
+  const modelServer = await startIcpCertificationModelServer({
+    ...(input.beforeExtraction ? { beforeExtraction: input.beforeExtraction } : {}),
+  });
   let modelUsagePool: Pool | undefined;
   let gateway: GatewayServer | undefined;
   let gatewayStarted = false;
@@ -249,7 +256,7 @@ export async function startIdlePurityRuntimeHarness(input: {
         embed: async text => deterministicEmbedding(text),
         embedBatch: async texts => texts.map(deterministicEmbedding),
       },
-      discordAdapter: {
+      discordAdapter: input.discordAdapter ?? {
         id: 'idle-purity-disabled-discord',
         outbound: {
           textChunkLimit: Number.MAX_SAFE_INTEGER,

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -106,6 +106,47 @@ describe('post-pass CogSec escalation incidents', () => {
     const retryEvidence = await record(finding);
     expect(retryEvidence.notification).toBe('delivered');
     expect(notify).toHaveBeenCalledTimes(2);
+    expect(new CogSecEventStore(path).listEvents()[0]?.operatorAlertDeliveryStatus).toBe('delivered');
+  });
+
+  it('waits for another writer of the event file without holding up everybody else', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'psfn-post-escalation-'));
+    dirs.push(dir);
+    const path = join(dir, 'events.json');
+    const anotherWriterIsBusy = (): void => {
+      mkdirSync(`${path}.lock`);
+      setImmediate(() => { rmSync(`${path}.lock`, { recursive: true }); });
+    };
+    const record = createPostEscalationIncidentRecorder({
+      cogSecEvents: () => new CogSecEventStore(path),
+      notifier: {
+        notify: async () => {
+          anotherWriterIsBusy();
+          return { status: 'sent', topic: 'operator' };
+        },
+      },
+      companionName: 'Test Companion',
+    });
+
+    anotherWriterIsBusy();
+    const evidence = await record({
+      phase: 'inline_shadow',
+      disposition: 'confirmed_bad',
+      surface: { channelClass: 'group_chat' },
+      envelopeId: 'envelope-busy-file',
+      sourceChannelId: 'room-9',
+      sourceMessageId: 'message-13',
+      action: 'quarantine',
+      riskLabels: [],
+      scores: {},
+      semanticTrace: {
+        l2: { status: 'flagged', reason: 'semantic classifier flagged' },
+        l3: { status: 'flagged', reason: 'deep screener flagged' },
+      },
+      completedAtMs: 1_786_900_000_003,
+    });
+
+    expect(evidence).toMatchObject({ notification: 'delivered', durableEvidence: 'recorded' });
     expect(new CogSecEventStore(path).listEvents()[0]?.operatorAlertDeliveryStatus).toBe('delivered');
   });
 

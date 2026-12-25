@@ -5,7 +5,8 @@
 // (src/core/agent/substrate-agent/vision-attachments.ts). The gateway is the
 // secret holder: the vision screener's OpenRouter backend never leaves this
 // process, and flagged transcripts stay gateway-side (only the decision,
-// notice, and labeled benign transcript travel back).
+// notice, and labeled benign transcript travel back). In global shadow the
+// answer is a release: the screener runs beside the turn.
 //
 // When the vision intake screener is not composed (firewall off, policy
 // disabled, or shadow mode without a backend) the method answers 'skipped' —

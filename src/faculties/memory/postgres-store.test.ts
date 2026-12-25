@@ -462,6 +462,21 @@ class FakeMemoryPool {
       return { rows: [], rowCount: 1, command: 'UPDATE', oid: 0, fields: [] } as QueryResult;
     }
 
+    if (normalized.startsWith('with accessed as (')) {
+      const rows = (values[0] as string[]).flatMap((id) => {
+        const row = this.memories.get(id);
+        return row && row.superseded_by === null && row.deleted_at === null ? [row] : [];
+      });
+      for (const row of rows) row.access_count += 1;
+      return {
+        rows: rows.map(({ id }) => ({ id })),
+        rowCount: rows.length,
+        command: 'UPDATE',
+        oid: 0,
+        fields: [],
+      } as QueryResult;
+    }
+
     if (normalized.includes('from l2_memories')
       && normalized.includes('authorization_revision')
       && normalized.includes('for update')) {
@@ -1366,6 +1381,79 @@ describe('postgres memory store unit coverage', () => {
       allowExitOnIdle: true,
     });
     expect(postgresMocks.ensurePostgresSchema).toHaveBeenCalled();
+  });
+
+  it('lets a read wait for one access write at most, however many searches are being counted', async () => {
+    const pool = new FakeMemoryPool();
+    const memory = makeMemory('counted-memory', 'Morgan prefers oolong tea', { accessCount: 0 });
+    pool.memories.set(memory.id, makeMemoryRow(memory));
+    postgresMocks.activePool = pool;
+    const store = await createPostgresMemoryStore('postgres://unused', 4);
+    const retriever = new MemoryRetriever(store, makeEmbeddingProvider(), {
+      telemetryEnabled: false,
+      contextWindow: 32_000,
+    });
+    const held = [0, 1, 2].map(() => Promise.withResolvers<void>());
+    let writes = 0;
+    const query = pool.query.bind(pool);
+    vi.spyOn(pool, 'query').mockImplementation(async (text, values) => {
+      if (text.includes('WITH accessed AS')) await held[writes++]!.promise;
+      return await query(text, values);
+    });
+
+    await Promise.all(['oolong', 'tea', 'Morgan'].map(
+      async question => await retriever.retrieve(question, 'api:test', 'primary'),
+    ));
+    const read = store.getRetrievalCorpusVersion!();
+    held[0]!.resolve();
+    // Would never settle behind a queue: the second write is still held.
+    await read;
+
+    expect(writes).toBeLessThanOrEqual(2);
+    expect(pool.memories.get(memory.id)?.access_count).toBe(1);
+
+    for (const write of held) write.resolve();
+    expect(await retriever.drainAccessRecording({ timeoutMs: 1_000 })).toBe(true);
+    expect(pool.memories.get(memory.id)?.access_count).toBe(3);
+  });
+
+  it('counts accesses without a transaction and without outdating recalled memories', async () => {
+    const pool = new FakeMemoryPool();
+    const memory = makeMemory('counted-memory', 'Morgan prefers oolong tea', { accessCount: 0 });
+    pool.memories.set(memory.id, makeMemoryRow(memory));
+    postgresMocks.activePool = pool;
+    const store = await createPostgresMemoryStore('postgres://unused', 4);
+    const corpusVersion = await store.getRetrievalCorpusVersion!();
+    const salienceRevision = store.getSalienceMaintenanceRevision!();
+    pool.clients.splice(0);
+
+    const access = { memoryIds: ['counted-memory', 'gone-memory'], accessedAt: 1_800_000_000_000 };
+    await expect(store.recordMemoryAccess(access)).resolves.toBe(1);
+
+    expect(pool.clients).toHaveLength(0);
+    // A new version would make an unchanged turn search, and count, once more.
+    expect(await store.getRetrievalCorpusVersion!()).toBe(corpusVersion);
+    expect(store.getSalienceMaintenanceRevision!()).toBe(salienceRevision + 1);
+    await expect(store.recordMemoryAccess({ ...access, memoryIds: ['gone-memory'] })).resolves.toBe(0);
+    expect(store.getSalienceMaintenanceRevision!()).toBe(salienceRevision + 1);
+  });
+
+  it('counts an access after the write before it, whose row locks would hide the memory', async () => {
+    const pool = new FakeMemoryPool();
+    const memory = makeMemory('counted-memory', 'Morgan prefers oolong tea', { accessCount: 0 });
+    pool.memories.set(memory.id, makeMemoryRow(memory));
+    postgresMocks.activePool = pool;
+    const store = await createPostgresMemoryStore('postgres://unused', 4);
+    const held = Promise.withResolvers<void>();
+
+    const write = store.runInTransaction(async () => { await held.promise; });
+    const counted = store.recordMemoryAccess({ memoryIds: [memory.id], accessedAt: 1_800_000_000_000 });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(pool.memories.get(memory.id)?.access_count).toBe(0);
+
+    held.resolve();
+    await write;
+    expect(await counted).toBe(1);
   });
 
   it('wraps transactional writes in BEGIN/COMMIT on one checked-out client', async () => {

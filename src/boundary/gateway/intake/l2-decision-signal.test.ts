@@ -307,7 +307,7 @@ describe('intake.l2 decision site through the gateway escalation port', () => {
       models: () => ({ l2: L2_MODEL, l3: [L3_MODEL] }),
       backend: {},
       testCompletion: transport.completion,
-      cogSecEvents: { createEvent: (event) => { events.push(event); return event as never; } },
+      cogSecEvents: { untilWritable: async () => undefined, createEvent: (event) => { events.push(event); return event as never; } },
       quarantine: { hold: () => ({}) as never },
       decisionSignal: signalFor('jev', jevFetch(pYes), { threshold: 0.5 }),
     });
@@ -329,7 +329,7 @@ describe('intake.l2 decision site through the gateway escalation port', () => {
       models: () => ({ l2: L2_MODEL, l3: [L3_MODEL] }),
       backend: {},
       testCompletion: transport.completion,
-      cogSecEvents: { createEvent: () => { throw new Error('no L3 expected'); } },
+      cogSecEvents: { untilWritable: async () => undefined, createEvent: () => { throw new Error('no L3 expected'); } },
       decisionSignal: signalFor('jev', jevFetch(0.02)),
     });
     const decision = await port.escalate(request('untrusted'));
@@ -351,7 +351,7 @@ describe('intake.l2 decision site through the gateway escalation port', () => {
       models: () => ({ l2: L2_MODEL, l3: [L3_MODEL] }),
       backend: {},
       testCompletion: transport.completion,
-      cogSecEvents: { createEvent: () => { throw new Error('no L3 expected'); } },
+      cogSecEvents: { untilWritable: async () => undefined, createEvent: () => { throw new Error('no L3 expected'); } },
       decisionSignal: signalFor('jev', jevFetch('fail')),
     });
     const decision = await port.escalate(request('untrusted'));

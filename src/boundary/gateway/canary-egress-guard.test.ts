@@ -1,7 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
+import { fromPartial } from '@total-typescript/shoehorn';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JSONRPCErrorException } from 'json-rpc-2.0';
-import { createCanaryEgressGuard, CANARY_HELD_NOTICE } from './canary-egress-guard.js';
+import {
+  createCanaryEgressGuard,
+  CANARY_HELD_NOTICE,
+  type CanaryEgressGuard,
+} from './canary-egress-guard.js';
 import { GatewayErrors } from './protocol.js';
+import { GatewayAuditTrail } from './server/audit-trail.js';
 import {
   CANARY_CARRIER_PARAM_KEY,
   generateCanaryToken,
@@ -12,11 +18,13 @@ import { isIntakeFirewallNoticeText } from '../../core/cogsec/intake-firewall-no
 
 function makeFakeEventStore(): {
   createEvent: (input: CogSecCreateEventInput) => CogSecEvent;
+  untilWritable: () => Promise<void>;
   inputs: CogSecCreateEventInput[];
 } {
   const inputs: CogSecCreateEventInput[] = [];
   return {
     inputs,
+    untilWritable: async () => undefined,
     createEvent(input: CogSecCreateEventInput): CogSecEvent {
       inputs.push(input);
       return { caseId: 'cogsec_test', ...input } as unknown as CogSecEvent;
@@ -31,6 +39,34 @@ function makeLog(): { warn: ReturnType<typeof vi.fn>; lines: unknown[] } {
   });
   return { warn, lines };
 }
+
+const nextTurnOfTheEventLoop = (): Promise<void> => new Promise(resolve => { setImmediate(resolve); });
+
+/** What takes a few turns of the event loop: a row for the database, a message for the network. */
+async function onItsWay(): Promise<void> {
+  for (let turn = 0; turn < 5; turn += 1) await nextTurnOfTheEventLoop();
+}
+
+async function aSecondLater(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(1_000);
+  await onItsWay();
+}
+
+function auditTrail(canaryEgressGuard: CanaryEgressGuard): GatewayAuditTrail {
+  return new GatewayAuditTrail(fromPartial({
+    options: {
+      auditStore: {
+        append: async () => { await onItsWay(); return 1; },
+        complete: async () => undefined,
+      },
+    },
+    canaryEgressGuard,
+    runtimeHealthTracker: { recordMethodSuccess: () => undefined },
+  }));
+}
+
+beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe('canary egress guard', () => {
   it('holds an outbound message that echoes the session canary', () => {
@@ -77,7 +113,7 @@ describe('canary egress guard', () => {
     expect(store.inputs).toHaveLength(1);
   });
 
-  it('records but allows a would-hold leak in shadow mode', () => {
+  it('allows a would-hold leak in shadow mode and records it afterwards', async () => {
     const token = generateCanaryToken();
     const store = makeFakeEventStore();
     const recordAudit = vi.fn();
@@ -97,6 +133,8 @@ describe('canary egress guard', () => {
       channelId: 'chan-shadow',
       content: `observed ${token}`,
     });
+    expect(store.inputs).toHaveLength(0);
+    await aSecondLater();
     expect(store.inputs).toHaveLength(1);
     expect(recordAudit).toHaveBeenCalledWith(expect.objectContaining({
       method: 'discord.send',
@@ -252,7 +290,7 @@ describe('canary reply guard (d269: main conversational reply over the reverse-R
     expect(store.inputs).toHaveLength(0);
   });
 
-  it('records but allows a leaked reply in shadow mode', () => {
+  it('allows a leaked reply in shadow mode and records it afterwards', async () => {
     const token = generateCanaryToken();
     const store = makeFakeEventStore();
     const guard = createCanaryEgressGuard({ mode: 'shadow', cogSecEvents: store });
@@ -265,6 +303,8 @@ describe('canary reply guard (d269: main conversational reply over the reverse-R
       ok: true,
       response: { content: `observed ${token}`, channelId: 'api:req-2' },
     });
+    expect(store.inputs).toHaveLength(0);
+    await aSecondLater();
     expect(store.inputs).toHaveLength(1);
     expect(store.inputs[0].safeAgentSummary).toContain('shadow mode');
   });
@@ -360,7 +400,7 @@ describe('canary stream-delta guard (d269: streamed reply frames)', () => {
     expect(store.inputs).toHaveLength(0);
   });
 
-  it('records but keeps forwarding leaked frames in shadow mode (once per request)', () => {
+  it('keeps forwarding leaked frames in shadow mode and records them once, afterwards', async () => {
     const token = generateCanaryToken();
     const store = makeFakeEventStore();
     const guard = createCanaryEgressGuard({ mode: 'shadow', cogSecEvents: store });
@@ -370,8 +410,33 @@ describe('canary stream-delta guard (d269: streamed reply frames)', () => {
     expect(guard.inspectApiStreamDelta({
       requestId: 'req-shadow', text: `again ${token}`, token,
     })).toEqual({ forward: true });
+    expect(store.inputs).toHaveLength(0);
+    await aSecondLater();
     expect(store.inputs).toHaveLength(1);
     expect(store.inputs[0].safeAgentSummary).toContain('shadow mode');
+  });
+
+  it('forwards a frame in shadow mode although its event cannot be written', async () => {
+    const token = generateCanaryToken();
+    const log = makeLog();
+    const guard = createCanaryEgressGuard({
+      mode: 'shadow',
+      cogSecEvents: {
+        ...makeFakeEventStore(),
+        createEvent: () => { throw new Error('the event file is locked'); },
+      },
+      log,
+    });
+
+    expect(guard.inspectApiStreamDelta({
+      requestId: 'req-shadow', text: `frame ${token}`, token,
+    })).toEqual({ forward: true });
+    await aSecondLater();
+
+    expect(log.warn).toHaveBeenCalledWith('Failed to record canary egress CogSec event', {
+      method: 'api.stream.delta',
+      error: 'the event file is locked',
+    });
   });
 
   it('scopes stream scan state per requestId', () => {
@@ -385,5 +450,78 @@ describe('canary stream-delta guard (d269: streamed reply frames)', () => {
     expect(guard.inspectApiStreamDelta({
       requestId: 'req-b', text: 'independent clean frame', token,
     })).toEqual({ forward: true });
+  });
+});
+
+describe('canary events in shadow mode', () => {
+  const token = generateCanaryToken();
+  const message = {
+    channelId: 'chan-1',
+    content: `marker ${token}`,
+    [CANARY_CARRIER_PARAM_KEY]: token,
+  };
+
+  it('are written after the message has gone out, not while its audit row is', async () => {
+    const store = makeFakeEventStore();
+    const trail = auditTrail(createCanaryEgressGuard({ mode: 'shadow', cogSecEvents: store }));
+    let eventsWhenSending: number | undefined;
+
+    await trail.audited('discord.send', async () => { eventsWhenSending = store.inputs.length; })(message);
+
+    expect(eventsWhenSending).toBe(0);
+    await aSecondLater();
+    expect(store.inputs).toHaveLength(1);
+  });
+
+  it('are written after the reply has gone out', async () => {
+    const store = makeFakeEventStore();
+    const trail = auditTrail(createCanaryEgressGuard({ mode: 'shadow', cogSecEvents: store }));
+
+    await expect(trail.inspectAgentReply('voice.handleMessage', message)).resolves.toEqual({
+      channelId: 'chan-1',
+      content: message.content,
+    });
+    await onItsWay();
+
+    expect(store.inputs).toHaveLength(0);
+    await aSecondLater();
+    expect(store.inputs).toHaveLength(1);
+  });
+
+  it('wait until the event file is free', async () => {
+    const store = makeFakeEventStore();
+    const free = Promise.withResolvers<void>();
+    const guard = createCanaryEgressGuard({
+      mode: 'shadow',
+      cogSecEvents: { ...store, untilWritable: () => free.promise },
+    });
+
+    guard.inspect('discord.send', message);
+    await aSecondLater();
+    expect(store.inputs).toHaveLength(0);
+
+    free.resolve();
+    await nextTurnOfTheEventLoop();
+    expect(store.inputs).toHaveLength(1);
+  });
+
+  it('do not wait for one another', async () => {
+    const store = makeFakeEventStore();
+    const guard = createCanaryEgressGuard({ mode: 'shadow', cogSecEvents: store });
+
+    for (let hit = 0; hit < 3; hit += 1) guard.inspect('discord.send', message);
+    await aSecondLater();
+
+    expect(store.inputs).toHaveLength(3);
+  });
+
+  it('are written at the latest when the gateway stops', async () => {
+    const store = makeFakeEventStore();
+    const guard = createCanaryEgressGuard({ mode: 'shadow', cogSecEvents: store });
+
+    guard.inspect('discord.send', message);
+    await guard.close();
+
+    expect(store.inputs).toHaveLength(1);
   });
 });

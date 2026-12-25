@@ -121,6 +121,15 @@ prompt-assembly / memory-write sink gates without re-screening
 (`src/core/session/manager.ts#L836-L858`); persisting envelope snapshots while
 intake screening is off fails closed.
 
+In the global `shadow` mode no message waits for the checks. The firewall
+releases the original text at once with a snapshot of its own, the adapter hands
+the message on, and the check runs beside the turn and reports under the same
+envelope id (`src/boundary/gateway/intake/observing-screening.ts`). A message
+and its documents go on even when a check throws. The latency waterfall marks
+such check stages `besideTurn` and leaves them out of the length of the turn
+(`src/shared/telemetry/turn-performance.ts`). In `boundary` and `strict` the
+adapter waits for the verdict first.
+
 The gateway then notifies the agent over RPC:
 
 - `discord.message` → `GatewayClient.onDiscordMessage`
@@ -372,7 +381,10 @@ silent (`src/system/lifecycle/outbound-reply-dedupe.ts#L24-L133`).
 
 Background work runs through the `BackgroundWorkSupervisor` with anti-starvation
 welfare policy, bounded attempts, and handoff recovery
-(`src/core/agent/substrate-agent.ts#L643-L685`). Heavier memory passes
+(`src/core/agent/substrate-agent.ts#L643-L685`). The jobs are not
+[protected time](scheduler.md): the next message starts its turn at once, in the
+same conversation too, while they run beside it. Only `auto_compaction` waits for
+a live turn of its own conversation. Heavier memory passes
 (sleep consolidation, arc weaving, dream meaning, orientation rewrite) are
 rest-window only.
 

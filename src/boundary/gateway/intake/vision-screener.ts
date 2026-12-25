@@ -477,6 +477,8 @@ export interface EvaluateVisionIntakeInput {
   usageLedger?: IntakeScreenerUsageLedger;
   /** Acting principal for fail-closed envelope transitions. */
   actor?: string;
+  /** Envelope id the caller already works with; default a new one. */
+  envelopeId?: string;
   atMs?: number;
 }
 
@@ -541,6 +543,7 @@ function failClosed(
   );
 
   let envelope = createIntakeEnvelope({
+    ...(input.envelopeId !== undefined ? { id: input.envelopeId } : {}),
     sourceClass: 'image_ocr',
     sourceRiskTier: input.policy.sourceRiskTiers.image_ocr,
     contentRef: buildFailClosedContentRef(
@@ -696,6 +699,7 @@ export async function evaluateVisionIntake(
         [VISION_FIELD_NO_LEGIBLE_TEXT]: String(verdict.noLegibleText),
       },
     }],
+    ...(input.envelopeId !== undefined ? { envelopeId: input.envelopeId } : {}),
     ...(input.atMs !== undefined ? { atMs: input.atMs } : {}),
   });
 

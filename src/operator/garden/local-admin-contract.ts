@@ -733,6 +733,7 @@ export function createInProcessGardenAdminContract(
       recordAccessAttempts: (inputs) => getQuarantineStore().recordAccessAttempts(inputs),
       checkArtifactAccesses: (batch) => getQuarantineStore().checkArtifactAccesses(batch),
       readRevisionToken: () => getQuarantineStore().readRevisionToken(),
+      untilWritable: () => getQuarantineStore().untilWritable(),
       listActiveArtifactPaths: () => getQuarantineStore().listActiveArtifactPaths(),
       listActiveArtifactIdentities: () => getQuarantineStore().listActiveArtifactIdentities(),
     },

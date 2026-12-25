@@ -9,7 +9,6 @@ import {
   type RetrievalDecisionPort,
 } from './retrieval/decision-routing.js';
 import type { EmbeddingProviderPort } from '../../shared/contracts/embedding-provider.js';
-import { MemorySubjectAuthorizationDeniedError } from '../../shared/contracts/memory-subject.js';
 import { createHash } from 'node:crypto';
 import {
   createTurnRetrievalQueryEmbedding as createTurnRetrievalQueryEmbeddingValue,
@@ -75,6 +74,7 @@ import {
   memoryMatchesScopeQuery,
   normalizeMemoryScopeQuery,
 } from './types.js';
+import { MemoryAccessRecorder } from './retrieval/access-recording.js';
 import {
   evaluateRetrievalAccessDecision,
   mergeMemoryWithheldSummaries,
@@ -201,15 +201,12 @@ type CurrentMemoryCandidate = MemoryQuarantineCandidate & Pick<PurrMemory, 'dele
 
 type RetrievalIntegrityErrorStage =
   | 'retrieve'
-  | 'episodic_retrieve'
-  | 'selected_access_update'
-  | 'proactive_access_update';
+  | 'episodic_retrieve';
 
 export interface RetrievalIntegrityErrorContext {
   stage: RetrievalIntegrityErrorStage;
   channelId: string;
   trustLevel?: TrustLevel;
-  memoryId?: string;
 }
 
 export class RetrievalIntegrityError extends Error {
@@ -276,6 +273,7 @@ export class MemoryRetriever implements MemoryProvider {
   private enforceSubjectAuthorization: boolean;
   private biographicalProjection: Pick<MemoryProvider, 'projectBiographicalContext'> | null;
   private roomMembershipAuthority: CompanionRoomMembershipAuthority | null;
+  private readonly accessRecorder = new MemoryAccessRecorder();
   /** Optional typed decisions for query-intent routing and rerank (epic 4lf3r). */
   private decisions: RetrievalDecisionPort | null = null;
 
@@ -333,6 +331,10 @@ export class MemoryRetriever implements MemoryProvider {
   /** Attach the typed decision runtime; its retrieval sites stay off unless enabled. */
   setDecisionRuntime(decisions: RetrievalDecisionPort): void {
     this.decisions = decisions;
+  }
+
+  async drainAccessRecording(options: { timeoutMs: number }): Promise<boolean> {
+    return await this.accessRecorder.drain(options);
   }
 
   async projectBiographicalContext(
@@ -1773,46 +1775,10 @@ export class MemoryRetriever implements MemoryProvider {
       );
       addRetrievalStageTiming(telemetry, 'enrichment', enrichmentStartedAt);
 
-      // Update access stats; fail closed if persistence fails.
-      //
-      // One exception: a subject-authorization refusal. These counters are
-      // bookkeeping on memories this retrieval already selected, scored and
-      // rendered into the prompt, so the access decision has been made
-      // upstream. Memories whose subject classification is `unattributed` or
-      // `ambiguous` are legitimately recallable but are outside the *mutation*
-      // authorization set, and treating that refusal as fatal discards the
-      // entire active memory context — a companion with many unattributed
-      // memories then reads as having none at all. Skip those counters and
-      // keep the context; every other persistence failure stays fatal.
-      const accessUpdateStartedAt = performance.now();
-      let accessStatAuthorizationSkips = 0;
-      for (const s of selected) {
-        try {
-          await productMemoryStore.updateMemory(s.memory.id, {
-            lastAccessed: Date.now(),
-            accessCount: s.memory.accessCount + 1,
-          });
-        } catch (error) {
-          if (error instanceof MemorySubjectAuthorizationDeniedError) {
-            accessStatAuthorizationSkips += 1;
-            continue;
-          }
-          throw new RetrievalIntegrityError(
-            `Failed to update retrieval access stats for memory ${s.memory.id}`,
-            {
-              stage: 'selected_access_update',
-              channelId,
-              trustLevel: effectiveTrust,
-              memoryId: s.memory.id,
-            },
-            error,
-          );
-        }
-      }
-      if (accessStatAuthorizationSkips > 0) {
-        telemetry.accessStatAuthorizationSkips = accessStatAuthorizationSkips;
-      }
-      addRetrievalStageTiming(telemetry, 'access_update', accessUpdateStartedAt);
+      this.accessRecorder.record(productMemoryStore, channelId, {
+        memoryIds: [...selectedIds],
+        accessedAt: Date.now(),
+      });
 
       telemetry.count = selected.length + episodicEpisodeCount;
       telemetry.reason = 'ok';

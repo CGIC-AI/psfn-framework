@@ -7,6 +7,7 @@
     formatTimestamp,
     HEALTH_BADGE,
     HEALTH_LABELS,
+    MCP_METADATA_LABELS,
     SERVICE_LABELS,
   } from './tool-display';
 
@@ -72,7 +73,7 @@
     <div class="mt-4 space-y-3 border-t border-bark-200 pt-4">
       <div class="flex items-center justify-between gap-3">
         <p class="text-xs font-semibold uppercase tracking-[0.14em] text-shadow-600">
-          Screened server state
+          Server state
         </p>
         {#if service.mcp.activeSessions > 0}
           <button
@@ -98,7 +99,7 @@
           </div>
           <div class="mt-3 text-xs text-shadow-600">
             <p>
-              Metadata: {server.metadata.disposition === 'passed' ? 'screened' : 'not scanned yet'}
+              Metadata: {MCP_METADATA_LABELS[server.metadata.disposition]}
               {#if server.metadata.toolCount !== undefined} · {server.metadata.toolCount} tools{/if}
             </p>
             {#if server.metadata.sha256}

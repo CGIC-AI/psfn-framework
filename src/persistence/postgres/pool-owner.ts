@@ -54,14 +54,18 @@ const activePostgresPoolOwners = new Set<PostgresPoolOwner>();
 
 /**
  * A runtime authority needs enough room for one long-held client (for example
- * an ICP reservation or concurrent ANN maintenance) without starving ordinary
- * foreground reads and writes. Three gives that work a dedicated connection
- * plus two promptly available lanes while keeping a ten-companion,
- * two-authority fleet at a deterministic 60-connection ceiling for the shared
- * lane. Named lanes (today only the TurnRecord eligibility fence, capacity 8
- * per companion authority) sit on top of that ceiling and idle out when
- * unused; a holder that must keep a client across long asynchronous work
- * belongs on a named lane, never on the shared one.
+ * concurrent ANN maintenance) without starving ordinary foreground reads and
+ * writes. Three gives that work a dedicated connection plus two promptly
+ * available lanes while keeping a ten-companion, two-authority fleet at a
+ * deterministic 60-connection ceiling for the shared lane.
+ *
+ * A holder that must keep a client across long asynchronous work belongs on a
+ * named lane, never on the shared one. Named lanes sit on top of that ceiling
+ * and idle out when unused. Per companion these are the TurnRecord eligibility
+ * fence (8), ICP fatigue leases (2), ICP policy holds (2) and the fleet
+ * maintenance preemption signal (1). All pools together let a companion agent
+ * open 25 connections and the gateway 18, so three companions (93) still fit a
+ * server with the default limit of 100. Count again before adding a lane.
  */
 const RUNTIME_POSTGRES_AUTHORITY_POOL_CAPACITY = 3;
 

@@ -27,6 +27,7 @@ import {
   type WebSearchResult,
 } from '../protocol.js';
 import type { IntakeSourceClass } from '../../../shared/contracts/intake-envelope.js';
+import type { IntakeScreeningResult } from '../../../shared/contracts/intake-screening-port.js';
 import type { WebBackendPolicy } from '../policy.js';
 import {
   normalizeSearchMaxResults,
@@ -36,6 +37,7 @@ import {
 import { defineGatedMethod, type GatewayMethodRuntime } from './types.js';
 import { gatewayMethodParamDecoders } from './params.js';
 import { createComponentLogger } from '../../../shared/logger.js';
+import { toErrorMessage } from '../../../shared/utils/errors.js';
 import {
   WEB_FETCH_TIMEOUT_MS,
   WEB_FETCH_USER_AGENT,
@@ -691,10 +693,11 @@ export async function fetchWithValidatedRedirectChain(
 
 // ── Cognition intake firewall wiring (bead htm9.2) ──
 // Web content is screened AFTER sanitizeWebContent (regex strip stays as a
-// first pass) and BEFORE returning to the agent. Shadow mode records the
-// envelope decision in the gateway audit journal without altering content;
-// enforce mode substitutes the screening's effectiveText, so quarantined
-// pages never cross the RPC boundary into prompt/memory/emotion.
+// first pass) and BEFORE returning to the agent. Shadow mode never alters
+// content and records the envelope decision in the gateway audit journal once
+// the check beside the page has ended; enforce mode substitutes the screening's
+// effectiveText, so quarantined pages never cross the RPC boundary into
+// prompt/memory/emotion.
 async function screenWebContent(
   runtime: GatewayMethodRuntime,
   input: {
@@ -709,28 +712,46 @@ async function screenWebContent(
     return { content: input.content, sanitizedByIntake: false };
   }
   const startedAt = Date.now();
+  const originRef = input.originRef.slice(0, 2048);
   const screened = await screening.screen(input.content, {
     sourceClass: input.sourceClass,
-    origin: { ref: input.originRef.slice(0, 2048) },
+    origin: { ref: originRef },
     scope: 'context',
     surface: { workflow: input.rpcMethod === 'web.search' ? 'web_search' : 'web_fetch' },
   });
-  await runtime.recordAuditEvent?.({
-    method: `${input.rpcMethod}.intake_screening`,
-    decision: screened.withheld ? 'DENY' : 'ALLOW',
-    params: {
-      envelopeId: screened.envelope.id,
-      originRef: input.originRef.slice(0, 2048),
-      mode: screened.mode,
-      action: screened.action,
-      state: screened.envelope.state,
-      riskLabels: [...screened.envelope.riskLabels],
-      scores: screened.envelope.scores,
-      withheld: screened.withheld,
-      ...(screened.injectionScorerError ? { injectionScorerError: screened.injectionScorerError } : {}),
-    },
-    durationMs: Date.now() - startedAt,
-  });
+  const recordScreening = async (result: IntakeScreeningResult, checkLost = false): Promise<void> => {
+    await runtime.recordAuditEvent?.({
+      method: `${input.rpcMethod}.intake_screening`,
+      decision: result.withheld ? 'DENY' : 'ALLOW',
+      params: {
+        envelopeId: result.envelope.id,
+        originRef,
+        mode: result.mode,
+        action: result.action,
+        state: result.envelope.state,
+        riskLabels: [...result.envelope.riskLabels],
+        scores: result.envelope.scores,
+        withheld: result.withheld,
+        ...(result.injectionScorerError ? { injectionScorerError: result.injectionScorerError } : {}),
+        ...(checkLost ? { checkLost } : {}),
+      },
+      durationMs: Date.now() - startedAt,
+    });
+  };
+  if (screened.observation) {
+    // The row waits for what the check finds, the page for neither of them.
+    void screened.observation
+      .then(finished => recordScreening(finished ?? screened, finished === null))
+      .catch((error: unknown) => {
+        log.error('Failed to record the intake screening of a web page', {
+          method: input.rpcMethod,
+          envelopeId: screened.envelope.id,
+          error: toErrorMessage(error),
+        });
+      });
+  } else {
+    await recordScreening(screened);
+  }
   return {
     content: screened.effectiveText,
     sanitizedByIntake: screened.effectiveText !== input.content,

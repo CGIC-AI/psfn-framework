@@ -52,10 +52,10 @@ export interface TurnRecordPage {
  * doing so admits a mutation between the two observations. `duplicated` is a
  * first-class fail-closed state rather than an arbitrary selected record.
  */
-export type TurnRecordIdentityLookup =
+export type TurnRecordIdentityLookup<T = TurnRecord> =
   | { readonly kind: 'missing' }
   | { readonly kind: 'duplicated' }
-  | { readonly kind: 'unique'; readonly record: TurnRecord };
+  | { readonly kind: 'unique'; readonly record: T };
 
 export interface TurnRecordIdentityLookupOptions {
   signal?: AbortSignal;
@@ -135,5 +135,16 @@ export interface TurnRecordStorePort {
     turnId: string,
     options?: TurnRecordIdentityLookupOptions,
   ): Promise<TurnRecordIdentityLookup>;
+  /**
+   * Resolves a window of exact identities from one snapshot in one pass, keyed
+   * by the given TurnIDs. `project` reduces each record as it is found, so the
+   * records themselves are never held together.
+   */
+  lookupTurnRecordIdentities?<T>(
+    channelId: string,
+    turnIds: readonly string[],
+    project: (record: TurnRecord) => T,
+    options?: TurnRecordIdentityLookupOptions,
+  ): Promise<ReadonlyMap<string, TurnRecordIdentityLookup<T>>>;
   findTurnRecord(channelId: string, turnId: string): TurnRecord | null;
 }

@@ -1897,8 +1897,9 @@ export class TelegramAdapter implements ChannelAdapterPort {
         intakeEnvelopes,
       };
     } catch (error) {
-      // Fail closed: parsed text must never enter the prompt unscreened. The
-      // companion sees a soft parse-failed notice instead of a crashed turn.
+      // Fail closed: where the firewall enforces, parsed text must never enter
+      // the prompt unscreened. The companion sees a soft parse-failed notice
+      // instead of a crashed turn.
       const reason = this.redactBotToken(toErrorMessage(error));
       log.error('Telegram document ingestion failed; withholding attachment content', {
         channelId: input.channelId,

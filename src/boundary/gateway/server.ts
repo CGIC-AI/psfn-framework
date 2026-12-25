@@ -991,6 +991,7 @@ export class GatewayServer {
       });
     }
 
+    await this.canaryEgressGuard?.close();
     await this.options.mcpBroker?.close();
 
     log.info('Stopped');

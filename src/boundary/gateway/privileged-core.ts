@@ -17,7 +17,7 @@ import {
   resolveGatewayReceiptStoreTargets,
 } from './intake/receipt-store-targets.js';
 import type { ResolvedCompanionDatabaseTopology } from '../../system/config/companion-database-config.js';
-import { createPostgresGatewayAuditStore } from './postgres-audit.js';
+import { createPostgresGatewayAuditStore, type PostgresGatewayAuditStore } from './postgres-audit.js';
 import type { GatewayBootstrapInput } from './bootstrap-input.js';
 import { createGatewayPrivilegedServiceRegistry } from './privileged-services.js';
 import type { GatewayCompanionChannelLane } from './companion-channels.js';
@@ -120,6 +120,8 @@ export interface GatewayPrivilegedCore {
   /** Native external MCP client runtime; null broker when every server is disabled. */
   mcp: McpGatewayRuntime;
   auditDb: null;
+  /** To be closed after everything that writes audit rows, and before the PostgreSQL pool. */
+  auditStore: Pick<PostgresGatewayAuditStore, 'close'>;
   createGatewayServer(input: {
     discordAdapter: ChannelOutboundDock;
     telegramDock?: ChannelOutboundDock;
@@ -506,6 +508,7 @@ export async function buildGatewayPrivilegedCore(
         stage,
         stageStatus: event.status,
         ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+        ...(event.besideTurn ? { besideTurn: true } : {}),
       }).catch((error: unknown) => {
         input.logger.error('Failed to emit intake screening timing telemetry', {
           traceId: event.traceId,
@@ -580,6 +583,7 @@ export async function buildGatewayPrivilegedCore(
     intakeScreening,
     mcp,
     auditDb: null,
+    auditStore,
     createGatewayServer: ({
       discordAdapter,
       telegramDock,

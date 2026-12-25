@@ -7,6 +7,7 @@ import {
 } from '../shared/contracts/memory-subject.js';
 import { assertMemoryListPosition } from '../faculties/memory/list-position.js';
 import type {
+  MemoryAccess,
   MemoryAdminListOptions,
   MemoryAdminPrivacySummary,
   MemoryDeleteVersion,
@@ -14,6 +15,7 @@ import type {
   MemoryStoreUpdatePatch,
   MemorySubjectAdminQuery,
   MemorySubjectAdminResult,
+  MemorySubjectAuthorizedAccess,
   MemorySubjectAuthorizedDelete,
   MemorySubjectAuthorizedMutation,
   MemorySubjectAuthorizedQuery,
@@ -60,6 +62,7 @@ export interface InMemorySubjectStoreBackend {
 
 export interface InMemorySubjectMutationStoreBackend {
   getById(id: string): PurrMemory | undefined;
+  recordMemoryAccess(access: MemoryAccess): number;
   runInTransaction<T>(handler: () => T): T;
   updateMemory(id: string, updates: MemoryStoreUpdatePatch): void;
 }
@@ -400,24 +403,50 @@ export async function queryInMemoryAuthorizedAdmin(
   }
 }
 
-export async function mutateInMemoryAuthorizedSubjects(
-  store: InMemorySubjectMutationStoreBackend,
-  input: MemorySubjectAuthorizedMutation,
-): Promise<number> {
-  const authorization = parseMemorySubjectQueryAuthorization(input.authorization);
+function parseMutationAuthorization(
+  input: MemorySubjectQueryAuthorization,
+): MemorySubjectQueryAuthorization {
+  const authorization = parseMemorySubjectQueryAuthorization(input);
   if (authorization.action !== 'update' && authorization.action !== 'bulk_mutation') {
     throw new Error('Memory subject authorization action does not permit mutation');
   }
-  const memoryIds = [...new Set(input.memoryIds.flatMap(id => {
-    const normalized = id.trim();
-    return normalized ? [normalized] : [];
-  }))].sort();
-  if (memoryIds.length === 0) return 0;
+  return authorization;
+}
+
+function assertCurrentClassifier(authorization: MemorySubjectQueryAuthorization): void {
   if (authorization.classifierVersion !== MEMORY_SUBJECT_CLASSIFIER_VERSION) {
     throw new Error(
       `Memory subject authorization classifier version ${authorization.classifierVersion} is stale or unsupported`,
     );
   }
+}
+
+export async function recordInMemoryAuthorizedAccess(
+  store: InMemorySubjectMutationStoreBackend,
+  input: MemorySubjectAuthorizedAccess,
+): Promise<number> {
+  const authorization = parseMutationAuthorization(input.authorization);
+  assertCurrentClassifier(authorization);
+  return store.recordMemoryAccess({
+    memoryIds: input.memoryIds.filter((id) => {
+      const memory = store.getById(id);
+      return memory !== undefined && isAuthorized(memory, authorization);
+    }),
+    accessedAt: input.accessedAt,
+  });
+}
+
+export async function mutateInMemoryAuthorizedSubjects(
+  store: InMemorySubjectMutationStoreBackend,
+  input: MemorySubjectAuthorizedMutation,
+): Promise<number> {
+  const authorization = parseMutationAuthorization(input.authorization);
+  const memoryIds = [...new Set(input.memoryIds.flatMap(id => {
+    const normalized = id.trim();
+    return normalized ? [normalized] : [];
+  }))].sort();
+  if (memoryIds.length === 0) return 0;
+  assertCurrentClassifier(authorization);
   return store.runInTransaction(() => {
     for (const memoryId of memoryIds) {
       const memory = store.getById(memoryId);

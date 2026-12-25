@@ -511,7 +511,8 @@ overview and authorized companion administration at
   companion-data store Garden reviews. Quarantined items resolve only through
   the Garden Cognitive Security queue with a server-side double-confirm
   release. Rollout mode is owned by `intake-policy.json`
-  (`off`/`shadow`/`enforce`; the seed ships `shadow`). See
+  (`shadow`/`boundary`/`strict`; the seed ships `shadow`, in which checks run
+  beside the work and nothing waits for them). See
   [`security/cognitive-security.md`](security/cognitive-security.md).
 - **External MCP client** — the gateway owns one protocol client per
   (companion, server) session over the official SDK's Streamable HTTP

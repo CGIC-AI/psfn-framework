@@ -255,7 +255,10 @@ function sendStreamingNoReplyResponse(response: ServerResponse, model: string): 
   response.end('data: [DONE]\n\n');
 }
 
-export async function startIcpCertificationModelServer(): Promise<IcpCertificationModelServer> {
+export async function startIcpCertificationModelServer(input: {
+  /** Awaited before each extraction is answered, so a test can keep that job running. */
+  beforeExtraction?: () => Promise<void>;
+} = {}): Promise<IcpCertificationModelServer> {
   const requests: IcpCertificationModelRequest[] = [];
   const consentDecisions: IcpCertificationConsentDecision[] = [];
   const chatDispositions: Array<{
@@ -275,6 +278,7 @@ export async function startIcpCertificationModelServer(): Promise<IcpCertificati
       const prompt = sentPrompt.toLowerCase();
       requests.push({ model, prompt: sentPrompt });
       const extraction = model.includes('deepseek') && !prompt.includes('private consent moment');
+      if (extraction) await input.beforeExtraction?.();
       const consentDecision = prompt.includes('private consent moment')
         ? (consentDecisions.shift() ?? 'send')
         : 'send';

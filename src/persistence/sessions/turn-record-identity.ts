@@ -22,12 +22,18 @@ export interface TurnRecordIdentityLookupStats {
   cacheHits: number;
 }
 
-export interface TurnRecordIdentitySnapshotOptions {
+export interface TurnRecordIdentitySnapshotOptions<T> {
   activePath: string;
   channelId: string;
-  turnId: string;
+  turnIds: readonly string[];
   listRotatedPaths: () => string[];
   normalizeMatch: (raw: unknown) => TurnRecord;
+  /**
+   * Reduces a matching record to what the caller keeps. It runs as each row is
+   * found, so a large window never holds all of its records at once. An error
+   * it throws belongs to the caller and surfaces only for a unique identity.
+   */
+  project: (record: TurnRecord) => T;
   onMalformedLine: (path: string, rawLength: number, error: unknown) => void;
   signal?: AbortSignal;
   stats?: TurnRecordIdentityLookupStats;
@@ -368,32 +374,38 @@ async function readLine(
   return Buffer.concat(buffers).toString('utf8').trim();
 }
 
-interface ScanResult {
-  record: TurnRecord | null;
-  ambiguous: boolean;
-}
+type IdentityState<T> =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'duplicated' }
+  | { readonly kind: 'unique'; readonly record: T }
+  | { readonly kind: 'projection-failed'; readonly error: unknown };
 
-async function scanSnapshot(
+/**
+ * Folds one segment into the state of every wanted TurnID. Returns false once
+ * all of them are duplicated, because no later row can change that answer.
+ */
+async function scanSnapshot<T>(
   path: string,
   snapshot: OpenSnapshot,
-  channelId: string,
-  expectedTurnId: string,
-  normalizeMatch: (raw: unknown) => TurnRecord,
-  onMalformedLine: (path: string, rawLength: number, error: unknown) => void,
-  signal?: AbortSignal,
-  stats?: TurnRecordIdentityLookupStats,
-): Promise<ScanResult> {
+  states: Map<string, IdentityState<T>>,
+  options: TurnRecordIdentitySnapshotOptions<T>,
+): Promise<boolean> {
+  const { channelId, normalizeMatch, onMalformedLine, project, signal, stats } = options;
   const buffer = Buffer.allocUnsafe(LOOKUP_READ_CHUNK_BYTES);
   let position = 0;
   let lineStart = 0;
   let projector = new StreamingIdentityProjector();
-  let record: TurnRecord | null = null;
+  const markDuplicated = (turnId: string): boolean => {
+    states.set(turnId, { kind: 'duplicated' });
+    return [...states.values()].some(state => state.kind !== 'duplicated');
+  };
 
+  /** Returns whether a later row can still change an answer. */
   const finishLine = async (lineEnd: number): Promise<boolean> => {
     const rawLength = lineEnd - lineStart;
     const projection = projector.finish();
     projector = new StreamingIdentityProjector();
-    if (rawLength === 0) return false;
+    if (rawLength === 0) return true;
     if (stats) stats.linesScanned += 1;
     let projectedTurnId: string | null = null;
     try {
@@ -402,32 +414,38 @@ async function scanSnapshot(
       onMalformedLine(path, rawLength, projection.error ?? error);
       // Once a row cannot be projected, this lookup cannot prove that the row
       // belongs to a different TurnID. Treat it as ambiguity, never absence.
-      return true;
+      for (const turnId of states.keys()) states.set(turnId, { kind: 'duplicated' });
+      return false;
     }
+    const state = states.get(projectedTurnId);
     if (projection.error) {
       onMalformedLine(path, rawLength, projection.error);
-      return projectedTurnId === expectedTurnId;
+      return state ? markDuplicated(projectedTurnId) : true;
     }
-    if (projectedTurnId !== expectedTurnId) return false;
+    if (!state || state.kind === 'duplicated') return true;
+    let match: TurnRecord;
     try {
       const line = await readLine(snapshot.fd, lineStart, lineEnd, signal, stats);
       signal?.throwIfAborted();
       const parsed = JSON.parse(line) as unknown;
       if (!isRecord(parsed)) throw new Error('TurnRecord entry must be a JSON object');
-      const match = normalizeMatch(parsed);
+      match = normalizeMatch(parsed);
       if (stats) stats.recordsNormalized += 1;
-      if (record) return true;
-      record = match;
-      return false;
     } catch (error) {
       signal?.throwIfAborted();
       onMalformedLine(path, rawLength, error);
-      return true;
+      return markDuplicated(projectedTurnId);
     }
+    if (state.kind !== 'missing') return markDuplicated(projectedTurnId);
+    try {
+      states.set(projectedTurnId, { kind: 'unique', record: project(match) });
+    } catch (error) {
+      states.set(projectedTurnId, { kind: 'projection-failed', error });
+    }
+    return true;
   };
 
-  let ambiguous = false;
-  scan: while (position < snapshot.size) {
+  while (position < snapshot.size) {
     signal?.throwIfAborted();
     const readBuffer = buffer.subarray(
       0,
@@ -447,10 +465,7 @@ async function scanSnapshot(
       const byte = buffer[offset]!;
       if (byte === 0x0a) {
         const lineEnd = position + offset;
-        if (await finishLine(lineEnd)) {
-          ambiguous = true;
-          break scan;
-        }
+        if (!await finishLine(lineEnd)) return false;
         lineStart = lineEnd + 1;
       } else {
         projector.push(byte);
@@ -459,24 +474,28 @@ async function scanSnapshot(
     position += bytesRead;
     await new Promise<void>(resolve => setImmediate(resolve));
   }
-  if (!ambiguous && lineStart < snapshot.size) {
-    ambiguous = await finishLine(snapshot.size);
-  }
-  return { record, ambiguous };
+  return lineStart < snapshot.size ? await finishLine(snapshot.size) : true;
 }
 
 /**
- * Resolve zero/one/many exact identities from one pinned source generation.
+ * Resolve zero/one/many exact identities from one pinned source generation. All
+ * wanted TurnIDs share one pass, so a window costs the same scan as one turn.
  * Reads are fixed-size and yield after every chunk, so even one enormous JSONL
  * row cannot monopolize the primary agent loop or be buffered unless it is the
- * exact row that must be returned.
+ * exact row that must be returned. The result is keyed by the TurnIDs as given.
  */
-export async function lookupTurnRecordIdentitySnapshot(
-  options: TurnRecordIdentitySnapshotOptions,
-): Promise<TurnRecordIdentityLookup> {
+export async function lookupTurnRecordIdentitySnapshot<T>(
+  options: TurnRecordIdentitySnapshotOptions<T>,
+): Promise<ReadonlyMap<string, TurnRecordIdentityLookup<T>>> {
   options.signal?.throwIfAborted();
-  const expectedTurnId = parseTurnId(options.turnId, 'turnId');
-  if (!expectedTurnId) throw new Error('TurnRecord identity lookup requires a TurnID');
+  const states = new Map<string, IdentityState<T>>();
+  const expectedTurnIds = options.turnIds.map((turnId) => {
+    const expected = parseTurnId(turnId, 'turnId');
+    if (!expected) throw new Error('TurnRecord identity lookup requires a TurnID');
+    states.set(expected, { kind: 'missing' });
+    return [turnId, expected] as const;
+  });
+  if (states.size === 0) return new Map();
   const active = openSnapshot(options.activePath, true);
   let activeHandedOff = false;
   try {
@@ -487,7 +506,6 @@ export async function lookupTurnRecordIdentitySnapshot(
     ];
     activeHandedOff = active !== null;
     const scannedIdentities = new Set<string>();
-    let unique: TurnRecord | null = null;
     for (const item of paths) {
       options.signal?.throwIfAborted();
       const snapshot = item.snapshot ?? openSnapshot(item.path, false);
@@ -495,23 +513,16 @@ export async function lookupTurnRecordIdentitySnapshot(
       try {
         if (scannedIdentities.has(snapshot.identity) || snapshot.size === 0) continue;
         scannedIdentities.add(snapshot.identity);
-        const result = await scanSnapshot(
-          item.path,
-          snapshot,
-          options.channelId,
-          expectedTurnId,
-          options.normalizeMatch,
-          options.onMalformedLine,
-          options.signal,
-          options.stats,
-        );
-        if (result.ambiguous || (unique && result.record)) return { kind: 'duplicated' };
-        unique ??= result.record;
+        if (!await scanSnapshot(item.path, snapshot, states, options)) break;
       } finally {
         closeSync(snapshot.fd);
       }
     }
-    return unique ? { kind: 'unique', record: unique } : { kind: 'missing' };
+    return new Map(expectedTurnIds.map(([turnId, expected]) => {
+      const state = states.get(expected)!;
+      if (state.kind === 'projection-failed') throw state.error;
+      return [turnId, state] as const;
+    }));
   } finally {
     if (active && !activeHandedOff) closeSync(active.fd);
   }

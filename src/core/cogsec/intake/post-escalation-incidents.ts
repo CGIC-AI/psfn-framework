@@ -12,7 +12,7 @@ const ALERT_SENDER = Object.freeze({
 });
 
 export interface PostEscalationIncidentRecorderDeps {
-  cogSecEvents: () => Pick<CogSecEventStore, 'upsertEvent' | 'updateEvent'>;
+  cogSecEvents: () => Pick<CogSecEventStore, 'upsertEvent' | 'updateEvent' | 'untilWritable'>;
   notifier: NotificationPort;
   companionName: string;
 }
@@ -78,13 +78,14 @@ export function createPostEscalationIncidentRecorder(
   if (!companionName) throw new Error('Post-escalation alerts require a companion name');
   const inFlight = new Map<string, Promise<PostEscalationIncidentEvidence>>();
 
-  return (event): Promise<PostEscalationIncidentEvidence> => {
+  return async (event) => {
     const caseId = caseIdFor(event);
     const range = {
       sourceChannelId: event.sourceChannelId,
       sourceMessageIds: [event.sourceMessageId],
     };
     const store = deps.cogSecEvents();
+    await store.untilWritable();
     const recorded = store.upsertEvent({
       caseId,
       type: 'intake_firewall',
@@ -128,14 +129,10 @@ export function createPostEscalationIncidentRecorder(
     });
 
     if (event.disposition === 'clear') {
-      return Promise.resolve({
-        caseId,
-        notification: 'not_required',
-        durableEvidence: 'recorded',
-      });
+      return { caseId, notification: 'not_required', durableEvidence: 'recorded' };
     }
     if (recorded.operatorAlertDeliveryStatus === 'delivered') {
-      return Promise.resolve({ caseId, notification: 'delivered', durableEvidence: 'recorded' });
+      return { caseId, notification: 'delivered', durableEvidence: 'recorded' };
     }
     const active = inFlight.get(caseId);
     if (active) {
@@ -174,7 +171,8 @@ export function createPostEscalationIncidentRecorder(
       }
 
       try {
-        deps.cogSecEvents().updateEvent(caseId, {
+        await store.untilWritable();
+        store.updateEvent(caseId, {
           safeAgentSummary: safeSummary(event, notification),
           operatorAlertDeliveryStatus: notification,
         });

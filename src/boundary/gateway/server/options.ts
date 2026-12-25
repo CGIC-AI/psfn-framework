@@ -115,7 +115,7 @@ export interface GatewayServerOptions extends OptionalCompanionRoutingBinding {
    * before the action is held. Absent ⇒ the tripwire still holds the action,
    * but writes no durable event.
    */
-  cogSecEvents?: Pick<CogSecEventStore, 'createEvent'>;
+  cogSecEvents?: Pick<CogSecEventStore, 'createEvent' | 'untilWritable'>;
   /** Vision intake screener (htm9.8); absent when off/disabled/backend-less. */
   visionIntake?: GatewayVisionIntakeScreener;
   /** Fleet-only exact resolver for companion-owned vision screening. */

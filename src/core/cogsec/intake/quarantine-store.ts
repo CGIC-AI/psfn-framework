@@ -32,7 +32,10 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { withCrossProcessWriteLock } from '../../../persistence/sessions/cross-process-write-lock.js';
+import {
+  untilCrossProcessWriteLockFree,
+  withCrossProcessWriteLock,
+} from '../../../persistence/sessions/cross-process-write-lock.js';
 import { createComponentLogger } from '../../../shared/logger.js';
 import {
   isIntakeSinkConsumableState,
@@ -221,6 +224,12 @@ export interface IntakeQuarantineStore extends IntakeQuarantineHoldPort {
   };
   /** Cheap identity token for the current artifact-read gating state. */
   readRevisionToken(): string;
+  /**
+   * Resolves once no other process holds the write lock. Every write, and every
+   * read that finds an entry whose time is up, puts the thread to sleep for it;
+   * a caller that nobody waits for asks here first.
+   */
+  untilWritable(): Promise<void>;
   /**
    * Every registered artifact path (normalized) belonging to an entry that is
    * NOT in an operator-released sink-consumable state — the set a sandbox
@@ -1040,6 +1049,8 @@ function createIntakeQuarantineStoreInternal(
     readRevisionToken(): string {
       return readGateRevisionToken();
     },
+
+    untilWritable: () => untilCrossProcessWriteLockFree(lockPath, QUARANTINE_WRITE_LOCK_OPTIONS),
 
     checkArtifactAccesses(input: IntakeQuarantineArtifactAccessBatchInput): {
       entries: Array<IntakeQuarantineEntry | undefined>;

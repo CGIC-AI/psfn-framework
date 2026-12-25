@@ -17,6 +17,8 @@ type SubjectMutationStore = Pick<
   | 'mutateAuthorizedMemorySubjects'
   | 'persistAuthorizedMemoryWrite'
   | 'queryAuthorizedMemorySubjects'
+  | 'recordAuthorizedMemoryAccess'
+  | 'recordMemoryAccess'
   | 'updateMemory'
 >;
 
@@ -311,7 +313,12 @@ export function describeMemorySubjectMutationContract(
         })).rejects.toThrow(new Error(
           `Memory subject authorization classifier version ${staleVersion} is stale or unsupported`,
         ));
-        expect((await store.getById('authorized'))?.sensitivity).toBe('public');
+        await expect(store.recordAuthorizedMemoryAccess({
+          authorization: authorization('update', { classifierVersion: staleVersion }),
+          memoryIds: ['authorized'],
+          accessedAt: 1_700_000_100_000,
+        })).rejects.toThrow('is stale or unsupported');
+        expect(await store.getById('authorized')).toMatchObject({ sensitivity: 'public', accessCount: 0 });
       });
     }, timeoutMs);
 
@@ -356,7 +363,60 @@ export function describeMemorySubjectMutationContract(
           memoryIds: ['authorized'],
           updates: { sensitivity: 'confidential' },
         })).rejects.toThrow(new Error('Memory subject authorization action does not permit mutation'));
-        expect((await store.getById('authorized'))?.sensitivity).toBe('public');
+        await expect(store.recordAuthorizedMemoryAccess({
+          authorization: authorization('detail'),
+          memoryIds: ['authorized'],
+          accessedAt: 1_700_000_100_000,
+        })).rejects.toThrow(new Error('Memory subject authorization action does not permit mutation'));
+        expect(await store.getById('authorized')).toMatchObject({ sensitivity: 'public', accessCount: 0 });
+      });
+    }, timeoutMs);
+
+    it('adds up simultaneous accesses and leaves out the memories the subject may not update', async () => {
+      await withStore(async (store) => {
+        await store.insertMemory(memory('a-authorized', 'contact-a'), CONTRACT_EMBEDDING);
+        await store.insertMemory(memory('z-other-subject', 'contact-b'), CONTRACT_EMBEDDING);
+        const classification = await store.getMemorySubjectClassification('a-authorized');
+        const access = {
+          authorization: authorization('update'),
+          memoryIds: ['z-other-subject', 'z-missing', 'a-authorized'],
+        };
+
+        await expect(Promise.all([
+          store.recordAuthorizedMemoryAccess({ ...access, accessedAt: 1_700_000_200_000 }),
+          store.recordAuthorizedMemoryAccess({ ...access, accessedAt: 1_700_000_100_000 }),
+        ])).resolves.toEqual([1, 1]);
+
+        expect(await store.getById('a-authorized')).toMatchObject({
+          accessCount: 2,
+          // The earlier access arrived last and does not turn the clock back.
+          lastAccessed: 1_700_000_200_000,
+          salienceDecayAnchorAt: 1_700_000_200_000,
+        });
+        expect(await store.getById('z-other-subject')).toMatchObject({
+          accessCount: 0,
+          lastAccessed: 1_700_000_000_000,
+        });
+        // Counting is no evidence change: the row stays readable as classified.
+        expect(await store.getMemorySubjectClassification('a-authorized')).toEqual(classification);
+      });
+    }, timeoutMs);
+
+    it('counts no access of an archived memory', async () => {
+      await withStore(async (store) => {
+        for (const id of ['active', 'deleted', 'superseded']) {
+          await store.insertMemory(memory(id, 'contact-a'), CONTRACT_EMBEDDING);
+        }
+        await store.updateMemory('deleted', { deletedAt: 1_700_000_050_000, deletedBy: 'test:contract' });
+        await store.updateMemory('superseded', { supersededBy: 'active' });
+        const access = { memoryIds: ['active', 'deleted', 'superseded'], accessedAt: 1_700_000_100_000 };
+
+        expect(await store.recordMemoryAccess(access)).toBe(1);
+        expect(await store.recordAuthorizedMemoryAccess({ ...access, authorization: authorization('update') })).toBe(1);
+
+        expect((await store.getById('active'))?.accessCount).toBe(2);
+        expect((await store.getById('deleted'))?.accessCount).toBe(0);
+        expect((await store.getById('superseded'))?.accessCount).toBe(0);
       });
     }, timeoutMs);
   });

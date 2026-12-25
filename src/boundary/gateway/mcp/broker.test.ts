@@ -242,6 +242,42 @@ describe('MCP gateway broker', () => {
     });
   });
 
+  it.each([
+    { found: 'passed', disposition: 'passed' },
+    { found: 'flagged', disposition: 'flagged' },
+    { found: null, disposition: 'unchecked' },
+  ] as const)('claims no result while the check beside the tools runs, then says $disposition for $found', async ({
+    found,
+    disposition,
+  }) => {
+    let end = (): void => undefined;
+    const cogsec = screening();
+    vi.mocked(cogsec.screenStaticMetadata).mockImplementation(async input => ({
+      effectiveText: input.text,
+      withheld: false,
+      observation: new Promise(resolve => { end = () => resolve(found); }),
+    }));
+    const broker = createMcpGatewayBroker({
+      config: config(),
+      clientFactory: fakeProtocolClient().factory,
+      screening: cogsec,
+    });
+    const metadata = () => broker.health({ companionId: 'example-person' }).servers[0]!.metadata;
+
+    await expect(broker.searchTools({ companionId: 'example-person', query: 'notes' }))
+      .resolves.toHaveLength(2);
+    expect(metadata()).toEqual({
+      disposition: 'unchecked',
+      sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      toolCount: 2,
+    });
+
+    end();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(metadata()).toMatchObject({ disposition, toolCount: 2 });
+    expect(metadata().screenedAt !== undefined).toBe(found !== null);
+  });
+
   it('returns a selected schema only on inspect and unloads its session and definitions explicitly', async () => {
     const fake = fakeProtocolClient();
     const broker = createMcpGatewayBroker({

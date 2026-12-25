@@ -84,6 +84,7 @@ function buildShutdownControlPlane(
   agentLoop: SubstrateAgent,
   eventBus: EventBus,
   shutdownTargets: BuildAgentControlPlaneOptions['shutdownTargets'] = {},
+  closeDatabase: BuildAgentControlPlaneOptions['closeDatabase'] = vi.fn(),
 ): ReturnType<typeof buildAgentControlPlane> {
   return buildAgentControlPlane({
     dataDir: tmpdir(),
@@ -101,7 +102,7 @@ function buildShutdownControlPlane(
     unregisterGatewayDisconnect: vi.fn(),
     stopDebugObserver: vi.fn(),
     writeGracefulShutdownMarkers: vi.fn(),
-    closeDatabase: vi.fn(),
+    closeDatabase,
     scheduler,
     moduleLoader: {
       shutdown: vi.fn(async () => undefined),
@@ -251,6 +252,38 @@ describe('agent control-plane recovery shutdown', () => {
       rmSync(sessionsDir, { recursive: true, force: true });
     }
   }, 10_000);
+
+  it('closes the database only after the access to recalled memories was recorded', async () => {
+    const eventBus = new EventBus();
+    const draining = Promise.withResolvers<{ timeoutMs: number }>();
+    const accessRecording = Promise.withResolvers<boolean>();
+    const closeDatabase = vi.fn();
+    const controlPlane = buildShutdownControlPlane(
+      new Scheduler(eventBus),
+      createAgentLoopDouble({
+        abortBackgroundWorkRecovery: vi.fn(),
+        stopBackgroundWork: vi.fn(async () => undefined),
+        memoryProvider: {
+          drainAccessRecording: (options: { timeoutMs: number }) => {
+            draining.resolve(options);
+            return accessRecording.promise;
+          },
+        },
+      }),
+      eventBus,
+      {},
+      closeDatabase,
+    );
+
+    const stopped = controlPlane.stopFn();
+    expect(await draining.promise).toEqual({ timeoutMs: 10_000 });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(closeDatabase).not.toHaveBeenCalled();
+    accessRecording.resolve(true);
+    await stopped;
+
+    expect(closeDatabase).toHaveBeenCalledOnce();
+  });
 
   it('fails closed before scheduler drain and permits a later shutdown retry', async () => {
     const eventBus = new EventBus();

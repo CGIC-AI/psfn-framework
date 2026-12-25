@@ -1,5 +1,5 @@
 import type { CompanionSight } from '../../embodiment/sight.js';
-import type { Agent } from '../../../boundary/pi-agent/index.js';
+import type { Agent, AgentMessage } from '../../../boundary/pi-agent/index.js';
 import type { ScratchpadViewer } from '../../../faculties/memory/scratchpad-visibility.js';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { EventBus } from '../../../shared/event-bus.js';
@@ -27,6 +27,7 @@ import type { ParticipantRelationshipEdgeInput, ResolvedAuthorContext, UserRunti
 import type { TurnAdmissionRuntime } from './turn-execution/contracts.js';
 import type { PromptCacheTurnRuntime } from './turn-execution/prompt-cache-runtime.js';
 import { CompletionNoticeBuffer } from '../completion-notices.js';
+import { withoutThoughts } from './turn-records.js';
 import type { TurnSupportRuntime } from './turn-support-runtime.js';
 import type { ToolRuntimeFacade } from './tool-runtime-facade.js';
 import type { ChannelMeta } from '../../../system/trust/policy.js';
@@ -225,6 +226,9 @@ export interface TurnExecutionAdapterOptions {
 export function createTurnExecutionRuntimeAdapter(
   options: TurnExecutionAdapterOptions,
 ): TurnAdmissionRuntime {
+  const toKeep = (message: SubstrateMessage, turnMessages: AgentMessage[]): AgentMessage[] => (
+    options.sight?.isShown(message.id) ? withoutThoughts(turnMessages) : turnMessages
+  );
   return {
     calledOff: options.calledOff,
     eventBus: options.eventBus,
@@ -515,7 +519,7 @@ export function createTurnExecutionRuntimeAdapter(
       turnSessionIdentity,
       turnId,
       requestId,
-      turnMessages,
+      toKeep(message, turnMessages),
       trustLevel,
     ),
     recordAssistantMessage: (
@@ -543,8 +547,9 @@ export function createTurnExecutionRuntimeAdapter(
     ),
     buildTurnToolSummary: (turnMessages) => options.turnSupportRuntime.buildTurnToolSummary(turnMessages),
     inferPostTurnActions: (context) => options.turnSupportRuntime.inferPostTurnActions(context),
-    buildTurnRecord: (input, sessionReads) => (
-      options.turnSupportRuntime.buildTurnRecord(input, sessionReads)
+    buildTurnRecord: (input, sessionReads) => options.turnSupportRuntime.buildTurnRecord(
+      { ...input, turnMessages: toKeep(input.message, input.turnMessages) },
+      sessionReads,
     ),
     emitTelemetry: (eventName, payload) => options.turnSupportRuntime.emitTelemetry(eventName, payload),
     consumeIntentionalNoReplyDecision: (turnId) => options.turnSupportRuntime.consumeIntentionalNoReplyDecision(turnId),

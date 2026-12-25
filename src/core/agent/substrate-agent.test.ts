@@ -7673,6 +7673,7 @@ describe('SubstrateAgent internal state persistence', () => {
 });
 
 interface ScriptedMessage {
+  thoughts?: string;
   words?: string;
   calls?: string;
   /** The model writes the words and no more until its request is aborted. */
@@ -7686,7 +7687,7 @@ interface ScriptedMessage {
 function makeScriptedModel(script: ScriptedMessage[], prompts: string[] = []): LLMProviderPort {
   const stream = vi.fn(async (context: LLMContext, callbacks?: { onText?: (text: string) => void }, options?: { signal?: AbortSignal }) => {
     prompts.push(JSON.stringify(context));
-    const { words = '', calls, hangs, until, breaks } = script[stream.mock.calls.length - 1]!;
+    const { thoughts, words = '', calls, hangs, until, breaks } = script[stream.mock.calls.length - 1]!;
     if (breaks) throw new Error('The model broke.');
     if (words) callbacks?.onText?.(words);
     await until;
@@ -7697,6 +7698,7 @@ function makeScriptedModel(script: ScriptedMessage[], prompts: string[] = []): L
     }
     return {
       content: words,
+      ...(thoughts ? { reasoning: thoughts } : {}),
       toolCalls: calls ? [{ id: `call-${calls}`, name: calls, input: {} }] : [],
       model: 'deepseek/deepseek-v3.2', inputTokens: 1, outputTokens: 1,
       stopReason: calls ? 'toolUse' : 'stop',
@@ -7830,6 +7832,47 @@ describe('a turn that somebody calls off', () => {
       .rejects.toThrow('Request was aborted');
     expect(promptSpy.mock.calls.length).toBe(prompts);
     expect(sessionManager.recordAssistantMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('what she thinks in a turn', () => {
+  async function keptOf({ isShown }: { isShown: boolean }): Promise<string[]> {
+    const sessionManager = fromAny<any, unknown>(makeMockSessionManager());
+    const eventBus = new EventBus();
+    const live: unknown[] = [];
+    for (const event of ['agent.stream.thinking', 'agent.turn.snapshot'] as const) {
+      eventBus.on(event, (payload) => { live.push(structuredClone(payload)); });
+    }
+    const agent = new SubstrateAgent(eventBus, makeScriptedModel([
+      { thoughts: 'First thought.', words: 'A letter, then.', calls: 'garden_ledger' },
+      { thoughts: 'Second thought.', words: 'I noted it.' },
+    ]), sessionManager, 'test', makeConfig());
+    agent.registerTool(makeExtendedProbeTool('garden_ledger'), 'core');
+    agent.sight = fromPartial({ isShown: () => isShown, contextBlock: async () => '' });
+    runRealPrompt();
+    await agent.handleMessage(makeMessage({ routing: ON_A_PAGE }));
+
+    const kept = {
+      live,
+      'tool result': sessionManager.recordToolObservation.mock.calls,
+      'turn record': sessionManager.recordTurn.mock.calls,
+    };
+    expect(kept['tool result']).toHaveLength(1);
+    expect(kept['turn record']).toHaveLength(1);
+    return Object.entries(kept).flatMap(([where, what]) => (
+      ['First thought.', 'Second thought.'].filter(thought => JSON.stringify(what).includes(thought)).map(thought => `${where}: ${thought}`)
+    ));
+  }
+
+  it('is on record, and to be followed in the Garden', async () => {
+    await expect(keptOf({ isShown: false })).resolves.toEqual([
+      'live: First thought.', 'live: Second thought.',
+      'tool result: First thought.', 'turn record: First thought.', 'turn record: Second thought.',
+    ]);
+  });
+
+  it('ends with the turn when somebody shows her something, because it may repeat what she sees', async () => {
+    await expect(keptOf({ isShown: true })).resolves.toEqual([]);
   });
 });
 

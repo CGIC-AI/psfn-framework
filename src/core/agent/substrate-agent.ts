@@ -79,7 +79,7 @@ import { PromptCacheTurnRuntime } from './substrate-agent/turn-execution/prompt-
 import { TurnRunReservation } from './substrate-agent/turn-run-reservation.js';
 import { TurnQueueIngressCoordinator } from './substrate-agent/turn-queue-ingress.js';
 import { convertToLlm } from './messages.js';
-import { createEventBridge, type EventBridge } from './event-bridge.js';
+import { createEventBridge, withPrivateThinking, type EventBridge } from './event-bridge.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { ReasoningEffortRuntime } from './reasoning-effort/runtime.js';
 import { isOwnTimeReasoningLane, resolveReasoningEffortLane } from './reasoning-effort/lanes.js';
@@ -1955,7 +1955,7 @@ export class SubstrateAgent {
       config: this.config,
       runtimeMode: this.runtimeMode,
       agent: this.agent,
-      bridge: this.bridge,
+      bridge: this.sight?.isShown(message.id) ? withPrivateThinking(this.bridge) : this.bridge,
       systemPrompt: this.systemPrompt,
       memoryProvider: this.memoryProvider,
       artifactApprovalQueue: this.artifactApprovalQueue,

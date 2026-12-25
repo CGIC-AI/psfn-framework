@@ -23,6 +23,14 @@ import {
 
 const log = createComponentLogger('EventBridge');
 
+interface EventBridgeChannel extends Partial<Pick<
+  CorrelationMetadata,
+  'turnId' | 'requestId' | 'callType' | 'purpose' | 'originType' | 'originStage'
+>> {
+  /** Nobody else follows what she thinks. */
+  privateThinking?: boolean;
+}
+
 export interface EventBridge {
   /**
    * Set the active channel before calling agent.prompt(). A call to one of
@@ -30,16 +38,23 @@ export interface EventBridge {
    */
   setChannel(
     channelId: string,
-    correlation?: Partial<Pick<
-      CorrelationMetadata,
-      'turnId' | 'requestId' | 'callType' | 'purpose' | 'originType' | 'originStage'
-    >>,
+    correlation?: EventBridgeChannel,
     registeredToolNames?: readonly string[],
   ): number;
   /** Clear the active channel after prompt completes */
   clearChannel(token?: number): void;
   /** Unsubscribe from Agent events */
   destroy(): void;
+}
+
+/** The bridge for a turn in which she is shown something: her thoughts repeat it. */
+export function withPrivateThinking(bridge: EventBridge): EventBridge {
+  return {
+    ...bridge,
+    setChannel: (channelId, correlation, toolNames) => (
+      bridge.setChannel(channelId, { ...correlation, privateThinking: true }, toolNames)
+    ),
+  };
 }
 
 /**
@@ -80,6 +95,7 @@ export function createEventBridge(agent: Agent, eventBus: EventBus): EventBridge
     purpose?: string;
     originType?: ObservabilityCallType;
     originStage?: string;
+    privateThinking: boolean;
     firstTextCommitted: boolean;
     // Ahead of the stripper on every delta: all live readers of the reply, the
     // voice path included, listen behind this bridge (psfn-framework-kdn5s).
@@ -171,6 +187,7 @@ export function createEventBridge(agent: Agent, eventBus: EventBus): EventBridge
           activeTextStripper = null;
           emitTextDelta(withheld);
         } else if (delta.type === 'thinking_delta') {
+          if (currentContext.privateThinking) return;
           eventBus.emit('agent.stream.thinking', {
             channelId,
             text: delta.delta,
@@ -250,10 +267,7 @@ export function createEventBridge(agent: Agent, eventBus: EventBus): EventBridge
   return {
     setChannel(
       channelId: string,
-      correlation?: Partial<Pick<
-        CorrelationMetadata,
-        'turnId' | 'requestId' | 'callType' | 'purpose' | 'originType' | 'originStage'
-      >>,
+      correlation?: EventBridgeChannel,
       registeredToolNames: readonly string[] = [],
     ) {
       const token = nextContextToken++;
@@ -266,6 +280,7 @@ export function createEventBridge(agent: Agent, eventBus: EventBus): EventBridge
         ...(correlation?.purpose ? { purpose: correlation.purpose } : {}),
         ...(correlation?.originType ? { originType: correlation.originType } : {}),
         ...(correlation?.originStage ? { originStage: correlation.originStage } : {}),
+        privateThinking: correlation?.privateThinking === true,
         firstTextCommitted: false,
         pseudoToolCallGuard: createPseudoToolCallStreamGuard(registeredToolNames),
       });

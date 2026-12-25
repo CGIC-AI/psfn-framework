@@ -42,6 +42,7 @@ import {
   getToolResultInvocationAudit,
   redactSecretBearingToolArguments,
 } from '../tool-call-scheduler.js';
+import { attachToolResultInvocationAudit } from '../tool-result-invocation-audit.js';
 
 export type TurnSessionWriteManager = Pick<
   SessionManager,
@@ -674,6 +675,20 @@ export function sanitizePersistedReasoningText(reasoning: string | undefined): s
   if (normalized.split('\n').length > 3) return undefined;
   if (REASONING_CONTAMINATION_PATTERNS.some(pattern => pattern.test(normalized))) return undefined;
   return normalized;
+}
+
+/** Copies for the record of a turn in which she was shown something: her thoughts repeat it. */
+export function withoutThoughts(turnMessages: readonly AgentMessage[]): AgentMessage[] {
+  return turnMessages.map((message) => {
+    if (isAssistantAgentMessage(message)) {
+      return { ...message, content: message.content.filter(block => block.type !== 'thinking') };
+    }
+    if (!isToolResultAgentMessage(message)) return message;
+    const audit = getToolResultInvocationAudit(message);
+    if (audit?.rationale === undefined) return message;
+    const { rationale: _thoughts, ...kept } = audit;
+    return attachToolResultInvocationAudit({ ...message }, kept);
+  });
 }
 
 function buildTurnToolCalls(

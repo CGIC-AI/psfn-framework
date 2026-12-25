@@ -472,8 +472,10 @@ all of them:
 - `conversation.status` returns the gateway runtime health response.
 - `conversation.history` returns the completed turns of the session's thread
   from the companion's session-history window, oldest first; what does not fit
-  one frame is cut at the old end. A message that is still being answered is in
-  it too, marked `pending: true`, until its turn is on record.
+  one frame is cut at the old end. A turn that the person ended is in it with what
+  they had said and, where they stopped her, with what she had written by then. A
+  message that is still being answered is in it too, marked `pending: true`, until
+  its turn is on record.
 - `artifact.preview` resolves the relay's preview source and returns
   `artifactId`, `mediaType`, `sizeBytes`, `dataBase64`.
 - `tool_activity.subscribe` returns `{ subscribed: true }`.
@@ -642,14 +644,16 @@ that she could not make it out this time. An unchanged picture is not described 
 within 30 seconds.
 
 **What stays.** No picture is stored or logged here. The description lives in the
-agent's memory until the turn ends, or for up to 30 seconds, in case the same picture
-comes again. The record of the turn, the Garden and everything that starts after the
-turn say only that something was shown. Two things can stay: what she says about it
-in her reply, and, where the intake firewall is set to hold things back, a description
-that it held, in the quarantine. The provider of the vision model sees the picture
-under its own terms. The question tells it to leave out passwords, codes and card,
-account and document numbers, which is a request and no guarantee: whoever shares a
-screen shows what is on it. She does not look between messages.
+agent's memory until her next turn begins, or for up to 30 seconds, in case the same
+picture comes again. The record of the turn, the Garden and everything that starts after
+the turn say only that something was shown. They leave out what she thought in that turn
+too, because her thoughts repeat what she sees. Three things can stay: what she says about
+it in her reply, what she gives to a tool or saves because of it, and, where the intake
+firewall is set to hold things back, a description that it held, in the quarantine. The
+provider of the vision model sees the picture under its own terms. The question tells it
+to leave out passwords, codes and card, account and document numbers, which is a request
+and no guarantee: whoever shares a screen shows what is on it. She does not look between
+messages.
 
 ## Speaking with her
 

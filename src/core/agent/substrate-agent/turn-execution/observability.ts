@@ -136,8 +136,14 @@ export function createTurnExecutionObservability(input: {
     });
   };
 
-  /** What she sees ends with the turn. A snapshot is stored, and shown in the Garden. */
-  const toKeep = runtime.sight?.isShown(message.id) ? withoutSight : <T>(value: T): T => value;
+  /** What she sees ends with the turn, and so do her thoughts about it. A snapshot is stored, and shown in the Garden. */
+  const isShown = runtime.sight?.isShown(message.id) === true;
+  const toKeep = <T extends Pick<TurnSnapshot, 'promptContext'>>(snapshot: T): T => {
+    if (!isShown) return snapshot;
+    const kept = withoutSight(snapshot);
+    delete kept.promptContext?.response?.reasoning;
+    return kept;
+  };
 
   const buildTurnSnapshotPayload = (snapshot: TurnSnapshot) => ({
     snapshot: toKeep(structuredClone(snapshot)),

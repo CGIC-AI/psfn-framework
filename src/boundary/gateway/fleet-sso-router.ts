@@ -53,6 +53,7 @@ import type { FleetAuthAccountRosterEntry } from '../../system/config/fleet-auth
 import {
   isPrivacyBreakGlassConfirmRoute,
 } from '../../shared/contracts/privacy-break-glass.js';
+import { gardenRouteHopTimeoutMs } from '../fleet-auth/garden-route-capabilities.js';
 import { buildGardenCapabilityHeaders } from '../fleet-auth/garden-capability-context.js';
 import { createSpiffeCheckServerIdentity } from '../../shared/net/mtls.js';
 import { createCompanionId, type CompanionId } from '../../shared/routing/companion-id.js';
@@ -634,8 +635,8 @@ function requestOptions(
   method: string,
   target: string,
   headers: IncomingHttpHeaders,
-): RequestOptions {
-  const options: RequestOptions = {
+): RequestOptions & { timeout: number } {
+  const options: RequestOptions & { timeout: number } = {
     protocol: upstream.origin.protocol,
     hostname: upstream.origin.hostname,
     port: upstream.origin.port || (upstream.origin.protocol === 'https:' ? 443 : 80),
@@ -654,7 +655,7 @@ function requestOptions(
     servername: upstream.tls.serverName ?? upstream.origin.hostname,
     checkServerIdentity: createSpiffeCheckServerIdentity(upstream.tls.expectedPeerSpiffeUri),
     minVersion: 'TLSv1.3',
-  } as RequestOptions;
+  } as RequestOptions & { timeout: number };
 }
 
 export class GatewayFleetSsoRouter {
@@ -1653,8 +1654,10 @@ export class GatewayFleetSsoRouter {
         },
       }));
       const requestFn = upstream.origin.protocol === 'https:' ? httpsRequest : httpRequest;
+      const method = request.method ?? 'GET';
+      const options = requestOptions(upstream, method, upstreamRequestTarget(upstream, route), headers);
       const proxyRequest = requestFn(
-        requestOptions(upstream, request.method ?? 'GET', upstreamRequestTarget(upstream, route), headers),
+        { ...options, timeout: gardenRouteHopTimeoutMs(method, route.upstreamTarget, options.timeout) },
         (proxyResponse) => {
           response.writeHead(
             proxyResponse.statusCode ?? 502,

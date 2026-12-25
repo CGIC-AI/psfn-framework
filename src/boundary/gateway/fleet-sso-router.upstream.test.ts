@@ -66,17 +66,19 @@ function responseProbe(): ResponseProbe {
   };
 }
 
-function incomingRequest(options: { authenticated?: boolean } = {}): IncomingMessage {
+function incomingRequest(
+  options: { authenticated?: boolean; path?: string; bearer?: string } = {},
+): IncomingMessage {
   const incoming = Readable.from([SETTINGS_BODY]) as IncomingMessage;
   incoming.method = 'POST';
-  incoming.url = SETTINGS_PATH;
+  incoming.url = options.path ?? SETTINGS_PATH;
   incoming.headers = {
     host: 'fleet.example.test',
     'x-forwarded-host': 'fleet.example.test',
     'x-forwarded-proto': 'https',
     'x-forwarded-port': '443',
     'x-forwarded-for': '198.51.100.9',
-    ...(options.authenticated ? { authorization: `Bearer ${HARNESS_KEY}` } : {}),
+    ...(options.authenticated ? { authorization: `Bearer ${options.bearer ?? HARNESS_KEY}` } : {}),
     'content-type': 'application/x-www-form-urlencoded',
     'content-length': String(SETTINGS_BODY.byteLength),
   };
@@ -213,6 +215,7 @@ function createRouter(
   denialLogger: { warn: ReturnType<typeof vi.fn> },
   options: {
     allowedActions?: readonly ['settings.write'] | readonly ['settings.read'];
+    companionScopedTarget?: boolean;
     oversizedCapability?: boolean;
     broker?: { resolveAuthorizationContext: ReturnType<typeof vi.fn> };
     adminToken?: string;
@@ -258,6 +261,7 @@ function createRouter(
     upstreams: [{
       companionId: COMPANION_ID,
       origin: new URL(`http://127.0.0.1:${upstreamPort}`),
+      companionScopedTarget: options.companionScopedTarget,
     }],
     testingHarness: {
       apiKey: HARNESS_KEY,
@@ -410,6 +414,31 @@ describe('Fleet SSO Garden upstream failures', () => {
       }),
     );
   });
+
+  it.each([false, true])(
+    'waits for a memory backfill longer than for another route (companion-scoped target: %s)',
+    async (companionScopedTarget) => {
+      const router = createRouter(3211, { warn: vi.fn() }, {
+        adminToken: ADMIN_TOKEN,
+        companionScopedTarget,
+      });
+      for (const path of [
+        SETTINGS_PATH,
+        `/companions/${COMPANION_ID}/garden/api/admin/group-memory/api%3Aroom/backfill`,
+      ]) {
+        mockSuccessfulProxy();
+        const probe = responseProbe();
+        await router.handle(
+          incomingRequest({ authenticated: true, bearer: ADMIN_TOKEN, path }),
+          probe.response as never,
+        );
+        expect(probe.response.statusCode).toBe(200);
+      }
+
+      const timeouts = httpRequest.mock.calls.map(([options]) => (options as RequestOptions).timeout);
+      expect(timeouts).toEqual([30_000, 30_000 + 20 * 60 * 1_000]);
+    },
+  );
 
   it('names a non-refusal Garden socket failure separately', async () => {
     mockProxyRequest('socket_error');

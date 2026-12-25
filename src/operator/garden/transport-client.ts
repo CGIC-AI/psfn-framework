@@ -18,6 +18,7 @@ import { WebSocket, WebSocketServer, type ClientOptions } from 'ws';
 import { createComponentLogger } from '../../shared/logger.js';
 import { sendText } from '../../channels/backplane/http/primitives.js';
 import { parseFleetModelUsageInternalRequestTarget } from '../../shared/telemetry/fleet-model-usage-request.js';
+import { gardenRouteHopTimeoutMs } from '../../boundary/fleet-auth/garden-route-capabilities.js';
 import {
   createSpiffeCheckServerIdentity,
   requireMtlsPeerFileConfig,
@@ -663,9 +664,10 @@ export class GardenAdminTransportProxy {
     unavailableStatus: 502 | 503 = 502,
   ): ProxyTimeoutRef {
     const timedOut: ProxyTimeoutRef = { value: false };
-    proxyRequest.setTimeout(this.endpoint.timeoutMs, () => {
+    const timeoutMs = gardenRouteHopTimeoutMs(req.method, requestPath, this.endpoint.timeoutMs);
+    proxyRequest.setTimeout(timeoutMs, () => {
       timedOut.value = true;
-      proxyRequest.destroy(new Error(`Timed out after ${this.endpoint.timeoutMs}ms`));
+      proxyRequest.destroy(new Error(`Timed out after ${timeoutMs}ms`));
     });
     proxyRequest.on('error', (error) => {
       log.warn('Garden admin proxy request failed', {

@@ -81,9 +81,9 @@ export class Companion {
   /** What she does goes on by the clock, also while nobody draws her and where a picture takes long. */
   private catchUp(): void {
     const missed = Date.now() - this.clock;
-    if (missed <= 0) return;
-    this.clock += missed;
-    this.director.skip(missed / 1000);
+    // Her time runs a little ahead between two pictures. More than that is a clock that was set back.
+    if (missed > 0 || missed < -1_000) this.clock += missed;
+    if (missed > 0) this.director.skip(missed / 1000);
   }
 
   touched(ray: Ray): BodyRegion | null {

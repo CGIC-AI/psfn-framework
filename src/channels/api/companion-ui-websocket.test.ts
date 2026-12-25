@@ -12,6 +12,7 @@ import type {
   CompanionUiAudioIngressCallbacks,
   CompanionUiAudioIngressSession,
 } from '../../boundary/gateway/companion-ui-audio-ingress.js';
+import type { CompanionUiSpeechSocket, GatewayCompanionUiSpeech } from '../../boundary/gateway/companion-ui-speech.js';
 
 const companionId = '11111111-1111-4111-8111-111111111111';
 const CONFIGURE = Buffer.from(JSON.stringify({
@@ -37,13 +38,13 @@ class FakeWebSocket extends EventEmitter {
   bufferedAmount = 0;
   sent: string[] = [];
   closeArgs: unknown[] = [];
-  pings = 0;
+  pings: Buffer[] = [];
   /** The device has lost its network: it answers nothing any more, and nothing says so. */
   vanished = false;
-  ping(_value: Buffer, _mask?: boolean, callback?: (error?: Error) => void): void {
-    this.pings += 1;
+  ping(value: Buffer, _mask?: boolean, callback?: (error?: Error) => void): void {
+    this.pings.push(value);
     callback?.();
-    if (!this.vanished) this.emit('pong', Buffer.alloc(0));
+    if (!this.vanished) this.emit('pong', value);
   }
   send(value: string, _options?: unknown, callback?: (error?: Error) => void): void {
     this.sent.push(value);
@@ -70,7 +71,7 @@ function request(overrides: Partial<IncomingMessage> = {}): IncomingMessage {
   } as IncomingMessage;
 }
 
-function fixture(options: { audio?: boolean } = {}) {
+function fixture(options: { audio?: boolean; speech?: GatewayCompanionUiSpeech } = {}) {
   const eventBus = new EventBus();
   const eventRelay = new CompanionEventRelay({
     eventBus,
@@ -86,7 +87,9 @@ function fixture(options: { audio?: boolean } = {}) {
       channel: { source: 'server', id: 'companion-ui-thread:person', companionId },
     },
     physicalCeiling: {
-      capabilities: ['text', ...(options.audio ? ['audio_input', 'speech_to_text'] : [])],
+      capabilities: [
+        'text', ...(options.audio ? ['audio_input', 'speech_to_text'] : []), ...(options.speech ? ['audio_output'] : []),
+      ],
       telemetryScopes: ['status'],
     },
     authorizationEventId: 'event-1',
@@ -109,6 +112,7 @@ function fixture(options: { audio?: boolean } = {}) {
       audioIngress,
       screenAudioTranscript,
     } : {}),
+    ...(options.speech ? { speech: options.speech } : {}),
     eventRelay,
     authorityPollMs: 60_000,
     createWebSocketServer: () => ({
@@ -191,13 +195,13 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       // Common proxies cut a connection that has carried nothing for 60 seconds, some after 50.
       for (let minute = 1; minute <= 3; minute += 1) {
         await vi.advanceTimersByTimeAsync(60_000);
-        expect(built.webSocket.pings).toBeGreaterThanOrEqual(2 * minute);
+        expect(built.webSocket.pings.length).toBeGreaterThanOrEqual(2 * minute);
       }
 
       built.webSocket.close();
-      const pings = built.webSocket.pings;
+      const pings = built.webSocket.pings.length;
       await vi.advanceTimersByTimeAsync(120_000);
-      expect(built.webSocket.pings).toBe(pings);
+      expect(built.webSocket.pings).toHaveLength(pings);
     } finally {
       vi.useRealTimers();
       await built.adapter.stop();
@@ -311,6 +315,70 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       await vi.waitFor(() => expect(counted).toEqual([1]));
       await move(WAVE);
       expect(await events()).toEqual([{ type: 'embodiment.action', data: JSON.parse(JSON.stringify(WAVE)) }]);
+    });
+  });
+
+  describe('a sentence of hers', () => {
+    let built: ReturnType<typeof fixture>;
+    let voice: CompanionUiSpeechSocket;
+    /** What has gone through, in order. */
+    let through: string[];
+    const send = (data: 'audio-init' | 'audio-end', name: string = data) => {
+      void voice.send({ type: 'text', data }).then(() => { through.push(name); });
+    };
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      through = [];
+      const open = vi.fn((socket: CompanionUiSpeechSocket) => ({ close: vi.fn(), socket }));
+      built = fixture({ speech: { available: () => true, open } as unknown as GatewayCompanionUiSpeech });
+      built.webSocket.vanished = true;
+      built.adapter.handleUpgrade(request(), new FakeSocket() as unknown as Duplex, Buffer.alloc(0));
+      await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+      [[voice]] = open.mock.calls as [[CompanionUiSpeechSocket]];
+    });
+    afterEach(async () => {
+      vi.useRealTimers();
+      await built.adapter.stop();
+    });
+
+    it('counts as sent once the page has all of it, also where it answers only the last of several pings', async () => {
+      send('audio-init');
+      send('audio-end');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(through).toEqual(['audio-init']);
+      const [behindIt] = built.webSocket.pings;
+
+      // Meanwhile the gateway asks whether anybody is there.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(built.webSocket.pings).toHaveLength(2);
+      const [, later] = built.webSocket.pings;
+      expect(later).not.toEqual(behindIt);
+      // A sign of life that answers nothing.
+      built.webSocket.emit('pong', Buffer.alloc(0));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(through).toEqual(['audio-init']);
+
+      built.webSocket.emit('pong', later);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(through).toEqual(['audio-init', 'audio-end']);
+    });
+
+    it('is not taken for a newer one, and holds up nobody once the connection has ended', async () => {
+      send('audio-end', 'first');
+      send('audio-end', 'second');
+      await vi.advanceTimersByTimeAsync(0);
+      const [first] = built.webSocket.pings;
+      built.webSocket.emit('pong', first);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(through).toEqual(['first']);
+
+      built.webSocket.close();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(through).toEqual(['first', 'second']);
+      send('audio-end', 'too late');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(through).toEqual(['first', 'second', 'too late']);
     });
   });
 

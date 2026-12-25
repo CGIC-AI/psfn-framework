@@ -10,6 +10,7 @@ import { EmbodimentMemory } from './embodiment-memory.js';
 import {
   CompanionEventRelay,
   parseCompanionRelayPublishParams,
+  type CompanionEventSubscriber,
 } from './relay.js';
 
 describe('companionEventKindsForScopes', () => {
@@ -204,7 +205,7 @@ describe('CompanionEventRelay', () => {
       expect(await connect()).toEqual([feeling({ holdMs: 500 }), over(SECOND)]);
     });
 
-    it('gets her last backdrop and light, each under the id of its own decision, before what she holds', async () => {
+    it('gets her last backdrop and light, each under the id of its own decision', async () => {
       await act(action({ backdrop: 'studio', light: 'day', holdMs: 500 }));
       await vi.advanceTimersByTimeAsync(MINUTE);
       const unmoved = { expression: 'neutral', intensity: 0, holdMs: 500 } as const;
@@ -218,25 +219,54 @@ describe('CompanionEventRelay', () => {
       ]);
 
       await act(feeling());
-      await act(action({ id: THIRD, tail: 'wag', backdrop: 'apartment' }));
+      expect(await connect()).toEqual([
+        feeling({ holdMs: 500 }), { ...over(FIRST), backdrop: 'studio' }, { ...over(SECOND), light: 'night' },
+      ]);
+    });
+
+    // A screen that was opened, or built her anew, after she had picked the light does not know that decision, only the
+    // hold. It would take the light for a newer choice, and the hold for one that it has acted out already.
+    it('hears from an older decision as well what she holds now, and for how long', async () => {
+      await act(action({ backdrop: 'studio', light: 'day', holdMs: 500 }));
+      await act(feeling());
+      await act(action({ id: SECOND, light: 'night', holdMs: 500 }));
+      await act(action({
+        id: THIRD, backdrop: 'apartment', gesture: 'wave', pose: 'mood', ears: 'twitch', tail: 'wag', motion: 'slow-dance',
+        holdMs: 30_000, keepMs: 10 * MINUTE,
+      }));
+      await vi.advanceTimersByTimeAsync(4 * MINUTE);
+      const now = action({ id: THIRD, tail: 'wag', motion: 'slow-dance', holdMs: 30_000, keepMs: 6 * MINUTE });
       expect(await connect()).toEqual([
         feeling({ holdMs: 500 }),
-        action({ id: SECOND, light: 'night', expression: 'sadness', intensity: 0.6, holdMs: 500 }),
+        { ...now, id: SECOND, light: 'night' },
         // Two actions with one id would be a movement and its repeat.
-        action({ id: THIRD, tail: 'wag', backdrop: 'apartment' }),
+        { ...now, backdrop: 'apartment' },
       ]);
     });
   });
 
   it('keeps its places for those who answer, however many have vanished without a word', () => {
     let there = true;
-    const open = () => relay.subscribe({
-      companionId: 'test-companion', allowedKinds: ['tool.activity'], answers: () => there, onEvent: () => undefined,
+    const screen = (fields: Partial<CompanionEventSubscriber> = {}): CompanionEventSubscriber => ({
+      companionId: 'test-companion', allowedKinds: ['tool.activity'], answers: () => there, onEvent: () => undefined, ...fields,
     });
-    for (let count = 0; count < 32; count += 1) open();
+    const first = screen();
+    relay.subscribe(first);
+    const open = () => relay.subscribe(screen());
+    for (let count = 1; count < 32; count += 1) open();
     expect(open).toThrow('subscriber limit reached');
     there = false;
     expect(open).not.toThrow();
+
+    // They are back, and there are more than 32. One of them wants to follow something else, and has its place already.
+    there = true;
+    const next = screen({ allowedKinds: ['embodiment.action'] });
+    const leave = relay.subscribe(next, first);
+    expect(relay.subscriberCount()).toBe(33);
+    expect(relay.embodimentScreens('test-companion')).toBe(1);
+    leave();
+    // Without one it has to wait like everybody else.
+    expect(() => relay.subscribe(first, next)).toThrow('subscriber limit reached');
   });
 
   it('keeps a failure to tell one screen about her body away from the process, and goes on with the next movement', async () => {

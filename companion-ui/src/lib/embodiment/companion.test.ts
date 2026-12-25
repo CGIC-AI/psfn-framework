@@ -207,6 +207,17 @@ describe('Companion', () => {
     expect(vrm.expressionManager!.getValue('joy')).toBeCloseTo(1, 3);
   });
 
+  it('knows it as well when the clock of the device was set back in the meantime', async () => {
+    const { vrm, companion } = await open();
+    companion.act(action({ expression: 'joy', holdMs: 60_000 }));
+    vi.setSystemTime(Date.now() - 3_600_000);
+    run(companion, 1);
+    expect(vrm.expressionManager!.getValue('joy')).toBeCloseTo(1, 3);
+    pause(60);
+    run(companion, 1);
+    expect(vrm.expressionManager!.getValue('joy')).toBe(0);
+  });
+
   it('is not found in a posture whose expression has left her face while she was away', async () => {
     const { vrm, companion } = await open();
     run(companion, 0.5);

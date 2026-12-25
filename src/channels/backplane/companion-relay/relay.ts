@@ -222,8 +222,10 @@ export class CompanionEventRelay {
     this.bodies.clear();
   }
 
-  subscribe(subscriber: CompanionEventSubscriber): () => void {
-    if ([...this.subscribers].filter(isThere).length >= MAX_SUBSCRIBERS) {
+  /** `former` is what the same connection has followed until now. Its place goes to `subscriber`. */
+  subscribe(subscriber: CompanionEventSubscriber, former?: CompanionEventSubscriber): () => void {
+    const hasPlace = former !== undefined && this.subscribers.delete(former);
+    if (!hasPlace && [...this.subscribers].filter(isThere).length >= MAX_SUBSCRIBERS) {
       throw new Error('Companion event relay subscriber limit reached');
     }
     this.subscribers.add(subscriber);

@@ -527,6 +527,43 @@ describe('Her voice on one Companion UI socket', () => {
     expect(clips(events)).toHaveLength(4);
   });
 
+  // Half a second of sound, on a line that needs four seconds for it.
+  it('speaks for as long as a sentence is on its way, and sends the next one after it', async () => {
+    const arrivals: (() => void)[] = [];
+    const session = service(voice).open({
+      companionId: COMPANION,
+      send: async event => {
+        if (event.data === AUDIO_END_SIGNAL) await new Promise<void>(arrived => { arrivals.push(arrived); });
+      },
+      refresh: async () => undefined,
+    });
+    session.setWanted(true);
+    const turn = session.beginTurn();
+    turn.answer(reply(FOUR));
+    await settle();
+    // The browser may play it at any moment.
+    expect([turn.heard, session.speaking, session.audible]).toEqual([true, true, true]);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(voice.asked).toHaveLength(1);
+    expect(session.speaking).toBe(true);
+
+    arrivals[0]!();
+    await settle();
+    expect(voice.asked).toHaveLength(2);
+    expect(session.audible).toBe(true);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(voice.asked).toHaveLength(2);
+
+    // Nobody waits for the rest any more, also not for what is still on its way.
+    session.stop();
+    session.beginTurn().answer(reply('An answer to the latest question.'));
+    await settle();
+    expect(voice.asked.slice(2)).toEqual(['An answer to the latest question.']);
+    arrivals[1]!();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(voice.asked).toHaveLength(3);
+  });
+
   it.each([
     ['a page that never asked', false, reply('Good morning, my dear friend!')],
     ['a reply she chose not to give', true, reply('Good morning, my dear friend!', { noReply: { reason: 'x' } })],

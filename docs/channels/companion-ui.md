@@ -687,7 +687,8 @@ first, and each device remembers it for the person who switched it on.
 
 Each `audio-init` comes as soon as its sentence is written, before the sound of it
 is made: an open bracket means that she speaks or is about to. She can speak before
-the `result` frame of the turn.
+the `result` frame of the turn. A WebSocket ping follows each `audio-end`, and the next
+sentence comes only when it is answered. A browser does that by itself.
 Web addresses, code and emoji are not read, and neither is what she does between
 asterisks: `*smiles softly*`, `*tilts her head*`, or a whole line of it. Other words
 between asterisks are stressed ones and are read with their sentence. Where it is not
@@ -823,10 +824,12 @@ Approvals, activity and all other events still go to it, because nobody tells th
 again.
 
 The gateway does not hang up on such a page: on a slow line the ping waits behind
-the sound of her voice. A line that is slower than her voice can still lose the
-connection during a long reply. Her voice takes about 64 kB/s as PCM and 21 kB/s
-as MP3. What the line cannot carry waits at the gateway, and when no more fits
-there, a frame that is not on its way within 5 seconds ends the connection.
+the sound of her voice. That is one sentence at most, because the next one is sent
+when the page has the one before it. Whatever else the page is to get, as an answer, a
+movement or the end of a reply that somebody has stopped, waits no longer than that
+either. A line that is slower than her voice, about 64 kB/s as PCM and 21 kB/s as MP3,
+makes her pause between her sentences. A frame that the line does not take within 5
+seconds ends the connection.
 
 A microphone that is on outlives the connection for up to a minute. It stays
 open, nobody hears it, and the page says so. On the next connection of the same

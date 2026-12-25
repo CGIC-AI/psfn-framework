@@ -42,30 +42,32 @@ export class EmbodimentMemory {
    */
   recall(): EmbodimentActionPayload[] {
     const { resting } = this;
+    const newest = this.held?.action;
     // Never more than the whole of it, also when the clock was set back in the meantime.
     const leftMs = this.held ? Math.min(heldFor(this.held.action), this.held.until - Date.now()) : 0;
-    const newest = this.held?.action;
-    const held = leftMs > 0 ? newest : undefined;
+    const held = newest && leftMs > 0 ? {
+      ...newest,
+      gesture: undefined,
+      pose: newest.pose === 'mood' ? undefined : newest.pose,
+      ears: newest.ears === 'twitch' ? undefined : newest.ears,
+      keepMs: undefined,
+      ...holdFor(Math.max(leftMs, EMBODIMENT_HOLD_MS.shortest)),
+    } : undefined;
     const isPicture = this.pictures.some(({ id }) => id === newest?.id);
     const shortest = holdFor(EMBODIMENT_HOLD_MS.shortest);
+    // A screen may know what she holds, but not the older decision that her light comes from. It takes that one for
+    // a new choice then, which replaces the hold. So an older decision says as well what she does now.
+    const now = held ?? {
+      provenance: 'chosen', expression: resting?.expression ?? 'neutral', intensity: resting?.intensity ?? 0, ...shortest,
+    };
     return [
       ...(resting ? [{ ...resting, pose: undefined, ...shortest }] : []),
       // A screen takes a second action with the same id for a repeat, so what came with the hold goes with it.
       ...[
         ...this.pictures.filter(({ id }) => id !== held?.id),
         ...(newest && !held && !isPicture ? [{ id: newest.id, timestamp: newest.timestamp }] : []),
-      ].map(decision => ({
-        provenance: 'chosen', expression: resting?.expression ?? 'neutral', intensity: resting?.intensity ?? 0,
-        ...decision, ...shortest,
-      })),
-      ...(held ? [{
-        ...held,
-        gesture: undefined,
-        pose: held.pose === 'mood' ? undefined : held.pose,
-        ears: held.ears === 'twitch' ? undefined : held.ears,
-        keepMs: undefined,
-        ...holdFor(Math.max(leftMs, EMBODIMENT_HOLD_MS.shortest)),
-      }] : []),
+      ].map(decision => ({ ...now, backdrop: undefined, light: undefined, ...decision })),
+      ...(held ? [held] : []),
     ].map(parseEmbodimentAction);
   }
 }

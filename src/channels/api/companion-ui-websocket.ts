@@ -557,6 +557,14 @@ export class CompanionUiWebSocketAdapter {
     const seenRequestIds = new Set<string>();
     const interactions = new CompanionUiInteractions();
     let output!: BoundedWebSocketOutput;
+    let pings = 0;
+    /** Who waits for the answer to a ping: then the page has everything that was sent before it. */
+    const waitingForPong: { readonly ping: number; readonly answered: () => void }[] = [];
+    const ping = (answered?: () => void): void => {
+      pings += 1;
+      if (answered) waitingForPong.push({ ping: pings, answered });
+      output.ping(Buffer.from(String(pings)));
+    };
     const close = (code: number, reason: string): void => {
       if (closed) return;
       closed = true;
@@ -568,6 +576,7 @@ export class CompanionUiWebSocketAdapter {
       audioSocket?.close(reason);
       audioSocket = null;
       speech?.close();
+      for (const { answered } of waitingForPong.splice(0)) answered();
       output.close(code, reason);
     };
     output = new BoundedWebSocketOutput(socket, WEBSOCKET_OUTPUT_LIMITS, reason => {
@@ -623,9 +632,12 @@ export class CompanionUiWebSocketAdapter {
     };
     const speech = physicalCeiling.capabilities.includes('audio_output') ? this.config.speech!.open({
       companionId,
-      send: event => new Promise<void>(sent => {
-        sendJson(output, { schemaVersion: 1, type: 'event', event }, sent);
-      }),
+      // A slow line has one sentence to carry at a time. With more, whatever comes after them would be late by as
+      // much: an answer, a movement, and the end of a reply that nobody wants to hear any more.
+      send: async event => {
+        await new Promise<void>(sent => { sendJson(output, { schemaVersion: 1, type: 'event', event }, sent); });
+        if (event.data === 'audio-end' && !closed) await new Promise<void>(ping);
+      },
       refresh: async () => {
         try {
           await refreshAuthority();
@@ -663,7 +675,7 @@ export class CompanionUiWebSocketAdapter {
     }, this.authorityPollMs) : undefined;
     watch?.unref();
     // A device that loses its network says no goodbye, and would count for minutes as a screen that shows her.
-    // Its connection stays all the same: on a slow line a ping waits behind the sound of her voice.
+    // Its connection stays all the same: on a slow line a ping waits behind a sentence of hers.
     let unansweredPings = 0;
     const answers = (): boolean => unansweredPings < 2;
     /** Any frame of the page is one, also while its answer to a ping is still on the way. */
@@ -672,10 +684,14 @@ export class CompanionUiWebSocketAdapter {
       unansweredPings = 0;
       if (isBack && subscriber) this.config.eventRelay.tellBody(subscriber);
     };
-    socket.on('pong', signOfLife);
+    socket.on('pong', (data: Buffer) => {
+      signOfLife();
+      // Of several pings a browser may answer only the last.
+      while (waitingForPong[0] && waitingForPong[0].ping <= Number(data)) waitingForPong.shift()!.answered();
+    });
     const keepalive = setInterval(() => {
       unansweredPings += 1;
-      output.ping();
+      ping();
     }, RUNTIME_LIMITS.keepaliveMs);
     keepalive.unref();
     const eventCapabilities = physicalCeiling.telemetryScopes.includes('approvals')
@@ -701,7 +717,7 @@ export class CompanionUiWebSocketAdapter {
         return;
       }
       const allowedKinds = companionEventKindsForScopes(physicalCeiling.telemetryScopes, wanted);
-      unsubscribeEvents?.();
+      const former = subscriber;
       subscriber = {
         companionId,
         allowedKinds,
@@ -722,7 +738,7 @@ export class CompanionUiWebSocketAdapter {
           });
         },
       };
-      unsubscribeEvents = this.config.eventRelay.subscribe(subscriber);
+      unsubscribeEvents = this.config.eventRelay.subscribe(subscriber, former);
       readyCapabilities = readyEventCapabilities({
         approvals: eventCapabilities.length > 0,
         replyDeltas: wanted.replyDeltas,

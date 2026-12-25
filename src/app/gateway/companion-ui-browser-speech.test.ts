@@ -273,6 +273,27 @@ describe('A browser that hears her', () => {
     await expect(socket.say('Still there?')).resolves.toMatchObject({ ok: true });
   });
 
+  /** Without a limit she would send all she has to say into such a line, and whatever comes next would wait behind it. */
+  it.each(['goes on when the page has it', 'is stopped there'])('gives a slow line one sentence at a time, and %s', async then => {
+    const { socket } = await open(PERSON_ONE, 'speech.v1');
+    const turn = socket.send('companion.interact', 'conversation.interact', { content: 'Tell me.' });
+    socket.socket.pause();
+    await eventually(() => expect(provider.spoken).toHaveLength(1));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(provider.spoken).toHaveLength(1);
+
+    if (then === 'is stopped there') {
+      socket.send('companion.interact', 'conversation.interrupt', { interactionId: turn });
+      socket.send('companion.interact', 'conversation.interact', { content: 'Are you there?' });
+      await eventually(() => expect(surface.agent(COMPANION_ONE).turns).toHaveLength(2));
+      socket.socket.resume();
+      await eventually(() => expect(heard(socket.frames).length).toBeGreaterThan(1));
+      const stopped = socket.frames.findIndex(frame => JSON.stringify(frame).includes('pause-audio'));
+      expect(heard(socket.frames.slice(0, stopped))).toHaveLength(1);
+    } else socket.socket.resume();
+    await eventually(() => expect(heardLengths(socket).slice(-SENTENCES.length)).toEqual(lengths(SENTENCES)));
+  });
+
   it('says nothing to a page that never asked, not even on the other socket of the same person', async () => {
     const { socket, token, ready } = await open();
     expect(ready.capabilities).toContain('audio_output');

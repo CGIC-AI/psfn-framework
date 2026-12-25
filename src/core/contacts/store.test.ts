@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import type { ContactStorePort } from './contact-store-port.js';
 import { createTestPostgresContactStore } from '../../test-support/postgres-contact-store.js';
 import type { FakePostgresPool } from '../../test-support/fake-postgres-contact-pool.js';
@@ -11,6 +11,10 @@ describe('Postgres contact store behavior', () => {
 
   beforeEach(async () => {
     ({ pool, store } = await createTestPostgresContactStore(PRIMARY_USER_ID));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   describe('upsert', () => {
@@ -497,6 +501,26 @@ describe('Postgres contact store behavior', () => {
         }),
       ]);
     });
+
+    it('moves the last-seen time of the channel that was used, and of no other', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-01T10:00:00.000Z') });
+      const contact = await store.upsert({ displayName: 'Two Channels', discordUserId: 'two-channels' });
+      await store.recordChannelActivity(contact.id, 'discord', 'direct-messages', 'private');
+
+      vi.setSystemTime(new Date('2026-01-05T10:00:00.000Z'));
+      const resolved = await store.resolveChannelIdentity('discord', 'two-channels', 'Two Channels');
+      expect(resolved.id).toBe(contact.id);
+      await store.recordChannelActivity(contact.id, 'discord', 'garden-room', 'invite_only');
+      await store.updateLastSeen(contact.id);
+
+      const current = await store.getById(contact.id);
+      expect(current?.lastSeen).toBe('2026-01-05T10:00:00.000Z');
+      // The channel used last comes first, whatever its id.
+      expect(current?.conversationChannels?.map(channel => [channel.channelId, channel.lastSeen])).toEqual([
+        ['garden-room', '2026-01-05T10:00:00.000Z'],
+        ['direct-messages', '2026-01-01T10:00:00.000Z'],
+      ]);
+    });
   });
 
   describe('mergeContacts', () => {
@@ -845,6 +869,34 @@ describe('Postgres contact store behavior', () => {
       expect(entries[1]).toMatchObject({ contactId: contact.id, actor: 'admin:api', field: 'channel_bond' });
       expect(entries[1].oldValue).toContain('"bonded":false');
       expect(entries[1].newValue).toContain('"bonded":true');
+    });
+
+    it('bonds a new link that asks for it, and never an existing one', async () => {
+      const contact = await store.upsert({ displayName: 'App Person' });
+      const link = async () => await store.linkChannelIdentity(
+        contact.id,
+        'companion-ui',
+        'principal-one',
+        { privacyLevel: 'private', bonded: true },
+        'app-sign-in',
+      );
+      const stored = async () => (await store.getById(contact.id))?.channels?.filter(identity => (
+        identity.channel === 'companion-ui'
+      ));
+
+      // Two first messages at once: one link, one audit entry.
+      expect((await Promise.all([link(), link()])).sort()).toEqual(['already_linked', 'linked']);
+      expect(await stored()).toEqual([
+        expect.objectContaining({ userId: 'principal-one', privacyLevel: 'private', bonded: true }),
+      ]);
+      expect(await store.setChannelBonding(contact.id, 'companion-ui', 'principal-one', false, 'admin:api')).toBe(true);
+      expect(await link()).toBe('already_linked');
+      expect((await stored())?.[0]?.bonded).not.toBe(true);
+
+      const entries = await store.listMutationAuditEntries({ contactId: contact.id, field: 'channel_bond', limit: 10 });
+      expect(entries.map(entry => entry.actor)).toEqual(['admin:api', 'app-sign-in']);
+      expect(entries[1]).toMatchObject({ oldValue: null });
+      expect(entries[1].newValue).toContain('"userId":"principal-one"');
     });
 
     it('records channel unlink mutations', async () => {

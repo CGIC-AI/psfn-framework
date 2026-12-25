@@ -187,7 +187,6 @@ const postgresContactSharedOperations: PostgresContactOperationMap = {
     const now = new Date().toISOString();
     await this.pool.query('UPDATE contacts SET last_seen = $1 WHERE id = $2', [now, id]);
     await this.pool.query('UPDATE contact_channel_ids SET last_seen = $1 WHERE contact_id = $2', [now, id]);
-    await this.pool.query('UPDATE contact_channel_activity SET last_seen = $1 WHERE contact_id = $2', [now, id]);
   },
 
   // ── Room roster (E4.1) ──
@@ -392,7 +391,7 @@ const postgresContactSharedOperations: PostgresContactOperationMap = {
       return 'already_linked';
     }
 
-    await this.pool.query(
+    const inserted = await this.pool.query(
       `
         INSERT INTO contact_channel_ids (
           contact_id,
@@ -403,9 +402,11 @@ const postgresContactSharedOperations: PostgresContactOperationMap = {
           introduced_at_world,
           introduced_via,
           first_seen,
-          last_seen
+          last_seen,
+          bonded
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        ON CONFLICT (channel, channel_user_id) DO NOTHING
       `,
       [
         contactId,
@@ -417,8 +418,13 @@ const postgresContactSharedOperations: PostgresContactOperationMap = {
         normalizedOptions.introducedVia ?? null,
         firstSeen,
         lastSeen,
+        normalizedOptions.bonded === true,
       ],
     );
+    // Somebody linked it since the look above, so look again whose it is.
+    if (inserted.rowCount === 0) {
+      return this.upsertIdentityLinkRecord(contactId, channel, channelUserId, firstSeen, lastSeen, options);
+    }
 
     return 'linked';
   },

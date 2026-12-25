@@ -1528,7 +1528,7 @@ const postgresContactCrudOperations: PostgresContactOperationMap = {
     channel: ContactChannel,
     channelUserId: string,
     options?: ContactIdentityLinkOptions,
-    _actor?: string,
+    actor?: string,
   ): Promise<ContactIdentityLinkResult> {
     const contact = await this.getById(contactId);
     if (!contact) return 'contact_not_found';
@@ -1568,6 +1568,15 @@ const postgresContactCrudOperations: PostgresContactOperationMap = {
         }
       }
       return result;
+    }
+    if (result === 'linked' && normalizedOptions.bonded) {
+      await this.appendMutationAuditEntry(
+        contactId,
+        'channel_bond',
+        null,
+        JSON.stringify({ ...normalizedIdentity, bonded: true }),
+        actor,
+      );
     }
 
     if (normalizedIdentity.channel === 'discord') {

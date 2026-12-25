@@ -14,9 +14,10 @@ const TOKENS_REPLY_PRIMER = 2;
 // runaway reply cost about 29.5 s of main-thread CPU on every turn that
 // counted its history (psfn-framework-jrki1). Pieces longer than this are
 // encoded in slices of this many UTF-16 units, so the cost is linear
-// (measured sweet spot: ~0.02 ms per char). Text is only ever split at the
-// tokenizer's own piece boundaries, so any text without such a piece (prose,
-// code, JSON) counts exactly as an unsplit encode.
+// (measured sweet spot: ~0.02 ms per char, ~0.06 for characters of three
+// bytes). Text is only ever split at the tokenizer's own piece boundaries, so
+// any text without such a piece (prose, code, JSON) counts exactly as an
+// unsplit encode.
 const BPE_RUN_SLICE_UNITS = 128;
 const PRETOKENIZER_PATTERN = new RegExp(cl100kBase.pat_str, 'gu');
 // History is recounted every turn (psfn-framework-z9rkr): counts of texts at
@@ -69,12 +70,17 @@ function isLowSurrogate(code: number): boolean {
 
 /** Encode one long run in slices, never splitting a surrogate pair. */
 function encodeRunLength(tokenizer: TokenizerLike, run: string): number {
+  // A long run mostly repeats itself: a drawn line, laughter, a reply that loops.
+  const counted = new Map<string, number>();
   let total = 0;
   let start = 0;
   while (start < run.length) {
     let end = Math.min(start + BPE_RUN_SLICE_UNITS, run.length);
     if (end < run.length && isLowSurrogate(run.charCodeAt(end))) end += 1;
-    total += tokenizer.encode(run.slice(start, end)).length;
+    const slice = run.slice(start, end);
+    const tokens = counted.get(slice) ?? tokenizer.encode(slice).length;
+    counted.set(slice, tokens);
+    total += tokens;
     start = end;
   }
   return total;

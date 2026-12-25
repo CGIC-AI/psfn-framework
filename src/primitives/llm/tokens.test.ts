@@ -117,6 +117,12 @@ describe('countTokens on long whitespace-free runs (jrki1)', () => {
     expect(Math.abs(count - reference) / reference).toBeLessThan(0.05);
   });
 
+  it('counts a drawn line of 100,000 characters at once', () => {
+    const started = performance.now();
+    expect(countTokens('\u2500'.repeat(100_000))).toBe(12_500);
+    expect(performance.now() - started).toBeLessThan(1_500);
+  });
+
   it('stays within one token per slice of the exact count', () => {
     const run = 'x'.repeat(40) + '\u547d\u4ee4STARK'.repeat(60) + '\u{1F600}'.repeat(70);
     const text = `before ${run} after`;

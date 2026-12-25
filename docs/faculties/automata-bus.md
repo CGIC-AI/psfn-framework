@@ -165,17 +165,44 @@ projection against a reference reducer.
 ### Runtime store and authorization
 
 `PostgresAutomataBusRuntimeStore` is the companion-locked production surface
-over the canonical store. Every method (`append`, `appendAllocated`,
-`readHistory`, `readCurrentState`, `readCurrentFindingsByEventIds`) asserts the
-companion scope; `readHistory` and friends gate on `audience`
-(`eligible-automata | operator`) and `maxSensitivity`. Every append is
-authorized in the store transaction: the event's `companionId` must match the
-runtime companion, the run must be registered in the run registry, the run's
-class must be bus-eligible, and the event's `automatonClass`, `taskId`, and
-`parentRunId` must exactly match the registered run. Event context stays
-byte-stable across idempotent replay: `artifactRefs` are not carried in event
-context because artifact custody evolves after handoff — evidence references
-live in the immutable finding body instead.
+over the canonical store. Every method asserts the companion scope, and every
+read gates on `audience` (`eligible-automata | operator`) and `maxSensitivity`.
+Every append is authorized in the store transaction: the event's `companionId`
+must match the runtime companion, the run must be registered in the run
+registry, the run's class must be bus-eligible, and the event's
+`automatonClass`, `taskId`, and `parentRunId` must exactly match the registered
+run. Event context stays byte-stable across idempotent replay: `artifactRefs`
+are not carried in event context because artifact custody evolves after handoff —
+evidence references live in the immutable finding body instead.
+
+An append takes the companion's advisory lock, which alone orders the writers of
+a ledger, and reads only the rows its rules need: a stored event with the same
+`eventId`, the last `sequence`, the target of a relation, and any event of a
+newer release (a later schema generation or an unsupported `mustUnderstand`
+feature). An event of a newer release refuses every append behind it, because it
+may have changed the lineage in a way this release cannot see. Stored events
+never change, so a store remembers up to which `sequence` it understood every
+event and asks only about later ones. No index answers the last two questions:
+the database walks the ledger for every relation and for the first append of a
+process. An append does not check old events again; damage done to them by hand
+is noticed by whoever reads them.
+
+After a database was put back to an earlier state, restart every process that
+writes to the bus. A store ignores a remembered `sequence` beyond the end of the
+ledger, but cannot tell once the ledger has grown that far again.
+
+Reads ask for what they need, however long the ledger is: `readRunHistory` for
+the events of one run, `readVisibleEventById` for one event, `readReviewOutcomes`
+for the reviewer outcomes of some clusters. The last one also returns every
+outcome whose document is damaged and every event of a newer release, so the
+reviewer still stops at those. `readHistory` returns and validates the whole
+visible ledger; in production only the custody check around a purge does that,
+so nothing else notices damage to an event that nobody asks for.
+
+`readRunHistory` finds events by the `run_id` column, so it misses one that is
+filed under another run, and the retention proof of its run cannot know that.
+`readHistory` refuses such an event: the custody check then stops every purge
+until the row is put right.
 
 Readiness is asserted before runtime construction
 (`assertAutomataBusPostgresReady`): all required relations must exist with

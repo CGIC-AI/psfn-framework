@@ -403,22 +403,20 @@ export function createProductionAutomataBusWorkerAccess(options: {
     },
     inspect: async input => {
       exactRunForScope(options.registry, companionId, input.scope);
-      const history = await options.store.readHistory({
-        companionId,
-        audience: input.scope.audience,
-        maxSensitivity: input.scope.maxSensitivity,
+      const { audience, maxSensitivity } = input.scope;
+      if (input.runId) {
+        return {
+          run: options.registry.getRun(input.runId),
+          events: await options.store.readRunHistory({
+            companionId, audience, maxSensitivity, runId: input.runId,
+          }),
+        };
+      }
+      if (!input.eventId) return {};
+      const event = await options.store.readVisibleEventById({
+        companionId, audience, maxSensitivity, eventId: input.eventId,
       });
-      return {
-        ...(input.eventId
-          ? { events: history.filter(event => event.eventId === input.eventId) }
-          : {}),
-        ...(input.runId
-          ? {
-              run: options.registry.getRun(input.runId),
-              events: history.filter(event => event.context.runId === input.runId),
-            }
-          : {}),
-      };
+      return { events: event ? [event] : [] };
     },
   };
   return {
@@ -746,11 +744,12 @@ export function createAutomataTerminalLifecycleAdapter(options: {
     },
     inspectRun: async (lineage: AutomataWorkerLineage): Promise<AutomataWorkerRunInspection> => {
       const run = assertLifecycleLineage(options.registry, companionId, lineage);
-      const events = (await options.store.readHistory({
+      const events = await options.store.readRunHistory({
         companionId,
         audience: 'eligible-automata',
         maxSensitivity: SENSITIVITY_LEVELS.at(-1)!,
-      })).filter(event => event.context.runId === run.runId);
+        runId: run.runId,
+      });
       const findingRefs = events.filter(event => event.type === 'finding').map(event => event.eventId);
       const evidenceRefs = [...new Set(events.flatMap(event => (
         event.type === 'finding'

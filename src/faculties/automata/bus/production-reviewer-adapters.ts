@@ -403,19 +403,25 @@ export function createAutomataBusReviewerOutcomeAdapter(options: {
   store: PostgresAutomataBusRuntimeStore;
   writer: CanonicalAutomataBusWriter;
 }): AutomataBusReviewerOutcomePort {
-  const readOutcomes = async (scope: AutomataBusReviewerScope): Promise<AutomataBusReviewerOutcome[]> => {
+  const readOutcomes = async (
+    scope: AutomataBusReviewerScope,
+    clusterIds?: readonly string[],
+  ): Promise<AutomataBusReviewerOutcome[]> => {
     assertScope(options.companionId, scope);
-    const history = await options.store.readHistory({
+    const history = await options.store.readReviewOutcomes({
       companionId: options.companionId,
       audience: 'operator',
       maxSensitivity: scope.maxSensitivity,
+      source: OUTCOME_SOURCE,
+      statuses: [...OUTCOME_STATUSES],
+      ...(clusterIds ? { clusterIds } : {}),
     });
     return history.map(parseOutcome).filter((outcome): outcome is AutomataBusReviewerOutcome => outcome !== null);
   };
   return {
     findHandledClusterIds: async input => {
       const requested = new Set(input.clusterIds);
-      return [...new Set((await readOutcomes(input.scope))
+      return [...new Set((await readOutcomes(input.scope, input.clusterIds))
         .map(outcome => outcome.clusterId)
         .filter(clusterId => requested.has(clusterId)))];
     },

@@ -46,6 +46,7 @@ function createHarness() {
     sensitivity: string;
   }>();
   const order: string[] = [];
+  const stored = () => [...events.values()].map(value => value.event);
   const store = {
     appendAllocated: vi.fn(async (input: {
       eventId: string;
@@ -74,10 +75,17 @@ function createHarness() {
       });
       return { event, inserted: true };
     }),
-    readHistory: vi.fn(async () => [...events.values()].map(value => value.event)),
+    readRunHistory: vi.fn(async (input: { runId: string }) => (
+      stored().filter(event => event.context.runId === input.runId)
+    )),
+    readReviewOutcomes: vi.fn(async () => stored()),
     readEventById: vi.fn(async (input: { eventId: string }) => (
       events.get(input.eventId)?.event ?? null
     )),
+    readVisibleEventById: vi.fn(async (input: { eventId: string; audience: string }) => {
+      const value = events.get(input.eventId);
+      return value?.audiences.includes(input.audience) ? value.event : null;
+    }),
   } as unknown as PostgresAutomataBusRuntimeStore;
   const canonical = {
     getCurrentByEventIds: vi.fn(async (input: { eventIds: string[] }) => {
@@ -343,6 +351,93 @@ describe('production Automata Bus lifecycle composition', () => {
     });
     expect(diverged.occurredAtMs).toBe(1_700_000_000_100);
     expect(harness.events.size).toBe(1);
+  });
+});
+
+describe('production Automata Bus inspection', () => {
+  const lineage = {
+    automatonClass: 'subagent.bounded' as const,
+    runId: 'subagent-1',
+    taskId: 'task-1',
+    workerId: 'subagent-1',
+    sessionIds: ['subagent:subagent-1'],
+  };
+
+  async function inspectionHarness() {
+    const { store, writer } = createHarness();
+    const registry = await createRegistry();
+    const run = registry.getRun('subagent-1')!;
+    const write = async (eventId: string, audiences: readonly ('eligible-automata' | 'operator')[]) => (
+      (await writer.append({
+        eventId,
+        occurredAt: '2026-08-11T12:00:00.000Z',
+        run,
+        type: 'finding',
+        body: {
+          claim: 'The report uses deterministic section ordering.',
+          provenance: 'computed',
+          evidence: [{ kind: 'artifact', reference: `artifact:${eventId}`, summary: 'Reviewed output.' }],
+          verification: { status: 'pending' },
+        },
+        audiences,
+        sensitivity: 'personal',
+      })).event
+    );
+    const access = createProductionAutomataBusWorkerAccess({
+      companionId: 'companion-a',
+      registry,
+      store,
+      runtime: {} as AutomataBusProductionRuntime,
+      writer,
+      bounds: WORKER_BOUNDS,
+    });
+    return {
+      store,
+      run,
+      write,
+      port: access.port,
+      scope: buildAutomataBusWorkerScope(access, lineage),
+      lifecycle: createAutomataTerminalLifecycleAdapter({
+        companionId: 'companion-a', registry, store, writer,
+      }),
+    };
+  }
+
+  it('answers with the events of the asked run, or with the asked event if the worker may see it', async () => {
+    const { store, run, write, port, scope } = await inspectionHarness();
+    const shared = await write('shared', ['eligible-automata', 'operator']);
+    await write('operator-only', ['operator']);
+
+    await expect(port.inspect({ scope, eventId: 'shared' })).resolves.toEqual({ events: [shared] });
+    await expect(port.inspect({ scope, eventId: 'operator-only' })).resolves.toEqual({ events: [] });
+    await expect(port.inspect({ scope, eventId: 'unknown' })).resolves.toEqual({ events: [] });
+    expect(store.readRunHistory).not.toHaveBeenCalled();
+    await expect(port.inspect({ scope, eventId: 'unknown', runId: 'subagent-1' }))
+      .resolves.toMatchObject({ run, events: [{ eventId: 'shared' }, { eventId: 'operator-only' }] });
+    expect(store.readRunHistory).toHaveBeenCalledWith({
+      companionId: 'companion-a',
+      audience: scope.audience,
+      maxSensitivity: scope.maxSensitivity,
+      runId: 'subagent-1',
+    });
+  });
+
+  it('lists the findings and the evidence of a run for its parent', async () => {
+    const { store, write, lifecycle } = await inspectionHarness();
+    await write('shared', ['eligible-automata', 'operator']);
+
+    await expect(lifecycle.inspectRun(lineage)).resolves.toMatchObject({
+      runId: 'subagent-1',
+      findingRefs: ['shared'],
+      evidenceRefs: ['artifact:shared'],
+      handoffRefs: [],
+    });
+    expect(store.readRunHistory).toHaveBeenCalledWith({
+      companionId: 'companion-a',
+      audience: 'eligible-automata',
+      maxSensitivity: 'confidential',
+      runId: 'subagent-1',
+    });
   });
 });
 

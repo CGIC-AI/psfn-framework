@@ -1438,6 +1438,24 @@ describe('postgres memory store unit coverage', () => {
     expect(store.getSalienceMaintenanceRevision!()).toBe(salienceRevision + 1);
   });
 
+  it('counts an access after the write before it, whose row locks would hide the memory', async () => {
+    const pool = new FakeMemoryPool();
+    const memory = makeMemory('counted-memory', 'Morgan prefers oolong tea', { accessCount: 0 });
+    pool.memories.set(memory.id, makeMemoryRow(memory));
+    postgresMocks.activePool = pool;
+    const store = await createPostgresMemoryStore('postgres://unused', 4);
+    const held = Promise.withResolvers<void>();
+
+    const write = store.runInTransaction(async () => { await held.promise; });
+    const counted = store.recordMemoryAccess({ memoryIds: [memory.id], accessedAt: 1_800_000_000_000 });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(pool.memories.get(memory.id)?.access_count).toBe(0);
+
+    held.resolve();
+    await write;
+    expect(await counted).toBe(1);
+  });
+
   it('wraps transactional writes in BEGIN/COMMIT on one checked-out client', async () => {
     const pool = new FakeMemoryPool();
     const memory = makeMemory('txn-commit-source', 'Original transactional body');

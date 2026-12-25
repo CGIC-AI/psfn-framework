@@ -42,9 +42,11 @@ export class PostgresMemoryAccessCounters {
     predicate?: MemorySubjectAuthorizationPredicate,
   ): Promise<number> {
     if (memoryIds.length === 0) return 0;
-    // The rows are locked in id order, like every authorized mutation does, so
-    // two processes cannot deadlock over them. GREATEST, because an access may
-    // be written after a later one or after the decay run that followed it.
+    // SKIP LOCKED, because the next search waits for this write and a contact
+    // merge can hold these rows for seconds: a memory that another transaction
+    // is changing stays uncounted. NO KEY, because a foreign key that only
+    // refers to a memory is no reason to skip it. GREATEST, because an access
+    // may be written after a later one or after the decay run that followed it.
     const update = async (): Promise<number> => (await this.ctx.queryWrite<{ id: string }>(`
       WITH accessed AS (
         SELECT memory.id
@@ -53,8 +55,7 @@ export class PostgresMemoryAccessCounters {
           AND memory.superseded_by IS NULL
           AND memory.deleted_at IS NULL
           ${predicate ? `AND ${predicate.sql}` : ''}
-        ORDER BY memory.id
-        FOR UPDATE
+        FOR NO KEY UPDATE SKIP LOCKED
       )
       UPDATE l2_memories AS memory
       SET access_count = memory.access_count + 1,
@@ -64,6 +65,8 @@ export class PostgresMemoryAccessCounters {
       WHERE memory.id = accessed.id
       RETURNING memory.id
     `, [memoryIds, accessedAt, ...(predicate?.values ?? [])])).length;
+    // Queued behind the store's own writes, because an open one would hide its
+    // memories from this statement.
     const counted = this.ctx.hasActiveTransaction()
       ? await update()
       : await this.ctx.persist(update);

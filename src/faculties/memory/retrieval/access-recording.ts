@@ -6,8 +6,9 @@ const log = createComponentLogger('Retrieval');
 /**
  * Writes the access counters of recalled memories after the search that recalled
  * them has returned. The memories were read and authorized before, so neither a
- * failure nor a refusal costs more than a counter. Refusals are ordinary: a
- * contact may recall more than it may update, shared rooms for example.
+ * failure nor a skipped memory costs more than a counter. Skips are ordinary: a
+ * contact may recall more than it may update, shared rooms for example, and
+ * another transaction may be changing a memory.
  */
 export class MemoryAccessRecorder {
   private lastWrite: Promise<void> = Promise.resolve();

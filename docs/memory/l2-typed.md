@@ -485,7 +485,8 @@ stateDiagram-v2
 - **Counting an access never costs the recall.** The access counters of recalled
   memories are written after the search has returned, under its authorization
   (`src/faculties/memory/retrieval/access-recording.ts`). A memory the subject
-  may not update stays uncounted; a failed write is logged once per search.
+  may not update, or another transaction is changing at that moment, stays
+  uncounted; a failed write is logged once per search.
 - **Deletion is soft and audited.** Every proposal transition appends an audit
   event inside the memory-store transaction; a proposal's `delete_id` is bound
   to a versioned checkpoint that restore undoes.

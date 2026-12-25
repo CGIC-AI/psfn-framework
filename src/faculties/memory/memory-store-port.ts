@@ -572,7 +572,9 @@ interface MemoryStorePortBackend extends ScratchpadProvider {
   ): Awaitable<void>;
   /**
    * Raises the access count of every active memory named by one, so accesses
-   * recorded at the same time add up. Returns how many memories were counted.
+   * recorded at the same time add up. A memory that another transaction is
+   * changing is left uncounted instead of waited for. Returns how many memories
+   * were counted.
    */
   recordMemoryAccess(access: MemoryAccess): Awaitable<number>;
   recordPatchEvent(event: MemoryPatchEvent): Awaitable<void>;

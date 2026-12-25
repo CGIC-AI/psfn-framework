@@ -23,7 +23,9 @@ const FRAME_ENVELOPE_BYTES = 512;
  * that channel only, sized by the companion's owned session-history window
  * and cut newest-first at the protocol frame bound, returned oldest first. A
  * message larger than the reply ceiling is omitted: the browser rejects such
- * a reply on the live path, so it was never displayed.
+ * a reply on the live path, so it was never displayed. Failed turns are
+ * omitted as well, except one that the person ended: what they had said still
+ * stands on their page, and what they had seen of her answer.
  *
  * `unsettled` are the messages, of any channel, whose turn has not ended. A
  * browser that lost its connection or was reloaded in the middle of a reply
@@ -45,9 +47,11 @@ export function readCompanionUiThreadHistory(
   const turnsNewestFirst = [
     ...pending.reverse(),
     ...records
-      .filter(record => record.status === 'completed')
+      .filter(record => record.status === 'completed'
+        || record.calledOff === 'withdrawn' || record.calledOff === 'client_disconnected')
       .sort((left, right) => right.startedAt - left.startedAt)
-      .map(record => [record.assistantMessage, record.userMessage]),
+      // Nobody ever saw what she had written of a withdrawn answer.
+      .map(record => [record.calledOff === 'withdrawn' ? undefined : record.assistantMessage, record.userMessage]),
   ];
   const newestFirst: CompanionUiThreadHistoryMessage[] = [];
   let room = COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes - FRAME_ENVELOPE_BYTES;

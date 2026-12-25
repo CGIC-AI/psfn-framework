@@ -271,7 +271,9 @@ export class SurfaceAgent {
         message,
         signal: controller.signal,
         stream: async text => {
-          await this.eventBus.emit('agent.stream.delta', { channelId: message.channelId, text });
+          await this.eventBus.emit('agent.stream.delta', {
+            channelId: message.channelId, text, originStage: 'agent.turn.prompt',
+          });
         },
       });
       if (controller.signal.aborted) throw new Error('turn aborted');

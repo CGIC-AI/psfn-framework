@@ -991,6 +991,40 @@ describe('AgentApiBackend chat completion deadlines', () => {
     }
   });
 
+  it.each([
+    // The page already says the first attempt aloud. It takes that back when the reply turns out to be another one.
+    ['a page the pieces of the first attempt only', { heard: true, seen: true }, ['It is Monday.']],
+    ['every other client all of them', undefined, ['It is Monday.', 'It is Friday.']],
+  ])('hands %s, when an attempt had to be corrected', async (_, companionUiPage, pieces) => {
+    const eventBus = new EventBus();
+    const handed: string[] = [];
+    const backend = new AgentApiBackend({
+      agentLoop: fromAny({
+        handleMessage: vi.fn(async ({ channelId }: { channelId: string }) => {
+          await eventBus.emit('agent.stream.delta', { channelId, text: 'It is Monday.', originStage: 'agent.turn.prompt' });
+          await eventBus.emit('agent.stream.delta', {
+            channelId, text: 'It is Friday.', originStage: 'agent.turn.runtime_contradiction_retry',
+          });
+          return { content: 'It is Friday.', channelId, metadata: { inputTokens: 1, outputTokens: 1 } };
+        }),
+        abort: vi.fn(),
+      }),
+      eventBus,
+      sessionManager: createSessionManagerStub(),
+      onStreamDelta: (_requestId, text) => { handed.push(text); },
+    });
+
+    await expect(backend.handleChatCompletion({
+      requestId: 'req-corrected',
+      request: { model: 'test-model', stream: true, messages: [{ role: 'user', content: 'What day is it?' }] },
+      principal: { id: 'principal-1', mode: 'api_key' },
+      headers: {},
+      ...(companionUiPage ? { companionUiPage } : {}),
+    })).resolves.toMatchObject({ ok: true, response: { content: 'It is Friday.' } });
+
+    expect(handed).toEqual(pieces);
+  });
+
   it('aborts the substrate turn and returns request_timeout when the RPC deadline expires', async () => {
     vi.useFakeTimers();
     try {

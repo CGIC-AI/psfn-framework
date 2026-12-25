@@ -23,7 +23,8 @@ import type { PrecomputedNoReplyDisposition } from './participation-types.js';
  * nobody has heard or read any of the reply, because the person went on
  * speaking and a later turn answers everything at once.
  */
-export type TurnCallOffReason = 'timeout' | 'client_disconnected' | 'withdrawn';
+export const TURN_CALL_OFF_REASONS = ['timeout', 'client_disconnected', 'withdrawn'] as const;
+export type TurnCallOffReason = typeof TURN_CALL_OFF_REASONS[number];
 
 export interface MessageHandlerOptions {
   /** Calls this turn off whenever it aborts, also before a model runs; see {@link TurnCallOffReason}. */

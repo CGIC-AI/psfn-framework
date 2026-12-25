@@ -8,6 +8,7 @@ import {
   statSync,
   unlinkSync,
 } from 'node:fs';
+import { TURN_CALL_OFF_REASONS } from '../../shared/contracts/channel-prompt-port.js';
 import { appendJsonLine } from '../jsonl.js';
 import { withCrossProcessWriteLock } from './cross-process-write-lock.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
@@ -925,6 +926,10 @@ export function normalizeTurnRecord(raw: unknown, expectedChannelId: string): Tu
   if (backgroundWorkHandoff && status !== 'completed') {
     throw new Error('TurnRecord backgroundWorkHandoff requires status "completed"');
   }
+  const calledOff = TURN_CALL_OFF_REASONS.find(reason => reason === raw.calledOff);
+  if (raw.calledOff !== undefined && (!calledOff || status !== 'failed')) {
+    throw new Error('TurnRecord field "calledOff" must be a known reason on a turn with status "failed"');
+  }
   if (
     auditPrivacy?.contentSensitivityActor
     && (
@@ -946,6 +951,7 @@ export function normalizeTurnRecord(raw: unknown, expectedChannelId: string): Tu
     completedAt,
     status: status as TurnRecord['status'],
     ...(continuationStop ? { continuationStop } : {}),
+    ...(calledOff ? { calledOff } : {}),
     ...(location ? { location } : {}),
     ...(auditPrivacy ? { auditPrivacy } : {}),
     ...(channelPrivacy ? { channelPrivacy } : {}),

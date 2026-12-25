@@ -26,6 +26,7 @@ import {
   createFilesystemTurnRecordStorePort,
   getQuarantinedTurnRecordLineCount,
   lookupTurnRecordIdentityAcrossSegments,
+  normalizeTurnRecord,
   readRecentTurnRecordsAcrossSegments,
   readTurnRecordPageAcrossSegments,
   type TurnRecordIdentityLookupStats,
@@ -1408,6 +1409,19 @@ describe('turn-records', () => {
 
     expect(turnRecordStore.readRecentTurnRecords(record.channelId, 5)).toEqual([record]);
     expect(JSON.stringify(record.continuationStop)).not.toContain(record.userMessage.content);
+  });
+
+  it('keeps why somebody ended a turn, and refuses a reason it does not know or on a turn that was completed', () => {
+    const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-turn-records-called-off-'));
+    const record = createTurnRecord({ status: 'failed', assistantMessage: undefined, calledOff: 'withdrawn' });
+    const turnRecordStore = createFilesystemTurnRecordStorePort(sessionsDir);
+
+    turnRecordStore.appendTurnRecord(record);
+
+    expect(turnRecordStore.readRecentTurnRecords(record.channelId, 5)).toEqual([record]);
+    for (const wrong of [{ calledOff: 'bored' }, { calledOff: '' }, { status: 'completed' }]) {
+      expect(() => normalizeTurnRecord({ ...record, ...wrong }, record.channelId)).toThrow('"calledOff"');
+    }
   });
 
   it('round-trips a durable satellite/place location', () => {

@@ -73,6 +73,7 @@ import type {
 import type { ToolTurnOutcome } from '../tool-runtime-contracts.js';
 import type { ApprovalQueuePort } from '../../../../system/capabilities/approval-queue-port.js';
 import type { NotificationPort } from '../../../../shared/contracts/notification-port.js';
+import type { TurnCallOffReason } from '../../../../shared/contracts/channel-prompt-port.js';
 import type { ArtifactEgressDestination } from '../../../artifacts/sensitivity-egress.js';
 import type { PromptCacheTurnRuntime } from './prompt-cache-runtime.js';
 import type { CompletionNoticeBuffer } from '../../completion-notices.js';
@@ -470,6 +471,7 @@ export interface TurnExecutionRuntime {
     turnMessages: AgentMessage[];
     status?: TurnRecord['status'];
     continuationStop?: ParentTurnContinuationStop;
+    calledOff?: TurnCallOffReason;
     promptMode: MessagePromptOverrideMode;
     promptText: string;
     trustLevel: TrustLevel;

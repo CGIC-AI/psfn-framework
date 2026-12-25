@@ -89,7 +89,7 @@ import {
   UNFULFILLED_IMAGE_EDIT_REQUEST_CORRECTION,
 } from '../../../primitives/images/attachment-claim-guard.js';
 import { stripBareGeneratedImageFileNameLines } from '../../../primitives/images/delivery-selection.js';
-import type { TurnCallOffReason } from '../../../shared/contracts/channel-prompt-port.js';
+import { TURN_CALL_OFF_REASONS, type TurnCallOffReason } from '../../../shared/contracts/channel-prompt-port.js';
 import { markBrokenOff } from '../../../shared/utils/broken-off.js';
 import { stripLeadingHistoryStamps } from '../../../shared/utils/history-stamp-hygiene.js';
 import {
@@ -111,7 +111,7 @@ import {
   countToolCallOutcomes,
   type ToolCallOutcomeCounts,
 } from '../../../shared/contracts/tool-call-outcome.js';
-import { isToolResultAgentMessage } from './turn-records.js';
+import { isToolResultAgentMessage, noteWorkOfCalledOffTurn } from './turn-records.js';
 
 /**
  * Bound on the participant framing handed to the skill-reuse ranker
@@ -2143,6 +2143,7 @@ export async function handleMessageForTurn(
     // would destroy the source uniqueness gate and make recovery impossible.
     const completedSourceRecordExists = completedTurnRecordState.persisted
       || recoveredSourceRecord !== null;
+    const calledOff = TURN_CALL_OFF_REASONS.find(reason => reason === runtime.calledOff.reason);
     if (runtime.calledOff.aborted && !completedSourceRecordExists && userSessionEntryId !== null) {
       // The next turn has to know what this one did, and what she had said before somebody stopped her.
       try {
@@ -2151,13 +2152,16 @@ export async function handleMessageForTurn(
             message, turnSessionIdentity, turnId, requestId, observedFailureTurnMessages, trustLevel,
           ).map(record => [record.ref, record]));
         }
-        const wasRead = runtime.calledOff.reason === ('client_disconnected' satisfies TurnCallOffReason)
-          && !message.routing?.bufferedTextDelivery;
-        if (wasRead && assistantMessageContent && assistantSessionEntryId === null) {
+        if (calledOff === 'client_disconnected' && !message.routing?.bufferedTextDelivery
+          && assistantMessageContent && assistantSessionEntryId === null) {
+          assistantMessageContent = markBrokenOff(stripLeadingHistoryStamps(assistantMessageContent));
           assistantSessionEntryId = runtime.recordAssistantMessage(
-            message, turnSessionIdentity, turnId, requestId,
-            markBrokenOff(stripLeadingHistoryStamps(assistantMessageContent)), trustLevel, continuitySubjectKey,
+            message, turnSessionIdentity, turnId, requestId, assistantMessageContent, trustLevel, continuitySubjectKey,
           );
+        }
+        const work = noteWorkOfCalledOffTurn(observedFailureTurnMessages);
+        if (work) {
+          runtime.sessionManager.appendContextSystemNote(turnSessionIdentity.logicalSessionId, work, 'called_off_turn');
         }
       } catch (recordError) {
         log.warn('What a stopped turn did and said could not be recorded', {
@@ -2182,6 +2186,7 @@ export async function handleMessageForTurn(
         turnMessages: observedFailureTurnMessages,
         status: 'failed',
         ...(continuationStop ? { continuationStop } : {}),
+        ...(calledOff ? { calledOff } : {}),
         model: runtime.agent.state.model.id,
         promptMode,
         promptText: fullPrompt,

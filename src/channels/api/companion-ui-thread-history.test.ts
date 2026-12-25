@@ -138,6 +138,30 @@ describe('Companion UI main-thread history (jtr6e)', () => {
     ]);
   });
 
+  it('keeps what somebody had said when they ended the turn, and what they had read of the answer', async () => {
+    const channel = 'api:operator-key-a';
+    const at = 1_800_000_001_300;
+    const ended = (offset: number, user: string, assistant: string | undefined, calledOff: TurnRecord['calledOff']) => (
+      record(manager, { ...turn(channel, at + offset, user, assistant, 'failed'), calledOff })
+    );
+    // They went on speaking, so the next turn answers both parts. Nobody read what she had written by then.
+    await ended(0, 'I was thinking that', 'Never read', 'withdrawn');
+    await record(manager, turn(channel, at + 100, 'we could go to the sea', 'Yes, let us go!'));
+    await ended(200, 'tell me a long story', 'Once upon a —', 'client_disconnected');
+    await ended(300, 'stop', undefined, 'client_disconnected');
+    // Nobody ended this one: it is a failure, and the page said so.
+    await ended(400, 'and then?', undefined, 'timeout');
+
+    expect(readCompanionUiThreadHistory(manager, channel, []).map(({ role, content }) => [role, content])).toEqual([
+      ['user', 'I was thinking that'],
+      ['user', 'we could go to the sea'],
+      ['assistant', 'Yes, let us go!'],
+      ['user', 'tell me a long story'],
+      ['assistant', 'Once upon a —'],
+      ['user', 'stop'],
+    ]);
+  });
+
   it('lists messages whose turn has not ended after the record, and never twice', async () => {
     const channel = 'api:operator-key-a';
     const at = 1_800_000_001_500;

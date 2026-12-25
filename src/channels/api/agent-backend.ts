@@ -679,6 +679,8 @@ export class AgentApiBackend {
       unsubscribe = params.onDelta
         ? this.eventBus.on('agent.stream.delta', (data) => {
           if (data.channelId !== pendingTurn.value.channelId) return;
+          // A page takes back what it has shown and said when the reply is another one. So a corrected attempt comes whole.
+          if (params.companionUiPage && data.originStage !== 'agent.turn.prompt') return;
           void Promise.resolve(params.onDelta?.(data.text));
         })
         : () => {};

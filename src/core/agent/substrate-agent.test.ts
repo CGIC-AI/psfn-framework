@@ -468,6 +468,7 @@ function makeMockSessionManager(): SessionManager {
     findSourceRecordedTurn: vi.fn().mockReturnValue(null),
     findUniqueSourceRecordedTurn: vi.fn().mockResolvedValue(null),
     appendSystemNote: vi.fn(),
+    appendContextSystemNote: vi.fn(),
     awaitPendingAutoCompaction: vi.fn().mockResolvedValue(undefined),
     hasPendingAutoCompaction: vi.fn(() => false),
     scheduleAutoCompactionBetweenTurns: vi.fn().mockResolvedValue(undefined),
@@ -7739,7 +7740,8 @@ describe('a turn that somebody calls off', () => {
     expect(promptSpy.mock.calls.length).toBe(prompts);
     expect(sessionManager.recordUserMessage).toHaveBeenCalledOnce();
     expect(sessionManager.recordAssistantMessage).not.toHaveBeenCalled();
-    expect(sessionManager.recordTurn.mock.calls[0][0].status).toBe('failed');
+    expect(sessionManager.recordTurn.mock.calls[0][0]).toMatchObject({ status: 'failed', calledOff: 'withdrawn' });
+    expect(sessionManager.appendContextSystemNote).not.toHaveBeenCalled();
 
     // It was this turn only.
     await expect(agent.handleMessage(makeMessage({ id: 'msg-2' }))).resolves.toMatchObject({ content: TEST_ASSISTANT_RESPONSE });
@@ -7762,7 +7764,13 @@ describe('a turn that somebody calls off', () => {
     expect(sessionManager.recordToolObservation.mock.calls[0][1]).toMatchObject({ toolName: 'garden_ledger', content: 'ok' });
     expect(sessionManager.recordAssistantMessage).toHaveBeenCalledOnce();
     expect(sessionManager.recordAssistantMessage.mock.calls[0][1]).toBe('I write it down.\n\nAnd tomorrow we —');
-    expect(sessionManager.recordTurn.mock.calls[0][0]).toMatchObject({ status: 'failed' });
+    expect(sessionManager.appendContextSystemNote.mock.calls).toEqual([
+      ['test-channel', 'That turn was cut short. By then you had used: garden_ledger. What this did stays done.', 'called_off_turn'],
+    ]);
+    // A page that is loaded again shows the same words as the one she was stopped on.
+    expect(sessionManager.recordTurn.mock.calls[0][0]).toMatchObject({
+      status: 'failed', calledOff: 'client_disconnected', assistantMessage: { content: 'I write it down.\n\nAnd tomorrow we —' },
+    });
   });
 
   it('leaves only what she did when nobody had heard a word of it', async () => {
@@ -7778,6 +7786,7 @@ describe('a turn that somebody calls off', () => {
 
     await expect(turn).rejects.toThrow('abort');
     expect(sessionManager.recordToolObservation).toHaveBeenCalledOnce();
+    expect(sessionManager.appendContextSystemNote).toHaveBeenCalledOnce();
     expect(sessionManager.recordAssistantMessage).not.toHaveBeenCalled();
   });
 

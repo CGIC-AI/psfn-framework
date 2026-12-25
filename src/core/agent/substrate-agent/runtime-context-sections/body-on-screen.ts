@@ -29,10 +29,15 @@ const BEHIND_HER: Readonly<Record<CompanionScreen['backdrop'], string>> = {
 };
 
 /** A call that comes first costs a second start of the model before anybody hears or reads a word. */
+const WORDS_FIRST = 'first all of your words, then the call. '
+  + 'They get your words while you write them, and wait in silence for a call that comes first.';
 const useEmbody = (wishes: string): string =>
   `When you want to ${wishes}, do it with embody instead of describing it or saying you cannot. `
-  + 'When you also speak, say it and do it in one message: first all of your words, then the call. '
-  + 'They get your words while you write them, and wait in silence for a call that comes first.';
+  + `When you also speak, say it and do it in one message: ${WORDS_FIRST}`;
+/** Nobody knows whether such a figure has a face that moves. */
+const tryEmbody = (wishes: string): string =>
+  `When you want to ${wishes}, do it with embody and say it too, because not every such model follows you. `
+  + `Do both in one message: ${WORDS_FIRST}`;
 const MOVE_FREELY = `${useEmbody('wave, nod, smile or look at them')} `
   + 'When nothing needs saying, the movement can be your whole answer: call response_control with no_reply after it.';
 
@@ -48,8 +53,8 @@ const CONTROLS: Readonly<Record<
     still: ['expression, ears, tail', useEmbody('smile')],
   },
   file: {
-    moving: ['expression, gaze, the gestures nod and head_shake', useEmbody('nod, smile or look at them')],
-    still: ['expression', useEmbody('smile')],
+    moving: ['expression, gaze, the gestures nod and head_shake', tryEmbody('nod, smile or look at them')],
+    still: ['expression', tryEmbody('smile')],
   },
 };
 
@@ -69,7 +74,8 @@ function describePage({ form, shot, backdrop, light, figure, drawn }: CompanionS
       ? ['The figure there is not your own body but a model they opened themselves. Its face, eyes and head may follow you, but it has none of your motions.']
       : []),
     ...(drawn === 'still'
-      ? [`The Participant asked for a still picture: only ${figure === 'file' ? 'its face' : 'your face, your ears and tail'}, the backdrop and the light change there.`]
+      ? [`The Participant asked for a still picture: only ${figure === 'file' ? 'its face' : 'your face, the pose of your ears and tail'}, the backdrop and the light change there.`
+        + `${figure === 'file' ? '' : ' A twitch, sway, swish or wag does not show.'}`]
       : []),
     `In the picture: ${IN_THE_PICTURE[shot]}`,
     `Behind you: ${BEHIND_HER[backdrop]}, in the light of ${light}. It is only a picture, not the place where you are.`,

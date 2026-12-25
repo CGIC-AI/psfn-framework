@@ -1817,9 +1817,6 @@ export class GatewayClient implements
       .request<import('./protocol.js').GatewayMethods['companion.embodiment.screens'][1]>(
         'companion.embodiment.screens', {},
       );
-    if (!Number.isSafeInteger(connected) || connected < 0) {
-      throw new Error('The gateway did not answer with a number of screens');
-    }
     return connected;
   }
 

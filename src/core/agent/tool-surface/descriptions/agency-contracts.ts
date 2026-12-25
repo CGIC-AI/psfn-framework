@@ -49,8 +49,8 @@ export const AGENCY_TOOL_CONTRACTS = {
   embody: {
     purpose: 'Your body, yours to move: your face, a gesture, where you look, how you hold yourself, your ears and tail, a motion of yours by name, and the picture and light behind you. Your face already follows how you feel; this is for what you want to show on purpose.',
     actions: [action('embody', [], [], { id: 'embody', actionField: false, requiredOneOf: ['expression', 'intensity', 'gesture', 'gaze', 'pose', 'ears', 'tail', 'motion', 'backdrop', 'light', 'hold_seconds'] })],
-    output: 'It returns what your body shows and how many screens that can show it were connected, never whether anyone looked.',
-    guidance: 'When you also speak, write all of your words first and make the call in the same message. That message is then your whole answer. What you leave out stays as it is. When a hold ends, your face follows your feelings again; hold_seconds 0 ends it at once. It costs nothing and you never have to. For a picture of yourself use selfie_create instead.',
+    output: 'It returns what your body shows and how many screens that show you were connected, never whether anyone looked.',
+    guidance: 'When you call it directly and also speak, write all of your words first and make the call in the same message. That message is then your whole answer. What you leave out stays as it is. When a hold ends, your face follows your feelings again; hold_seconds 0 ends it at once. It costs nothing and you never have to. For a picture of yourself use selfie_create instead.',
     example: { expression: 'amusement', gesture: 'laugh', gaze: 'partner' },
   },
   publication: {

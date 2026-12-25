@@ -37,22 +37,30 @@ export class EmbodimentMemory {
    * In the order in which a screen has to apply them. A screen that comes back
    * tells by the `id` what it knows already, so each keeps the one of the
    * decision it comes from. What happens only once is left out: it is over.
+   * A choice whose time is over still says so, because the screen may go on
+   * with the longer hold that this one has replaced.
    */
   recall(): EmbodimentActionPayload[] {
     const { resting } = this;
     const leftMs = this.held ? this.held.until - Date.now() : 0;
-    const held = leftMs > 0 ? this.held?.action : undefined;
+    const newest = this.held?.action;
+    const held = leftMs > 0 ? newest : undefined;
+    const isPicture = this.pictures.some(({ id }) => id === newest?.id);
     const shortest = holdFor(EMBODIMENT_HOLD_MS.shortest);
     return [
       ...(resting ? [{ ...resting, pose: undefined, ...shortest }] : []),
       // A screen takes a second action with the same id for a repeat, so what came with the hold goes with it.
-      ...this.pictures.filter(({ id }) => id !== held?.id).map(picture => ({
+      ...[
+        ...this.pictures.filter(({ id }) => id !== held?.id),
+        ...(newest && !held && !isPicture ? [{ id: newest.id, timestamp: newest.timestamp }] : []),
+      ].map(decision => ({
         provenance: 'chosen', expression: resting?.expression ?? 'neutral', intensity: resting?.intensity ?? 0,
-        ...picture, ...shortest,
+        ...decision, ...shortest,
       })),
       ...(held ? [{
         ...held,
         gesture: undefined,
+        pose: held.pose === 'mood' ? undefined : held.pose,
         ears: held.ears === 'twitch' ? undefined : held.ears,
         keepMs: undefined,
         ...holdFor(Math.max(leftMs, EMBODIMENT_HOLD_MS.shortest)),

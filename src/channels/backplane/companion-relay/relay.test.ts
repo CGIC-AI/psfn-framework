@@ -122,6 +122,8 @@ describe('CompanionEventRelay', () => {
       action({ id: FEELING, provenance: 'automatic', expression: 'sadness', intensity: 0.6, holdMs: 12_000, ...fields });
     const act = (payload: EmbodimentActionPayload) =>
       eventBus.emit('companion.embodiment.action', { payload, timestamp: Date.now() });
+    /** A choice of hers whose time is over, shown with the face she has now. */
+    const over = (id: string) => action({ id, expression: 'sadness', intensity: 0.6, holdMs: 500 });
 
     /** Everything a screen gets that connects at this moment. */
     async function connect(): Promise<EmbodimentActionPayload[]> {
@@ -157,7 +159,7 @@ describe('CompanionEventRelay', () => {
     it('gets a hold with the time that is left, and nothing that happened once', async () => {
       await act(feeling());
       await act(action({
-        gesture: 'wave', gaze: 'up', ears: 'twitch', tail: 'curl', motion: 'slow-dance',
+        gesture: 'wave', gaze: 'up', pose: 'mood', ears: 'twitch', tail: 'curl', motion: 'slow-dance',
         holdMs: 30_000, keepMs: 10 * MINUTE,
       }));
       const lasting = action({ gaze: 'up', tail: 'curl', motion: 'slow-dance' });
@@ -171,16 +173,26 @@ describe('CompanionEventRelay', () => {
       await vi.advanceTimersByTimeAsync(30_000 - 1);
       expect((await connect())[1]).toEqual({ ...lasting, holdMs: 500 });
       await vi.advanceTimersByTimeAsync(1);
-      expect(await connect()).toEqual([feeling({ holdMs: 500 })]);
+      expect(await connect()).toEqual([feeling({ holdMs: 500 }), over(FIRST)]);
     });
 
     it('gets the newest hold only, and none that she let go of', async () => {
       await act(action({ holdMs: 30_000, keepMs: MINUTE }));
-      await act(action({ id: SECOND, expression: 'pride', ears: 'back', holdMs: 5_000 }));
-      expect(await connect()).toEqual([action({ id: SECOND, expression: 'pride', ears: 'back', holdMs: 5_000 })]);
+      const newest = action({ id: SECOND, expression: 'pride', pose: 'thinking', ears: 'back', holdMs: 5_000 });
+      await act(newest);
+      expect(await connect()).toEqual([newest]);
 
       await act(feeling());
       expect(await connect()).toEqual([feeling({ holdMs: 500 })]);
+    });
+
+    // The screen was away when the short one came, and by itself it would go on with the long one.
+    it('learns that a long hold was replaced by a short one, which is over as well', async () => {
+      await act(feeling());
+      await act(action({ holdMs: 30_000, keepMs: 10 * MINUTE }));
+      await act(action({ id: SECOND, expression: 'pride', gesture: 'wave', holdMs: 5_000 }));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await connect()).toEqual([feeling({ holdMs: 500 }), over(SECOND)]);
     });
 
     it('gets her last backdrop and light, each under the id of its own decision, before what she holds', async () => {
@@ -217,7 +229,8 @@ describe('CompanionEventRelay', () => {
 
     const close = screen({ channelId: 'thread-of-anna' });
     screen({ channelId: 'thread-of-ben' });
-    screen({});
+    screen({ answers: () => true });
+    screen({ answers: () => false });
     expect(relay.embodimentScreens('test-companion')).toBe(3);
     // A single companion is known to the relay and not to the one who asks.
     expect(relay.embodimentScreens()).toBe(3);

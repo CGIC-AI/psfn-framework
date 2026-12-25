@@ -62,11 +62,11 @@ describe('embody tool', () => {
       tail: 'wag',
       holdMs: 4_500,
     })]);
-    expect(text).toBe('You show amusement at 0.8, gesture laugh, gaze partner, pose mood, ears back, tail wag, '
-      + 'for 4.5 seconds. One screen that can show it was connected at that moment.');
+    expect(text).toBe('You show amusement at 0.8, its posture once, gesture laugh, gaze partner, ears back, tail wag, '
+      + 'for 4.5 seconds. One screen that shows you was connected at that moment.');
     expect(details).not.toHaveProperty('isError', true);
     // Her memory reads the same sentence later, without the "You".
-    expect(remembered(text)).toMatch(/^\[body movement\] amusement at 0\.8, gesture laugh, /);
+    expect(remembered(text)).toMatch(/^\[body movement\] amusement at 0\.8, its posture once, gesture laugh, /);
   });
 
   it('tells her how long a hold goes on that she adds something to', async () => {
@@ -75,6 +75,12 @@ describe('embody tool', () => {
 
     await vi.advanceTimersByTimeAsync(10_700);
     expect((await embody({ gesture: 'wave' })).text).toContain('You show joy at 0.7, gesture wave, for 589.3 seconds.');
+  });
+
+  it('does not say of the posture of a mood that she holds it', async () => {
+    expect((await embody({ expression: 'joy', pose: 'mood', hold_seconds: 600 })).text)
+      .toContain('You show joy at 0.7, its posture once, for 600 seconds.');
+    expect((await embody({ gaze: 'up' })).text).toContain('You show joy at 0.7, gaze up, for 600 seconds.');
   });
 
   it('changes what is behind her, which is no movement of hers', async () => {
@@ -96,7 +102,7 @@ describe('embody tool', () => {
 
     expect(shown.map(({ provenance }) => provenance)).toEqual(['chosen', 'automatic']);
     expect(text).toBe('You show neutral at 0, as you feel it, and hold nothing any more. '
-      + 'One screen that can show it was connected at that moment.');
+      + 'One screen that shows you was connected at that moment.');
     // Without it a later turn would still believe the hold.
     expect(remembered(text)).toMatch(/^\[body movement\] neutral at 0, as you feel it, and hold nothing any more\./);
 
@@ -144,9 +150,9 @@ describe('embody tool', () => {
 
   // She may be in a room or with somebody else, so the answer says nothing more about the screens of other people.
   it.each<[string, number, string]>([
-    ['no screen', 0, 'No screen that can show it was connected at that moment, so nobody could see it.'],
-    ['one screen', 1, 'One screen that can show it was connected at that moment.'],
-    ['several screens', 2, '2 screens that can show it were connected at that moment.'],
+    ['no screen', 0, 'No screen that shows you was connected at that moment, so nobody could see it.'],
+    ['one screen', 1, 'One screen that shows you was connected at that moment.'],
+    ['several screens', 2, '2 screens that show you were connected at that moment.'],
   ])('says honestly that there was %s', async (_case, connected, sentence) => {
     screens.mockResolvedValue(connected);
 

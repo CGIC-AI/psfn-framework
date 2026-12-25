@@ -344,6 +344,18 @@ describe('CompanionBody', () => {
       for (const once of ['ears', 'motion', 'gesture']) expect(shown[3]).not.toHaveProperty(once);
     });
 
+    it('takes the posture of a mood once and keeps every other pose', () => {
+      body.move({ expression: 'joy', pose: 'mood', holdMs: MINUTE });
+      body.move({ gesture: 'wave' });
+      expect(shown[0]).toMatchObject({ pose: 'mood' });
+      expect(shown[1]).toMatchObject({ expression: 'joy', gesture: 'wave' });
+      expect(shown[1]).not.toHaveProperty('pose');
+
+      body.move({ pose: 'thinking' });
+      body.move({ gesture: 'nod' });
+      expect(shown[3]).toMatchObject({ pose: 'thinking', gesture: 'nod' });
+    });
+
     it('ends a motion that loops when she picks a pose, which would not show under it', () => {
       body.move({ motion: 'slow-dance', motionLoops: true, tail: 'sway', holdMs: MINUTE });
       body.move({ pose: 'listening' });

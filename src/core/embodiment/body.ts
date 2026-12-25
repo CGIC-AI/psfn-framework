@@ -38,7 +38,7 @@ export interface EmbodimentChoice extends Partial<
   motionLoops?: boolean;
 }
 
-/** What lasts until the hold ends. A gesture, a twitch and a motion that does not loop are over before. */
+/** What lasts until the hold ends. A gesture, the posture of a mood, a twitch and a motion that does not loop are over before. */
 type Held = Pick<
   EmbodimentActionPayload,
   'expression' | 'intensity' | 'gaze' | 'pose' | 'ears' | 'tail' | 'motion'
@@ -111,7 +111,8 @@ export class CompanionBody {
     if (holds) {
       const { expression, intensity, gaze, pose, ears, tail, motion } = shown;
       this.held = {
-        expression, intensity, gaze, pose, tail,
+        expression, intensity, gaze, tail,
+        pose: pose === 'mood' ? undefined : pose,
         ears: ears === 'twitch' ? undefined : ears,
         motion: movement.motion === undefined || motionLoops ? motion : undefined,
       };

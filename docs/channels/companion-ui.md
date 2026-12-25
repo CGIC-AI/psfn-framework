@@ -793,8 +793,10 @@ status who is signed in and decides by the opaque `displayStateBinding`:
   itself, with a back-off of up to 30 seconds.
 
 A device that has lost its network says no goodbye. The gateway pings every 25
-seconds, which a browser answers by itself, and closes a socket that has not
-answered by the next ping.
+seconds, which a browser answers by itself. After two pings without an answer the
+page no longer counts as a screen that shows her. The gateway does not hang up:
+on a slow line the ping waits behind the sound of her voice, and she would be cut
+off in the middle of a sentence.
 
 A microphone that is on outlives the connection for up to a minute. It stays
 open, nobody hears it, and the page says so. On the next connection of the same

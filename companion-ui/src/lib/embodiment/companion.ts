@@ -78,12 +78,12 @@ export class Companion {
     return this.director.react(reaction);
   }
 
-  /** What she holds ends by the clock, also while nobody draws her and where a picture takes long. */
+  /** What she does goes on by the clock, also while nobody draws her and where a picture takes long. */
   private catchUp(): void {
     const missed = Date.now() - this.clock;
     if (missed <= 0) return;
     this.clock += missed;
-    this.director.pass(missed / 1000);
+    this.director.skip(missed / 1000);
   }
 
   touched(ray: Ray): BodyRegion | null {

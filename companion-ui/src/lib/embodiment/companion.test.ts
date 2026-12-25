@@ -207,6 +207,21 @@ describe('Companion', () => {
     expect(vrm.expressionManager!.getValue('joy')).toBeCloseTo(1, 3);
   });
 
+  it('is not found in a posture whose expression has left her face while she was away', async () => {
+    const { vrm, companion } = await open();
+    run(companion, 0.5);
+    await companion.learn([{ id: 'delight', kind: 'mood', expression: 'joy', loop: false, data: motionFile({ seconds: 4, lift: 1.4 }) }], signal);
+    const lowered = place(vrm, 'rightHand').y;
+    companion.act(action({ expression: 'joy', pose: 'mood', holdMs: 4000 }));
+    run(companion, 1.5);
+    expect(place(vrm, 'rightHand').y).toBeGreaterThan(lowered + 0.6);
+    pause(4);
+    // Her arm needs a moment on its way down, but not the rest of the motion.
+    run(companion, 1.2);
+    expect(vrm.expressionManager!.getValue('joy')).toBe(0);
+    expect(place(vrm, 'rightHand').y).toBeCloseTo(lowered, 1);
+  });
+
   it('joins in a motion that arrives while she holds it already', async () => {
     const { vrm, companion } = await open();
     companion.act(action({ motion: 'dance', holdMs: 30_000, keepMs: 600_000 }));

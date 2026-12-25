@@ -73,9 +73,12 @@ cannot know, each part with the `id` of the event it comes from:
    looks now, not what she did;
 2. her last backdrop and her last light. Two events, if she picked them at
    different times;
-3. what she still holds, with the time that is left, but without its gesture or
-   twitch. A motion stays, because the gateway does not know which ones loop. If
-   its file is still on the way, a looping one starts once it is there.
+3. her newest `chosen` event. While she still holds it: with the time that is
+   left, but without its gesture, its twitch and the posture of `mood`. A motion
+   stays, because the gateway does not know which ones loop. If its file is still
+   on the way, a looping one starts once it is there. When its time is over: with
+   her resting expression and the shortest hold. It then says no more than that it
+   has replaced whatever she held before, and the screen may still show that.
 
 A screen that knows an `id` already ignores the event. So nothing happens twice
 after a reconnect, and a backdrop that the person has picked in the meantime
@@ -128,7 +131,7 @@ A page can say how it shows her, with a `screen` beside the `eventCapabilities`:
 | `backdrop` | `apartment`, `studio`, or `picture` for one that the person put behind her |
 | `light` | `day`, `sunset`, `evening`, `night` |
 | `figure` | `own`: the avatar from [her files](#her-avatar-files). `file`: a model that the person opened, which has none of her motions |
-| `drawn` | `moving`, or `still` for somebody who asked for less motion: only her face, ears and tail, the backdrop and the light change then |
+| `drawn` | `moving`, or `still` for somebody who asked for less motion: only her face, the pose of her ears and tail, the backdrop and the light change then. A `twitch`, `sway`, `swish` or `wag` does not show |
 
 All six have to be there, and nothing else: the gateway closes the socket
 otherwise. An older gateway refuses any `screen`, so a page sends it only after
@@ -148,9 +151,10 @@ From this she learns
 - what is behind her: a picture, and not the place where she is;
 - that her face follows her feelings by itself, what she can decide with `embody`
   instead, and the names of her motions;
-- what of that does not show. A model from a file has only her expression, her
-  gaze, `nod` and `head_shake`. In a still picture nothing changes but what the
-  table names, and she is told that the person asked for it.
+- what of that does not show. A model from a file has at most her expression, her
+  gaze, `nod` and `head_shake`, and some follow nothing at all, so she says there
+  what she does. In a still picture nothing changes but what the table names, and
+  she is told that the person asked for it.
 
 A page without a `screen` gets the short form: the person sees her body now, and
 she can wave or smile.
@@ -181,9 +185,11 @@ context lists those that no other word brings. That leaves out the kinds `mood`,
 `listening`, `thinking` and `talking`, an `idle` that loops, and a gesture that
 is only called `gesture-<gesture>`, such as `gesture-wave`.
 
-The result says how many screens that can show it were connected, and never
-claims that anyone looked. It says nothing else about them, because they can
-belong to other people than the one she is talking to.
+The result says how many screens that show her were connected, and never claims
+that anyone looked or that every one of them can show this movement. It says
+nothing else about them, because they can belong to other people than the one she
+is talking to. A page that has not answered the gateway for 50 seconds does not
+count.
 
 She is asked to speak and move in one message, her words first. Whoever is with
 her then hears or reads them while she writes, and the movement follows. Such a

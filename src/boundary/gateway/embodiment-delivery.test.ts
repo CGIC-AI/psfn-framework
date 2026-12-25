@@ -187,12 +187,12 @@ describe('embodiment.action delivery', () => {
     );
     openScreen(OTHER, ['emotion']);
     expect(await text({ gesture: 'shrug', hold_seconds: 0.5 }))
-      .toContain('No screen that can show it was connected at that moment');
+      .toContain('No screen that shows you was connected at that moment');
     await new Promise(resolve => { setTimeout(resolve, 600); });
 
     const screen = openScreen(HER, ['emotion']);
     expect(await text({ expression: 'amusement', gesture: 'laugh', hold_seconds: 0.5 }))
-      .toContain('One screen that can show it was connected at that moment.');
+      .toContain('One screen that shows you was connected at that moment.');
     await her.bus.emit('agent.emotion.snapshot', {
       trigger: 'post_turn',
       vad: { valence: 0.7, arousal: 0.5, dominance: 0.2 },
@@ -203,10 +203,15 @@ describe('embodiment.action delivery', () => {
       timestamp: Date.now(),
     });
 
-    // Her choice comes first and holds for half a second. Her feeling is known
-    // to the screen in the meantime, but shows on her only after that.
-    await vi.waitFor(() => expect(screen.received).toHaveLength(3), { timeout: 5_000 });
+    // The shrug was over before this screen came. Then her choice comes first and
+    // holds for half a second. Her feeling is known to the screen in the meantime,
+    // but shows on her only after that.
+    await vi.waitFor(() => expect(screen.received).toHaveLength(4), { timeout: 5_000 });
     expect(screen.received).toEqual([
+      expect.objectContaining({
+        kind: 'embodiment.action',
+        payload: { id: expect.any(String), timestamp: expect.any(String), provenance: 'chosen', expression: 'neutral', intensity: 0, holdMs: 500 },
+      }),
       expect.objectContaining({
         kind: 'embodiment.action',
         payload: expect.objectContaining({
@@ -220,7 +225,7 @@ describe('embodiment.action delivery', () => {
       }),
     ]);
     // Unlike the snapshot, the action does not say where the feeling came from.
-    const [chosen, , automatic] = screen.received;
+    const [, chosen, , automatic] = screen.received;
     expect(JSON.stringify([chosen, automatic])).not.toContain('private-room');
   });
 
@@ -264,13 +269,5 @@ describe('embodiment.action delivery', () => {
     expect(await her.client.embodimentScreens()).toBe(2);
     anna.close();
     expect(await her.client.embodimentScreens()).toBe(1);
-  });
-
-  it('takes nothing but a number for the answer', async () => {
-    const her = await connectAgent(HER);
-    for (const answer of [['a phone'], -1, 1.5]) {
-      vi.spyOn(relay, 'embodimentScreens').mockReturnValueOnce(fromAny(answer));
-      await expect(her.client.embodimentScreens()).rejects.toThrow('number of screens');
-    }
   });
 });

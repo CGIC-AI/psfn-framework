@@ -235,15 +235,25 @@ describe('director', () => {
     const subject = director([...LIBRARY, DANCE]);
     subject.act(action({ motion: 'dance', expression: 'love', intensity: 1, tail: 'wag', holdMs: 30_000, keepMs: 300_000 }));
     run(subject, 30);
-    subject.pass(210);
+    subject.skip(210);
     run(subject, 59);
     expect(main(subject)).toBe('dance');
     expect(subject.moods.weights()).toEqual(new Map([['love', 1]]));
-    subject.pass(1);
+    subject.skip(1);
     run(subject, 1);
     expect(main(subject)).toBe('idle-1');
     expect(subject.moods.weights().size).toBe(0);
     expect(subject.wish.tail).toBeNull();
+  });
+
+  it('does not finish a motion that was over while nobody saw her', () => {
+    const subject = director();
+    subject.act(action({ expression: 'joy', pose: 'mood', holdMs: 6000 }));
+    run(subject, 1);
+    expect(main(subject)).toBe('mood-joy');
+    subject.skip(5);
+    run(subject, STEP);
+    expect(main(subject)).toBe('idle-1');
   });
 
   it('dances as soon as the dance has arrived, for what is left of the hold', () => {

@@ -202,7 +202,7 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
     }
   });
 
-  it('lets go of a page that has vanished without a word, so that it does not count as a screen that shows her', async () => {
+  it('does not count a page that has vanished without a word as a screen that shows her, and hangs up on nobody', async () => {
     vi.useFakeTimers();
     const built = fixture();
     built.admission.physicalCeiling.telemetryScopes.push('emotion');
@@ -217,11 +217,16 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       expect(built.eventRelay.embodimentScreens(companionId)).toBe(1);
 
       built.webSocket.vanished = true;
-      // One question without an answer, and the time that the answer has.
-      await vi.advanceTimersByTimeAsync(50_000);
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(built.eventRelay.embodimentScreens(companionId)).toBe(1);
+      await vi.advanceTimersByTimeAsync(25_000);
       expect(built.eventRelay.embodimentScreens(companionId)).toBe(0);
-      // Should the page be alive after all, it connects again as after any other loss.
-      expect(built.webSocket.closeArgs).toEqual([1001, 'ping unanswered']);
+
+      // It may as well be a slow line, on which the question waits behind the sound of her voice.
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(built.webSocket.closeArgs).toEqual([]);
+      built.webSocket.emit('pong', Buffer.alloc(0));
+      expect(built.eventRelay.embodimentScreens(companionId)).toBe(1);
     } finally {
       vi.useRealTimers();
       await built.adapter.stop();

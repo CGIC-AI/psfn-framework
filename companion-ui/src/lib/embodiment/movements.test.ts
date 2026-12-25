@@ -21,6 +21,10 @@ it('hands over a movement with the time that is left of it', () => {
   expect(after(2, { keepMs: undefined, holdMs: 6000 })).toEqual([{ ...action, keepMs: undefined, holdMs: 4000 }]);
 });
 
+it('gives a movement no more than its own time when the clock was set back', () => {
+  expect(after(-3600)).toEqual([action]);
+});
+
 it('leaves out what she chose once its time is over', () => {
   expect(after(600)).toEqual([]);
   expect(after(6, { keepMs: undefined, holdMs: 6000 })).toEqual([]);

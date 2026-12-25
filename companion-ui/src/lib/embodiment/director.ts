@@ -50,7 +50,7 @@ const isHeadGesture = (gesture: EmbodimentGesture | undefined): gesture is HeadG
 
 /**
  * Decides what the body does: a looping base that follows the conversation, single gestures and strong
- * moods over it, and the way between them. Knows nothing about three.js; time only moves in `advance` and `pass`.
+ * moods over it, and the way between them. Knows nothing about three.js; time only moves in `advance` and `skip`.
  */
 export class Director {
   readonly moods = new MoodTimeline();
@@ -148,8 +148,13 @@ export class Director {
     if (next) this.start(next, FADES.gesture);
   }
 
-  /** Time goes by, also without a picture of her: what she shows and holds ends when it should. Her motions wait. */
-  pass(seconds: number): void {
+  /** Time that nobody saw. What would be over by now is over: what she holds, and a motion that plays once. */
+  skip(seconds: number): void {
+    this.pass(seconds);
+    for (const layer of this.live) this.play(layer, seconds);
+  }
+
+  private pass(seconds: number): void {
     this.moods.advance(seconds);
     if (this.head && (this.head.time += seconds) >= HEAD_GESTURE_SECONDS[this.head.gesture]) this.startHead();
     if (this.acting && (this.acting.left -= seconds) <= 0) {

@@ -57,6 +57,8 @@ export interface CompanionEventSubscriber {
    * for `COMPANION_WIDE_KINDS`.
    */
   channelId?: string;
+  /** False while the device gives no sign of life. It gets the events all the same. */
+  answers?(): boolean;
   onEvent(envelope: CompanionEventEnvelope): void;
 }
 
@@ -244,8 +246,9 @@ export class CompanionEventRelay {
   embodimentScreens(companionId?: string): number {
     const owner = companionId ?? this.defaultCompanionId;
     return [...this.subscribers]
-      .filter(subscriber => subscriber.companionId === owner && subscriber.allowedKinds.includes('embodiment.action'))
-      .length;
+      .filter(({ companionId: shown, allowedKinds, answers }) => (
+        shown === owner && allowedKinds.includes('embodiment.action') && (answers?.() ?? true)
+      )).length;
   }
 
   getPreviewSource(

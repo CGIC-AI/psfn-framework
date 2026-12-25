@@ -66,7 +66,7 @@ import { CompanionUiReplyDeltaStream } from './companion-ui-reply-deltas.js';
 
 const log = createComponentLogger('CompanionUiWebSocket');
 const PATH_PATTERN = /^\/companion-ui\/companions\/([0-9a-f-]+)\/ws$/u;
-const CLOSE = Object.freeze({ denied: 4403, authorityChanged: 4401, vanished: 1001, shutdown: 1012 });
+const CLOSE = Object.freeze({ denied: 4403, authorityChanged: 4401, shutdown: 1012 });
 const RUNTIME_LIMITS = Object.freeze({
   maxPayloadBytes: 1_048_576,
   maxRequestIdsPerSocket: 4_096,
@@ -662,14 +662,11 @@ export class CompanionUiWebSocketAdapter {
     }, this.authorityPollMs) : undefined;
     watch?.unref();
     // A device that loses its network says no goodbye, and would count for minutes as a screen that shows her.
-    let awaitingPong = false;
-    socket.on('pong', () => { awaitingPong = false; });
+    // Its connection stays all the same: on a slow line a ping waits behind the sound of her voice.
+    let unansweredPings = 0;
+    socket.on('pong', () => { unansweredPings = 0; });
     const keepalive = setInterval(() => {
-      if (awaitingPong) {
-        close(CLOSE.vanished, 'ping unanswered');
-        return;
-      }
-      awaitingPong = true;
+      unansweredPings += 1;
       output.ping();
     }, RUNTIME_LIMITS.keepaliveMs);
     keepalive.unref();
@@ -703,6 +700,7 @@ export class CompanionUiWebSocketAdapter {
         // The operator follows everything the companion does; a person only
         // what it does with them.
         ...(attachment ? { channelId: attachment.channel.id } : {}),
+        answers: () => unansweredPings < 2,
         onEvent: (envelope) => {
           eventDelivery = eventDelivery.then(async () => {
             try {

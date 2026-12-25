@@ -14,7 +14,8 @@ export interface ArrivedMovement {
  */
 export function leftOf(movements: readonly ArrivedMovement[]): EmbodimentActionPayload[] {
   return movements.flatMap(({ action, arrived }) => {
-    const left = arrived + heldFor(action) - Date.now();
+    // Never more than the whole of it, also when the clock was set back in the meantime.
+    const left = Math.min(heldFor(action), arrived + heldFor(action) - Date.now());
     if (left > 0) return [{ ...action, keepMs: undefined, ...holdFor(left) }];
     if (action.provenance === 'chosen') return [];
     return [{ ...action, pose: undefined, keepMs: undefined, holdMs: EMBODIMENT_HOLD_MS.shortest }];

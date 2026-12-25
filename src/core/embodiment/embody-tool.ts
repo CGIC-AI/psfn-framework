@@ -65,9 +65,11 @@ function wordsOf(action: EmbodimentActionPayload, ...fields: (keyof EmbodyParams
 }
 
 function describeMovement(action: EmbodimentActionPayload, brief: boolean): string {
+  const takesPosture = action.pose === 'mood';
   return [
     `${action.expression} at ${action.intensity}`,
-    ...wordsOf(action, 'gesture', 'gaze', 'pose', 'ears', 'tail'),
+    ...(takesPosture ? ['its posture once'] : []),
+    ...wordsOf(action, 'gesture', 'gaze', ...(takesPosture ? [] : ['pose' as const]), 'ears', 'tail'),
     ...(brief && action.motion ? ['a motion'] : wordsOf(action, 'motion')),
     action.provenance === 'automatic'
       ? 'as you feel it, and hold nothing any more'
@@ -81,10 +83,10 @@ function describeMovement(action: EmbodimentActionPayload, brief: boolean): stri
  */
 function describeScreens(connected: number | null): string {
   if (connected === null) return 'Whether a screen was connected at that moment could not be checked.';
-  if (connected === 0) return 'No screen that can show it was connected at that moment, so nobody could see it.';
+  if (connected === 0) return 'No screen that shows you was connected at that moment, so nobody could see it.';
   return connected === 1
-    ? 'One screen that can show it was connected at that moment.'
-    : `${connected} screens that can show it were connected at that moment.`;
+    ? 'One screen that shows you was connected at that moment.'
+    : `${connected} screens that show you were connected at that moment.`;
 }
 
 /** Her own hand on her body. */

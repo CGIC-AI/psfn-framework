@@ -9,6 +9,12 @@ const CHARS_PER_TOKEN_FALLBACK = 4;
 const TOKENS_PER_MESSAGE_OVERHEAD = 4;
 const TOKENS_PER_NAME_OVERHEAD = 1;
 const TOKENS_REPLY_PRIMER = 2;
+/**
+ * What one picture in a request is taken to cost; its data is never tokenized.
+ * Anthropic's vision documentation (December 2026): the most any one picture is
+ * charged, because a larger one is scaled down first.
+ */
+export const TOKENS_PER_PICTURE = 4_784;
 // Byte-pair merging is quadratic in the length of one pre-tokenized piece, and
 // the cl100k pre-tokenizer keeps a letter run as one piece: a 17,750-char
 // runaway reply cost about 29.5 s of main-thread CPU on every turn that

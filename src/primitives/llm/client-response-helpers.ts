@@ -759,9 +759,8 @@ export function inferCallType(
 }
 
 /**
- * The input-token estimate serializes message content, so an inline image's
- * base64 bytes count as text (2sm32). No request can exceed the routed model's
- * context window, which is therefore the ceiling for budget estimates.
+ * No request can exceed the routed model's context window, which is therefore
+ * the ceiling for budget estimates (2sm32).
  */
 export function capInputTokensToContextWindow(
   estimatedInputTokens: number,

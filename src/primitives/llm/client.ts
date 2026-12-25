@@ -51,7 +51,7 @@ import {
   resolveModelUsagePrice,
 } from './model-budget.js';
 import type { ModelBudgetReservation } from './model-budget-reservations.js';
-import { countMessageTokens } from './tokens.js';
+import { countMessageTokens, TOKENS_PER_PICTURE } from './tokens.js';
 import type { LLMProviderPort, LLMProviderStreamOptions } from '../../core/agent/contracts.js';
 import {
   FOREGROUND_CHAT_RUNTIME_CLASS,
@@ -262,6 +262,7 @@ export class LLMClient {
 
   private estimateBudgetInputTokens(context: PiContext): number {
     const budgetMessages = [];
+    let pictures = 0;
     if (context.systemPrompt) {
       budgetMessages.push({
         role: 'system',
@@ -269,14 +270,17 @@ export class LLMClient {
       });
     }
     for (const message of context.messages) {
+      if (typeof message.content !== 'string') {
+        pictures += message.content.filter(block => block.type === 'image').length;
+      }
       budgetMessages.push({
         role: message.role,
         content: typeof message.content === 'string'
           ? message.content
-          : JSON.stringify(message.content),
+          : JSON.stringify(message.content.filter(block => block.type !== 'image')),
       });
     }
-    return Math.max(1, countMessageTokens(budgetMessages));
+    return Math.max(1, countMessageTokens(budgetMessages) + pictures * TOKENS_PER_PICTURE);
   }
 
   private resolveBudgetService(purpose: RoutingPurpose, correlation: ResolvedCorrelationMetadata | undefined): string {

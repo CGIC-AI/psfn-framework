@@ -10,7 +10,7 @@ import { scriptedEndpointRegistries } from '../../test-support/scripted-openai-e
 import { LLMClient } from './client.js';
 import { ModelBudgetExceededError } from './model-budget.js';
 import type { ProviderRuntime } from './provider-runtime.js';
-import { countMessageTokens } from './tokens.js';
+import { __test as tokenizer, countMessageTokens, TOKENS_PER_PICTURE } from './tokens.js';
 
 vi.mock('./tokens.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('./tokens.js')>();
@@ -142,6 +142,7 @@ async function budgetedInputTokens(context: LLMContext, kind: 'stream' | 'comple
 afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()?.();
   vi.mocked(countMessageTokens).mockReset();
+  tokenizer.resetTokenizerState();
 });
 
 describe.each(['stream', 'complete'] as const)('input tokens of a %s request', (kind) => {
@@ -191,5 +192,22 @@ describe.each(['stream', 'complete'] as const)('input tokens of a %s request', (
 
   it('are what a budget that is switched on decides about', async () => {
     expect(await budgetedInputTokens(request(QUESTION), kind)).toBe(REQUEST_TOKENS);
+  });
+
+  it('hold a fixed estimate for each picture, whose data never reaches the tokenizer', async () => {
+    const text = { type: 'text' as const, text: QUESTION };
+    const tokenized: string[] = [];
+    // One token for every text it is handed, however the text is wrapped.
+    tokenizer.setTokenizerFactory(() => ({
+      encode: (part: string) => {
+        tokenized.push(part);
+        return { length: 1 };
+      },
+    }));
+    const textOnly = await budgetedInputTokens(request([text]), kind);
+    const withPictures = await budgetedInputTokens(request([PICTURE, text, PICTURE]), kind);
+
+    expect(tokenized.some(part => part.includes(PICTURE.data.slice(0, 24)))).toBe(false);
+    expect(withPictures).toBe(textOnly + 2 * TOKENS_PER_PICTURE);
   });
 });

@@ -21,6 +21,8 @@
 // - Any outward message rides the EXISTING proactive-outbound dispatcher and
 //   quiet-hours time gate. A policy block cannot erase the already-completed
 //   model delivery that authorized persistence of its morning frame.
+// - Quiet hours are asked before the model turn: a wake that could speak later
+//   on the same day runs then as a whole, through the durable action queue.
 //
 // Spend posture: the active-turn frame is deterministic and adds no LLM call.
 // The morning lane invokes at most one full response turn, and only when the
@@ -35,6 +37,7 @@ import type { TemporalWakeupConfig } from '../../system/config/scheduler-config.
 import { classifyChannelDisclosure } from '../../system/trust/policy.js';
 import {
   evaluateProactiveOutboundTimeGate,
+  type ProactiveOutboundTimeGateDecision,
   type ProactiveQuietHoursConfig,
 } from '../intention/proactive-time-gate.js';
 import type { ProactiveOutboundDispatchResult } from '../intention/proactive-outbound.js';
@@ -49,6 +52,7 @@ import {
   TEMPORAL_WAKEUP_MORNING_NOTE_SOURCE,
   TEMPORAL_WAKEUP_REFRESHER_NOTE_SOURCE,
 } from '../session/session-lane-metadata.js';
+import { resolveSessionEntrySpeakerContactId } from '../session/speaker-attribution.js';
 import type { SessionEntry } from '../session/types.js';
 import type { Scheduler } from './scheduler.js';
 import {
@@ -367,6 +371,15 @@ export function evaluateMorningWakeEligibility(
   if (channelIdleMs < Math.max(0, input.minPartnerIdleMs)) {
     return { allowed: false, reason: 'partner_recently_active', nowMs, sessionId };
   }
+  // That guard only knows one channel and a fixed while. A moved wake can run
+  // hours after its slot, so whoever has written anywhere since is out as well.
+  const writers = input.writersSinceSlot;
+  if (writers && writers.size > 0) {
+    const person = resolveSessionEntrySpeakerContactId(lastPartner);
+    if (person === undefined || writers.has(person) || writers.has(undefined)) {
+      return { allowed: false, reason: 'partner_recently_active', nowMs, sessionId };
+    }
+  }
   const todayKey = temporalWakeupLocalDateKey(nowMs, timeZone);
   if (
     input.lastWakeupNoteAtMs !== undefined
@@ -555,7 +568,7 @@ export interface TemporalWakeupRuntimeOptions {
   config: TemporalWakeupConfig;
   /** Stable fleet position for spreading the configured morning wall-clock minute. */
   fleetScheduleStagger?: FleetSlotStagger;
-  /** Quiet hours for outward delivery after the wake model turn. */
+  /** Quiet hours for outward delivery, asked before the wake model turn. */
   quietHours?: ProactiveQuietHoursConfig | null;
   /**
    * Shared catch-up summarizer port. Wire to
@@ -571,8 +584,9 @@ export interface TemporalWakeupRuntimeOptions {
    * content, or null when the companion has nothing to say outward.
    */
   /**
-   * Durable action queue for preempted wake retries (tpkqi). Without it a
-   * preempted wake is recorded as a task failure, never retried in memory.
+   * Durable action queue for a wake that was preempted (tpkqi) or moved out of
+   * quiet hours. Without it a preempted wake is recorded as a task failure,
+   * never retried in memory, and a wake in quiet hours stays inward.
    */
   postTurnActions?: Pick<PostTurnActionRuntime, 'enqueue' | 'registerHandler'>;
   invokeWakeTurn?: (input: {
@@ -841,6 +855,23 @@ function collectEligibleWakeupChannels<TDecision extends { allowed: boolean }>(p
   return eligible;
 }
 
+/**
+ * The contacts who have written in a live channel since `sinceMs`; see
+ * MorningWakeEvaluateInput.writersSinceSlot.
+ */
+function listWritersSince(
+  options: TemporalWakeupRuntimeOptions,
+  sinceMs: number,
+  nowMs: number,
+  recentLimit: number,
+): Set<string | undefined> {
+  return new Set(enumerateWakeupChannels(options, nowMs).flatMap(channel => (
+    options.sessionManager.getRecentMessages(channel.sessionId, recentLimit)
+      .filter(entry => entry.role === 'user' && entry.timestamp >= sinceMs)
+      .map(entry => resolveSessionEntrySpeakerContactId(entry))
+  )));
+}
+
 async function buildCatchUpSummary(
   options: TemporalWakeupRuntimeOptions,
   channelId: string,
@@ -877,10 +908,29 @@ async function buildCatchUpSummary(
   }
 }
 
+/**
+ * Whether a message to the channel may go out now, by the recipient's local
+ * time when it is known (2tli), else by the zone of the configured window.
+ */
+async function evaluateOutwardTimeGate(
+  options: TemporalWakeupRuntimeOptions,
+  channelId: string,
+  nowMs: number,
+): Promise<ProactiveOutboundTimeGateDecision> {
+  return evaluateProactiveOutboundTimeGate({
+    nowMs,
+    quietHours: options.quietHours ?? null,
+    contactTimeZone: options.resolveContactTimeZone
+      ? await options.resolveContactTimeZone(channelId)
+      : null,
+  });
+}
+
 async function runOutwardPhase(
   options: TemporalWakeupRuntimeOptions,
   { channel, decision }: EligibleWakeupChannel<Extract<MorningWakeDecision, { allowed: true }>>,
   note: string,
+  timeGate: ProactiveOutboundTimeGateDecision,
   onWakeTurnDelivered: () => void,
 ): Promise<void> {
   const { sessionId } = decision;
@@ -928,19 +978,10 @@ async function runOutwardPhase(
     return;
   }
 
-  // Quiet hours gate outward delivery only — the internal frame update above
-  // has already landed regardless of this decision. Evaluate quiet hours in the
-  // recipient's timezone when resolvable (2tli); fall back to the global window.
-  const contactTimeZone = options.resolveContactTimeZone
-    ? await options.resolveContactTimeZone(channelId)
-    : null;
-  const timeGate = evaluateProactiveOutboundTimeGate({
-    nowMs: decision.nowMs,
-    quietHours: options.quietHours ?? null,
-    contactTimeZone,
-  });
+  // Quiet hours gate outward delivery only: the internal frame update above
+  // has already landed regardless of this decision.
   if (!timeGate.allowed) {
-    log.info('Morning wake outward delivery blocked by time gate; internal frame update stands', {
+    log.warn('Morning wake message not sent: quiet hours cover the wake-up time', {
       sessionId,
       reason: timeGate.reason,
       nextEligibleAtMs: timeGate.nextEligibleAtMs,
@@ -1030,10 +1071,11 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
         ? { window: `${registrationSnapshot.window.startLocalTime}-${registrationSnapshot.window.endLocalTime}` }
         : {}),
     });
-    // tpkqi: a preempted wake re-runs through the durable action queue, so a
-    // restart before the retry fires does not lose the day's wake.
+    // tpkqi: a wake that was preempted, or moved out of quiet hours, runs later
+    // through the durable action queue, so a restart before that does not lose
+    // the day's wake.
     let morningRetry: DurablePreemptedTaskRetry | undefined;
-    const runMorningWake = async (retryOfDateKey?: string): Promise<void> => {
+    const runMorningWake = async (retryOfDateKey?: string, movedFromMs?: number): Promise<void> => {
         // Fan the internal new-day frame out to EVERY recently-active channel
         // (bead 2x37.3), each gated by its own eligibility + anti-loop state via
         // the shared fan-out pipeline (bead 2x37.9 item 1). Outward delivery
@@ -1042,9 +1084,9 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
         const timeZone = resolveActiveTimezone();
         const currentFrameDateKey = temporalWakeupLocalDateKey(nowMs, timeZone);
         if (retryOfDateKey !== undefined && retryOfDateKey !== currentFrameDateKey) {
-          // The day the wake was preempted on is over; its retry must not
+          // The day the wake was deferred on is over; its later run must not
           // become an early wake for the new day.
-          log.info('Preempted morning wake retry expired with its day', {
+          log.info('Deferred morning wake expired with its day', {
             retryOfDateKey,
             currentFrameDateKey,
           });
@@ -1078,12 +1120,16 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
             }
           }
         }
+        const recentLimit = Math.max(morning.catchUpEntryLimit, 8);
+        const writersSinceSlot = movedFromMs === undefined
+          ? undefined
+          : listWritersSince(options, movedFromMs, nowMs, recentLimit);
         const eligibleChannels = collectEligibleWakeupChannels<MorningWakeDecision>({
           options,
           nowMs,
           inMemoryNoteByChannel: morningNoteByChannel,
           noteSources: MORNING_WAKEUP_NOTE_SOURCES,
-          recentLimit: Math.max(morning.catchUpEntryLimit, 8),
+          recentLimit,
           runPreflight: (channel, inMemoryLastNoteAt) =>
             evaluateMorningWakePreflight({
               session: channel,
@@ -1104,6 +1150,7 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
               ...(context.lastWakeupNoteAtMs !== undefined
                 ? { lastWakeupNoteAtMs: context.lastWakeupNoteAtMs }
                 : {}),
+              ...(writersSinceSlot ? { writersSinceSlot } : {}),
             }),
           // Fires at most once per day; log at info so a skipped morning wake is
           // visible without turning on debug.
@@ -1132,6 +1179,30 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
             ? candidate
             : best,
         );
+        const timeGate = await evaluateOutwardTimeGate(
+          options,
+          outwardTarget.channel.channelId,
+          outwardTarget.decision.nowMs,
+        );
+        // The message is written when it can be sent, and every check above
+        // runs again then. Nothing marks today's wake as done before that.
+        if (
+          !timeGate.allowed
+          && options.dispatchOutbound
+          && retryOfDateKey === undefined
+          && temporalWakeupLocalDateKey(timeGate.nextEligibleAtMs, timeZone) === currentFrameDateKey
+          && morningRetry?.deferUntil(currentFrameDateKey, {
+            fromMs: nowMs,
+            runAtMs: timeGate.nextEligibleAtMs,
+          })
+        ) {
+          log.info('Morning wake moved to the end of quiet hours', {
+            sessionId: outwardTarget.decision.sessionId,
+            from: new Date(nowMs).toISOString(),
+            to: new Date(timeGate.nextEligibleAtMs).toISOString(),
+          });
+          return;
+        }
         const refresherAlreadyDeliveredCatchUpToday =
           didTemporalWakeupNoteWithContentLandOnLocalDate({
             persistedEntries: outwardTarget.context.persistedEntries,
@@ -1157,6 +1228,7 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
             options,
             outwardTarget,
             note,
+            timeGate,
             () => {
               options.sessionManager.appendContextSystemNote(
                 outwardTarget.channel.channelId,
@@ -1196,7 +1268,7 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
         actions: options.postTurnActions,
         taskId: TEMPORAL_WAKEUP_MORNING_TASK_ID,
         retryDelayMs: () => morning.minPartnerIdleMinutes * MINUTE_MS,
-        run: async (dateKey) => await runMorningWake(dateKey),
+        run: runMorningWake,
       });
     }
     options.scheduler.register({

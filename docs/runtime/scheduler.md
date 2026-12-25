@@ -356,6 +356,12 @@ frame forward on two complementary paths:
   last wake note". The durable note is persisted **only after an actual wake model turn
   completes** (at most one, only for warm channels within `fullTurnMaxIdleHours`);
   outward content rides the existing proactive-outbound dispatcher and quiet-hours gate.
+  The gate is asked before the turn. When quiet hours cover the slot and end later on the
+  same day, the whole wake moves to their end through the durable queue that also keeps a
+  preempted wake (`preempted-task-retry.ts`): the text is written when it is sent, every
+  check runs again then, and a person who has written since the slot, in any live channel,
+  is not greeted any more. When quiet hours end only on another day the wake runs at its
+  slot, its text is not sent, and a warning says that quiet hours cover the wake-up time.
   Fan-out enumerates recently-active live channels (group/DM/satellite), each gated by
   its own eligibility and anti-loop state; the single outward target is the most
   recently active channel, so idle scheduler ticks never fan rows out. A channel whose
@@ -547,6 +553,8 @@ scheduler instance.
   fail-closed destinations.
 - `temporal-wakeup.test.ts` / `wake-window-estimator.test.ts` / `wake-window-snapshot.test.ts` —
   eligibility denials, anti-loop guards, habit estimation and fallback, fan-out gating.
+- `temporal-wakeup-quiet-hours.test.ts` — a wake slot inside quiet hours: moved, restarted,
+  overtaken by the person, or kept inward.
 - `weighted-thought-outreach-lane.test.ts` / `social-desire-outreach-lane.test.ts` /
   `scheduled-prompts.test.ts` / `schedule-tool.test.ts` — lane registration and tick
   telemetry, consent binding, prompt rehydration and late delivery.

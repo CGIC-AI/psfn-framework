@@ -34,7 +34,7 @@ export interface TemporalWakeupLaneDeps {
   outreachOutbox: OutreachOutboxStore;
   companionName: string;
   fleetScheduleStagger?: TemporalWakeupRuntimeOptions['fleetScheduleStagger'];
-  /** Durable queue that keeps a preempted morning wake's retry across restarts. */
+  /** Durable queue that keeps a preempted or moved morning wake across restarts. */
   postTurnActions: NonNullable<TemporalWakeupRuntimeOptions['postTurnActions']>;
 }
 

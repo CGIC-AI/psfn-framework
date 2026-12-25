@@ -37,6 +37,12 @@ export interface MorningWakeEvaluateInput {
   nowMs?: number;
   timeZone?: string;
   lastWakeupNoteAtMs?: number;
+  /**
+   * Only for a wake that runs later than its slot: the contacts who have
+   * written since the slot, in any live channel. `undefined` stands for a
+   * speaker without a proven contact, who may be anybody.
+   */
+  writersSinceSlot?: ReadonlySet<string | undefined>;
 }
 
 export type IdleRefresherSkipReason =

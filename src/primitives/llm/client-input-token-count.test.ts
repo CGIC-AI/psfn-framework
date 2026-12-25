@@ -212,4 +212,26 @@ describe.each(['stream', 'complete'] as const)('input tokens of a %s request', (
     // GLM 5.4 charges up to this much for one picture; a budget that expects less can be overrun.
     expect(TOKENS_PER_PICTURE).toBeGreaterThanOrEqual(8_000);
   });
+
+  it('hold the same for a picture in a tool result, and never more than the context window', async () => {
+    const text = { type: 'text' as const, text: QUESTION };
+    const charged = async (...content: Array<typeof text | typeof PICTURE>) => {
+      // The limits are the context window: a budget that saw more would refuse, and nothing would be booked.
+      const { llm, booked } = client('aborted', {
+        enabled: true, dailyUsdLimit: 200_000, monthlyUsdLimit: 200_000, currency: 'USD',
+      });
+      const context = {
+        systemPrompt: '',
+        messages: [{ role: 'toolResult', toolCallId: 'call-1', toolName: 'look', content } as unknown as ContextMessage],
+      };
+      await expect(kind === 'stream'
+        ? llm.stream(context)
+        : llm.complete(context, 'background', { disableRetry: true })).rejects.toThrow();
+      expect(booked).toHaveLength(1);
+      return Math.round(Number(booked[0]?.estimatedCostUsd));
+    };
+
+    expect(await charged(text, PICTURE)).toBe(await charged(text) + TOKENS_PER_PICTURE);
+    expect(await charged(...Array.from({ length: 50 }, () => PICTURE))).toBe(200_000);
+  });
 });

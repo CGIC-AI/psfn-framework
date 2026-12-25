@@ -996,6 +996,8 @@ describe('LLMClient provider observability', () => {
     expect(streamedVisibleText.join('')).toBe(expected);
     expect(response.content).toBe(expected);
     expect(response.stopReason).toBe('unknown');
+    // The provider never said what the request cost, so it is counted here.
+    expect(response.inputTokens).toBeGreaterThan(0);
   });
 
   it('does not deliver a withheld kimi-k3 tail when the stream fails (p3of8)', async () => {

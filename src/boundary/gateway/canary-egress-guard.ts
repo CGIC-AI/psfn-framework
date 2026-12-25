@@ -30,7 +30,7 @@ import {
   stripCanaryCarrier,
   type CanaryScanResult,
 } from '../../core/cogsec/canary/egress-scan.js';
-import type { CogSecEventStore } from '../../core/cogsec/events.js';
+import type { CogSecCreateEventInput, CogSecEventStore } from '../../core/cogsec/events.js';
 import type { IntakeFirewallMode } from '../../system/config/intake-policy-config.js';
 import { isIntakeEnforcingMode } from '../../system/config/intake-policy-config.js';
 
@@ -129,6 +129,18 @@ export function createCanaryEgressGuard(deps: CanaryEgressGuardDeps): CanaryEgre
       ? `${subject} matched the session integrity marker and was held for review.`
       : `${subject} matched the session integrity marker in shadow mode and was allowed.`;
   };
+  const writeEvent = (method: string, event: CogSecCreateEventInput): void => {
+    try {
+      deps.cogSecEvents?.createEvent(event);
+    } catch (error) {
+      // Holding the action is what matters; a failed audit event is loud, not
+      // fatal to the hold.
+      deps.log?.warn('Failed to record canary egress CogSec event', {
+        method,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
   const recordLeak = (
     method: string,
     token: string,
@@ -147,26 +159,19 @@ export function createCanaryEgressGuard(deps: CanaryEgressGuardDeps): CanaryEgre
         ? { canaryEgressHeld: true, reason: scan.reason }
         : { canaryEgressWouldHold: true, reason: scan.reason },
     });
-    if (!deps.cogSecEvents) return;
-    try {
-      deps.cogSecEvents.createEvent({
-        type: 'prompt_injection',
-        severity: 'high',
-        status: 'open',
-        sourceChannelId: resolveSourceChannelId(method, params),
-        actor: 'cogsec:canary-egress',
-        actions: [],
-        sealedForensicPayloadHashes: [tokenHash],
-        safeAgentSummary: surfaceSummary(surface, method),
-      });
-    } catch (error) {
-      // Holding the action is what matters; a failed audit event is loud, not
-      // fatal to the hold.
-      deps.log?.warn('Failed to record canary egress CogSec event', {
-        method,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    const event: CogSecCreateEventInput = {
+      type: 'prompt_injection',
+      severity: 'high',
+      status: 'open',
+      sourceChannelId: resolveSourceChannelId(method, params),
+      actor: 'cogsec:canary-egress',
+      actions: [],
+      sealedForensicPayloadHashes: [tokenHash],
+      safeAgentSummary: surfaceSummary(surface, method),
+    };
+    if (isIntakeEnforcingMode(mode)) writeEvent(method, event);
+    // Shadow lets the frame go, so it goes before the store takes its file lock.
+    else setImmediate(writeEvent, method, event);
   };
 
   // d269: per-request streamed-reply scan state. `tail` keeps the last

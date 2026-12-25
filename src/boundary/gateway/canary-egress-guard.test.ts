@@ -32,6 +32,9 @@ function makeLog(): { warn: ReturnType<typeof vi.fn>; lines: unknown[] } {
   return { warn, lines };
 }
 
+/** Everything the caller had left to do in this macrotask is done after this. */
+const afterTheCaller = (): Promise<void> => new Promise(resolve => { setImmediate(resolve); });
+
 describe('canary egress guard', () => {
   it('holds an outbound message that echoes the session canary', () => {
     const token = generateCanaryToken();
@@ -77,7 +80,7 @@ describe('canary egress guard', () => {
     expect(store.inputs).toHaveLength(1);
   });
 
-  it('records but allows a would-hold leak in shadow mode', () => {
+  it('allows a would-hold leak in shadow mode and records it afterwards', async () => {
     const token = generateCanaryToken();
     const store = makeFakeEventStore();
     const recordAudit = vi.fn();
@@ -97,6 +100,8 @@ describe('canary egress guard', () => {
       channelId: 'chan-shadow',
       content: `observed ${token}`,
     });
+    expect(store.inputs).toHaveLength(0);
+    await afterTheCaller();
     expect(store.inputs).toHaveLength(1);
     expect(recordAudit).toHaveBeenCalledWith(expect.objectContaining({
       method: 'discord.send',
@@ -252,7 +257,7 @@ describe('canary reply guard (d269: main conversational reply over the reverse-R
     expect(store.inputs).toHaveLength(0);
   });
 
-  it('records but allows a leaked reply in shadow mode', () => {
+  it('allows a leaked reply in shadow mode and records it afterwards', async () => {
     const token = generateCanaryToken();
     const store = makeFakeEventStore();
     const guard = createCanaryEgressGuard({ mode: 'shadow', cogSecEvents: store });
@@ -265,6 +270,8 @@ describe('canary reply guard (d269: main conversational reply over the reverse-R
       ok: true,
       response: { content: `observed ${token}`, channelId: 'api:req-2' },
     });
+    expect(store.inputs).toHaveLength(0);
+    await afterTheCaller();
     expect(store.inputs).toHaveLength(1);
     expect(store.inputs[0].safeAgentSummary).toContain('shadow mode');
   });
@@ -360,7 +367,7 @@ describe('canary stream-delta guard (d269: streamed reply frames)', () => {
     expect(store.inputs).toHaveLength(0);
   });
 
-  it('records but keeps forwarding leaked frames in shadow mode (once per request)', () => {
+  it('keeps forwarding leaked frames in shadow mode and records them once, afterwards', async () => {
     const token = generateCanaryToken();
     const store = makeFakeEventStore();
     const guard = createCanaryEgressGuard({ mode: 'shadow', cogSecEvents: store });
@@ -370,8 +377,30 @@ describe('canary stream-delta guard (d269: streamed reply frames)', () => {
     expect(guard.inspectApiStreamDelta({
       requestId: 'req-shadow', text: `again ${token}`, token,
     })).toEqual({ forward: true });
+    expect(store.inputs).toHaveLength(0);
+    await afterTheCaller();
     expect(store.inputs).toHaveLength(1);
     expect(store.inputs[0].safeAgentSummary).toContain('shadow mode');
+  });
+
+  it('forwards a frame in shadow mode although its event cannot be written', async () => {
+    const token = generateCanaryToken();
+    const log = makeLog();
+    const guard = createCanaryEgressGuard({
+      mode: 'shadow',
+      cogSecEvents: { createEvent: () => { throw new Error('the event file is locked'); } },
+      log,
+    });
+
+    expect(guard.inspectApiStreamDelta({
+      requestId: 'req-shadow', text: `frame ${token}`, token,
+    })).toEqual({ forward: true });
+    await afterTheCaller();
+
+    expect(log.warn).toHaveBeenCalledWith('Failed to record canary egress CogSec event', {
+      method: 'api.stream.delta',
+      error: 'the event file is locked',
+    });
   });
 
   it('scopes stream scan state per requestId', () => {

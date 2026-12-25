@@ -542,16 +542,16 @@ export class AdminBiographicalReviewService {
   }
 
   /**
-   * The exact staging record for one claim. A claim id is unique to one
-   * candidate row, so this is the claim's own review state; other rows share
-   * only the content digest.
+   * The exact staging records of these claims, by claim id. A claim id is
+   * unique to one candidate row, so this is each claim's own review state;
+   * other rows share only the content digest.
    */
-  private async candidateFor(
+  private async candidatesFor(
     store: BiographicalProfileStorePort,
-    claimId: string,
-  ): Promise<BiographicalCandidateRecord | undefined> {
-    const [candidate] = await store.listCandidates({ claimIds: [claimId], limit: 1 });
-    return candidate;
+    claimIds: readonly string[],
+  ): Promise<Map<string, BiographicalCandidateRecord>> {
+    const candidates = await store.listCandidates({ claimIds, limit: claimIds.length });
+    return new Map(candidates.map(candidate => [candidate.claimId, candidate]));
   }
 
   private async withRebuilds(
@@ -573,19 +573,15 @@ export class AdminBiographicalReviewService {
     if (entries.length === 0) return [];
     const [grants, candidates] = await Promise.all([
       this.deps.store.listGrants(entries.map(({ claim }) => claim.claimDigest)),
-      this.deps.store.listCandidates({
-        claimIds: entries.map(({ claim }) => claim.id),
-        limit: entries.length,
-      }),
+      this.candidatesFor(this.deps.store, entries.map(({ claim }) => claim.id)),
     ]);
     const grantsByClaimDigest = Map.groupBy(grants, grant => grant.claimDigest);
-    const candidatesByClaimId = new Map(candidates.map(candidate => [candidate.claimId, candidate]));
     return entries.map(({ claim, rebuilds }) => claimView(
       claim,
       rebuilds,
       grantsByClaimDigest.get(claim.claimDigest) ?? [],
       this.now(),
-      candidatesByClaimId.get(claim.id),
+      candidates.get(claim.id),
     ));
   }
 
@@ -645,12 +641,13 @@ export class AdminBiographicalReviewService {
     if (access !== null && !claimVisibleToSubject(claim, pendingRebuilds, access)) {
       throw new BiographicalReviewError('claim-not-found', 'biographical claim not found');
     }
-    const [grants, rebuilds, audits, candidate] = await Promise.all([
+    const [grants, rebuilds, audits, candidates] = await Promise.all([
       this.deps.store.listGrants([claim.claimDigest]),
       this.deps.store.listRebuilds({ claimIds: [claim.id], limit: this.deps.queryLimit }),
       this.deps.store.listReviewAudits(claim.id, this.deps.queryLimit),
-      this.candidateFor(this.deps.store, claim.id),
+      this.candidatesFor(this.deps.store, [claim.id]),
     ]);
+    const candidate = candidates.get(claim.id);
     return {
       claim: claimView(claim, rebuilds, grants, this.now(), candidate),
       grants,
@@ -736,7 +733,7 @@ export class AdminBiographicalReviewService {
         // Staged claims are governed by the receipt-gated candidate machine.
         // Reading it here is what stops the claim-only approve/deny path from
         // becoming an operator bypass around companion review.
-        const staged = await this.candidateFor(store, claim.id);
+        const staged = (await this.candidatesFor(store, [claim.id])).get(claim.id);
         const stagingOpen = staged !== undefined && staged.stage !== 'active'
           && staged.stage !== 'rejected' && staged.stage !== 'superseded';
 

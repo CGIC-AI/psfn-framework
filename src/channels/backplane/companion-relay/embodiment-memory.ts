@@ -42,7 +42,8 @@ export class EmbodimentMemory {
    */
   recall(): EmbodimentActionPayload[] {
     const { resting } = this;
-    const leftMs = this.held ? this.held.until - Date.now() : 0;
+    // Never more than the whole of it, also when the clock was set back in the meantime.
+    const leftMs = this.held ? Math.min(heldFor(this.held.action), this.held.until - Date.now()) : 0;
     const newest = this.held?.action;
     const held = leftMs > 0 ? newest : undefined;
     const isPicture = this.pictures.some(({ id }) => id === newest?.id);

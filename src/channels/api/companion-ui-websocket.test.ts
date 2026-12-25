@@ -1,12 +1,13 @@
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { CompanionUiWebSocketAdapter } from './companion-ui-websocket.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { CompanionEventRelay } from '../backplane/companion-relay/relay.js';
 import { encodeCompanionUiAudioChunk } from '../../shared/contracts/companion-ui-audio.js';
+import type { EmbodimentActionPayload } from '../../shared/contracts/embodiment-action.js';
 import type {
   CompanionUiAudioIngressCallbacks,
   CompanionUiAudioIngressSession,
@@ -119,6 +120,7 @@ function fixture(options: { audio?: boolean } = {}) {
     adapter,
     admission,
     admitBrowserSession,
+    eventBus,
     eventRelay,
     execute,
     handleUpgrade,
@@ -231,6 +233,85 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       vi.useRealTimers();
       await built.adapter.stop();
     }
+  });
+
+  describe('a page that has left two pings unanswered', () => {
+    const MINUTE = 60_000;
+    const DANCE: EmbodimentActionPayload = {
+      id: '3f2504e0-4f89-41d3-9a0c-0305e82c3302', provenance: 'chosen', expression: 'joy', intensity: 0.7,
+      motion: 'slow-dance', holdMs: 30_000, keepMs: 10 * MINUTE, timestamp: '2026-01-02T03:04:05.000Z',
+    };
+    const WAVE: EmbodimentActionPayload = {
+      ...DANCE, id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301', motion: undefined, keepMs: undefined, gesture: 'wave', holdMs: 6_000,
+    };
+    let built: ReturnType<typeof fixture>;
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      built = fixture();
+      built.admission.physicalCeiling.telemetryScopes.push('emotion', 'tool_activity');
+      built.adapter.handleUpgrade(request(), new FakeSocket() as unknown as Duplex, Buffer.alloc(0));
+      await vi.waitFor(() => expect(built.handleUpgrade).toHaveBeenCalledOnce());
+      built.webSocket.emit('message', Buffer.from(JSON.stringify({
+        schemaVersion: 1, type: 'session.configure', eventCapabilities: ['approvals.v2', 'embodiment.v1'],
+      })), false);
+      await vi.waitFor(() => expect(built.eventRelay.embodimentScreens(companionId)).toBe(1));
+      built.webSocket.vanished = true;
+      await vi.advanceTimersByTimeAsync(50_000);
+      built.webSocket.sent = [];
+    });
+    afterEach(async () => {
+      vi.useRealTimers();
+      await built.adapter.stop();
+    });
+
+    const move = (payload: EmbodimentActionPayload) =>
+      built.eventBus.emit('companion.embodiment.action', { payload, companionId, timestamp: Date.now() });
+    /** The events the page has been sent since the last look. */
+    async function events(): Promise<{ type: string; data: unknown }[]> {
+      await vi.advanceTimersByTimeAsync(0);
+      return built.webSocket.sent.splice(0).map(frame => JSON.parse(frame)).filter(({ type }) => type === 'event').map(({ event }) => event);
+    }
+
+    it('is told no movement, which it would act out when it is over, and later what she still holds', async () => {
+      await move(WAVE);
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      await move(DANCE);
+      expect(await events()).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(4 * MINUTE);
+      built.webSocket.emit('pong', Buffer.alloc(0));
+      expect(await events()).toEqual([{ type: 'embodiment.action', data: { ...DANCE, keepMs: 6 * MINUTE } }]);
+      // From now on it hears of her as before, and only once.
+      built.webSocket.emit('pong', Buffer.alloc(0));
+      await move(WAVE);
+      expect(await events()).toEqual([{ type: 'embodiment.action', data: JSON.parse(JSON.stringify(WAVE)) }]);
+    });
+
+    it('still gets everything that nobody tells it again', async () => {
+      const data = { id: 'call-1', tool: 'shell', phase: 'started', timestamp: '2026-01-02T03:04:05.000Z' } as const;
+      await built.eventBus.emit('companion.tool.activity', {
+        payload: data, companionId, channelId: built.admission.attachment.channel.id, timestamp: Date.now(),
+      });
+      expect(await events()).toEqual([{ type: 'tool.activity', data }]);
+    });
+
+    // On a slow line its answer to the ping waits behind the sound of her voice, but its words reach her at once.
+    it('shows her again in the very turn that it asks for', async () => {
+      expect(built.eventRelay.embodimentScreens(companionId)).toBe(0);
+      const counted: number[] = [];
+      built.execute.mockImplementationOnce(async () => {
+        counted.push(built.eventRelay.embodimentScreens(companionId));
+        return { content: 'Hello!', channelId: 'server-owned-channel', inputTokens: 1, outputTokens: 1 };
+      });
+      built.webSocket.emit('message', Buffer.from(JSON.stringify({
+        schemaVersion: 1, requestId: 'wave-please', action: 'companion.interact', resource: 'conversation.interact',
+        body: { content: 'Wave to me, please' },
+      })), false);
+      await vi.waitFor(() => expect(counted).toEqual([1]));
+      await move(WAVE);
+      expect(await events()).toEqual([{ type: 'embodiment.action', data: JSON.parse(JSON.stringify(WAVE)) }]);
+    });
   });
 
   it('binds a continuous PCM stream to socket authority and dispatches final speech as a signed audio turn', async () => {

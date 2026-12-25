@@ -48,6 +48,19 @@ describe('mood timeline', () => {
     expect(moods.weights()).toEqual(new Map([['sadness', 1]]));
   });
 
+  // As on a page that has just opened: it hears how she feels and what she holds at once, before it draws her.
+  it('leaves nothing of a mood that another one follows before anybody could see it', () => {
+    const moods = new MoodTimeline();
+    moods.show('joy', 1, 60);
+    moods.show('sadness', 0.8, 60);
+    run(moods, 1);
+    expect(moods.weights()).toEqual(new Map([['sadness', 0.8]]));
+    moods.show('anger', 1, 60);
+    moods.show('neutral', 0, 60);
+    run(moods, 1);
+    expect(moods.weights().size).toBe(0);
+  });
+
   it('changes the strength of the same mood from where it is', () => {
     const moods = new MoodTimeline();
     moods.show('joy', 1, 5);

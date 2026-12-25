@@ -187,7 +187,7 @@ describe('embodiment.action delivery', () => {
     );
     openScreen(OTHER, ['emotion']);
     expect(await text({ gesture: 'shrug', hold_seconds: 0.5 }))
-      .toContain('No screen that shows you was connected at that moment');
+      .toContain('No screen that follows embody was connected at that moment');
     await new Promise(resolve => { setTimeout(resolve, 600); });
 
     const screen = openScreen(HER, ['emotion']);

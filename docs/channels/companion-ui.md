@@ -812,10 +812,21 @@ status who is signed in and decides by the opaque `displayStateBinding`:
   itself, with a back-off of up to 30 seconds.
 
 A device that has lost its network says no goodbye. The gateway pings every 25
-seconds, which a browser answers by itself. After two pings without an answer the
-page no longer counts as a screen that shows her. The gateway does not hang up:
-on a slow line the ping waits behind the sound of her voice, and she would be cut
-off in the middle of a sentence.
+seconds, which a browser answers by itself. That answer, or anything else the page
+sends, is a sign of life. After two pings without one the page no longer counts as
+a screen that shows her, and takes none of the 32 places that the gateway has for
+pages and event streams. It gets no more movements either: they would be over by
+the time it shows them. With its next sign of life it gets what she still holds,
+like a page that has just opened. Movements from before the second ping, up to 50
+seconds of silence, are on their way already: the page shows them late, and in full.
+Approvals, activity and all other events still go to it, because nobody tells those
+again.
+
+The gateway does not hang up on such a page: on a slow line the ping waits behind
+the sound of her voice. A line that is slower than her voice can still lose the
+connection during a long reply. Her voice takes about 64 kB/s as PCM and 21 kB/s
+as MP3. What the line cannot carry waits at the gateway, and when no more fits
+there, a frame that is not on its way within 5 seconds ends the connection.
 
 A microphone that is on outlives the connection for up to a minute. It stays
 open, nobody hears it, and the page says so. On the next connection of the same

@@ -6,6 +6,7 @@ import { EventBus } from '../../../shared/event-bus.js';
 import type { CompanionEventEnvelope } from '../../../shared/contracts/companion-relay.js';
 import { parseEmbodimentAction, type EmbodimentActionPayload } from '../../../shared/contracts/embodiment-action.js';
 import { companionEventKindsForScopes } from '../../../shared/contracts/companion-relay.js';
+import { EmbodimentMemory } from './embodiment-memory.js';
 import {
   CompanionEventRelay,
   parseCompanionRelayPublishParams,
@@ -176,6 +177,14 @@ describe('CompanionEventRelay', () => {
       expect(await connect()).toEqual([feeling({ holdMs: 500 }), over(FIRST)]);
     });
 
+    it('gets no more than the whole of a hold when the clock was set back in the meantime', async () => {
+      const long = action({ holdMs: 30_000, keepMs: 60 * MINUTE });
+      await act(long);
+      await vi.advanceTimersByTimeAsync(30_000);
+      vi.setSystemTime(Date.now() - 31_000);
+      expect(await connect()).toEqual([long]);
+    });
+
     it('gets the newest hold only, and none that she let go of', async () => {
       await act(action({ holdMs: 30_000, keepMs: MINUTE }));
       const newest = action({ id: SECOND, expression: 'pride', pose: 'thinking', ears: 'back', holdMs: 5_000 });
@@ -217,6 +226,40 @@ describe('CompanionEventRelay', () => {
         action({ id: THIRD, tail: 'wag', backdrop: 'apartment' }),
       ]);
     });
+  });
+
+  it('keeps its places for those who answer, however many have vanished without a word', () => {
+    let there = true;
+    const open = () => relay.subscribe({
+      companionId: 'test-companion', allowedKinds: ['tool.activity'], answers: () => there, onEvent: () => undefined,
+    });
+    for (let count = 0; count < 32; count += 1) open();
+    expect(open).toThrow('subscriber limit reached');
+    there = false;
+    expect(open).not.toThrow();
+  });
+
+  it('keeps a failure to tell one screen about her body away from the process, and goes on with the next movement', async () => {
+    const replays: (() => void)[] = [];
+    vi.stubGlobal('queueMicrotask', (replay: () => void) => { replays.push(replay); });
+    const recall = vi.spyOn(EmbodimentMemory.prototype, 'recall').mockImplementation(() => { throw new Error('boom'); });
+    try {
+      const wave: EmbodimentActionPayload = {
+        id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301', provenance: 'chosen', expression: 'joy', intensity: 0.7,
+        gesture: 'wave', holdMs: 6_000, timestamp: '2026-01-02T03:04:05.000Z',
+      };
+      await eventBus.emit('companion.embodiment.action', { payload: wave, timestamp: Date.now() });
+      const received = collect(['embodiment.action']);
+      expect(replays).toHaveLength(1);
+      expect(replays[0]).not.toThrow();
+      expect(recall).toHaveBeenCalledOnce();
+
+      await eventBus.emit('companion.embodiment.action', { payload: wave, timestamp: Date.now() });
+      expect(received.map(({ payload }) => payload)).toEqual([wave]);
+    } finally {
+      recall.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('counts the screens that show her now, whoever sits before them', () => {

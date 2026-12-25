@@ -18,7 +18,10 @@ const CLIPS_AHEAD = 2;
 const SYNTHESES_AT_ONCE = 4;
 /** The browser joins at most 8 MiB in 4,096 chunks. This is 87 s of 24 kHz sound in 128 chunks. */
 const CLIP_BYTES = 4 * 1024 * 1024;
-/** One frame under way at a time: a slow line still writes it well within the 5 s a frame may take. */
+/**
+ * One frame under way at a time, and none may take longer than 5 s. A line that is slower than her voice can miss that in
+ * a long reply, once the send buffer is full, and then loses the connection.
+ */
 const CHUNK_BYTES = 32 * 1024;
 /** `mp3_44100_128`, the format the ElevenLabs connector asks for. */
 const MP3_BYTES_PER_SECOND = 16_000;

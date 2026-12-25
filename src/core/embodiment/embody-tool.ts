@@ -83,7 +83,7 @@ function describeMovement(action: EmbodimentActionPayload, brief: boolean): stri
  */
 function describeScreens(connected: number | null): string {
   if (connected === null) return 'Whether a screen was connected at that moment could not be checked.';
-  if (connected === 0) return 'No screen that shows you was connected at that moment, so nobody could see it.';
+  if (connected === 0) return 'No screen that follows embody was connected at that moment, so nobody could see it.';
   return connected === 1
     ? 'One screen that shows you was connected at that moment.'
     : `${connected} screens that show you were connected at that moment.`;

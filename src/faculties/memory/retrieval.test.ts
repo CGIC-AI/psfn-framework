@@ -504,7 +504,7 @@ describe('MemoryRetriever active memory context', () => {
       }
       return { memories: [], total: 0 };
     });
-    store.mutateAuthorizedMemorySubjects = vi.fn().mockResolvedValue(1);
+    store.recordAuthorizedMemoryAccess = vi.fn().mockResolvedValue(0);
     const retriever = new MemoryRetriever(
       store,
       makeMockEmbedding(),

@@ -165,9 +165,9 @@ describe('Companion', () => {
     await companion.learn([{ id: 'sorrow', kind: 'mood', expression: 'grief', loop: false, data: motionFile({ seconds: 1 }) }], signal);
     companion.act(action({ expression: 'grief', pose: 'mood' }));
 
-    run(companion, 0.9);
+    run(companion, 0.6);
     expect(joints().every(joint => joint.colliderGroups.includes(shoulder))).toBe(true);
-    run(companion, 0.3);
+    run(companion, 0.5);
     expect(joints().some(joint => joint.colliderGroups.length > 0)).toBe(false);
     run(companion, 0.5);
     expect(joints().every(joint => joint.colliderGroups.includes(shoulder))).toBe(true);

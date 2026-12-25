@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   APPROVALS_UNSUPPORTED_REASON,
   deriveApprovalPanelState,
+  splitApprovals,
   submitApprovalDecision,
   type ApprovalDecisionTransport,
 } from './approvals.js';
@@ -187,5 +188,36 @@ describe('approval decision submission', () => {
     submitApprovalDecision(transport, state, 'ap-1', 'deny');
 
     expect(transport.submitApprovalDecision).toHaveBeenCalledWith('ap-1', 'deny');
+  });
+});
+
+describe('splitApprovals', () => {
+  const roster = [{ companionId: 'canopy' }, { companionId: 'meadow' }];
+  const askedBy = (state: HubStreamState, id: string, parentId?: string): HubStreamState => withApprovalRequested(state, {
+    id, title: id, requestedAt: '2026-06-17T00:00:01.000Z', redactedContext: 'A bounded request',
+    ...(parentId ? { attribution: { parentId, parentLabel: parentId } } : {}),
+  });
+
+  it('keeps the active companion over the chat and counts the others', () => {
+    const state = askedBy(askedBy(askedBy(ackedState(), 'mine', 'canopy'), 'hers', 'meadow'), 'hers-too', 'meadow');
+    const { here, elsewhere } = splitApprovals(deriveApprovalPanelState(state), 'canopy', roster);
+    expect(here.requests.map(({ id }) => id)).toEqual(['mine']);
+    expect(elsewhere).toBe(2);
+  });
+
+  it('loses no request that the chooser cannot show', () => {
+    const state = askedBy(askedBy(ackedState(), 'nobody'), 'stranger', 'unlisted');
+    const { here, elsewhere } = splitApprovals(deriveApprovalPanelState(state), 'canopy', roster);
+    expect(here.requests.map(({ id }) => id).sort()).toEqual(['nobody', 'stranger']);
+    expect(elsewhere).toBe(0);
+  });
+
+  it('does not count what has been answered or has lapsed', () => {
+    const state = withApprovalRequested(ackedState(), {
+      id: 'late', title: 'late', requestedAt: '2026-06-17T00:00:01.000Z', expiresAt: '2026-06-17T00:01:00.000Z',
+      redactedContext: 'A bounded request', attribution: { parentId: 'meadow', parentLabel: 'Meadow' },
+    });
+    const panel = deriveApprovalPanelState(state, Date.parse('2026-06-17T00:02:00.000Z'));
+    expect(splitApprovals(panel, 'canopy', roster)).toMatchObject({ here: { requests: [] }, elsewhere: 0 });
   });
 });

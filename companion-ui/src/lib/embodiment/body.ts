@@ -9,7 +9,9 @@ import type { Look } from './gaze.js';
 
 const NECK_SHARE = 0.35;
 /** Bones that turn on top of what the motion gave them. */
-const TURNED = ['neck', 'head', 'leftEye', 'rightEye'] as const;
+const TURNED = ['chest', 'upperChest', 'leftShoulder', 'rightShoulder', 'neck', 'head', 'leftEye', 'rightEye'] as const;
+/** Degrees between empty and full lungs: the chest rises, the shoulders go along, and the head stays level. */
+const BREATH = { chest: -1.1, shoulders: 1.5, neck: 0.9 } as const;
 const STANDS_ON = ['leftFoot', 'leftToes', 'rightFoot', 'rightToes'] as const;
 /** How far other legs and shoes can carry her from the ground, as a share of the height of her hips. */
 const OTHER_LEGS = 0.15;
@@ -107,9 +109,20 @@ export class Body {
     };
   }
 
-  turnHead({ yaw, pitch }: Look): void {
-    this.turn('neck', yaw * NECK_SHARE, pitch * NECK_SHARE);
-    this.turn('head', yaw * (1 - NECK_SHARE), pitch * (1 - NECK_SHARE));
+  /** `tilt` tips her head towards her left shoulder, in degrees. */
+  turnHead({ yaw, pitch }: Look, tilt = 0): void {
+    this.turn('neck', yaw * NECK_SHARE, pitch * NECK_SHARE, tilt * NECK_SHARE);
+    this.turn('head', yaw * (1 - NECK_SHARE), pitch * (1 - NECK_SHARE), tilt * (1 - NECK_SHARE));
+  }
+
+  /** Lungs from empty to full, 0 to 1. */
+  breathe(fill: number): void {
+    // Around the middle of a breath the motion keeps its own pose.
+    const share = fill - 0.5;
+    this.turn(this.turned.has('upperChest') ? 'upperChest' : 'chest', 0, BREATH.chest * share);
+    this.turn('leftShoulder', 0, 0, -BREATH.shoulders * share);
+    this.turn('rightShoulder', 0, 0, BREATH.shoulders * share);
+    this.turn('neck', 0, BREATH.neck * share);
   }
 
   /** `distance` is how far away the thing is that she looks at: near things bring the eyes together. */
@@ -125,9 +138,9 @@ export class Body {
     this.turn('rightEye', yaw + inward, pitch);
   }
 
-  private turn(name: typeof TURNED[number], yaw: number, pitch: number): void {
-    const turn = new Quaternion().setFromEuler(new Euler(MathUtils.degToRad(pitch) * this.front, MathUtils.degToRad(yaw), 0, 'YXZ'));
-    this.turned.get(name)?.bone.quaternion.multiply(turn);
+  private turn(name: typeof TURNED[number], yaw: number, pitch: number, roll = 0): void {
+    const [x, y, z] = [pitch * this.front, yaw, -roll * this.front].map(MathUtils.degToRad) as [number, number, number];
+    this.turned.get(name)?.bone.quaternion.multiply(new Quaternion().setFromEuler(new Euler(x, y, z, 'YXZ')));
   }
 
   private start(key: string, id: string, slot: number): AnimationAction | null {

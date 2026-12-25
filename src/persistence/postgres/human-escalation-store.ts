@@ -530,14 +530,16 @@ export class PostgresHumanEscalationStore implements HumanEscalationLedgerPort {
 
   async list(query: HumanEscalationListQuery): Promise<HumanEscalationRecord[]> {
     const limit = normalizeListLimit(query.limit);
+    const kinds = query.kinds === undefined ? null : [...query.kinds];
     const states = query.states === undefined ? null : [...query.states];
     const rows = await queryRows<EscalationRow>(this.pool, `
       SELECT ${ESCALATION_COLUMNS}
       FROM human_escalations
-      WHERE $1::text[] IS NULL OR state = ANY($1::text[])
+      WHERE ($1::text[] IS NULL OR kind = ANY($1::text[]))
+        AND ($2::text[] IS NULL OR state = ANY($2::text[]))
       ORDER BY last_raised_at_ms DESC, escalation_id DESC
-      LIMIT $2
-    `, [states, limit]);
+      LIMIT $3
+    `, [kinds, states, limit]);
     return rows.map(mapEscalationRow);
   }
 

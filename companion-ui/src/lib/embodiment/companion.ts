@@ -12,9 +12,12 @@ import { Gaze } from './gaze.js';
 import { loadMotion, type LoadedModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
 import { Mouth } from './mouth.js';
+import { Poise } from './poise.js';
 import { touchedRegion, type BodyRegion } from './touch.js';
 
 const STANDING = 'standing';
+/** The smile that comes and goes by itself: whose it is, and how strong at most. */
+const HINT = { mood: 'approval', share: 0.3 } as const;
 
 /** A VRM animation and what it is for. */
 export interface StageMotion extends Omit<MotionInfo, 'duration'> {
@@ -28,6 +31,7 @@ export class Companion {
   private readonly director = new Director();
   private readonly gaze = new Gaze();
   private readonly blink = new Blink();
+  private readonly poise = new Poise();
   private readonly face: FaceRig;
   private readonly body: Body;
   private readonly restingHead: Vector3;
@@ -78,10 +82,15 @@ export class Companion {
   }
 
   private move(dt: number, eye: Vector3, still: boolean): void {
-    const { body, director, gaze, blink, mouth } = this;
+    const { body, director, gaze, blink, mouth, poise } = this;
     director.advance(dt, still);
     mouth.advance(dt);
     body.pose(director.layers);
+    const moods = director.moods.weights();
+    if (!still) {
+      poise.advance(dt, director.state, moods);
+      body.breathe(poise.breath);
+    }
     const partner = body.lookTo(eye);
     if (still) { gaze.rest(partner); blink.rest(); }
     else {
@@ -90,13 +99,13 @@ export class Companion {
     }
     // Eyes stay on their mark while the head nods or shakes around them.
     const gesture = headTurn(director);
-    body.turnHead({ yaw: gaze.head.yaw + gesture.yaw, pitch: gaze.head.pitch + gesture.pitch });
+    body.turnHead({ yaw: gaze.head.yaw + gesture.yaw, pitch: gaze.head.pitch + gesture.pitch }, still ? 0 : poise.tilt);
     const eyes = { yaw: gaze.eyes.yaw - gesture.yaw, pitch: gaze.eyes.pitch - gesture.pitch };
     body.turnEyes(eyes, this.headPlace().distanceTo(eye));
-    const moods = director.moods.weights();
+    const face = still || poise.smile < 0.01 ? moods : new Map(moods).set(HINT.mood, (moods.get(HINT.mood) ?? 0) + poise.smile * HINT.share);
     // The upper lid follows an eye that looks down.
-    this.face.apply(moods, mouth, Math.max(blink.value, clamp(eyes.pitch / 11, 0, 1) * 0.25));
-    this.accessories.apply(moods, dt, still);
+    this.face.apply(face, mouth, Math.max(blink.value, clamp(eyes.pitch / 11, 0, 1) * 0.25));
+    this.accessories.apply(moods, dt, still, director.state, director.wish);
     // Hair that fell over a shoulder while she bent down would stay there. It slips past as she rises.
     for (const [joint, obstacles] of this.springs) joint.colliderGroups = director.recovering ? [] : obstacles;
     this.vrm.update(dt);
@@ -171,7 +180,9 @@ export function measure(scene: Object3D, vrm: VRM | null): Figure {
     x: hips?.x ?? x,
     z: hips?.z ?? z,
     floor: bounds.min.y,
+    knees: at('leftLowerLeg')?.y ?? bounds.min.y + size.y * 0.27,
     hips: hips?.y ?? bounds.min.y + size.y / 2,
+    shoulders: left?.y ?? bounds.min.y + size.y * 0.8,
     eyes: eye?.y ?? (head ? head.y + size.y * 0.05 : bounds.min.y + size.y * 0.9),
     crown: bounds.max.y,
     halfWidth: left && right ? left.distanceTo(right) / 2 + size.y * 0.065 : Math.max(size.x, size.z) / 2,

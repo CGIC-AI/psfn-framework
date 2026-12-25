@@ -1,5 +1,6 @@
 import { assertNoUnknownKeys, isBoundedString, isRecord } from '../utils/types.js';
 import {
+  AVATAR_LABEL,
   EMBODIMENT_EXPRESSIONS,
   EMBODIMENT_GESTURES,
   type EmbodimentExpression,
@@ -68,7 +69,6 @@ export interface OperatorAvatarManifest {
   files: ReadonlyMap<string, Readonly<{ id: string; file: string; bytes: number }>>;
 }
 
-const LABEL = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
 /**
  * A plain name below the folder: no `..`, no hidden file, no backslash. The
@@ -82,7 +82,7 @@ function check(holds: boolean, field: string, rule: string): asserts holds {
 }
 
 function label(value: unknown, field: string): string {
-  check(typeof value === 'string' && LABEL.test(value), field, 'must be a short lowercase name');
+  check(typeof value === 'string' && AVATAR_LABEL.test(value), field, 'must be a short lowercase name');
   return value;
 }
 

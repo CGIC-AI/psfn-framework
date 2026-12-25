@@ -34,10 +34,11 @@ import {
   resolveHumanEscalation,
   type HumanEscalationControlPlane,
 } from '../../shared/escalation/control-plane.js';
-import type {
-  HumanEscalationActor,
-  HumanEscalationLedgerPort,
-  HumanEscalationResolutionReason,
+import {
+  HUMAN_ESCALATION_LIMITS,
+  type HumanEscalationActor,
+  type HumanEscalationLedgerPort,
+  type HumanEscalationResolutionReason,
 } from '../../shared/escalation/contracts.js';
 import type {
   ConfirmationQueueEntry,
@@ -201,4 +202,47 @@ export function createConfirmationEscalationObserver<TNotice>(
       }, true);
     },
   };
+}
+
+/**
+ * Closes what an earlier gateway left waiting. The queue lives in memory, so a
+ * confirmation nobody answered is gone with its process, while its escalation
+ * stays. A companion that still wants the answer asks again under a new id, and
+ * without this every restart would add one more alert that nobody can answer.
+ *
+ * Call it before the queue takes its first entry. Like the rest of this file it
+ * is a projection: a ledger that fails here must not keep the gateway down.
+ */
+export async function closeAbandonedConfirmationEscalations(
+  options: Pick<ConfirmationEscalationProducerOptions<never>, 'ledger' | 'now' | 'logger'>,
+): Promise<void> {
+  const { ledger, now = Date.now, logger = log } = options;
+  let closed = 0;
+  try {
+    for (;;) {
+      const waiting = await ledger.list({
+        kinds: [CONFIRMATION_ESCALATION_KIND],
+        states: ['open', 'acknowledged'],
+        limit: HUMAN_ESCALATION_LIMITS.maxListLimit,
+      });
+      if (waiting.length === 0) break;
+      for (const { escalationId } of waiting) {
+        await resolveHumanEscalation(ledger, {
+          escalationId,
+          state: 'resolved',
+          reason: 'not_actionable',
+          actor: 'system',
+          resolvedAtMs: now(),
+        });
+      }
+      closed += waiting.length;
+    }
+  } catch (error) {
+    logger.warn('Could not close the confirmation escalations of an earlier gateway', {
+      closed,
+      error: toErrorMessage(error),
+    });
+    return;
+  }
+  if (closed > 0) logger.info('Closed the confirmation escalations of an earlier gateway', { closed });
 }

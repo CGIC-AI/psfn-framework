@@ -19,6 +19,8 @@ const MEMORY_EXTRACTION_FAILED_REASON = 'memory_extraction_failed';
 const MEMORY_EXTRACTION_TURN_RUN_SUFFIX = ':memory-extraction';
 /** Failure reason for an owner-less run interrupted by a retryable control signal (8fbwe). */
 export const MEMORY_EXTRACTION_PREEMPTED_FAILURE = 'interrupted_without_owner';
+/** Failure reason for an extraction that ended with an error. */
+export const MEMORY_EXTRACTION_ORCHESTRATION_FAILURE = 'orchestration_failure';
 
 /**
  * The run id an extraction opens for a turn whose context carries no request
@@ -74,6 +76,32 @@ function assertExactMemoryExtractionRun(
   }
 }
 
+/**
+ * Triggers whose source remembers on its own that it is not done, and stops after its own bound: external intake is
+ * delivered again, and a room's range is tried again from its watermark or by the operator. Both come back with the
+ * run id of the attempt that failed, so for them that run is history and the next attempt opens a new one behind it.
+ */
+const RETRIED_BY_THEIR_SOURCE: ReadonlySet<ExtractionTriggerReason> = new Set<ExtractionTriggerReason>([
+  'external_conversation',
+  'observed_count',
+  'observed_time',
+  'direct_mention',
+  'high_salience',
+  'backlog_lag',
+  'operator_backfill',
+]);
+
+/** Whether a failed run leaves room for another attempt. For everybody else it stays the last word. */
+function mayTryAgain(run: AutomataRunRecord, triggerReason: ExtractionTriggerReason): boolean {
+  if (run.workerId !== MEMORY_EXTRACTION_WORKER_ID || run.status !== 'failed') return false;
+  const retried = RETRIED_BY_THEIR_SOURCE.has(triggerReason);
+  // The source also outlives a restart in which no background-work job owned this run.
+  if (run.statusReason === AUTOMATA_RUN_PROCESS_RESTART_REASON) return retried;
+  return run.statusReason === MEMORY_EXTRACTION_FAILED_REASON
+    && (run.failureReason === MEMORY_EXTRACTION_PREEMPTED_FAILURE
+      || (retried && run.failureReason === MEMORY_EXTRACTION_ORCHESTRATION_FAILURE));
+}
+
 async function beginMemoryExtractionAutomataRun(
   registry: AutomataRunRegistry,
   input: BeginMemoryExtractionAutomataRunInput,
@@ -93,14 +121,7 @@ async function beginMemoryExtractionAutomataRun(
     });
   }
   assertExactMemoryExtractionRun(run, input);
-  while (run.workerId === MEMORY_EXTRACTION_WORKER_ID
-    && run.status === 'failed'
-    && ((run.statusReason === MEMORY_EXTRACTION_FAILED_REASON
-      && ((input.triggerReason === 'external_conversation' && run.failureReason === 'orchestration_failure')
-        || run.failureReason === MEMORY_EXTRACTION_PREEMPTED_FAILURE))
-      // Durable external intake is its redelivery owner. It survives a restart
-      // even when the background-work oracle does not own this extraction run.
-      || (input.triggerReason === 'external_conversation' && run.statusReason === AUTOMATA_RUN_PROCESS_RESTART_REASON))) {
+  while (mayTryAgain(run, input.triggerReason)) {
     const sourceRunId: string = run.runId;
     const retryRunId = `memory-extraction-retry:${createHash('sha256').update(sourceRunId).digest('hex')}`;
     const existingRetry: AutomataRunRecord | null = await registry.loadExactRun(retryRunId);
@@ -234,7 +255,7 @@ async function completeMemoryExtractionAutomataRun(
 export async function failMemoryExtractionAutomataRun(
   registry: AutomataRunRegistry,
   runId: string,
-  failureReason = 'orchestration_failure',
+  failureReason = MEMORY_EXTRACTION_ORCHESTRATION_FAILURE,
   atMs = Date.now(),
 ): Promise<void> {
   const run = registry.getRun(runId);

@@ -172,6 +172,7 @@ import {
   resolveCoreCompanionIdFromConfig,
 } from '../../core/identity/companion-runtime.js';
 import type { NotificationPort } from '../../core/tools/ntfy.js';
+import { closeAbandonedConfirmationEscalations } from '../../system/capabilities/confirmation-escalation-producer.js';
 import { createPostEscalationIncidentRecorder } from '../../core/cogsec/intake/post-escalation-incidents.js';
 import {
   createQuarantineDecisionEscalationObserver,
@@ -568,6 +569,8 @@ async function main(): Promise<void> {
       resolveDispatcher: () => gatewayIncidentAlertSink,
     })],
   });
+  // No confirmation can be waiting yet: the queue is composed further down.
+  await closeAbandonedConfirmationEscalations({ ledger: humanEscalationStore });
   // The quarantine producer becomes live the moment the plane does. Routed
   // `garden_only` by owner-file default, so adopting the plane pages nobody and
   // the durable row IS the notice — which is exactly the current behaviour of a

@@ -138,7 +138,8 @@ describe('avatar view interactions', () => {
 
 describe('touching her 3D body', () => {
   const inputs = {
-    avatar: new File(['a model'], 'canopy.vrm'), quality: 'auto', turn: 'listening', voice: null, onShown: vi.fn(),
+    avatar: new File(['a model'], 'canopy.vrm'), scene: { shot: 'bust', quality: 'auto' }, turn: 'listening', voice: null,
+    onScene: vi.fn(), onShown: vi.fn(),
     movements: [{
       id: 'one', provenance: 'automatic', expression: 'curiosity', intensity: 1, holdMs: 1000, timestamp: '2026-01-01T00:00:00.000Z',
     }] satisfies EmbodimentActionPayload[],

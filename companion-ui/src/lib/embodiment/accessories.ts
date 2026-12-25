@@ -1,36 +1,79 @@
 import { Object3D, Quaternion, Vector3 } from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMSpringBoneJoint, type VRM } from '@pixiv/three-vrm';
+import type { EmbodimentEars, EmbodimentExpression, EmbodimentTail } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { TurnState } from './director.js';
+import { Ears, type EarSide } from './ears.js';
+import { approach } from './ease.js';
 import { asObject } from './json.js';
+import { Tail } from './tail.js';
 
 const SETTLE_SECONDS = 0.12;
-const TWITCH_SECONDS = 0.24;
-const TWITCH_RADIANS = 0.6;
+/** How quickly ears and a tail take the pose she asked for; a tail has a long way. */
+const OBEY_SECONDS = { ears: 0.12, tail: 0.3 } as const;
 /** A tail swings within the picture as somebody in front of her sees it, or sideways where it points straight back. */
 const SWING_AROUND = new Vector3(0, 0.3, 1);
+/** A file knows ears and tail only by the feelings they belong to. These are the ones that look like the word. */
+const EAR_WORDS: Readonly<Partial<Record<EmbodimentEars, EmbodimentExpression>>> = {
+  up: 'surprise', back: 'anger', flat: 'fear', droop: 'grief',
+};
+const TAIL_WORDS: Readonly<Partial<Record<EmbodimentTail, EmbodimentExpression>>> = { curl: 'love', up: 'joy', low: 'sadness' };
+const PRICKED: EmbodimentExpression = 'surprise';
 
 interface Part {
   /** Turns the bone, while the spring of the bone itself keeps swinging freely below it. */
   readonly pivot: Object3D;
   /** Pivot rotation for each feeling. */
   readonly poses: ReadonlyMap<string, Quaternion>;
-  /** The rotation her feelings ask for right now. */
+  /** The rotation her feelings, or she herself, ask for right now. */
   readonly pose: Quaternion;
   /** An ear turns outwards around itself, a link of the tail across it. */
   readonly axis: Vector3;
-  readonly onHead: boolean;
+  /** Across the other way: lifts a link of the tail. */
+  readonly lift: Vector3;
+  /** The ear it belongs to, or null for the tail. */
+  readonly ear: EarSide | null;
   /** How many other parts lie between this one and the body. */
   readonly depth: number;
+}
+
+/** What she wants ears and tail to do; null leaves them to her feelings. */
+export interface AccessoryWish {
+  readonly ears: EmbodimentEars | null;
+  readonly tail: EmbodimentTail | null;
+  /** How often she has asked for a twitch so far. */
+  readonly twitches: number;
+}
+
+/** A pose she asked for, and how far ears or tail have taken it. */
+class Held {
+  private pose: EmbodimentExpression | null = null;
+  private weight = 0;
+
+  constructor(private readonly seconds: number) {}
+
+  advance(dt: number, wanted: EmbodimentExpression | null): void {
+    // From one word to the next they pass through what her feelings do, which keeps the way between them simple.
+    if (wanted && (this.pose === null || this.weight < 0.05)) this.pose = wanted;
+    this.weight = approach(this.weight, wanted && wanted === this.pose ? 1 : 0, dt, this.seconds);
+  }
+
+  bend(goal: Quaternion, { poses }: Part): void {
+    if (this.pose && this.weight > 0.001) goal.slerp(poses.get(this.pose) ?? IDENTITY, this.weight);
+  }
 }
 
 /** Ears, tail and whatever else a file poses along with her moods (glTF extras `psfnCompanion`). */
 export class Accessories {
   private readonly links: number;
-  private time = 0;
-  private twitch: { ear: Part | undefined; time: number; wait: number } = { ear: undefined, time: 0, wait: 2 };
+  private readonly ears = new Ears();
+  private readonly tail = new Tail();
+  private readonly heldEars = new Held(OBEY_SECONDS.ears);
+  private readonly heldTail = new Held(OBEY_SECONDS.tail);
+  private twitches = 0;
 
   private constructor(private readonly parts: readonly Part[]) {
-    this.links = parts.filter(({ onHead }) => !onHead).length;
+    this.links = parts.filter(({ ear }) => ear === null).length;
   }
 
   static async read(gltf: GLTF, vrm: VRM): Promise<Accessories> {
@@ -59,19 +102,28 @@ export class Accessories {
       const along = (bone.children[0]?.position.clone() ?? new Vector3(0, 1, 0)).applyQuaternion(bone.quaternion);
       const toRoom = bone.parent!.getWorldQuaternion(new Quaternion());
       const outwards = along.clone().applyQuaternion(toRoom).x < 0 ? -1 : 1;
+      const left = bone.getWorldPosition(new Vector3()).x > 0;
+      const lift = along.clone();
       const axis = onHead ? along.multiplyScalar(outwards) : SWING_AROUND.clone().applyQuaternion(toRoom.invert()).projectOnPlane(along);
       return {
-        pivot: insertPivot(bone, pivots), poses: turns, pose: new Quaternion(), axis: axis.normalize(),
-        onHead, depth: above.filter(ancestor => posed.has(ancestor)).length,
+        pivot: insertPivot(bone, pivots), poses: turns, pose: new Quaternion(), axis: axis.normalize(), lift: lift.cross(axis).normalize(),
+        ear: onHead ? left ? 'left' : 'right' : null, depth: above.filter(ancestor => posed.has(ancestor)).length,
       };
     });
     refreshSprings(vrm, pivots);
     return new Accessories(parts);
   }
 
-  /** `still` leaves only what her feelings do. */
-  apply(moods: ReadonlyMap<string, number>, dt: number, still: boolean): void {
-    if (!still) this.live(dt);
+  /** `still` leaves only what her feelings and her own wishes do. */
+  apply(moods: ReadonlyMap<EmbodimentExpression, number>, dt: number, still: boolean, state: TurnState, wish: AccessoryWish): void {
+    if (wish.twitches > this.twitches) this.ears.twitch();
+    this.twitches = wish.twitches;
+    this.heldEars.advance(dt, (wish.ears && EAR_WORDS[wish.ears]) ?? null);
+    this.heldTail.advance(dt, (wish.tail && TAIL_WORDS[wish.tail]) ?? null);
+    if (!still) {
+      this.ears.advance(dt, state, wish.ears);
+      this.tail.advance(dt, wish.tail, moods);
+    }
     const total = [...moods.values()].reduce((sum, weight) => sum + weight, 0);
     const scale = 1 / Math.max(1, total);
     for (const part of this.parts) {
@@ -83,29 +135,31 @@ export class Accessories {
         const { x, y, z, w } = pose ?? IDENTITY;
         goal.set(goal.x + x * share, goal.y + y * share, goal.z + z * share, goal.w + w * share);
       }
-      part.pose.slerp(goal.normalize(), 1 - Math.exp(-dt / SETTLE_SECONDS));
-      part.pivot.quaternion.copy(part.pose);
-      if (!still) part.pivot.quaternion.multiply(new Quaternion().setFromAxisAngle(part.axis, this.ownTurn(part)));
+      goal.normalize();
+      (part.ear ? this.heldEars : this.heldTail).bend(goal, part);
+      if (still) this.settle(part, goal, dt);
+      else this.live(part, goal, dt);
     }
   }
 
-  private live(dt: number): void {
-    const { twitch } = this;
-    this.time += dt;
-    twitch.time += dt;
-    if (twitch.time < twitch.wait) return;
-    const ears = this.parts.filter(({ onHead, depth }) => onHead && depth === 0);
-    this.twitch = { ear: ears[Math.floor(Math.random() * ears.length)], time: 0, wait: 3 + Math.random() * 8 };
+  private settle(part: Part, goal: Quaternion, dt: number): void {
+    part.pose.slerp(goal, 1 - Math.exp(-dt / SETTLE_SECONDS));
+    part.pivot.quaternion.copy(part.pose);
   }
 
-  /** A slow wave runs down the tail, stronger towards its tip, and now and then an ear twitches. */
-  private ownTurn(part: Part): number {
-    const { ear, time } = this.twitch;
-    if (part.onHead) return part === ear && time < TWITCH_SECONDS ? TWITCH_RADIANS * Math.sin(Math.PI * time / TWITCH_SECONDS) : 0;
-    const wave = (seconds: number): number => Math.sin(2 * Math.PI * (this.time / seconds - 0.4 * part.depth / this.links));
-    // The shares of all links add up to one, however many there are.
-    const share = 2 * (part.depth + 1) / (this.links * (this.links + 1));
-    return share * Math.min(1, this.time / 2) * (0.26 * wave(5.3) + 0.12 * wave(3.1));
+  private live(part: Part, goal: Quaternion, dt: number): void {
+    const { pivot, axis, lift, ear, depth, poses } = part;
+    if (ear) {
+      const { turn, perk } = this.ears.pose(ear);
+      goal.slerp(poses.get(PRICKED) ?? IDENTITY, perk);
+      this.settle(part, goal, dt);
+      // Only the root of an ear turns; its tip follows on its spring.
+      if (depth === 0) pivot.quaternion.multiply(new Quaternion().setFromAxisAngle(axis, turn));
+      return;
+    }
+    this.settle(part, goal, dt);
+    const { side, lift: up } = this.tail.turn(depth, this.links);
+    pivot.quaternion.multiply(new Quaternion().setFromAxisAngle(axis, side)).multiply(new Quaternion().setFromAxisAngle(lift, up));
   }
 }
 

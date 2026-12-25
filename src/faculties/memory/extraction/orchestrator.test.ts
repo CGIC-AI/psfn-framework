@@ -324,6 +324,35 @@ describe('runExtractionOrchestration durable children', () => {
     expect(automataTerminalLifecycle.recordTerminalHandoff).toHaveBeenCalledTimes(2);
   });
 
+  // The range is unchanged until somebody writes in the room again, so every attempt derives the same run id.
+  it.each(['observed_count', 'observed_time', 'direct_mention', 'high_salience', 'backlog_lag', 'operator_backfill'] as const)(
+    'tries a failed room range again when its watermark asks for it (%s)',
+    async (retryTrigger) => {
+      const registry = await createAutomataRunRegistry();
+      const options = buildOptions({
+        triggerReason: 'direct_mention',
+        automataBusWorkerAccess: createAutomataBusAccess(registry),
+        automataRunRegistry: registry,
+        automataTerminalLifecycle: createTerminalLifecycle({ recorded: [] }),
+        automataOwnerRunId: 'message-of-the-last-turn',
+      });
+      const complete = vi.mocked(options.llmClient.complete);
+      const answer = await complete.getMockImplementation()!(...([] as unknown as Parameters<typeof complete>));
+      complete.mockReset().mockRejectedValueOnce(new Error('provider unavailable')).mockResolvedValue(answer);
+
+      await expect(runExtractionOrchestration(options)).rejects.toThrow('Extraction orchestration failed');
+      const retried = await runExtractionOrchestration({ ...options, triggerReason: retryTrigger });
+
+      expect(complete).toHaveBeenCalledTimes(2);
+      expect(retried.memoryIds).toEqual(['mem-1']);
+      expect(registry.findByTask(options.channelId).map(run => [run.workerGeneration, run.status, run.sourceRunId]))
+        .toEqual(expect.arrayContaining([
+          [1, 'failed', undefined],
+          [2, 'completed', 'message-of-the-last-turn'],
+        ]));
+    },
+  );
+
   it('registers the memory-extraction run before requesting its Bus briefing', async () => {
     const registry = await createAutomataRunRegistry();
     const automataBusWorkerAccess = createAutomataBusAccess(registry);

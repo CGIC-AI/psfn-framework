@@ -62,6 +62,27 @@ export function deriveApprovalPanelState(
 }
 
 /**
+ * Splits the requests between the chat and the companion chooser. Only those of
+ * the companion the person is talking to lie over the chat. The others wait in
+ * the chooser, which shows them beside whoever asked; `elsewhere` counts them.
+ * A request the chooser has no place for stays here, so that none gets lost.
+ */
+export function splitApprovals(
+  panel: ApprovalPanelState,
+  activeCompanionId: string | null,
+  roster: readonly { readonly companionId: string }[],
+): { here: ApprovalPanelState; elsewhere: number } {
+  const isElsewhere = ({ attribution }: ApprovalRequestView): boolean =>
+    attribution !== undefined
+    && attribution.parentId !== activeCompanionId
+    && roster.some(({ companionId }) => companionId === attribution.parentId);
+  return {
+    here: { ...panel, requests: panel.requests.filter(request => !isElsewhere(request)) },
+    elsewhere: panel.requests.filter(request => isElsewhere(request) && request.status === 'pending').length,
+  };
+}
+
+/**
  * Relay an approve/deny decision. Fails closed if the approvals capability is
  * not acknowledged on the current session.
  */

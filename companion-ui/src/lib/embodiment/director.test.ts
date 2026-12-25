@@ -14,8 +14,11 @@ const LIBRARY: readonly MotionInfo[] = [
   { id: 'mood-anger', kind: 'mood', expression: 'anger', loop: false, duration: 3 },
 ];
 
-function director(motions = LIBRARY): Director {
-  const result = new Director();
+/** Chance that always picks the first of several. */
+const FIRST = () => 0;
+
+function director(motions = LIBRARY, random = FIRST): Director {
+  const result = new Director(random);
   for (const motion of motions) result.addMotion(motion);
   result.advance(0);
   return result;
@@ -41,15 +44,15 @@ function run(subject: Director, seconds: number, each?: () => void): void {
 const main = (subject: Director) => subject.layers.at(-1)?.motion.id;
 
 describe('director', () => {
-  it('stands idle at once and follows the conversation with a 0.4 s cross-fade', () => {
+  it('stands idle at once and follows the conversation without hurry', () => {
     const subject = director();
     expect(subject.layers).toMatchObject([{ motion: { id: 'idle-1' }, weight: 1 }]);
     subject.setTurn('listening');
-    run(subject, 0.2);
+    run(subject, 0.45);
     expect(subject.layers.map(layer => layer.motion.id)).toEqual(['idle-1', 'listening-1']);
     expect(subject.layers[1]!.weight).toBeGreaterThan(0.3);
     expect(subject.layers[1]!.weight).toBeLessThan(0.7);
-    run(subject, 0.25);
+    run(subject, 0.5);
     expect(subject.layers).toMatchObject([{ motion: { id: 'listening-1' }, weight: 1 }]);
   });
 
@@ -104,15 +107,77 @@ describe('director', () => {
     expect(main(subject)).toBe('talking-2');
   });
 
-  it('plays a gesture once, uninterrupted by the conversation, and returns to it', () => {
+  it('plays a gesture once, uninterrupted by the conversation, and returns to it before its last pose could freeze', () => {
     const subject = director();
     expect(subject.act(action({ gesture: 'wave' }))).toBe(true);
     run(subject, 1);
     subject.setTurn('talking');
-    run(subject, 1.9);
+    run(subject, 1.6);
     expect(main(subject)).toBe('gesture-wave');
-    run(subject, 0.6);
+    run(subject, 0.4);
     expect(main(subject)).toBe('talking-1');
+    expect(subject.layers[0]).toMatchObject({ motion: { id: 'gesture-wave' }, time: expect.closeTo(3, 5) });
+    expect(subject.layers[0]!.weight).toBeLessThan(0.55);
+    run(subject, 0.4);
+    expect(subject.layers).toHaveLength(1);
+  });
+
+  it('chooses among several takes of a gesture, and never the same one twice in a row', () => {
+    const takes = [1, 2, 3].map((take): MotionInfo => ({ id: `wave-${take}`, kind: 'gesture', gesture: 'wave', loop: false, duration: 3 }));
+    let seed = 7;
+    const subject = director([LIBRARY[0]!, ...takes], () => (seed = seed * 16_807 % 2_147_483_647) / 2_147_483_647);
+    const played = Array.from({ length: 40 }, () => {
+      subject.act(action({ gesture: 'wave' }));
+      run(subject, 0.1);
+      return main(subject);
+    });
+    expect(new Set(played).size).toBe(3);
+    played.forEach((take, index) => { expect(take).not.toBe(played[index - 1]); });
+  });
+
+  it('plays the motion she names: once, or for as long as she holds it', () => {
+    const dance: MotionInfo = { id: 'dance', kind: 'gesture', gesture: 'celebrate', loop: true, duration: 4 };
+    const twirl: MotionInfo = { id: 'twirl', kind: 'gesture', gesture: 'celebrate', loop: false, duration: 3 };
+    const subject = director([...LIBRARY, dance, twirl]);
+    subject.act(action({ motion: 'twirl', holdMs: 9000 }));
+    run(subject, 1);
+    expect(main(subject)).toBe('twirl');
+    run(subject, 3);
+    expect(main(subject)).toBe('idle-1');
+    subject.act(action({ motion: 'dance', holdMs: 9000, keepMs: 60_000 }));
+    run(subject, 58);
+    expect(main(subject)).toBe('dance');
+    subject.setTurn('talking');
+    run(subject, 3);
+    expect(main(subject)).toBe('talking-1');
+    subject.act(action({ motion: 'cartwheel' }));
+    run(subject, 0.5);
+    expect(main(subject)).toBe('talking-1');
+  });
+
+  it('does something small now and then while nothing else happens', () => {
+    const fidgets = ['shift', 'stretch', 'look-around'].map((id): MotionInfo => ({ id, kind: 'idle', loop: false, duration: 4 }));
+    const subject = director([...LIBRARY, ...fidgets], Math.random);
+    const begun: string[] = [];
+    const watch = () => { const id = main(subject)!; if (id !== begun.at(-1)) begun.push(id); };
+    run(subject, 300, watch);
+    const small = begun.filter(id => id !== 'idle-1');
+    // A quiet time of 9 to 24 s, and about 4 s for the movement itself.
+    expect(small.length).toBeGreaterThanOrEqual(10);
+    expect(small.length).toBeLessThanOrEqual(24);
+    small.forEach((id, index) => { expect(id).not.toBe(small[index - 1]); });
+
+    subject.setTurn('listening');
+    run(subject, 5);
+    begun.length = 0;
+    run(subject, 120, watch);
+    expect(begun).toEqual(['listening-1']);
+    subject.setTurn('idle');
+    subject.act(action({ pose: 'idle', holdMs: 9000, keepMs: 600_000 }));
+    run(subject, 5);
+    begun.length = 0;
+    run(subject, 120, watch);
+    expect(begun).toEqual(['idle-1']);
   });
 
   it('acts out a feeling with the whole body only when the action says so', () => {
@@ -134,7 +199,7 @@ describe('director', () => {
   it('plays the gesture first when an action asks for a gesture and the mood pose', () => {
     const subject = director();
     subject.act(action({ gesture: 'wave', expression: 'joy', pose: 'mood', intensity: 0.5, holdMs: 9000 }));
-    run(subject, 2.9);
+    run(subject, 2.7);
     expect(main(subject)).toBe('gesture-wave');
     run(subject, 0.3);
     expect(main(subject)).toBe('mood-joy');
@@ -153,6 +218,26 @@ describe('director', () => {
     expect(main(subject)).toBe('mood-anger');
     expect([...subject.moods.weights().keys()]).toEqual(['anger']);
     expect([subject.act(chosen), subject.act(automatic)]).toEqual([false, false]);
+  });
+
+  it('holds a face, her ears and her tail for as long as she wants to', () => {
+    const subject = director();
+    subject.act(action({ expression: 'love', intensity: 1, ears: 'droop', tail: 'curl', holdMs: 30_000, keepMs: 90_000 }));
+    run(subject, 89);
+    expect(subject.moods.weights()).toEqual(new Map([['love', 1]]));
+    expect(subject.wish).toEqual({ ears: 'droop', tail: 'curl', twitches: 0 });
+    run(subject, 2);
+    expect(subject.moods.weights().size).toBe(0);
+    expect(subject.wish).toEqual({ ears: null, tail: null, twitches: 0 });
+  });
+
+  it('counts a twitch once, also when a connection that came back brings the action again', () => {
+    const subject = director();
+    const twitch = action({ ears: 'twitch' });
+    subject.act(twitch);
+    subject.act(action());
+    expect(subject.act(twitch)).toBe(false);
+    expect(subject.wish).toEqual({ ears: null, tail: null, twitches: 1 });
   });
 
   it('keeps how she feels on her face, more lightly, and returns to it from what she chose', () => {
@@ -247,9 +332,9 @@ describe('director', () => {
     run(subject, 1);
     subject.addMotion(LIBRARY[0]!);
     subject.dropMotion('standing');
-    run(subject, 0.2);
+    run(subject, 0.5);
     expect(subject.layers.map(layer => layer.motion.id)).toEqual(['standing', 'idle-1']);
-    run(subject, 0.3);
+    run(subject, 0.5);
     expect(subject.layers).toMatchObject([{ motion: { id: 'idle-1' }, weight: 1 }]);
   });
 

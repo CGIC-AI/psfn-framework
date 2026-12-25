@@ -7,7 +7,7 @@ import {
 } from 'react';
 import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
 import type { TurnState } from '../lib/embodiment/director.js';
-import type { QualityChoice } from '../lib/embodiment/quality.js';
+import type { StageScene } from '../lib/embodiment/scene.js';
 import {
   AVATAR_REGION_GESTURES,
   LONG_PRESS_MS,
@@ -63,10 +63,11 @@ interface LocalReaction {
 export interface BodyInputs {
   /** Her own avatar, or a file from this device. */
   readonly avatar: OwnAvatar | File | null;
-  readonly quality: QualityChoice;
+  readonly scene: StageScene;
   readonly turn: TurnState;
   readonly movements: readonly EmbodimentActionPayload[];
   readonly voice: AnalyserNode | null;
+  readonly onScene: (change: Partial<StageScene>) => void;
   /** Told whenever she comes into sight here or leaves it. */
   readonly onShown: (shown: boolean) => void;
 }
@@ -283,10 +284,10 @@ export function AvatarView({
             />
           </span>
         </div> : body && avatar ? opened && (
-          <CompanionStage avatar={avatar} label={label} active={active} animated={animated} quality={body.quality}
+          <CompanionStage avatar={avatar} label={label} active={active} animated={animated} scene={body.scene}
             turn={body.turn} movements={body.movements}
             touch={reaction} voice={body.voice}
-            onShown={body.onShown} onTouch={touchBody} onOtherAppearance={onChooseAppearance} />
+            onScene={body.onScene} onShown={body.onShown} onTouch={touchBody} onOtherAppearance={onChooseAppearance} />
         ) : (
           <div className="avatar-no-model">
             <span className="avatar-initial" aria-hidden>{label.trim().charAt(0).toUpperCase()}</span>

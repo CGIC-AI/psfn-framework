@@ -1,12 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ConfirmationQueue, composeConfirmationQueueObservers } from './confirmation-queue.js';
-import { createConfirmationEscalationObserver } from './confirmation-escalation-producer.js';
+import {
+  closeAbandonedConfirmationEscalations,
+  createConfirmationEscalationObserver,
+} from './confirmation-escalation-producer.js';
 import { createInMemoryHumanEscalationLedger } from '../../shared/escalation/memory-ledger.js';
 import {
   createHumanEscalationControlPlane,
+  resolveHumanEscalation,
   type HumanEscalationRoutingPolicy,
 } from '../../shared/escalation/control-plane.js';
-import type { HumanEscalationLedgerPort } from '../../shared/escalation/contracts.js';
+import {
+  HUMAN_ESCALATION_LIMITS,
+  type HumanEscalationKind,
+  type HumanEscalationLedgerPort,
+} from '../../shared/escalation/contracts.js';
 
 const NOW_MS = 1_800_000_000_000;
 const COMPANION_ID = '11111111-1111-4111-8111-111111111111';
@@ -198,5 +206,91 @@ describe('confirmation queue escalation producer', () => {
     expect(all.filter(row => row.dedupeKey === id)).toHaveLength(1);
     expect(all).toHaveLength(2);
     expect(first?.raiseCount).toBe(1);
+  });
+});
+
+describe('confirmation escalations an earlier gateway left behind', () => {
+  async function leftOpen(
+    ledger: HumanEscalationLedgerPort,
+    kind: HumanEscalationKind,
+    dedupeKey: string,
+  ): Promise<string> {
+    const record = await ledger.openOrReopen({
+      kind,
+      severity: 'warning',
+      owner: { kind: 'companion', companionId: COMPANION_ID },
+      dedupeKey,
+      idempotencyKey: `${dedupeKey}.1`,
+      sourceRef: dedupeKey,
+      labels: [kind],
+      evidence: {},
+      detailPath: '/confirmations',
+      raisedAtMs: NOW_MS - 60_000,
+    });
+    return record.escalationId;
+  }
+
+  it('closes them, and leaves other kinds and earlier answers as they are', async () => {
+    const ledger = createInMemoryHumanEscalationLedger();
+    const open = await leftOpen(ledger, 'operator_confirmation', 'left-open');
+    const acknowledged = await leftOpen(ledger, 'operator_confirmation', 'left-acknowledged');
+    const answered = await leftOpen(ledger, 'operator_confirmation', 'answered');
+    const quarantine = await leftOpen(ledger, 'cogsec_quarantine', 'held-item');
+    await resolveHumanEscalation(ledger, {
+      escalationId: acknowledged,
+      state: 'acknowledged',
+      reason: 'investigating',
+      actor: 'operator',
+      resolvedAtMs: NOW_MS - 30_000,
+    });
+    await resolveHumanEscalation(ledger, {
+      escalationId: answered,
+      state: 'resolved',
+      reason: 'handled',
+      actor: 'operator',
+      resolvedAtMs: NOW_MS - 30_000,
+    });
+
+    await closeAbandonedConfirmationEscalations({ ledger, now: () => NOW_MS });
+
+    const nobodyCanAnswer = {
+      state: 'resolved',
+      resolution: { reason: 'not_actionable', actor: 'system', resolvedAtMs: NOW_MS },
+    };
+    expect(await ledger.getById(open)).toMatchObject(nobodyCanAnswer);
+    expect(await ledger.getById(acknowledged)).toMatchObject(nobodyCanAnswer);
+    expect(await ledger.getById(answered))
+      .toMatchObject({ resolution: { reason: 'handled', actor: 'operator' } });
+    expect(await ledger.getById(quarantine)).toMatchObject({ state: 'open' });
+  });
+
+  it('closes more of them than one page of the ledger holds', async () => {
+    const ledger = createInMemoryHumanEscalationLedger();
+    for (let index = 0; index <= HUMAN_ESCALATION_LIMITS.maxListLimit; index += 1) {
+      await leftOpen(ledger, 'operator_confirmation', `left-${String(index)}`);
+    }
+
+    await closeAbandonedConfirmationEscalations({ ledger, now: () => NOW_MS });
+
+    expect(await ledger.countByState()).toMatchObject({
+      open: 0,
+      resolved: HUMAN_ESCALATION_LIMITS.maxListLimit + 1,
+    });
+  });
+
+  it('does not keep the gateway from starting when the ledger fails', async () => {
+    const warn = vi.fn();
+    const ledger: HumanEscalationLedgerPort = {
+      ...createInMemoryHumanEscalationLedger(),
+      list: () => Promise.reject(new Error('ledger unreachable')),
+    };
+
+    await closeAbandonedConfirmationEscalations({
+      ledger,
+      now: () => NOW_MS,
+      logger: { info: () => undefined, warn },
+    });
+
+    expect(warn).toHaveBeenCalledOnce();
   });
 });

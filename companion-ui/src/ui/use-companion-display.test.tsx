@@ -133,12 +133,43 @@ describe('reading replies aloud', () => {
 
   it('is nothing the next person inherits', () => {
     const { result, rerender } = device('person-one');
-    act(() => result.current.setReadAloud(true));
+    act(() => { result.current.setReadAloud(true); result.current.setScene({ shot: 'full' }); });
     // Another login in the same browser, without this page having seen the first one end.
-    expect(device('person-two').result.current.readAloud).toBe(false);
+    expect(device('person-two').result.current).toMatchObject({ readAloud: false, scene: { shot: 'bust' } });
     rerender({ who: null });
     rerender({ who: 'person-one' });
-    expect(result.current.readAloud).toBe(false);
+    expect(result.current).toMatchObject({ readAloud: false, scene: { shot: 'bust' } });
     expect(localStorage).toHaveLength(0);
+  });
+});
+
+describe('how somebody likes to see her', () => {
+  beforeEach(() => { localStorage.clear(); });
+  const device = (person: string | null | undefined, companion = 'companion-one') => renderHook(
+    ({ who }: { who: string | null | undefined }) => useCompanionDisplay(companion, true, who),
+    { initialProps: { who: person } },
+  );
+
+  it('is remembered on this device, for every companion', () => {
+    const first = device('person-one');
+    expect(first.result.current.scene).toEqual({ shot: 'bust', quality: 'auto' });
+    act(() => { first.result.current.setScene({ shot: 'knees' }); first.result.current.setScene({ quality: 'high' }); });
+    first.unmount();
+    const { result, rerender } = device(undefined, 'companion-two');
+    expect(result.current.scene).toEqual({ shot: 'bust', quality: 'auto' });
+    rerender({ who: 'person-one' });
+    expect(result.current.scene).toEqual({ shot: 'knees', quality: 'high' });
+  });
+
+  it('lasts until the page is closed while nobody is signed in', () => {
+    const { result } = device(null);
+    act(() => { result.current.setScene({ shot: 'full' }); });
+    expect(result.current.scene.shot).toBe('full');
+    expect(localStorage).toHaveLength(0);
+  });
+
+  it.each(['{', '7', '{"owner":"person-one","shot":"moon","quality":["high"]}', '{"shot":"full"}'])('starts afresh where %s was kept', (kept) => {
+    localStorage.setItem('companion-ui.scene', kept);
+    expect(device('person-one').result.current.scene).toEqual({ shot: 'bust', quality: 'auto' });
   });
 });

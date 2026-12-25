@@ -60,6 +60,8 @@ interface Cluster {
   idleMs: number;
   /** Null: the server does not offer the durable thread (the Hub path). */
   history: HistoryRow[] | null;
+  /** What any companion of the cluster waits for, as `/v1/fleet-auth/approvals` lists it. */
+  approvals: Record<string, unknown>[];
   reply(content: string, companion: string): string | null;
 }
 
@@ -71,7 +73,7 @@ async function attachCluster(page: Page, initial: Partial<Cluster> = {}) {
   /** For every `session.configure`, whether the page wants to hear what her body does. */
   const bodyShown: boolean[] = [];
   const cluster: Cluster = {
-    available: true, provider: 'discord', idleMs: 3600_000, history: null,
+    available: true, provider: 'discord', idleMs: 3600_000, history: null, approvals: [],
     reply: (content, companion) => `Reply from ${companion}: ${content}`, ...initial,
   };
   let signedIn = true;
@@ -94,7 +96,7 @@ async function attachCluster(page: Page, initial: Partial<Cluster> = {}) {
         { companionId: CANOPY, displayName: 'Canopy', websocketPath: pathFor(CANOPY) },
         { companionId: MEADOW, displayName: 'Meadow', websocketPath: pathFor(MEADOW) },
       ] }; break;
-      case '/v1/fleet-auth/approvals': body = { schemaVersion: 1, approvals: [] }; break;
+      case '/v1/fleet-auth/approvals': body = { schemaVersion: 1, approvals: cluster.approvals }; break;
       case '/v1/fleet-auth/logout':
         signedIn = false;
         await route.fulfill({ status: 204, headers: { 'Cache-Control': 'no-store' } });
@@ -200,13 +202,17 @@ test('loads a local VRM for one companion and clears it for another companion an
   await expect(page.getByText('canopy.vrm', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Close Settings' }).click();
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toBeEnabled();
+  // A phone has room for one button, which opens the others.
+  await expect(page.getByRole('button', { name: 'Full body', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Framing', exact: true }).click();
+  await page.getByRole('button', { name: 'Full body', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Full body', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('img', { name: /^Canopy in 3D/ })).toBeVisible();
   await page.getByRole('button', { name: 'Thread', exact: true }).click();
   await selectCompanion(page, 'Meadow');
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Meadow', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Framing', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
   await page.getByRole('button', { name: 'Log out', exact: true }).click();
   await expect(page.getByLabel('Partner authority')).toContainText('Signed out');
@@ -221,7 +227,7 @@ test('shows a companion’s own body without any setup, and a local file only in
   const { sockets } = await attachCluster(page);
   await expect.poll(() => avatar.asked).toEqual([`/v1/companions/${CANOPY}/avatar/manifest.json`]);
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Bust', exact: true })).toBeEnabled();
   const body = page.getByRole('img', { name: /^Canopy in 3D/ });
   await expect(body).toBeVisible();
   await page.mouse.click(640, 180);
@@ -241,7 +247,7 @@ test('shows a companion’s own body without any setup, and a local file only in
   await page.getByRole('button', { name: 'Remove model', exact: true }).click();
   await expect(page.getByRole('button', { name: '3D model', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Close Settings' }).click();
-  await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Bust', exact: true })).toBeEnabled();
 
   await selectCompanion(page, 'Meadow');
   await expect(page.getByRole('heading', { name: 'Meadow', exact: true })).toBeVisible();
@@ -295,7 +301,7 @@ test('never shows a body that arrived damaged, and gets it on the next try', asy
   await expect(page.getByRole('button', { name: 'Choose another appearance', exact: true })).toBeVisible();
   avatar.damage(false);
   await page.getByRole('button', { name: 'Try again', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Bust', exact: true })).toBeEnabled();
 });
 
 test('keeps words and drawn sprites on a device without 3D', async ({ page }) => {
@@ -479,6 +485,23 @@ test('offers Stop for a typed spoken reply and keeps the chat when synthesis fai
   await page.waitForTimeout(750);
   await expect(page.getByText('Reply from Canopy: Tell me a story', { exact: true })).toBeVisible();
   expect(sockets.get(CANOPY)).toBe(socket);
+});
+
+test('keeps the requests of other companions out of the chat and in the companion chooser', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { frames } = await attachCluster(page, { approvals: [{
+    companionId: MEADOW, companionDisplayName: 'Meadow', id: 'from-meadow', title: 'Remove a note', redactedContext: 'A bounded request',
+    sourceSystem: 'tool-access', attribution: { parentId: MEADOW, parentLabel: 'Meadow' }, action: 'read', scope: 'workspace',
+    reason: 'Review requested', grantMode: { kind: 'once' }, requestedAt: new Date().toISOString(), status: 'pending',
+  }] });
+  const chooser = page.getByRole('button', { name: 'Choose a companion', exact: true });
+  await expect(chooser.locator('.companion-approval-badge')).toHaveText('1');
+  await expect(page.locator('.approval-toast')).toHaveCount(0);
+  await chooser.click();
+  await page.locator('.companion-selector .approval-toast').getByRole('button', { name: 'Deny', exact: true }).click();
+  await expect.poll(() => frames.find(frame => frame.resource === 'confirmations.resolve')).toEqual({
+    companionId: MEADOW, resource: 'confirmations.resolve', body: { id: 'from-meadow', decision: 'deny' },
+  });
 });
 
 test('keeps every approval actionable on a phone while a voice notice is visible', async ({ page }) => {

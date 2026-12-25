@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
 import { AvatarSource, showAvatar } from '../lib/embodiment/avatar-source.js';
@@ -13,7 +13,8 @@ const show = vi.mocked(showAvatar);
 
 const stageHandle = () => ({
   deviceClass: vi.fn(() => 'phone' as const), load: vi.fn(async () => undefined), addMotions: vi.fn(async () => undefined),
-  setTurn: vi.fn(), act: vi.fn(() => true), react: vi.fn(() => true), setSpeech: vi.fn(), setView: vi.fn(), resetView: vi.fn(),
+  setTurn: vi.fn(), act: vi.fn(() => true), react: vi.fn(() => true), setSpeech: vi.fn(), setShot: vi.fn(),
+  visibleShot: vi.fn(() => 'bust' as const), resetView: vi.fn(),
   setPaused: vi.fn(), setStill: vi.fn(), dispose: vi.fn(),
 }) satisfies EmbodimentStage;
 /** The stage that the component builds next, and what it tells the component. */
@@ -27,32 +28,41 @@ const movement: EmbodimentActionPayload = {
   id: 'one', provenance: 'automatic', expression: 'joy', intensity: 1, holdMs: 1000, timestamp: '2026-01-01T00:00:00.000Z',
 };
 const props = {
-  avatar: new File(['a model'], 'nova.vrm'), label: 'Nova', active: true, animated: true, quality: 'auto', turn: 'idle',
-  movements: [], touch: null, voice: null, onShown: vi.fn(), onTouch: vi.fn(() => true), onOtherAppearance: vi.fn(),
+  avatar: new File(['a model'], 'nova.vrm'), label: 'Nova', active: true, animated: true, scene: { shot: 'bust', quality: 'auto' }, turn: 'idle',
+  movements: [], touch: null, voice: null, onScene: vi.fn(), onShown: vi.fn(), onTouch: vi.fn(() => true), onOtherAppearance: vi.fn(),
 } as const;
 
 beforeEach(() => {
   engine.create.mockReset();
   props.onShown.mockReset();
+  props.onScene.mockReset();
   show.mockReset();
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('her body on the page', () => {
-  it('hands on what the conversation knows, and offers two views', async () => {
+  it('hands on what the conversation knows, and offers five shots of her', async () => {
     const { stage } = nextStage();
     const view = render(<CompanionStage {...props} />);
     expect(view.getByRole('status').textContent).toContain('Nova is on the way');
-    const portrait = await view.findByRole('button', { name: 'Show the whole figure' });
+    const shots = await view.findByRole('group', { name: 'How much of the companion to show' });
+    expect(within(shots).getAllByRole('button').map(button => [button.getAttribute('aria-label'), button.getAttribute('aria-pressed')])).toEqual([
+      ['Shoulders and up', 'false'], ['Bust', 'true'], ['Half body', 'false'], ['Three-quarter body', 'false'], ['Full body', 'false'],
+    ]);
     expect(stage.load).toHaveBeenCalledWith({ data: props.avatar, deviceClass: 'phone' }, expect.any(AbortSignal));
     expect(view.queryByRole('status')).toBeNull();
     // The picture may stand a moment before its effects have run.
-    await waitFor(() => { expect(stage.setView).toHaveBeenLastCalledWith('portrait', { top: 0, bottom: 0 }); });
-    fireEvent.click(portrait);
-    expect(stage.setView).toHaveBeenLastCalledWith('full', { top: 0, bottom: 0 });
-    fireEvent.click(view.getByRole('button', { name: 'Reset view' }));
+    await waitFor(() => { expect(stage.setShot).toHaveBeenLastCalledWith('bust', { top: 0, bottom: 0 }); });
+    fireEvent.click(view.getByRole('button', { name: 'Full body' }));
+    expect(props.onScene).toHaveBeenCalledExactlyOnceWith({ shot: 'full' });
+    view.rerender(<CompanionStage {...props} scene={{ shot: 'full', quality: 'auto' }} />);
+    expect(stage.setShot).toHaveBeenLastCalledWith('full', { top: 0, bottom: 0 });
+    expect(stage.resetView).not.toHaveBeenCalled();
+    // The shot she is in already brings a turned camera back.
+    fireEvent.click(view.getByRole('button', { name: 'Full body' }));
     expect(stage.resetView).toHaveBeenCalledOnce();
+    expect(props.onScene).toHaveBeenCalledOnce();
     expect(props.onShown).toHaveBeenCalledExactlyOnceWith(true);
 
     const voice = {} as AnalyserNode;
@@ -75,7 +85,7 @@ describe('her body on the page', () => {
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
     const turnPage = (away: boolean) => { hidden.mockReturnValue(away); fireEvent(document, new Event('visibilitychange')); };
     const view = render(<CompanionStage {...props} />);
-    await view.findByRole('button', { name: 'Show the whole figure' });
+    await view.findByRole('button', { name: 'Bust' });
     await waitFor(() => { expect(props.onShown).toHaveBeenLastCalledWith(false); });
     expect(props.onShown).not.toHaveBeenCalledWith(true);
     turnPage(false);
@@ -96,7 +106,7 @@ describe('her body on the page', () => {
       await new Promise<void>((resolve) => { arrive = resolve; });
     });
     const avatar = own();
-    const view = render(<CompanionStage {...props} avatar={avatar} quality="light" movements={[movement]} />);
+    const view = render(<CompanionStage {...props} avatar={avatar} scene={{ shot: 'bust', quality: 'light' }} movements={[movement]} />);
     await waitFor(() => { expect(view.getByRole('progressbar').getAttribute('value')).toBe('42'); });
     expect(show).toHaveBeenCalledWith(stage, avatar.source, avatar.manifest, expect.objectContaining({ quality: 'light' }));
     expect([stage.act, props.onShown].map(({ mock }) => mock.calls)).toEqual([[], []]);
@@ -137,7 +147,7 @@ describe('her body on the page', () => {
     expect(props.onOtherAppearance).toHaveBeenCalledOnce();
     nextStage();
     fireEvent.click(view.getByRole('button', { name: 'Try again' }));
-    await view.findByRole('button', { name: 'Reset view' });
+    await view.findByRole('button', { name: 'Bust' });
     expect(view.queryByRole('alert')).toBeNull();
   });
 
@@ -163,11 +173,11 @@ describe('her body on the page', () => {
   it('survives an interruption of the graphics card, and says so when it does not', async () => {
     const { tell } = nextStage();
     const view = render(<CompanionStage {...props} />);
-    await view.findByRole('button', { name: 'Reset view' });
+    await view.findByRole('button', { name: 'Bust' });
     act(() => { tell().onInterrupted?.(true); });
     expect(view.getByRole('status').textContent).toContain('interrupted');
     act(() => { tell().onInterrupted?.(false); });
-    expect(view.getByRole('button', { name: 'Reset view' })).toBeTruthy();
+    expect(view.getByRole('button', { name: 'Bust' })).toBeTruthy();
     expect(props.onShown.mock.calls).toEqual([[true], [false], [true]]);
     act(() => { tell().onFailed?.(new AvatarModelError('The 3D view was interrupted.')); });
     expect(view.getByRole('alert').textContent).toContain('The 3D view was interrupted.');
@@ -184,7 +194,7 @@ describe('her body on the page', () => {
     expect(view.getByRole('status').textContent).toContain('interrupted');
     expect(props.onShown).not.toHaveBeenCalled();
     act(() => { tell().onInterrupted?.(false); });
-    expect(view.getByRole('button', { name: 'Reset view' })).toBeTruthy();
+    expect(view.getByRole('button', { name: 'Bust' })).toBeTruthy();
     expect(props.onShown).toHaveBeenCalledExactlyOnceWith(true);
   });
 

@@ -3,11 +3,16 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  EMBODIMENT_BACKDROPS,
+  EMBODIMENT_EARS,
   EMBODIMENT_EXPRESSIONS,
   EMBODIMENT_GAZES,
   EMBODIMENT_GESTURES,
   EMBODIMENT_HOLD_MS,
+  EMBODIMENT_KEEP_MS,
+  EMBODIMENT_LIGHTS,
   EMBODIMENT_POSES,
+  EMBODIMENT_TAILS,
   parseEmbodimentAction,
 } from './embodiment-action.js';
 
@@ -21,6 +26,11 @@ const ACTION = {
   pose: 'mood',
   holdMs: 6_000,
   timestamp: '2026-01-02T03:04:05.000Z',
+};
+
+/** Fields that came after the first release. A screen of that release drops them. */
+const NEWER = {
+  ears: 'up', tail: 'wag', motion: 'stretch-1', backdrop: 'apartment', light: 'sunset', keepMs: 600_000,
 };
 
 describe('embodiment.action contract', () => {
@@ -38,6 +48,15 @@ describe('embodiment.action contract', () => {
     expect(EMBODIMENT_GAZES).toEqual(['partner', 'away', 'down', 'up', 'wander']);
     expect(EMBODIMENT_POSES).toEqual(['mood', 'listening', 'thinking', 'idle']);
     expect(EMBODIMENT_HOLD_MS).toEqual({ shortest: 500, longest: 30_000 });
+    expect(EMBODIMENT_EARS).toEqual(['up', 'back', 'flat', 'droop', 'twitch']);
+    expect(EMBODIMENT_TAILS).toEqual(['sway', 'swish', 'wag', 'curl', 'up', 'low', 'still']);
+    expect(EMBODIMENT_BACKDROPS).toEqual(['apartment', 'studio']);
+    expect(EMBODIMENT_LIGHTS).toEqual(['day', 'sunset', 'evening', 'night']);
+    expect(EMBODIMENT_KEEP_MS).toEqual({ shortest: 30_001, longest: 3_600_000 });
+  });
+
+  it('carries what came later in fields of its own', () => {
+    expect(parseEmbodimentAction({ ...ACTION, ...NEWER })).toEqual({ ...ACTION, ...NEWER });
   });
 
   it('rebuilds the payload from the whitelist and drops everything else', () => {
@@ -74,13 +93,22 @@ describe('embodiment.action contract', () => {
     ['too short a hold', { ...ACTION, holdMs: 499 }],
     ['too long a hold', { ...ACTION, holdMs: 30_001 }],
     ['a fractional hold', { ...ACTION, holdMs: 1_000.5 }],
+    ['unknown ears', { ...ACTION, ears: 'sideways' }],
+    ['an unknown tail', { ...ACTION, tail: 'gone' }],
+    ['a motion that is a sentence', { ...ACTION, motion: 'private words' }],
+    ['a motion that is a path', { ...ACTION, motion: '../manifest' }],
+    ['an unknown backdrop', { ...ACTION, backdrop: 'picture' }],
+    ['an unknown light', { ...ACTION, light: 'red' }],
+    ['a long hold that fits the short field', { ...ACTION, keepMs: 30_000 }],
+    ['a hold of more than an hour', { ...ACTION, keepMs: 3_600_001 }],
+    ['a fractional long hold', { ...ACTION, keepMs: 40_000.5 }],
     // Date.parse accepts comments in brackets, which would carry free text.
     ['a timestamp with words in it', { ...ACTION, timestamp: '2 Jan 2026 03:04:05 (private words)' }],
   ])('refuses %s', (_label, value) => {
     expect(() => parseEmbodimentAction(value)).toThrow(/embodiment\.action/u);
   });
 
-  it.each(['embodiment-action', 'avatar-manifest'])('lets the browser import %s: no server module in its import graph', (contract) => {
+  it.each(['embodiment-action', 'avatar-manifest', 'companion-screen'])('lets the browser import %s: no server module in its import graph', (contract) => {
     const seen = new Set<string>();
     const outside: string[] = [];
     const visit = (file: string): void => {

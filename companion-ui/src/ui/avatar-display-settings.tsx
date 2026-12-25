@@ -39,7 +39,7 @@ export function AvatarDisplaySettings({ display, label }: {
           <p className="avatar-file-label" id={qualityId}>Picture quality</p>
           <div className="appearance-options" role="group" aria-labelledby={qualityId}>
             {(['auto', 'high', 'light'] as const).map((choice: QualityChoice) => (
-              <button type="button" key={choice} aria-pressed={display.quality === choice} onClick={() => display.setQuality(choice)}>
+              <button type="button" key={choice} aria-pressed={display.scene.quality === choice} onClick={() => display.setScene({ quality: choice })}>
                 {{ auto: 'Auto', high: 'High', light: 'Light' }[choice]}
               </button>
             ))}

@@ -78,6 +78,7 @@ import {
 import {
   createMemoryExtractionAutomataRunPort,
   memoryExtractionTurnRunId,
+  MEMORY_EXTRACTION_ORCHESTRATION_FAILURE,
   MEMORY_EXTRACTION_PREEMPTED_FAILURE,
   resolveMemoryExtractionDerivationRunId,
 } from './memory-extraction-automata-run.js';
@@ -652,7 +653,7 @@ export async function runExtractionOrchestration(
           lifecycleState: 'failed',
           outcome: 'blocked',
           stateReason: 'memory_extraction_failed',
-          failureReason: 'orchestration_failure',
+          failureReason: MEMORY_EXTRACTION_ORCHESTRATION_FAILURE,
           resultKind: 'none',
         });
       } catch (runError) {

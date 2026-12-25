@@ -674,7 +674,8 @@ export class PostgresAutomataBusStore {
 
   /**
    * The outcomes of the asked clusters. The reviewer stops at a damaged outcome
-   * of any cluster and at any event of a newer release, so those come along.
+   * document of any cluster and at any event of a newer release, so those come
+   * along.
    */
   async readReviewOutcomes(input: AutomataBusReviewOutcomeReadScope): Promise<AutomataBusEvent[]> {
     const { source, statuses, clusterIds, ...scope } = input;

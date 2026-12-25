@@ -182,15 +182,18 @@ newer release (a later schema generation or an unsupported `mustUnderstand`
 feature). An event of a newer release refuses every append behind it, because it
 may have changed the lineage in a way this release cannot see. Stored events
 never change, so a store remembers up to which `sequence` it understood every
-event and asks only about later ones. An append does not check old events again;
-damage done to them by hand shows up in the reads.
+event and asks only about later ones. No index answers the last two questions:
+the database walks the ledger for every relation and for the first append of a
+process. An append does not check old events again; damage done to them by hand
+is noticed by whoever reads them.
 
 Reads ask for what they need, however long the ledger is: `readRunHistory` for
 the events of one run, `readVisibleEventById` for one event, `readReviewOutcomes`
 for the reviewer outcomes of some clusters. The last one also returns every
-damaged outcome and every event of a newer release, so the reviewer still stops
-at those. `readHistory` returns and validates the whole visible ledger; in
-production only the custody check around a purge needs that.
+outcome whose document is damaged and every event of a newer release, so the
+reviewer still stops at those. `readHistory` returns and validates the whole
+visible ledger; in production only the custody check around a purge does that,
+so nothing else notices damage to an event that nobody asks for.
 
 Readiness is asserted before runtime construction
 (`assertAutomataBusPostgresReady`): all required relations must exist with

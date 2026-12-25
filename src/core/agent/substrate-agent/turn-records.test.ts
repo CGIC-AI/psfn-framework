@@ -2022,6 +2022,14 @@ describe('what a turn that somebody ended had done with her tools', () => {
     ])).toBe('That turn was cut short. By then you had used: diary, mail (failed), lamp (unfinished). What this did stays done.');
   });
 
+  it('leaves out the calls that never began, because somebody stopped her before or one before them failed', () => {
+    const unstarted = (name: string, details: object) => fromAny<AgentMessage, unknown>({ ...result(name, true), ...details });
+    expect(noteWorkOfCalledOffTurn([
+      calls('diary', 'mail', 'lamp', 'shop'), result('diary'),
+      unstarted('mail', { details: { isError: true, notStarted: true } }), unstarted('lamp', { outcome: 'dependency_skip' }), result('shop', true),
+    ])).toBe('That turn was cut short. By then you had used: diary, shop (failed). What this did stays done.');
+  });
+
   it('names what a script of hers called, not the script, also where it broke off', () => {
     const script = (isError: boolean, innerCalls: unknown[]) => [calls('execute'), fromAny<AgentMessage, unknown>({
       ...result('execute', isError), details: { innerCalls },

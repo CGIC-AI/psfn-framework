@@ -135,6 +135,13 @@ describe('tool outcome final-response conformance', () => {
       responseText: 'Done, I saved it.',
       turnMessages: [namedToolResult('embody', 'success'), namedToolResult('memory', 'validation_rejection')],
     })).toBe(true);
+    // Where it is all she did, "Done!" can be about nothing else.
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      responseText: 'Done!', turnMessages: [namedToolResult('embody', 'validation_rejection')],
+    })).toBe(true);
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      responseText: 'Done!', turnMessages: [namedToolResult('embody', 'validation_rejection'), namedToolResult('embody', 'success')],
+    })).toBe(false);
     // Asked for by name it is what the claim is about.
     expect(rejectsUnconfirmedToolExecutionClaim({
       requestText: 'Call embody exactly once.', activeToolNames: ['embody'],

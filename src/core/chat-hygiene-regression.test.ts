@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { PromptComposer } from './identity/prompt-composer.js';
 import {
-  buildRuntimeDatetimeAnchorRetryPrompt,
   buildRuntimeDatetimeContradictionSystemNote,
+  buildRuntimeDatetimeCorrectionNote,
   detectRuntimeDatetimeContradiction,
 } from './agent/substrate-agent/runtime-datetime-contradiction-guard.js';
 import {
@@ -343,11 +343,8 @@ describe('Sprint 8 chat hygiene regressions', () => {
       matchedSignals: ['clock_is_off', 'cannot_be_right', 'are_you_sure'],
     });
 
-    expect(buildRuntimeDatetimeAnchorRetryPrompt('Base system prompt')).toContain(
-      '<runtime_datetime_guard>',
-    );
-    expect(buildRuntimeDatetimeAnchorRetryPrompt('Base system prompt')).toContain(
-      'The runtime current_datetime block is authoritative for this turn.',
+    expect(buildRuntimeDatetimeCorrectionNote().content).toContain(
+      'The runtime current_datetime block is authoritative for this turn',
     );
     expect(buildRuntimeDatetimeContradictionSystemNote()).toContain(
       'previous assistant response still disputed the authoritative runtime current_datetime anchor',

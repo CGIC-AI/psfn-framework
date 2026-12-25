@@ -96,12 +96,14 @@ export function extractResponseText(input: {
  * one whose tool results it goes on from. A page shows and speaks her words
  * while she writes them, so what she says before a gesture is part of what she
  * said. A message that was corrected is not: its correction comes from a note,
- * and a notice of the runtime follows it directly.
+ * and a notice of the runtime follows it directly. `shown` tells what of a
+ * message a reader has seen, for a reply that breaks off.
  */
 export function extractWholeReplyText(input: {
   messages: readonly unknown[];
   upperBoundExclusive?: number;
   logger: AgentStateRuntimeLogger;
+  shown?: (text: string) => string;
 }): string {
   const messages = input.messages as readonly { role: string }[];
   const latest = getLatestAssistantMessage(messages, input.upperBoundExclusive);
@@ -119,5 +121,6 @@ export function extractWholeReplyText(input: {
       .join(''));
     index -= 1;
   }
-  return parts.filter(part => part.trim().length > 0).join('\n\n');
+  const { shown = part => part } = input;
+  return parts.map(shown).filter(part => part.trim().length > 0).join('\n\n');
 }

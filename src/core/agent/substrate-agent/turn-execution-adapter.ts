@@ -163,7 +163,7 @@ interface TurnExecutionAdapterCallbacks {
     templateVariables?: Record<string, string>,
   ) => string | null;
   resolveContextWindow: () => number;
-  extractResponseText: () => string;
+  extractResponseText: (shown?: (text: string) => string) => string;
   getLatestAssistantMessage: () => AssistantMessage | null;
 }
 
@@ -504,7 +504,7 @@ export function createTurnExecutionRuntimeAdapter(
     ),
     clearActiveTurnContext: () => options.turnSupportRuntime.clearActiveTurnContext(),
     setActiveTurnCorrelation: (correlation) => options.turnSupportRuntime.setActiveTurnCorrelation(correlation),
-    extractResponseText: () => options.callbacks.extractResponseText(),
+    extractResponseText: shown => options.callbacks.extractResponseText(shown),
     getLatestAssistantMessage: () => options.callbacks.getLatestAssistantMessage(),
     accumulateTurnUsage: (messages) => options.turnSupportRuntime.accumulateTurnUsage(messages),
     recordToolObservations: (

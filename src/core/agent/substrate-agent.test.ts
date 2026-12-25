@@ -3883,10 +3883,9 @@ describe('SubstrateAgent.handleMessage', () => {
     expect(response.metadata.diagnostics?.runtimeContradiction?.matchedSignals).toEqual(
       expect.arrayContaining(['clock_is_off', 'cannot_be_right']),
     );
-    expect(systemPromptOf(agent)).toContain('<runtime_datetime_guard>');
   });
 
-  it('strengthens the runtime anchor on retry and returns the retried answer', async () => {
+  it('names the runtime clock as the one that counts and returns the corrected answer', async () => {
     const config = makeConfig();
     const agent = new SubstrateAgent(
       new EventBus(), makeMockLLMProvider(), makeMockSessionManager(), 'test', config,
@@ -3910,8 +3909,9 @@ describe('SubstrateAgent.handleMessage', () => {
       retrySucceeded: true,
       refusalApplied: false,
     });
-    expect(systemPromptOf(agent)).toContain('runtime current_datetime block is authoritative');
-    expect(systemPromptOf(agent)).toContain('<runtime_datetime_guard>');
+    expect(promptSpy.mock.calls.at(-1)?.[0]).toMatchObject({
+      type: 'systemNote', content: expect.stringContaining('runtime current_datetime block is authoritative'),
+    });
   });
 
   describe('pseudo tool calls written as reply text (psfn-framework-mv4xr)', () => {
@@ -7790,19 +7790,39 @@ describe('a turn that somebody calls off', () => {
     expect(sessionManager.recordTurn.mock.calls[0][0].assistantMessage.content).toBe('I write it down.');
   });
 
+  it('leaves also what she said after a call that she had written as text', async () => {
+    const { agent, sessionManager, written, called } = makeTurn([
+      { words: 'I write it down. <tool_call>garden_ledger({"text":"seeds"})</tool_call>', calls: 'garden_ledger' },
+      { words: 'The box is empty, by the way. We need', hangs: true },
+    ]);
+    runRealPrompt();
+    const turn = agent.handleMessage(makeMessage({ routing: ON_A_PAGE }), undefined, { signal: called.signal });
+    await vi.waitFor(() => { expect(written.join('')).toBe('I write it down. \n\nThe box is empty, by the way. We need'); });
+    called.abort('client_disconnected');
+    agent.abort('msg-1');
+
+    await expect(turn).rejects.toThrow('abort');
+    expect(sessionManager.recordAssistantMessage.mock.calls.map((call: unknown[]) => call[1]))
+      .toEqual(['I write it down. \n\nThe box is empty, by the way. We need —']);
+  });
+
   it.each([
-    ['on a page, which is shown no attempt but the first', { routing: ON_A_PAGE }, 'I write it down.'],
-    ['on another channel', {}, 'It is written, and now —'],
-  ])('leaves what a corrected attempt had done when she is stopped in it %s', async (_where, where, words) => {
-    const script: ScriptedMessage[] = [
-      { words: 'I write it down. <tool_call>garden_ledger({"text":"seeds"})</tool_call>' },
-      { calls: 'garden_ledger' },
-      { words: 'It is written, and now', hangs: true },
-    ];
+    ['on a page, which is shown no attempt but the first', { routing: ON_A_PAGE },
+      'I write it down. <tool_call>garden_ledger({"text":"seeds"})</tool_call>', 'It is written, and now', 'I write it down.'],
+    ['on another channel', {},
+      'I write it down. <tool_call>garden_ledger({"text":"seeds"})</tool_call>', 'It is written, and now', 'It is written, and now —'],
+    ['on another channel, before its first word', {},
+      'I write it down. <tool_call>garden_ledger({"text":"seeds"})</tool_call>', '', 'I write it down.'],
+    ['which was to bring the picture she spoke of', { routing: ON_A_PAGE },
+      "I've attached the image of our garden.", 'It is', "I've attached the image of our garden."],
+    ['which was to doubt no clock', { routing: ON_A_PAGE },
+      'Are you sure you want to go out tonight?', '', 'Are you sure you want to go out tonight?'],
+  ])('leaves what a corrected attempt had done when she is stopped in it %s', async (_where, where, first, last, words) => {
+    const script: ScriptedMessage[] = [{ words: first }, { calls: 'garden_ledger' }, { words: last, hangs: true }];
     const prompts: string[] = [];
     const sessionManager = fromAny<any, unknown>(makeMockSessionManager());
     const agent = new SubstrateAgent(new EventBus(), makeScriptedModel(script, prompts), sessionManager, 'test', makeConfig());
-    agent.registerTool(makeExtendedProbeTool('garden_ledger'), 'core');
+    for (const tool of ['garden_ledger', 'generate_image']) agent.registerTool(makeExtendedProbeTool(tool), 'core');
     const called = new AbortController();
     runRealPrompt();
     runRealPrompt();
@@ -7876,6 +7896,35 @@ describe('a turn that somebody calls off', () => {
       .rejects.toThrow('Request was aborted');
     expect(promptSpy.mock.calls.length).toBe(prompts);
     expect(sessionManager.recordAssistantMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('a reply that is taken for a doubt about the clock', () => {
+  it('is asked for again in the turn that knows what it has done', async () => {
+    const reply = 'Ben knows. Are you sure you want to go out tonight?';
+    const prompts: string[] = [];
+    const sessionManager = fromAny<any, unknown>(makeMockSessionManager());
+    const agent = new SubstrateAgent(new EventBus(), makeScriptedModel([
+      { calls: 'garden_ledger' }, { words: reply }, { words: reply },
+    ], prompts), sessionManager, 'test', makeConfig());
+    agent.registerTool(makeExtendedProbeTool('garden_ledger'), 'core');
+    runRealPrompt();
+    runRealPrompt();
+
+    const response = await agent.handleMessage(makeMessage({ routing: ON_A_PAGE }));
+
+    expect(prompts).toHaveLength(3);
+    for (const known of ['call-garden_ledger', 'Ben knows.', 'Runtime correction']) expect(prompts[2]).toContain(known);
+    expect(response.content).toBe(reply);
+    // All three calls of the model count, and what she did is on record once.
+    expect(response.metadata.inputTokens).toBe(3);
+    expect(sessionManager.recordToolObservation).toHaveBeenCalledOnce();
+    expect(sessionManager.recordTurn.mock.calls[0][0]).toMatchObject({
+      status: 'completed', assistantMessage: { content: reply }, toolCalls: [{ toolName: 'garden_ledger' }],
+    });
+    // The same words again: she had not doubted the clock.
+    expect(response.metadata.diagnostics?.runtimeContradiction).toMatchObject({ retrySucceeded: true });
+    expect(sessionManager.appendContextSystemNote).not.toHaveBeenCalled();
   });
 });
 
@@ -8038,6 +8087,78 @@ describe('what only she was told', () => {
     expect(heard(NOTE).slice(1)).toContain(true);
     expect(heard(REPORT).slice(1)).toContain(true);
     expect(agent.completionNotices.peek('page:anna')).toEqual([]);
+  });
+
+  it('waits for its own conversation when a run is stopped that has run out of time over a picture', async () => {
+    const { agent, note, speaking, heard } = makeRooms([
+      { words: 'Well', hangs: true }, { words: 'Hello Ben.' }, { words: 'Hello Anna.' }, { words: 'I will ask her.' },
+    ]);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      runRealPrompt();
+      const looking = agent.handleMessage({
+        ...anna('anna-1'),
+        attachments: [fromAny({ type: 'image', url: 'data:image/png;base64,aGVsbG8=', name: 'letter.png', contentType: 'image/png' })],
+      });
+      await speaking('Well');
+      await note();
+      await vi.advanceTimersByTimeAsync(120_000);
+      await looking;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    runRealPrompt();
+    await agent.handleMessage(ben('ben-1'));
+    expect(heard(NOTE)).toEqual([false, false]);
+    runRealPrompt();
+    await agent.handleMessage(anna('anna-2'));
+    expect(heard(NOTE)).toContain(true);
+  });
+
+  it.each([
+    ['found her busy', async ({ agent, speaking }: ReturnType<typeof makeRooms>, told: PromiseWithResolvers<void>) => {
+      runRealPrompt();
+      const running = agent.handleMessage(ben('ben-1'));
+      await speaking('Let me tell you');
+      await expect(agent.handleMessage(anna('anna-1'))).rejects.toThrow('Agent is already processing.');
+      told.resolve();
+      await running;
+    }, { words: 'Let me tell you' }],
+    ['was stopped before her first word', async ({ agent, heard }: ReturnType<typeof makeRooms>) => {
+      const called = new AbortController();
+      runRealPrompt();
+      const stopped = agent.handleMessage(anna('anna-1'), undefined, { signal: called.signal });
+      await vi.waitFor(() => { expect(heard(NOTE)).toEqual([true]); });
+      called.abort('client_disconnected');
+      agent.abort('anna-1');
+      await expect(stopped).rejects.toThrow('abort');
+    }, { hangs: true }],
+  ])('is told again, like a report, after a turn that %s', async (_why, unanswered, first) => {
+    const told = Promise.withResolvers<void>();
+    const rooms = makeRooms([{ until: told.promise, ...first }, { words: 'Hello Anna.' }, { words: 'I will ask her.' }]);
+    const { agent, note, heard } = rooms;
+    agent.completionNotices.register('page:anna', report.notice);
+    await note();
+    if (first.hangs) told.resolve();
+    await unanswered(rooms, told);
+
+    runRealPrompt();
+    await agent.handleMessage(anna('anna-2'));
+    expect(heard(NOTE).slice(1)).toContain(true);
+    expect(heard(REPORT).slice(1)).toContain(true);
+    expect(agent.completionNotices.peek('page:anna')).toEqual([]);
+  });
+
+  it('is still known when her reply is taken for a doubt about the clock and asked for again', async () => {
+    const { agent, note, heard } = makeRooms([
+      { words: 'Are you sure you want to go out tonight?' }, { words: 'Do you want to go out tonight?' },
+    ]);
+    await note();
+    runRealPrompt();
+    runRealPrompt();
+    await agent.handleMessage(anna('anna-1'));
+    expect(heard(NOTE)).toEqual([true, true]);
   });
 
   it('is not told again after a failure of the model, which it may have caused', async () => {

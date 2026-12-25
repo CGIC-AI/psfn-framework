@@ -140,12 +140,15 @@ export function rejectsUnconfirmedToolExecutionClaim(input: {
   let observedNonExecutionOutcome = false;
   const successfulToolNames = new Set<string>();
   const observedToolOutcomes: Array<{ toolName: string; outcome: ReturnType<typeof resolveToolCallOutcome> }> = [];
-  for (const message of input.turnMessages) {
-    if (!isToolResultOutcomeProjection(message)) continue;
+  const results = input.turnMessages.flatMap(message => isToolResultOutcomeProjection(message) ? [message] : []);
+  // A movement of her body comes with nearly everything she says on a page. No claim below is about one,
+  // unless it is all she did and "Done!" all she says.
+  const claimsMovement = /^\s*(?:done|completed|finished|success)[\s.!]*$/iu.test(input.responseText)
+    && results.every(({ toolName }) => toolName === EMBODY_TOOL_NAME);
+  for (const message of results) {
     const outcome = resolveToolCallOutcome(message);
     observedToolOutcomes.push({ toolName: message.toolName, outcome });
-    // A movement of her body comes with nearly everything she says on a page. No claim below is about one.
-    if (message.toolName === EMBODY_TOOL_NAME) continue;
+    if (message.toolName === EMBODY_TOOL_NAME && !claimsMovement) continue;
     // lpxg3.2: a partial result is a call that ran and returned usable output;
     // a hold or a missing screening verdict is a call that ran and returned
     // nothing, so it belongs to neither bucket — it is not a claimable success

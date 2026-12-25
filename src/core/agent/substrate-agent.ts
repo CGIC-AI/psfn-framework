@@ -937,6 +937,8 @@ export class SubstrateAgent {
       });
     };
 
+    /** Of the run that is under way. A turn whose time is up gives up its context before its run has ended. */
+    let conversation: string | undefined;
     installAgentToolSchedulerPatch(this.agent, {
       maxParallelToolCalls: DEFAULT_TOOL_SCHEDULER_MAX_PARALLEL,
       resolveEvidenceDependency: () => this.currentTurnEvidenceDependency,
@@ -955,11 +957,10 @@ export class SubstrateAgent {
         return turn !== undefined && this.turnCallOffs.get(turn)?.signal.aborted === true;
       },
       onRunStart: () => {
-        const conversation = this.turnSupportRuntime.getActiveTurnSessionIdentity()?.sourceChannelId;
+        conversation = this.turnSupportRuntime.getActiveTurnSessionIdentity()?.sourceChannelId;
         if (conversation !== undefined) this.turnQueueIngress.beginRun(conversation);
       },
       onRunEnd: (unread) => {
-        const conversation = this.turnSupportRuntime.getActiveTurnSessionIdentity()?.sourceChannelId;
         if (conversation !== undefined) this.turnQueueIngress.endRun(conversation, unread);
         else if (unread.length > 0) log.warn('Dropped messages of a run that names no conversation', { count: unread.length });
       },
@@ -2159,15 +2160,15 @@ export class SubstrateAgent {
           this.config,
           this.agent.state.model as { contextWindow?: unknown } | undefined,
         ),
-        extractResponseText: () => {
+        extractResponseText: (shown = text => text) => {
           const messages = this.agent.state.messages;
           const upperBoundExclusive = this.promptContextBuilder.getUserFacingBoundaryIndex();
           return message.routing?.companionUiPage
-            ? extractWholeReplyTextForRuntime({ messages, upperBoundExclusive, logger: log })
-            : extractResponseTextForRuntime({
+            ? extractWholeReplyTextForRuntime({ messages, upperBoundExclusive, logger: log, shown })
+            : shown(extractResponseTextForRuntime({
               assistantMessage: getLatestAssistantMessageForRuntime(messages, upperBoundExclusive),
               logger: log,
-            });
+            }));
         },
         getLatestAssistantMessage: () => getLatestAssistantMessageForRuntime(
           this.agent.state.messages,

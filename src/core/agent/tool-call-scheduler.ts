@@ -463,6 +463,7 @@ async function executeSingleToolCall(
   let isError = false;
   let outcome: ToolCallOutcome = 'success';
   let cancelled = false;
+  let started = false;
   // Validate-and-reprompt (psfn-framework-b0yl.3): a recoverable tool-call
   // defect (unknown/retired name, malformed non-object arguments, or
   // schema-invalid arguments) becomes a corrective tool result fed back to the
@@ -480,6 +481,7 @@ async function executeSingleToolCall(
       const validatedArgs = validateToolArguments(tool, toolCall.arguments);
       // Few tools look at the signal themselves before they do their work.
       context.signal?.throwIfAborted();
+      started = true;
       result = await tool.execute(toolCall.id, validatedArgs, context.signal, (partialResult) => {
         context.stream.push({
           type: 'tool_execution_update',
@@ -520,6 +522,8 @@ async function executeSingleToolCall(
             companionMessage: TOOL_CANCELLED_NOTICE,
           })
         : internalToolFailureResult(error);
+      // A note about a turn that was cut short does not name what never began.
+      if (cancelled && !started) result = { ...result, details: { ...result.details as object, notStarted: true } };
       isError = true;
       outcome = 'execution_failure';
     }

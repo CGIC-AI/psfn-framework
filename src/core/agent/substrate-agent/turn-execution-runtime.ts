@@ -2108,12 +2108,13 @@ export async function handleMessageForTurn(
       && observedFailureTurnMessages.includes(latestUserFacingAssistant);
     if (assistantBelongsToFailedTurn) {
       try {
-        let extracted = runtime.extractResponseText().trim();
-        if (runtime.calledOff.aborted) {
-          // A corrected attempt reaches a page only as a whole, so there she is stopped at what the first one said.
-          const { firstReply = extracted, registeredToolNames } = invocationState;
-          const heard = message.routing?.companionUiPage ? firstReply : extracted || firstReply;
-          extracted = takeStreamedText(heard, registeredToolNames).trim();
+        const { firstReply, registeredToolNames } = invocationState;
+        let extracted = runtime.extractResponseText(runtime.calledOff.aborted
+          ? text => takeStreamedText(text, registeredToolNames)
+          : undefined).trim();
+        // A corrected attempt reaches a page only as a whole, so there she is stopped at what the first one said.
+        if (runtime.calledOff.aborted && firstReply !== undefined && (message.routing?.companionUiPage || !extracted)) {
+          extracted = firstReply.trim();
         }
         if (extracted.length > 0) {
           assistantMessageContent = extracted;

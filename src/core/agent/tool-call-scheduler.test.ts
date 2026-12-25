@@ -1376,8 +1376,9 @@ describe('tool-call-scheduler', () => {
 
     expect(ran).toEqual(['memory']);
     // Each call still has a result: a transcript with an open one is refused.
-    expect(toolResults.map(({ toolName, isError }) => ({ toolName, isError }))).toEqual([
-      { toolName: 'memory', isError: false }, { toolName: 'notify', isError: true },
+    expect(toolResults.map(({ toolName, isError, details }) => ({ toolName, isError, details }))).toEqual([
+      { toolName: 'memory', isError: false, details: {} },
+      { toolName: 'notify', isError: true, details: expect.objectContaining({ notStarted: true }) },
     ]);
   });
 

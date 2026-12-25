@@ -424,7 +424,8 @@ export interface TurnExecutionRuntime {
   ) => void;
   clearActiveTurnContext: () => void;
   setActiveTurnCorrelation: (correlation: CorrelationMetadata | null) => void;
-  extractResponseText: () => string;
+  /** `shown` tells what of a message a reader has seen, for a reply that breaks off. */
+  extractResponseText: (shown?: (text: string) => string) => string;
   getLatestAssistantMessage: () => AssistantMessage | null;
   accumulateTurnUsage: (messages: AgentMessage[]) => TurnUsage;
   recordToolObservations: (

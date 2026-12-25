@@ -594,6 +594,7 @@ export function buildTurnRecord(input: {
  */
 export function noteWorkOfCalledOffTurn(turnMessages: AgentMessage[]): string | null {
   const used = buildTurnToolCalls(turnMessages)
+    .filter(({ outcome, details }) => outcome !== 'dependency_skip' && !(isRecord(details) && details.notStarted === true))
     .flatMap(listWorkOfToolCall)
     .filter(({ name }) => name !== EMBODY_TOOL_NAME && /^[\w.:-]{1,64}$/u.test(name))
     .map(({ name, end }) => `${name}${end}`);

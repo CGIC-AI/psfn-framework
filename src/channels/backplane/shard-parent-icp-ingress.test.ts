@@ -183,7 +183,7 @@ describe('createPolicyGovernedShardParentIcpDelivery', () => {
       releaseIdle = resolve;
     });
     const handleMessage = vi.fn()
-      .mockRejectedValueOnce(new Error('Agent is already processing a prompt'))
+      .mockRejectedValueOnce(new Error('Agent is already processing.'))
       .mockResolvedValueOnce(response());
     const waitForIdle = vi.fn(async () => {
       await idle;

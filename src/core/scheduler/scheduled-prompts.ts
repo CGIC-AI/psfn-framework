@@ -1,6 +1,6 @@
 import { createComponentLogger } from '../../shared/logger.js';
 import type { MessageSender } from '../../system/lifecycle/notifications.js';
-import { isBusyTurnError } from '../../system/lifecycle/turn-contention.js';
+import { isAgentProcessingPromptError, isPreemptedTurnError } from '../../system/lifecycle/turn-contention.js';
 import type { ProactiveOutboundDispatcherOptions } from '../intention/proactive-outbound.js';
 import type { Scheduler } from './scheduler.js';
 import type {
@@ -77,6 +77,34 @@ async function resolveDeliveryChannelId(
   return await options.isApprovedPrimaryChannel(channelId) ? channelId : undefined;
 }
 
+/**
+ * The scheduler runs a prompt only once. So a prompt that is refused because she answers somebody else is tried until
+ * it has its turn. One that gives way to somebody is tried only once more, because its tools may have acted.
+ */
+async function answerPrompt(options: RegisterScheduledPromptTaskOptions): Promise<{ content: string }> {
+  const { agentLoop, record } = options;
+  let hasGivenWay = false;
+  for (;;) {
+    const deliveredAtMs = options.now?.() ?? Date.now();
+    try {
+      return await agentLoop.handleMessage({
+        id: `planned-${deliveredAtMs}`,
+        channelId: record.channelId,
+        channelType: record.channelType,
+        authorId: record.authorId,
+        authorName: record.authorName,
+        content: buildPromptContent(record, options.rehydrated, deliveredAtMs),
+        timestamp: new Date(deliveredAtMs),
+      });
+    } catch (error) {
+      const givesWay = isPreemptedTurnError(error);
+      if (!agentLoop.waitForIdle || !isAgentProcessingPromptError(error) || (givesWay && hasGivenWay)) throw error;
+      hasGivenWay ||= givesWay;
+      await agentLoop.waitForIdle();
+    }
+  }
+}
+
 export function registerScheduledPromptTask(options: RegisterScheduledPromptTaskOptions): void {
   const runAt = parseRunAt(options.record);
   options.scheduler.register({
@@ -86,35 +114,10 @@ export function registerScheduledPromptTask(options: RegisterScheduledPromptTask
     intervalMs: 0,
     runAt,
     handler: async () => {
-      const deliver = async (): Promise<void> => {
-        const deliveredAtMs = options.now?.() ?? Date.now();
-        const response = await options.agentLoop.handleMessage({
-          id: `planned-${deliveredAtMs}`,
-          channelId: options.record.channelId,
-          channelType: options.record.channelType,
-          authorId: options.record.authorId,
-          authorName: options.record.authorName,
-          content: buildPromptContent(options.record, options.rehydrated, deliveredAtMs),
-          timestamp: new Date(deliveredAtMs),
-        });
-
-        const deliveryChannelId = await resolveDeliveryChannelId(options);
-        if (deliveryChannelId) {
-          await options.sender.send(deliveryChannelId, response.content);
-        }
-      };
-
-      try {
-        await deliver();
-      } catch (error) {
-        if (!isBusyTurnError(error)) {
-          throw error;
-        }
-        if (typeof options.agentLoop.waitForIdle !== 'function') {
-          throw error;
-        }
-        await options.agentLoop.waitForIdle();
-        await deliver();
+      const response = await answerPrompt(options);
+      const deliveryChannelId = await resolveDeliveryChannelId(options);
+      if (deliveryChannelId) {
+        await options.sender.send(deliveryChannelId, response.content);
       }
 
       const completed = await options.scheduledPromptStore.markCompleted(options.record.id, {

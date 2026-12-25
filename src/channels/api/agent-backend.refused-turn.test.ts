@@ -60,15 +60,17 @@ it('answers a message of another conversation after the answer in progress, whic
 });
 
 it.each([
-  ['answers a message also', 'stays', { ok: true, response: { content: 'Good evening.' } }, 2],
-  ['asks no second time for a message', 'has left', { ok: false }, 1],
-])('%s where another came first while its turn was prepared, and the reader %s', async (_, reader, result, turns) => {
+  ['answers a message also where another came first while its turn was prepared', 'Agent is already processing.', false,
+    { ok: true, response: { content: 'Good evening.' } }, 2],
+  ['asks no second time where the reader has left', 'Agent is already processing.', true, { ok: false }, 1],
+  ['asks no second time where only the model was busy', 'The provider is already processing this request.', false, { ok: false }, 1],
+])('%s', async (_, refusal, hasLeft, result, turns) => {
   captureWire({ reply: () => ({ content: 'Good evening.', promptTokens: 3, completionTokens: 1 }) });
   const gone = new AbortController();
   const handleMessage = vi.spyOn(harness.agent, 'handleMessage').mockImplementationOnce(async (message) => {
-    const error = new Error('Agent is already processing.');
+    const error = new Error(refusal);
     await harness.eventBus.emit('agent.error', { message, error });
-    if (reader === 'has left') gone.abort();
+    if (hasLeft) gone.abort();
     throw error;
   });
   expect(await chat('operator-key-a', [], gone.signal)).toMatchObject(result);

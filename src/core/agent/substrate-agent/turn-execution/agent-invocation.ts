@@ -909,7 +909,9 @@ export async function invokeAgentForTurn(input: {
     mutableState.turnMessages = runtime.agent.state.messages.slice(mutableState.turnStartMessageIndex);
     turnUsage = runtime.accumulateTurnUsage(mutableState.turnMessages);
     responseModel = runtime.agent.state.model.id;
-    responseText = runtime.extractResponseText();
+    const correctedReply = runtime.extractResponseText();
+    // Silence takes nothing back: the reply has been seen and heard, and stands.
+    responseText = correctedReply.trim() ? correctedReply : firstReply;
 
     const retryContradictionDetection = detectRuntimeDatetimeContradiction(
       buildRuntimeDatetimeDetectionContext({

@@ -458,8 +458,10 @@ anything itself.
 `scheduled-prompts.ts` turns durable `ScheduledPromptRecord` rows into `one-shot`
 scheduler tasks. `rehydrateScheduledPromptTasks` reloads pending records at startup;
 past-due rehydrated prompts fire on the next tick with a late-delivery note prepended.
-Busy-turn errors retry after `waitForIdle`, and `markCompleted` must succeed or the task
-throws (fail-closed so a fired prompt is never left pending).
+A prompt that is refused because the companion answers somebody else is tried again after
+`waitForIdle` until it has its turn. One that gave way to a person is tried only once more,
+because its tools may have acted. `markCompleted` must succeed or the task throws
+(fail-closed so a fired prompt is never left pending).
 
 The record alone decides where the reply goes, so a restart cannot redirect it. A
 `schedule_prompt` record carries its own `deliveryChannelId`. A long-horizon follow-up

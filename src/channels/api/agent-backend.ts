@@ -79,6 +79,7 @@ import {
   type FifoChannelLease,
   FifoChannelLock,
   emitTurnContentionTelemetry,
+  isAgentProcessingPromptError,
   isBusyTurnError,
   isPreemptedTurnError,
 } from '../../system/lifecycle/turn-contention.js';
@@ -1179,7 +1180,7 @@ export class AgentApiBackend {
     try {
       return await this.agentLoop.handleMessage(message, undefined, control);
     } catch (error) {
-      if (!isBusyTurnError(error) || isPreemptedTurnError(error) || control.signal?.aborted) throw error;
+      if (!isAgentProcessingPromptError(error) || isPreemptedTurnError(error) || control.signal?.aborted) throw error;
       return await this.agentLoop.handleMessage(message, undefined, control);
     }
   }

@@ -1845,10 +1845,12 @@ export class SubstrateAgent {
       // A higher-priority turn clears lower-priority background turns off the
       // agent BEFORE it touches agent state (z4vhu).
       const preempting = this.backgroundTurnPreemption.preemptFor({ messageId: message.id, laneClass });
-      if (preempting !== null) await preempting;
-      if (!turnControl?.waitWhileBusy || turnControl.signal?.aborted || this.turnRunReservation.isIdle()) {
+      if (!turnControl?.waitWhileBusy) {
+        if (preempting !== null) await preempting;
         return runTurn();
       }
+      // The end of a turn that gives way is one like any other, so whoever has waited longest comes next.
+      if (turnControl.signal?.aborted || this.turnRunReservation.isIdle()) return runTurn();
       await settledOrAborted(this.turnRunReservation.waitForNextEnd(), turnControl.signal);
     }
   }

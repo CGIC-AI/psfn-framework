@@ -7676,6 +7676,7 @@ interface ScriptedMessage {
   thoughts?: string;
   words?: string;
   calls?: string;
+  input?: Record<string, unknown>;
   /** The model writes the words and no more until its request is aborted. */
   hangs?: boolean;
   /** It has written the words and is done when this is. */
@@ -7687,7 +7688,7 @@ interface ScriptedMessage {
 function makeScriptedModel(script: ScriptedMessage[], prompts: string[] = []): LLMProviderPort {
   const stream = vi.fn(async (context: LLMContext, callbacks?: { onText?: (text: string) => void }, options?: { signal?: AbortSignal }) => {
     prompts.push(JSON.stringify(context));
-    const { thoughts, words = '', calls, hangs, until, breaks } = script[stream.mock.calls.length - 1]!;
+    const { thoughts, words = '', calls, input = {}, hangs, until, breaks } = script[stream.mock.calls.length - 1]!;
     if (breaks) throw new Error('The model broke.');
     if (words) callbacks?.onText?.(words);
     await until;
@@ -7699,7 +7700,7 @@ function makeScriptedModel(script: ScriptedMessage[], prompts: string[] = []): L
     return {
       content: words,
       ...(thoughts ? { reasoning: thoughts } : {}),
-      toolCalls: calls ? [{ id: `call-${calls}`, name: calls, input: {} }] : [],
+      toolCalls: calls ? [{ id: `call-${calls}`, name: calls, input }] : [],
       model: 'deepseek/deepseek-v3.2', inputTokens: 1, outputTokens: 1,
       stopReason: calls ? 'toolUse' : 'stop',
     };
@@ -7749,7 +7750,9 @@ describe('a turn that somebody calls off', () => {
     await expect(agent.handleMessage(makeMessage({ id: 'msg-2' }))).resolves.toMatchObject({ content: TEST_ASSISTANT_RESPONSE });
   });
 
-  it('leaves the next turn what she had said and done when somebody stops her', async () => {
+  it.each([
+    ['somebody stops her', 'client_disconnected'], ['its time is up', 'timeout'],
+  ])('leaves the next turn what she had said and done when %s', async (_, reason) => {
     const { agent, sessionManager, written, called } = makeTurn([
       { words: 'I write it down.', calls: 'garden_ledger' },
       { words: 'And tomorrow we', hangs: true },
@@ -7757,7 +7760,7 @@ describe('a turn that somebody calls off', () => {
     runRealPrompt();
     const turn = agent.handleMessage(makeMessage({ routing: ON_A_PAGE }), undefined, { signal: called.signal });
     await vi.waitFor(() => { expect(written.join('')).toBe('I write it down.\n\nAnd tomorrow we'); });
-    called.abort('client_disconnected');
+    called.abort(reason);
     // The gateway names the request as well, for the model run that is under way.
     agent.abort('msg-1');
 
@@ -7771,7 +7774,7 @@ describe('a turn that somebody calls off', () => {
     ]);
     // A page that is loaded again shows the same words as the one she was stopped on.
     expect(sessionManager.recordTurn.mock.calls[0][0]).toMatchObject({
-      status: 'failed', calledOff: 'client_disconnected', assistantMessage: { content: 'I write it down.\n\nAnd tomorrow we —' },
+      status: 'failed', calledOff: reason, assistantMessage: { content: 'I write it down.\n\nAnd tomorrow we —' },
     });
   });
 
@@ -7951,6 +7954,27 @@ describe('a reply that is taken for a doubt about the clock', () => {
     expect(sessionManager.recordTurn.mock.calls[0][0].assistantMessage.content).toBe('Did you sleep well?');
     expect(response.metadata.diagnostics?.runtimeContradiction).toMatchObject({ retrySucceeded: true });
     expect(sessionManager.appendContextSystemNote).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['on a page', { routing: ON_A_PAGE }], ['on another channel', {}],
+  ])('stands when she has nothing to add to it, %s', async (_, where) => {
+    const reply = 'Are you sure you want to go out tonight? It will rain.';
+    const prompts: string[] = [];
+    const sessionManager = fromAny<any, unknown>(makeMockSessionManager());
+    const agent = new SubstrateAgent(new EventBus(), makeScriptedModel([
+      { words: reply }, { calls: 'response_control', input: { action: 'no_reply', reason: 'It stands as it is.' } },
+    ], prompts), sessionManager, 'test', makeConfig());
+    runRealPrompt();
+    runRealPrompt();
+
+    const response = await agent.handleMessage(makeMessage(where));
+
+    expect(prompts).toHaveLength(2);
+    expect(response.content).toBe(reply);
+    expect(response.metadata.noReply).toBeUndefined();
+    expect(sessionManager.recordAssistantMessage.mock.calls.map((call: unknown[]) => call[1])).toEqual([reply]);
+    expect(sessionManager.recordTurn.mock.calls[0][0].assistantMessage.content).toBe(reply);
   });
 });
 
@@ -8963,6 +8987,30 @@ describe('a message that waits while she answers somebody else', () => {
     expect(recorded()).toEqual(['discord:ben', 'page:anna']);
     told.resolve();
     await expect(answerToBen).resolves.toMatchObject({ content: 'Let me tell you' });
+  });
+
+  it('is answered before those who came later, also where it made background work give way', async () => {
+    const prompts: string[] = [];
+    const eventBus = new EventBus();
+    const agent = new SubstrateAgent(
+      eventBus, makeScriptedModel([{ words: 'I think', hangs: true }, { words: 'Yes?' }, { words: 'Yes?' }, { words: 'Yes?' }], prompts),
+      makeMockSessionManager(), 'test', makeConfig(),
+    );
+    const thinking = Promise.withResolvers<void>();
+    eventBus.on('agent.stream.delta', () => { thinking.resolve(); });
+    for (let run = 0; run < 4; run += 1) runRealPrompt();
+    const review = agent.handleMessage(
+      makeMessage({ id: 'review-1', channelId: 'internal:reflection:sleeptime-review', authorId: 'scheduler' }),
+    ).catch((error: unknown) => error);
+    await thinking.promise;
+
+    const names = ['Anna', 'Carl', 'Dora'];
+    await Promise.all(names.map(async name => await agent.handleMessage(makeMessage({
+      id: name, channelId: `page:${name}`, authorId: name, content: `Hello from ${name}`, routing: ON_A_PAGE,
+    }), undefined, { waitWhileBusy: true })));
+
+    await expect(review).resolves.toMatchObject({ name: 'AgentRunPreemptedError' });
+    expect(prompts.slice(1).map(prompt => names.find(name => prompt.includes(`Hello from ${name}`)))).toEqual(names);
   });
 
   it('comes before background work that began in the meantime', async () => {

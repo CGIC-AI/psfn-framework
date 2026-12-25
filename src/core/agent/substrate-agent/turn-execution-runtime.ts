@@ -2166,7 +2166,7 @@ export async function handleMessageForTurn(
             message, turnSessionIdentity, turnId, requestId, observedFailureTurnMessages, trustLevel,
           ).map(record => [record.ref, record]));
         }
-        if (calledOff === 'client_disconnected' && !message.routing?.bufferedTextDelivery
+        if ((calledOff === 'client_disconnected' || calledOff === 'timeout') && !message.routing?.bufferedTextDelivery
           && assistantMessageContent && assistantSessionEntryId === null) {
           assistantMessageContent = markBrokenOff(stripLeadingHistoryStamps(assistantMessageContent));
           assistantSessionEntryId = runtime.recordAssistantMessage(

@@ -732,13 +732,14 @@ her there.
 
 **When she is answering somebody else.** She has one conversation at a time, whether on
 a page or on another channel. What is said or written here in the meantime waits until
-she is free, for as long as a turn may take, and is recorded only then.
+she is free, for as long as a turn may take, and is recorded only then. Whoever has
+waited longest comes first.
 
 **What stays of a turn that was cut short.** Everything that was said, also when the
-page is loaded again, and what she had written when she was stopped, with a dash where
-it breaks off. Of an answer she let go herself, nothing. What had not reached her yet
-is told to her with the next words. If she had used tools in that turn, a note in her
-context names them: what they did stays done.
+page is loaded again, and what she had written when she was stopped or her time was up,
+with a dash where it breaks off. Of an answer she let go herself, nothing. What had not
+reached her yet is told to her with the next words. If she had used tools in that turn,
+a note in her context names them: what they did stays done.
 
 **When she cannot be heard.** The reply stays in the chat, and the page gets one
 `error-event` with `scope: "speech"` for it.

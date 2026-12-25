@@ -530,9 +530,10 @@ Both tools are bounded and dry-run first; take a backup before an apply.
 - **Transcript replay** — `POST /api/admin/group-memory/:channelId/backfill`
   (Garden admin) replays an existing session range through extraction.
   `mode: "dry_run"` reports the planned chunks and the exact message ids each
-  will send; `mode: "live"` runs them and answers when all are done. The Garden
-  waits 15 seconds for that: a `503 admin transport timed out` (502 where the
-  Garden is reached without the gateway) after a live call means that the run
+  will send; `mode: "live"` runs them and answers with the report when all are
+  done. The Garden waits 20 minutes for that, five minutes for each of
+  the four chunks that the default policy allows; a larger owner policy, or a proxy in front of the Garden with a
+  shorter limit, can still end the wait first. A timeout then means that the run
   goes on in the agent without its report, not that it failed. A second call
   then answers `extraction_in_flight`, and
   `GET /api/admin/group-memory/:channelId` shows how far it is. Group rooms take

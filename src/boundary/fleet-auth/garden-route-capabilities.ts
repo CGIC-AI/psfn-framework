@@ -31,6 +31,8 @@ export interface GardenRouteCapability {
   readonly pattern: string;
   readonly query: Readonly<Partial<Record<string, GardenQueryFieldPolicy>>>;
   readonly body: GardenBodyPolicy;
+  /** Set when the route answers only after long work: how long that work may take. */
+  readonly workDeadlineMs?: number;
   readonly authorization: GardenRouteAuthorization;
 }
 
@@ -408,6 +410,15 @@ export const GARDEN_CLIENT_ROUTES = Object.freeze([
   '/values', '/wiki', '/wishlist', '/letters', '/doing-mirror', '/biographical-profile',
 ] as const);
 
+/**
+ * A live backfill answers with its report when every chunk is extracted. This
+ * allows five minutes for each of the four chunks of the default owner policy;
+ * it limits the wait for the report, not the run itself.
+ */
+const workDeadlinesMs: Readonly<Record<string, number>> = {
+  'POST /api/admin/group-memory/:channelId/backfill': 20 * 60 * 1_000,
+};
+
 function bodyPolicy(method: GardenForwardMethod, pattern: string): GardenBodyPolicy {
   const key = `${method} ${pattern}`;
   if (method === 'POST' && pattern === '/api/admin/image-references/upload') return UPLOAD_BODY;
@@ -442,6 +453,7 @@ function buildCatalogue(): readonly GardenRouteCapability[] {
         pattern,
         query: queryPolicies[pattern] ?? NO_QUERY,
         body: bodyPolicy(method, pattern),
+        ...(workDeadlinesMs[id] === undefined ? {} : { workDeadlineMs: workDeadlinesMs[id] }),
         authorization,
       }));
     }
@@ -522,6 +534,27 @@ export function resolveGardenRouteCapability(
     if (pathParams) return { capability, pathParams };
   }
   return null;
+}
+
+/**
+ * How long one proxy hop waits for a Garden route. The work deadline is added to
+ * the hop's own timeout, so the hop nearest the agent still gives up first. The
+ * target may come from a request that nothing has admitted yet: it is compared
+ * and never decoded.
+ */
+export function gardenRouteHopTimeoutMs(
+  method: string | undefined,
+  requestTarget: string,
+  hopTimeoutMs: number,
+): number {
+  const actual = requestTarget.split('?', 1)[0]!.split('/');
+  const route = GARDEN_ROUTE_CAPABILITIES.find((capability) => {
+    if (capability.workDeadlineMs === undefined || capability.method !== method) return false;
+    const expected = capability.pattern.split('/');
+    return expected.length === actual.length
+      && expected.every((part, index) => part.startsWith(':') || part === actual[index]);
+  });
+  return hopTimeoutMs + (route?.workDeadlineMs ?? 0);
 }
 
 export function assertGardenRouteDeclarationsCovered(

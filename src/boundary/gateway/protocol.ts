@@ -881,10 +881,10 @@ export interface DiscordAvailabilityResult {
 
 /**
  * Cognition intake firewall (htm9.2): screening outcome attached to web
- * content results. Absent when intake-policy mode is 'off'. In shadow mode
- * the decision is recorded but `content` is unaltered; in enforce mode a
- * quarantine decision replaces `content` with the fixed withheld-content
- * placeholder (`withheld: true`).
+ * content results. Absent when no screening is wired. In global shadow `content`
+ * is unaltered and this names the release, not a finding: the page goes back
+ * before its check has ended. In enforce mode a quarantine decision replaces
+ * `content` with the fixed withheld-content placeholder (`withheld: true`).
  */
 export interface WebIntakeScreeningSummary {
   envelopeId: string;

@@ -262,6 +262,14 @@ fixed operator-reviewed withheld-content placeholder, so quarantined content
 never reaches prompt, memory extraction, or emotion appraisal
 (`repo://src/core/cogsec/intake/screening.ts#L10-L33`).
 
+In the global `shadow` mode the gateway does not wait for its checks. It releases
+an item at once and checks it beside the work under the same envelope id
+(`repo://src/boundary/gateway/intake/observing-screening.ts`). The snapshot that
+travels with the item is the one of the release: state `released`, the true
+source tier, posture `shadow`, no labels and no receipt. It never changes
+afterwards; what the check finds goes to the log, the CogSec events and the
+operator alerts ([cognitive-security.md](cognitive-security.md), §6).
+
 ### Record-time: session entries persist the effective text
 
 Screened surfaces persist the screening outcome on the session entries whose

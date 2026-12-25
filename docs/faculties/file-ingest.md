@@ -285,6 +285,11 @@ injection defense: clean markdown containing "ignore all previous
 instructions" passes the binary quarantine but must be withheld by screening
 on every channel (see the parity fixtures below).
 
+When the check itself throws, the global `shadow` mode hands the document on
+unchanged, without an envelope snapshot, and logs the error. In `boundary` and
+`strict` the error reaches the channel adapter and the document does not enter
+the prompt.
+
 ### hrmrq.54: withheld documents never disclose on-disk locators
 
 When screening withholds a document, the faculty:
@@ -332,8 +337,8 @@ they reach the vision path.
   document ingestion closed with a truthful notice ("document ingestion is
   not configured on this runtime") — raw file content never reaches the
   prompt around the screening layers.
-- **Intake screening mode:** `off` (no service, no envelopes), `shadow`, or
-  `enforce`; the parity test runs a strict enforce policy.
+- **Intake screening mode:** `shadow`, `boundary` or `strict`, owned by
+  `intake-policy.json`; the parity test runs a strict enforce policy.
 - **Quarantine review:** `.quarantine.json` files carry operator review
   fields; screening holds land on the Garden Cognitive Security queue with an
   envelope reference, and only an operator release clears the read gate for a

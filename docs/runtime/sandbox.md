@@ -125,6 +125,8 @@ flowchart TD
 3. **Alias enumeration and physical masking** — every held artifact inode reachable inside the workspace (and the repository root when mounted) is found by scanning with `bigint` stat identities (`dev:ino:birthtimeNs`), bounded and fail-closed; the resulting path set becomes `shadowReadPaths`.
 4. **Circuit-broken policy execution** — `executeShellCommandWithPolicy` runs inside a sliding-window circuit breaker keyed `shell.exec::<command>::<cwd>` (threshold 3 failures / 60 s window / 30 s cooldown). `ShellExecPolicyError` maps to `POLICY_DENIED`; a quarantine revision landing while a long shell is active discards the result and conservatively audits the current deny set.
 
+In the global CogSec mode `shadow` steps 2 and 3 withhold and mask nothing, and the command does not wait for the quarantine stores: the paths it names are looked up beside it, and an access to a held file is recorded and logged.
+
 ```mermaid
 flowchart TD
     A["shell.exec JSON-RPC"] --> B{"persona mutation guard"}

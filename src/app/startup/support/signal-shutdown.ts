@@ -1,10 +1,8 @@
 import { createHash } from 'node:crypto';
+import { releaseEarlyStop } from './early-stop.js';
 import type { ShutdownLogger } from './shutdown-helpers.js';
 import { recordLifecycleDiagnosticEvent } from '../../../shared/diagnostics/runtime-diagnostics.js';
 import { toError } from '../../../shared/utils/errors.js';
-
-/** Logs carry no error text, so this line names the command that prints a refused owner file and why. */
-export const FATAL_ERROR_MESSAGE = 'Fatal error; if startup stopped here, run preflight-startup-owner-files to see which setting it refused';
 
 export interface SignalShutdownHandlerOptions {
   logger: ShutdownLogger;
@@ -192,4 +190,6 @@ export function installSignalHandlers(
       exit(1);
     });
   });
+  // Only now: without any listener Node gives the signal back to the kernel, which drops it for process 1.
+  releaseEarlyStop();
 }

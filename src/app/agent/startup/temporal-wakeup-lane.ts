@@ -34,7 +34,7 @@ export interface TemporalWakeupLaneDeps {
   outreachOutbox: OutreachOutboxStore;
   companionName: string;
   fleetScheduleStagger?: TemporalWakeupRuntimeOptions['fleetScheduleStagger'];
-  /** Durable queue that keeps a preempted morning wake's retry across restarts. */
+  /** Durable queue that keeps a preempted or moved morning wake across restarts. */
   postTurnActions: NonNullable<TemporalWakeupRuntimeOptions['postTurnActions']>;
 }
 
@@ -130,6 +130,9 @@ export function registerTemporalWakeupLane(deps: TemporalWakeupLaneDeps): void {
           ...input,
           reason: 'temporal_wakeup_morning',
         }),
+        canDispatchTo: async (
+          channel: Parameters<NonNullable<TemporalWakeupRuntimeOptions['canDispatchTo']>>[0],
+        ) => await proactiveOutbound.channelRefusal(channel) === null,
       }
       : {}),
   });

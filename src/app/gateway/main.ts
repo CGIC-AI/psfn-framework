@@ -1,6 +1,6 @@
 // ── Gateway Entry Point ──
 // Host-side process that holds secrets and proxies all external interactions.
-// Run: npx tsx src/app/gateway/main.ts
+// Run: npm run gateway (entry.ts loads this file and starts it)
 
 import '../../shared/utils/load-dotenv.js';
 import { assertRuntimeCredentials } from '../../system/config/runtime-credentials.js';
@@ -78,8 +78,8 @@ import {
   createSignalShutdownHandler,
   installSignalHandlers,
   registerProcessErrorHandlers,
-  FATAL_ERROR_MESSAGE,
 } from '../startup/support/signal-shutdown.js';
+import { FATAL_ERROR_MESSAGE, refuseDirectStart } from '../startup/support/early-stop.js';
 import { resolveGatewayApiSurfaceBindings, startOptionalGatewayApiServer } from './api-surface.js';
 import { listExternalChannelAdapters } from '../../channels/external/plugin.js';
 import {
@@ -1449,6 +1449,8 @@ async function main(): Promise<void> {
 
     stopPromise = (async () => {
       await runShutdownSequence([
+        // First: an agent that got in now would be cut off a few seconds later, with a message in hand.
+        { step: 'stop accepting agent connections', action: () => gateway.stopAcceptingAgents() },
         { step: 'stop debug observer', action: () => stopDebugObserver() },
         { step: 'stop model price refresh', action: () => modelPriceBook.stop() },
         { step: 'stop runtime health watchdog', action: () => healthDetectorScheduler.stop() },
@@ -1519,8 +1521,12 @@ function serializeMessage(msg: SubstrateMessage): Record<string, unknown> {
   };
 }
 
-runWithPostgresPoolOwner(postgresPoolOwner, main).catch(async (err) => {
-  log.error(FATAL_ERROR_MESSAGE, { error: err });
-  await postgresPoolOwner.close().catch(() => undefined);
-  process.exit(1);
-});
+export function start(): void {
+  runWithPostgresPoolOwner(postgresPoolOwner, main).catch(async (err) => {
+    log.error(FATAL_ERROR_MESSAGE, { error: err });
+    await postgresPoolOwner.close().catch(() => undefined);
+    process.exit(1);
+  });
+}
+
+refuseDirectStart();

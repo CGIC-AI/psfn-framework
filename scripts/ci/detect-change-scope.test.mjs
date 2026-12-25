@@ -122,7 +122,10 @@ test('build contracts and bundle entrypoints retain the full root build scope', 
   for (const path of [
     'tsup.config.ts',
     'tsconfig.tsup.json',
+    'src/app/gateway/entry.ts',
     'src/app/gateway/main.ts',
+    'src/app/agent/main.ts',
+    'src/app/operator/main.ts',
     'scripts/preflight-startup-owner-files.ts',
   ]) {
     const scope = detectChangeScope([path]);

@@ -10,8 +10,8 @@ import {
   createSignalShutdownHandler,
   installSignalHandlers,
   registerProcessErrorHandlers,
-  FATAL_ERROR_MESSAGE,
 } from '../startup/support/signal-shutdown.js';
+import { FATAL_ERROR_MESSAGE, refuseDirectStart } from '../startup/support/early-stop.js';
 import { runShutdownSequence } from '../startup/support/shutdown-helpers.js';
 import { isExplicitTrue } from '../startup/support/env-parsing.js';
 import {
@@ -165,7 +165,11 @@ async function main(): Promise<void> {
   });
 }
 
-main().catch((error) => {
-  log.error(FATAL_ERROR_MESSAGE, { error: error });
-  process.exit(1);
-});
+export function start(): void {
+  main().catch((error) => {
+    log.error(FATAL_ERROR_MESSAGE, { error: error });
+    process.exit(1);
+  });
+}
+
+refuseDirectStart();

@@ -171,6 +171,31 @@ describe('FallbackRunner', () => {
     expect(execute).toHaveBeenCalledTimes(1);
   });
 
+  it('streams from the next candidate when the credit does not cover what the first one may write', async () => {
+    const runner = new FallbackRunner({ rateLimitCooldownMs: 1000, now: () => 0 });
+    const affordable = 10_000;
+    const candidates = [{ ...chatPrimary, maxTokens: 32_768 }, { ...chatFallback, maxTokens: 8_192 }];
+    const events: string[] = [];
+
+    for await (const event of runner.runStream(
+      'chat',
+      candidates,
+      (candidate) => (async function* execute() {
+        if (candidate.maxTokens! > affordable) {
+          throw new Error(
+            '402 This request requires more credits, or fewer max_tokens. '
+            + `You requested up to ${candidate.maxTokens} tokens, but can only afford ${affordable}.`,
+          );
+        }
+        yield `ok:${candidate.model}`;
+      })(),
+    )) {
+      events.push(event);
+    }
+
+    expect(events).toEqual([`ok:${chatFallback.model}`]);
+  });
+
   it('streams through the next candidate after a pre-output failure', async () => {
     const runner = new FallbackRunner({ rateLimitCooldownMs: 1000, now: () => 0 });
     const seen: string[] = [];

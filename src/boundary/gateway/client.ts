@@ -1708,6 +1708,11 @@ export class GatewayClient implements
     });
   }
 
+  /** Whether the connection is gone already. `onDisconnect` says so once, to whoever listens then. */
+  get disconnected(): boolean {
+    return this.closedNotified;
+  }
+
   onDisconnect(handler: (event: GatewayConnectionCloseEvent) => void): () => void {
     this.connectionCloseHandlers.add(handler);
     return () => {

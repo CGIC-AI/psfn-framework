@@ -271,7 +271,9 @@ read: an action that is heard is a blemish, a missing "not" says the opposite. T
 knows the usual English actions. Actions in other languages, and those written in another
 way, such as `(smiles)` or `_smiles_`, may be read.
 
-Satellite Hub has no such filter. It hands her text to its speech service as it is.
+Satellite Hub does not use this filter. Its ESPHome path hands her text to the speech
+service as it is. Its realtime websocket leaves out everything between asterisks or
+underscores, stressed words as well (`apps/satellite-hub/src/ts/shared/text.ts`).
 
 ## Discord voice (gateway module host)
 

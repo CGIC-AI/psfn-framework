@@ -32,6 +32,7 @@ const ACTIONS: Array<[written: string, spoken: string]> = [
   ['I missed you *hugs you tightly* so much.', 'I missed you so much.'],
   ['So I made tea *holds up the cup* and thought of you.', 'So I made tea and thought of you.'],
   ['Yes, *smiles* of course.', 'Yes, of course.'],
+  ['that is so funny *laughs* i love it', 'that is so funny i love it'],
   // At the end, in place of a full stop.
   ['That is so sweet of you *blushes*', 'That is so sweet of you'],
   ['I am so tired *rubs her eyes*\nGood night.', 'I am so tired\nGood night.'],
@@ -40,6 +41,7 @@ const ACTIONS: Array<[written: string, spoken: string]> = [
   ['Good night. *a small, sleepy sound* Until tomorrow.', 'Good night. Until tomorrow.'],
   ['Mmm... *a sleepy little laugh, half a yawn* ...stay.', 'Mmm......stay.'],
   ['*Rain. A lamp is on. Nobody speaks.*\n\nThere you are.', 'There you are.'],
+  ['I am here.\n\n*breathing.*\n\nStay.', 'I am here.\n\nStay.'],
 ];
 
 /** What belongs to the sentence. Without it she would say something else, or the opposite. */
@@ -68,6 +70,10 @@ const STRESSED: Array<[written: string, spoken: string]> = [
   ['So he asks. *How are you today?* Every time.', 'So he asks. How are you today? Every time.'],
   ['Yes. *Never* I promise.', 'Yes. Never I promise.'],
   ['*yes* I do.', 'yes I do.'],
+  ['Is it over? *done.* Sleep now.', 'Is it over? done. Sleep now.'],
+  ['*That is all true*. And there is more.', 'That is all true. And there is more.'],
+  ['You ask where I am.\n\n*here.*', 'You ask where I am.\n\nhere.'],
+  ['*Always.*', 'Always.'],
   ['It was... *perfect*', 'It was... perfect'],
   ['行こう。 *行かない* はい。', '行こう。 行かない はい。'],
   // Words that are an action elsewhere.
@@ -84,6 +90,7 @@ const STRESSED: Array<[written: string, spoken: string]> = [
   ['None of you *cries* alone.', 'None of you cries alone.'],
   ['None of you *smiles softly* at him.', 'None of you smiles softly at him.'],
   ['Emma *smiles* when you call.', 'Emma smiles when you call.'],
+  ['She listens, *thinks* and talks.', 'She listens, thinks and talks.'],
   ['Everybody *blushes*', 'Everybody blushes'],
   ['Your dog *whimpers* because he misses you.', 'Your dog whimpers because he misses you.'],
   ['Your dog *tilts his head* when he hears you.', 'Your dog tilts his head when he hears you.'],

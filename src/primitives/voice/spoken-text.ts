@@ -29,6 +29,11 @@ const MOVES = [
   'stirs', 'strokes', 'sways', 'swings', 'takes', 'taps', 'throws', 'tickles', 'tosses', 'touches', 'traces', 'trails',
   'tucks', 'tugs', 'turns', 'walks', 'watches', 'wipes', 'wraps',
 ];
+/** And of these only alone: "*thinks*", but not "*thinks so too*". */
+const ALONE = [
+  'breathes', 'dances', 'drinks', 'jumps', 'listens', 'melts', 'ponders', 'settles', 'spins', 'stares', 'stays', 'thinks',
+  'waits',
+];
 const WHERE = String.raw`\s+(?:up|down|away|around|back|close|closer|over|into|onto|on|off|in|at|against|across|through|towards?|under|`
   + String.raw`behind|beside|next to|out of|for (?:your|her|his|the)|to (?:you|her|him|the)|you|your|her|his|him|them|their|my|the|a|an|`
   + String.raw`one|both|(?!lovely|lonely|friendly|silly|ugly|likely|early|only)\p{L}+ly)`;
@@ -38,11 +43,11 @@ const going = (verbs: string[]): string => verbs.map(verb => verb.replace(
 )).join('|');
 const DOES = new RegExp(
   String.raw`^(?:\p{L}+ly\s+)?(?:${GESTURES.join('|')}|(?:${MOVES.join('|')})${WHERE})(?!\p{L})`
-  + String.raw`|^(?:dances|jumps|listens|melts|ponders|spins|stares|thinks|waits)[.!~…]*$`, 'iu',
+  + String.raw`|^(?:${ALONE.join('|')})[.!~…]*$`, 'iu',
 );
 const DOING = new RegExp(
   String.raw`^(?:\p{L}+ly\s+)?(?:${going(GESTURES)}|(?:${going(MOVES)})${WHERE})(?!\p{L})`
-  + String.raw`|^(?:blush|chuckle|cough|gasp|giggle|grin|groan|gulp|hug|nod|pout|purr|shrug|sigh|smirk|sniff|sniffle|snort|sob|wink|yawn)[.!~…]*$`, 'iu',
+  + String.raw`|^(?:${going(ALONE)}|blush|chuckle|cough|gasp|giggle|grin|groan|gulp|hug|nod|pout|purr|shrug|sigh|smirk|sniff|sniffle|snort|sob|wink|yawn)[.!~…]*$`, 'iu',
 );
 /** With what follows they are a thing: "*Waves* of it", "*Hugs* and *kisses*". */
 const THING = new RegExp(
@@ -56,7 +61,11 @@ const SENTENCE_BEGINS = /(?:^|\n|(?:(?<!\.)\.|[!?。！？])["”'’»)\]]*)\s*
 const SENTENCE_GOES_ON = /^(?:[ \t]*(?:\p{Ll}|[,;:!?'’—–-])|\.(?!\.))/u;
 const PAUSE = /(?:[,:;…—–]|\.\.|\s-|["”»)\]]\s|\p{Extended_Pictographic}\uFE0F?)\s*$/u;
 const MARK = /^(?:[,;:!?]|\.(?!\.))/u;
+/** After a pause it is the next of several: "she listens, *thinks* and talks". */
+const LIST_GOES_ON = /^(?:[,;:!?]|\.(?!\.)|\s+(?:and|or)\s+\p{L}+s(?!\p{L}))/iu;
 const ENDS = /^(?:[^\S\n]|\p{Extended_Pictographic}|\uFE0F)*(?:$|\n)/u;
+/** Somebody new does something: "that is so funny *laughs* i love it". */
+const NEXT_CLAUSE = /^\s+(?:i|we|he|she|they|(?:i|you|we|he|she|it|they|that|there|let)['’]\p{L}+)(?!\p{L})/iu;
 const INTERJECTION = /(?<![\p{L}'’-])(?:o+h+|a+h+|a+w+|e+h+|hey+|hi+|hello|hm+|m{2,}|mhm|(?:ha){1,9}h?|(?:he){2,9}|heh|hu+h|u+h+|u+m+|er+m*|ugh|wow|whoa|well|yes|yeah|yep|ok|okay|alright|fine|sorry|thanks|please|ach|na|tja)[,.!?…]*\s+$/iu;
 /** Nothing has to follow: "I missed you", "come here". But "sending you *hugs*", "none of you *cries*". */
 const COMPLETE = /(?:(?<!(?<!\p{L})(?:giv|gave|send|sent|bring|brought|blow|blew|ow|wish|offer|throw|threw|get|got|show|leav|left|promis|sav)\p{L}*\s+(?:(?:all|both) of )?|(?<!\p{L})(?:one|none|each|any|either|neither|some|all) of )(?<!\p{L})(?:you|me|us|him|them)|(?<!\p{L})(?:good (?:night|morning|evening)|come (?:here|on|closer)|so much|too|again|today|tonight|tomorrow|right now))\s+$/iu;
@@ -82,15 +91,17 @@ function isAction(words: string, before: string, after: string): boolean {
   const goesOn = SENTENCE_GOES_ON.test(after);
   const interrupts = begins || INTERJECTION.test(before);
   if (DOES.test(words) && !THING.test(words + after)) {
-    if (interrupts || COMPLETE.test(before) || (PAUSE.test(before) && !MARK.test(after))) return true;
-    const aside = /\s/u.test(words) ? !MARK.test(after) : ENDS.test(after) && !/^(?:hugs|kisses|cuddles)$/iu.test(words);
+    if (interrupts || COMPLETE.test(before) || (PAUSE.test(before) && !LIST_GOES_ON.test(after))) return true;
+    const aside = /\s/u.test(words) ? !MARK.test(after)
+      : (ENDS.test(after) || NEXT_CLAUSE.test(after)) && !/^(?:hugs|kisses|cuddles)$/iu.test(words);
     if (aside && !INCOMPLETE.test(before) && !NAME.test(before) && !SUBJECT.test(before)) return true;
   }
   if (DOING.test(words) && interrupts && !CARRIES_ON.test(after)) return true;
   if (begins && !goesOn && DOES.test(words.replace(/^(?:s?he|they)\s+/iu, ''))) return true;
   // A line of its own is a stage direction, unless it is a name or what was announced before it.
   if (LINE_BEGINS.test(before) && LINE_ENDS.test(after) && !ONE_WORD.test(words) && !/:\s*$/u.test(before)) return true;
-  if (/^\p{Lu}/u.test(words) || DENIES_OR_ASKS.test(words)) return false;
+  // A title, a denial, or one word that is a whole sentence.
+  if (/^\p{Lu}/u.test(words) || DENIES_OR_ASKS.test(words) || (ONE_WORD.test(words) && /[.!?]$/u.test(words))) return false;
   if (begins && !goesOn && !/^\s+I(?!\p{L})/u.test(after)) return true;
   return (begins || /(?:…|\.\.)\s*$/u.test(before)) && /[.,;:…—–].*\p{L}/su.test(words);
 }
@@ -183,7 +194,8 @@ function isOpen(text: string): boolean {
   const paragraph = text.slice(after).split(/\n\s*\n/u).at(-1)!.replace(/\*{2,}/gu, '');
   return /(?<![\p{L}\p{N}\\])\*(?![\s*])/u.test(paragraph.replace(ASIDE, ''))
     || /\[[^\]\n]*$|\]\([^)\n]*$/u.test(paragraph)
-    || /(?<=[^\s\\])\*[ \t]*(?:[^\s.,;:!?…*]+[ \t]*)?$/u.test(paragraph);
+    || /(?<=[^\s\\])\*[ \t]*(?:[^\s.,;:!?…*]+[ \t]*)?$/u.test(paragraph)
+    || /(?:^|\n)[^\p{L}\p{N}\n]*\*[^*]+\*[^\p{L}\p{N}\n]*$/u.test(paragraph);
 }
 
 export interface SpokenTextStream {

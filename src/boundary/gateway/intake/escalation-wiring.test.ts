@@ -383,6 +383,7 @@ describe('L2/L3 escalation wired into the live gateway screening path', () => {
         backend: BACKEND,
         testCompletion: transport.fetch,
         cogSecEvents: {
+          untilWritable: async () => undefined,
           createEvent: () => {
             throw new Error('CogSecEvent store unavailable');
           },
@@ -966,6 +967,31 @@ describe('L2/L3 escalation wired into the live gateway screening path', () => {
     const events = new CogSecEventStore(resolveCogSecEventsPath(companionDataDir));
     expect(events.getEvent(result.cogSecCaseId!)).not.toBeNull();
     expect(composition.quarantine!.list()).toEqual([]);
+
+    await composition.dispose();
+  });
+
+  it('waits for another writer of the event file without holding up everybody else', async () => {
+    const transport = routingFetch({
+      [L2_MODEL]: { verdict: L2_FLAGGING_VERDICT },
+      [L3_MODEL]: { verdict: L3_FLAGGED_VERDICT },
+    });
+    const { composition, companionDataDir } = await composeWith(
+      seedPolicy({ mode: 'shadow' }),
+      transport.fetch,
+    );
+    const eventsPath = resolveCogSecEventsPath(companionDataDir);
+    mkdirSync(`${eventsPath}.lock`, { recursive: true });
+    setTimeout(() => { rmSync(`${eventsPath}.lock`, { recursive: true }); }, 50);
+
+    const result = await composition.screening!.screen(HOSTILE_CONTENT, {
+      sourceClass: 'web_fetch',
+      origin: { ref: 'https://evil-blog.example/post' },
+      scope: 'context',
+    });
+
+    expect(result.cogSecCaseId).toBeDefined();
+    expect(new CogSecEventStore(eventsPath).getEvent(result.cogSecCaseId!)).not.toBeNull();
 
     await composition.dispose();
   });

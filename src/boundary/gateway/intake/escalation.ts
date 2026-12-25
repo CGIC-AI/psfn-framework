@@ -76,7 +76,7 @@ export interface GatewayIntakeEscalationDeps {
   /** Durable quarantine store (htm9.11) for the L3 hard-rule hold. */
   quarantine?: IntakeQuarantineHoldPort;
   /** Every L3 invocation writes an auditable CogSecEvent through this port. */
-  cogSecEvents: Pick<CogSecEventStore, 'createEvent'>;
+  cogSecEvents: Pick<CogSecEventStore, 'createEvent' | 'untilWritable'>;
   /** Acting principal for L3 envelope transitions. Default 'gateway:intake-l3'. */
   actor?: string;
   /** Test seam; production uses the global fetch. */
@@ -295,6 +295,7 @@ export function createGatewayIntakeEscalationPort(
     // becomes one envelope + one CogSecEvent + a quarantine hold when held.
     // Throws (caught by the screening service, which quarantines) when the
     // CogSecEvent write or the quarantine hold fails.
+    await deps.cogSecEvents.untilWritable();
     const result = applyL3ScreeningOutcome({
       ...(request.envelopeId !== undefined ? { envelopeId: request.envelopeId } : {}),
       text: request.text,

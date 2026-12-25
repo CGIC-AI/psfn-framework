@@ -57,11 +57,11 @@ describe('BrowserMicrophoneCapture', () => {
     expect(fixture.relay.write).toHaveBeenNthCalledWith(2, second);
   });
 
-  it('keeps up with speech when an answer takes longer than a chunk lasts', async () => {
+  it.each([120, 500])('keeps up with speech when an answer takes %i ms', async (roundTripMs) => {
     vi.useFakeTimers();
     try {
       const fixture = captureFixture();
-      vi.mocked(fixture.relay.write).mockImplementation(() => new Promise(resolve => { setTimeout(resolve, 120); }));
+      vi.mocked(fixture.relay.write).mockImplementation(() => new Promise(resolve => { setTimeout(resolve, roundTripMs); }));
       await fixture.capture.startFromUserGesture();
 
       for (let index = 0; index < 200; index += 1) {

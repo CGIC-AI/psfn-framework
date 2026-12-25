@@ -42,6 +42,54 @@ describe('tool outcome final-response conformance', () => {
     )).toBe(false);
   });
 
+  // A companion runs on one thread: a check that does not end on something a
+  // model wrote stops her altogether, and only a restart brings her back.
+  it.each([
+    ['an object that is not valid JSON', '{"memory_writes": [{"text": "He said "hello" to her."}]}'],
+    ['an object with a comma too many', '{"done": true,}'],
+    ['words in curly brackets', '{smiles and waves}'],
+    ['the same in a code fence', '```json\n{"done": true,}\n```'],
+    ['nested brackets that never parse', `${'{'.repeat(2_000)}${'}'.repeat(2_000)}`],
+  ])('comes to an end on %s', (_what, responseText) => {
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      requestText: 'Call notify exactly once.',
+      activeToolNames: ['notify'],
+      responseText,
+      turnMessages: [],
+    })).toBe(false);
+    expect(detectsUnfinishedToolExecutionNarration(responseText)).toBe(false);
+  });
+
+  it('still finds a valid object behind one that is broken', () => {
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      requestText: 'Call notify exactly once.',
+      activeToolNames: ['notify'],
+      responseText: '{not this one} {"notified": true}',
+      turnMessages: [],
+    })).toBe(true);
+  });
+
+  it.each([
+    ['a sentence end and blanks', (blanks: string) => `Well.${blanks}and that was all.`],
+    ['a sentence end and line breaks', (blanks: string) => `Well.${blanks.replaceAll(' ', '\n')}and that was all.`],
+    ['a code fence that stays open', (blanks: string) => `\`\`\`json\n${blanks}and that was all.`],
+  ])('takes no longer for a long run of blanks: %s', (_what, reply) => {
+    const responseText = reply(' '.repeat(200_000));
+    const started = performance.now();
+    expect(rejectsUnconfirmedToolExecutionClaim({ responseText, turnMessages: [] })).toBe(false);
+    expect(detectsUnfinishedToolExecutionNarration(responseText)).toBe(false);
+    // Milliseconds in practice; the patterns alone took minutes for this.
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it('reads a claim and a narration across blanks and line breaks as before', () => {
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      responseText: 'All right.\n\n   Updated  the file.',
+      turnMessages: [toolResult('policy_denial')],
+    })).toBe(true);
+    expect(detectsUnfinishedToolExecutionNarration('All right.\n\n  Next   I will\ncall the tool.')).toBe(true);
+  });
+
   it.each(['policy_denial', 'validation_rejection', 'duplicate_skip', 'dependency_skip'])(
     'rejects execution-success claims for a %s-only operation',
     (outcome) => {

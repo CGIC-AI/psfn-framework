@@ -28,14 +28,28 @@ export function detectsUnfinishedToolExecutionNarration(responseText: string): b
   // values describe proposed writes, not actions the assistant narrates.
   const structured = parseStructuredResponse(responseText);
   if (structured !== null && typeof structured === 'object') return false;
-  return UNFINISHED_TOOL_EXECUTION_NARRATION_PATTERN.test(responseText.trim());
+  return UNFINISHED_TOOL_EXECUTION_NARRATION_PATTERN.test(withSingleSpaces(responseText).trim());
+}
+
+/**
+ * These checks read whatever a model wrote, on the one thread everything else
+ * of the companion runs on. The patterns look for blanks around a sentence
+ * end, which takes the square of the length of a run of blanks, so such a run
+ * becomes one space first.
+ */
+function withSingleSpaces(text: string): string {
+  return text.replace(/\s+/gu, ' ');
+}
+
+/** What is inside the code fence when the whole reply is one, otherwise the reply. */
+function withoutCodeFence(trimmed: string): string {
+  if (trimmed.length < 6 || !trimmed.startsWith('```') || !trimmed.endsWith('```')) return trimmed;
+  return trimmed.slice(3, -3).replace(/^json/iu, '').trim();
 }
 
 function parseStructuredResponse(responseText: string): unknown {
-  const trimmed = responseText.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed);
   try {
-    return JSON.parse(fenced?.[1] ?? trimmed);
+    return JSON.parse(withoutCodeFence(responseText.trim()));
   } catch {
     return undefined;
   }
@@ -48,11 +62,14 @@ function parseStructuredResponse(responseText: string): unknown {
 function parseTrailingJsonObject(responseText: string): unknown {
   const trimmed = responseText.trim();
   if (!trimmed.endsWith('}')) return undefined;
-  for (let start = trimmed.lastIndexOf('{'); start >= 0; start = trimmed.lastIndexOf('{', start - 1)) {
+  let start = trimmed.lastIndexOf('{');
+  while (start >= 0) {
     try {
       return JSON.parse(trimmed.slice(start));
     } catch {
-      // Not a complete object from here; widen to an earlier brace.
+      // Not a complete object from here; widen to an earlier brace. At 0 there
+      // is none, and `lastIndexOf` would read -1 as 0 and find this one again.
+      start = start === 0 ? -1 : trimmed.lastIndexOf('{', start - 1);
     }
   }
   return undefined;
@@ -80,7 +97,8 @@ function claimsExecutionSuccess(responseText: string, explicitToolRequest: boole
   // operation as not done is not a success claim, whatever its preamble says
   // ("Updated final:" read as an "updated" success verb).
   if (reportsStructuredExecutionFailure(structured)) return false;
-  if (EXECUTION_SUCCESS_CLAIM_PATTERNS.some(pattern => pattern.test(responseText))) return true;
+  const plain = withSingleSpaces(responseText);
+  if (EXECUTION_SUCCESS_CLAIM_PATTERNS.some(pattern => pattern.test(plain))) return true;
   if (containsStructuredExecutionSuccess(structured)) return true;
   if (!explicitToolRequest || STRUCTURED_EXECUTION_FAILURE_PATTERN.test(responseText)) return false;
   return (Array.isArray(structured) && structured.length > 0)

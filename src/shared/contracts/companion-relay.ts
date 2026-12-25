@@ -76,7 +76,8 @@ export const COMPANION_EMBODIMENT_CAPABILITY = 'embodiment.v1' as const;
 
 /**
  * A screen that shows her body right now: as its page describes it, `page` if
- * the page says nothing about it, or `satellite` for a device behind the Hub.
+ * the page says nothing about it, or `satellite` for one that reads the event
+ * stream itself.
  */
 export type EmbodimentScreen = CompanionScreen | 'page' | 'satellite';
 

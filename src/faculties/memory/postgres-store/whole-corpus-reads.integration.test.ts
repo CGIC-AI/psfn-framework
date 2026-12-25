@@ -172,6 +172,8 @@ describe('a vector search reads its candidates, not the whole index', () => {
   const OTHER = 'contact-b';
   /** Evenly spread: memory 1 is nearest to the first axis, the last one opposite. */
   const HALF_CIRCLE = `ARRAY[cos(pi() * g / ${CORPUS}), sin(pi() * g / ${CORPUS}), 0, 0]`;
+  /** Ten narrow groups, as memories of ten subjects. The index reaches some groups late, after farther ones. */
+  const TEN_GROUPS = 'ARRAY(SELECT sin(1.7 * (g / 10 % 10 + 1) * d) + 0.05 * sin(g * d) FROM generate_series(1, 32) d)';
 
   /** Every tenth memory belongs to the other person. One connection, because a backend reports only its own reads. */
   async function withMemories(
@@ -263,6 +265,17 @@ describe('a vector search reads its candidates, not the whole index', () => {
       // Almost half of the viewer's nine hundred are similar enough: the pool ends before they do.
       expect(await searchAs(store, VIEWER, along(0, 4), 0.1))
         .toEqual({ nearest: ['memory-1', 'memory-2', 'memory-3'], total: ANN_MIN_CANDIDATES });
+    });
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('keeps the near memories that the index reaches after farther ones', async () => {
+    await withMemories(32, TEN_GROUPS, async (store) => {
+      const totals: number[] = [];
+      for (const axis of [0, 1, 2, 3]) {
+        totals.push((await searchAs(store, OTHER, along(axis, 32), -1)).total);
+      }
+      // Fewer than the pool holds, so every one of them belongs to the answer.
+      expect(totals).toEqual([100, 100, 100, 100]);
     });
   }, INTEGRATION_TIMEOUT_MS);
 });

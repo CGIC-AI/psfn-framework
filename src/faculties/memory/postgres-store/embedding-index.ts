@@ -106,12 +106,14 @@ export function annEfSearch(candidatePool: number): number {
  * the HNSW index serves no other; its distance is numerically identical to the
  * one that scores the similarity.
  *
- * The index hands rows out nearest first until the candidate pool is full. A
+ * The index hands rows out from near to far until the candidate pool is full. A
  * threshold inside that scan never fills the pool when fewer rows than that are
  * similar enough, and the iterative scan then goes through the whole index to
  * look for the rest. Outside, it cuts the far end off the same rows. Whatever
  * decides which rows count at all (scope, subject authorization) belongs in
  * `where`, because it has to be known before the pool is full.
+ *
+ * The rows come back unsorted, see {@link runAnnTunedQuery}.
  */
 export function nearestMemoriesSql(query: {
   columns: string;
@@ -333,6 +335,10 @@ export async function detectPgvectorIterativeScanSupport(pool: Pool): Promise<bo
  * (via set_config with is_local = true) is scoped to this statement and never
  * leaks onto a pooled connection. Errors roll back and rethrow; a rollback
  * failure is surfaced (never swallowed) as an AggregateError.
+ *
+ * An iterative scan reaches some near rows only after farther ones. In strict
+ * order it throws those away, so a person with few memories would lose some of
+ * them. In relaxed order it returns them late, and the caller sorts the result.
  */
 export async function runAnnTunedQuery<T extends QueryResultRow>(
   pool: Pool,
@@ -345,7 +351,7 @@ export async function runAnnTunedQuery<T extends QueryResultRow>(
     await client.query('BEGIN');
     await client.query(`SELECT set_config('hnsw.ef_search', $1, true)`, [String(annEfSearch(tuning.efSearch))]);
     if (tuning.iterativeScan) {
-      await client.query(`SELECT set_config('hnsw.iterative_scan', 'strict_order', true)`);
+      await client.query(`SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true)`);
     }
     const result = await client.query<T>(text, [...values]);
     await client.query('COMMIT');

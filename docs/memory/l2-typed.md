@@ -177,7 +177,8 @@ detected and dropped, so a stale index can never silently full-scan semantic
 search forever. The candidate pool oversamples the requested page
 (`ANN_CANDIDATE_OVERSAMPLE = 4`, floor 200, ceiling 1000) and `ef_search` is
 pinned to at least the pool; on pgvector ≥ 0.8 iterative scans make a filtered
-top-k exact up to `hnsw.max_scan_tuples`. Scope and subject authorization filter
+top-k exact up to `hnsw.max_scan_tuples` (in relaxed order, because strict order
+drops the near rows it reaches late). Scope and subject authorization filter
 inside that scan, so that a crowd of other memories cannot fill the pool; the
 similarity threshold is applied to the pool afterwards, because inside the scan
 it would send the search through the whole index whenever fewer memories than the

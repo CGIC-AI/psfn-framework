@@ -2529,7 +2529,7 @@ describe('postgres memory store ANN embedding search (a27w.2)', () => {
       await client.query('SET LOCAL enable_seqscan = off');
       await client.query('SET LOCAL enable_sort = off');
       await client.query(`SELECT set_config('hnsw.ef_search', '200', true)`);
-      await client.query(`SELECT set_config('hnsw.iterative_scan', 'strict_order', true)`);
+      await client.query(`SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true)`);
       const explained = await client.query(`EXPLAIN (FORMAT JSON) ${sql}`, [...params]);
       await client.query('COMMIT');
       return JSON.stringify(explained.rows);

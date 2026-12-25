@@ -289,14 +289,19 @@ describe('director', () => {
     expect(main(subject)).toBe('talking-1');
   });
 
-  it('nods and shakes the head itself when there is no motion for it', () => {
-    const subject = director();
+  it('nods and shakes with the head alone, so that her hands go on with what they do', () => {
+    const subject = director([...LIBRARY, { id: 'gesture-head_shake', kind: 'gesture', gesture: 'head_shake', loop: false, duration: 2 }]);
     subject.act(action({ gesture: 'head_shake' }));
     run(subject, 0.7);
     expect(subject.headGesture?.gesture).toBe('head_shake');
     expect(subject.headGesture?.progress).toBeCloseTo(0.5, 1);
     expect(main(subject)).toBe('idle-1');
     run(subject, 0.8);
+    expect(subject.headGesture).toBeNull();
+    // The whole body, only by its name.
+    subject.act(action({ motion: 'gesture-head_shake' }));
+    run(subject, 0.7);
+    expect(main(subject)).toBe('gesture-head_shake');
     expect(subject.headGesture).toBeNull();
   });
 

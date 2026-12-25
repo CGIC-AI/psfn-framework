@@ -343,6 +343,8 @@ fresh socket must be `session.configure` with `eventCapabilities`: first
 piece), `thread.history.v1` (the browser may read its thread),
 `embodiment.v1` (the browser draws [her body](embodiment.md)) and `speech.v1`
 (the browser wants to hear her replies), each at most once and in this order.
+After it, a page may also send `session.sight` with
+[what it shows her](#showing-her-something).
 With `embodiment.v1`, and once `session.ready` has listed `avatar`, the frame may
 also have a `screen` that says
 [how the browser draws her](embodiment.md#what-she-knows-of-the-screen).
@@ -610,6 +612,39 @@ relay, because the shipped transport accepts final transcripts, not raw PCM.
 The live voice surfaces themselves (Discord voice, the `/v1/voice/ws` API
 websocket, the Satellite Hub) are documented on the voice page, not here.
 
+## Showing her something
+
+A person can let her see their screen, on a computer, or a camera, on a phone too.
+It goes on only at a press and with the browser's permission, stays in sight on the
+page with a button that ends it, and goes off at sign-out, with another companion and
+when the connection is lost.
+
+Nothing is streamed. The page sends one still picture of each view before a message,
+and about every 5 seconds while somebody speaks to her:
+
+```json
+{"schemaVersion":1,"type":"session.sight","views":[{"source":"desktop","jpegBase64":"<base64>"}]}
+```
+
+`source` is `desktop`, `front_camera` or `back_camera`; at most two views, each at
+most 420,000 characters. The frame gets no answer. The gateway holds the newest one
+for 30 seconds and gives it to the next turn of this socket that is not a shard's;
+an empty list takes it back. A page sends it only after `session.ready` has listed both
+`vision` and `avatar`: an older gateway closes the socket.
+
+**What she gets** (`src/core/embodiment/sight.ts`). She answers with her own model,
+which need not see. The vision reviewer, the model in the `vision` slot, describes each
+picture while the intake firewall screens it, and her context has the description in
+the section `[What they let you see]`, as content and never as an instruction. A turn
+waits at most 6 seconds. If the picture is late, withheld or fails, she knows
+that she could not make it out this time. An unchanged picture is not described twice.
+
+**What stays.** No picture is stored or logged here, and the description lives in the
+agent's memory until the turn ends. The provider of the vision model sees the
+picture under its own terms. The question tells it to leave out passwords, codes and
+card, account and document numbers, which is a request and no guarantee: whoever
+shares a screen shows what is on it. She does not look between messages.
+
 ## Speaking with her
 
 A browser, signed in or with the operator key, hears her replies from the
@@ -618,9 +653,13 @@ provider that `ttsProvider` names.
 
 **When she speaks.** `session.ready` lists `audio_output` where a voice provider
 is configured and this companion may use it. The page asks with `speech.v1`, and
-hears her once `session.ready` grants it. She then reads the final reply to
-every turn this socket started: typed, touch or spoken. She never reads text that
-is still being written, a turn of another page or person, or a shard. The app asks
+hears her once `session.ready` grants it. She then reads the reply to every turn
+this socket started: typed, touch or spoken. She begins with the first sentence
+that is complete, while the rest is still being written; an action, a code block
+or a link holds her back until it ends. The final reply has the last word: she goes
+on from what she has said already, and where it is another text, or none, she stops
+and says that instead. She never reads a turn of another page or person, or a
+shard. The app asks
 while **Read replies aloud** is on, and otherwise from microphone-on until
 something is written or touched, or she is stopped after the microphone went off.
 The speaker button is in the chat and in the view with her body. It is off at
@@ -634,10 +673,10 @@ first, and each device remembers it for the person who switched it on.
 {"schemaVersion":1,"type":"event","event":{"type":"text","data":"audio-end"}}
 ```
 
-The first `audio-init` comes with the reply, before its first sentence is made,
-and after an `audio-end` the next one follows at once while she has more to say:
-an open bracket means that she speaks or is about to. The words are in the chat
-before the first sound. Links, code, emoji and stage directions are not read, and
+Each `audio-init` comes as soon as its sentence is written, before the sound of it
+is made: an open bracket means that she speaks or is about to. She can speak before
+the `result` frame of the turn, and before the text of a spoken turn is in the chat.
+Links, code, emoji and actions between asterisks are not read, and
 a very long reply is read up to the last whole sentence that fits.
 
 **What stops her.** The next turn, `conversation.interrupt`, `audio.interrupt`, a

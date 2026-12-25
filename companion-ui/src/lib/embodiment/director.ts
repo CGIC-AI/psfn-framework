@@ -138,8 +138,10 @@ export class Director {
 
     const once = (kind: 'gesture' | 'mood', fits: (motion: MotionInfo) => boolean): MotionInfo | undefined =>
       this.another(kind, this.motions.filter(motion => motion.kind === kind && !motion.loop && fits(motion)));
-    const gesture = movement.gesture && once('gesture', motion => motion.gesture === movement.gesture);
-    if (!gesture && isHeadGesture(movement.gesture)) this.nextHead = movement.gesture;
+    // The head alone, on top of whatever her hands do. The whole body nods where a motion is named.
+    if (isHeadGesture(movement.gesture)) this.nextHead = movement.gesture;
+    const gesture = movement.gesture && !isHeadGesture(movement.gesture)
+      ? once('gesture', motion => motion.gesture === movement.gesture) : undefined;
     if (!this.head) this.startHead();
     const mood = movement.pose === 'mood' ? once('mood', motion => motion.expression === movement.expression) : undefined;
     this.queue = [named?.loop === false ? named : undefined, gesture, mood].filter(motion => motion !== undefined);

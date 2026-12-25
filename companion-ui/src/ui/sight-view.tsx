@@ -36,7 +36,7 @@ export function SightButton({ sight, disabled }: { sight: SightController; disab
       {open && (
         <div className="sight-menu" role="group" aria-label="What she can see">
           <SightChoices sight={sight} onChosen={() => { setOpen(false); }} />
-          <p>She gets one still picture with each message you write or say. The pictures are not kept.</p>
+          <p>With each message you write or say, a vision model describes one still picture to her. Your install does not keep the picture.</p>
         </div>
       )}
     </div>

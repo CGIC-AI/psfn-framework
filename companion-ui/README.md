@@ -484,6 +484,9 @@ sending it. There is no draft-only dictation mode.
 Browser voice follows the gateway-owned contract, capability-gated and
 fail-closed:
 
+- She can be **shown** the computer's screen or a camera
+  ([how](../docs/channels/companion-ui.md#showing-her-something)). The eye button in the
+  view with her body and the attachment menu in the chat offer it.
 - Spoken-reply **playback** is wired. When the negotiated session ceiling
   advertises the `streamed_audio` output capability, the speaker button asks for
   every reply to be read aloud; a microphone conversation is answered aloud

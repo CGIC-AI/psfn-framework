@@ -111,6 +111,14 @@
   line-height: 1.4;
 }
 
+/* The button is near the edge of an upright phone. */
+@media (max-width: 720px) and (orientation: portrait) {
+  .sight-menu {
+    left: 0;
+    transform: none;
+  }
+}
+
 @media (max-width: 720px) {
   .sight-tiles {
     top: calc(max(1rem, env(safe-area-inset-top)) + 7rem);

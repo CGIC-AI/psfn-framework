@@ -277,7 +277,7 @@ export function AttachmentMenu({ sight, onChosen }: {
   if (sight) {
     return (
       <div className="attachment-menu" role="group" aria-label="What she can see">
-        <p>She gets one still picture with each message you write or say. The pictures are not kept.</p>
+        <p>With each message you write or say, a vision model describes one still picture to her. Your install does not keep the picture.</p>
         <SightChoices sight={sight} onChosen={onChosen} />
       </div>
     );

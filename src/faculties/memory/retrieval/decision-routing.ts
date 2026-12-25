@@ -25,7 +25,7 @@ import { buildLLMWorkSpec } from '../../../primitives/llm/work-spec.js';
 import type { RetrievalAccessScope, RetrievalModeInput } from '../types.js';
 import type { ScoredMemory } from './types.js';
 
-export type RetrievalDecisionPort = Pick<DecisionRuntime, 'decide' | 'siteSettings'>;
+export type RetrievalDecisionPort = Pick<DecisionRuntime, 'decide' | 'siteSettings' | 'effectiveMode'>;
 
 interface RetrievalDecisionContext {
   decisions: RetrievalDecisionPort;
@@ -100,6 +100,14 @@ function traceFor(result: BudgetedDecision, answered: boolean, changed: boolean)
   return { outcome: 'applied', backend: outcome.backend, latencyMs: result.latencyMs, changed };
 }
 
+/**
+ * Companion self-reflection/creation retrieval is companion-private and
+ * therefore never leaves the local backend.
+ */
+function isCompanionPrivate(context: RetrievalDecisionContext): boolean {
+  return context.accessScope !== 'channel_participant';
+}
+
 function correlationFor(context: RetrievalDecisionContext, stage: string): Partial<CorrelationMetadata> {
   return {
     ...(context.companionId ? { companionId: context.companionId } : {}),
@@ -108,9 +116,7 @@ function correlationFor(context: RetrievalDecisionContext, stage: string): Parti
     originType: 'memory',
     originStage: stage,
     channelId: context.channelId,
-    // Companion self-reflection/creation retrieval is companion-private and
-    // therefore never leaves the local backend.
-    ...(context.accessScope === 'channel_participant' ? {} : { telemetryVisibility: 'companion_private' as const }),
+    ...(isCompanionPrivate(context) ? { telemetryVisibility: 'companion_private' as const } : {}),
   };
 }
 
@@ -163,6 +169,12 @@ export async function applyDecisionRelevanceRerank(
   if (site?.enabled !== true) return { ranked: null, trace: { outcome: 'off' } };
   const { topN, latencyBudgetMs, blendWeight } = site;
   if (topN === undefined || latencyBudgetMs === undefined || blendWeight === undefined) {
+    return { ranked: null, trace: { outcome: 'skipped' } };
+  }
+  // The owner sized this step for the remote backend, which a private request
+  // may not use. The local model cannot answer that many questions within the
+  // same budget: it would only delay the turn and then be cancelled.
+  if (isCompanionPrivate(context) && context.decisions.effectiveMode('memory.rerank') === 'jev') {
     return { ranked: null, trace: { outcome: 'skipped' } };
   }
   const top = context.candidates.slice(0, topN);

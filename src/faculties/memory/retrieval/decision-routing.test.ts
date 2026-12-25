@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { DecisionSiteSettings } from '../../../system/config/decision-backend-config.js';
+import {
+  createDefaultDecisionBackendSettings,
+  type DecisionBackendMode,
+  type DecisionSiteSettings,
+} from '../../../system/config/decision-backend-config.js';
+import { createDecisionRuntime } from '../../../primitives/llm/decision/decide.js';
 import type { DecisionOutcome, DecisionRequest } from '../../../primitives/llm/decision/types.js';
 import type { PurrMemory } from '../types.js';
 import {
@@ -47,9 +52,11 @@ function scored(id: string, score: number, type: PurrMemory['type'] = 'fact'): S
 function port(
   sites: Partial<Record<'memory.rerank' | 'memory.query_intent', DecisionSiteSettings>>,
   decide: (request: DecisionRequest) => Promise<DecisionOutcome>,
+  mode: DecisionBackendMode = 'jev',
 ): RetrievalDecisionPort & { decide: ReturnType<typeof vi.fn> } {
   return {
     decide: vi.fn(decide),
+    effectiveMode: () => mode,
     siteSettings: (siteId) => sites[siteId as 'memory.rerank'],
   };
 }
@@ -156,13 +163,37 @@ describe('applyDecisionRelevanceRerank', () => {
   });
 
   it('keeps companion self-reflection retrieval companion-private', async () => {
-    const decisions = port({ 'memory.rerank': RERANK }, async () => nouls({ m0: 0.5, m1: 0.5, m2: 0.5 }));
+    const decisions = port({ 'memory.rerank': RERANK }, async () => nouls({ m0: 0.5, m1: 0.5, m2: 0.5 }), 'local');
     await applyDecisionRelevanceRerank({
       ...CONTEXT, accessScope: 'companion_self_reflection', decisions, candidates: CANDIDATES,
     });
     const request = decisions.decide.mock.calls[0]?.[0] as DecisionRequest;
     expect(request.workSpec.correlation?.telemetryVisibility).toBe('companion_private');
   });
+
+  it.each(['companion_self_reflection', 'companion_self_creation'] as const)(
+    'skips a rerank sized for the remote backend that %s retrieval may not use',
+    async (accessScope) => {
+      const localDecide = vi.fn(async () => nouls({ m0: 0.5 }));
+      const remoteDecide = vi.fn(async () => nouls({ m0: 0.1, m1: 0.5, m2: 0.95 }));
+      const decisions = createDecisionRuntime({
+        local: { decide: localDecide },
+        jev: { decide: remoteDecide },
+        resolveSettings: () => ({
+          ...createDefaultDecisionBackendSettings(),
+          mode: 'jev',
+          sites: { 'memory.rerank': RERANK },
+        }),
+      });
+      await expect(applyDecisionRelevanceRerank({ ...CONTEXT, accessScope, decisions, candidates: CANDIDATES }))
+        .resolves.toEqual({ ranked: null, trace: { outcome: 'skipped' } });
+      expect(localDecide).not.toHaveBeenCalled();
+      expect(remoteDecide).not.toHaveBeenCalled();
+
+      await expect(applyDecisionRelevanceRerank({ ...CONTEXT, decisions, candidates: CANDIDATES }))
+        .resolves.toMatchObject({ trace: { outcome: 'applied', backend: 'jev' } });
+    },
+  );
 });
 
 describe('resolveQueryIntentRetrievalMode', () => {

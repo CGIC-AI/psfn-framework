@@ -25,6 +25,7 @@ import { createGatewayRoomReplyOutbound, resolveRoomReplyOutboundTargets } from 
 import type { SatelliteRegistryConfig } from '../../shared/contracts/satellite-registry.js';
 import type { SubstrateMessage } from '../../shared/contracts/runtime.js';
 import { deriveCompanionAuthToken } from './companion-auth.js';
+import { ChannelSendRefusedError } from '../../shared/channel-send-refused.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { testShadowIntakeScreening } from '../../test-support/intake-screening.js';
 import {
@@ -1834,6 +1835,26 @@ describe('GatewayServer multi-companion identify (flag on)', () => {
     await server.stop();
     await expect(streaming).rejects.toThrow();
     expect(providerCalls.find(call => call.kind === 'chat')?.signal.aborted).toBe(true);
+  });
+
+  it.each([true, false])('tells the agent whether a refused Discord send is permanent (%s)', async (permanent) => {
+    const companionId = '11111111-1111-4111-8111-111111111111';
+    const { connectClient } = await setupServer({
+      ...createMinimalOptions(),
+      discordAdapter: fromAny({
+        id: 'discord',
+        outbound: {
+          textChunkLimit: 2_000,
+          sendText: async () => { throw new ChannelSendRefusedError('The channel is gone', { permanent }); },
+        },
+      }),
+      multiCompanion: multiCompanion({ discord: companionId }),
+    });
+    const client = await connectClient(companionId);
+
+    await expect(client.discordSend('room', 'hello')).rejects.toMatchObject({
+      name: 'ChannelSendRefusedError', message: 'The channel is gone', permanent,
+    });
   });
 
   it('zn2iy: aborts an in-flight client embed on connection disconnect', async () => {

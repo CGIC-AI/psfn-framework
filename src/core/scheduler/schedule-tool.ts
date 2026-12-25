@@ -101,6 +101,7 @@ interface ScheduleTaskAgentLoop {
     timestamp: Date;
   }): Promise<{ content: string }>;
   waitForIdle?(): Promise<void>;
+  recordUndeliveredReply(channelId: string, reason: string): void;
 }
 
 interface ReflectionRunTemplateResult {
@@ -137,7 +138,7 @@ export interface ScheduleToolOptions {
   > | null;
   scheduledPromptStore?: Pick<
     ScheduledPromptStorePort,
-    'create' | 'listPending' | 'markCompleted'
+    'create' | 'listPending' | 'markCompleted' | 'markFailed'
   > | null;
 }
 

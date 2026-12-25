@@ -544,24 +544,35 @@ export class DiscordAdapter implements ChannelAdapterPort {
     }
 
     const channel = await this.fetchSendTarget(channelId);
-    if (!channel?.isTextBased()) return;
 
     const [first, ...rest] = splitMessage(normalized);
     if (first === undefined) return;
-    await sendOrRefuse(() => (channel as TextChannel).send(first));
+    await sendOrRefuse(() => channel.send(first));
     // The first part is out: a later failure is no longer a refusal.
     for (const chunk of rest) {
-      await (channel as TextChannel).send(chunk);
+      await channel.send(chunk);
     }
   }
 
-  /** A channel that cannot be resolved, e.g. before login, was sent nothing. */
-  private async fetchSendTarget(channelId: string): Promise<Channel | null> {
+  /** A channel that cannot be resolved, e.g. before login, or takes no messages was sent nothing. */
+  private async fetchSendTarget(channelId: string): Promise<TextChannel> {
+    let channel: Channel | null;
     try {
-      return await this.client.channels.fetch(channelId);
+      channel = await this.client.channels.fetch(channelId);
     } catch (error) {
       throw new ChannelSendRefusedError(error, { permanent: isPermanentRefusal(error) });
     }
+    if (!channel) {
+      // Before Discord has told the bot its servers, every server channel looks like this.
+      throw new ChannelSendRefusedError(
+        'The Discord channel does not exist or is not visible to the bot',
+        { permanent: this.isConnected() },
+      );
+    }
+    if (!channel.isTextBased() || !('send' in channel)) {
+      throw new ChannelSendRefusedError('The Discord channel does not take messages', { permanent: true });
+    }
+    return channel as TextChannel;
   }
 
   /**
@@ -679,7 +690,6 @@ export class DiscordAdapter implements ChannelAdapterPort {
 
   private async sendMediaInternal(ctx: OutboundContext, media: MediaAttachment): Promise<void> {
     const channel = await this.fetchSendTarget(ctx.channelId);
-    if (!channel?.isTextBased()) return;
 
     const fileName = media.name.trim() || 'attachment';
     const localPath = media.localPath?.trim();
@@ -698,7 +708,7 @@ export class DiscordAdapter implements ChannelAdapterPort {
       file = await this.fetchRemoteMediaAttachment(media.url, fileName);
     }
 
-    await sendOrRefuse(() => (channel as TextChannel).send({
+    await sendOrRefuse(() => channel.send({
       files: [file],
       ...(ctx.replyToMessageId ? { reply: { messageReference: ctx.replyToMessageId } } : {}),
     }));

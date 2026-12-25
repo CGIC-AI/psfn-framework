@@ -2256,6 +2256,15 @@ export class SubstrateAgent {
     );
   }
 
+  /** Follows a reply that is already recorded in the conversation with the fact that it reached nobody. */
+  recordUndeliveredReply(channelId: string, reason: string): void {
+    this.sessionManager.appendContextSystemNote(
+      channelId,
+      `Your message above was not delivered: ${reason}`,
+      'undelivered_reply',
+    );
+  }
+
   /** Durable recipient-side source-id check; survives agent process restart. */
   hasRecordedSourceMessage(channelId: string, sourceMessageId: string): boolean {
     return this.sessionManager.hasRecordedSourceMessage(channelId, sourceMessageId);

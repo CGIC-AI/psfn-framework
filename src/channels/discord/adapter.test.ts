@@ -2448,6 +2448,7 @@ describe('DiscordAdapter status visibility', () => {
     discordMock.channelsById.set('unresolved', Object.assign(new Error('Bad Gateway'), { status: 502 }));
     for (const [channelId, permanent] of [
       ['not-logged-in', false], ['rate-limited', false], ['credential-refused', false], ['unresolved', false],
+      ['unknown-before-login', false],
       ['forbidden', true], ['no-access', true], ['unknown', true],
     ] as const) {
       const refusal = await attempt(channelId, 'hello');
@@ -2464,6 +2465,37 @@ describe('DiscordAdapter status visibility', () => {
       expect(error).toBeInstanceOf(Error);
       expect(error).not.toBeInstanceOf(ChannelSendRefusedError);
     }
+  });
+
+  it('refuses text and media for a channel that is gone or takes no messages, with the reason', async () => {
+    const adapter = new DiscordAdapter(makeConfig(), new EventBus());
+    await adapter.init();
+    discordMock.createdClients.at(-1).isReady.mockReturnValue(true);
+    discordMock.channelsById.set('category', { isTextBased: () => false });
+    discordMock.channelsById.set('partial-dm', { isTextBased: () => true });
+    const media = {
+      url: 'https://images.example.test/purr.png',
+      contentType: 'image/png',
+      name: 'purr.png',
+      dataBase64: Buffer.from('png-bytes').toString('base64'),
+    };
+
+    for (const [channelId, reason] of [
+      ['gone', 'The Discord channel does not exist or is not visible to the bot'],
+      ['category', 'The Discord channel does not take messages'],
+      ['partial-dm', 'The Discord channel does not take messages'],
+    ] as const) {
+      for (const sent of [
+        adapter.outbound.sendText({ channelId }, 'hello'),
+        adapter.outbound.sendMedia?.({ channelId }, media),
+      ]) {
+        const error = await sent?.then(() => null, (thrown: unknown) => thrown);
+        expect(error).toBeInstanceOf(ChannelSendRefusedError);
+        expect(error).toMatchObject({ message: reason, permanent: true });
+      }
+    }
+    // Nothing to say is not a failed delivery.
+    await expect(adapter.outbound.sendText({ channelId: 'gone' }, '  ')).resolves.toBeUndefined();
   });
 
   it('sends media attachments through the outbound facet', async () => {

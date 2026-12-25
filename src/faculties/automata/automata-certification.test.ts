@@ -266,6 +266,7 @@ describe('Automata assembled certification', () => {
       const history = [terminalFinding()];
       const bus = {
         readHistory: vi.fn(async () => history),
+        readRunHistory: vi.fn(async () => history),
       } as unknown as PostgresAutomataBusRuntimeStore;
       const retention = new InMemoryAutomataRetentionStore();
       await retention.recordClassification({
@@ -430,6 +431,7 @@ describe('Automata assembled certification', () => {
 
     const bus = {
       readHistory: vi.fn(async () => [terminalFinding()]),
+      readRunHistory: vi.fn(async () => [terminalFinding()]),
     } as unknown as PostgresAutomataBusRuntimeStore;
     const proofs = new ProductionAutomataRetentionProofSource({
       companionId: COMPANION_ID,

@@ -95,11 +95,12 @@ export class ProductionAutomataRetentionProofSource implements AutomataRetention
     if (classification.companionId !== this.options.companionId) return null;
     const run = await exactRun(this.options.registry, this.options.runs, classification);
     if (!run) return null;
-    const history = (await this.options.bus.readHistory({
+    const history = await this.options.bus.readRunHistory({
       companionId: this.options.companionId,
       audience: 'operator',
       maxSensitivity: SENSITIVITY_LEVELS.at(-1)!,
-    })).filter(event => event.context.runId === run.runId);
+      runId: run.runId,
+    });
     const terminal = terminalEvents(history);
     const evidenceRefs = eventEvidenceReferences(history);
     const receiptRefs = terminal.map(event => event.eventId).sort();

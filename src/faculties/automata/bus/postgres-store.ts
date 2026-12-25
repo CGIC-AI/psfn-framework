@@ -76,6 +76,19 @@ export interface AutomataBusEventReadScope extends AutomataBusReadScope {
   eventId: string;
 }
 
+export interface AutomataBusRunReadScope extends AutomataBusReadScope {
+  runId: string;
+}
+
+/** Review outcomes are findings of one source whose claim is a JSON document about one cluster. */
+export interface AutomataBusReviewOutcomeReadScope extends AutomataBusReadScope {
+  source: string;
+  /** The statuses an intact outcome can have. */
+  statuses: readonly string[];
+  /** Absent: the outcomes of every cluster. */
+  clusterIds?: readonly string[];
+}
+
 export interface AutomataBusCurrentFindingReadScope extends AutomataBusReadScope {
   eventIds: readonly string[];
 }
@@ -325,16 +338,6 @@ async function withTransaction<T>(
   }
 }
 
-function requireValidHistoryRows(rows: readonly unknown[]): ParsedAutomataBusEventRow[] {
-  const parsedRows = rows.map(parseEventRow);
-  const events = parsedRows.map(row => row.event);
-  const validated = validateAutomataBusHistory(events);
-  if (validated.status !== 'accepted') {
-    throw new Error(`Invalid persisted Automata Bus history (${validated.status}): ${validated.issues.join('; ')}`);
-  }
-  return parsedRows;
-}
-
 function effectiveFindingFromProjectionRow(row: ParsedAutomataBusEventRow): AutomataBusEffectiveFinding {
   const { event } = row;
   if (event.type === 'finding') {
@@ -389,6 +392,34 @@ const NOT_UNDERSTOOD_SQL = `(
   schema_version > ${AUTOMATA_BUS_SCHEMA_VERSION}
   OR (event_json -> 'mustUnderstand' <@ '${JSON.stringify(AUTOMATA_BUS_SUPPORTED_FEATURES)}'::jsonb) IS NOT TRUE
 )`;
+
+/**
+ * The ledger events a scope may see, in ledger order. `condition` narrows them
+ * further; its parameters start at $4.
+ */
+async function readVisibleEvents(
+  queryable: AutomataBusSqlQueryable,
+  scope: AutomataBusReadScope,
+  condition = 'TRUE',
+  parameters: readonly unknown[] = [],
+): Promise<AutomataBusEvent[]> {
+  const allowedSensitivities = SENSITIVITY_LEVELS.filter(level => (
+    sensitivityAtMost(level, scope.maxSensitivity)
+  ));
+  const rows = await queryable.query<AutomataBusEventRow>(`
+    SELECT companion_id, event_id, sequence, audiences, sensitivity, event_json
+    FROM automata_bus_events
+    WHERE companion_id = $1
+      AND $2 = ANY(audiences)
+      AND sensitivity = ANY($3::text[])
+      AND ${condition}
+    ORDER BY sequence ASC
+  `, [scope.companionId, scope.audience, allowedSensitivities, ...parameters]);
+  return rows.rows.map(parseEventRow).map(row => {
+    assertRowWithinScope(row, scope);
+    return row.event;
+  });
+}
 
 export class PostgresAutomataBusStore {
   /** The last sequence, per companion, up to which every stored event was found understandable. */
@@ -617,20 +648,54 @@ export class PostgresAutomataBusStore {
     queryable: AutomataBusSqlQueryable,
     scope: AutomataBusReadScope,
   ): Promise<AutomataBusEvent[]> {
-    const allowedSensitivities = SENSITIVITY_LEVELS.filter(level => (
-      sensitivityAtMost(level, scope.maxSensitivity)
-    ));
-    const rows = await queryable.query<AutomataBusEventRow>(`
-      SELECT companion_id, event_id, sequence, audiences, sensitivity, event_json
-      FROM automata_bus_events
-      WHERE companion_id = $1
-        AND $2 = ANY(audiences)
-        AND sensitivity = ANY($3::text[])
-      ORDER BY sequence ASC
-    `, [scope.companionId, scope.audience, allowedSensitivities]);
-    const parsedRows = requireValidHistoryRows(rows.rows);
-    parsedRows.forEach(row => assertRowWithinScope(row, scope));
-    return parsedRows.map(row => row.event);
+    const events = await readVisibleEvents(queryable, scope);
+    const validated = validateAutomataBusHistory(events);
+    if (validated.status !== 'accepted') {
+      throw new Error(`Invalid persisted Automata Bus history (${validated.status}): ${validated.issues.join('; ')}`);
+    }
+    return events;
+  }
+
+  /**
+   * The events of one run. A relation may replace an event of another run, so
+   * the lineage cannot be checked here.
+   */
+  async readRunHistory(input: AutomataBusRunReadScope): Promise<AutomataBusEvent[]> {
+    const { runId, ...scope } = input;
+    requireNonEmptyString(runId, 'runId');
+    const events = await readVisibleEvents(
+      this.pool, parseReadScope(scope), 'run_id = $4', [runId],
+    );
+    if (events.some(event => event.context.runId !== runId)) {
+      throw new Error('Automata Bus database returned an event of another run');
+    }
+    return events;
+  }
+
+  /**
+   * The outcomes of the asked clusters. The reviewer stops at a damaged outcome
+   * of any cluster and at any event of a newer release, so those come along.
+   */
+  async readReviewOutcomes(input: AutomataBusReviewOutcomeReadScope): Promise<AutomataBusEvent[]> {
+    const { source, statuses, clusterIds, ...scope } = input;
+    // OFFSET 0 keeps the claim from being parsed again for every field.
+    return await readVisibleEvents(this.pool, parseReadScope(scope), `(
+      ${NOT_UNDERSTOOD_SQL}
+      OR (
+        event_type = 'finding'
+        AND event_json #>> '{body,source}' = $4
+        AND CASE WHEN pg_input_is_valid(event_json #>> '{body,claim}', 'jsonb') THEN (
+          SELECT $6::text[] IS NULL
+            OR outcome ->> 'clusterId' = ANY($6::text[])
+            OR (
+              outcome ->> 'status' = ANY($5::text[])
+              AND jsonb_typeof(outcome -> 'eventIds') = 'array'
+              AND jsonb_typeof(outcome -> 'evidenceRefs') = 'array'
+            ) IS NOT TRUE
+          FROM (SELECT (event_json #>> '{body,claim}')::jsonb AS outcome OFFSET 0) claim
+        ) ELSE TRUE END
+      )
+    )`, [source, statuses, clusterIds ?? null]);
   }
 
   /**
@@ -650,6 +715,18 @@ export class PostgresAutomataBusStore {
       throw new Error('Automata Bus database returned an unrequested event');
     }
     return stored.event;
+  }
+
+  /**
+   * One event for a reader that may not see every event: null also when it
+   * exists out of the reader's sight, where `readEventById` refuses.
+   */
+  async readVisibleEventById(input: AutomataBusEventReadScope): Promise<AutomataBusEvent | null> {
+    const scope = parseEventReadScope(input);
+    const [event] = await readVisibleEvents(
+      this.pool, scope, 'event_id = $4', [scope.eventId],
+    );
+    return event ?? null;
   }
 
   async readCurrentFindingsByEventIds(

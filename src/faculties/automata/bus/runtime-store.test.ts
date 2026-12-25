@@ -138,11 +138,20 @@ describe('Automata Bus production runtime store', () => {
     await expect(assertAutomataBusPostgresReady(pool)).resolves.toBeUndefined();
     const store = new PostgresAutomataBusRuntimeStore(pool, 'companion-a', authority());
     expect(store.getQueryPool()).toBe(pool);
-    await expect(store.readHistory({
+    const foreign = {
       companionId: 'companion-b',
       audience: 'operator',
       maxSensitivity: 'confidential',
-    })).rejects.toThrow(/companion scope mismatch/u);
+    } as const;
+    query.mockClear();
+    for (const read of [
+      () => store.readHistory(foreign),
+      () => store.readRunHistory({ ...foreign, runId: 'run-1' }),
+      () => store.readEventById({ ...foreign, eventId: 'event-1' }),
+      () => store.readVisibleEventById({ ...foreign, eventId: 'event-1' }),
+      () => store.readReviewOutcomes({ ...foreign, source: 'outcome', statuses: ['applied'] }),
+    ]) await expect(read()).rejects.toThrow(/companion scope mismatch/u);
+    expect(query).not.toHaveBeenCalled();
     await store.close();
     await store.close();
     expect(end).toHaveBeenCalledTimes(1);

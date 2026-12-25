@@ -20,17 +20,25 @@ import {
 } from '../../../test-support/postgres-test-harness.js';
 import { countReceivedRows } from '../../../test-support/received-rows.js';
 import { recordStatements } from '../../../test-support/recorded-statements.js';
+import { ProductionAutomataRetentionProofSource } from '../production-retention-authority.js';
 import type { AutomataRunRecord } from '../registry-contract.js';
+import type { AutomataRunRegistry } from '../run-registry.js';
 import type { AutomataBusEvent, AutomataBusRelationKind } from './contract.js';
+import { createAutomataBusReviewerOutcomeAdapter } from './production-reviewer-adapters.js';
 import type { AutomataBusProductionRuntime } from './production-runtime.js';
-import { CanonicalAutomataBusWriter } from './production-worker-adapter.js';
+import {
+  CanonicalAutomataBusWriter,
+  createAutomataTerminalLifecycleAdapter,
+  createProductionAutomataBusWorkerAccess,
+} from './production-worker-adapter.js';
 import {
   AUTOMATA_BUS_POSTGRES_RELATIONS,
   AUTOMATA_BUS_POSTGRES_ROLLBACK_STATEMENTS,
   AUTOMATA_BUS_POSTGRES_SCHEMA_STATEMENTS,
 } from './postgres-schema.js';
 import { PostgresAutomataBusStore } from './postgres-store.js';
-import { assertAutomataBusPostgresReady } from './runtime-store.js';
+import { PostgresAutomataBusRuntimeStore, assertAutomataBusPostgresReady } from './runtime-store.js';
+import { buildAutomataBusWorkerScope } from './worker-access.js';
 
 const INTEGRATION_TIMEOUT_MS = 120_000;
 
@@ -250,6 +258,71 @@ function nonIndexingRuntime(): AutomataBusProductionRuntime {
   } as unknown as AutomataBusProductionRuntime;
 }
 
+/** A finished reviewer's outcome as the reviewer stores it. */
+function reviewOutcome(
+  eventId: string,
+  sequence: number,
+  outcome: Record<string, unknown> | string,
+): AutomataBusEvent {
+  const { body } = finding() as Extract<AutomataBusEvent, { type: 'finding' }>;
+  const intact = { clusterId: 'cluster-other', status: 'no-change', eventIds: [], evidenceRefs: [] };
+  return finding({
+    eventId,
+    sequence,
+    body: {
+      ...body,
+      claim: typeof outcome === 'string' ? outcome : JSON.stringify({ ...intact, ...outcome }),
+      source: 'automata-bus-review-outcome',
+    },
+  } as Partial<AutomataBusEvent>);
+}
+
+/** The production readers of the ledger, asking as or for one finished run. */
+function ledgerReaders(pool: Pool, companionId = 'companion-a') {
+  const run: AutomataRunRecord = {
+    ...writerRun(),
+    companionId,
+    runId: 'run-asked',
+    status: 'completed',
+  };
+  const registry = {
+    getRun: (runId: string) => (runId === run.runId ? run : null),
+    listClasses: () => [],
+  } as unknown as AutomataRunRegistry;
+  const store = new PostgresAutomataBusRuntimeStore(pool, companionId, registry);
+  const writer = new CanonicalAutomataBusWriter({ companionId, store, runtime: nonIndexingRuntime() });
+  const access = createProductionAutomataBusWorkerAccess({
+    companionId, registry, store, writer, runtime: nonIndexingRuntime(),
+    bounds: {} as Parameters<typeof createProductionAutomataBusWorkerAccess>[0]['bounds'],
+  });
+  const scope = buildAutomataBusWorkerScope(access, run);
+  const lifecycle = createAutomataTerminalLifecycleAdapter({ companionId, registry, store, writer });
+  const outcomes = createAutomataBusReviewerOutcomeAdapter({ companionId, registry, store, writer });
+  const proofs = new ProductionAutomataRetentionProofSource({
+    companionId, registry, runs: { loadExact: async () => null }, bus: store,
+  });
+  return {
+    inspectRun: async () => await access.port.inspect({ scope, runId: run.runId }),
+    inspectEvent: async (eventId: string) => await access.port.inspect({ scope, eventId }),
+    inspectForParent: async () => await lifecycle.inspectRun(run),
+    proveRetention: async () => await proofs.loadProof({
+      schemaVersion: 1,
+      companionId,
+      sessionId: run.sessionIds[0]!,
+      ownership: 'automata',
+      runId: run.runId,
+      automatonClass: run.automatonClass,
+      workerGeneration: run.workerGeneration,
+      classifiedAtMs: run.createdAtMs,
+      retentionDeadlineMs: run.retentionDeadlineMs,
+    }),
+    handledClusters: async (...clusterIds: string[]) => await outcomes.findHandledClusterIds({
+      scope: { companionId, audience: 'operator', maxSensitivity: 'confidential' },
+      clusterIds,
+    }),
+  };
+}
+
 interface AutomataBusStateFixture {
   events: AutomataBusEvent[];
   projection: {
@@ -454,6 +527,70 @@ describe('PostgresAutomataBusStore real Postgres', () => {
       await expect(store.append({
         ...VISIBILITY, event: relation('second-correction', 6, 'correction', 'supersedes'),
       })).resolves.toMatchObject({ inserted: true });
+    });
+  });
+
+  it('answers for one run, event or cluster with the same rows however long the ledger is', async () => {
+    const readWork = async (stored: number) => await withStore(async (_store, pool, traffic) => {
+      const context = { ...finding().context, runId: 'run-asked' };
+      // The other events belong to other runs, or are outcomes of other clusters.
+      await insertStoredEvents(pool, [
+        ...storedFindings(stored),
+        ...Array.from({ length: stored }, (_, index) => (
+          reviewOutcome(`outcome-${index + 1}`, stored + index + 1, { clusterId: `cluster-${index + 1}` })
+        )),
+        finding({ eventId: 'of-the-run', sequence: 2 * stored + 1, context }),
+        { ...relation('answer-to-another-run', 2 * stored + 2, 'stored-1', 'corrects'), context },
+      ]);
+      const read = ledgerReaders(pool);
+      const answers: Record<string, unknown> = {};
+      const work: Record<string, unknown> = {};
+      for (const [name, ask] of Object.entries({
+        inspectRun: read.inspectRun,
+        inspectEvent: async () => await read.inspectEvent('stored-2'),
+        inspectForParent: read.inspectForParent,
+        proveRetention: read.proveRetention,
+        handledClusters: async () => await read.handledClusters('cluster-3', 'cluster-unknown'),
+      })) work[name] = await traffic(async () => { answers[name] = await ask(); });
+      expect(answers).toMatchObject({
+        inspectRun: { events: [{ eventId: 'of-the-run' }, { eventId: 'answer-to-another-run' }] },
+        inspectEvent: { events: [finding({ eventId: 'stored-2', sequence: 2 })] },
+        inspectForParent: { findingRefs: ['of-the-run'] },
+        proveRetention: { runId: 'run-asked', runStatus: 'completed' },
+        handledClusters: ['cluster-3'],
+      });
+      return work;
+    });
+
+    expect(await readWork(1_000)).toEqual(await readWork(10));
+  });
+
+  it('stops the reviewer at a damaged outcome of any cluster and at an event of a newer release', async () => {
+    const odd = finding({ eventId: 'odd', sequence: 2 });
+    const cases: ReadonlyArray<readonly [Parameters<typeof insertStoredEvents>[1][number], RegExp]> = [
+      [reviewOutcome('odd', 2, '{"clusterId":'), /outcome odd has invalid JSON/u],
+      [reviewOutcome('odd', 2, 'null'), /outcome odd is invalid/u],
+      [reviewOutcome('odd', 2, '["cluster-asked"]'), /outcome odd is invalid/u],
+      [reviewOutcome('odd', 2, { status: 'done' }), /outcome odd is invalid/u],
+      [reviewOutcome('odd', 2, { eventIds: 'event-1' }), /outcome odd references are invalid/u],
+      [reviewOutcome('odd', 2, { evidenceRefs: undefined }), /outcome odd references are invalid/u],
+      [{ ...odd, schemaVersion: 2 }, /schema generation 2 is newer than 1/u],
+      [
+        { ...odd, mustUnderstand: ['future-feature-v1'] },
+        /unsupported must-understand features: future-feature-v1/u,
+      ],
+    ];
+    await withStore(async (_store, pool) => {
+      for (const [index, [event, refusal]] of cases.entries()) {
+        const companionId = `companion-${String(index)}`;
+        const read = ledgerReaders(pool, companionId);
+        const intact = reviewOutcome('intact', 1, { clusterId: 'cluster-asked' });
+        await insertStoredEvents(pool, [{ ...intact, companionId }]);
+        await expect(read.handledClusters('cluster-asked', 'cluster-other'))
+          .resolves.toEqual(['cluster-asked']);
+        await insertStoredEvents(pool, [{ ...event, companionId }]);
+        await expect(read.handledClusters('cluster-asked')).rejects.toThrow(refusal);
+      }
     });
   });
 
@@ -683,6 +820,17 @@ describe('PostgresAutomataBusStore real Postgres', () => {
         audiences: ['eligible-automata'],
         sensitivity: 'public',
       }]);
+
+      const scope = {
+        companionId: 'companion-a', audience: 'eligible-automata', maxSensitivity: 'personal',
+      } as const;
+      await expect(store.readRunHistory({ ...scope, runId: 'run-1' }))
+        .resolves.toEqual([finding({ eventId: 'automata-public' })]);
+      await expect(store.readVisibleEventById({ ...scope, eventId: 'automata-public' }))
+        .resolves.toEqual(finding({ eventId: 'automata-public' }));
+      for (const eventId of ['operator-personal', 'automata-confidential', 'other-companion']) {
+        await expect(store.readVisibleEventById({ ...scope, eventId })).resolves.toBeNull();
+      }
     });
   });
 

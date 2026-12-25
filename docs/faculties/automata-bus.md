@@ -185,6 +185,13 @@ never change, so a store remembers up to which `sequence` it understood every
 event and asks only about later ones. An append does not check old events again;
 damage done to them by hand shows up in the reads.
 
+Reads ask for what they need, however long the ledger is: `readRunHistory` for
+the events of one run, `readVisibleEventById` for one event, `readReviewOutcomes`
+for the reviewer outcomes of some clusters. The last one also returns every
+damaged outcome and every event of a newer release, so the reviewer still stops
+at those. `readHistory` returns and validates the whole visible ledger; in
+production only the custody check around a purge needs that.
+
 Readiness is asserted before runtime construction
 (`assertAutomataBusPostgresReady`): all required relations must exist with
 SELECT/INSERT privileges (DELETE additionally on `automata_bus_current_findings`,

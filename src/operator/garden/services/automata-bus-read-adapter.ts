@@ -190,8 +190,9 @@ function appendFilters(
   parameters: ReturnType<typeof createAutomataBusPostgresParameters>,
   input: AdminAutomataBusReadInput,
 ): string[] {
+  const companionId = parameters.add(input.companionId);
   const predicates = [
-    `${alias}.companion_id = ${parameters.add(input.companionId)}`,
+    `${alias}.companion_id = ${companionId}`,
     `'operator' = ANY(${alias}.audiences)`,
     `${alias}.sensitivity = ANY(${parameters.add([...SENSITIVITY_LEVELS])}::text[])`,
   ];
@@ -199,7 +200,13 @@ function appendFilters(
     predicates.push(`${alias}.event_json #>> '{context,automatonClass}' = ${parameters.add(input.classId)}`);
   }
   if (input.runId !== undefined) {
-    predicates.push(`${alias}.event_json #>> '{context,runId}' = ${parameters.add(input.runId)}`);
+    // A run has few events, and only the ledger has an index for them. As an
+    // array they are read first, whatever the planner expects.
+    predicates.push(`${alias}.event_id = ANY(ARRAY(
+            SELECT event_id
+            FROM automata_bus_events
+            WHERE companion_id = ${companionId} AND run_id = ${parameters.add(input.runId)}
+          ))`);
   }
   if (input.taskId !== undefined) {
     predicates.push(`${alias}.event_json #>> '{context,taskId}' = ${parameters.add(input.taskId)}`);

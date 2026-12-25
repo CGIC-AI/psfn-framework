@@ -670,8 +670,10 @@ the turns of an agent share a pool of three database connections, and the
 watching takes at most one of them. At most 500 observations with 64 MiB of
 content are open at a time. One beyond that is dropped (log line
 `CogSec observation dropped`), one that fails is not repeated
-(`CogSec observation failed`). A stopping agent waits one second for the open
-ones before it closes the stores.
+(`CogSec observation failed`). A picture call that gets no answer within 30
+seconds counts as failed, so that the records behind it go on. A stopping agent
+waits one second for the open ones before it closes the stores. The mode is read
+when the process starts; a change of the policy takes a restart.
 
 What a turn still waits for in shadow:
 

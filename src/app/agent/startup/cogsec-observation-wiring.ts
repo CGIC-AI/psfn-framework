@@ -4,6 +4,9 @@
 // record that only serves the watching. The turns share three database
 // connections with the lease each of them starts with: one queue per process
 // carries the observations out one after the other and never takes a second one.
+//
+// The mode is the one the process started with: a running agent never reads the
+// policy again, and one that loses its gateway is started anew.
 
 import {
   createObservationQueue,
@@ -22,12 +25,15 @@ import type { VisionIntakeImageScreenerPort } from '../../../core/agent/substrat
 import { GATEWAY_RPC_MAX_FRAME_BYTES } from '../../../boundary/gateway/transport-framing.js';
 import type { CogSecMode } from '../../../shared/contracts/cogsec-mode.js';
 import { COGSEC_INTAKE_FIREWALL_ISSUER_ID } from '../../../shared/contracts/cogsec-receipt.js';
+import { settledOrAborted } from '../../../shared/utils/abort-signal.js';
 import { intakeReceiptTtlMs } from '../../../system/config/intake-policy-config.js';
 
 /** Minutes of a busy agent whose database does not answer. */
 const OPEN_OBSERVATIONS = 500;
 /** How long a stopping agent waits for records nobody else waits for. */
 export const OBSERVATION_SHUTDOWN_GRACE_MS = 1_000;
+/** The gateway answers at once in shadow; a call that takes this long gets no answer any more. */
+const PICTURE_ANSWER_MS = 30_000;
 
 /** Null in boundary and strict: there the caller waits for the record. */
 export function createAgentObservations(mode: CogSecMode): ObservationQueue | null {
@@ -103,11 +109,12 @@ export function createAgentPictureScreening(
   if (!observations) return gateway;
   return {
     async screenImageIntake(input) {
-      void observations.run(
-        'picture',
-        () => gateway.screenImageIntake(input),
-        input.imageBase64?.length,
-      );
+      void observations.run('picture', async () => {
+        // The connection sets no time limit, and the records behind this call wait for its end.
+        const time = AbortSignal.timeout(PICTURE_ANSWER_MS);
+        await settledOrAborted(gateway.screenImageIntake(input).then(() => undefined), time);
+        time.throwIfAborted();
+      }, input.imageBase64?.length);
       return { kind: 'screened', mode: 'shadow', flagged: false, withheld: false };
     },
   };

@@ -265,6 +265,25 @@ describe('the admission of skills and wiki pages', () => {
 type Check = VisionIntakeImageScreenerPort['screenImageIntake'];
 const PICTURE = 'iVBORw0KGgo=';
 
+describe('the check of pictures', () => {
+  it('holds up the records behind it for its time only', async () => {
+    const time = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(time.signal);
+    const observations = createAgentObservations('shadow')!;
+    const check = vi.fn<Check>(never);
+    const write = vi.fn(async () => 'written');
+
+    await createAgentPictureScreening({ screenImageIntake: check }, observations)
+      .screenImageIntake({ imageBase64: PICTURE, originRef: 'api:thread-1:message-1' });
+    const record = observations.run('admission_receipt', write);
+    await vi.waitFor(() => { expect(check).toHaveBeenCalledOnce(); });
+    expect(write).not.toHaveBeenCalled();
+    time.abort(new Error('no answer'));
+
+    await expect(record).resolves.toBe('written');
+  });
+});
+
 describe('the check of a look through the world camera', () => {
   const look = async (mode: CogSecMode, screenImageIntake: Check) => await createWorldTool(fromAny({
     avatarPerceive: async () => ({ world: 'commons', capturedAt: 'now', people: [], things: [] }),

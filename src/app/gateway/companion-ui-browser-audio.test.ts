@@ -300,6 +300,19 @@ describe('A signed-in browser with a microphone', () => {
       ]);
     });
 
+    it('still sees with the rest what they showed her with the first part', async () => {
+      const { socket, microphone } = await openMicrophone(PERSON_ONE);
+      const views = [{ source: 'back_camera', jpegBase64: '/9j/AAAA' }];
+      socket.sendRaw({ schemaVersion: 1, type: 'session.sight', views });
+      await history(socket);
+      microphone.hear('Look at this.');
+      await eventually(() => expect(answers.size).toBe(1));
+      microphone.hear('What is it?');
+      await answer('What is it?');
+      await eventually(() => expect(turnsEnded(socket)).toBe(2));
+      expect(agent().turns.map(({ id }) => agent().shown.get(id))).toEqual([views, views]);
+    });
+
     it('does not take a cough for more words, and gives the answer when it was one', async () => {
       const { socket, microphone } = await openMicrophone(PERSON_ONE);
       microphone.hear('Good night.');

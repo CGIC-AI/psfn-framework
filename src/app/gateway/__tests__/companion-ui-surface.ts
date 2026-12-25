@@ -32,6 +32,7 @@ import { SessionManager } from '../../../core/session/manager.js';
 import { createTurnId } from '../../../core/turns/id.js';
 import { SessionStore } from '../../../persistence/sessions/store.js';
 import type { MessageHandlerOptions } from '../../../shared/contracts/channel-prompt-port.js';
+import type { CompanionView } from '../../../shared/contracts/companion-sight.js';
 import type { SubstrateMessage, TurnRecord } from '../../../shared/contracts/runtime.js';
 import type { ShardDirectoryPort } from '../../../shared/contracts/shard-directory.js';
 import { EventBus } from '../../../shared/event-bus.js';
@@ -213,6 +214,8 @@ export interface SurfaceModelTurn {
 export class SurfaceAgent {
   readonly eventBus = new EventBus();
   readonly turns: SubstrateMessage[] = [];
+  /** The pictures that came with a message, by its id. */
+  readonly shown = new Map<string, readonly CompanionView[]>();
   readonly sessions: SessionManager;
   readonly backend: AgentApiBackend;
   /** The scripted model; a test replaces it to stream, wait or fail. */
@@ -264,6 +267,7 @@ export class SurfaceAgent {
       requestCapabilityVerifier: options.verifier,
       satelliteRegistry: options.satelliteRegistry,
       onStreamDelta: options.onStreamDelta,
+      sight: { look: ({ messageId, views }) => { this.shown.set(messageId, views); }, forget: () => undefined },
       ...(options.shardDirectory ? { shardDirectory: options.shardDirectory } : {}),
     });
   }

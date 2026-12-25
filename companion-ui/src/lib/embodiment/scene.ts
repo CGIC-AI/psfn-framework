@@ -11,6 +11,8 @@ export const STAGE_BACKDROPS = COMPANION_SCREEN_BACKDROPS;
 /** The time of day by its light. */
 export type StageLight = typeof EMBODIMENT_LIGHTS[number];
 export const STAGE_LIGHTS = EMBODIMENT_LIGHTS;
+/** How much there is of the light of each time of day; 1 in all. */
+export type Daylight = Readonly<Record<StageLight, number>>;
 
 /** Drawn like an anime figure, or lit like something in a photo. */
 export const STAGE_LOOKS = ['anime', 'natural'] as const;

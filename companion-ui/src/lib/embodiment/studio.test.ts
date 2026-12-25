@@ -1,0 +1,42 @@
+import type { Mesh, ShaderMaterial, WebGLRenderer } from 'three';
+import { describe, expect, it, vi } from 'vitest';
+import { createStudioWall } from './backdrop.js';
+import { Studio } from './studio.js';
+
+vi.mock('three', async original => ({
+  ...await original<typeof import('three')>(),
+  // The light all around her is drawn on the graphics card.
+  PMREMGenerator: class {
+    fromScene() { return { texture: null, dispose: () => undefined }; }
+    dispose() { /* There is none. */ }
+  },
+}));
+
+describe('a change of light', () => {
+  /** How bright the wall behind her is, frame by frame, while the person picks one light after another. */
+  function brightness(...picked: ReadonlyArray<readonly ['day' | 'sunset' | 'night', frames: number]>): number[] {
+    const wall = createStudioWall();
+    const studio = new Studio({ shadowMap: {} } as WebGLRenderer, { look: 'anime', backdrop: 'studio', light: 'day' }, wall);
+    studio.fit({ x: 0, z: 0, floor: 0, knees: 0.5, hips: 0.9, shoulders: 1.4, eyes: 1.6, crown: 1.7, halfWidth: 0.3 });
+    const { uniforms } = (wall.scene.children[0] as Mesh<never, ShaderMaterial>).material;
+    const seen = [uniforms.glow!.value.g as number];
+    for (const [light, frames] of picked) {
+      studio.set({ light });
+      for (let frame = 0; frame < frames; frame += 1) {
+        studio.advance(1 / 60);
+        seen.push(uniforms.glow!.value.g as number);
+      }
+    }
+    return seen;
+  }
+  const steps = (values: number[]) => values.slice(1).map((value, index) => Math.abs(value - values[index]!));
+
+  it('goes on from what is seen when the person picks another one before it is over', () => {
+    const calm = Math.max(...steps(brightness(['night', 60])));
+    const back = brightness(['night', 30], ['day', 60]);
+    expect(Math.max(...steps(back))).toBeLessThanOrEqual(calm);
+    expect(back.at(-1)).toBeCloseTo(back[0]!);
+    const [through] = brightness(['night', 30], ['sunset', 30], ['night', 60]).slice(-1);
+    expect(through).toBeCloseTo(brightness(['night', 60]).at(-1)!);
+  });
+});

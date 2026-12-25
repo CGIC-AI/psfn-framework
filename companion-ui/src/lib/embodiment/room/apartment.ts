@@ -3,13 +3,12 @@ import {
   Quaternion, ShaderMaterial, SRGBColorSpace, Texture, Vector2, Vector3, Vector4, type BufferGeometry, type Camera, type IUniform, type Material,
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import type { StageLight } from '../scene.js';
+import { STAGE_LIGHTS, type Daylight, type StageLight } from '../scene.js';
 
 export interface Apartment {
   /** Everything of the room, in metres around her. */
   readonly root: Group;
-  /** Mixes the light: `share` 0 is all `from`, 1 is all `to`. */
-  setLight(from: StageLight, to: StageLight, share: number): void;
+  setLight(light: Daylight): void;
   /** Called before a picture is drawn: hides what stands between the camera and her. True if something changed. */
   look(camera: Camera, dt: number): boolean;
   dispose(): void;
@@ -461,14 +460,14 @@ export async function loadApartment(signal?: AbortSignal): Promise<Apartment> {
 
   return {
     root,
-    setLight(from, to, share) {
-      const [a, b] = [MOODS[from], MOODS[to]];
-      const blend = (color: Color, x: Rgb, y: Rgb, scale = 1): void => {
-        color.setRGB(mix(x[0], y[0], share) * scale, mix(x[1], y[1], share) * scale, mix(x[2], y[2], share) * scale);
+    setLight(light) {
+      const blend = (color: Color, part: (mood: Mood) => Rgb, scale = 1): void => {
+        color.setRGB(0, 0, 0);
+        for (const time of STAGE_LIGHTS) color.add(new Color(...part(MOODS[time])).multiplyScalar(light[time] * scale));
       };
-      for (const name of PART_NAMES) blend(shared[name]!.value as Color, a.parts[name], b.parts[name], full[name] ?? 1);
-      for (const lamp of ['lamp', 'pendant'] as const) blend(glows[lamp].value, a.parts[lamp], b.parts[lamp], GLOW[lamp]);
-      for (const name of OUTSIDE) blend(outside[name]!.value, a.outside[name], b.outside[name]);
+      for (const name of PART_NAMES) blend(shared[name]!.value as Color, ({ parts }) => parts[name], full[name]);
+      for (const lamp of ['lamp', 'pendant'] as const) blend(glows[lamp].value, ({ parts }) => parts[lamp], GLOW[lamp]);
+      for (const name of OUTSIDE) blend(outside[name]!.value, mood => mood.outside[name]);
     },
     look(camera, dt) {
       const step = looked ? dt : Infinity;

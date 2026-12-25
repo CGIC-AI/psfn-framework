@@ -9,7 +9,7 @@ import type { Backdrop } from './backdrop.js';
 import { smoothstep } from './ease.js';
 import type { Figure } from './framing.js';
 import { mixRigs, rigFor, type LightRig } from './light.js';
-import type { StageBackdrop, StageLight, StageLook } from './scene.js';
+import { STAGE_LIGHTS, type Daylight, type StageBackdrop, type StageLight, type StageLook } from './scene.js';
 import { createPaintBox, paint } from './toon.js';
 
 /**
@@ -73,8 +73,8 @@ export class Studio {
   /** Somebody stands here. Before that nobody sees a change, so it needs no time. */
   private occupied = false;
   /** The light she stands in now, and a change of it that is under way. */
-  private lit: { rig: LightRig; painted: number };
-  private change: { readonly from: Studio['lit']; readonly light: StageLight; time: number } | null = null;
+  private lit: { rig: LightRig; painted: number; behind: Daylight };
+  private change: { readonly from: Studio['lit']; time: number } | null = null;
 
   constructor(private readonly renderer: WebGLRenderer, setting: Setting, behind: Backdrop) {
     renderer.toneMapping = CustomToneMapping;
@@ -113,22 +113,22 @@ export class Studio {
     this.behind = behind;
     this.lit = this.wanted();
     this.settle();
-    behind.setLight(setting.light, setting.light, 1);
+    behind.setLight(this.lit.behind);
     this.shine();
     this.restore();
   }
 
   /** Something else about the light, the look or the place. `behind` comes along when the place is new. */
   set(change: Partial<Setting>, behind = this.behind): void {
-    const light = this.setting.light;
     this.setting = { ...this.setting, ...change };
     if (behind !== this.behind) {
       this.behind = behind;
       this.settle();
       // The new place starts in its own light; only the light on her still has a way to go.
-      behind.setLight(this.setting.light, this.setting.light, 1);
+      this.lit = { ...this.lit, behind: this.wanted().behind };
+      behind.setLight(this.lit.behind);
     }
-    this.change = { from: this.lit, light, time: this.occupied ? 0 : CHANGE_SECONDS };
+    this.change = { from: this.lit, time: this.occupied ? 0 : CHANGE_SECONDS };
   }
 
   /** Moves a change of light on; true while it is under way. */
@@ -138,8 +138,10 @@ export class Studio {
     change.time += dt;
     const share = smoothstep(change.time / CHANGE_SECONDS);
     const to = this.wanted();
-    this.lit = { rig: mixRigs(change.from.rig, to.rig, share), painted: change.from.painted + (to.painted - change.from.painted) * share };
-    this.behind.setLight(change.light, this.setting.light, share);
+    const mix = (start: number, end: number): number => start + (end - start) * share;
+    const behind = Object.fromEntries(STAGE_LIGHTS.map(light => [light, mix(change.from.behind[light], to.behind[light])])) as Daylight;
+    this.lit = { rig: mixRigs(change.from.rig, to.rig, share), painted: mix(change.from.painted, to.painted), behind };
+    this.behind.setLight(behind);
     this.shine();
     if (change.time >= CHANGE_SECONDS) this.change = null;
     return true;
@@ -155,7 +157,7 @@ export class Studio {
 
   private wanted(): Studio['lit'] {
     const { look, backdrop, light } = this.setting;
-    return { rig: rigFor(look, backdrop, light), painted: look === 'anime' ? 1 : 0 };
+    return { rig: rigFor(look, backdrop, light), painted: look === 'anime' ? 1 : 0, behind: { day: 0, sunset: 0, evening: 0, night: 0, [light]: 1 } };
   }
 
   private shine(): void {

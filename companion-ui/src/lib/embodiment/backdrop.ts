@@ -2,7 +2,7 @@ import {
   Color, Mesh, PlaneGeometry, Scene, ShaderMaterial, SRGBColorSpace, Texture, Vector2,
   type Object3D, type PerspectiveCamera,
 } from 'three';
-import type { StageLight } from './scene.js';
+import { STAGE_LIGHTS, type Daylight, type StageLight } from './scene.js';
 
 /** What stands behind her. It is drawn by itself, before her, so that it can lie softly out of focus. */
 export interface Backdrop {
@@ -13,8 +13,7 @@ export interface Backdrop {
   readonly solid: boolean;
   /** Metres from her to what is mostly seen of it. Nothing to see at all is 0. */
   readonly depth: number;
-  /** Mixes the light of two times of day: `share` 0 is all `from`, 1 is all `to`. */
-  setLight(from: StageLight, to: StageLight, share: number): void;
+  setLight(light: Daylight): void;
   /** Called before a picture is taken; true if it looks different from there now. */
   look(camera: PerspectiveCamera, dt: number): boolean;
   dispose(): void;
@@ -73,14 +72,15 @@ void main() { gl_FragColor = vec4( floor, pow( max( 0.0, 1.0 - length( vAt ) ), 
   }));
   pool.rotation.x = -Math.PI / 2;
   scene.add(wall, pool);
-  const tone = (color: Color, from: string, to: string, share: number): Color =>
-    color.setStyle(from).convertLinearToSRGB().lerp(new Color(to).convertLinearToSRGB(), share);
+  const tone = (color: Color, part: 'glow' | 'edge' | 'floor', light: Daylight): Color => STAGE_LIGHTS.reduce(
+    (sum, time) => sum.add(new Color(WALLS[time][part]).convertLinearToSRGB().multiplyScalar(light[time])), color.setRGB(0, 0, 0),
+  );
   return {
     scene, ground: pool, solid: false, depth: 0,
-    setLight(from, to, share) {
-      tone(glow, WALLS[from].glow, WALLS[to].glow, share);
-      tone(edge, WALLS[from].edge, WALLS[to].edge, share);
-      tone(floor, WALLS[from].floor, WALLS[to].floor, share).convertSRGBToLinear();
+    setLight(light) {
+      tone(glow, 'glow', light);
+      tone(edge, 'edge', light);
+      tone(floor, 'floor', light).convertSRGBToLinear();
     },
     look: () => false,
     dispose() { for (const { geometry, material } of [wall, pool]) { geometry.dispose(); material.dispose(); } },

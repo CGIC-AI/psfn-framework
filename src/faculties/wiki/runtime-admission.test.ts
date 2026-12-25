@@ -26,7 +26,9 @@ const fails: Check = async () => ({
   detail: 'receipt store unavailable',
   riskLabels: [],
 });
-const passes: Check = async ({ content }) => ({ admitted: true, content, via: 'screening' });
+const passes: Check = async ({ content }) => (
+  { admitted: true, content, via: 'screening', receiptId: 'receipt-1' }
+);
 
 const TRAM = { id: 'tram-28', title: 'Tram 28', body: 'Tram 28 starts at Martim Moniz.' };
 const FERRY = { id: 'ferry', title: 'Ferry', body: 'The ferry leaves from Cais do Sodre.' };

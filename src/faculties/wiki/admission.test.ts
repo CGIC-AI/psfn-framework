@@ -12,9 +12,13 @@ import type { TextContent } from '@earendil-works/pi-ai';
 import type { AgentToolResult } from '../../boundary/pi-agent/index.js';
 import {
   COGSEC_INTAKE_FIREWALL_ISSUER_ID,
+  cogSecContentSha256,
   type CogSecReceipt,
 } from '../../shared/contracts/cogsec-receipt.js';
-import { createCogSecArtifactAdmission } from '../../core/cogsec/intake/durable-admission.js';
+import {
+  createCogSecArtifactAdmission,
+  type CogSecArtifactAdmissionPort,
+} from '../../core/cogsec/intake/durable-admission.js';
 import type { CogSecReceiptStorePort } from '../../core/cogsec/receipts/contracts.js';
 import { createIntakeL1Scanner, type IntakeL1Scanner } from '../../core/cogsec/intake/scanners/index.js';
 import { createIntakeScreeningService } from '../../core/cogsec/intake/screening.js';
@@ -261,6 +265,99 @@ describe('wiki admission gate', () => {
     const { gate } = gateFor(memoryReceiptStore(), 'shadow');
     const document = store.upsert({ title: 'Helper', body: HOSTILE_BODY });
     expect((await gate.admit(document)).state).toBe('admitted');
+  });
+});
+
+describe('the hash of a page that is served before its check', () => {
+  type Check = Awaited<ReturnType<CogSecArtifactAdmissionPort['admit']>> | null;
+
+  const CLEARED: Check = { admitted: true, content: CLEAN_BODY, via: 'screening', receiptId: 'receipt-1' };
+  const WITHOUT_RECEIPT: Check = { admitted: true, content: CLEAN_BODY, via: 'screening' };
+  const FAILED: Check = {
+    admitted: false,
+    reason: 'admission_unavailable',
+    detail: 'receipt store unavailable',
+    riskLabels: [],
+  };
+
+  let tempDir: string;
+  let page: WikiDocument;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'wiki-admission-beside-'));
+    page = new WikiStore(tempDir).upsert({ title: 'Tram 28', body: CLEAN_BODY });
+  });
+
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  /** A gate over the given checks, one for each time a page is presented. */
+  function gateOver(...checks: Array<Promise<Check>>): WikiAdmissionGate {
+    return createWikiAdmissionGate({
+      observesOnly: true,
+      admit: async ({ content }) => ({
+        admitted: true,
+        content,
+        via: 'observation',
+        observation: checks.shift()!,
+      }),
+    });
+  }
+
+  it.each<readonly [string, Promise<Check>]>([
+    ['has not ended', new Promise(() => undefined)],
+    ['was dropped', Promise.resolve(null)],
+    ['has failed', Promise.resolve(FAILED)],
+    ['has ended without a receipt', Promise.resolve(WITHOUT_RECEIPT)],
+  ])('is not named when the check %s', async (_how, check) => {
+    const gate = gateOver(check);
+
+    const answer = await gate.admit(page);
+    await new Promise(resolve => { setImmediate(resolve); });
+
+    expect(answer).toEqual({ state: 'admitted', detail: '', observation: check });
+    expect(gate.status(page)).toEqual({ state: 'admitted', detail: '' });
+  });
+
+  it('is named as soon as the check has ended with a receipt', async () => {
+    const check = Promise.withResolvers<Check>();
+    const gate = gateOver(check.promise);
+    await gate.admit(page);
+    expect(gate.status(page).contentSha256).toBeUndefined();
+
+    check.resolve(CLEARED);
+    await check.promise;
+
+    expect(gate.status(page)).toEqual({
+      state: 'admitted',
+      detail: '',
+      contentSha256: cogSecContentSha256(wikiAdmissionContent(page)),
+    });
+  });
+
+  it.each([
+    ['stays when a later check of the same text is dropped', null, true],
+    ['goes when a later check of the same text ends without a receipt', WITHOUT_RECEIPT, false],
+  ] as const)('%s', async (_what, later, named) => {
+    const gate = gateOver(Promise.resolve(CLEARED), Promise.resolve(later));
+    await gate.admit(page);
+    await gate.admit(page);
+    await new Promise(resolve => { setImmediate(resolve); });
+
+    expect(gate.status(page).contentSha256 !== undefined).toBe(named);
+  });
+
+  it('is not taken from a check that a newer version has overtaken', async () => {
+    const older = Promise.withResolvers<Check>();
+    const gate = gateOver(older.promise, new Promise(() => undefined));
+    await gate.admit(page);
+    await gate.admit({ ...page, body: `${CLEAN_BODY} It is yellow.\n` });
+
+    older.resolve(CLEARED);
+    await older.promise;
+
+    expect(gate.status(page).contentSha256).toBeUndefined();
   });
 });
 

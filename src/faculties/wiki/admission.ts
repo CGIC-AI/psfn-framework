@@ -77,7 +77,7 @@ export interface WikiDocumentAdmission {
    * `admitted` means these exact bytes hold a receipt. Callers that record an
    * admission hash must therefore only record it alongside an `admitted` state,
    * or they would name bytes that were never cleared. Absent in global shadow
-   * for bytes that are served without having been given to the check.
+   * for bytes that are served although no check of them has ended with a receipt.
    */
   contentSha256?: string;
   /** Global shadow: the check beside this answer. Null when it was dropped. */
@@ -139,6 +139,20 @@ export function createWikiAdmissionGate(
         artifactRef: document.id,
         origin: { ref: `wiki:${document.id}`, detail: document.sourceClass },
       });
+      if (outcome.admitted && outcome.observation) {
+        // Served before its check: the hash is named as cleared only once that
+        // check has ended with a receipt. A lost check says nothing new.
+        const { observation } = outcome;
+        void observation.then((check) => {
+          if (!check || tickets.get(document.id) !== ticket) return;
+          if (check.admitted && check.receiptId) {
+            records.set(document.id, { contentSha256, state: 'admitted', detail: '' });
+          } else {
+            records.delete(document.id);
+          }
+        });
+        return { state: 'admitted', detail: '', observation };
+      }
       // A 'sanitize' decision admits TRANSFORMED bytes, not the ones on disk.
       // The wiki serves the stored document, and there is no seam here that can
       // substitute the transform without rewriting the canonical file — so the
@@ -159,12 +173,7 @@ export function createWikiAdmissionGate(
         return { contentSha256, state: 'admitted', detail: '' };
       })();
       if (tickets.get(document.id) === ticket) records.set(document.id, record);
-      return {
-        state: record.state,
-        detail: record.detail,
-        contentSha256,
-        ...(outcome.admitted && outcome.observation ? { observation: outcome.observation } : {}),
-      };
+      return { state: record.state, detail: record.detail, contentSha256 };
     },
     status(document) {
       return statusFor(document, cogSecContentSha256(wikiAdmissionContent(document)));

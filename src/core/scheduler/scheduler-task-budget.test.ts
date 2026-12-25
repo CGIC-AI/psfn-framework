@@ -108,6 +108,8 @@ describe('scheduler task budget', () => {
     expect(scheduler.listOverdueTaskIds()).toEqual(['hung']);
     expect(failed).toEqual([{ taskId: 'hung', error: expect.stringContaining(HANDLER_BUDGET_EXCEEDED) }]);
     expect(health.map(event => event.code)).toEqual(['scheduler_task_failed']);
+    // The handler ran out its whole budget; a refusal would show about 0.
+    expect(health[0]?.evidence.elapsedMs).toBeGreaterThanOrEqual(BUDGET_MS - 1);
     expect(scheduler.getTask('healthy')!.lastOutcome).toBe('succeeded');
   });
 

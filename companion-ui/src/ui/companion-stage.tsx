@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { showAvatar } from '../lib/embodiment/avatar-source.js';
+import { showAvatar, wardrobe } from '../lib/embodiment/avatar-source.js';
 import type { BodyRegion, EmbodimentStage, TurnState } from '../lib/embodiment/index.js';
 import { AvatarModelError } from '../lib/embodiment/model-file.js';
 import { leftOf, type ArrivedMovement } from '../lib/embodiment/movements.js';
@@ -50,11 +50,21 @@ export function CompanionStage({
   const [status, setStatus] = useState<Status>({ phase: 'loading', percent: 0 });
   const [attempt, setAttempt] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
+  const [worn, setWorn] = useState<string | null>(null);
+  const [changing, setChanging] = useState<string | null>(null);
+  const [outfitError, setOutfitError] = useState<string | null>(null);
+  const change = useRef<((id: string) => void) | null>(null);
+  const outfits = stage && !(avatar instanceof File) ? wardrobe(avatar.manifest, stage.deviceClass) : [];
   const { shot, backdrop, light, look, quality } = scene;
   const own = backdrop === 'picture' ? picture : null;
 
   useEffect(() => {
     const life = new AbortController();
+    let wearing = new AbortController();
+    let pending: AbortController | null = null;
+    setWorn(null);
+    setChanging(null);
+    setOutfitError(null);
     // A canvas that has given up its graphics context never draws again, so every stage gets a new one.
     const canvas = document.createElement('canvas');
     canvas.tabIndex = 0;
@@ -89,12 +99,42 @@ export function CompanionStage({
       });
       setStage(created);
       if (avatar instanceof File) await created.load({ data: avatar }, life.signal);
-      else await showAvatar(created, avatar.source, avatar.manifest, { signal: life.signal, onProgress: progress });
+      else {
+        const current = created;
+        const dress = (load: AbortController, modelId?: string) => showAvatar(current, avatar.source, avatar.manifest, {
+          signal: load.signal, onProgress: progress, modelId,
+        });
+        await dress(wearing);
+        if (life.signal.aborted) return;
+        // Keep the old model and its remaining motion downloads alive until
+        // the replacement has loaded and the stage has swapped the two.
+        change.current = (id) => {
+          if (pending) return;
+          setChanging(id);
+          setOutfitError(null);
+          const next = pending = new AbortController();
+          dress(next, id).then(() => {
+            if (life.signal.aborted) return;
+            wearing.abort();
+            wearing = next;
+            setWorn(id);
+          }, () => {
+            next.abort();
+            if (!life.signal.aborted) setOutfitError('Could not change outfits. Try again.');
+          }).finally(() => {
+            pending = null;
+            if (!life.signal.aborted) setChanging(null);
+          });
+        };
+      }
       shown = true;
       if (!interrupted) report({ phase: 'ready' });
     }).catch(fail);
     return () => {
       life.abort();
+      change.current = null;
+      pending?.abort();
+      wearing.abort();
       created?.dispose();
       setStage(null);
       canvas.remove();
@@ -134,7 +174,7 @@ export function CompanionStage({
     };
   }, [ready, active, onShown]);
   // The stage ignores what it has acted out before.
-  useEffect(() => { if (ready) for (const action of leftOf(movements)) stage?.act(action); }, [stage, movements, ready]);
+  useEffect(() => { if (ready) for (const action of leftOf(movements)) stage?.act(action); }, [stage, movements, ready, worn]);
   useEffect(() => { if (ready && touch) stage?.react(TOUCH_REACTIONS[touch.kind]); }, [stage, touch, ready]);
   useEffect(() => {
     const frame = frameRef.current;
@@ -172,7 +212,10 @@ export function CompanionStage({
         </div>
       )}
       {ready && (
-        <StageControls scene={scene} hasPicture={Boolean(picture)} problem={problem} onScene={onScene}
+        <StageControls scene={scene} hasPicture={Boolean(picture)} problem={outfitError ?? problem} onScene={onScene}
+          wardrobe={outfits.length > 1 ? {
+            options: outfits, worn: worn ?? outfits[0]!.id, changing, choose: id => change.current?.(id),
+          } : null}
           onShot={(next) => { if (next === shot) stage?.resetView(); else onScene({ shot: next }); }}
           onPicture={(file) => {
             setProblem(null);

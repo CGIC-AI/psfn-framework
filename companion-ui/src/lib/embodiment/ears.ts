@@ -1,4 +1,4 @@
-import type { EmbodimentEars } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentEars, EmbodimentExpression } from '../../../../src/shared/contracts/embodiment-action.js';
 import type { TurnState } from './director.js';
 import { approach, clamp, smoothstep } from './ease.js';
 
@@ -44,20 +44,37 @@ export class Ears {
   private moves: Move[] = [];
   private attention = 0;
   private wait = 2;
+  private perkRoom = 1;
+  private swivel = 0;
+  private energy = 1;
 
   constructor(private readonly random: () => number = Math.random) {}
 
   /** The one thing she can ask of them that happens once; everything else is a pose. */
   twitch(): void { this.flick(this.side(), 2); }
 
-  advance(dt: number, state: TurnState, asked: EmbodimentEars | null): void {
+  advance(
+    dt: number, state: TurnState, asked: EmbodimentEars | null,
+    moods?: ReadonlyMap<EmbodimentExpression, number>, gazeYaw = 0,
+  ): void {
     const { wait, attention } = HABITS[state];
     // Ears she holds herself stay where she put them, apart from a flick now and then.
     const free = asked === null || asked === 'twitch';
-    this.attention = approach(this.attention, free ? attention : 0, dt, 0.35);
+    const weight = (mood: EmbodimentExpression): number => free ? moods?.get(mood) ?? 0 : 0;
+    const pinned = weight('grief') + weight('sadness') + weight('fear') + weight('anger')
+      + weight('disappointment') + weight('remorse') + weight('disgust') + weight('annoyance');
+    const seeking = weight('curiosity') + weight('confusion') + weight('realization');
+    const tense = weight('nervousness') + weight('excitement') + weight('surprise');
+    // A listening perk must never pull flattened ears upright. On a glance,
+    // the nearer ear turns to the same side before the head catches up.
+    this.perkRoom = approach(this.perkRoom, free ? 1 - pinned : 0, dt, 0.11);
+    this.attention = approach(this.attention, attention + seeking * 0.16, dt, 0.3);
+    const towards = clamp(gazeYaw / 16, -1, 1) * (0.16 + 0.27 * seeking);
+    this.swivel = approach(this.swivel, free ? towards * (1 - pinned) : 0, dt, 0.09);
+    this.energy = approach(this.energy, 1 + 0.7 * tense + 0.4 * seeking - 0.65 * pinned, dt, 0.3);
     for (const move of this.moves) move.time += dt;
     this.moves = this.moves.filter(({ kind, hold, time }) => time < SHAPES[kind].rise + hold + SHAPES[kind].fall);
-    this.wait -= dt;
+    this.wait -= dt * this.energy;
     if (this.wait > 0) return;
     this.wait = this.between(...wait);
     const idea = free ? this.random() : 0;
@@ -73,7 +90,8 @@ export class Ears {
   }
 
   pose(side: EarSide): EarPose {
-    let turn = 0;
+    const sideward = side === 'left' ? this.swivel : -this.swivel;
+    let turn = Math.max(0, sideward) + Math.min(0, sideward) * 0.25;
     let perk = this.attention;
     for (const { kind, side: moved, strength, hold, time } of this.moves) {
       if (moved !== side || time < 0) continue;
@@ -82,7 +100,7 @@ export class Ears {
       if (kind === 'perk') perk = Math.max(perk, value);
       else turn += value;
     }
-    return { turn: clamp(turn, -0.8, 0.8), perk };
+    return { turn: clamp(turn, -0.8, 0.8), perk: clamp(perk * this.perkRoom, 0, 1) };
   }
 
   private flick(side: EarSide, times: number, delay = 0): void {

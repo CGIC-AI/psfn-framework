@@ -200,6 +200,8 @@
   display: grid;
   gap: 0.9rem;
   width: min(20rem, calc(100vw - 5.5rem));
+  max-height: calc(100dvh - 7rem);
+  overflow-y: auto;
   padding: 1rem;
   border-radius: 24px;
 }
@@ -231,6 +233,12 @@
   border-radius: 14px;
   font-size: 0.78rem;
   line-height: 1.15;
+}
+
+.stage-outfits > div {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  overflow-wrap: anywhere;
 }
 
 .stage-choice svg {
@@ -294,6 +302,7 @@ body:has(.on-stage)::after {
     position: fixed;
     right: 1rem;
     bottom: calc(8.2rem + env(safe-area-inset-bottom));
+    max-height: calc(100dvh - 15.5rem - env(safe-area-inset-bottom) - env(safe-area-inset-top));
     left: 1rem;
     gap: 0.55rem;
     width: auto;
@@ -334,6 +343,7 @@ body:has(.on-stage)::after {
     left: auto;
     gap: 0.4rem;
     width: min(20rem, 40vw);
+    max-height: calc(100dvh - 5rem - env(safe-area-inset-top));
     padding: 0.7rem;
   }
 

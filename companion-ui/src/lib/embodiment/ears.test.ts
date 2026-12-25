@@ -63,4 +63,31 @@ describe('Ears', () => {
     const peaks = turns.filter((turn, index) => turn > 0.3 && turn >= (turns[index - 1] ?? 0) && turn > (turns[index + 1] ?? 0));
     expect(peaks).toHaveLength(2);
   });
+
+  it('turns one ear after a curious glance, leaves a held ear alone, and relaxes smoothly', () => {
+    const ears = new Ears(() => 0.5);
+    const look = (yaw: number, asked: EmbodimentEars | null = null) => {
+      for (let i = 0; i < 30; i++) ears.advance(STEP, 'idle', asked, new Map([['curiosity', 1]]), yaw);
+      return SIDES.map(side => ears.pose(side).turn);
+    };
+    expect(look(16)).toEqual([expect.closeTo(0.43, 2), expect.closeTo(-0.11, 2)]);
+    expect(look(-16)).toEqual([expect.closeTo(-0.11, 2), expect.closeTo(0.43, 2)]);
+    expect(look(16, 'back')).toEqual([expect.closeTo(0, 2), expect.closeTo(0, 2)]);
+  });
+
+  it('preserves flattened ears through listening and spontaneous perks, in proportion to the feeling', () => {
+    const perk = (weight: number) => {
+      const ears = new Ears(() => 0.99);
+      const mood = new Map([['grief', weight]] as const);
+      let peak = 0;
+      for (let i = 0; i < 480; i++) {
+        ears.advance(STEP, 'listening', null, mood);
+        if (i >= 60) peak = Math.max(peak, ears.pose('left').perk);
+      }
+      return peak;
+    };
+    expect(perk(0)).toBeGreaterThan(0.5);
+    expect(perk(0.5)).toBeCloseTo(perk(0) / 2, 2);
+    expect(perk(1)).toBeLessThan(0.001);
+  });
 });

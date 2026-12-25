@@ -1,4 +1,4 @@
-import type { Mesh, ShaderMaterial, WebGLRenderer } from 'three';
+import { Mesh, MeshStandardMaterial, type ShaderMaterial, type WebGLRenderer } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { createStudioWall } from './backdrop.js';
 import { Studio } from './studio.js';
@@ -38,5 +38,22 @@ describe('a change of light', () => {
     expect(back.at(-1)).toBeCloseTo(back[0]!);
     const [through] = brightness(['night', 30], ['sunset', 30], ['night', 60]).slice(-1);
     expect(through).toBeCloseTo(brightness(['night', 60]).at(-1)!);
+  });
+
+  it('reads local material extras, gives a manifest priority, and ignores unknown roles', () => {
+    const studio = new Studio({ shadowMap: {}, capabilities: { getMaxAnisotropy: () => 1 } } as WebGLRenderer,
+      { look: 'anime', backdrop: 'studio', light: 'day' }, createStudioWall());
+    const material = new MeshStandardMaterial();
+    material.name = 'Fringe';
+    const model = new Mesh(undefined, material);
+    const key = (role: unknown, roles = {}) => {
+      material.userData.psfnMaterialRole = role;
+      studio.dress(model, roles);
+      return material.customProgramCacheKey();
+    };
+    expect(key('hair')).toBe('painted HAIR');
+    expect(key('hair', { Fringe: 'eye' })).toBe('painted EYE');
+    expect(key('constructor')).toBe('painted ');
+    expect(key({})).toBe('painted ');
   });
 });

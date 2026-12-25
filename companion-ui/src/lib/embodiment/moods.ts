@@ -1,7 +1,11 @@
 import type { EmbodimentExpression } from '../../../../src/shared/contracts/embodiment-action.js';
 import { smoothstep } from './ease.js';
 
-const ATTACK_SECONDS = 0.4;
+// A startle reads in the eyes almost immediately. Grief and relief take a breath to arrive.
+const ONSET: Partial<Record<EmbodimentExpression, number>> = {
+  surprise: 0.17, fear: 0.21, realization: 0.24, excitement: 0.28, anger: 0.3,
+  grief: 0.67, relief: 0.62, sadness: 0.55, caring: 0.54, love: 0.52,
+};
 export const RELEASE_SECONDS = 0.5;
 /** A feeling that lasts for minutes shows more lightly than one that has just come. */
 const RESTING_SHARE = 0.5;
@@ -28,8 +32,9 @@ export class MoodTimeline {
   }
 
   show(expression: EmbodimentExpression, intensity: number, holdSeconds: number): void {
-    this.turnTo(expression, intensity, ATTACK_SECONDS);
-    this.left = Math.max(holdSeconds, ATTACK_SECONDS);
+    const onset = ONSET[expression] ?? 0.4;
+    this.turnTo(expression, intensity, onset);
+    this.left = Math.max(holdSeconds, onset);
   }
 
   /** A full-body mood keeps its face until the body is on its way back. */

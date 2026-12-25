@@ -19,7 +19,9 @@ const PROVIDER_RESPONSE_PREFIX_ARTIFACTS = [
   '<|begin▁of▁sentence|>',
   '<|begin_of_sentence|>',
 ] as const;
-const PROVIDER_RESPONSE_HEADER_ARTIFACT_PATTERN = /^#{1,6}\s+(?:(?:assistant|model|bot|character|companion|[^#\r\n]{1,80}'s)\s+)?response\s*:?(?:\r?\n|$)/iu;
+// `(?!\s)` lets a run of blanks be read in one way only: the stream asks this at every piece of a reply.
+// The form with the lookbehind is a name of nothing but blanks (`#  's response`).
+const PROVIDER_RESPONSE_HEADER_ARTIFACT_PATTERN = /^#{1,6}\s+(?!\s)(?:(?:assistant|model|bot|character|companion|[^#\r\n]{1,80}'s|(?<=\s[^\S\r\n])'s)\s+)?response\s*:?(?:\r?\n|$)/iu;
 const PROVIDER_RESPONSE_HEADER_POTENTIAL_MAX_CHARS = 120;
 const KIMI_K3_MODEL_ID = 'moonshotai/kimi-k3';
 const KIMI_K3_END_MESSAGE_ARTIFACT = '<|end_message|>';

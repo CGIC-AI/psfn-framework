@@ -7367,6 +7367,12 @@
     },
     {
       "file": "src/faculties/file-ingest/document-ingest.ts",
+      "name": "PDF_READING_LIMIT_MS",
+      "value": "5_000",
+      "note": "Denial-of-service guard: a PDF of a few kilobytes can ask for endless work; the time limit on reading one is code-owned by design."
+    },
+    {
+      "file": "src/faculties/file-ingest/document-ingest.ts",
       "name": "TEXT_DOCUMENT_MAX_BYTES",
       "value": "4 * 1024 * 1024"
     },

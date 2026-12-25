@@ -80,8 +80,9 @@ function mayNameTool(afterTag: string, registeredToolNames: readonly string[]): 
 function ruledOutLength(text: string, registeredToolNames: readonly string[]): number {
   const tags = LEADING_TAGS.exec(text);
   const rest = text.slice(tags?.[0].length ?? 0);
+  // Only the last `<` of a text can begin something that is still being written.
   const open = rest.startsWith('<')
-    ? TAG_ENDINGS.some(ending => LEADING_TAGS.test(rest + ending))
+    ? !rest.includes('<', 1) && TAG_ENDINGS.some(ending => LEADING_TAGS.test(rest + ending))
     : !isClosingTagSuffix(tags?.[1] ?? '') && mayNameTool(rest, registeredToolNames);
   return open ? 0 : tags?.[0].length ?? 1;
 }

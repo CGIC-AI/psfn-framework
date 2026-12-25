@@ -106,6 +106,13 @@ describe('healMissingImageAttachmentClaim', () => {
     );
   });
 
+  it('takes the claim out of a reply with a very long line of unfinished pictures at once', () => {
+    const unfinished = '!['.repeat(50_000);
+    const started = performance.now();
+    expect(healMissingImageAttachmentClaim(`*image attached* ${unfinished}`)).toBe(unfinished);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it('removes multiple claim sentences across lines', () => {
     const responseText = [
       'I have attached an image for you.',

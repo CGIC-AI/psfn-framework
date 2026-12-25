@@ -19,9 +19,12 @@
 // binaries are written to the quarantine store and their content is withheld
 // from the prompt. Nothing here swallows an error silently.
 
+import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
+import type { Readable, Writable } from 'node:stream';
+import { pathToFileURL } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Attachment } from '../../shared/contracts/runtime.js';
 import type { IntakeEnvelopeSnapshot } from '../../shared/contracts/intake-envelope.js';
@@ -46,6 +49,8 @@ export const DOCUMENT_MAX_BYTES = 16 * 1024 * 1024;
 export const TEXT_DOCUMENT_MAX_BYTES = 4 * 1024 * 1024;
 const PARSED_DOCUMENT_PROMPT_CHARS = 24_000;
 const PARSED_DOCUMENT_SIDECAR_CHARS = 240_000;
+const PDF_READING_LIMIT_MS = 5_000;
+const PDF_READING_HEAP_MB = 512;
 
 /** Resolved per-ingest caps; compiled defaults unless owner-file settings override (zet.7). */
 export interface DocumentIngestLimits {
@@ -91,30 +96,10 @@ const SUPPORTED_TEXT_CONTENT_TYPES = new Set([
   'text/csv',
 ]);
 
-interface PdfTextContent {
-  items: unknown[];
-}
-
-interface PdfPageProxy {
-  getTextContent(): Promise<PdfTextContent>;
-}
-
-interface PdfDocumentProxy {
-  numPages: number;
-  getPage(pageNumber: number): Promise<PdfPageProxy>;
-  destroy(): Promise<void>;
-}
-
-interface PdfLoadingTask {
-  promise: Promise<PdfDocumentProxy>;
-}
-
-interface PdfJsModule {
-  getDocument(options: {
-    data: Uint8Array;
-    disableWorker: boolean;
-    standardFontDataUrl?: string;
-  }): PdfLoadingTask;
+interface ParsedDocument {
+  text: string;
+  /** Reading took too much time or memory and was ended: `text` is the beginning of what the file says. */
+  cutOff: boolean;
 }
 
 /** Channels wired through this faculty. Used in origin refs and disk layout. */
@@ -499,14 +484,23 @@ async function ingestDocumentAttachment(
   const localPath = join(directory, `${safeFileName(context.messageId, 'message')}-${candidate.id}-${filename}`);
   await writeFile(localPath, bytes);
 
-  const parsedText = normalizeParsedText(await parseDocumentBytes(bytes, candidate.contentType));
+  const parsed = await parseDocumentBytes(
+    bytes,
+    candidate.contentType,
+    Math.max(limits.parsedSidecarChars, limits.parsedPromptChars),
+  );
+  const parsedText = normalizeParsedText(parsed.text);
   const sidecarText = truncateText(parsedText, limits.parsedSidecarChars).text;
   const parsedTextPath = `${localPath}.parsed.txt`;
   await writeFile(parsedTextPath, sidecarText, 'utf8');
 
   const promptTruncation = truncateText(parsedText, limits.parsedPromptChars);
-  const promptText = promptTruncation.truncated
-    ? `${promptTruncation.text}\n\n[Parsed attachment truncated for prompt; full parsed sidecar: ${parsedTextPath}]`
+  const truncatedForPrompt = promptTruncation.truncated || parsed.cutOff;
+  const sidecarNote = parsed.cutOff
+    ? 'reading the file took too much time or memory and was stopped; parsed sidecar up to there'
+    : 'full parsed sidecar';
+  const promptText = truncatedForPrompt
+    ? `${promptTruncation.text}\n\n[Parsed attachment truncated for prompt; ${sidecarNote}: ${parsedTextPath}]`.trimStart()
     : promptTruncation.text;
 
   return {
@@ -520,7 +514,7 @@ async function ingestDocumentAttachment(
     parsedText,
     promptText,
     parsedTextPath,
-    truncatedForPrompt: promptTruncation.truncated,
+    truncatedForPrompt,
   };
 }
 
@@ -599,16 +593,27 @@ async function quarantineDocumentAttachment(input: {
   };
 }
 
-export async function parseDocumentBytes(bytes: Uint8Array, contentType: string): Promise<string> {
+/** A PDF is read until there is more text than `enoughChars`; the other formats are read whole. */
+export async function parseDocumentBytes(
+  bytes: Uint8Array,
+  contentType: string,
+  enoughChars = Infinity,
+): Promise<ParsedDocument> {
   const normalized = normalizeAttachmentContentType(contentType);
   if (normalized === 'application/pdf') {
-    return parsePdfDocument(bytes);
+    // One at a time: each reading takes a process and its memory.
+    const reading = lastPdfReading.then(() => parsePdfDocument(bytes, enoughChars));
+    lastPdfReading = reading.catch(() => undefined);
+    return reading;
   }
   if (isSupportedOfficeDocumentContentType(normalized)) {
-    return parseDocxDocument(bytes);
+    return { text: parseDocxDocument(bytes), cutOff: false };
   }
   if (isTextDocument(normalized)) {
-    return new TextDecoder('utf-8', { fatal: false }).decode(bytes).replace(/^\uFEFF/, '');
+    return {
+      text: new TextDecoder('utf-8', { fatal: false }).decode(bytes).replace(/^\uFEFF/, ''),
+      cutOff: false,
+    };
   }
   throw new Error(`unsupported attachment content type ${contentType}`);
 }
@@ -625,47 +630,80 @@ function isSupportedDocumentContentType(contentType: string): boolean {
     || isTextDocument(normalized);
 }
 
-async function parsePdfDocument(bytes: Uint8Array): Promise<string> {
-  const pdfjs = await loadPdfJs();
-  const loadingTask = pdfjs.getDocument({
-    data: new Uint8Array(bytes),
-    disableWorker: true,
-    standardFontDataUrl: resolvePdfStandardFontDataUrl(),
-  });
-  const pdf = await loadingTask.promise;
+let lastPdfReading: Promise<unknown> = Promise.resolve();
+
+// A PDF is read in a process of its own. A file of a few kilobytes can keep
+// pdf.js busy for minutes without a turn of the event loop, or take gigabytes.
+// The text goes out piece by piece, so that what was read is there at any end.
+const PDF_READER_SOURCE = String.raw`
+  import { readFileSync, writeSync } from 'node:fs';
+  const [pdfjsUrl, standardFontDataUrl, enoughChars] = process.argv.slice(1);
+  const say = message => writeSync(3, JSON.stringify(message) + '\n');
   try {
-    const pages: string[] = [];
-    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
-      const page = await pdf.getPage(pageNumber);
-      const textContent = await page.getTextContent();
-      const pageText = textContent.items
-        .map(pdfTextItemToString)
-        .filter((value) => value.length > 0)
-        .join(' ')
-        .replace(/[ \t]+/g, ' ')
-        .trim();
-      if (pageText) pages.push(pageText);
+    const { getDocument } = await import(pdfjsUrl);
+    const pdf = await getDocument({ data: new Uint8Array(readFileSync(0)), standardFontDataUrl, verbosity: 0 }).promise;
+    let missingChars = Number(enoughChars);
+    for (let number = 1; number <= pdf.numPages && missingChars >= 0; number += 1) {
+      const reader = (await pdf.getPage(number)).streamTextContent().getReader();
+      for (let part = await reader.read(); !part.done && missingChars >= 0; part = await reader.read()) {
+        const strings = part.value.items.map(item => item.str).filter(string => typeof string === 'string');
+        const text = (' ' + strings.join(' ')).replace(/[ \t]+/g, ' ');
+        for (let at = 0; at < text.length && missingChars >= 0; at += 65536) {
+          const piece = text.slice(at, at + 65536);
+          say({ page: number - 1, piece });
+          // Blanks do not count, because some of them are still taken out.
+          missingChars -= piece.replace(/\s+/g, '').length;
+        }
+      }
     }
-    return pages.join('\n\n');
-  } finally {
-    await pdf.destroy();
+    say({ finished: true });
+  } catch (error) {
+    say({ error: String(error.message ?? error) });
   }
-}
+  process.exit();
+`;
 
-async function loadPdfJs(): Promise<PdfJsModule> {
-  return await import('pdfjs-dist/legacy/build/pdf.mjs') as unknown as PdfJsModule;
-}
-
-function resolvePdfStandardFontDataUrl(): string {
+async function parsePdfDocument(bytes: Uint8Array, enoughChars: number): Promise<ParsedDocument> {
   const require = createRequire(import.meta.url);
-  const packagePath = require.resolve('pdfjs-dist/package.json');
-  return `${join(dirname(packagePath), 'standard_fonts')}/`;
-}
+  const packageDir = dirname(require.resolve('pdfjs-dist/package.json'));
+  const child = spawn(process.execPath, [
+    `--max-old-space-size=${PDF_READING_HEAP_MB}`,
+    '--input-type=module',
+    '--eval',
+    PDF_READER_SOURCE,
+    '--',
+    pathToFileURL(join(packageDir, 'legacy/build/pdf.mjs')).href,
+    `${join(packageDir, 'standard_fonts')}/`,
+    String(enoughChars),
+  ], {
+    env: {},
+    stdio: ['pipe', 'ignore', 'ignore', 'pipe'],
+    timeout: PDF_READING_LIMIT_MS,
+    killSignal: 'SIGKILL',
+  });
+  let output = '';
+  const exitCode = await new Promise<number | null>((resolve, reject) => {
+    child.on('error', reject).on('close', resolve);
+    (child.stdio[3] as Readable).setEncoding('utf8').on('data', (chunk: string) => { output += chunk; });
+    // The reader may be gone before it has taken the whole file.
+    (child.stdin as Writable).on('error', () => undefined).end(bytes);
+  });
 
-function pdfTextItemToString(item: unknown): string {
-  if (!item || typeof item !== 'object' || !('str' in item)) return '';
-  const value = (item as { str?: unknown }).str;
-  return typeof value === 'string' ? value : '';
+  const pages: string[] = [];
+  let finished = false;
+  // Only a whole line counts; the last one may be broken off.
+  for (const line of output.split('\n').slice(0, -1)) {
+    const message = JSON.parse(line) as { page: number; piece: string } | { finished: true } | { error: string };
+    if ('error' in message) throw new Error(message.error);
+    if ('finished' in message) finished = true;
+    else pages[message.page] = (pages[message.page] ?? '') + message.piece;
+  }
+  if (!finished && exitCode !== null) throw new Error(`PDF reader ended with code ${exitCode}`);
+  const text = pages
+    .map(page => page.replace(/[ \t]+/g, ' ').trim())
+    .filter(page => page.length > 0)
+    .join('\n\n');
+  return { text, cutOff: !finished };
 }
 
 function normalizeParsedText(text: string): string {

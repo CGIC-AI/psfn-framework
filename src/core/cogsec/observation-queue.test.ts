@@ -23,7 +23,8 @@ describe('createObservationQueue', () => {
 
     const observation = queue.run('message', async () => { order.push('observed'); });
     order.push('caller');
-    await Promise.resolve();
+    // A caller takes several steps before it has handed its answer on.
+    for (let step = 0; step < 50; step += 1) await Promise.resolve();
     order.push('caller continued');
     await observation;
 

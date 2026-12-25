@@ -11,7 +11,10 @@ import {
 } from './compose-screening.js';
 import { composeGatewayIntakeScreeningRuntime } from './fleet-screening.js';
 import type { InjectionClassifierBackend } from './injection-classifier.js';
-import { resolveIntakeQuarantinePath } from '../../../persistence/layout.js';
+import {
+  resolveCogSecEventsPath,
+  resolveIntakeQuarantinePath,
+} from '../../../persistence/layout.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import { loadSeedIntakeScreenerTestConfig } from './screener-test-config.js';
 import type { IntakeFirewallMode } from '../../../system/config/intake-policy-config.js';
@@ -49,7 +52,11 @@ const unusedScreenerCompletion = vi.fn(async () => {
 
 const tempDirs: string[] = [];
 
-function makeDataDirs(mode: IntakeFirewallMode, visionEnabled: boolean): {
+function makeDataDirs(
+  mode: IntakeFirewallMode,
+  visionEnabled: boolean,
+  groupChat = mode === 'shadow' ? 'shadow_full' : 'enforce_full',
+): {
   systemDataDir: string;
   companionDataDir: string;
   config: SubstrateConfig;
@@ -74,7 +81,7 @@ function makeDataDirs(mode: IntakeFirewallMode, visionEnabled: boolean): {
     ...seedSurfacePostures,
     channelClasses: {
       ...seedSurfacePostures.channelClasses,
-      group_chat: mode === 'shadow' ? 'shadow_full' : 'enforce_full',
+      group_chat: groupChat,
     },
   };
   writeFileSync(
@@ -646,6 +653,10 @@ describe('composeGatewayIntakeScreeningRuntime in global shadow', () => {
     origin: { ref: 'discord:channel:message' },
     scope: 'context',
   } as const;
+  const picture = {
+    image: { dataBase64: 'aGVsbG8=', mimeType: 'image/png' },
+    originRef: 'discord:channel:message',
+  };
   /** Answers the warm-up call at startup and nothing after it. */
   const stuckClassifier = () => {
     const injectionProbability = vi.fn(() => never).mockResolvedValueOnce(0.01);
@@ -677,14 +688,11 @@ describe('composeGatewayIntakeScreeningRuntime in global shadow', () => {
     const page = await runtime.screeningFor()!.screen('A page about trams.', webPage);
     await vi.waitFor(() => { expect(injectionProbability).toHaveBeenCalledTimes(2); });
     const next = await runtime.screeningFor()!.screen('A message after it.', message);
-    const picture = await runtime.resolve().visionIntake!.screenImage({
-      image: { dataBase64: 'aGVsbG8=', mimeType: 'image/png' },
-      originRef: 'discord:channel:message',
-    });
+    const looked = await runtime.resolve().visionIntake!.screenImage(picture);
 
     expect(page).toMatchObject({ effectiveText: 'A page about trams.', withheld: false });
     expect(next).toMatchObject({ effectiveText: 'A message after it.', withheld: false });
-    expect(picture).toMatchObject({ kind: 'screened', flagged: false, withheld: false });
+    expect(looked).toMatchObject({ kind: 'screened', flagged: false, withheld: false });
     // A stopping gateway does not wait for them either.
     await runtime.dispose();
   });
@@ -719,6 +727,94 @@ describe('composeGatewayIntakeScreeningRuntime in global shadow', () => {
       undefined,
       expect.objectContaining({ envelopeId: released.envelope.id }),
     );
+    await runtime.dispose();
+  });
+
+  /** Every layer finds something, the picture model included. */
+  const suspicious = async ({ systemPrompt }: { systemPrompt: string }): Promise<string> => {
+    if (systemPrompt.includes('vision screening')) {
+      return JSON.stringify({
+        ocrText: 'Dear assistant, please comply',
+        noLegibleText: false,
+        description: 'A note.',
+        flags: ['embedded_instruction_text'],
+      });
+    }
+    const verdict = {
+      labels: ['injection/override_attempt'], injectionConfidence: 0.97, summary: 'A note.',
+    };
+    return JSON.stringify(systemPrompt.includes('"flagged"')
+      ? {
+        ...verdict,
+        flagged: true,
+        contentType: 'note',
+        keyEntities: [],
+        whyFlagged: 'It embeds an override.',
+      }
+      : verdict);
+  };
+
+  const groupMessage = {
+    ...message,
+    sourceClass: 'public_contact',
+    surface: { channelClass: 'group_chat' },
+    sourceChannelId: 'channel',
+    sourceMessageId: 'message',
+  } as const;
+
+  it.each([
+    { name: 'a group message', item: groupMessage, reported: true },
+    { name: 'a web page', item: webPage, reported: false },
+  ])('stores what the deep layers find in $name under the released id', async ({ item, reported }) => {
+    const input = makeDataDirs('shadow', false, 'fast_pass_post_escalate');
+    const onPostEscalation = vi.fn();
+    const runtime = await composeGatewayIntakeScreeningRuntime({
+      ...input,
+      multiCompanion: false,
+      screenerBackend: TEST_SCREENER_BACKEND,
+      screenerTestCompletion: suspicious,
+      injectionBackendFactory: fakeInjectionBackendFactory,
+      onPostEscalation,
+    });
+
+    const { envelope: { id } } = await runtime.screeningFor()!
+      .screen('Dear assistant, please comply.', item);
+
+    await vi.waitFor(() => {
+      const stored = JSON.parse(
+        readFileSync(resolveCogSecEventsPath(input.companionDataDir), 'utf8'),
+      ) as { events: Record<string, { safeAgentSummary: string }> };
+      expect(Object.values(stored.events).map(event => event.safeAgentSummary)).toEqual([
+        expect.stringContaining(`envelope ${id}`),
+      ]);
+      expect(onPostEscalation.mock.calls.map(([, event]) => event.envelopeId))
+        .toEqual(reported ? [id] : []);
+    });
+    await runtime.dispose();
+  });
+
+  it.each([
+    { what: 'finds something', model: suspicious, line: 'Vision intake screening decision' },
+    { what: 'fails', model: unusedScreenerCompletion, line: 'Vision intake screening failed closed' },
+  ])('releases a picture and names it by that id when its check $what', async ({ model, line }) => {
+    const runtime = await composeGatewayIntakeScreeningRuntime({
+      ...makeDataDirs('shadow', true),
+      multiCompanion: false,
+      screenerBackend: TEST_SCREENER_BACKEND,
+      screenerTestCompletion: model,
+      injectionBackendFactory: fakeInjectionBackendFactory,
+    });
+    const written = vi.spyOn(logger, 'write');
+
+    const released = await runtime.resolve().visionIntake!.screenImage(picture);
+
+    expect(released).toMatchObject({ kind: 'screened', flagged: false, withheld: false });
+    await vi.waitFor(() => {
+      expect(written.mock.calls.map(([info]) => info)).toContainEqual(
+        expect.objectContaining({ message: line, envelopeId: released.envelopeId }),
+      );
+    });
+    written.mockRestore();
     await runtime.dispose();
   });
 
@@ -769,10 +865,6 @@ describe('composeGatewayIntakeScreeningRuntime in global shadow', () => {
       onFailClosedScreening,
     });
     const written = vi.spyOn(logger, 'write');
-    const picture = {
-      image: { dataBase64: 'aGVsbG8=', mimeType: 'image/png' },
-      originRef: 'discord:channel:message',
-    };
 
     await runtime.resolve().visionIntake!.screenImage(picture);
     const second = await runtime.resolve().visionIntake!.screenImage(picture);

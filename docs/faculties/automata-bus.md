@@ -547,7 +547,8 @@ the bus Postgres store/schema/query/reindex/runtime/worker-access suites under
   retries due rows oldest first, at most `bus.lagDrain.batchLimit` per pass. The
   wait doubles from `retryBaseMs` up to `retryMaxMs`. It retries nothing while a
   reindex is running or required, or when the stored model differs from the
-  live one; those rows need an operator reindex.
+  live one; those rows need an operator reindex. A retry that throws, for example
+  on an event this build cannot read, is logged and counts as a failed attempt.
 - After `bus.lagDrain.maxAttempts` failures a row is no longer retried. The
   drain logs a warning and emits one `automata_bus_index_retry_exhausted` health
   event when that set changes. The rows stay in `pendingIndexCount` until an

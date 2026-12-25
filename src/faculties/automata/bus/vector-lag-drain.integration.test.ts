@@ -361,6 +361,70 @@ describe('AutomataBusLagDrain (Postgres)', () => {
     });
   }, INTEGRATION_TIMEOUT_MS);
 
+  it('counts a retry that throws, so unreadable events reach the cap and free the queue', async () => {
+    await withProcess(async ({ process, embed, emit }) => {
+      for (const name of ['unreadable-a', 'unreadable-b', 'readable']) await appendLagging(process, embed, name);
+      await process.pool.query(`
+        UPDATE automata_bus_current_findings
+        SET event_json = jsonb_set(event_json, '{mustUnderstand}', '["example-future-feature"]')
+        WHERE event_json #>> '{context,runId}' LIKE 'run-unreadable-%'
+      `);
+      embed.mockClear();
+      for (let attempts = 2; attempts <= LAG_DRAIN.maxAttempts; attempts += 1) {
+        expect(emit).not.toHaveBeenCalled();
+        await ageLag(process, LAG_DRAIN.retryMaxMs);
+        await process.lagDrain.drain(live());
+        expect(await lagRows(process)).toMatchObject([
+          { run_id: 'run-unreadable-a', attempts },
+          { run_id: 'run-unreadable-b', attempts },
+          { run_id: 'run-readable', attempts: 1 },
+        ]);
+      }
+      expect(embed).not.toHaveBeenCalled();
+
+      for (let pass = 0; pass < 2; pass += 1) {
+        await ageLag(process, LAG_DRAIN.retryMaxMs);
+        await process.lagDrain.drain(live());
+      }
+      expect((await lagRows(process)).map(row => row.attempts)).toEqual([
+        LAG_DRAIN.maxAttempts,
+        LAG_DRAIN.maxAttempts,
+      ]);
+      expect(emit).toHaveBeenCalledTimes(1);
+      expect(emit).toHaveBeenCalledWith('runtime.health.event', {
+        event: expect.objectContaining({
+          code: 'automata_bus_index_retry_exhausted',
+          evidence: { failureCount: 2 },
+        }),
+      });
+    }, { batchLimit: 2 });
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('caps a retry whose index bookkeeping keeps failing and keeps reporting it', async () => {
+    await withProcess(async ({ process, embed, emit }) => {
+      await appendLagging(process, embed, 'unrecorded');
+      await process.pool.query(`
+        CREATE FUNCTION refuse_lag_clear() RETURNS trigger LANGUAGE plpgsql
+        AS $$ BEGIN RAISE EXCEPTION 'lag storage unavailable'; END $$
+      `);
+      await process.pool.query(`
+        CREATE TRIGGER refuse_lag_clear BEFORE DELETE ON automata_bus_vector_lag
+        FOR EACH ROW EXECUTE FUNCTION refuse_lag_clear()
+      `);
+      for (let pass = 0; pass <= LAG_DRAIN.maxAttempts; pass += 1) {
+        await ageLag(process, LAG_DRAIN.retryMaxMs);
+        await process.lagDrain.drain(live());
+      }
+      expect(await lagRows(process)).toMatchObject([{ attempts: LAG_DRAIN.maxAttempts }]);
+      expect(emit).toHaveBeenCalledTimes(1);
+      expect(await busHealth(process)).toMatchObject({ freshness: 'stale', pendingIndexCount: 1 });
+
+      await process.pool.query('DROP TRIGGER refuse_lag_clear ON automata_bus_vector_lag');
+      await process.reindex.reindex({ companionId: COMPANION_ID });
+      expect(await busHealth(process)).toMatchObject({ freshness: 'fresh', pendingIndexCount: 0 });
+    });
+  }, INTEGRATION_TIMEOUT_MS);
+
   it('carries on past a finding superseded while it was being embedded', async () => {
     await withProcess(async ({ process, embed }) => {
       await appendLagging(process, embed, 'superseded');

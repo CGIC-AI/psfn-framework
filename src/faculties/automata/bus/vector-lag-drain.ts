@@ -94,7 +94,6 @@ export class AutomataBusLagDrain implements AutomataBusLagDrainPort {
   async drain(signal: AbortSignal): Promise<void> {
     let retried = 0;
     let indexed = 0;
-    const failures: unknown[] = [];
     while (retried < this.options.policy.batchLimit && !signal.aborted) {
       const row = await this.claimDue();
       if (!row) break;
@@ -107,22 +106,13 @@ export class AutomataBusLagDrain implements AutomataBusLagDrainPort {
         const result = await this.options.runtime.indexing.indexCurrentFinding(finding);
         if (result.status === 'indexed') indexed += 1;
       } catch (error) {
-        // Superseding a finding removes its lag row, so a retry that loses that
-        // race has nothing left to index. Any other fault must not hold up the
-        // rows behind it.
-        if (await this.isPending(row.event_id)) failures.push(error);
+        await this.recordThrownRetry(row.event_id, error);
       }
     }
     const { runtime } = this.options;
     await runtime.vector.settleClearedLag(runtime.describeComposition().embeddingIdentity);
     if (retried > 0) log.info('Automata Bus index lag drained', { retried, indexed });
     await this.reportExhausted();
-    if (failures.length > 0) {
-      throw new AggregateError(
-        failures,
-        `${failures.length} Automata Bus index retries failed: ${toErrorMessage(failures[0])}`,
-      );
-    }
   }
 
   private liveIdentity(): readonly [string, string, number] {
@@ -142,11 +132,23 @@ export class AutomataBusLagDrain implements AutomataBusLagDrainPort {
     return claimed.rows[0];
   }
 
-  private async isPending(eventId: unknown): Promise<boolean> {
-    const pending = await this.options.pool.query(`
-      SELECT 1 FROM automata_bus_vector_lag WHERE companion_id = $1 AND event_id = $2
+  /**
+   * A retry that throws, such as on an event this build cannot read, never
+   * reached `markLagging`. Count it here, so it backs off and reaches the
+   * attempt cap like any other failure instead of coming due forever.
+   * Superseding a finding removes its lag row: a retry that loses that race
+   * has nothing left to count.
+   */
+  private async recordThrownRetry(eventId: unknown, error: unknown): Promise<void> {
+    const counted = await this.options.pool.query<{ attempts: number }>(`
+      UPDATE automata_bus_vector_lag
+      SET attempts = attempts + 1, last_failed_at = clock_timestamp()
+      WHERE companion_id = $1 AND event_id = $2
+      RETURNING attempts
     `, [this.companionId, eventId]);
-    return pending.rows.length > 0;
+    const attempts = counted.rows[0]?.attempts;
+    if (attempts === undefined) return;
+    log.error('Automata Bus index retry threw', { eventId, attempts, error: toErrorMessage(error) });
   }
 
   /** Say once, per change, which findings the drain has stopped retrying. */

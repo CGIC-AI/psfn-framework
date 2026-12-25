@@ -469,7 +469,7 @@ export async function runAutoCompaction(params: CompactionParams): Promise<Compa
       });
     }
     // A claim that yields to a live turn has not failed; its owner runs it again.
-    const yielded = refused || (params.throwOnFailure === true && isModelCallPreemptedError(err));
+    const yielded = refused || (params.assertEffectAllowed !== undefined && isModelCallPreemptedError(err));
     if (!yielded) log.error('Auto-compaction failed, using full context', { error: String(err) });
     if (params.throwOnFailure === true) throw err;
     return { recent: params.recent, compacted: false };

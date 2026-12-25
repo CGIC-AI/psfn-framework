@@ -4566,7 +4566,10 @@ describe('SessionManager', () => {
     expect(getRecentDiagnosticLogRecords().filter(record => record.component === 'CompactionService')).toEqual([]);
   });
 
-  it('hands a summary call that keeps making room for a live turn back to its owner without an error', async () => {
+  it.each([
+    { outcome: 'a claimed job is put back without an error line', claim: { assertEffectAllowed: async () => undefined }, errors: 0 },
+    { outcome: 'without a claim the error line stays', claim: {}, errors: 1 },
+  ])('when a summary call keeps making room for a live turn, $outcome', async ({ claim, errors }) => {
     const config = makeConfig({
       sessionHistoryBudgetPct: 1,
       compactionThresholdPct: 1,
@@ -4591,10 +4594,10 @@ describe('SessionManager', () => {
     }
 
     clearDiagnosticLogRingBufferForTests();
-    await expect(runScheduledCompaction(mgr, mockLLM, { throwOnFailure: true }))
+    await expect(runScheduledCompaction(mgr, mockLLM, { throwOnFailure: true, ...claim }))
       .rejects.toThrow(ModelCallPreemptedError);
     expect(store.getCompactionSummaries('ch1')).toHaveLength(0);
-    expect(getRecentDiagnosticLogRecords().filter(record => record.component === 'CompactionService')).toEqual([]);
+    expect(getRecentDiagnosticLogRecords().filter(record => record.component === 'CompactionService')).toHaveLength(errors);
   });
 
   it('appendSystemNote stores an internal system entry that stays out of conversational context', async () => {

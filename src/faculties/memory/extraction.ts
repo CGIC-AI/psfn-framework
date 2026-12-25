@@ -806,9 +806,10 @@ export class MemoryExtractor {
           return;
         }
         // Budget refusals are reported once per blocked window by the caller
-        // that defers them (zwwo0). A model call that made room for a person's
-        // turn is reported by the gate; the caller puts the work back.
-        const deferred = findModelBudgetRefusal(error) !== undefined || isModelCallPreemptedError(error);
+        // that defers them (zwwo0). A claimed job whose model call made room for
+        // a person's turn is put back; the model-call gate reports the yield.
+        const deferred = findModelBudgetRefusal(error) !== undefined
+          || (assertEffectAllowed !== undefined && isModelCallPreemptedError(error));
         log[deferred ? 'debug' : 'error']('Extraction run failed', {
           channelId,
           logicalSessionId,

@@ -580,12 +580,13 @@ their place is different:
   behind (`src/core/cogsec/observation-queue.ts`).
 - **No result is claimed before there is one.** The audit rows
   `web.fetch.intake_screening` and `web.search.intake_screening` are written when
-  the check has ended, and say `checkLost: true` when it was lost. The Garden
-  shows the metadata of an MCP server as in use without a check result until the
-  check has passed or flagged it.
-- **An error stops nothing.** An attached document whose check throws goes on
-  without a snapshot, and the error is logged
-  (`src/faculties/file-ingest/document-ingest.ts`).
+  the check has ended, and say `checkLost: true` when it was lost, also when a
+  stop cut it off. The Garden shows the metadata of an MCP server as in use
+  without a check result until the check has passed or flagged it.
+- **An error stops nothing.** A message or an attached document whose check
+  throws goes on without a snapshot, and the error is logged
+  (`src/core/cogsec/intake/chat-message-screening.ts`,
+  `src/faculties/file-ingest/document-ingest.ts`).
 - **A check is not part of a turn.** Its stages in the latency waterfall carry
   `besideTurn` and do not count into the length of the turn
   (`src/shared/telemetry/turn-performance.ts`).
@@ -777,9 +778,10 @@ sandbox that cannot know what to mask must not launch.
 In global `shadow` no file is withheld, so the gateway composes
 `src/boundary/gateway/intake/observing-artifact-guard.ts` around that guard: a
 file or shell call goes through at once and never waits for a store, its lock or
-its error. The look-up runs beside the call, records the access on the entry it
-finds and logs a warning, as before. A store without active entries is read again
-only when it has changed or after a minute.
+its error. Beside the call its paths are compared with a copy of what the stores
+hold, which is renewed when a store has changed or after a minute. An access to a
+held file is recorded on the entry, once no other process holds the store's lock,
+and logged as a warning, as before.
 
 ## 11. Incidents: events, lineage, revocation, regeneration
 
@@ -881,10 +883,10 @@ session so a leaked token has no replay value. At the gateway egress boundary,
 `scanEgressParamsForCanary` runs a deterministic substring check over outbound
 free text (bounded by depth/node/byte caps that fail closed on exceedance); a
 hit holds the action as a prompt-leak/hijack signal. In global `shadow` the
-action goes out, and the CogSec event for the hit is written after it. The
-reserved carrier parameter key (`__cogsecCanary`) rides with each request and is
-stripped by the egress guard before the real handler runs
-(`canary-token.ts#L1-L17`, `egress-scan.ts#L1-L49`).
+action goes out, and the CogSec event for the hit is written a second later, or
+when the gateway stops. The reserved carrier parameter key (`__cogsecCanary`)
+rides with each request and is stripped by the egress guard before the real
+handler runs (`canary-token.ts#L1-L17`, `egress-scan.ts#L1-L49`).
 
 ### Outbound disclosure
 

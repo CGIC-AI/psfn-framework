@@ -124,9 +124,9 @@ intake screening is off fails closed.
 In the global `shadow` mode no message waits for the checks. The firewall
 releases the original text at once with a snapshot of its own, the adapter hands
 the message on, and the check runs beside the turn and reports under the same
-envelope id (`src/boundary/gateway/intake/observing-screening.ts`). An attached
-document goes on even when its check throws. The latency waterfall marks such
-check stages `besideTurn` and leaves them out of the length of the turn
+envelope id (`src/boundary/gateway/intake/observing-screening.ts`). A message
+and its documents go on even when a check throws. The latency waterfall marks
+such check stages `besideTurn` and leaves them out of the length of the turn
 (`src/shared/telemetry/turn-performance.ts`). In `boundary` and `strict` the
 adapter waits for the verdict first.
 

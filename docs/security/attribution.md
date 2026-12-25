@@ -375,8 +375,8 @@ to the `gateway_audit` table:
 - **Rotation**: defaults are 10 MiB max payload, 30 days max age, and 50 000 max
   rows; `enforceRotation` deletes by age, then by count, then prunes by size in
   batches of 100 until under the byte budget. `append` starts it at most once a
-  minute and never while one is running. No call waits for it; an error is
-  logged.
+  minute and never while one is running. No call waits for it. An error is
+  logged, and so is a statement that takes longer than a minute and is given up.
 
 Wiring: the gateway server calls `auditStore.append({method, decision, params})`
 for every RPC/policy method and `auditStore.complete(id, durationMs, error)` when

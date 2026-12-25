@@ -218,9 +218,10 @@ write through the same pipeline:
 flowchart TD
     A["MemoryWriter.write options"] --> B["Testing-session exclusion + companion provenance + CogSec candidacy"]
     B --> C["embed text (provider per embeddingProvider config)"]
-    C --> D["dedup scan at type-specific DEDUP_THRESHOLD"]
+    C --> S["one vector search at DEDUP_THRESHOLD minus 0.15"]
+    S --> D["dedup check: neighbors at or above the type-specific DEDUP_THRESHOLD"]
     D -->|"exact normalized-text duplicate"| E["bump accessCount + salience, merge tags/provenance/consent"]
-    D -->|"no exact duplicate"| F["contradiction scan at threshold minus 0.15"]
+    D -->|"no exact duplicate"| F["contradiction check: every neighbor found"]
     F --> G["sensitivity write policy (intimate/confidential gates)"]
     G -->|"below threshold"| H["throw MemoryWritePolicyError"]
     G -->|"accepted"| I["evolution reconciliation on same-contact neighbors"]
@@ -229,7 +230,7 @@ flowchart TD
     J --> L["queue near-duplicate / high-impact maintenance review"]
 ```
 
-*The L2 write pipeline: dedup and contradiction scans run in Postgres/pgvector, policy gates fail closed, and the insert plus supersede commits atomically.*
+*The L2 write pipeline: one Postgres/pgvector search feeds the dedup and contradiction checks, policy gates fail closed, and the insert plus supersede commits atomically.*
 
 Details that matter:
 
@@ -250,7 +251,7 @@ Details that matter:
 - **Sensitivity policy.** `intimate` writes need `minSalience 0.6 /
   minNovelty 0.18`; `confidential` need `0.72 / 0.3`; `public`/`personal` are
   ungated (`MEMORY_CONFIG.sensitivityWriteThresholds`). Novelty is computed from
-  the same-contact contradiction-scan similarities. A failed gate throws
+  the same-contact contradiction-check similarities. A failed gate throws
   `MemoryWritePolicyError` with the threshold breakdown.
 - **Atomic commit.** `persistMemoryWrite` marks superseded rows and inserts the
   new row inside one `runInTransaction`: a dedicated client with
@@ -386,7 +387,7 @@ an older classifier.
 The raw `PostgresMemoryStore.searchByEmbedding` (`src/faculties/memory/postgres-store.ts`)
 **throws** unless the caller declares `{ authorization:
 'bypass-system-internal' }` — an auditable, greppable opt-out for
-memory-formation dedup/contradiction scans and operator admin surfaces. A
+the memory-formation neighbor search and operator admin surfaces. A
 product-recall caller accidentally wired to the raw store with
 `'subject-enforced'` throws instead of leaking unscoped rows. Retrieval builds a
 subject-authorized store per call from the request context (plus the canonical

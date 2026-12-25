@@ -720,6 +720,30 @@ export function registerGatewayMessageHandlers(
     }
   };
 
+  /** The newest appraisal of each room that nobody waits for. */
+  const unawaitedAppraisals = new Map<string, Promise<void>>();
+
+  /**
+   * Appraise a candidate whose verdict is only written down. Observing the line
+   * does not wait for the model; a room's verdicts keep the order of its lines.
+   */
+  const appraiseBesideObservation = (candidate: ParticipationCandidate): void => {
+    const { channelId, sourceMessageId } = candidate;
+    const appraisal = (unawaitedAppraisals.get(channelId) ?? Promise.resolve())
+      .then(async () => { await appraiseParticipationCandidate(candidate); })
+      .catch((error: unknown) => {
+        log.warn('Participation verdict was not recorded', {
+          channelId,
+          messageId: sourceMessageId,
+          error: toErrorMessage(error),
+        });
+      })
+      .finally(() => {
+        if (unawaitedAppraisals.get(channelId) === appraisal) unawaitedAppraisals.delete(channelId);
+      });
+    unawaitedAppraisals.set(channelId, appraisal);
+  };
+
   /**
    * Reuse the existing cheap participation arbiter for authenticated inbound
    * ICP group-room turns. Approved 1:1 sibling DMs bypass pre-generation
@@ -1104,8 +1128,11 @@ export function registerGatewayMessageHandlers(
         }
         if (reservationPhase) {
           await reserveAndAppraiseCandidate(candidate, reservationPhase);
-        } else if (participationAppraiser) {
+        } else if (roomParticipationLease) {
+          // The verdict moves the lease that the room's next line is judged by.
           await appraiseParticipationCandidate(candidate);
+        } else if (participationAppraiser) {
+          appraiseBesideObservation(candidate);
         }
         return;
       }

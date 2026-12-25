@@ -2535,6 +2535,7 @@ describe('registerGatewayMessageHandlers — participation appraiser wiring (jp3
     });
 
     await harness.onDiscordMessage(observeMessage());
+    await vi.waitFor(() => expect(events).toHaveLength(1));
 
     // The candidate is routed through the appraiser on the real observe path...
     expect(appraiser.appraise).toHaveBeenCalledWith(candidate);
@@ -2555,7 +2556,6 @@ describe('registerGatewayMessageHandlers — participation appraiser wiring (jp3
       },
     );
     // ...and the typed bus event carries exactly the ternary decision.
-    expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       channelId: CHANNEL,
       sourceMessageId: 'discord-observe-participation-1',
@@ -2638,6 +2638,37 @@ describe('registerGatewayMessageHandlers — participation appraiser wiring (jp3
     expect(appraiser.appraise).toHaveBeenCalledWith(candidate);
   });
 
+  it('returns from observing a line while its appraisal still runs, and records the verdicts in the order of the lines', async () => {
+    const answers = new Map(['line-1', 'line-2'].map(id => [id, createDeferred<ParticipationAppraisalResult>()]));
+    const ignored: ParticipationAppraisalResult = {
+      appraisal: { action: 'ignore', reasonCode: 'room_context', confidence: 0.7 },
+      failClosed: false,
+    };
+    const harness = createHarness({
+      passiveNameCandidateBuilder: {
+        build: vi.fn(async (message: SubstrateMessage) => ({
+          status: 'created' as const,
+          candidate: makeParticipationCandidate({ sourceMessageId: message.id }),
+        })),
+      },
+      participationAppraiser: {
+        appraise: vi.fn(async (candidate: ParticipationCandidate) => await answers.get(candidate.sourceMessageId)!.promise),
+      },
+    });
+    const verdicts = () => harness.safeguardAuditTrail.append.mock.calls
+      .filter(([event]) => event === 'participation.appraisal.completed')
+      .map(([, details]) => details.sourceMessageId);
+
+    await harness.onDiscordMessage({ ...observeMessage(), id: 'line-1' });
+    await harness.onDiscordMessage({ ...observeMessage(), id: 'line-2' });
+    expect(verdicts()).toEqual([]);
+
+    answers.get('line-2')!.resolve(ignored);
+    answers.get('line-1')!.resolve(ignored);
+    await vi.waitFor(() => expect(verdicts()).toHaveLength(2));
+    expect(verdicts()).toEqual(['line-1', 'line-2']);
+  });
+
   it('records a fail-closed appraisal on the audit trail and bus (no reply invented)', async () => {
     const candidate = makeParticipationCandidate();
     const appraiser: ParticipationAppraiserPort = {
@@ -2657,6 +2688,7 @@ describe('registerGatewayMessageHandlers — participation appraiser wiring (jp3
     });
 
     await harness.onDiscordMessage(observeMessage());
+    await vi.waitFor(() => expect(events).toHaveLength(1));
 
     // The fail-closed degradation is recorded content-free, with its reason.
     expect(harness.safeguardAuditTrail.append).toHaveBeenCalledWith(
@@ -2672,7 +2704,6 @@ describe('registerGatewayMessageHandlers — participation appraiser wiring (jp3
         failClosedReason: 'appraiser_timeout',
       },
     );
-    expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ action: 'ignore', failClosed: true });
     // A fail-closed appraisal never routes a reply through the response path.
     expect(harness.agentLoop.handleMessage).not.toHaveBeenCalled();
@@ -2700,14 +2731,14 @@ describe('registerGatewayMessageHandlers — participation appraiser wiring (jp3
     // Observation still completed for the message.
     expect(harness.agentLoop.observeMessage).toHaveBeenCalledTimes(1);
     // The error is recorded as a distinct audit event; no completed record, no bus event.
-    expect(harness.safeguardAuditTrail.append).toHaveBeenCalledWith(
+    await vi.waitFor(() => expect(harness.safeguardAuditTrail.append).toHaveBeenCalledWith(
       'participation.appraisal.error',
       expect.objectContaining({
         channelId: CHANNEL,
         sourceMessageId: 'discord-observe-participation-1',
         trigger: 'passive_name',
       }),
-    );
+    ));
     expect(harness.safeguardAuditTrail.append).not.toHaveBeenCalledWith(
       'participation.appraisal.completed',
       expect.anything(),

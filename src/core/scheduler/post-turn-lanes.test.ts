@@ -98,7 +98,7 @@ describe('reflection post-turn lane split (E5.2)', () => {
     const llmProvider = { stream: vi.fn(), complete: vi.fn() };
     const inferers: PostTurnActionInferer[] = [];
 
-    void wireReflectionRuntime(
+    const wired = wireReflectionRuntime(
       { registerTool: vi.fn() },
       scheduler,
       fromAny({
@@ -174,6 +174,7 @@ describe('reflection post-turn lane split (E5.2)', () => {
       throw new Error('Post-turn action inferer was not registered');
     }
     return {
+      wired,
       scheduler,
       postTurnActions,
       conversationalActivityWorkset,
@@ -214,8 +215,9 @@ describe('reflection post-turn lane split (E5.2)', () => {
     expect(harness.llmProvider.complete).not.toHaveBeenCalled();
   });
 
-  it('registers the rest-window sleeptime task and gate timer in the scheduler task list', () => {
+  it('registers the rest-window sleeptime task and gate timer in the scheduler task list', async () => {
     const harness = wireLanes();
+    await harness.wired;
     const task = harness.scheduler.getTask(BACKGROUND_MAINTENANCE_TASK_ID);
     expect(task?.operations).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: SLEEPTIME_REST_WINDOW_OPERATION_ID }),

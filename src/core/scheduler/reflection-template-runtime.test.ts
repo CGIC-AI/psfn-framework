@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LLMProviderPort, MemoryExtractor } from '../agent/contracts.js';
 import type { LLMContext, SubstrateMessage } from '../../shared/contracts/runtime.js';
 import { EventBus, type EventMap } from '../../shared/event-bus.js';
@@ -22,13 +22,15 @@ import {
   toReflectionJournalProvenanceRef,
   toReflectionProcessLogProvenanceRef,
 } from '../../persistence/journals/reflection-substrate.js';
-import { ReflectionMetacognitionJournalStore } from '../../persistence/journals/reflection-metacognition-journal.js';
+import {
+  ReflectionMetacognitionJournalStore,
+  type ReflectionMetacognitionJournalEntry,
+} from '../../persistence/journals/reflection-metacognition-journal.js';
 import { InternalStateComputer, buildInternalStateSnapshotRef } from '../self-model/state.js';
 import { rehydratePersistedInternalState } from '../self-model/internal-state-persistence.js';
 import type { ActiveConcern } from '../intention/concerns.js';
 import {
   resolveReflectionPolicyPath,
-  resolveReflectionDailyJournalsDir,
   resolveReflectionJournalPath,
   resolveReflectionMetacognitionJournalPath,
   resolveReflectionProcessLogsDir,
@@ -39,8 +41,44 @@ import { Scheduler } from './scheduler.js';
 import { createReflectionTemplateRuntime } from './reflection-template-runtime.js';
 import { createGroupConversationScope } from '../session/conversation-scope.js';
 import { getRequestContext } from '../../primitives/llm/request-context.js';
+import { formatActiveDate } from '../../shared/time/active-timezone.js';
 import type { ReflectionAgent, ReflectionRuntimeOptions } from './reflection-runtime-contracts.js';
 import type { SessionEntry } from '../session/types.js';
+import { InMemoryReflectionTable } from '../../test-support/in-memory-reflection-table.js';
+
+/** The reflections table of a companion whose earlier runs were these. */
+function tableWithRuns(
+  runs: Array<Pick<ReflectionMetacognitionJournalEntry, 'id' | 'occurredAt'>
+    & Partial<ReflectionMetacognitionJournalEntry>>,
+): InMemoryReflectionTable {
+  const table = new InMemoryReflectionTable();
+  for (const run of runs) {
+    table.rows.set(run.id, {
+      kind: 'reflection_run',
+      templateId: 'daily-review',
+      templateName: 'Daily Review',
+      executionSource: 'scheduled',
+      initiatorSurface: 'scheduler:reflection_template',
+      initiatedBy: 'scheduler',
+      channelId: 'internal:reflection:daily-review',
+      mode: 'agent',
+      prompt: 'Review the day.',
+      reflection: 'A quiet day.',
+      ...run,
+    });
+  }
+  return table;
+}
+
+function reflectionStoreOf(
+  dataDir: string,
+  table: InMemoryReflectionTable,
+): ReflectionMetacognitionJournalStore {
+  return new ReflectionMetacognitionJournalStore(
+    resolveReflectionMetacognitionJournalPath(dataDir),
+    { mirror: table },
+  );
+}
 
 /** The sessions of channels that were never reset or switched: each channel is its own session. */
 function makeSessionReader(
@@ -1964,29 +2002,38 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
     ].join('\n\n');
     policyStore.save(policy);
 
-    const reflectionJournal = new ReflectionJournalStore(resolveReflectionJournalPath(tempDir));
-    const substrateJournalEntry = reflectionJournal.append({
-      templateId: 'experiential-review',
-      templateName: 'Experiential Review',
-      prompt: 'Describe your recent experience.',
-      reflection: 'I noticed a subtle uncertainty pattern around the unresolved handoff.',
-      channelId: 'internal:reflection:experiential-review',
-      mode: 'agent',
-      createdAt: '2026-03-31T07:00:00.000Z',
-    });
-
-    const reflectionDailyJournal = new ReflectionDailyJournalStore(resolveReflectionDailyJournalsDir(tempDir));
-    const substrateDailyEntry = reflectionDailyJournal.append({
-      source: 'heartbeat_template',
-      executionSource: 'scheduled',
-      templateId: 'daily-review',
-      templateName: 'Daily Review',
-      channelId: 'internal:reflection:daily-review',
-      prompt: 'Review the day.',
-      reflection: 'Recent conversations kept returning to steadiness under pressure.',
-      mode: 'agent',
-      createdAt: '2026-03-31T08:00:00.000Z',
-    });
+    const reflectionTable = tableWithRuns([
+      {
+        id: 'run-experiential',
+        occurredAt: '2026-03-31T07:00:00.000Z',
+        reflectionJournalEntryId: 'reflection-experiential',
+        templateId: 'experiential-review',
+        channelId: 'internal:reflection:experiential-review',
+        reflection: 'I noticed a subtle uncertainty pattern around the unresolved handoff.',
+      },
+      {
+        id: 'run-daily',
+        occurredAt: '2026-03-31T08:00:00.000Z',
+        dailyJournalEntryId: 'daily-yesterday',
+        reflection: 'Recent conversations kept returning to steadiness under pressure.',
+      },
+    ]);
+    const earlierRunRefs = [
+      toReflectionJournalProvenanceRef({
+        id: 'reflection-experiential',
+        templateId: 'experiential-review',
+        channelId: 'internal:reflection:experiential-review',
+        mode: 'agent',
+        createdAt: '2026-03-31T07:00:00.000Z',
+      }),
+      toReflectionDailyJournalProvenanceRef({
+        id: 'daily-yesterday',
+        templateId: 'daily-review',
+        date: formatActiveDate(new Date('2026-03-31T08:00:00.000Z')),
+        executionSource: 'scheduled',
+        createdAt: '2026-03-31T08:00:00.000Z',
+      }),
+    ];
 
     const reflectionProcessLog = new ReflectionProcessLogStore(resolveReflectionProcessLogsDir(tempDir));
     const substrateProcessEntry = reflectionProcessLog.append({
@@ -2080,6 +2127,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
       }),
       dataDir: tempDir,
       runtimeOptions: {
+        reflectionStore: reflectionStoreOf(tempDir, reflectionTable),
         characterPromptVariablesProvider: () => ({
           char: 'Companion',
           personality: 'PERSONALITY_SENTINEL',
@@ -2144,8 +2192,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
     };
     expect(reflectionEntry.substrateBoundary).toBe(NON_CANONICAL_REFLECTION_SUBSTRATE);
     expect(reflectionEntry.substrateProvenanceRefs).toEqual(expect.arrayContaining([
-      toReflectionJournalProvenanceRef(substrateJournalEntry),
-      toReflectionDailyJournalProvenanceRef(substrateDailyEntry),
+      ...earlierRunRefs,
       toReflectionProcessLogProvenanceRef(substrateProcessEntry),
     ]));
 
@@ -2156,8 +2203,7 @@ describe('createReflectionTemplateRuntime reflection metacognition journal', () 
     };
     expect(metacognitionEntry.substrateBoundary).toBe(NON_CANONICAL_REFLECTION_SUBSTRATE);
     expect(metacognitionEntry.substrateProvenanceRefs).toEqual(expect.arrayContaining([
-      toReflectionJournalProvenanceRef(substrateJournalEntry),
-      toReflectionDailyJournalProvenanceRef(substrateDailyEntry),
+      ...earlierRunRefs,
       toReflectionProcessLogProvenanceRef(substrateProcessEntry),
     ]));
   });
@@ -2628,17 +2674,24 @@ describe('createReflectionTemplateRuntime reflection novelty gate', () => {
 });
 
 describe('createReflectionTemplateRuntime wall-clock cadence recovery (Outcome A)', () => {
+  // The process restarts at 12:00 UTC, after the 06:00 UTC slot.
+  const RESTART_AT = Date.parse('2026-03-07T12:00:00.000Z');
   let tempDir: string;
 
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(RESTART_AT);
+  });
+
   afterEach(() => {
+    vi.restoreAllMocks();
     if (tempDir) {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
 
   function buildRecoveryHarness(options: {
-    nowMs: number;
-    dailyCadenceTimezone: 'utc' | 'local';
+    table: InMemoryReflectionTable;
+    runtimeOptions?: ReflectionRuntimeOptions;
   }) {
     tempDir = mkdtempSync(join(tmpdir(), 'reflection-cadence-recovery-'));
     const policyStore = new ReflectionPolicyStore(resolveReflectionPolicyPath(tempDir));
@@ -2646,7 +2699,7 @@ describe('createReflectionTemplateRuntime wall-clock cadence recovery (Outcome A
     const daily = policy.templates.find(candidate => candidate.id === 'daily-review');
     if (!daily) throw new Error('daily-review template missing from defaults');
     // Pin the cadence to a fixed UTC slot so the test is timezone-independent.
-    daily.cadence = { kind: 'daily', hour: 6, minute: 0, timezone: options.dailyCadenceTimezone };
+    daily.cadence = { kind: 'daily', hour: 6, minute: 0, timezone: 'utc' };
     policyStore.save(policy);
 
     const currentInternalState = new InternalStateComputer().computeState({
@@ -2672,6 +2725,7 @@ describe('createReflectionTemplateRuntime wall-clock cadence recovery (Outcome A
       tickIntervalMs: 100,
       heartbeatIntervalMs: 1_000,
     });
+    const register = vi.spyOn(scheduler, 'register');
     const runtime = createReflectionTemplateRuntime({
       scheduler,
       agentLoop: {
@@ -2681,129 +2735,127 @@ describe('createReflectionTemplateRuntime wall-clock cadence recovery (Outcome A
         getCurrentMetacognitiveFlags: () => [],
       },
       dataDir: tempDir,
+      runtimeOptions: {
+        ...options.runtimeOptions,
+        reflectionStore: reflectionStoreOf(tempDir, options.table),
+      },
     });
+    /** How the daily review was last put on the schedule. */
+    const dailyAnchor = () => register.mock.calls
+      .findLast(([task]) => task.id === 'reflection:daily-review')?.[1];
 
-    return { scheduler, runtime, handleMessage, policyStore };
+    return { scheduler, runtime, handleMessage, dailyAnchor };
   }
 
-  async function appendPriorReflectionRun(
-    occurredAt: string,
-  ): Promise<void> {
-    const store = new ReflectionMetacognitionJournalStore(
-      resolveReflectionMetacognitionJournalPath(tempDir),
-    );
-    await store.append({
-      kind: 'reflection_run',
-      occurredAt,
-      templateId: 'daily-review',
-      templateName: 'Daily Reflection',
+  /** A scheduled run of an earlier process that never wrote how it ended. */
+  function appendStartedRun(createdAt: string): void {
+    new ReflectionProcessLogStore(resolveReflectionProcessLogsDir(tempDir)).append({
+      processId: buildReflectionProcessId('daily-review-scheduled', () => Date.parse(createdAt)),
+      processLabel: 'daily-review-scheduled',
+      processType: 'reflection_deliberation',
+      stage: 'started',
       executionSource: 'scheduled',
-      initiatorSurface: 'scheduler:reflection_template',
-      initiatedBy: 'scheduler',
+      templateId: 'daily-review',
+      templateName: 'Daily Review',
       channelId: 'internal:reflection:daily-review',
-      mode: 'agent',
-      prompt: 'prior run prompt',
-      reflection: 'prior run reflection',
+      createdAt,
     });
   }
 
-  it('derives the persisted cadence anchor from the metacognition journal on task sync', () => {
-    const nowSpy = vi.spyOn(Date, 'now');
-    try {
-      const restartAt = new Date('2026-03-07T12:00:00.000Z').getTime();
-      nowSpy.mockReturnValue(restartAt);
-      const harness = buildRecoveryHarness({
-        nowMs: restartAt,
-        dailyCadenceTimezone: 'utc',
-      });
-
-      const priorRunMs = new Date('2026-03-06T06:01:00.000Z').getTime();
-      // append is async only for the mirror; the file write is synchronous.
-      void appendPriorReflectionRun(new Date(priorRunMs).toISOString());
-
-      const registerSpy = vi.spyOn(harness.scheduler, 'register');
-      harness.runtime.syncReflectionTasks();
-
-      const dailyCall = registerSpy.mock.calls.find(
-        ([task]) => (task as { id?: string }).id === 'reflection:daily-review',
-      );
-      expect(dailyCall).toBeDefined();
-      expect(dailyCall![1]).toEqual({ lastRunAt: priorRunMs });
-    } finally {
-      nowSpy.mockRestore();
-    }
+  it('takes the cadence anchor from the last run in the reflections table', async () => {
+    const harness = buildRecoveryHarness({
+      table: tableWithRuns([
+        { id: 'run-1', occurredAt: '2026-03-05T06:01:00.000Z' },
+        { id: 'run-2', occurredAt: '2026-03-06T06:01:00.000Z' },
+        { id: 'run-3', occurredAt: '2026-03-07T06:01:00.000Z', templateId: 'weekly-review' },
+      ]),
+    });
+    await harness.runtime.start();
+    expect(harness.dailyAnchor()).toEqual({ lastRunAt: Date.parse('2026-03-06T06:01:00.000Z') });
   });
 
-  it('falls back to skipFirstRun when no persisted run exists for a template', () => {
-    const nowSpy = vi.spyOn(Date, 'now');
-    try {
-      const restartAt = new Date('2026-03-07T12:00:00.000Z').getTime();
-      nowSpy.mockReturnValue(restartAt);
-      const harness = buildRecoveryHarness({
-        nowMs: restartAt,
-        dailyCadenceTimezone: 'utc',
-      });
-
-      const registerSpy = vi.spyOn(harness.scheduler, 'register');
-      harness.runtime.syncReflectionTasks();
-
-      const dailyCall = registerSpy.mock.calls.find(
-        ([task]) => (task as { id?: string }).id === 'reflection:daily-review',
-      );
-      expect(dailyCall).toBeDefined();
-      expect(dailyCall![1]).toEqual({ skipFirstRun: true });
-    } finally {
-      nowSpy.mockRestore();
-    }
+  it('falls back to skipFirstRun when no persisted run exists for a template', async () => {
+    const harness = buildRecoveryHarness({ table: tableWithRuns([]) });
+    await harness.runtime.start();
+    expect(harness.dailyAnchor()).toEqual({ skipFirstRun: true });
   });
 
   it('recovers a missed daily slot exactly once after a restart using the persisted anchor', async () => {
-    const nowSpy = vi.spyOn(Date, 'now');
-    try {
-      // Process restarts at 12:00 UTC, after the 06:00 UTC slot. The prior
-      // persisted run was yesterday's slot run (06:01).
-      const restartAt = new Date('2026-03-07T12:00:00.000Z').getTime();
-      nowSpy.mockReturnValue(restartAt);
-      const harness = buildRecoveryHarness({
-        nowMs: restartAt,
-        dailyCadenceTimezone: 'utc',
-      });
+    const harness = buildRecoveryHarness({
+      table: tableWithRuns([{ id: 'run-1', occurredAt: '2026-03-06T06:01:00.000Z' }]),
+    });
+    await harness.runtime.start();
 
-      await appendPriorReflectionRun('2026-03-06T06:01:00.000Z');
-      // Re-sync so the persisted anchor seeds the wall-clock task.
-      harness.runtime.syncReflectionTasks();
+    await harness.scheduler.tick();
+    expect(harness.handleMessage).toHaveBeenCalledTimes(1);
 
-      await harness.scheduler.tick();
-      expect(harness.handleMessage).toHaveBeenCalledTimes(1);
-
-      // The recovered slot must not fire again on a subsequent tick.
-      await harness.scheduler.tick();
-      expect(harness.handleMessage).toHaveBeenCalledTimes(1);
-    } finally {
-      nowSpy.mockRestore();
-    }
+    // The recovered slot must not fire again on a subsequent tick.
+    await harness.scheduler.tick();
+    expect(harness.handleMessage).toHaveBeenCalledTimes(1);
   });
 
   it('does not duplicate a slot already satisfied this period on restart/replay', async () => {
-    const nowSpy = vi.spyOn(Date, 'now');
-    try {
-      const restartAt = new Date('2026-03-07T12:00:00.000Z').getTime();
-      nowSpy.mockReturnValue(restartAt);
-      const harness = buildRecoveryHarness({
-        nowMs: restartAt,
-        dailyCadenceTimezone: 'utc',
-      });
+    // The prior run already satisfied today's slot: it ran at 07:00, after the slot start.
+    const harness = buildRecoveryHarness({
+      table: tableWithRuns([{ id: 'run-1', occurredAt: '2026-03-07T07:00:00.000Z' }]),
+    });
+    await harness.runtime.start();
+    expect(harness.dailyAnchor()).toEqual({ lastRunAt: Date.parse('2026-03-07T07:00:00.000Z') });
 
-      // The prior persisted run already satisfied today's slot (ran at 07:00,
-      // after the 06:00 slot start), so replay must not re-fire.
-      await appendPriorReflectionRun('2026-03-07T07:00:00.000Z');
-      harness.runtime.syncReflectionTasks();
+    await harness.scheduler.tick();
+    expect(harness.handleMessage).not.toHaveBeenCalled();
+  });
 
-      await harness.scheduler.tick();
-      expect(harness.handleMessage).not.toHaveBeenCalled();
-    } finally {
-      nowSpy.mockRestore();
-    }
+  it('keeps the slot of a run that finished since the start when a template is edited', async () => {
+    const harness = buildRecoveryHarness({ table: tableWithRuns([]) });
+    await harness.runtime.start();
+    await harness.runtime.runTemplateNow('daily-review');
+
+    harness.runtime.syncReflectionTasks();
+
+    expect(harness.dailyAnchor()).toEqual({ lastRunAt: RESTART_AT });
+  });
+
+  it.each([
+    ['the run finished', false, []],
+    ['the run did not finish', false, ['daily-review']],
+    ['the table cannot be asked', true, []],
+  ] as const)('repeats a started run only when it is known not to have finished: %s', async (state, away, repeated) => {
+    const enqueue = vi.fn();
+    const table = tableWithRuns([{
+      id: 'run-1',
+      occurredAt: state === 'the run did not finish' ? '2026-03-06T06:01:00.000Z' : '2026-03-07T06:00:30.000Z',
+    }]);
+    table.away = away;
+    const harness = buildRecoveryHarness({
+      table,
+      runtimeOptions: { postTurnActions: fromPartial({ enqueue }) },
+    });
+    appendStartedRun('2026-03-07T06:00:10.000Z');
+
+    await harness.runtime.start();
+
+    expect(enqueue.mock.calls.map(([action]) => (action as { payload: { templateId: string } }).payload.templateId))
+      .toEqual(repeated);
+    // Its slot is used either way.
+    await harness.scheduler.tick();
+    expect(harness.handleMessage).not.toHaveBeenCalled();
+  });
+
+  it('reads no journal file as a whole, neither at the start nor before a reflection', async () => {
+    const readers = [
+      ReflectionMetacognitionJournalStore,
+      ReflectionDailyJournalStore,
+      ReflectionJournalStore,
+    ].map(store => vi.spyOn(store.prototype, 'listRecent'));
+    const harness = buildRecoveryHarness({
+      table: tableWithRuns([{ id: 'run-1', occurredAt: '2026-03-06T06:01:00.000Z' }]),
+    });
+    await harness.runtime.start();
+    await harness.runtime.runTemplateNow('daily-review');
+
+    expect(harness.handleMessage).toHaveBeenCalledTimes(1);
+    for (const reader of readers) expect(reader).not.toHaveBeenCalled();
   });
 });
 

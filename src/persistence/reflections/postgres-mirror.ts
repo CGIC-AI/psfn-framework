@@ -4,17 +4,27 @@ import {
   ensurePostgresSchema,
   executeQuery,
   queryOne,
+  queryRows,
 } from '../postgres.js';
 import { POSTGRES_REFLECTION_MIGRATIONS } from '../postgres/migrations.js';
 import type {
+  RecentReflectionRun,
   ReflectionActivity,
   ReflectionMetacognitionJournalEntry,
   ReflectionMetacognitionMirrorStore,
 } from '../journals/reflection-metacognition-journal.js';
 
+/** jsonb refuses NUL characters and half surrogate pairs; both can occur in what a model wrote. */
 function toJson(value: unknown): string {
-  return JSON.stringify(value ?? null);
+  return JSON.stringify(value ?? null, (_key, item: unknown) => (
+    typeof item === 'string' ? item.replaceAll('\u0000', '').toWellFormed() : item
+  ));
 }
+
+const JOURNAL_ID_COLUMNS = {
+  daily: 'daily_journal_entry_id',
+  reflection: 'reflection_journal_entry_id',
+} as const;
 
 export class PostgresReflectionMetacognitionMirrorStore implements ReflectionMetacognitionMirrorStore {
   private constructor(private readonly pool: Pool) {}
@@ -145,9 +155,49 @@ export class PostgresReflectionMetacognitionMirrorStore implements ReflectionMet
       toJson(entry.deliberation),
       entry.substrateBoundary ?? null,
       toJson(entry.substrateProvenanceRefs ?? []),
-      JSON.stringify(entry),
+      toJson(entry),
       new Date().toISOString(),
     ]);
+  }
+
+  async findMirroredIds(ids: readonly string[]): Promise<Set<string>> {
+    const rows = await queryRows<{ id: string }>(
+      this.pool,
+      'SELECT id FROM reflections WHERE id = ANY($1::text[])',
+      [ids],
+    );
+    return new Set(rows.map(row => row.id));
+  }
+
+  async listRecentRuns(
+    journal: 'daily' | 'reflection',
+    limit: number,
+  ): Promise<RecentReflectionRun[]> {
+    const idColumn = JOURNAL_ID_COLUMNS[journal];
+    return await queryRows<RecentReflectionRun>(this.pool, `
+      SELECT
+        ${idColumn} AS id,
+        template_id AS "templateId",
+        channel_id AS "channelId",
+        mode,
+        execution_source AS "executionSource",
+        occurred_at AS "createdAt",
+        reflection
+      FROM reflections
+      WHERE ${idColumn} IS NOT NULL
+      ORDER BY occurred_at DESC, id DESC
+      LIMIT $1
+    `, [limit]);
+  }
+
+  async readLastRunTimes(): Promise<Map<string, number>> {
+    const rows = await queryRows<{ template_id: string; last_run_at: string }>(this.pool, `
+      SELECT template_id, max(occurred_at) AS last_run_at
+      FROM reflections
+      WHERE kind = 'reflection_run'
+      GROUP BY template_id
+    `);
+    return new Map(rows.map(row => [row.template_id, Date.parse(row.last_run_at)]));
   }
 
   async readActivity(): Promise<ReflectionActivity> {

@@ -51,7 +51,7 @@ import {
   buildReflectionProcessId,
   ReflectionDailyJournalStore,
   ReflectionProcessLogStore,
-  type ReflectionDailyJournalEntry,
+  type RecentDailyReflection,
   type ReflectionProcessLogEntry,
   type ReflectionSubstrateContext,
 } from '../../persistence/journals/reflection-substrate.js';
@@ -64,6 +64,7 @@ import {
   type HealthEventEvidence,
 } from '../../shared/contracts/health-event.js';
 import { isRecord } from '../../shared/utils/types.js';
+import { formatActiveDate } from '../../shared/time/active-timezone.js';
 import { runDeliberation } from '../../primitives/llm/deliberation.js';
 import type { DeliberationResult } from '../../primitives/llm/deliberation.js';
 import {
@@ -145,11 +146,6 @@ const log = createComponentLogger('ReflectionTemplates');
 const LEGACY_DEFERRED_REFLECTION_TASK_PREFIX = 'reflection:deferred:';
 const MIN_SCHEDULED_TEMPLATE_GAP_MS = 60_000;
 const TEMPLATE_EXECUTION_BURST_WINDOW_MS = 60_000;
-// Window of metacognition journal entries scanned to recover each template's
-// persisted last-run anchor on task sync. Generous enough to span many weeks of
-// daily/weekly runs plus mutation entries; a template whose last run falls
-// outside it falls back to skipFirstRun (no recovery for that ancient run, and
-// the next wall-clock slot still fires normally).
 const TEMPLATE_EXECUTION_BURST_LIMIT = 4;
 const TEMPLATE_EXECUTION_COOLDOWN_MS = 10 * 60_000;
 
@@ -183,6 +179,8 @@ export interface ReflectionTemplateRuntime {
   policyStore: ReflectionPolicyStore;
   valuesJournal: ValuesJournalStore;
   initialPolicy: ReflectionPolicy;
+  /** Take over what earlier processes left behind, then put the templates on the schedule. */
+  start(): Promise<void>;
   runTemplateNow(
     templateId: string,
     options?: { conversationScope?: ConversationScope },
@@ -227,6 +225,8 @@ export function createReflectionTemplateRuntime(
   /** By dedupe key: a deferred run is its entry in the durable queue. */
   const deferredRunProgress = new Map<string, ReflectionRunProgress>();
   const lastScheduledRunAt = new Map<string, number>();
+  /** The last run of each template that finished, however it was started. */
+  const lastFinishedRunAt = new Map<string, number>();
   const templateExecutionHistory = new Map<string, number[]>();
   const templateExecutionCooldownUntil = new Map<string, number>();
 
@@ -352,26 +352,28 @@ export function createReflectionTemplateRuntime(
     };
   };
 
-  const resolveReflectionSubstratePromptContext = (
+  const resolveReflectionSubstratePromptContext = async (
     template: ReflectionTemplate,
-  ): {
+  ): Promise<{
     context: ReflectionSubstrateContext | null;
-    recentDailyJournalEntries: ReflectionDailyJournalEntry[];
-  } => {
+    recentDailyJournalEntries: RecentDailyReflection[];
+  }> => {
     if (!template.internalStateInput && template.mode !== 'deliberation') {
       return {
         context: null,
         recentDailyJournalEntries: [],
       };
     }
-    const recentDailyJournalEntries = reflectionDailyJournal.listRecent({
-      limit: template.id === 'weekly-review' ? 7 : 2,
-    });
+    const recentDailyRuns = await reflectionMetacognitionJournal.listRecentRuns(
+      'daily',
+      template.id === 'weekly-review' ? 7 : 2,
+    );
+    const recentDailyJournalEntries = recentDailyRuns.map(run => ({
+      ...run,
+      date: formatActiveDate(new Date(run.createdAt)),
+    }));
     const context = assembleReflectionSubstrateContext({
-      recentReflectionJournalEntries: reflectionJournal.listRecent({
-        limit: 2,
-        excludeTemplateIds: ['concern_route'],
-      }),
+      recentReflectionJournalEntries: await reflectionMetacognitionJournal.listRecentRuns('reflection', 2),
       recentDailyJournalEntries,
       recentProcessLogEntries: reflectionProcessLog.listRecent({
         limit: 2,
@@ -1030,7 +1032,7 @@ export function createReflectionTemplateRuntime(
       reflectionChannelId,
       reflectionGroundingContactId,
     );
-    const reflectionSubstrateResolution = resolveReflectionSubstratePromptContext(template);
+    const reflectionSubstrateResolution = await resolveReflectionSubstratePromptContext(template);
     const reflectionSubstrateContext = reflectionSubstrateResolution.context;
     const reflectionCreatedAt = new Date(Date.now()).toISOString();
     let dailyReviewEvidenceScope: DailyReviewEvidenceScope = { kind: 'companion' };
@@ -1528,6 +1530,7 @@ export function createReflectionTemplateRuntime(
         substrateProvenanceRefs: journalGroundingProvenanceRefs,
       } : {}),
     });
+    lastFinishedRunAt.set(template.id, Date.parse(reflectionCreatedAt));
 
     if (isValuesReflectionTemplateId(template.id)) {
       valuesJournal.append({
@@ -1832,52 +1835,46 @@ export function createReflectionTemplateRuntime(
   };
 
   /**
-   * Recover each template's wall-clock cadence anchor from the canonical
-   * reflection_run entries in the metacognition journal, so a process that
-   * registers AFTER the current slot — e.g. after a restart — fires the
-   * missed slot exactly once instead of silently skipping it. A template with
-   * no persisted run falls back to skipFirstRun (no immediate fire). This is
-   * the persisted counterpart to the scheduler's in-memory lastRun.
+   * Recover each template's wall-clock cadence anchor from its last run in the
+   * reflections table, so a process that registers AFTER the current slot —
+   * e.g. after a restart — fires the missed slot exactly once instead of
+   * silently skipping it. A template with no persisted run falls back to
+   * skipFirstRun (no immediate fire). This is the persisted counterpart to the
+   * scheduler's in-memory lastRun.
    */
-  const resolvePersistedLastRunByTemplate = (): Map<string, number> => {
-    const lastRunByTemplate = new Map<string, number>();
+  const recoverFinishedRuns = async (): Promise<boolean> => {
     try {
-      const recent = reflectionMetacognitionJournal.listRecent();
-      for (const entry of recent) {
-        if (entry.kind !== 'reflection_run' || !entry.templateId) continue;
-        const occurredAtMs = Date.parse(entry.occurredAt);
-        if (!Number.isFinite(occurredAtMs) || occurredAtMs < 0) continue;
-        const previous = lastRunByTemplate.get(entry.templateId);
-        if (previous === undefined || occurredAtMs > previous) {
-          lastRunByTemplate.set(entry.templateId, occurredAtMs);
-        }
+      for (const [templateId, ranAt] of await reflectionMetacognitionJournal.readLastRunTimes()) {
+        lastFinishedRunAt.set(templateId, ranAt);
       }
+      return true;
     } catch (error) {
       log.warn('Failed to recover persisted reflection cadence anchors; missed-slot recovery disabled until the next run', {
         error: String(error),
       });
+      return false;
     }
-    return lastRunByTemplate;
   };
 
   /**
    * The runs earlier processes started on schedule: their slots are used, so a restart does not fire them
    * again. One whose process was killed goes on through the queue, without a tool turn that may have
    * acted. One that has failed is over, also when the queue took it on and the operator cancelled it there.
+   * When nobody knows which runs finished, none is repeated.
    */
-  const recoverStartedRuns = (): void => {
+  const recoverStartedRuns = (finishedRunsAreKnown: boolean): void => {
     try {
-      const completedAt = resolvePersistedLastRunByTemplate();
-      const entries = reflectionProcessLog.listRecent({ stages: ['started', 'failed'] });
-      const failed = new Set(entries.filter(entry => entry.stage === 'failed').map(entry => entry.processId));
+      const scheduledRunLabel = (template: ReflectionTemplate): string => `${template.id}-scheduled`;
+      const newestRuns = reflectionProcessLog.readNewestRuns(initialPolicy.templates.map(scheduledRunLabel));
       for (const template of initialPolicy.templates) {
-        const scheduledRun = entries.find(entry => (
-          entry.stage === 'started' && entry.executionSource === 'scheduled' && entry.templateId === template.id
-        ));
+        const entries = newestRuns.get(scheduledRunLabel(template)) ?? [];
+        const scheduledRun = entries.find(entry => entry.stage === 'started' && entry.templateId === template.id);
         if (!scheduledRun) continue;
         const startedAt = Date.parse(scheduledRun.createdAt);
         lastScheduledRunAt.set(template.id, startedAt);
-        if (failed.has(scheduledRun.processId) || startedAt <= (completedAt.get(template.id) ?? 0)) continue;
+        const hasEnded = entries.some(entry => entry.stage === 'failed')
+          || startedAt <= (lastFinishedRunAt.get(template.id) ?? 0);
+        if (hasEnded || !finishedRunsAreKnown) continue;
         if (template.enabled && runtimeOptions.postTurnActions) enqueueRun(template.id, 'scheduled', true);
         recordFailedRun(scheduledRun, 'The process ended before this run did');
       }
@@ -1894,12 +1891,11 @@ export function createReflectionTemplateRuntime(
     }
 
     const current = store.load();
-    const lastRunByTemplate = resolvePersistedLastRunByTemplate();
     for (const template of current.templates) {
       if (!template.enabled) continue;
       // A slot is used once its run has started, also while that run waits in the queue.
       const lastRunAt = Math.max(
-        lastRunByTemplate.get(template.id) ?? 0,
+        lastFinishedRunAt.get(template.id) ?? 0,
         lastScheduledRunAt.get(template.id) ?? 0,
       );
       scheduler.register(
@@ -1930,13 +1926,16 @@ export function createReflectionTemplateRuntime(
     log.info(`Synced ${activeCount} reflection tasks`);
   };
 
-  recoverStartedRuns();
-  syncReflectionTasks();
+  const start = async (): Promise<void> => {
+    recoverStartedRuns(await recoverFinishedRuns());
+    syncReflectionTasks();
+  };
 
   return {
     policyStore: store,
     valuesJournal,
     initialPolicy,
+    start,
     runTemplateNow,
     runDeferredTemplate,
     resolveDeferredRunWait,

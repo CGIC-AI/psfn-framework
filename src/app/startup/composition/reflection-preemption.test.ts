@@ -18,6 +18,7 @@ import { SessionStore } from '../../../persistence/sessions/store.js';
 import { ModelCallPreemptedError } from '../../../primitives/llm/model-call-gate.js';
 import { EventBus, type EventMap } from '../../../shared/event-bus.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
+import { InMemoryReflectionTable } from '../../../test-support/in-memory-reflection-table.js';
 import { wireReflectionRuntime } from './parity.js';
 import { wirePostTurnActionRuntime } from './post-turn-actions.js';
 
@@ -43,11 +44,13 @@ const TOOL_TURN_RUNS = ['memory.timeline', 'journal.write'];
  */
 describe('scheduled reflection cut off by a chat turn', () => {
   let dataDir: string;
+  let reflectionTable: InMemoryReflectionTable;
   let model: ScriptedModel;
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-03-02T12:00:00Z') });
     dataDir = mkdtempSync(join(tmpdir(), 'reflection-preemption-'));
+    reflectionTable = new InMemoryReflectionTable();
     useOnlyDailyReview('deliberation');
     model = new ScriptedModel();
   });
@@ -68,8 +71,8 @@ describe('scheduled reflection cut off by a chat turn', () => {
     policyStore.save(policy);
   }
 
-  /** One companion process. A second one over the same data directory is a restart. */
-  function startCompanion() {
+  /** One companion process. A second one over the same data directory and database is a restart. */
+  async function startCompanion() {
     const eventBus = new EventBus();
     const healthEvents: Array<EventMap['runtime.health.event']['event']> = [];
     eventBus.on('runtime.health.event', ({ event }) => { healthEvents.push(event); });
@@ -102,7 +105,11 @@ describe('scheduled reflection cut off by a chat turn', () => {
         }, category);
       },
     };
-    void wireReflectionRuntime(registrar, scheduler, agent, { send: async () => undefined }, dataDir, undefined, {
+    await wireReflectionRuntime(registrar, scheduler, agent, { send: async () => undefined }, dataDir, undefined, {
+      reflectionStore: new ReflectionMetacognitionJournalStore(
+        resolveReflectionMetacognitionJournalPath(dataDir),
+        { mirror: reflectionTable },
+      ),
       eventBus,
       llmProvider: model.provider,
       llmRetry: { maxRetries: 1, baseDelayMs: 1 },
@@ -146,7 +153,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
   }
 
   /** The companion asks for the reflection in a chat turn, and reads there what became of it. */
-  const askDuringChat = async (companion: ReturnType<typeof startCompanion>): Promise<string> => {
+  const askDuringChat = async (companion: Awaited<ReturnType<typeof startCompanion>>): Promise<string> => {
     model.chatAsksFor = { action: 'run_template', template_id: 'daily-review' };
     await companion.chat();
     return model.chatWasTold;
@@ -157,7 +164,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
   ).listRecent().filter(entry => entry.kind === 'reflection_run');
 
   it('waits for a quiet hour and then finishes without a second tool turn, however long the chat goes on', async () => {
-    const companion = startCompanion();
+    const companion = await startCompanion();
     model.partnerWritesDuringCall = 3;
     await companion.pass(DAY);
     expect(model.toolTurnCalls).toBe(3);
@@ -189,7 +196,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
   });
 
   it('repeats a tool turn that was cut off before it had started a tool', async () => {
-    const companion = startCompanion();
+    const companion = await startCompanion();
     model.partnerWritesDuringCall = 1;
     await companion.pass(DAY);
     model.partnerWritesDuringCall = 0;
@@ -203,7 +210,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
   });
 
   it('keeps the result of a finished tool turn when the deliberation is cut off', async () => {
-    const companion = startCompanion();
+    const companion = await startCompanion();
     model.deliberationIsPreempted = true;
     await companion.pass(DAY);
     model.deliberationIsPreempted = false;
@@ -220,7 +227,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
   });
 
   it('keeps the tool turn of a run that was refused because the partner was being answered', async () => {
-    const companion = startCompanion();
+    const companion = await startCompanion();
     model.chatTakes = new Promise((resolve) => { model.answerChat = resolve; });
     vi.setSystemTime(Date.now() + DAY);
     const chat = companion.chat();
@@ -232,7 +239,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
     await Promise.all([chat, slot]);
 
     // Nothing of the run had happened, and the queue still knows that after a restart.
-    const restarted = startCompanion();
+    const restarted = await startCompanion();
     await restarted.pass(3 * HOUR, 10 * MINUTE);
     expect(model.toolRuns).toEqual(TOOL_TURN_RUNS);
     expect(completedRuns()).toEqual([expect.objectContaining({
@@ -241,7 +248,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
   });
 
   it('does not repeat the tool turn when a later attempt fails for another reason', async () => {
-    const companion = startCompanion();
+    const companion = await startCompanion();
     model.partnerWritesDuringCall = 1;
     await companion.pass(DAY);
     model.partnerWritesDuringCall = 0;
@@ -257,9 +264,9 @@ describe('scheduled reflection cut off by a chat turn', () => {
   });
 
   it('does not start the slot again when a template is edited while its run waits', async () => {
-    await startCompanion().pass(DAY);
+    await (await startCompanion()).pass(DAY);
     model.forgetCalls();
-    const companion = startCompanion();
+    const companion = await startCompanion();
     model.partnerWritesDuringCall = 3;
     await companion.pass(DAY);
     model.partnerWritesDuringCall = 0;
@@ -277,7 +284,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
   });
 
   it('queues a run asked for in a chat turn, and starts it when that turn has ended', async () => {
-    const companion = startCompanion();
+    const companion = await startCompanion();
     model.chatTakes = new Promise((resolve) => { model.answerChat = resolve; });
     const asked = askDuringChat(companion);
     await vi.waitFor(() => expect(model.chatCalls).toBe(1));
@@ -297,7 +304,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
   });
 
   it('starts a run somebody asked for right after the chat turn, and waits only once it was cut off', async () => {
-    const companion = startCompanion();
+    const companion = await startCompanion();
     await askDuringChat(companion);
 
     model.partnerWritesDuringCall = 3;
@@ -312,7 +319,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
   });
 
   it('gives up with a clear failure when every attempt is cut off, and the next slot runs', async () => {
-    const companion = startCompanion();
+    const companion = await startCompanion();
     model.partnerWritesDuringCall = 3;
     model.deliberationIsPreempted = true;
     await companion.pass(DAY);
@@ -335,7 +342,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
       ['scheduler_task_failed', { attemptCount: 3, terminal: true }],
     ]);
     // A restart does not bring it back.
-    expect(startCompanion().queue.listQueued()).toEqual([]);
+    expect((await startCompanion()).queue.listQueued()).toEqual([]);
 
     model.partnerWritesDuringCall = 0;
     model.deliberationIsPreempted = false;
@@ -344,7 +351,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
   });
 
   it('drops a run that found no quiet hour before the next slot, and that slot runs', async () => {
-    const companion = startCompanion();
+    const companion = await startCompanion();
     model.partnerWritesDuringCall = 3;
     await companion.pass(DAY);
     model.partnerWritesDuringCall = 0;
@@ -367,11 +374,11 @@ describe('scheduled reflection cut off by a chat turn', () => {
 
   it('goes on once after a restart when a chat turn cut it off during the shutdown', async () => {
     // Yesterday's run finished, so a restart knows which slot it owes.
-    await startCompanion().pass(DAY);
+    await (await startCompanion()).pass(DAY);
     expect(completedRuns()).toHaveLength(1);
     model.forgetCalls();
 
-    const stopping = startCompanion();
+    const stopping = await startCompanion();
     expect(stopping.queue.listQueued()).toEqual([]);
     model.partnerWritesDuringCall = 3;
     let stopped: Promise<void> | undefined;
@@ -380,7 +387,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
     await stopped;
     expect(model.toolTurnCalls).toBe(3);
 
-    const restarted = startCompanion();
+    const restarted = await startCompanion();
     await restarted.pass(10 * MINUTE, MINUTE);
     await restarted.chat();
     await restarted.pass(3 * HOUR, 10 * MINUTE);
@@ -392,8 +399,8 @@ describe('scheduled reflection cut off by a chat turn', () => {
   });
 
   it.each(['first', 'second'])('goes on without its tool turn after the process was killed in the middle of its %s attempt', async (attempt) => {
-    await startCompanion().pass(DAY);
-    const killed = startCompanion();
+    await (await startCompanion()).pass(DAY);
+    const killed = await startCompanion();
     if (attempt === 'second') {
       model.partnerWritesDuringCall = 1;
       await killed.pass(DAY);
@@ -406,7 +413,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
     await vi.waitFor(() => expect(model.toolTurnCalls).toBe(3));
 
     model.toolTurnHangs = false;
-    const restarted = startCompanion();
+    const restarted = await startCompanion();
     // Nothing has assembled the authoritative prompt yet, so the run waits for a turn that does.
     await restarted.pass(5 * HOUR, 10 * MINUTE);
     expect(completedRuns()).toHaveLength(1);
@@ -419,10 +426,10 @@ describe('scheduled reflection cut off by a chat turn', () => {
   });
 
   it.each(['cut off', 'killed'])('does not bring back a run that was %s and then cancelled by the operator', async (interruption) => {
-    await startCompanion().pass(DAY);
+    await (await startCompanion()).pass(DAY);
     model.forgetCalls();
 
-    let companion = startCompanion();
+    let companion = await startCompanion();
     if (interruption === 'cut off') {
       model.partnerWritesDuringCall = 3;
       await companion.pass(DAY);
@@ -432,12 +439,12 @@ describe('scheduled reflection cut off by a chat turn', () => {
       void companion.pass(DAY);
       await vi.waitFor(() => expect(model.toolTurnCalls).toBe(3));
       model.toolTurnHangs = false;
-      companion = startCompanion();
+      companion = await startCompanion();
     }
     // What the Garden's action pipe calls.
     expect(companion.queue.cancel(SCHEDULED_RUN)).toBe(true);
 
-    const restarted = startCompanion();
+    const restarted = await startCompanion();
     expect(restarted.queue.listQueued()).toEqual([]);
     await restarted.chat();
     await restarted.pass(4 * HOUR, 10 * MINUTE);
@@ -447,10 +454,10 @@ describe('scheduled reflection cut off by a chat turn', () => {
   });
 
   it.each(['tool turn', 'deliberation'])('does not bring back a run whose %s failed for another reason', async (step) => {
-    await startCompanion().pass(DAY);
+    await (await startCompanion()).pass(DAY);
     model.forgetCalls();
 
-    const failing = startCompanion();
+    const failing = await startCompanion();
     const outage = new Error('The provider is down');
     if (step === 'tool turn') model.toolTurnError = outage;
     else model.deliberationError = outage;
@@ -459,7 +466,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
     model.toolTurnError = undefined;
     model.deliberationError = undefined;
 
-    const restarted = startCompanion();
+    const restarted = await startCompanion();
     expect(restarted.queue.listQueued()).toEqual([]);
     await restarted.chat();
     await restarted.pass(4 * HOUR, 10 * MINUTE);
@@ -470,14 +477,14 @@ describe('scheduled reflection cut off by a chat turn', () => {
   });
 
   it.each(['the same process', 'a restarted process'])('keeps what a waiting run has done when the companion is asked for it again in %s', async (process) => {
-    let companion = startCompanion();
+    let companion = await startCompanion();
     await askDuringChat(companion);
     model.partnerWritesDuringCall = 3;
     await companion.pass(MINUTE);
     model.partnerWritesDuringCall = 0;
     expect(model.toolRuns).toEqual(TOOL_TURN_RUNS);
 
-    if (process === 'a restarted process') companion = startCompanion();
+    if (process === 'a restarted process') companion = await startCompanion();
     await askDuringChat(companion);
     expect(companion.queue.listQueued()).toHaveLength(1);
     await companion.pass(4 * HOUR, 10 * MINUTE);
@@ -488,7 +495,7 @@ describe('scheduled reflection cut off by a chat turn', () => {
   });
 
   it('does not repeat the tools of a second request that joined a waiting run', async () => {
-    const companion = startCompanion();
+    const companion = await startCompanion();
     await askDuringChat(companion);
     // Asked for again while nobody is being answered: this one starts, and is cut off after its tools.
     model.partnerWritesDuringCall = 3;
@@ -504,14 +511,14 @@ describe('scheduled reflection cut off by a chat turn', () => {
 
   it('ends a run without a deliberation as failed instead of acting twice, also across a restart', async () => {
     useOnlyDailyReview('standard');
-    await startCompanion().pass(DAY);
+    await (await startCompanion()).pass(DAY);
     model.forgetCalls();
 
-    const stopping = startCompanion();
+    const stopping = await startCompanion();
     model.partnerWritesDuringCall = 3;
     await stopping.pass(DAY);
     model.partnerWritesDuringCall = 0;
-    const restarted = startCompanion();
+    const restarted = await startCompanion();
     await restarted.chat();
     await restarted.pass(3 * HOUR, 10 * MINUTE);
 

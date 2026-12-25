@@ -100,4 +100,71 @@ describe('PostgresReflectionMetacognitionMirrorStore', () => {
       expect(statements).toHaveLength(1);
     });
   });
+
+  it('answers what a reflection and a start ask with one statement each, however many runs there are', async () => {
+    await withStore(async (store, statements) => {
+      const recentRun = (index: number, id: string) => ({
+        id,
+        templateId: 'musing',
+        channelId: 'internal:reflection:musing',
+        mode: 'agent',
+        executionSource: 'scheduled',
+        createdAt: runAt(index).occurredAt,
+        reflection: `Reflection ${String(index)}`,
+      });
+      const ask = async (question: () => Promise<unknown>): Promise<unknown> => {
+        statements.length = 0;
+        const answer = await question();
+        expect(statements).toHaveLength(1);
+        return answer;
+      };
+
+      for (const [from, runs] of [[0, 6], [6, 60]] as const) {
+        for (let index = from; index < runs; index += 1) {
+          await store.mirrorEntry(runAt(index, index % 2 === 0
+            ? { dailyJournalEntryId: `daily-${String(index)}` }
+            : { reflectionJournalEntryId: `reflection-${String(index)}` }));
+        }
+        // Later than every run, but neither filed as one nor a run at all.
+        await store.mirrorEntry(runAt(runs + 1, { id: `edit-${String(runs)}`, kind: 'reflection_mutation' }));
+
+        await expect(ask(() => store.listRecentRuns('daily', 2))).resolves.toEqual([
+          recentRun(runs - 2, `daily-${String(runs - 2)}`),
+          recentRun(runs - 4, `daily-${String(runs - 4)}`),
+        ]);
+        await expect(ask(() => store.listRecentRuns('reflection', 2))).resolves.toEqual([
+          recentRun(runs - 1, `reflection-${String(runs - 1)}`),
+          recentRun(runs - 3, `reflection-${String(runs - 3)}`),
+        ]);
+        await expect(ask(() => store.readLastRunTimes())).resolves.toEqual(
+          new Map([['musing', Date.parse(runAt(runs - 1).occurredAt)]]),
+        );
+        await expect(ask(() => store.findMirroredIds([runAt(0).id, runAt(runs - 1).id, 'never-written'])))
+          .resolves.toEqual(new Set([runAt(0).id, runAt(runs - 1).id]));
+      }
+    });
+  });
+
+  it('orders runs of the same moment by their id', async () => {
+    await withStore(async (store) => {
+      for (const id of ['run-b', 'run-c', 'run-a']) {
+        await store.mirrorEntry(runAt(0, { id, dailyJournalEntryId: `daily-of-${id}` }));
+      }
+      const newest = await store.listRecentRuns('daily', 2);
+      expect(newest.map(run => run.id)).toEqual(['daily-of-run-c', 'daily-of-run-b']);
+    });
+  });
+
+  it('stores a reflection whose text the database cannot hold as it is', async () => {
+    await withStore(async (store) => {
+      await store.mirrorEntry(runAt(0, {
+        dailyJournalEntryId: 'daily-0',
+        metacognitiveFlags: [{ flag: 'odd', confidence: 0.5, evidence: 'NUL \u0000 and half a pair \ud83d' }],
+        reflection: 'NUL \u0000 and half a pair \ud83d',
+      }));
+      await expect(store.listRecentRuns('daily', 1)).resolves.toEqual([
+        expect.objectContaining({ id: 'daily-0', reflection: 'NUL  and half a pair \ufffd' }),
+      ]);
+    });
+  });
 });

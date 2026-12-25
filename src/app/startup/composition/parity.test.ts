@@ -251,7 +251,7 @@ describe('wireReflectionRuntime', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('registers reflection tasks using template cadence', () => {
+  it('registers reflection tasks using template cadence', async () => {
     const store = new ReflectionPolicyStore(resolveReflectionPolicyPath(tempDir));
     const policy = store.load();
     const dailyReview = policy.templates.find(template => template.id === 'daily-review');
@@ -276,7 +276,7 @@ describe('wireReflectionRuntime', () => {
       send: vi.fn().mockResolvedValue(undefined),
     };
 
-    void wireReflectionRuntime(
+    await wireReflectionRuntime(
       target,
       scheduler,
       agentLoop,
@@ -394,7 +394,7 @@ describe('wireReflectionRuntime', () => {
     const nowSpy = vi.spyOn(Date, 'now');
     try {
       nowSpy.mockReturnValue(1_700_000_000_000);
-      void wireReflectionRuntime(
+      await wireReflectionRuntime(
         target,
         scheduler,
         agentLoop,
@@ -545,7 +545,7 @@ describe('wireReflectionRuntime', () => {
     const nowSpy = vi.spyOn(Date, 'now');
     try {
       nowSpy.mockReturnValue(1_700_000_000_000);
-      void wireReflectionRuntime(
+      await wireReflectionRuntime(
         target,
         scheduler,
         agentLoop,

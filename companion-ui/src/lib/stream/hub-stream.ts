@@ -66,8 +66,8 @@ export interface HubStreamMessage {
   channelId?: string;
   /** A message whose reply this connection will not carry: still being written, or none is coming. */
   reply?: 'pending' | 'missing';
-  /** Live words of hers in answer to something said aloud. */
-  spoken?: boolean;
+  /** Live words of the person that were there when she began to speak. She answers them next, and they do not stop her. */
+  waits?: boolean;
 }
 
 /** Her voice is not kept: it is some 200 MB an hour, and what plays it has its own state. */
@@ -758,7 +758,7 @@ function applyInboundMessage(
     case 'assistant.interrupted':
       return {
         ...base,
-        phase: 'interrupted',
+        phase: message.more ? 'responding' : 'interrupted',
         // What somebody has read stays where it is, and she remembers it like this.
         messages: base.liveAssistant ? [...base.messages, {
           ...base.liveAssistant, content: markBrokenOff(base.liveAssistant.content), live: false, final: true,
@@ -937,7 +937,11 @@ function applyInboundMessage(
       // the caption channel; only the exact bracket signals touch playback.
       const signal = classifyPlaybackSignal(message);
       if (!signal) return base;
-      return { ...base, voicePlayback: reduceVoicePlayback(base.voicePlayback, signal, at) };
+      return {
+        ...base,
+        voicePlayback: reduceVoicePlayback(base.voicePlayback, signal, at),
+        liveUser: signal.kind === 'init' && base.liveUser ? { ...base.liveUser, waits: true } : base.liveUser,
+      };
     }
     case 'action':
       // Either stops in-flight speech. A pause says nothing about the turn: she may be thinking already
@@ -1006,7 +1010,6 @@ function applyConversationMessage(
     receivedAt: at,
     sessionId: state.session?.sessionId,
     channelId: state.session?.channelId,
-    ...(message.data.spoken ? { spoken: true } : {}),
   };
 
   if (message.data.role === 'assistant' && streamMessage.live && !streamMessage.final) {
@@ -1024,9 +1027,9 @@ function applyConversationMessage(
     };
   }
 
-  // She has finished without words: what was streamed goes, and nobody waits for an answer any more.
+  // She has finished without words: what was streamed goes, and nobody waits for this answer any more.
   if (message.data.role === 'assistant' && !streamMessage.content) {
-    return { ...state, phase: 'listening', liveAssistant: null };
+    return { ...state, phase: message.data.more ? 'responding' : 'listening', liveAssistant: null };
   }
 
   if (message.data.role === 'user' && streamMessage.live && !streamMessage.final) {
@@ -1046,7 +1049,7 @@ function applyConversationMessage(
   const messages = [...state.messages, { ...streamMessage, live: false, final: true }];
   return {
     ...state,
-    phase: message.data.role === 'assistant' ? 'listening' : 'responding',
+    phase: message.data.role === 'assistant' && !message.data.more ? 'listening' : 'responding',
     liveUser: message.data.role === 'user' ? null : state.liveUser,
     liveAssistant: message.data.role === 'assistant' ? null : state.liveAssistant,
     messages,

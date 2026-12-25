@@ -1,6 +1,6 @@
 import type { TouchInteraction } from '../touch-interactions.js';
 import type { DeviceLocationSample } from '../geolocation.js';
-import { PcmAudioNotUnderstoodError, type PcmAudioStreamPort } from './pcm-audio.js';
+import { MAX_UNANSWERED_PCM_CHUNKS, PcmAudioNotUnderstoodError, type PcmAudioStreamPort } from './pcm-audio.js';
 import type { HubToClientMessage } from '../protocol/events.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
@@ -329,8 +329,10 @@ export class CompanionGatewayClient {
   showViews(views: readonly CompanionView[]): void {
     const { socket } = this;
     if (!this.session.takesViews || socket?.readyState !== SOCKET_OPEN) return;
-    // On a slow line her ears come first.
-    if (views.length > 0 && (this.session.activeShardId || (socket.bufferedAmount ?? 0) > VIEWS_MAX_BUFFERED_BYTES)) return;
+    // On a slow line her ears come first. The microphone holds sound back itself, so the browser's buffer does not show all of it.
+    const soundWaits = (this.activeAudio?.pendingAcks.size ?? 0) >= MAX_UNANSWERED_PCM_CHUNKS - 1;
+    if (views.length > 0
+      && (this.session.activeShardId || soundWaits || (socket.bufferedAmount ?? 0) > VIEWS_MAX_BUFFERED_BYTES)) return;
     socket.send(JSON.stringify({
       schemaVersion: 1,
       type: 'session.sight',
@@ -535,7 +537,9 @@ export class CompanionGatewayClient {
 
   private sendInterrupt(): void {
     const running = this.runningInteraction();
-    const stream = this.spokenTurn ?? (running ? undefined : [...this.audioStreams].at(-1));
+    // A spoken question may wait behind the reply that is on the page.
+    const read = running && this.replyStreams.get(running.requestId)?.rendered;
+    const stream = read ? undefined : this.spokenTurn ?? (running ? undefined : [...this.audioStreams].at(-1));
     const socket = this.socket;
     if (stream && socket?.readyState === SOCKET_OPEN) {
       try {
@@ -720,7 +724,8 @@ export class CompanionGatewayClient {
       // Only a spoken turn answers in events.
       if (event.type === 'message' && event.data.role === 'assistant') {
         this.spokenWords = event.data.live === true && event.data.final !== true;
-        if (this.spokenWords) event.data.spoken = true;
+        // Its own turn ends only after these words.
+        if (event.data.final) Object.assign(event.data, this.stillOpen(null));
       }
       this.emitInbound(event);
       return false;
@@ -779,7 +784,7 @@ export class CompanionGatewayClient {
     this.pending.delete(requestId);
     this.stoppedReplies.delete(requestId);
     this.replyStreams.delete(requestId);
-    this.emitInbound({ type: 'assistant.interrupted', sessionId: this.session.sessionId ?? '' });
+    this.emitInbound({ type: 'assistant.interrupted', sessionId: this.session.sessionId ?? '', ...this.stillOpen() });
     return false;
   }
 
@@ -1012,7 +1017,7 @@ export class CompanionGatewayClient {
 
   /** Shows what she answered in the end. */
   private finish(content: string, streamed = false): void {
-    if (content) this.emitInbound({ type: 'message', data: { role: 'assistant', content, final: true } });
+    if (content) this.emitInbound({ type: 'message', data: { role: 'assistant', content, final: true, ...this.stillOpen() } });
     else this.finishWithoutWords(streamed);
   }
 
@@ -1021,12 +1026,20 @@ export class CompanionGatewayClient {
    * goes, and nobody waits for her any more, unless she has something else to answer.
    */
   private finishWithoutWords(streamed = false): void {
-    const waiting = this.awaitingWords && !this.spokenTurn && !this.runningInteraction();
-    if (streamed || waiting) this.emitInbound({ type: 'message', data: { role: 'assistant', content: '', final: true } });
+    const open = this.stillOpen();
+    const waiting = this.awaitingWords && !open.more;
+    if (streamed || waiting) this.emitInbound({ type: 'message', data: { role: 'assistant', content: '', final: true, ...open } });
+  }
+
+  /** Whether she has something else to answer here, after what has just ended. */
+  private stillOpen(spokenTurn = this.spokenTurn): { more?: true } {
+    const running = this.runningInteraction();
+    return spokenTurn || (running && running.shardId === this.session.activeShardId) ? { more: true } : {};
   }
 
   private emitInbound(message: HubToClientMessage): void {
-    if (message.type === 'message' && message.data.final) this.awaitingWords = message.data.role === 'user';
+    if (message.type === 'message' && message.data.final) this.awaitingWords = message.data.role === 'user' || message.data.more === true;
+    if (message.type === 'assistant.interrupted' && message.more) this.awaitingWords = true;
     this.emit('inbound', { message });
   }
 

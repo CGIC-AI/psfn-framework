@@ -3,6 +3,7 @@ import type { SatelliteHubWebSocketLike } from './client.js';
 import { HubStreamStore } from '../stream/hub-stream.js';
 import { deriveOperationalTraces } from '../traces.js';
 import { CompanionGatewayClient } from './gateway-client.js';
+import { MAX_UNANSWERED_PCM_CHUNKS } from './pcm-audio.js';
 import { parseCompanionUiAudioChunk } from '../../../../src/shared/contracts/companion-ui-audio.js';
 
 class FakeSocket implements SatelliteHubWebSocketLike {
@@ -129,7 +130,6 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     socket.message(delta('turn-1', 1, 'lo'));
     await flushAsyncMessage();
     expect(store.snapshot().liveAssistant).toMatchObject({ content: 'Hello' });
-    expect(store.snapshot().liveAssistant?.spoken).toBeUndefined();
     expect(store.snapshot().messages.map(message => message.content)).toEqual(['hello']);
     socket.message(reply('turn-1', 'Hello there'));
     await flushAsyncMessage();
@@ -403,6 +403,20 @@ describe('hearing her replies', () => {
     expect(socket.closeCalls).toEqual([]);
   });
 
+  it('stops the typed reply somebody reads before the spoken question that waits behind it', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1', 'typed-1', 'stop-1'], STREAMING_READY);
+    await microphoneOn(client, socket, 'mic-1');
+    client.sendUserText('When does the parcel come?');
+    socket.message(audioFrame('audio.turn.started', 'mic-1'));
+    socket.message(delta('typed-1', 0, 'It comes on Friday'));
+    await flushAsyncMessage();
+    client.interrupt();
+    expect(framesOf(socket).at(-1)).toMatchObject({ resource: 'conversation.interrupt', body: { interactionId: 'typed-1' } });
+    client.interrupt();
+    expect(framesOf(socket).at(-1)).toEqual(audioFrame('audio.interrupt', 'mic-1'));
+  });
+
   it('stops the voice of a touch', async () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, ['touch-1', 'stop-1']);
@@ -568,9 +582,8 @@ describe('a turn without words', () => {
       expect(store.snapshot()).toMatchObject({ phase: 'listening', liveAssistant: null });
       return live;
     };
-    // The page leaves it to the gateway what ends an answer to spoken words.
     expect(await turn(said('user', 'I moved it.'), writes('Oh, '), writes('to when?')))
-      .toMatchObject({ content: 'Oh, to when?', spoken: true });
+      .toMatchObject({ content: 'Oh, to when?' });
     expect(await turn(said('user', 'To noon.'), writes('Noon'), said('assistant', 'Noon it is.'))).toBeNull();
     expect(words(store)).toEqual(['I moved it.', 'To noon.', 'Noon it is.']);
     expect(socket.closeCalls).toEqual([]);
@@ -587,6 +600,7 @@ describe('a turn without words', () => {
     socket.message(said('user', 'hello'));
     socket.message(said('assistant', 'Hello.'));
     socket.message(audioFrame('audio.turn.ended', 'mic-1'));
+    await flushAsyncMessage();
     // Nobody waits for words after a touch.
     client.sendTouchInteraction(pat);
     socket.message(reply('touch-1', ''));
@@ -596,28 +610,33 @@ describe('a turn without words', () => {
     ]);
   });
 
-  it('leaves the page waiting for what she has yet to answer', async () => {
+  it.each([['a nod', ''], ['words', 'Yes.']])('leaves the page waiting for what she has yet to answer after %s', async (_, answer) => {
     const socket = new FakeSocket();
-    const client = await connectClient(socket, ['mic-1', 'touch-1', 'turn-1', 'turn-2']);
+    const client = await connectClient(socket, ['mic-1', 'touch-1', 'turn-1', 'turn-2', 'turn-3', 'turn-4']);
     const store = new HubStreamStore(client);
     await microphoneOn(client, socket, 'mic-1');
-    const phaseAfter = async (frame: Record<string, unknown>) => {
-      socket.message(frame);
+    const phaseAfter = async (...frames: ReadonlyArray<Record<string, unknown>>) => {
+      for (const frame of frames) socket.message(frame);
       await flushAsyncMessage();
       return store.snapshot().phase;
     };
     client.sendTouchInteraction(pat);
     client.sendUserText('and a question');
-    expect(await phaseAfter(reply('touch-1', ''))).toBe('responding');
+    expect(await phaseAfter(reply('touch-1', answer))).toBe('responding');
     expect(await phaseAfter(audioFrame('audio.turn.started', 'mic-1'))).toBe('responding');
-    expect(await phaseAfter(reply('turn-1', ''))).toBe('responding');
+    expect(await phaseAfter(reply('turn-1', answer))).toBe('responding');
     client.sendUserText('and another');
-    expect(await phaseAfter(audioFrame('audio.turn.ended', 'mic-1'))).toBe('responding');
-    expect(await phaseAfter(reply('turn-2', ''))).toBe('listening');
+    expect(await phaseAfter(...answer ? [said('assistant', answer)] : [], audioFrame('audio.turn.ended', 'mic-1'))).toBe('responding');
+    expect(await phaseAfter(reply('turn-2', answer))).toBe('listening');
+    client.sendUserText('one that is stopped');
+    client.sendUserText('and one behind it');
+    client.interrupt();
+    expect(await phaseAfter({ schemaVersion: 1, type: 'result', requestId: 'turn-3', ok: false, error: { code: 'cancelled' } })).toBe('responding');
+    expect(await phaseAfter(reply('turn-4', answer))).toBe('listening');
     store.destroy();
   });
 
-  it('ends the waiting for a shard, and not in a thread that was left meanwhile', async () => {
+  it.each([['before', true], ['after', false]])('ends the waiting for a shard, and not in a thread that was left and is answered %s it', async (_, before) => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, ['turn-1', 'list-1', 'history-1', 'shard-1']);
     const store = new HubStreamStore(client);
@@ -631,7 +650,7 @@ describe('a turn without words', () => {
     client.selectShard('a');
     await result('history-1', []);
     client.sendUserText('question for the shard');
-    socket.message(reply('turn-1', ''));
+    if (before) socket.message(reply('turn-1', ''));
     await flushAsyncMessage();
     expect(store.snapshot().phase).toBe('responding');
     await result('shard-1', {
@@ -712,6 +731,21 @@ describe('showing her something', () => {
     client.showViews([DESKTOP]);
     client.showViews([]);
     expect(looks(socket)).toEqual([]);
+  });
+
+  it('waits while the gateway has yet to answer all the sound that may be under way', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1'], SEEING_READY);
+    await microphoneOn(client, socket, 'mic-1');
+    // The microphone shows her something just before it sends the last of them.
+    for (let sequence = 1; sequence < MAX_UNANSWERED_PCM_CHUNKS; sequence += 1) void client.pcmAudio.write(new Uint8Array(640));
+    client.showViews([DESKTOP]);
+    client.showViews([]);
+    expect(looks(socket)).toMatchObject([{ views: [] }]);
+    socket.message({ ...audioFrame('audio.ack', 'mic-1'), sequence: 0 });
+    await flushAsyncMessage();
+    client.showViews([DESKTOP]);
+    expect(looks(socket)).toMatchObject([{ views: [] }, { views: [DESKTOP] }]);
   });
 
   it('waits behind speech on a slow line, but taking it back does not', async () => {

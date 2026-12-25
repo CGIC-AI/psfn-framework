@@ -995,6 +995,24 @@ Do not weaken policy or add a second configuration path to make a failed health
 check green. Repair the owning file, credential, volume, or workload and rerun
 the same lifecycle command.
 
+## When a start waits for a table
+
+Every start runs the schema migrations again, and some of them need a table to
+themselves for a moment. If another transaction keeps that table, for example the
+dump of a backup, the start waits 1.5 seconds and then lets go, so that nobody
+queues behind it. It logs `Another transaction keeps a table of this schema change;
+trying again` and starts over after a pause. After seven tries, about 70 seconds,
+it gives up with an error.
+
+A dump ends by itself. To find anything else that keeps a table:
+
+```sql
+SELECT pid, application_name, state, xact_start
+FROM pg_stat_activity
+WHERE xact_start < now() - interval '10 seconds'
+ORDER BY xact_start;
+```
+
 ## What a log line keeps
 
 A text value can name a person or quote a prompt, a reply, or a file, so

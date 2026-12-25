@@ -3246,7 +3246,7 @@ describe('SessionStore', () => {
     expect(entries[1].content).toContain('tampered 3 with additional bytes');
   });
 
-  it('persists discord message IDs for dedup helpers', () => {
+  it('persists discord message IDs', () => {
     store.append({
       channelId: '123456789012345678',
       role: 'user',
@@ -3272,15 +3272,13 @@ describe('SessionStore', () => {
       discordMessageId: 'msg-2',
     });
 
-    const ids = store.getRecentDiscordMessageIds('123456789012345678', 10);
-    expect(ids.has('msg-1')).toBe(true);
-    expect(ids.has('msg-2')).toBe(true);
+    const ids = (from: SessionStore) => from.getRecent('123456789012345678', 10)
+      .flatMap(entry => entry.discordMessageId ?? []);
+    expect(ids(store)).toEqual(['msg-1', 'msg-2']);
     expect(store.getLastEntry('123456789012345678')?.discordMessageId).toBe('msg-2');
 
     const reloaded = new SessionStore(dir);
-    const reloadedIds = reloaded.getRecentDiscordMessageIds('123456789012345678', 10);
-    expect(reloadedIds.has('msg-1')).toBe(true);
-    expect(reloadedIds.has('msg-2')).toBe(true);
+    expect(ids(reloaded)).toEqual(['msg-1', 'msg-2']);
     expect(reloaded.getLastEntry('123456789012345678')?.discordMessageId).toBe('msg-2');
   });
 

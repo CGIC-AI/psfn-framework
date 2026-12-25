@@ -53,7 +53,6 @@ import type {
 import type { SubstrateAgent } from '../../core/agent/substrate-agent.js';
 import type { EventBus } from '../../shared/event-bus.js';
 import { resolveAgentResponseDisposition } from '../../shared/agent-response-disposition.js';
-import type { SessionStore } from '../../persistence/sessions/store.js';
 import type { EligibilityGate } from '../../system/capabilities/eligibility.js';
 import { ChannelSendRefusedError } from '../../shared/channel-send-refused.js';
 import { createComponentLogger } from '../../shared/logger.js';
@@ -105,9 +104,6 @@ const TYPING_INTERVAL_MS = 9_000;
 // message re-arms typing from a clean slate.
 const TYPING_FAILURE_STRIKE_LIMIT = 3;
 const MAX_DISCORD_LENGTH = 2000;
-const STARTUP_BACKFILL_LIMIT = 100;
-const BACKFILL_DEDUP_WINDOW = 500;
-const DISCORD_CHANNEL_ID_PATTERN = /^\d{15,22}$/;
 const DISCORD_TRIGGER_REACTION_DEFAULT = '👆';
 const DISCORD_LISTEN_WINDOW_DEFAULT_MS = 120_000;
 const DISCORD_LISTEN_WINDOW_MIN_MS = 10_000;
@@ -168,7 +164,6 @@ export interface DiscordAuthorTrustResolution {
 }
 
 interface DiscordAdapterOptions {
-  sessionStore?: SessionStore;
   eligibilityGate?: EligibilityGate;
   allowedBotUserIds?: string[];
   primaryUsers?: readonly DiscordPrimaryUserBinding[];
@@ -282,7 +277,6 @@ export class DiscordAdapter implements ChannelAdapterPort {
   private client: Client;
   private runtimeConfig: SubstrateConfig;
   private eventBus: EventBus;
-  private sessionStore: SessionStore | null;
   private handler: MessageHandler | null = null;
   private voiceHandler: MessageHandler | null = null;
   private clientErrorHandler: ((error: Error) => void) | null = null;
@@ -311,7 +305,6 @@ export class DiscordAdapter implements ChannelAdapterPort {
   constructor(config: SubstrateConfig, eventBus: EventBus, options: DiscordAdapterOptions = {}) {
     this.runtimeConfig = config;
     this.eventBus = eventBus;
-    this.sessionStore = options.sessionStore ?? null;
     this.personalFilesDir = options.personalFilesDir?.trim() || null;
     this.intakeScreening = options.intakeScreening ?? null;
     this.account = options.account ?? null;
@@ -496,9 +489,6 @@ export class DiscordAdapter implements ChannelAdapterPort {
       return;
     }
     await this.client.login(token);
-    if (this.runtimeConfig.discordBackfillOnStartup !== false) {
-      await this.backfillOnStartup();
-    }
   }
 
   private resolveLoginToken(): string {
@@ -1320,7 +1310,7 @@ export class DiscordAdapter implements ChannelAdapterPort {
 
   /**
    * Bot-author admission policy, applied after the self check at every ingest
-   * site (messages, reactions, backfill):
+   * site (messages, reactions):
    * - this account's OWN messages are always filtered (self echo);
    * - operator-allowlisted external bots are ingested (existing behavior);
    * - sibling companion bots (other per-companion accounts on this gateway)
@@ -1740,80 +1730,6 @@ export class DiscordAdapter implements ChannelAdapterPort {
     this.statusMessages.clear();
     await Promise.allSettled(pending);
   }
-
-  private async backfillOnStartup(): Promise<void> {
-    if (!this.sessionStore) return;
-    const runtimeBotId = this.resolveRuntimeBotId();
-
-    const sessionChannelIds = this.sessionStore.listChannels()
-      .filter(channel => channel.messageCount > 0)
-      .map(channel => channel.channelId)
-      .filter(channelId => this.toDiscordChannelId(channelId) !== null);
-
-    for (const sessionChannelId of sessionChannelIds) {
-      const discordChannelId = this.toDiscordChannelId(sessionChannelId);
-      if (!discordChannelId) continue;
-
-      try {
-        const channel = await this.client.channels.fetch(discordChannelId);
-        if (!channel?.isTextBased()) continue;
-
-        const cursor = this.findBackfillCursor(sessionChannelId);
-        const options: { limit: number; after?: string } = { limit: STARTUP_BACKFILL_LIMIT };
-        if (cursor) options.after = cursor;
-
-        const messages = await (channel as TextChannel).messages.fetch(options);
-        if (messages.size === 0) continue;
-
-        const dedupIds = this.sessionStore.getRecentDiscordMessageIds(sessionChannelId, BACKFILL_DEDUP_WINDOW);
-        const sorted = [...messages.values()].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
-
-        for (const msg of sorted) {
-          if (runtimeBotId && msg.author.id === runtimeBotId) continue;
-          if (msg.author.bot && !this.isPermittedBotAuthor(msg.author.id, runtimeBotId)) continue;
-          if (this.isAuthenticatedSiblingReadyNotification(msg, runtimeBotId)) continue;
-          if (dedupIds.has(msg.id)) continue;
-
-          this.sessionStore.append({
-            channelId: sessionChannelId,
-            role: 'user',
-            content: msg.content.trim() || '(empty message)',
-            authorId: msg.author.id,
-            authorName: msg.author.displayName,
-            timestamp: msg.createdTimestamp,
-            discordMessageId: msg.id,
-          });
-          dedupIds.add(msg.id);
-        }
-      } catch (err) {
-        log.warn('Discord startup backfill failed for channel', {
-          channelId: sessionChannelId,
-          error: String(err),
-        });
-      }
-    }
-  }
-
-  private findBackfillCursor(sessionChannelId: string): string | undefined {
-    const last = this.sessionStore?.getLastEntry(sessionChannelId);
-    if (last?.discordMessageId) return last.discordMessageId;
-
-    const recent = this.sessionStore?.getRecent(sessionChannelId, BACKFILL_DEDUP_WINDOW) ?? [];
-    for (let i = recent.length - 1; i >= 0; i--) {
-      const entry = recent[i];
-      if (entry?.discordMessageId) return entry.discordMessageId;
-    }
-    return undefined;
-  }
-
-  private toDiscordChannelId(sessionChannelId: string): string | null {
-    if (sessionChannelId.startsWith('discord:')) {
-      const value = sessionChannelId.slice('discord:'.length);
-      return DISCORD_CHANNEL_ID_PATTERN.test(value) ? value : null;
-    }
-    return DISCORD_CHANNEL_ID_PATTERN.test(sessionChannelId) ? sessionChannelId : null;
-  }
-
 }
 
 function splitMessage(content: string): string[] {

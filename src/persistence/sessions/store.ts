@@ -394,9 +394,6 @@ export class SessionStore implements TranscriptSearchPort {
   getJournalSessionGroup(sessionId: string): JournalSessionGroup {
     return this.cursorOperations.getJournalSessionGroup(sessionId);
   }
-  getRecentDiscordMessageIds(channelId: string, limit: number): Set<string> {
-    return this.cursorOperations.getRecentDiscordMessageIds(channelId, limit);
-  }
   private fingerprintChannelIndex(): string | null {
     try {
       const stats = statSync(this.channelIndexPath);

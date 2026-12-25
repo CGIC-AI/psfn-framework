@@ -496,7 +496,6 @@ export interface SubstrateConfig {
   /** Poll cadence (ms) for ComfyUI workflow history (zet.7). */
   imageComfyPollIntervalMs?: number;
   voiceEnabled?: boolean;
-  discordBackfillOnStartup?: boolean;
   discordTriggerWords?: string[];
   discordTriggerReactions?: string[];
   discordTriggerListenWindowMs?: number;

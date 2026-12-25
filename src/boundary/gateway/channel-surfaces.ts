@@ -674,8 +674,7 @@ export async function startGatewayChannelSurfaces(
     await surfaces.isolation.start({
       ...surfaces.discordSurfaces[index]!,
       start: () => discord.start(),
-      // A failed start (e.g. login succeeded, backfill threw) is released
-      // before any retry logs in again.
+      // A failed start is released before any retry logs in again.
       cleanup: () => discord.stop(),
       onStarted: attempts => log.info('Discord surface started', {
         attempts,

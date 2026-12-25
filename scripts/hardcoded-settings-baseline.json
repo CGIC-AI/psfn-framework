@@ -3183,11 +3183,6 @@
     },
     {
       "file": "src/channels/discord/adapter.ts",
-      "name": "STARTUP_BACKFILL_LIMIT",
-      "value": "100"
-    },
-    {
-      "file": "src/channels/discord/adapter.ts",
       "name": "TYPING_FAILURE_STRIKE_LIMIT",
       "value": "3",
       "note": "Fixed code-owned transport safety threshold that disables a failing Discord typing interval after repeated send errors; not operator policy."

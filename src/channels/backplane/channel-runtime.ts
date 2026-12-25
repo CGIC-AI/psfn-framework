@@ -22,7 +22,6 @@ import type {
   MessageHandler,
 } from './types.js';
 import type { ChannelAdapterRegistryPort } from './registry-port.js';
-import type { SessionStore } from '../../persistence/sessions/store.js';
 import type { IntakeScreeningService } from '../../core/cogsec/intake/screening.js';
 import type { DocumentIngestLimits } from '../../faculties/file-ingest/index.js';
 
@@ -30,7 +29,6 @@ export interface DiscordChannelAdapterFactoryOptions {
   config: SubstrateConfig;
   discordConfig?: DiscordChannelConfig;
   eventBus: EventBus;
-  sessionStore?: SessionStore | null;
   agentLoop?: SubstrateAgent | null;
   onMessage?: MessageHandler | null;
   onVoiceMessage?: MessageHandler | null;
@@ -79,7 +77,6 @@ export function createDiscordChannelAdapterFactoryEntry(
       const customEmojiMeanings = options.customEmojiMeanings
         ?? options.discordConfig?.customEmojiMeanings;
       const adapter = new DiscordAdapter(options.config, options.eventBus, {
-        ...(options.sessionStore ? { sessionStore: options.sessionStore } : {}),
         ...(options.eligibilityGate ? { eligibilityGate: options.eligibilityGate } : {}),
         ...(allowedBotUserIds ? { allowedBotUserIds } : {}),
         ...(options.primaryUsers ? { primaryUsers: options.primaryUsers } : {}),

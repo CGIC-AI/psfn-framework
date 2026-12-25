@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, openSync, readFileSync, rmSync, wri
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { loadAgentConfig, loadOperatorConfig } from './load-config.js';
+import { getIgnoredJsonBackedConfigEnvKeys } from './legacy-env.js';
 import { loadConfig } from './load-gateway-config.js';
 import {
   createDefaultObserverEvalSidecarSettings,
@@ -218,6 +219,14 @@ describe('loadConfig path defaults', () => {
     expect(config.characterCardPath).toBe(resolve('./companion/companion.json'));
     expect(config.databasePath).toBe(resolve('./companion/state/companion.db'));
     expect(config.memoryRetrievalPolicy).toEqual(createDefaultMemoryRetrievalPolicy());
+  });
+
+  it('loads with the retired startup backfill switch still set and reports it as ignored', () => {
+    clearRuntimePathEnv();
+    process.env.DISCORD_BACKFILL_ON_STARTUP = 'false';
+
+    expect(loadConfig()).not.toHaveProperty('discordBackfillOnStartup');
+    expect(getIgnoredJsonBackedConfigEnvKeys(process.env)).toContain('DISCORD_BACKFILL_ON_STARTUP');
   });
 
   it('requires explicit companion identity wiring', () => {

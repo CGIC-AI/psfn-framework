@@ -3,9 +3,10 @@ import { fromPartial } from '@total-typescript/shoehorn';
 import { createEnvCredentialVault, envCredential } from '../../boundary/custody/credential-vault.js';
 import { SubstrateAgent } from '../../core/agent/substrate-agent.js';
 import { SessionManager } from '../../core/session/manager.js';
-import { SessionStore } from '../../persistence/sessions/store.js';
+import { SessionStore, type SessionStoreOptions } from '../../persistence/sessions/store.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
+import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { createProviderRuntimeServices } from '../../system/config/provider-runtime-factory.js';
 import { sanitizeCoreSubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { makeReasoningWireConfig } from '../../test-support/reasoning-wire.js';
@@ -18,7 +19,9 @@ import { AgentApiBackend, type AgentApiBackendConfig } from './agent-backend.js'
  */
 export function createApiTurnHarness(
   backendOverrides: Partial<AgentApiBackendConfig> = {},
+  options: { config?: Partial<SubstrateConfig>; sessionStore?: SessionStoreOptions } = {},
 ): {
+  dataDir: string;
   eventBus: EventBus;
   sessionManager: SessionManager;
   sessionStore: SessionStore;
@@ -32,6 +35,7 @@ export function createApiTurnHarness(
   }, {
     companionId: createCompanionId('11111111-1111-4111-8111-111111111111'),
     characterName: 'Test Companion',
+    ...options.config,
   });
   const config = {
     ...wire,
@@ -46,7 +50,7 @@ export function createApiTurnHarness(
   };
   const coreConfig = sanitizeCoreSubstrateConfig(config);
   const eventBus = new EventBus();
-  const sessionStore = new SessionStore(config.dataDir);
+  const sessionStore = new SessionStore(config.dataDir, options.sessionStore);
   const sessionManager = new SessionManager(sessionStore, coreConfig, eventBus);
   const { runtime, llmClient } = createProviderRuntimeServices({
     config,
@@ -61,6 +65,7 @@ export function createApiTurnHarness(
     agentLoop: agent, eventBus, sessionManager, ...backendOverrides,
   });
   return {
+    dataDir: config.dataDir,
     eventBus,
     sessionManager,
     sessionStore,

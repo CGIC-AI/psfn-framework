@@ -101,6 +101,7 @@ import {
   monotonicEpochNowMs,
 } from '../../shared/telemetry/turn-performance.js';
 import { createComponentLogger } from '../../shared/logger.js';
+import type { NotifyNtfyParams } from '../../shared/contracts/notification-port.js';
 import type { TurnCallOffReason } from '../../shared/contracts/turn-call-off.js';
 import type { MessageHandlerOptions } from '../../shared/contracts/channel-prompt-port.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
@@ -121,6 +122,7 @@ import { compileSignedBrowserFrame } from './companion-ui-browser-authority.js';
 import { classifyCompanionUiShardActionFailure } from './companion-ui-shard-action-error.js';
 import { dispatchCompanionUiShardFrame } from './companion-ui-shard-dispatch.js';
 import { readCompanionUiThreadHistory, type UnsettledThreadMessage } from './companion-ui-thread-history.js';
+import { SignedInContacts } from './signed-in-contact.js';
 import {
   type ActiveApiTurnRequest,
   QueuedApiTurnCancellation,
@@ -240,6 +242,8 @@ export interface AgentApiBackendConfig {
   shardDirectory?: ShardDirectoryPort;
   /** Her eyes on what a page shows her; absent where she has none. */
   sight?: Pick<CompanionSight, 'look' | 'forget'>;
+  /** Tells the operator about a sign-in that has no contact here. */
+  notifyOperator?: (notice: NotifyNtfyParams) => Promise<unknown>;
 }
 
 export class AgentApiBackend {
@@ -269,6 +273,7 @@ export class AgentApiBackend {
   private readonly requestCapabilityVerifier?: RequestCapabilityVerifier;
   private readonly shardDirectory: ShardDirectoryPort | null;
   private readonly sight: Pick<CompanionSight, 'look' | 'forget'> | null;
+  private readonly signedInContacts: SignedInContacts;
   private readonly channelTurnLock = new FifoChannelLock();
   /** Messages whose turn has not ended yet, oldest first. */
   private readonly unsettledMessages = new Set<UnsettledThreadMessage>();
@@ -298,6 +303,7 @@ export class AgentApiBackend {
     this.requestCapabilityVerifier = config.requestCapabilityVerifier;
     this.shardDirectory = config.shardDirectory ?? null;
     this.sight = config.sight ?? null;
+    this.signedInContacts = new SignedInContacts(this.contactStore, config.notifyOperator ?? null);
     this.unregisterSchedulerHealthcheck = this.eventBus.on('schedule.healthcheck', ({ timestamp }) => {
       if (Number.isFinite(timestamp) && timestamp > 0) {
         this.lastSchedulerHealthcheckAtMs = Math.floor(timestamp);
@@ -1944,9 +1950,9 @@ export class AgentApiBackend {
         return { ok: false, error: binding };
       }
     } else if (browserAttachment) {
-      const contact = await this.requireExistingContact(browserAttachment.actor.contact.contactId);
-      if (contact !== true) {
-        return { ok: false, error: contact };
+      const refusal = await this.signedInContacts.refusal(browserAttachment.actor);
+      if (refusal) {
+        return { ok: false, error: this.fail(refusal.status, refusal.type, refusal.message) };
       }
     } else if (!hubDevicePrincipal) {
       const identityClaim = await this.enforceIdentityClaim(headers, authorId);

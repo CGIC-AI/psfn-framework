@@ -1,12 +1,9 @@
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { fromAny } from '@total-typescript/shoehorn';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { compileCompanionUiAction, companionUiDeviceFreeCeiling } from '../../boundary/fleet-auth/companion-ui-action.js';
-import {
-  createGatewayRequestCapabilitySigner,
-  createRequestCapabilityVerifier,
-  type RequestCapabilityAuthContext,
-  type RequestCapabilityAuthorityVersions,
+import type {
+  RequestCapabilityAuthContext,
+  RequestCapabilityAuthorityVersions,
 } from '../../boundary/fleet-auth/request-capability.js';
 import type { IntakeScreeningService } from '../../core/cogsec/intake/screening.js';
 import { resolveConversationScopeFromMetadata } from '../../core/session/conversation-scope.js';
@@ -14,7 +11,6 @@ import type { SessionManager } from '../../core/session/manager.js';
 import {
   companionUiThreadChannelId,
   isBrowserSessionAttachmentSnapshot,
-  type BrowserSessionAttachmentSnapshot,
 } from '../../shared/contracts/browser-session-attachment.js';
 import type { SubstrateMessage } from '../../shared/contracts/runtime.js';
 import { EventBus } from '../../shared/event-bus.js';
@@ -22,6 +18,7 @@ import { createCompanionId } from '../../shared/routing/companion-id.js';
 import { deriveApiKeyPrincipalId } from '../backplane/http/auth.js';
 import { parseSatelliteRegistryConfig } from '../backplane/satellite-registry.js';
 import { AgentApiBackend } from './agent-backend.js';
+import { createSignedInPages } from './signed-in-person.test-support.js';
 
 const COMPANION = createCompanionId('11111111-1111-4111-8111-111111111111');
 const OTHER_COMPANION = createCompanionId('22222222-2222-4222-8222-222222222222');
@@ -30,36 +27,9 @@ const OTHER_PERSON = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const SATELLITE_KEY = 'synthetic-satellite-key';
 const CONTACT = 'contact-person';
 
-const keys = generateKeyPairSync('ed25519');
-const signer = createGatewayRequestCapabilitySigner({
-  issuer: 'fleet-auth', kid: 'agent-key', ttlSeconds: 30,
-  privateKeyPem: keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-});
-const verifier = createRequestCapabilityVerifier({
-  issuer: 'fleet-auth', maxTtlSeconds: 30,
-  keys: [{
-    issuer: 'fleet-auth', kid: 'agent-key',
-    publicKeyPem: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
-    notBefore: '2025-01-01T00:00:00.000Z', notAfter: '2099-01-01T00:00:00.000Z', status: 'active',
-  }],
-});
-
-function browser(): BrowserSessionAttachmentSnapshot {
-  const recordId = '66666666-6666-4666-8666-666666666666';
-  return {
-    deviceActor: {
-      kind: 'browser_session', sessionRecordId: recordId, connectionId: '77777777-7777-4777-8777-777777777777',
-    },
-    actor: {
-      kind: 'human', principalId: PERSON, companionId: COMPANION,
-      providerSubject: { provider: 'discord', subjectId: '100000000000000001' },
-      contact: { bindingId: '44444444-4444-4444-8444-444444444444', contactId: CONTACT, bindingVersion: 1 },
-      operator: { grantId: '55555555-5555-4555-8555-555555555555', role: 'member', grantVersion: 1 },
-      session: { recordId, authorityGeneration: 1, globalAuthEpoch: 1 },
-    },
-    channel: { source: 'server', companionId: COMPANION, id: companionUiThreadChannelId(COMPANION, PERSON) },
-  };
-}
+const ROBIN = { principalId: PERSON, discordUserId: '100000000000000001', contactId: CONTACT };
+const pages = createSignedInPages(COMPANION);
+const browser = () => pages.attachment(ROBIN);
 
 /** What the gateway's action broker hands the agent for one raw browser frame. */
 function capability(
@@ -68,44 +38,7 @@ function capability(
   signedFor: Partial<RequestCapabilityAuthContext> = {},
   signedVersions: Partial<RequestCapabilityAuthorityVersions> = {},
 ) {
-  const raw = Buffer.from(JSON.stringify({
-    schemaVersion: 1, requestId: 'browser-chosen-id',
-    action: resource.endsWith('.history') || resource.endsWith('.list') ? 'companion.read' : 'companion.interact',
-    resource, body,
-  }));
-  const { target } = compileCompanionUiAction(raw, COMPANION, companionUiDeviceFreeCeiling({ hears: true, speaks: false }));
-  const { actor } = browser();
-  const versions = {
-    authorityGeneration: 1, globalAuthEpoch: 1, sessionAuthnVersion: 1,
-    sessionAuthzVersion: 1, bindingVersion: 1, grantVersion: 1, policyVersion: 1,
-    ...signedVersions,
-  };
-  const authContext: RequestCapabilityAuthContext = {
-    principalId: actor.principalId, provider: 'discord',
-    providerSubjectId: actor.providerSubject.subjectId, companionId: COMPANION,
-    contactBindingId: actor.contact.bindingId, contactId: actor.contact.contactId,
-    operatorGrantId: actor.operator.grantId, role: actor.operator.role,
-    sessionRecordId: actor.session.recordId, sessionAssurance: 'oauth', fleetAccessMode: 'multi_admin',
-    authorizationEventId: randomUUID(), resolvedAt: new Date().toISOString(),
-    ...signedFor,
-  };
-  const parentInput = { target, requestId: randomUUID(), decisionId: randomUUID(), versions };
-  const operatorToken = signer.signOperator({ ...parentInput, authContext });
-  const verifiedParent = verifier.verifyOperator({ token: operatorToken, ...parentInput });
-  const parent = {
-    audience: verifiedParent.audience as `operator:${string}`,
-    requestId: verifiedParent.requestId, decisionId: verifiedParent.decisionId,
-    jti: verifiedParent.jti, targetDigest: verifiedParent.targetDigest,
-  };
-  const child = { target, requestId: randomUUID(), decisionId: randomUUID(), versions, parent };
-  return {
-    operatorToken,
-    signed: {
-      token: signer.signAgent({ ...child, authContext }),
-      requestId: child.requestId, decisionId: child.decisionId, versions, parent,
-      rawBodyBase64Url: raw.toString('base64url'),
-    },
-  };
+  return pages.sign(ROBIN, resource, body, signedFor, signedVersions);
 }
 
 const handled: SubstrateMessage[] = [];
@@ -153,7 +86,7 @@ function backend(options: {
       },
     }),
     companionId: COMPANION,
-    requestCapabilityVerifier: verifier,
+    requestCapabilityVerifier: pages.verifier,
     satelliteRegistry: parseSatelliteRegistryConfig({
       schemaVersion: 1, enabled: true,
       satellites: [{
@@ -172,7 +105,10 @@ function backend(options: {
     ...(options.contactStore === null ? {} : {
       contactStore: fromAny({
         getById: async (id: string) => id === CONTACT
-          ? { id, displayName: 'Synthetic person', trustLevel: 'trusted', relationshipType: 'friend' }
+          ? {
+            id, displayName: 'Synthetic person', trustLevel: 'trusted', relationshipType: 'friend',
+            channels: [{ channel: 'companion-ui', userId: PERSON, privacyLevel: 'private', bonded: true }],
+          }
           : undefined,
         getByChannelIdentity: async () => undefined,
       }),

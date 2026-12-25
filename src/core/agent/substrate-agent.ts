@@ -530,14 +530,15 @@ export class SubstrateAgent {
    */
   private currentTurnEvidenceDependency: ToolCallEvidenceDependency = 'required';
   /**
-   * The turns under way, by message id: what calls each one off, and the
-   * transport-agnostic identity (mmo9.6.1) under which {@link cancelTurn} knows
-   * it. Several can be under way at a time, and one that was called off while it
-   * was prepared ends only after that. A model runs for only a part of a turn:
-   * one that is called off before or between its runs has no run to abort, and
-   * must not begin the next one.
+   * The turns under way: what calls each one off, and the transport-agnostic
+   * identity (mmo9.6.1) under which {@link cancelTurn} knows it. Several can be
+   * under way at a time, also of one message that was handed in twice, and one
+   * that was called off while it was prepared ends only after that. A model runs
+   * for only a part of a turn: one that is called off before or between its runs
+   * has no run to abort, and must not begin the next one.
    */
-  private readonly turnsUnderWay = new Map<string, {
+  private readonly turnsUnderWay = new Set<{
+    readonly messageId: string;
     readonly callOff: AbortController;
     readonly cancellationId: string | undefined;
   }>();
@@ -943,8 +944,8 @@ export class SubstrateAgent {
       // z4vhu: a preempted background turn never takes the run slot afterwards.
       isCurrentTurnPreempted: () => this.backgroundTurnPreemption.isCurrentTurnPreempted(),
       isCurrentTurnCalledOff: () => {
-        const turn = this.turnRunReservation.getCurrentOwnerAttribution()?.sourceId;
-        return turn !== undefined && this.turnsUnderWay.get(turn)?.callOff.signal.aborted === true;
+        const current = this.turnRunReservation.getCurrentOwnerAttribution()?.sourceId;
+        return [...this.turnsUnderWay].some(turn => turn.messageId === current && turn.callOff.signal.aborted);
       },
       onRunStart: () => {
         conversation = this.turnSupportRuntime.getActiveTurnSessionIdentity()?.sourceChannelId;
@@ -1800,13 +1801,13 @@ export class SubstrateAgent {
     if (!cancellationId) {
       return { status: 'owner_mismatch' };
     }
-    for (const [messageId, turn] of this.turnsUnderWay) {
-      if (turn.cancellationId !== cancellationId) continue;
+    const named = [...this.turnsUnderWay].filter(turn => turn.cancellationId === cancellationId);
+    for (const turn of named) {
       turn.callOff.abort();
-      // While this turn is still being prepared, the run is none or somebody else's.
-      this.abort(messageId);
-      return { status: 'signaled' };
+      // While a turn is still being prepared, the run is none or somebody else's.
+      this.abort(turn.messageId);
     }
+    if (named.length > 0) return { status: 'signaled' };
     return { status: this.turnsUnderWay.size === 0 ? 'not_active' : 'owner_mismatch' };
   }
 
@@ -1860,7 +1861,8 @@ export class SubstrateAgent {
     // reservation grants ordinary turns CONCURRENTLY, and all of them share one
     // pi agent, so either way stops THIS turn's run and no other.
     const callOff = new AbortController();
-    this.turnsUnderWay.set(message.id, { callOff, cancellationId });
+    const turn = { messageId: message.id, callOff, cancellationId };
+    this.turnsUnderWay.add(turn);
     let detachCancelSignal: (() => void) | null = null;
     if (turnControl?.signal) {
       const signal = turnControl.signal;
@@ -1888,7 +1890,7 @@ export class SubstrateAgent {
       );
     } finally {
       detachCancelSignal?.();
-      if (this.turnsUnderWay.get(message.id)?.callOff === callOff) this.turnsUnderWay.delete(message.id);
+      this.turnsUnderWay.delete(turn);
       this.turnQueueIngress.settleTurn(message.id);
     }
   }

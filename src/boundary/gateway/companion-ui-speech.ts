@@ -456,7 +456,7 @@ export class CompanionUiSpeechSession {
         const { playedAt } = voice;
         const played = (): number => Math.max(playedAt, Date.now()) + clip.durationMs;
         voice.playedAt = played();
-        await arrived;
+        await unlessStopped(arrived, signal);
         voice.playedAt = played();
         voice.coming = false;
         heard.push(voice.playedAt);

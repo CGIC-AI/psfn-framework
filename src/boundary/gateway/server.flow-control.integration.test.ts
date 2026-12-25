@@ -78,6 +78,7 @@ async function harness(kind: 'unix' | 'wss', embedBatch: () => Promise<number[][
   server.start();
   return {
     auditRecords,
+    auditStore,
     eventBus,
     server,
     stream,
@@ -498,6 +499,31 @@ describe.each(['unix', 'wss'] as const)('%s Gateway per-connection RPC flow cont
       replacement.write(request(7, 24 * 1024 * 1024));
       await waitFor(() => replacement.destroyed);
       expect(embedBatch).toHaveBeenCalledTimes(16);
+    } finally { release(); await app.close(); }
+  });
+
+  it('answers a connection while two others hold all the cancellations they may send', async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const fleet = [A, createCompanionId('22222222-2222-4222-8222-222222222222'), createCompanionId('33333333-3333-4333-8333-333333333333')];
+    const app = await harness(kind, async () => [[1]], fleet);
+    const append = app.auditStore.append;
+    app.auditStore.append = async entry => { if (entry.method === 'llm.cancel') await blocked; return await append(entry); };
+    try {
+      const peers: Array<Awaited<ReturnType<typeof app.open>>> = [];
+      for (const companionId of fleet) {
+        const peer = await app.open(companionId);
+        await peer.ready();
+        peers.push(peer);
+      }
+      for (const peer of peers.slice(0, 2)) for (let index = 0; index < 128; index++) {
+        peer.write(JSON.stringify({ jsonrpc: '2.0', method: 'llm.cancel', params: { cancellationId: randomUUID() } }) + '\n');
+      }
+      await realDelay(40);
+      const third = peers[2]!;
+      third.write('{"jsonrpc":"2.0","id":2,"method":"llm.embed","params":{"texts":["work"]}}\n');
+      await waitFor(() => third.frames.some(frame => frame.id === 2 && 'result' in frame));
+      expect(peers.map(peer => peer.destroyed)).toEqual([false, false, false]);
     } finally { release(); await app.close(); }
   });
 

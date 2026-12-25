@@ -564,6 +564,22 @@ describe('Her voice on one Companion UI socket', () => {
     expect(voice.asked).toHaveLength(3);
   });
 
+  it('reads the next answer after one that was stopped while the browser never confirmed it', async () => {
+    const session = service(voice).open({
+      companionId: COMPANION,
+      send: async event => { if (event.data === AUDIO_END_SIGNAL) await new Promise(() => undefined); },
+      refresh: async () => undefined,
+    });
+    session.setWanted(true);
+    session.queueTurn(() => undefined).answer(reply('Good morning, my dear friend!'));
+    session.queueTurn(() => undefined).answer(reply('An answer to the latest question.'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(voice.asked).toEqual(['Good morning, my dear friend!']);
+    expect(session.interrupt()).toBe(true);
+    await settle();
+    expect(voice.asked).toEqual(['Good morning, my dear friend!', 'An answer to the latest question.']);
+  });
+
   it.each([
     ['a page that never asked', false, reply('Good morning, my dear friend!')],
     ['a reply she chose not to give', true, reply('Good morning, my dear friend!', { noReply: { reason: 'x' } })],

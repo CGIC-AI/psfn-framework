@@ -8268,6 +8268,17 @@ describe('what only she was told', () => {
     await expect(running).rejects.toThrow('abort');
   });
 
+  it('can still be stopped by its identity after its message was handed in a second time', async () => {
+    const { agent, speaking } = makeRooms([{ words: 'Let me tell you', hangs: true }]);
+    runRealPrompt();
+    const first = agent.handleMessage(anna('anna-1'), undefined, { cancellationId: 'first' });
+    await speaking('Let me tell you');
+    await expect(agent.handleMessage(anna('anna-1'), undefined, { cancellationId: 'first' })).rejects.toThrow('already processing');
+    expect(agent.cancelTurn('first')).toEqual({ status: 'signaled' });
+    await expect(first).rejects.toThrow('abort');
+    expect(agent.cancelTurn('first')).toEqual({ status: 'not_active' });
+  });
+
   it.each(['identity', 'signal'])('can be stopped by its %s while the turn before it, stopped as well, is still being prepared', async (by) => {
     const { agent, sessionManager, speaking } = makeRooms([{ words: 'Let me tell you', hangs: true }, { words: 'It is three.' }]);
     const prepared = Promise.withResolvers<void>();

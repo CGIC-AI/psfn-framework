@@ -123,7 +123,6 @@ function mapDeepgramMessage(message: DeepgramResultMessage): SttTranscriptChunk 
 
   const alternative = message.channel?.alternatives?.[0];
   const text = alternative?.transcript?.trim() ?? '';
-  if (!text) return null;
 
   const confidence = asFiniteNumber(alternative?.confidence);
   const words = alternative?.words ?? [];
@@ -207,6 +206,7 @@ export class DeepgramStreamingSttConnector implements StreamingSttConnector {
     let closed = false;
     let ended = false;
     let cancelled = false;
+    let guessed = false;
     let lastLoggedDropped = 0;
     const maybeLogQueueMetrics = (reason: string) => {
       const metrics = queue.snapshot();
@@ -235,8 +235,12 @@ export class DeepgramStreamingSttConnector implements StreamingSttConnector {
 
       const chunk = mapDeepgramMessage(payload);
       if (!chunk) return;
+      const isFinal = chunk.type === 'final';
+      if (!chunk.text && !(isFinal && guessed)) return;
 
-      queue.push(chunk);
+      guessed = !isFinal;
+      // What was heard before may turn out not to be words.
+      queue.push(chunk.text ? chunk : { type: 'partial', text: '' });
       maybeLogQueueMetrics('push');
     });
 

@@ -78,7 +78,7 @@ export class GatewayConnectionWork {
       this.reject();
       return;
     }
-    const release = this.budget.reserve(bytes);
+    const release = this.budget.reserve(bytes, kind === 'request');
     if (!release) {
       this.reject();
       return;

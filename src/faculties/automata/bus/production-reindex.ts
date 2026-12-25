@@ -15,13 +15,15 @@ import type { AutomataBusProductionRuntime } from './production-runtime.js';
 import type {
   AutomataBusCanonicalFinding,
   AutomataBusEmbeddingIdentity,
+  AutomataBusQueryAudience,
 } from './query-ports.js';
 import {
   AutomataBusReindexService,
   type AutomataBusReindexSourcePort,
 } from './reindex-service.js';
 
-interface AutomataBusReindexRow {
+/** One `automata_bus_current_findings` row, as an index pass reads it. */
+export interface AutomataBusIndexSourceRow {
   companion_id: unknown;
   event_id: unknown;
   sequence: unknown;
@@ -60,7 +62,11 @@ function findingBody(event: AutomataBusEvent) {
   return event.body.replacement;
 }
 
-function parseFinding(row: AutomataBusReindexRow, companionId: string): AutomataBusCanonicalFinding {
+export function parseAutomataBusIndexSourceRow(
+  row: AutomataBusIndexSourceRow,
+  companionId: string,
+  audience: AutomataBusQueryAudience,
+): AutomataBusCanonicalFinding {
   const rowCompanionId = requireAutomataBusNonEmptyString(row.companion_id, 'row companion_id');
   const rowEventId = requireAutomataBusNonEmptyString(row.event_id, 'row event_id');
   const rowSequence = parseSequence(row.sequence);
@@ -69,8 +75,8 @@ function parseFinding(row: AutomataBusReindexRow, companionId: string): Automata
   }
   if (!Array.isArray(row.audiences)
     || !row.audiences.every(value => typeof value === 'string')
-    || !row.audiences.includes('eligible-automata')) {
-    throw new Error('Automata Bus reindex row is not eligible for worker disclosure');
+    || !row.audiences.includes(audience)) {
+    throw new Error(`Automata Bus reindex row is not visible to "${audience}"`);
   }
   const parsed = parseAutomataBusEvent(row.event_json);
   if (parsed.status !== 'accepted') {
@@ -94,7 +100,7 @@ function parseFinding(row: AutomataBusReindexRow, companionId: string): Automata
     claim: body.claim,
     provenance: body.provenance,
     verificationStatus: body.verification.status,
-    audience: 'eligible-automata',
+    audience,
     sensitivity: parseSensitivity(row.sensitivity),
   };
 }
@@ -129,7 +135,7 @@ export class PostgresAutomataBusReindexSource implements AutomataBusReindexSourc
     if (limit > this.maxFindings) {
       throw new Error(`Automata Bus reindex source limit exceeds maxFindings (${this.maxFindings})`);
     }
-    const rows = await this.options.pool.query<AutomataBusReindexRow>(`
+    const rows = await this.options.pool.query<AutomataBusIndexSourceRow>(`
       SELECT companion_id, event_id, sequence, audiences, sensitivity, event_json
       FROM automata_bus_current_findings
       WHERE companion_id = $1
@@ -139,7 +145,9 @@ export class PostgresAutomataBusReindexSource implements AutomataBusReindexSourc
       ORDER BY sequence ASC, event_id ASC
       LIMIT $4
     `, [this.companionId, snapshotSequence, [...SENSITIVITY_LEVELS], limit + 1]);
-    const findings = rows.rows.slice(0, limit).map(row => parseFinding(row, this.companionId));
+    const findings = rows.rows.slice(0, limit).map(row => (
+      parseAutomataBusIndexSourceRow(row, this.companionId, 'eligible-automata')
+    ));
     return {
       companionId: this.companionId,
       findings,

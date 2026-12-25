@@ -93,6 +93,10 @@ import {
   type AutomataClassLifecycleRuntime,
   type AutomataClassWorkResult,
 } from '../../faculties/automata/bus/class-lifecycle.js';
+import {
+  automataBusLagDrainOperation,
+  type AutomataBusLagDrainPort,
+} from '../../faculties/automata/bus/vector-lag-drain.js';
 import type { FleetMaintenanceCoordinator } from '../../core/scheduler/fleet-maintenance-coordinator.js';
 import { runWithFleetMaintenanceBaton } from '../../core/scheduler/fleet-maintenance-runner.js';
 import type { BiographyStageControl } from '../../faculties/memory/biographical/synthesis-service.js';
@@ -175,6 +179,7 @@ export interface BuildAgentSchedulerRuntimeOptions {
   /** Composition-owned governed Bus lifecycle shared by this file's automata lanes. */
   automataLifecycle?: AutomataClassLifecycleRuntime;
   automataRetention?: { runBounded(nowMs?: number): Promise<unknown> };
+  automataBusLagDrain?: AutomataBusLagDrainPort;
   /**
    * Continuous passive CogSec Blind Reviewer (yxz0z.3). Shares the housekeeping
    * cadence and applies its own owner-file interval as a due-gate on top of it.
@@ -780,6 +785,12 @@ export function buildAgentSchedulerRuntime(
         await options.automataRetention!.runBounded();
       },
     });
+  }
+
+  if (options.automataBusLagDrain) {
+    backgroundMaintenance.registerOperation(
+      automataBusLagDrainOperation(options.automataBusLagDrain),
+    );
   }
 
   if (options.blindReview) {

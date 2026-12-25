@@ -68,6 +68,10 @@ import {
   type AutomataClassWorkResult,
 } from '../../faculties/automata/bus/class-lifecycle.js';
 import {
+  automataBusLagDrainOperation,
+  type AutomataBusLagDrainPort,
+} from '../../faculties/automata/bus/vector-lag-drain.js';
+import {
   resolvePostTurnActionQueuePath,
   type RuntimePathSnapshot,
 } from '../../persistence/layout.js';
@@ -119,6 +123,7 @@ export interface BuildCompanionSchedulerRuntimeOptions {
   };
   automataLifecycle?: AutomataClassLifecycleRuntime;
   automataRetention?: { runBounded(nowMs?: number): Promise<unknown> };
+  automataBusLagDrain?: AutomataBusLagDrainPort;
   biographySynthesis?: Pick<BiographySynthesisService, 'run'>;
   biographyCompanionReview?: Pick<BiographyCompanionReviewService, 'run'>;
 }
@@ -236,6 +241,12 @@ export function buildCompanionSchedulerRuntime(
         await options.automataRetention!.runBounded();
       },
     });
+  }
+
+  if (options.automataBusLagDrain) {
+    backgroundMaintenance.registerOperation(
+      automataBusLagDrainOperation(options.automataBusLagDrain),
+    );
   }
 
   const salienceDecay = new SalienceDecay(options.memoryStore, {

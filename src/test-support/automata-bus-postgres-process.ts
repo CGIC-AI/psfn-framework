@@ -12,8 +12,11 @@ import {
   createAutomataTerminalLifecycleAdapter,
   createProductionAutomataBusWorkerAccess,
 } from '../faculties/automata/bus/production-worker-adapter.js';
+import { createProductionAutomataBusReindexService } from '../faculties/automata/bus/production-reindex.js';
 import type { AutomataBusEmbeddingIdentity } from '../faculties/automata/bus/query-ports.js';
+import type { AutomataBusReindexService } from '../faculties/automata/bus/reindex-service.js';
 import { PostgresAutomataBusRuntimeStore } from '../faculties/automata/bus/runtime-store.js';
+import { AutomataBusLagDrain } from '../faculties/automata/bus/vector-lag-drain.js';
 import type { AutomataOwnerPolicy } from '../faculties/automata/registry-contract.js';
 import {
   AutomataRunRegistry,
@@ -28,6 +31,10 @@ import { createPostgresPool, runPostgresMigrations } from '../persistence/postgr
 import { PostgresAutomataRunStore } from '../persistence/postgres/automata-run-store.js';
 import { POSTGRES_AUTOMATA_MIGRATIONS } from '../persistence/postgres/migrations.js';
 import { POSTGRES_VECTOR_EXTENSION_MIGRATION } from '../persistence/postgres/vector-extension-migration.js';
+import {
+  resolveHealthEventOwner,
+  type HealthEventPublisher,
+} from '../shared/contracts/health-event.js';
 import { loadAutomataPolicySeedDefaults } from '../system/config/automata-policy-config.js';
 import { SENSITIVITY_LEVELS } from '../system/trust/types.js';
 import { NO_AUTOMATA_REDELIVERY } from './automata-run-redelivery.js';
@@ -46,6 +53,8 @@ export interface AutomataBusPostgresProcess {
   pool: Pool;
   runtime: AutomataBusProductionRuntime;
   lifecycle: AutomataClassLifecycleRuntime;
+  lagDrain: AutomataBusLagDrain;
+  reindex: AutomataBusReindexService;
   snapshot(): Promise<AdminAutomataSnapshot>;
   history(): Promise<AutomataBusEvent[]>;
   close(): Promise<void>;
@@ -78,6 +87,7 @@ export async function startAutomataBusPostgresProcess(input: {
   redelivery?: AutomataRunRedeliveryOracle;
   embeddingIdentity?: AutomataBusEmbeddingIdentity;
   embed?: (text: string) => Promise<Float32Array>;
+  healthPublisher?: HealthEventPublisher;
 }): Promise<AutomataBusPostgresProcess> {
   const { databaseUrl, companionId } = input;
   const policy = input.policy ?? loadAutomataPolicySeedDefaults();
@@ -144,6 +154,22 @@ export async function startAutomataBusPostgresProcess(input: {
       }),
       terminal: createAutomataTerminalLifecycleAdapter({ companionId, registry, store, writer }),
     },
+    lagDrain: new AutomataBusLagDrain({
+      pool,
+      runtime,
+      companionId,
+      policy: policy.bus.lagDrain,
+      health: {
+        publisher: input.healthPublisher ?? { emit: async () => undefined },
+        source: { owner: resolveHealthEventOwner(companionId), process: 'agent' },
+      },
+    }),
+    reindex: createProductionAutomataBusReindexService({
+      pool,
+      runtime,
+      companionId,
+      maxFindings: policy.operatorMutationLimit,
+    }),
     snapshot: async () => await garden.getSnapshot(),
     history: async () => await store.readHistory({
       companionId,

@@ -33,6 +33,7 @@ function policy() {
         modelIdentityPolicy: 'configured-provider-strict',
       },
       reindex: { leaseDurationMs: 60_000 },
+      lagDrain: { batchLimit: 10, retryBaseMs: 1_000, retryMaxMs: 60_000, maxAttempts: 5 },
       health: { activityWindowMs: 86_400_000, emptyRunThreshold: 5 },
       reviewer: {
         enabled: true,
@@ -473,6 +474,20 @@ describe('AutomataRunRegistry', () => {
         reindex: { leaseDurationMs: 0 },
       },
     })).toThrow('bus.reindex.leaseDurationMs must be a positive safe integer');
+  });
+
+  it('requires an owner-supplied Bus index-lag retry policy', () => {
+    const withLagDrain = (lagDrain: Record<string, unknown>) => (
+      () => parseAutomataOwnerPolicy({ ...policy(), bus: { ...policy().bus, lagDrain } })
+    );
+    const { lagDrain, ...busWithoutLagDrain } = policy().bus;
+    expect(() => parseAutomataOwnerPolicy({ ...policy(), bus: busWithoutLagDrain }))
+      .toThrow('bus.lagDrain must be an object');
+    expect(withLagDrain({ ...lagDrain, maxAttempts: 0 }))
+      .toThrow('bus.lagDrain.maxAttempts must be a positive safe integer');
+    expect(withLagDrain({ ...lagDrain, retryMaxMs: lagDrain.retryBaseMs - 1 }))
+      .toThrow('bus.lagDrain.retryBaseMs must not exceed retryMaxMs');
+    expect(withLagDrain({ ...lagDrain, jitterMs: 1 })).toThrow('contains unknown keys');
   });
 
   it('requires an owner-supplied Bus learning-health window and empty-run threshold', () => {

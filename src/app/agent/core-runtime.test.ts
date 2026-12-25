@@ -109,6 +109,17 @@ describe('agent core runtime builder', () => {
     }
   });
 
+  it('registers the Automata Bus index retry on the maintenance cadence in both hosts', () => {
+    for (const file of ['scheduler-runtime.ts', '../companion/scheduler-runtime.ts']) {
+      expect(readSource(file), file).toContain('automataBusLagDrainOperation(options.automataBusLagDrain)');
+    }
+    expect(readSource('main.ts')).toContain('automataBusLagDrain: coreRuntime.automataBus!.lagDrain');
+    const companionSource = readSource('../companion/runtime.ts');
+    expect(companionSource).toContain('const automataBusLagDrain = new AutomataBusLagDrain({');
+    expect(companionSource.slice(companionSource.indexOf('} = buildCompanionSchedulerRuntime({')))
+      .toContain('automataBusLagDrain,');
+  });
+
   it('production-wires one nonempty-envelope mutation intake into identity, wiki, and contacts', () => {
     const coreRuntimeSource = readSource('core-runtime.ts');
     const runtimeStart = coreRuntimeSource.indexOf('const selfAuthoredMutationIntake = {');

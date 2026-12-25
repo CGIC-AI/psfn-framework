@@ -658,6 +658,13 @@
       "note": "y0bft.2 / d5e0p.3 / iu7v0 / d5e0p.2 episode-synthesis failure handling and short-session eligibility against the real containerized Postgres workset and episodic store (pgvector image): restart, quarantine with a healthy session draining, pre-fix held claim, segmentation-repair recovery, and idle final passes. Baseline 1.44s vitest duration (six tests, warm harness, this host, 2026-11-28); the repo-standard 120s cap preserves headroom for cold-start and shared harness-slot contention."
     },
     {
+      "file": "src/faculties/automata/bus/vector-lag-drain.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 12000,
+      "baselineSource": "measured",
+      "note": "GitHub #700: Automata Bus index-lag drain (recovery, backoff, attempt cap, model identity, running reindex, concurrent drains, superseded findings) against the real containerized pgvector PostgreSQL harness. Focused local full-file wall was 1.7s warm on 2026-12-24; the 12s baseline is the sibling automata restart suite's cold-harness measurement on the same image, and the 120s cap matches the repo integration cap for cold image startup and shared harness-slot contention."
+    },
+    {
       "file": "src/faculties/automata/bus/worker-execution-restart.integration.test.ts",
       "timeoutMs": 120000,
       "measuredBaselineMs": 12000,

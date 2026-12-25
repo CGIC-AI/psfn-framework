@@ -257,6 +257,18 @@ interface AutomataBusReindexOwnerPolicy {
 }
 
 /**
+ * Background retry of findings the live path could not index. The n-th failed
+ * attempt waits `retryBaseMs * 2^(n-1)`, capped at `retryMaxMs`; a finding that
+ * failed `maxAttempts` times waits for an operator reindex instead.
+ */
+export interface AutomataBusLagDrainOwnerPolicy {
+  batchLimit: number;
+  retryBaseMs: number;
+  retryMaxMs: number;
+  maxAttempts: number;
+}
+
+/**
  * Operator health window for Bus learning. A wired class whose most recent
  * `emptyRunThreshold` terminal handoffs inside `activityWindowMs` were all
  * no-finding degrades Bus health instead of appearing healthy.
@@ -273,6 +285,7 @@ export interface AutomataOwnerPolicy {
     excludedClasses: ProductionAutomataClassId[];
     query: AutomataBusQueryOwnerPolicy;
     reindex: AutomataBusReindexOwnerPolicy;
+    lagDrain: AutomataBusLagDrainOwnerPolicy;
     health: AutomataBusHealthOwnerPolicy;
     reviewer: AutomataBusReviewerPolicy;
     lessonProposal: AutomataLessonProposalPolicy;
@@ -417,6 +430,20 @@ function parseBusReindexPolicy(value: unknown, path: string): AutomataBusReindex
   };
 }
 
+function parseBusLagDrainPolicy(value: unknown, path: string): AutomataBusLagDrainOwnerPolicy {
+  if (!isRecord(value)) throw new Error(`${path} must be an object`);
+  assertExactKeys(value, ['batchLimit', 'retryBaseMs', 'retryMaxMs', 'maxAttempts'], path);
+  const retryBaseMs = requirePositiveInteger(value.retryBaseMs, `${path}.retryBaseMs`);
+  const retryMaxMs = requirePositiveInteger(value.retryMaxMs, `${path}.retryMaxMs`);
+  if (retryBaseMs > retryMaxMs) throw new Error(`${path}.retryBaseMs must not exceed retryMaxMs`);
+  return {
+    batchLimit: requirePositiveInteger(value.batchLimit, `${path}.batchLimit`),
+    retryBaseMs,
+    retryMaxMs,
+    maxAttempts: requirePositiveInteger(value.maxAttempts, `${path}.maxAttempts`),
+  };
+}
+
 function parseBusHealthPolicy(value: unknown, path: string): AutomataBusHealthOwnerPolicy {
   if (!isRecord(value)) throw new Error(`${path} must be an object`);
   assertExactKeys(value, ['activityWindowMs', 'emptyRunThreshold'], path);
@@ -457,7 +484,16 @@ export function parseAutomataOwnerPolicy(value: unknown, source = 'automata-poli
   );
   assertExactKeys(
     value.bus,
-    ['eligibleClasses', 'excludedClasses', 'query', 'reindex', 'health', 'reviewer', 'lessonProposal'],
+    [
+      'eligibleClasses',
+      'excludedClasses',
+      'query',
+      'reindex',
+      'lagDrain',
+      'health',
+      'reviewer',
+      'lessonProposal',
+    ],
     `${source}.bus`,
   );
   assertExactKeys(retentionValues, RETENTION_CLASSES, `${source}.retentionMs`);
@@ -470,6 +506,7 @@ export function parseAutomataOwnerPolicy(value: unknown, source = 'automata-poli
   if (missing.length > 0) throw new Error(`${source} does not assign bus policy for: ${missing.join(', ')}`);
   const query = parseBusQueryPolicy(value.bus.query, `${source}.bus.query`);
   const reindex = parseBusReindexPolicy(value.bus.reindex, `${source}.bus.reindex`);
+  const lagDrain = parseBusLagDrainPolicy(value.bus.lagDrain, `${source}.bus.lagDrain`);
   const health = parseBusHealthPolicy(value.bus.health, `${source}.bus.health`);
   const reviewer = parseAutomataBusReviewerPolicy(value.bus.reviewer, `${source}.bus.reviewer`);
   const lessonProposal = parseLessonProposalPolicy(
@@ -482,7 +519,16 @@ export function parseAutomataOwnerPolicy(value: unknown, source = 'automata-poli
   ])) as Record<AutomataRetentionClass, number>;
   return {
     schemaVersion: 1,
-    bus: { eligibleClasses, excludedClasses, query, reindex, health, reviewer, lessonProposal },
+    bus: {
+      eligibleClasses,
+      excludedClasses,
+      query,
+      reindex,
+      lagDrain,
+      health,
+      reviewer,
+      lessonProposal,
+    },
     rawSessionRetentionMs: requirePositiveInteger(
       value.rawSessionRetentionMs,
       `${source}.rawSessionRetentionMs`,

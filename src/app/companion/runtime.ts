@@ -165,6 +165,7 @@ import {
 } from '../../faculties/automata/bus/production-reviewer-adapters.js';
 import { createAutomataBusReviewerTask } from '../../faculties/automata/bus/reviewer-service.js';
 import type { AutomataClassLifecycleRuntime } from '../../faculties/automata/bus/class-lifecycle.js';
+import { AutomataBusLagDrain } from '../../faculties/automata/bus/vector-lag-drain.js';
 import { reconcileRestartOrphanHandoffs } from '../../faculties/automata/bus/run-settlement.js';
 import { resolveForegroundSessionOwner } from '../../faculties/automata/session-classification.js';
 import { createProductionAutomataRetentionRuntime } from '../../faculties/automata/production-retention-runtime.js';
@@ -628,15 +629,23 @@ async function composeCompanionRuntime(
       recentRunLimit: automataPolicy.recentRunLimit,
     }),
   });
+  const automataHealth = {
+    publisher: eventBus,
+    source: { owner: resolveHealthEventOwner(companionId), process: 'agent' as const },
+  };
   const automataTerminalLifecycle = createAutomataTerminalLifecycleAdapter({
     companionId,
     registry: automataRegistry,
     store: automataStore,
     writer: automataWriter,
-    health: {
-      publisher: eventBus,
-      source: { owner: resolveHealthEventOwner(companionId), process: 'agent' },
-    },
+    health: automataHealth,
+  });
+  const automataBusLagDrain = new AutomataBusLagDrain({
+    pool: automataStore.getQueryPool(),
+    runtime: automataBusProductionRuntime,
+    companionId,
+    policy: automataPolicy.bus.lagDrain,
+    health: automataHealth,
   });
   const automataClassLifecycle: AutomataClassLifecycleRuntime = {
     registry: automataRegistry,
@@ -1057,6 +1066,7 @@ async function composeCompanionRuntime(
     automataReviewer: { task: automataReviewer, companionId },
     automataLifecycle: automataClassLifecycle,
     automataRetention,
+    automataBusLagDrain,
     biographySynthesis,
     biographyCompanionReview,
   });

@@ -13,7 +13,7 @@ import type {
 } from '../../system/config/scheduler-config.js';
 import { DEFAULT_FREE_TIME_CONFIG } from '../../system/config/scheduler-config.js';
 import { REFLECTION_SILENT_TOKEN } from './reflection-policy.js';
-import { Scheduler } from './scheduler.js';
+import { Scheduler, type SchedulerRuntimeOptions } from './scheduler.js';
 import { DurableRestWindowPolicy } from './rest-window-policy.js';
 import { InMemoryRestSilenceStore } from '../../test-support/in-memory-rest-silence-store.js';
 import {
@@ -349,6 +349,7 @@ function buildRuntime(options: {
   freeTimeTranscript?: SessionEntry[];
   config?: FreeTimeConfig;
   now: () => number;
+  runProtectedTask?: SchedulerRuntimeOptions['runProtectedTask'];
 }): {
   scheduler: Scheduler;
   sessionManager: FakeSessionManager;
@@ -357,7 +358,9 @@ function buildRuntime(options: {
   eventBus: EventBus;
 } {
   const eventBus = new EventBus();
-  const scheduler = new Scheduler(eventBus, { tickIntervalMs: 100, heartbeatIntervalMs: 500 });
+  const scheduler = new Scheduler(eventBus, { tickIntervalMs: 100, heartbeatIntervalMs: 500 }, {
+    ...(options.runProtectedTask ? { runProtectedTask: options.runProtectedTask } : {}),
+  });
   const lastAt = Date.parse('2026-06-10T22:00:00.000Z');
   const partnerEntries: SessionEntry[] = [
     entry({ id: 1, role: 'user', timestamp: lastAt - 60_000 }),
@@ -1541,12 +1544,52 @@ describe('rest-by-choice vs rest-by-failure visibility (psfn-framework-hrmrq.69)
     }));
   });
 
-  it('registers free-time tasks as idle availability and queues durable retry on preemption (bo1e0)', async () => {
+  it('protects the free time itself and leaves her available while it only checks for some', async () => {
+    let nowMs = Date.parse('2026-06-11T14:00:00.000Z');
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    try {
+      const order: string[] = [];
+      const { scheduler, runtime, eventBus } = buildRuntime({
+        turnScript: [],
+        config: freeTimeConfig({ idle: { enabled: false, checkIntervalMs: 1_000, minIdleMinutes: 180 } }),
+        now: () => nowMs,
+        runProtectedTask: async (state, handler) => {
+          order.push(`begin ${state}`);
+          await handler();
+          order.push(`end ${state}`);
+        },
+      });
+      eventBus.on('scheduler.free_time.gate', ({ reason }) => { order.push(reason); });
+      runtime.invokeTurn = async () => {
+        order.push('turn');
+        return { content: REFLECTION_SILENT_TOKEN };
+      };
+      registerFreeTimeTasks(runtime);
+
+      nowMs += 1_000;
+      await scheduler.tick();
+      expect(order).toEqual(['quiet_hours:lane_not_eligible']);
+
+      order.length = 0;
+      nowMs = Date.parse('2026-06-12T06:00:00.000Z');
+      await scheduler.tick();
+      expect(order).toEqual(['quiet_hours:open', 'begin idle', 'turn', 'end idle']);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('queues a durable retry on preemption and protects it like the first attempt (bo1e0)', async () => {
     const nowMs = Date.parse('2026-06-11T01:00:00.000Z');
+    const protectedAs: string[] = [];
     const { scheduler, runtime } = buildRuntime({
       turnScript: [],
       config: freeTimeConfig({ budget: { maxTurns: 1, maxChargeUnits: 8 } }),
       now: () => nowMs,
+      runProtectedTask: async (state, handler) => {
+        protectedAs.push(state);
+        await handler();
+      },
     });
     const enqueued: Array<{ kind: string; payload: unknown }> = [];
     const handlers = new Map<string, (action: { id: string; payload: unknown }) => Promise<void>>();
@@ -1571,14 +1614,13 @@ describe('rest-by-choice vs rest-by-failure visibility (psfn-framework-hrmrq.69)
     };
     registerFreeTimeTasks(runtime);
 
-    const task = scheduler.getTask(FREE_TIME_QUIET_HOURS_TASK_ID) as { availability?: string; handler: (run: { signal: AbortSignal }) => Promise<void> };
-    expect(task.availability).toBe('idle');
-    await task.handler({ signal: new AbortController().signal });
+    await scheduler.getTask(FREE_TIME_QUIET_HOURS_TASK_ID)!.handler({ signal: new AbortController().signal });
     expect(enqueued).toEqual([{ kind: 'scheduler.preempted_retry:free_time', payload: { scope: 'quiet_hours' } }]);
 
     const retryHandler = handlers.get('scheduler.preempted_retry:free_time');
     expect(retryHandler).toBeDefined();
     await retryHandler!({ id: 'retry-1', payload: { scope: 'quiet_hours' } });
     expect(runtime.invokeTurn).toHaveBeenCalledTimes(2);
+    expect(protectedAs).toEqual(['idle', 'idle']);
   });
 });

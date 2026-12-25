@@ -103,8 +103,10 @@ state and runs them on a **self-rescheduling timer**, not a blind poll loop.
   Discord status says so, and Discord messages are stored and answered in order when it
   ends. Nothing is interrupted. Every reflection template, the biography review and
   synthesis, and the evidence review of the Automata Bus are protected as
-  `do_not_disturb`, free time as `idle`; so is a running `analysis_workbench` call, which
-  is no task (`attachToolAvailability`). The jobs after an answer (memory extraction,
+  `do_not_disturb`. Free time is protected as `idle`, but only the time itself: its tasks
+  look for some every few minutes and call `runProtected` once there is. A running
+  `analysis_workbench` call, which is no task, is `idle` too
+  (`attachToolAvailability`). The jobs after an answer (memory extraction,
   compaction, mood, hooks) are **not** protected: they run beside chat turns, and only
   compaction yields to a live turn of its own conversation. See
   [post-turn work](chat-turn-lifecycle.md#7-post-turn-work-and-background-lanes).
@@ -293,7 +295,9 @@ Before any spend, a **deterministic gate** (`evaluateFreeTimeGate`) runs with ze
 cost: it blocks during recent partner activity, enforces a minimum block interval, and
 caps blocks per day. A closed gate emits a typed `scheduler.free_time.gate` skip event so
 Garden shows exactly why a block did or did not run. Both lanes share one cadence state,
-so the interval and daily cap bound *total* free-time spend, not per-lane spend.
+so the interval and daily cap bound *total* free-time spend, not per-lane spend. The
+check leaves her available; an open gate begins protected time (`idle`), which lasts
+until the block has ended.
 
 When the gate opens and a partner session exists, the runtime either consults the
 **free-time chooser** (one cheap background call: rest / private wander / resume /

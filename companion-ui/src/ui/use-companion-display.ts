@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { asObject } from '../lib/embodiment/json.js';
-import { FIRST_SCENE, followPicks, parseScene, type ScenePicks, type StageScene } from '../lib/embodiment/scene.js';
+import {
+  FIRST_SCENE, followPicks, parseFollowed, parseScene, type FollowedPicks, type ScenePicks, type StageScene,
+} from '../lib/embodiment/scene.js';
 import type { LocalSpritePack } from '../lib/sprites/import-sprite-pack.js';
 import { useOwnPicture } from './use-own-picture.js';
 
@@ -20,8 +22,8 @@ const SCENE_KEY = 'companion-ui.scene';
 interface OwnedScene {
   readonly owner: string | null;
   readonly scene: StageScene;
-  /** What companions picked themselves and this page has followed, by its id. */
-  readonly followed: readonly string[];
+  /** What each companion has picked herself and this page has followed, by the id of the companion. */
+  readonly followed: Readonly<Record<string, FollowedPicks>>;
 }
 
 /** A browser may forbid a page to keep anything. The choice then lasts as long as the page is open. */
@@ -34,13 +36,13 @@ function onDevice<T>(access: () => T): T | null {
 }
 
 const EMPTY_DISPLAY: DisplayChoice = { mode: null, file: null, spritePack: null };
-const NOBODYS_SCENE: OwnedScene = { owner: null, scene: FIRST_SCENE, followed: [] };
+const NOBODYS_SCENE: OwnedScene = { owner: null, scene: FIRST_SCENE, followed: {} };
 
 function keptScene(): OwnedScene {
   const kept = onDevice(() => asObject(JSON.parse(localStorage.getItem(SCENE_KEY) ?? 'null')));
   if (typeof kept?.owner !== 'string') return NOBODYS_SCENE;
-  const followed = Array.isArray(kept.followed) ? kept.followed.filter(id => typeof id === 'string') : [];
-  return { owner: kept.owner, scene: parseScene(kept), followed };
+  const followed = Object.entries(asObject(kept.followed) ?? {}).map(([companion, picks]) => [companion, parseFollowed(picks)]);
+  return { owner: kept.owner, scene: parseScene(kept), followed: Object.fromEntries(followed) };
 }
 
 function ownedBy(person: string | null | undefined, kept: OwnedScene): OwnedScene {
@@ -87,12 +89,13 @@ export function useCompanionDisplay(companionId: string | null, hasOwnAvatar = f
   }
   /** Follows the room and the light she picks. What was followed is kept too, or a reload would bring back a pick the person has changed since. */
   const follow = useCallback((picks: ScenePicks) => {
+    if (companionId === null) return;
     setOwnedScene((before) => {
       const kept = ownedBy(person, before);
-      const news = followPicks(picks, kept.followed);
-      return news ? { ...kept, scene: { ...kept.scene, ...news.change }, followed: news.followed } : before;
+      const news = followPicks(picks, kept.followed[companionId] ?? {});
+      return news ? { ...kept, scene: { ...kept.scene, ...news.change }, followed: { ...kept.followed, [companionId]: news.followed } } : before;
     });
-  }, [person]);
+  }, [companionId, person]);
 
   function keepReadAloudFor(owner: string | null) {
     onDevice(() => { if (owner === null) localStorage.removeItem(READ_ALOUD_KEY); else localStorage.setItem(READ_ALOUD_KEY, owner); });

@@ -47,24 +47,30 @@ export interface ScenePicks {
   readonly light: Picked<StageLight> | null;
 }
 
-/** Enough for the last picks of every companion somebody talks with. */
-const REMEMBERED_PICKS = 12;
+/** The last picks of one companion that a page has followed, by id. */
+export interface FollowedPicks { readonly backdrop?: string; readonly light?: string }
+
+/** Reads what a page has remembered of them. */
+export function parseFollowed(value: unknown): FollowedPicks {
+  const { backdrop, light } = asObject(value) ?? {};
+  return { ...(typeof backdrop === 'string' && { backdrop }), ...(typeof light === 'string' && { light }) };
+}
 
 /**
  * What she picks counts like a choice of the person: the newest one holds. So each of her picks is followed
- * once, and `followed` remembers which ones were. Null when there is nothing new.
+ * once. The gateway brings none but her last ones again, so these are enough to remember. Null when there is
+ * nothing new.
  */
-export function followPicks({ backdrop, light }: ScenePicks, followed: readonly string[]): {
+export function followPicks({ backdrop, light }: ScenePicks, followed: FollowedPicks): {
   readonly change: Partial<StageScene>;
-  readonly followed: readonly string[];
+  readonly followed: FollowedPicks;
 } | null {
-  const newBackdrop = backdrop && !followed.includes(backdrop.id) ? backdrop : null;
-  const newLight = light && !followed.includes(light.id) ? light : null;
+  const newBackdrop = backdrop && backdrop.id !== followed.backdrop ? backdrop : null;
+  const newLight = light && light.id !== followed.light ? light : null;
   if (!newBackdrop && !newLight) return null;
-  const ids = new Set([newBackdrop, newLight].flatMap(pick => pick ? [pick.id] : []));
   return {
     change: { ...(newBackdrop && { backdrop: newBackdrop.word }), ...(newLight && { light: newLight.word }) },
-    followed: [...followed, ...ids].slice(-REMEMBERED_PICKS),
+    followed: { ...followed, ...(newBackdrop && { backdrop: newBackdrop.id }), ...(newLight && { light: newLight.id }) },
   };
 }
 

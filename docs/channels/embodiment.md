@@ -78,9 +78,9 @@ cannot know, each part with the `id` of the event it comes from:
 
 A screen that knows an `id` already ignores the event. So nothing happens twice
 after a reconnect, and a backdrop that the person has picked in the meantime
-stays. For that a page remembers the `id` of the last backdrop and that of the
-last light it has followed. The gateway keeps all this in memory: after a
-restart it knows nothing until she moves again.
+stays. For that a page remembers, for each companion, the `id` of the last
+backdrop and that of the last light it has followed. The gateway keeps all this
+in memory: after a restart it knows nothing until she moves again.
 
 **Receiving it.** The event takes the same path as `emotion.snapshot` and needs
 the same telemetry scope, `emotion`, because it reveals the same thing. It goes

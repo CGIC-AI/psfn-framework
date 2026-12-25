@@ -8,6 +8,7 @@
   import { leftOf } from '$companion/embodiment/movements.js';
   import {
     BACKDROP_NAMES, describeScreen, FIGURE_PATH, FIRST_SCENE, followPicks, isBright, LIGHT_NAMES, LOOK_NAMES, SHOT_BUTTONS, STAGE_LIGHTS, STAGE_LOOKS,
+    type FollowedPicks,
   } from '$companion/embodiment/scene.js';
   import { openWithFleetSession } from '$companion/fleet-session.js';
   import { EMBODIMENT_BACKDROPS } from '../../../../src/shared/contracts/embodiment-action.js';
@@ -40,8 +41,7 @@
   let scene = $state({ ...FIRST_SCENE });
   /** What the picture shows of her, also after somebody has moved the camera. */
   let framed = $state(FIRST_SCENE.shot);
-  /** Her own picks that this page has followed, by id. */
-  let followed: readonly string[] = [];
+  let followed: FollowedPicks = {};
   const { shot, backdrop, light, look } = $derived(scene);
   const ready = $derived(status.phase === 'ready');
 

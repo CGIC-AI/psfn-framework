@@ -176,9 +176,15 @@ describe('how somebody likes to see her', () => {
     expect(localStorage).toHaveLength(0);
   });
 
-  it.each(['{', '7', '{"owner":"person-one","shot":"moon","quality":["high"],"followed":7}', '{"shot":"full"}'])('starts afresh where %s was kept', (kept) => {
+  it.each([
+    '{', '7', '{"owner":"person-one","shot":"moon","quality":["high"],"followed":7}', '{"shot":"full"}',
+    '{"owner":"person-one","followed":{"companion-one":null}}', '{"owner":"person-one","followed":{"companion-one":{"light":["one"]}}}',
+  ])('starts afresh where %s was kept', (kept) => {
     localStorage.setItem('companion-ui.scene', kept);
-    expect(device('person-one').result.current.scene).toEqual(FIRST_SCENE);
+    const { result } = device('person-one');
+    expect(result.current.scene).toEqual(FIRST_SCENE);
+    act(() => { result.current.follow({ backdrop: null, light: { id: 'one', word: 'night' } }); });
+    expect(result.current.scene).toEqual({ ...FIRST_SCENE, light: 'night' });
   });
 
   describe('when she chooses the room or the light herself', () => {
@@ -197,6 +203,26 @@ describe('how somebody likes to see her', () => {
       expect(result.current.scene.light).toBe('day');
       act(() => { result.current.follow({ ...evening, backdrop: { id: 'two', word: 'studio' } }); });
       expect(result.current.scene).toEqual({ ...FIRST_SCENE, backdrop: 'studio' });
+    });
+
+    it('leaves the room that the person has picked instead, however much she and others pick after that', () => {
+      const studio = { id: 'studio', word: 'studio' } as const;
+      const { result, rerender } = renderHook(({ companion }) => useCompanionDisplay(companion, true, 'person-one'), {
+        initialProps: { companion: 'companion-one' },
+      });
+      const picks = (next: ScenePicks) => { act(() => { result.current.follow(next); }); };
+      picks({ backdrop: studio, light: null });
+      expect(result.current.scene.backdrop).toBe('studio');
+      act(() => { result.current.setScene({ backdrop: 'apartment' }); });
+      for (let round = 0; round < 20; round += 1) {
+        rerender({ companion: 'companion-two' });
+        picks({ backdrop: null, light: { id: `two ${round}`, word: 'night' } });
+        expect(result.current.scene).toMatchObject({ backdrop: 'apartment', light: 'night' });
+        rerender({ companion: 'companion-one' });
+        // The gateway brings her old room with every new connection.
+        picks({ backdrop: studio, light: { id: `one ${round}`, word: 'evening' } });
+        expect(result.current.scene).toMatchObject({ backdrop: 'apartment', light: 'evening' });
+      }
     });
 
     it('changes nothing while she has picked nothing', () => {

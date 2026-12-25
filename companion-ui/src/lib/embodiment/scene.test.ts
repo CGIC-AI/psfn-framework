@@ -6,16 +6,16 @@ afterEach(() => { vi.unstubAllGlobals(); });
 describe('what she picks herself', () => {
   it('is followed once, whatever comes again with it', () => {
     const light = { id: 'one', word: 'evening' } as const;
-    const first = followPicks({ backdrop: null, light }, []);
-    expect(first).toEqual({ change: { light: 'evening' }, followed: ['one'] });
+    const first = followPicks({ backdrop: null, light }, {});
+    expect(first).toEqual({ change: { light: 'evening' }, followed: { light: 'one' } });
     expect(followPicks({ backdrop: null, light }, first!.followed)).toBeNull();
     expect(followPicks({ backdrop: { id: 'two', word: 'studio' }, light }, first!.followed))
-      .toEqual({ change: { backdrop: 'studio' }, followed: ['one', 'two'] });
+      .toEqual({ change: { backdrop: 'studio' }, followed: { light: 'one', backdrop: 'two' } });
   });
 
   it('counts as one when both came in one action', () => {
-    expect(followPicks({ backdrop: { id: 'one', word: 'studio' }, light: { id: 'one', word: 'night' } }, []))
-      .toEqual({ change: { backdrop: 'studio', light: 'night' }, followed: ['one'] });
+    expect(followPicks({ backdrop: { id: 'one', word: 'studio' }, light: { id: 'one', word: 'night' } }, {}))
+      .toEqual({ change: { backdrop: 'studio', light: 'night' }, followed: { backdrop: 'one', light: 'one' } });
   });
 });
 

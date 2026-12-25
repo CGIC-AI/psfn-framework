@@ -66,6 +66,8 @@ export class CompanionBody {
   private resting: FeltExpression | null = null;
   private restedAt = -Infinity;
   private held: Held | null = null;
+  /** The whole time of her hold. */
+  private heldMs = 0;
   private heldUntil = -Infinity;
   private movedAt: number[] = [];
   private nextLook: ReturnType<typeof setTimeout> | undefined;
@@ -94,7 +96,8 @@ export class CompanionBody {
     // A motion that loops covers her whole body, so a new pose would not show under it.
     if (movement.pose) delete kept.motion;
     const wholeMs = holdMs ?? Math.max(
-      held ? this.heldUntil - now : 0,
+      // Never more than the whole of it, also when the clock was set back in the meantime.
+      held ? Math.min(this.heldMs, this.heldUntil - now) : 0,
       moves ? CHOSEN_HOLD_MS : EMBODIMENT_HOLD_MS.shortest,
     );
     const shown = this.show({
@@ -116,6 +119,7 @@ export class CompanionBody {
         ears: ears === 'twitch' ? undefined : ears,
         motion: movement.motion === undefined || motionLoops ? motion : undefined,
       };
+      this.heldMs = wholeMs;
       this.heldUntil = now + wholeMs;
       this.follow();
     }

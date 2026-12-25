@@ -224,9 +224,16 @@ export class CompanionEventRelay {
     if (subscriber.allowedKinds.includes('embodiment.action')) {
       // The caller answers its client before the events.
       queueMicrotask(() => {
-        for (const action of this.bodies.get(subscriber.companionId)?.recall() ?? []) {
-          if (!this.subscribers.has(subscriber)) return;
-          this.deliver(subscriber, embodimentEnvelope(subscriber.companionId, action));
+        try {
+          for (const action of this.bodies.get(subscriber.companionId)?.recall() ?? []) {
+            if (!this.subscribers.has(subscriber)) return;
+            this.deliver(subscriber, embodimentEnvelope(subscriber.companionId, action));
+          }
+        } catch (error) {
+          // Nobody else catches it here, and an uncaught error ends the gateway for everybody.
+          log.error('Could not tell a screen how the companion looks now', {
+            companionId: subscriber.companionId, error: toErrorMessage(error),
+          });
         }
       });
     }

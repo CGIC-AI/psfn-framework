@@ -319,6 +319,14 @@ describe('CompanionBody', () => {
       expect(shown[2]).not.toHaveProperty('keepMs');
     });
 
+    it('goes on for no longer than the whole of it when the clock was set back in the meantime', async () => {
+      body.move({ expression: 'joy', holdMs: 5 * MINUTE });
+      await vi.advanceTimersByTimeAsync(30 * SECOND);
+      vi.setSystemTime(Date.now() - 60 * MINUTE);
+      body.move({ gesture: 'wave' });
+      expect(shown[1]).toMatchObject({ expression: 'joy', gesture: 'wave', keepMs: 5 * MINUTE });
+    });
+
     it('does not let her feelings move her face before the end', async () => {
       await feel('joy', 0.9);
       body.move({ expression: 'pride', holdMs: 5 * MINUTE });

@@ -817,8 +817,10 @@ sends, is a sign of life. After two pings without one the page no longer counts 
 a screen that shows her, and takes none of the 32 places that the gateway has for
 pages and event streams. It gets no more movements either: they would be over by
 the time it shows them. With its next sign of life it gets what she still holds,
-like a page that has just opened. Approvals, activity and all other events still go
-to it, because nobody tells those again.
+like a page that has just opened. Movements from before the second ping, up to 50
+seconds of silence, are on their way already: the page shows them late, and in full.
+Approvals, activity and all other events still go to it, because nobody tells those
+again.
 
 The gateway does not hang up on such a page: on a slow line the ping waits behind
 the sound of her voice. A line that is slower than her voice can still lose the

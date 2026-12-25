@@ -362,6 +362,12 @@ export class BackgroundWorkSupervisor {
     await this.handleEnqueueResults(input.jobs, results);
   }
 
+  async acceptedHandoffs(
+    inputs: readonly BackgroundWorkHandoffRecoveryInput[],
+  ): Promise<readonly boolean[]> {
+    return await this.store.acceptedHandoffs(inputs);
+  }
+
   private async handleEnqueueResults(
     inputs: readonly EnqueueBackgroundWorkInput[],
     results: readonly BackgroundWorkEnqueueResult[],

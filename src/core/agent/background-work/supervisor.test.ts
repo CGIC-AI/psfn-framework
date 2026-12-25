@@ -236,6 +236,12 @@ class MemoryBackgroundWorkStore implements BackgroundWorkStorePort {
     return this.enqueueBatch(input.jobs);
   }
 
+  async acceptedHandoffs(
+    inputs: readonly BackgroundWorkHandoffRecoveryInput[],
+  ): Promise<readonly boolean[]> {
+    return inputs.map(input => input.jobs.every(job => this.jobs.has(job.jobId)));
+  }
+
   async beginForeground(input: {
     logicalSessionId: string;
     leaseOwner: string;

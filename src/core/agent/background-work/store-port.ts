@@ -72,6 +72,15 @@ export interface BackgroundWorkStorePort {
   /** Restart-only enqueue authorized by the exact pre-repair receipt identity. */
   recoverBatch(input: BackgroundWorkHandoffRecoveryInput): Promise<BackgroundWorkEnqueueResult[]>;
   /**
+   * For each handoff: does the permanent turn-level ledger hold it with exactly
+   * these jobs, so that {@link recoverBatch} would add nothing? One read for all
+   * of them, without a lock. `false` means unconfirmed, not unknown: a different
+   * or malformed handoff is named by {@link recoverBatch}.
+   */
+  acceptedHandoffs(
+    inputs: readonly BackgroundWorkHandoffRecoveryInput[],
+  ): Promise<readonly boolean[]>;
+  /**
    * Record turn presence as a lease row only — O(1) with respect to queue
    * depth, never touching job rows (hrmrq.119). The lease excludes only the
    * foreground-exclusive kind (`auto_compaction`) at claim/effect time; all

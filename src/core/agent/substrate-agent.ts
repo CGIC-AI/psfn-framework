@@ -1754,9 +1754,7 @@ export class SubstrateAgent {
       throw new Error('Durable background work supervisor is not configured');
     }
     await runBackgroundWorkTick({
-      recoverHandoffs: () => this.backgroundWorkHandoffRecoveryRuntime.recover(
-        input => supervisor.recoverHandoff(input),
-      ),
+      recoverHandoffs: () => this.backgroundWorkHandoffRecoveryRuntime.recover(supervisor),
       tick: () => supervisor.tick(),
     });
   }

@@ -10,6 +10,7 @@ import {
   fingerprintBackgroundWorkPayload,
   stableBackgroundWorkStringify,
   type AutoCompactionBackgroundPayload,
+  type BackgroundWorkHandoffRecoveryInput,
   type BackgroundWorkPayload,
   type ClaimedBackgroundWorkJob,
   type EnqueueBackgroundWorkInput,
@@ -21,6 +22,7 @@ import {
   type BackgroundWorkSupervisorOptions,
 } from '../../core/agent/background-work/supervisor.js';
 import type { BackgroundWorkSupervisorTuning } from '../../core/agent/background-work/config.js';
+import { BackgroundWorkHandoffRecoveryRuntime } from '../../core/agent/background-work/handoff-recovery-runtime.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { createPostgresPool, ensurePostgresSchemaExists } from '../postgres.js';
 import {
@@ -28,7 +30,9 @@ import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../test-support/postgres-test-harness.js';
+import { recordStatements } from '../../test-support/recorded-statements.js';
 import { PostgresBackgroundWorkStore } from './background-work-store.js';
+import { PostgresPoolOwner, runWithPostgresPoolOwner } from './pool-owner.js';
 import { PostgresTurnRecordEligibilityFence } from './turn-record-eligibility-fence.js';
 import { SessionStore } from '../sessions/store.js';
 import { createTurnId } from '../../core/turns/id.js';
@@ -743,6 +747,177 @@ describe('PostgresBackgroundWorkStore', () => {
       })).rejects.toThrow('Background work handoff replay fingerprint mismatch');
     } finally {
       await Promise.all([inspectionPool.end(), store.close()]);
+    }
+  });
+
+  it('confirms a page of accepted handoffs in one read, however long the page is', async () => {
+    const database = await harness.createDatabase();
+    const schema = 'accepted_handoffs_page';
+    const owner = new PostgresPoolOwner('test');
+    try {
+      await runWithPostgresPoolOwner(owner, async () => {
+        const pool = createPostgresPool(database.databaseUrl, { schema });
+        const statements = recordStatements(pool);
+        const store = await PostgresBackgroundWorkStore.connect(database.databaseUrl, { schema });
+        const handoffs = Array.from({ length: 32 }, (_, index) => ({
+          jobs: makeFourJobBatch(`session-${String(index % 3)}`, `turn-${String(index)}`),
+        }));
+        for (const { jobs } of handoffs) await store.enqueueBatch(jobs);
+        // Retention removes the jobs of old turns; the ledger of accepted turns stays.
+        await pool.query("DELETE FROM agent_background_work_jobs WHERE source_turn_id <> 'turn-0'");
+        const statementsFor = async (asked: typeof handoffs): Promise<string[]> => {
+          statements.length = 0;
+          expect(await store.acceptedHandoffs(asked)).toEqual(asked.map(() => true));
+          return [...statements];
+        };
+
+        const forTwo = await statementsFor(handoffs.slice(0, 2));
+        const forAll = await statementsFor(handoffs);
+
+        expect(forAll).toEqual(forTwo);
+        expect(forAll).toHaveLength(1);
+      });
+    } finally {
+      await owner.close();
+    }
+  });
+
+  it('confirms only a handoff that recovery would accept as the same one', async () => {
+    const database = await harness.createDatabase();
+    const store = await PostgresBackgroundWorkStore.connect(database.databaseUrl, {
+      schema: 'accepted_handoffs_exact',
+    });
+    try {
+      const accepted = makeFourJobBatch('session-a', 'turn-a');
+      await store.enqueueBatch(accepted);
+      const legacy = makeLegacyFourJobBatch('session-a', 'turn-legacy');
+      const repaired = legacy.filter(input => input.kind !== 'emotion_appraisal');
+      const originalManifestFingerprint = fingerprintBackgroundWorkHandoff(legacy);
+      await store.recoverBatch({ jobs: repaired });
+
+      const handoffs: Array<[string, BackgroundWorkHandoffRecoveryInput, boolean]> = [
+        ['the same', { jobs: accepted }, true],
+        ['the same in another order', { jobs: [...accepted].reverse() }, true],
+        ['a turn never handed over', { jobs: makeFourJobBatch('session-a', 'turn-b') }, false],
+        ['the same turn id in another session', { jobs: makeFourJobBatch('session-b', 'turn-a') }, false],
+        ['another attempt limit', {
+          jobs: accepted.map((input, index) => (index === 0 ? { ...input, maxAttempts: 4 } : input)),
+        }, false],
+        ['a job fewer', { jobs: accepted.slice(1) }, false],
+        ['a payload that does not match its fingerprint', {
+          jobs: accepted.map(input => ({ ...input, payloadFingerprint: 'e'.repeat(64) })),
+        }, false],
+        ['no job at all', { jobs: [] }, false],
+        ['a repaired one, accepted as repaired', { jobs: repaired, originalManifestFingerprint }, true],
+        ['a repaired one that kept the retired job', {
+          jobs: accepted,
+          originalManifestFingerprint: fingerprintBackgroundWorkHandoff(accepted),
+        }, false],
+        ['a repaired one with a malformed original', {
+          jobs: repaired,
+          originalManifestFingerprint: 'not-a-digest',
+        }, false],
+      ];
+
+      expect(await store.acceptedHandoffs(handoffs.map(([, handoff]) => handoff)))
+        .toEqual(handoffs.map(([, , confirmed]) => confirmed));
+      expect(await store.acceptedHandoffs([])).toEqual([]);
+
+      // Whatever it confirms, handing it over adds nothing.
+      for (const [name, handoff, confirmed] of handoffs) {
+        if (!confirmed) continue;
+        const outcomes = (await store.recoverBatch(handoff)).map(result => result.outcome);
+        expect(outcomes, name).toEqual(handoff.jobs.map(() => 'deduplicated'));
+      }
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('confirms a repaired handoff by its original receipt', async () => {
+    const database = await harness.createDatabase();
+    const schema = 'accepted_handoffs_legacy';
+    const store = await PostgresBackgroundWorkStore.connect(database.databaseUrl, { schema });
+    const inspectionPool = createPostgresPool(database.databaseUrl, { schema, max: 1 });
+    try {
+      const original = makeLegacyFourJobBatch('legacy-session', 'legacy-turn');
+      const jobs = original.filter(input => input.kind !== 'emotion_appraisal');
+      const originalManifestFingerprint = fingerprintBackgroundWorkHandoff(original);
+      await inspectionPool.query(`
+        INSERT INTO agent_background_work_handoffs (
+          logical_session_id, source_turn_id, manifest_fingerprint, accepted_at_ms
+        ) VALUES ('legacy-session', 'legacy-turn', $1, 100)
+      `, [originalManifestFingerprint]);
+
+      expect(await store.acceptedHandoffs([
+        { jobs, originalManifestFingerprint },
+        { jobs, originalManifestFingerprint: 'f'.repeat(64) },
+        { jobs },
+      ])).toEqual([true, false, false]);
+    } finally {
+      await Promise.all([inspectionPool.end(), store.close()]);
+    }
+  });
+
+  it('hands over at a start only the recorded turns that the ledger does not hold', async () => {
+    const database = await harness.createDatabase();
+    const schema = 'start_with_history';
+    const owner = new PostgresPoolOwner('test');
+    try {
+      await runWithPostgresPoolOwner(owner, async () => {
+        const pool = createPostgresPool(database.databaseUrl, { schema });
+        const statements = recordStatements(pool);
+        const store = await PostgresBackgroundWorkStore.connect(database.databaseUrl, { schema });
+        const recorded = Array.from({ length: 1_004 }, (_, index) => (
+          [makeInput('session-a', `turn-${String(index)}`)]
+        ));
+        const missing = new Set([3, 500, 1_003]);
+        for (const [index, jobs] of recorded.entries()) {
+          if (missing.has(index)) continue;
+          await store.enqueueBatch(index === 40 ? [{ ...jobs[0]!, maxAttempts: 9 }] : jobs);
+        }
+        const rows = async (): Promise<Array<{ turn: string; row: string }>> => (await pool.query(`
+          SELECT handoff.source_turn_id AS turn, md5(handoff::text || job::text) AS row
+          FROM agent_background_work_handoffs handoff
+          JOIN agent_background_work_jobs job USING (logical_session_id, source_turn_id)
+          ORDER BY handoff.source_turn_id
+        `)).rows as Array<{ turn: string; row: string }>;
+        const before = await rows();
+        const handedOver: string[] = [];
+        const refused: string[] = [];
+        const runtime = new BackgroundWorkHandoffRecoveryRuntime({
+          streamRecoverableBackgroundWorkTurnRecords: async function* () {
+            for (const jobs of recorded) {
+              yield {
+                status: 'completed', turnId: jobs[0]!.sourceTurnId, backgroundWorkHandoff: { schemaVersion: 1, jobs },
+              } as unknown as TurnRecord;
+            }
+          },
+          deferWorkerValidatedBackgroundWorkHandoffRecovery: record => { refused.push(record.turnId); },
+          recoverPendingBackgroundWorkHandoffs: async () => 0,
+          quarantineCorruptBackgroundWorkHandoffRecoveryOwner: async () => undefined,
+        });
+        statements.length = 0;
+
+        await expect(runtime.recover({
+          recoverHandoff: async (input) => {
+            handedOver.push(input.jobs[0]!.sourceTurnId);
+            await store.recoverBatch(input);
+          },
+          acceptedHandoffs: inputs => store.acceptedHandoffs(inputs),
+        })).rejects.toThrow('Background work handoff replay fingerprint mismatch');
+
+        expect(handedOver).toEqual(['turn-3', 'turn-40', 'turn-500', 'turn-1003']);
+        expect(refused).toEqual(['turn-40']);
+        expect(statements.filter(statement => statement === 'BEGIN')).toHaveLength(4);
+        expect(statements.length).toBeLessThan(80);
+        const after = await rows();
+        expect(after.filter(({ turn }) => !handedOver.includes(turn)))
+          .toEqual(before.filter(({ turn }) => turn !== 'turn-40'));
+        expect(after).toHaveLength(1_004);
+      });
+    } finally {
+      await owner.close();
     }
   });
 

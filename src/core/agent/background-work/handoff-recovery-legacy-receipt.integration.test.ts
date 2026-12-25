@@ -30,7 +30,10 @@ import type {
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import { SessionManager } from '../../session/manager.js';
 import { createTurnId } from '../../turns/id.js';
-import { BackgroundWorkHandoffRecoveryRuntime } from './handoff-recovery-runtime.js';
+import {
+  BackgroundWorkHandoffRecoveryRuntime,
+  type BackgroundWorkHandoffQueue,
+} from './handoff-recovery-runtime.js';
 import {
   createBackgroundWorkIdentity,
   fingerprintBackgroundWorkHandoff,
@@ -341,11 +344,18 @@ describe('legacy background-work receipt recovery', () => {
         if (attempts.length === 1) throw new Error('injected legacy receipt recovery outage');
         await backgroundStore.recoverBatch(input);
       };
+      const queue = {
+        recoverHandoff: enqueueRecovery,
+        // The outage hits the question as well.
+        acceptedHandoffs: async () => {
+          throw new Error('injected legacy receipt recovery outage');
+        },
+      };
       const runtime = new BackgroundWorkHandoffRecoveryRuntime(manager);
 
-      await expect(runtime.recover(enqueueRecovery))
+      await expect(runtime.recover(queue))
         .rejects.toThrow('injected legacy receipt recovery outage');
-      await expect(runtime.recover(enqueueRecovery)).resolves.toBeUndefined();
+      await expect(runtime.recover(queue)).resolves.toBeUndefined();
 
       expect(attempts).toEqual([legacy.retainedJobIds, legacy.retainedJobIds]);
       expect(await backgroundStore.get(legacy.obsoleteJobId)).toBeNull();
@@ -432,14 +442,17 @@ describe('legacy background-work receipt recovery', () => {
       await manager.recordTurn(corruptRecord);
       appendFileSync(findSessionJournalPath(sessionsDir, 'legacy-receipt-corrupt-owner'), '{bad-json}\n');
 
-      const enqueueRecovery = async (
-        input: Parameters<PostgresBackgroundWorkStore['recoverBatch']>[0],
-      ): Promise<void> => {
-        await backgroundStore.recoverBatch(input);
+      const handedOver: string[] = [];
+      const queue: BackgroundWorkHandoffQueue = {
+        recoverHandoff: async (input) => {
+          handedOver.push(input.jobs[0]!.sourceTurnId);
+          await backgroundStore.recoverBatch(input);
+        },
+        acceptedHandoffs: inputs => backgroundStore.acceptedHandoffs(inputs),
       };
       const runtime = new BackgroundWorkHandoffRecoveryRuntime(manager);
-      await expect(runtime.recover(enqueueRecovery)).resolves.toBeUndefined();
-      await expect(runtime.recover(enqueueRecovery)).resolves.toBeUndefined();
+      await expect(runtime.recover(queue)).resolves.toBeUndefined();
+      await expect(runtime.recover(queue)).resolves.toBeUndefined();
 
       const laterJob = later.backgroundWorkHandoff!.jobs[0]!;
       expect(await backgroundStore.get(laterJob.jobId)).not.toBeNull();
@@ -447,9 +460,11 @@ describe('legacy background-work receipt recovery', () => {
         .toEqual(Array.from({ length: 33 }, () => null));
       expect(readdirSync(backupRootDir)).toHaveLength(1);
 
+      // The 33 legacy turns are confirmed by their receipts and not handed over again.
+      expect(handedOver).toEqual([later.turnId, corruptRecord.turnId]);
       const restartedRuntime = new BackgroundWorkHandoffRecoveryRuntime(makeManager());
-      await expect(restartedRuntime.recover(enqueueRecovery)).resolves.toBeUndefined();
-      await expect(restartedRuntime.recover(enqueueRecovery)).resolves.toBeUndefined();
+      await expect(restartedRuntime.recover(queue)).resolves.toBeUndefined();
+      await expect(restartedRuntime.recover(queue)).resolves.toBeUndefined();
       expect(readdirSync(backupRootDir)).toHaveLength(1);
       expect((await inspectionPool.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM agent_background_work_handoffs',

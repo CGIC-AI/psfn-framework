@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { fromAny } from '@total-typescript/shoehorn';
+import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { join } from 'node:path';
+import type { Pool } from 'pg';
 import {
   buildSelfDiagnosisReport,
   redactDeep,
@@ -10,6 +11,8 @@ import {
   type DiagnosisFs,
   type SelfDiagnosisDeps,
 } from './self-diagnosis.js';
+import { PostgresModelUsageStore } from '../../persistence/postgres/model-usage-store.js';
+import { createCompanionId } from '../../shared/routing/companion-id.js';
 import type { ModelUsageQueryPort, ModelUsageEvent } from '../../shared/telemetry/model-usage.js';
 
 const REPO_ROOT = '/app';
@@ -122,18 +125,7 @@ function makeExec(world: FakeWorld): DiagnosisExec {
 }
 
 function makeModelUsageQuery(events: Array<Partial<ModelUsageEvent>>): ModelUsageQueryPort {
-  return {
-    getUsageData: async () => ({
-      query: {},
-      totals: {
-        calls: 0, successfulCalls: 0, failedCalls: 0, inputTokens: 0, outputTokens: 0,
-        cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0, providerCostUsd: 0,
-        estimatedCostUsd: 0, totalCostUsd: 0, averageDurationMs: null, averageTtftMs: null,
-      },
-      byModel: [], byPurpose: [], byTool: [], byCallKind: [],
-      recentEvents: events as ModelUsageEvent[],
-    }),
-  };
+  return fromAny({ getUsageData: async () => ({ query: {}, recentEvents: events }) });
 }
 
 function makeDeps(world: FakeWorld, overrides: Partial<SelfDiagnosisDeps> = {}): SelfDiagnosisDeps {
@@ -351,6 +343,24 @@ describe('buildSelfDiagnosisReport', () => {
     }));
     expect(report.modelRouting).toMatchObject({ status: 'error' });
     expect(fromAny(report.modelRouting).reason).toContain('model-usage query failed');
+  });
+
+  it('asks the usage ledger for the newest calls and nothing else', async () => {
+    const statements: string[] = [];
+    const ledger = new PostgresModelUsageStore(fromPartial<Pool>({
+      query: async (sql: string) => {
+        if (sql.includes('to_regclass')) {
+          return { rows: [{ ledger_table: 'model_usage_events', can_select: true }] };
+        }
+        statements.push(sql);
+        return { rows: [] };
+      },
+    }), { companionId: createCompanionId('11111111-1111-4111-8111-111111111111') }, { access: 'read_only' });
+
+    const report = await buildSelfDiagnosisReport(makeDeps(baseWorld(), { getModelUsageQuery: () => ledger }));
+
+    expect(report.modelRouting).toMatchObject({ status: 'available', inspectedCount: 0 });
+    expect(statements).toHaveLength(1);
   });
 
   it('reports policy flags as unset when env is absent', async () => {

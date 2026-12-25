@@ -85,6 +85,13 @@ const DEFAULT_BREAKDOWN_LIMIT = 20;
 const MAX_EXPORT_ROWS = 50_000;
 const MAX_DIMENSION_TIME_SERIES_ROWS = 5_000;
 const MODEL_KEY_SQL = "provider || ':' || model";
+/** Parts that show where the range starts. */
+const PARTS_WITH_RANGE_START: ReadonlySet<ModelUsagePart> = new Set([
+  'resolvedRange',
+  'timeSeries',
+  'totalsAndTimeSeries',
+  'seriesByModel',
+]);
 
 export class PostgresModelUsageQueries {
   constructor(
@@ -98,7 +105,7 @@ export class PostgresModelUsageQueries {
     parts: readonly P[],
   ): Promise<ModelUsageData<P>> {
     await this.waitUntilReady();
-    const { query: normalizedQuery, resolvedRange, where } = await this.prepareQuery(query);
+    const { query: normalizedQuery, resolvedRange, where } = await this.prepareQuery(query, parts);
     const read: { [Part in ModelUsagePart]-?: () => ModelUsageParts[Part] | Promise<ModelUsageParts[Part]> } = {
       resolvedRange: () => resolvedRange,
       totals: () => this.queryTotals(where),
@@ -130,7 +137,7 @@ export class PostgresModelUsageQueries {
 
   async exportUsageEvents(query: ModelUsageQuery = {}): Promise<ModelUsageExportData> {
     await this.waitUntilReady();
-    const prepared = await this.prepareQuery({ ...query, cursor: undefined });
+    const prepared = await this.prepareQuery({ ...query, cursor: undefined }, ['resolvedRange']);
     const rows = await queryRows<ModelUsageEventRow>(this.pool, `
       SELECT *
       FROM model_usage_events
@@ -150,10 +157,13 @@ export class PostgresModelUsageQueries {
 
   private async prepareQuery(
     query: ModelUsageQuery,
+    parts: readonly ModelUsagePart[],
     nowMs = Date.now(),
   ): Promise<PreparedModelUsageQuery> {
     const normalizedQuery = normalizeQuery(query, this.companionId);
-    const allSinceMs = modelUsageRangeName(normalizedQuery) === 'all'
+    const startIsOpen = modelUsageRangeName(normalizedQuery) === 'all';
+    const startIsShown = parts.some(part => PARTS_WITH_RANGE_START.has(part));
+    const allSinceMs = startIsOpen && startIsShown
       ? await this.queryEarliestEvent(buildWhere(normalizedQuery))
       : undefined;
     const resolvedRange = resolveModelUsageRange(normalizedQuery, {
@@ -167,7 +177,8 @@ export class PostgresModelUsageQueries {
     };
     const where = buildWhere({
       ...canonicalQuery,
-      sinceMs: resolvedRange.sinceMs,
+      // An open start that was not looked up is no bound: the resolved one stands for an empty ledger.
+      sinceMs: startIsOpen && !startIsShown ? undefined : resolvedRange.sinceMs,
       untilMs: resolvedRange.untilMs,
     });
     return { query: canonicalQuery, resolvedRange, where };
@@ -252,7 +263,7 @@ export class PostgresModelUsageQueries {
       });
       rows = allRows;
     } else {
-      const prepared = await this.prepareQuery(query, now);
+      const prepared = await this.prepareQuery(query, ['resolvedRange'], now);
       const where = appendCompanionAllowlist(prepared.where, authorizedCompanionIds);
       resolvedRange = prepared.resolvedRange;
       rows = await queryRows<FleetTokenTotalsRow>(this.pool, `

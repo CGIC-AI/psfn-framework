@@ -17,13 +17,14 @@
 //   in the Garden Cognitive Security queue — a bypass attempt is never
 //   invisible) and, in enforce mode, withholds the read: the caller must
 //   return the fixed quarantine notice instead of content.
-// - Shadow mode observes only after the attempt is durably recorded: the read
-//   then proceeds (the content was delivered at intake anyway). Audit failure
-//   aborts in either mode so the queue never silently loses an access attempt.
+// - Shadow mode records the attempt and withholds nothing (the content was
+//   delivered at intake anyway). In global shadow no access waits for that: the
+//   gateway lets it through and runs this guard beside it
+//   (boundary/gateway/intake/observing-artifact-guard.ts).
 //
-// A failed audit write is logged and thrown. The caller therefore fails the
-// tool path closed instead of returning content without the required queue
-// evidence.
+// A failed audit write is logged and thrown in either mode. A caller that waits
+// for the verdict therefore fails the tool path closed instead of returning
+// content without the required queue evidence.
 
 import { realpathSync, statSync } from 'node:fs';
 import { createComponentLogger } from '../../../shared/logger.js';

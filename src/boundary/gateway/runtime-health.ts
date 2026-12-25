@@ -305,7 +305,7 @@ export class GatewayRuntimeHealthTracker {
       status: lastFailure ? 'degraded' : 'healthy',
       detail: lastFailure
         ? `External MCP tooling is configured, but the last operation failed: ${lastFailure.message}`
-        : `External MCP tooling has ${snapshot.servers.length} configured server${snapshot.servers.length === 1 ? '' : 's'}, ${snapshot.activeSessions} active session${snapshot.activeSessions === 1 ? '' : 's'}, and ${snapshot.cachedStaticMetadataEntries} screened metadata cache entr${snapshot.cachedStaticMetadataEntries === 1 ? 'y' : 'ies'}.`,
+        : `External MCP tooling has ${snapshot.servers.length} configured server${snapshot.servers.length === 1 ? '' : 's'}, ${snapshot.activeSessions} active session${snapshot.activeSessions === 1 ? '' : 's'}, and ${snapshot.cachedStaticMetadataEntries} metadata cache entr${snapshot.cachedStaticMetadataEntries === 1 ? 'y' : 'ies'}.`,
       checkedAt,
       availableActions: ['catalog', 'search', 'inspect', 'call', 'release'],
       ...(lastFailure ? { lastFailure } : {}),

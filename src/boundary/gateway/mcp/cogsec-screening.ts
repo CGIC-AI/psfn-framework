@@ -23,6 +23,13 @@ export function createMcpCogSecScreeningPort(
       return {
         effectiveText: result.effectiveText,
         withheld: result.withheld,
+        ...(result.observation
+          ? {
+            observation: result.observation.then(finished => (
+              finished && (finished.action === 'pass' ? 'passed' : 'flagged')
+            )),
+          }
+          : {}),
       };
     },
     async screenDynamicOutput(input) {

@@ -16,7 +16,11 @@ export interface McpRuntimeServerHealth {
   activeSession: boolean;
   hasLoadedTools: boolean;
   metadata: {
-    disposition: 'not_scanned' | 'passed';
+    /**
+     * In global shadow the tools are usable before their check: 'unchecked'
+     * while it runs or when it was lost, 'flagged' when it found something.
+     */
+    disposition: 'not_scanned' | 'unchecked' | 'passed' | 'flagged';
     sha256?: string;
     screenedAt?: number;
     toolCount?: number;

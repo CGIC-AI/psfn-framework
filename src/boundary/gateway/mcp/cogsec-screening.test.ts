@@ -44,4 +44,31 @@ describe('MCP CogSec screening adapter', () => {
       scope: 'strict',
     });
   });
+
+  it.each([
+    { finished: { action: 'pass' }, found: 'passed' },
+    { finished: { action: 'quarantine' }, found: 'flagged' },
+    { finished: null, found: null },
+  ])('hands on what a check beside the metadata found: $found', async ({ finished, found }) => {
+    const screening = {
+      ...screeningService(),
+      screen: vi.fn(async (text: string) => ({
+        effectiveText: text,
+        withheld: false,
+        action: 'pass',
+        observation: Promise.resolve(finished),
+      })) as unknown as IntakeScreeningService['screen'],
+    };
+
+    const result = await createMcpCogSecScreeningPort(() => screening).screenStaticMetadata({
+      companionId: 'example-person',
+      serverId: 'notes',
+      sha256: 'abc123',
+      text: 'metadata',
+    });
+
+    expect(result).toMatchObject({ effectiveText: 'metadata', withheld: false });
+    expect(result.observation).toBeInstanceOf(Promise);
+    await expect(result.observation).resolves.toBe(found);
+  });
 });

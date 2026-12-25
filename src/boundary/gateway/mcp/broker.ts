@@ -11,6 +11,7 @@ import {
   sensitivityOrd,
   type SensitivityLevel,
 } from '../../../system/trust/types.js';
+import type { McpRuntimeServerHealth } from '../../../operator/tool-health/types.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import type {
   McpProtocolClientFactory,
@@ -56,6 +57,11 @@ export interface McpScreeningResult {
   /** CogSec-safe text. Raw inbound content must never be substituted downstream. */
   effectiveText: string;
   withheld: boolean;
+  /**
+   * Present when global shadow released the text before its check: what the
+   * check found once it has ended, null when it was lost. Never rejects.
+   */
+  observation?: Promise<'passed' | 'flagged' | null>;
 }
 
 export interface McpCogSecScreeningPort {
@@ -123,7 +129,9 @@ interface StaticScreenCacheEntry {
   companionId: string;
   serverId: string;
   sha256: string;
-  screenedAt: number;
+  disposition: Exclude<McpRuntimeServerHealth['metadata']['disposition'], 'not_scanned'>;
+  /** Absent while there is no verdict. */
+  screenedAt?: number;
   lastUsedAt: number;
 }
 
@@ -133,12 +141,7 @@ export interface McpBrokerServerHealth {
   trustLevel: McpServerConfig['trust']['level'];
   activeSession: boolean;
   hasLoadedTools: boolean;
-  metadata: {
-    disposition: 'not_scanned' | 'passed';
-    sha256?: string;
-    screenedAt?: number;
-    toolCount?: number;
-  };
+  metadata: McpRuntimeServerHealth['metadata'];
   tools: Array<{
     toolName: string;
     effect: McpToolPolicyEntry['effect'];
@@ -379,16 +382,25 @@ export function createMcpGatewayBroker(options: {
     serverId: string;
     sha256: string;
     tools: McpProtocolTool[];
+    observation: McpScreeningResult['observation'];
   }): void {
     staticScreenCache.delete(input.cacheKey);
-    const screenedAt = now();
-    staticScreenCache.set(input.cacheKey, {
+    const cachedAt = now();
+    const entry: StaticScreenCacheEntry = {
       tools: input.tools,
       companionId: input.companionId,
       serverId: input.serverId,
       sha256: input.sha256,
-      screenedAt,
-      lastUsedAt: screenedAt,
+      ...(input.observation
+        ? { disposition: 'unchecked' }
+        : { disposition: 'passed', screenedAt: cachedAt }),
+      lastUsedAt: cachedAt,
+    };
+    staticScreenCache.set(input.cacheKey, entry);
+    void input.observation?.then((found) => {
+      if (!found) return;
+      entry.disposition = found;
+      entry.screenedAt = now();
     });
     while (staticScreenCache.size > options.config.limits.maxCatalogToolsPerServer) {
       const oldest = staticScreenCache.keys().next().value as string | undefined;
@@ -437,7 +449,14 @@ export function createMcpGatewayBroker(options: {
       );
     }
     const tools = parseScreenedTools(result.effectiveText);
-    cacheStaticScreen({ cacheKey, companionId, serverId: server.id, sha256: hash, tools });
+    cacheStaticScreen({
+      cacheKey,
+      companionId,
+      serverId: server.id,
+      sha256: hash,
+      tools,
+      observation: result.observation,
+    });
     return tools;
   }
 
@@ -680,9 +699,9 @@ export function createMcpGatewayBroker(options: {
             hasLoadedTools: session?.tools !== undefined,
             metadata: metadata
               ? {
-                  disposition: 'passed' as const,
+                  disposition: metadata.disposition,
                   sha256: metadata.sha256,
-                  screenedAt: metadata.screenedAt,
+                  ...(metadata.screenedAt !== undefined ? { screenedAt: metadata.screenedAt } : {}),
                   toolCount: metadata.tools.length,
                 }
               : { disposition: 'not_scanned' as const },

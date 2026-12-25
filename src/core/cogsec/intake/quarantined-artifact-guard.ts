@@ -130,7 +130,8 @@ export interface UnionQuarantinedArtifactAccessGuardOptions {
   now?: () => number;
 }
 
-function lookupEntries(
+/** Every path and physical identity a store may know the files at `paths` by. */
+export function lookupEntries(
   paths: readonly string[],
   physicalIdentities?: readonly (string | undefined)[],
 ): {
@@ -219,7 +220,9 @@ export function createQuarantinedArtifactAccessGuard(
       for (const path of paths) {
         // A broken quarantine store cannot prove the path is safe: fail
         // closed in enforce mode rather than serving possibly-held content.
-        log.error('Quarantined-artifact lookup failed; failing closed in enforce mode', {
+        log.error(mode === 'enforce'
+          ? 'Quarantined-artifact lookup failed; failing closed in enforce mode'
+          : 'Quarantined-artifact lookup failed', {
           path,
           via: context.via,
           error: error instanceof Error ? error.message : String(error),
@@ -235,7 +238,9 @@ export function createQuarantinedArtifactAccessGuard(
     const verdicts: QuarantinedArtifactCheckResult[] = lookups.map(({ entry, error }, index) => {
       const path = paths[index]!;
       if (error) {
-        log.error('Quarantined-artifact path canonicalization failed; failing this path closed', {
+        log.error(mode === 'enforce'
+          ? 'Quarantined-artifact path canonicalization failed; failing this path closed'
+          : 'Quarantined-artifact path canonicalization failed', {
           path,
           via: context.via,
           error: error instanceof Error ? error.message : String(error),

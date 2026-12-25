@@ -925,7 +925,8 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
       managedRootDir: resolvePersonalSkillsDir(pathSnapshot.workspaceRoot),
       // psfn-framework-1fjvm.1: no skill's frontmatter, description, or body
       // reaches model context or executes until its exact document bytes hold
-      // an admitted CogSec receipt or are admitted by a fresh screen.
+      // an admitted CogSec receipt or are admitted by a fresh screen. In global
+      // shadow skills are used at once and admitted beside.
       ...(skillAdmission ? { admission: skillAdmission } : {}),
     },
     {
@@ -968,7 +969,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
     intake: selfAuthoredMutationIntake,
     // psfn-framework-1fjvm.2: generated, imported, and restored wiki documents
     // are not served into prompts until their exact canonical bytes are
-    // admitted.
+    // admitted; in global shadow they are served at once and admitted beside.
     ...(wikiAdmission ? { admission: wikiAdmission } : {}),
     ...(config.companionId ? { companionId: config.companionId } : {}),
     systemDataDir: pathSnapshot.systemDataDir,

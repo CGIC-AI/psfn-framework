@@ -58,7 +58,6 @@ import {
 } from './session-quarantine.js';
 import {
   collectProactiveRecallCandidates,
-  PROACTIVE_RECALL_LIMIT,
   selectContactEmotionalMemories,
 } from './social-context.js';
 import type {
@@ -217,8 +216,9 @@ export async function captureTurnMemorySnapshot(
     const emotionalSnapshot = canonicalContactId
       ? await deps.resolveEmotionalSnapshot(canonicalContactId)
       : undefined;
+    // As many as the proactive recall takes; the emotional continuity looks at the first of them.
     const contactMemories = canonicalContactId
-      ? await deps.memoryStore.getMemoriesByContact(canonicalContactId, PROACTIVE_RECALL_LIMIT)
+      ? await deps.memoryStore.getMemoriesByContact(canonicalContactId, 24)
       : [];
     return {
       shapeAccess,

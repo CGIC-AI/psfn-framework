@@ -21,9 +21,6 @@ import type {
   ScoredMemory,
 } from './types.js';
 
-const CONTACT_EMOTIONAL_LIMIT = 12;
-/** More than the emotional continuity looks at, so one read of a contact's memories serves both. */
-export const PROACTIVE_RECALL_LIMIT = 24;
 const EVOLUTION_CHAIN_SELECTED_LIMIT = 3;
 const EVOLUTION_CHAIN_PER_MEMORY_LIMIT = 3;
 const EVOLUTION_CHAIN_USEFUL_HINT = /\b(history|lineage|changed|change|updated|update|previous|old|correction|corrected|conflict|contradict|superseded|why)\b/i;
@@ -255,15 +252,13 @@ export async function collectContactEmotionalMemories(
   memoryStore: MemoryStorePort,
   canonicalContactId: string,
 ): Promise<PurrMemory[]> {
-  return selectContactEmotionalMemories(
-    await memoryStore.getMemoriesByContact(canonicalContactId, CONTACT_EMOTIONAL_LIMIT),
-  );
+  return selectContactEmotionalMemories(await memoryStore.getMemoriesByContact(canonicalContactId, 12));
 }
 
 /** The first of a contact's memories, in the order the store lists them. */
 export function selectContactEmotionalMemories(contactMemories: readonly PurrMemory[]): PurrMemory[] {
   return contactMemories
-    .slice(0, CONTACT_EMOTIONAL_LIMIT)
+    .slice(0, 12)
     .filter(memory => !isInternalMemoryArtifact(memory));
 }
 
@@ -277,14 +272,14 @@ export async function collectProactiveRecallCandidates(
   if (byContact.length > 0) return byContact;
 
   const byChannel = (await memoryStore
-    .getMemoriesByChannel(channelId, PROACTIVE_RECALL_LIMIT))
+    .getMemoriesByChannel(channelId, 24))
     .filter(memory => !isInternalMemoryArtifact(memory));
   if (byChannel.length > 0) return byChannel;
 
   // Bounded SQL slice (psfn-framework-dnaqt): the store excludes internal
   // artifacts and orders by lastAccessed; never the whole active corpus.
   return (await memoryStore
-    .getRecentlyAccessedMemories(PROACTIVE_RECALL_LIMIT))
+    .getRecentlyAccessedMemories(24))
     .filter(memory => !isInternalMemoryArtifact(memory));
 }
 

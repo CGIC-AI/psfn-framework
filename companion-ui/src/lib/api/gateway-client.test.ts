@@ -404,6 +404,20 @@ describe('hearing her replies', () => {
     expect(socket.closeCalls).toEqual([]);
   });
 
+  it('stops the typed reply somebody reads before the spoken question that waits behind it', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1', 'typed-1', 'stop-1'], STREAMING_READY);
+    await microphoneOn(client, socket, 'mic-1');
+    client.sendUserText('When does the parcel come?');
+    socket.message(audioFrame('audio.turn.started', 'mic-1'));
+    socket.message(delta('typed-1', 0, 'It comes on Friday'));
+    await flushAsyncMessage();
+    client.interrupt();
+    expect(framesOf(socket).at(-1)).toMatchObject({ resource: 'conversation.interrupt', body: { interactionId: 'typed-1' } });
+    client.interrupt();
+    expect(framesOf(socket).at(-1)).toEqual(audioFrame('audio.interrupt', 'mic-1'));
+  });
+
   it('stops the voice of a touch', async () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, ['touch-1', 'stop-1']);

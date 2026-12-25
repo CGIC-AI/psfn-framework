@@ -537,7 +537,9 @@ export class CompanionGatewayClient {
 
   private sendInterrupt(): void {
     const running = this.runningInteraction();
-    const stream = this.spokenTurn ?? (running ? undefined : [...this.audioStreams].at(-1));
+    // A spoken question may wait behind the reply that is on the page.
+    const read = running && this.replyStreams.get(running.requestId)?.rendered;
+    const stream = read ? undefined : this.spokenTurn ?? (running ? undefined : [...this.audioStreams].at(-1));
     const socket = this.socket;
     if (stream && socket?.readyState === SOCKET_OPEN) {
       try {

@@ -631,7 +631,8 @@ and about every 5 seconds while somebody speaks to her:
 most 420,000 characters. The frame gets no answer. The gateway holds the newest one
 for 30 seconds and gives it to every turn of this socket in that time that is not a
 shard's; an empty list takes it back. A page sends it only after `session.ready` has
-listed both `vision` and `avatar`: an older gateway closes the socket.
+listed both `vision` and `avatar`: an older gateway closes the socket. On a slow line
+sound goes first: no picture is sent while the gateway is behind with it.
 
 **What she gets** (`src/core/embodiment/sight.ts`). She answers with her own model,
 which need not see. The vision reviewer, the model in the `vision` slot, describes each
@@ -802,9 +803,9 @@ A microphone that is on outlives the connection for up to a minute. It stays
 open, nobody hears it, and the page says so. On the next connection of the same
 person with the same companion it goes on, with the last two seconds it heard. After a
 minute it is off, and the page says that too. Another person, another companion
-and a signed-out page find it off. A page that listens renews its session in a
-pause: no words are being recognised, no reply is being written and she is not
-speaking. It first sends `audio.stop`, so that words nobody knew of yet are
+and a signed-out page find it off. A shared screen or camera waits in the same way.
+A page that listens renews its session in a pause: no words are being recognised,
+no reply is being written and she is not speaking. It first sends `audio.stop`, so that words nobody knew of yet are
 written down. If there were any, it goes on listening on the same connection and
 renews after the answer. A conversation without any pause is cut when three
 quarters of the session's idle time are over.

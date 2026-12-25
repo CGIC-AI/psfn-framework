@@ -50,7 +50,8 @@ export function buildApiHealthChecks(
 
   return {
     memory: async () => {
-      const stats = await options.memoryStore.getStats();
+      // The readiness ledger knows how the start went; this asks whether the database answers now.
+      await options.memoryStore.ping();
       const postgresReadiness = (
         options.postgresReadiness ?? getPostgresStoreReadinessSnapshot
       )();
@@ -71,8 +72,6 @@ export function buildApiHealthChecks(
             }
           : {}),
         meta: {
-          total: stats.total,
-          avgSalience: Number(stats.avgSalience.toFixed(4)),
           postgresReadiness: {
             phase: postgresReadiness.phase,
             status: optionalDegradation.length > 0 ? 'degraded' : 'ok',

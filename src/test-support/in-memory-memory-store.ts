@@ -499,6 +499,8 @@ export class InMemoryMemoryStore {
     return classifyInMemorySubject(this, memoryId);
   }
 
+  ping(): void {}
+
   getStats(): MemoryStoreStats {
     const memories = this.getAllActiveMemories();
     const byType: Record<string, number> = {};

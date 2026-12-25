@@ -628,6 +628,8 @@ interface MemoryStorePortBackend extends ScratchpadProvider {
     targetMemoryId: string,
     relation?: MemoryEvolutionRelation,
   ): Awaitable<MemoryEvolutionLink[]>;
+  /** Asks the database behind the store for an answer, without reading a table. Rejects when none comes. */
+  ping(): Awaitable<void>;
   getStats(): Awaitable<MemoryStoreStats>;
   getMemoriesByChannel(channelId: string, limit: number): Awaitable<PurrMemory[]>;
   /**
@@ -761,6 +763,7 @@ export interface MemoryStorePort extends ScratchpadProvider {
     targetMemoryId: string,
     relation?: MemoryEvolutionRelation,
   ): Promise<MemoryEvolutionLink[]>;
+  ping(): Promise<void>;
   getStats(): Promise<MemoryStoreStats>;
   getMemoriesByChannel(channelId: string, limit: number): Promise<PurrMemory[]>;
   listRoomScopedMemoriesSince(query: RoomScopedMemoryQuery): Promise<PurrMemory[]>;
@@ -887,6 +890,9 @@ export function createMemoryStorePort(store: MemoryStorePortBackend): MemoryStor
     getEvolutionLinksForTargetMemory: async (targetMemoryId, relation) => (
       await store.getEvolutionLinksForTargetMemory(targetMemoryId, relation)
     ),
+    ping: async () => {
+      await store.ping();
+    },
     getStats: async () => await store.getStats(),
     getMemoriesByChannel: async (channelId, limit) => await store.getMemoriesByChannel(channelId, limit),
     listRoomScopedMemoriesSince: async (query) => await store.listRoomScopedMemoriesSince(query),

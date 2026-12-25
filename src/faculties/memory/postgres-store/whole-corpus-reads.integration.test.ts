@@ -5,8 +5,10 @@
 // whole-corpus sort.
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fromPartial } from '@total-typescript/shoehorn';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
+import { buildApiHealthChecks } from '../../../app/agent/api-surface.js';
 import { createPostgresContactStore } from '../../../core/contacts/postgres-adapter/factory.js';
 import { createPostgresPool } from '../../../persistence/postgres.js';
 import { MEMORY_SUBJECT_CLASSIFIER_VERSION } from '../../../shared/contracts/memory-subject.js';
@@ -388,6 +390,21 @@ describe('the social graph builder reads all rooms with one statement', () => {
       expect(await read(4_000, 'latest', 2)).toEqual([]);
       // Without an id the whole moment lies behind the cursor.
       expect(await read(2_000, undefined, 500)).toEqual(['overheard', 'latest']);
+    });
+  }, INTEGRATION_TIMEOUT_MS);
+});
+
+describe('a health request', () => {
+  it('asks the database and reads no memory', async () => {
+    await withPool(async (pool) => {
+      const statements = recordStatements(pool);
+      const checks = buildApiHealthChecks(fromPartial({
+        memoryStore: await seed(pool),
+        postgresReadiness: () => ({ phase: 'ready', pending: [], readyStores: [], degraded: [] }),
+      }), { enabled: false, timeoutMs: 1_000, cacheTtlMs: 1_000 });
+      const before = statements.length;
+      expect(await checks.memory?.()).toMatchObject({ status: 'healthy' });
+      expect(statements.slice(before)).toEqual(['SELECT 1']);
     });
   }, INTEGRATION_TIMEOUT_MS);
 });

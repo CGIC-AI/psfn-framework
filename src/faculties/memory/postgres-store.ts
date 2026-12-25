@@ -826,6 +826,10 @@ class PostgresMemoryStore implements PostgresMemoryStorePort {
     return await this.links.getEvolutionLinksForTargetMemory(targetMemoryId, relation);
   }
 
+  async ping(): Promise<void> {
+    await executeQuery(this.pool, 'SELECT 1');
+  }
+
   async getStats(): Promise<MemoryStoreStats> {
     return await this.readModel.getStats();
   }

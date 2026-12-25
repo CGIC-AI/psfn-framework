@@ -348,6 +348,8 @@ export const MEMORY_STORE_METHOD_POLICY: Record<keyof MemoryStorePort, SubjectPr
   // by their consumers; the bead requires the retrieval-cache getter keep working.
   getSalienceMaintenanceRevision: 'pass-through-safe',
   getRetrievalCorpusVersion: 'pass-through-safe',
+  // Whether the database answers; reads no table.
+  ping: 'pass-through-safe',
   // Startup aggregate counts only; no memory identity, body, or subject rows.
   getStartupMemorySubjectClassificationCoverage: 'pass-through-safe',
   // Capability-free transaction boundary. Used by MemoryWriter.patch/patchMemory

@@ -351,8 +351,9 @@ store with an explicit subject-authorization projection for every
 - `MEMORY_STORE_METHOD_POLICY` is an exhaustiveness gate: adding a method to the
   port fails to compile until it is classified `authorized` or
   `pass-through-safe`. At runtime only `pass-through-safe` methods (process-local
-  counters, capability-free `runInTransaction`, companion scratchpad) reach the
-  raw store; any other unclassified callable throws loudly ("default-deny").
+  counters, the table-free `ping`, capability-free `runInTransaction`, companion
+  scratchpad) reach the raw store; any other unclassified callable throws loudly
+  ("default-deny").
 - Authorized reads (search, detail, list, admin page/summary, links) route
   through `queryAuthorizedMemorySubjects`/`aggregateAuthorizedMemorySubjects` —
   hard SQL predicates, never post-hoc JS filtering. `getByIds`/link endpoints

@@ -9,14 +9,20 @@ import { heldFor, holdFor } from '../../../shared/contracts/embodiment-hold.js';
 export class EmbodimentMemory {
   /** Her last automatic expression: how she looks between her movements. */
   private resting: EmbodimentActionPayload | null = null;
-  /** Her last backdrop and her last light, under the id of the newer one. */
-  private picture: Pick<EmbodimentActionPayload, 'id' | 'timestamp' | 'backdrop' | 'light'> | null = null;
+  /**
+   * The decisions that her last backdrop and her last light come from: one or two. They stay apart, because the
+   * person may have picked another backdrop before she changed only the light.
+   */
+  private pictures: Pick<EmbodimentActionPayload, 'id' | 'timestamp' | 'backdrop' | 'light'>[] = [];
   private held: { action: EmbodimentActionPayload; until: number } | null = null;
 
   remember(action: EmbodimentActionPayload): void {
-    if (action.backdrop || action.light) {
-      const { id, timestamp, backdrop = this.picture?.backdrop, light = this.picture?.light } = action;
-      this.picture = { id, timestamp, backdrop, light };
+    const { id, timestamp, backdrop, light } = action;
+    if (backdrop || light) {
+      const older = this.pictures.map(picture => ({
+        ...picture, ...(backdrop ? { backdrop: undefined } : {}), ...(light ? { light: undefined } : {}),
+      }));
+      this.pictures = [...older.filter(picture => picture.backdrop || picture.light), { id, timestamp, backdrop, light }];
     }
     if (action.provenance === 'automatic') {
       this.resting = action;
@@ -33,20 +39,19 @@ export class EmbodimentMemory {
    * decision it comes from. What happens only once is left out: it is over.
    */
   recall(): EmbodimentActionPayload[] {
-    const { resting, picture } = this;
+    const { resting } = this;
     const leftMs = this.held ? this.held.until - Date.now() : 0;
     const held = leftMs > 0 ? this.held?.action : undefined;
     const shortest = holdFor(EMBODIMENT_HOLD_MS.shortest);
     return [
       ...(resting ? [{ ...resting, pose: undefined, ...shortest }] : []),
-      // A screen takes a second action with the same id for a repeat. So a picture that came with the hold goes with it.
-      ...(picture && picture.id !== held?.id ? [{
+      // A screen takes a second action with the same id for a repeat, so what came with the hold goes with it.
+      ...this.pictures.filter(({ id }) => id !== held?.id).map(picture => ({
         provenance: 'chosen', expression: resting?.expression ?? 'neutral', intensity: resting?.intensity ?? 0,
         ...picture, ...shortest,
-      }] : []),
+      })),
       ...(held ? [{
         ...held,
-        ...(picture?.id === held.id ? picture : {}),
         gesture: undefined,
         ears: held.ears === 'twitch' ? undefined : held.ears,
         keepMs: undefined,

@@ -113,6 +113,7 @@ describe('CompanionEventRelay', () => {
     const FEELING = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
     const FIRST = '3f2504e0-4f89-41d3-9a0c-0305e82c3302';
     const SECOND = '3f2504e0-4f89-41d3-9a0c-0305e82c3303';
+    const THIRD = '3f2504e0-4f89-41d3-9a0c-0305e82c3304';
 
     const action = (fields: Partial<EmbodimentActionPayload>): EmbodimentActionPayload => ({
       id: FIRST, provenance: 'chosen', expression: 'joy', intensity: 0.7, holdMs: 6_000,
@@ -183,28 +184,27 @@ describe('CompanionEventRelay', () => {
       expect(await connect()).toEqual([feeling({ holdMs: 500 })]);
     });
 
-    it('gets her last backdrop and light under the id of the newer one, before what she holds', async () => {
+    it('gets her last backdrop and light, each under the id of its own decision, before what she holds', async () => {
       await act(action({ backdrop: 'studio', light: 'day', holdMs: 500 }));
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      const unmoved = { expression: 'neutral', intensity: 0, holdMs: 500 } as const;
+      // One decision is one action. She has not shown a feeling yet.
+      expect(await connect()).toEqual([action({ backdrop: 'studio', light: 'day', ...unmoved })]);
+
       await act(action({ id: SECOND, light: 'night', holdMs: 500 }));
       await vi.advanceTimersByTimeAsync(MINUTE);
-      const picture = { backdrop: 'studio', light: 'night', holdMs: 500 } as const;
-      // She has not shown a feeling yet.
-      expect(await connect()).toEqual([action({ id: SECOND, expression: 'neutral', intensity: 0, ...picture })]);
+      expect(await connect()).toEqual([
+        action({ backdrop: 'studio', ...unmoved }), action({ id: SECOND, light: 'night', ...unmoved }),
+      ]);
 
       await act(feeling());
-      await act(action({ tail: 'wag' }));
+      await act(action({ id: THIRD, tail: 'wag', backdrop: 'apartment' }));
       expect(await connect()).toEqual([
         feeling({ holdMs: 500 }),
-        action({ id: SECOND, expression: 'sadness', intensity: 0.6, ...picture }),
-        action({ tail: 'wag' }),
+        action({ id: SECOND, light: 'night', expression: 'sadness', intensity: 0.6, holdMs: 500 }),
+        // Two actions with one id would be a movement and its repeat.
+        action({ id: THIRD, tail: 'wag', backdrop: 'apartment' }),
       ]);
-    });
-
-    it('gets one decision as one action, or it would take the second part for a repeat', async () => {
-      await act(action({ backdrop: 'studio', holdMs: 500 }));
-      await act(action({ id: SECOND, light: 'night', gesture: 'wave', holdMs: 20_000 }));
-
-      expect(await connect()).toEqual([action({ id: SECOND, backdrop: 'studio', light: 'night', holdMs: 20_000 })]);
     });
   });
 

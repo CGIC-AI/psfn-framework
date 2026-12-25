@@ -15,7 +15,7 @@ import {
   type CustodySnapshotStorePort,
 } from '../../cogsec/disclosure/custody-snapshot.js';
 import type { ToolResultCustodyEdge } from '../../../shared/contracts/tool-result-custody.js';
-import type { TurnCallOffReason } from '../../../shared/contracts/channel-prompt-port.js';
+import type { TurnCallOffReason } from '../../../shared/contracts/turn-call-off.js';
 import { normalizeChannelPrivacy } from '../../../system/trust/context-envelope.js';
 import type { AgentResponse, CorrelationMetadata, InferredPostTurnAction, IntentionalNoReplyMetadata, MessagePromptOverrideMode, ObservabilityCallType, ParentTurnContinuationStop, RuntimeFallbackProvenance, SubstrateMessage, TurnCustodySnapshotAbsenceReason, TurnCustodySnapshotOutcome, TurnID, TurnRecord, TurnUsage } from '../../../shared/contracts/runtime.js';
 import {

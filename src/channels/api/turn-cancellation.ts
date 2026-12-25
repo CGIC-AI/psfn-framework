@@ -1,5 +1,5 @@
 import type { SubstrateAgentAbortResult } from '../../core/agent/substrate-agent.js';
-import type { TurnCallOffReason } from '../../shared/contracts/channel-prompt-port.js';
+import type { TurnCallOffReason } from '../../shared/contracts/turn-call-off.js';
 
 export interface ActiveApiTurnRequest {
   readonly channelId: string;

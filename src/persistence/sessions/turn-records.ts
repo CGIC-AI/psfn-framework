@@ -8,7 +8,7 @@ import {
   statSync,
   unlinkSync,
 } from 'node:fs';
-import { TURN_CALL_OFF_REASONS } from '../../shared/contracts/channel-prompt-port.js';
+import { TURN_CALL_OFF_REASONS } from '../../shared/contracts/turn-call-off.js';
 import { appendJsonLine } from '../jsonl.js';
 import { withCrossProcessWriteLock } from './cross-process-write-lock.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';

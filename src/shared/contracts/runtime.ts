@@ -1,7 +1,7 @@
 import type { ChannelType } from './channel-types.js';
 import type { TurnID } from './turn-contracts.js';
 import type { ChannelPrivacy } from './trust-contracts.js';
-import type { TurnCallOffReason } from './channel-prompt-port.js';
+import type { TurnCallOffReason } from './turn-call-off.js';
 import type { IcpConversationCorrelation } from './icp-autonomy.js';
 import type {
   ParentTurnContinuationStop,

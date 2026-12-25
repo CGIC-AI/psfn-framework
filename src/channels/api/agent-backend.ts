@@ -98,7 +98,7 @@ import {
   monotonicEpochNowMs,
 } from '../../shared/telemetry/turn-performance.js';
 import { createComponentLogger } from '../../shared/logger.js';
-import type { TurnCallOffReason } from '../../shared/contracts/channel-prompt-port.js';
+import type { TurnCallOffReason } from '../../shared/contracts/turn-call-off.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import type { RequestCapabilityVerifier } from '../../boundary/fleet-auth/request-capability.js';
 import {

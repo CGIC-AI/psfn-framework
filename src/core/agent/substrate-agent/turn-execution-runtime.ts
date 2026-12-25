@@ -89,7 +89,7 @@ import {
   UNFULFILLED_IMAGE_EDIT_REQUEST_CORRECTION,
 } from '../../../primitives/images/attachment-claim-guard.js';
 import { stripBareGeneratedImageFileNameLines } from '../../../primitives/images/delivery-selection.js';
-import { TURN_CALL_OFF_REASONS, type TurnCallOffReason } from '../../../shared/contracts/channel-prompt-port.js';
+import { TURN_CALL_OFF_REASONS, type TurnCallOffReason } from '../../../shared/contracts/turn-call-off.js';
 import { markBrokenOff } from '../../../shared/utils/broken-off.js';
 import { stripLeadingHistoryStamps } from '../../../shared/utils/history-stamp-hygiene.js';
 import {

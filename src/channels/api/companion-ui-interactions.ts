@@ -1,4 +1,4 @@
-import type { TurnCallOffReason } from '../../shared/contracts/channel-prompt-port.js';
+import type { TurnCallOffReason } from '../../shared/contracts/turn-call-off.js';
 /**
  * The prompt turns one Companion UI socket is running, by request id. Each
  * socket holds its own instance, so a turn is keyed by its owning socket as

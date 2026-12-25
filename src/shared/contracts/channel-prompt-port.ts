@@ -18,16 +18,8 @@ import type { PrecomputedNoReplyDisposition } from './participation-types.js';
  * in-flight turn it was dispatched with. Both are optional and additive: a
  * handler that ignores them behaves exactly as before.
  */
-/**
- * Why a turn was called off; the reason its signal aborts with. `withdrawn`:
- * nobody has heard or read any of the reply, because the person went on
- * speaking and a later turn answers everything at once.
- */
-export const TURN_CALL_OFF_REASONS = ['timeout', 'client_disconnected', 'withdrawn'] as const;
-export type TurnCallOffReason = typeof TURN_CALL_OFF_REASONS[number];
-
 export interface MessageHandlerOptions {
-  /** Calls this turn off whenever it aborts, also before a model runs; see {@link TurnCallOffReason}. */
+  /** Calls this turn off whenever it aborts, also before a model runs; its reasons are in turn-call-off.ts. */
   signal?: AbortSignal;
   cancellationId?: string;
   /** Authenticated scope already consumed by pre-dispatch intake screening. */

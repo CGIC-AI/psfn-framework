@@ -4,7 +4,7 @@ import type {
   CompanionUiAudioIngressSession,
 } from '../../boundary/gateway/companion-ui-audio-ingress.js';
 import type { CompanionUiAttachmentSnapshot } from '../../shared/contracts/browser-session-attachment.js';
-import type { TurnCallOffReason } from '../../shared/contracts/channel-prompt-port.js';
+import type { TurnCallOffReason } from '../../shared/contracts/turn-call-off.js';
 import {
   parseCompanionUiAudioChunk,
   parseCompanionUiAudioControlFrame,

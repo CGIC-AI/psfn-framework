@@ -657,6 +657,120 @@ describe('showing her body', () => {
   });
 });
 
+describe('saying how the screen shows her', () => {
+  const AVATAR_READY = { ...READY, capabilities: [...READY.capabilities, 'avatar'] };
+  const PHONE = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own' } as const;
+  const told = (socket: FakeSocket) => framesOf(socket).filter(frame => frame.type === 'session.configure').map(frame => frame.screen);
+
+  it('tells it while the page shows her, and only what is new', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['typed-1', 'typed-2'], AVATAR_READY);
+    client.setScreen(PHONE);
+    client.sendUserText('Can you hear me?');
+    expect(told(socket)).toEqual([]);
+    client.setBodyShown(true);
+    client.setScreen({ figure: 'own', light: 'day', backdrop: 'apartment', shot: 'half', form: 'phone' });
+    client.sendUserText('There you are.');
+    expect(told(socket)).toEqual([PHONE]);
+    client.setBodyShown(false);
+    client.setScreen({ ...PHONE, shot: 'full' });
+    client.setBodyShown(true);
+    expect(told(socket)).toEqual([PHONE, undefined, { ...PHONE, shot: 'full' }]);
+  });
+
+  it('tells an older gateway nothing: it would close the connection', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['typed-1']);
+    client.setBodyShown(true);
+    client.setScreen(PHONE);
+    client.sendUserText('Hello.');
+    expect(told(socket)).toEqual([undefined]);
+  });
+
+  it('leaves out whatever else the page knows, which the gateway would refuse', async () => {
+    const socket = new FakeSocket();
+    const store = new HubStreamStore(await connectClient(socket, [], AVATAR_READY));
+    store.setBodyShown(true);
+    const scene = { ...PHONE, quality: 'full' };
+    store.setScreen(scene);
+    expect(told(socket)).toEqual([undefined, PHONE]);
+  });
+
+  it('follows a hand on the picture with few frames, and ends with the last of it', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, [], AVATAR_READY);
+    client.setBodyShown(true);
+    socket.sent.length = 0;
+    vi.useFakeTimers();
+    try {
+      for (const shot of ['full', 'knees', 'half', 'bust'] as const) client.setScreen({ ...PHONE, shot });
+      expect(told(socket)).toEqual([{ ...PHONE, shot: 'full' }]);
+      vi.advanceTimersByTime(400);
+      expect(told(socket).slice(1)).toEqual([{ ...PHONE, shot: 'bust' }]);
+      client.setScreen({ ...PHONE, shot: 'face' });
+      client.setScreen({ ...PHONE, shot: 'bust' });
+      vi.advanceTimersByTime(10_000);
+      expect(told(socket)).toHaveLength(2);
+      client.setScreen(null);
+      expect(told(socket).slice(2)).toEqual([undefined]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tells it at once before a message, a touch and speech', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['typed-1', 'touch-1', 'mic-1'], AVATAR_READY);
+    client.setSpeechWanted('never');
+    client.setBodyShown(true);
+    client.setScreen(PHONE);
+    socket.sent.length = 0;
+    client.setScreen({ ...PHONE, light: 'night' });
+    client.sendUserText('Good night.');
+    client.setScreen({ ...PHONE, shot: 'face' });
+    client.sendTouchInteraction({ kind: 'headpat', region: 'head', count: 1, durationMs: 20 });
+    client.setScreen({ ...PHONE, shot: 'full' });
+    void client.pcmAudio.start();
+    expect(framesOf(socket).map(({ type, resource, screen }) => screen ?? resource ?? type)).toEqual([
+      { ...PHONE, light: 'night' }, 'conversation.interact',
+      { ...PHONE, shot: 'face' }, 'conversation.touch',
+      { ...PHONE, shot: 'full' }, 'audio.start',
+    ]);
+  });
+
+  it('tells it again after a reconnect, as soon as it knows that this gateway takes it', async () => {
+    const sockets = [new FakeSocket(), new FakeSocket(), new FakeSocket()];
+    const [first, second, older] = sockets as [FakeSocket, FakeSocket, FakeSocket];
+    const client = new CompanionGatewayClient({ url: 'wss://fleet.example.test/ws', webSocketFactory: () => sockets.shift()! });
+    client.setBodyShown(true);
+    client.setScreen(PHONE);
+    for (const [socket, ready] of [[first, AVATAR_READY], [second, AVATAR_READY], [older, READY]] as const) {
+      const connecting = client.connect();
+      socket.open();
+      expect(told(socket)).toEqual([undefined]);
+      socket.message(ready);
+      await connecting;
+      socket.serverClose(1006);
+    }
+    expect([first, second, older].map(told)).toEqual([[undefined, PHONE], [undefined, PHONE], [undefined]]);
+  });
+
+  it('is no news for the page itself', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, [], AVATAR_READY);
+    const sessions = vi.fn();
+    client.on('session', sessions);
+    client.setBodyShown(true);
+    client.setScreen(PHONE);
+    const shown = { ...AVATAR_READY, eventCapabilities: ['approvals.v2', 'embodiment.v1'] };
+    socket.message(shown);
+    socket.message(shown);
+    await flushAsyncMessage();
+    expect(sessions).toHaveBeenCalledTimes(1);
+    expect(socket.closeCalls).toEqual([]);
+  });
+});
+
 describe('CompanionGatewayClient', () => {
   it('distinguishes a server fault from a denial (psfn-framework-u42t5)', async () => {
     const socket = new FakeSocket();

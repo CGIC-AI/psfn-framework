@@ -14,6 +14,7 @@ import {
   parseCompanionUiAudioServerFrame,
   type CompanionUiAudioServerFrame,
 } from '../../../../src/shared/contracts/companion-ui-audio.js';
+import type { CompanionScreen } from '../../../../src/shared/contracts/companion-screen.js';
 import type {
   SatelliteHubClientEventMap,
   SatelliteHubConnectionState,
@@ -54,6 +55,8 @@ const SOCKET_CLOSING = 2;
 const SOCKET_CLOSED = 3;
 const DEFAULT_MAX_BUFFERED_AUDIO_BYTES = 1_048_576;
 const DEFAULT_MAX_PENDING_AUDIO_FRAMES = 32;
+/** Follows a hand on the picture closely enough, and is sparing with the 4,096 requests that the gateway takes on one socket. */
+const SCREEN_PAUSE_MS = 400;
 
 interface Deferred {
   readonly promise: Promise<void>;
@@ -139,6 +142,13 @@ export class CompanionGatewayClient {
   private ready = false;
   /** This page draws her body, and has a use for what it does. */
   private bodyShown = false;
+  /** How the page draws it. */
+  private screen: CompanionScreen | null = null;
+  /** An older gateway refuses a session that describes its screen. */
+  private takesScreen = false;
+  /** What this gateway knows of the screen, as JSON. */
+  private toldScreen = 'null';
+  private screenPause: ReturnType<typeof setTimeout> | undefined;
   private speechWanted: SpeechWanted = 'conversation';
   /** Somebody speaks to her, or waits for the answer to it. */
   private conversingAloud = false;
@@ -255,6 +265,8 @@ export class CompanionGatewayClient {
 
   private configure(socket: SatelliteHubWebSocketLike): void {
     this.unansweredConfigures += 1;
+    const screen = this.screenToTell();
+    this.toldScreen = JSON.stringify(screen);
     socket.send(JSON.stringify({
       schemaVersion: 1,
       type: 'session.configure',
@@ -265,6 +277,7 @@ export class CompanionGatewayClient {
         ...(this.bodyShown ? [COMPANION_EMBODIMENT_CAPABILITY] : []),
         ...(this.asksForSpeech() ? [COMPANION_UI_SPEECH_CAPABILITY] : []),
       ],
+      ...(screen ? { screen } : {}),
     }));
   }
 
@@ -276,6 +289,33 @@ export class CompanionGatewayClient {
     if (this.bodyShown === shown) return;
     this.bodyShown = shown;
     this.configureAgain();
+  }
+
+  /**
+   * Says how this page draws her body, or null when it has nothing to say. She knows it while she answers. Call it
+   * whenever anything about it changes: it is sent seldom, but always before the next thing the person says or does.
+   */
+  setScreen(screen: CompanionScreen | null): void {
+    // Field by field: with anything else in it the gateway closes the connection.
+    this.screen = screen && {
+      form: screen.form, shot: screen.shot, backdrop: screen.backdrop, light: screen.light, figure: screen.figure,
+    };
+    if (this.screenPause === undefined) this.tellScreen();
+  }
+
+  private screenToTell(): CompanionScreen | null {
+    return this.bodyShown && this.takesScreen ? this.screen : null;
+  }
+
+  private tellScreen(): void {
+    const { socket } = this;
+    if (socket?.readyState !== SOCKET_OPEN || JSON.stringify(this.screenToTell()) === this.toldScreen) return;
+    this.configure(socket);
+    globalThis.clearTimeout(this.screenPause);
+    this.screenPause = globalThis.setTimeout(() => {
+      this.screenPause = undefined;
+      this.tellScreen();
+    }, SCREEN_PAUSE_MS);
   }
 
   private asksForSpeech(): boolean {
@@ -317,6 +357,7 @@ export class CompanionGatewayClient {
     this.spokenTurn = null;
     this.awaitingWords = false;
     this.conversingAloud = false;
+    this.takesScreen = false;
     this.authorizedShardId = null;
     this.session = {};
   }
@@ -376,6 +417,7 @@ export class CompanionGatewayClient {
     };
     this.activeAudio = audio;
     if (this.speaks()) this.converseAloud(true);
+    this.tellScreen();
     try {
       socket.send(JSON.stringify({ schemaVersion: 1, type: 'audio.start', requestId }));
     } catch (error) {
@@ -603,6 +645,7 @@ export class CompanionGatewayClient {
       || this.activeAudio?.requestId === requestId) {
       throw this.emitLocalError('Companion request identifier is invalid', false);
     }
+    if (action === 'companion.interact') this.tellScreen();
     const frame = { schemaVersion: 1, requestId, action, resource, body };
     if (STREAMED_REPLY_RESOURCES.has(resource)
       && this.session.eventCapabilities?.includes(COMPANION_UI_REPLY_DELTAS_CAPABILITY)) {
@@ -639,6 +682,8 @@ export class CompanionGatewayClient {
       if (this.unansweredConfigures === 0) return this.failProtocol('Duplicate attachment-ready frame');
       this.unansweredConfigures -= 1;
       if (!this.ready) { this.applyReady(ready); return true; }
+      // So it is after each new description of the screen, and then nobody has to draw the page again.
+      if (ready.eventCapabilities.join() === this.session.eventCapabilities?.join()) return false;
       this.session = { ...this.session, eventCapabilities: [...ready.eventCapabilities] };
       this.emit('session', cloneGatewaySession(this.session));
       return false;
@@ -729,9 +774,11 @@ export class CompanionGatewayClient {
       eventCapabilities: [...ready.eventCapabilities],
       canListShards: ready.telemetryScopes.includes('status'),
     };
+    this.takesScreen = ready.capabilities.includes('avatar');
     this.ready = true;
     this.setState('ready');
     this.emit('session', cloneGatewaySession(this.session));
+    this.tellScreen();
   }
 
   private consumeAudioFrame(frame: CompanionUiAudioServerFrame): false {

@@ -36,6 +36,7 @@ import {
 import type { DeviceLocationSample } from '../geolocation.js';
 import { hydrateThreadHistory } from './thread-history.js';
 import { COMPANION_EMBODIMENT_CAPABILITY } from '../../../../src/shared/contracts/companion-relay.js';
+import type { CompanionScreen } from '../../../../src/shared/contracts/companion-screen.js';
 import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
 
 export type { VoicePlaybackState, CompletedUtterance } from '../audio/frame-reassembly.js';
@@ -189,6 +190,12 @@ export interface HubStreamState {
   emotion: EmotionSnapshotStreamEntry | null;
   /** Her last automatic expression and the last thing she chose to do, in the order they came. */
   movements: readonly EmbodimentActionPayload[];
+  /**
+   * The backdrop she picked last, and the light. A connection that comes back brings them again. The `id` of her
+   * decision tells whether the page has followed it already: the person may have picked something else since.
+   */
+  chosenBackdrop: { id: string; word: NonNullable<EmbodimentActionPayload['backdrop']> } | null;
+  chosenLight: { id: string; word: NonNullable<EmbodimentActionPayload['light']> } | null;
   /** Latest coordinate-free location resolution result from the Hub. */
   deviceLocation: DeviceLocationStreamStatus | null;
   voicePlayback: VoicePlaybackState;
@@ -224,6 +231,8 @@ export interface HubStreamClientLike {
   supportsDeviceLocation?(): boolean;
   /** Gateway transport only: this page shows her body, and wants its movements. */
   setBodyShown?(shown: boolean): void;
+  /** Gateway transport only: how this page shows her body. */
+  setScreen?(screen: CompanionScreen | null): void;
   /** Gateway transport only: which of her replies to this page should be read aloud. */
   setSpeechWanted?(wanted: SpeechWanted): void;
   refreshShards?(): void;
@@ -244,6 +253,10 @@ export interface HubStreamStoreOptions {
 
 const DEFAULT_PREVIEW_TIMEOUT_MS = 15_000;
 const PENDING_REPLY_REREAD_MS = 3_000;
+/** What a page knows of her body while it does not show it. */
+const NO_BODY: Pick<HubStreamState, 'movements' | 'chosenBackdrop' | 'chosenLight'> = {
+  movements: [], chosenBackdrop: null, chosenLight: null,
+};
 
 export function createInitialHubStreamState(at = new Date().toISOString()): HubStreamState {
   return {
@@ -262,7 +275,7 @@ export function createInitialHubStreamState(at = new Date().toISOString()): HubS
     artifactPreviews: {},
     toolActivity: [],
     emotion: null,
-    movements: [],
+    ...NO_BODY,
     deviceLocation: null,
     voicePlayback: createVoicePlaybackState(false),
     sequence: 0,
@@ -312,7 +325,7 @@ export function reduceHubStreamState(
       return {
         ...state,
         session: cloneSession(event.session) ?? null,
-        movements: receivesMovements(event.session) ? state.movements : [],
+        ...(receivesMovements(event.session) ? {} : NO_BODY),
         deviceLocation: authorityChanged ? null : state.deviceLocation,
         voicePlayback,
         ...(shardSelectionChanged ? {
@@ -519,6 +532,10 @@ export class HubStreamStore {
     this.client.setBodyShown?.(shown);
   }
 
+  setScreen(screen: CompanionScreen | null): void {
+    this.client.setScreen?.(screen);
+  }
+
   setSpeechWanted(wanted: SpeechWanted): void {
     this.client.setSpeechWanted?.(wanted);
   }
@@ -641,7 +658,7 @@ function applyConnectionState(
           // Drop stale companion affect on lost authority so the sprite falls
           // back to a neutral default rather than freezing a past expression.
           emotion: null,
-          movements: [],
+          ...NO_BODY,
           deviceLocation: null,
           voicePlayback: createVoicePlaybackState(
             false,
@@ -882,7 +899,13 @@ function applyInboundMessage(
       // Whatever was still on its way when the page stopped showing her is over by the time it does again.
       if (!receivesMovements(base.session)) return base;
       const { data } = message;
-      return { ...base, movements: [...base.movements.filter(({ provenance }) => provenance !== data.provenance), data] };
+      const { id, backdrop, light } = data;
+      return {
+        ...base,
+        movements: [...base.movements.filter(({ provenance }) => provenance !== data.provenance), data],
+        ...(backdrop ? { chosenBackdrop: { id, word: backdrop } } : {}),
+        ...(light ? { chosenLight: { id, word: light } } : {}),
+      };
     }
     case 'device.location.status':
       return {

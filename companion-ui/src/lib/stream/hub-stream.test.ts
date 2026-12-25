@@ -558,6 +558,28 @@ describe('hub stream reducer', () => {
     expect(ids([...watched, { type: 'client.state', at: '2026-06-17T00:00:02.000Z', event: { previous: 'ready', current: 'closed' } }])).toEqual([]);
   });
 
+  it('keeps her last backdrop and her last light, each with the decision it came from', () => {
+    const at = '2026-06-17T00:00:00.000Z';
+    const picks = (id: string, picture: { backdrop?: 'apartment' | 'studio'; light?: 'day' | 'night' }): HubStreamReducerEvent => ({
+      type: 'hub.inbound', at, event: { message: { type: 'embodiment.action', data: {
+        id, provenance: 'chosen', expression: 'neutral', intensity: 0, ...picture, holdMs: 500, timestamp: at,
+      } } },
+    });
+    const session = (...eventCapabilities: string[]): HubStreamReducerEvent => ({ type: 'client.session', session: { eventCapabilities }, at });
+    const picture = (events: HubStreamReducerEvent[]) => {
+      const { chosenBackdrop, chosenLight } = events.reduce(reduceHubStreamState, createInitialHubStreamState(at));
+      return [chosenBackdrop, chosenLight];
+    };
+
+    const watched = [
+      session('embodiment.v1'),
+      picks('both', { backdrop: 'studio', light: 'day' }), picks('dims it', { light: 'night' }), picks('waves', {}),
+    ];
+    expect(picture(watched)).toEqual([{ id: 'both', word: 'studio' }, { id: 'dims it', word: 'night' }]);
+    expect(picture([...watched, session('approvals.v2')])).toEqual([null, null]);
+    expect(picture([...watched, { type: 'client.state', at, event: { previous: 'ready', current: 'closed' } }])).toEqual([null, null]);
+  });
+
   it('clears emotion affect when connection authority is lost', () => {
     let state: HubStreamState = {
       ...createInitialHubStreamState('2026-06-17T00:00:00.000Z'),

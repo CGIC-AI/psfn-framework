@@ -1,5 +1,5 @@
 import { cloneMemory } from '../../../core/turns/snapshot.js';
-import type { MemoryStorePort } from '../memory-store-port.js';
+import type { MemoryStorePort, RecentMemoryText } from '../memory-store-port.js';
 import {
   memoryMatchesScopeQuery,
   type MemoryScopeQuery,
@@ -11,6 +11,7 @@ import {
   resolveMemoryRetrievalPolicy,
   type MemoryRetrievalPolicy,
 } from '../../../system/config/memory-retrieval-policy.js';
+import { resolveMemoriesByIds } from './memory-batch.js';
 import {
   clamp,
   tokenizeForExplicitMatch,
@@ -157,6 +158,46 @@ export function fuseHybridMemoryCandidates(input: {
   ));
 }
 
+/** Undefined when the memory shares too few words with the conversation. */
+function recentLexicalSimilarity(
+  memory: RecentMemoryText,
+  contextTokens: ReadonlySet<string>,
+  policy: MemoryRetrievalPolicy['lexicalAugment'],
+): number | undefined {
+  const memoryTokens = new Set([
+    ...tokenizeForExplicitMatch(memory.text),
+    ...memory.tags.flatMap(tag => tokenizeForExplicitMatch(tag)),
+  ]);
+  let overlap = 0;
+  let longOverlap = false;
+  for (const token of memoryTokens) {
+    if (!contextTokens.has(token)) continue;
+    overlap++;
+    if (token.length >= LONG_TOKEN_CHARS) {
+      longOverlap = true;
+    }
+  }
+  if (overlap < policy.minOverlap || !longOverlap) return undefined;
+
+  const calibratedBase = clamp(
+    policy.baseSimilarity * LEXICAL_AUGMENT_BASE_SCALE,
+    LEXICAL_AUGMENT_BASE_LOW,
+    LEXICAL_AUGMENT_BASE_HIGH,
+  );
+  const overlapWeight = Math.min(LEXICAL_AUGMENT_OVERLAP_CEILING, overlap * LEXICAL_AUGMENT_OVERLAP_STEP);
+  const salienceWeight = clamp(memory.salience, ZERO_UNIT, ONE_UNIT) * LEXICAL_AUGMENT_SALIENCE_WEIGHT;
+  const importanceWeight = clamp(memory.importance, ZERO_UNIT, ONE_UNIT) * LEXICAL_AUGMENT_IMPORTANCE_WEIGHT;
+  return Math.min(
+    LEXICAL_AUGMENT_SIMILARITY_CEILING,
+    calibratedBase + overlapWeight + salienceWeight + importanceWeight,
+  );
+}
+
+/**
+ * The best of the recent memories that share words with the conversation. Only
+ * the compared part of the recent memories is read; the few chosen ones are
+ * loaded by id, and one that is gone by then is not replaced.
+ */
 export async function collectRecentLexicalMemoryCandidates(input: {
   memoryStore: MemoryStorePort;
   contextText: string;
@@ -166,68 +207,32 @@ export async function collectRecentLexicalMemoryCandidates(input: {
 }): Promise<RetrievedMemoryCandidate[]> {
   const contextTokens = new Set(tokenizeForExplicitMatch(input.contextText));
   if (contextTokens.size === 0) return [];
-  const policy = resolveMemoryRetrievalPolicy(input.memoryRetrievalPolicy);
+  const policy = resolveMemoryRetrievalPolicy(input.memoryRetrievalPolicy).lexicalAugment;
 
-  const candidates: RetrievedMemoryCandidate[] = [];
-  let scanned = 0;
-  while (scanned < policy.lexicalAugment.maxScan) {
-    const pageLimit = Math.min(
-      policy.lexicalAugment.pageSize,
-      policy.lexicalAugment.maxScan - scanned,
-    );
-    const recentMemories = (await input.memoryStore.listActiveMemories({
-      limit: pageLimit,
-      offset: scanned,
-    })).slice(0, pageLimit);
-    for (const memory of recentMemories) {
-      if (input.existingIds.has(memory.id)) continue;
-      if (isInternalMemoryArtifact(memory)) continue;
-      if (input.scopeQuery?.mode === 'only' && !memoryMatchesScopeQuery(memory, input.scopeQuery)) {
-        continue;
-      }
-
-      const memoryTokens = new Set([
-        ...tokenizeForExplicitMatch(memory.text),
-        ...memory.tags.flatMap(tag => tokenizeForExplicitMatch(tag)),
-      ]);
-      let overlap = 0;
-      let longOverlap = false;
-      for (const token of contextTokens) {
-        if (!memoryTokens.has(token)) continue;
-        overlap++;
-        if (token.length >= LONG_TOKEN_CHARS) {
-          longOverlap = true;
-        }
-      }
-      if (overlap < policy.lexicalAugment.minOverlap || !longOverlap) continue;
-
-      const calibratedBase = clamp(
-        policy.lexicalAugment.baseSimilarity * LEXICAL_AUGMENT_BASE_SCALE,
-        LEXICAL_AUGMENT_BASE_LOW,
-        LEXICAL_AUGMENT_BASE_HIGH,
-      );
-      const overlapWeight = Math.min(LEXICAL_AUGMENT_OVERLAP_CEILING, overlap * LEXICAL_AUGMENT_OVERLAP_STEP);
-      const salienceWeight = clamp(memory.salience, ZERO_UNIT, ONE_UNIT) * LEXICAL_AUGMENT_SALIENCE_WEIGHT;
-      const importanceWeight = clamp(memory.importance, ZERO_UNIT, ONE_UNIT) * LEXICAL_AUGMENT_IMPORTANCE_WEIGHT;
-      const similarity = Math.min(
-        LEXICAL_AUGMENT_SIMILARITY_CEILING,
-        calibratedBase + overlapWeight + salienceWeight + importanceWeight,
-      );
-      candidates.push({
-        ...cloneMemory(memory),
-        similarity,
-        retrievalChannel: 'lexical_augment',
-      });
+  const matches: Array<{ id: string; similarity: number; extractedAt: number }> = [];
+  for (const memory of await input.memoryStore.listRecentMemoryTexts(policy.maxScan)) {
+    if (input.existingIds.has(memory.id)) continue;
+    if (isInternalMemoryArtifact(memory)) continue;
+    if (input.scopeQuery?.mode === 'only' && !memoryMatchesScopeQuery(memory, input.scopeQuery)) {
+      continue;
     }
-
-    scanned += recentMemories.length;
-    if (recentMemories.length < pageLimit) break;
+    const similarity = recentLexicalSimilarity(memory, contextTokens, policy);
+    if (similarity !== undefined) {
+      matches.push({ id: memory.id, similarity, extractedAt: memory.extractedAt });
+    }
   }
 
-  return candidates
+  const similarityById = new Map(matches
     .sort((left, right) => (
       right.similarity - left.similarity
       || right.extractedAt - left.extractedAt
     ))
-    .slice(0, policy.lexicalAugment.selectedLimit);
+    .slice(0, policy.selectedLimit)
+    .map(match => [match.id, match.similarity]));
+  const chosen = await resolveMemoriesByIds(input.memoryStore, [...similarityById.keys()]);
+  return chosen.map(memory => ({
+    ...cloneMemory(memory),
+    similarity: similarityById.get(memory.id)!,
+    retrievalChannel: 'lexical_augment',
+  }));
 }

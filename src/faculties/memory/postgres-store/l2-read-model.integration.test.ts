@@ -5,7 +5,9 @@ import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../../test-support/postgres-test-harness.js';
+import { toRecentMemoryText } from '../../../test-support/active-memory-pages.js';
 import { createPostgresMemoryStoreFromPool } from '../postgres-store.js';
+import { createSubjectAuthorizedMemoryStore } from '../subject-authorized-store.js';
 import type { MemoryScopeQuery, PurrMemory } from '../types.js';
 import { normalizeMemoryScopeQuery } from '../types.js';
 import type { MemoryStorePort } from '../memory-store-port.js';
@@ -352,6 +354,35 @@ describe('PostgresL2ReadModel query-time reads (ufgwv)', () => {
             .toEqual(expected.map(memory => [memory.id, memory.similarity]));
         }
       }
+    });
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('reads the recent texts in one statement, in the order and under the authorization of the list', async () => {
+    await withRecordingPool(async ({ pool, statements }) => {
+      const raw = await createPostgresMemoryStoreFromPool(pool, 4);
+      await seed(raw, fixture().map(memory => (
+        memory.contactId ? { ...memory, provenance: { subjectContactId: memory.contactId } } : memory
+      )));
+      // A memory of a type this release cannot read is not shown and takes no place within the limit.
+      await pool.query(`UPDATE l2_memories SET type = 'unsupported_fixture_type' WHERE id = 'm08c'`);
+
+      const viewer = createSubjectAuthorizedMemoryStore(raw, { viewerContactId: 'contact-a' });
+      for (const [store, expected] of [
+        [raw, ['m11f', 'm09d', 'm07b', 'm06a', 'm05f', 'm04e', 'm03d', 'm02c', 'm01b', 'm00a']],
+        [viewer, ['m04e', 'm00a']],
+      ] as const) {
+        const listed = await store.listActiveMemories({ limit: 50 });
+        expect(ids(listed)).toEqual(expected);
+        for (const limit of [1, 3, 2_048]) {
+          statements.length = 0;
+          expect(await store.listRecentMemoryTexts(limit)).toEqual(listed.slice(0, limit).map(toRecentMemoryText));
+          expect(statements).toHaveLength(1);
+        }
+      }
+
+      await raw.runInTransaction(async () => {
+        await expect(viewer.listRecentMemoryTexts(50)).rejects.toThrow('inside a memory-store transaction');
+      });
     });
   }, INTEGRATION_TIMEOUT_MS);
 

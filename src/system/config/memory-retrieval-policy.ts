@@ -62,6 +62,7 @@ export interface MemoryRetrievalPolicy {
   };
   nonTemporalRecencyFloor: number;
   lexicalAugment: {
+    /** Without effect since the scan is one read of `maxScan`; still accepted because owner files name it. */
     pageSize: number;
     maxScan: number;
     selectedLimit: number;

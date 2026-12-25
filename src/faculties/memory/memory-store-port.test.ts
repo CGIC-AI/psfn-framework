@@ -22,12 +22,14 @@ import {
   type MemoryStoreStats,
   type MemoryStoreUpdatePatch,
   type MemoryUndoSoftDeleteOptions,
+  type RecentMemoryText,
   type ScratchpadAddResult,
   type ScratchpadEntry,
   type ScratchpadEntryCreateOptions,
   type ScratchpadEntryReplaceOptions,
   createMemoryStorePort,
 } from './memory-store-port.js';
+import { toRecentMemoryText } from '../../test-support/active-memory-pages.js';
 import { isInternalMemoryArtifact } from './internal-artifacts.js';
 import { MemoryRetriever } from './retrieval.js';
 import { MemoryWriter } from './writer.js';
@@ -152,6 +154,10 @@ class InMemoryMemoryStorePort implements MemoryStorePort {
     const offset = options.offset ?? 0;
     const limit = options.limit ?? 50;
     return this.getAllActiveMemories().slice(offset, offset + limit);
+  }
+
+  listRecentMemoryTexts(limit: number): RecentMemoryText[] {
+    return this.listActiveMemories({ limit }).map(toRecentMemoryText);
   }
 
   listAdminMemories(options: MemoryAdminListOptions = {}): MemoryAdminListResult {

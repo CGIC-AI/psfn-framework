@@ -4,10 +4,14 @@ import type {
   MemorySubjectAdminQuery,
   MemorySubjectAdminResult,
 } from '../memory-store-port.js';
+import { READABLE_PERSISTED_MEMORY_TYPES } from '../types.js';
 import {
+  RECENT_MEMORY_TEXT_COLUMNS,
   type AdminMemoryPrivacyAggregateRow,
   type MemoryRow,
+  type RecentMemoryTextRow,
   type SensitivityCountRow,
+  fromRecentMemoryTextRow,
   tryFromMemoryRow,
   parsePgNumber,
 } from './rows.js';
@@ -127,6 +131,7 @@ function assertAdminActionMatchesSelector(input: MemorySubjectAdminQuery): void 
       case 'channel_prefix':
       case 'contact_filter':
       case 'recently_accessed':
+      case 'recent_texts':
         return ['list'] as const;
       case 'privacy_summary':
       case 'admin_stats':
@@ -298,6 +303,29 @@ async function queryRecentlyAccessed(
   );
 }
 
+async function queryRecentTexts(
+  pool: Pool,
+  input: MemorySubjectAdminQuery,
+  limit: number,
+): Promise<MemorySubjectAdminResult> {
+  const { where, values } = appendAuthorizationPredicate(
+    input,
+    [READABLE_PERSISTED_MEMORY_TYPES],
+    ['memory.type = ANY($1::text[])'],
+  );
+  const { rows } = await pool.query<RecentMemoryTextRow>(
+    `
+    SELECT ${RECENT_MEMORY_TEXT_COLUMNS}
+    FROM l2_memories memory
+    WHERE ${where}
+    ORDER BY memory.extracted_at DESC, memory.id DESC
+    LIMIT $${values.length + 1}
+  `,
+    [...values, clampLimit(limit, 50, 1, 100_000)],
+  );
+  return { kind: 'recent_texts', texts: rows.map(fromRecentMemoryTextRow) };
+}
+
 async function queryPrivacySummary(
   pool: Pool,
   input: MemorySubjectAdminQuery,
@@ -403,6 +431,8 @@ export async function queryAuthorizedMemorySubjectAdmin(
       return await queryContactFilter(pool, input, input.selector.contactId, input.selector.limit);
     case 'recently_accessed':
       return await queryRecentlyAccessed(pool, input, input.selector.limit);
+    case 'recent_texts':
+      return await queryRecentTexts(pool, input, input.selector.limit);
     case 'privacy_summary':
       return await queryPrivacySummary(pool, input);
     case 'admin_stats':

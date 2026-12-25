@@ -6,6 +6,7 @@ import { INTAKE_FIREWALL_OFF_SELF_AUTHORED_MUTATION_RUNTIME } from '../../core/s
 import { MemoryRetriever } from '../../faculties/memory/retrieval.js';
 import type { MemoryAccess, MemoryStorePort } from '../../faculties/memory/memory-store-port.js';
 import type { PurrMemory } from '../../faculties/memory/types.js';
+import { recentMemoryTexts } from '../../test-support/active-memory-pages.js';
 import { createTestPostgresContactStore } from '../../test-support/postgres-contact-store.js';
 import {
   evaluateMemoryPolicy,
@@ -66,7 +67,8 @@ function makeMockStore(memories: ScenarioMemory[]): MemoryStorePort {
     getMemoriesByContact: vi.fn().mockReturnValue([]),
     getMemoriesByChannel: vi.fn().mockReturnValue([]),
     getAllActiveMemories: vi.fn().mockReturnValue(memories),
-    listActiveMemories: vi.fn().mockResolvedValue(memories),
+    listRecentMemoryTexts: vi.fn(recentMemoryTexts(() => memories)),
+    getByIds: vi.fn(async (ids: readonly string[]) => memories.filter(memory => ids.includes(memory.id))),
   } as unknown as MemoryStorePort;
 }
 

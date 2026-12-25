@@ -14,8 +14,6 @@ import {
 import { MemoryWriter } from './writer.js';
 import { buildHighImpactLowConfidenceReviewInput } from './maintenance-review.js';
 import { SalienceDecay } from './decay.js';
-import { collectRecentLexicalMemoryCandidates } from './retrieval/candidates.js';
-import { createDefaultMemoryRetrievalPolicy } from '../../system/config/memory-retrieval-policy.js';
 
 const postgresMocks = vi.hoisted(() => {
   const activePool: FakeMemoryPool | null = null;
@@ -299,6 +297,9 @@ class FakeMemoryPool {
     if (normalized.includes('order by memory.extracted_at desc, memory.id asc limit $1')) {
       return result([...active].sort((left, right) => Number(right.extracted_at) - Number(left.extracted_at)
         || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)).slice(0, Number(values[0])));
+    }
+    if (normalized.includes('order by memory.extracted_at desc, memory.id desc limit $1')) {
+      return result([...active].sort(newestFirst).slice(0, Number(values[0])));
     }
     if (normalized.includes('order by memory.last_accessed desc, memory.extracted_at desc, memory.id desc limit $1')) {
       // Internal-artifact exclusion is covered against real Postgres.
@@ -1049,46 +1050,6 @@ describe('postgres memory store unit coverage', () => {
     const searchSql = pool.clients.flatMap(client => client.statements)
       .find(sql => sql.includes('1 - (embedding <=> $1::vector) as similarity'));
     expect(searchSql).toMatch(/scope_ref_kind = \$3.*scope_ref_id = \$4.*order by.*limit \$5/);
-  });
-
-  it('paginates lexical augmentation across deterministic Postgres extracted-at ordering', async () => {
-    const pool = new FakeMemoryPool();
-    const baseExtractedAt = 1_800_000_000_000;
-    for (let index = 129; index >= 0; index -= 1) {
-      const memory = makeMemory(`lexical-order-${index}`, index === 110
-        ? 'Greenhouse irrigation schedule needs careful recalibrating'
-        : `Unrelated archived record number ${index}`, {
-        extractedAt: baseExtractedAt - index,
-        lastAccessed: baseExtractedAt - index,
-      });
-      pool.memories.set(memory.id, makeMemoryRow(memory));
-    }
-    postgresMocks.activePool = pool;
-    const store = await createPostgresMemoryStore('postgres://unused', 4);
-    const listSpy = vi.spyOn(store, 'listActiveMemories');
-    const policy = createDefaultMemoryRetrievalPolicy();
-    policy.lexicalAugment = {
-      pageSize: 50,
-      maxScan: 120,
-      selectedLimit: 12,
-      minOverlap: 2,
-      baseSimilarity: 0.62,
-    };
-
-    const candidates = await collectRecentLexicalMemoryCandidates({
-      memoryStore: store,
-      contextText: 'greenhouse irrigation schedule recalibrating',
-      existingIds: new Set(),
-      scopeQuery: undefined,
-      memoryRetrievalPolicy: policy,
-    });
-
-    expect(candidates.map(candidate => candidate.id)).toContain('lexical-order-110');
-    expect(listSpy.mock.calls.map(([options]) => options)).toEqual([
-      { limit: 50, offset: 0 },
-      { limit: 50, offset: 50 },
-      { limit: 20, offset: 100 },
-    ]);
   });
 
   it('filters active memory windows by scope before the bounded result limit', async () => {

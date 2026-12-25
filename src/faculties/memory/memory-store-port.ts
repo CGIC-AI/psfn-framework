@@ -224,6 +224,12 @@ export interface MemoryMaintenanceDiagnosticsOptions {
 
 export type MemorySearchResult = PurrMemory & { similarity: number };
 
+/** What a word search over the recent memories compares; the rest of a memory is loaded only when it matches. */
+export type RecentMemoryText = Pick<
+  PurrMemory,
+  'id' | 'text' | 'tags' | 'sourceRef' | 'scopeRef' | 'scopeTags' | 'salience' | 'importance' | 'extractedAt'
+>;
+
 /**
  * Explicit authorization stance every caller of the raw `searchByEmbedding`
  * path must declare. There is no default: a call cannot silently pick a stance.
@@ -285,6 +291,7 @@ export type MemorySubjectAdminSelector =
   | { kind: 'channel_prefix'; channelId: string; limit: number }
   | { kind: 'contact_filter'; contactId: string; limit: number }
   | { kind: 'recently_accessed'; limit: number }
+  | { kind: 'recent_texts'; limit: number }
   | { kind: 'privacy_summary' }
   | { kind: 'stats' };
 
@@ -300,6 +307,7 @@ export type MemorySubjectAdminResult =
     total: number;
     withheldBySubjectAuthorizationCount?: number;
   }
+  | { kind: 'recent_texts'; texts: RecentMemoryText[] }
   | { kind: 'privacy_summary'; privacySummary: MemoryAdminPrivacySummary }
   | { kind: 'stats'; stats: MemoryStoreStats };
 
@@ -581,6 +589,8 @@ interface MemoryStorePortBackend extends ScratchpadProvider {
   getAllActiveMemories(limit?: number): Awaitable<PurrMemory[]>;
   listMemories(options?: MemoryListOptions): Awaitable<PurrMemory[]>;
   listActiveMemories(options?: ActiveMemoryListOptions): Awaitable<PurrMemory[]>;
+  /** The newest `limit` active memories in the order of {@link listActiveMemories}, all of them in one read. */
+  listRecentMemoryTexts(limit: number): Awaitable<RecentMemoryText[]>;
   listActiveMemoriesInWindow?(options: ActiveMemoryWindowOptions): Awaitable<ActiveMemoryWindowResult>;
   listAdminMemories(options?: MemoryAdminListOptions): Awaitable<MemoryAdminListResult>;
   getAdminMemoryPrivacySummary(): Awaitable<MemoryAdminPrivacySummary>;
@@ -715,6 +725,8 @@ export interface MemoryStorePort extends ScratchpadProvider {
   getAllActiveMemories(limit?: number): Promise<PurrMemory[]>;
   listMemories(options?: MemoryListOptions): Promise<PurrMemory[]>;
   listActiveMemories(options?: ActiveMemoryListOptions): Promise<PurrMemory[]>;
+  /** See MemoryStorePortBackend.listRecentMemoryTexts. */
+  listRecentMemoryTexts(limit: number): Promise<RecentMemoryText[]>;
   listActiveMemoriesInWindow?(options: ActiveMemoryWindowOptions): Promise<ActiveMemoryWindowResult>;
   listAdminMemories(options?: MemoryAdminListOptions): Promise<MemoryAdminListResult>;
   getAdminMemoryPrivacySummary(): Promise<MemoryAdminPrivacySummary>;
@@ -842,6 +854,7 @@ export function createMemoryStorePort(store: MemoryStorePortBackend): MemoryStor
     getAllActiveMemories: async (limit) => await store.getAllActiveMemories(limit),
     listMemories: async (options) => await store.listMemories(options),
     listActiveMemories: async (options) => await store.listActiveMemories(options),
+    listRecentMemoryTexts: async (limit) => await store.listRecentMemoryTexts(limit),
     ...(store.listActiveMemoriesInWindow
       ? {
         listActiveMemoriesInWindow: async (options) => (

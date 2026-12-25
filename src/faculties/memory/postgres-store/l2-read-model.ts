@@ -5,6 +5,7 @@ import type {
   ActiveMemoryListOptions,
   MemoryListOptions,
   MemoryStoreStats,
+  RecentMemoryText,
 } from '../memory-store-port.js';
 import {
   READABLE_PERSISTED_MEMORY_TYPES,
@@ -13,8 +14,13 @@ import {
   type MemoryScopeQuery,
   type PurrMemory,
 } from '../types.js';
-import type { CountRow, MemoryRow } from './rows.js';
-import { parsePgNumber, tryFromMemoryRow } from './rows.js';
+import type { CountRow, MemoryRow, RecentMemoryTextRow } from './rows.js';
+import {
+  RECENT_MEMORY_TEXT_COLUMNS,
+  fromRecentMemoryTextRow,
+  parsePgNumber,
+  tryFromMemoryRow,
+} from './rows.js';
 import { clampLimit, lexicalScore } from './utils.js';
 import { MEMORY_SUBJECT_METADATA_SELECT_COLUMNS } from './subject-queries.js';
 import { INTERNAL_ARTIFACT_EXCLUSION_SQL } from './internal-artifact-sql.js';
@@ -90,20 +96,30 @@ export class PostgresL2ReadModel {
     return await queryRows<T>(this.ctx.pool, text, values);
   }
 
-  private async selectMemories(
+  private async selectRows<T extends QueryResultRow>(
+    columns: string,
     where: string,
     values: readonly unknown[],
     tail: string,
-  ): Promise<PurrMemory[]> {
+  ): Promise<T[]> {
     const typeParameter = `$${values.length + 1}`;
-    const rows = await this.read<MemoryRow>(`
-      SELECT ${MEMORY_SUBJECT_METADATA_SELECT_COLUMNS}
+    return await this.read<T>(`
+      SELECT ${columns}
       FROM l2_memories memory
       WHERE memory.type = ANY(${typeParameter}::text[])
         AND ${where}
       ${tail}
     `, [...values, READABLE_PERSISTED_MEMORY_TYPES]);
-    return decodeRows(rows);
+  }
+
+  private async selectMemories(
+    where: string,
+    values: readonly unknown[],
+    tail: string,
+  ): Promise<PurrMemory[]> {
+    return decodeRows(
+      await this.selectRows<MemoryRow>(MEMORY_SUBJECT_METADATA_SELECT_COLUMNS, where, values, tail),
+    );
   }
 
   async getById(id: string): Promise<PurrMemory | undefined> {
@@ -161,6 +177,16 @@ export class PostgresL2ReadModel {
       values,
       'ORDER BY memory.extracted_at DESC, memory.id DESC OFFSET $1 LIMIT $2',
     );
+  }
+
+  async listRecentMemoryTexts(limit: number): Promise<RecentMemoryText[]> {
+    const rows = await this.selectRows<RecentMemoryTextRow>(
+      RECENT_MEMORY_TEXT_COLUMNS,
+      ACTIVE,
+      [sqlRowLimit(limit, 'listRecentMemoryTexts')],
+      'ORDER BY memory.extracted_at DESC, memory.id DESC LIMIT $1',
+    );
+    return rows.map(fromRecentMemoryTextRow);
   }
 
   async getAllActiveMemories(limit: number): Promise<PurrMemory[]> {

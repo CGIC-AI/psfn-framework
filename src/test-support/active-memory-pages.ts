@@ -1,4 +1,4 @@
-import type { ActiveMemoryListOptions } from '../faculties/memory/memory-store-port.js';
+import type { ActiveMemoryListOptions, RecentMemoryText } from '../faculties/memory/memory-store-port.js';
 import type { PurrMemory } from '../faculties/memory/types.js';
 
 /**
@@ -21,6 +21,30 @@ export function keysetActiveMemoryPages(
       .sort((left, right) => right.extractedAt - left.extractedAt || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0))
       .slice(options.offset ?? 0, (options.offset ?? 0) + limit);
   };
+}
+
+/** The part of a memory a `listRecentMemoryTexts` double may show, so that no test leans on the rest. */
+export function toRecentMemoryText(memory: PurrMemory): RecentMemoryText {
+  const { id, text, tags, sourceRef, scopeRef, scopeTags, salience, importance, extractedAt } = memory;
+  return {
+    id,
+    text,
+    tags,
+    sourceRef,
+    ...(scopeRef ? { scopeRef } : {}),
+    ...(scopeTags ? { scopeTags } : {}),
+    salience,
+    importance,
+    extractedAt,
+  };
+}
+
+/** A `listRecentMemoryTexts` double over the same corpus and order as {@link keysetActiveMemoryPages}. */
+export function recentMemoryTexts(
+  source: () => readonly PurrMemory[],
+): (limit: number) => Promise<RecentMemoryText[]> {
+  const pages = keysetActiveMemoryPages(source);
+  return async limit => (await pages({ limit })).map(toRecentMemoryText);
 }
 
 /** A `getRecentlyAccessedMemories` double: lastAccessed DESC over active memories. */

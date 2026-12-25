@@ -42,6 +42,7 @@ import type {
   MemoryStoreUpdateOptions,
   MemoryPatchEvent,
   MemoryUndoSoftDeleteOptions,
+  RecentMemoryText,
   ScratchpadAddResult,
   ScratchpadEntry,
   ScratchpadEntryCreateOptions,
@@ -689,6 +690,10 @@ class PostgresMemoryStore implements PostgresMemoryStorePort {
 
   async listActiveMemories(options: ActiveMemoryListOptions = {}): Promise<PurrMemory[]> {
     return await this.readModel.listActiveMemories(options);
+  }
+
+  async listRecentMemoryTexts(limit: number): Promise<RecentMemoryText[]> {
+    return await this.readModel.listRecentMemoryTexts(limit);
   }
 
   async listActiveMemoriesInWindow(

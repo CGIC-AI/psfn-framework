@@ -185,6 +185,18 @@ describe('cost of one memory search', () => {
     expect(await splits(36)).toBe(await splits(3));
   });
 
+  it('asks the store equally often for few and for many memories', async () => {
+    const questions = async (memoryCount: number): Promise<string[]> => {
+      const store = makeStore(...numbered(memoryCount, 'memory').map(id => makeMemory(id)));
+      const rows = vi.spyOn(store, 'queryAuthorizedMemorySubjects');
+      const slices = vi.spyOn(store, 'aggregateAuthorizedMemorySubjects');
+      await refresh(makeRetriever({ store }), 'which lantern does the lighthouse keeper like best in the harbour');
+      return [...rows.mock.calls, ...slices.mock.calls].map(([input]) => input.selector.kind);
+    };
+
+    expect(await questions(600)).toEqual(await questions(80));
+  });
+
   it('looks up the retired conversations once per phase, whatever it finds', async () => {
     const reads = { list: 0, single: 0 };
     const filter: MemorySessionQuarantineFilter = {

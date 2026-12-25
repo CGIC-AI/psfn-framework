@@ -652,7 +652,10 @@ other modes. What only records or observes runs beside the work
   relaxes what would be enforced, so in shadow nobody asks for it.
 - **Skills and wiki pages are used at once.** Their admission (is there a receipt
   for these exact bytes, and if not, a scan) follows, one document after the
-  other. Whatever it finds, or if it fails, no skill and no page is hidden.
+  other. Whatever it finds, or if it fails, no skill and no page is hidden. The
+  context manifest names the hash of a page only once there is a receipt for it.
+  A page that another process has changed, the Garden for example, is admitted
+  when the companion reads it, or at the next start.
 - **Delivery records** of an egress, a denied one included, are written after the
   decision. The decision itself does not change.
 - **Pictures**, those of a message as well as a look through the world camera, are

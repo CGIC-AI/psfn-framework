@@ -1,20 +1,32 @@
 import { fromPartial } from '@total-typescript/shoehorn';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createUserContinuityPort } from '../../core/session/cross-channel-continuity-port.js';
 import type { SessionEntry } from '../../core/session/types.js';
+import type { ChannelPrivacy } from '../../system/trust/context-envelope.js';
 import {
   conversationOf,
   createTwoChannelWorld,
+  type DiscordMessageOptions,
   MIRROR_NOTES,
   ROBIN_ON_DISCORD,
   ROBIN_SIGNED_IN,
   ROBINS_MESSAGES,
   ROBINS_THREAD,
   type TwoChannelWorld,
+  writeOldLine,
 } from './own-conversation.test-support.js';
 
 vi.mock('discord.js', async importOriginal => (
   (await import('../../test-support/discord-without-network.js')).discordWithoutNetwork(importOriginal)
 ));
+
+const SAM = { authorId: '100000000000000005', authorName: 'Sam' };
+/** A server room; what is said in it is seen by everybody who was invited. */
+const ROOM: DiscordMessageOptions = { channelId: '210000000000000003', guildId: '220000000000000001' };
+const MIXED_ROOM: DiscordMessageOptions = { ...ROOM, channelId: '210000000000000004' };
+
+/** Robin on a third platform: the number of the account is also the number of its private chat. */
+const TELEGRAM = { userId: '500000005', privateChat: 'telegram:500000005', room: 'telegram:-100600000006' };
 
 let world: TwoChannelWorld;
 
@@ -145,6 +157,155 @@ describe('the app and the private messages of one person', () => {
       ['assistant', 'I hear you.'],
       ['user', 'back on my phone'],
     ]);
+  });
+
+  it('tell her every line once, however many ways lead to it', async () => {
+    world = await createTwoChannelWorld({ config: MIRROR_NOTES });
+    const { sessionManager, sessionStore } = world.harness;
+    // As when both channels are listed in channels.json: each prompt has a block about the other channels.
+    sessionManager.crossChannelContinuity = createUserContinuityPort(
+      sessionManager.continuityStore, (...range) => sessionStore.getEntriesInRange(...range), () => true,
+    );
+    // Apart at first, so that each side keeps a mirror note of the other.
+    await world.onDiscord('the kettle is on');
+    await world.inTheApp('conversation.interact', { content: 'I am in the app now' });
+    await world.onDiscord('back on my phone');
+    await bondDiscord();
+    await world.inTheApp('conversation.interact', { content: 'and here again' });
+    await world.onDiscord('good night');
+
+    for (const request of world.wire.slice(-2)) {
+      const prompt = JSON.stringify(request.messages);
+      expect(prompt).toContain('<cross_channel_continuity');
+      expect(prompt).not.toContain('Mirror note');
+      for (const said of ['the kettle is on', 'I am in the app now', 'back on my phone', 'and here again']) {
+        expect(prompt.split(said), said).toHaveLength(2);
+      }
+    }
+  });
+
+  it('stay one conversation however much is said in one of them', async () => {
+    world = await createTwoChannelWorld();
+    await bondDiscord();
+    await world.onDiscord('the kettle is on');
+    for (let line = 1; line <= 25; line += 1) {
+      await world.inTheApp('conversation.interact', { content: `line ${line}` });
+    }
+    expect(conversationOf(world.wire.at(-1))[0]).toEqual(['user', '[via Discord] the kettle is on']);
+  });
+
+  it('stay one conversation beside her rooms, and no private line reaches one', async () => {
+    world = await createTwoChannelWorld({ config: MIRROR_NOTES });
+    await bondDiscord();
+    await world.onDiscord('alone in the room', ROOM);
+    await world.onDiscord('hello Sam', MIXED_ROOM);
+    await world.onDiscord('hello Robin', { ...MIXED_ROOM, ...SAM });
+    await world.onDiscord('the kettle is on');
+    await world.inTheApp('conversation.interact', { content: 'I am in the app now' });
+    expect(conversationOf(world.wire.at(-1))).toEqual([
+      ['user', '[via Discord] alone in the room'],
+      ['assistant', 'I hear you.'],
+      ['user', '[via Discord] the kettle is on'],
+      ['assistant', 'I hear you.'],
+      ['user', 'I am in the app now'],
+    ]);
+
+    await world.onDiscord('the room again', ROOM);
+    expect(conversationOf(world.wire.at(-1))).toEqual([
+      ['user', expect.stringMatching(/^Robin .*: alone in the room$/)],
+      ['assistant', 'I hear you.'],
+      ['user', expect.stringMatching(/^Robin .*: the room again$/)],
+    ]);
+    await world.onDiscord('and the other one', MIXED_ROOM);
+    expect(JSON.stringify(world.wire.at(-1))).not.toMatch(/kettle|in the app now|alone in the room/);
+  });
+
+  it('show nothing of what the owner has reset', async () => {
+    world = await createTwoChannelWorld();
+    const { sessionManager } = world.harness;
+    await bondDiscord();
+    await world.onDiscord('before the reset');
+    await world.inTheApp('conversation.interact', { content: 'in the app before the reset' });
+    for (const sourceChannelId of [ROBINS_MESSAGES, ROBINS_THREAD]) {
+      sessionManager.resetSourceChannelSession({ sourceChannelId, reason: 'a fresh start' });
+    }
+
+    await world.inTheApp('conversation.interact', { content: 'are you there?' });
+    expect(conversationOf(world.wire.at(-1))).toEqual([['user', 'are you there?']]);
+    await world.onDiscord('and here?');
+    expect(conversationOf(world.wire.at(-1))).toEqual([
+      ['user', '[via the app] are you there?'],
+      ['assistant', 'I hear you.'],
+      ['user', 'and here?'],
+    ]);
+  });
+
+  it.each([
+    { when: 'long ago', lineOfSam: '2026-10-01' },
+    { when: 'just now', lineOfSam: undefined },
+  ])('fall apart when somebody else wrote in one of them $when', async ({ lineOfSam }) => {
+    const before = await createTwoChannelWorld();
+    if (lineOfSam) {
+      writeOldLine(before, lineOfSam, {
+        channelId: ROBINS_MESSAGES, content: 'this is Sam', authorId: SAM.authorId, channelVisibility: 'private',
+      });
+    }
+    world = await createTwoChannelWorld({ restartOf: before });
+    await bondDiscord();
+    await world.onDiscord('the kettle is on');
+    if (!lineOfSam) {
+      await world.inTheApp('conversation.interact', { content: 'I am in the app now' });
+      expect(conversationOf(world.wire.at(-1))).toHaveLength(3);
+      await world.onDiscord('this is Sam', SAM);
+    }
+    // More lines by Robin than the context would show do not make up for the one.
+    for (let line = 1; line <= 45; line += 1) {
+      world.harness.sessionManager.recordUserMessage(ROBINS_MESSAGES, `line ${line}`, ROBIN_ON_DISCORD, 'Robin', true);
+    }
+
+    await world.inTheApp('conversation.interact', { content: 'who was that?' });
+    expect(JSON.stringify(world.wire.at(-1)!.messages)).not.toMatch(/this is Sam|kettle|line \d/);
+  });
+
+  /** The same world after Robin wrote one line on the third platform; that identity is bonded. */
+  async function withLineOnTelegram(day: string, channelId: string, channelVisibility?: ChannelPrivacy): Promise<void> {
+    const { contacts, robin } = world;
+    writeOldLine(world, day, {
+      channelId, content: 'from another messenger', authorId: TELEGRAM.userId,
+      ...(channelVisibility ? { channelVisibility } : {}),
+    });
+    await contacts.linkChannelIdentity(robin.contactId, 'telegram', TELEGRAM.userId, { bonded: true });
+    await contacts.recordChannelActivity(robin.contactId, 'telegram', channelId, channelVisibility);
+    world = await createTwoChannelWorld({ restartOf: world });
+  }
+
+  it.each([
+    { privacy: 'private' as const, shown: true },
+    { privacy: undefined, shown: false },
+  ])('leave out just the channel whose lines do not say how private they are: $privacy', async ({ privacy, shown }) => {
+    const yesterday = new Date(Date.now() - 24 * 60 * 60_000).toISOString().slice(0, 10);
+    world = await createTwoChannelWorld();
+    await withLineOnTelegram(yesterday, TELEGRAM.privateChat, privacy);
+    await bondDiscord();
+    await world.onDiscord('the kettle is on');
+    await world.inTheApp('conversation.interact', { content: 'I am in the app now' });
+
+    const prompt = JSON.stringify(world.wire.at(-1)!.messages);
+    expect(prompt).toContain('[via Discord] the kettle is on');
+    expect(prompt.includes('[via telegram] from another messenger')).toBe(shown);
+  });
+
+  it('are as before when the other bonded identity has only been in rooms, long ago', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-01T12:00:00Z') });
+    const promptsOf = async (onTelegram: boolean): Promise<string> => {
+      world = await createTwoChannelWorld();
+      if (onTelegram) await withLineOnTelegram('2026-10-01', TELEGRAM.room, 'invite_only');
+      await world.onDiscord('the kettle is on');
+      await world.inTheApp('conversation.interact', { content: 'I am in the app now' });
+      await world.onDiscord('back on my phone');
+      return JSON.stringify(world.wire);
+    };
+    expect(await promptsOf(true)).toBe(await promptsOf(false));
   });
 
   it('are one conversation also in how long ago somebody spoke', async () => {

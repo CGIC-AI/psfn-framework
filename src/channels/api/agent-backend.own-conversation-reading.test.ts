@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Type } from '@sinclair/typebox';
 import { fromPartial } from '@total-typescript/shoehorn';
@@ -17,6 +17,7 @@ import {
   ROBINS_MESSAGES,
   ROBINS_THREAD,
   type TwoChannelWorld,
+  writeOldLine,
 } from './own-conversation.test-support.js';
 
 vi.mock('discord.js', async importOriginal => (
@@ -29,7 +30,10 @@ const COMPANION_DM = composeCompanionDmChannelId(COMPANION, createCompanionId('2
 
 let world: TwoChannelWorld;
 
-afterEach(() => world.dispose());
+afterEach(() => {
+  vi.useRealTimers();
+  world.dispose();
+});
 
 /** The session tool as the companion has it. The search over files reads them here instead of starting `rg`. */
 function createSessionToolOfWorld(): ReturnType<typeof createSessionTool> {
@@ -56,19 +60,16 @@ function createSessionToolOfWorld(): ReturnType<typeof createSessionTool> {
  */
 async function everybodySpoke(bonded: boolean): Promise<{ today: string }> {
   const before = await createTwoChannelWorld({ trust: 'trusted' });
-  const { sessionManager, dataDir } = before.harness;
-  const writeArchive = (day: string, channelId: string, content: string): void => {
-    writeFileSync(join(dataDir, `${day.replaceAll('-', '')}_robin_user_111111.jsonl`), `${JSON.stringify({
-      type: 'message', id: 1, channelId, role: 'user', authorId: ROBIN_ON_DISCORD, authorName: 'Robin',
-      content, timestamp: Date.parse(day), channelVisibility: 'private',
-    })}\n`);
-  };
-  writeArchive('2026-10-01', ROBINS_MESSAGES, 'lighthouse long before the reset');
+  const { sessionManager } = before.harness;
+  const byRobin = { authorId: ROBIN_ON_DISCORD, channelVisibility: 'private' };
+  writeOldLine(before, '2026-10-01', {
+    ...byRobin, channelId: ROBINS_MESSAGES, content: 'lighthouse long before the reset',
+  });
   await before.onDiscord('lighthouse before the reset');
   const { newLogicalSessionId: today } = sessionManager.resetSourceChannelSession({
     sourceChannelId: ROBINS_MESSAGES, reason: 'a fresh start',
   });
-  writeArchive('2026-11-01', today, 'lighthouse of last month');
+  writeOldLine(before, '2026-11-01', { ...byRobin, channelId: today, content: 'lighthouse of last month' });
   await before.onDiscord('lighthouse of today');
   await before.onDiscord('lighthouse of Sam', { channelId: SAMS_MESSAGES, authorId: '100000000000000005', authorName: 'Sam' });
   await before.onDiscord('lighthouse in the room', { channelId: ROOM, guildId: '220000000000000001' });
@@ -142,6 +143,26 @@ describe('what the companion can look up while a trusted person is in the app', 
     expect(together).toEqual([
       ...apart, 'lighthouse in the app', 'lighthouse of last month', 'lighthouse of today',
     ].sort());
+  });
+
+  it('finds what they said a month ago in private messages they have not written since', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-11-01T12:00:00Z') });
+    world = await createTwoChannelWorld({ trust: 'trusted' });
+    world.harness.agent.registerTool(createSessionToolOfWorld(), 'core');
+    await world.contacts.setChannelBonding(world.robin.contactId, 'discord', ROBIN_ON_DISCORD, true);
+    await world.onDiscord('lighthouse of last month');
+    vi.setSystemTime(Date.parse('2026-12-01T12:00:00Z'));
+    // The list of a person's last lines anywhere holds twenty.
+    for (let line = 1; line <= 25; line += 1) {
+      await world.inTheApp('conversation.interact', { content: `line ${line}` });
+    }
+
+    const { hits } = JSON.parse(await lookUpInTheApp({ action: 'search', query: 'lighthouse' })) as {
+      hits: Array<{ snippet: string }>;
+    };
+    expect(hits.map(hit => hit.snippet)).toEqual(['lighthouse of last month']);
+    // The timeline itself goes back a week.
+    expect(JSON.stringify(world.wire.at(-2)!.messages)).not.toContain('of last month');
   });
 
   it('lists the session of today of their private messages, not the one the owner has reset', async () => {

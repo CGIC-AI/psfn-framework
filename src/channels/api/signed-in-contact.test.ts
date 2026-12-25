@@ -3,8 +3,8 @@ import type { ContactStorePort } from '../../core/contacts/contact-store-port.js
 import type { NotifyNtfyParams } from '../../shared/contracts/notification-port.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import { createTestPostgresContactStore } from '../../test-support/postgres-contact-store.js';
+import { createSignedInPages } from './__tests__/signed-in-person.js';
 import { SignedInContacts } from './signed-in-contact.js';
-import { createSignedInPages } from './signed-in-person.test-support.js';
 
 const PRINCIPAL = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const DISCORD_USER = '100000000000000001';

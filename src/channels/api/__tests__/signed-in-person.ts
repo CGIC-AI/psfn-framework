@@ -3,7 +3,7 @@ import {
   compileCompanionUiAction,
   companionUiDeviceFreeCeiling,
   type CompiledCompanionUiAction,
-} from '../../boundary/fleet-auth/companion-ui-action.js';
+} from '../../../boundary/fleet-auth/companion-ui-action.js';
 import {
   createGatewayRequestCapabilitySigner,
   createRequestCapabilityVerifier,
@@ -11,12 +11,12 @@ import {
   type RequestCapabilityAuthorityVersions,
   type RequestCapabilityParentBinding,
   type RequestCapabilityVerifier,
-} from '../../boundary/fleet-auth/request-capability.js';
+} from '../../../boundary/fleet-auth/request-capability.js';
 import {
   companionUiThreadChannelId,
   type BrowserSessionAttachmentSnapshot,
-} from '../../shared/contracts/browser-session-attachment.js';
-import type { CompanionId } from '../../shared/routing/companion-id.js';
+} from '../../../shared/contracts/browser-session-attachment.js';
+import type { CompanionId } from '../../../shared/routing/companion-id.js';
 
 /** Somebody who signed in to the app with a Discord account that is bound to a contact. */
 export interface SignedInPerson {

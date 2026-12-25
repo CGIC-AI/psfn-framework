@@ -159,8 +159,11 @@ for compare-and-set, `relationship_type`, `is_machine_intelligence`, the
 demographics (`gender`, `pronouns`, `age`, provenance carried by audit actors),
 and `archived_at` (NULL = live, ISO timestamp = archived). `contact_channel_ids`
 holds per-identity `privacy_level` (provenance evidence only, per the E3.2
-Context Envelope contract) and the explicit `bonded` opt-in flag;
-`contact_channel_activity` is the derived room-roster source;
+Context Envelope contract) and the explicit `bonded` opt-in flag
+([the app and private messages](#the-app-and-private-messages-of-one-person));
+`contact_channel_activity` is the derived room-roster source and names every
+channel the person ever wrote in. Its `last_seen` moves only for the channel that
+is used;
 `contact_identity_link_verifications` records nonce/signature challenges;
 `contact_mutation_audit` records per-field old/new values with the mutating
 actor; `contact_maintenance_watermarks` stores per-processor last-run stamps.
@@ -222,6 +225,35 @@ Key behaviors:
   upserted, and their social-graph entity touched.
 - Observed machine-intelligence marking and `recordChannelActivity` run after
   resolution for every tracked speaker (see below).
+
+### The app and private messages of one person
+
+Someone who signs in to the [Companion UI](../channels/companion-ui.md) is bound to
+a contact by the fleet's sign-in. When their first message arrives and the contact
+does not have that sign-in as an identity yet, `SignedInContacts`
+(`src/channels/api/signed-in-contact.ts`) links it: channel `companion-ui`, privacy
+`private`, `bonded` set, audited under the actor `app-sign-in`. After that the
+message path only reads the contact it loads anyway.
+
+The mark belongs to the owner. The Garden's contact page shows it as "Cross-channel
+capable", and an identity whose mark was taken away stays without it. Unlinking is
+no such decision: the next message links the identity again. An archived contact
+gets no new identity.
+
+`bonded` joins nothing on its own. When a second identity of the same contact is
+marked too, for example the Discord account, the private one-to-one channels of the
+marked identities are one conversation: each shows what was said in the others, and
+search, memory and the time of the last message reach across. The exact rule, and
+how to find out why a channel stays apart, is in
+[Channel bonding](../runtime/session.md#6-channel-bonding).
+
+A sign-in that cannot speak as its contact is refused, because a wrong link would
+open somebody else's private messages. That is so when the contact does not exist
+here (`identity_claim_contact_not_found`), and when the app identity is linked to
+another contact (`identity_claim_conflict`). No link is ever moved by itself. The
+page [says so](../channels/companion-ui.md#one-thread-per-person-and-companion), the
+log has an error for each refused message, and the operator gets one notice per
+broken binding (`system.contacts.unlinked_sign_in`) until the next start.
 
 ## Model-facing contact tool
 

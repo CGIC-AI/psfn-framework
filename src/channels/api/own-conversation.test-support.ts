@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { vi } from 'vitest';
@@ -19,8 +20,8 @@ import { createTestPostgresContactStore } from '../../test-support/postgres-cont
 import { captureWire, type WireReply } from '../../test-support/reasoning-wire.js';
 import { deriveApiKeyPrincipalId } from '../backplane/http/auth.js';
 import { DiscordAdapter } from '../discord/adapter.js';
+import { createSignedInPages, type SignedInPerson } from './__tests__/signed-in-person.js';
 import { createApiTurnHarness } from './agent-backend.test-support.js';
-import { createSignedInPages, type SignedInPerson } from './signed-in-person.test-support.js';
 import type { ApiRuntimeChatRequest } from './types.js';
 
 export const COMPANION = createCompanionId('11111111-1111-4111-8111-111111111111');
@@ -183,6 +184,18 @@ export async function createTwoChannelWorld(options: {
       harness.dispose();
     },
   };
+}
+
+/** A line of an earlier day, in a file of its own. The search index takes it in at the next start. */
+export function writeOldLine(
+  world: TwoChannelWorld,
+  day: string,
+  line: Pick<SessionEntry, 'channelId' | 'content' | 'authorId' | 'channelVisibility'>,
+): void {
+  const file = join(world.harness.dataDir, `${day.replaceAll('-', '')}_robin_user_111111.jsonl`);
+  writeFileSync(file, `${JSON.stringify({
+    type: 'message', id: 1, role: 'user', authorName: 'Robin', timestamp: Date.parse(day), ...line,
+  })}\n`);
 }
 
 /** What the model was given as the conversation, oldest first, without the time in front of a line. */

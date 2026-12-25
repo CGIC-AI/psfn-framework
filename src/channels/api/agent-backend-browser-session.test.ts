@@ -17,8 +17,8 @@ import { EventBus } from '../../shared/event-bus.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import { deriveApiKeyPrincipalId } from '../backplane/http/auth.js';
 import { parseSatelliteRegistryConfig } from '../backplane/satellite-registry.js';
+import { createSignedInPages } from './__tests__/signed-in-person.js';
 import { AgentApiBackend } from './agent-backend.js';
-import { createSignedInPages } from './signed-in-person.test-support.js';
 
 const COMPANION = createCompanionId('11111111-1111-4111-8111-111111111111');
 const OTHER_COMPANION = createCompanionId('22222222-2222-4222-8222-222222222222');

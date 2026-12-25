@@ -133,6 +133,19 @@ thread still sets its contact tracking and delivery style. The
 Hub devices only. Those have no such thread: their channel, `hub-device:<hex>`,
 lasts as long as the device's connection to its Hub.
 
+The thread belongs to the contact that the sign-in is bound to. With the first
+message the app becomes [an identity of that
+contact](../faculties/contacts.md#the-app-and-private-messages-of-one-person). Once
+the owner has marked a second identity of the contact as "Cross-channel capable",
+for example the Discord account, the thread and the person's private messages there
+are [one conversation](../runtime/session.md#6-channel-bonding) for the companion.
+The page itself shows its own thread only, and replies go where the question was
+asked.
+
+A sign-in that is linked to no contact here, or whose app identity belongs to another
+contact, gets no reply. The page says that the account is not linked to a contact and
+that the owner of the installation can repair it, and the operator is told once.
+
 ## How the gateway serves the UI
 
 The app is served on the canonical same-origin HTTPS path `/companion-ui/`.
@@ -330,7 +343,9 @@ then failed inside its dispatcher for a reason other than a typed refusal
 (provider outage, preview crash) is reported as `error.code =
 internal_error` instead. A turn that its own socket interrupted ends as
 `error.code = cancelled`; that is an ordinary outcome and the socket stays
-open. Once the frame's `requestId` was reserved the
+open. So it does for `error.code = contact_unlinked`, the refusal of a sign-in
+without a contact, which a new connection would not change. A spoken turn has no
+`requestId`, so its refusal carries an empty one. Once the frame's `requestId` was reserved the
 failure echoes it (otherwise `requestId: ''`), the gateway logs the error
 with that request id, and no error text reaches the browser.*
 
@@ -341,8 +356,10 @@ Browser frames have the exact top-level shape
 fresh socket must be `session.configure` with `eventCapabilities`: first
 `approvals.v2`, then any of `reply.deltas.v1` (typed replies arrive piece by
 piece), `thread.history.v1` (the browser may read its thread),
-`embodiment.v1` (the browser draws [her body](embodiment.md)) and `speech.v1`
-(the browser wants to hear her replies), each at most once and in this order.
+`embodiment.v1` (the browser draws [her body](embodiment.md)), `speech.v1`
+(the browser wants to hear her replies) and `contact.unlinked.v1` (the browser
+knows the failure `contact_unlinked`; any other gets `internal_error` and a closed
+socket instead), each at most once and in this order.
 After it, a page may also send `session.sight` with
 [what it shows her](#showing-her-something).
 With `embodiment.v1`, and once `session.ready` has listed `avatar`, the frame may
@@ -374,7 +391,8 @@ The client parses every one of these strictly (`gateway-protocol.ts`):
 `parseAttachmentReady` requires exact keys, a bounded device/place label, and
 capability values drawn from closed registry sets; `parseGatewayResult`
 accepts only an empty or well-formed `requestId` with `error.code` `denied`,
-`internal_error` or `cancelled` for failures and exact keys for success;
+`internal_error`, `cancelled` or `contact_unlinked` for failures and exact keys for
+success;
 `parseGatewayEvent` re-validates the embedded relay event through the strict
 event parser and additionally requires the v2 approval fields when the event is
 `approval.requested`.
@@ -938,6 +956,9 @@ Focused server-side suites cover:
 - the agent's side of a browser session
   (`agent-backend-browser-session.test.ts`) — mismatched attachments refused,
   and the turn checked field by field;
+- one person in the app and in private Discord messages, through both real ways in
+  (`agent-backend.own-conversation*.test.ts`) — what is stored, what each side sees,
+  finds and remembers of the other, and what that costs;
 - the gateway beside a Hub (`src/app/gateway/companion-ui-hub-boundary.test.ts`)
   — devices are served, browser upgrades in a Hub's name are refused;
 - the action broker (`companion-ui-action-broker.test.ts`) — exact attachment

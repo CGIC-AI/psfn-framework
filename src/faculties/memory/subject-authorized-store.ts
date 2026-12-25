@@ -169,21 +169,24 @@ function deniedMutation(): never {
 }
 
 /**
- * Prove one memory is visible to this authorization. When `supersededBy` is
- * given, a memory archived by exactly that newer memory also qualifies — the
- * subject predicate still applies unchanged.
+ * Prove one memory is visible to this authorization. When `findSuperseder` is
+ * given, a memory archived by exactly the newer memory it names also qualifies —
+ * the subject predicate still applies unchanged. It runs only after the memory was
+ * not found active: run before, it would miss a write that supersedes the memory
+ * between the two reads.
  */
 async function requireVisible(
   store: MemoryStorePort,
   auth: MemorySubjectQueryAuthorization,
   memoryId: string,
-  supersededBy?: string,
+  findSuperseder?: () => Promise<string | undefined>,
 ): Promise<void> {
   const active = await store.queryAuthorizedMemorySubjects({
     authorization: auth,
     selector: { kind: 'detail', memoryId },
   });
   if (active.total === 1) return;
+  const supersededBy = await findSuperseder?.();
   if (supersededBy !== undefined) {
     const superseded = await store.queryAuthorizedMemorySubjects({
       authorization: auth,
@@ -862,7 +865,7 @@ export function createSubjectAuthorizedMemoryStore(
             // superseded-by-this-source detail under the same authorization.
             const link = args[0] as { sourceMemoryId: string; targetMemoryId: string };
             await requireVisible(target, auth, link.sourceMemoryId);
-            await requireVisible(target, auth, link.targetMemoryId, link.sourceMemoryId);
+            await requireVisible(target, auth, link.targetMemoryId, async () => link.sourceMemoryId);
             return await target.recordEvolutionLink(
               args[0] as Parameters<MemoryStorePort['recordEvolutionLink']>[0],
             );
@@ -908,14 +911,15 @@ export function createSubjectAuthorizedMemoryStore(
           // The review is queued after the write, so the next write may have
           // superseded its subject by the time it lands; prove it through its
           // actual superseder rather than failing a legitimate review.
-          const subjectRow = await target.getById(review.subjectMemoryId);
-          await requireVisible(target, auth, review.subjectMemoryId, subjectRow?.supersededBy);
+          await requireVisible(target, auth, review.subjectMemoryId, async () => (
+            (await target.getById(review.subjectMemoryId))?.supersededBy
+          ));
           const candidateIds = new Set([
             ...(review.candidateMemoryIds ?? []),
             ...review.state.candidateMemoryIds,
           ]);
           for (const candidateId of candidateIds) {
-            await requireVisible(target, auth, candidateId, review.subjectMemoryId);
+            await requireVisible(target, auth, candidateId, async () => review.subjectMemoryId);
           }
           return await upsert.call(target, review);
         };

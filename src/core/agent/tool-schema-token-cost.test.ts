@@ -135,14 +135,14 @@ describe('full callable catalog schema token cost', () => {
       // The schedule option defer_if_busy is gone, a review asked for in a turn
       // always queues: -123 bytes / -23 tokens before, -140 bytes / -29 tokens after.
       // embody took on ears, tail, motion, backdrop, light and holds of up to an
-      // hour: +792 bytes / +196 tokens before, +937 bytes / +234 tokens after.
-      beforeTokens: 18_890,
-      afterTokens: 23_040,
+      // hour: +836 bytes / +205 tokens before, +981 bytes / +243 tokens after.
+      beforeTokens: 18_899,
+      afterTokens: 23_049,
       deltaTokens: 4_150,
-      beforeBytes: 88_276,
-      afterBytes: 104_641,
-      providerSchemaHash: 'ac9f23cfa6128e92cb62a1165c9a270b8e5e5f6adff16a1d358de23bb17b69b9',
-      parameterSchemaHash: '54cb525cb121b241eb2a311d9ebdb428cf766565ae708ccd9952165da7f66c65',
+      beforeBytes: 88_320,
+      afterBytes: 104_685,
+      providerSchemaHash: '03f8af7ce4fdf2e11ceedad18b592e2d0f14e0bc386da323f8ec7ac9106103f1',
+      parameterSchemaHash: '0f40b0b7a9c3d3a4403b58631fc6b03f59693f680e80d74adb8b75e292681a35',
     });
 
     // The additional description tokens affect an uncached request. A stable

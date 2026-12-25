@@ -35,7 +35,7 @@ Everything her body does is one `embodiment.action`:
 | `intensity` | 0 to 1, two decimals |
 | `gesture`, optional | `wave`, `nod`, `head_shake`, `shrug`, `celebrate`, `reach`, `offer`, `thanks`, `laugh`, `startle` |
 | `gaze`, optional | `partner`, `away`, `down`, `up`, `wander` |
-| `pose`, optional | `mood` (the full-body posture of the expression), `listening`, `thinking`, `idle` |
+| `pose`, optional | `mood` (the full-body posture of the expression, taken once), `listening`, `thinking`, `idle` |
 | `ears`, optional | `up`, `back`, `flat`, `droop`, `twitch` |
 | `tail`, optional | `sway`, `swish`, `wag`, `curl`, `up`, `low`, `still` |
 | `motion`, optional | The `id` of a motion in [her avatar files](#her-avatar-files) |
@@ -57,10 +57,11 @@ for `keepMs`, or for `holdMs` without it. Then her body returns to the resting
 expression, or to `neutral` before the first automatic event. Count that time by
 the clock, also while the screen draws nothing: no event says that a hold is
 over. The newest event replaces the one before it, so an `automatic` one also
-ends a hold: that is how she lets go. A gesture and a `twitch` happen once. So
-does a motion, unless the manifest says that it loops: then it lasts as long as
-the hold. A resting expression can last for minutes, so play it in full during
-`holdMs` and more lightly after that.
+ends a hold: that is how she lets go. A gesture, a `twitch` and the posture of
+`mood` happen once, and her face keeps the expression. A motion happens once too,
+unless the manifest says that it loops: then it lasts as long as the hold. A
+resting expression can last for minutes, so play it in full during `holdMs` and
+more lightly after that.
 
 `backdrop` and `light` do not end with the hold. They stay until she or the
 person at the screen picks something else, and the newest pick wins.

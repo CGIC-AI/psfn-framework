@@ -187,6 +187,11 @@ describe('embody tool', () => {
     expect(remembered(long.text)).toContain('tail swish, a motion, for 3599.9 seconds');
   });
 
+  it('says that a mood posture is taken once and only her face keeps the expression', () => {
+    expect(tool.parameters).toHaveProperty('properties.pose.description',
+      'How you hold your whole body. mood is the posture of your expression, taken once; your face keeps the expression.');
+  });
+
   it('refuses an empty call', async () => {
     const { text, details } = await embody({});
 

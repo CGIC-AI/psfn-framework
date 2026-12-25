@@ -42,7 +42,7 @@ const EMBODY_PARAMETERS = Type.Object({
   })),
   gesture: oneOf(EMBODIMENT_GESTURES, 'One movement, made once.'),
   gaze: oneOf(EMBODIMENT_GAZES, 'Where you look. partner is the person you are with.'),
-  pose: oneOf(EMBODIMENT_POSES, 'How you hold your whole body. mood is the posture of your expression.'),
+  pose: oneOf(EMBODIMENT_POSES, 'How you hold your whole body. mood is the posture of your expression, taken once; your face keeps the expression.'),
   ears: oneOf(EMBODIMENT_EARS, 'What your ears do. twitch happens once.'),
   tail: oneOf(EMBODIMENT_TAILS, 'What your tail does.'),
   motion: Type.Optional(Type.String({

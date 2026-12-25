@@ -83,6 +83,7 @@ vi.mock('discord.js', () => {
     }
 
     return {
+      DiscordAPIError: class extends Error {},
       Client: MockClient,
       ActionRowBuilder: MockActionRowBuilder,
       ButtonBuilder: MockButtonBuilder,
@@ -150,6 +151,8 @@ vi.mock('./voice.js', () => {
   };
 });
 
+import { DiscordAPIError } from 'discord.js';
+import { ChannelSendRefusedError } from '../../shared/channel-send-refused.js';
 import { DiscordAdapter } from './adapter.js';
 import { STANDARD_REACTION_SUBSET } from '../shared/reaction-surface.js';
 
@@ -2414,6 +2417,53 @@ describe('DiscordAdapter status visibility', () => {
 
     expect(interactive.sent).toContain('facet reply');
     expect(interactive.typingCalls).toBeGreaterThan(0);
+  });
+
+  it('marks a failed send as refused only when Discord cannot have created a message', async () => {
+    const adapter = new DiscordAdapter(makeConfig(), new EventBus());
+    await adapter.init();
+    const attempt = async (channelId: string, text: string): Promise<unknown> => adapter.outbound
+      .sendText({ channelId }, text)
+      .then(() => null, (error: unknown) => error);
+    const channelThatFails = (channelId: string, ...results: Array<Error | null>): void => {
+      const { channel } = makeInteractiveTextChannel();
+      channel.send = vi.fn(async () => {
+        const result = results.shift();
+        if (result) throw result;
+      }) as unknown as typeof channel.send;
+      discordMock.channelsById.set(channelId, channel);
+    };
+    const apiError = (status: number): Error => Object.assign(
+      new (DiscordAPIError as unknown as new () => Error)(),
+      { status },
+    );
+    const twoParts = `${'a'.repeat(1_990)}\n${'b'.repeat(1_990)}`;
+
+    discordMock.channelsById.set('not-logged-in', new Error('Expected token to be set for this request'));
+    channelThatFails('forbidden', apiError(403));
+    channelThatFails('rate-limited', apiError(429));
+    channelThatFails('credential-refused', apiError(401));
+    discordMock.channelsById.set('no-access', apiError(403));
+    discordMock.channelsById.set('unknown', apiError(404));
+    discordMock.channelsById.set('unresolved', Object.assign(new Error('Bad Gateway'), { status: 502 }));
+    for (const [channelId, permanent] of [
+      ['not-logged-in', false], ['rate-limited', false], ['credential-refused', false], ['unresolved', false],
+      ['forbidden', true], ['no-access', true], ['unknown', true],
+    ] as const) {
+      const refusal = await attempt(channelId, 'hello');
+      expect(refusal).toBeInstanceOf(ChannelSendRefusedError);
+      expect({ channelId, permanent: (refusal as ChannelSendRefusedError).permanent })
+        .toEqual({ channelId, permanent });
+    }
+
+    channelThatFails('server-error', apiError(502));
+    channelThatFails('no-route', Object.assign(new Error('connect'), { code: 'ECONNREFUSED' }));
+    channelThatFails('second-part', null, apiError(403));
+    for (const [channelId, text] of [['server-error', 'hello'], ['no-route', 'hello'], ['second-part', twoParts]] as const) {
+      const error = await attempt(channelId, text);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(ChannelSendRefusedError);
+    }
   });
 
   it('sends media attachments through the outbound facet', async () => {

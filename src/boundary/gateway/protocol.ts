@@ -1642,4 +1642,9 @@ export const GatewayErrors = {
    * slot instead of reading a flattened -32603 as weather.
    */
   MODEL_CREDENTIAL_REJECTED: -32024,
+  /**
+   * The channel refused a send before any part of it can have been delivered.
+   * Carries `{ permanent }`: whether it would refuse the same send again.
+   */
+  CHANNEL_SEND_REFUSED: -32025,
 } as const;

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { AgentMessage } from '../../../boundary/pi-agent/index.js';
 import type { AssistantMessage, TextContent, ToolResultMessage } from '@earendil-works/pi-ai';
 import type { SessionManager } from '../../session/manager.js';
-import type { AgentResponse, MessagePromptOverrideMode, ParentTurnContinuationStop, RuntimeFallbackProvenance, SubstrateMessage, TurnID, TurnRecord, TurnRecordAuditPrivacy, TurnRecordToolCall, TurnUsage } from '../../../shared/contracts/runtime.js';
+import type { AgentResponse, Attachment, MessagePromptOverrideMode, ParentTurnContinuationStop, RuntimeFallbackProvenance, SubstrateMessage, TurnID, TurnRecord, TurnRecordAuditPrivacy, TurnRecordToolCall, TurnUsage } from '../../../shared/contracts/runtime.js';
 import type { TurnCallOffReason } from '../../../shared/contracts/turn-call-off.js';
 import type { TrustLevel } from '../../../system/trust/types.js';
 import { normalizeChannelPrivacy } from '../../../system/trust/context-envelope.js';
@@ -13,6 +13,7 @@ import { cloneTurnObservabilityRecord, cloneUnknownValue } from '../../turns/obs
 import { deriveProviderWireMessagesForTurnSnapshot } from './turn-execution/prompt-invocation-history.js';
 import type { EmotionStateSnapshot } from '../../emotion/state.js';
 import { buildSessionMetadataWithEmotionState } from '../../emotion/session-metadata.js';
+import { buildSessionMetadataWithReplyAttachments } from '../../session/recorded-reply.js';
 import { buildSessionMetadataWithRuntimeFallbackProvenance } from '../../session/runtime-fallback-provenance.js';
 import type { TurnToolSummary } from '../../../shared/contracts/skills-runtime-port.js';
 import { normalizeRoleEnvelopeRefs } from '../../internal-role-envelopes/projections.js';
@@ -52,6 +53,7 @@ export type TurnSessionWriteManager = Pick<
   | 'recordAssistantMessage'
   | 'recordToolObservation'
   | 'recordSystemMessage'
+  | 'findRecordedSourceMessageEntry'
 >;
 
 const INTERNAL_SHARD_SOURCE_PARAM = '__psfnShardSource';
@@ -166,6 +168,14 @@ export function recordUserMessage(input: {
   /** Proven canonical contact of the speaker (bs4m0); absent when unresolved. */
   speakerContactId?: string;
 }): number | null {
+  if (input.message.routing?.redelivered) {
+    // The person said it once: the row of the interrupted attempt is this turn's row.
+    const recorded = input.sessionManager.findRecordedSourceMessageEntry(
+      input.turnSessionIdentity.logicalSessionId,
+      input.message.id,
+    );
+    if (recorded?.role === 'user') return recorded.id;
+  }
   const content = input.contentOverride ?? input.message.content;
   // htm9.3: intake-envelope snapshots screened by the channel adapter ride
   // the routing metadata; persisting them onto the session entry lets the
@@ -234,6 +244,7 @@ export function recordAssistantMessage(input: {
   emotionSnapshot?: EmotionStateSnapshot | null;
   recoveryResponse?: AgentResponse;
   runtimeFallbackProvenance?: RuntimeFallbackProvenance;
+  attachments?: readonly Attachment[];
 }): number | null {
   let metadata = input.emotionSnapshot
     ? buildSessionMetadataWithEmotionState(undefined, input.emotionSnapshot)
@@ -243,6 +254,9 @@ export function recordAssistantMessage(input: {
       metadata,
       input.runtimeFallbackProvenance,
     );
+  }
+  if (input.attachments?.length) {
+    metadata = buildSessionMetadataWithReplyAttachments(metadata, input.attachments);
   }
   if (input.message.routing?.icpCorrelation) {
     metadata = buildSessionMetadataWithIcpCorrelation(

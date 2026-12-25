@@ -24,6 +24,12 @@ import type { SubstrateConfig } from '../../system/config/runtime-config-contrac
 
 const TEST_DRAIN_RETRY_DELAY_MS = 10;
 
+const NO_INTERRUPTED_MESSAGES = {
+  maxAttempts: 3,
+  maxAgeMs: 1,
+  onAbandoned: () => { throw new Error('no message was given up on'); },
+};
+
 class MemoryAvailabilityStore implements CompanionAvailabilityStorePort {
   state: CompanionAvailabilitySnapshot = {
     state: 'available',
@@ -44,24 +50,68 @@ class MemoryAvailabilityStore implements CompanionAvailabilityStorePort {
     if (this.queued.some(entry => entry.message.id === message.id && entry.message.channelId === message.channelId)) {
       return 'duplicate';
     }
-    this.queued.push({ sequence: this.queued.length + 1, enqueuedAtMs, message });
+    this.queued.push({
+      sequence: this.queued.length + 1,
+      enqueuedAtMs,
+      message,
+      phase: 'waiting',
+      attempts: 0,
+      firstHandledAtMs: null,
+    });
     return 'enqueued';
   }
 
-  async listPending(limit: number): Promise<QueuedCompanionMessage[]> {
-    return this.queued.slice(0, limit);
+  async listPending(limit: number, heldChannelIds: readonly string[]): Promise<QueuedCompanionMessage[]> {
+    return this.queued
+      .filter(entry => isPending(entry) && !heldChannelIds.includes(entry.message.channelId))
+      .slice(0, limit);
   }
 
-  async hasPending(): Promise<boolean> {
-    return this.queued.length > 0;
+  /** The order between channels runs against PostgreSQL, as noted below. */
+  async hasPendingAhead(channelId: string): Promise<boolean> {
+    return this.queued.some(entry => isPending(entry) && entry.message.channelId === channelId);
   }
 
-  async acknowledge(sequence: number): Promise<boolean> {
-    const index = this.queued.findIndex(entry => entry.sequence === sequence);
+  async beginHandling(
+    queued: QueuedCompanionMessage,
+    begunAtMs: number,
+  ): Promise<QueuedCompanionMessage | null> {
+    return this.replace({
+      ...queued,
+      phase: 'handling',
+      attempts: queued.attempts + 1,
+      firstHandledAtMs: queued.firstHandledAtMs ?? begunAtMs,
+    });
+  }
+
+  async releaseHandling(queued: QueuedCompanionMessage): Promise<void> {
+    this.replace({ ...queued, phase: 'interrupted' });
+  }
+
+  async remove(queued: QueuedCompanionMessage): Promise<boolean> {
+    const index = this.queued.findIndex(entry => entry.sequence === queued.sequence);
     if (index < 0) return false;
     this.queued.splice(index, 1);
     return true;
   }
+
+  private replace(next: QueuedCompanionMessage): QueuedCompanionMessage | null {
+    const index = this.queued.findIndex(entry => entry.sequence === next.sequence);
+    if (index < 0) return null;
+    this.queued[index] = next;
+    return next;
+  }
+
+  // Takeover and live messages run against PostgreSQL in
+  // interrupted-discord-message.integration.test.ts.
+  async recoverInterrupted(): Promise<void> {}
+  async acceptHandling(): Promise<null> { return null; }
+  async absorbHandling(): Promise<boolean> { return true; }
+  async markReplyBegun(): Promise<boolean> { return true; }
+}
+
+function isPending(entry: QueuedCompanionMessage): boolean {
+  return entry.phase === 'waiting' || entry.phase === 'interrupted';
 }
 
 function message(id: string): SubstrateMessage {
@@ -95,6 +145,7 @@ describe('CompanionAvailabilityRuntime', () => {
         .mockReturnValueOnce(30),
       queueReadBatchSize: 20,
       drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+      interrupted: NO_INTERRUPTED_MESSAGES,
     });
 
     await runtime.initialize();
@@ -114,6 +165,7 @@ describe('CompanionAvailabilityRuntime', () => {
       project: async () => 'applied',
       queueReadBatchSize: 20,
       drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+      interrupted: NO_INTERRUPTED_MESSAGES,
     });
     await runtime.initialize();
     const idle = await runtime.begin('idle');
@@ -131,6 +183,7 @@ describe('CompanionAvailabilityRuntime', () => {
       project: async () => 'applied',
       queueReadBatchSize: 20,
       drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+      interrupted: NO_INTERRUPTED_MESSAGES,
     });
     await runtime.initialize();
 
@@ -152,6 +205,7 @@ describe('CompanionAvailabilityRuntime', () => {
       project: async () => 'applied',
       queueReadBatchSize: 20,
       drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+      interrupted: NO_INTERRUPTED_MESSAGES,
     });
     const delivered: string[] = [];
     runtime.setDeliverer(async queued => {
@@ -182,6 +236,7 @@ describe('CompanionAvailabilityRuntime', () => {
         project: async () => 'applied',
         queueReadBatchSize: 20,
         drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+        interrupted: NO_INTERRUPTED_MESSAGES,
       });
       const delivered: string[] = [];
       let failOnce = true;
@@ -230,8 +285,8 @@ describe('CompanionAvailabilityRuntime', () => {
       const drainObservedEmpty = deferred();
       const originalListPending = store.listPending.bind(store);
       let listCalls = 0;
-      store.listPending = vi.fn(async (limit) => {
-        const pending = await originalListPending(limit);
+      store.listPending = vi.fn(async (limit, heldChannelIds) => {
+        const pending = await originalListPending(limit, heldChannelIds);
         listCalls += 1;
         if (listCalls === 2 && pending.length === 0) drainObservedEmpty.resolve();
         return pending;
@@ -242,6 +297,7 @@ describe('CompanionAvailabilityRuntime', () => {
         project: async () => 'applied',
         queueReadBatchSize: 20,
         drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+        interrupted: NO_INTERRUPTED_MESSAGES,
       });
       runtime.setDeliverer(async queued => {
         delivered.push(queued.message.id);
@@ -278,6 +334,7 @@ describe('CompanionAvailabilityRuntime', () => {
         project: async () => 'applied',
         queueReadBatchSize: 20,
         drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+        interrupted: NO_INTERRUPTED_MESSAGES,
       });
       await runtime.initialize();
       let onDiscordMessage: ((message: SubstrateMessage) => void | Promise<void>) | undefined;
@@ -286,6 +343,7 @@ describe('CompanionAvailabilityRuntime', () => {
         onDiscordMessage: handler => { onDiscordMessage = handler; },
         discordSend: async () => {},
         discordSendMedia: async () => {},
+        isConnected: () => true,
         onCompanionMessage: () => {},
         companionSend: async channelId => ({
           channelId,
@@ -315,6 +373,7 @@ describe('CompanionAvailabilityRuntime', () => {
         findRecordedIcpInitiation: async () => null,
         findIcpDeliveryObservation: async () => null,
         findRecordedCompanionSourceMessage: async () => null,
+        findRecordedReply: () => null,
         recordIcpDeliveryObservation: async () => {},
       };
       const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -382,6 +441,7 @@ describe('CompanionAvailabilityRuntime', () => {
       project: async () => 'applied',
       queueReadBatchSize: 20,
       drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+      interrupted: NO_INTERRUPTED_MESSAGES,
       now: () => 10,
     });
     runtime.setDeliverer(async queued => { delivered.push(queued.message.id); });
@@ -402,6 +462,7 @@ describe('CompanionAvailabilityRuntime', () => {
       project: async () => 'applied',
       queueReadBatchSize: 20,
       drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+      interrupted: NO_INTERRUPTED_MESSAGES,
       returnContextMaxChars: 12,
       now: vi.fn().mockReturnValueOnce(1).mockReturnValueOnce(2).mockReturnValueOnce(3),
     });
@@ -429,6 +490,7 @@ describe('CompanionAvailabilityRuntime', () => {
       onProjectionDegraded: snapshot => { degraded.push(snapshot); },
       queueReadBatchSize: 20,
       drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+      interrupted: NO_INTERRUPTED_MESSAGES,
     });
     await runtime.initialize();
     const lease = await runtime.begin('idle');
@@ -449,6 +511,7 @@ describe('CompanionAvailabilityRuntime', () => {
       onProjectionError: error => { projectionErrors.push(error); },
       queueReadBatchSize: 20,
       drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+      interrupted: NO_INTERRUPTED_MESSAGES,
     });
     await runtime.initialize();
 
@@ -465,6 +528,7 @@ describe('CompanionAvailabilityRuntime', () => {
       project: async () => 'applied',
       queueReadBatchSize: 20,
       drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+      interrupted: NO_INTERRUPTED_MESSAGES,
     });
     await runtime.initialize();
     const eventBus = new EventBus();
@@ -522,6 +586,7 @@ describe('CompanionAvailabilityRuntime', () => {
       project: async () => 'applied',
       queueReadBatchSize: 20,
       drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+      interrupted: NO_INTERRUPTED_MESSAGES,
     });
     await availability.initialize();
     const executorStarted = deferred();

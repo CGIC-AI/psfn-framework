@@ -1,4 +1,5 @@
 import type { AgentResponse, Attachment } from '../../shared/contracts/runtime.js';
+import { ChannelSendRefusedError } from '../../shared/channel-send-refused.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 
 export const DISCORD_TURN_FAILURE_NOTICE =
@@ -72,6 +73,20 @@ export async function deliverDiscordReply(
     }
     checkpoint.nextAttachmentIndex += 1;
   }
+}
+
+/** True only when the gateway proved that no part of the reply reached the channel. */
+export function isReplyUndelivered(checkpoint: DiscordDeliveryCheckpoint, error: unknown): boolean {
+  return error instanceof DiscordReplyDeliveryError
+    && error.cause instanceof ChannelSendRefusedError
+    && !checkpoint.contentDelivered
+    && checkpoint.nextAttachmentIndex === 0;
+}
+
+/** True when the channel refused the reply, or the notice about it, and would do so again. */
+export function isRefusedForGood(error: unknown): boolean {
+  const cause = error instanceof DiscordReplyDeliveryError ? error.cause : error;
+  return cause instanceof ChannelSendRefusedError && cause.permanent;
 }
 
 export class DiscordFailedDeliveryCache {

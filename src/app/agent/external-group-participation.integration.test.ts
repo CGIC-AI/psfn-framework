@@ -170,6 +170,7 @@ async function createRig() {
       onCompanionDeliveryFailure: () => undefined,
       discordSend: vi.fn(),
       discordSendMedia: vi.fn(),
+      isConnected: () => true,
       companionSend: vi.fn(),
       companionSendInitiation: vi.fn(),
       companionConsumeInitiationPermit: vi.fn(),

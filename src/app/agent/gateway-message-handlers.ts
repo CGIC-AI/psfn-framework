@@ -41,10 +41,12 @@ import type {
   CompanionMessageFailureReportParams,
 } from '../../boundary/gateway/protocol.js';
 import {
+  DISCORD_DELIVERY_FAILURE_NOTICE,
   createDiscordDeliveryCheckpoint,
   deliverDiscordReply,
   DiscordFailedDeliveryCache,
   type DiscordDeliveryCheckpoint,
+  isReplyUndelivered,
 } from './discord-reply-delivery.js';
 import {
   createIcpTargetChannelInitiator,
@@ -83,7 +85,12 @@ import {
   emitTurnPerformance,
   monotonicEpochNowMs,
 } from '../../shared/telemetry/turn-performance.js';
-import type { CompanionProtectedMessageQueuePort } from '../../core/agent/companion-availability.js';
+import type {
+  CompanionProtectedMessageQueuePort,
+  QueuedCompanionMessage,
+  QueuedMessageOutcome,
+} from '../../core/agent/companion-availability.js';
+import type { RecordedReply } from '../../core/session/recorded-reply.js';
 
 const DUPLICATE_MESSAGE_WINDOW_MS = 2 * 60_000;
 /**
@@ -95,6 +102,14 @@ class InboundReplyBusyTimeoutError extends Error {
   constructor(readonly waitedMs: number) {
     super(`Agent stayed busy for ${String(waitedMs)} ms; the inbound companion reply could not start`);
     this.name = 'InboundReplyBusyTimeoutError';
+  }
+}
+
+/** The gateway connection closed before the reply was begun: nothing reached the person. */
+class GatewayConnectionLostError extends Error {
+  constructor() {
+    super('Gateway connection closed while the message was being handled');
+    this.name = 'GatewayConnectionLostError';
   }
 }
 const CANONICAL_COMPANION_ROUTING_KEYS = new Set([
@@ -111,8 +126,11 @@ interface QueuedDiscordMessage {
   dedupeKey: string | null;
   enqueuedMonotonicAtMs: number;
   retryDelivery?: DiscordDeliveryCheckpoint;
+  /** This attempt's hold on the durable row of the message. */
+  custody?: QueuedCompanionMessage;
+  /** Set for a message drained from the durable queue, whose runtime finishes the row. */
   completion?: {
-    resolve(): void;
+    resolve(outcome: QueuedMessageOutcome): void;
     reject(error: unknown): void;
   };
 }
@@ -201,6 +219,7 @@ export interface GatewayMessageGateway {
   onDiscordMessage(handler: (message: SubstrateMessage) => void | Promise<void>): void;
   discordSend(channelId: string, content: string): Promise<void>;
   discordSendMedia(channelId: string, media: Attachment): Promise<void>;
+  isConnected(): boolean;
   /** Inter-companion lane (sprint 10, W6): inbound peer messages + outbound replies. */
   onCompanionMessage(handler: (message: SubstrateMessage) => void | Promise<void>): void;
   companionSend(
@@ -291,6 +310,7 @@ export interface GatewayMessageAgentLoop {
     channelId: string,
     sourceMessageId: string,
   ): Promise<RecordedCompanionSourceMessage | null> | RecordedCompanionSourceMessage | null;
+  findRecordedReply(channelId: string, sourceMessageId: string): RecordedReply | null;
   recordIcpDeliveryObservation(observation: IcpDeliveryObservation): Promise<void> | void;
   getCurrentTurnDisclosureLineage(): DisclosureLineage | undefined;
 }
@@ -1224,12 +1244,12 @@ export function registerGatewayMessageHandlers(
     const first = discordPromptQueue.shift();
     if (!first) return [];
     const bundle = [first];
-    if (first.retryDelivery) return bundle;
+    if (first.retryDelivery || first.completion) return bundle;
     let index = 0;
     while (index < discordPromptQueue.length) {
       const entry = discordPromptQueue[index];
       if (!entry) break;
-      if (entry.retryDelivery) break;
+      if (entry.retryDelivery || entry.completion) break;
       if (entry.message.channelId === first.message.channelId) {
         if (entry.message.authorId !== first.message.authorId) break;
         bundle.push(entry);
@@ -1262,6 +1282,35 @@ export function registerGatewayMessageHandlers(
         .filter((content) => content.trim().length > 0)
         .join('\n'),
       attachments: messages.flatMap((entry) => entry.attachments ?? []),
+    };
+  };
+
+  const assertGatewayConnected = (): void => {
+    if (!gateway.isConnected()) throw new GatewayConnectionLostError();
+  };
+
+  /**
+   * A reply that an earlier attempt finished but did not get to the person is
+   * sent as it was recorded. Its attachments are not: sending them later needs a
+   * new egress authorization, which is part of the turn pipeline. The person is told.
+   */
+  const answerDiscordMessage = async (message: SubstrateMessage): Promise<AgentResponse> => {
+    const recordedReply = message.routing?.redelivered
+      ? agentLoop.findRecordedReply(message.channelId, message.id)
+      : null;
+    if (recordedReply === null) return await promptWhenIdle(message);
+    const { content, attachmentNames } = recordedReply;
+    if (attachmentNames.length > 0) {
+      const details = { channelId: message.channelId, messageId: message.id, attachmentNames };
+      log.error('Recorded reply is sent without its attachments', details);
+      safeguardAuditTrail.append('discord.message.recorded_attachments_lost', details);
+    }
+    return {
+      content: attachmentNames.length > 0
+        ? `${content}\n\n${DISCORD_DELIVERY_FAILURE_NOTICE}`
+        : content,
+      channelId: message.channelId,
+      metadata: { model: 'recorded-reply', inputTokens: 0, outputTokens: 0, durationMs: 0 },
     };
   };
 
@@ -1304,15 +1353,37 @@ export function registerGatewayMessageHandlers(
           });
         }
         let completed = false;
+        let failure: unknown;
+        let replyStarted = false;
+        let outcome: QueuedMessageOutcome = 'unanswered';
+        const custody = entries.at(-1)?.custody;
+        // The rows this attempt has to finish: one per message until the bundle is stored.
+        let heldRows = entries.flatMap(entry => entry.custody ? [entry.custody] : []);
         let checkpoint = entries[0]?.retryDelivery;
         let deliveryStartedAt: number | null = null;
         const dedupeKeys = checkpoint?.dedupeKeys
           ?? entries.flatMap((entry) => entry.dedupeKey ? [entry.dedupeKey] : []);
         try {
+          assertGatewayConnected();
+          if (custody && entries.length > 1) {
+            await deps.protectedMessageQueue?.absorbHandling(
+              custody,
+              message,
+              heldRows.filter(row => row !== custody),
+            );
+            heldRows = [custody];
+          }
           if (!checkpoint) {
-            const response = await promptWhenIdle(message);
+            const response = await answerDiscordMessage(message);
             checkpoint = createDiscordDeliveryCheckpoint(response, dedupeKeys);
           }
+          assertGatewayConnected();
+          if (custody) {
+            await deps.protectedMessageQueue?.markReplyBegun(custody);
+            assertGatewayConnected();
+          }
+          replyStarted = true;
+          outcome = 'reply_may_be_delivered';
           deliveryStartedAt = nowMonotonicMs();
           await deliverDiscordReply(message.channelId, checkpoint, {
             sendText: (channelId, content) => gateway.discordSend(channelId, content),
@@ -1329,6 +1400,7 @@ export function registerGatewayMessageHandlers(
             },
           });
           completed = true;
+          outcome = 'settled';
           // A delivered reply in a verified group room opens (or refreshes) the
           // bounded participation lease (jp36.5.5): the companion has just taken
           // part, so the next few ordinary follow-ups may be considered without
@@ -1346,8 +1418,19 @@ export function registerGatewayMessageHandlers(
               : { isDirectMessage: message.isDirectMessage }),
           });
         } catch (err) {
-          try {
-            await handleDiscordTurnFailure({
+          failure = err;
+          if (checkpoint && isReplyUndelivered(checkpoint, err)) outcome = 'unanswered';
+          if (!gateway.isConnected()) {
+            const details = {
+              channelId: message.channelId,
+              messageId: message.id,
+              replyStarted,
+              error: toErrorMessage(err),
+            };
+            log.warn('Gateway connection lost while handling a message', details);
+            safeguardAuditTrail.append('discord.message.interrupted', details);
+          } else {
+            const notice = await handleDiscordTurnFailure({
               error: err,
               channelId: message.channelId,
               messageId: message.id,
@@ -1359,8 +1442,12 @@ export function registerGatewayMessageHandlers(
                 log,
               },
             });
-          } finally {
-            for (const entry of entries) entry.completion?.reject(err);
+            if (notice === 'told') outcome = 'settled';
+            else if (notice === 'refused_for_good' && outcome === 'unanswered') outcome = 'refused';
+          }
+          if (!gateway.isConnected()) {
+            if (outcome === 'unanswered') outcome = 'interrupted';
+            else if (outcome === 'reply_may_be_delivered') outcome = 'interrupted_reply';
           }
         } finally {
           if (deliveryStartedAt !== null) {
@@ -1388,8 +1475,22 @@ export function registerGatewayMessageHandlers(
             recent: recentDiscordMessages,
             finishedAt: Date.now(),
           });
-          if (completed) {
-            for (const entry of entries) entry.completion?.resolve();
+          // Only now, with the dedupe keys cleared, may the queue offer it again.
+          const completion = entries[0]?.completion;
+          if (completion) {
+            if (outcome === 'unanswered') completion.reject(failure);
+            else completion.resolve(outcome);
+          } else {
+            for (const row of heldRows) {
+              await deps.protectedMessageQueue?.finishHandling(row, outcome).catch(error => {
+                log.error('End of a Discord message could not be stored on the durable queue', {
+                  channelId: row.message.channelId,
+                  messageId: row.message.id,
+                  outcome,
+                  error: toErrorMessage(error),
+                });
+              });
+            }
           }
         }
       }
@@ -1554,9 +1655,9 @@ export function registerGatewayMessageHandlers(
 
   const handleDiscordMessage = async (
     message: SubstrateMessage,
-    options: { bypassProtectedQueue?: boolean; awaitDelivery?: boolean } = {},
-  ): Promise<void> => {
-    if (!options.bypassProtectedQueue
+    drained?: QueuedCompanionMessage,
+  ): Promise<QueuedMessageOutcome | undefined> => {
+    if (!drained
       && await deps.protectedMessageQueue?.enqueueIfUnavailable(message)) {
       log.info('Durably queued Discord message during protected companion time', {
         channelId: message.channelId,
@@ -1628,7 +1729,7 @@ export function registerGatewayMessageHandlers(
           messageId: message.id,
           error: errorText,
         });
-        if (options.awaitDelivery) throw err;
+        if (drained) throw err;
       } finally {
         if (dedupeKey) {
           inFlightDiscordMessages.delete(dedupeKey);
@@ -1638,6 +1739,36 @@ export function registerGatewayMessageHandlers(
         }
       }
       return;
+    }
+
+    // A person's message stays on the durable queue until it is settled, so the
+    // next process answers it when this one stops first (psfn-framework-pj8v1).
+    let custody = drained;
+    if (!custody
+      && deps.protectedMessageQueue
+      && message.routing?.authorIsMachineIntelligence !== true) {
+      try {
+        custody = await deps.protectedMessageQueue.acceptHandling(message) ?? undefined;
+      } finally {
+        if (!custody) {
+          for (const key of retryDelivery?.dedupeKeys ?? (dedupeKey ? [dedupeKey] : [])) {
+            inFlightDiscordMessages.delete(key);
+          }
+        }
+      }
+      if (!custody) {
+        log.warn('Dropping duplicate discord notification message that is on the durable queue', {
+          channelId: message.channelId,
+          messageId: message.id,
+        });
+        safeguardAuditTrail.append('gateway.message.duplicate', {
+          route: 'discord',
+          channelId: message.channelId,
+          messageId: message.id,
+          disposition: 'queued',
+        });
+        return;
+      }
     }
 
     trackSessionActivity(message);
@@ -1655,10 +1786,10 @@ export function registerGatewayMessageHandlers(
       messageId: message.id,
       error: toErrorMessage(error),
     }));
-    let resolveCompletion: (() => void) | undefined;
+    let resolveCompletion: ((outcome: QueuedMessageOutcome) => void) | undefined;
     let rejectCompletion: ((error: unknown) => void) | undefined;
-    const completion = options.awaitDelivery
-      ? new Promise<void>((resolve, reject) => {
+    const completion = drained
+      ? new Promise<QueuedMessageOutcome>((resolve, reject) => {
           resolveCompletion = resolve;
           rejectCompletion = reject;
         })
@@ -1668,6 +1799,7 @@ export function registerGatewayMessageHandlers(
       dedupeKey,
       enqueuedMonotonicAtMs,
       ...(retryDelivery ? { retryDelivery } : {}),
+      ...(custody ? { custody } : {}),
       ...(resolveCompletion && rejectCompletion
         ? { completion: { resolve: resolveCompletion, reject: rejectCompletion } }
         : {}),
@@ -1683,9 +1815,9 @@ export function registerGatewayMessageHandlers(
         error: toErrorMessage(err),
       });
     });
-    await completion;
+    return await completion;
   };
-  gateway.onDiscordMessage(message => {
+  gateway.onDiscordMessage(async message => {
     const attachments = message.attachments ?? [];
     log.info('Message received', {
       channelId: message.channelId,
@@ -1694,14 +1826,14 @@ export function registerGatewayMessageHandlers(
       attachmentNames: attachments.map((attachment) => attachment.name),
       responseMode: message.routing?.responseMode ?? 'respond',
     });
-    return handleDiscordMessage(message);
+    await handleDiscordMessage(message);
   });
-  deps.protectedMessageQueue?.setDeliverer(
-    queued => handleDiscordMessage(queued.message, {
-      bypassProtectedQueue: true,
-      awaitDelivery: true,
-    }),
-  );
+  deps.protectedMessageQueue?.setDeliverer(queued => handleDiscordMessage(
+    queued.attempts > 1
+      ? { ...queued.message, routing: { ...queued.message.routing, redelivered: true } }
+      : queued.message,
+    queued,
+  ));
 
   // ── Inter-companion channel lane (sprint 10, W6) ──
   // Inbound peer messages run the NORMAL turn pipeline (fatigue, trust,

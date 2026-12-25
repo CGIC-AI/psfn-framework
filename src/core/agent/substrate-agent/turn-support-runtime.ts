@@ -17,7 +17,7 @@ import {
 import type { ToolResultCustodyEdge } from '../../../shared/contracts/tool-result-custody.js';
 import type { TurnCallOffReason } from '../../../shared/contracts/turn-call-off.js';
 import { normalizeChannelPrivacy } from '../../../system/trust/context-envelope.js';
-import type { AgentResponse, CorrelationMetadata, InferredPostTurnAction, IntentionalNoReplyMetadata, MessagePromptOverrideMode, ObservabilityCallType, ParentTurnContinuationStop, RuntimeFallbackProvenance, SubstrateMessage, TurnCustodySnapshotAbsenceReason, TurnCustodySnapshotOutcome, TurnID, TurnRecord, TurnUsage } from '../../../shared/contracts/runtime.js';
+import type { AgentResponse, Attachment, CorrelationMetadata, InferredPostTurnAction, IntentionalNoReplyMetadata, MessagePromptOverrideMode, ObservabilityCallType, ParentTurnContinuationStop, RuntimeFallbackProvenance, SubstrateMessage, TurnCustodySnapshotAbsenceReason, TurnCustodySnapshotOutcome, TurnID, TurnRecord, TurnUsage } from '../../../shared/contracts/runtime.js';
 import {
   emitHealthEvent,
   hashHealthEventSubject,
@@ -599,6 +599,7 @@ export class TurnSupportRuntime {
     emotionSnapshot?: EmotionStateSnapshot | null,
     recoveryResponse?: AgentResponse,
     runtimeFallbackProvenance?: RuntimeFallbackProvenance,
+    attachments?: readonly Attachment[],
   ): number | null {
     return recordAssistantMessageForTurn({
       sessionManager: this.sessionManager,
@@ -612,6 +613,7 @@ export class TurnSupportRuntime {
       emotionSnapshot,
       recoveryResponse,
       runtimeFallbackProvenance,
+      attachments,
     });
   }
 

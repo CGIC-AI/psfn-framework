@@ -247,6 +247,7 @@ async function createRig(jevAnswer: DecisionOutcome) {
       onCompanionDeliveryFailure: () => undefined,
       discordSend: vi.fn(),
       discordSendMedia: vi.fn(),
+      isConnected: () => true,
       companionSend: vi.fn(),
       companionSendInitiation: vi.fn(),
       companionConsumeInitiationPermit: vi.fn(),

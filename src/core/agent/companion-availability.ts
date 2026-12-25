@@ -9,10 +9,70 @@ export type { CompanionAvailabilitySnapshot, CompanionAvailabilityState } from '
 
 type CompanionAvailabilityProjectionResult = 'applied' | 'unsupported';
 
+/**
+ * Life of a row on the protected message queue:
+ *
+ *   waiting | interrupted -> handling -> reply_begun -> settled
+ *   handling | reply_begun -> interrupted   nothing reached the person
+ *   reply_begun | interrupted -> abandoned  the reply may have, or no attempts are left
+ *   handling | reply_begun -> abandoned     the channel refuses the reply for good
+ *
+ * A live message enters at `handling`. Settled rows are deleted, abandoned rows
+ * are recorded and then deleted. `abandoned` is stored only between the takeover
+ * by a new process and the record.
+ */
+export const QUEUED_MESSAGE_PHASES = [
+  'waiting', 'handling', 'reply_begun', 'interrupted', 'abandoned',
+] as const;
+type QueuedMessagePhase = typeof QUEUED_MESSAGE_PHASES[number];
+
 export interface QueuedCompanionMessage {
   sequence: number;
   enqueuedAtMs: number;
   message: SubstrateMessage;
+  phase: QueuedMessagePhase;
+  /** How often handling began. Also the fence: a transition by an older attempt has no effect. */
+  attempts: number;
+  /** When handling first began; null while the message has only waited. */
+  firstHandledAtMs: number | null;
+}
+
+/** How one attempt at a queued message ended. */
+export type QueuedMessageOutcome =
+  /** Answered, observed, or the person was told that the reply failed. */
+  | 'settled'
+  /** Nothing reached the person: try again within the policy. */
+  | 'unanswered'
+  /** Nothing reached the person, and the channel would refuse it again: never repeat it. */
+  | 'refused'
+  /** The reply may have reached the person: never repeat it. */
+  | 'reply_may_be_delivered'
+  /** The gateway was lost before anything was sent: the next process tries again. */
+  | 'interrupted'
+  /** The gateway was lost while the reply was being sent: the next process records it. */
+  | 'interrupted_reply';
+
+export type InterruptedMessageAbandonReason =
+  | 'reply_may_be_delivered'
+  | 'send_refused'
+  | 'too_many_attempts'
+  | 'too_old';
+
+/** Bounds on answering a message again after an attempt that did not reach the person. */
+export interface InterruptedMessagePolicy {
+  maxAttempts: number;
+  /** From the first attempt to the start of the process that takes the message over. */
+  maxAgeMs: number;
+  /** Runs before the row is deleted, so every message given up on is on record. */
+  onAbandoned(message: QueuedCompanionMessage, reason: InterruptedMessageAbandonReason): void;
+}
+
+/** What decides whether a new message waits behind messages of other channels. */
+export interface QueuedMessageOrder {
+  /** When protected time last ended. An unhandled row that is older waited for it. */
+  protectedUntilMs: number;
+  /** Channels whose rows wait for a retry, and hold back only their own channel. */
+  heldChannelIds: readonly string[];
 }
 
 export interface CompanionAvailabilityStorePort {
@@ -22,9 +82,33 @@ export interface CompanionAvailabilityStorePort {
     message: SubstrateMessage,
     enqueuedAtMs: number,
   ): Promise<'enqueued' | 'duplicate'>;
-  hasPending(): Promise<boolean>;
-  listPending(limit: number): Promise<QueuedCompanionMessage[]>;
-  acknowledge(sequence: number): Promise<boolean>;
+  /**
+   * Whether a new message of the channel has to wait: behind any pending row of
+   * its own channel, and behind those of every channel that waited for protected time.
+   */
+  hasPendingAhead(channelId: string, order: QueuedMessageOrder): Promise<boolean>;
+  /** The oldest pending rows, without those of the held channels. */
+  listPending(limit: number, heldChannelIds: readonly string[]): Promise<QueuedCompanionMessage[]>;
+  /**
+   * Takes over what the previous process left: `handling` becomes `interrupted`
+   * and `reply_begun` becomes `abandoned`. Both are pending again.
+   */
+  recoverInterrupted(): Promise<void>;
+  /** Stores a live message in its first attempt; null when the message already has a row. */
+  acceptHandling(message: SubstrateMessage, acceptedAtMs: number): Promise<QueuedCompanionMessage | null>;
+  /** Begins the next attempt of a pending row; null when the row is no longer as it was read. */
+  beginHandling(queued: QueuedCompanionMessage, begunAtMs: number): Promise<QueuedCompanionMessage | null>;
+  /** One turn answers several messages: the bundle replaces them in the row of `kept`. */
+  absorbHandling(
+    kept: QueuedCompanionMessage,
+    bundle: SubstrateMessage,
+    absorbed: readonly QueuedCompanionMessage[],
+  ): Promise<boolean>;
+  markReplyBegun(queued: QueuedCompanionMessage): Promise<boolean>;
+  /** Back to `interrupted`. A row that another process took over is left alone. */
+  releaseHandling(queued: QueuedCompanionMessage): Promise<void>;
+  /** Deletes a row that is settled or abandoned. */
+  remove(queued: QueuedCompanionMessage): Promise<boolean>;
 }
 
 export interface CompanionAvailabilityLease {
@@ -33,9 +117,25 @@ export interface CompanionAvailabilityLease {
 
 export interface CompanionProtectedMessageQueuePort {
   enqueueIfUnavailable(message: SubstrateMessage): Promise<boolean>;
-  setDeliverer(deliverer: (message: QueuedCompanionMessage) => Promise<void>): void;
+  /** Keeps a message on record until it is settled, so a restart can still answer it. */
+  acceptHandling(message: SubstrateMessage): Promise<QueuedCompanionMessage | null>;
+  absorbHandling(
+    kept: QueuedCompanionMessage,
+    bundle: SubstrateMessage,
+    absorbed: readonly QueuedCompanionMessage[],
+  ): Promise<void>;
+  /** Must complete before the first byte of a reply is sent: a restart never repeats it. */
+  markReplyBegun(queued: QueuedCompanionMessage): Promise<void>;
+  /** Ends an attempt that `acceptHandling` began. The drain ends the attempts it began itself. */
+  finishHandling(queued: QueuedCompanionMessage, outcome: QueuedMessageOutcome): Promise<void>;
+  setDeliverer(deliverer: QueuedMessageDeliverer): void;
   waitForDrain(): Promise<void>;
 }
+
+/** Handles one queued message. Resolving without an outcome settles it; rejecting leaves it unanswered. */
+type QueuedMessageDeliverer = (
+  message: QueuedCompanionMessage,
+) => Promise<QueuedMessageOutcome | undefined>;
 
 export interface CompanionAvailabilityRuntimeOptions {
   store: CompanionAvailabilityStorePort;
@@ -45,6 +145,7 @@ export interface CompanionAvailabilityRuntimeOptions {
   queueReadBatchSize: number;
   /** Owner-backed fixed delay between durable delivery attempts. */
   drainRetryDelayMs: number;
+  interrupted: InterruptedMessagePolicy;
   returnContextMaxChars?: number;
   now?: () => number;
   onProjectionDegraded?: (snapshot: CompanionAvailabilitySnapshot) => void;
@@ -70,11 +171,19 @@ export class CompanionAvailabilityRuntime implements CompanionProtectedMessageQu
   };
   private readonly activities = new Map<symbol, Exclude<CompanionAvailabilityState, 'available'>>();
   private transitionTail: Promise<void> = Promise.resolve();
-  private deliverer?: (message: QueuedCompanionMessage) => Promise<void>;
+  private deliverer?: QueuedMessageDeliverer;
   private drainPromise: Promise<void> = Promise.resolve();
   private drainRetryTimer: NodeJS.Timeout | null = null;
   private initialized = false;
   private stopping = false;
+  /** When this process took over the rows of its predecessor; null until that succeeded. */
+  private takenOverAtMs: number | null = null;
+  /** The drain is on a message, which may come back: newer ones of its channel wait behind it. */
+  private drainingChannelId: string | null = null;
+  /** Channels with a message that came back, until its retry is due. */
+  private readonly channelRetryTimers = new Map<string, NodeJS.Timeout>();
+  /** Rows whose way back to `interrupted` is not stored yet. */
+  private readonly unreleased = new Map<number, QueuedCompanionMessage>();
   private lastUnavailableSinceMs = 0;
 
   constructor(private readonly options: CompanionAvailabilityRuntimeOptions) {
@@ -162,15 +271,65 @@ export class CompanionAvailabilityRuntime implements CompanionProtectedMessageQu
     this.assertInitialized();
     let queued = false;
     await this.serializeTransition(async () => {
-      if (this.current.state === 'available' && !(await this.options.store.hasPending())) return;
+      await this.takeOver();
+      if (this.current.state === 'available'
+        && !this.isChannelBusy(message.channelId)
+        && !(await this.options.store.hasPendingAhead(message.channelId, {
+          protectedUntilMs: this.current.sinceMs,
+          heldChannelIds: this.heldChannelIds(),
+        }))) return;
       await this.options.store.enqueue(message, this.now());
       queued = true;
-      if (this.current.state === 'available') this.scheduleDrain();
+      if (this.current.state === 'available' && !this.drainRetryTimer) this.scheduleDrain();
     });
     return queued;
   }
 
-  setDeliverer(deliverer: (message: QueuedCompanionMessage) => Promise<void>): void {
+  async acceptHandling(message: SubstrateMessage): Promise<QueuedCompanionMessage | null> {
+    this.assertInitialized();
+    let accepted: QueuedCompanionMessage | null = null;
+    await this.serializeTransition(async () => {
+      await this.takeOver();
+      accepted = await this.options.store.acceptHandling(message, this.now());
+    });
+    return accepted;
+  }
+
+  async absorbHandling(
+    kept: QueuedCompanionMessage,
+    bundle: SubstrateMessage,
+    absorbed: readonly QueuedCompanionMessage[],
+  ): Promise<void> {
+    this.assertHeld(await this.options.store.absorbHandling(kept, bundle, absorbed));
+  }
+
+  async markReplyBegun(queued: QueuedCompanionMessage): Promise<void> {
+    this.assertHeld(await this.options.store.markReplyBegun(queued));
+  }
+
+  async finishHandling(
+    queued: QueuedCompanionMessage,
+    outcome: QueuedMessageOutcome,
+  ): Promise<void> {
+    if (outcome === 'settled') {
+      this.assertHeld(await this.options.store.remove(queued));
+    } else if (outcome === 'reply_may_be_delivered') {
+      await this.abandon(queued, outcome);
+    } else if (outcome === 'refused') {
+      await this.abandon(queued, 'send_refused');
+    } else {
+      // The gateway does not come back in this process. Another attempt here
+      // could only fail, and would use up those of the next process.
+      if (outcome !== 'unanswered') this.stopping = true;
+      if (outcome === 'interrupted_reply') return;
+      this.unreleased.set(queued.sequence, queued);
+      // Before the row is pending again, so that the drain cannot take it early.
+      this.holdChannelUntilRetry(queued.message.channelId);
+      await this.storeReleases();
+    }
+  }
+
+  setDeliverer(deliverer: QueuedMessageDeliverer): void {
     this.deliverer = deliverer;
     if (this.initialized && this.current.state === 'available') this.scheduleDrain();
   }
@@ -182,6 +341,7 @@ export class CompanionAvailabilityRuntime implements CompanionProtectedMessageQu
   async stop(): Promise<void> {
     this.stopping = true;
     this.clearDrainRetry();
+    this.clearChannelRetries();
     await this.drainPromise;
   }
 
@@ -220,7 +380,10 @@ export class CompanionAvailabilityRuntime implements CompanionProtectedMessageQu
     await this.options.store.writeState(next);
     this.current = next;
     await this.project(next);
-    if (state === 'available') this.scheduleDrain();
+    if (state === 'available') {
+      this.clearChannelRetries();
+      this.scheduleDrain();
+    }
   }
 
   private async project(snapshot: CompanionAvailabilitySnapshot): Promise<void> {
@@ -267,31 +430,126 @@ export class CompanionAvailabilityRuntime implements CompanionProtectedMessageQu
     this.drainRetryTimer = null;
   }
 
+  /** New messages do not shorten the delay: they must not use up the attempts. */
+  private holdChannelUntilRetry(channelId: string): void {
+    if (this.stopping || this.channelRetryTimers.has(channelId)) return;
+    const timer = setTimeout(() => {
+      this.channelRetryTimers.delete(channelId);
+      this.scheduleDrain();
+    }, this.options.drainRetryDelayMs);
+    timer.unref();
+    this.channelRetryTimers.set(channelId, timer);
+  }
+
+  private clearChannelRetries(): void {
+    for (const timer of this.channelRetryTimers.values()) clearTimeout(timer);
+    this.channelRetryTimers.clear();
+  }
+
+  private heldChannelIds(): string[] {
+    return [...this.channelRetryTimers.keys()];
+  }
+
+  /** An older message of the channel is not settled, though its row may not be pending yet. */
+  private isChannelBusy(channelId: string): boolean {
+    return this.drainingChannelId === channelId
+      || this.channelRetryTimers.has(channelId)
+      || [...this.unreleased.values()].some(queued => queued.message.channelId === channelId);
+  }
+
+  /**
+   * Only the process that answers messages takes over those of its predecessor.
+   * Runs inside a transition and before any admission, so that a repeat after a
+   * failure can never seize a message this process is handling itself.
+   */
+  private async takeOver(): Promise<void> {
+    if (!this.deliverer || this.takenOverAtMs !== null) return;
+    const takenOverAtMs = this.now();
+    await this.options.store.recoverInterrupted();
+    this.takenOverAtMs = takenOverAtMs;
+  }
+
+  private async storeReleases(): Promise<void> {
+    for (const queued of [...this.unreleased.values()]) {
+      await this.options.store.releaseHandling(queued);
+      this.unreleased.delete(queued.sequence);
+    }
+  }
+
   private async drain(): Promise<void> {
     if (!this.deliverer) return;
+    await this.serializeTransition(() => this.takeOver());
+    await this.storeReleases();
     const summarizedChannels = new Set<string>();
-    while (this.current.state === 'available') {
-      const pending = await this.options.store.listPending(this.options.queueReadBatchSize);
-      if (pending.length === 0) return;
-      for (const queued of pending) {
-        if (this.snapshot().state !== 'available') return;
-        const delivery = summarizedChannels.has(queued.message.channelId)
-          ? queued
-          : this.withReturnContext(queued, pending);
-        summarizedChannels.add(queued.message.channelId);
+    while (this.current.state === 'available' && !this.stopping) {
+      const pending = await this.options.store.listPending(
+        this.options.queueReadBatchSize,
+        this.heldChannelIds(),
+      );
+      // One row per read: while a turn runs, an older message may come back.
+      const [queued] = pending;
+      if (!queued) return;
+      if (this.snapshot().state !== 'available') return;
+      const { channelId } = queued.message;
+      if (this.channelRetryTimers.has(channelId)) continue;
+      const abandonReason = this.abandonReason(queued);
+      if (abandonReason) {
+        await this.abandon(queued, abandonReason);
+        continue;
+      }
+      const next = this.waitedForProtectedTime(queued) && !summarizedChannels.has(channelId)
+        ? this.withReturnContext(queued, pending)
+        : queued;
+      if (next.message.routing?.protectedTimeReturn) summarizedChannels.add(channelId);
+      this.drainingChannelId = channelId;
+      try {
+        const handling = await this.options.store.beginHandling(next, this.now());
+        this.assertHeld(handling !== null);
+        if (!handling) return;
+        let outcome: QueuedMessageOutcome;
         try {
-          await this.deliverer(delivery);
+          outcome = await this.deliverer(handling) ?? 'settled';
         } catch (error) {
-          this.options.onDrainError?.(error, queued);
-          this.scheduleDrainRetry();
-          return;
+          this.options.onDrainError?.(error, handling);
+          outcome = 'unanswered';
         }
-        const acknowledged = await this.options.store.acknowledge(queued.sequence);
-        if (!acknowledged) {
-          throw new Error('Companion protected message acknowledgement failed');
-        }
+        await this.finishHandling(handling, outcome);
+      } finally {
+        this.drainingChannelId = null;
       }
     }
+  }
+
+  /**
+   * True for a message that was queued before protected time last ended. The
+   * others only waited behind an older message of their channel.
+   */
+  private waitedForProtectedTime(queued: QueuedCompanionMessage): boolean {
+    return queued.attempts === 0 && queued.enqueuedAtMs <= this.current.sinceMs;
+  }
+
+  private assertHeld(held: boolean): void {
+    if (!held) throw new Error('Companion protected message is no longer held by this attempt');
+  }
+
+  private async abandon(
+    queued: QueuedCompanionMessage,
+    reason: InterruptedMessageAbandonReason,
+  ): Promise<void> {
+    this.options.interrupted.onAbandoned(queued, reason);
+    this.assertHeld(await this.options.store.remove(queued));
+  }
+
+  private abandonReason(queued: QueuedCompanionMessage): InterruptedMessageAbandonReason | null {
+    const { maxAttempts, maxAgeMs } = this.options.interrupted;
+    if (queued.phase === 'abandoned') return 'reply_may_be_delivered';
+    if (queued.attempts >= maxAttempts) return 'too_many_attempts';
+    // Only the time until this process started counts. A wait for the end of
+    // protected time does not, and retries within a process are bounded above.
+    if (queued.firstHandledAtMs !== null
+      && this.takenOverAtMs !== null
+      && this.takenOverAtMs - queued.firstHandledAtMs > maxAgeMs) return 'too_old';
+    return null;
   }
 
   private withReturnContext(
@@ -301,7 +559,8 @@ export class CompanionAvailabilityRuntime implements CompanionProtectedMessageQu
     const maxChars = this.options.returnContextMaxChars;
     if (!maxChars) return queued;
     const channelMessages = pending.filter(
-      entry => entry.message.channelId === queued.message.channelId,
+      entry => this.waitedForProtectedTime(entry)
+        && entry.message.channelId === queued.message.channelId,
     );
     let remainingChars = maxChars;
     const messages = channelMessages.flatMap(entry => {

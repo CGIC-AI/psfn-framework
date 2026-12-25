@@ -1,10 +1,12 @@
 import type { Pool, QueryResultRow } from 'pg';
 
-import type {
-  CompanionAvailabilitySnapshot,
-  CompanionAvailabilityState,
-  CompanionAvailabilityStorePort,
-  QueuedCompanionMessage,
+import {
+  QUEUED_MESSAGE_PHASES,
+  type CompanionAvailabilitySnapshot,
+  type CompanionAvailabilityState,
+  type CompanionAvailabilityStorePort,
+  type QueuedCompanionMessage,
+  type QueuedMessageOrder,
 } from '../../core/agent/companion-availability.js';
 import type { SubstrateMessage } from '../../shared/contracts/runtime.js';
 import { isRecord } from '../../shared/utils/types.js';
@@ -26,7 +28,15 @@ interface QueuedMessageRow extends QueryResultRow {
   sequence: string | number;
   enqueued_at_ms: string | number;
   message_json: unknown;
+  phase: string;
+  attempts: string | number;
+  first_handled_at_ms: string | number | null;
 }
+
+const QUEUED_MESSAGE_COLUMNS =
+  'sequence, enqueued_at_ms, message_json, phase, attempts, first_handled_at_ms';
+/** Phases that wait for the drain. In the others an attempt of the current process holds the row. */
+const PENDING_PHASES = "('waiting', 'interrupted', 'abandoned')";
 
 function safeInteger(value: string | number, field: string): number {
   const number = typeof value === 'number' ? value : Number(value);
@@ -59,6 +69,21 @@ function parseMessage(value: unknown): SubstrateMessage {
     throw new Error('Companion protected message timestamp is invalid');
   }
   return { ...(value as unknown as SubstrateMessage), timestamp };
+}
+
+function parseQueuedMessage(row: QueuedMessageRow): QueuedCompanionMessage {
+  const phase = QUEUED_MESSAGE_PHASES.find(known => known === row.phase);
+  if (!phase) throw new Error('Companion protected message phase is invalid');
+  return {
+    sequence: safeInteger(row.sequence, 'queue sequence'),
+    enqueuedAtMs: safeInteger(row.enqueued_at_ms, 'enqueuedAtMs'),
+    message: parseMessage(row.message_json),
+    phase,
+    attempts: safeInteger(row.attempts, 'attempts'),
+    firstHandledAtMs: row.first_handled_at_ms === null
+      ? null
+      : safeInteger(row.first_handled_at_ms, 'firstHandledAtMs'),
+  };
 }
 
 export class PostgresCompanionAvailabilityStore implements CompanionAvailabilityStorePort {
@@ -120,40 +145,134 @@ export class PostgresCompanionAvailabilityStore implements CompanionAvailability
     return result.rowCount === 1 ? 'enqueued' : 'duplicate';
   }
 
-  async listPending(limit: number): Promise<QueuedCompanionMessage[]> {
+  async listPending(
+    limit: number,
+    heldChannelIds: readonly string[],
+  ): Promise<QueuedCompanionMessage[]> {
     if (!Number.isInteger(limit) || limit < 1) {
       throw new Error('Companion availability queue limit must be a positive integer');
     }
     const rows = await queryRows<QueuedMessageRow>(this.pool, `
-      SELECT sequence, enqueued_at_ms, message_json
+      SELECT ${QUEUED_MESSAGE_COLUMNS}
       FROM companion_protected_message_queue
+      WHERE phase IN ${PENDING_PHASES} AND NOT (channel_id = ANY($2::text[]))
       ORDER BY sequence ASC
       LIMIT $1
-    `, [limit]);
-    return rows.map(row => ({
-      sequence: safeInteger(row.sequence, 'queue sequence'),
-      enqueuedAtMs: safeInteger(row.enqueued_at_ms, 'enqueuedAtMs'),
-      message: parseMessage(row.message_json),
-    }));
+    `, [limit, heldChannelIds]);
+    return rows.map(parseQueuedMessage);
   }
 
-  async hasPending(): Promise<boolean> {
+  async hasPendingAhead(channelId: string, order: QueuedMessageOrder): Promise<boolean> {
     const row = await queryOne<{ pending: boolean }>(this.pool, `
       SELECT EXISTS (
         SELECT 1 FROM companion_protected_message_queue
+        WHERE phase IN ${PENDING_PHASES}
+          AND (channel_id = $1 OR (
+            attempts = 0
+            AND enqueued_at_ms <= $2
+            AND NOT (channel_id = ANY($3::text[]))
+          ))
       ) AS pending
-    `);
+    `, [
+      channelId,
+      safeInteger(order.protectedUntilMs, 'protectedUntilMs'),
+      order.heldChannelIds,
+    ]);
     if (!row || typeof row.pending !== 'boolean') {
       throw new Error('Companion availability queue status row is invalid');
     }
     return row.pending;
   }
 
-  async acknowledge(sequence: number): Promise<boolean> {
-    const normalizedSequence = safeInteger(sequence, 'queue sequence');
+  async recoverInterrupted(): Promise<void> {
+    await this.pool.query(`
+      UPDATE companion_protected_message_queue
+      SET phase = CASE phase WHEN 'reply_begun' THEN 'abandoned' ELSE 'interrupted' END
+      WHERE phase IN ('handling', 'reply_begun')
+    `);
+  }
+
+  async acceptHandling(
+    message: SubstrateMessage,
+    acceptedAtMs: number,
+  ): Promise<QueuedCompanionMessage | null> {
+    const row = await queryOne<QueuedMessageRow>(this.pool, `
+      INSERT INTO companion_protected_message_queue (
+        channel_id, message_id, enqueued_at_ms, message_json, phase, attempts, first_handled_at_ms
+      ) VALUES ($1, $2, $3, $4::jsonb, 'handling', 1, $3)
+      ON CONFLICT (channel_id, message_id) DO NOTHING
+      RETURNING ${QUEUED_MESSAGE_COLUMNS}
+    `, [
+      message.channelId,
+      message.id,
+      safeInteger(acceptedAtMs, 'acceptedAtMs'),
+      JSON.stringify(message),
+    ]);
+    return row ? parseQueuedMessage(row) : null;
+  }
+
+  async beginHandling(
+    queued: QueuedCompanionMessage,
+    begunAtMs: number,
+  ): Promise<QueuedCompanionMessage | null> {
+    const row = await queryOne<QueuedMessageRow>(this.pool, `
+      UPDATE companion_protected_message_queue
+      SET phase = 'handling',
+        attempts = attempts + 1,
+        first_handled_at_ms = COALESCE(first_handled_at_ms, $3),
+        message_json = $4::jsonb
+      WHERE sequence = $1 AND attempts = $2 AND phase IN ('waiting', 'interrupted')
+      RETURNING ${QUEUED_MESSAGE_COLUMNS}
+    `, [
+      queued.sequence,
+      queued.attempts,
+      safeInteger(begunAtMs, 'begunAtMs'),
+      JSON.stringify(queued.message),
+    ]);
+    return row ? parseQueuedMessage(row) : null;
+  }
+
+  async absorbHandling(
+    kept: QueuedCompanionMessage,
+    bundle: SubstrateMessage,
+    absorbed: readonly QueuedCompanionMessage[],
+  ): Promise<boolean> {
+    const result = await this.pool.query(`
+      WITH kept AS (
+        UPDATE companion_protected_message_queue
+        SET message_json = $3::jsonb
+        WHERE sequence = $1 AND attempts = $2 AND phase = 'handling'
+        RETURNING sequence
+      ), absorbed AS (
+        DELETE FROM companion_protected_message_queue
+        WHERE sequence = ANY($4::bigint[]) AND EXISTS (SELECT 1 FROM kept)
+      )
+      SELECT sequence FROM kept
+    `, [kept.sequence, kept.attempts, JSON.stringify(bundle), absorbed.map(entry => entry.sequence)]);
+    return result.rowCount === 1;
+  }
+
+  async markReplyBegun(queued: QueuedCompanionMessage): Promise<boolean> {
+    const result = await this.pool.query(`
+      UPDATE companion_protected_message_queue
+      SET phase = 'reply_begun'
+      WHERE sequence = $1 AND attempts = $2 AND phase = 'handling'
+    `, [queued.sequence, queued.attempts]);
+    return result.rowCount === 1;
+  }
+
+  async releaseHandling(queued: QueuedCompanionMessage): Promise<void> {
+    await this.pool.query(`
+      UPDATE companion_protected_message_queue
+      SET phase = 'interrupted'
+      WHERE sequence = $1 AND attempts = $2 AND phase IN ('handling', 'reply_begun')
+    `, [queued.sequence, queued.attempts]);
+  }
+
+  async remove(queued: QueuedCompanionMessage): Promise<boolean> {
     const result = await this.pool.query(
-      'DELETE FROM companion_protected_message_queue WHERE sequence = $1',
-      [normalizedSequence],
+      'DELETE FROM companion_protected_message_queue WHERE sequence = $1 AND attempts = $2',
+      [queued.sequence, queued.attempts],
     );
     return result.rowCount === 1;
   }

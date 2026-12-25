@@ -79,6 +79,18 @@ export const POSTGRES_COMPANION_AVAILABILITY_MIGRATIONS = [
   CREATE INDEX IF NOT EXISTS idx_companion_protected_message_queue_fifo
     ON companion_protected_message_queue (sequence ASC);
   `,
+  // psfn-framework-pj8v1: the same queue also holds a person's message while its
+  // reply is being made, so a lost gateway connection cannot leave it unanswered.
+  // The phases are described at QUEUED_MESSAGE_PHASES in companion-availability.ts.
+  `
+  ALTER TABLE companion_protected_message_queue
+    ADD COLUMN IF NOT EXISTS phase TEXT NOT NULL DEFAULT 'waiting'
+      CHECK (phase IN ('waiting', 'handling', 'reply_begun', 'interrupted', 'abandoned')),
+    ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0
+      CHECK (attempts >= 0),
+    ADD COLUMN IF NOT EXISTS first_handled_at_ms BIGINT
+      CHECK (first_handled_at_ms >= 0);
+  `,
 ];
 
 /**

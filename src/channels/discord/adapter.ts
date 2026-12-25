@@ -1,8 +1,10 @@
 import {
   ComponentType,
   Events,
+  DiscordAPIError,
   type ButtonBuilder,
   type ActionRowBuilder,
+  type Channel,
   type Client,
   type Guild,
   type Message,
@@ -53,6 +55,7 @@ import type { EventBus } from '../../shared/event-bus.js';
 import { resolveAgentResponseDisposition } from '../../shared/agent-response-disposition.js';
 import type { SessionStore } from '../../persistence/sessions/store.js';
 import type { EligibilityGate } from '../../system/capabilities/eligibility.js';
+import { ChannelSendRefusedError } from '../../shared/channel-send-refused.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { createRateLimitedLogEmitter } from '../../shared/log-rate-limit.js';
 import { DiscordVoiceRuntime } from './voice.js';
@@ -220,6 +223,34 @@ function coalesceSameAuthorDiscordTurns(turns: PendingDiscordTurn[]): PendingDis
     replyToOriginal: turns.some(turn => turn.replyToOriginal),
     respondToMessage: turns.some(turn => turn.respondToMessage),
   };
+}
+
+/**
+ * Marks a failure as a refusal when Discord answered that it did not create the
+ * message. No network failure is one, not even a refused connection: discord.js
+ * itself repeats a request that timed out, and the first may have arrived.
+ */
+async function sendOrRefuse(send: () => Promise<unknown>): Promise<void> {
+  try {
+    await send();
+  } catch (error) {
+    throw error instanceof DiscordAPIError && error.status < 500
+      ? new ChannelSendRefusedError(error, { permanent: isPermanentRefusal(error) })
+      : error;
+  }
+}
+
+/**
+ * Discord refuses this request for good, e.g. for a missing permission or an
+ * unknown channel. A rate limit passes, and a refused login (401) is about the
+ * account, not about the channel.
+ */
+function isPermanentRefusal(error: unknown): boolean {
+  return error instanceof DiscordAPIError
+    && error.status >= 400
+    && error.status < 500
+    && error.status !== 401
+    && error.status !== 429;
 }
 
 export class DiscordAdapter implements ChannelAdapterPort {
@@ -512,12 +543,24 @@ export class DiscordAdapter implements ChannelAdapterPort {
       return;
     }
 
-    const channel = await this.client.channels.fetch(channelId);
+    const channel = await this.fetchSendTarget(channelId);
     if (!channel?.isTextBased()) return;
 
-    const chunks = splitMessage(normalized);
-    for (const chunk of chunks) {
+    const [first, ...rest] = splitMessage(normalized);
+    if (first === undefined) return;
+    await sendOrRefuse(() => (channel as TextChannel).send(first));
+    // The first part is out: a later failure is no longer a refusal.
+    for (const chunk of rest) {
       await (channel as TextChannel).send(chunk);
+    }
+  }
+
+  /** A channel that cannot be resolved, e.g. before login, was sent nothing. */
+  private async fetchSendTarget(channelId: string): Promise<Channel | null> {
+    try {
+      return await this.client.channels.fetch(channelId);
+    } catch (error) {
+      throw new ChannelSendRefusedError(error, { permanent: isPermanentRefusal(error) });
     }
   }
 
@@ -635,7 +678,7 @@ export class DiscordAdapter implements ChannelAdapterPort {
   }
 
   private async sendMediaInternal(ctx: OutboundContext, media: MediaAttachment): Promise<void> {
-    const channel = await this.client.channels.fetch(ctx.channelId);
+    const channel = await this.fetchSendTarget(ctx.channelId);
     if (!channel?.isTextBased()) return;
 
     const fileName = media.name.trim() || 'attachment';
@@ -655,10 +698,10 @@ export class DiscordAdapter implements ChannelAdapterPort {
       file = await this.fetchRemoteMediaAttachment(media.url, fileName);
     }
 
-    await (channel as TextChannel).send({
+    await sendOrRefuse(() => (channel as TextChannel).send({
       files: [file],
       ...(ctx.replyToMessageId ? { reply: { messageReference: ctx.replyToMessageId } } : {}),
-    });
+    }));
   }
 
   /**

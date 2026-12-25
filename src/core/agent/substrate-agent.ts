@@ -30,6 +30,7 @@ import type { AppCache } from '../../shared/cache/types.js';
 import { RUNTIME_LAYOUT_MODE, resolveRuntimeLayoutMode } from '../../persistence/layout.js';
 import type { SessionManager } from '../session/manager.js';
 import { formatAttributedSystemContent } from '../session/entry-attribution.js';
+import { readRecordedReply, type RecordedReply } from '../session/recorded-reply.js';
 import type { AgentResponse, Attachment, CorrelationMetadata, MessagePromptOverride, ResponseStyle, SubstrateMessage } from '../../shared/contracts/runtime.js';
 import { resolveHealthEventOwner } from '../../shared/contracts/health-event.js';
 import type { PlacesRegistryConfig } from '../../shared/contracts/places-registry.js';
@@ -2246,6 +2247,13 @@ export class SubstrateAgent {
     sourceMessageId: string,
   ): import('../session/icp-delivery-recovery.js').RecordedCompanionSourceMessage | null {
     return this.sessionManager.findRecordedCompanionSourceMessage(channelId, sourceMessageId);
+  }
+
+  /** What she answered to this message, when the turn got as far as recording it. */
+  findRecordedReply(channelId: string, sourceMessageId: string): RecordedReply | null {
+    return readRecordedReply(
+      this.sessionManager.findAssistantEntryForSourceMessage(channelId, sourceMessageId),
+    );
   }
 
   /** Durable recipient-side source-id check; survives agent process restart. */

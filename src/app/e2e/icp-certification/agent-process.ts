@@ -314,6 +314,7 @@ async function main(): Promise<void> {
     findRecordedIcpInitiation: agent.findRecordedIcpInitiation.bind(agent),
     findIcpDeliveryObservation: agent.findIcpDeliveryObservation.bind(agent),
     findRecordedCompanionSourceMessage: agent.findRecordedCompanionSourceMessage.bind(agent),
+    findRecordedReply: agent.findRecordedReply.bind(agent),
     recordIcpDeliveryObservation: agent.recordIcpDeliveryObservation.bind(agent),
     getCurrentTurnDisclosureLineage: agent.getCurrentTurnDisclosureLineage.bind(agent),
   };

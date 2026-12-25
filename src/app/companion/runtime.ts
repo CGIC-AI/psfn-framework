@@ -175,6 +175,7 @@ import {
   createBackgroundWorkAutomataLifecycle,
   createIntentionPostTurnHooksAutomataRunner,
 } from '../agent/automata-background-work-lifecycle.js';
+import { recordAbandonedMessage } from '../agent/delivery-pump-outcomes.js';
 import { createDefaultConcernRouteDispatcher } from '../agent/concern-route-wiring.js';
 import { reconcileConcernResolutionArcsAtStartup } from '../agent/concern-resolution-arc-startup.js';
 import { writeStartupSessionMetadata } from '../agent/session-activity.js';
@@ -440,6 +441,13 @@ async function composeCompanionRuntime(
       : 'unsupported'),
     queueReadBatchSize: schedulerConfig.backgroundWork.supervisor.maxConcurrentSessions,
     drainRetryDelayMs: schedulerConfig.backgroundWork.supervisor.retryBaseDelayMs,
+    interrupted: {
+      maxAttempts: schedulerConfig.backgroundWork.postTurn.maxAttempts,
+      maxAgeMs: schedulerConfig.icpAutonomy.candidate.defaultTtlMs,
+      onAbandoned: (queued, reason) => {
+        recordAbandonedMessage(queued, reason, { audit: safeguardAuditTrail, log });
+      },
+    },
     returnContextMaxChars: schedulerConfig.freeTime.returnNote.summaryMaxTokens,
     onProjectionDegraded: snapshot => {
       log.warn('Channel does not support companion availability projection', {

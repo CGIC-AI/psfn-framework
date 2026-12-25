@@ -447,6 +447,7 @@ export interface TurnExecutionRuntime {
     emotionSnapshot?: import('../../../emotion/state.js').EmotionStateSnapshot | null,
     recoveryResponse?: AgentResponse,
     runtimeFallbackProvenance?: import('../../../../shared/contracts/runtime.js').RuntimeFallbackProvenance,
+    attachments?: AgentResponse['attachments'],
   ) => number | null;
   buildTurnToolSummary: (turnMessages: AgentMessage[]) => TurnToolSummary;
   inferPostTurnActions: (context: {

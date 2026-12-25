@@ -297,6 +297,30 @@ ready, the agent exits through the lifecycle restart contract (supervised
 restart code) so a fresh process re-attempts the connection rather than dying
 with a generic fatal exit.
 
+A person's Discord message stays in the companion's
+`companion_protected_message_queue` from the moment the agent takes it until the
+reply is delivered or the person is told that it failed. The phases of a row are
+listed at `QUEUED_MESSAGE_PHASES` in `src/core/agent/companion-availability.ts`.
+If the process stops or loses the gateway, the next agent process answers the
+message once, before anything newer in that channel. If a send was refused before
+any part of the reply can have been delivered, and the person could not be told,
+the same process tries again after `backgroundWork.supervisor.retryBaseDelayMs`.
+Until then only newer messages of the same channel wait. Messages that waited for
+protected time are answered in the order of their arrival, whatever the channel,
+and before anything newer; one that waits for a retry lets other channels pass.
+
+The agent gives up on a message when the reply may already have been delivered, at
+once when the channel refuses it for good (for example for a missing permission),
+after `backgroundWork.postTurn.maxAttempts` attempts, or when a new process finds
+that the first attempt is older than `icpAutonomy.candidate.defaultTtlMs`. Each of
+these is logged and audited as `discord.message.interrupted_abandoned`. A finished
+reply that is sent by a later process goes out without its attachments: the person
+is told, and `discord.message.recorded_attachments_lost` names them.
+
+Agent versions from before these phases answer every row of the queue. Before a
+rollback to one, stop the agent and delete the rows whose phase is `reply_begun` or
+`abandoned`; otherwise a reply that may have been delivered is sent again.
+
 ## Operator responsibilities
 
 `src/app/operator/main.ts` runs the operator plane. It requires `ADMIN_PORT`,

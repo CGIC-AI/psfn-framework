@@ -209,5 +209,7 @@ describe.each(['stream', 'complete'] as const)('input tokens of a %s request', (
 
     expect(tokenized.some(part => part.includes(PICTURE.data.slice(0, 24)))).toBe(false);
     expect(withPictures).toBe(textOnly + 2 * TOKENS_PER_PICTURE);
+    // GLM 5.4 charges up to this much for one picture; a budget that expects less can be overrun.
+    expect(TOKENS_PER_PICTURE).toBeGreaterThanOrEqual(8_000);
   });
 });

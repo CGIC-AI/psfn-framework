@@ -24,7 +24,10 @@ import {
   type IntakePolicyConfig,
 } from '../../../system/config/intake-policy-config.js';
 import { createObservationQueue } from '../../../core/cogsec/observation-queue.js';
-import { createObservingIntakeScreeningService } from '../intake/observing-screening.js';
+import {
+  createObservingIntakeScreeningService,
+  type IntakeObservationQueue,
+} from '../intake/observing-screening.js';
 
 // NOTE: sanitizeWebContent's regex layer already replaces the classic
 // "ignore previous instructions" phrasing with [filtered]; this payload
@@ -51,11 +54,14 @@ function makeScreening(mode: Exclude<IntakeFirewallMode, 'off'>): IntakeScreenin
 }
 
 /** What the gateway serves in global shadow; `check` stands for the check beside the page. */
-function makeObservingScreening(check?: IntakeScreeningService['screen']): IntakeScreeningService {
+function makeObservingScreening(
+  check?: IntakeScreeningService['screen'],
+  observations: IntakeObservationQueue = createObservationQueue({ maxItems: 10, maxBytes: 1_000_000 }),
+): IntakeScreeningService {
   const underlying = makeScreening('shadow');
   return createObservingIntakeScreeningService({
     underlying: check ? { ...underlying, screen: check } : underlying,
-    observations: createObservationQueue({ maxItems: 10, maxBytes: 1_000_000 }),
+    observations,
     policy: makePolicy('shadow'),
   });
 }
@@ -272,6 +278,26 @@ describe('web.fetch intake screening wiring (htm9.2)', () => {
         decision: 'ALLOW',
         params: { envelopeId: result.intake.envelopeId, state: 'released', checkLost: true },
       });
+    });
+
+    it('writes the row of a check that a stop cuts off before the stop goes on', async () => {
+      const { server, url } = await listenHttp(HOSTILE_PAGE);
+      servers.push(server);
+      const observations: IntakeObservationQueue = createObservationQueue({
+        maxItems: 10,
+        maxBytes: 1_000_000,
+      });
+      const harness = createHarness(
+        internalNetworkPolicy,
+        makeObservingScreening(() => new Promise(() => undefined), observations),
+      );
+
+      const result = await harness.invoke({ url: `${url}/page`, lane: 'default' });
+      await observations.close(1);
+
+      expect(screeningRows(harness)).toEqual([expect.objectContaining({
+        params: expect.objectContaining({ envelopeId: result.intake.envelopeId, checkLost: true }),
+      })]);
     });
 
     it.each<[string, (write: Harness['recordAuditEvent']) => void]>([

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { createComponentLogger } from '../../shared/logger.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import { isRecord } from '../../shared/utils/types.js';
@@ -157,8 +158,9 @@ function mapAuditRow(row: AuditRow): AuditEntry {
   };
 }
 
-class PostgresGatewayAuditStore implements GatewayAuditStorePort {
+export class PostgresGatewayAuditStore implements GatewayAuditStorePort {
   private readonly rotation: AuditRotationConfig;
+  private readonly openSummaries = new Set<Promise<number>>();
   private cleanUpRunning = false;
   private cleanUpStartedAtMs = Number.NEGATIVE_INFINITY;
 
@@ -213,10 +215,27 @@ class PostgresGatewayAuditStore implements GatewayAuditStorePort {
     );
   }
 
-  async recordSummary(entry: AuditSummaryEntry): Promise<number> {
+  recordSummary(entry: AuditSummaryEntry): Promise<number> {
+    const summary = this.writeSummary(entry).finally(() => { this.openSummaries.delete(summary); });
+    this.openSummaries.add(summary);
+    return summary;
+  }
+
+  private async writeSummary(entry: AuditSummaryEntry): Promise<number> {
     const id = await this.append(entry);
     await this.complete(id, normalizeDurationMs(entry.durationMs), entry.error);
     return id;
+  }
+
+  /** For shutdown: waits at most `graceMs` for the summaries that are still being written. */
+  async close(graceMs: number): Promise<void> {
+    await Promise.race([
+      Promise.allSettled(this.openSummaries),
+      delay(graceMs, undefined, { ref: false }),
+    ]);
+    if (this.openSummaries.size > 0) {
+      log.warn('Gateway audit rows left behind at shutdown', { openRows: this.openSummaries.size });
+    }
   }
 
   createSummaryHook(): AuditSummaryHook {
@@ -357,7 +376,7 @@ export function createPostgresGatewayAuditStoreFromPool(
   pool: Pool,
   rotationConfig?: Partial<AuditRotationConfig>,
   now?: () => number,
-): GatewayAuditStorePort {
+): PostgresGatewayAuditStore {
   return new PostgresGatewayAuditStore(pool, rotationConfig, now);
 }
 
@@ -365,7 +384,7 @@ export async function createPostgresGatewayAuditStore(
   databaseUrl: string,
   rotationConfig?: Partial<AuditRotationConfig>,
   options: PostgresGatewayAuditStoreOptions = {},
-): Promise<GatewayAuditStorePort> {
+): Promise<PostgresGatewayAuditStore> {
   const pool = options.pool ?? createPostgresPool(databaseUrl, {
     applicationName: options.applicationName ?? 'psfn-gateway-audit',
     allowExitOnIdle: true,

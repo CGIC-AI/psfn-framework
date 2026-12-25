@@ -106,13 +106,28 @@ describe('createObservationQueue', () => {
     expect(seen).toEqual(['first', 'second']);
   });
 
-  it('does not hold up a shutdown and takes nothing new afterwards', async () => {
+  it('lets whoever waits for an observation act on its end before a shutdown goes on', async () => {
+    const queue = createObservationQueue(UNBOUNDED);
+    let written = false;
+    void queue.run('message', async () => 'checked').then(async () => {
+      for (let step = 0; step < 20; step += 1) await Promise.resolve();
+      written = true;
+    });
+
+    await queue.close(1_000);
+
+    expect(written).toBe(true);
+  });
+
+  it('does not hold up a shutdown, ends what is still open and takes nothing new afterwards', async () => {
     const queue = createObservationQueue(UNBOUNDED);
     const hanging = vi.fn(() => new Promise<string>(() => undefined));
-    void queue.run('image', hanging);
+    const ends: unknown[] = [];
+    void queue.run('image', hanging).then(end => { ends.push(end); });
     await vi.waitFor(() => { expect(hanging).toHaveBeenCalled(); });
 
     await queue.close(1);
+    expect(ends).toEqual([null]);
     const late = vi.fn(async () => 'late');
     await expect(queue.run('message', late)).resolves.toBeNull();
 

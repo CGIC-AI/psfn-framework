@@ -169,6 +169,19 @@ function storeWithCleanUp(answer: () => Promise<unknown>) {
   };
 }
 
+/** A store whose new rows reach the database when the test says so. */
+function storeWithInsert(inserted: Promise<void>) {
+  const pool = new FakeAuditPool();
+  const query = pool.query.bind(pool);
+  vi.spyOn(pool, 'query').mockImplementation(async (text, values) => {
+    if (text.includes('INSERT INTO')) await inserted;
+    return await query(text, values);
+  });
+  return createPostgresGatewayAuditStoreFromPool(pool as never);
+}
+
+const nextTurnOfTheEventLoop = (): Promise<void> => new Promise(resolve => { setImmediate(resolve); });
+
 describe('postgres gateway audit adapter', () => {
   it('accepts the tenant scope required by a restricted gateway connection', () => {
     const options = {
@@ -267,6 +280,34 @@ describe('postgres gateway audit adapter', () => {
     expect(getRecentDiagnosticLogRecords()).toContainEqual(expect.objectContaining({
       level: 'error',
       message: 'Gateway audit clean-up failed',
+    }));
+  });
+
+  it('waits at a stop for the rows that are still being written', async () => {
+    const inserted = Promise.withResolvers<void>();
+    const store = storeWithInsert(inserted.promise);
+    void store.recordSummary({ method: 'web.fetch', decision: 'ALLOW', durationMs: 12 });
+    let closed = false;
+    const closing = store.close(60_000).then(() => { closed = true; });
+
+    await nextTurnOfTheEventLoop();
+    expect(closed).toBe(false);
+
+    inserted.resolve();
+    await closing;
+    expect(await store.getRecent()).toEqual([expect.objectContaining({ durationMs: 12 })]);
+  });
+
+  it('does not wait for ever at a stop and says how many rows it leaves behind', async () => {
+    clearDiagnosticLogRingBufferForTests();
+    const store = storeWithInsert(new Promise(() => undefined));
+    void store.recordSummary({ method: 'web.fetch', decision: 'ALLOW' });
+
+    await store.close(1);
+
+    expect(getRecentDiagnosticLogRecords()).toContainEqual(expect.objectContaining({
+      level: 'warn',
+      message: 'Gateway audit rows left behind at shutdown',
     }));
   });
 

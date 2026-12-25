@@ -30,12 +30,16 @@ export interface ObservationQueueOptions<Purpose extends string = string> {
 export interface ObservationQueue<Purpose extends string = string> {
   /**
    * Starts `observe` once the caller has moved on. Never rejects: null means
-   * the observation was dropped or failed, and the log says which.
+   * the observation was dropped, failed or left behind, and the log says which.
    */
   run<T>(purpose: Purpose, observe: () => Promise<T>, bytes?: number): Promise<T | null>;
   /** Resolves once no observation is waiting or running. */
   settled(): Promise<void>;
-  /** For shutdown: takes nothing new and waits at most `graceMs` for the rest. */
+  /**
+   * For shutdown: takes nothing new, waits at most `graceMs` for the rest and
+   * then gives up on it. Those who wait for an observation get to act on its
+   * end before this resolves.
+   */
   close(graceMs: number): Promise<void>;
 }
 
@@ -52,17 +56,18 @@ export function createObservationQueue<Purpose extends string = string>(
   options: ObservationQueueOptions<Purpose>,
 ): ObservationQueue<Purpose> {
   const execute = options.execute ?? oneAfterTheOther();
-  const open = new Set<Promise<unknown>>();
+  /** Open observations, each with the way to give up on it. */
+  const open = new Map<Promise<unknown>, () => void>();
   let openBytes = 0;
   let dropped = 0;
   let closed = false;
 
   const settled = async (): Promise<void> => {
-    while (open.size > 0) await Promise.all(open);
+    while (open.size > 0) await Promise.all(open.keys());
   };
 
   return {
-    run(purpose, observe, bytes = 0) {
+    run<T>(purpose: Purpose, observe: () => Promise<T>, bytes = 0): Promise<T | null> {
       if (closed || open.size >= options.maxItems || openBytes + bytes > options.maxBytes) {
         dropped += 1;
         const reason = closed ? 'shutting_down' : 'queue_full';
@@ -77,9 +82,15 @@ export function createObservationQueue<Purpose extends string = string>(
         return Promise.resolve(null);
       }
       openBytes += bytes;
+      const end = Promise.withResolvers<T | null>();
+      const item = end.promise.finally(() => {
+        openBytes -= bytes;
+        open.delete(item);
+      });
+      open.set(item, () => { end.resolve(null); });
       // The macrotask lets the caller use its answer before a scan takes the
       // event loop.
-      const item = nextMacrotask()
+      void nextMacrotask()
         .then(() => execute(observe))
         .catch((error: unknown) => {
           // close() has already named what a shutdown leaves behind.
@@ -90,11 +101,7 @@ export function createObservationQueue<Purpose extends string = string>(
           }
           return null;
         })
-        .finally(() => {
-          openBytes -= bytes;
-          open.delete(item);
-        });
-      open.add(item);
+        .then(end.resolve);
       return item;
     },
     settled,
@@ -103,7 +110,9 @@ export function createObservationQueue<Purpose extends string = string>(
       await Promise.race([settled(), delay(graceMs, undefined, { ref: false })]);
       if (open.size > 0) {
         log.warn('CogSec observations left behind at shutdown', { openItems: open.size });
+        for (const giveUp of open.values()) giveUp();
       }
+      await nextMacrotask();
     },
   };
 }

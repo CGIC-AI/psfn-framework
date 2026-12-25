@@ -35,7 +35,7 @@ Everything her body does is one `embodiment.action`:
 | `intensity` | 0 to 1, two decimals |
 | `gesture`, optional | `wave`, `nod`, `head_shake`, `shrug`, `celebrate`, `reach`, `offer`, `thanks`, `laugh`, `startle` |
 | `gaze`, optional | `partner`, `away`, `down`, `up`, `wander` |
-| `pose`, optional | `mood` (the full-body posture of the expression), `listening`, `thinking`, `idle` |
+| `pose`, optional | `mood` (the full-body posture of the expression, taken once), `listening`, `thinking`, `idle` |
 | `ears`, optional | `up`, `back`, `flat`, `droop`, `twitch` |
 | `tail`, optional | `sway`, `swish`, `wag`, `curl`, `up`, `low`, `still` |
 | `motion`, optional | The `id` of a motion in [her avatar files](#her-avatar-files) |
@@ -54,12 +54,14 @@ drops that.
 **Reading it.** An `automatic` event sets her resting expression, which stays
 until the next event; `holdMs` ends only its pose. A `chosen` event lies on top
 for `keepMs`, or for `holdMs` without it. Then her body returns to the resting
-expression, or to `neutral` before the first automatic event. The newest event
-replaces the one before it, so an `automatic` one also ends a hold: that is how
-she lets go. A gesture and a `twitch` happen once. So does a motion, unless the
-manifest says that it loops: then it lasts as long as the hold. A resting
-expression can last for minutes, so play it in full during `holdMs` and more
-lightly after that.
+expression, or to `neutral` before the first automatic event. Count that time by
+the clock, also while the screen draws nothing: no event says that a hold is
+over. The newest event replaces the one before it, so an `automatic` one also
+ends a hold: that is how she lets go. A gesture, a `twitch` and the posture of
+`mood` happen once, and her face keeps the expression. A motion happens once too,
+unless the manifest says that it loops: then it lasts as long as the hold. A
+resting expression can last for minutes, so play it in full during `holdMs` and
+more lightly after that.
 
 `backdrop` and `light` do not end with the hold. They stay until she or the
 person at the screen picks something else, and the newest pick wins.
@@ -72,13 +74,14 @@ cannot know, each part with the `id` of the event it comes from:
 2. her last backdrop and her last light. Two events, if she picked them at
    different times;
 3. what she still holds, with the time that is left, but without its gesture or
-   twitch. A motion stays, because the gateway does not know which ones loop.
+   twitch. A motion stays, because the gateway does not know which ones loop. If
+   its file is still on the way, a looping one starts once it is there.
 
 A screen that knows an `id` already ignores the event. So nothing happens twice
 after a reconnect, and a backdrop that the person has picked in the meantime
-stays. For that a page remembers the `id` of the last backdrop and that of the
-last light it has followed. The gateway keeps all this in memory: after a
-restart it knows nothing until she moves again.
+stays. For that a page remembers, for each companion, the `id` of the last
+backdrop and that of the last light it has followed. The gateway keeps all this
+in memory: after a restart it knows nothing until she moves again.
 
 **Receiving it.** The event takes the same path as `emotion.snapshot` and needs
 the same telemetry scope, `emotion`, because it reveals the same thing. It goes
@@ -97,7 +100,9 @@ client drops its connection on an event it does not know:
   it, because none of its devices draws these events.
 
 Ask only while something can draw her, and stop while the page is in the
-background: it is how her tool knows which screens show her.
+background: it is how her tool knows how many screens show her. A page that
+vanishes without closing its socket still counts for up to 50 seconds, until the
+gateway has [missed its answer to a ping](companion-ui.md#losing-the-connection).
 
 ## What she knows of the screen
 
@@ -114,7 +119,7 @@ The section is code and not a prompt layer, so it also reaches a companion who
 has made her layers her own.
 
 A page can say how it shows her, with a `screen` beside the `eventCapabilities`:
-`{"form":"phone","shot":"half","backdrop":"apartment","light":"day","figure":"own"}`.
+`{"form":"phone","shot":"half","backdrop":"apartment","light":"day","figure":"own","drawn":"moving"}`.
 
 | Field | Values |
 | --- | --- |
@@ -123,8 +128,9 @@ A page can say how it shows her, with a `screen` beside the `eventCapabilities`:
 | `backdrop` | `apartment`, `studio`, or `picture` for one that the person put behind her |
 | `light` | `day`, `sunset`, `evening`, `night` |
 | `figure` | `own`: the avatar from [her files](#her-avatar-files). `file`: a model that the person opened, which has none of her motions |
+| `drawn` | `moving`, or `still` for somebody who asked for less motion: only her face, ears and tail, the backdrop and the light change then |
 
-All five have to be there, and nothing else: the gateway closes the socket
+All six have to be there, and nothing else: the gateway closes the socket
 otherwise. An older gateway refuses any `screen`, so a page sends it only after
 `session.ready` has listed the capability `avatar`, and only with
 `embodiment.v1`. When nothing but the description changes, the page gets a new
@@ -141,7 +147,10 @@ From this she learns
 - how much of her is in the picture, for example that nobody sees her tail;
 - what is behind her: a picture, and not the place where she is;
 - that her face follows her feelings by itself, what she can decide with `embody`
-  instead, and the names of her motions.
+  instead, and the names of her motions;
+- what of that does not show. A model from a file has only her expression, her
+  gaze, `nod` and `head_shake`. In a still picture nothing changes but what the
+  table names, and she is told that the person asked for it.
 
 A page without a `screen` gets the short form: the person sees her body now, and
 she can wave or smile.
@@ -172,16 +181,18 @@ context lists those that no other word brings. That leaves out the kinds `mood`,
 `listening`, `thinking` and `talking`, an `idle` that loops, and a gesture that
 is only called `gesture-<gesture>`, such as `gesture-wave`.
 
-The result names the screens that were connected and how much of her each one
-showed, for example "a phone, from the hips up", and never claims that anyone
-looked. A movement can be her whole answer: she then ends the turn with
-`response_control`, and the page shows the movement and no message. What she did
-stays in the conversation, so that a turn later she still knows that she waved,
-or that she answered with a nod and no words. Her memory, her nightly review and
-the summaries of past episodes read it too, marked `[body movement]`: a sentence
-like "I waved to you" is then true for them and not an invention. After six
-movements in 30 seconds she has to wait, but she can always let go. Shards and
-subagents cannot move her.
+The result says how many screens that can show it were connected, and never
+claims that anyone looked. It says nothing else about them, because they can
+belong to other people than the one she is talking to. A movement can be her
+whole answer: she then ends the turn with `response_control`, and the page shows
+the movement and no message. She is told so only where everything she can do
+shows, so not with a model from a file or in a still picture. What she did stays
+in the conversation, so that a turn later she still knows that she waved, or that
+she answered with a nod and no words. Her memory, her nightly review and the
+summaries of past episodes read it too, marked `[body movement]`: a sentence like
+"I waved to you" is then true for them and not an invention. After six movements
+in 30 seconds she has to wait, but she can always let go. Shards and subagents
+cannot move her.
 
 **Her feelings do**, in between. After each turn, fixed rules pick an expression
 for her emotional state; no model is asked. The labels of that state decide. If
@@ -334,5 +345,7 @@ and several motions of one gesture take turns. An `idle` motion with
 `"loop": false` is something small that she does by herself after 9 to 24 quiet
 seconds, such as stretching.
 
-Somebody whose device asks for less motion sees none of this: she stands still,
-and only her face changes.
+Somebody whose device asks for less motion, or who has switched the animation off
+in the Companion UI, sees none of this. She stands still, and only her face, ears
+and tail, the backdrop and the light change. The page says so with `drawn`, also
+when that changes while it is open.

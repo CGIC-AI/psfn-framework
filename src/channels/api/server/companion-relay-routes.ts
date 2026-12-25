@@ -204,7 +204,6 @@ export function handleCompanionEventsStream(ctx: CompanionRelayRequestContext): 
     unsubscribe = ctx.deps.relay.subscribe({
       companionId: ctx.companionId,
       allowedKinds,
-      screen: () => 'satellite',
       onEvent: (envelope: CompanionEventEnvelope) => {
         const projected = projectEnvelopeForSubscriber(envelope, includeApprovalsV2);
         ctx.res.write(`event: companion\ndata: ${JSON.stringify(projected)}\n\n`);

@@ -37,6 +37,8 @@ export class Companion {
   private readonly restingHead: Vector3;
   /** Hair and cloth, and what they normally cannot pass. */
   private readonly springs: readonly (readonly [joint: VRMSpringBoneJoint, obstacles: VRMSpringBoneColliderGroup[]])[];
+  /** The time she has reached, in milliseconds since 1970. */
+  private clock = Date.now();
 
   private constructor(private readonly vrm: VRM, private readonly accessories: Accessories) {
     this.figure = measure(vrm.scene, vrm);
@@ -66,9 +68,23 @@ export class Companion {
 
   setTurn(turn: TurnState): void { this.director.setTurn(turn); }
 
-  act(action: EmbodimentActionPayload): boolean { return this.director.act(action); }
+  act(action: EmbodimentActionPayload): boolean {
+    this.catchUp();
+    return this.director.act(action);
+  }
 
-  react(reaction: Reaction): boolean { return this.director.react(reaction); }
+  react(reaction: Reaction): boolean {
+    this.catchUp();
+    return this.director.react(reaction);
+  }
+
+  /** What she holds ends by the clock, also while nobody draws her and where a picture takes long. */
+  private catchUp(): void {
+    const missed = Date.now() - this.clock;
+    if (missed <= 0) return;
+    this.clock += missed;
+    this.director.pass(missed / 1000);
+  }
 
   touched(ray: Ray): BodyRegion | null {
     return touchedRegion(ray, this.vrm, this.figure.crown - this.restingHead.y);
@@ -76,9 +92,12 @@ export class Companion {
 
   /** Poses her for the next frame. `eye` is where the person watching looks from. */
   advance(seconds: number, eye: Vector3, still: boolean): void {
+    const shown = Math.min(seconds, 0.1);
+    this.clock += shown * 1000;
+    this.catchUp();
     // In one long step a strand of hair would jump through a shoulder and hang on its far side.
     const steps = clamp(Math.round(seconds * 60), 1, 6);
-    for (let step = 0; step < steps; step += 1) this.move(Math.min(seconds, 0.1) / steps, eye, still);
+    for (let step = 0; step < steps; step += 1) this.move(shown / steps, eye, still);
   }
 
   private move(dt: number, eye: Vector3, still: boolean): void {
@@ -111,8 +130,8 @@ export class Companion {
     this.vrm.update(dt);
   }
 
-  /** True while the face is on its way from one expression to another. */
-  get expressing(): boolean { return this.director.moods.moving || this.mouth.open > 0; }
+  /** True while face, ears and tail are on their way from one expression to another. */
+  get expressing(): boolean { return this.director.moods.moving || this.mouth.open > 0 || this.accessories.moving; }
 
   /** How far she has carried her head from where it is when she stands upright. */
   get headMoved(): Vector3 { return this.headPlace().sub(this.restingHead); }

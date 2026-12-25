@@ -1,8 +1,6 @@
 import { Type } from '@sinclair/typebox';
 import type { Static } from '@sinclair/typebox';
 import type { SubstrateAgentTool } from '../../boundary/pi-agent/index.js';
-import type { EmbodimentScreen } from '../../shared/contracts/companion-relay.js';
-import type { CompanionScreen } from '../../shared/contracts/companion-screen.js';
 import {
   EMBODIMENT_BACKDROPS,
   EMBODIMENT_EARS,
@@ -44,7 +42,7 @@ const EMBODY_PARAMETERS = Type.Object({
   })),
   gesture: oneOf(EMBODIMENT_GESTURES, 'One movement, made once.'),
   gaze: oneOf(EMBODIMENT_GAZES, 'Where you look. partner is the person you are with.'),
-  pose: oneOf(EMBODIMENT_POSES, 'How you hold your whole body. mood is the posture of your expression.'),
+  pose: oneOf(EMBODIMENT_POSES, 'How you hold your whole body. mood is the posture of your expression, taken once; your face keeps the expression.'),
   ears: oneOf(EMBODIMENT_EARS, 'What your ears do. twitch happens once.'),
   tail: oneOf(EMBODIMENT_TAILS, 'What your tail does.'),
   motion: Type.Optional(Type.String({
@@ -77,47 +75,37 @@ function describeMovement(action: EmbodimentActionPayload, brief: boolean): stri
   ].join(', ');
 }
 
-const SHOWN_OF_HER: Readonly<Record<CompanionScreen['shot'], string>> = {
-  face: 'from the shoulders up',
-  bust: 'from the chest up',
-  half: 'from the hips up',
-  knees: 'from the knees up',
-  full: 'all of you',
-};
-
-function describeScreen(screen: EmbodimentScreen): string {
-  if (screen === 'satellite') return 'a satellite device';
-  if (screen === 'page') return 'a page that does not say how it shows you';
-  const figure = screen.figure === 'file' ? ', with a figure that somebody opened there' : '';
-  return `a ${screen.form}, ${SHOWN_OF_HER[screen.shot]}${figure}`;
-}
-
-/** Claims only what the gateway knows: that a screen was connected, not that anyone looked. */
-function describeScreens(screens: readonly EmbodimentScreen[] | null, brief: boolean): string {
-  if (!screens) return 'Whether a screen was connected at that moment could not be checked.';
-  if (screens.length === 0) return 'No screen that can show it was connected at that moment, so nobody could see it.';
-  return `Connected at that moment: ${brief ? `${screens.length} screens` : screens.map(describeScreen).join('; ')}.`;
+/**
+ * Claims only what the gateway knows: that a screen was connected, not that anyone looked. It may belong to
+ * somebody other than the person she is with, so she learns nothing else about it.
+ */
+function describeScreens(connected: number | null): string {
+  if (connected === null) return 'Whether a screen was connected at that moment could not be checked.';
+  if (connected === 0) return 'No screen that can show it was connected at that moment, so nobody could see it.';
+  return connected === 1
+    ? 'One screen that can show it was connected at that moment.'
+    : `${connected} screens that can show it were connected at that moment.`;
 }
 
 /** Her own hand on her body. */
 export function createEmbodyTool({ body, motions, screens }: {
   body: CompanionBody;
   motions: Pick<AvatarMotions, 'list'>;
-  /** The screens that show her right now. */
-  screens: () => Promise<readonly EmbodimentScreen[]>;
+  /** How many screens can show her right now. */
+  screens: () => Promise<number>;
 }): SubstrateAgentTool {
   /** She reads the sentence again in the history of later turns, so it speaks of the moment she moved. */
   async function tell(describe: (brief: boolean) => string) {
-    let connected: readonly EmbodimentScreen[] | null = null;
+    let connected: number | null = null;
     try {
       connected = await screens();
     } catch (error) {
-      log.warn('Could not ask the gateway which screens show her body', { error: toErrorMessage(error) });
+      log.warn('Could not ask the gateway how many screens show her body', { error: toErrorMessage(error) });
     }
     const sentence = (brief: boolean): string =>
-      `${BODY_MOVEMENT_LEAD}${describe(brief)}. ${describeScreens(connected, brief)}`;
+      `${BODY_MOVEMENT_LEAD}${describe(brief)}. ${describeScreens(connected)}`;
     const whole = sentence(false);
-    // Later turns and her memory read only an answer that is kept as it is, and a long one is not.
+    // Later turns and her memory read only an answer that is kept as it is. One with the long name of a motion is not.
     const isKept = deriveToolObservationContextShape(whole).displayMode === 'full';
     return textResult(isKept ? whole : sentence(true));
   }

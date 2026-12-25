@@ -2841,7 +2841,7 @@ describe('SubstrateAgent.handleMessage', () => {
         source: 'companion-ui',
         companionUiPage: {
           heard: false, seen: true,
-          screen: { form: 'tablet', shot: 'full', backdrop: 'apartment', light: 'night', figure: 'own' },
+          screen: { form: 'tablet', shot: 'full', backdrop: 'apartment', light: 'night', figure: 'own', drawn: 'moving' },
         },
       },
     }));

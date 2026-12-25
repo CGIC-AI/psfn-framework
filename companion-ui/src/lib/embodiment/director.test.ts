@@ -13,6 +13,7 @@ const LIBRARY: readonly MotionInfo[] = [
   { id: 'mood-joy', kind: 'mood', expression: 'joy', loop: false, duration: 5 },
   { id: 'mood-anger', kind: 'mood', expression: 'anger', loop: false, duration: 3 },
 ];
+const DANCE: MotionInfo = { id: 'dance', kind: 'gesture', gesture: 'celebrate', loop: true, duration: 4 };
 
 /** Chance that always picks the first of several. */
 const FIRST = () => 0;
@@ -136,9 +137,8 @@ describe('director', () => {
   });
 
   it('plays the motion she names: once, or for as long as she holds it', () => {
-    const dance: MotionInfo = { id: 'dance', kind: 'gesture', gesture: 'celebrate', loop: true, duration: 4 };
     const twirl: MotionInfo = { id: 'twirl', kind: 'gesture', gesture: 'celebrate', loop: false, duration: 3 };
-    const subject = director([...LIBRARY, dance, twirl]);
+    const subject = director([...LIBRARY, DANCE, twirl]);
     subject.act(action({ motion: 'twirl', holdMs: 9000 }));
     run(subject, 1);
     expect(main(subject)).toBe('twirl');
@@ -229,6 +229,35 @@ describe('director', () => {
     run(subject, 2);
     expect(subject.moods.weights().size).toBe(0);
     expect(subject.wish).toEqual({ ears: null, tail: null, twitches: 0 });
+  });
+
+  it('ends a hold on time, also when nobody has seen the greater part of it', () => {
+    const subject = director([...LIBRARY, DANCE]);
+    subject.act(action({ motion: 'dance', expression: 'love', intensity: 1, tail: 'wag', holdMs: 30_000, keepMs: 300_000 }));
+    run(subject, 30);
+    subject.pass(210);
+    run(subject, 59);
+    expect(main(subject)).toBe('dance');
+    expect(subject.moods.weights()).toEqual(new Map([['love', 1]]));
+    subject.pass(1);
+    run(subject, 1);
+    expect(main(subject)).toBe('idle-1');
+    expect(subject.moods.weights().size).toBe(0);
+    expect(subject.wish.tail).toBeNull();
+  });
+
+  it('dances as soon as the dance has arrived, for what is left of the hold', () => {
+    const subject = director();
+    subject.act(action({ motion: 'dance', holdMs: 9000 }));
+    run(subject, 4);
+    expect(main(subject)).toBe('idle-1');
+    subject.addMotion(DANCE);
+    run(subject, 1);
+    expect(main(subject)).toBe('dance');
+    run(subject, 3.9);
+    expect(main(subject)).toBe('dance');
+    run(subject, 0.2);
+    expect(main(subject)).toBe('idle-1');
   });
 
   it('counts a twitch once, also when a connection that came back brings the action again', () => {

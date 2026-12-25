@@ -40,6 +40,7 @@ import { markBrokenOff } from '../../../../src/shared/utils/broken-off.js';
 import type { CompanionScreen } from '../../../../src/shared/contracts/companion-screen.js';
 import type { CompanionView } from '../../../../src/shared/contracts/companion-sight.js';
 import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { ArrivedMovement } from '../embodiment/movements.js';
 
 export type { VoicePlaybackState, CompletedUtterance } from '../audio/frame-reassembly.js';
 
@@ -193,7 +194,7 @@ export interface HubStreamState {
   /** Latest redacted emotion snapshot, or null when none received / authority cleared. */
   emotion: EmotionSnapshotStreamEntry | null;
   /** Her last automatic expression and the last thing she chose to do, in the order they came. */
-  movements: readonly EmbodimentActionPayload[];
+  movements: readonly ArrivedMovement[];
   /**
    * The backdrop she picked last, and the light. A connection that comes back brings them again. The `id` of her
    * decision tells whether the page has followed it already: the person may have picked something else since.
@@ -916,7 +917,7 @@ function applyInboundMessage(
       const { id, backdrop, light } = data;
       return {
         ...base,
-        movements: [...base.movements.filter(({ provenance }) => provenance !== data.provenance), data],
+        movements: [...base.movements.filter(({ action }) => action.provenance !== data.provenance), { action: data, arrived: Date.parse(at) }],
         ...(backdrop ? { chosenBackdrop: { id, word: backdrop } } : {}),
         ...(light ? { chosenLight: { id, word: light } } : {}),
       };

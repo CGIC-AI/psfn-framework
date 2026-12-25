@@ -108,7 +108,7 @@ describe('embodiment.action contract', () => {
     expect(() => parseEmbodimentAction(value)).toThrow(/embodiment\.action/u);
   });
 
-  it.each(['embodiment-action', 'avatar-manifest', 'companion-screen'])('lets the browser import %s: no server module in its import graph', (contract) => {
+  it.each(['embodiment-action', 'embodiment-hold', 'avatar-manifest', 'companion-screen'])('lets the browser import %s: no server module in its import graph', (contract) => {
     const seen = new Set<string>();
     const outside: string[] = [];
     const visit = (file: string): void => {

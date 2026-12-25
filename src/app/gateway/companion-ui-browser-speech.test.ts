@@ -368,11 +368,11 @@ describe('A browser that hears her', () => {
       await socket.describe(screen, 'reply.deltas.v1', ...capabilities);
       await socket.say('Can you see me?');
     };
-    const phone: CompanionScreen = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own' };
+    const phone: CompanionScreen = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own', drawn: 'moving' };
     await ask();
     await ask(undefined, 'embodiment.v1');
     await ask(phone, 'embodiment.v1');
-    await ask({ ...phone, shot: 'full', light: 'night' }, 'embodiment.v1', 'speech.v1');
+    await ask({ ...phone, shot: 'full', drawn: 'still' }, 'embodiment.v1', 'speech.v1');
     await ask(undefined, 'embodiment.v1', 'speech.v1');
     // The page went back to the chat, and the speaker is off again.
     await ask();
@@ -380,7 +380,7 @@ describe('A browser that hears her', () => {
       { heard: false, seen: false },
       { heard: false, seen: true },
       { heard: false, seen: true, screen: phone },
-      { heard: true, seen: true, screen: { ...phone, shot: 'full', light: 'night' } },
+      { heard: true, seen: true, screen: { ...phone, shot: 'full', drawn: 'still' } },
       { heard: true, seen: true },
       { heard: false, seen: false },
     ]);

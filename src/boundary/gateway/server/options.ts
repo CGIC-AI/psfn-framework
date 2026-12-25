@@ -33,7 +33,6 @@ import type { CogSecMode } from '../../../shared/contracts/cogsec-mode.js';
 import type { QuarantinedArtifactAccessGuard } from '../../../core/cogsec/intake/quarantined-artifact-guard.js';
 import type { CogSecEventStore } from '../../../core/cogsec/events.js';
 import type { GatewayVisionIntakeScreener } from '../intake/compose-screening.js';
-import type { EmbodimentScreen } from '../../../shared/contracts/companion-relay.js';
 import type { EventBus } from '../../../shared/event-bus.js';
 import type { IcpSharedAutonomyStorePort } from '../../../core/icp/autonomy-store-ports.js';
 import type { GatewayIcpInitiationPolicyAuthority } from '../icp-initiation-policy-authority.js';
@@ -218,10 +217,10 @@ export interface GatewayServerOptions extends OptionalCompanionRoutingBinding {
    */
   eventBus: EventBus;
   /**
-   * The connected screens that receive this companion's `embodiment.action`
+   * How many connected screens receive this companion's `embodiment.action`
    * events. Without a relay there is none.
    */
-  embodimentScreens?: (companionId: string | undefined) => EmbodimentScreen[];
+  embodimentScreens?: (companionId: string | undefined) => number;
   /** JSON-owner quiet-hours gate evaluated before any shared-device model call. */
   sharedSatelliteQuietHoursAllows?: (nowMs: number, companionId: string) => boolean;
 }

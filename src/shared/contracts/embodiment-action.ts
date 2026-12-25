@@ -67,7 +67,10 @@ export const EMBODIMENT_GAZES = ['partner', 'away', 'down', 'up', 'wander'] as c
 
 export type EmbodimentGaze = typeof EMBODIMENT_GAZES[number];
 
-/** `mood` is the full-body posture of the expression. */
+/**
+ * `mood` is the full-body posture of the expression. She takes it once, and only her face keeps the expression. The
+ * others last as long as the hold.
+ */
 export const EMBODIMENT_POSES = ['mood', 'listening', 'thinking', 'idle'] as const;
 
 export type EmbodimentPose = typeof EMBODIMENT_POSES[number];

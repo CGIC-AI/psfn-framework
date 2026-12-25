@@ -367,9 +367,9 @@ export class GatewayConnectionRpcMethods {
     });
     // Answers for the calling companion only; the request names nobody.
     target.addMethod('companion.embodiment.screens', () => ({
-      screens: this.ports.options.embodimentScreens?.(
+      connected: this.ports.options.embodimentScreens?.(
         this.ports.connectionStatuses.get(conn)?.companionId,
-      ) ?? [],
+      ) ?? 0,
     }));
     target.addMethod('shared.workspace.list', this.ports.auditTrail.audited(
       'shared.workspace.list',

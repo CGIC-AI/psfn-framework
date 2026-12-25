@@ -726,7 +726,7 @@ describe('showing her something', () => {
 
 describe('saying how the screen shows her', () => {
   const AVATAR_READY = { ...READY, capabilities: [...READY.capabilities, 'avatar'] };
-  const PHONE = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own' } as const;
+  const PHONE = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own', drawn: 'moving' } as const;
   const told = (socket: FakeSocket) => framesOf(socket).filter(frame => frame.type === 'session.configure').map(frame => frame.screen);
 
   it('tells it while the page shows her, and only what is new', async () => {
@@ -736,13 +736,25 @@ describe('saying how the screen shows her', () => {
     client.sendUserText('Can you hear me?');
     expect(told(socket)).toEqual([]);
     client.setBodyShown(true);
-    client.setScreen({ figure: 'own', light: 'day', backdrop: 'apartment', shot: 'half', form: 'phone' });
+    client.setScreen({ drawn: 'moving', figure: 'own', light: 'day', backdrop: 'apartment', shot: 'half', form: 'phone' });
     client.sendUserText('There you are.');
     expect(told(socket)).toEqual([PHONE]);
     client.setBodyShown(false);
     client.setScreen({ ...PHONE, shot: 'full' });
     client.setBodyShown(true);
     expect(told(socket)).toEqual([PHONE, undefined, { ...PHONE, shot: 'full' }]);
+  });
+
+  it('tells it when the person asks for a still picture, and when they take that back', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['typed-1', 'typed-2'], AVATAR_READY);
+    client.setBodyShown(true);
+    client.setScreen(PHONE);
+    client.setScreen({ ...PHONE, drawn: 'still' });
+    client.sendUserText('It makes me dizzy.');
+    client.setScreen(PHONE);
+    client.sendUserText('Better now.');
+    expect(told(socket).slice(1)).toEqual([PHONE, { ...PHONE, drawn: 'still' }, PHONE]);
   });
 
   it('tells an older gateway nothing: it would close the connection', async () => {

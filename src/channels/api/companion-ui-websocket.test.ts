@@ -37,7 +37,13 @@ class FakeWebSocket extends EventEmitter {
   sent: string[] = [];
   closeArgs: unknown[] = [];
   pings = 0;
-  ping(_value: Buffer, _mask?: boolean, callback?: (error?: Error) => void): void { this.pings += 1; callback?.(); }
+  /** The device has lost its network: it answers nothing any more, and nothing says so. */
+  vanished = false;
+  ping(_value: Buffer, _mask?: boolean, callback?: (error?: Error) => void): void {
+    this.pings += 1;
+    callback?.();
+    if (!this.vanished) this.emit('pong', Buffer.alloc(0));
+  }
   send(value: string, _options?: unknown, callback?: (error?: Error) => void): void {
     this.sent.push(value);
     callback?.();
@@ -113,6 +119,7 @@ function fixture(options: { audio?: boolean } = {}) {
     adapter,
     admission,
     admitBrowserSession,
+    eventRelay,
     execute,
     handleUpgrade,
     webSocket,
@@ -189,6 +196,32 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       const pings = built.webSocket.pings;
       await vi.advanceTimersByTimeAsync(120_000);
       expect(built.webSocket.pings).toBe(pings);
+    } finally {
+      vi.useRealTimers();
+      await built.adapter.stop();
+    }
+  });
+
+  it('lets go of a page that has vanished without a word, so that it does not count as a screen that shows her', async () => {
+    vi.useFakeTimers();
+    const built = fixture();
+    built.admission.physicalCeiling.telemetryScopes.push('emotion');
+    try {
+      built.adapter.handleUpgrade(request(), new FakeSocket() as unknown as Duplex, Buffer.alloc(0));
+      await vi.waitFor(() => expect(built.handleUpgrade).toHaveBeenCalledOnce());
+      built.webSocket.emit('message', Buffer.from(JSON.stringify({
+        schemaVersion: 1, type: 'session.configure', eventCapabilities: ['approvals.v2', 'embodiment.v1'],
+      })), false);
+      await vi.waitFor(() => expect(built.eventRelay.embodimentScreens(companionId)).toBe(1));
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(built.eventRelay.embodimentScreens(companionId)).toBe(1);
+
+      built.webSocket.vanished = true;
+      // One question without an answer, and the time that the answer has.
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(built.eventRelay.embodimentScreens(companionId)).toBe(0);
+      // Should the page be alive after all, it connects again as after any other loss.
+      expect(built.webSocket.closeArgs).toEqual([1001, 'ping unanswered']);
     } finally {
       vi.useRealTimers();
       await built.adapter.stop();

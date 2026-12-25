@@ -9,6 +9,8 @@ import { asObject } from './json.js';
 import { Tail } from './tail.js';
 
 const SETTLE_SECONDS = 0.12;
+/** So close to its goal, in radians, nobody sees the rest of the way. */
+const SETTLED = 0.002;
 /** How quickly ears and a tail take the pose she asked for; a tail has a long way. */
 const OBEY_SECONDS = { ears: 0.12, tail: 0.3 } as const;
 /** A tail swings within the picture as somebody in front of her sees it, or sideways where it points straight back. */
@@ -71,6 +73,8 @@ export class Accessories {
   private readonly heldEars = new Held(OBEY_SECONDS.ears);
   private readonly heldTail = new Held(OBEY_SECONDS.tail);
   private twitches = 0;
+  /** True while an ear or the tail is on its way to another pose. */
+  moving = false;
 
   private constructor(private readonly parts: readonly Part[]) {
     this.links = parts.filter(({ ear }) => ear === null).length;
@@ -126,6 +130,7 @@ export class Accessories {
     }
     const total = [...moods.values()].reduce((sum, weight) => sum + weight, 0);
     const scale = 1 / Math.max(1, total);
+    this.moving = false;
     for (const part of this.parts) {
       const goal = new Quaternion(0, 0, 0, Math.max(0, 1 - total));
       for (const [mood, weight] of moods) {
@@ -143,6 +148,7 @@ export class Accessories {
   }
 
   private settle(part: Part, goal: Quaternion, dt: number): void {
+    this.moving ||= part.pose.angleTo(goal) > SETTLED;
     part.pose.slerp(goal, 1 - Math.exp(-dt / SETTLE_SECONDS));
     part.pivot.quaternion.copy(part.pose);
   }

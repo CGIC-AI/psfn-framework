@@ -461,7 +461,8 @@ to.
   the microphone and the playback from `companion-ui/src/lib` as `$companion`.
   `admin-ui/src/lib/presence/shared-code.test.ts` fails when that code needs a
   file or a package the Garden's build does not have, or when the two apps use
-  different versions of three.js.
+  different versions of three.js. The browser suite of `companion-ui` opens this
+  page as well, at the size of a phone.
 - **Headers.** Only this page may compile WebAssembly, use `blob:` addresses and
   ask for the microphone. A browser takes these rights from the document it
   loaded, so entering and leaving Presence are full page loads. Should the page

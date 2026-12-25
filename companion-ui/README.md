@@ -391,6 +391,9 @@ contain no authority secrets. It also verifies install, update, rollback, and
 offline reloads. Install the pinned Playwright Chromium runtime once with
 `npx playwright install chromium` when preparing a fresh test machine.
 
+The full-app suite opens the Garden's Presence page as well, which shows her with
+the same code. It is served from `../admin-ui`, whose packages have to be installed.
+
 The full-app suite also runs in WebKit with `npm run test:browser -- --browser
 webkit companion-application.spec.ts`. This is browser-engine validation; physical
 iPhone/Android microphones, Bluetooth, and installation still need device checks.

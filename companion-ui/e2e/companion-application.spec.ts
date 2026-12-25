@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { expect, test, type Page, type Route, type WebSocketRoute } from '@playwright/test';
+import { expect, test, type Locator, type Page, type Route, type WebSocketRoute } from '@playwright/test';
 import { companionModel, humanoidModel, motionFile } from '../src/lib/embodiment/model-fixture.js';
 import { startDevServer } from './fixtures/dev-server.js';
 
@@ -65,7 +65,12 @@ interface Cluster {
   reply(content: string, companion: string): string | null;
 }
 
-async function attachCluster(page: Page, initial: Partial<Cluster> = {}) {
+async function openApp(page: Page): Promise<void> {
+  await page.goto(`${origin}/companion-ui/`);
+  await expect(page.getByLabel('Message your companion', { exact: true })).toBeEnabled();
+}
+
+async function attachCluster(page: Page, initial: Partial<Cluster> = {}, open = openApp) {
   const sockets = new Map<string, WebSocketRoute>();
   const opened: WebSocketRoute[] = [];
   const requests: string[] = [];
@@ -140,8 +145,7 @@ async function attachCluster(page: Page, initial: Partial<Cluster> = {}) {
       socket.send(JSON.stringify({ schemaVersion: 1, type: 'result', requestId: frame.requestId, ok: true, result }));
     });
   });
-  await page.goto(`${origin}/companion-ui/`);
-  await expect(page.getByLabel('Message your companion', { exact: true })).toBeEnabled();
+  await open(page);
   return {
     cluster, sockets, opened, requests, frames, bodyShown, screens,
     switchAccount: () => { displayStateBinding = 'b'.repeat(64); },
@@ -616,4 +620,132 @@ test('keeps every approval actionable on a phone while a voice notice is visible
   const first = page.locator('.approval-toast').filter({ hasText: 'Review first request' });
   await first.getByRole('button', { name: 'Deny', exact: true }).click();
   await expect(first.getByText('Denied', { exact: true })).toBeVisible();
+});
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  let garden: Awaited<ReturnType<typeof startDevServer>>;
+  test.beforeAll(async () => { garden = await startDevServer('admin-ui'); });
+  test.afterAll(async () => { await garden?.close(); });
+
+  /** Both pages that show her, from two builds. */
+  const PAGES = {
+    app: async (page: Page) => {
+      await page.goto(`${origin}/companion-ui/#avatar`);
+      const view = page.getByRole('button', { name: 'Avatar', exact: true });
+      await expect(view).toHaveAttribute('aria-pressed', 'true');
+      expect((await view.boundingBox())!.height).toBeGreaterThanOrEqual(40);
+    },
+    Garden: async (page: Page) => {
+      // The Garden around her gets her name, and does without the rest.
+      await page.route(/\/garden\/api\/|\/v1\/fleet\/|fonts\.googleapis\.com/u, async (route) => {
+        const known = /\/admin\/(?:dashboard|chat\/bootstrap)$/u.test(route.request().url());
+        await route.fulfill({ status: known ? 200 : 404, json: { assistantName: 'Canopy' } });
+      });
+      await page.routeWebSocket('**/garden/api/**', () => undefined);
+      await page.goto(`${garden.origin}/companions/${CANOPY}/garden/presence`);
+      await expect(page.getByRole('link', { name: 'Open the app', exact: true })).toHaveAttribute('href', '/companion-ui/#avatar', { timeout: 30_000 });
+    },
+  };
+  /** The keyboard of a phone lies over the page and scrolls it. Only the visual viewport tells. */
+  const keyboard = async (page: Page, visible: { height: number; offsetTop: number }) => {
+    await page.evaluate((next) => {
+      Object.assign(window.visualViewport!, next);
+      window.visualViewport!.dispatchEvent(new Event('resize'));
+    }, visible);
+  };
+  const wholePixels = async (part: Locator) => Object.values((await part.boundingBox())!).map(Math.round);
+  /** How much of a control can be seen, with everything it lies in. */
+  const opacityOf = async (control: Locator) => await control.evaluate((node) => {
+    let opacity = 1;
+    for (let part: Element | null = node; part; part = part.parentElement) opacity *= Number(getComputedStyle(part).opacity);
+    return opacity;
+  });
+
+  for (const [name, open] of Object.entries(PAGES)) {
+    test.describe(`in the ${name}`, () => {
+      test.beforeEach(async ({ page }) => {
+        await page.route('**/v1/companions/*/avatar/**', route => keptAvatar().answer(route));
+      });
+
+      test('she fills the window of an iPhone, and nothing is loaded again for it', async ({ page }) => {
+        // Safari on an iPhone has real full screen for videos only.
+        await page.addInitScript(() => {
+          Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)' });
+          for (const [owner, names] of [[Document.prototype, ['fullscreenEnabled', 'webkitFullscreenEnabled']], [Element.prototype, ['requestFullscreen', 'webkitRequestFullscreen']]] as const) {
+            for (const name of names) Reflect.deleteProperty(owner, name);
+          }
+          Object.defineProperty(window, 'visualViewport', { value: Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 }) });
+        });
+        const { opened, sockets } = await attachCluster(page, {}, open);
+        const body = page.getByRole('img', { name: /^Canopy in 3D/ });
+        await expect(page.getByRole('button', { name: 'Bust', exact: true }).or(page.getByRole('button', { name: 'Framing', exact: true })).first()).toBeVisible();
+        const picture = await body.elementHandle();
+        const enter = page.getByRole('button', { name: 'Full screen', exact: true });
+        const { x, y, width, height } = (await enter.boundingBox())!;
+        expect([width, height]).toEqual([44, 44]);
+        expect(x).toBeGreaterThan(300);
+        expect(y).toBeLessThan(300);
+
+        await enter.tap();
+        const leave = page.getByRole('button', { name: 'Leave full screen', exact: true });
+        await expect(leave).toBeInViewport({ ratio: 1 });
+        expect(await wholePixels(body)).toEqual([0, 0, 390, 844]);
+        // Neither the page around her nor its navigation is left to be seen or touched.
+        for (const corner of [[1, 1], [389, 1], [1, 843], [389, 843], [30, 30]]) {
+          expect(await page.evaluate(([left, top]) => document.elementFromPoint(left!, top!)!.closest('[data-full-screen]') !== null, corner)).toBe(true);
+        }
+        const hint = page.getByText('tap Share, then Add to Home Screen');
+        await expect(hint).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('meta[name="apple-mobile-web-app-capable"]')).toHaveAttribute('content', 'yes');
+        await page.getByRole('button', { name: 'Got it', exact: true }).tap();
+        await expect(hint).toHaveCount(0);
+
+        // Nobody touches anything: she is what one sees. The first touch only brings the controls back.
+        await expect.poll(() => opacityOf(leave), { timeout: 10_000 }).toBe(0);
+        const corner = (await leave.boundingBox())!;
+        await page.touchscreen.tap(corner.x + 22, corner.y + 22);
+        await expect.poll(() => opacityOf(leave)).toBe(1);
+        const field = page.getByRole('textbox', { name: 'Write to Canopy', exact: true });
+        if (name === 'app') await page.getByRole('button', { name: 'Write a message', exact: true }).tap();
+        await field.fill('Here I am');
+        await keyboard(page, { height: 330, offsetTop: 90 });
+        const content = 'Two letters are waiting for you, and one of them made me laugh. '.repeat(8);
+        sockets.get(CANOPY)!.send(JSON.stringify({ schemaVersion: 1, type: 'event', event: { type: 'message', data: { role: 'assistant', content, live: true, final: false } } }));
+        const words = page.getByLabel('Canopy says', { exact: true });
+        await expect(words).toContainText('one of them made me laugh');
+        expect(await wholePixels(body)).toEqual([0, 90, 390, 330]);
+        // Her face is in the upper half of that.
+        expect((await words.boundingBox())!.y).toBeGreaterThan(90 + 330 * 0.45);
+        for (const { y, height } of [(await field.boundingBox())!, (await leave.boundingBox())!]) {
+          expect(y).toBeGreaterThan(90);
+          expect(y + height).toBeLessThan(90 + 330);
+        }
+        await expect.poll(() => opacityOf(leave), { timeout: 10_000 }).toBe(0);
+        expect(await opacityOf(field)).toBe(1);
+        await keyboard(page, { height: 844, offsetTop: 0 });
+
+        await page.touchscreen.tap(195, 300);
+        await leave.tap();
+        await expect(enter).toBeVisible();
+        expect(await body.evaluate((node, before) => node === before, picture)).toBe(true);
+        expect(opened).toHaveLength(1);
+      });
+
+      test('she takes the whole screen where the browser gives it, and comes back with it', async ({ page }) => {
+        await attachCluster(page, {}, open);
+        const real = async () => await page.evaluate(() => document.fullscreenElement === document.documentElement);
+        await page.getByRole('button', { name: 'Full screen', exact: true }).tap();
+        await expect.poll(real).toBe(true);
+        await expect(page.getByText('Add to Home Screen')).toHaveCount(0);
+        // As with the gesture of the browser.
+        await page.evaluate(async () => { await document.exitFullscreen(); });
+        await expect(page.getByRole('button', { name: 'Full screen', exact: true })).toBeVisible();
+        await page.getByRole('button', { name: 'Full screen', exact: true }).tap();
+        await expect.poll(real).toBe(true);
+        await page.getByRole('button', { name: 'Leave full screen', exact: true }).tap();
+        await expect.poll(real).toBe(false);
+      });
+    });
+  }
 });

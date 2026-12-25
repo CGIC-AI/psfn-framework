@@ -337,9 +337,12 @@ export function buildGatePlan({
     plan.push(command('companion-ui', 'npm', ['run', 'verify:companion-ui'], {
       contentInputs: specialistInputs('companion-ui'),
     }));
+  }
+  // The browser suite opens the page of the Garden that shows her as well.
+  if (companionUi || matches(/^admin-ui\/src\/lib\/presence\//)) {
     plan.push(command('companion-browser', 'npm', ['run', 'verify:companion-browser'], {
       phase: GATE_PHASE.HEAVY,
-      contentInputs: specialistInputs('companion-ui'),
+      contentInputs: specialistInputs('companion-ui', { shared: [/^admin-ui\//] }),
     }));
   }
   if (canary || matches(/^shakedown\/harness\//)) {

@@ -239,6 +239,36 @@ describe('agent core runtime builder', () => {
     expect(coreRuntimeSource).toContain('PostgreSQL core runtime requires injected intention persistence stores');
   });
 
+  it('hands its observation queue to all that would otherwise wait for a check or a record', () => {
+    const agentMainSource = readSource('main.ts');
+    const coreRuntimeSource = readSource('core-runtime.ts');
+    const compositionSource = readFileSync(
+      join(SRC_DIR, '../startup/composition/core-composition.ts'),
+      'utf-8',
+    );
+    const substrateAgentSource = readFileSync(
+      join(SRC_DIR, '../../core/agent/substrate-agent.ts'),
+      'utf-8',
+    );
+
+    expect(coreRuntimeSource).toContain('createAgentObservations(intakePolicy.mode)');
+    // Receipts, and the admission of skills and wiki pages.
+    expect(agentMainSource).toContain('observations: coreRuntime.cogSecObservations,');
+    expect(coreRuntimeSource.split('observations: cogSecObservations,')).toHaveLength(3);
+    // Pictures of a message, and those of the world camera.
+    expect(coreRuntimeSource).toContain('createAgentPictureScreening(gateway, cogSecObservations)');
+    expect(agentMainSource).toContain(
+      'createAgentPictureScreening(gateway, coreRuntime.cogSecObservations)',
+    );
+    // The records of a turn, and those of a delivery.
+    expect(coreRuntimeSource).toContain(
+      'createAgentCustodyStore(options.custodySnapshotStore, cogSecObservations)',
+    );
+    expect(coreRuntimeSource).toContain('...(cogSecObservations ? { cogSecObservations } : {}),');
+    expect(compositionSource).toContain('{ cogSecObservations: options.cogSecObservations }');
+    expect(substrateAgentSource).toContain('observations: options.cogSecObservations,');
+  });
+
   it('ends what it still observes before it closes the stores that writes to', () => {
     const agentMainSource = readSource('main.ts');
     const observationsEnd = agentMainSource.indexOf('coreRuntime.cogSecObservations?.close(');

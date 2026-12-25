@@ -32,7 +32,7 @@ export type SourceRevalidationOutcome =
       readonly sourceRef: string;
     };
 
-export function computeBiographicalRebuildId(input: {
+function computeBiographicalRebuildId(input: {
   readonly claimId: string;
   readonly reason: BiographicalRebuildReason;
   readonly sourceRef?: string;

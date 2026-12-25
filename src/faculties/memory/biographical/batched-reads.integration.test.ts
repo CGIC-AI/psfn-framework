@@ -206,6 +206,8 @@ describe('statements of one biography projection', () => {
     const few = await statementsOfTurn(5);
     const many = await statementsOfTurn(50);
     expect(many.length).toBe(few.length);
+    // The six of any turn, then BEGIN, the lock, the second look-up, the INSERT and COMMIT.
+    expect(many.length).toBeLessThanOrEqual(11);
     expect(many.filter(statement => /^\s*BEGIN/iu.test(statement))).toHaveLength(1);
   }, INTEGRATION_TIMEOUT_MS);
 });
@@ -302,6 +304,16 @@ const FIXTURE: Readonly<Record<string, FixtureClaim>> = {
 };
 
 describe('answers of one biography projection', () => {
+  it('counts a source as missing while its withdrawal is still being written', async () => {
+    await withStores(async ({ memoryStore }) => {
+      const sources = await seedSources(memoryStore, ['m-1']);
+      const withdrawal = memoryStore.updateMemory('m-1', { consentFlags: { allowRecall: false } });
+      const outcomes = await new MemoryBackedBiographicalSourceRevalidator(memoryStore).revalidate([sources], NOW);
+      await withdrawal;
+      expect(outcomes).toEqual([{ status: 'invalid', reason: 'missing', sourceRef: 'memory:m-1' }]);
+    });
+  }, INTEGRATION_TIMEOUT_MS);
+
   it('judges every claim by its own current sources and its own grants', async () => {
     await withStores(async stores => {
       const { memoryStore, store } = stores;

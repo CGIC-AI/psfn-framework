@@ -146,7 +146,8 @@ test('leaves nothing behind when models change and when the stage closes', async
   const found = await page.evaluate(async () => {
     const { fixture } = window;
     const settle = () => new Promise(resolve => { setTimeout(resolve, 250); });
-    const { canvas, stage } = fixture.open();
+    // Without the glow, which comes and goes with the speed of the machine and has buffers of its own.
+    const { canvas, stage } = fixture.open({ quality: 'light' });
     const motions = () => [{ id: 'idle', kind: 'idle', loop: true, data: fixture.motionFile() }] as const;
     const change = async () => {
       await stage.load({ data: fixture.companionModel(), motions: motions() });

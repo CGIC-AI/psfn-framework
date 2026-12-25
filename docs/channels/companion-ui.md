@@ -240,11 +240,12 @@ claim, and the upgrade is refused.
   no satellite identity borrowed, so it never passes where a Hub device is
   required, such as the device ingress of `/v1/chat/completions`.
 - **Ceiling** — `companionUiDeviceFreeCeiling`: `text`, `vision`,
-  `image_upload`, `touch`, plus `audio_input` and `speech_to_text` where the
-  gateway composes speech recognition, and `audio_output` where
-  [she has a voice](#speaking-with-her). Of the telemetry
-  scopes `status`, `approvals`, `artifacts`, `tool_activity` and `emotion` the
-  person gets those their role may read.
+  `image_upload`, `touch`, `avatar` (this gateway takes a
+  [description of the screen](embodiment.md#what-she-knows-of-the-screen)), plus
+  `audio_input` and `speech_to_text` where the gateway composes speech
+  recognition, and `audio_output` where [she has a voice](#speaking-with-her). Of
+  the telemetry scopes `status`, `approvals`, `artifacts`, `tool_activity` and
+  `emotion` the person gets those their role may read.
 - **Continuous authority** — the broker resolves the person again for every
   frame. The 5-second poll and a check before each pushed event cover a quiet
   socket. The audit log records the admission, every frame and every refusal,
@@ -342,9 +343,14 @@ fresh socket must be `session.configure` with `eventCapabilities`: first
 piece), `thread.history.v1` (the browser may read its thread),
 `embodiment.v1` (the browser draws [her body](embodiment.md)) and `speech.v1`
 (the browser wants to hear her replies), each at most once and in this order.
+With `embodiment.v1`, and once `session.ready` has listed `avatar`, the frame may
+also have a `screen` that says
+[how the browser draws her](embodiment.md#what-she-knows-of-the-screen).
 The server answers with a `session.ready` frame. The page may configure again at
-any time, as it does when it starts or stops drawing her or reading her replies
-aloud; each one is answered in the same way and replaces the one before.
+any time, as it does when it starts or stops drawing her, draws her in another
+way, or starts or stops reading her replies aloud; each one is answered in the
+same way and replaces the one before. Each also counts, like every action, towards
+the 4,096 requests of one socket.
 `session.ready` carries the server-owned device (`browser` or `operator-key`),
 the advertised capability ceiling, telemetry scopes, and the granted event
 capabilities. `speech.v1` is granted only with `audio_output` in the ceiling.
@@ -690,16 +696,20 @@ The client is a React 19 + Vite PWA rooted at `companion-ui/src`:
   request ids (`validCompanionRequestId`), correlates results, tracks the
   active interaction and authorized shard, and implements the PCM audio
   stream with per-frame backpressure. It asks for the movements of her body
-  only while the page shows her. It deliberately reuses the view
-  store's event port but never emits the legacy Hub hello protocol and never
-  places device/session/channel authority in a browser frame.
+  only while the page shows her. The page calls `setScreen` whenever anything
+  about the picture changes; the client tells the gateway only what is new, at
+  most every 400 ms, and always before the next message or touch and before the
+  microphone opens. It deliberately reuses the view store's event port but never
+  emits the legacy Hub hello protocol and never places device/session/channel
+  authority in a browser frame.
 - `lib/stream/hub-stream.ts` is the client state store that derives session,
   message, approval, artifact, tool-activity, and voice-playback state from
-  the parsed frames; `fleet-session.ts` reads and validates the status
-  endpoint (no-store required), serializes login/logout/refresh
-  transitions through `navigator.locks`, and renews the session at half of its
-  idle time, or at three quarters while somebody is speaking or a reply is
-  being written.
+  the parsed frames. It also keeps her last movements, and the backdrop and the
+  light she picked last with the `id` of each decision. `fleet-session.ts` reads
+  and validates the status endpoint (no-store required), serializes
+  login/logout/refresh transitions through `navigator.locks`, and renews the
+  session at half of its idle time, or at three quarters while somebody is
+  speaking or a reply is being written.
 - The fleet roster (`fleet-roster.ts`) feeds the companion selector: the
   active companion is expressed only by opening that companion's exact
   server-issued websocket path.

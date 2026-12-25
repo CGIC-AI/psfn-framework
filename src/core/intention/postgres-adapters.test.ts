@@ -4,39 +4,29 @@ import { createPostgresIntentionPortsFromPool } from './postgres-adapters.js';
 import { MAX_CONTEXT_SUMMARY_CHARS } from './context-summary.js';
 
 describe('postgres intention adapters', () => {
-  it('keeps connection acquisition failures before the behavioral write boundary', async () => {
-    const connectionError = new Error('connection unavailable');
-    const pool = {
-      connect: vi.fn(async () => {
-        throw connectionError;
-      }),
-    };
+  it('writes no behavioral sample when the effect boundary refuses', async () => {
+    const refused = new Error('lease lost');
+    const pool = { query: vi.fn() };
     const ports = createPostgresIntentionPortsFromPool(pool as never);
-    const crossEffectBoundary = vi.fn(async () => undefined);
 
     await expect(ports.behavioralPatternTracker.recordResponseStrategy({
       contactId: 'contact-a',
-      sourceMessageId: 'msg-connection-failure',
-      responseContent: 'Retry this after the connection recovers.',
-    }, { crossEffectBoundary })).rejects.toBe(connectionError);
+      sourceMessageId: 'msg-boundary-refused',
+      responseContent: 'This job no longer owns its effect.',
+    }, {
+      crossEffectBoundary: async () => { throw refused; },
+    })).rejects.toBe(refused);
 
-    expect(crossEffectBoundary).not.toHaveBeenCalled();
+    expect(pool.query).not.toHaveBeenCalled();
   });
 
-  it('crosses immediately before the behavioral write begins', async () => {
+  it('crosses the effect boundary before the behavioral write asks for a connection', async () => {
     const writeError = new Error('write outcome is ambiguous');
     const order: string[] = [];
-    const query = vi.fn(async () => {
-      order.push('query');
-      throw writeError;
-    });
-    const release = vi.fn(() => {
-      order.push('release');
-    });
     const pool = {
-      connect: vi.fn(async () => {
-        order.push('connect');
-        return { query, release };
+      query: vi.fn(async () => {
+        order.push('query');
+        throw writeError;
       }),
     };
     const ports = createPostgresIntentionPortsFromPool(pool as never);
@@ -51,7 +41,7 @@ describe('postgres intention adapters', () => {
       },
     })).rejects.toBe(writeError);
 
-    expect(order).toEqual(['connect', 'cross', 'query', 'release']);
+    expect(order).toEqual(['cross', 'query']);
   });
 
   it('persists concerns and resolves similar follow-up lookups', async () => {

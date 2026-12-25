@@ -17,7 +17,10 @@ import { createPostgresMemoryStoreFromPool } from '../../../faculties/memory/pos
 import { createPostgresPool } from '../../../persistence/postgres.js';
 import { PostgresBackgroundWorkStore } from '../../../persistence/postgres/background-work-store.js';
 import { PostgresModelUsageStore } from '../../../persistence/postgres/model-usage-store.js';
-import { PostgresTurnRecordEligibilityFence } from '../../../persistence/postgres/turn-record-eligibility-fence.js';
+import {
+  PostgresTurnRecordEligibilityFence,
+  TURN_RECORD_ELIGIBILITY_FENCE_POOL_LANE,
+} from '../../../persistence/postgres/turn-record-eligibility-fence.js';
 import { SessionStore } from '../../../persistence/sessions/store.js';
 import { LLMClient } from '../../../primitives/llm/client.js';
 import { PiProviderRuntime } from '../../../primitives/llm/provider-runtime.js';
@@ -31,6 +34,7 @@ import {
   DEFAULT_BACKGROUND_WORK_TUNING,
   DEFAULT_BACKGROUND_WORK_WELFARE_CONFIG,
 } from '../../../system/config/scheduler-config.js';
+import { withoutNestedCheckouts } from '../../../test-support/nested-checkouts.js';
 import {
   PGVECTOR_POSTGRES_TEST_IMAGE,
   startPostgresTestHarness,
@@ -44,12 +48,15 @@ import {
 import { createPostgresContactStore } from '../../contacts/postgres-adapter.js';
 import { EmotionObserver } from '../../emotion/observer.js';
 import { EmotionState, type VADVector } from '../../emotion/state.js';
+import { createPostgresIntentionPorts } from '../../intention/postgres-adapters.js';
+import { wireIntentionRuntimeStores } from '../../intention/runtime-wiring.js';
 import { buildInternalStateSnapshotRef } from '../../self-model/state.js';
 import { SessionManager } from '../../session/manager.js';
 import { buildSessionMetadataWithTurn } from '../../session/turn-provenance.js';
 import { createTurnId } from '../../turns/id.js';
 import type { LLMProviderPort } from '../contracts.js';
 import { EmotionSelfModelRuntime } from '../substrate-agent/emotion-self-model-runtime.js';
+import { runIntentionPostTurnHooks, type IntentionPostTurnHook } from '../substrate-agent/post-turn-actions.js';
 import { schedulePostTurnWork } from '../substrate-agent/turn-execution/post-turn-scheduling.js';
 import { executePostTurnBackgroundWork } from './post-turn-runtime.js';
 import { BackgroundWorkSupervisor } from './supervisor.js';
@@ -105,8 +112,8 @@ interface World {
   gateway: LLMProviderPort;
   /** Whom the turns are with. */
   contactId: string;
-  /** The turns the intention hooks ran for, in order. */
-  hookedTurns: TurnID[];
+  /** What the agent process registers to run after each turn. */
+  intentionHooks: IntentionPostTurnHook[];
   clock: { now: number };
   setDailyBudgetUsd(limit: number): void;
 }
@@ -207,7 +214,7 @@ async function createWorld(): Promise<World> {
     endpoint,
     gateway: boundary.client,
     contactId: 'contact-ines',
-    hookedTurns: [],
+    intentionHooks: [],
     clock: { now: Date.now() },
     setDailyBudgetUsd: (limit) => { budgetPolicy.dailyUsdLimit = limit; },
   };
@@ -222,7 +229,11 @@ async function startAgent(
   resetLastExtractionCount();
   const { config, clock } = world;
   const store = await PostgresBackgroundWorkStore.connect(world.databaseUrl, { schema: SCHEMA });
-  const fencePool = createPostgresPool(world.databaseUrl, { schema: SCHEMA, max: 4 });
+  const fencePool = createPostgresPool(world.databaseUrl, {
+    schema: SCHEMA,
+    lane: TURN_RECORD_ELIGIBILITY_FENCE_POOL_LANE,
+    max: 4,
+  });
   const sessionStore = new SessionStore(world.sessionsDir, {
     turnRecordEligibilityFence: new PostgresTurnRecordEligibilityFence(fencePool, SCHEMA),
   });
@@ -261,7 +272,12 @@ async function startAgent(
       sessionManager,
       llmProvider: world.gateway,
       getMemoryExtractor: () => extractor,
-      runIntentionPostTurnHooks: async ({ turnId }) => { world.hookedTurns.push(turnId); },
+      runIntentionPostTurnHooks: async (context, options) => await runIntentionPostTurnHooks({
+        hooks: world.intentionHooks,
+        context,
+        options,
+        logger: { warn: () => undefined },
+      }),
       emotionRuntime: emotion,
       getEmotionTemplateVariables: () => ({}),
       tuning: POST_TURN_TUNING,
@@ -449,12 +465,17 @@ async function startAgent(
   return { store, emotion, completeTurn, settle, elapse, stop };
 }
 
-/** The person the turns are with, on record, and the extractor an agent process builds. */
+/** The person the turns are with, on record, and what an agent process learns from each turn. */
 async function createMemories(world: World) {
+  await world.pool.query(`CREATE SCHEMA IF NOT EXISTS ${SCHEMA}`);
   const pool = createPostgresPool(world.databaseUrl, { schema: SCHEMA, max: 4, allowExitOnIdle: true });
   cleanups.push(async () => await pool.end());
   const contacts = await createPostgresContactStore(world.databaseUrl, undefined, { pool });
   const memories = await createPostgresMemoryStoreFromPool(pool, 8);
+  const intention = await createPostgresIntentionPorts(world.databaseUrl, { pool });
+  wireIntentionRuntimeStores(fromAny({
+    registerIntentionPostTurnHook: (hook: IntentionPostTurnHook) => { world.intentionHooks.push(hook); },
+  }), intention, intention);
   const { id: contactId } = await contacts.upsert({ displayName: 'Ines', relationshipType: 'friend' });
   world.contactId = contactId;
   // Different texts point in different directions, so no fact counts as a repeat of another.
@@ -738,7 +759,10 @@ describe('a turn that comes and goes beside the jobs of the last one', () => {
         { source_turn_id: turnId, kind: 'intention_post_turn_hooks', ...done },
         { source_turn_id: turnId, kind: 'memory_extraction', ...done },
       ]));
-      expect(world.hookedTurns).toEqual(turns.map(({ turnId }) => turnId));
+      const { rows: answers } = await world.pool.query(
+        `SELECT source_message_id FROM ${SCHEMA}.behavioral_pattern_events ORDER BY created_at`,
+      );
+      expect(answers).toEqual(turns.map(({ turnId }) => ({ source_message_id: `request-${turnId}` })));
       const facts = (await memories.getAllActiveMemories(10))
         .map(({ text, provenance }) => ({ text, turnId: provenance?.turnId }));
       expect(facts).toHaveLength(turns.length);
@@ -766,6 +790,17 @@ describe('a turn that comes and goes beside the jobs of the last one', () => {
     },
     INTEGRATION_TIMEOUT_MS,
   );
+
+  it('asks for one connection at a time, so that no number of jobs can hold up a turn', async () => {
+    await withoutNestedCheckouts(async () => {
+      const { agent, answered, first, second, expectEachTurnServedOnce } = await startWithHeldJob('memory_extraction');
+      const third = await agent.completeTurn(STATEMENTS[2]!, SHAKEN);
+      answered.resolve();
+      await agent.settle();
+      await agent.stop();
+      await expectEachTurnServedOnce([first, second, third]);
+    });
+  }, INTEGRATION_TIMEOUT_MS);
 
   it('puts the running job back when the process stops, and the next process ends it once', async () => {
     const rig = await startWithHeldJob('memory_extraction');

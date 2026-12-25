@@ -12,7 +12,10 @@ import type {
 type Awaitable<T> = T | Promise<T>;
 
 export interface BehavioralPatternWriteOptions {
-  /** Called after connection acquisition and immediately before the idempotent write begins. */
+  /**
+   * Called immediately before the idempotent write begins. It writes to the
+   * same database, so the store must not hold a connection while it waits.
+   */
   crossEffectBoundary?: () => Promise<void>;
 }
 

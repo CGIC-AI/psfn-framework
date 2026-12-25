@@ -2,6 +2,7 @@ import type { AssistantMessage, TextContent, ToolResultMessage } from '@earendil
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import type { SubstrateMessage } from '../../../shared/contracts/runtime.js';
 import { isInternalSessionId } from '../../session/session-id.js';
+import type { ReplyPart } from './reply-parts.js';
 import { isIntentionalNoReplyResult, isLoopCheckInMessage } from '../scheduled-agent-loop.js';
 
 interface AgentStateRuntimeLogger {
@@ -93,11 +94,16 @@ function extractResponseText(input: {
   return '';
 }
 
-interface ReplyTextInput {
+interface ReplyInput {
   messages: readonly unknown[];
   upperBoundExclusive?: number | undefined;
   logger: AgentStateRuntimeLogger;
-  shown?: (text: string) => string;
+}
+
+/** Her last message as a part of the reply, if it has words. */
+function lastPart(message: AssistantMessage | null, logger: AgentStateRuntimeLogger): ReplyPart[] {
+  const text = extractResponseText({ assistantMessage: message, logger });
+  return message && text.trim().length > 0 ? [{ text, message }] : [];
 }
 
 /**
@@ -105,45 +111,41 @@ interface ReplyTextInput {
  * one whose tool results it goes on from. Whoever reads the stream has read all
  * of it, so what she says before a tool is part of what she said. A message
  * that was corrected is not: its correction comes from a note, and a notice of
- * the runtime follows it directly. `shown` tells what of a message a reader has
- * seen, for a reply that breaks off.
+ * the runtime, which follows it directly, takes the place of that message alone.
  */
-export function extractWholeReplyText(input: ReplyTextInput): string {
+export function extractWholeReply(input: ReplyInput): ReplyPart[] {
   const messages = input.messages as readonly { role: string }[];
   const latest = getLatestAssistantMessage(messages, input.upperBoundExclusive);
-  const parts = [extractResponseText({ assistantMessage: latest, logger: input.logger })];
+  const parts = lastPart(latest, input.logger);
   const isOnTheWay = (message: { role: string } | undefined): boolean => (
     message?.role === 'toolResult' || isLoopCheckInMessage(message)
   );
   let index = latest ? messages.lastIndexOf(latest) - 1 : -1;
+  if (messages[index]?.role === 'assistant') index -= 1;
   while (isOnTheWay(messages[index])) {
     while (isOnTheWay(messages[index])) index -= 1;
-    const earlier = messages[index];
-    if (earlier?.role !== 'assistant') break;
-    parts.unshift((earlier as AssistantMessage).content
-      .flatMap(block => block.type === 'text' ? [block.text] : [])
-      .join(''));
+    if (messages[index]?.role !== 'assistant') break;
+    const message = messages[index] as AssistantMessage;
+    parts.unshift({ message, text: message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('') });
     index -= 1;
   }
-  const { shown = part => part } = input;
-  return parts.map(shown).filter(part => part.trim().length > 0).join('\n\n');
+  return parts.filter(({ text }) => text.trim().length > 0);
 }
 
 /**
- * The reply of a turn: the one text that is sent, recorded and put into the next
- * prompt. A program reads the reply of a background run, as a plan in JSON or a
+ * The reply of a turn. Its parts, joined, are the one text that is sent, recorded
+ * and put into the next prompt. A program reads the reply of a background run, as a plan in JSON or a
  * word for silence, so there it is her last message.
  */
-export function extractReplyText(input: ReplyTextInput & {
+export function extractReply(input: ReplyInput & {
   message: Pick<SubstrateMessage, 'channelId' | 'channelType' | 'routing'>;
-}): string {
-  const { message, messages, upperBoundExclusive, logger, shown = text => text } = input;
+}): ReplyPart[] {
+  const { message, messages, upperBoundExclusive, logger } = input;
   const latest = getLatestAssistantMessage(messages, upperBoundExclusive);
-  const lastMessage = (): string => shown(extractResponseText({ assistantMessage: latest, logger }));
   // Somebody chats with a shard in the app.
-  if (isInternalSessionId(message.channelId) && message.channelType !== 'companion-ui') return lastMessage();
+  if (isInternalSessionId(message.channelId) && message.channelType !== 'companion-ui') return lastPart(latest, logger);
   // She chose to say nothing, and only a page has shown what she wrote on the way.
   if (!message.routing?.companionUiPage && latest && messages.slice(messages.lastIndexOf(latest), upperBoundExclusive)
-    .some(entry => isIntentionalNoReplyResult(entry as ToolResultMessage)) && !lastMessage().trim()) return '';
-  return extractWholeReplyText(input);
+    .some(entry => isIntentionalNoReplyResult(entry as ToolResultMessage)) && lastPart(latest, logger).length === 0) return [];
+  return extractWholeReply(input);
 }

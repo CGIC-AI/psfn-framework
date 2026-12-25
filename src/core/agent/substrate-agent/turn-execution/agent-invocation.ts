@@ -42,6 +42,13 @@ import {
   detectRuntimeDatetimeContradiction,
   isDoubtAboutSomethingElse,
 } from '../runtime-datetime-contradiction-guard.js';
+import {
+  dropPseudoToolCallsBeforeTools,
+  findUnmadeToolCalls,
+  joinReplyParts,
+  rewriteReplyParts,
+  type ReplyPart,
+} from '../reply-parts.js';
 import { resolveAppearanceContextFromTemplateVariables } from '../runtime-context.js';
 import { RUNTIME_FALLBACK_NOTICE_TEMPLATES } from '../../../../shared/runtime-fallback-provenance.js';
 import { sanitizePersistedReasoningText } from '../turn-records.js';
@@ -64,7 +71,6 @@ import type { TurnExecutionRuntime, TurnSessionIdentity } from './contracts.js';
 import { runCorrectivePromptLifecycle } from './corrective-prompt-lifecycle.js';
 import {
   buildPseudoToolCallCorrectionNote,
-  detectPseudoToolCalls,
   PSEUDO_TOOL_CALL_CORRECTION,
   takeStreamedText,
 } from '../../pseudo-tool-call-guard.js';
@@ -110,7 +116,8 @@ export interface AgentInvocationResult {
   turnMessages: AgentMessage[];
   turnUsage: TurnUsage;
   responseModel: string;
-  responseText: string;
+  /** The parts of her reply, for the checks that follow. */
+  replyParts: ReplyPart[];
   fallbackDiagnostics: AgentResponse['metadata']['diagnostics'] | undefined;
   runtimeContradictionDiagnostics: NonNullable<AgentResponse['metadata']['diagnostics']> | undefined;
   runtimeFallbackProvenance?: RuntimeFallbackProvenance;
@@ -466,7 +473,7 @@ export async function invokeAgentForTurn(input: {
 
   let firstTokenAt: number | null;
   let turnUsage: TurnUsage;
-  let responseText: string;
+  let replyParts: ReplyPart[];
   let responseModel = runtime.agent.state.model.id;
   let fallbackDiagnostics: AgentResponse['metadata']['diagnostics'] | undefined;
   let runtimeContradictionDiagnostics: NonNullable<AgentResponse['metadata']['diagnostics']> | undefined;
@@ -568,7 +575,7 @@ export async function invokeAgentForTurn(input: {
     });
     turnUsage = moaResult.turnUsage;
     responseModel = moaResult.model;
-    responseText = moaResult.output;
+    replyParts = [{ text: moaResult.output }];
     markProviderComplete(responseModel);
     if (turnSnapshot.promptContext) {
       turnSnapshot.promptContext.currentTurnInput = moaCurrentTurn.content;
@@ -593,7 +600,7 @@ export async function invokeAgentForTurn(input: {
       turnMessages: mutableState.turnMessages,
       turnUsage,
       responseModel,
-      responseText,
+      replyParts,
       fallbackDiagnostics,
       runtimeContradictionDiagnostics,
       turnIntent,
@@ -848,17 +855,29 @@ export async function invokeAgentForTurn(input: {
   responseModel = runtimeFallbackModel ?? runtime.agent.state.model.id;
   firstTokenAt = providerFirstOutputAt;
 
-  const firstReply = runtime.extractResponseText();
-  responseText = firstReply;
-  mutableState.firstReply = runtime.extractResponseText(text => takeStreamedText(text, registeredToolNames));
-  const runtimeContradictionDetection = detectRuntimeDatetimeContradiction(
-    buildRuntimeDatetimeDetectionContext({
+  const firstParts = runtime.extractReply();
+  const firstReply = joinReplyParts(firstParts);
+  replyParts = firstParts;
+  mutableState.firstReply = joinReplyParts(
+    rewriteReplyParts(firstParts, text => takeStreamedText(text, registeredToolNames)),
+  );
+  // Each part is read alone: a time in one is no sign that the next is about the
+  // clock. The correction asks for the whole reply again, so no part is lost.
+  const detectDatetimeContradiction = (parts: readonly ReplyPart[]) => {
+    const promptContext = buildRuntimeDatetimeDetectionContext({
       plan: turnSnapshot.plan,
       promptContext: turnSnapshot.promptContext,
-    }),
-    responseText,
-  );
-  if (runtimeContradictionDetection.anchorDetected && runtimeContradictionDetection.contradictionDetected) {
+    });
+    const doubts = parts
+      .map(({ text }) => detectRuntimeDatetimeContradiction(promptContext, text))
+      .filter(({ contradictionDetected }) => contradictionDetected);
+    return {
+      contradictionDetected: doubts.length > 0,
+      matchedSignals: [...new Set(doubts.flatMap(({ matchedSignals }) => matchedSignals))],
+    };
+  };
+  const runtimeContradictionDetection = detectDatetimeContradiction(replyParts);
+  if (runtimeContradictionDetection.contradictionDetected) {
     runtimeContradictionDiagnostic = {
       code: 'runtime_datetime_anchor_contradiction',
       anchorDetected: true,
@@ -915,20 +934,14 @@ export async function invokeAgentForTurn(input: {
     mutableState.turnMessages = runtime.agent.state.messages.slice(mutableState.turnStartMessageIndex);
     turnUsage = runtime.accumulateTurnUsage(mutableState.turnMessages);
     responseModel = runtime.agent.state.model.id;
-    const correctedReply = runtime.extractResponseText();
+    const correctedParts = runtime.extractReply();
     // Silence takes nothing back: the reply has been seen and heard, and stands.
-    responseText = correctedReply.trim() ? correctedReply : firstReply;
+    if (joinReplyParts(correctedParts).trim()) replyParts = correctedParts;
 
-    const retryContradictionDetection = detectRuntimeDatetimeContradiction(
-      buildRuntimeDatetimeDetectionContext({
-        plan: turnSnapshot.plan,
-        promptContext: turnSnapshot.promptContext,
-      }),
-      responseText,
-    );
+    const retryContradictionDetection = detectDatetimeContradiction(replyParts);
     if (retryContradictionDetection.contradictionDetected && !isDoubtAboutSomethingElse({
       firstReply,
-      correctedReply: responseText,
+      correctedReply: joinReplyParts(replyParts),
       matchedSignals: retryContradictionDetection.matchedSignals,
     })) {
       runtimeContradictionDiagnostic = {
@@ -978,9 +991,10 @@ export async function invokeAgentForTurn(input: {
   // psfn-framework-mv4xr: a reply that writes a registered tool call as text
   // gets one corrective prompt in the SAME turn (history is not reset, so
   // calls that already ran are never replayed). Text is never executed; a
-  // second pseudo call is replaced by a non-fabricating runtime notice.
+  // second pseudo call is replaced by a non-fabricating runtime notice. Only her
+  // last words are asked for again: what came before a tool, she went on from.
   const pseudoToolCalls = runtimeFallbackModel === null
-    ? detectPseudoToolCalls(responseText, registeredToolNames)
+    ? findUnmadeToolCalls(replyParts, mutableState.turnMessages, registeredToolNames)
     : [];
   if (pseudoToolCalls.length > 0) {
     log.warn('Assistant reply wrote a tool call as text; sending one corrective prompt', {
@@ -1017,8 +1031,8 @@ export async function invokeAgentForTurn(input: {
       runWithVisionTurnTimeout,
     });
     responseModel = runtime.agent.state.model.id;
-    responseText = runtime.extractResponseText();
-    const retryCleared = detectPseudoToolCalls(responseText, registeredToolNames).length === 0;
+    replyParts = runtime.extractReply();
+    const retryCleared = findUnmadeToolCalls(replyParts, mutableState.turnMessages, registeredToolNames).length === 0;
     if (!retryCleared) {
       appendRuntimeFallbackAssistantMessage(
         runtime, message.channelId, turnCorrelationBase, mutableState, PSEUDO_TOOL_CALL_CORRECTION,
@@ -1026,7 +1040,7 @@ export async function invokeAgentForTurn(input: {
       runtimeFallbackModel = RUNTIME_FALLBACK_MODEL;
       runtimeFallbackProvenance = buildRuntimeFallbackProvenance('runtime_nonfabricating_notice');
       responseModel = RUNTIME_FALLBACK_MODEL;
-      responseText = runtime.extractResponseText();
+      replyParts = runtime.extractReply();
     }
     // The corrective prompt continued the turn's own message list, so one
     // pass over it counts every provider call exactly once.
@@ -1041,12 +1055,17 @@ export async function invokeAgentForTurn(input: {
       ...runtime.withCorrelationPurpose(turnCorrelationBase, 'agent.pseudo_tool_call.corrected'),
     });
   }
+  const withoutPseudoToolCalls = (parts: readonly ReplyPart[]): ReplyPart[] => (
+    dropPseudoToolCallsBeforeTools(parts, mutableState.turnMessages, registeredToolNames)
+  );
+  replyParts = withoutPseudoToolCalls(replyParts);
   // psfn-framework-t2tph: when a live participant turn ends with zero image-generation
   // tool calls while selfie_create or generate_image is active, yet the reply
   // claims an attachment, prints an unbacked generated hash filename, or
   // roleplays taking/sending a requested selfie, give the model ONE corrective
   // note in the SAME turn (without replaying already-run tools) so it can make
-  // the real tool call and deliver the image.
+  // the real tool call and deliver the image. Only her last words are asked for
+  // again; a claim in an earlier part is corrected where it stands, at the end.
   const activeImageTools = activeTools
     .map(tool => tool.name)
     .filter(name => name === 'selfie_create' || name === 'generate_image');
@@ -1056,19 +1075,20 @@ export async function invokeAgentForTurn(input: {
       deliverable => deliverable.surface === 'paidImageGeneration' && deliverable.artifactKind === 'image',
     )
   );
+  const lastWords = (): string => replyParts.at(-1)?.text ?? '';
   const imageToolCorrectionReason: 'attachment_claim' | 'selfie_roleplay' | null = (
     runtimeFallbackModel === null
     && speakerRole === 'user'
     && activeImageTools.length > 0
-    && responseText.trim().length > 0
+    && lastWords().trim().length > 0
     && !hasImageGenerationInTurn()
   )
-    ? rejectsMissingImageAttachmentClaim({ responseText, attachmentCount: 0 })
+    ? rejectsMissingImageAttachmentClaim({ responseText: lastWords(), attachmentCount: 0 })
       ? 'attachment_claim'
       : activeImageTools.includes('selfie_create')
         && detectsUnbackedSelfieRoleplay({
           requestText: message.content,
-          responseText,
+          responseText: lastWords(),
           requestAuthoredByUser: true,
         })
         ? 'selfie_roleplay'
@@ -1119,17 +1139,17 @@ export async function invokeAgentForTurn(input: {
       runWithVisionTurnTimeout,
     });
     responseModel = runtime.agent.state.model.id;
-    responseText = runtime.extractResponseText();
     // Continued the turn's own message list so every provider call is counted once.
     mutableState.turnMessages = runtime.agent.state.messages.slice(mutableState.turnStartMessageIndex);
+    replyParts = withoutPseudoToolCalls(runtime.extractReply());
     turnUsage = runtime.accumulateTurnUsage(mutableState.turnMessages);
     const toolCalledOnRetry = hasImageGenerationInTurn();
     const retryCleared = toolCalledOnRetry
       || (
-        !rejectsMissingImageAttachmentClaim({ responseText, attachmentCount: 0 })
+        !rejectsMissingImageAttachmentClaim({ responseText: lastWords(), attachmentCount: 0 })
         && !detectsUnbackedSelfieRoleplay({
           requestText: message.content,
-          responseText,
+          responseText: lastWords(),
           requestAuthoredByUser: true,
         })
       );
@@ -1143,7 +1163,9 @@ export async function invokeAgentForTurn(input: {
       ...runtime.withCorrelationPurpose(turnCorrelationBase, 'agent.image_tool_claim.corrected'),
     });
   }
-  if (isVisionTurn && responseText.trim().length === 0) {
+  // One part with words is a reply: a replay would do again what her tools did.
+  const isReplyEmpty = (): boolean => joinReplyParts(replyParts).trim().length === 0;
+  if (isVisionTurn && isReplyEmpty()) {
     const assistantMessage = runtime.getLatestAssistantMessage();
     log.warn('Vision turn produced empty assistant text; attempting non-fabricating recovery replay', {
       channelId: message.channelId,
@@ -1210,8 +1232,8 @@ export async function invokeAgentForTurn(input: {
           mutableState.turnMessages = runtime.agent.state.messages.slice(mutableState.turnStartMessageIndex);
           turnUsage = runtime.accumulateTurnUsage(mutableState.turnMessages);
           responseModel = runtime.agent.state.model.id;
-          responseText = runtime.extractResponseText();
-          if (responseText.trim().length > 0) {
+          replyParts = withoutPseudoToolCalls(runtime.extractReply());
+          if (!isReplyEmpty()) {
             break;
           }
           if (attempt < VISION_RECOVERY_REPLAY_MAX_ATTEMPTS) {
@@ -1239,7 +1261,7 @@ export async function invokeAgentForTurn(input: {
     }
 
     let runtimeFallbackApplied = false;
-    if (responseText.trim().length === 0) {
+    if (isReplyEmpty()) {
       log.warn('Vision turn remained empty after non-fabricating recovery replay; applying runtime fallback reply', {
         channelId: message.channelId,
         model: runtime.agent.state.model.id,
@@ -1253,10 +1275,10 @@ export async function invokeAgentForTurn(input: {
       mutableState.turnMessages = runtime.agent.state.messages.slice(mutableState.turnStartMessageIndex);
       turnUsage = runtime.accumulateTurnUsage(mutableState.turnMessages);
       responseModel = RUNTIME_FALLBACK_MODEL;
-      responseText = runtime.extractResponseText();
+      replyParts = withoutPseudoToolCalls(runtime.extractReply());
     }
 
-    const finalContentEmpty = responseText.trim().length === 0;
+    const finalContentEmpty = isReplyEmpty();
     const previousErrorMessage = assistantMessage?.errorMessage
       ? 'Vision model returned an error.'
       : recoveryErrorMessage;
@@ -1318,7 +1340,7 @@ export async function invokeAgentForTurn(input: {
   if (turnSnapshot.promptContext) {
     turnSnapshot.promptContext.response = buildPromptResponseSnapshot({
       assistantMessage: runtime.getLatestAssistantMessage(),
-      content: responseText,
+      content: joinReplyParts(replyParts),
       model: responseModel,
     });
     turnSnapshot.capturedAt = Date.now();
@@ -1332,7 +1354,7 @@ export async function invokeAgentForTurn(input: {
     turnMessages: mutableState.turnMessages,
     turnUsage,
     responseModel,
-    responseText,
+    replyParts,
     fallbackDiagnostics,
     runtimeContradictionDiagnostics,
     ...(runtimeFallbackProvenance ? { runtimeFallbackProvenance } : {}),

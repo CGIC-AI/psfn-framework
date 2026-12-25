@@ -1,3 +1,4 @@
+import type { ReplyPart } from './reply-parts.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fromAny } from '@total-typescript/shoehorn';
 import { join } from 'node:path';
@@ -598,6 +599,17 @@ const TEST_INTERNAL_STATE: InternalState = {
   },
 };
 
+/** A reply of one part, for a runtime without a transcript of its own. */
+function onePart(text: string): ReplyPart[] {
+  return text ? [{ text }] : [];
+}
+
+function readLatestAssistantText(runtime: TurnExecutionRuntime): string {
+  const content = runtime.agent.state.messages.findLast(message => message.role === 'assistant')?.content as unknown;
+  if (!Array.isArray(content)) return typeof content === 'string' ? content : '';
+  return content.filter(block => block.type === 'text').map(block => block.text).join('');
+}
+
 function createRuntime(params: {
   eventBus: EventBus;
   sessionManager: SessionManager;
@@ -908,7 +920,7 @@ function createRuntime(params: {
     setActiveTurnContext: vi.fn(),
     clearActiveTurnContext: vi.fn(),
     setActiveTurnCorrelation: vi.fn(),
-    extractResponseText: vi.fn(() => 'assistant reply'),
+    extractReply: vi.fn(() => onePart('assistant reply')),
     getLatestAssistantMessage: vi.fn(() => null),
     accumulateTurnUsage: vi.fn(() => ({
       inputTokens: 11,
@@ -1012,19 +1024,7 @@ function createPersistenceBackedRuntime(
   runtime.recordSystemMessage = turnSupportRuntime.recordSystemMessage.bind(turnSupportRuntime);
   runtime.recordToolObservations = turnSupportRuntime.recordToolObservations.bind(turnSupportRuntime);
   runtime.buildTurnRecord = turnSupportRuntime.buildTurnRecord.bind(turnSupportRuntime);
-  runtime.extractResponseText = vi.fn(() => {
-    const latestAssistant = [...(fromAny(runtime.agent.state.messages))]
-      .reverse()
-      .find(message => message.role === 'assistant');
-    return Array.isArray(latestAssistant?.content)
-      ? latestAssistant.content
-        .filter((block: any) => block.type === 'text')
-        .map((block: any) => block.text)
-        .join('')
-      : typeof latestAssistant?.content === 'string'
-        ? latestAssistant.content
-        : '';
-  });
+  runtime.extractReply = vi.fn(() => onePart(readLatestAssistantText(runtime)));
 
   return { runtime, store, sessionManager, turnSupportRuntime };
 }
@@ -1267,7 +1267,7 @@ describe('handleMessageForTurn intentional no-reply', () => {
       consumeIntentionalNoReplyDecision,
     });
     // Genuine silence: no user-facing reply text was authored this turn.
-    runtime.extractResponseText = vi.fn(() => '');
+    runtime.extractReply = vi.fn(() => onePart(''));
 
     const response = await handleMessageForTurn(runtime, createMessage('msg-no-reply'));
 
@@ -1353,9 +1353,9 @@ describe('handleMessageForTurn outbound reply hygiene', () => {
     // The model mimicked the rendered-history stamp prefix on its own reply
     // (psfn-framework-2x37.10): the accepted turn text must reach persistence
     // and AgentResponse.content clean, on every line, including doubled stamps.
-    runtime.extractResponseText = vi.fn(
-      () => '[Mon 07-13-26 14:32] the kettle is on\n[Mon 07-13-26 14:32] [Mon 07-13-26 14:33] tea in five',
-    );
+    runtime.extractReply = vi.fn(() => onePart(
+      '[Mon 07-13-26 14:32] the kettle is on\n[Mon 07-13-26 14:32] [Mon 07-13-26 14:33] tea in five',
+    ));
 
     const response = await handleMessageForTurn(runtime, createMessage('msg-stamped'));
 
@@ -1384,7 +1384,7 @@ describe('handleMessageForTurn outbound reply hygiene', () => {
       recordAssistantMessage,
     });
     const quoted = 'you sent that at [Mon 07-13-26 14:32] if I remember right';
-    runtime.extractResponseText = vi.fn(() => quoted);
+    runtime.extractReply = vi.fn(() => onePart(quoted));
 
     const response = await handleMessageForTurn(runtime, createMessage('msg-quoted-stamp'));
 
@@ -1411,9 +1411,9 @@ describe('handleMessageForTurn outbound reply hygiene', () => {
       recordUserMessage: vi.fn(() => 1),
       recordAssistantMessage,
     });
-    runtime.extractResponseText = vi.fn(
-      () => '*image attached*\nFresh selfie, exactly like you asked for.',
-    );
+    runtime.extractReply = vi.fn(() => onePart(
+      '*image attached*\nFresh selfie, exactly like you asked for.',
+    ));
 
     const response = await handleMessageForTurn(runtime, createMessage('msg-false-image-claim'));
 
@@ -1450,9 +1450,9 @@ describe('handleMessageForTurn outbound reply hygiene', () => {
       recordUserMessage: vi.fn(() => 1),
       recordAssistantMessage,
     });
-    runtime.extractResponseText = vi.fn(
-      () => '*image attached* here you go [photo attached]',
-    );
+    runtime.extractReply = vi.fn(() => onePart(
+      '*image attached* here you go [photo attached]',
+    ));
 
     const response = await handleMessageForTurn(runtime, createMessage('msg-two-false-image-claims'));
 
@@ -1484,7 +1484,7 @@ describe('handleMessageForTurn outbound reply hygiene', () => {
       recordUserMessage: vi.fn(() => 1),
       recordAssistantMessage,
     });
-    runtime.extractResponseText = vi.fn(() => 'Your selfie is attached below.');
+    runtime.extractReply = vi.fn(() => onePart('Your selfie is attached below.'));
 
     const response = await handleMessageForTurn(runtime, createMessage('msg-only-false-image-claim'));
 
@@ -1520,9 +1520,9 @@ describe('handleMessageForTurn outbound reply hygiene', () => {
       recordUserMessage: vi.fn(() => 1),
       recordAssistantMessage,
     });
-    runtime.extractResponseText = vi.fn(
-      () => "worked:true, 'image edit generated via fal (openai/gpt-image-2/edit), pending attachment delivery'",
-    );
+    runtime.extractReply = vi.fn(() => onePart(
+      "worked:true, 'image edit generated via fal (openai/gpt-image-2/edit), pending attachment delivery'",
+    ));
 
     const response = await handleMessageForTurn(runtime, createMessage('msg-zero-call-edit', {
       content: 'Please edit this photo to make the lighting warmer.',
@@ -1573,7 +1573,7 @@ describe('handleMessageForTurn outbound reply hygiene', () => {
       orient: { goals: 'Next I will update the photo notes with the partner.' },
       memory_writes: [{ type: 'episodic', text: 'The partner asked to brighten a photo.' }],
     });
-    runtime.extractResponseText = vi.fn(() => plan);
+    runtime.extractReply = vi.fn(() => onePart(plan));
 
     const response = await handleMessageForTurn(runtime, createMessage('sleeptime-review-action-1', {
       channelId: 'internal:reflection:sleeptime-review',
@@ -1616,7 +1616,7 @@ describe('handleMessageForTurn outbound reply hygiene', () => {
       recordUserMessage: vi.fn(() => 1),
       recordAssistantMessage: vi.fn(() => 2),
     });
-    runtime.extractResponseText = vi.fn(() => 'Now updating to in_progress.');
+    runtime.extractReply = vi.fn(() => onePart('Now updating to in_progress.'));
 
     await handleMessageForTurn(runtime, createMessage('msg-unfinished-tool-narration'));
 
@@ -1693,7 +1693,7 @@ describe('handleMessageForTurn generated media delivery', () => {
       });
       (fromAny(runtime.agent.state.messages)).push({ role: 'assistant', content: 'Here is the image.' });
     });
-    runtime.extractResponseText = vi.fn(() => 'Here is the image.');
+    runtime.extractReply = vi.fn(() => onePart('Here is the image.'));
 
     const response = await handleMessageForTurn(runtime, createMessage('msg-generated-media'));
 
@@ -1801,7 +1801,7 @@ describe('handleMessageForTurn generated media delivery', () => {
         content: [{ type: 'text', text: rawReply }],
       });
     });
-    runtime.extractResponseText = vi.fn(() => rawReply);
+    runtime.extractReply = vi.fn(() => onePart(rawReply));
 
     const response = await handleMessageForTurn(runtime, createMessage('msg-strip-hash-line'));
 
@@ -1894,7 +1894,7 @@ describe('handleMessageForTurn generated media delivery', () => {
       });
       runtime.agent.state.messages.push({ role: 'assistant', content: 'Here is the art.' });
     });
-    runtime.extractResponseText = vi.fn(() => 'Here is the art.');
+    runtime.extractReply = vi.fn(() => onePart('Here is the art.'));
 
     const response = await handleMessageForTurn(runtime, createMessage('msg-public-art', {
       channelId: 'discord:public-art',
@@ -1967,7 +1967,7 @@ describe('handleMessageForTurn generated media delivery', () => {
         content: 'Your selfie is attached below.',
       });
     });
-    runtime.extractResponseText = vi.fn(() => 'Your selfie is attached below.');
+    runtime.extractReply = vi.fn(() => onePart('Your selfie is attached below.'));
 
     const response = await handleMessageForTurn(runtime, createMessage('msg-missed-tool-result'));
 
@@ -2073,7 +2073,7 @@ describe('handleMessageForTurn generated media delivery', () => {
         },
       });
     });
-    runtime.extractResponseText = vi.fn(() => '');
+    runtime.extractReply = vi.fn(() => onePart(''));
 
     const response = await handleMessageForTurn(runtime, createMessage('msg-paid-no-reply'));
 
@@ -2299,7 +2299,8 @@ describe('handleMessageForTurn fatigue enforcement', () => {
   // exists and skips `invokeAgentForTurn` entirely. Perception staging moved
   // the vision review out of that skipped invocation, so the replay must not
   // start paying for intake screening and a vision model call it discards.
-  it('does not stage perception for a recovered image turn (lpxg3.1)', async () => {
+  // The checks need the tool results of the turn, and a replay has none.
+  it('replays a recovered image turn as it was stored, without staging perception (lpxg3.1)', async () => {
     const { fatigueBudget } = createFatigueBudgetHarness();
     const localCompanionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const peerCompanionId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -2316,10 +2317,11 @@ describe('handleMessageForTurn fatigue enforcement', () => {
       contentType: 'image/png',
       name: 'recovered-image.png',
     }];
+    message.content = 'Call notify exactly once.';
     const baseCorrelation = message.routing?.icpCorrelation;
     if (!baseCorrelation) throw new Error('test message requires ICP correlation');
     const recoveredResponse: AgentResponse = {
-      content: 'Recovered reply.',
+      content: 'I finished the note.\n\nNext I will send it.',
       channelId: message.channelId,
       metadata: {
         model: 'recovered-model',
@@ -2353,12 +2355,14 @@ describe('handleMessageForTurn fatigue enforcement', () => {
       imageVisionReviewer: { analyze },
     });
 
-    await handleMessageForTurn(runtime, message, {
+    const response = await handleMessageForTurn(runtime, message, {
       recoveredResponse,
       sourceAlreadyPersisted: true,
       finalizeDelivery: vi.fn(async () => undefined),
     });
 
+    expect(response.content).toBe(recoveredResponse.content);
+    expect(runtime.emitTelemetry).not.toHaveBeenCalledWith('agent.tool_execution_narration.unfinished', expect.anything());
     expect(analyze).not.toHaveBeenCalled();
     expect(runtime.agent.prompt).not.toHaveBeenCalled();
   });
@@ -3418,7 +3422,7 @@ describe('handleMessageForTurn fatigue enforcement', () => {
       configOverrides: { multiCompanion: true, companionId: localCompanionId },
       consumeIntentionalNoReplyDecision: vi.fn(() => noReply),
     });
-    runtime.extractResponseText = vi.fn(() => '');
+    runtime.extractReply = vi.fn(() => onePart(''));
     const message = createInboundIcpFatigueMessage({
       id: messageId,
       localCompanionId,
@@ -3534,7 +3538,7 @@ describe('handleMessageForTurn fatigue enforcement', () => {
         findUniqueSourceRecordedTurn: vi.fn(async () => recordedTurn),
       },
     });
-    if (noReply) runtime.extractResponseText = vi.fn(() => '');
+    if (noReply) runtime.extractReply = vi.fn(() => onePart(''));
     const message = createInboundIcpFatigueMessage({
       id: messageId,
       localCompanionId,
@@ -3943,7 +3947,7 @@ describe('handleMessageForTurn fatigue enforcement', () => {
       (fromAny(runtime.agent.state.messages)).push({ role: 'user', content: promptMessage.content });
       (fromAny(runtime.agent.state.messages)).push({ role: 'assistant', content: modelAuthoredText });
     });
-    runtime.extractResponseText = vi.fn(() => modelAuthoredText);
+    runtime.extractReply = vi.fn(() => onePart(modelAuthoredText));
 
     const response = await handleMessageForTurn(runtime, createMessage('msg-fatigue-soft', {
       authorId: 'mi-user',
@@ -6812,7 +6816,7 @@ describe('handleMessageForTurn failure persistence', () => {
       ],
     };
     runtime.getLatestAssistantMessage = vi.fn(() => failedAssistant as never);
-    runtime.extractResponseText = vi.fn(() => 'Partial response before tool failure.');
+    runtime.extractReply = vi.fn(() => onePart('Partial response before tool failure.'));
     runtime.agent.prompt = vi.fn(async (promptMessage: { content: string }) => {
       (fromAny(runtime.agent.state.messages)).push({ role: 'user', content: promptMessage.content });
       (fromAny(runtime.agent.state.messages)).push(failedAssistant);
@@ -6864,7 +6868,7 @@ describe('handleMessageForTurn failure persistence', () => {
       role: 'assistant',
       content: [{ type: 'text', text: 'stale assistant text from the prior turn' }],
     }) as never);
-    runtime.extractResponseText = vi.fn(() => 'stale assistant text from the prior turn');
+    runtime.extractReply = vi.fn(() => onePart('stale assistant text from the prior turn'));
     const buildTurnRecord = vi.fn((input: Parameters<TurnExecutionRuntime['buildTurnRecord']>[0]) => ({
       schemaVersion: 1 as const,
       turnId: input.turnId,
@@ -6933,7 +6937,7 @@ describe('handleMessageForTurn failure persistence', () => {
       status: 'failed',
       continuationStop: expectedStop,
     }));
-    expect(runtime.extractResponseText).not.toHaveBeenCalled();
+    expect(runtime.extractReply).not.toHaveBeenCalled();
     expect(runtime.emitTelemetry).toHaveBeenCalledWith(
       'agent.turn.continuation_stopped',
       expect.objectContaining({
@@ -8911,18 +8915,7 @@ describe('handleMessageForTurn pre-response concurrency', () => {
       recordUserMessage: vi.fn(() => 1),
       recordAssistantMessage: vi.fn(() => 2),
     });
-    runtime.extractResponseText = vi.fn(() => {
-      const latestAssistant = [...(fromAny(runtime.agent.state.messages))]
-        .reverse()
-        .find(message => message.role === 'assistant');
-      if (Array.isArray(latestAssistant?.content)) {
-        return latestAssistant.content
-          .filter((block: any) => block.type === 'text')
-          .map((block: any) => block.text)
-          .join('');
-      }
-      return typeof latestAssistant?.content === 'string' ? latestAssistant.content : '';
-    });
+    runtime.extractReply = vi.fn(() => onePart(readLatestAssistantText(runtime)));
     runtime.agent.prompt = vi.fn(async (promptMessage: { content: string }) => {
       (fromAny(runtime.agent.state.messages)).push({ role: 'user', content: promptMessage.content });
       (fromAny(runtime.agent.state.messages)).push({ role: 'assistant', content: [] });
@@ -8976,18 +8969,7 @@ describe('handleMessageForTurn pre-response concurrency', () => {
       const promptDeferred = createDeferred<void>();
       const abort = vi.fn();
       runtime.agent.abort = abort as typeof runtime.agent.abort;
-      runtime.extractResponseText = vi.fn(() => {
-        const latestAssistant = [...(fromAny(runtime.agent.state.messages))]
-          .reverse()
-          .find(message => message.role === 'assistant');
-        if (Array.isArray(latestAssistant?.content)) {
-          return latestAssistant.content
-            .filter((block: any) => block.type === 'text')
-            .map((block: any) => block.text)
-            .join('');
-        }
-        return typeof latestAssistant?.content === 'string' ? latestAssistant.content : '';
-      });
+      runtime.extractReply = vi.fn(() => onePart(readLatestAssistantText(runtime)));
       runtime.agent.prompt = vi.fn(async (promptMessage: { content: string }) => {
         (fromAny(runtime.agent.state.messages)).push({ role: 'user', content: promptMessage.content });
         return promptDeferred.promise;

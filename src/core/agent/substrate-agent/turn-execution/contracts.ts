@@ -1,4 +1,5 @@
 import type { CompanionSight } from '../../../embodiment/sight.js';
+import type { ReplyPart } from '../reply-parts.js';
 import type { Agent, AgentMessage, AgentTool } from '../../../../boundary/pi-agent/index.js';
 import type { ScratchpadViewer } from '../../../../faculties/memory/scratchpad-visibility.js';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
@@ -424,8 +425,7 @@ export interface TurnExecutionRuntime {
   ) => void;
   clearActiveTurnContext: () => void;
   setActiveTurnCorrelation: (correlation: CorrelationMetadata | null) => void;
-  /** `shown` tells what of a message a reader has seen, for a reply that breaks off. */
-  extractResponseText: (shown?: (text: string) => string) => string;
+  extractReply: () => ReplyPart[];
   getLatestAssistantMessage: () => AssistantMessage | null;
   accumulateTurnUsage: (messages: AgentMessage[]) => TurnUsage;
   recordToolObservations: (

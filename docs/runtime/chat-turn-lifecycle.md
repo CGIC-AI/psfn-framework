@@ -258,7 +258,7 @@ stages:
    the gateway client (`turn-execution-runtime.ts#L948-L1024`).
    The reply is everything she wrote for the reader in this turn: her messages
    before and after her tools, joined by a blank line, as the stream shows them
-   (`extractReplyText` in `substrate-agent/agent-state-runtime.ts`). This one text
+   (`extractReply` in `substrate-agent/agent-state-runtime.ts`). This one text
    goes to the channel, the session, the turn record and the next prompt.
    - What she writes in answer to internal notes and what she thinks stay out.
    - A corrected attempt takes the place of the one before it, with all its parts.
@@ -278,6 +278,23 @@ stages:
    intentional no-reply is honored only when no Partner-facing reply was authored,
    as described in step 5
    (`turn-execution-runtime.ts#L1040-L1052`, `L1319-L1413`).
+   A reply can have several parts, and each check reads one part at a time, next to
+   the tool results that belong to it (`substrate-agent/reply-parts.ts`). What it
+   finds wrong changes that part and leaves the others.
+   - A claim that a tool did something: her last words answer for the whole turn, an
+     earlier part only for the tools before it. The correction takes the place of the
+     part and is said once.
+   - A claim that a picture is attached: any part, against the pictures of the reply.
+   - A tool call written as text, a picture or selfie that she only wrote about, and an
+     announced action that never happened: her last words only. A call that she made as
+     well is not asked for again, and its text is left out, as on the stream.
+   - A doubt about the clock: any part. The correction asks for the whole reply again.
+   - An image edit that was asked for and not made: the correction takes the place of her
+     last words.
+   - History stamps and bare picture file names: taken out of each part.
+   - A broadcast that needs approval and an artifact that is held: the reply as a whole.
+   - A recovered reply passed the checks against tool results before it was stored, so
+     they do not run again.
 7. **Self-model update.** Internal state, metacognitive flags, and the emotion
    snapshot are computed and persisted before the reply is finalized.
 8. **Delivery finalization.** For ICP turns the `TurnDeliveryLifecycle`

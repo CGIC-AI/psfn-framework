@@ -116,6 +116,22 @@ describe('tool outcome final-response conformance', () => {
     expect(detectsUnfinishedToolExecutionNarration('All right.\n\n  Next   I will\ncall the tool.')).toBe(true);
   });
 
+  it.each<[string, AgentMessage[], boolean]>([
+    ['before the tool that was asked for', [], false],
+    ['when another tool ran first', [namedToolResult('fs', 'success')], false],
+    ['when the tool failed', [namedToolResult('notify', 'execution_failure')], true],
+    ['when the tool was refused', [namedToolResult('notify', 'policy_denial')], true],
+    ['when the tool ran', [namedToolResult('notify', 'success')], false],
+  ])('reads what she wrote on the way with more tools to come, %s', (_what, turnMessages, isRejected) => {
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      requestText: 'Call notify exactly once.',
+      activeToolNames: ['notify'],
+      responseText: 'I finished the note.',
+      turnMessages,
+      moreToCome: true,
+    })).toBe(isRejected);
+  });
+
   it.each(['policy_denial', 'validation_rejection', 'duplicate_skip', 'dependency_skip'])(
     'rejects execution-success claims for a %s-only operation',
     (outcome) => {
@@ -125,13 +141,6 @@ describe('tool outcome final-response conformance', () => {
       })).toBe(true);
     },
   );
-
-  it('finds the claim that begins the part after a tool, however the part before it ends', () => {
-    const claims = (responseText: string): boolean => rejectsUnconfirmedToolExecutionClaim({ responseText, turnMessages: [toolResult('policy_denial')] });
-    expect(claims('Let me write that down 💜\n\nSaved it for you.')).toBe(true);
-    expect(claims('Let me write that down:\n\nDone!')).toBe(true);
-    expect(claims('Let me write that down 💜\n\nI was not allowed to.')).toBe(false);
-  });
 
   it('takes a movement of her body for no evidence, neither against what she says nor for it', () => {
     const responseText = 'I finished the book you gave me, and it made me think of you.';

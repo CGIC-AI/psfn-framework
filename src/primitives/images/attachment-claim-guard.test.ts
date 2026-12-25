@@ -92,7 +92,6 @@ describe('a very long run of blanks in a reply', () => {
     'Look.\n \n   *image attached*',
     '  [photo attached]',
     'Ready.  \n Here is the photo.',
-    "Let me take one for you 💜\n\nHere's your selfie!",
   ])('still finds the claim behind blanks and line breaks: %j', (responseText) => {
     expect(rejectsMissingImageAttachmentClaim({ responseText, attachmentCount: 0 })).toBe(true);
   });
@@ -112,10 +111,6 @@ describe('healMissingImageAttachmentClaim', () => {
     const started = performance.now();
     expect(healMissingImageAttachmentClaim(`*image attached* ${unfinished}`)).toBe(unfinished);
     expect(performance.now() - started).toBeLessThan(1_000);
-  });
-
-  it('keeps what she said before her tool when only the part after it claims a picture', () => {
-    expect(healMissingImageAttachmentClaim("Let me take one for you 💜\n\nHere's your selfie!")).toBe('Let me take one for you 💜');
   });
 
   it('removes multiple claim sentences across lines', () => {

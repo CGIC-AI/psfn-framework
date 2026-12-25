@@ -10,6 +10,7 @@ import {
   type ObservationQueue,
 } from '../../../core/cogsec/observation-queue.js';
 import { maybeCreateIntakeScreeningService } from '../../../core/cogsec/intake/screening.js';
+import { createFailOpenIntakeScreeningService } from '../../../core/cogsec/intake/shadow-release.js';
 import type { CogSecReceiptWriterPort } from '../../../core/cogsec/receipts/contracts.js';
 import { GATEWAY_RPC_MAX_FRAME_BYTES } from '../../../boundary/gateway/transport-framing.js';
 import type { CogSecMode } from '../../../shared/contracts/cogsec-mode.js';
@@ -42,16 +43,19 @@ function writeBeside(
   };
 }
 
-/** The first layer as every agent composition runs it. */
+/**
+ * The first layer as every agent composition runs it. It stays in line in
+ * shadow as well: it takes about a millisecond, and its labels go with the text.
+ */
 export function createAgentIntakeScreening(
   options: Omit<Parameters<typeof maybeCreateIntakeScreeningService>[0], 'receipts'> & {
     receiptStore?: CogSecReceiptWriterPort;
     observations: ObservationQueue | null;
   },
 ): ReturnType<typeof maybeCreateIntakeScreeningService> {
-  const { receiptStore, observations, ...screening } = options;
-  return maybeCreateIntakeScreeningService({
-    ...screening,
+  const { receiptStore, observations, ...firstLayer } = options;
+  const screening = maybeCreateIntakeScreeningService({
+    ...firstLayer,
     ...(receiptStore
       ? {
         receipts: {
@@ -61,5 +65,11 @@ export function createAgentIntakeScreening(
         },
       }
       : {}),
+  });
+  if (screening?.globalMode !== 'shadow') return screening;
+  return createFailOpenIntakeScreeningService({
+    underlying: screening,
+    policy: options.policy,
+    actor: options.actor,
   });
 }

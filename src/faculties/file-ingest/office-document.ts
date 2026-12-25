@@ -197,7 +197,9 @@ function decodeXmlText(text: string): string {
 
 function extractWordprocessingText(documentXml: string): string {
   const pieces: string[] = [];
-  const tokenPattern = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/>|<w:(?:br|cr)\b[^>]*\/>|<\/w:p>/g;
+  // The text of an element ends at the next tag of the document. Looking for its
+  // own end tag instead, a file of 12 KB that never has one took almost an hour.
+  const tokenPattern = /<w:t\b[^<>]*>([^<]*(?:<(?!\/?w:)[^<]*)*)<\/w:t>|<w:tab\b[^<>]*\/>|<w:(?:br|cr)\b[^<>]*\/>|<\/w:p>/g;
   let match: RegExpExecArray | null;
   while ((match = tokenPattern.exec(documentXml)) !== null) {
     const token = match[0];

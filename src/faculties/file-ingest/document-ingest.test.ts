@@ -133,7 +133,8 @@ function xmlEscape(text: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function buildDocx(paragraphs: string[], options: {
+/** A Word file with these paragraphs, or with this XML as its body. */
+function buildDocx(content: string[] | string, options: {
   macroEnabled?: boolean;
   extraEntries?: Record<string, Buffer | string>;
 } = {}): Buffer {
@@ -152,7 +153,7 @@ function buildDocx(paragraphs: string[], options: {
     macroOverride,
     '</Types>',
   ].join('');
-  const bodyXml = paragraphs
+  const bodyXml = typeof content === 'string' ? content : content
     .map(paragraph => `<w:p><w:r><w:t>${xmlEscape(paragraph)}</w:t></w:r></w:p>`)
     .join('');
   const documentXml = [
@@ -211,6 +212,46 @@ describe('document file ingest faculty (extracted from Discord, htm9.9)', () => 
 
     expect(parsed).toContain('Hello DOCX');
     expect(parsed).toContain('Second paragraph & more');
+  });
+
+  it('reads what a Word file says, whatever way its elements are written', async () => {
+    const parsed = await parseDocumentBytes(buildDocx([
+      '<w:p><w:r><w:t xml:space="preserve">One </w:t></w:r><w:r><w:tab/><w:t>two</w:t><w:br w:type="page"/></w:r></w:p>',
+      '<w:p><w:r><w:t/><w:t></w:t><w:t><![CDATA[a<b]]></w:t><w:tbl/><w:t\n>&#x33;</w:t></w:r></w:p>',
+    ].join('')), DOCX_CONTENT_TYPE);
+
+    expect(parsed).toBe('One \ttwo\n\n<![CDATA[a<b]]>3\n');
+  });
+
+  it.each([
+    ['a Word file whose elements never end', 'open.docx', DOCX_CONTENT_TYPE, () => buildDocx('<w:t>'.repeat(200_000))],
+    ['a text with a long run of blanks', 'notes.txt', 'text/plain', () => Buffer.from(`a${' '.repeat(200_000)}b`)],
+  ])('is done with %s at once', async (_what, name, contentType, build) => {
+    // The gateway serves everybody on one thread, and anybody in a room can send a file.
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-discord-slow-'));
+    const bytes = build();
+    try {
+      const started = performance.now();
+      await ingestDocumentAttachments([{
+        id: 'att-slow',
+        name,
+        url: `https://cdn.discordapp.com/attachments/a/b/${name}`,
+        contentType,
+        declaredContentType: contentType,
+        sizeBytes: bytes.byteLength,
+      }], {
+        channel: 'discord' as const,
+        fetchResource: fetchResourceUsing(async () => new Response(bytes, { headers: { 'content-type': contentType } })),
+        personalFilesDir,
+        channelId: 'discord-channel',
+        messageId: 'message-slow',
+        authorId: 'user-1',
+        createdAt: new Date('2026-06-29T12:00:00.000Z'),
+      });
+      expect(performance.now() - started).toBeLessThan(2_000);
+    } finally {
+      rmSync(personalFilesDir, { recursive: true, force: true });
+    }
   });
 
   it('infers supported document type from filename when Discord sends octet-stream', () => {

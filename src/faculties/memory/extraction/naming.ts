@@ -123,8 +123,10 @@ const COMPANION_REPLACEMENTS: readonly ParticipantReplacementPattern[] = [
 ];
 
 const PARTICIPANT_MACRO_PATTERN = /\{\{\s*(user|char|character|assistant)\s*\}\}/gi;
+// The lookahead asks for a small letter once; as a part of the name it could stand
+// at every place of a long one ("Ha-Ha-Ha-...").
 const CAPITALIZED_DUPLICATE_NAME_PATTERN =
-  /(?<![A-Za-z0-9_])([A-Z][A-Za-z0-9_-]*[a-z][A-Za-z0-9_-]*)(['\u2019]s)?(?:\s+\1(['\u2019]s)?)+(?![A-Za-z0-9_])/g;
+  /(?<![A-Za-z0-9_])([A-Z](?=[A-Za-z0-9_-]*[a-z])[A-Za-z0-9_-]*)(['\u2019]s)?(?:\s+\1(['\u2019]s)?)+(?![A-Za-z0-9_])/g;
 
 function normalizeTrimmed(value: string | undefined | null): string | undefined {
   const trimmed = value?.trim();

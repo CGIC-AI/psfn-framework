@@ -239,7 +239,7 @@ into a folder `avatar` in the companion's data root (`COMPANION_DATA_DIR`, or he
       "id": "quiet-joy",
       "kind": "mood",
       "expression": "joy",
-      "loop": true,
+      "loop": false,
       "file": "motions/quiet-joy.vrma",
       "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
       "bytes": 187392

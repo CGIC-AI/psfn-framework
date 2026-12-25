@@ -618,7 +618,7 @@ websocket, the Satellite Hub) are documented on the voice page, not here.
 A person can let her see their screen, on a computer, or a camera, on a phone too.
 It goes on only at a press and with the browser's permission, stays in sight on the
 page with a button that ends it, and goes off at sign-out, with another companion and
-when the connection is lost.
+after a minute without a connection.
 
 Nothing is streamed. The page sends one still picture of each view before a message,
 and about every 5 seconds while somebody speaks to her:
@@ -629,22 +629,27 @@ and about every 5 seconds while somebody speaks to her:
 
 `source` is `desktop`, `front_camera` or `back_camera`; at most two views, each at
 most 420,000 characters. The frame gets no answer. The gateway holds the newest one
-for 30 seconds and gives it to the next turn of this socket that is not a shard's;
-an empty list takes it back. A page sends it only after `session.ready` has listed both
-`vision` and `avatar`: an older gateway closes the socket.
+for 30 seconds and gives it to every turn of this socket in that time that is not a
+shard's; an empty list takes it back. A page sends it only after `session.ready` has
+listed both `vision` and `avatar`: an older gateway closes the socket.
 
 **What she gets** (`src/core/embodiment/sight.ts`). She answers with her own model,
 which need not see. The vision reviewer, the model in the `vision` slot, describes each
-picture while the intake firewall screens it, and her context has the description in
-the section `[What they let you see]`, as content and never as an instruction. A turn
-waits at most 6 seconds. If the picture is late, withheld or fails, she knows
-that she could not make it out this time. An unchanged picture is not described twice.
+picture. The intake firewall screens these words, not the picture, and her context has
+them in the section `[What they let you see]`, as content and never as an instruction.
+A turn waits at most 6 seconds. If the description is late, withheld or fails, she knows
+that she could not make it out this time. An unchanged picture is not described twice
+within 30 seconds.
 
-**What stays.** No picture is stored or logged here, and the description lives in the
-agent's memory until the turn ends. The provider of the vision model sees the
-picture under its own terms. The question tells it to leave out passwords, codes and
-card, account and document numbers, which is a request and no guarantee: whoever
-shares a screen shows what is on it. She does not look between messages.
+**What stays.** No picture is stored or logged here. The description lives in the
+agent's memory until the turn ends, or for up to 30 seconds, in case the same picture
+comes again. The record of the turn, the Garden and everything that starts after the
+turn say only that something was shown. Two things can stay: what she says about it
+in her reply, and, where the intake firewall is set to hold things back, a description
+that it held, in the quarantine. The provider of the vision model sees the picture
+under its own terms. The question tells it to leave out passwords, codes and card,
+account and document numbers, which is a request and no guarantee: whoever shares a
+screen shows what is on it. She does not look between messages.
 
 ## Speaking with her
 
@@ -677,19 +682,35 @@ first, and each device remembers it for the person who switched it on.
 Each `audio-init` comes as soon as its sentence is written, before the sound of it
 is made: an open bracket means that she speaks or is about to. She can speak before
 the `result` frame of the turn.
-Links, code, emoji and actions between asterisks are not read, and
-a very long reply is read up to the last whole sentence that fits.
+Links, code, emoji and actions between asterisks are not read. A single word between
+asterisks is a stressed one and is read, unless it can only be an action (`*giggles*`).
+A very long reply is read up to the last whole sentence that fits.
 
-**What stops her.** The next turn, `conversation.interrupt`, `audio.interrupt`, a
-`session.configure` without `speech.v1`, lost authority and the end of the socket.
-The request at the provider is cancelled, and a page that was told of her voice gets
+**What stops her.** The next typed message or touch, `conversation.interrupt`,
+`audio.interrupt`, words that somebody finishes while she speaks, a `session.configure`
+without `speech.v1`, lost authority and the end of the socket. The request at the
+provider is cancelled, and a page that was told of her voice gets
 `{"type":"action","data":"pause-audio"}` once. `audio.stop` does not stop her. The
 app itself falls silent and sends `audio.interrupt` as soon as words are
-recognised while she speaks. Noise without words does not stop her.
+recognised while she speaks. Noise without words does not stop her. An
+`audio.interrupt` within the first second of a new spoken turn that she has not begun
+to answer was meant for the turn before it, and does nothing.
 
-**Going on after a pause.** Words within 2.5 seconds of a spoken turn mean that it was
-not over. If nothing of the answer can be heard yet, the gateway lets go of it, and she
-answers once, after the rest. Both parts stay in the conversation.
+**When somebody speaks before she does.** The first words the recogniser shows are a
+guess and may have been a cough. They only keep her from beginning, for 10 seconds at
+most. The rest depends on when they come:
+
+- Within 2.5 seconds of a spoken turn, more words mean that it was not over. She lets
+  go of the answer, also where the page shows its first words, and answers once, after
+  the rest.
+- Later somebody has waited for the answer. She gives it to its end, and answers the
+  new words after it.
+
+**What stays of a turn that was cut short.** Everything that was said, also when the
+page is loaded again, and what she had written when she was stopped, with a dash where
+it breaks off. Of an answer she let go herself, nothing. What had not reached her yet
+is told to her with the next words. If she had used tools in that turn, a note in her
+context names them: what they did stays done.
 
 **When she cannot be heard.** The reply stays in the chat, and the page gets one
 `error-event` with `scope: "speech"` for it.

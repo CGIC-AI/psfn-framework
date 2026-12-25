@@ -71,6 +71,17 @@ export function extractReasoningReplay(message: AssistantMessage): LLMReasoningR
   return { api: message.api, provider: message.provider, model: message.model, blocks };
 }
 
+/**
+ * A block as the input token estimate counts it. Depending on the provider a thinking block's signature
+ * is a field name, the same thinking again as JSON, or an opaque stand-in for it, so the longer of the
+ * two is counted and not both.
+ */
+export function withThinkingCountedOnce<T extends Message['content'][number]>(block: T) {
+  if (typeof block === 'string' || block.type !== 'thinking' || !block.thinkingSignature) return block;
+  const { thinking, thinkingSignature } = block;
+  return { type: block.type, thinking: thinkingSignature.length > thinking.length ? thinkingSignature : thinking };
+}
+
 export function toPiTools(tools: ToolSchema[]): PiTool[] {
   return tools.map((tool) => ({
     name: tool.name,

@@ -5440,6 +5440,26 @@ describe('LLMClient model budget gates and usage metering', () => {
     }));
   });
 
+  it('counts a thinking block once in the input estimate, whatever its signature is', () => {
+    const client = new LLMClient(makeConfig());
+    const estimate = (block: Record<string, unknown>): number => (
+      fromAny<{ estimateBudgetInputTokens(context: unknown): number }, unknown>(client).estimateBudgetInputTokens({
+        messages: [{ role: 'assistant', content: [{ type: 'thinking', ...block }] }],
+      })
+    );
+    const thinking = 'Ferns are older than flowers. '.repeat(100);
+    const plain = estimate({ thinking });
+    const details = JSON.stringify([{ type: 'reasoning.text', text: thinking }]);
+    const opaque = 'gAAAAABo'.repeat(500);
+
+    expect(estimate({ thinking, thinkingSignature: 'reasoning_content' })).toBe(plain);
+    expect(estimate({ thinking, thinkingSignature: details })).toBe(estimate({ thinking: details }));
+    expect(estimate({ thinking, thinkingSignature: details })).toBeLessThan(plain * 1.1);
+    // Encrypted thinking has no text, or a summary; what is sent is still counted.
+    expect(estimate({ thinking: '', thinkingSignature: opaque })).toBe(estimate({ thinking: opaque }));
+    expect(estimate({ thinking: 'Looked it up.', thinkingSignature: opaque })).toBe(estimate({ thinking: opaque }));
+  });
+
   it('routes completion through injected transport without calling direct provider transport', async () => {
     const config = makeConfig();
     const transport = {

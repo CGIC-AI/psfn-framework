@@ -22,6 +22,7 @@ import { llmRetryConfig } from './retry-config.js';
 import {
   extractReasoningContent,
   extractTextContent,
+  withThinkingCountedOnce,
 } from './conversion.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { abortError } from '../../shared/utils/errors.js';
@@ -267,7 +268,7 @@ export class LLMClient {
         role: message.role,
         content: typeof message.content === 'string'
           ? message.content
-          : JSON.stringify(message.content),
+          : JSON.stringify(message.content.map(withThinkingCountedOnce)),
       });
     }
     return Math.max(1, countMessageTokens(budgetMessages));

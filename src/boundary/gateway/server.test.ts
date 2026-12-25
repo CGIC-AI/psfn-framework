@@ -2508,7 +2508,7 @@ describe('GatewayServer', () => {
         }],
       });
       expect(discordSend).toHaveBeenCalledWith(
-        { channelId: 'discord:222222222222222222' },
+        { channelId: '222222222222222222' },
         '**Channel alert**\n\nA channel worker stopped',
       );
     });

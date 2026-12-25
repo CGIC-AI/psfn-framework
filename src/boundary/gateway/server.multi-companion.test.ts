@@ -3,6 +3,7 @@ import { fromAny } from '@total-typescript/shoehorn';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { GatewayServer, type GatewayServerOptions } from './server.js';
+import { FLEET_RECENT_VIOLATION_WINDOW_MS } from './server/companion-violations.js';
 import { GatewayErrors } from './protocol.js';
 import type { GatewayRpcConnection } from './transport.js';
 import type { SessionHmacKeyring } from '../../persistence/journals/journal-utils.js';
@@ -2392,6 +2393,69 @@ describe('GatewayServer multi-companion routing (flag on)', () => {
 
     expect(methodFrames(connA, 'discord.message')).toHaveLength(1);
     expect(methodFrames(connB, 'discord.message')).toHaveLength(0);
+  });
+
+  it('alarms every operator sink about a violation, once per window while it keeps repeating', async () => {
+    vi.useFakeTimers({ now: 1_900_000_000_000, toFake: ['Date'] });
+    try {
+      const sendText = vi.fn(async () => undefined);
+      const { server } = await setupServer({
+        ...createMinimalOptions(),
+        operatorDiscordDock: { id: 'discord:operator', outbound: { textChunkLimit: 2_000, sendText } },
+        operatorDiscordChannelId: '222222222222222222',
+        multiCompanion: multiCompanion({}),
+      });
+      const violate = (surface: 'telegram' | 'api'): void => {
+        expect(() => server.notifyChannelMessage(surface, 'channel.message', {})).toThrow('has no companion for channel surface');
+      };
+      sendText.mockRejectedValueOnce(new Error('Discord is down'));
+      violate('telegram');
+      await vi.waitFor(() => { expect(sendText).toHaveBeenCalledOnce(); });
+      await new Promise(resolve => setTimeout(resolve, 5));
+
+      // Nobody was told yet, so the next one is sent; the repeats after it are not.
+      violate('telegram');
+      await vi.waitFor(() => { expect(sendText).toHaveBeenCalledTimes(2); });
+      violate('telegram');
+      violate('api');
+      await vi.waitFor(() => { expect(sendText).toHaveBeenCalledTimes(3); });
+      vi.setSystemTime(Date.now() + FLEET_RECENT_VIOLATION_WINDOW_MS + 1);
+      violate('telegram');
+      await vi.waitFor(() => { expect(sendText).toHaveBeenCalledTimes(4); });
+
+      const expected = (surface: string) => [
+        { channelId: '222222222222222222' },
+        expect.stringContaining(`Channel surface "${surface}" has no companion routing entry`),
+      ];
+      expect(sendText.mock.calls).toEqual(['telegram', 'telegram', 'api', 'telegram'].map(expected));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('alarms about each companion even when only the details of the violation name her', async () => {
+    const first = '11111111-1111-4111-8111-111111111111';
+    const second = '22222222-2222-4222-8222-222222222222';
+    const sendText = vi.fn(async (_target: unknown, _text: string) => undefined);
+    const { connect } = await setupServer({
+      ...createMinimalOptions(),
+      operatorDiscordDock: { id: 'discord:operator', outbound: { textChunkLimit: 2_000, sendText } },
+      operatorDiscordChannelId: '222222222222222222',
+      multiCompanion: multiCompanion({}),
+    });
+    const claim = async (companionId: string): Promise<void> => {
+      const response = await invokeRpc(await connect(), 1, 'gateway.client.identify', {
+        role: 'agent', companionId, authToken: 'wrong',
+      });
+      expect(response.error).toBeDefined();
+    };
+    await claim(first);
+    await claim(first);
+    await claim(second);
+    await vi.waitFor(() => { expect(sendText).toHaveBeenCalledTimes(2); });
+    expect(sendText.mock.calls.map(([, text]) => text)).toEqual([
+      expect.stringContaining(first), expect.stringContaining(second),
+    ]);
   });
 
   it('fails closed for unrouted channel surfaces and audits the violation', async () => {

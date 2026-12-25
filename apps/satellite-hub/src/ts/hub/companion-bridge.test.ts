@@ -306,6 +306,41 @@ test("companion bridge consumes SSE events and reconnects after stream loss", as
   }
 });
 
+// No device of the Hub draws what `embody` does. The gateway counts a stream that asks for it as a screen that shows her.
+test("companion bridge does not ask for her body movements, and outlives one", async () => {
+  const backplane = new FakeBackplane();
+  const bridge = new CompanionBridge(bridgeConfig(await backplane.start()));
+  const received: CompanionEvent[] = [];
+  bridge.addListener((event) => received.push(event));
+
+  try {
+    bridge.start();
+    await waitFor(() => backplane.sseConnectionCount === 1, "SSE connection");
+    assert.deepEqual(backplane.lastEventsQuery, TEST_IDENTITY);
+
+    backplane.emit({
+      kind: "embodiment.action",
+      payload: {
+        id: "11111111-1111-4111-8111-111111111111", provenance: "chosen", expression: "joy", intensity: 0.7,
+        ears: "up", tail: "wag", motion: "slow-turn", backdrop: "studio", light: "night",
+        holdMs: 30_000, keepMs: 600_000, timestamp: "2026-07-09T00:00:00.000Z",
+      },
+      emittedAt: "2026-07-09T00:00:00.000Z",
+    });
+    const activity = {
+      kind: "tool.activity",
+      payload: { id: "act-1", tool: "web_search", phase: "started", timestamp: "2026-07-09T00:00:01Z" },
+    };
+    backplane.emit({ ...activity, emittedAt: "2026-07-09T00:00:01Z" });
+    await waitFor(() => received.length > 0, "event after the movement");
+    assert.deepEqual(received, [activity]);
+    assert.equal(backplane.sseConnectionCount, 1);
+  } finally {
+    await bridge.stop();
+    await backplane.stop();
+  }
+});
+
 test("companion bridge proxies approval decisions and surfaces backplane failures", async () => {
   const backplane = new FakeBackplane();
   const baseUrl = await backplane.start();
@@ -1340,7 +1375,7 @@ class FakeBackplane {
       }
       this.sseConnectionCount += 1;
       this.lastEventsAuthorization = request.headers.authorization;
-      this.lastEventsQuery = identityQueryOf(url);
+      this.lastEventsQuery = Object.fromEntries(url.searchParams);
       response.writeHead(200, {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",

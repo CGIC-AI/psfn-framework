@@ -59,7 +59,7 @@ import {
   SettingsDrawer,
 } from './settings-drawer.js';
 import { ThreadView } from './thread-view.js';
-import { isBright } from '../lib/embodiment/scene.js';
+import { describeScreen, FIRST_SCENE, isBright } from '../lib/embodiment/scene.js';
 import type { ActivityFilter, OverlayDrawer } from './types.js';
 import { useFleetRouting } from './use-fleet-routing.js';
 import {
@@ -193,9 +193,16 @@ export function App({ onAccessSettled }: {
     stream: streamState,
   });
   const [bodyShown, setBodyShown] = useState(false);
-  // While she can be seen here, her movements come to this page, and she knows that somebody sees them.
+  const [shot, setShot] = useState(FIRST_SCENE.shot);
+  const { backdrop, light } = display.scene;
+  const figure = display.file ? 'file' : 'own';
+  // While she can be seen here, her movements come to this page, and she knows how somebody sees them.
+  useEffect(() => {
+    storeRef.current?.setScreen(describeScreen({ shot, backdrop, light }, figure));
+  }, [shot, backdrop, light, figure, streamState.connection]);
   useEffect(() => { storeRef.current?.setBodyShown(bodyShown); }, [bodyShown, streamState.connection]);
-  useEffect(() => { display.follow(streamState.movements); }, [display.follow, streamState.movements]);
+  const { chosenBackdrop, chosenLight } = streamState;
+  useEffect(() => { display.follow({ backdrop: chosenBackdrop, light: chosenLight }); }, [display.follow, chosenBackdrop, chosenLight]);
   const readAloud = display.readAloud && voicePlayback.audible;
   useEffect(() => {
     storeRef.current?.setSpeechWanted(!voicePlayback.audible ? 'never' : readAloud ? 'always' : 'conversation');
@@ -210,6 +217,7 @@ export function App({ onAccessSettled }: {
     onScene: display.setScene,
     onPicture: display.choosePicture,
     onShown: setBodyShown,
+    onFramed: setShot,
   };
 
   useEffect(() => {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
 import { showAvatar } from '../lib/embodiment/avatar-source.js';
-import type { BodyRegion, EmbodimentStage, TurnState } from '../lib/embodiment/index.js';
+import type { BodyRegion, EmbodimentStage, StageShot, TurnState } from '../lib/embodiment/index.js';
 import { AvatarModelError } from '../lib/embodiment/model-file.js';
 import { BACKDROP_NAMES, type StageScene } from '../lib/embodiment/scene.js';
 import type { TouchStimulusKind } from '../lib/touch-interactions.js';
@@ -16,7 +16,7 @@ type Status = { readonly phase: 'loading'; readonly percent: number }
 
 /** Her body on the page: loads the stage when it is needed and hands on what the conversation knows. */
 export function CompanionStage({
-  avatar, label, active, animated, scene, picture, turn, movements, touch, voice, onScene, onPicture, onShown, onTouch, onOtherAppearance,
+  avatar, label, active, animated, scene, picture, turn, movements, touch, voice, onScene, onPicture, onShown, onFramed, onTouch, onOtherAppearance,
 }: {
   /** Her own avatar, or a file chosen on this device. */
   avatar: OwnAvatar | File;
@@ -37,13 +37,15 @@ export function CompanionStage({
   onPicture: (file: File) => Promise<void>;
   /** Whether somebody can see her here now. */
   onShown: (shown: boolean) => void;
+  /** How much of her is in the picture now, also after somebody has moved the camera. */
+  onFramed: (shot: StageShot) => void;
   /** Returns true to keep the stroke; otherwise it turns the view. */
   onTouch: (region: BodyRegion, event: PointerEvent) => boolean;
   onOtherAppearance: () => void;
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
-  const onTouchRef = useRef(onTouch);
-  onTouchRef.current = onTouch;
+  const tell = useRef({ onFramed, onTouch });
+  tell.current = { onFramed, onTouch };
   const [stage, setStage] = useState<EmbodimentStage | null>(null);
   const [status, setStatus] = useState<Status>({ phase: 'loading', percent: 0 });
   const [attempt, setAttempt] = useState(0);
@@ -77,7 +79,8 @@ export function CompanionStage({
       if (life.signal.aborted) return;
       created = createEmbodimentStage(canvas, {
         quality,
-        onTouch: (region, event) => onTouchRef.current(region, event),
+        onTouch: (region, event) => tell.current.onTouch(region, event),
+        onFramed: (next) => { tell.current.onFramed(next); },
         onInterrupted: (now) => {
           interrupted = now;
           report(now ? { phase: 'interrupted' } : shown ? { phase: 'ready' } : { phase: 'loading', percent: 100 });
@@ -122,11 +125,11 @@ export function CompanionStage({
   useEffect(() => {
     if (!ready || !active) return;
     // Behind another page or a locked screen nobody sees her.
-    const tell = (): void => { onShown(!document.hidden); };
-    tell();
-    document.addEventListener('visibilitychange', tell);
+    const look = (): void => { onShown(!document.hidden); };
+    look();
+    document.addEventListener('visibilitychange', look);
     return () => {
-      document.removeEventListener('visibilitychange', tell);
+      document.removeEventListener('visibilitychange', look);
       onShown(false);
     };
   }, [ready, active, onShown]);

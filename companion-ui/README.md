@@ -241,7 +241,8 @@ build, so another page can use the same folder:
 
 ```ts
 const { createEmbodimentStage, showAvatar } = await import('./lib/embodiment/index.js');
-const stage = createEmbodimentStage(canvas, { quality: 'auto', onFailed: showText });
+// onFramed hears how much of her is in the picture, also after somebody has moved the camera.
+const stage = createEmbodimentStage(canvas, { quality: 'auto', onFailed: showText, onFramed: tellHer });
 stage.setBackdrop('apartment'); // or 'studio', or 'picture' with a Blob
 stage.setLight('evening');
 stage.setLook('anime');

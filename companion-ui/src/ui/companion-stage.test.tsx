@@ -15,7 +15,7 @@ const show = vi.mocked(showAvatar);
 const stageHandle = () => ({
   deviceClass: 'phone' as const, load: vi.fn(async () => undefined), addMotions: vi.fn(async () => undefined),
   setTurn: vi.fn(), act: vi.fn(() => true), react: vi.fn(() => true), setSpeech: vi.fn(), setShot: vi.fn(),
-  visibleShot: vi.fn(() => 'bust' as const), resetView: vi.fn(),
+  resetView: vi.fn(),
   setBackdrop: vi.fn(async () => undefined), setLight: vi.fn(), setLook: vi.fn(),
   setPaused: vi.fn(), setStill: vi.fn(), dispose: vi.fn(),
 }) satisfies EmbodimentStage;
@@ -31,7 +31,7 @@ const movement: EmbodimentActionPayload = {
 };
 const props = {
   avatar: new File(['a model'], 'nova.vrm'), label: 'Nova', active: true, animated: true, scene: FIRST_SCENE, picture: null, turn: 'idle',
-  movements: [], touch: null, voice: null, onScene: vi.fn(), onPicture: vi.fn(async () => undefined), onShown: vi.fn(), onTouch: vi.fn(() => true), onOtherAppearance: vi.fn(),
+  movements: [], touch: null, voice: null, onScene: vi.fn(), onPicture: vi.fn(async () => undefined), onShown: vi.fn(), onFramed: vi.fn(), onTouch: vi.fn(() => true), onOtherAppearance: vi.fn(),
 } as const;
 
 beforeEach(() => {
@@ -194,6 +194,17 @@ describe('her body on the page', () => {
     expect(view.getByRole('img')).not.toBe(canvas);
     await act(async () => { finish(); });
     expect(view.getByRole('status').textContent).toContain('on the way');
+  });
+
+  it('says how much of her is in the picture, to whoever asks for it now', async () => {
+    const { tell } = nextStage();
+    const view = render(<CompanionStage {...props} />);
+    await view.findByRole('button', { name: 'Bust' });
+    const onFramed = vi.fn();
+    view.rerender(<CompanionStage {...props} onFramed={onFramed} />);
+    act(() => { tell().onFramed?.('face'); });
+    expect(onFramed).toHaveBeenCalledExactlyOnceWith('face');
+    expect(engine.create).toHaveBeenCalledOnce();
   });
 
   it('does not build a stage for somebody who has left', async () => {

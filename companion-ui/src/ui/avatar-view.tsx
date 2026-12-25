@@ -7,6 +7,7 @@ import {
 } from 'react';
 import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
 import type { TurnState } from '../lib/embodiment/director.js';
+import type { StageShot } from '../lib/embodiment/framing.js';
 import type { StageScene } from '../lib/embodiment/scene.js';
 import {
   AVATAR_REGION_GESTURES,
@@ -74,6 +75,8 @@ export interface BodyInputs {
   readonly onPicture: (file: File) => Promise<void>;
   /** Told whenever she comes into sight here or leaves it. */
   readonly onShown: (shown: boolean) => void;
+  /** Told how much of her is in the picture, whenever that changes. */
+  readonly onFramed: (shot: StageShot) => void;
 }
 
 export function AvatarView({
@@ -291,7 +294,8 @@ export function AvatarView({
           <CompanionStage avatar={avatar} label={label} active={active} animated={animated} scene={body.scene} picture={body.picture}
             turn={body.turn} movements={body.movements}
             touch={reaction} voice={body.voice}
-            onScene={body.onScene} onPicture={body.onPicture} onShown={body.onShown} onTouch={touchBody} onOtherAppearance={onChooseAppearance} />
+            onScene={body.onScene} onPicture={body.onPicture} onShown={body.onShown} onFramed={body.onFramed}
+            onTouch={touchBody} onOtherAppearance={onChooseAppearance} />
         ) : (
           <div className="avatar-no-model">
             <span className="avatar-initial" aria-hidden>{label.trim().charAt(0).toUpperCase()}</span>

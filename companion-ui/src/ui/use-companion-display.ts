@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
 import { asObject } from '../lib/embodiment/json.js';
-import { FIRST_SCENE, parseScene, type StageScene } from '../lib/embodiment/scene.js';
+import { FIRST_SCENE, followPicks, parseScene, type ScenePicks, type StageScene } from '../lib/embodiment/scene.js';
 import type { LocalSpritePack } from '../lib/sprites/import-sprite-pack.js';
 import { useOwnPicture } from './use-own-picture.js';
 
@@ -18,13 +17,10 @@ interface DisplayChoice {
 const READ_ALOUD_KEY = 'companion-ui.read-aloud';
 const SCENE_KEY = 'companion-ui.scene';
 
-/** Enough for the last choices of every companion somebody talks with. */
-const REMEMBERED_CHOICES = 12;
-
 interface OwnedScene {
   readonly owner: string | null;
   readonly scene: StageScene;
-  /** What companions chose themselves and this page has followed, by its id. */
+  /** What companions picked themselves and this page has followed, by its id. */
   readonly followed: readonly string[];
 }
 
@@ -89,17 +85,12 @@ export function useCompanionDisplay(companionId: string | null, hasOwnAvatar = f
       return { ...kept, scene: { ...kept.scene, ...change } };
     });
   }
-  /**
-   * What she chooses behind her, and her light, count like a choice of the person: the newest one holds.
-   * The gateway tells a page that connects again what she chose last, so each choice is followed once.
-   */
-  const follow = useCallback((movements: readonly EmbodimentActionPayload[]) => {
+  /** Follows the room and the light she picks. What was followed is kept too, or a reload would bring back a pick the person has changed since. */
+  const follow = useCallback((picks: ScenePicks) => {
     setOwnedScene((before) => {
       const kept = ownedBy(person, before);
-      const fresh = movements.filter(({ id, backdrop, light }) => (backdrop ?? light) && !kept.followed.includes(id));
-      if (fresh.length === 0) return before;
-      const next = fresh.reduce<StageScene>((now, { backdrop = now.backdrop, light = now.light }) => ({ ...now, backdrop, light }), kept.scene);
-      return { ...kept, scene: next, followed: [...kept.followed, ...fresh.map(({ id }) => id)].slice(-REMEMBERED_CHOICES) };
+      const news = followPicks(picks, kept.followed);
+      return news ? { ...kept, scene: { ...kept.scene, ...news.change }, followed: news.followed } : before;
     });
   }, [person]);
 

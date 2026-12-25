@@ -1,5 +1,5 @@
-import { COMPANION_SCREEN_BACKDROPS } from '../../../../src/shared/contracts/companion-screen.js';
-import { EMBODIMENT_LIGHTS } from '../../../../src/shared/contracts/embodiment-action.js';
+import { COMPANION_SCREEN_BACKDROPS, type CompanionScreen } from '../../../../src/shared/contracts/companion-screen.js';
+import { EMBODIMENT_BACKDROPS, EMBODIMENT_LIGHTS } from '../../../../src/shared/contracts/embodiment-action.js';
 import { STAGE_SHOTS, type StageShot } from './framing.js';
 import { asObject } from './json.js';
 import type { QualityChoice } from './quality.js';
@@ -36,6 +36,43 @@ export function parseScene(value: unknown): StageScene {
   const kept = asObject(value) ?? {};
   const pick = <Part extends keyof StageScene>(part: Part): StageScene[Part] => WORDS[part].find(word => word === kept[part]) ?? FIRST_SCENE[part];
   return { shot: pick('shot'), backdrop: pick('backdrop'), light: pick('light'), look: pick('look'), quality: pick('quality') };
+}
+
+/** Something she picked herself, with the id of the action it came in. */
+interface Picked<Word> { readonly id: string; readonly word: Word }
+
+/** Her last room and her last light. The gateway brings them again whenever a page connects. */
+export interface ScenePicks {
+  readonly backdrop: Picked<typeof EMBODIMENT_BACKDROPS[number]> | null;
+  readonly light: Picked<StageLight> | null;
+}
+
+/** Enough for the last picks of every companion somebody talks with. */
+const REMEMBERED_PICKS = 12;
+
+/**
+ * What she picks counts like a choice of the person: the newest one holds. So each of her picks is followed
+ * once, and `followed` remembers which ones were. Null when there is nothing new.
+ */
+export function followPicks({ backdrop, light }: ScenePicks, followed: readonly string[]): {
+  readonly change: Partial<StageScene>;
+  readonly followed: readonly string[];
+} | null {
+  const newBackdrop = backdrop && !followed.includes(backdrop.id) ? backdrop : null;
+  const newLight = light && !followed.includes(light.id) ? light : null;
+  if (!newBackdrop && !newLight) return null;
+  const ids = new Set([newBackdrop, newLight].flatMap(pick => pick ? [pick.id] : []));
+  return {
+    change: { ...(newBackdrop && { backdrop: newBackdrop.word }), ...(newLight && { light: newLight.word }) },
+    followed: [...followed, ...ids].slice(-REMEMBERED_PICKS),
+  };
+}
+
+/** What she is told of this screen. A finger on a small screen makes it a phone, and on a larger one a tablet. */
+export function describeScreen({ shot, backdrop, light }: Omit<StageScene, 'look' | 'quality'>, figure: CompanionScreen['figure']): CompanionScreen {
+  const form = !matchMedia('(pointer: coarse)').matches ? 'computer'
+    : Math.min(screen.width, screen.height) < 600 ? 'phone' : 'tablet';
+  return { form, shot, backdrop, light, figure };
 }
 
 export const BACKDROP_NAMES: Readonly<Record<StageBackdrop, string>> = { apartment: 'Apartment', studio: 'Studio', picture: 'Your picture' };

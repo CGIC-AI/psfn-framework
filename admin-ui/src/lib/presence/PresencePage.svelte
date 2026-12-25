@@ -85,8 +85,8 @@
         {/if}
       </div>
     {:else if present}
-      <PresenceStage {companionId} {label} turn={turnOf(view.phase)} movements={view.movements} voice={view.voice}
-        onShown={(shown) => { session.setBodyShown(shown); }} />
+      <PresenceStage {companionId} {label} turn={turnOf(view.phase)} movements={view.movements} picks={view.picks} voice={view.voice}
+        onShown={(shown) => { session.setBodyShown(shown); }} onScreen={(screen) => { session.setScreen(screen); }} />
       <div class="presence-words">
         {#if view.heard}<p class="presence-heard">{view.heard}</p>{/if}
         {#if view.subtitle}<p class="presence-subtitle" aria-live="polite" aria-label="{label} says">{view.subtitle}</p>{/if}

@@ -1,14 +1,16 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { AvatarSource, showAvatar } from '$companion/embodiment/avatar-source.js';
   import type { TurnState } from '$companion/embodiment/director.js';
   import type { EmbodimentStage } from '$companion/embodiment/index.js';
   import { STAGE_SHOTS } from '$companion/embodiment/framing.js';
   import { AvatarModelError } from '$companion/embodiment/model-file.js';
   import {
-    BACKDROP_NAMES, FIGURE_PATH, FIRST_SCENE, isBright, LIGHT_NAMES, LOOK_NAMES, SHOT_BUTTONS, STAGE_LIGHTS, STAGE_LOOKS,
+    BACKDROP_NAMES, describeScreen, FIGURE_PATH, FIRST_SCENE, followPicks, isBright, LIGHT_NAMES, LOOK_NAMES, SHOT_BUTTONS, STAGE_LIGHTS, STAGE_LOOKS,
   } from '$companion/embodiment/scene.js';
   import { openWithFleetSession } from '$companion/fleet-session.js';
   import { EMBODIMENT_BACKDROPS } from '../../../../src/shared/contracts/embodiment-action.js';
+  import type { CompanionScreen } from '../../../../src/shared/contracts/companion-screen.js';
   import type { PresenceView } from './presence-session';
 
   interface Props {
@@ -16,11 +18,14 @@
     label: string;
     turn: TurnState;
     movements: PresenceView['movements'];
+    picks: PresenceView['picks'];
     voice: AnalyserNode | null;
     /** Told whenever she comes into sight or leaves it. */
     onShown: (shown: boolean) => void;
+    /** Told how she is shown here, whenever that changes. */
+    onScreen: (screen: CompanionScreen) => void;
   }
-  let { companionId, label, turn, movements, voice, onShown }: Props = $props();
+  let { companionId, label, turn, movements, picks, voice, onShown, onScreen }: Props = $props();
 
   type Status = { phase: 'loading'; percent: number }
     | { phase: 'ready' | 'interrupted' | 'no_avatar' }
@@ -32,8 +37,10 @@
   let attempt = $state(0);
   let pageVisible = $state(document.visibilityState === 'visible');
   let scene = $state({ ...FIRST_SCENE });
-  /** What she chose herself and this page has followed. */
-  const followed = new Set<string>();
+  /** What the picture shows of her, also after somebody has moved the camera. */
+  let framed = $state(FIRST_SCENE.shot);
+  /** Her own picks that this page has followed, by id. */
+  let followed: readonly string[] = [];
   const { shot, backdrop, light, look } = $derived(scene);
   const ready = $derived(status.phase === 'ready');
 
@@ -81,6 +88,7 @@
             report(now ? { phase: 'interrupted' } : shown ? { phase: 'ready' } : { phase: 'loading', percent: 100 });
           },
           onFailed: fail,
+          onFramed: (next) => { framed = next; },
         });
       } catch {
         canvas.remove();
@@ -119,13 +127,12 @@
   $effect(() => { if (ready) for (const movement of movements) stage?.act(movement); });
   // Her own choice of the room and the light counts like one made here: the newest one holds.
   $effect(() => {
-    for (const movement of movements) {
-      if (followed.has(movement.id)) continue;
-      followed.add(movement.id);
-      if (movement.backdrop) scene.backdrop = movement.backdrop;
-      if (movement.light) scene.light = movement.light;
-    }
+    const news = followPicks(picks, followed);
+    if (!news) return;
+    followed = news.followed;
+    untrack(() => { Object.assign(scene, news.change); });
   });
+  $effect(() => { onScreen(describeScreen({ shot: framed, backdrop, light }, 'own')); });
   $effect(() => {
     if (!stage) return;
     const lessMotion = matchMedia('(prefers-reduced-motion: reduce)');

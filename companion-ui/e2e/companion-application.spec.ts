@@ -72,6 +72,8 @@ async function attachCluster(page: Page, initial: Partial<Cluster> = {}) {
   const frames: Array<{ companionId: string; resource: string; body: unknown }> = [];
   /** For every `session.configure`, whether the page wants to hear what her body does. */
   const bodyShown: boolean[] = [];
+  /** How the page has described itself, each time it did. */
+  const screens: unknown[] = [];
   const cluster: Cluster = {
     available: true, provider: 'discord', idleMs: 3600_000, history: null, approvals: [],
     reply: (content, companion) => `Reply from ${companion}: ${content}`, ...initial,
@@ -114,8 +116,9 @@ async function attachCluster(page: Page, initial: Partial<Cluster> = {}) {
       if (frame.type === 'session.configure') {
         const shown = frame.eventCapabilities.includes('embodiment.v1');
         bodyShown.push(shown);
+        if (frame.screen) screens.push(frame.screen);
         socket.send(JSON.stringify({ schemaVersion: 1, type: 'session.ready', device: { id: 'shared-display', label: 'Shared display' },
-          capabilities: ['text', 'audio_output', 'touch'], telemetryScopes: ['status', 'approvals'],
+          capabilities: ['text', 'audio_output', 'touch', 'avatar'], telemetryScopes: ['status', 'approvals'],
           eventCapabilities: ['approvals.v2', ...(cluster.history ? ['thread.history.v1'] : []), ...(shown ? ['embodiment.v1'] : [])] }));
         return;
       }
@@ -140,7 +143,7 @@ async function attachCluster(page: Page, initial: Partial<Cluster> = {}) {
   await page.goto(`${origin}/companion-ui/`);
   await expect(page.getByLabel('Message your companion', { exact: true })).toBeEnabled();
   return {
-    cluster, sockets, opened, requests, frames, bodyShown,
+    cluster, sockets, opened, requests, frames, bodyShown, screens,
     switchAccount: () => { displayStateBinding = 'b'.repeat(64); },
     signOut: () => { signedIn = false; },
   };
@@ -332,6 +335,28 @@ test('shows how she feels while her view is open, and asks for nothing of it oth
   await page.getByRole('button', { name: 'Thread', exact: true }).click();
   await expect.poll(() => bodyShown).toEqual([false, true, false]);
   expect(opened).toHaveLength(1);
+});
+
+test('tells her how she is shown, and follows the room and the light she picks', async ({ page }) => {
+  await page.route('**/v1/companions/*/avatar/**', route => keptAvatar().answer(route));
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const { sockets, screens } = await attachCluster(page);
+  expect(screens).toEqual([]);
+  await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+  const shown = { form: 'computer', shot: 'bust', backdrop: 'apartment', light: 'day', figure: 'own' };
+  await expect.poll(() => screens.at(-1)).toEqual(shown);
+  await page.getByRole('button', { name: 'Shoulders and up', exact: true }).click();
+  await expect.poll(() => screens.at(-1)).toEqual({ ...shown, shot: 'face' });
+
+  sockets.get(CANOPY)!.send(JSON.stringify({ schemaVersion: 1, type: 'event', event: { type: 'embodiment.action', data: {
+    id: '44444444-4444-4444-8444-444444444444', provenance: 'chosen', expression: 'neutral', intensity: 1, holdMs: 1000,
+    timestamp: new Date().toISOString(), backdrop: 'studio', light: 'night',
+  } } }));
+  await expect.poll(() => screens.at(-1)).toEqual({ ...shown, shot: 'face', backdrop: 'studio', light: 'night' });
+  await page.getByRole('button', { name: 'Room and light', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Studio', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Day', exact: true }).click();
+  await expect.poll(() => screens.at(-1)).toEqual({ ...shown, shot: 'face', backdrop: 'studio' });
 });
 
 test('keeps a long answer off her face on a small phone, and the controls in reach', async ({ page }) => {

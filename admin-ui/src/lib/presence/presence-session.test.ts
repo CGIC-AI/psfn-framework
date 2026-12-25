@@ -12,6 +12,7 @@ interface SentFrame {
   resource?: string;
   requestId: string;
   eventCapabilities: string[];
+  screen?: unknown;
 }
 
 class FakeSocket implements SatelliteHubWebSocketLike {
@@ -156,6 +157,30 @@ describe('the line to her', () => {
 
     page.session.setBodyShown(false);
     expect(socket!.frames('session.configure').at(-1)!.eventCapabilities).not.toContain('embodiment.v1');
+  });
+
+  it('tells her how she is shown, also on the next line, and hands on the room she picks', async () => {
+    const page = setup({ capabilities: ['text', 'avatar'] });
+    const screen = { form: 'computer', shot: 'bust', backdrop: 'apartment', light: 'day', figure: 'own' } as const;
+    page.session.setScreen(screen);
+    page.session.setBodyShown(true);
+    await page.openLine();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(page.sockets[0]!.frames('session.configure').at(-1)!.screen).toEqual(screen);
+    expect(page.view().picks).toEqual({ backdrop: null, light: null });
+
+    const id = '8c1f0a52-6d3b-4e0e-9a55-2f7d1c9b4e10';
+    page.sockets[0]!.event({ type: 'embodiment.action', data: {
+      id, provenance: 'chosen', expression: 'joy', intensity: 0.7, holdMs: 4000, timestamp: '2026-01-02T03:04:05.000Z', backdrop: 'studio',
+    } });
+    await page.flush();
+    expect(page.view().picks).toEqual({ backdrop: { id, word: 'studio' }, light: null });
+
+    page.sockets[0]!.end(1006, '');
+    await vi.advanceTimersByTimeAsync(500);
+    await page.openLine();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(page.sockets[1]!.frames('session.configure').at(-1)!.screen).toEqual(screen);
   });
 
   it.each(['signed_out', 'no_permission'] as const)('opens nothing where the answer is %s', async (answer) => {

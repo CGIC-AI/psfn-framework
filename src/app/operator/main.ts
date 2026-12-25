@@ -165,7 +165,9 @@ async function main(): Promise<void> {
   });
 }
 
-main().catch((error) => {
-  log.error(FATAL_ERROR_MESSAGE, { error: error });
-  process.exit(1);
-});
+export function start(): void {
+  main().catch((error) => {
+    log.error(FATAL_ERROR_MESSAGE, { error: error });
+    process.exit(1);
+  });
+}

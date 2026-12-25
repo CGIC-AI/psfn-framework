@@ -14,17 +14,26 @@ function stopAtOnce(signal: NodeJS.Signals): void {
   process.exit(0);
 }
 
-/** Listens for a stop signal first and loads the code of the process after that. */
-export function startProcess(importMain: () => Promise<unknown>): void {
+/**
+ * Node hands a signal over between two turns of the event loop, and it loads all the code of a process
+ * without one. The first step may still belong to the turn we are in, the second is behind a whole one.
+ */
+function pendingSignalsHeard(): Promise<void> {
+  return new Promise(resolve => { setImmediate(() => setImmediate(resolve)); });
+}
+
+/** Listens for a stop signal first, loads the code of the process after that and starts it last. */
+export async function startProcess(importMain: () => Promise<{ start: () => void }>): Promise<void> {
   for (const signal of STOP_SIGNALS) process.on(signal, stopAtOnce);
-  // Node loads all of it without a turn of the event loop: a signal that is already here is heard before,
-  // one that comes meanwhile right after.
-  setImmediate(() => {
-    importMain().catch((error: unknown) => {
-      console.error(FATAL_ERROR_MESSAGE, error);
-      process.exit(1);
-    });
-  });
+  try {
+    await pendingSignalsHeard();
+    const { start } = await importMain();
+    await pendingSignalsHeard();
+    start();
+  } catch (error) {
+    console.error(FATAL_ERROR_MESSAGE, error);
+    process.exit(1);
+  }
 }
 
 /** For the real handlers, once they are in place. */

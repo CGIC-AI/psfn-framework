@@ -1,6 +1,6 @@
 // ── Gateway Entry Point ──
 // Host-side process that holds secrets and proxies all external interactions.
-// Run: npm run gateway (entry.ts loads this file)
+// Run: npm run gateway (entry.ts loads this file and starts it)
 
 import '../../shared/utils/load-dotenv.js';
 import { assertRuntimeCredentials } from '../../system/config/runtime-credentials.js';
@@ -1516,8 +1516,10 @@ function serializeMessage(msg: SubstrateMessage): Record<string, unknown> {
   };
 }
 
-runWithPostgresPoolOwner(postgresPoolOwner, main).catch(async (err) => {
-  log.error(FATAL_ERROR_MESSAGE, { error: err });
-  await postgresPoolOwner.close().catch(() => undefined);
-  process.exit(1);
-});
+export function start(): void {
+  runWithPostgresPoolOwner(postgresPoolOwner, main).catch(async (err) => {
+    log.error(FATAL_ERROR_MESSAGE, { error: err });
+    await postgresPoolOwner.close().catch(() => undefined);
+    process.exit(1);
+  });
+}

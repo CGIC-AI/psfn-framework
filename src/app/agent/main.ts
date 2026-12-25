@@ -12,7 +12,7 @@ import { resolveExternalMemoryIntakeDir, resolveNorthStarPath } from '../../pers
 import { resolveMemoryRetrievalPolicy } from '../../system/config/memory-retrieval-policy.js';
 // ── Agent Container Entry Point ──
 // Runs inside an isolated container. Connects to gateway via the configured RPC endpoint.
-// Run: npm run agent (entry.ts loads this file)
+// Run: npm run agent (entry.ts loads this file and starts it)
 
 import { ensureActiveTimezone } from '../../shared/time/active-timezone.js';
 import { assertRuntimeCredentials } from '../../system/config/runtime-credentials.js';
@@ -2075,8 +2075,10 @@ async function main(): Promise<void> {
   });
 }
 
-runWithPostgresPoolOwner(postgresPoolOwner, main).catch(async (err) => {
-  log.error(FATAL_ERROR_MESSAGE, { error: err });
-  await postgresPoolOwner.close().catch(() => undefined);
-  process.exit(1);
-});
+export function start(): void {
+  runWithPostgresPoolOwner(postgresPoolOwner, main).catch(async (err) => {
+    log.error(FATAL_ERROR_MESSAGE, { error: err });
+    await postgresPoolOwner.close().catch(() => undefined);
+    process.exit(1);
+  });
+}

@@ -19,11 +19,15 @@ const STOP_AT_FIRST_HANDLER = `
   });
 `;
 
-// Stands for the code of a process that is told to stop while it is being loaded, and would run on.
-const MAIN_STOPPED_DURING_ITS_LOAD = `
-  process.kill(process.pid, process.env.STOP_SIGNAL);
+// Stands for the code of a process that may be told to stop while it is being loaded. Its start fails at
+// once, as that of a real process does without its settings.
+const MAIN = `
+  if (process.env.STOP_SIGNAL) process.kill(process.pid, process.env.STOP_SIGNAL);
   console.log('loaded');
-  setInterval(() => undefined, 1_000);
+  export function start() {
+    console.log('started');
+    process.exit(1);
+  }
 `;
 
 // These start a real process, which takes many times longer on a busy machine.
@@ -64,20 +68,27 @@ describe('a stop signal in the first moments of a process', { timeout: 60_000 },
     },
   );
 
-  it.each(SIGNALS)('keeps %s that comes while the code is being loaded', (signal) => {
+  function runMain(signal: string) {
     const entry = join(directory, 'entry.mjs');
-    writeFileSync(join(directory, 'main.mjs'), MAIN_STOPPED_DURING_ITS_LOAD);
+    writeFileSync(join(directory, 'main.mjs'), MAIN);
     writeFileSync(entry, `
       import { startProcess } from ${JSON.stringify(pathToFileURL(resolve('src/app/startup/support/early-stop.ts')).href)};
-      startProcess(() => import('./main.mjs'));
+      void startProcess(() => import('./main.mjs'));
     `);
+    return run(entry, signal);
+  }
 
-    expect(run(entry, signal)).toEqual({
+  it.each(SIGNALS)('starts nothing after %s that came while the code was being loaded', (signal) => {
+    expect(runMain(signal)).toEqual({
       status: 0,
       signal: null,
       stdout: ['loaded', expect.stringContaining(signal)],
       stderr: '',
     });
+  });
+
+  it('starts the process once its code is loaded and nobody has stopped it', () => {
+    expect(runMain('')).toEqual({ status: 1, signal: null, stdout: ['loaded', 'started'], stderr: '' });
   });
 
   it.each(PROCESSES)('loads nothing but the handler before it in the %s', (name) => {
@@ -112,7 +123,7 @@ describe('startProcess', () => {
 
   it.each(SIGNALS)('hands %s over to the real handler with never nobody and never two in charge', (signal) => {
     const line = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    startProcess(() => new Promise(() => undefined));
+    void startProcess(() => new Promise(() => undefined));
     expect(added(signal)).toHaveLength(1);
 
     // A signal is delivered between two turns of the event loop, so what counts is that no step of the
@@ -138,9 +149,9 @@ describe('startProcess', () => {
     const reason = new Error('credential must be generated');
     const printed = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
-    startProcess(() => Promise.reject(reason));
+    await startProcess(() => Promise.reject(reason));
 
-    await vi.waitFor(() => expect(exit).toHaveBeenCalledExactlyOnceWith(1));
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
     expect(printed).toHaveBeenCalledExactlyOnceWith(FATAL_ERROR_MESSAGE, reason);
   });
 });

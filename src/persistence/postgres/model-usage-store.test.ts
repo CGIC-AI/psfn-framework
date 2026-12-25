@@ -155,7 +155,7 @@ describe('PostgresModelUsageStore previous-period totals', () => {
       costSource: 'provider',
       telemetryVisibility: 'operator_visible',
       limit: 5,
-    });
+    }, ['totals', 'previousPeriod']);
 
     expect(data.totals).toMatchObject({ calls: 4, totalTokens: 400, totalCostUsd: 0.4 });
     expect(data.previousPeriod).toMatchObject({
@@ -163,19 +163,13 @@ describe('PostgresModelUsageStore previous-period totals', () => {
       untilMs: 200,
       totals: { calls: 2, totalTokens: 150, totalCostUsd: 0.15 },
     });
-    expect(data.attributionAnomalies).toEqual({
-      unknownChargeLaneCalls: 0,
-      unknownChargeLaneRatePercent: 0,
-      unknownSessionCalls: 0,
-      unknownSessionRatePercent: 0,
-    });
 
     const totalsQueries = postgresMocks.queryOne.mock.calls.filter(([, sql]) => (
       sql.includes('COUNT(*) AS calls,')
     ));
     expect(totalsQueries).toHaveLength(2);
-    expect(postgresMocks.queryOne).toHaveBeenCalledTimes(3);
-    expect(postgresMocks.queryRows).toHaveBeenCalledTimes(9);
+    expect(postgresMocks.queryOne).toHaveBeenCalledTimes(2);
+    expect(postgresMocks.queryRows).not.toHaveBeenCalled();
     expect(totalsQueries[0]?.[2]).toEqual([
       200,
       300,
@@ -211,11 +205,10 @@ describe('PostgresModelUsageStore previous-period totals', () => {
       untilMs: 300,
       timezone: 'UTC',
       bucket: 'hour',
-      groupBy: ['model'],
       provider: 'provider-a',
-    });
+    }, ['seriesByModel']);
 
-    expect(data.seriesByDimension?.model).toEqual([
+    expect(data.seriesByModel).toEqual([
       expect.objectContaining({
         key: 'provider-a:model-a',
         startMs: 0,
@@ -233,7 +226,7 @@ describe('PostgresModelUsageStore previous-period totals', () => {
     expect(seriesQuery?.[2]).toEqual([200, 300, 'provider-a', 'companion-a']);
   });
 
-  it('rejects dimension time-series results above the server-side safety bound', async () => {
+  it('rejects a series by model above the server-side safety bound', async () => {
     postgresMocks.seriesOverflow = true;
     const store = new PostgresModelUsageStore({} as Pool, { companionId: 'companion-a' });
 
@@ -241,8 +234,7 @@ describe('PostgresModelUsageStore previous-period totals', () => {
       range: 'custom',
       sinceMs: 200,
       untilMs: 300,
-      groupBy: ['sessionId'],
-    })).rejects.toThrow('dimension time series exceeds the 5000-row safety limit');
+    }, ['seriesByModel'])).rejects.toThrow('series by model exceeds the 5000-row safety limit');
   });
 
   it('preserves the enclosing session but records embedding as the model-operation origin', async () => {

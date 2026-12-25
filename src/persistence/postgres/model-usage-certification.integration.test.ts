@@ -169,7 +169,10 @@ describe('golden accounting certification against real PostgreSQL', () => {
         },
       });
 
-      const canonical = await operatorService.getModelUsageData(fixture.query);
+      const canonical = await operatorService.getModelUsageData(
+        fixture.query,
+        ['totals', 'timeSeries', 'groups', 'attributionCoverage'],
+      );
       const { costSourceCalls: _costSourceCalls, ...expectedCompanionATotals } = fixture.expected.companionA;
       expect(canonical.totals).toMatchObject(expectedCompanionATotals);
       expect(canonical.attributionCoverage.totalCalls).toBe(fixture.expected.companionA.calls);
@@ -224,15 +227,15 @@ describe('golden accounting certification against real PostgreSQL', () => {
       const channelMain = await operatorService.getModelUsageData({
         ...fixture.query,
         channelId: 'channel-main',
-      });
+      }, ['totals', 'recentEvents']);
       expect(channelMain.totals.calls).toBe(8);
       expect(channelMain.recentEvents.every(event => event.attribution.channelId === 'channel-main')).toBe(true);
       await expect(operatorService.getModelUsageData({
         ...fixture.query,
         companionId: 'companion-b',
-      })).rejects.toThrow('outside the Garden tenant');
+      }, ['totals'])).rejects.toThrow('outside the Garden tenant');
 
-      const companionBData = await companionBWriter.getUsageData(fixture.query);
+      const companionBData = await companionBWriter.getUsageData(fixture.query, ['totals', 'recentEvents']);
       expect(companionBData.totals).toMatchObject(fixture.expected.companionB);
       expect(companionBData.recentEvents.every(event => event.attribution.companionId === 'companion-b')).toBe(true);
 

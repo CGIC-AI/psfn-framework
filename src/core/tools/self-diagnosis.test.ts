@@ -132,7 +132,6 @@ function makeModelUsageQuery(events: Array<Partial<ModelUsageEvent>>): ModelUsag
       },
       byModel: [], byPurpose: [], byTool: [], byCallKind: [],
       recentEvents: events as ModelUsageEvent[],
-      expensiveEvents: [],
     }),
   };
 }

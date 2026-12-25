@@ -5,6 +5,7 @@ import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../test-support/postgres-test-harness.js';
+import { ACCOUNTING_PAGE_MODEL_USAGE_PARTS } from '../../shared/telemetry/model-usage.js';
 import { PostgresModelUsageStore } from './model-usage-store.js';
 
 const TEST_IMAGE = 'postgres:16.8-alpine';
@@ -98,7 +99,7 @@ describe('PostgresModelUsageStore year-scale benchmark', () => {
       const result = await store.getUsageData({
         range: 'custom', sinceMs, untilMs, timezone: 'UTC', bucket: 'day',
         groupBy: ['provider', 'status'], topN: 10, limit: 25,
-      });
+      }, ACCOUNTING_PAGE_MODEL_USAGE_PARTS);
       const elapsedMs = performance.now() - startedAt;
       process.stdout.write(
         `model-usage year benchmark: ${YEAR_SCALE_EVENT_COUNT} events, ${elapsedMs.toFixed(2)}ms `

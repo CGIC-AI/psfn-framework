@@ -216,13 +216,13 @@ export class AdminAttentionDigestDataService implements AdminAttentionDigestServ
       section('model usage', options.modelUsage, async (modelUsage) => {
         const scope = options.companionId ? { companionId: options.companionId } : {};
         const [all, failures] = await Promise.all([
-          modelUsage.getModelUsageData({ range: 'today', ...scope }),
+          modelUsage.getModelUsageData({ range: 'today', ...scope }, ['totals']),
           modelUsage.getModelUsageData({
             range: 'today',
             status: 'failure',
             groupBy: ['runtimeLaneClass', 'originStage'],
             ...scope,
-          }),
+          }, ['groups']),
         ]);
         return {
           range: 'today' as const,

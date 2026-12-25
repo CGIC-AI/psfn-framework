@@ -12,6 +12,7 @@ import type {
 } from '../../../../shared/telemetry/fatigue-ledger.js';
 import type {
   ModelUsageData,
+  ModelUsagePart,
   ModelUsageQuery,
 } from '../../../../shared/telemetry/model-usage.js';
 import type { FatigueTuningReport } from '../../../../core/agent/fatigue/adaptive-tuning.js';
@@ -33,7 +34,10 @@ export interface AdminChargeLedgerService {
 }
 
 export interface AdminModelUsageService {
-  getModelUsageData(query?: ModelUsageQuery): Promise<ModelUsageData>;
+  getModelUsageData<P extends ModelUsagePart>(
+    query: ModelUsageQuery,
+    parts: readonly P[],
+  ): Promise<ModelUsageData<P>>;
   exportModelUsageData?(
     query: ModelUsageQuery,
     format: ModelUsageExportFormat,

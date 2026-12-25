@@ -680,7 +680,7 @@ describe('Postgres model-usage budget projection', () => {
         dailyUnknownCostAttempts: 1,
         monthlyUnknownCostAttempts: 1,
       });
-      const historicalEvent = (await store.getUsageData({ limit: 4 })).recentEvents
+      const historicalEvent = (await store.getUsageData({ limit: 4 }, ['recentEvents'])).recentEvents
         .find(event => event.logicalCallId === 'historical-unpriced-success');
       expect(historicalEvent).toMatchObject({
         status: 'success',

@@ -21,14 +21,12 @@ import type {
   ModelUsageBudgetPricingRate,
   ModelUsageBudgetScope,
   ModelUsageBudgetSpendSnapshot,
-  ModelUsageCostHydrationData,
-  ModelUsageCostHydrationQueryPort,
   ModelUsageData,
   ModelUsageEvent,
   ModelUsageEventInput,
   ModelUsageExportData,
   ModelUsageExportPort,
-  ModelUsageGroupDimension,
+  ModelUsagePart,
   ModelUsageQuery,
   ModelUsageQueryPort,
   ModelUsageReconciliationQuery,
@@ -101,7 +99,7 @@ function resolveStoreCompanionId(scope: unknown): string | undefined {
   return undefined;
 }
 
-export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQueryPort, ModelUsageCostHydrationQueryPort, ModelUsageBudgetQueryPort, FleetModelUsageSummaryQueryPort, ModelUsageExportPort, ModelUsageReconciliationQueryPort, IcpConversationCostAccountingPort, ModelBudgetOperatorAlertStorePort {
+export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQueryPort, ModelUsageBudgetQueryPort, FleetModelUsageSummaryQueryPort, ModelUsageExportPort, ModelUsageReconciliationQueryPort, IcpConversationCostAccountingPort, ModelBudgetOperatorAlertStorePort {
   private readonly readiness: PostgresStoreReadinessHandle;
   private readonly companionId?: string;
   private readonly capture: PostgresModelUsageCapture;
@@ -174,21 +172,17 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
     await this.capture.recordUsageEvent(input);
   }
 
-  async getUsageData(query: ModelUsageQuery = {}): Promise<ModelUsageData> {
-    return await this.queries.getUsageData(query);
+  async getUsageData<P extends ModelUsagePart>(
+    query: ModelUsageQuery,
+    parts: readonly P[],
+  ): Promise<ModelUsageData<P>> {
+    return await this.queries.getUsageData(query, parts);
   }
 
   async getUsageEventsForReconciliation(
     query: ModelUsageReconciliationQuery = {},
   ): Promise<ModelUsageEvent[]> {
     return await this.queries.getUsageEventsForReconciliation(query);
-  }
-
-  async getUsageCostHydrationData(
-    query: ModelUsageQuery = {},
-    dimensions: readonly ModelUsageGroupDimension[],
-  ): Promise<ModelUsageCostHydrationData> {
-    return await this.queries.getUsageCostHydrationData(query, dimensions);
   }
 
   async exportUsageEvents(query: ModelUsageQuery = {}): Promise<ModelUsageExportData> {

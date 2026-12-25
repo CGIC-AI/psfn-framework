@@ -149,8 +149,9 @@ export interface BreakdownRow extends TotalsRow {
   key: string | null;
 }
 
-interface TimeBucketRow extends TotalsRow {
-  bucket_start_ms: number | string;
+export interface TimeBucketRow extends TotalsRow {
+  /** Null only in the row that totals all buckets. */
+  bucket_start_ms: number | string | null;
 }
 
 export interface DimensionTimeBucketRow extends TimeBucketRow {
@@ -162,11 +163,6 @@ export interface GroupRow extends TotalsRow {
   dimension_1: string | null;
   is_other: boolean;
   sort_rank: number | string;
-}
-
-export interface CostHydrationBreakdownRow extends BreakdownRow {
-  model_key: string;
-  cost_source: ModelUsageCostSource;
 }
 
 export type CoverageRow = Record<string, number | string | null | undefined> & {

@@ -57,6 +57,9 @@ export class View {
     this.reframe(changed ? 'glide home' : 'glide along');
   }
 
+  /** How far away she stands from the camera, in metres. */
+  get distance(): number { return this.camera.position.distanceTo(this.controls.target); }
+
   /** What the person sees of her once the camera has arrived, however it got there. */
   get visible(): StageShot {
     const { radius, height } = this.glide?.to ?? this.here();

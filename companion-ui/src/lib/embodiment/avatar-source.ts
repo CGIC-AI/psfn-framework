@@ -3,7 +3,7 @@ import { EMBODIMENT_EXPRESSIONS, EMBODIMENT_GESTURES } from '../../../../src/sha
 import type { StageMotion } from './companion.js';
 import { asObject } from './json.js';
 import { AvatarModelError, MAX_MODEL_BYTES } from './model-file.js';
-import type { DeviceClass, QualityChoice } from './quality.js';
+import type { DeviceClass } from './quality.js';
 import type { EmbodimentStage } from './stage.js';
 
 /**
@@ -129,15 +129,13 @@ export class AvatarSource {
  * in the background, and a motion that does not arrive is one she does not use.
  */
 export async function showAvatar(stage: EmbodimentStage, source: AvatarSource, manifest: AvatarManifest, {
-  quality = 'auto', signal, onProgress,
+  signal, onProgress,
 }: {
-  quality?: QualityChoice;
   signal: AbortSignal;
   /** Share of the download, from 0 to 1. */
   onProgress?: (share: number) => void;
 }): Promise<void> {
-  const deviceClass = stage.deviceClass(quality);
-  const model = manifest.models.find(candidate => candidate.deviceClass === deviceClass) ?? manifest.models[0]!;
+  const model = manifest.models.find(({ deviceClass }) => deviceClass === stage.deviceClass) ?? manifest.models[0]!;
   const standing = manifest.motions.filter(motion => motion.kind === 'idle');
   const total = [model, ...standing].reduce((sum, file) => sum + file.bytes, 0);
   let arrived = 0;
@@ -148,7 +146,7 @@ export async function showAvatar(stage: EmbodimentStage, source: AvatarSource, m
     source.file(model, signal, count), ...standing.map(motion => fetchMotion(motion, count).catch(() => null)),
   ]);
   const { materialRoles } = model;
-  await stage.load({ data, motions: motions.filter(motion => motion !== null), deviceClass: model.deviceClass, materialRoles }, signal);
+  await stage.load({ data, motions: motions.filter(motion => motion !== null), materialRoles }, signal);
 
   const waiting = manifest.motions.filter(motion => motion.kind !== 'idle');
   const lane = async (): Promise<void> => {

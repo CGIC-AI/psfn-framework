@@ -41,8 +41,11 @@ const fixture = {
     return { canvas, stage: createEmbodimentStage(canvas, options) };
   },
   graphics,
-  /** Share of the picture that shows the fixture's purple, how high it reaches left of her body, and the darkest spot on the floor before her. */
-  async look(canvas: HTMLCanvasElement): Promise<{ purple: number; hand: number; shade: number }> {
+  /**
+   * Share of the picture that shows the fixture's purple, how high it reaches left of her body, the darkest
+   * spot on the floor before her, and the colour in the upper left corner.
+   */
+  async look(canvas: HTMLCanvasElement): Promise<{ purple: number; hand: number; shade: number; corner: number[] }> {
     // Asked for after the stage did, so this runs right after its drawing, before the picture is gone.
     await new Promise(requestAnimationFrame);
     const gl = graphics(canvas);
@@ -63,7 +66,11 @@ const fixture = {
       purple += 1;
       if (across < 0.42) heights.push(up);
     }
-    return { purple: purple / (width * height), hand: heights.reduce((sum, value) => sum + value, 0) / heights.length, shade };
+    const corner = (Math.floor(height * 0.95) * width + Math.floor(width * 0.05)) * 4;
+    return {
+      purple: purple / (width * height), hand: heights.reduce((sum, value) => sum + value, 0) / heights.length, shade,
+      corner: [...pixels.subarray(corner, corner + 3)],
+    };
   },
 };
 

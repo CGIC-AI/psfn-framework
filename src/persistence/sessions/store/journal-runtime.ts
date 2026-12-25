@@ -28,6 +28,7 @@ import { applyJournalState } from './crash-recovery.js';
 import {
   fingerprintJournalArchiveChain,
   loadJournalArchiveChain,
+  normalizeConsecutiveEntries,
   previousArchiveHmac,
   readEntriesInRangeFromJournalArchiveChain,
   readRecentEntriesFromJournalArchiveChain,
@@ -302,10 +303,6 @@ export class SessionJournalRuntime {
       ): void => this.warnAboutQuarantinedEntries(channelId, archive, quarantinedCount, loadedCount),
       recordIntegrityFailure: (event: SessionIntegrityFailureEvent): void => this.recordIntegrityFailure(event),
     };
-  }
-
-  loadChannel(archive: SessionArchiveHandle): ChannelCache {
-    return this.loadChannelChain([archive]);
   }
 
   loadChannelChain(archives: readonly SessionArchiveHandle[]): ChannelCache {
@@ -799,15 +796,17 @@ export class SessionJournalRuntime {
     if (messageIndexes.length === 0) return [];
 
     const oldestMessageIndex = messageIndexes[Math.max(0, messageIndexes.length - boundedMessageLimit)]!;
-    let previousHmacCandidates: Array<string | null> = [
-      oldestMessageIndex > 0 ? entries[oldestMessageIndex - 1]!._hmac ?? null : segmentPreviousHmac,
-    ];
+    const previousHmac = oldestMessageIndex > 0
+      ? entries[oldestMessageIndex - 1]!._hmac ?? null
+      : segmentPreviousHmac;
 
     const messages: SessionEntry[] = [];
     let verificationFailed = false;
-    for (let index = oldestMessageIndex; index < entries.length; index += 1) {
-      const normalized = this.verifyAndNormalizeEntry(entries[index]!, previousHmacCandidates);
-      previousHmacCandidates = normalized.nextHmacCandidates;
+    for (const normalized of normalizeConsecutiveEntries(
+      this.chainContext(),
+      entries.slice(oldestMessageIndex),
+      previousHmac,
+    )) {
       verificationFailed = verificationFailed || !normalized.verified;
       const message = journalToSessionEntry(normalized.entry);
       if (message) messages.push(message);
@@ -819,9 +818,7 @@ export class SessionJournalRuntime {
     // and replay even when the window already started at the archive beginning.
     // Unlike the tail reader, this window is never coverage-equivalent to a full
     // load: it is capped at `beforeId`, so its own tally would understate a
-    // failure run that continues past the cursor, and the loop below does not
-    // track run-collapse state, so its rows would repeat the full
-    // unverified_history boilerplate per entry. Replaying gets both the
+    // failure run that continues past the cursor. Replaying gets both the
     // canonical incident and the collapsed rendering (bead g59z). The extra
     // verification pass only happens on the rare detected-failure path.
     if (verificationFailed) {

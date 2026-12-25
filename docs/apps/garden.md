@@ -436,8 +436,16 @@ and safety, cognitive security, and configuration.
 `/companions/<companionId>/garden/presence` (Live, then Presence) shows the
 selected companion on a large 3D stage. The owner talks to her by microphone or
 text and hears her answer; the current reply stands under her as a subtitle.
-**Full conversation** opens the [Companion UI](../channels/companion-ui.md), which has to be
-deployed on the same origin.
+**Open the app** leads to her view in the [Companion UI](../channels/companion-ui.md),
+which has to be deployed on the same origin.
+
+**Full screen**, in the corner of the picture, lets her fill the window, with her
+words and the controls over her. It is the same page, so nothing is loaded or
+connected again. The controls fade when nobody does anything for a few seconds
+and come back with a touch, a key or a new message; a running microphone and a
+text that is being written stay. The same button, Escape, or the browser's own
+gesture leads back. Safari on an iPhone gives real full screen to videos only.
+There she fills the page, and a line says once how to lose Safari's bars too.
 
 It is the browser channel, not an operator tool. The page opens the same socket
 as the Companion UI with the signed-in person's session, so it is the same
@@ -449,8 +457,8 @@ to the text field. She also acts out
 visible and she stands on it. A companion without an avatar can still be talked
 to.
 
-- **Shared code.** `admin-ui` imports the stage, the socket client, the
-  microphone and the playback from `companion-ui/src/lib` as `$companion`.
+- **Shared code.** `admin-ui` imports the stage, full screen, the socket client,
+  the microphone and the playback from `companion-ui/src/lib` as `$companion`.
   `admin-ui/src/lib/presence/shared-code.test.ts` fails when that code needs a
   file or a package the Garden's build does not have, or when the two apps use
   different versions of three.js.
@@ -461,7 +469,7 @@ to.
 - **Where it works.** Behind the gateway only, which serves the Garden, the
   socket and the avatar files from one origin. The server of a single companion
   and the Vite dev server have no browser socket; the entry is hidden there.
-  Except for the **Full conversation** link it does not need the Companion UI:
+  Except for the **Open the app** link it does not need the Companion UI:
   who may be here comes from `/v1/fleet-auth/companions`, the list of companions
   the session may open.
 - **Her voice.** The button asks the gateway for `speech.v1`. If the gateway

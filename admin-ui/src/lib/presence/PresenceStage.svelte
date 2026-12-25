@@ -7,7 +7,7 @@
   import { AvatarModelError } from '$companion/embodiment/model-file.js';
   import { leftOf } from '$companion/embodiment/movements.js';
   import {
-    BACKDROP_NAMES, describeScreen, FIGURE_PATH, FIRST_SCENE, followPicks, isBright, LIGHT_NAMES, LOOK_NAMES, SHOT_BUTTONS, STAGE_LIGHTS, STAGE_LOOKS,
+    BACKDROP_NAMES, describeScreen, FIGURE_PATH, FIRST_SCENE, followPicks, LIGHT_NAMES, LOOK_NAMES, SHOT_BUTTONS, STAGE_LIGHTS, STAGE_LOOKS,
     type FollowedPicks, type StageFraming,
   } from '$companion/embodiment/scene.js';
   import { openWithFleetSession } from '$companion/fleet-session.js';
@@ -18,6 +18,8 @@
   interface Props {
     companionId: string;
     label: string;
+    /** She fills the window, and the controls lie over her. */
+    full: boolean;
     turn: TurnState;
     movements: PresenceView['movements'];
     picks: PresenceView['picks'];
@@ -27,7 +29,7 @@
     /** Told how she is shown here, whenever that changes. */
     onScreen: (screen: CompanionScreen) => void;
   }
-  let { companionId, label, turn, movements, picks, voice, onShown, onScreen }: Props = $props();
+  let { companionId, label, full, turn, movements, picks, voice, onShown, onScreen }: Props = $props();
 
   type Status = { phase: 'loading'; percent: number }
     | { phase: 'ready' | 'interrupted' | 'no_avatar' }
@@ -119,7 +121,7 @@
   $effect(() => { stage?.setTurn(turn); });
   $effect(() => { stage?.setSpeech(voice); });
   // The subtitles lie over the lower part of the picture.
-  $effect(() => { stage?.setShot(shot, { top: 0, bottom: 0.12 }); });
+  $effect(() => { stage?.setShot(shot, full ? { top: 0.1, bottom: 0.18 } : { top: 0, bottom: 0.12 }); });
   $effect(() => { stage?.setLight(light); });
   $effect(() => { stage?.setLook(look); });
   // What stood there before stays when a room cannot be loaded.
@@ -143,7 +145,7 @@
 
 <svelte:document onvisibilitychange={() => { pageVisible = document.visibilityState === 'visible'; }} />
 
-<div class="presence-stage" class:bright={isBright({ backdrop, light })} data-stage={status.phase}>
+<div class="presence-stage" data-stage={status.phase}>
   <div class="presence-canvas" bind:this={frame}></div>
   {#if status.phase === 'loading'}
     <div class="presence-stage-notice" role="status">
@@ -163,7 +165,7 @@
       <button type="button" class="garden-action" onclick={() => { attempt += 1; }}>Try again</button>
     </div>
   {:else}
-    <div class="presence-shots" role="group" aria-label="How much of {label} to show">
+    <div class="presence-shots fades" role="group" aria-label="How much of {label} to show">
       {#each STAGE_SHOTS as choice (choice)}
         {@const { label: name, filled } = SHOT_BUTTONS[choice]}
         <!-- The shot she is in already brings a turned camera back. -->
@@ -176,7 +178,7 @@
         </button>
       {/each}
     </div>
-    <div class="presence-place" role="group" aria-label="Room and light">
+    <div class="presence-place fades" role="group" aria-label="Room and light">
       <select aria-label="Room" bind:value={scene.backdrop}>
         {#each EMBODIMENT_BACKDROPS as word (word)}<option value={word}>{BACKDROP_NAMES[word]}</option>{/each}
       </select>
@@ -197,24 +199,10 @@
     inset: 0;
   }
 
-  /* The wall behind her, so that nothing flashes when the picture arrives. What lies over her is glass of the same tone. */
   .presence-stage {
-    --stage-quiet: rgb(246 241 231 / 0.76);
-    --stage-glass: rgb(26 28 35 / 0.52);
-    --stage-line: rgb(255 255 255 / 0.2);
-    --stage-hover: rgb(255 255 255 / 0.1);
-    --stage-pressed: rgb(255 255 255 / 0.2);
-    background: radial-gradient(ellipse 50% 50% at 50% 42%, #4c505c, #22252d);
-    color: #f6f1e7;
-  }
-  .presence-stage.bright {
-    --stage-quiet: rgb(44 40 34 / 0.8);
-    --stage-glass: rgb(255 253 249 / 0.68);
-    --stage-line: rgb(255 255 255 / 0.8);
-    --stage-hover: rgb(44 40 34 / 0.08);
-    --stage-pressed: rgb(201 163 90 / 0.38);
-    background: linear-gradient(#e6e3de, #dcd6cd);
-    color: #2c2822;
+    container-type: size;
+    background: var(--stage-wall);
+    color: var(--stage-ink);
   }
 
   .presence-canvas :global(canvas) {
@@ -249,10 +237,11 @@
   .presence-stage-notice p { max-width: 26rem; }
   .presence-stage-notice progress { width: 11rem; height: 3px; accent-color: var(--color-gold-500); }
 
+  /* Below the button for full screen, or beside it where the picture is low. */
   .presence-shots {
     position: absolute;
-    top: 0.75rem;
-    right: 0.75rem;
+    top: calc(max(0.75rem, env(safe-area-inset-top)) + 44px + 0.5rem);
+    right: max(0.75rem, env(safe-area-inset-right));
     display: grid;
     gap: 2px;
     border: 1px solid var(--stage-line);
@@ -276,23 +265,37 @@
 
   .presence-place {
     position: absolute;
-    top: 0.75rem;
-    left: 0.75rem;
+    top: max(0.75rem, env(safe-area-inset-top));
+    left: max(0.75rem, env(safe-area-inset-left));
     display: flex;
     flex-wrap: wrap;
     gap: 0.4rem;
     max-width: calc(100% - 5rem);
   }
+  /* Without the browser's own look, which may put a white ground under pale words. The arrow is two corners. */
   .presence-place select {
+    min-height: 2.75rem;
+    appearance: none;
     border: 1px solid var(--stage-line);
     border-radius: 999px;
-    background: var(--stage-glass);
-    padding: 0.4rem 0.8rem;
+    background:
+      linear-gradient(45deg, transparent 50%, currentColor 50%) right 1.1rem center / 5px 5px no-repeat,
+      linear-gradient(-45deg, transparent 50%, currentColor 50%) right calc(1.1rem - 5px) center / 5px 5px no-repeat,
+      var(--stage-glass);
+    padding: 0.4rem 1.9rem 0.4rem 0.9rem;
     color: inherit;
     backdrop-filter: blur(16px);
   }
   .presence-place option { background: Canvas; color: CanvasText; }
   .presence-place select:focus-visible { outline: 2px solid var(--color-gold-500); outline-offset: 1px; }
+
+  @container (max-height: 19rem) or ((max-height: 25rem) and (min-width: 36rem)) {
+    .presence-shots {
+      top: max(0.75rem, env(safe-area-inset-top));
+      right: calc(max(0.75rem, env(safe-area-inset-right)) + 44px + 0.5rem);
+    }
+    .presence-place { max-width: calc(100% - 9rem); }
+  }
 
   .presence-initial {
     display: grid;

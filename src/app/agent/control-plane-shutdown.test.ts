@@ -223,6 +223,8 @@ describe('agent control-plane recovery shutdown', () => {
 
       await waitFor(() => !existsSync(scratchPath!) ? true : undefined);
       expect(Date.now() - shutdownStartedAt).toBeLessThan(1_000);
+      // The scratch file goes before the scheduler has finished stopping.
+      await waitFor(() => order.includes('supervisor-drain:start') ? true : undefined);
       expect(stopCompleted).toBe(false);
       expect(abortEvents).toBe(1);
       expect(order.indexOf('abort-recovery')).toBeLessThan(order.indexOf('scheduler-stop:start'));

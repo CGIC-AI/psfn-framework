@@ -198,12 +198,20 @@ const VISIBILITY = {
   sensitivity: 'personal',
 } as const;
 
+async function appendNext(store: PostgresAutomataBusStore, eventId: string): Promise<unknown> {
+  return await store.appendAllocated({
+    ...VISIBILITY,
+    eventId,
+    createEvent: sequence => finding({ eventId, sequence }),
+  });
+}
+
 /** Writes events past the store, as another release would. */
 async function insertStoredEvents(
   pool: Pool,
   events: ReadonlyArray<Omit<AutomataBusEvent, 'schemaVersion' | 'mustUnderstand'> & {
     schemaVersion: number;
-    mustUnderstand: string[];
+    mustUnderstand?: string[] | undefined;
   }>,
   runColumn: string | null = null,
 ): Promise<void> {
@@ -465,14 +473,9 @@ describe('PostgresAutomataBusStore real Postgres', () => {
   it('appends with the same statements and rows however long the ledger is', async () => {
     const appendWork = async (stored: number) => await withStore(async (store, pool, traffic) => {
       await insertStoredEvents(pool, storedFindings(stored));
-      const allocated = (eventId: string) => async () => await store.appendAllocated({
-        ...VISIBILITY,
-        eventId,
-        createEvent: sequence => finding({ eventId, sequence }),
-      });
       return {
-        firstOfTheProcess: await traffic(allocated('first')),
-        second: await traffic(allocated('second')),
+        firstOfTheProcess: await traffic(async () => await appendNext(store, 'first')),
+        second: await traffic(async () => await appendNext(store, 'second')),
         explicit: await traffic(async () => await store.append({
           ...VISIBILITY,
           event: finding({ eventId: 'explicit', sequence: stored + 3 }),
@@ -497,12 +500,7 @@ describe('PostgresAutomataBusStore real Postgres', () => {
     ['has a newer generation', { schemaVersion: 2 }, /schema generation 2 is newer than 1/u],
   ])('refuses to write behind an event that %s', async (_case, newer, refusal) => {
     await withStore(async (running, pool) => {
-      const append = async (store: PostgresAutomataBusStore) => await store.appendAllocated({
-        ...VISIBILITY,
-        eventId: 'next',
-        createEvent: sequence => finding({ eventId: 'next', sequence }),
-      });
-      await running.append({ ...VISIBILITY, event: finding() });
+      await appendNext(running, 'first');
       // A newer release writes while this one runs, and ends with an event both understand.
       await insertStoredEvents(pool, [
         { ...finding({ eventId: 'newer', sequence: 2 }), ...newer },
@@ -511,10 +509,40 @@ describe('PostgresAutomataBusStore real Postgres', () => {
 
       const restarted = new PostgresAutomataBusStore(pool);
       for (const store of [running, running, restarted, restarted]) {
-        await expect(append(store)).rejects.toThrow(refusal);
+        await expect(appendNext(store, 'next')).rejects.toThrow(refusal);
       }
       expect((await pool.query('SELECT event_id FROM automata_bus_events ORDER BY sequence')).rows)
-        .toEqual([{ event_id: 'finding-1' }, { event_id: 'newer' }, { event_id: 'plain' }]);
+        .toEqual([{ event_id: 'first' }, { event_id: 'newer' }, { event_id: 'plain' }]);
+    });
+  });
+
+  it('writes behind an event without a list of features, which the contract reads as an empty one', async () => {
+    await withStore(async (running, pool) => {
+      await appendNext(running, 'first');
+      await insertStoredEvents(pool, [
+        { ...finding({ eventId: 'no-list', sequence: 2 }), mustUnderstand: undefined },
+      ]);
+
+      await expect(appendNext(running, 'by-running')).resolves.toMatchObject({ inserted: true });
+      await expect(appendNext(new PostgresAutomataBusStore(pool), 'by-restarted'))
+        .resolves.toMatchObject({ inserted: true });
+    });
+  });
+
+  it('refuses behind a newer release also after the ledger was put back to an earlier state', async () => {
+    await withStore(async (running, pool) => {
+      for (const eventId of ['kept', 'lost-1', 'lost-2', 'lost-3']) await appendNext(running, eventId);
+      await pool.query(`
+        ALTER TABLE automata_bus_events DISABLE TRIGGER USER;
+        DELETE FROM automata_bus_current_findings WHERE event_id <> 'kept';
+        DELETE FROM automata_bus_events WHERE event_id <> 'kept';
+        ALTER TABLE automata_bus_events ENABLE TRIGGER USER;
+      `);
+      await insertStoredEvents(pool, [
+        { ...finding({ eventId: 'newer', sequence: 2 }), mustUnderstand: ['future-feature-v1'] },
+      ]);
+
+      await expect(appendNext(running, 'next')).rejects.toThrow(/future-feature-v1/u);
     });
   });
 

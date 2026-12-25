@@ -387,10 +387,16 @@ function assertRowWithinScope(
   }
 }
 
-/** Written by a newer release: a later schema generation, or a feature this release does not know. */
+/**
+ * Written by a newer release: a later schema generation, or a feature this
+ * release does not know. An event without a list of features asks for none.
+ */
 const NOT_UNDERSTOOD_SQL = `(
   schema_version > ${AUTOMATA_BUS_SCHEMA_VERSION}
-  OR (event_json -> 'mustUnderstand' <@ '${JSON.stringify(AUTOMATA_BUS_SUPPORTED_FEATURES)}'::jsonb) IS NOT TRUE
+  OR NOT (
+    COALESCE(event_json -> 'mustUnderstand', '[]'::jsonb)
+      <@ '${JSON.stringify(AUTOMATA_BUS_SUPPORTED_FEATURES)}'::jsonb
+  )
 )`;
 
 /**
@@ -580,13 +586,18 @@ export class PostgresAutomataBusStore {
     companionId: string,
     lastSequence: number,
   ): Promise<void> {
+    const known = this.understoodThrough.get(companionId) ?? 0;
     const newer = await client.query<AutomataBusEventRow>(`
       SELECT companion_id, event_id, sequence, audiences, sensitivity, event_json
       FROM automata_bus_events
       WHERE companion_id = $1 AND sequence > $2 AND ${NOT_UNDERSTOOD_SQL}
       ORDER BY sequence ASC
       LIMIT 1
-    `, [companionId, this.understoodThrough.get(companionId) ?? 0]);
+    `, [
+      companionId,
+      // A number past the end was taken before the ledger was put back to an earlier state.
+      known <= lastSequence ? known : 0,
+    ]);
     if (newer.rows.length > 0) {
       // Parsing refuses first and says what is not understood.
       const { eventId } = parseEventRow(newer.rows[0]);

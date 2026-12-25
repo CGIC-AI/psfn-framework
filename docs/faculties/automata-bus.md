@@ -187,6 +187,10 @@ the database walks the ledger for every relation and for the first append of a
 process. An append does not check old events again; damage done to them by hand
 is noticed by whoever reads them.
 
+After a database was put back to an earlier state, restart every process that
+writes to the bus. A store ignores a remembered `sequence` beyond the end of the
+ledger, but cannot tell once the ledger has grown that far again.
+
 Reads ask for what they need, however long the ledger is: `readRunHistory` for
 the events of one run, `readVisibleEventById` for one event, `readReviewOutcomes`
 for the reviewer outcomes of some clusters. The last one also returns every

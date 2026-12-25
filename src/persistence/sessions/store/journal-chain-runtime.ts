@@ -293,13 +293,14 @@ export function loadJournalArchiveChain(
   return loadJournalArchiveChainAttempt(context, archives, 1);
 }
 
+/** The signature the first entry of a rolled segment chains to; null for the oldest one. */
 export function previousArchiveHmac(
-  archivePort: SessionArchivePort,
+  context: Pick<JournalChainContext, 'archivePort'>,
   archives: readonly SessionArchiveHandle[],
   archiveIndex: number,
 ): string | null {
   if (archiveIndex <= 0) return null;
-  const tail = archivePort.readJournalTailEntries(archives[archiveIndex - 1]!, {
+  const tail = context.archivePort.readJournalTailEntries(archives[archiveIndex - 1]!, {
     messageLimit: 1,
     includeBoundaryEntry: false,
   });
@@ -336,7 +337,7 @@ function readNewestEntries(
       const entry = entries[index]!;
       const previousHmac = index > 0
         ? entries[index - 1]!._hmac ?? null
-        : previousArchiveHmac(context.archivePort, archives, archiveIndex);
+        : previousArchiveHmac(context, archives, archiveIndex);
       if (entry.id !== expectedId || !context.normalizeEntry(entry, [previousHmac]).verified) return null;
       const message = journalToSessionEntry(entry);
       if (message && message.id >= startId) messages.push(message);
@@ -380,7 +381,7 @@ function readEntriesInRangeFromJournalArchiveChainAttempt(
     }
     const normalized = context.normalizeEntry(
       first,
-      [previousArchiveHmac(context.archivePort, archives, archiveIndex)],
+      [previousArchiveHmac(context, archives, archiveIndex)],
     );
     const probe: FirstEntryProbe = normalized.verified
       ? { state: 'trusted', entry: first }
@@ -434,7 +435,7 @@ function readEntriesInRangeFromJournalArchiveChainAttempt(
   const messages: SessionEntry[] = [];
   let verificationFailed = false;
   for (let archiveIndex = candidateIndex; archiveIndex >= 0; archiveIndex -= 1) {
-    const previousHmac = previousArchiveHmac(context.archivePort, archives, archiveIndex);
+    const previousHmac = previousArchiveHmac(context, archives, archiveIndex);
     const archive = archives[archiveIndex]!;
     const window = context.archivePort.readJournalEntriesBefore(archive, {
       beforeId: endId + 1,

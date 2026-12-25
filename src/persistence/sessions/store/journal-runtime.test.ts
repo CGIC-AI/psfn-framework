@@ -437,7 +437,7 @@ describe('SessionJournalRuntime', () => {
     // The bounded window starts at the physical archive beginning
     // (oldestMessageIndex === 0), which previously skipped the canonical replay
     // and with it the incident emission.
-    const messages = runtime.readEntriesBefore(archive, 4, 10);
+    const messages = runtime.readEntriesBefore([archive], 4, 10);
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       channelId,

@@ -87,7 +87,11 @@ describe.each(['in one process', 'over the gateway RPC'] as const)('a tool round
     };
   }
 
-  async function run(config: SubstrateConfig, prompt: string | AgentMessage = 'How old are ferns?', history: AgentMessage[] = []) {
+  async function run(
+    config: SubstrateConfig,
+    prompt: string | AgentMessage = 'How old are ferns?',
+    { history = [], followUp, toolNames = ['lookup'] }: { history?: AgentMessage[]; followUp?: AgentMessage; toolNames?: string[] } = {},
+  ) {
     const runtime = new PiProviderRuntime(undefined, config);
     const client = new LLMClient(config, { runtime, usageRecorder: { recordUsageEvent: async () => {} } });
     let stream: LLMClient['stream'] = client.stream.bind(client);
@@ -112,18 +116,19 @@ describe.each(['in one process', 'over the gateway RPC'] as const)('a tool round
     const agent = new Agent({
       initialState: {
         model: resolveModel(agentConfig, runtime, 'chat'),
-        tools: [fromPartial<AgentTool<any>>({
-          name: 'lookup',
+        tools: toolNames.map(name => fromPartial<AgentTool<any>>({
+          name,
           description: 'Look something up',
           parameters: Type.Object({ query: Type.String() }),
           execute: vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'ferns: 360 million years' }], details: {} })),
-        })],
+        })),
       },
       convertToLlm,
       streamFn: createSubstrateStreamFn(agentConfig, { transport: { stream } }),
     });
     installAgentToolSchedulerPatch(agent, { maxParallelToolCalls: 1 });
     replaceAgentTranscript(agent, history, 'System');
+    if (followUp) agent.followUp(followUp);
     await runWithRequestContext(
       { callType: 'chat', channelId: 'channel-1', requestId: 'request-1', purpose: 'agent.turn.prompt' },
       () => agent.prompt(prompt as AgentMessage),
@@ -257,7 +262,7 @@ describe.each(['in one process', 'over the gateway RPC'] as const)('a tool round
         role: 'assistant', content: [{ type: 'text', text: 'Hi.' }], api: '', provider: '', model: '', stopReason: 'stop', timestamp: 0,
       }),
     ] as AgentMessage[];
-    const bodies = await run(configFor([slot('zai', 'glm-5.4', {})]), TRIGGER, history);
+    const bodies = await run(configFor([slot('zai', 'glm-5.4', {})]), TRIGGER, { history });
 
     const opening = [
       OPENING[0],
@@ -268,5 +273,49 @@ describe.each(['in one process', 'over the gateway RPC'] as const)('a tool round
     expect(bodies.map(body => body.messages)).toEqual([
       opening, [...opening, { role: 'assistant', content: '', tool_calls: TOOL_CALLS }, TOOL_RESULT],
     ]);
+  });
+
+  const TOOL_REQUEST = 'Use the lookup tool, then use the memory tool.';
+  const toolNamesIn = (body: Record<string, unknown>) => (
+    (body.tools as Array<{ function: { name: string } }>).map(tool => tool.function.name)
+  );
+
+  it('a queued system note does not release the model from the tools the Participant asked for', async () => {
+    wire.reply = () => (wire.requests.length === 1
+      ? toolCallReply()
+      : chatCompletionStream([{ role: 'assistant', content: 'Skipping the second one.' }]));
+    await expect(run(configFor([slot('zai', 'glm-5.4', {})]), TOOL_REQUEST, {
+      followUp: { ...TRIGGER, content: 'The export finished.' } as AgentMessage,
+      toolNames: ['lookup', 'memory'],
+    })).rejects.toThrow('expected exactly one "memory" call, received []');
+    const bodies = wire.requests.map(request => request.body);
+
+    expect((bodies[1].messages as Array<{ role: string }>).map(message => message.role))
+      .toEqual(['system', 'user', 'user', 'assistant', 'tool']);
+    // The note itself prompts the first call; the request binds again from the second.
+    expect(bodies[0]).not.toHaveProperty('tool_choice');
+    expect(bodies[1]).toMatchObject({ tool_choice: 'required' });
+    expect(toolNamesIn(bodies[1])).toEqual(['memory']);
+  });
+
+  it('a self-directed turn is not held to a tool request of an earlier turn', async () => {
+    wire.reply = () => (wire.requests.length === 1
+      ? toolCallReply()
+      : chatCompletionStream([{ role: 'assistant', content: 'Done.' }]));
+    const bodies = await run(configFor([slot('zai', 'glm-5.4', {})]), TRIGGER, {
+      history: [
+        { role: 'user', content: TOOL_REQUEST, timestamp: 0 },
+        fromPartial<AssistantMessage>({
+          role: 'assistant', content: [{ type: 'text', text: 'Both done.' }], api: '', provider: '', model: '', stopReason: 'stop', timestamp: 0,
+        }),
+      ] as AgentMessage[],
+      toolNames: ['lookup', 'memory'],
+    });
+
+    expect(bodies).toHaveLength(2);
+    for (const body of bodies) {
+      expect(body).not.toHaveProperty('tool_choice');
+      expect(toolNamesIn(body)).toEqual(['lookup', 'memory']);
+    }
   });
 });

@@ -218,6 +218,8 @@ export type GatewayLLMMessage =
       api?: string;
       provider?: string;
       model?: string;
+      /** Marks a runtime note, which is not Participant speech. */
+      messageClass?: 'systemNote' | 'internalWhisper';
     })
   | {
       role: 'toolResult';

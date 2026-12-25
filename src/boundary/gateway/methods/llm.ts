@@ -117,6 +117,10 @@ function normalizeLlmMessages<P extends { messages: Array<{ role: unknown; conte
       normalized.provider = message.provider;
       normalized.model = message.model;
     }
+    // A runtime note stays marked as one, so that it is not taken for a Participant's tool request.
+    if (message.messageClass === 'systemNote' || message.messageClass === 'internalWhisper') {
+      normalized.messageClass = message.messageClass;
+    }
     if (isRecord(provenance)) normalized.provenance = provenance;
     return normalized;
   });

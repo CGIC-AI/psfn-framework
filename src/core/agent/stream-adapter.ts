@@ -79,8 +79,8 @@ import {
   applyExactExplicitToolArguments,
   assertExactExplicitToolArgumentsAdmissible,
   assertExplicitToolResponseSatisfied,
+  findParticipantRequest,
   isMissingRequiredToolCallError,
-  isRuntimeAuthoredTurnTrigger,
   resolveExplicitToolContract,
 } from '../../primitives/llm/explicit-tool-request.js';
 import {
@@ -528,21 +528,8 @@ function hasExplicitToolExecutionRequest(context: unknown): boolean {
     .filter(isRecord)
     .map(tool => tool.name)
     .filter((name): name is string => typeof name === 'string' && name.length > 0);
-  const latestUserMessage = [...context.messages]
-    .reverse()
-    .find(message => isRecord(message) && message.role === 'user');
-  if (!isRecord(latestUserMessage) || isRuntimeAuthoredTurnTrigger(latestUserMessage)) return false;
-  const content = latestUserMessage.content;
-  const requestText = typeof content === 'string'
-    ? content
-    : Array.isArray(content)
-      ? content
-          .filter(isRecord)
-          .filter(block => block.type === 'text' && typeof block.text === 'string')
-          .map(block => block.text as string)
-          .join('\n')
-      : '';
-  return resolveExplicitToolRequestSequence(requestText, activeToolNames).length > 0;
+  const request = findParticipantRequest(context.messages);
+  return request !== undefined && resolveExplicitToolRequestSequence(request.text, activeToolNames).length > 0;
 }
 
 interface TransportEventStreamParams {

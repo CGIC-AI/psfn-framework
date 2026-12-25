@@ -97,6 +97,7 @@ const messageContent = Type.Union([
 const gatewayConversationMessage = strictObject({
   role: enumSchema(['user', 'assistant', 'system']),
   content: messageContent,
+  messageClass: Type.Optional(enumSchema(['systemNote', 'internalWhisper'])),
   provenance: Type.Optional(unknownRecord),
 });
 const gatewayProducedAssistantMessage = strictObject({

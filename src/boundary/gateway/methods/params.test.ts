@@ -308,6 +308,22 @@ describe('gateway RPC parameter decoder catalog', () => {
     }
   });
 
+  it('takes the runtime note classes on a conversation message, and no other class', () => {
+    const params = (message: Record<string, unknown>) => ({
+      messages: [{ content: 'Look around.', ...message }],
+      systemPrompt: 'system',
+      model: '',
+      provider: '',
+    });
+    for (const message of [{ role: 'user', messageClass: 'systemNote' }, { role: 'assistant', messageClass: 'internalWhisper' }]) {
+      const valid = params(message);
+      expect(gatewayMethodParamDecoders['llm.chat'](valid)).toBe(valid);
+    }
+    for (const messageClass of ['outwardSpeech', '', 42]) {
+      expectInvalid(gatewayMethodParamDecoders['llm.chat'], params({ role: 'user', messageClass }));
+    }
+  });
+
   it('admits only canonical cancellation identifiers', () => {
     const validParams = {
       cancellationId: '44444444-4444-4444-8444-444444444444',

@@ -666,4 +666,33 @@ describe('explicit tool request choice', () => {
       modelApi: 'openai-completions',
     })?.requiredToolName).toBe('notify');
   });
+
+  describe('a system note sent in the user role', () => {
+    const request = { role: 'user', content: 'Use the lookup tool, then use the memory tool.', messageClass: 'outwardSpeech' };
+    const note = { role: 'user', content: '[System note] The export finished.', messageClass: 'systemNote' };
+    const whisper = { role: 'assistant', content: '[Internal whisper] Stay curious.', provider: '', messageClass: 'internalWhisper' };
+    const lookup = [
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'lookup', arguments: {} }], provider: 'zai' },
+      { role: 'toolResult', toolCallId: 'call-1', toolName: 'lookup', content: [{ type: 'text', text: 'found' }], isError: false },
+    ];
+    const earlierReply = { role: 'assistant', content: 'Done.', provider: '' };
+
+    it.each([
+      ['before the first call', [request, note, ...lookup], 'memory'],
+      ['before the first call, after a whisper', [request, whisper, note, ...lookup], 'memory'],
+      ['between two calls', [request, ...lookup, note, ...lookup], 'memory'],
+      ['as the prompt of this call', [request, ...lookup, note], undefined],
+      ['as the opening of a turn after a finished one', [request, earlierReply, note, ...lookup], undefined],
+    ])('%s', (_name, messages, requiredToolName) => {
+      expect(resolveExplicitToolContract({
+        context: {
+          systemPrompt: 'system',
+          messages: messages as unknown as LLMContext['messages'],
+          tools: ['lookup', 'memory'].map(name => ({ name, description: name, inputSchema: { type: 'object' } })),
+        },
+        originStage: 'agent.turn.prompt',
+        modelApi: 'openai-completions',
+      })?.requiredToolName).toBe(requiredToolName);
+    });
+  });
 });

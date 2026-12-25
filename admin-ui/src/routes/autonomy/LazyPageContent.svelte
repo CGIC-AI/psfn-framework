@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import ConfirmationModal from '$lib/components/ConfirmationModal.svelte';
@@ -41,6 +40,7 @@
     fetchFleetPortalProjection,
     type FleetPortalCompanion,
   } from '$lib/fleet/portal';
+  import { createVisibilityAwarePoller } from '$lib/polling/visibility-aware-poller';
 
   type PendingAction =
     | { kind: 'cancel'; candidate: AdminIcpCandidateView }
@@ -56,7 +56,6 @@
   let mutating = $state(false);
   let lastLoadedAt = $state<number | null>(null);
   let lastDigest = $state('');
-  let timer: ReturnType<typeof setInterval> | null = null;
   let displayCompanions = $state<readonly FleetPortalCompanion[]>([]);
 
   const effectiveScheduler = $derived(data?.settings.scheduler.effectiveValue ?? null);
@@ -186,26 +185,15 @@
     });
   }
 
-  $effect(() => {
-    if (activeTab !== 'autonomy') {
-      if (timer) {
-        clearInterval(timer);
-        timer = null;
-      }
-      return;
-    }
-    void loadData();
-    timer = setInterval(() => void loadData(true), 15_000);
-    return () => {
-      if (timer) {
-        clearInterval(timer);
-        timer = null;
-      }
-    };
+  const poller = createVisibilityAwarePoller({
+    refresh: () => loadData(data !== null),
+    intervalMs: 15_000,
   });
 
-  onDestroy(() => {
-    if (timer) clearInterval(timer);
+  $effect(() => {
+    if (activeTab !== 'autonomy') return;
+    poller.start();
+    return () => poller.stop();
   });
 </script>
 

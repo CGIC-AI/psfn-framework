@@ -102,8 +102,7 @@ test('a successful range refresh commits the response range', () => {
 test('dashboard page polls durable usage and renders unavailable/stale states without a plausible zero', () => {
   const source = readFileSync(new URL('../../routes/+page.svelte', import.meta.url), 'utf8');
 
-  assert.match(source, /setInterval\(\(\) =>/);
-  assert.match(source, /DASHBOARD_MODEL_USAGE_POLL_INTERVAL_MS/);
+  assert.match(source, /intervalMs: DASHBOARD_MODEL_USAGE_POLL_INTERVAL_MS/);
   assert.match(source, /stats\.modelUsage\.usage/);
   assert.match(source, /modelUsageFreshness\.state/);
   assert.match(source, />Unavailable</);

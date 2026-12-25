@@ -26,6 +26,7 @@
     getModelUsage,
     type AdminModelUsageData,
   } from '$lib/api/endpoints/model-usage';
+  import { createVisibilityAwarePoller } from '$lib/polling/visibility-aware-poller';
   import type {
     ModelUsageGroupDimension,
     ModelUsageGroupSort,
@@ -160,15 +161,17 @@
     }
   }
 
+  const poller = createVisibilityAwarePoller({
+    refresh: () => refreshing ? undefined : load(appliedState, loading ? 'initial' : 'poll'),
+    intervalMs: REFRESH_INTERVAL_MS,
+  });
+
   onMount(() => {
     const initialState = accountingStateFromSearchParams(new URLSearchParams(window.location.search));
     draftState = initialState;
     appliedState = cloneState(initialState);
-    void load(initialState, 'initial');
-    const timer = window.setInterval(() => {
-      if (!loading && !refreshing) void load(appliedState, 'poll');
-    }, REFRESH_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    poller.start();
+    return () => poller.stop();
   });
 </script>
 

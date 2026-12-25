@@ -36,6 +36,8 @@ class FakeWebSocket extends EventEmitter {
   bufferedAmount = 0;
   sent: string[] = [];
   closeArgs: unknown[] = [];
+  pings = 0;
+  ping(_value: Buffer, _mask?: boolean, callback?: (error?: Error) => void): void { this.pings += 1; callback?.(); }
   send(value: string, _options?: unknown, callback?: (error?: Error) => void): void {
     this.sent.push(value);
     callback?.();
@@ -169,6 +171,28 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
     expect(socket.written.startsWith('HTTP/1.1 404')).toBe(true);
     expect(built.admitBrowserSession).not.toHaveBeenCalled();
     await built.adapter.stop();
+  });
+
+  it('never lets a quiet connection look dead to a proxy, and stops with the connection', async () => {
+    vi.useFakeTimers();
+    const built = fixture();
+    try {
+      built.adapter.handleUpgrade(request(), new FakeSocket() as unknown as Duplex, Buffer.alloc(0));
+      await vi.waitFor(() => expect(built.handleUpgrade).toHaveBeenCalledOnce());
+      // Common proxies cut a connection that has carried nothing for 60 seconds, some after 50.
+      for (let minute = 1; minute <= 3; minute += 1) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(built.webSocket.pings).toBeGreaterThanOrEqual(2 * minute);
+      }
+
+      built.webSocket.close();
+      const pings = built.webSocket.pings;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(built.webSocket.pings).toBe(pings);
+    } finally {
+      vi.useRealTimers();
+      await built.adapter.stop();
+    }
   });
 
   it('binds a continuous PCM stream to socket authority and dispatches final speech as a signed audio turn', async () => {

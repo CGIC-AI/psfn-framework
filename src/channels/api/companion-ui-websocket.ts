@@ -69,6 +69,8 @@ const RUNTIME_LIMITS = Object.freeze({
   maxPayloadBytes: 1_048_576,
   maxRequestIdsPerSocket: 4_096,
   authorityPollMs: 5_000,
+  /** A reverse proxy cuts a connection that has carried nothing for a while, often after a minute. */
+  keepaliveMs: 25_000,
   maxPendingAudioFrames: 32,
 });
 /** What `session.ready` names as the device. */
@@ -545,6 +547,7 @@ export class CompanionUiWebSocketAdapter {
       if (closed) return;
       closed = true;
       clearInterval(watch);
+      clearInterval(keepalive);
       unsubscribeEvents?.();
       unsubscribeEvents = null;
       audioSocket?.close(reason);
@@ -640,6 +643,8 @@ export class CompanionUiWebSocketAdapter {
       void session.refresh!().then(() => { unanswered = false; }, authorityLost);
     }, this.authorityPollMs) : undefined;
     watch?.unref();
+    const keepalive = setInterval(() => { output.ping(); }, RUNTIME_LIMITS.keepaliveMs);
+    keepalive.unref();
     const eventCapabilities = physicalCeiling.telemetryScopes.includes('approvals')
       ? [COMPANION_APPROVALS_V2_CAPABILITY] as const
       : [];

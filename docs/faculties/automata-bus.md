@@ -301,6 +301,17 @@ degraded class adds its reason to the Bus health `degradationReasons` and turns
 a healthy Bus `degraded`. An unreadable aggregate is logged and reported as
 `available: false` with class health `unknown`, never as healthy.
 
+Runs settled without a live worker still owe that handoff
+(`bus/run-settlement.ts`):
+
+- A memory-extraction job opens its run only when extraction starts. A job its
+  gates skip leaves no run, so it is neither a gap nor part of an empty streak.
+  A job that fails terminally leaves a `blocked` run with its handoff.
+- Hydration fails restart-orphaned runs before the Bus writer exists. Once the
+  terminal lifecycle is composed, and before new work starts, both hosts begin
+  to hand off every such run that has none. Startup does not wait for it. Each
+  start attempts at most `recentRunLimit` of them and logs every failure.
+
 ## Retention authority and coordinator
 
 ### Session classification

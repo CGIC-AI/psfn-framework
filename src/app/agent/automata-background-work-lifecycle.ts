@@ -3,148 +3,121 @@ import type {
 } from '../../core/agent/background-work/supervisor.js';
 import type {
   BackgroundWorkGovernedClassRunner,
-  BackgroundWorkPayload,
-  ClaimedBackgroundWorkJob,
   StoredBackgroundWorkJob,
 } from '../../core/agent/background-work/types.js';
 import {
   runGovernedAutomataClass,
   type AutomataClassLifecycleRuntime,
 } from '../../faculties/automata/bus/class-lifecycle.js';
-import type { ProductionAutomataClassId } from '../../faculties/automata/registry-contract.js';
+import { settleWorkerlessAutomataRun } from '../../faculties/automata/bus/run-settlement.js';
 import {
   backgroundWorkLinkedRunIds,
+  memoryExtractionJobRunBinding,
   RUN_CLASS_JOB_KIND,
 } from '../../core/agent/background-work/automata-run-redelivery.js';
-import type { AutomataRunRecord } from '../../faculties/automata/registry-contract.js';
 import type {
-  AutomataRunRegistry,
-  RegisterAutomataRunInput,
-} from '../../faculties/automata/run-registry.js';
-
-type MemoryExtractionPayload = Extract<BackgroundWorkPayload, { kind: 'memory_extraction' }>;
-
-const MEMORY_EXTRACTION_TASK_LABEL = 'Memory extraction';
-const MEMORY_EXTRACTION_TASK_SUMMARY = 'Extract durable memory from a canonical source turn';
-
-function memoryExtractionBinding(
-  job: ClaimedBackgroundWorkJob,
-  payload: MemoryExtractionPayload,
-): RegisterAutomataRunInput {
-  return {
-    runId: payload.source.requestId,
-    automatonClass: 'memory.extraction',
-    workerId: `background-work:${job.jobId}`,
-    taskId: payload.source.logicalSessionId,
-    taskLabel: MEMORY_EXTRACTION_TASK_LABEL,
-    taskSummary: MEMORY_EXTRACTION_TASK_SUMMARY,
-    sessionIds: [...new Set([payload.source.logicalSessionId, payload.source.channelId])],
-    createdAtMs: job.createdAtMs,
-  };
-}
-
-async function ensureMemoryExtractionRun(
-  registry: AutomataRunRegistry,
-  job: ClaimedBackgroundWorkJob,
-  payload: MemoryExtractionPayload,
-): Promise<AutomataRunRecord> {
-  return await registry.ensureRun(memoryExtractionBinding(job, payload));
-}
-
-async function startMemoryExtractionRun(
-  registry: AutomataRunRegistry,
-  job: ClaimedBackgroundWorkJob,
-  payload: MemoryExtractionPayload,
-): Promise<void> {
-  const run = await ensureMemoryExtractionRun(registry, job, payload);
-  if (run.status === 'queued') {
-    await registry.transition(run.runId, {
-      status: 'running',
-      reason: 'background_work_claimed',
-    });
-    return;
-  }
-  if (run.status !== 'running' && run.status !== 'completed') {
-    throw new Error(`Automata memory extraction run "${run.runId}" cannot resume from ${run.status}.`);
-  }
-}
+  AutomataRunRecord,
+  ProductionAutomataClassId,
+} from '../../faculties/automata/registry-contract.js';
+import type { AutomataRunRegistry } from '../../faculties/automata/run-registry.js';
+import { MEMORY_EXTRACTION_WORKER_ID } from '../../faculties/memory/extraction/memory-extraction-automata-run.js';
 
 /**
- * The governed extraction lifecycle terminalizes its own run, so the supervisor
- * only closes a run the worker never reached. An already-terminal run is
- * accepted as-is: re-recording it would duplicate a terminal outcome.
+ * The run this job's extraction opened or adopted, or null when extraction
+ * never started. A run another job owns fails the binding check; a run the
+ * extractor opened for the same turn is adopted as it is.
  */
-async function terminalizeMemoryExtractionRun(
+async function findExtractionRun(
   registry: AutomataRunRegistry,
-  job: ClaimedBackgroundWorkJob,
-  payload: MemoryExtractionPayload,
-  terminal:
-    | { status: 'completed' }
-    | { status: 'failed'; reasonCode: StoredBackgroundWorkJob['reasonCode'] },
+  job: StoredBackgroundWorkJob,
+): Promise<AutomataRunRecord | null> {
+  const binding = memoryExtractionJobRunBinding(job);
+  const run = await registry.loadExactRun(binding.runId);
+  if (!run || run.workerId === MEMORY_EXTRACTION_WORKER_ID) return run;
+  return await registry.ensureRun(binding);
+}
+
+function isOpenRun(run: AutomataRunRecord): boolean {
+  return run.status === 'queued' || run.status === 'running';
+}
+
+async function settleFailedRun(
+  runtime: AutomataClassLifecycleRuntime,
+  run: AutomataRunRecord,
+  reasonCode: StoredBackgroundWorkJob['reasonCode'],
 ): Promise<void> {
-  const run = await ensureMemoryExtractionRun(registry, job, payload);
-  if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') return;
-  if (run.status === 'queued') {
-    await registry.transition(run.runId, {
-      status: 'running',
-      reason: 'background_work_claimed',
-    });
-  }
-  await registry.transition(run.runId, terminal.status === 'completed'
-    ? {
-        status: 'completed',
-        reason: 'background_work_completed',
-        outcome: 'completed',
-      }
-    : {
-        status: 'failed',
-        reason: 'background_work_failed',
-        outcome: 'blocked',
-        failureReason: terminal.reasonCode,
-      });
+  if (!isOpenRun(run)) return;
+  await settleWorkerlessAutomataRun(runtime, run, {
+    lifecycleState: 'failed',
+    outcome: 'blocked',
+    stateReason: 'background_work_failed',
+    failureReason: reasonCode,
+  });
 }
 
 /**
- * vxllk: fail every non-terminal Automata run a dead-lettered job could have
- * opened (the same derivation the restart redelivery oracle uses). Only runs of
- * the job's own class are touched; absent and already-terminal runs are left.
+ * vxllk: settle every open Automata run a dead-lettered job could have opened
+ * (the same derivation the restart redelivery oracle uses). Only runs of the
+ * job's own class are touched. An extraction job that died before its run was
+ * opened still leaves one blocked run, so the failure stays visible.
  */
 async function failRunsOfExpiredJob(
-  registry: AutomataRunRegistry,
+  runtime: AutomataClassLifecycleRuntime,
   job: StoredBackgroundWorkJob,
   reasonCode: StoredBackgroundWorkJob['reasonCode'],
 ): Promise<void> {
+  let linked = 0;
   for (const runId of backgroundWorkLinkedRunIds(job)) {
-    const run = await registry.loadExactRun(runId);
+    const run = await runtime.registry.loadExactRun(runId);
     if (!run || RUN_CLASS_JOB_KIND[run.automatonClass] !== job.kind) continue;
-    if (run.status !== 'queued' && run.status !== 'running') continue;
-    await registry.transition(run.runId, {
-      status: 'failed',
-      reason: 'background_work_failed',
-      outcome: 'blocked',
-      failureReason: reasonCode,
-    });
+    linked += 1;
+    await settleFailedRun(runtime, run, reasonCode);
   }
+  if (linked > 0 || job.kind !== 'memory_extraction') return;
+  const run = await runtime.registry.register(memoryExtractionJobRunBinding(job));
+  await settleFailedRun(runtime, run, reasonCode);
 }
 
+/**
+ * Settles the Automata run of a memory-extraction job. The extractor opens that
+ * run only once extraction starts: a job its gates skip leaves no run, because
+ * a run nobody worked on is neither a result nor a gap for the Bus to report.
+ */
 export function createBackgroundWorkAutomataLifecycle(
-  registry: AutomataRunRegistry,
+  runtime: AutomataClassLifecycleRuntime,
 ): BackgroundWorkAutomataLifecyclePort {
+  const { registry } = runtime;
   return {
     async onClaimed({ job, payload }): Promise<void> {
       if (payload.kind !== 'memory_extraction') return;
-      await startMemoryExtractionRun(registry, job, payload);
+      const run = await findExtractionRun(registry, job);
+      if (!run || run.workerId === MEMORY_EXTRACTION_WORKER_ID) return;
+      // The extractor refuses this run too; stop before the gates spend a call.
+      if (run.status === 'failed' || run.status === 'cancelled') {
+        throw new Error(`Automata memory extraction run "${run.runId}" cannot resume from ${run.status}.`);
+      }
     },
     async onCompleted({ job, payload }): Promise<void> {
       if (payload.kind !== 'memory_extraction') return;
-      await terminalizeMemoryExtractionRun(registry, job, payload, { status: 'completed' });
+      // The governed lifecycle settles its own run. One is still open here when
+      // the class is Bus-ineligible, or when an interrupted attempt opened it
+      // and this one had nothing left to extract.
+      const run = await findExtractionRun(registry, job);
+      if (!run || !isOpenRun(run)) return;
+      await settleWorkerlessAutomataRun(runtime, run, {
+        lifecycleState: 'completed',
+        outcome: 'completed',
+        stateReason: 'background_work_completed',
+      });
     },
     async onFailed({ job, payload, reasonCode }): Promise<void> {
       if (payload.kind !== 'memory_extraction') return;
-      await terminalizeMemoryExtractionRun(registry, job, payload, { status: 'failed', reasonCode });
+      const run = await findExtractionRun(registry, job)
+        ?? await registry.register(memoryExtractionJobRunBinding(job));
+      await settleFailedRun(runtime, run, reasonCode);
     },
     async onExpiredTerminal({ job, reasonCode }): Promise<void> {
-      await failRunsOfExpiredJob(registry, job, reasonCode);
+      await failRunsOfExpiredJob(runtime, job, reasonCode);
     },
   };
 }

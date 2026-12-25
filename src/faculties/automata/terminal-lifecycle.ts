@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import type {
   AutomataArtifactRef,
   AutomataRunOutcome,
+  AutomataRunRecord,
   ProductionAutomataClassId,
 } from './registry-contract.js';
 
@@ -34,6 +35,19 @@ export interface AutomataWorkerLineage {
   parentRunId?: string;
   sourceRunId?: string;
   sessionIds: readonly string[];
+}
+
+/** The lineage a registered run carries. */
+export function automataLineageFromRun(run: AutomataRunRecord): AutomataWorkerLineage {
+  return {
+    automatonClass: run.automatonClass,
+    runId: run.runId,
+    taskId: run.taskId,
+    workerId: run.workerId,
+    ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}),
+    ...(run.sourceRunId ? { sourceRunId: run.sourceRunId } : {}),
+    sessionIds: [...run.sessionIds],
+  };
 }
 
 export interface AutomataWorkerTerminalUsage {

@@ -1,0 +1,451 @@
+import { fromAny } from '@total-typescript/shoehorn';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import { memoryExtractionJobRunBinding } from '../../core/agent/background-work/automata-run-redelivery.js';
+import type {
+  ClaimedBackgroundWorkJob,
+  MemoryExtractionBackgroundPayload,
+} from '../../core/agent/background-work/types.js';
+import type { SessionEntry } from '../../core/session/types.js';
+import { runGovernedAutomataClass } from '../../faculties/automata/bus/class-lifecycle.js';
+import { reconcileRestartOrphanHandoffs } from '../../faculties/automata/bus/run-settlement.js';
+import type { ProductionAutomataClassId } from '../../faculties/automata/registry-contract.js';
+import { AUTOMATA_RUN_PROCESS_RESTART_REASON } from '../../faculties/automata/run-registry.js';
+import {
+  AUTOMATA_TERMINAL_HANDOFF_SOURCE,
+  AUTOMATA_TERMINAL_NO_FINDING_SOURCE,
+} from '../../faculties/automata/terminal-lifecycle.js';
+import { MemoryExtractor } from '../../faculties/memory/extraction.js';
+import { loadAutomataPolicySeedDefaults } from '../../system/config/automata-policy-config.js';
+import {
+  createAutomataBusTestDatabase,
+  startAutomataBusPostgresProcess,
+  type AutomataBusPostgresProcess,
+} from '../../test-support/automata-bus-postgres-process.js';
+import {
+  PGVECTOR_POSTGRES_TEST_IMAGE,
+  startPostgresTestHarness,
+  type PostgresTestHarness,
+} from '../../test-support/postgres-test-harness.js';
+import { createBackgroundWorkAutomataLifecycle } from './automata-background-work-lifecycle.js';
+
+const INTEGRATION_TIMEOUT_MS = 120_000;
+const COMPANION_ID = 'companion-public-example';
+
+let harness: PostgresTestHarness;
+
+beforeAll(async () => {
+  harness = await startPostgresTestHarness({ image: PGVECTOR_POSTGRES_TEST_IMAGE });
+}, INTEGRATION_TIMEOUT_MS);
+
+afterAll(async () => {
+  await harness.stop();
+}, INTEGRATION_TIMEOUT_MS);
+
+interface ExtractionJob {
+  job: ClaimedBackgroundWorkJob;
+  payload: MemoryExtractionBackgroundPayload;
+}
+
+function extractionJob(name: string): ExtractionJob {
+  const createdAtMs = Date.now();
+  const sessionId = `api:${name}`;
+  return {
+    job: {
+      jobId: `job-${name}`,
+      idempotencyKey: `memory-extraction:${name}`,
+      logicalSessionId: sessionId,
+      kind: 'memory_extraction',
+      payloadSchemaVersion: 1,
+      payload: {},
+      payloadFingerprint: 'fingerprint',
+      sourceTurnId: `turn-${name}`,
+      sourceRequestId: `request-${name}`,
+      sourceChannelId: sessionId,
+      state: 'running',
+      reasonCode: 'started',
+      attemptCount: 1,
+      maxAttempts: 3,
+      createdAtMs,
+      availableAtMs: createdAtMs,
+      updatedAtMs: createdAtMs,
+      leaseOwner: 'worker-1',
+      leaseExpiresAtMs: createdAtMs + 60_000,
+      revision: 1,
+      deferCount: 0,
+      welfareClaimed: false,
+    },
+    payload: {
+      schemaVersion: 1,
+      kind: 'memory_extraction',
+      source: {
+        schemaVersion: 1,
+        logicalSessionId: sessionId,
+        channelId: sessionId,
+        turnId: `turn-${name}`,
+        requestId: `request-${name}`,
+        turnRecordFingerprint: 'fingerprint',
+        createdAtMs,
+      },
+    },
+  };
+}
+
+function entries(channelId: string, text: (index: number) => string): SessionEntry[] {
+  return Array.from({ length: 6 }, (_value, index) => ({
+    id: index + 1,
+    channelId,
+    role: index % 2 === 0 ? 'user' as const : 'assistant' as const,
+    content: text(index),
+    timestamp: 1_000 + index,
+  }));
+}
+
+const FILLER = () => 'please recap';
+const MEANINGFUL = (index: number) => `My sister Marta moved to Lisbon and started sailing lessons, part ${index}.`;
+
+function createExtractor(process: AutomataBusPostgresProcess, options: { preGate?: boolean } = {}) {
+  const complete = vi.fn().mockResolvedValue({ content: '<response></response>' });
+  const decide = vi.fn(async () => ({
+    ok: true,
+    answers: { nothing_to_do: { type: 'noul', pYes: 0.95 } },
+    backend: 'jev',
+    probabilitySource: 'jev',
+    latencyMs: 1,
+  }));
+  const extractor = new MemoryExtractor(
+    fromAny({ complete }),
+    fromAny({ getMessageCount: vi.fn().mockReturnValue(6), getRecentMessages: vi.fn().mockReturnValue([]) }),
+    fromAny({ getMemoriesByChannel: vi.fn().mockReturnValue([]) }),
+    fromAny({ embed: vi.fn(), embedBatch: vi.fn(), dims: 8 }),
+    fromAny({ emit: vi.fn().mockResolvedValue(undefined) }),
+    { extractionInterval: 5 },
+    null,
+    null,
+    null,
+    {
+      automataBusWorkerAccess: process.lifecycle.workerAccess,
+      automataRunRegistry: process.registry,
+      automataTerminalLifecycle: process.lifecycle.terminal,
+      ...(options.preGate
+        ? { decisions: fromAny({ decide, siteSettings: () => ({ enabled: true, threshold: 0.8 }) }) }
+        : {}),
+    },
+  );
+  return { extractor, complete, decide };
+}
+
+async function extract(
+  extractor: MemoryExtractor,
+  { job, payload }: ExtractionJob,
+  text: (index: number) => string,
+): Promise<void> {
+  const { runId, ...automataOwnerBinding } = memoryExtractionJobRunBinding(job);
+  await extractor.maybeExtract(
+    payload.source.logicalSessionId,
+    undefined,
+    payload.source.turnId,
+    undefined,
+    undefined,
+    undefined,
+    entries(payload.source.logicalSessionId, text),
+    undefined,
+    { preemptionProtected: false, automataOwnerRunId: runId, automataOwnerBinding },
+  );
+}
+
+async function coverageOf(process: AutomataBusPostgresProcess, automatonClass: ProductionAutomataClassId) {
+  const { coverage } = await process.snapshot();
+  const view = coverage.classes.find(entry => entry.automatonClass === automatonClass);
+  if (!view) throw new Error(`Coverage has no class ${automatonClass}`);
+  return view;
+}
+
+async function terminalHandoffs(process: AutomataBusPostgresProcess, runId: string) {
+  return (await process.history()).filter(event => (
+    event.context.runId === runId
+    && event.type === 'finding'
+    && (event.body.source === AUTOMATA_TERMINAL_HANDOFF_SOURCE
+      || event.body.source === AUTOMATA_TERMINAL_NO_FINDING_SOURCE)
+  ));
+}
+
+async function startFreeTimeRun(process: AutomataBusPostgresProcess, runId: string): Promise<void> {
+  await process.registry.register({
+    runId,
+    automatonClass: 'scheduler.free_time',
+    workerId: 'free-time',
+    taskId: 'free-time-task',
+    taskLabel: 'Free time',
+    taskSummary: 'One bounded free-time run.',
+    sessionIds: ['session-free-time'],
+  });
+  await process.registry.transition(runId, { status: 'running', reason: 'automata_run_started' });
+}
+
+describe('Automata coverage after background extraction jobs', () => {
+  it('stays clean through more consecutive gated skips than the empty-streak threshold', async () => {
+    const process = await startAutomataBusPostgresProcess({
+      databaseUrl: await createAutomataBusTestDatabase(harness),
+      companionId: COMPANION_ID,
+    });
+    try {
+      const lifecycle = createBackgroundWorkAutomataLifecycle(process.lifecycle);
+      const lowSignal = createExtractor(process);
+      const preGated = createExtractor(process, { preGate: true });
+      const skipsPerGate = process.policy.bus.health.emptyRunThreshold + 1;
+      for (let index = 0; index < skipsPerGate; index += 1) {
+        const filler = extractionJob(`skip-low-signal-${index}`);
+        await lifecycle.onClaimed(filler);
+        await extract(lowSignal.extractor, filler, FILLER);
+        await lifecycle.onCompleted(filler);
+
+        const interval = extractionJob(`skip-interval-${index}`);
+        await lifecycle.onClaimed(interval);
+        await extract(preGated.extractor, interval, MEANINGFUL);
+        await lifecycle.onCompleted(interval);
+      }
+      expect(preGated.decide).toHaveBeenCalledTimes(skipsPerGate);
+      expect(lowSignal.complete).not.toHaveBeenCalled();
+      expect(preGated.complete).not.toHaveBeenCalled();
+
+      expect(process.registry.listRetainedRunsForRuntime()).toEqual([]);
+      expect(await coverageOf(process, 'memory.extraction')).toMatchObject({
+        runs: { total: 0 },
+        terminalizationGaps: 0,
+        degradationReasons: [],
+        health: 'idle',
+      });
+
+      // A job that does extract opens the run under the job's own binding.
+      const worked = extractionJob('worked');
+      await lifecycle.onClaimed(worked);
+      await extract(lowSignal.extractor, worked, MEANINGFUL);
+      await lifecycle.onCompleted(worked);
+      expect(lowSignal.complete).toHaveBeenCalled();
+      expect(process.registry.getRun('request-worked')).toMatchObject({
+        workerId: 'background-work:job-worked',
+        status: 'completed',
+      });
+      expect(await terminalHandoffs(process, 'request-worked')).toHaveLength(1);
+      expect(await coverageOf(process, 'memory.extraction')).toMatchObject({
+        runs: { total: 1, completed: 1 },
+        terminalizationGaps: 0,
+        degradationReasons: [],
+      });
+    } finally {
+      await process.close();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('hands off a run an interrupted attempt opened and the next attempt had no use for', async () => {
+    const process = await startAutomataBusPostgresProcess({
+      databaseUrl: await createAutomataBusTestDatabase(harness),
+      companionId: COMPANION_ID,
+    });
+    try {
+      const lifecycle = createBackgroundWorkAutomataLifecycle(process.lifecycle);
+      const { extractor, complete } = createExtractor(process);
+      const interrupted = extractionJob('interrupted');
+      complete.mockRejectedValueOnce(
+        Object.assign(new Error('model call preempted'), { name: 'ModelCallPreemptedError' }),
+      );
+      await lifecycle.onClaimed(interrupted);
+      await expect(extract(extractor, interrupted, MEANINGFUL)).rejects.toThrow('model call preempted');
+      expect(process.registry.getRun('request-interrupted')?.status).toBe('running');
+
+      await lifecycle.onClaimed(interrupted);
+      await lifecycle.onCompleted(interrupted);
+      expect(process.registry.getRun('request-interrupted')).toMatchObject({
+        status: 'completed',
+        statusReason: 'background_work_completed',
+      });
+      expect(await terminalHandoffs(process, 'request-interrupted')).toHaveLength(1);
+      expect((await coverageOf(process, 'memory.extraction')).degradationReasons).toEqual([]);
+    } finally {
+      await process.close();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('keeps terminal job failures visible as blocked runs with their handoff', async () => {
+    const process = await startAutomataBusPostgresProcess({
+      databaseUrl: await createAutomataBusTestDatabase(harness),
+      companionId: COMPANION_ID,
+    });
+    try {
+      const lifecycle = createBackgroundWorkAutomataLifecycle(process.lifecycle);
+      const failed = extractionJob('failed');
+      await lifecycle.onFailed({ ...failed, reasonCode: 'retry_exhausted' });
+      const expired = extractionJob('expired');
+      await lifecycle.onExpiredTerminal({ job: expired.job, reasonCode: 'lease_expired' });
+
+      for (const [runId, failureReason] of [
+        ['request-failed', 'retry_exhausted'],
+        ['request-expired', 'lease_expired'],
+      ] as const) {
+        expect(process.registry.getRun(runId)).toMatchObject({
+          status: 'failed',
+          statusReason: 'background_work_failed',
+          outcome: 'blocked',
+          failureReason,
+        });
+        expect(await terminalHandoffs(process, runId)).toHaveLength(1);
+      }
+      expect(await coverageOf(process, 'memory.extraction')).toMatchObject({
+        runs: { failed: 2 },
+        terminalizationGaps: 0,
+        degradationReasons: [],
+      });
+    } finally {
+      await process.close();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('registers and settles the job run without the Bus when the class is excluded', async () => {
+    const seed = loadAutomataPolicySeedDefaults();
+    const process = await startAutomataBusPostgresProcess({
+      databaseUrl: await createAutomataBusTestDatabase(harness),
+      companionId: COMPANION_ID,
+      policy: {
+        ...seed,
+        bus: {
+          ...seed.bus,
+          eligibleClasses: seed.bus.eligibleClasses.filter(id => id !== 'memory.extraction'),
+          excludedClasses: [...seed.bus.excludedClasses, 'memory.extraction'],
+        },
+      },
+    });
+    try {
+      const lifecycle = createBackgroundWorkAutomataLifecycle(process.lifecycle);
+      const { extractor, complete } = createExtractor(process);
+      const worked = extractionJob('excluded');
+      await lifecycle.onClaimed(worked);
+      await extract(extractor, worked, MEANINGFUL);
+      expect(complete).toHaveBeenCalled();
+      expect(process.registry.getRun('request-excluded')).toMatchObject({
+        workerId: 'background-work:job-excluded',
+        status: 'running',
+      });
+      await lifecycle.onCompleted(worked);
+      expect(process.registry.getRun('request-excluded')).toMatchObject({
+        status: 'completed',
+        statusReason: 'background_work_completed',
+      });
+      expect(await process.history()).toEqual([]);
+    } finally {
+      await process.close();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+});
+
+describe('Automata coverage after a restart orphans runs', () => {
+  it('hands off a hydration-failed free-time run once, across repeated restarts', async () => {
+    const databaseUrl = await createAutomataBusTestDatabase(harness);
+    const previous = await startAutomataBusPostgresProcess({ databaseUrl, companionId: COMPANION_ID });
+    await startFreeTimeRun(previous, 'free-time-orphan');
+    await previous.close();
+
+    // This process dies between hydration and the handoff.
+    const interrupted = await startAutomataBusPostgresProcess({ databaseUrl, companionId: COMPANION_ID });
+    expect(interrupted.registry.getRun('free-time-orphan')).toMatchObject({
+      status: 'failed',
+      statusReason: AUTOMATA_RUN_PROCESS_RESTART_REASON,
+    });
+    expect(await coverageOf(interrupted, 'scheduler.free_time')).toMatchObject({
+      terminalizationGaps: 1,
+      degradationReasons: ['terminalization_gap'],
+    });
+    await interrupted.close();
+
+    for (let restart = 0; restart < 2; restart += 1) {
+      const current = await startAutomataBusPostgresProcess({ databaseUrl, companionId: COMPANION_ID });
+      try {
+        await reconcileRestartOrphanHandoffs(current.lifecycle, current.policy.recentRunLimit);
+        const handoffs = await terminalHandoffs(current, 'free-time-orphan');
+        expect(handoffs).toHaveLength(1);
+        expect(handoffs[0]?.occurredAt).toBe(
+          new Date(current.registry.getRun('free-time-orphan')!.finishedAtMs!).toISOString(),
+        );
+        expect(await coverageOf(current, 'scheduler.free_time')).toMatchObject({
+          runs: { failed: 1 },
+          terminalizationGaps: 0,
+          degradationReasons: [],
+        });
+      } finally {
+        await current.close();
+      }
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('leaves alone a run whose real terminal reached the Bus before the crash', async () => {
+    const databaseUrl = await createAutomataBusTestDatabase(harness);
+    const previous = await startAutomataBusPostgresProcess({ databaseUrl, companionId: COMPANION_ID });
+    const spec = {
+      automatonClass: 'scheduler.free_time' as const,
+      runId: 'free-time-committed',
+      workerId: 'free-time',
+      taskId: 'free-time-task',
+      taskLabel: 'Free time',
+      taskSummary: 'One bounded free-time run.',
+      sessionIds: ['session-free-time'],
+    };
+    // The handoff commits, then the process dies before the registry does.
+    const transition = previous.registry.transition.bind(previous.registry);
+    vi.spyOn(previous.registry, 'transition').mockImplementation(async (runId, input) => {
+      if (input.status === 'completed') throw new Error('process died');
+      return await transition(runId, input);
+    });
+    await expect(runGovernedAutomataClass({
+      runtime: previous.lifecycle,
+      spec,
+      briefingQuery: 'free time',
+      work: async () => ({
+        value: null,
+        outcome: 'completed',
+        resultKind: 'final',
+        summary: 'Read one chapter and left a note.',
+      }),
+    })).rejects.toThrow('process died');
+    await previous.close();
+
+    const current = await startAutomataBusPostgresProcess({ databaseUrl, companionId: COMPANION_ID });
+    try {
+      const record = vi.spyOn(current.lifecycle.terminal!, 'recordTerminalHandoff');
+      await reconcileRestartOrphanHandoffs(current.lifecycle, current.policy.recentRunLimit);
+      expect(record).not.toHaveBeenCalled();
+      const handoffs = await terminalHandoffs(current, spec.runId);
+      expect(handoffs).toHaveLength(1);
+      expect(handoffs[0]?.body).toMatchObject({ source: AUTOMATA_TERMINAL_HANDOFF_SOURCE });
+      expect((await coverageOf(current, 'scheduler.free_time')).degradationReasons).toEqual([]);
+    } finally {
+      await current.close();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('attempts at most the limit per start and survives a failing Bus', async () => {
+    const databaseUrl = await createAutomataBusTestDatabase(harness);
+    const previous = await startAutomataBusPostgresProcess({ databaseUrl, companionId: COMPANION_ID });
+    for (const index of [1, 2, 3]) await startFreeTimeRun(previous, `free-time-${index}`);
+    await previous.close();
+
+    const current = await startAutomataBusPostgresProcess({ databaseUrl, companionId: COMPANION_ID });
+    try {
+      const terminal = current.lifecycle.terminal!;
+      const broken = {
+        ...terminal,
+        recordTerminalHandoff: vi.fn().mockRejectedValue(new Error('bus unavailable')),
+      };
+      await reconcileRestartOrphanHandoffs({ ...current.lifecycle, terminal: broken }, 2);
+      expect(broken.recordTerminalHandoff).toHaveBeenCalledTimes(2);
+      expect((await coverageOf(current, 'scheduler.free_time')).terminalizationGaps).toBe(3);
+
+      await reconcileRestartOrphanHandoffs(current.lifecycle, 2);
+      expect((await coverageOf(current, 'scheduler.free_time')).terminalizationGaps).toBe(1);
+      // Runs already handed off do not use up the next start's limit.
+      await reconcileRestartOrphanHandoffs(current.lifecycle, 2);
+      expect((await coverageOf(current, 'scheduler.free_time')).terminalizationGaps).toBe(0);
+    } finally {
+      await current.close();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+});

@@ -543,7 +543,15 @@ describe('executePostTurnBackgroundWork', () => {
       expect.any(Function),
       recentEntries,
       expect.any(Function),
-      { preemptionProtected: false, automataOwnerRunId: record.requestId },
+      {
+        preemptionProtected: false,
+        automataOwnerRunId: record.requestId,
+        automataOwnerBinding: expect.objectContaining({
+          automatonClass: 'memory.extraction',
+          workerId: `background-work:${execution.job.jobId}`,
+          taskId: record.sessionId,
+        }),
+      },
     );
   });
 
@@ -1227,7 +1235,15 @@ describe('executePostTurnBackgroundWork', () => {
       expect.any(Function),
       recentEntries,
       expect.any(Function),
-      { preemptionProtected: false, automataOwnerRunId: record.requestId },
+      {
+        preemptionProtected: false,
+        automataOwnerRunId: record.requestId,
+        automataOwnerBinding: expect.objectContaining({
+          automatonClass: 'memory.extraction',
+          workerId: `background-work:${execution.job.jobId}`,
+          taskId: record.sessionId,
+        }),
+      },
     );
     expect(JSON.stringify(execution.payload)).not.toContain(record.userMessage.content);
     expect(JSON.stringify(execution.payload)).not.toContain(record.assistantMessage?.content);

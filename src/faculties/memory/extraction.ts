@@ -65,6 +65,7 @@ import {
   runExtractionOrchestration,
   type ExtractionRunOptions,
 } from './extraction/orchestrator.js';
+import type { MemoryExtractionAutomataOwner } from './extraction/memory-extraction-automata-run.js';
 import { ExtractionDrainRequeueError } from './extraction/drain-signal.js';
 import { refreshRecentContactShape as runRecentContactShapeRefresh } from './extraction/recent-contact-shape-synthesis.js';
 import { persistEmotionalStateFromExtraction } from './extraction/emotional.js';
@@ -425,7 +426,7 @@ export class MemoryExtractor {
     // preemption-protected so the aged job runs to completion instead of being
     // gate-preempted back into the defer loop. fxt1: the granting job id rides
     // alongside so the gateway can re-verify the welfare escalation.
-    extractOptions?: { preemptionProtected?: boolean; welfareGrantJobId?: string; automataOwnerRunId?: string },
+    extractOptions?: { preemptionProtected?: boolean; welfareGrantJobId?: string } & MemoryExtractionAutomataOwner,
   ): Promise<MemoryExtractionOutputs | void> {
     if (!this.acceptingExtractions) {
       log.debug('Skipping extraction trigger while extractor is draining', { channelId });
@@ -510,7 +511,7 @@ export class MemoryExtractor {
       assertPreWriteFence,
       extractOptions?.preemptionProtected,
       extractOptions?.welfareGrantJobId,
-      extractOptions?.automataOwnerRunId,
+      extractOptions,
     );
     if (boundedEntries !== undefined) {
       this.advanceIntervalWatermarkAfterCoverage(
@@ -753,7 +754,7 @@ export class MemoryExtractor {
     assertPreWriteFence?: () => Promise<void>,
     preemptionProtected?: boolean,
     welfareGrantJobId?: string,
-    automataOwnerRunId?: string,
+    automataOwner?: MemoryExtractionAutomataOwner,
   ): Promise<MemoryExtractionOutputs> {
     const logicalSessionId = groupOptions?.externalConversation
       ? channelId
@@ -778,7 +779,7 @@ export class MemoryExtractor {
       assertPreWriteFence,
       preemptionProtected,
       welfareGrantJobId,
-      automataOwnerRunId,
+      automataOwner,
     );
     const promise = existing
       ? existing.then(start, start)
@@ -838,7 +839,7 @@ export class MemoryExtractor {
     assertPreWriteFence?: () => Promise<void>,
     preemptionProtected?: boolean,
     welfareGrantJobId?: string,
-    automataOwnerRunId?: string,
+    automataOwner?: MemoryExtractionAutomataOwner,
   ): Promise<MemoryExtractionOutputs> {
     if (isTestingSessionId(logicalSessionId)) {
       log.debug('Skipping durable extraction for testing session', {
@@ -913,7 +914,12 @@ export class MemoryExtractor {
       icpCorrelation,
       ...(preemptionProtected ? { preemptionProtected: true } : {}),
       ...(welfareGrantJobId ? { welfareGrantJobId } : {}),
-      ...(automataOwnerRunId ? { automataOwnerRunId } : {}),
+      ...(automataOwner?.automataOwnerRunId
+        ? { automataOwnerRunId: automataOwner.automataOwnerRunId }
+        : {}),
+      ...(automataOwner?.automataOwnerBinding
+        ? { automataOwnerBinding: automataOwner.automataOwnerBinding }
+        : {}),
       resolveParticipantNames: (recentEntries, extractionCanonicalContactId) => resolveExtractionParticipantNames({
         entries: recentEntries,
         canonicalContactName: extractionCanonicalContactId ? canonicalContactName : undefined,

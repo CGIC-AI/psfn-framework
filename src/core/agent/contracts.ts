@@ -17,6 +17,7 @@ import type {
   ActiveMemoryContextRequest,
   ActiveMemoryContextSnapshot,
 } from '../../faculties/memory/active-context.js';
+import type { MemoryExtractionAutomataOwner } from '../../faculties/memory/extraction/memory-extraction-automata-run.js';
 import type { WikiContextSnapshot } from '../../shared/contracts/wiki-context.js';
 import type { ConversationScope } from '../session/conversation-scope.js';
 import type { DisclosureSourceContribution } from '../cogsec/disclosure/contracts.js';
@@ -229,10 +230,10 @@ export interface MemoryExtractor {
     assertPreWriteFence?: () => Promise<void>,
     /**
      * mmo9.7.4/fxt1: welfare-escalated claims protect their model call from gate
-     * preemption. 8fbwe: a background-work job names the Automata run its
-     * lifecycle owns, so extraction adopts that run instead of minting its own.
+     * preemption. 8fbwe: a background-work job names the Automata run it owns,
+     * so extraction opens or re-enters that run instead of minting its own.
      */
-    extractOptions?: { preemptionProtected?: boolean; welfareGrantJobId?: string; automataOwnerRunId?: string },
+    extractOptions?: { preemptionProtected?: boolean; welfareGrantJobId?: string } & MemoryExtractionAutomataOwner,
   ): Promise<MemoryExtractionOutputs | void>;
   /**
    * How many most-recent bounded session entries a durable post-turn handler

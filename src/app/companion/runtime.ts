@@ -165,6 +165,7 @@ import {
 } from '../../faculties/automata/bus/production-reviewer-adapters.js';
 import { createAutomataBusReviewerTask } from '../../faculties/automata/bus/reviewer-service.js';
 import type { AutomataClassLifecycleRuntime } from '../../faculties/automata/bus/class-lifecycle.js';
+import { reconcileRestartOrphanHandoffs } from '../../faculties/automata/bus/run-settlement.js';
 import { resolveForegroundSessionOwner } from '../../faculties/automata/session-classification.js';
 import { createProductionAutomataRetentionRuntime } from '../../faculties/automata/production-retention-runtime.js';
 import { staggerQuietHoursRelease } from '../../core/scheduler/quiet-hours-release-stagger.js';
@@ -643,6 +644,10 @@ async function composeCompanionRuntime(
     terminal: automataTerminalLifecycle,
     telemetry: event => log.debug('Automata class lifecycle stage', { ...event }),
   };
+  // Runs a restart orphaned were failed during hydration, before a Bus writer
+  // existed. Start handing them off before any scheduler or job opens new work,
+  // without waiting: each handoff embeds, and a slow provider must not hold up boot.
+  void reconcileRestartOrphanHandoffs(automataClassLifecycle, automataPolicy.recentRunLimit);
 
   const observerEvalSidecar = createObserverEvalSidecarRuntimeFromConfig(coreConfig, {
     postgresDatabaseUrl,
@@ -749,7 +754,7 @@ async function composeCompanionRuntime(
     backgroundWorkTuning: schedulerConfig.backgroundWork,
     backgroundWorkWelfare:
       schedulerConfig.backgroundWorkWelfare ?? DEFAULT_BACKGROUND_WORK_WELFARE_CONFIG,
-    backgroundWorkAutomataLifecycle: createBackgroundWorkAutomataLifecycle(automataRegistry),
+    backgroundWorkAutomataLifecycle: createBackgroundWorkAutomataLifecycle(automataClassLifecycle),
     intentionHooksAutomataRunner: createIntentionPostTurnHooksAutomataRunner(automataClassLifecycle),
     classifySessionAtCreation: async (message) => {
       const owner = resolveForegroundSessionOwner({

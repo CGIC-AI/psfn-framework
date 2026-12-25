@@ -58,6 +58,7 @@ import type {
   ConcernCandidateExtractionSink,
 } from './types.js';
 import type { ExtractionSessionReader } from './session-port.js';
+import type { MemoryExtractionAutomataOwner } from './memory-extraction-automata-run.js';
 import { ExtractionIntegrityError } from './integrity-error.js';
 import { selectExtractionRecentEntries } from './recovered-entries.js';
 import { parseSessionMessageAddressing } from '../../../core/session/message-addressing.js';
@@ -125,7 +126,7 @@ export function resolveExtractionChannelVisibility(
   return resolved ?? classifyChannelDisclosure(channelId).channelPrivacy;
 }
 
-export interface ExtractionRunOptions {
+export interface ExtractionRunOptions extends MemoryExtractionAutomataOwner {
   channelId: string;
   triggerReason: ExtractionTriggerReason;
   canonicalContactId?: string;
@@ -146,13 +147,6 @@ export interface ExtractionRunOptions {
    * before honoring `preemptionProtected`. Set only alongside it.
    */
   welfareGrantJobId?: string;
-  /**
-   * 8fbwe: the Automata run a background-work job's lifecycle already opened
-   * and terminalizes for this extraction. When present, extraction adopts it
-   * as its run; absent, extraction owns the run it opens and must terminalize
-   * it itself on every exit.
-   */
-  automataOwnerRunId?: string;
   resolveParticipantNames?: (
     recentEntries: readonly SessionEntry[],
     canonicalContactId?: string,
@@ -371,21 +365,25 @@ export async function runExtractionOrchestration(
       throw new Error('Memory extraction Automata Bus formation requires the authoritative run registry');
     }
     const automataRunId = options.automataOwnerRunId ?? latestTurnContext?.requestId ?? attemptRef;
+    const automataRunPort = options.automataRunRegistry
+      ? createMemoryExtractionAutomataRunPort(
+        options.automataRunRegistry,
+        {
+          runId: automataRunId,
+          taskId: options.channelId,
+          sessionId: options.sourceSessionId ?? options.channelId,
+          triggerReason: options.triggerReason,
+          ...(options.automataOwnerBinding ? { ownerBinding: options.automataOwnerBinding } : {}),
+        },
+        automataBusEligible ? options.automataTerminalLifecycle ?? null : null,
+      )
+      : null;
     if (automataBusEligible) {
       // One governed lifecycle owns the durable run, the bounded briefing, the
       // read-only Bus tool, the terminal handoff, and terminalization.
       automataRun = await openAutomataBusWorkerRun({
         access: options.automataBusWorkerAccess,
-        run: createMemoryExtractionAutomataRunPort(
-          options.automataRunRegistry!,
-          {
-            runId: automataRunId,
-            taskId: options.channelId,
-            sessionId: options.sourceSessionId ?? options.channelId,
-            triggerReason: options.triggerReason,
-          },
-          options.automataTerminalLifecycle ?? null,
-        ),
+        run: automataRunPort!,
         terminal: options.automataTerminalLifecycle ?? null,
         briefingQuery: `memory extraction ${options.triggerReason}`,
         allowedActions: EXTRACTION_AUTOMATA_BUS_ACTIONS,
@@ -405,6 +403,10 @@ export async function runExtractionOrchestration(
         });
         return emptyExtractionOutputs();
       }
+    } else if (options.automataOwnerBinding) {
+      // No governed lifecycle opens for a Bus-ineligible class. The job still
+      // owns a run to derive memories from, and its lifecycle settles it.
+      await automataRunPort?.begin();
     }
     const automataBusBinding: ExtractionAutomataBusBinding | undefined = automataRun?.tool
       ? { bounds: options.automataBusWorkerAccess!.bounds, tool: automataRun.tool }

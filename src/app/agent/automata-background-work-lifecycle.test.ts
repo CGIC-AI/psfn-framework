@@ -10,7 +10,10 @@ import {
 import { loadAutomataPolicySeedDefaults } from '../../system/config/automata-policy-config.js';
 import { createBackgroundWorkAutomataLifecycle } from './automata-background-work-lifecycle.js';
 import { NO_AUTOMATA_REDELIVERY } from '../../test-support/automata-run-redelivery.js';
-import { intentionPostTurnHooksRunId } from '../../core/agent/background-work/automata-run-redelivery.js';
+import {
+  intentionPostTurnHooksRunId,
+  memoryExtractionJobRunBinding,
+} from '../../core/agent/background-work/automata-run-redelivery.js';
 import { memoryExtractionTurnRunId } from '../../faculties/memory/extraction/memory-extraction-automata-run.js';
 
 function memoryExtractionJob(): ClaimedBackgroundWorkJob {
@@ -66,14 +69,33 @@ async function registry(): Promise<AutomataRunRegistry> {
   });
 }
 
+/** What extraction does once a job is past its gates. */
+async function openExtractionRun(
+  runRegistry: AutomataRunRegistry,
+  job: ClaimedBackgroundWorkJob,
+): Promise<void> {
+  const { runId } = await runRegistry.register(memoryExtractionJobRunBinding(job));
+  await runRegistry.transition(runId, { status: 'running', reason: 'memory_extraction_started' });
+}
+
 describe('background-work Automata lifecycle', () => {
-  it('binds extraction to its source request/session and transitions idempotently', async () => {
+  it('leaves no run for a job whose extraction never started', async () => {
     const runRegistry = await registry();
-    const lifecycle = createBackgroundWorkAutomataLifecycle(runRegistry);
+    const lifecycle = createBackgroundWorkAutomataLifecycle({ registry: runRegistry });
+    const input = { job: memoryExtractionJob(), payload: memoryExtractionPayload() };
+    await lifecycle.onClaimed(input);
+    await lifecycle.onCompleted(input);
+    expect(runRegistry.listRuns()).toEqual([]);
+  });
+
+  it('binds extraction to its source request/session and settles idempotently', async () => {
+    const runRegistry = await registry();
+    const lifecycle = createBackgroundWorkAutomataLifecycle({ registry: runRegistry });
     const job = memoryExtractionJob();
     const payload = memoryExtractionPayload();
 
     await lifecycle.onClaimed({ job, payload });
+    await openExtractionRun(runRegistry, job);
     await lifecycle.onClaimed({ job, payload });
     expect(runRegistry.getRun('request-1')).toMatchObject({
       automatonClass: 'memory.extraction',
@@ -93,10 +115,10 @@ describe('background-work Automata lifecycle', () => {
 
   it('rejects a reused request id with conflicting source authority', async () => {
     const runRegistry = await registry();
-    const lifecycle = createBackgroundWorkAutomataLifecycle(runRegistry);
+    const lifecycle = createBackgroundWorkAutomataLifecycle({ registry: runRegistry });
     const job = memoryExtractionJob();
     const payload = memoryExtractionPayload();
-    await lifecycle.onClaimed({ job, payload });
+    await openExtractionRun(runRegistry, job);
 
     await expect(lifecycle.onClaimed({
       job: { ...job, jobId: 'job-memory-conflict' },
@@ -106,7 +128,7 @@ describe('background-work Automata lifecycle', () => {
 
   it('records terminal background failure without registering excluded work kinds', async () => {
     const runRegistry = await registry();
-    const lifecycle = createBackgroundWorkAutomataLifecycle(runRegistry);
+    const lifecycle = createBackgroundWorkAutomataLifecycle({ registry: runRegistry });
     const job = memoryExtractionJob();
     const payload = memoryExtractionPayload();
 
@@ -117,6 +139,8 @@ describe('background-work Automata lifecycle', () => {
       outcome: 'blocked',
       failureReason: 'retry_exhausted',
     });
+    // A retried claim must not extract again under a terminally failed run.
+    await expect(lifecycle.onClaimed({ job, payload })).rejects.toThrow('cannot resume from failed');
 
     await lifecycle.onClaimed({
       job: { ...job, kind: 'intention_post_turn_hooks' },
@@ -131,9 +155,9 @@ describe('background-work Automata lifecycle', () => {
 
   it('fails every linked run of a job the expiry sweep dead-lettered (vxllk)', async () => {
     const runRegistry = await registry();
-    const lifecycle = createBackgroundWorkAutomataLifecycle(runRegistry);
+    const lifecycle = createBackgroundWorkAutomataLifecycle({ registry: runRegistry });
     const job = memoryExtractionJob();
-    await lifecycle.onClaimed({ job, payload: memoryExtractionPayload() });
+    await openExtractionRun(runRegistry, job);
     const register = (runId: string, automatonClass: 'memory.extraction' | 'background.intention_post_turn_hooks') => (
       runRegistry.register({
         runId,

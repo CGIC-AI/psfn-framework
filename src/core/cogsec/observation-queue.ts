@@ -21,16 +21,27 @@ export interface ObservationQueueOptions<Purpose extends string = string> {
   maxBytes: number;
   /** Runs the observation whose turn it is, in a shared pool for example. */
   execute?: <T>(observe: () => Promise<T>) => Promise<T>;
-  /** Told about every observation that was dropped or failed, except at shutdown. */
-  onLost?: (purpose: Purpose, reason: string) => void;
+  /** The companion whose observations these are, for the log. */
+  companionId?: string;
+  /**
+   * Told about every observation that was lost, except at shutdown: dropped
+   * for want of room, or failed.
+   */
+  onLost?: (purpose: Purpose, how: 'dropped' | 'failed', error: string) => void;
 }
 
 export interface ObservationQueue<Purpose extends string = string> {
   /**
    * Starts `observe` once the caller has moved on. Never rejects: null means
-   * the observation was dropped or failed, and the log says which.
+   * the observation was dropped or failed. The log says which, and names the
+   * envelope it belongs to.
    */
-  run<T>(purpose: Purpose, observe: () => Promise<T>, bytes?: number): Promise<T | null>;
+  run<T>(
+    purpose: Purpose,
+    observe: () => Promise<T>,
+    bytes?: number,
+    envelopeId?: string,
+  ): Promise<T | null>;
   /** Resolves once no observation is waiting or running. */
   settled(): Promise<void>;
   /** For shutdown: takes nothing new and waits at most `graceMs` for the rest. */
@@ -42,6 +53,7 @@ export function createObservationQueue<Purpose extends string = string>(
 ): ObservationQueue<Purpose> {
   const execute: NonNullable<ObservationQueueOptions['execute']> = options.execute
     ?? (observe => observe());
+  const owner = options.companionId ? { companionId: options.companionId } : {};
   const open = new Set<Promise<unknown>>();
   let last: Promise<unknown> = Promise.resolve();
   let openBytes = 0;
@@ -53,18 +65,19 @@ export function createObservationQueue<Purpose extends string = string>(
   };
 
   return {
-    run(purpose, observe, bytes = 0) {
+    run(purpose, observe, bytes = 0, envelopeId) {
+      const subject = { purpose, ...owner, ...(envelopeId ? { envelopeId } : {}) };
       if (closed || open.size >= options.maxItems || openBytes + bytes > options.maxBytes) {
         dropped += 1;
         const reason = closed ? 'shutting_down' : 'queue_full';
         log.warn('CogSec observation dropped', {
-          purpose,
+          ...subject,
           reason,
           openItems: open.size,
           openBytes,
           droppedTotal: dropped,
         });
-        if (!closed) options.onLost?.(purpose, reason);
+        if (!closed) options.onLost?.(purpose, 'dropped', reason);
         return Promise.resolve(null);
       }
       openBytes += bytes;
@@ -76,9 +89,8 @@ export function createObservationQueue<Purpose extends string = string>(
         .catch((error: unknown) => {
           // close() has already named what a shutdown leaves behind.
           if (!closed) {
-            const reason = toErrorMessage(error);
-            log.error('CogSec observation failed', { purpose, error: reason });
-            options.onLost?.(purpose, reason);
+            log.error('CogSec observation failed', { ...subject, error });
+            options.onLost?.(purpose, 'failed', toErrorMessage(error));
           }
           return null;
         })
@@ -95,7 +107,7 @@ export function createObservationQueue<Purpose extends string = string>(
       closed = true;
       await Promise.race([settled(), delay(graceMs, undefined, { ref: false })]);
       if (open.size > 0) {
-        log.warn('CogSec observations left behind at shutdown', { openItems: open.size });
+        log.warn('CogSec observations left behind at shutdown', { ...owner, openItems: open.size });
       }
     },
   };

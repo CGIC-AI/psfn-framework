@@ -412,8 +412,11 @@ export async function composeGatewayIntakeScreeningRuntime(
       execute: observe => pool.run(streamKey, observe, {
         deadlineMs: screeningPolicy.screeningPool.itemDeadlineMs,
       }),
-      onLost: (sourceClass, error) => {
-        onFailClosed({ stage: 'escalation', sourceClass, error, timestamp: Date.now() });
+      ...(companionId ? { companionId } : {}),
+      onLost: (sourceClass, how, error) => {
+        // Logged, as before: a picture that could not be checked never alerted.
+        if (sourceClass === 'image_ocr') return;
+        onFailClosed({ stage: `observation_${how}`, sourceClass, error, timestamp: Date.now() });
       },
     });
     observationQueues.push(observations);

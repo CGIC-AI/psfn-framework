@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { logger } from '../../shared/logger.js';
 import { createObservationQueue } from './observation-queue.js';
 
 const UNBOUNDED = { maxItems: 100, maxBytes: 1_000_000 };
@@ -80,6 +81,34 @@ describe('createObservationQueue', () => {
     await open;
 
     await expect(queue.run('image', async () => 'second', 200)).resolves.toBe('second');
+  });
+
+  it('names what it loses and says whether that was dropped or failed', async () => {
+    const written = vi.spyOn(logger, 'write');
+    const onLost = vi.fn();
+    const queue = createObservationQueue({
+      maxItems: 1, maxBytes: 1_000, companionId: 'companion-a', onLost,
+    });
+
+    const failed = queue.run('message', async () => { throw new Error('store is away'); }, 10, 'envelope-1');
+    await queue.run('message', async () => 'never', 10, 'envelope-2');
+    await failed;
+
+    const lines = written.mock.calls.map(([info]) => info as Record<string, unknown>);
+    written.mockRestore();
+    const lost = { purpose: 'message', companionId: 'companion-a' };
+    expect(lines).toEqual([
+      expect.objectContaining({
+        ...lost, message: 'CogSec observation dropped', envelopeId: 'envelope-2', reason: 'queue_full',
+      }),
+      expect.objectContaining({
+        ...lost, message: 'CogSec observation failed', envelopeId: 'envelope-1', error: new Error('store is away'),
+      }),
+    ]);
+    expect(onLost.mock.calls).toEqual([
+      ['message', 'dropped', 'queue_full'],
+      ['message', 'failed', 'store is away'],
+    ]);
   });
 
   it('gives a shared pool one observation at a time', async () => {

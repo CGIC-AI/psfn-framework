@@ -289,12 +289,18 @@ export function createRepeatedScreeningFailureAlertHandler(options: {
     counts.set(key, count);
     if (count < failureThreshold || alerted.has(key)) return;
 
+    // Marked before the delivery: the next failures of a burst do not wait for it.
+    alerted.add(key);
+    const lostObservation = event.stage === 'observation_dropped'
+      || event.stage === 'observation_failed';
     const delivered = await deliverOperatorAlert(options.notifier, {
       sender: REPEATED_SCREENING_FAILURE_SENDER,
       title: `${name} repeated intake screening failures`,
       priority: 5,
       message: [
-        `${name} intake screening has failed closed repeatedly.`,
+        lostObservation
+          ? `${name} intake screening repeatedly lost checks of content that was already delivered.`
+          : `${name} intake screening has failed closed repeatedly.`,
         `Stage: ${event.stage}`,
         `Source class: ${event.sourceClass}`,
         `Observed runtime failures: ${count}`,
@@ -302,7 +308,7 @@ export function createRepeatedScreeningFailureAlertHandler(options: {
         `Last error: ${event.error}`,
       ].join('\n'),
     }, { alertKind: 'repeated_screening_failure', stage: event.stage });
-    if (delivered) alerted.add(key);
+    if (!delivered) alerted.delete(key);
   };
 }
 

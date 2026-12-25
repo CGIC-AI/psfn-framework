@@ -257,6 +257,45 @@ describe('scheduled operator alerts', () => {
     }));
   });
 
+  it('alerts once per kind when a burst loses checks and the screening fails after it', async () => {
+    const { notifier, notify } = makeFakeNotifier();
+    const handler = createRepeatedScreeningFailureAlertHandler({
+      notifier,
+      companionName: 'PSFN',
+      failureThreshold: 3,
+    });
+    const event = { sourceClass: 'web_fetch', error: 'queue_full', timestamp: 4 };
+
+    for (const stage of ['observation_dropped', 'observation_failed', 'escalation'] as const) {
+      // A burst does not wait until the alert it causes has been delivered.
+      await Promise.all(Array.from({ length: 6 }, () => handler({ ...event, stage })));
+    }
+
+    const delivered = 'PSFN intake screening repeatedly lost checks of content that was already delivered.';
+    expect(notify.mock.calls.map(([alert]) => alert.message.split('\n').slice(0, 2))).toEqual([
+      [delivered, 'Stage: observation_dropped'],
+      [delivered, 'Stage: observation_failed'],
+      ['PSFN intake screening has failed closed repeatedly.', 'Stage: escalation'],
+    ]);
+  });
+
+  it('tries the alert again after a delivery that failed', async () => {
+    const { notifier, notify } = makeFakeNotifier();
+    notify.mockRejectedValueOnce(new Error('no sink answers'));
+    const handler = createRepeatedScreeningFailureAlertHandler({
+      notifier,
+      companionName: 'PSFN',
+      failureThreshold: 1,
+    });
+    const event = { stage: 'l3' as const, sourceClass: 'web_fetch', error: 'invalid JSON', timestamp: 4 };
+
+    await handler(event);
+    await handler(event);
+    await handler(event);
+
+    expect(notify).toHaveBeenCalledTimes(2);
+  });
+
   it('fails closed when the screening repetition threshold is missing or invalid', () => {
     const { notifier } = makeFakeNotifier();
     for (const failureThreshold of [undefined, 0, -1, 1.5, Number.NaN]) {
@@ -460,8 +499,10 @@ describe('model budget threshold alerts', () => {
   });
 });
 
-function makeFakeNotifier(): { notifier: NotificationPort; notify: ReturnType<typeof vi.fn> } {
-  const notify = vi.fn(async () => ({ status: 'sent' as const, topic: 'ops' }));
+function makeFakeNotifier() {
+  const notify = vi.fn(async (_alert: Parameters<NotificationPort['notify']>[0]) => (
+    { status: 'sent' as const, topic: 'ops' }
+  ));
   return { notifier: { notify } as unknown as NotificationPort, notify };
 }
 

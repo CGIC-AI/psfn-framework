@@ -19,6 +19,7 @@ import { createCompanionId } from '../../../shared/routing/companion-id.js';
 import { createDefaultDecisionBackendSettings } from '../../../system/config/decision-backend-config.js';
 import { createIntakeQuarantineStore } from '../../../core/cogsec/intake/quarantine-store.js';
 import type { ProviderRuntime } from '../../../primitives/llm/provider-runtime.js';
+import { logger } from '../../../shared/logger.js';
 
 const POLICY_SEED_PATH = join(process.cwd(), 'config', 'intake-policy.seed.json');
 
@@ -724,24 +725,65 @@ describe('composeGatewayIntakeScreeningRuntime in global shadow', () => {
   it('reports a check there is no room for as a check that did not happen', async () => {
     const input = makeDataDirs('shadow', false);
     setMaxQueueDepth(input.systemDataDir, 1);
+    const companionId = createCompanionId('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'test companion');
     const onFailClosedScreening = vi.fn();
     const runtime = await composeGatewayIntakeScreeningRuntime({
       ...input,
-      multiCompanion: false,
+      multiCompanion: true,
+      companions: [{ companionId, companionDataDir: input.companionDataDir }],
       screenerBackend: TEST_SCREENER_BACKEND,
       screenerTestCompletion: unusedScreenerCompletion,
       injectionBackendFactory: stuckClassifier().injectionBackendFactory,
       onFailClosedScreening,
     });
+    const written = vi.spyOn(logger, 'write');
 
-    await runtime.screeningFor()!.screen('first', webPage);
-    const second = await runtime.screeningFor()!.screen('second', webPage);
+    await runtime.screeningFor(companionId)!.screen('first', webPage);
+    const second = await runtime.screeningFor(companionId)!.screen('second', webPage);
+    const lines = written.mock.calls.map(([info]) => info as Record<string, unknown>);
+    written.mockRestore();
 
     expect(second).toMatchObject({ effectiveText: 'second', withheld: false });
     expect(onFailClosedScreening).toHaveBeenCalledExactlyOnceWith(
-      undefined,
-      expect.objectContaining({ sourceClass: 'web_fetch', error: 'queue_full' }),
+      companionId,
+      expect.objectContaining({
+        stage: 'observation_dropped', sourceClass: 'web_fetch', error: 'queue_full',
+      }),
     );
+    expect(lines).toContainEqual(expect.objectContaining({
+      message: 'CogSec observation dropped', companionId, envelopeId: second.envelope.id,
+    }));
+    await runtime.dispose();
+  });
+
+  it('names a picture whose check was lost in the log only', async () => {
+    const input = makeDataDirs('shadow', true);
+    setMaxQueueDepth(input.systemDataDir, 1);
+    const onFailClosedScreening = vi.fn();
+    const runtime = await composeGatewayIntakeScreeningRuntime({
+      ...input,
+      multiCompanion: false,
+      screenerBackend: TEST_SCREENER_BACKEND,
+      screenerTestCompletion: () => never,
+      injectionBackendFactory: fakeInjectionBackendFactory,
+      onFailClosedScreening,
+    });
+    const written = vi.spyOn(logger, 'write');
+    const picture = {
+      image: { dataBase64: 'aGVsbG8=', mimeType: 'image/png' },
+      originRef: 'discord:channel:message',
+    };
+
+    await runtime.resolve().visionIntake!.screenImage(picture);
+    const second = await runtime.resolve().visionIntake!.screenImage(picture);
+    const lines = written.mock.calls.map(([info]) => info as Record<string, unknown>);
+    written.mockRestore();
+
+    expect(second).toMatchObject({ withheld: false });
+    expect(lines).toContainEqual(expect.objectContaining({
+      message: 'CogSec observation dropped', purpose: 'image_ocr', envelopeId: second.envelopeId,
+    }));
+    expect(onFailClosedScreening).not.toHaveBeenCalled();
     await runtime.dispose();
   });
 
@@ -811,6 +853,7 @@ describe('composeGatewayIntakeScreeningRuntime in global shadow', () => {
       expect(onFailClosedScreening).toHaveBeenCalledExactlyOnceWith(
         undefined,
         expect.objectContaining({
+          stage: 'observation_failed',
           sourceClass: 'web_fetch',
           error: expect.stringContaining('exceeded its deadline'),
         }),

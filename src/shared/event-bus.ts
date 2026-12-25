@@ -1184,7 +1184,7 @@ export interface EventMap {
     reason: string;
   };
   'intake.screening.fail_closed': {
-    stage: 'escalation' | 'l3' | 'quarantine_hold';
+    stage: 'escalation' | 'l3' | 'quarantine_hold' | 'observation_dropped' | 'observation_failed';
     sourceClass: string;
     error: string;
     timestamp: number;

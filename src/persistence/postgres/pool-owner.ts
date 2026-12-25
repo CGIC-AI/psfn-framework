@@ -58,10 +58,10 @@ const activePostgresPoolOwners = new Set<PostgresPoolOwner>();
  * foreground reads and writes. Three gives that work a dedicated connection
  * plus two promptly available lanes while keeping a ten-companion,
  * two-authority fleet at a deterministic 60-connection ceiling for the shared
- * lane. Named lanes (today only the TurnRecord eligibility fence, capacity 8
- * per companion authority) sit on top of that ceiling and idle out when
- * unused; a holder that must keep a client across long asynchronous work
- * belongs on a named lane, never on the shared one.
+ * lane. Named lanes (the TurnRecord eligibility fence, capacity 8 per
+ * companion authority, and a few of one or two) sit on top of that ceiling and
+ * idle out when unused; a holder that must keep a client across long
+ * asynchronous work belongs on a named lane, never on the shared one.
  */
 const RUNTIME_POSTGRES_AUTHORITY_POOL_CAPACITY = 3;
 

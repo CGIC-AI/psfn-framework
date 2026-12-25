@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createPostgresPool } from '../postgres.js';
+import { createPostgresPool, PostgresPoolOwner, runWithPostgresPoolOwner } from '../postgres.js';
 import {
   startPostgresTestHarness,
   type PostgresTestHarness,
@@ -15,6 +15,7 @@ import type {
   ModelUsageGroupDimension,
 } from '../../shared/telemetry/model-usage.js';
 import { EventBus } from '../../shared/event-bus.js';
+import { createCompanionId } from '../../shared/routing/companion-id.js';
 import { SessionManager } from '../../core/session/manager.js';
 import { SessionStore } from '../sessions/store.js';
 import { TurnSupportRuntime } from '../../core/agent/substrate-agent/turn-support-runtime.js';
@@ -477,6 +478,72 @@ describe('PostgresModelUsageStore fleet token summary', () => {
       ]);
     } finally {
       await pool.end();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('answers a budget question while the alerts of several companions wait for their notifier', async () => {
+    if (!harness) throw new Error('Postgres test harness is unavailable');
+    const { databaseUrl } = await harness.createDatabase();
+    const companionIds = [1, 2, 3].map(n => createCompanionId(`${n}1111111-1111-4111-8111-111111111111`));
+    const nowMs = Date.parse('2026-08-20T16:00:00.000Z');
+    const answer = Promise.withResolvers<{ status: 'sent'; topic: string }>();
+    const waiting = Promise.withResolvers<void>();
+    const notify = vi.fn(async () => {
+      if (notify.mock.calls.length === 2) waiting.resolve();
+      return await answer.promise;
+    });
+    const owner = new PostgresPoolOwner('test');
+    try {
+      await runWithPostgresPoolOwner(owner, async () => {
+        const store = PostgresModelUsageStore.connect(databaseUrl, { fleetAggregation: true });
+        await store.waitUntilReady();
+        const handler = createModelBudgetThresholdAlertHandler({
+          notifier: fromPartial<NotificationPort>({ notify }),
+          companionName: 'PSFN',
+          companionId: companionIds[0]!,
+          alertStore: store,
+          recordDelivery: vi.fn(),
+        });
+        const alerts = companionIds.map(companionId => handler({
+          timestampMs: nowMs,
+          reason: 'daily_budget_exceeded',
+          purpose: 'chat',
+          provider: 'provider-a',
+          model: 'model-a',
+          service: 'gateway',
+          process: 'model-budget',
+          estimatedRequestCostUsd: 0.1,
+          enforcementEnabled: false,
+          companionId,
+          budget: {
+            dayKey: '2026-08-20',
+            monthKey: '2026-08',
+            dailySpentUsd: 5.1,
+            dailyLimitUsd: 5,
+            monthlySpentUsd: 80,
+            monthlyLimitUsd: 100,
+            dailyUnknownCostAttempts: 0,
+            monthlyUnknownCostAttempts: 0,
+          },
+        }));
+        await waiting.promise;
+
+        await expect(store.getModelBudgetSpend(nowMs, { companionId: companionIds[0]! }))
+          .resolves.toMatchObject({ dailyEstimatedCostUsd: 0 });
+
+        answer.resolve({ status: 'sent', topic: 'operator-alerts' });
+        await Promise.all(alerts);
+        for (const companionId of companionIds) {
+          expect(await store.listModelBudgetOperatorAlertEvidence({
+            companionId,
+            thresholdReason: 'daily_budget_exceeded',
+            windowKey: '2026-08-20',
+          })).toEqual([expect.objectContaining({ status: 'sent' })]);
+        }
+      });
+    } finally {
+      answer.resolve({ status: 'sent', topic: 'operator-alerts' });
+      await owner.close();
     }
   }, INTEGRATION_TIMEOUT_MS);
 });

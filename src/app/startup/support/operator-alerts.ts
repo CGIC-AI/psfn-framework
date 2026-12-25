@@ -11,6 +11,7 @@ import {
   modelBudgetOperatorAlertDedupeKey,
   type ModelBudgetOperatorAlertClaim,
   type ModelBudgetOperatorAlertClaimStorePort,
+  type ModelBudgetOperatorAlertIdentity,
 } from '../../../shared/contracts/model-budget-alert.js';
 
 const log = createComponentLogger('OperatorAlerts');
@@ -315,23 +316,21 @@ export function createModelBudgetThresholdAlertHandler(options: {
 }): (event: ModelBudgetThresholdEvent) => Promise<void> {
   const companionName = requireOperatorAlertCompanionName(options.companionName);
   const defaultCompanionId = createCompanionId(options.companionId, 'model budget alert companionId');
+  // Every model call over a limit raises this event for the rest of the day or month. The claim in the database
+  // decides who sends; these two spare it the question while this process knows the answer.
+  const sending = new Set<string>();
+  const deliveredWindows = new Map<string, string>();
 
-  return async (event) => {
+  /** Whether the alert of this window is delivered, now or before. */
+  const deliver = async (
+    event: ModelBudgetThresholdEvent,
+    identity: ModelBudgetOperatorAlertIdentity,
+    dedupeKey: string,
+  ): Promise<boolean> => {
     const alertSubject = event.companionId?.trim() || companionName;
-    const exactCompanionId = event.companionId
-      ? createCompanionId(event.companionId, 'model budget alert event.companionId')
-      : defaultCompanionId;
-    const windowKey = event.reason === 'daily_budget_exceeded'
-      ? event.budget.dayKey
-      : event.budget.monthKey;
-    const identity = {
-      companionId: exactCompanionId,
-      thresholdReason: event.reason,
-      windowKey,
-    };
-    const dedupeKey = modelBudgetOperatorAlertDedupeKey(identity);
+    const { windowKey } = identity;
     const claim = await options.alertStore.claimModelBudgetOperatorAlert(identity);
-    if (!claim) return;
+    if (!claim) return true;
 
     const periodLabel = event.reason === 'daily_budget_exceeded' ? 'daily' : 'monthly';
     const spent = event.reason === 'daily_budget_exceeded'
@@ -382,7 +381,7 @@ export function createModelBudgetThresholdAlertHandler(options: {
         dedupeKey,
         error: toErrorMessage(error),
       });
-      return;
+      return false;
     }
 
     const deliveryEvent: ModelBudgetAlertDeliveryEvent = {
@@ -396,6 +395,28 @@ export function createModelBudgetThresholdAlertHandler(options: {
     };
     await settleModelBudgetOperatorAlertClaim(claim, deliveryEvent);
     await options.recordDelivery(deliveryEvent);
+    return true;
+  };
+
+  return async (event) => {
+    const identity = {
+      companionId: event.companionId
+        ? createCompanionId(event.companionId, 'model budget alert event.companionId')
+        : defaultCompanionId,
+      thresholdReason: event.reason,
+      windowKey: event.reason === 'daily_budget_exceeded'
+        ? event.budget.dayKey
+        : event.budget.monthKey,
+    };
+    const dedupeKey = modelBudgetOperatorAlertDedupeKey(identity);
+    const limitKey = `${identity.companionId}:${identity.thresholdReason}`;
+    if (sending.has(dedupeKey) || deliveredWindows.get(limitKey) === identity.windowKey) return;
+    sending.add(dedupeKey);
+    try {
+      if (await deliver(event, identity, dedupeKey)) deliveredWindows.set(limitKey, identity.windowKey);
+    } finally {
+      sending.delete(dedupeKey);
+    }
   };
 }
 

@@ -63,6 +63,46 @@ function policy() {
 }
 
 describe('AutomataRunRegistry', () => {
+  it('never lets a hold and a settlement of one run id overlap', async () => {
+    const registry = await AutomataRunRegistry.hydrate({
+      redelivery: NO_AUTOMATA_REDELIVERY,
+      companionId: 'companion-a',
+      policy: policy(),
+      store: new InMemoryAutomataRunStore(),
+    });
+    const order: string[] = [];
+    let endSettlement!: () => void;
+    const settlement = registry.settleUnheldRun('run', async () => {
+      order.push('settling');
+      await new Promise<void>((resolve) => { endSettlement = resolve; });
+      order.push('settled');
+    });
+    const holds = Promise.all([registry.holdRun('run'), registry.holdRun('run')])
+      .then((releases) => { order.push('held'); return releases; });
+    await registry.settleUnheldRun('other-run', async () => { order.push('other run settled'); });
+    endSettlement();
+    await expect(settlement).resolves.toBe(true);
+    const [releaseFirst, releaseLast] = await holds;
+
+    // Neither owner waits for the holders, even if one never releases.
+    await expect(registry.settleUnheldRun('run', async () => {
+      throw new Error('store unavailable');
+    })).resolves.toBe(false);
+    await expect(registry.settleUnheldRun('run', async () => { order.push('left settlement'); }))
+      .resolves.toBe(false);
+    await releaseFirst();
+    expect(order).toEqual(['settling', 'other run settled', 'settled', 'held']);
+    // A settlement that fails here is logged: it is not the holder's failure.
+    await releaseLast();
+    expect(order.at(-1)).toBe('left settlement');
+
+    // A direct settlement still reports its failure, and leaves the run id free.
+    await expect(registry.settleUnheldRun('run', async () => {
+      throw new Error('store unavailable');
+    })).rejects.toThrow('store unavailable');
+    await (await registry.holdRun('run'))();
+  });
+
   it('keeps three companions independent across restart, including identical run ids and artifacts', async () => {
     const companionIds = ['companion-a', 'companion-b', 'companion-c'];
     const stores = companionIds.map(() => new InMemoryAutomataRunStore());

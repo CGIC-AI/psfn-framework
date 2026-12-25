@@ -78,6 +78,7 @@ import {
 } from './automata-bus-completion.js';
 import {
   createMemoryExtractionAutomataRunPort,
+  isBackgroundWorkOwnedRun,
   memoryExtractionTurnRunId,
   MEMORY_EXTRACTION_ORCHESTRATION_FAILURE,
   MEMORY_EXTRACTION_PREEMPTED_FAILURE,
@@ -233,10 +234,16 @@ export async function runExtractionOrchestration(
 ): Promise<MemoryExtractionOutputs> {
   let resolvedTurnId: TurnID | undefined = options.turnId;
   let automataRun: AutomataBusWorkerRun | null = null;
-  let releaseAutomataRun: (() => void) | undefined;
+  let releaseAutomataRun: (() => Promise<void>) | undefined;
   // 8fbwe: with neither a job nor an effect receipt behind it, nobody re-enters
   // the run this extraction opens, so it settles that run on every exit.
   const settlesOwnRun = !options.automataOwnerRunId && !options.assertEffectAllowed;
+  // aco4y: this extraction can also adopt a run that a job owns. A failed run
+  // cannot be resumed, so only a completion may close such a run from here. An
+  // interrupted or failed attempt leaves it to the job.
+  const adoptedJobRun = (run: AutomataBusWorkerRun): boolean => (
+    !options.automataOwnerRunId && isBackgroundWorkOwnedRun(run.binding.lineage)
+  );
   try {
     if (
       isTestingSessionId(options.channelId)
@@ -384,7 +391,9 @@ export async function runExtractionOrchestration(
       : null;
     if (automataBusEligible) {
       // A job of the same turn can finish while this extraction still runs.
-      if (settlesOwnRun) releaseAutomataRun = options.automataRunRegistry!.holdRun(automataRunId);
+      if (!options.automataOwnerRunId) {
+        releaseAutomataRun = await options.automataRunRegistry!.holdRun(automataRunId);
+      }
       // One governed lifecycle owns the durable run, the bounded briefing, the
       // read-only Bus tool, the terminal handoff, and terminalization.
       automataRun = await openAutomataBusWorkerRun({
@@ -643,7 +652,7 @@ export async function runExtractionOrchestration(
       // its receipt's retry. A run this extraction opened with neither owner
       // must not be left running behind the signal; a later extraction of the
       // same source opens a retry run from it.
-      if (automataRun && settlesOwnRun) {
+      if (automataRun && settlesOwnRun && !adoptedJobRun(automataRun)) {
         await automataRun.settle({
           lifecycleState: 'failed',
           outcome: 'blocked',
@@ -655,7 +664,7 @@ export async function runExtractionOrchestration(
       throw error;
     }
     let failure: unknown = error;
-    if (automataRun) {
+    if (automataRun && !adoptedJobRun(automataRun)) {
       try {
         await automataRun.settle({
           lifecycleState: 'failed',
@@ -693,7 +702,7 @@ export async function runExtractionOrchestration(
     });
     throw wrapped;
   } finally {
-    releaseAutomataRun?.();
+    await releaseAutomataRun?.();
   }
 }
 

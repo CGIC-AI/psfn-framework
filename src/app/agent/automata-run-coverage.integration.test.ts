@@ -156,6 +156,42 @@ async function extract(
   );
 }
 
+/** An owner-less compaction of the job's own turn: it names its run after the same request. */
+function compact(extractor: MemoryExtractor, { payload }: ExtractionJob): Promise<void> {
+  const { logicalSessionId, requestId } = payload.source;
+  return extractor.queueCompactionExtraction(
+    logicalSessionId,
+    entries(logicalSessionId, MEANINGFUL).map(entry => ({
+      ...entry,
+      metadata: buildSessionMetadataWithTurn(undefined, {
+        turnId: createTurnId(),
+        requestId,
+        role: entry.role,
+      }),
+    })),
+  );
+}
+
+function preemption(): Error {
+  return Object.assign(new Error('model call preempted'), { name: 'ModelCallPreemptedError' });
+}
+
+const JOB_ENDINGS = [
+  { endedBy: 'onCompleted', status: 'completed', statusReason: 'background_work_completed', failureReason: undefined },
+  { endedBy: 'onFailed', status: 'failed', statusReason: 'background_work_failed', failureReason: 'retry_exhausted' },
+  { endedBy: 'onExpiredTerminal', status: 'failed', statusReason: 'background_work_failed', failureReason: 'lease_expired' },
+] as const;
+
+async function endJob(
+  lifecycle: ReturnType<typeof createBackgroundWorkAutomataLifecycle>,
+  shared: ExtractionJob,
+  endedBy: typeof JOB_ENDINGS[number]['endedBy'],
+): Promise<void> {
+  if (endedBy === 'onCompleted') await lifecycle.onCompleted(shared);
+  else if (endedBy === 'onFailed') await lifecycle.onFailed({ ...shared, reasonCode: 'retry_exhausted' });
+  else await lifecycle.onExpiredTerminal({ job: shared.job, reasonCode: 'lease_expired' });
+}
+
 async function coverageOf(process: AutomataBusPostgresProcess, automatonClass: ProductionAutomataClassId) {
   const { coverage } = await process.snapshot();
   const view = coverage.classes.find(entry => entry.automatonClass === automatonClass);
@@ -284,22 +320,12 @@ describe('Automata coverage after background extraction jobs', () => {
       const lifecycle = createBackgroundWorkAutomataLifecycle(process.lifecycle);
       const { extractor, complete } = createExtractor(process);
       const shared = extractionJob('shared');
-      const { logicalSessionId, requestId } = shared.payload.source;
+      const { requestId } = shared.payload.source;
       complete.mockRejectedValue(
         Object.assign(new Error('model call preempted'), { name: 'ModelCallPreemptedError' }),
       );
       // The owner-less compaction names its run after the same request.
-      await expect(extractor.queueCompactionExtraction(
-        logicalSessionId,
-        entries(logicalSessionId, MEANINGFUL).map(entry => ({
-          ...entry,
-          metadata: buildSessionMetadataWithTurn(undefined, {
-            turnId: createTurnId(),
-            requestId,
-            role: entry.role,
-          }),
-        })),
-      )).rejects.toThrow('model call preempted');
+      await expect(compact(extractor, shared)).rejects.toThrow('model call preempted');
       expect(process.registry.getRun(requestId)).toMatchObject({
         status: 'failed',
         failureReason: 'interrupted_without_owner',
@@ -344,20 +370,10 @@ describe('Automata coverage after background extraction jobs', () => {
         const lifecycle = createBackgroundWorkAutomataLifecycle(process.lifecycle);
         const { extractor, complete } = createExtractor(process);
         const shared = extractionJob('concurrent');
-        const { logicalSessionId, requestId } = shared.payload.source;
+        const { requestId } = shared.payload.source;
         let answer!: (response: { content: string }) => void;
         complete.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
-        const compaction = extractor.queueCompactionExtraction(
-          logicalSessionId,
-          entries(logicalSessionId, MEANINGFUL).map(entry => ({
-            ...entry,
-            metadata: buildSessionMetadataWithTurn(undefined, {
-              turnId: createTurnId(),
-              requestId,
-              role: entry.role,
-            }),
-          })),
-        );
+        const compaction = compact(extractor, shared);
         await vi.waitFor(() => { expect(complete).toHaveBeenCalled(); });
 
         await lifecycle.onClaimed(shared);
@@ -373,9 +389,132 @@ describe('Automata coverage after background extraction jobs', () => {
           status: 'completed',
           statusReason: 'memory_extraction_completed',
         });
-        expect(process.registry.isRunHeld(requestId)).toBe(false);
         const handoffs = await terminalHandoffs(process, requestId);
         expect(handoffs.map(event => event.body.source)).toEqual([AUTOMATA_TERMINAL_HANDOFF_SOURCE]);
+      } finally {
+        await process.close();
+      }
+    },
+    INTEGRATION_TIMEOUT_MS,
+  );
+
+  it.each([
+    { name: 'preempted', error: preemption },
+    { name: 'errored', error: () => new Error('provider broke') },
+  ])('lets a job resume its run after a compaction that adopted it ended ($name)', async ({ name, error }) => {
+    const process = await startAutomataBusPostgresProcess({
+      databaseUrl: await createAutomataBusTestDatabase(harness),
+      companionId: COMPANION_ID,
+    });
+    try {
+      const lifecycle = createBackgroundWorkAutomataLifecycle(process.lifecycle);
+      const { extractor, complete } = createExtractor(process);
+      const shared = extractionJob(`adopted-${name}`);
+      const { requestId } = shared.payload.source;
+      complete.mockRejectedValueOnce(preemption());
+      await lifecycle.onClaimed(shared);
+      await expect(extract(extractor, shared, MEANINGFUL)).rejects.toThrow('model call preempted');
+
+      complete.mockRejectedValueOnce(error());
+      await expect(compact(extractor, shared)).rejects.toThrow();
+      expect(complete).toHaveBeenCalledTimes(2);
+      expect(process.registry.getRun(requestId)).toMatchObject({
+        workerId: `background-work:job-adopted-${name}`,
+        status: 'running',
+      });
+      expect(await terminalHandoffs(process, requestId)).toEqual([]);
+
+      await lifecycle.onClaimed(shared);
+      await extract(extractor, shared, MEANINGFUL);
+      await lifecycle.onCompleted(shared);
+      expect(complete).toHaveBeenCalledTimes(3);
+      expect(process.registry.getRun(requestId)).toMatchObject({
+        status: 'completed',
+        statusReason: 'memory_extraction_completed',
+      });
+      expect(await terminalHandoffs(process, requestId)).toHaveLength(1);
+    } finally {
+      await process.close();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it.each(JOB_ENDINGS)(
+    'closes the run of a job that ended while a compaction later interrupted was working on it ($endedBy)',
+    async ({ endedBy, status, statusReason, failureReason }) => {
+      const process = await startAutomataBusPostgresProcess({
+        databaseUrl: await createAutomataBusTestDatabase(harness),
+        companionId: COMPANION_ID,
+      });
+      try {
+        const lifecycle = createBackgroundWorkAutomataLifecycle(process.lifecycle);
+        const { extractor, complete } = createExtractor(process);
+        const shared = extractionJob(`ended-${endedBy}`);
+        const { requestId } = shared.payload.source;
+        complete.mockRejectedValueOnce(preemption());
+        await lifecycle.onClaimed(shared);
+        await expect(extract(extractor, shared, MEANINGFUL)).rejects.toThrow('model call preempted');
+
+        let interrupt!: (error: Error) => void;
+        complete.mockReturnValueOnce(new Promise((_resolve, reject) => { interrupt = reject; }));
+        const compaction = compact(extractor, shared);
+        await vi.waitFor(() => { expect(complete).toHaveBeenCalledTimes(2); });
+        await endJob(lifecycle, shared, endedBy);
+        expect(process.registry.getRun(requestId)?.status).toBe('running');
+
+        interrupt(preemption());
+        await expect(compaction).rejects.toThrow('model call preempted');
+        const run = process.registry.getRun(requestId);
+        expect(run).toMatchObject({ status, statusReason });
+        expect(run?.failureReason).toBe(failureReason);
+        expect(await terminalHandoffs(process, requestId)).toHaveLength(1);
+      } finally {
+        await process.close();
+      }
+    },
+    INTEGRATION_TIMEOUT_MS,
+  );
+
+  it.each(JOB_ENDINGS)(
+    'keeps a compaction from adopting a run while its job is settling it ($endedBy)',
+    async ({ endedBy, status, statusReason, failureReason }) => {
+      const process = await startAutomataBusPostgresProcess({
+        databaseUrl: await createAutomataBusTestDatabase(harness),
+        companionId: COMPANION_ID,
+      });
+      try {
+        const lifecycle = createBackgroundWorkAutomataLifecycle(process.lifecycle);
+        const { extractor, complete } = createExtractor(process);
+        const shared = extractionJob(`settling-${endedBy}`);
+        const { requestId } = shared.payload.source;
+        complete.mockRejectedValueOnce(preemption());
+        await lifecycle.onClaimed(shared);
+        await expect(extract(extractor, shared, MEANINGFUL)).rejects.toThrow('model call preempted');
+        complete.mockClear();
+
+        const terminal = process.lifecycle.terminal!;
+        const recordTerminalHandoff = terminal.recordTerminalHandoff.bind(terminal);
+        let letHandoffThrough!: () => void;
+        const handoffGate = new Promise<void>((resolve) => { letHandoffThrough = resolve; });
+        const record = vi.spyOn(terminal, 'recordTerminalHandoff').mockImplementationOnce(async (input) => {
+          await handoffGate;
+          return await recordTerminalHandoff(input);
+        });
+        const ending = endJob(lifecycle, shared, endedBy);
+        await vi.waitFor(() => { expect(record).toHaveBeenCalledOnce(); });
+
+        const compaction = compact(extractor, shared).then(() => 'resolved', () => 'rejected');
+        const spentCall = await vi.waitFor(() => { expect(complete).toHaveBeenCalled(); }, { timeout: 1_500 })
+          .then(() => true, () => false);
+        letHandoffThrough();
+        await ending;
+        // The compaction finds the run already closed, before it spends a model call.
+        expect(await compaction).toBe(status === 'completed' ? 'resolved' : 'rejected');
+        expect(spentCall).toBe(false);
+        expect(complete).not.toHaveBeenCalled();
+        const run = process.registry.getRun(requestId);
+        expect(run).toMatchObject({ status, statusReason });
+        expect(run?.failureReason).toBe(failureReason);
+        expect(await terminalHandoffs(process, requestId)).toHaveLength(1);
       } finally {
         await process.close();
       }

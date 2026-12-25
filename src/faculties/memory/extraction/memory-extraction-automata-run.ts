@@ -88,7 +88,7 @@ export interface MemoryExtractionAutomataOwner {
   automataOwnerBinding?: MemoryExtractionOwnerBinding;
 }
 
-function isBackgroundWorkOwnedRun(run: AutomataRunRecord): boolean {
+export function isBackgroundWorkOwnedRun(run: Pick<AutomataRunRecord, 'workerId'>): boolean {
   return run.workerId.startsWith('background-work:');
 }
 

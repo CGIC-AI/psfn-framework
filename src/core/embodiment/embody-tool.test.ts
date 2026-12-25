@@ -150,7 +150,8 @@ describe('embody tool', () => {
 
   // She may be in a room or with somebody else, so the answer says nothing more about the screens of other people.
   it.each<[string, number, string]>([
-    ['no screen', 0, 'No screen that shows you was connected at that moment, so nobody could see it.'],
+    // The device she speaks from may show her all the same: not every one follows her tool.
+    ['no screen', 0, 'No screen that follows embody was connected at that moment, so nobody could see it.'],
     ['one screen', 1, 'One screen that shows you was connected at that moment.'],
     ['several screens', 2, '2 screens that show you were connected at that moment.'],
   ])('says honestly that there was %s', async (_case, connected, sentence) => {

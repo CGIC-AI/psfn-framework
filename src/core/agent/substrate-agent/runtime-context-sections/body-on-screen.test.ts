@@ -90,6 +90,24 @@ describe('what she reads about her body on a screen', () => {
     expect(block(onPage({ shot }))).toContain(`\nIn the picture: ${said}\n`);
   });
 
+  it('does not say that she can raise her hands into a still picture', () => {
+    expect(block(onPage({ shot: 'bust', drawn: 'still' })))
+      .toContain('\nIn the picture: you, down to your chest. Your face and ears show, your hands and tail do not.\n');
+  });
+
+  // Nobody knows whether such a figure has ears that show, or a tail.
+  it.each<[CompanionScreen['shot'], string]>([
+    ['face', 'its head and shoulders.'],
+    ['bust', 'the figure, down to its chest.'],
+    ['half', 'the figure, down to its hips.'],
+    ['knees', 'the figure, down to its knees.'],
+    ['full', 'the whole figure, down to its feet.'],
+  ])('says of a model that somebody opened only how far a %s shot reaches', (shot, said) => {
+    for (const drawn of ['moving', 'still'] as const) {
+      expect(block(onPage({ shot, figure: 'file', drawn }))).toContain(`\nIn the picture: ${said}\n`);
+    }
+  });
+
   it.each<[Partial<CompanionScreen>, string]>([
     [{ backdrop: 'apartment', light: 'night' }, 'a picture of an apartment, in the light of night'],
     [{ backdrop: 'studio', light: 'sunset' }, 'a picture of a studio, in the light of sunset'],

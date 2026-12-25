@@ -21,6 +21,16 @@ const IN_THE_PICTURE: Readonly<Record<CompanionScreen['shot'], string>> = {
   knees: 'you, down to your knees. Your hands show, and most of your tail.',
   full: 'all of you, down to your feet.',
 };
+const STILL_BUST = 'you, down to your chest. Your face and ears show, your hands and tail do not.';
+
+/** Nobody knows whether such a figure has ears that show, or a tail. */
+const MODEL_IN_THE_PICTURE: Readonly<Record<CompanionScreen['shot'], string>> = {
+  face: 'its head and shoulders.',
+  bust: 'the figure, down to its chest.',
+  half: 'the figure, down to its hips.',
+  knees: 'the figure, down to its knees.',
+  full: 'the whole figure, down to its feet.',
+};
 
 const BEHIND_HER: Readonly<Record<CompanionScreen['backdrop'], string>> = {
   apartment: 'a picture of an apartment',
@@ -67,7 +77,14 @@ export function isHerBodyShown(message: RoutedMessage): boolean {
     .some(capability => capability === 'avatar' || capability === 'avatar_expression' || capability === 'avatar_action');
 }
 
-function describePage({ form, shot, backdrop, light, figure, drawn }: CompanionScreen): string[] {
+function describeShot({ shot, figure, drawn }: CompanionScreen): string {
+  if (figure === 'file') return MODEL_IN_THE_PICTURE[shot];
+  // She cannot raise her hands into a still picture.
+  return drawn === 'still' && shot === 'bust' ? STILL_BUST : IN_THE_PICTURE[shot];
+}
+
+function describePage(screen: CompanionScreen): string[] {
+  const { form, backdrop, light, figure, drawn } = screen;
   return [
     `Your body is on a screen right now: the Participant's ${form}. It travels with them, so you do not know where they are unless they tell you.`,
     ...(figure === 'file'
@@ -77,7 +94,7 @@ function describePage({ form, shot, backdrop, light, figure, drawn }: CompanionS
       ? [`The Participant asked for a still picture: only ${figure === 'file' ? 'its face' : 'your face, the pose of your ears and tail'}, the backdrop and the light change there.`
         + `${figure === 'file' ? '' : ' A twitch, sway, swish or wag does not show.'}`]
       : []),
-    `In the picture: ${IN_THE_PICTURE[shot]}`,
+    `In the picture: ${describeShot(screen)}`,
     `Behind you: ${BEHIND_HER[backdrop]}, in the light of ${light}. It is only a picture, not the place where you are.`,
   ];
 }

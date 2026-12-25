@@ -73,15 +73,16 @@ describe('an API turn while the companion is in another session', () => {
   });
 
   it('finds the turn in the active session when it looks itself up by its own channel', async () => {
-    captureWire({ reply: () => ({ content: 'Good evening.', promptTokens: 3, completionTokens: 1 }) });
+    const reply = 'Can you remind me which thread we were in?';
+    captureWire({ reply: () => ({ content: reply, promptTokens: 3, completionTokens: 1 }) });
     const harness = start();
-    // The coherence monitor looks back over the conversation when a turn ends.
+    // The coherence monitor looks back over the conversation when a turn ends with a sign of confusion.
     const lookBack = vi.spyOn(harness.sessionManager, 'getRecentSessionEntries');
 
     await chat(harness, [{ role: 'user', content: 'current question' }]);
 
     expect(lookBack.mock.calls.map(([channel]) => channel)).toEqual([PHYSICAL]);
     expect(lookBack.mock.results[0]?.value.map((entry: { content: string }) => entry.content))
-      .toEqual(['current question', 'Good evening.']);
+      .toEqual(['current question', reply]);
   });
 });

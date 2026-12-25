@@ -165,6 +165,8 @@ export function installContextCoherenceMonitor(options: ContextCoherenceMonitorO
     const requestId = correlation.requestId ?? payload.response.metadata.requestId;
     const pending = requestId ? pendingMissingTurns.get(requestId) : undefined;
     if (requestId) pendingMissingTurns.delete(requestId);
+    const detected = detectTurnSignals(payload);
+    if (detected.length === 0) return;
     const entries = options.getRecentSessionEntries(payload.message.channelId, 24);
     const activeConcerns = payload.response.metadata.internalState?.attention.activeConcerns;
     const context = deriveContextCoherenceSessionContext(
@@ -172,7 +174,6 @@ export function installContextCoherenceMonitor(options: ContextCoherenceMonitorO
       payload.message.timestamp.getTime(),
       Array.isArray(activeConcerns) ? activeConcerns.length : null,
     );
-    const detected = detectTurnSignals(payload);
 
     for (const signal of detected) {
       const event: ContextCoherenceEvent = {

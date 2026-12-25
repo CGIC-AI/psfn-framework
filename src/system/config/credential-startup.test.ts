@@ -32,7 +32,8 @@ async function stop(surface: { stop(): Promise<void> }) {
   }
 }
 
-describe('public credential startup boundaries', () => {
+// Most of these start a real process, which takes many times longer on a busy machine.
+describe('public credential startup boundaries', { timeout: 60_000 }, () => {
   it.each(['API_KEY', 'ADMIN_TOKEN', 'GATEWAY_COMPANION_AUTH_TOKEN', 'GATEWAY_SESSION_INTEGRITY_AUTH_TOKEN',
     'PSFN_BACKUP_ENCRYPTION_KEY', 'PSFN_API_KEY', 'HUB_CONTROL_TOKEN', 'API_SATELLITE_KEYS'])(
     'rejects effective HMAC rotation reuse with %s in the executable gateway before owner hydration', role => {

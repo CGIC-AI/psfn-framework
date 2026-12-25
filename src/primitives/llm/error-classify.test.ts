@@ -95,6 +95,29 @@ describe('classifyLLMError', () => {
     expect(result.statusCode).toBe(500);
   });
 
+  it.each([
+    '402 This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, but can only afford 1200.',
+    '402: {"message":"This request requires more credits, or fewer max_tokens.","code":402}',
+    '402 status code (no body)',
+  ])('recognises a lack of credit in a library error without a status field: %s', (message) => {
+    expect(classifyLLMError(new Error(message))).toEqual({
+      category: 'payment_required',
+      retryable: false,
+      statusCode: 402,
+    });
+  });
+
+  it.each([
+    '400 something else entirely',
+    '413 status code (no body)',
+    '422 status code (no body)',
+    '503 upstream unavailable',
+    'the body of the answer names 402 somewhere',
+    '4020 status code (no body)',
+  ])('leaves every other text without a status field to the next candidate: %s', (message) => {
+    expect(classifyLLMError(new Error(message))).toEqual({ category: 'unknown', retryable: true });
+  });
+
   it('classifies timeout errors as retryable', () => {
     const error = Object.assign(new Error('request timed out'), {
       code: 'ETIMEDOUT',

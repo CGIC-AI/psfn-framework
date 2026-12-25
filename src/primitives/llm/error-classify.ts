@@ -138,6 +138,16 @@ function getStatusCode(error: ErrorLike): number | undefined {
   return undefined;
 }
 
+// pi-ai composes provider failures with the HTTP status FIRST ("403 ..."); the
+// stream path surfaces that raw text without a structured status. Anchored, so
+// a status-looking number elsewhere in a provider body is never read as one.
+const LEADING_PROVIDER_STATUS = /^\s*([1-5]\d{2})\b/u;
+
+function readLeadingStatus(message: string): number | undefined {
+  const digits = LEADING_PROVIDER_STATUS.exec(message)?.[1];
+  return digits === undefined ? undefined : Number(digits);
+}
+
 function includesAny(haystack: string, needles: readonly string[]): boolean {
   return needles.some((needle) => haystack.includes(needle));
 }
@@ -196,11 +206,15 @@ export function classifyLLMError(error: unknown): LLMErrorClassification {
     return { category: 'context_overflow', retryable: false, ...(statusCode !== undefined ? { statusCode } : {}) };
   }
 
-  if (statusCode === 402 || includesAny(text, PAYMENT_REQUIRED_PATTERNS)) {
+  // 402 is the only status read from the text here: it means the same whatever
+  // the provider writes after it. Reading a 400 would end the chain as a context
+  // overflow, and reading a 429 would cool the model down.
+  const paymentStatus = statusCode ?? readLeadingStatus(err.message);
+  if (paymentStatus === 402 || includesAny(text, PAYMENT_REQUIRED_PATTERNS)) {
     return {
       category: 'payment_required',
       retryable: false,
-      ...(statusCode !== undefined ? { statusCode } : {}),
+      ...(paymentStatus !== undefined ? { statusCode: paymentStatus } : {}),
     };
   }
 
@@ -232,11 +246,6 @@ export function classifyLLMError(error: unknown): LLMErrorClassification {
   return { category: 'unknown', retryable: true, ...(statusCode !== undefined ? { statusCode } : {}) };
 }
 
-// pi-ai composes provider failures with the HTTP status FIRST ("403 ..."); the
-// stream path surfaces that raw text without a structured status. Anchored, so
-// a status-looking number elsewhere in a provider body is never read as one.
-const LEADING_PROVIDER_STATUS = /^\s*([1-5]\d{2})\b/u;
-
 // A 403 is not always about the key: OpenRouter answers 403 when a moderated
 // model flags the INPUT. That is a property of one request, not of the slot.
 const CONTENT_MODERATION_PATTERNS = [
@@ -258,8 +267,7 @@ interface CredentialRejection {
  */
 export function credentialRejection(error: unknown): CredentialRejection | undefined {
   const err = toError(error);
-  const statusCode = getStatusCode(err as ErrorLike)
-    ?? Number(LEADING_PROVIDER_STATUS.exec(err.message)?.[1] ?? Number.NaN);
+  const statusCode = getStatusCode(err as ErrorLike) ?? readLeadingStatus(err.message);
   if (statusCode !== 401 && statusCode !== 403) return undefined;
   if (includesAny(err.message.toLowerCase(), CONTENT_MODERATION_PATTERNS)) return undefined;
   // A 403 whose text names a rate limit, payment, or context problem is that

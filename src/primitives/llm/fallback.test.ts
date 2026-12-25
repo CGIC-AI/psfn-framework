@@ -171,6 +171,26 @@ describe('FallbackRunner', () => {
     expect(execute).toHaveBeenCalledTimes(1);
   });
 
+  it('treats a lack of credit that a stream reports as text only like one with a status', async () => {
+    const runner = new FallbackRunner({ rateLimitCooldownMs: 1000, now: () => 0 });
+    const seen: string[] = [];
+
+    await expect((async () => {
+      for await (const _event of runner.runStream(
+        'chat',
+        [chatPrimary, chatFallback],
+        (candidate) => (async function* execute() {
+          seen.push(candidate.model);
+          throw new Error('402 This request requires more credits, or fewer max_tokens.');
+        })(),
+      )) {
+        // no-op
+      }
+    })()).rejects.toThrow(/requires more credits/);
+
+    expect(seen).toEqual([chatPrimary.model]);
+  });
+
   it('streams through the next candidate after a pre-output failure', async () => {
     const runner = new FallbackRunner({ rateLimitCooldownMs: 1000, now: () => 0 });
     const seen: string[] = [];

@@ -9,11 +9,13 @@ const BUILD_ASSET_PREFIX = '/_app/';
 const SHARED_ASSET_PREFIX = '/_app/';
 const MIME_TYPES: Readonly<Record<string, string>> = Object.freeze({
   '.css': 'text/css',
+  '.glb': 'model/gltf-binary',
   '.js': 'text/javascript',
   '.json': 'application/json',
   '.map': 'application/json',
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
+  '.webp': 'image/webp',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
 });

@@ -67,7 +67,8 @@ export function companionServiceWorker(): Plugin {
         ? `${configuredRevision}-${bundleHash}`
         : bundleHash;
       const assetUrls = Object.keys(bundle)
-        .filter((fileName) => fileName.startsWith('assets/') && !fileName.endsWith('.map'))
+        // Pictures and shapes of a room are fetched when somebody first sees it; the browser keeps them itself.
+        .filter((fileName) => fileName.startsWith('assets/') && !/\.(?:map|glb|webp)$/u.test(fileName))
         .sort()
         .map((fileName) => `${APP_SCOPE}${fileName}`);
       const precacheUrls = [...STATIC_APP_SHELL, ...assetUrls];

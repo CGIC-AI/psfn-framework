@@ -3,7 +3,7 @@ import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embo
 import { showAvatar } from '../lib/embodiment/avatar-source.js';
 import type { BodyRegion, EmbodimentStage, TurnState } from '../lib/embodiment/index.js';
 import { AvatarModelError } from '../lib/embodiment/model-file.js';
-import type { StageScene } from '../lib/embodiment/scene.js';
+import { BACKDROP_NAMES, type StageScene } from '../lib/embodiment/scene.js';
 import type { TouchStimulusKind } from '../lib/touch-interactions.js';
 import { TOUCH_REACTIONS } from '../lib/touch-reactions.js';
 import { StageControls } from './stage-controls.js';
@@ -16,7 +16,7 @@ type Status = { readonly phase: 'loading'; readonly percent: number }
 
 /** Her body on the page: loads the stage when it is needed and hands on what the conversation knows. */
 export function CompanionStage({
-  avatar, label, active, animated, scene, turn, movements, touch, voice, onScene, onShown, onTouch, onOtherAppearance,
+  avatar, label, active, animated, scene, picture, turn, movements, touch, voice, onScene, onPicture, onShown, onTouch, onOtherAppearance,
 }: {
   /** Her own avatar, or a file chosen on this device. */
   avatar: OwnAvatar | File;
@@ -24,6 +24,8 @@ export function CompanionStage({
   active: boolean;
   animated: boolean;
   scene: StageScene;
+  /** The person's own picture for behind her; undefined while it is looked for. */
+  picture: Blob | null | undefined;
   turn: TurnState;
   /** What the gateway says her body does, in the order it came. */
   movements: readonly EmbodimentActionPayload[];
@@ -31,6 +33,8 @@ export function CompanionStage({
   touch: { readonly kind: TouchStimulusKind } | null;
   voice: AnalyserNode | null;
   onScene: (change: Partial<StageScene>) => void;
+  /** A file to put behind her; fails when it is no picture. */
+  onPicture: (file: File) => Promise<void>;
   /** Whether somebody can see her here now. */
   onShown: (shown: boolean) => void;
   /** Returns true to keep the stroke; otherwise it turns the view. */
@@ -43,7 +47,9 @@ export function CompanionStage({
   const [stage, setStage] = useState<EmbodimentStage | null>(null);
   const [status, setStatus] = useState<Status>({ phase: 'loading', percent: 0 });
   const [attempt, setAttempt] = useState(0);
-  const { shot, quality } = scene;
+  const [problem, setProblem] = useState<string | null>(null);
+  const { shot, backdrop, light, look, quality } = scene;
+  const own = backdrop === 'picture' ? picture : null;
 
   useEffect(() => {
     const life = new AbortController();
@@ -70,6 +76,7 @@ export function CompanionStage({
     import('../lib/embodiment/index.js').then(async ({ createEmbodimentStage }) => {
       if (life.signal.aborted) return;
       created = createEmbodimentStage(canvas, {
+        quality,
         onTouch: (region, event) => onTouchRef.current(region, event),
         onInterrupted: (now) => {
           interrupted = now;
@@ -78,8 +85,8 @@ export function CompanionStage({
         onFailed: fail,
       });
       setStage(created);
-      if (avatar instanceof File) await created.load({ data: avatar, deviceClass: created.deviceClass(quality) }, life.signal);
-      else await showAvatar(created, avatar.source, avatar.manifest, { quality, signal: life.signal, onProgress: progress });
+      if (avatar instanceof File) await created.load({ data: avatar }, life.signal);
+      else await showAvatar(created, avatar.source, avatar.manifest, { signal: life.signal, onProgress: progress });
       shown = true;
       if (!interrupted) report({ phase: 'ready' });
     }).catch(fail);
@@ -95,6 +102,18 @@ export function CompanionStage({
     frameRef.current?.querySelector('canvas')?.setAttribute('aria-label',
       `${label} in 3D. Drag to look around, pinch or scroll to come closer. Arrow keys, plus and minus do the same.`);
   }, [label, stage]);
+  useEffect(() => { stage?.setLight(light); }, [stage, light]);
+  useEffect(() => { stage?.setLook(look); }, [stage, look]);
+  useEffect(() => {
+    if (!stage || own === undefined) return;
+    let current = true;
+    setProblem(null);
+    // What stood there before stays when the new one cannot be shown.
+    stage.setBackdrop(backdrop, own ?? undefined).catch(() => {
+      if (current) setProblem(`${BACKDROP_NAMES[backdrop]} could not be loaded. Try again in a moment.`);
+    });
+    return () => { current = false; };
+  }, [stage, backdrop, own]);
   useEffect(() => { stage?.setTurn(turn); }, [stage, turn]);
   useEffect(() => { stage?.setSpeech(voice); }, [stage, voice]);
   useEffect(() => { stage?.setPaused(!active); }, [stage, active]);
@@ -149,7 +168,14 @@ export function CompanionStage({
           </div>
         </div>
       )}
-      {ready && <StageControls shot={shot} onShot={(next) => { if (next === shot) stage?.resetView(); else onScene({ shot: next }); }} />}
+      {ready && (
+        <StageControls scene={scene} hasPicture={Boolean(picture)} problem={problem} onScene={onScene}
+          onShot={(next) => { if (next === shot) stage?.resetView(); else onScene({ shot: next }); }}
+          onPicture={(file) => {
+            setProblem(null);
+            onPicture(file).catch(() => { setProblem('This file could not be read as a picture.'); });
+          }} />
+      )}
     </section>
   );
 }

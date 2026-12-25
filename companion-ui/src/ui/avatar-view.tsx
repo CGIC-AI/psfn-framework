@@ -64,10 +64,14 @@ export interface BodyInputs {
   /** Her own avatar, or a file from this device. */
   readonly avatar: OwnAvatar | File | null;
   readonly scene: StageScene;
+  /** The person's own picture for behind her; undefined while it is looked for. */
+  readonly picture: Blob | null | undefined;
   readonly turn: TurnState;
   readonly movements: readonly EmbodimentActionPayload[];
   readonly voice: AnalyserNode | null;
   readonly onScene: (change: Partial<StageScene>) => void;
+  /** A file to put behind her; fails when it is no picture. */
+  readonly onPicture: (file: File) => Promise<void>;
   /** Told whenever she comes into sight here or leaves it. */
   readonly onShown: (shown: boolean) => void;
 }
@@ -284,10 +288,10 @@ export function AvatarView({
             />
           </span>
         </div> : body && avatar ? opened && (
-          <CompanionStage avatar={avatar} label={label} active={active} animated={animated} scene={body.scene}
+          <CompanionStage avatar={avatar} label={label} active={active} animated={animated} scene={body.scene} picture={body.picture}
             turn={body.turn} movements={body.movements}
             touch={reaction} voice={body.voice}
-            onScene={body.onScene} onShown={body.onShown} onTouch={touchBody} onOtherAppearance={onChooseAppearance} />
+            onScene={body.onScene} onPicture={body.onPicture} onShown={body.onShown} onTouch={touchBody} onOtherAppearance={onChooseAppearance} />
         ) : (
           <div className="avatar-no-model">
             <span className="avatar-initial" aria-hidden>{label.trim().charAt(0).toUpperCase()}</span>

@@ -4,8 +4,11 @@
   import type { EmbodimentStage } from '$companion/embodiment/index.js';
   import { STAGE_SHOTS } from '$companion/embodiment/framing.js';
   import { AvatarModelError } from '$companion/embodiment/model-file.js';
-  import { FIGURE_PATH, FIRST_SCENE, SHOT_BUTTONS } from '$companion/embodiment/scene.js';
+  import {
+    BACKDROP_NAMES, FIGURE_PATH, FIRST_SCENE, isBright, LIGHT_NAMES, LOOK_NAMES, SHOT_BUTTONS, STAGE_LIGHTS, STAGE_LOOKS,
+  } from '$companion/embodiment/scene.js';
   import { openWithFleetSession } from '$companion/fleet-session.js';
+  import { EMBODIMENT_BACKDROPS } from '../../../../src/shared/contracts/embodiment-action.js';
   import type { PresenceView } from './presence-session';
 
   interface Props {
@@ -28,7 +31,10 @@
   let status = $state.raw<Status>({ phase: 'loading', percent: 0 });
   let attempt = $state(0);
   let pageVisible = $state(document.visibilityState === 'visible');
-  let shot = $state(FIRST_SCENE.shot);
+  let scene = $state({ ...FIRST_SCENE });
+  /** What she chose herself and this page has followed. */
+  const followed = new Set<string>();
+  const { shot, backdrop, light, look } = $derived(scene);
   const ready = $derived(status.phase === 'ready');
 
   $effect(() => {
@@ -105,8 +111,21 @@
   $effect(() => { stage?.setSpeech(voice); });
   // The subtitles lie over the lower part of the picture.
   $effect(() => { stage?.setShot(shot, { top: 0, bottom: 0.12 }); });
+  $effect(() => { stage?.setLight(light); });
+  $effect(() => { stage?.setLook(look); });
+  // What stood there before stays when a room cannot be loaded.
+  $effect(() => { stage?.setBackdrop(backdrop).catch(() => undefined); });
   // The stage ignores what it has acted out before.
   $effect(() => { if (ready) for (const movement of movements) stage?.act(movement); });
+  // Her own choice of the room and the light counts like one made here: the newest one holds.
+  $effect(() => {
+    for (const movement of movements) {
+      if (followed.has(movement.id)) continue;
+      followed.add(movement.id);
+      if (movement.backdrop) scene.backdrop = movement.backdrop;
+      if (movement.light) scene.light = movement.light;
+    }
+  });
   $effect(() => {
     if (!stage) return;
     const lessMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -124,7 +143,7 @@
 
 <svelte:document onvisibilitychange={() => { pageVisible = document.visibilityState === 'visible'; }} />
 
-<div class="presence-stage" data-stage={status.phase}>
+<div class="presence-stage" class:bright={isBright({ backdrop, light })} data-stage={status.phase}>
   <div class="presence-canvas" bind:this={frame}></div>
   {#if status.phase === 'loading'}
     <div class="presence-stage-notice" role="status">
@@ -149,13 +168,24 @@
         {@const { label: name, filled } = SHOT_BUTTONS[choice]}
         <!-- The shot she is in already brings a turned camera back. -->
         <button type="button" aria-label={name} title={name} aria-pressed={choice === shot}
-          onclick={() => { if (choice === shot) stage?.resetView(); else shot = choice; }}>
+          onclick={() => { if (choice === shot) stage?.resetView(); else scene.shot = choice; }}>
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d={FIGURE_PATH} opacity="0.32" />
             <svg width="24" height={filled} viewBox="0 0 24 {filled}"><path d={FIGURE_PATH} /></svg>
           </svg>
         </button>
       {/each}
+    </div>
+    <div class="presence-place" role="group" aria-label="Room and light">
+      <select aria-label="Room" bind:value={scene.backdrop}>
+        {#each EMBODIMENT_BACKDROPS as word (word)}<option value={word}>{BACKDROP_NAMES[word]}</option>{/each}
+      </select>
+      <select aria-label="Light" bind:value={scene.light}>
+        {#each STAGE_LIGHTS as word (word)}<option value={word}>{LIGHT_NAMES[word]}</option>{/each}
+      </select>
+      <select aria-label="Look" bind:value={scene.look}>
+        {#each STAGE_LOOKS as word (word)}<option value={word}>{LOOK_NAMES[word]}</option>{/each}
+      </select>
     </div>
   {/if}
 </div>
@@ -167,10 +197,24 @@
     inset: 0;
   }
 
-  /* The wall of her studio, so that nothing flashes when the picture arrives. */
+  /* The wall behind her, so that nothing flashes when the picture arrives. What lies over her is glass of the same tone. */
   .presence-stage {
+    --stage-quiet: rgb(246 241 231 / 0.76);
+    --stage-glass: rgb(26 28 35 / 0.52);
+    --stage-line: rgb(255 255 255 / 0.2);
+    --stage-hover: rgb(255 255 255 / 0.1);
+    --stage-pressed: rgb(255 255 255 / 0.2);
     background: radial-gradient(ellipse 50% 50% at 50% 42%, #4c505c, #22252d);
     color: #f6f1e7;
+  }
+  .presence-stage.bright {
+    --stage-quiet: rgb(44 40 34 / 0.8);
+    --stage-glass: rgb(255 253 249 / 0.68);
+    --stage-line: rgb(255 255 255 / 0.8);
+    --stage-hover: rgb(44 40 34 / 0.08);
+    --stage-pressed: rgb(201 163 90 / 0.38);
+    background: linear-gradient(#e6e3de, #dcd6cd);
+    color: #2c2822;
   }
 
   .presence-canvas :global(canvas) {
@@ -211,9 +255,9 @@
     right: 0.75rem;
     display: grid;
     gap: 2px;
-    border: 1px solid rgb(255 255 255 / 0.2);
+    border: 1px solid var(--stage-line);
     border-radius: 999px;
-    background: rgb(26 28 35 / 0.52);
+    background: var(--stage-glass);
     padding: 3px;
     backdrop-filter: blur(16px);
   }
@@ -223,12 +267,32 @@
     height: 2.5rem;
     place-items: center;
     border-radius: 50%;
-    color: rgb(246 241 231 / 0.72);
+    color: var(--stage-quiet);
   }
-  .presence-shots button:hover { background: rgb(255 255 255 / 0.1); }
-  .presence-shots button[aria-pressed='true'] { background: rgb(255 255 255 / 0.2); color: #fff; }
+  .presence-shots button:hover { background: var(--stage-hover); }
+  .presence-shots button[aria-pressed='true'] { background: var(--stage-pressed); color: inherit; }
   .presence-shots button:focus-visible { outline: 2px solid var(--color-gold-500); outline-offset: 1px; }
   .presence-shots button > svg { width: 1.6rem; height: 1.6rem; }
+
+  .presence-place {
+    position: absolute;
+    top: 0.75rem;
+    left: 0.75rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    max-width: calc(100% - 5rem);
+  }
+  .presence-place select {
+    border: 1px solid var(--stage-line);
+    border-radius: 999px;
+    background: var(--stage-glass);
+    padding: 0.4rem 0.8rem;
+    color: inherit;
+    backdrop-filter: blur(16px);
+  }
+  .presence-place option { background: Canvas; color: CanvasText; }
+  .presence-place select:focus-visible { outline: 2px solid var(--color-gold-500); outline-offset: 1px; }
 
   .presence-initial {
     display: grid;

@@ -1,21 +1,22 @@
 import { AnimationMixer, Raycaster, Texture, Vector2, Vector3, WebGLRenderer, type Object3D } from 'three';
 import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
+import { createOwnPicture, createStudioWall, type Backdrop } from './backdrop.js';
 import { Companion, measure, type StageMotion } from './companion.js';
 import type { Reaction, TurnState } from './director.js';
 import type { Figure, StageInsets, StageShot } from './framing.js';
 import { loadModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
 import type { SpeechSource } from './mouth.js';
+import { Picture } from './picture.js';
 import { chooseDeviceClass, PictureGovernor, readDevice, type DeviceClass, type QualityChoice } from './quality.js';
 import { disposeScenes } from './resources.js';
+import { FIRST_SCENE, type StageBackdrop, type StageLight, type StageLook } from './scene.js';
 import { Studio } from './studio.js';
 import type { BodyRegion } from './touch.js';
 import { View } from './view.js';
 
 export interface StageModel {
   readonly data: File | ArrayBuffer;
-  /** The kind of device the model was made for; without it the device itself decides. */
-  readonly deviceClass?: DeviceClass | undefined;
   /** What each material is made of, by material name: skin, hair, cloth and so on. */
   readonly materialRoles?: Readonly<Record<string, string>> | undefined;
   /** Motions she needs from the first moment; more can follow with `addMotions`. */
@@ -23,6 +24,8 @@ export interface StageModel {
 }
 
 export interface StageOptions {
+  /** How much this device shall do; it cannot be changed later. */
+  readonly quality?: QualityChoice;
   /** She was touched. Return true to keep the stroke; otherwise it turns the view. */
   readonly onTouch?: (region: BodyRegion, event: PointerEvent) => boolean;
   /** The graphics card took the picture away (true) or gave it back (false). */
@@ -32,8 +35,8 @@ export interface StageOptions {
 }
 
 export interface EmbodimentStage {
-  /** The kind of model to fetch for this device and this choice. */
-  deviceClass: (choice: QualityChoice) => DeviceClass;
+  /** The kind of model that suits this device and the chosen quality. */
+  readonly deviceClass: DeviceClass;
   /** Shows a model as soon as it can move fluently; the one before stays until then. */
   load: (model: StageModel, signal?: AbortSignal) => Promise<void>;
   addMotions: (motions: readonly StageMotion[], signal?: AbortSignal) => Promise<void>;
@@ -44,6 +47,10 @@ export interface EmbodimentStage {
   react: (reaction: Reaction) => boolean;
   /** What she is heard saying: a Web Audio analyser on the sound, or a function that returns its loudness. */
   setSpeech: (source: SpeechSource | null) => void;
+  /** What stands behind her; `own` is the picture of the person. The one before stays until this one can be seen. */
+  setBackdrop: (backdrop: StageBackdrop, own?: Blob) => Promise<void>;
+  setLight: (light: StageLight) => void;
+  setLook: (look: StageLook) => void;
   /** `insets` are the parts of the canvas that the page covers with its own controls. */
   setShot: (shot: StageShot, insets?: StageInsets) => void;
   /** What the picture shows of her, also after somebody has moved the camera by hand. */
@@ -67,6 +74,8 @@ interface Performer {
 }
 
 const MAX_PIXEL_RATIO = 2;
+/** More pixels than the screen has are only drawn up to this many. */
+const SPARE_PIXELS = 6_000_000;
 /** A graphics context that has not come back by then will not. */
 const GIVE_UP_MS = 10_000;
 const NO_INSETS: StageInsets = { top: 0, bottom: 0 };
@@ -87,7 +96,11 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   const { signal: ended } = life;
   // Registered before the camera controls, so a touch on her can hold them back.
   canvas.addEventListener('pointerdown', touch, { signal: ended });
-  const studio = new Studio(renderer);
+  const deviceClass = chooseDeviceClass(options.quality ?? 'auto', readDevice(renderer.capabilities.maxTextureSize));
+  let behind: Backdrop = createStudioWall();
+  let place = 0;
+  const studio = new Studio(renderer, { ...FIRST_SCENE, backdrop: 'studio' }, behind);
+  const picture = new Picture(renderer, studio.scene, behind, deviceClass === 'desktop');
   const view = new View(canvas);
   const lessMotion = matchMedia('(prefers-reduced-motion: reduce)');
   let performer: Performer | null = null;
@@ -125,21 +138,26 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
 
   function play(current: Performer, elapsed: number): void {
     const { companion, governor } = current;
-    if (governor.frame(elapsed)) sharpen(governor);
     const calm = still || lessMotion.matches;
+    // A still picture is hardly ever drawn, so it needs no saving; and another size would empty it.
+    if (!calm && governor.frame(elapsed)) sharpen(governor);
     const expressing = (): boolean => companion?.expressing ?? false;
     const moved = view.advance(elapsed, companion?.headMoved ?? new Vector3(), companion?.liftedHands() ?? null);
-    const changing = [moved, stale, !calm, expressing()];
+    const relit = studio.advance(elapsed);
+    if (relit) picture.refresh();
+    const changing = [moved, stale, !calm, expressing(), relit, picture.advance(view.camera, elapsed)];
     current.advance(elapsed, view.camera.position, calm);
     if (!changing.includes(true) && !expressing()) return;
     stale = false;
     studio.ground(companion?.feet() ?? [], current.figure.floor);
-    renderer.render(studio.scene, view.camera);
+    picture.draw(view.camera, view.distance, governor.step.glow);
   }
 
-  function sharpen(governor: PictureGovernor): void {
-    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, MAX_PIXEL_RATIO) * governor.step.pixels);
-    studio.setShadowSize(governor.step.shadow);
+  function sharpen({ step: { pixels, shadow } }: PictureGovernor): void {
+    const native = Math.min(devicePixelRatio || 1, MAX_PIXEL_RATIO);
+    const spare = Math.sqrt(SPARE_PIXELS / Math.max(1, canvas.clientWidth * canvas.clientHeight));
+    renderer.setPixelRatio(pixels <= 1 ? native * pixels : Math.max(native, Math.min(native * pixels, spare)));
+    studio.setShadowSize(shadow);
   }
 
   function resize(): void {
@@ -171,7 +189,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     view.turnable = region === null || !options.onTouch(region, event);
   }
 
-  async function prepare({ data, deviceClass, materialRoles = {}, motions = [] }: StageModel, signal: AbortSignal): Promise<Performer> {
+  async function prepare({ data, materialRoles = {}, motions = [] }: StageModel, signal: AbortSignal): Promise<Performer> {
     const model = await loadModel(data, signal);
     const root = model.gltf.scene;
     let companion: Companion | null = null;
@@ -191,7 +209,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       await warmUp(root, materialRoles, signal);
       return {
         root, companion, figure, dispose,
-        governor: new PictureGovernor(deviceClass ?? suits('auto')),
+        governor: new PictureGovernor(deviceClass),
         advance(dt, eye, calm) {
           if (companion) companion.advance(dt, eye, calm);
           else if (!calm) mixer.update(dt);
@@ -207,11 +225,9 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   async function warmUp(root: Object3D, roles: Readonly<Record<string, string>>, signal: AbortSignal): Promise<void> {
     const materials = studio.dress(root, roles);
     studio.scene.add(root);
-    renderer.compile(studio.scene, view.camera);
+    picture.compile(studio.scene, view.camera);
     studio.scene.remove(root);
-    // compileAsync would wait for ever if the context were lost meanwhile.
-    const compiled = (): boolean => (renderer.info.programs as { isReady?: () => boolean }[] | null)?.every(program => program.isReady?.() !== false) ?? true;
-    while (!lost && !compiled()) await pause(16);
+    await compiled();
     signal.throwIfAborted();
     const textures = materials.flatMap(material => Object.values(material).filter(value => value instanceof Texture));
     for (const texture of new Set(textures)) {
@@ -221,7 +237,31 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     }
   }
 
-  const suits = (choice: QualityChoice): DeviceClass => chooseDeviceClass(choice, readDevice(renderer.capabilities.maxTextureSize));
+  /** compileAsync would wait for ever if the context were lost meanwhile. */
+  async function compiled(): Promise<void> {
+    const ready = (): boolean => (renderer.info.programs as { isReady?: () => boolean }[] | null)?.every(program => program.isReady?.() !== false) ?? true;
+    while (!lost && !ready()) await pause(16);
+  }
+
+  async function setBackdrop(kind: StageBackdrop, own?: Blob): Promise<void> {
+    const mine = place += 1;
+    const next = kind === 'studio' ? createStudioWall()
+      : kind === 'apartment' ? await import('./room/index.js').then(room => room.createApartment(ended))
+        : createOwnPicture(await createImageBitmap(own ?? new Blob()));
+    try {
+      picture.compile(next.scene, view.camera, true);
+      await compiled();
+    } finally {
+      // Somebody has picked something else meanwhile, or left.
+      if (mine !== place || ended.aborted) next.dispose();
+    }
+    if (mine !== place || ended.aborted) return;
+    behind.dispose();
+    behind = next;
+    studio.set({ backdrop: kind }, next);
+    if (performer) studio.fit(performer.figure);
+    picture.change(next);
+  }
 
   /** One thing after the other: a model that is still loading must not be overtaken by its motions. */
   function queue(task: (signal: AbortSignal) => Promise<void>, signal?: AbortSignal): Promise<void> {
@@ -246,6 +286,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     lost = false;
     stale = true;
     studio.restore();
+    picture.refresh();
     // Its size may have changed meanwhile, or she arrived while nothing could be drawn.
     resize();
     options.onInterrupted?.(false);
@@ -259,7 +300,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   observer.observe(canvas);
 
   return {
-    deviceClass: suits,
+    deviceClass,
     load: (model, signal) => queue(async (own) => {
       const next = await prepare(model, own);
       if (performer) studio.scene.remove(performer.root);
@@ -277,6 +318,9 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     act: action => performer?.companion?.act(action) ?? false,
     react: reaction => performer?.companion?.react(reaction) ?? false,
     setSpeech(source) { speech = source; performer?.companion?.mouth.hear(source); },
+    setBackdrop,
+    setLight(light) { studio.set({ light }); },
+    setLook(look) { studio.set({ look }); },
     setShot(next, insets = NO_INSETS) { view.setShot(next, insets); },
     visibleShot: () => view.visible,
     resetView() { view.reset(); },
@@ -294,6 +338,8 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       void working.then(() => {
         performer?.dispose();
         performer = null;
+        picture.dispose();
+        behind.dispose();
         studio.dispose();
         renderer.dispose();
         renderer.forceContextLoss();

@@ -168,7 +168,8 @@ Generated-worker updates remain passive and never navigate an open client.
 
 Every production URL is rooted at `/companion-ui/`. The service worker is
 registered with that exact scope and handles only the query-free shell and its
-build-generated static allowlist. Fleet, Garden, callback, authentication,
+build-generated static allowlist. The files of a room behind her are not on that
+list: a device fetches them when it first shows the room. Fleet, Garden, callback, authentication,
 WebSocket, query-bearing, credential-header, and no-store request traffic stays
 on the browser network. Online shell responses are never written to Cache
 Storage; offline mode serves only the build-time unauthenticated shell.
@@ -189,6 +190,20 @@ double-tap a cheek, or hold the body for a hug; drag to look around her, pinch o
 scroll to come closer. The arrow, plus and minus keys do the same, and the
 gestures are buttons for a keyboard or a screen reader.
 
+Two buttons lie over the picture. **Framing** shows her from the shoulders up, as a
+bust, down to the hips, down to the knees, or whole. **Room and light** has three
+choices:
+
+- **Room**: a bright apartment, a dark studio, or a picture of your own. The app
+  redraws your picture, which also removes what a camera notes in its files, such as
+  the place. It stays in this browser and is deleted when you sign out.
+- **Light**: day, sunset, evening or night, for the room and for her.
+- **Look**: *Anime* gives her soft painted shades, a bright edge and a sparkle in her
+  eyes. *Natural* lights her materials like those of real things.
+
+When she picks a room or a light herself, the app follows. The newest choice holds,
+hers or yours.
+
 Settings → Appearance changes what this device shows for the selected companion:
 
 - **No avatar** keeps chat available with a name and initial.
@@ -204,7 +219,10 @@ Settings → Appearance changes what this device shows for the selected companio
   textures are supported; Draco, KTX2 and external resources are not. Invalid
   files show an actionable error.
 - **Picture quality** is Auto, High or Light. Auto picks the model that suits the
-  device and lowers the resolution while frames are slow.
+  device; High and Light pick it for you. Each way the picture then finds its own
+  measure: a computer that keeps up draws up to one and a half times as many points
+  per side as the screen has, and a device that does not goes down in steps, first
+  with fewer points and a coarser shadow, then without the glow around bright spots.
 
 Models and sprite packs stay in memory for the open account and are released on
 removal, sign-out, or authority loss. Her own avatar is private: the app fetches it
@@ -223,7 +241,10 @@ build, so another page can use the same folder:
 
 ```ts
 const { createEmbodimentStage, showAvatar } = await import('./lib/embodiment/index.js');
-const stage = createEmbodimentStage(canvas, { onFailed: showText });
+const stage = createEmbodimentStage(canvas, { quality: 'auto', onFailed: showText });
+stage.setBackdrop('apartment'); // or 'studio', or 'picture' with a Blob
+stage.setLight('evening');
+stage.setLook('anime');
 await showAvatar(stage, source, manifest, { signal });
 stage.setTurn('talking');
 stage.setSpeech(analyser); // a Web Audio AnalyserNode on what she says
@@ -238,6 +259,12 @@ to receive it, and the files that `AvatarSource` fetches.
 Motions are VRM animations (`.vrma`) and may be made on another body: each one is
 raised or lowered until her own soles meet the floor. In a close view the picture
 opens for a hand she lifts in a gesture.
+
+`backdrop.ts` says what a room has to offer: a scene of its own, its floor at
+height 0, and a way to mix two times of day. `light.ts` holds the lights that fall on
+her for every room and time. The apartment in `room/` comes from one Blender script,
+`scripts/build_apartment.py`, which models it and bakes its light; nothing in it is
+from anybody else.
 
 `index.ts` loads three.js, so import it lazily. `avatar-source.ts` does not: use it
 to ask whether there is an avatar before loading anything else. A page with a

@@ -214,10 +214,19 @@ on the Garden's Presence page.
 
 **Framing.** Five buttons show her from the shoulders up, as a bust, down to the
 hips, down to the knees, or whole. The active one also brings a camera back that
-somebody has turned or moved. On a phone one button opens the five. The
-Companion UI keeps this choice and the picture quality in the browser
-(`companion-ui.scene`), for the person who is signed in, and deletes them when
-they sign out.
+somebody has turned or moved. On a phone one button opens the five.
+
+**Room and light.** She stands in a bright apartment or in a dark studio, by day, at
+sunset, in the evening or at night. The Companion UI also takes a picture of the
+person's own. She can choose a room and a light with `backdrop` and `light` in an
+action. A page follows each of these choices once, by its action id, so the newest
+choice holds, whether it is hers or the person's.
+
+The Companion UI keeps the framing, the room, the light, the look and the picture
+quality in the browser (`companion-ui.scene`), for the person who is signed in, and
+deletes them when they sign out. A picture of their own lies in the browser's cache
+storage (`companion-ui.picture`), is never sent anywhere, and goes at the same
+moment. The Garden forgets these choices with the page.
 
 **Between her movements** she is never quite still, and no event is needed for
 it. She breathes, tips her head, and a small smile comes and goes. Her ears flick

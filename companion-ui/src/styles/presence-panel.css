@@ -1,4 +1,4 @@
-/* What lies over her: her words and a few round buttons. Paper by default, glass in the dark studio. */
+/* What lies over her: her words and a few round buttons. Paper by default, glass over her picture. */
 .presence-panel {
   --presence-ink: var(--color-ink);
   --presence-quiet: var(--color-muted);
@@ -207,29 +207,29 @@
   font-weight: 700;
 }
 
-.in-studio .presence-panel {
-  --presence-ink: #f6f1e7;
-  --presence-quiet: rgba(246, 241, 231, 0.76);
-  --presence-glass: rgba(26, 28, 35, 0.52);
-  --presence-line: rgba(255, 255, 255, 0.2);
-  background: linear-gradient(transparent, rgba(20, 22, 28, 0.2) 18%, rgba(20, 22, 28, 0.64) 48%, rgba(20, 22, 28, 0.84));
+.on-stage .presence-panel {
+  --presence-ink: var(--stage-ink);
+  --presence-quiet: var(--stage-quiet);
+  --presence-glass: var(--stage-glass);
+  --presence-line: var(--stage-line);
+  background: linear-gradient(var(--stage-veil));
 }
 
 .avatar-view:has(.presence-subtitles) .avatar-gesture-hint {
   visibility: hidden;
 }
 
-/* Like subtitles of a film: words on the dimmed picture, no box. Older lines fade out at the top. */
-.in-studio .presence-subtitles {
+/* Like subtitles of a film: words on the veiled picture, no box. Older lines fade out at the top. */
+.on-stage .presence-subtitles {
   padding-block: 1.2rem 0;
   border: 0;
   background: none;
   mask-image: linear-gradient(transparent, #000 1.6rem);
-  text-shadow: 0 1px 3px rgba(10, 11, 14, 0.8);
+  text-shadow: var(--stage-halo);
 }
 
-.in-studio .presence-panel a {
-  color: var(--color-gold-soft);
+.on-stage .presence-panel a {
+  color: var(--stage-link);
 }
 
 /* A phone on its side: everything moves next to her. */
@@ -242,8 +242,8 @@
     padding-left: 0;
   }
 
-  .in-studio .presence-panel {
-    background: linear-gradient(90deg, transparent, rgba(20, 22, 28, 0.24) 24%, rgba(20, 22, 28, 0.5));
+  .on-stage .presence-panel {
+    background: linear-gradient(90deg, var(--stage-veil));
   }
 
   .presence-subtitles {

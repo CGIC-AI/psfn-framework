@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
 import { asObject } from '../lib/embodiment/json.js';
 import { FIRST_SCENE, parseScene, type StageScene } from '../lib/embodiment/scene.js';
 import type { LocalSpritePack } from '../lib/sprites/import-sprite-pack.js';
+import { useOwnPicture } from './use-own-picture.js';
 
 export type CompanionDisplayMode = 'none' | 'sprite' | 'model';
 
@@ -16,9 +18,14 @@ interface DisplayChoice {
 const READ_ALOUD_KEY = 'companion-ui.read-aloud';
 const SCENE_KEY = 'companion-ui.scene';
 
+/** Enough for the last choices of every companion somebody talks with. */
+const REMEMBERED_CHOICES = 12;
+
 interface OwnedScene {
   readonly owner: string | null;
   readonly scene: StageScene;
+  /** What companions chose themselves and this page has followed, by its id. */
+  readonly followed: readonly string[];
 }
 
 /** A browser may forbid a page to keep anything. The choice then lasts as long as the page is open. */
@@ -31,15 +38,18 @@ function onDevice<T>(access: () => T): T | null {
 }
 
 const EMPTY_DISPLAY: DisplayChoice = { mode: null, file: null, spritePack: null };
-const NOBODYS_SCENE: OwnedScene = { owner: null, scene: FIRST_SCENE };
+const NOBODYS_SCENE: OwnedScene = { owner: null, scene: FIRST_SCENE, followed: [] };
 
 function keptScene(): OwnedScene {
   const kept = onDevice(() => asObject(JSON.parse(localStorage.getItem(SCENE_KEY) ?? 'null')));
-  return typeof kept?.owner === 'string' ? { owner: kept.owner, scene: parseScene(kept) } : NOBODYS_SCENE;
+  if (typeof kept?.owner !== 'string') return NOBODYS_SCENE;
+  const followed = Array.isArray(kept.followed) ? kept.followed.filter(id => typeof id === 'string') : [];
+  return { owner: kept.owner, scene: parseScene(kept), followed };
 }
 
-function sceneOf({ owner, scene }: OwnedScene, person: string | null | undefined): StageScene {
-  return owner === (person ?? null) ? scene : FIRST_SCENE;
+function ownedBy(person: string | null | undefined, kept: OwnedScene): OwnedScene {
+  const owner = person ?? null;
+  return kept.owner === owner ? kept : { ...NOBODYS_SCENE, owner };
 }
 
 /**
@@ -52,6 +62,7 @@ export function useCompanionDisplay(companionId: string | null, hasOwnAvatar = f
   const [ownedScene, setOwnedScene] = useState(keptScene);
   const [readAloudFor, setReadAloudFor] = useState(() => onDevice(() => localStorage.getItem(READ_ALOUD_KEY)));
   const owned = useRef(choices);
+  const { picture, choosePicture } = useOwnPicture(person);
   const selected = companionId ? choices.get(companionId) ?? EMPTY_DISPLAY : EMPTY_DISPLAY;
 
   useEffect(() => () => {
@@ -65,11 +76,32 @@ export function useCompanionDisplay(companionId: string | null, hasOwnAvatar = f
     onDevice(() => { localStorage.removeItem(SCENE_KEY); });
     setOwnedScene(NOBODYS_SCENE);
   }, [person]);
-  const scene = sceneOf(ownedScene, person);
+  const { scene: wanted } = ownedBy(person, ownedScene);
+  // The browser may have thrown the picture away when it needed the space.
+  const scene = wanted.backdrop === 'picture' && picture === null ? { ...wanted, backdrop: FIRST_SCENE.backdrop } : wanted;
   useEffect(() => {
-    const { owner } = ownedScene;
-    if (owner) onDevice(() => { localStorage.setItem(SCENE_KEY, JSON.stringify({ owner, ...ownedScene.scene })); });
+    const { owner, followed } = ownedScene;
+    if (owner) onDevice(() => { localStorage.setItem(SCENE_KEY, JSON.stringify({ owner, ...ownedScene.scene, followed })); });
   }, [ownedScene]);
+  function setScene(change: Partial<StageScene>) {
+    setOwnedScene((before) => {
+      const kept = ownedBy(person, before);
+      return { ...kept, scene: { ...kept.scene, ...change } };
+    });
+  }
+  /**
+   * What she chooses behind her, and her light, count like a choice of the person: the newest one holds.
+   * The gateway tells a page that connects again what she chose last, so each choice is followed once.
+   */
+  const follow = useCallback((movements: readonly EmbodimentActionPayload[]) => {
+    setOwnedScene((before) => {
+      const kept = ownedBy(person, before);
+      const fresh = movements.filter(({ id, backdrop, light }) => (backdrop ?? light) && !kept.followed.includes(id));
+      if (fresh.length === 0) return before;
+      const next = fresh.reduce<StageScene>((now, { backdrop = now.backdrop, light = now.light }) => ({ ...now, backdrop, light }), kept.scene);
+      return { ...kept, scene: next, followed: [...kept.followed, ...fresh.map(({ id }) => id)].slice(-REMEMBERED_CHOICES) };
+    });
+  }, [person]);
 
   function keepReadAloudFor(owner: string | null) {
     onDevice(() => { if (owner === null) localStorage.removeItem(READ_ALOUD_KEY); else localStorage.setItem(READ_ALOUD_KEY, owner); });
@@ -113,8 +145,12 @@ export function useCompanionDisplay(companionId: string | null, hasOwnAvatar = f
     mode: selected.mode ?? (hasOwnAvatar ? 'model' as const : 'none' as const),
     hasOwnAvatar,
     scene,
-    setScene: (change: Partial<StageScene>) => {
-      setOwnedScene(before => ({ owner: person ?? null, scene: { ...sceneOf(before, person), ...change } }));
+    setScene,
+    follow,
+    picture,
+    choosePicture: async (file: Blob) => {
+      await choosePicture(file);
+      setScene({ backdrop: 'picture' });
     },
     readAloud: Boolean(person) && readAloudFor === person,
     setReadAloud: (on: boolean) => { if (person) keepReadAloudFor(on ? person : null); },

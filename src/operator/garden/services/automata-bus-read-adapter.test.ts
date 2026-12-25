@@ -141,14 +141,6 @@ describe('PostgresAdminAutomataBusReadAdapter', () => {
     ));
     expect(eventCall?.[0]).toContain("'operator' = ANY(e.audiences)");
     expect(eventCall?.[0]).toContain('LIMIT');
-    // The run is looked up by the ledger's index, not in the text of every event.
-    const pageStatements = database.query.mock.calls.map(([sql]) => String(sql))
-      .filter(sql => sql.includes('OFFSET'));
-    expect(pageStatements).toHaveLength(2);
-    for (const sql of pageStatements) {
-      expect(sql).toMatch(/FROM automata_bus_events\s+WHERE companion_id = \$1 AND run_id = \$\d+/u);
-      expect(sql).not.toContain('{context,runId}');
-    }
     expect(eventCall?.[1]).toEqual(expect.arrayContaining([
       'companion-a',
       ['public', 'personal', 'intimate', 'confidential'],

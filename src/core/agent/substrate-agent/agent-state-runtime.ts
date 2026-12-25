@@ -1,6 +1,8 @@
-import type { AssistantMessage, TextContent } from '@earendil-works/pi-ai';
+import type { AssistantMessage, TextContent, ToolResultMessage } from '@earendil-works/pi-ai';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
-import { isLoopCheckInMessage } from '../scheduled-agent-loop.js';
+import type { SubstrateMessage } from '../../../shared/contracts/runtime.js';
+import { isInternalSessionId } from '../../session/session-id.js';
+import { isIntentionalNoReplyResult, isLoopCheckInMessage } from '../scheduled-agent-loop.js';
 
 interface AgentStateRuntimeLogger {
   warn(message: string, payload?: Record<string, unknown>): void;
@@ -51,7 +53,7 @@ export function getLatestAssistantMessage(
   return null;
 }
 
-export function extractResponseText(input: {
+function extractResponseText(input: {
   assistantMessage: AssistantMessage | null;
   logger: AgentStateRuntimeLogger;
 }): string {
@@ -91,20 +93,22 @@ export function extractResponseText(input: {
   return '';
 }
 
-/**
- * Everything she wrote in this reply: the latest message and, before it, each
- * one whose tool results it goes on from. A page shows and speaks her words
- * while she writes them, so what she says before a gesture is part of what she
- * said. A message that was corrected is not: its correction comes from a note,
- * and a notice of the runtime follows it directly. `shown` tells what of a
- * message a reader has seen, for a reply that breaks off.
- */
-export function extractWholeReplyText(input: {
+interface ReplyTextInput {
   messages: readonly unknown[];
-  upperBoundExclusive?: number;
+  upperBoundExclusive?: number | undefined;
   logger: AgentStateRuntimeLogger;
   shown?: (text: string) => string;
-}): string {
+}
+
+/**
+ * Everything she wrote in this reply: the latest message and, before it, each
+ * one whose tool results it goes on from. Whoever reads the stream has read all
+ * of it, so what she says before a tool is part of what she said. A message
+ * that was corrected is not: its correction comes from a note, and a notice of
+ * the runtime follows it directly. `shown` tells what of a message a reader has
+ * seen, for a reply that breaks off.
+ */
+export function extractWholeReplyText(input: ReplyTextInput): string {
   const messages = input.messages as readonly { role: string }[];
   const latest = getLatestAssistantMessage(messages, input.upperBoundExclusive);
   const parts = [extractResponseText({ assistantMessage: latest, logger: input.logger })];
@@ -123,4 +127,23 @@ export function extractWholeReplyText(input: {
   }
   const { shown = part => part } = input;
   return parts.map(shown).filter(part => part.trim().length > 0).join('\n\n');
+}
+
+/**
+ * The reply of a turn: the one text that is sent, recorded and put into the next
+ * prompt. A program reads the reply of a background run, as a plan in JSON or a
+ * word for silence, so there it is her last message.
+ */
+export function extractReplyText(input: ReplyTextInput & {
+  message: Pick<SubstrateMessage, 'channelId' | 'channelType' | 'routing'>;
+}): string {
+  const { message, messages, upperBoundExclusive, logger, shown = text => text } = input;
+  const latest = getLatestAssistantMessage(messages, upperBoundExclusive);
+  const lastMessage = (): string => shown(extractResponseText({ assistantMessage: latest, logger }));
+  // Somebody chats with a shard in the app.
+  if (isInternalSessionId(message.channelId) && message.channelType !== 'companion-ui') return lastMessage();
+  // She chose to say nothing, and only a page has shown what she wrote on the way.
+  if (!message.routing?.companionUiPage && latest && messages.slice(messages.lastIndexOf(latest), upperBoundExclusive)
+    .some(entry => isIntentionalNoReplyResult(entry as ToolResultMessage)) && !lastMessage().trim()) return '';
+  return extractWholeReplyText(input);
 }

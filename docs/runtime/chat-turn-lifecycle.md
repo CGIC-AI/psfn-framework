@@ -256,12 +256,27 @@ stages:
    scheduler, streaming, tool-result intake screening at the scheduler seam,
    capability gates, and paid-deliverable tracking; every model call goes through
    the gateway client (`turn-execution-runtime.ts#L948-L1024`).
+   The reply is everything she wrote for the reader in this turn: her messages
+   before and after her tools, joined by a blank line, as the stream shows them
+   (`extractReplyText` in `substrate-agent/agent-state-runtime.ts`). This one text
+   goes to the channel, the session, the turn record and the next prompt.
+   - What she writes in answer to internal notes and what she thinks stay out.
+   - A corrected attempt takes the place of the one before it, with all its parts.
+     The plain API stream has sent the first one by then and shows both.
+   - Where she ends the turn with `response_control` and no words, nothing is sent
+     or kept, whatever she wrote before a tool. A Companion UI page has shown that
+     already, so there it stays her reply.
+   - On `internal:`, `subagent:` and `shard:` channels a program reads the reply, as a
+     plan in JSON or a word for silence, so there it is her last message. This
+     includes an unprompted reply to a room (`internal:egress-reply:`). A chat with a
+     shard in the app is not a background run and gets the whole reply.
 6. **Response guards.** The model text is stripped of mimicked history stamps;
    broadcast drafts are classified and held for approval when risky and
    unapproved; image-attachment and tool-execution claims are validated
    (`healMissingImageAttachmentClaim`, `rejectsUnconfirmedToolExecutionClaim`,
    `rejectsUnfulfilledImageEditRequest`, unfinished-narration detection); an
-   intentional no-reply is honored only when no Partner-facing reply was authored
+   intentional no-reply is honored only when no Partner-facing reply was authored,
+   as described in step 5
    (`turn-execution-runtime.ts#L1040-L1052`, `L1319-L1413`).
 7. **Self-model update.** Internal state, metacognitive flags, and the emotion
    snapshot are computed and persisted before the reply is finalized.

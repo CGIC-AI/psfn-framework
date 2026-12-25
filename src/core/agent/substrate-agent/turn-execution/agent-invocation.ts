@@ -357,14 +357,20 @@ function buildRuntimeFallbackProvenance(
 /**
  * End the turn with a reply the runtime wrote itself. Whoever reads or hears the
  * reply live follows the deltas and never gets the final message, so it is
- * streamed too.
+ * streamed too, as a paragraph of its own after what she has written.
  */
 function appendRuntimeFallbackAssistantMessage(
   runtime: TurnExecutionRuntime,
   channelId: string,
   correlation: CorrelationMetadata,
+  { turnStartMessageIndex, registeredToolNames }: AgentInvocationMutableState,
   content: string,
 ): void {
+  const hasWritten = runtime.agent.state.messages.slice(turnStartMessageIndex ?? 0).some(written => (
+    written.role === 'assistant' && written.content.some(block => (
+      block.type === 'text' && takeStreamedText(block.text, registeredToolNames).trim().length > 0
+    ))
+  ));
   const message: AssistantMessage = {
     role: 'assistant',
     content: [{ type: 'text', text: content }],
@@ -392,7 +398,7 @@ function appendRuntimeFallbackAssistantMessage(
   void runtime.eventBus.emit('agent.stream.delta', {
     ...runtime.withCorrelationPurpose(correlation, 'agent.turn.runtime_fallback'),
     channelId,
-    text: content,
+    text: hasWritten ? `\n\n${content}` : content,
   });
 }
 
@@ -817,7 +823,7 @@ export async function invokeAgentForTurn(input: {
       error: errorMessage,
     });
     appendRuntimeFallbackAssistantMessage(
-      runtime, message.channelId, turnCorrelationBase, buildVisionUnavailableAssistantReply(message),
+      runtime, message.channelId, turnCorrelationBase, mutableState, buildVisionUnavailableAssistantReply(message),
     );
     runtimeFallbackModel = RUNTIME_FALLBACK_MODEL;
     runtimeFallbackProvenance = buildRuntimeFallbackProvenance('runtime_nonfabricating_notice');
@@ -1015,7 +1021,7 @@ export async function invokeAgentForTurn(input: {
     const retryCleared = detectPseudoToolCalls(responseText, registeredToolNames).length === 0;
     if (!retryCleared) {
       appendRuntimeFallbackAssistantMessage(
-        runtime, message.channelId, turnCorrelationBase, PSEUDO_TOOL_CALL_CORRECTION,
+        runtime, message.channelId, turnCorrelationBase, mutableState, PSEUDO_TOOL_CALL_CORRECTION,
       );
       runtimeFallbackModel = RUNTIME_FALLBACK_MODEL;
       runtimeFallbackProvenance = buildRuntimeFallbackProvenance('runtime_nonfabricating_notice');
@@ -1239,7 +1245,7 @@ export async function invokeAgentForTurn(input: {
         model: runtime.agent.state.model.id,
       });
       appendRuntimeFallbackAssistantMessage(
-        runtime, message.channelId, turnCorrelationBase, buildVisionUnavailableAssistantReply(message),
+        runtime, message.channelId, turnCorrelationBase, mutableState, buildVisionUnavailableAssistantReply(message),
       );
       runtimeFallbackApplied = true;
       runtimeFallbackModel = RUNTIME_FALLBACK_MODEL;

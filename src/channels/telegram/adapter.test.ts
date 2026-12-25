@@ -277,6 +277,35 @@ describe('TelegramAdapter', () => {
     });
   });
 
+  it('sends a reply with a tool between its parts as one message, and once', async () => {
+    const { fetchImpl, calls } = makeFetchMock({
+      sendChatAction: () => true,
+      sendMessage: () => ({ message_id: 800 }),
+      editMessageText: () => true,
+    });
+    const eventBus = new EventBus();
+    const adapter = new TelegramAdapter(makeConfig(), eventBus, { fetchImpl });
+    adapter.onMessage(async ({ channelId }) => {
+      for (const text of ['Let me look.', '\n\nFound it.']) await eventBus.emit('agent.stream.delta', { channelId, text });
+      return { ...okResponse(channelId), content: 'Let me look.\n\nFound it.' };
+    });
+
+    await (fromAny(adapter)).handleUpdate({
+      update_id: 2,
+      message: {
+        message_id: 20,
+        date: 1_700_000_020,
+        text: 'where is it?',
+        chat: { id: 222, type: 'private' },
+        from: { id: 42, is_bot: false, username: 'stream_user' },
+      },
+    });
+
+    expect(calls.filter(call => call.method === 'sendMessage').map(call => call.body.text)).toEqual(['Let me look.']);
+    const edits = calls.filter(call => call.method === 'editMessageText').map(call => call.body);
+    expect(edits.at(-1)).toMatchObject({ message_id: 800, text: 'Let me look.\n\nFound it.' });
+  });
+
   it('streams progressive Telegram replies with editMessageText and reconciles the final response', async () => {
     let sentMessageId = 800;
     const { fetchImpl, calls } = makeFetchMock({

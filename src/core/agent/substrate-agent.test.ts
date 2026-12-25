@@ -78,6 +78,8 @@ import {
   TurnRecordRecoveryEvidenceError,
 } from './background-work/recovery-contract.js';
 import { CompanionVisibleOperationalError } from '../tools/results.js';
+import { RUNTIME_FALLBACK_NOTICE_TEMPLATES } from '../../shared/runtime-fallback-provenance.js';
+import { createDiscordDeliveryCheckpoint, deliverDiscordReply } from '../../app/agent/discord-reply-delivery.js';
 
 class SubstrateAgent extends RuntimeSubstrateAgent {
   constructor(...args: ConstructorParameters<typeof RuntimeSubstrateAgent>) {
@@ -8334,27 +8336,117 @@ describe('what only she was told', () => {
   });
 });
 
-describe('the reply to a page', () => {
-  async function replyTo(routing: SubstrateMessage['routing']) {
+describe('a reply in several parts', () => {
+  const PARTS: ScriptedMessage[] = [
+    { words: 'Watch me.', calls: 'garden_ledger' }, { calls: 'garden_ledger' }, { thoughts: 'That went well.', words: 'There, all done.' },
+  ];
+  const WHOLE = 'Watch me.\n\nThere, all done.';
+
+  async function replyTo(where: Partial<SubstrateMessage>, script = PARTS) {
     const sessionManager = fromAny<any, unknown>(makeMockSessionManager());
-    const agent = new SubstrateAgent(new EventBus(), makeScriptedModel([
-      { words: 'Watch me.', calls: 'garden_ledger' },
-      { calls: 'garden_ledger' },
-      { words: 'There, all done.' },
-    ]), sessionManager, 'test', makeConfig());
+    const eventBus = new EventBus();
+    const agent = new SubstrateAgent(eventBus, makeScriptedModel(script), sessionManager, 'test', makeConfig());
     agent.registerTool(makeExtendedProbeTool('garden_ledger'), 'core');
+    const streamed: string[] = [];
+    eventBus.on('agent.stream.delta', ({ text }) => { streamed.push(text); });
     runRealPrompt();
-    const response = await agent.handleMessage(makeMessage({ ...(routing ? { routing } : {}) }));
-    return { reply: response.content, kept: sessionManager.recordAssistantMessage.mock.calls[0][1] };
+    const response = await agent.handleMessage(makeMessage(where));
+    return {
+      response, streamed: streamed.join(''),
+      kept: sessionManager.recordAssistantMessage.mock.calls.map((call: unknown[]) => call[1]),
+      recorded: sessionManager.recordTurn.mock.calls[0][0].assistantMessage?.content,
+    };
   }
 
-  it('is everything she wrote, because the page shows and says it while she writes', async () => {
-    const whole = 'Watch me.\n\nThere, all done.';
-    await expect(replyTo(ON_A_PAGE)).resolves.toEqual({ reply: whole, kept: whole });
+  it.each<[string, Partial<SubstrateMessage>]>([
+    ['a page', { routing: ON_A_PAGE }],
+    ['the API', { channelType: 'api', channelId: 'api:anna' }],
+    ['Telegram', { channelType: 'telegram', channelId: 'telegram:1' }],
+    ['a channel behind a plugin', { channelType: 'external', channelId: 'external:chat:1' }],
+    ['another companion', { channelType: 'companion', channelId: 'companion-dm:a:b' }],
+    ['the chat with a shard', { channelType: 'companion-ui', channelId: 'shard:one' }],
+  ])('is everything she wrote on %s', async (_, where) => {
+    const { response, streamed, kept, recorded } = await replyTo(where);
+    expect({ streamed, reply: response.content, kept, recorded }).toEqual({ streamed: WHOLE, reply: WHOLE, kept: [WHOLE], recorded: WHOLE });
   });
 
-  it('is her last message everywhere else', async () => {
-    await expect(replyTo(undefined)).resolves.toEqual({ reply: 'There, all done.', kept: 'There, all done.' });
+  it('is the same on the stream, on Discord, in the record and in the next prompt', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'psfn-reply-parts-'));
+    try {
+      const config = makeConfig({ dataDir, databasePath: join(dataDir, 'test.db') });
+      const sessionManager = new RuntimeSessionManager(new SessionStore(dataDir), config);
+      const recordTurn = vi.spyOn(sessionManager, 'recordTurn');
+      const eventBus = new EventBus();
+      const prompts: string[] = [];
+      const agent = new SubstrateAgent(eventBus, makeScriptedModel([...PARTS, { words: 'You are welcome.' }], prompts), sessionManager, 'test', config);
+      agent.registerTool(makeExtendedProbeTool('garden_ledger'), 'core');
+      const streamed: string[] = [];
+      const stopListening = eventBus.on('agent.stream.delta', ({ text }) => { streamed.push(text); });
+      const onDiscord = { channelType: 'discord', channelId: '100000000000000001' } as const;
+
+      runRealPrompt();
+      const response = await agent.handleMessage(makeMessage(onDiscord));
+      stopListening();
+      const sent: string[] = [];
+      await deliverDiscordReply(onDiscord.channelId, createDiscordDeliveryCheckpoint(response, []), {
+        sendText: async (_channelId, content) => { sent.push(content); },
+        sendMedia: async () => undefined,
+        onTextDelivered: () => undefined,
+      });
+      runRealPrompt();
+      await agent.handleMessage(makeMessage({ ...onDiscord, id: 'msg-2', content: 'Thank you.' }));
+
+      expect(streamed.join('')).toBe(WHOLE);
+      expect(sent).toEqual([WHOLE]);
+      expect(recordTurn.mock.calls[0]![0].assistantMessage?.content).toBe(WHOLE);
+      const { messages } = JSON.parse(prompts[3]!) as LLMContext;
+      expect(messages.filter(({ role }) => role === 'assistant').map(({ content }) => (
+        typeof content === 'string' ? content : fromAny<any, unknown>(content).map(({ text }: { text: string }) => text).join('')
+      ))).toEqual([WHOLE]);
+      expect(prompts[3]!.split('Watch me.')).toHaveLength(2);
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['internal:reflection:sleeptime-review', 'subagent:one', 'shard:one'])('is her last message in %s, where a program reads it', async (channelId) => {
+    const { response, recorded } = await replyTo({ channelType: 'terminal', channelId });
+    expect([response.content, recorded]).toEqual(['There, all done.', 'There, all done.']);
+  });
+
+  it.each<[string, Partial<SubstrateMessage>, string, string]>([
+    ['is none, when nobody has read what she wrote on the way', {}, '', ''],
+    ['is what a page has shown already', { routing: ON_A_PAGE }, '', 'Let me look.'],
+    ['is everything, when she says something as well', {}, 'It is late.', 'Let me look.\n\nIt is late.'],
+  ])('that ends with the choice to say nothing %s', async (_, where, words, reply) => {
+    const { response, kept } = await replyTo(where, [
+      { words: 'Let me look.', calls: 'garden_ledger' },
+      { words, calls: 'response_control', input: { action: 'no_reply' } },
+    ]);
+    expect(response.content).toBe(reply);
+    expect(response.metadata.noReply !== undefined).toBe(reply === '');
+    expect(kept).toEqual(reply ? [reply] : []);
+  });
+
+  it('has the notice of the runtime as a part of its own, on the stream as well', async () => {
+    const { response, streamed, recorded } = await replyTo({
+      attachments: [fromAny({ type: 'image', url: 'data:image/png;base64,aGVsbG8=', name: 'letter.png', contentType: 'image/png' })],
+    }, [{ words: 'Let me look.', calls: 'garden_ledger' }, { breaks: true }]);
+    const whole = `Let me look.\n\n${RUNTIME_FALLBACK_NOTICE_TEMPLATES.visionUnavailableWithText}`;
+    expect({ reply: response.content, streamed, recorded }).toEqual({ reply: whole, streamed: whole, recorded: whole });
+  });
+
+  it('is only the corrected attempt, with all its parts', async () => {
+    const eventBus = new EventBus();
+    const agent = new SubstrateAgent(eventBus, makeScriptedModel([
+      { words: 'I write it down.', calls: 'garden_ledger' }, { words: '<tool_call>garden_ledger({"text":"seeds"})</tool_call>' },
+      { words: 'Now I do.', calls: 'garden_ledger' }, { words: 'It is written.' },
+    ]), makeMockSessionManager(), 'test', makeConfig());
+    agent.registerTool(makeExtendedProbeTool('garden_ledger'), 'core');
+    runRealPrompt();
+    runRealPrompt();
+    const response = await agent.handleMessage(makeMessage());
+    expect(response.content).toBe('Now I do.\n\nIt is written.');
   });
 });
 

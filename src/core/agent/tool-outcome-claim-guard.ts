@@ -10,11 +10,13 @@ import { CANONICAL_FIRST_PARTY_TOOL_SURFACES } from './tool-surface/registry.js'
 // These checks read whatever a model wrote, on the one thread the whole
 // companion runs on. A sentence start is `[.!?]\s)\s*`: with `\s+)\s*` a long run
 // of blanks has a different match for every way to share it out.
+// A paragraph begins a sentence too: what she says after a tool is one, and what
+// she said before it may end without a stop.
 const EXECUTION_SUCCESS_CLAIM_PATTERNS = [
-  /(?:^|[.!?]\s)\s*(?:done|completed|finished|success)\s*[.!?]?(?:\s|$)/iu,
+  /(?:(?:^|[.!?]\s)\s*|\n\n)(?:done|completed|finished|success)\s*[.!?]?(?:\s|$)/iu,
   /\b(?:i(?:'ve| have)?|we(?:'ve| have)?)\s+(?:successfully\s+)?(?:completed|finished|executed|ran|sent|saved|wrote|created|updated|deleted|fetched|downloaded|uploaded|attached|posted|published|scheduled|cancelled|canceled)\b/iu,
   /\b(?:the|that|your)\s+(?:operation|request|task|action|file|message|document|event|job)\s+(?:has been|was|is)\s+(?:successfully\s+)?(?:completed|finished|executed|sent|saved|created|updated|deleted|fetched|downloaded|uploaded|attached|posted|published|scheduled|cancelled|canceled)\b/iu,
-  /(?:^|[.!?]\s)\s*(?:successfully\s+)?(?:completed|finished|executed|ran|sent|saved|wrote|created|updated|deleted|fetched|downloaded|uploaded|attached|posted|published|scheduled|cancelled|canceled)\b/iu,
+  /(?:(?:^|[.!?]\s)\s*|\n\n)(?:successfully\s+)?(?:completed|finished|executed|ran|sent|saved|wrote|created|updated|deleted|fetched|downloaded|uploaded|attached|posted|published|scheduled|cancelled|canceled)\b/iu,
 ];
 
 export const UNCONFIRMED_TOOL_EXECUTION_CORRECTION =
@@ -25,7 +27,7 @@ export const UNAVAILABLE_REQUESTED_TOOL_CORRECTION =
 
 const STRUCTURED_EXECUTION_SUCCESS_KEY = /^(?:success|succeeded|completed|done|created|updated|deleted|sent|saved|wrote|written|executed|ran|fetched|downloaded|uploaded|attached|posted|published|scheduled|cancelled|canceled|restored|imported|appended|notified|inspected|viewed|listed|linked|redacted|considered|started|worked|toggled(?:Twice)?|disabledThenRestored)$/iu;
 const STRUCTURED_EXECUTION_FAILURE_PATTERN = /\b(?:could not|cannot|can't|failed|failure|error|denied|blocked|refused|rejected|retired|unavailable|not executed|not completed)\b/iu;
-const UNFINISHED_TOOL_EXECUTION_NARRATION_PATTERN = /(?:^|[.!?]\s)\s*(?:(?:now|next|then)\s+(?:(?:i|we)(?:'ll|\s+will|'m|\s+am|\s+are)?\s+)?|(?:i|we)(?:'ll|\s+will)\s+(?:now\s+)?)(?:call(?:ing)?|us(?:e|ing)|invok(?:e|ing)|runn?ing|execut(?:e|ing)|trigger(?:ing)?|updat(?:e|ing)|creat(?:e|ing)|send(?:ing)?|writ(?:e|ing)|delet(?:e|ing)|redact(?:ing)?|import(?:ing)?|patch(?:ing)?|mov(?:e|ing)|set(?:ting)?)\b/iu;
+const UNFINISHED_TOOL_EXECUTION_NARRATION_PATTERN = /(?:(?:^|[.!?]\s)\s*|\n\n)(?:(?:now|next|then)\s+(?:(?:i|we)(?:'ll|\s+will|'m|\s+am|\s+are)?\s+)?|(?:i|we)(?:'ll|\s+will)\s+(?:now\s+)?)(?:call(?:ing)?|us(?:e|ing)|invok(?:e|ing)|runn?ing|execut(?:e|ing)|trigger(?:ing)?|updat(?:e|ing)|creat(?:e|ing)|send(?:ing)?|writ(?:e|ing)|delet(?:e|ing)|redact(?:ing)?|import(?:ing)?|patch(?:ing)?|mov(?:e|ing)|set(?:ting)?)\b/iu;
 
 export function detectsUnfinishedToolExecutionNarration(responseText: string): boolean {
   // A structured JSON reply (e.g. a sleeptime-review plan) is data: its string

@@ -207,8 +207,7 @@ import {
 } from './substrate-agent/channel-routing-runtime.js';
 import {
   deriveCharacterName as deriveCharacterNameForRuntime,
-  extractResponseText as extractResponseTextForRuntime,
-  extractWholeReplyText as extractWholeReplyTextForRuntime,
+  extractReplyText as extractReplyTextForRuntime,
   getLatestAssistantMessage as getLatestAssistantMessageForRuntime,
   resolveContextWindow as resolveContextWindowForRuntime,
 } from './substrate-agent/agent-state-runtime.js';
@@ -2138,16 +2137,13 @@ export class SubstrateAgent {
           this.config,
           this.agent.state.model as { contextWindow?: unknown } | undefined,
         ),
-        extractResponseText: (shown = text => text) => {
-          const messages = this.agent.state.messages;
-          const upperBoundExclusive = this.promptContextBuilder.getUserFacingBoundaryIndex();
-          return message.routing?.companionUiPage
-            ? extractWholeReplyTextForRuntime({ messages, upperBoundExclusive, logger: log, shown })
-            : shown(extractResponseTextForRuntime({
-              assistantMessage: getLatestAssistantMessageForRuntime(messages, upperBoundExclusive),
-              logger: log,
-            }));
-        },
+        extractResponseText: shown => extractReplyTextForRuntime({
+          message,
+          messages: this.agent.state.messages,
+          upperBoundExclusive: this.promptContextBuilder.getUserFacingBoundaryIndex(),
+          logger: log,
+          ...(shown ? { shown } : {}),
+        }),
         getLatestAssistantMessage: () => getLatestAssistantMessageForRuntime(
           this.agent.state.messages,
           this.promptContextBuilder.getUserFacingBoundaryIndex(),

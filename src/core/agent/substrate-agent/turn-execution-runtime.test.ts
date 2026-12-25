@@ -8925,7 +8925,7 @@ describe('handleMessageForTurn pre-response concurrency', () => {
     });
     runtime.agent.prompt = vi.fn(async (promptMessage: { content: string }) => {
       (fromAny(runtime.agent.state.messages)).push({ role: 'user', content: promptMessage.content });
-      (fromAny(runtime.agent.state.messages)).push({ role: 'assistant', content: '' });
+      (fromAny(runtime.agent.state.messages)).push({ role: 'assistant', content: [] });
     });
 
     const response = await handleMessageForTurn(runtime, createMessage('msg-vision-empty', {

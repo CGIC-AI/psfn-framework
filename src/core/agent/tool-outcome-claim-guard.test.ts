@@ -126,6 +126,13 @@ describe('tool outcome final-response conformance', () => {
     },
   );
 
+  it('finds the claim that begins the part after a tool, however the part before it ends', () => {
+    const claims = (responseText: string): boolean => rejectsUnconfirmedToolExecutionClaim({ responseText, turnMessages: [toolResult('policy_denial')] });
+    expect(claims('Let me write that down 💜\n\nSaved it for you.')).toBe(true);
+    expect(claims('Let me write that down:\n\nDone!')).toBe(true);
+    expect(claims('Let me write that down 💜\n\nI was not allowed to.')).toBe(false);
+  });
+
   it('takes a movement of her body for no evidence, neither against what she says nor for it', () => {
     const responseText = 'I finished the book you gave me, and it made me think of you.';
     expect(rejectsUnconfirmedToolExecutionClaim({

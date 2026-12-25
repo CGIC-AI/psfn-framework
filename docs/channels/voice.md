@@ -275,6 +275,10 @@ reply there.
 
 ## What is read aloud
 
+A reply with a tool between its parts is read with all its parts, each of them once.
+Discord voice begins when the reply is complete; the live paths have read the first part
+by then and go on with the next.
+
 Discord voice, `/v1/voice/ws` and the browser app read a reply through one filter,
 `src/primitives/voice/spoken-text.ts`. It leaves out markup, web addresses, code blocks,
 emoji, and what she does between single asterisks: `*smiles softly*`, `*tilts her head*`,

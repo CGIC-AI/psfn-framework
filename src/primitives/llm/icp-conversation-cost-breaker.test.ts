@@ -150,11 +150,10 @@ describe('IcpConversationCostBreaker', () => {
       resolveChargePolicy,
     );
 
-    expect(breaker.requiresInputEstimate({ icpCorrelation: CORRELATION })).toBe(true);
     await breaker.reservePhysicalAttempt({
       candidate: CANDIDATE,
       purpose: 'chat',
-      estimatedInputTokens: 1_000,
+      estimatedInputTokens: () => 1_000,
       logicalCallId: 'per-companion-policy',
       attempt: 1,
       correlation: { icpCorrelation: CORRELATION },
@@ -179,7 +178,7 @@ describe('IcpConversationCostBreaker', () => {
     const result = await breaker.reservePhysicalAttempt({
       candidate: CANDIDATE,
       purpose: 'chat',
-      estimatedInputTokens: 1_000,
+      estimatedInputTokens: () => 1_000,
       logicalCallId: 'logical-1',
       attempt: 7,
       correlation: { icpCorrelation: CORRELATION },
@@ -226,7 +225,7 @@ describe('IcpConversationCostBreaker', () => {
     await expect(breaker.reservePhysicalAttempt({
       candidate: { ...CANDIDATE, maxTokens: 0 },
       purpose: 'chat',
-      estimatedInputTokens: 1_000_000,
+      estimatedInputTokens: () => 1_000_000,
       logicalCallId: 'precision-boundary',
       attempt: 1,
       correlation: { icpCorrelation: CORRELATION },
@@ -260,7 +259,7 @@ describe('IcpConversationCostBreaker', () => {
     await breaker.reservePhysicalAttempt({
       candidate: { ...CANDIDATE, maxTokens: 0 },
       purpose: 'chat',
-      estimatedInputTokens: 1_000,
+      estimatedInputTokens: () => 1_000,
       promptCacheEngaged: true,
       logicalCallId: 'cache-envelope',
       attempt: 1,
@@ -282,7 +281,7 @@ describe('IcpConversationCostBreaker', () => {
     await expect(breaker.reservePhysicalAttempt({
       candidate: CANDIDATE,
       purpose: 'chat',
-      estimatedInputTokens: 1_000,
+      estimatedInputTokens: () => 1_000,
       promptCacheEngaged: true,
       logicalCallId: 'cache-missing-write-price',
       attempt: 1,
@@ -306,7 +305,7 @@ describe('IcpConversationCostBreaker', () => {
     await expect(breaker.reservePhysicalAttempt({
       candidate: CANDIDATE,
       purpose: 'chat',
-      estimatedInputTokens: 1_000,
+      estimatedInputTokens: () => 1_000,
       logicalCallId: 'logical-1',
       attempt: 1,
       correlation: { icpCorrelation: CORRELATION },
@@ -331,7 +330,7 @@ describe('IcpConversationCostBreaker', () => {
     await expect(breaker.reservePhysicalAttempt({
       candidate: CANDIDATE,
       purpose: 'chat',
-      estimatedInputTokens: 1_000,
+      estimatedInputTokens: () => 1_000,
       logicalCallId: 'logical-1',
       attempt: 1,
       correlation: { icpCorrelation: CORRELATION },
@@ -352,7 +351,7 @@ describe('IcpConversationCostBreaker', () => {
     await expect(breaker.reservePhysicalAttempt({
       candidate: CANDIDATE,
       purpose: 'chat',
-      estimatedInputTokens: 1_000,
+      estimatedInputTokens: () => 1_000,
       logicalCallId: 'logical-1',
       attempt: 1,
       correlation: { icpCorrelation: CORRELATION },
@@ -361,7 +360,7 @@ describe('IcpConversationCostBreaker', () => {
       .reservePhysicalAttempt({
         candidate: CANDIDATE,
         purpose: 'chat',
-        estimatedInputTokens: 1_000,
+        estimatedInputTokens: () => 1_000,
         logicalCallId: 'logical-2',
         attempt: 1,
       })).resolves.toBeUndefined();

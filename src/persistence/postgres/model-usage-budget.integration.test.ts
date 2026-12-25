@@ -240,7 +240,7 @@ describe('Postgres model-usage budget projection', () => {
         purpose: 'background',
         service: 'background',
         process: 'regression.after-decision',
-        estimatedInputTokens: 1,
+        estimatedInputTokens: () => 1,
         estimatedOutputTokens: 1,
         nowMs,
       });
@@ -319,7 +319,7 @@ describe('Postgres model-usage budget projection', () => {
         purpose: 'background',
         service: 'chat',
         process: 'regression.after-aborted-decision',
-        estimatedInputTokens: 1,
+        estimatedInputTokens: () => 1,
         estimatedOutputTokens: 1,
         nowMs,
       });
@@ -589,7 +589,7 @@ describe('Postgres model-usage budget projection', () => {
         purpose: 'background',
         service: 'background',
         process: 'regression.next-call',
-        estimatedInputTokens: 1,
+        estimatedInputTokens: () => 1,
         estimatedOutputTokens: 1,
         nowMs,
       });

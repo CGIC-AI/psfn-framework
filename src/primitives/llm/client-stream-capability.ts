@@ -75,7 +75,8 @@ export interface RunLLMStreamAttemptInput {
   requestOptions: LLMRequestOptions;
   candidate: RoutingCandidate;
   callbacks?: StreamCallbacks;
-  accountingInputTokens: number;
+  /** Counted when first asked: only an attempt without a usage report needs it. */
+  accountingInputTokens: () => number;
   transportSignal: AbortSignal;
   attemptIndex: number;
   usageAttempt: number;
@@ -306,7 +307,7 @@ export async function runLLMStreamAttempt(
     }
     const partialOutput = `${content}${reasoning}`;
     const partialUsage = emittedData && !providerCompleted
-      ? estimatePartialAttemptUsage(partialOutput, input.accountingInputTokens)
+      ? estimatePartialAttemptUsage(partialOutput, input.accountingInputTokens())
       : undefined;
     await input.recordUsage({
       inputTokens: partialUsage?.input ?? 0,
@@ -406,7 +407,7 @@ export async function runLLMStreamAttempt(
     model: String(input.model.id),
     hasContent: !!content,
   });
-  const incompleteUsage = estimatePartialAttemptUsage(`${content}${reasoning}`, input.accountingInputTokens);
+  const incompleteUsage = estimatePartialAttemptUsage(`${content}${reasoning}`, input.accountingInputTokens());
   const incompleteResponse: LLMResponse = {
     content,
     ...(reasoning ? { reasoning } : {}),

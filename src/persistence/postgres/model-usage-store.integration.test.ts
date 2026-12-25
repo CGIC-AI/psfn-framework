@@ -2517,7 +2517,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
         purpose: 'background',
         service: 'background',
         process: 'regression.next-call',
-        estimatedInputTokens: 1,
+        estimatedInputTokens: () => 1,
         estimatedOutputTokens: 1,
         nowMs,
       })).resolves.toMatchObject({ allowed: true });

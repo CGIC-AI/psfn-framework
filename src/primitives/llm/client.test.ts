@@ -5405,6 +5405,10 @@ describe('LLMClient model budget gates and usage metering', () => {
     const baseRegistry = config.modelRegistry!;
     config.modelRegistry = {
       ...baseRegistry,
+      models: baseRegistry.models.map(entry => ({
+        ...entry,
+        cost: { inputPer1MUsd: 1, outputPer1MUsd: 1, currency: 'USD' },
+      })),
       budgetPolicy: {
         enabled: false,
         dailyUsdLimit: 1,
@@ -5415,6 +5419,16 @@ describe('LLMClient model budget gates and usage metering', () => {
     const usageRecorder = { recordUsageEvent: vi.fn(async () => undefined) };
     const client = new LLMClient(config, {
       usageRecorder,
+      usageBudgetQuery: {
+        getModelBudgetSpend: async () => ({
+          dayKey: '2026-07-13',
+          monthKey: '2026-07',
+          dailyEstimatedCostUsd: 0,
+          monthlyEstimatedCostUsd: 0,
+          dailyUnknownCostAttempts: 0,
+          monthlyUnknownCostAttempts: 0,
+        }),
+      },
     });
     const estimateSpy = vi.spyOn(fromAny(client), 'estimateBudgetInputTokens');
     mocks.completeSimple.mockResolvedValue({

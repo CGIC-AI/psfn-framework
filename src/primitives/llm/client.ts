@@ -254,6 +254,12 @@ export class LLMClient {
     return resolveModelHintCandidates(this.config, purpose, modelHint);
   }
 
+  /** The request's input tokens, counted at the first question and once: most calls never ask. */
+  private inputTokenCount(context: PiContext): () => number {
+    let counted: number | undefined;
+    return () => counted ??= this.estimateBudgetInputTokens(context);
+  }
+
   private estimateBudgetInputTokens(context: PiContext): number {
     const budgetMessages = [];
     if (context.systemPrompt) {
@@ -271,19 +277,6 @@ export class LLMClient {
       });
     }
     return Math.max(1, countMessageTokens(budgetMessages));
-  }
-
-  private resolveEstimatedBudgetInputTokens(
-    context: PiContext,
-    correlation: ResolvedCorrelationMetadata | undefined,
-  ): number | undefined {
-    if (
-      !this.budgetController.requiresPreflightEstimate()
-      && !this.icpConversationCostBreaker.requiresInputEstimate(correlation)
-    ) {
-      return undefined;
-    }
-    return this.estimateBudgetInputTokens(context);
   }
 
   private resolveBudgetService(purpose: RoutingPurpose, correlation: ResolvedCorrelationMetadata | undefined): string {
@@ -503,7 +496,7 @@ export class LLMClient {
   private async admitBudget(
     purpose: RoutingPurpose,
     candidate: RoutingCandidate,
-    estimatedInputTokens: number,
+    requestInputTokens: () => number,
     correlation: ResolvedCorrelationMetadata | undefined,
   ): Promise<ModelBudgetReservation | null> {
     const service = this.resolveBudgetService(purpose, correlation);
@@ -511,7 +504,7 @@ export class LLMClient {
     const preflight = await this.budgetController.admit({
       candidate,
       purpose,
-      estimatedInputTokens: capInputTokensToContextWindow(estimatedInputTokens, candidate),
+      estimatedInputTokens: () => capInputTokensToContextWindow(requestInputTokens(), candidate),
       service,
       process,
       correlation,
@@ -549,7 +542,7 @@ export class LLMClient {
   private async reserveIcpConversationCost(
     purpose: RoutingPurpose,
     candidate: RoutingCandidate,
-    estimatedInputTokens: number,
+    estimatedInputTokens: () => number,
     correlation: ResolvedCorrelationMetadata | undefined,
     logicalCallId: string,
     attempt: number,
@@ -614,7 +607,7 @@ export class LLMClient {
       providerObservability?: LLMProviderObservability;
       metadata?: Record<string, unknown>;
       /** The request's input token estimate, charged when a dispatched attempt ends unreported (lomm1). */
-      requestInputTokens?: number;
+      requestInputTokens?: () => number;
       /** Dispatch and cancellation evidence that settles an unreported attempt's charge (ge9w7). */
       attemptOutcome?: UnreportedAttemptOutcome;
     },
@@ -671,14 +664,14 @@ export class LLMClient {
       capturedProviderCost?.providerCostEvidenceConflict,
     );
     const providerCost = providerCostReconciliation.providerCost;
+    const requestInputTokens = options.requestInputTokens;
     const unreportedCharge = resolveUnreportedAttemptCharge({
       status: options.status,
       error: options.error,
       reportedTokens: (usageDetails?.input ?? inputTokens) + (usageDetails?.output ?? outputTokens)
         + (usageDetails?.cacheRead ?? 0) + (usageDetails?.cacheWrite ?? 0),
-      requestInputTokens: options.requestInputTokens !== undefined
-        ? capInputTokensToContextWindow(options.requestInputTokens, candidate)
-        : undefined,
+      requestInputTokens: requestInputTokens
+        && (() => capInputTokensToContextWindow(requestInputTokens(), candidate)),
       outcome: options.attemptOutcome,
     });
     // A never-dispatched attempt is a known $0 even on an unpriced model; any
@@ -879,8 +872,7 @@ export class LLMClient {
       this.validateWorkSpecForCall(streamPurpose, streamRoutingPurpose, streamWorkSpec, correlation);
     }
     this.assertAutonomousCallAccountable(streamRoutingPurpose, correlation, Boolean(streamWorkSpec));
-    const estimatedInputTokens = this.resolveEstimatedBudgetInputTokens(piContext, correlation);
-    const accountingInputTokens = estimatedInputTokens ?? this.estimateBudgetInputTokens(piContext);
+    const requestInputTokens = this.inputTokenCount(piContext);
     const modelHint = mergeModelHints(context.modelHint, undefined);
     const externalAccounting = normalizeLLMCallAccountingContext(context.accounting);
     const logicalCallId = externalAccounting?.logicalCallId
@@ -1001,7 +993,7 @@ export class LLMClient {
                   requestOptions,
                   candidate: candidateTarget,
                   callbacks: buffered.callbacks,
-                  accountingInputTokens,
+                  accountingInputTokens: requestInputTokens,
                   transportSignal,
                   attemptIndex,
                   usageAttempt,
@@ -1016,7 +1008,7 @@ export class LLMClient {
                   reserveCost: async () => await this.reserveIcpConversationCost(
                     streamRoutingPurpose,
                     candidateTarget,
-                    accountingInputTokens,
+                    requestInputTokens,
                     correlation,
                     logicalCallId,
                     usageAttempt,
@@ -1032,7 +1024,7 @@ export class LLMClient {
                     record.usageDetails,
                     {
                       ...record.options,
-                      requestInputTokens: accountingInputTokens,
+                      requestInputTokens,
                       attemptOutcome: { dispatch },
                     },
                   ),
@@ -1068,7 +1060,7 @@ export class LLMClient {
         {
           modelHint,
           correlation,
-          estimatedInputTokens,
+          requestInputTokens,
           signal: options?.signal,
           ...(options?.eligibilityCompanionId
             ? { eligibilityCompanionId: options.eligibilityCompanionId }
@@ -1120,8 +1112,7 @@ export class LLMClient {
       this.validateWorkSpecForCall(purpose, routingPurpose, options.workSpec, correlation);
     }
     this.assertAutonomousCallAccountable(routingPurpose, correlation, Boolean(options.workSpec));
-    const estimatedInputTokens = this.resolveEstimatedBudgetInputTokens(piContext, correlation);
-    const worstCaseInputTokens = estimatedInputTokens ?? this.estimateBudgetInputTokens(piContext);
+    const requestInputTokens = this.inputTokenCount(piContext);
     const modelHint = mergeModelHints(context.modelHint, options.modelHint);
     const externalAccounting = normalizeLLMCallAccountingContext(context.accounting);
     const logicalCallId = externalAccounting?.logicalCallId
@@ -1219,7 +1210,7 @@ export class LLMClient {
           await this.reserveIcpConversationCost(
             routingPurpose,
             candidateTarget,
-            estimatedInputTokens ?? 0,
+            requestInputTokens,
             correlation,
             logicalCallId,
             attempt,
@@ -1253,7 +1244,7 @@ export class LLMClient {
                 settlement: 'unknown',
                 error: err,
                 providerObservability,
-                requestInputTokens: worstCaseInputTokens,
+                requestInputTokens,
                 attemptOutcome: { dispatch },
                 metadata: { completionPurpose: purpose, routingPurpose, emptyArgsRetries },
               },
@@ -1344,7 +1335,7 @@ export class LLMClient {
               ? completionPartialOutput(response.content)
               : '';
             const settledUsage = partialOutput
-              ? estimatePartialAttemptUsage(partialOutput, worstCaseInputTokens)
+              ? estimatePartialAttemptUsage(partialOutput, requestInputTokens())
               : usageDetails;
             await this.recordUsage(
               routingPurpose,
@@ -1366,7 +1357,7 @@ export class LLMClient {
                 stopReason: response.stopReason,
                 error: err,
                 providerObservability,
-                requestInputTokens: worstCaseInputTokens,
+                requestInputTokens,
                 attemptOutcome: { dispatch },
                 metadata: {
                   completionPurpose: purpose,
@@ -1476,7 +1467,7 @@ export class LLMClient {
         {
           modelHint,
           correlation,
-          estimatedInputTokens,
+          requestInputTokens,
           signal: options.signal,
           ...(options.eligibilityCompanionId
             ? { eligibilityCompanionId: options.eligibilityCompanionId }
@@ -1595,13 +1586,13 @@ export class LLMClient {
     options: {
       modelHint?: LLMCompletionModelHint;
       correlation?: ResolvedCorrelationMetadata;
-      estimatedInputTokens?: number;
+      requestInputTokens: () => number;
       signal?: AbortSignal;
       outputTokenCap?: number;
       preemptionProtected?: boolean;
       onCandidateSelected?: (candidate: RoutingCandidate) => void;
       eligibilityCompanionId?: string;
-    } = {},
+    },
   ): Promise<{ result: T; candidate: RoutingCandidate; attempts: number }> {
     if (this.eligibilityGate) {
       // an52.3: gate the purpose against the *authenticated* companion's tier,
@@ -1647,7 +1638,7 @@ export class LLMClient {
         const budgetReservation = await this.admitBudget(
           purpose,
           effectiveCandidate,
-          options.estimatedInputTokens ?? 0,
+          options.requestInputTokens,
           options.correlation,
         );
         try {

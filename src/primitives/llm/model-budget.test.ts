@@ -106,7 +106,7 @@ describe('ModelBudgetController', () => {
     purpose: 'chat' as const,
     service: 'chat',
     process: 'agent.turn.prompt',
-    estimatedInputTokens: 1000,
+    estimatedInputTokens: () => 1000,
     estimatedOutputTokens: 1000,
     nowMs,
   };
@@ -336,7 +336,6 @@ describe('ModelBudgetController', () => {
       },
     }), query);
 
-    expect(controller.requiresPreflightEstimate()).toBe(true);
     await expect(controller.evaluatePreflight(preflightInput)).resolves.toMatchObject({
       allowed: true,
       thresholdEvent: {
@@ -529,7 +528,7 @@ describe('ModelBudgetController in-flight reservations (psfn-framework-z18rx)', 
     purpose: 'chat' as const,
     service: 'chat',
     process: 'agent.turn.prompt',
-    estimatedInputTokens: 1000,
+    estimatedInputTokens: () => 1000,
     estimatedOutputTokens: 1000,
     correlation: { companionId: 'companion-a' },
     nowMs,
@@ -623,7 +622,7 @@ describe('ModelBudgetController threshold events under in-flight holds (psfn-fra
     purpose: 'chat' as const,
     service: 'chat',
     process: 'agent.turn.prompt',
-    estimatedInputTokens: 1000,
+    estimatedInputTokens: () => 1000,
     estimatedOutputTokens: 1000,
     correlation: { companionId: 'companion-a' },
     nowMs,

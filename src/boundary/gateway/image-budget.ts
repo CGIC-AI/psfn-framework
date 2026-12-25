@@ -59,7 +59,7 @@ export async function admitPaidImageDispatch(input: {
     purpose: 'background',
     service: 'image',
     process: 'image.generate',
-    estimatedInputTokens: 0,
+    estimatedInputTokens: () => 0,
     fixedEstimatedCostUsd: input.worstCaseUsd,
     correlation: {
       ...(input.correlation.companionId ? { companionId: input.correlation.companionId } : {}),

@@ -26,7 +26,8 @@ export interface BudgetPreflightParams {
   purpose: RoutingPurpose;
   service: string;
   process: string;
-  estimatedInputTokens: number;
+  /** Asked only when the call is priced by its tokens: counting a long request blocks the process. */
+  estimatedInputTokens: () => number;
   estimatedOutputTokens?: number;
   correlation?: Partial<CorrelationMetadata>;
   nowMs?: number;
@@ -349,10 +350,6 @@ export class ModelBudgetController {
     return this.config.modelRegistry?.budgetPolicy?.enabled === true;
   }
 
-  requiresPreflightEstimate(): boolean {
-    return this.config.modelRegistry?.budgetPolicy !== undefined;
-  }
-
   /**
    * Check a call against the budget without holding anything. It still counts
    * what admitted calls hold, so its answer matches what `admit` would decide.
@@ -493,7 +490,7 @@ export class ModelBudgetController {
         });
       }
       estimatedRequestCostUsd = estimateCostUsd(
-        params.estimatedInputTokens,
+        params.estimatedInputTokens(),
         params.estimatedOutputTokens ?? params.candidate.maxTokens,
         rates,
       );
